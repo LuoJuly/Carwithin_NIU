@@ -21,13 +21,21 @@ final class SameDeviceProbe {
     private var controlVerified = false
     private var receivedVideo = false
     private var expectsLocalControl = true
+    private var route = NiuHotspotCarPlayRoute(preferLoopback: false)
     var onLog: ((String) -> Void)?
     var onFinished: ((String) -> Void)?
     var onStage: ((String) -> Void)?
 
-    func start(configuration: ReceiverConfiguration, identity: AccessoryIdentity, expectsLocalControl: Bool = true) {
+    func start(configuration: ReceiverConfiguration, identity: AccessoryIdentity, expectsLocalControl: Bool = true,
+               preferHotspotLoopback: Bool = false) {
         stop(); active = true; self.identity = identity; self.configuration = configuration
         self.expectsLocalControl = expectsLocalControl
+        let preferLocal = expectsLocalControl && preferHotspotLoopback && !configuration.usesBLELocalSession
+        route = NiuHotspotCarPlayRoute(preferLoopback: preferLocal && ReceiverConfiguration.isBindable("127.0.0.1"))
+        if preferLocal {
+            onLog?(route.loopback ? "手机热点：本机 CarPlay 优先回环，不下发 Wi-Fi 配置，仪表仍使用热点地址"
+                                  : "手机热点：回环不可用，直接使用原热点地址启动 CarPlay")
+        }
         let run = generation
         transport.onData = { [weak self] data in self?.receive(data) }
         do {
@@ -101,12 +109,12 @@ final class SameDeviceProbe {
     }
     private func requestSession(_ configuration: ReceiverConfiguration) throws {
         let wifi: AccessoryMessages.WiFi?
-        if expectsLocalControl && configuration.usesBLELocalSession {
+        if route.loopback || (expectsLocalControl && configuration.usesBLELocalSession) {
             wifi = nil
         } else {
             wifi = try AccessoryMessages.WiFi(ssid: configuration.ssid, password: configuration.password, channel: configuration.wifiChannel)
         }
-        try send(AccessoryMessages.startSession(address: configuration.address, port: configuration.port,
+        try send(AccessoryMessages.startSession(address: route.loopback ? "127.0.0.1" : configuration.address, port: configuration.port,
             deviceID: configuration.deviceID, wifi: wifi))
     }
     private func stage(_ message: String) { onLog?(message); onStage?(message) }
@@ -178,13 +186,17 @@ final class SameDeviceProbe {
                     onLog?(CWL("CarPlay 可用传输 {1}：{2}", [String(describing: group.id), String(describing: value)]))
                 }
             }
-            if controlVerified || (!expectsLocalControl && requested) { return }
+            if controlVerified || receivedVideo || (!expectsLocalControl && requested) { return }
             try requestSession(configuration)
             if !requested && expectsLocalControl {
                 let run = generation
-                for delay in [3.0, 6.0, 9.0] {
+                for delay in route.retryDelays {
                     DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-                        guard let self, self.active, self.generation == run, !self.controlVerified else { return }
+                        guard let self, self.active, self.generation == run,
+                              !self.controlVerified, !self.receivedVideo else { return }
+                        if self.route.fallBackIfNeeded(after: delay, verified: self.controlVerified, video: self.receivedVideo) {
+                            self.stage(CWL("本机回环 6 秒内未通过控制验证，改用 iPhone 当前的网络地址重试 CarPlay"))
+                        }
                         do { try self.requestSession(configuration) }
                         catch { self.finish(CWL("会话重试失败：{1}", [String(describing: error)])) }
                     }
@@ -192,7 +204,7 @@ final class SameDeviceProbe {
             }
             requested = true
             stage(expectsLocalControl
-                ? CWL("已请求在 {1}:{2} 启动 CarPlay，会话正在等待 TCP 连接", [String(describing: configuration.address), String(describing: configuration.port)])
+                ? CWL("已请求在 {1}:{2} 启动 CarPlay，会话正在等待 TCP 连接", [route.loopback ? CWL("本机回环") : configuration.address, String(describing: configuration.port)])
                 : CWL("已向 {1}（{2}:{3}）请求 CarPlay。请保持此 App 运行并查看 iPad 画面。", [String(describing: configuration.name), String(describing: configuration.address), String(describing: configuration.port)]))
         default: onLog?(String(format: CWL("未处理的配件消息 0x%04X"), message.id))
         }

@@ -3052,7 +3052,9 @@ struct NiuVideoSettings: Equatable {
                 || NiuAspectCompensationStore.hasAnyStoredValue(defaults: defaults)
                 || NiuP2PCompatibilityStore.hasAnyStoredValue(defaults: defaults)
                 || NiuAdvancedProjectionStore.hasAnyStoredValue(defaults: defaults) else {
-            let settings = NiuVideoSettings()
+            var settings = NiuVideoSettings()
+            settings.preset = .custom
+            NiuPresetStore.beginFirstSelection(defaults: defaults)
             settings.save(defaults: defaults)
             return settings
         }

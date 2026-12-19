@@ -2719,7 +2719,10 @@ struct NiuProjectionRecommendation: Equatable {
     // Output switching retains both sets of settings. Only an explicit model choice changes this flag.
     static var selectedWiFiPreset: Bool {
         get { UserDefaults.standard.bool(forKey: "niu.explicitWiFiPreset") }
-        set { UserDefaults.standard.set(newValue, forKey: "niu.explicitWiFiPreset") }
+        set {
+            UserDefaults.standard.set(newValue, forKey: "niu.explicitWiFiPreset")
+            if newValue { NiuPresetStore.didSelectModel() }
+        }
     }
 
     static func bluetoothImageWarning(_ flags: [String: Bool], wifiPreset: Bool) -> String? {
@@ -2925,6 +2928,23 @@ enum NiuPhonePollInterruption: Equatable, Sendable {
     func mayWait(elapsed: TimeInterval) -> Bool {
         // One read timeout, without extending the overall provisioning deadline.
         (self == .partialResponse || self == .disconnectPending) && elapsed >= 0 && elapsed < 1.5
+    }
+}
+
+/// Only the iAP2 session request changes route. The instrument keeps its LAN socket.
+struct NiuHotspotCarPlayRoute {
+    private(set) var loopback: Bool
+    let retryDelays: [TimeInterval]
+
+    init(preferLoopback: Bool) {
+        loopback = preferLoopback
+        retryDelays = preferLoopback ? [3, 6, 9, 12, 15] : [3, 6, 9]
+    }
+
+    mutating func fallBackIfNeeded(after delay: TimeInterval, verified: Bool, video: Bool) -> Bool {
+        guard loopback, delay >= 6, !verified, !video else { return false }
+        loopback = false
+        return true
     }
 }
 
@@ -7043,6 +7063,16 @@ final class NiuProjectionSessionCoordinator: NiuWiFiProjectionInfoSource {
 
 enum NiuPresetStore {
     static let key = "niuVideo.preset"
+    private static let pendingKey = "niuVideo.needsFirstModel"
+    static func beginFirstSelection(defaults: UserDefaults = .standard) {
+        defaults.set(true, forKey: pendingKey)
+    }
+    static func needsFirstSelection(defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: pendingKey)
+    }
+    static func didSelectModel(defaults: UserDefaults = .standard) {
+        defaults.removeObject(forKey: pendingKey)
+    }
     /// 旧版 `legacy.nx` 原始值；只用于迁移识别，不再作为可选模式。
     static let legacyValue = "legacy.nx"
     /// 旧版 2025 实验档原始值；只用于迁移为自定义 800×480 + 时间戳格式。

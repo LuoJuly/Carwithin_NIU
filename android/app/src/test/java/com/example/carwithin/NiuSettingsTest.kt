@@ -8,6 +8,21 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NiuSettingsTest {
+    @Test fun explicitHotspotSourceWinsOverStaleCredentials() {
+        assertEquals(NiuPhoneHotspotAutoSource.MANUAL, niuPhoneHotspotAutoSource(false, true, true, false))
+        assertEquals(null, niuPhoneHotspotAutoSource(false, true, false, false))
+        assertEquals(NiuPhoneHotspotAutoSource.NEED_TEMP, niuPhoneHotspotAutoSource(false, false, true, true))
+        assertEquals(NiuPhoneHotspotAutoSource.ACTIVE_TEMP, niuPhoneHotspotAutoSource(false, true, true, true))
+        assertEquals(null, niuPhoneHotspotAutoSource(true, true, true, true))
+    }
+
+    @Test fun initialWifiProfileIsOnlyForSizingUntilConfirmed() {
+        val first = ProjectionState(model = InstrumentModel.NIU_NXT_HYPER, needsNiuWifiPreset = true)
+        assertEquals(true, first.needsNiuModelSelection)
+        assertEquals(false, first.copy(needsNiuWifiPreset = false).needsNiuModelSelection)
+        assertEquals(false, first.copy(model = InstrumentModel.NIU_BLE).needsNiuModelSelection)
+    }
+
     @Test fun phoneDiscoveryIsConfinedToThePrivateHotspot() {
         fun hosts(ip: String, prefix: Int) = NiuPhonePeers(
             NiuSubnetInterface("ap0", requireNotNull(NiuIpv4.parse(ip)), prefix), null,

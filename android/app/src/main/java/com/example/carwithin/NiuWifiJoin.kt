@@ -330,9 +330,12 @@ internal fun niuPhoneHotspotAutoSource(
     hasWorkingRoute: Boolean,
     tempHotspotReady: Boolean,
     manualProfileValid: Boolean,
+    appHotspot: Boolean? = null,
 ): NiuPhoneHotspotAutoSource? = when {
     hasWorkingRoute -> null
+    appHotspot == false -> if (manualProfileValid) NiuPhoneHotspotAutoSource.MANUAL else null
     tempHotspotReady -> NiuPhoneHotspotAutoSource.ACTIVE_TEMP
+    appHotspot == true -> NiuPhoneHotspotAutoSource.NEED_TEMP
     manualProfileValid -> NiuPhoneHotspotAutoSource.MANUAL
     else -> NiuPhoneHotspotAutoSource.NEED_TEMP
 }
@@ -3719,12 +3722,18 @@ internal fun NiuNetworkSetupDialog(
                     if (!autoMode) Row {
                         val temp = tempHotspot
                         if (!sent && temp !is NiuTempHotspotStatus.Starting && temp !is NiuTempHotspotStatus.Ready) {
-                            TextButton(enabled = !busy, onClick = { startTempHotspot() }) {
+                            TextButton(enabled = !busy, onClick = {
+                                service.selectNiuAppHotspot(model, true)
+                                startTempHotspot()
+                            }) {
                                 Text(if (fxPhone) "推荐：创建临时热点" else "创建临时热点")
                             }
                         }
                         if (temp is NiuTempHotspotStatus.Starting || temp is NiuTempHotspotStatus.Ready) {
-                            TextButton(enabled = !busy, onClick = { closeTempHotspot() }) { Text("关闭临时热点") }
+                            TextButton(enabled = !busy, onClick = {
+                                closeTempHotspot()
+                                service.selectNiuAppHotspot(model, false)
+                            }) { Text("使用系统热点") }
                         }
                     }
                 }

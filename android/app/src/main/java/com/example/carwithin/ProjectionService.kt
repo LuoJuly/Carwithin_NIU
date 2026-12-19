@@ -54,6 +54,9 @@ internal enum class CarLifeResolutionMode(val title: String, val note: String) {
 
 private val DEFAULT_CARLIFE_RESOLUTION_MODE = CarLifeResolutionMode.INSTRUMENT_PROPORTIONAL
 
+internal val ProjectionState.needsNiuModelSelection: Boolean
+    get() = needsNiuWifiPreset && model.usesNiu
+
 /** Migration only: the removed experimental model maps to the standard 800×480 five-inch preset. */
 internal fun niuMigratedModel(savedName: String?): InstrumentModel? =
     if (savedName == "NIU_NX_2025") InstrumentModel.NIU_OS_FIVE else null
@@ -285,6 +288,7 @@ internal data class ProjectionState(
     /** Active custom NIU Wi-Fi preset id/name; null when a built-in model is selected. */
     val niuActiveCustomPresetId: String? = null,
     val niuActiveCustomPresetName: String? = null,
+    val needsNiuWifiPreset: Boolean = false,
 )
 
 class ProjectionService : Service() {
@@ -852,7 +856,7 @@ class ProjectionService : Service() {
 
     internal fun niuSharedNetworks(): List<NiuJoinProfile> = runCatching { niuJoinStore.sharedNetworks() }.getOrDefault(emptyList())
     internal fun niuSelectedNetworkSsid(model: InstrumentModel, mode: NiuConnectionMode): String? {
-        if (mode == NiuConnectionMode.PHONE_HOTSPOT) return niuPhoneHotspotProfile(model)?.name
+        if (mode == NiuConnectionMode.PHONE_HOTSPOT) return niuPhoneHotspotDisplayProfile(model)?.name
         val key = niuJoinKey(model, mode) ?: return null
         return runCatching { niuJoinStore.read(key)?.name }.getOrNull()
     }
@@ -867,7 +871,9 @@ class ProjectionService : Service() {
         if (mode == NiuConnectionMode.PHONE_HOTSPOT) {
             if (profile.password.isEmpty()) return false
             val result = saveNiuPhoneHotspot(model, profile)
-            return result != NiuPhoneHotspotSaveResult.FAILED && result != NiuPhoneHotspotSaveResult.INVALID
+            if (result == NiuPhoneHotspotSaveResult.FAILED || result == NiuPhoneHotspotSaveResult.INVALID) return false
+            selectNiuAppHotspot(model, false)
+            return true
         }
         val id = niuJoinKey(model, mode) ?: return false
         return runCatching {
@@ -911,12 +917,21 @@ class ProjectionService : Service() {
         }
     }
 
-    /** Actual name shown on Home: active app-created hotspot first, otherwise saved manual profile. */
-    internal fun niuPhoneHotspotDisplayProfile(model: InstrumentModel): NiuJoinProfile? {
-        val temp = niuTempHotspotController?.profile()
-        if (temp != null && temp.valid() && temp.password.isNotEmpty()) return temp
-        return niuPhoneHotspotProfile(model)
+    internal fun usesNiuAppHotspot(model: InstrumentModel): Boolean {
+        val key = niuPhoneHotspotKey(model) + ".useTemporary"
+        return if (settings.contains(key)) settings.getBoolean(key, true)
+            else niuPhoneHotspotProfile(model) == null
     }
+
+    internal fun selectNiuAppHotspot(model: InstrumentModel, enabled: Boolean) {
+        if (!model.usesNiu) return
+        settings.edit().putBoolean(niuPhoneHotspotKey(model) + ".useTemporary", enabled).apply()
+        if (!enabled) releaseNiuTempHotspotIfUnused()
+        notifyNiuPresetSelectionChanged()
+    }
+
+    internal fun niuPhoneHotspotDisplayProfile(model: InstrumentModel): NiuJoinProfile? =
+        if (usesNiuAppHotspot(model)) niuTempHotspotController?.profile() else niuPhoneHotspotProfile(model)
 
     internal fun startNiuTempHotspot(mode: NiuConnectionMode? = null): Boolean {
         val model = state.value.model
@@ -924,6 +939,7 @@ class ProjectionService : Service() {
             tempHotspotController().fail("小牛独立源正在启动或运行，请先停止后再创建热点。")
             return false
         }
+        if (!usesNiuAppHotspot(model)) return false
         val requestedMode = mode ?: niuSettings(model).connectionMode
         if (!model.usesNiu || requestedMode != NiuConnectionMode.PHONE_HOTSPOT) {
             tempHotspotController().fail("当前连接方式不是手机热点，未创建临时热点。")
@@ -940,7 +956,8 @@ class ProjectionService : Service() {
         niuTempHotspotController?.release(reason) == true
     internal fun releaseNiuTempHotspotIfUnused(reason: String? = null): Boolean =
         niuTempHotspotController?.releaseIfUnused(reason) == true
-    internal fun niuTempHotspotProfile(): NiuJoinProfile? = niuTempHotspotController?.profile()
+    internal fun niuTempHotspotProfile(): NiuJoinProfile? =
+        if (usesNiuAppHotspot(state.value.model)) niuTempHotspotController?.profile() else null
     internal fun niuTempHotspotIdentity(profile: NiuJoinProfile?): Long? =
         niuTempHotspotController?.identityFor(profile)
     internal fun niuTempHotspotIdentityCurrent(identity: Long?): Boolean =
@@ -974,13 +991,15 @@ class ProjectionService : Service() {
         if (!model.usesNiu || model == InstrumentModel.NIU_BLE) return false
         val niu = niuSettings(model)
         if (niu.connectionMode != NiuConnectionMode.PHONE_HOTSPOT) return false
+        if (state.value.needsNiuModelSelection) return false
         record("手机热点配网预检 · " + model.title)
-        val tempProfile = niuTempHotspotController?.profile()?.takeIf { it.valid() && it.password.isNotEmpty() }
+        val tempProfile = niuTempHotspotProfile()?.takeIf { it.valid() && it.password.isNotEmpty() }
         val manual = niuPhoneHotspotProfile(model)
         val autoSource = niuPhoneHotspotAutoSource(
             hasWorkingRoute = niuPhoneHotspotRouteUsable(niu),
             tempHotspotReady = tempProfile != null,
             manualProfileValid = manual != null,
+            appHotspot = usesNiuAppHotspot(model),
         ) ?: return false
         if (independentBusy() || source != null || output != null || state.value.carLifeRunning ||
             state.value.connecting || niuJoin.pending) return false
@@ -1007,12 +1026,13 @@ class ProjectionService : Service() {
         mode: NiuWifiSourceMode,
         screenConsent: Intent?,
     ): Boolean {
-        val tempProfile = niuTempHotspotController?.profile()?.takeIf { it.valid() && it.password.isNotEmpty() }
+        val tempProfile = niuTempHotspotProfile()?.takeIf { it.valid() && it.password.isNotEmpty() }
         val manual = niuPhoneHotspotProfile(model)
         val autoSource = niuPhoneHotspotAutoSource(
             hasWorkingRoute = niuPhoneHotspotRouteUsable(niu),
             tempHotspotReady = tempProfile != null,
             manualProfileValid = manual != null,
+            appHotspot = usesNiuAppHotspot(model),
         ) ?: return false
         if (independentBusy() || source != null || output != null || state.value.carLifeRunning ||
             state.value.outputRunning || state.value.connecting || niuJoin.pending) return false
@@ -1223,6 +1243,12 @@ class ProjectionService : Service() {
         val activeCustom = niuCustomPresetList.firstOrNull { it.id == activeNiuCustomPresetId }
         val savedName = settings.getString("model", null)
         val migratedModel = niuMigratedModel(savedName)
+        // A transport profile is needed for canvas sizing even before the first selection.
+        val pendingModel = settings.getBoolean("niu.needsFirstWifiModel",
+            savedName == null && activeCustom == null &&
+                !getSharedPreferences("niu_photo", MODE_PRIVATE)
+                    .getBoolean(NiuProjectionRecommendation.WIFI_PRESET_SELECTED, false))
+        if (pendingModel) settings.edit().putBoolean("niu.needsFirstWifiModel", true).apply()
         val savedModel = if (savedName == "PHONE") InstrumentModel.BROWSER
             else InstrumentModel.entries.find { it.name == savedName }
         val initialModel = activeCustom?.model ?: migratedModel ?: savedModel ?: InstrumentModel.NIU_NXT_HYPER
@@ -1249,7 +1275,7 @@ class ProjectionService : Service() {
                 resolutionMode = savedResMode,
                 resolvedCanvasWidth = canvasW,
                 resolvedCanvasHeight = canvasH,
-                model = initialModel, browserScreens = savedBrowserScreens(),
+                model = initialModel, needsNiuWifiPreset = pendingModel, browserScreens = savedBrowserScreens(),
                 browserSound = settings.getBoolean("browser_sound", false),
                 showAllP2pDevices = settings.getBoolean("show_all_p2p_devices", false),
                 vehicleLabel = settings.getString("vehicle_label", "").orEmpty(),
@@ -1432,6 +1458,7 @@ class ProjectionService : Service() {
      * reuses the existing NIU Wi-Fi network/route selection; no CarLife session is created.
      */
     internal fun startIndependentNiuSource(mode: NiuWifiSourceMode, screenConsent: Intent? = null): Boolean {
+        if (state.value.needsNiuModelSelection) return false
         if (mode == NiuWifiSourceMode.CARLIFE) return false
         val model = state.value.model
         if (model.usesNiu) record("启动独立投屏 · $mode · " + model.title + " · " + niuSettings(model).connectionMode.title)
@@ -1457,6 +1484,10 @@ class ProjectionService : Service() {
         if (bleMap) return startBleMap()
         val niuBefore = niuSettings(model)
         if (canAutoProvisionNiuPhone(model, niuBefore)) {
+            if (!usesNiuAppHotspot(model) && niuPhoneHotspotProfile(model) == null) {
+                reportNiuIndependentNotice("请在 Wi-Fi 预设中选择系统热点网络")
+                return false
+            }
             if (niuAutoProvisionFlow.value != null) {
                 reportNiuIndependentNotice("手机热点自动配网正在进行，请等待或先取消")
                 return false
@@ -1765,6 +1796,8 @@ class ProjectionService : Service() {
     }
 
     private fun markExplicitWifiPreset() {
+        settings.edit().putBoolean("niu.needsFirstWifiModel", false).apply()
+        mutableState.update { it.copy(needsNiuWifiPreset = false) }
         getSharedPreferences("niu_photo", MODE_PRIVATE).edit()
             .putBoolean(NiuProjectionRecommendation.WIFI_PRESET_SELECTED, true).apply()
     }
@@ -2086,7 +2119,7 @@ class ProjectionService : Service() {
 
     private fun phoneRouteScope(model: InstrumentModel): String? {
         val digest = currentNiuVehicleDigest() ?: return null
-        val name = (niuTempHotspotController?.profile() ?: niuPhoneHotspotProfile(model))?.name ?: return null
+        val name = niuPhoneHotspotDisplayProfile(model)?.name ?: return null
         return niuBleDeviceDigest("${model.name}|$digest|$name")
     }
 
@@ -4008,7 +4041,13 @@ class ProjectionService : Service() {
         canReconnect: Boolean = false,
         host: LocalCarLifeHost? = null,
     ): Boolean {
+        if (withInstrument && state.value.needsNiuModelSelection) return false
         val startModel = state.value.model
+        if (withInstrument && startModel.usesNiu && !usesNiuAppHotspot(startModel) &&
+            niuPhoneHotspotProfile(startModel) == null && canAutoProvisionNiuPhone(startModel, niuSettings(startModel))) {
+            mutableState.update { it.copy(connection = "请在 Wi-Fi 预设中选择系统热点网络") }
+            return false
+        }
         if (startModel.usesNiu) record("启动 CarLife · " + startModel.title + " · " + niuSettings(startModel).connectionMode.title)
         if (independentBusy()) {
             record("小牛独立源正在启动或运行，请先停止后再启动 CarLife")
@@ -4268,6 +4307,7 @@ class ProjectionService : Service() {
         gateNotice: String = "",
         skipBleGate: Boolean = false,
     ) {
+        if (state.value.needsNiuModelSelection) return
         if (independentBusy()) {
             record("小牛独立源正在启动或运行，已阻止旧投屏/测试图启动")
             mutableState.update { it.copy(output = "小牛独立源正在启动或运行，请先停止后再启动投屏或测试图") }

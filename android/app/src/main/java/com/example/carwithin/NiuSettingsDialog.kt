@@ -79,7 +79,7 @@ internal fun NiuNetworkSettingsPage(
     onSaved: () -> Unit,
 ) {
     val model = state.model
-    val fxPhone = niuPhoneHotspotCompatibilityModel(model)
+    var appHotspot by remember(model) { mutableStateOf(service.usesNiuAppHotspot(model)) }
     val initial = remember(model) { service.niuSettings(model) }
     var draft by remember(model) { mutableStateOf(initial) }
     var ipText by remember(model) { mutableStateOf(initial.ipOverride) }
@@ -90,14 +90,8 @@ internal fun NiuNetworkSettingsPage(
     val independent by service.niuIndependentState.collectAsState()
     var tempHotspotIssue by remember(model) { mutableStateOf("") }
     var error by remember(model) { mutableStateOf<String?>(null) }
-    val initialPhoneProfile = remember(model) { service.niuPhoneHotspotProfile(model) }
-    var phoneName by remember(model) { mutableStateOf(initialPhoneProfile?.name.orEmpty()) }
-    var phonePassword by remember(model) { mutableStateOf(initialPhoneProfile?.password.orEmpty()) }
-    var showPhonePassword by remember(model) { mutableStateOf(false) }
-    var phoneStatus by remember(model) {
-        mutableStateOf(if (service.niuPhoneHotspotTemporary(model)) NIU_PHONE_HOTSPOT_TEMPORARY_NOTICE else "")
-    }
-    var tempAutoRequested by remember(model, draft.connectionMode) { mutableStateOf(false) }
+
+    var tempAutoRequested by remember(model, draft.connectionMode, appHotspot) { mutableStateOf(false) }
     var expandedNetworkMode by remember(model) { mutableStateOf<NiuConnectionMode?>(draft.connectionMode) }
     var networkEditorMode by remember(model) { mutableStateOf<NiuConnectionMode?>(null) }
     var sharedNetworkVersion by remember(model) { mutableStateOf(0) }
@@ -154,37 +148,15 @@ internal fun NiuNetworkSettingsPage(
             else -> tempHotspotIssue = check.message
         }
     }
-    fun savePhoneDraft(nextName: String, nextPassword: String) {
-        if (nextName.trim().isEmpty() && nextPassword.isEmpty()) {
-            phoneStatus = when (service.saveNiuPhoneHotspot(model, null)) {
-                NiuPhoneHotspotSaveResult.FAILED -> "无法清除已保存的热点信息，请重试。"
-                else -> ""
-            }
-            return
-        }
-        val profile = niuPhoneHotspotProfile(nextName, nextPassword)
-        if (profile == null) {
-            val cleared = service.saveNiuPhoneHotspot(model, null) != NiuPhoneHotspotSaveResult.FAILED
-            phoneStatus = if (cleared) "名称需 1–32 字节，WPA2 密码需 8–63 个可打印 ASCII 字符；未保存。"
-            else "无法清除已保存的热点信息，请重试。"
-            return
-        }
-        phoneStatus = when (service.saveNiuPhoneHotspot(model, profile)) {
-            NiuPhoneHotspotSaveResult.SAVED -> ""
-            NiuPhoneHotspotSaveResult.MEMORY_ONLY -> NIU_PHONE_HOTSPOT_TEMPORARY_NOTICE
-            NiuPhoneHotspotSaveResult.INVALID -> "名称或密码不符合要求；未保存。"
-            else -> "无法保存热点信息，密码未写入本机存储。"
-        }
-    }
-    val tempProfile = (tempHotspot as? NiuTempHotspotStatus.Ready)?.let { service.niuTempHotspotProfile() }
+    val tempProfile = if (appHotspot && tempHotspot is NiuTempHotspotStatus.Ready) service.niuTempHotspotProfile() else null
     val locked = state.carLifeRunning || state.outputRunning || state.connecting ||
         independent.running || independent.pending
     val dashboardJoinId = niuJoinKey(model, NiuConnectionMode.DASHBOARD_WIFI)
     val dashboardPresetName = remember(model, sharedNetworkVersion, state.niuPresetRevision) {
         dashboardJoinId?.let { runCatching { service.niuJoinStore.read(it) }.getOrNull()?.name }
     }
-    val phoneDisplayName = remember(model, sharedNetworkVersion, tempProfile?.name, tempHotspot) {
-        tempProfile?.name ?: service.niuPhoneHotspotProfile(model)?.name
+    val phoneDisplayName = remember(model, sharedNetworkVersion, appHotspot, tempProfile?.name) {
+        if (appHotspot) tempProfile?.name else service.niuPhoneHotspotProfile(model)?.name
     }
     networkEditorMode?.let { editorMode ->
         NiuSharedNetworkEditorDialog(
@@ -196,7 +168,7 @@ internal fun NiuNetworkSettingsPage(
             onUsed = {
                 sharedNetworkVersion++
                 networkEditorMode = null
-                if (editorMode == NiuConnectionMode.PHONE_HOTSPOT) phoneName = service.niuPhoneHotspotProfile(model)?.name.orEmpty()
+                if (editorMode == NiuConnectionMode.PHONE_HOTSPOT) appHotspot = service.usesNiuAppHotspot(model)
             },
         )
     }
@@ -204,8 +176,7 @@ internal fun NiuNetworkSettingsPage(
         ipText != initial.ipOverride ||
         hotspotText != initial.hotspotIpOverride ||
         configuredText != initial.configuredIpOverride ||
-        phoneName != initialPhoneProfile?.name.orEmpty() ||
-        phonePassword != initialPhoneProfile?.password.orEmpty() ||
+
         currentEditId != null
     fun triggerGlobalAutoMatch() {
         if (!currentGlobalAuto) return
@@ -263,21 +234,8 @@ internal fun NiuNetworkSettingsPage(
     DisposableEffect(service) {
         onDispose { service.setNiuPresetEditing(false) }
     }
-    LaunchedEffect(model, draft.connectionMode, locked, tempProfile != null, tempProfile?.name) {
-        showPhonePassword = false
-    }
-    DisposableEffect(lifecycleView, model) {
-        val lifecycleOwner = lifecycleView.findViewTreeLifecycleOwner()
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
-                showPhonePassword = false
-            }
-        }
-        lifecycleOwner?.lifecycle?.addObserver(observer)
-        onDispose { lifecycleOwner?.lifecycle?.removeObserver(observer) }
-    }
-    LaunchedEffect(model, draft.connectionMode, tempHotspot, tempAutoRequested, locked) {
-        if (locked || draft.connectionMode != NiuConnectionMode.PHONE_HOTSPOT || tempAutoRequested) return@LaunchedEffect
+    LaunchedEffect(model, draft.connectionMode, appHotspot, tempHotspot, tempAutoRequested, locked) {
+        if (!appHotspot || locked || draft.connectionMode != NiuConnectionMode.PHONE_HOTSPOT || tempAutoRequested) return@LaunchedEffect
         tempAutoRequested = true
         when (tempHotspot) {
             is NiuTempHotspotStatus.Starting, is NiuTempHotspotStatus.Ready -> Unit
@@ -404,90 +362,58 @@ internal fun NiuNetworkSettingsPage(
                 },
             )
             if (expandedNetworkMode == mode) {
+                NiuSegmentedPillBar(
+                    labels = listOf("应用临时热点" to "临时热点", "系统热点" to "系统热点"),
+                    selectedIndex = if (appHotspot) 0 else 1,
+                    enabled = !locked,
+                ) { index ->
+                    appHotspot = index == 0
+                    service.selectNiuAppHotspot(model, appHotspot)
+                    tempHotspotIssue = ""
+                }
                 NiuSharedNetworkRow(
-                    value = phoneDisplayName ?: "未设置",
+                    value = phoneDisplayName ?: if (appHotspot) "等待创建" else "选择网络",
                     enabled = !locked,
                 ) { networkEditorMode = mode }
-                Text("开始投屏时通过已授权蓝牙自动配网",
-                    style = MaterialTheme.typography.bodySmall,
+                val hint = when {
+                    !appHotspot && service.niuPhoneHotspotTemporary(model) -> NIU_PHONE_HOTSPOT_TEMPORARY_NOTICE
+                    !appHotspot -> "请开启系统热点，或让手机与仪表加入同一外部热点。"
+                    tempHotspotIssue.isNotEmpty() -> tempHotspotIssue
+                    else -> when (val temp = tempHotspot) {
+                        is NiuTempHotspotStatus.Failed -> temp.message
+                        is NiuTempHotspotStatus.Ready -> "临时热点已就绪，名称和密码仅本次有效。"
+                        else -> "正在创建临时热点…"
+                    }
+                }
+                Text(hint, style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (fxPhone) Text(
-                    "小牛手机热点兼容配网：NX Pro 2025 / FX Pro 2025 / NXT Ultra 2025 / FXT Ultra 2025 默认手机热点。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                if (tempProfile != null) Text("当前为系统自动创建的临时热点（只读）；名称与密码只保留在内存，不写入共用清单、预设或日志。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary)
-                if (phoneStatus.isNotEmpty() && tempProfile == null) Text(phoneStatus,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (phoneStatus == NIU_PHONE_HOTSPOT_TEMPORARY_NOTICE) Color(0xFFB26A00)
-                    else MaterialTheme.colorScheme.error)
-                when (val temp = tempHotspot) {
-                    NiuTempHotspotStatus.Starting -> Text("正在自动请求系统创建临时热点…",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary)
-                    is NiuTempHotspotStatus.Ready -> Text(
-                        if (temp.adopted) "临时热点使用中（${temp.ssid}）。关闭车辆投屏、切换连接方式或服务结束时自动释放，也可立即关闭。"
-                        else "临时热点已创建（${temp.ssid}）。开始投屏时会自动配网，无需再次确认或进入系统设置。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                    is NiuTempHotspotStatus.Failed -> Text(temp.message,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error)
-                    NiuTempHotspotStatus.Idle -> Unit
-                }
-                if (tempHotspotIssue.isNotEmpty()) Text(tempHotspotIssue,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val temp = tempHotspot
-                    if (temp is NiuTempHotspotStatus.Failed || temp is NiuTempHotspotStatus.Idle) {
-                        TextButton(enabled = !locked, onClick = { startTempHotspot() }) {
-                            Text(if (temp is NiuTempHotspotStatus.Failed) "重试创建临时热点" else "创建临时热点")
-                        }
-                    }
-                    if (temp is NiuTempHotspotStatus.Starting || temp is NiuTempHotspotStatus.Ready) {
-                        TextButton(enabled = !locked, onClick = {
-                            service.closeNiuTempHotspot()
-                            tempHotspotIssue = "已关闭本应用创建的临时热点；不会关闭系统手动热点。"
-                        }) { Text(if (temp is NiuTempHotspotStatus.Ready) "关闭临时热点并手动填写" else "取消创建临时热点") }
-                    }
-                    if (temp is NiuTempHotspotStatus.Failed || tempHotspotIssue.isNotEmpty()) {
-                        TextButton(onClick = {
-                            runCatching {
-                                context.startActivity(
-                                    android.content.Intent("android.settings.TETHER_SETTINGS"),
-                                )
-                            }.onFailure {
-                                runCatching {
-                                    context.startActivity(
-                                        android.content.Intent(android.provider.Settings.ACTION_WIRELESS_SETTINGS),
-                                    )
-                                }
+                if (!appHotspot) {
+                    TextButton(enabled = !locked, onClick = {
+                        runCatching { context.startActivity(android.content.Intent("android.settings.TETHER_SETTINGS")) }
+                            .onFailure {
+                                runCatching { context.startActivity(android.content.Intent(android.provider.Settings.ACTION_WIRELESS_SETTINGS)) }
                             }
-                        }) { Text("系统个人热点设置（手动备用）") }
-                    }
+                    }) { Text("打开系统热点设置") }
+                } else if (tempHotspot is NiuTempHotspotStatus.Failed || tempHotspot is NiuTempHotspotStatus.Idle) {
+                    TextButton(enabled = !locked, onClick = { startTempHotspot() }) { Text("重新创建临时热点") }
                 }
-                OutlinedTextField(
-                    value = hotspotText,
-                    onValueChange = { value ->
-                        hotspotText = value.filter { it.isDigit() || it == '.' }.take(15)
-                        touched()
-                    },
-                    label = { Text("手机热点中的仪表 IPv4（可选）") },
-                    placeholder = { Text("例如 192.168.43.2") },
-                    singleLine = true,
-                    enabled = !locked,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedButton(
-                    onClick = { service.requestNiuVehicleAddressForUi() },
-                    enabled = !locked && !addressStatus.busy &&
-                        draft.connectionMode == initial.connectionMode &&
-                        hotspotText.trim().isEmpty(),
-                ) { Text(if (addressStatus.busy) "正在查找…" else "查找仪表 IP") }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    NiuNetworkField(
+                        value = hotspotText,
+                        onValueChange = { value ->
+                            hotspotText = value.filter { it.isDigit() || it == '.' }.take(15)
+                            touched()
+                        },
+                        label = "仪表 IPv4（可选）",
+                        enabled = !locked,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        onClick = { service.requestNiuVehicleAddressForUi() },
+                        enabled = !locked && !addressStatus.busy &&
+                            draft.connectionMode == initial.connectionMode && hotspotText.isBlank(),
+                    ) { Text(if (addressStatus.busy) "查找中…" else "查找 IP") }
+                }
                 if (draft.connectionMode != initial.connectionMode) {
                     Text("请先保存连接方式，再查找仪表 IP。",
                         style = MaterialTheme.typography.bodySmall,

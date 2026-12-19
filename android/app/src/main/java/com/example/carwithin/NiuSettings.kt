@@ -217,7 +217,7 @@ internal enum class NiuConnectionMode(val title: String, val summary: String) {
     ),
     PHONE_HOTSPOT(
         "手机热点",
-        "仪表加入手机个人热点；Android 自动创建临时热点（不可用时手动填写），开始投屏时通过已授权蓝牙自动配网。",
+        "选择热点来源，开始投屏时通过已授权蓝牙自动配网。",
     ),
     CONFIGURED_NETWORK(
         "已配置网络",

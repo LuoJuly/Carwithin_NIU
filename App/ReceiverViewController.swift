@@ -778,6 +778,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private func refreshNiuIdleStatus() {
         guard !running else { return }
         let settings = NiuVideoSettings.load()
+        if needsNiuModelSelection {
+            updateNiuStatus(CWL("车型未选择，请先选择与仪表匹配的车型预设。"))
+            return
+        }
         let link = NiuWifiLinkSettings.load()
         let manual = link.target(for: link.mode)
         let transient = manual.isEmpty ? transientNiuAddress(for: link.mode) : nil
@@ -882,10 +886,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         for model in NiuPhotoModel.allCases {
             let name = model.title + (model.needsVerification ? CWL(" · 待验证") : "")
             alert.addAction(UIAlertAction(title: name, style: .default) { [weak self] _ in
-                NiuPhotoModel.current = model
-                NiuProjectionRecommendation.selectedWiFiPreset = false
-                self?.reloadVisibleSettings()
-                self?.warnIfWifiOnly()
+                self?.confirmNiuPhotoModel(model) { [weak self] in
+                    NiuPhotoModel.current = model
+                    NiuProjectionRecommendation.selectedWiFiPreset = false
+                    self?.reloadVisibleSettings()
+                    self?.warnIfWifiOnly()
+                }
             })
         }
         alert.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
@@ -4105,8 +4111,23 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         return true
     }
 
+    private var needsNiuModelSelection: Bool {
+        outputMode == .niu && NiuPresetStore.needsFirstSelection() && NiuCustomPresetStore.activeRecord() == nil
+    }
+
+    private func openNiuModelSelectionIfNeeded() -> Bool {
+        guard modeControl.selectedSegmentIndex == 1, needsNiuModelSelection else { return false }
+        if let navigation = settingsNavigation {
+            navigation.pushViewController(niuModelPresetsPage(), animated: true)
+        } else if presentedViewController == nil {
+            revealSettings(niuModels: true)
+        }
+        return true
+    }
+
     @objc private func toggleReceiver() {
         if running || waitingForNetwork { stop(); return }
+        if openNiuModelSelectionIfNeeded() { return }
         if modeControl.selectedSegmentIndex == 1, outputMode == .niuBLE, warnIfWifiOnly() { return }
         if beginGlobalAutoMatchCurrentWiFiIfNeeded(onReady: { [weak self] in self?.toggleReceiver() }) { return }
         if modeControl.selectedSegmentIndex == 1,
@@ -4359,7 +4380,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 self.log("本机 CarPlay 启动计时：控制监听就绪，累计 \(elapsed) ms")
                 var live = config; live.port = port
                 self.controlBrowser.start()
-                self.sameDevice.start(configuration: live, identity: identity)
+                self.sameDevice.start(configuration: live, identity: identity, preferHotspotLoopback: localHotspot)
             }
             prepareExternalOutput(configuration: config)
             let requestNinebotNavigation: (() -> Void)? = retriesNinebotNavigation && ninebotVehicle?.garage.selected != nil
@@ -9705,7 +9726,7 @@ extension ReceiverViewController {
     }
 
     /// Shows settings and, when needed, takes the user to the relevant connection settings.
-    func revealSettings(wifi: Bool = false, output: Bool = false, vehicle: Bool = false) {
+    func revealSettings(wifi: Bool = false, output: Bool = false, vehicle: Bool = false, niuModels: Bool = false) {
         view.endEditing(true)
         if let navigation = settingsNavigation {
             if wifi, activeWiFiForm == nil {
@@ -9723,6 +9744,7 @@ extension ReceiverViewController {
         })
         navigation.presentationController?.delegate = self
         if wifi { navigation.pushViewController(wifiPage(), animated: false) }
+        if niuModels { navigation.pushViewController(niuModelPresetsPage(), animated: false) }
         if output { navigation.pushViewController(headUnitPage(), animated: false) }
         if vehicle, supportsNinebotVehicle { navigation.pushViewController(ninebotVehiclePage(), animated: false) }
         settingsNavigation = navigation
@@ -10060,6 +10082,7 @@ extension ReceiverViewController {
     private func vehiclePresetDetailTitle() -> String? {
         if let importedVehicle { return Self.vehiclePresetName(importedVehicle.displayName) }
         if outputMode == .niu {
+            if needsNiuModelSelection { return CWL("未选择") }
             if let activeCustom = NiuCustomPresetStore.activeRecord() { return activeCustom.payload.name }
             let settings = NiuVideoSettings.load()
             if let model = settings.model { return Self.vehiclePresetName(model.displayName) }
@@ -10849,6 +10872,22 @@ extension ReceiverViewController {
         return "\(payload.width)×\(payload.height) · \(fps) · \(rate) · \(mode)"
     }
 
+    private func confirmNiuModel(_ name: String, detail: String, apply: @escaping () -> Void) {
+        guard !running, !waitingForNetwork else { return }
+        let prompt = UIAlertController(title: CWL("确认车型"), message: "\(name)\n\(detail)\n\n" + CWL("请核对车型、年份和仪表尺寸，确认与车辆一致。"), preferredStyle: .alert)
+        prompt.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
+        prompt.addAction(UIAlertAction(title: CWL("确认使用"), style: .default) { [weak self] _ in
+            guard let self, !self.running, !self.waitingForNetwork else { return }
+            apply()
+        })
+        (settingsNavigation?.topViewController ?? self).present(prompt, animated: true)
+    }
+
+    private func confirmNiuPhotoModel(_ model: NiuPhotoModel, apply: @escaping () -> Void) {
+        let size = "\(NiuPhotoField.width.read(for: model))×\(NiuPhotoField.height.read(for: model))"
+        confirmNiuModel(model.title, detail: CWL("蓝牙") + " · JPEG " + size, apply: apply)
+    }
+
     private func niuPresetSections() -> [SettingsSection] {
         let customEditable = niuCustomPresetsEditable
         let customRecords = NiuCustomPresetStore.load()
@@ -10861,7 +10900,10 @@ extension ReceiverViewController {
         ]
         customRows.append(contentsOf: customRecords.map { record in
             var row = SettingsRow.action(record.payload.name, icon: ("niu_nxt_hyper", .label)) { [weak self] in
-                self?.selectNiuCustomPreset(id: record.id)
+                guard let self else { return }
+                self.confirmNiuModel(record.payload.name, detail: "Wi-Fi · " + self.niuCustomPresetSubtitle(record)) { [weak self] in
+                    self?.selectNiuCustomPreset(id: record.id)
+                }
             }
             row.subtitle = { [weak self] in self?.niuCustomPresetSubtitle(record) ?? "" }
             row.checked = {
@@ -10883,7 +10925,10 @@ extension ReceiverViewController {
         let wifiRows: [SettingsRow] = NiuPreset.niuModelCases.map { preset in
             var row = SettingsRow.action(preset.modelName ?? preset.title,
                                          icon: Self.niuModelIcon(preset)) { [weak self] in
-                self?.applyNiuPreset(preset, selectingOutput: true, modelSelection: true)
+                self?.confirmNiuModel(preset.modelName ?? preset.title,
+                                      detail: "Wi-Fi · " + Self.niuModelSubtitle(preset, current: nil)) { [weak self] in
+                    self?.applyNiuPreset(preset, selectingOutput: true, modelSelection: true)
+                }
             }
             row.subtitle = {
                 let settings = NiuVideoSettings.load()
@@ -10911,10 +10956,13 @@ extension ReceiverViewController {
             }
             var row = SettingsRow.action(model.title, icon: (icon, .label)) { [weak self] in
                 guard let self, !self.running, !self.waitingForNetwork else { return }
-                NiuPhotoModel.current = model
-                NiuProjectionRecommendation.selectedWiFiPreset = false
-                self.headUnitOutput.selectedSegmentIndex = HeadUnitOutput.niuBLE.menuIndex
-                self.headUnitOutputChanged()
+                self.confirmNiuPhotoModel(model) { [weak self] in
+                    guard let self else { return }
+                    NiuPhotoModel.current = model
+                    NiuProjectionRecommendation.selectedWiFiPreset = false
+                    self.headUnitOutput.selectedSegmentIndex = HeadUnitOutput.niuBLE.menuIndex
+                    self.headUnitOutputChanged()
+                }
             }
             row.subtitle = {
                 let width = NiuPhotoField.width.read(for: model)
@@ -11486,6 +11534,7 @@ extension ReceiverViewController {
         if let activeCustom = NiuCustomPresetStore.activeRecord() {
             return "\(activeCustom.payload.name) · \(settings.resolution.title)"
         }
+        if NiuPresetStore.needsFirstSelection() { return CWL("未选择") }
         if let model = settings.model {
             return "\(model.displayName) · \(settings.resolution.title)"
         }
@@ -12798,6 +12847,12 @@ extension ReceiverViewController {
         }
         if !running {
             startButton.isEnabled = !waitingForNetwork
+            if needsNiuModelSelection {
+                startButton.setTitle(CWL("选择车型预设"), for: .normal)
+                startButton.configuration?.image = UIImage(systemName: "list.bullet")
+                statusLabel.text = CWL("车型未选择")
+                return
+            }
             if mode.isIndependent {
                 startButton.isEnabled = !waitingForNetwork
                 startButton.setTitle(CWL(mode.startButtonTitle), for: .normal)
@@ -12947,6 +13002,7 @@ extension ReceiverViewController {
     private func startIndependentProjection(mode: NiuProjectionSourceMode,
                                             allowGlobalAutoMatch: Bool = true) {
         guard !running, !waitingForNetwork, mode.isIndependent else { return }
+        if openNiuModelSelectionIfNeeded() { return }
         let output = outputMode
         guard output == .niu || output == .niuBLE, modeControl.selectedSegmentIndex == 1 else { return }
         if output == .niuBLE, warnIfWifiOnly() { return }
