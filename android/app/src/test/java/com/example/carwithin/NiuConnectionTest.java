@@ -110,6 +110,8 @@ public class NiuConnectionTest {
                 assertEquals(1, checks.get());
                 assertTrue(logs.toString(), logs.stream().anyMatch(line ->
                         line.contains("06/07 11B") && line.contains("序号异常 1")));
+                session.cancel();
+                session.cancel();
             }
         }, (socket, in, out) -> {
             socket.setSoTimeout(5000);
@@ -125,7 +127,8 @@ public class NiuConnectionTest {
             assertFrame(in, NiuProtocol.START);
             out.write(reply(6, 7, 0, new byte[]{0}, true));
             assertFrame(in, NiuProtocol.START);
-            assertEquals(-1, in.read());
+            assertFrame(in, NiuProtocol.STOP);
+            assertEquals("explicit stop after recovery is sent only once", -1, in.read());
         });
     }
 
@@ -159,7 +162,8 @@ public class NiuConnectionTest {
                 for (int i = 1; i < packets.size(); i++) assertFrame(in, packets.get(i));
             }
             if (options.dashboardAP()) {
-                assertEquals("dashboard AP should close without 05/08", -1, in.read());
+                assertFrame(in, NiuProtocol.STOP);
+                assertEquals("dashboard AP should send exactly one 05/08 on user stop", -1, in.read());
             } else {
                 assertFrame(in, NiuProtocol.STOP);
                 out.write(reply(6, 8, 0, new byte[]{0}, true));
@@ -167,6 +171,7 @@ public class NiuConnectionTest {
         }, (route, port) -> {
             try (NiuConnection connection = new NiuConnection(route, NiuProtocol.FORMAT_TIMESTAMP_COUNTDOWN, options, port, 5000)) {
                 assertTrue(connection.startWithFirstFrame(Avc.join(config, idr)));
+                if (options.dashboardAP()) connection.cancel();
             }
         });
     }

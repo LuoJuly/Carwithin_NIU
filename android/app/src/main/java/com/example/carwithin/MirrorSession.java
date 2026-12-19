@@ -792,7 +792,11 @@ public final class MirrorSession {
                 thinker.close();
                 thinkerRide = null;
             }
-            if(niuLink!=null){niuLink.close();niu=null;}
+            if (niuLink != null) {
+                if (stopped && niuOptions != null && niuOptions.dashboardAP()) niuLink.cancel();
+                niuLink.close();
+                niu = null;
+            }
             if(pxc!=null){pxc.finishMedia();pxc.close();tailing=null;}
             if(control!=null) {try {byte[] b=NinebotProtocol.bye();control.send(new DatagramPacket(b,b.length));}catch(Exception ignored){} control.close();control=null;}
             if(video!=null){video.close();video=null;}

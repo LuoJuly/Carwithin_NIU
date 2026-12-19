@@ -1502,6 +1502,10 @@ final class NiuConnection implements AutoCloseable {
 
     /** Immediate stop path: never blocks the caller while a STOP frame is attempted. */
     void cancel() {
+        // A requested dashboard stop owns the original socket before publishing
+        // cancellation. The worker's finally/close must not win the race and drop STOP.
+        boolean dashboardStop = doubleStart && !phoneHotspot;
+        if (dashboardStop && (closed || !closing.compareAndSet(false, true))) return;
         // Publish cancellation first so no new video frame can start, then let a helper
         // wait (bounded) for the frame already inside writeLock to finish.
         cancelled = true;
@@ -1513,8 +1517,11 @@ final class NiuConnection implements AutoCloseable {
                 connectingSocket = null;
             }
         }
-        if (closed || closing.get()) return;
-        Thread end = new Thread(this::stopAndClose, "NIU dashboard stop");
+        if (closed || (!dashboardStop && closing.get())) return;
+        Thread end = new Thread(() -> {
+            if (dashboardStop) finishStop(true);
+            else stopAndClose();
+        }, "NIU dashboard stop");
         end.setDaemon(true);
         end.start();
     }
@@ -1530,8 +1537,13 @@ final class NiuConnection implements AutoCloseable {
         watchdog.stop();
         ack.countDown();
         if (!closing.compareAndSet(false, true)) return;
-        if (doubleStart && !phoneHotspot) {
-            // Keep the dashboard AP available for a subsequent session.
+        finishStop(false);
+    }
+
+    private void finishStop(boolean requested) {
+        // Automatic recovery and failed starts only release the old dashboard
+        // connection. Never issue STOP on a replacement socket or after refusal.
+        if (doubleStart && !phoneHotspot && (!requested || failure != null || startRejected)) {
             closeSocket();
             return;
         }

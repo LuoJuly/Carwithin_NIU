@@ -543,7 +543,10 @@ internal class NiuIndependentSession(
             runCatching { delayQueue?.clear() }
             running.set(false)
             connection = null
-            runCatching { localConnection?.cancel() }
+            // A failed encoder/network session is cleanup, not an explicit dashboard stop.
+            if (stopping.get() || !settings.dashboardCompatibility) {
+                runCatching { localConnection?.cancel() }
+            }
             runCatching { localConnection?.close() }
             codec?.let { encoder ->
                 runCatching { encoder.stop() }
