@@ -10,12 +10,12 @@ CarWithin 可以在 iPhone 上运行 CarPlay，在 Android 手机上接收本机
 
 ## 投屏效果
 
-CarPlay 和安卓整屏投屏为实车照片。CarLife 来自安卓手机上的本机预览截图。地图和骑行仪表使用虚构路线和示例数据。
+CarPlay 和 CarLife 分别截自 iPhone 和安卓手机的本机预览。安卓整屏投屏为实车照片。地图和骑行仪表使用虚构路线和示例数据。
 
 <table>
   <tr>
-    <td width="50%"><strong>CarPlay · NX Pro 实拍</strong><br><img src="docs/images/projection/nx-pro-carplay.jpg" width="460" alt="CarPlay · NX Pro 实拍"></td>
-    <td width="50%"><strong>CarLife · 安卓本机预览</strong><br><img src="docs/images/projection/carlife-home.png" width="460" alt="CarLife · 安卓本机预览"></td>
+    <td width="50%"><strong>CarPlay · iOS 预览</strong><br><img src="docs/images/projection/carplay-home.png" width="460" alt="CarPlay · iOS 预览"></td>
+    <td width="50%"><strong>CarLife · 安卓预览</strong><br><img src="docs/images/projection/carlife-home.png" width="460" alt="CarLife · 安卓预览"></td>
   </tr>
   <tr>
     <td width="50%"><strong>Apple 地图 · 日间选路</strong><br><img src="docs/images/projection/apple-day.svg" width="460" alt="Apple 地图 · 日间选路"></td>

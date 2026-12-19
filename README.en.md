@@ -8,11 +8,11 @@ CarWithin runs CarPlay on an iPhone and receives local CarLife on Android. Use n
 
 ## Projection previews
 
-The CarPlay and Android screen mirroring photos show real dashboards. The CarLife image shows the local preview on Android. Map and dashboard illustrations use fictional routes and sample data.
+CarPlay and CarLife show local previews on iOS and Android. The Android screen mirroring photo shows a real dashboard. Map and dashboard illustrations use fictional routes and sample data.
 
 <table>
   <tr>
-    <td width="50%"><strong>CarPlay · NX Pro</strong><br><img src="docs/images/projection/nx-pro-carplay.jpg" width="460" alt="CarPlay · NX Pro"></td>
+    <td width="50%"><strong>CarPlay · iOS preview</strong><br><img src="docs/images/projection/carplay-home.png" width="460" alt="CarPlay · iOS preview"></td>
     <td width="50%"><strong>CarLife · Android preview</strong><br><img src="docs/images/projection/carlife-home.png" width="460" alt="CarLife · Android preview"></td>
   </tr>
   <tr>
