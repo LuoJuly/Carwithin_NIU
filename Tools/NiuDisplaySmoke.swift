@@ -134,10 +134,35 @@ struct NiuDisplaySmoke {
         NiuModelStore.save(.nxPro2025, defaults: defaults)
         precondition(NiuDashboardAP.selected(defaults: defaults))
 
+        var recovery = NiuDashboardAP.Recovery()
+        precondition(recovery.observe(.open, hasServer: false) == .poll)
+        precondition(recovery.observe(.stop, hasServer: false) == .unavailable)
+        precondition(recovery.observe(.open, hasServer: false) == .poll)
+        precondition(recovery.observe(.open, hasServer: true) == .poll)
+        precondition(recovery.observe(.open, hasServer: false) == .poll)
+        precondition(recovery.observe(.wait, hasServer: false) == .poll)
+        precondition(recovery.observe(.open, hasServer: false) == .poll)
+        precondition(recovery.observe(.open, hasServer: false) == .reopen)
+        precondition(recovery.observe(.open, hasServer: false) == .poll)
+        precondition(recovery.observe(.open, hasServer: false) == .poll)
+        precondition(recovery.observe(.resume, hasServer: false) == .unavailable)
+        precondition(recovery.observe(.resume, hasServer: true) == .ready)
         let transport = NiuTransportSettings()
-        precondition(transport.adapted(for: .instrumentWiFi, model: .nxPro2025, dashboardAP: true).strictStart)
+        precondition(!transport.adapted(for: .instrumentWiFi, model: .nxPro2025).periodicHeartbeat)
         precondition(!transport.adapted(for: .instrumentWiFi, model: .nxPro2025).strictStart)
         for model in NiuModelIdentity.allCases {
+            let ap = transport.adapted(for: .instrumentWiFi, model: model, dashboardAP: true)
+            precondition(ap.strictStart && ap.periodicHeartbeat && !ap.idleHeartbeatCompat && ap.heartbeatInterval == .second3)
+            var heartbeat = NiuHeartbeatState(isEnabled: ap.periodicHeartbeat, interval: ap.heartbeatInterval.seconds,
+                                              idleHeartbeatCompat: ap.idleHeartbeatCompat)
+            heartbeat.restart(at: 0)
+            for tick in 1...360 {
+                let now = Double(tick) / 60
+                heartbeat.recordSuccessfulWrite(at: now)
+                precondition(heartbeat.takeBeatIfDue(at: now) == (tick % 180 == 0))
+            }
+            heartbeat.restart(at: 7)
+            precondition(!heartbeat.takeBeatIfDue(at: 9) && heartbeat.takeBeatIfDue(at: 10))
             let plan = NiuKeyframeSendPolicy.plan(model: model, format: .timestampCountdown,
                                                   mergeEnabled: true, dashboardAP: true)
             precondition(plan.separateParameterSets && !plan.mergesParameterSets && !plan.deduplicateParameterSets)

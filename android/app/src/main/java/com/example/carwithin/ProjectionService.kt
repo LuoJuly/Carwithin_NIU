@@ -768,6 +768,7 @@ class ProjectionService : Service() {
     private var inspection = 0
     private var source: CarLifeSession? = null
     private var output: InstrumentOutput? = null
+    @Volatile private var hotspotDecoderRecovery: NiuDecoderRecovery? = null
     private data class PendingIndependent(val ticket: NiuPendingTicket, val consent: Intent?)
 
     private var niuIndependent: NiuIndependentSession? = null
@@ -4599,6 +4600,8 @@ class ProjectionService : Service() {
         output = session
         syncBackgroundLocationKeepAlive()
         activeNiuLaunchIdentity = niuLaunchIdentity
+        hotspotDecoderRecovery = if (!testPattern && niu?.connectionMode == NiuConnectionMode.PHONE_HOTSPOT)
+            NiuDecoderRecovery() else null
         if (wheelIntegration != null) {
             niuWheelIntegration = wheelIntegration
             NiuAuthorizedIntegration.attachWheelSink(wheelIntegration)
@@ -4688,6 +4691,7 @@ class ProjectionService : Service() {
         output = null
         syncBackgroundLocationKeepAlive()
         activeNiuLaunchIdentity = null
+        hotspotDecoderRecovery = null
         if (state.value.model.isInstrument) {
             wantedCanvas = null
             resizeTask?.let { main.removeCallbacks(it) }
@@ -5192,6 +5196,50 @@ class ProjectionService : Service() {
             } else finishSource(this, reason)
         }
         override fun onDecoderReady(width: Int, height: Int) = Unit
+        override fun onDecoderInputTimeout(message: String) {
+            val recovery = hotspotDecoderRecovery ?: return onDecoderError(message)
+            val failed = instrumentDecoder ?: return
+            dispatch {
+                if (hotspotDecoderRecovery !== recovery || output == null) return@dispatch
+                val replacement = synchronized(this) {
+                    if (closed || !instrumentRequested || instrumentDecoder !== failed) return@dispatch
+                    if (recovery.tryRestart(SystemClock.elapsedRealtime())) {
+                        // The timed-out codec was released by feed(). Prime the new one
+                        // from the cached SPS/PPS and the next complete IDR.
+                        instrumentDecoder = null
+                        refreshDecoder()
+                        instrumentDecoder
+                    } else null
+                }
+                if (replacement == null) {
+                    record("小牛手机热点：解码器短时间内连续超时，停止仪表输出")
+                    stopOutput("仪表转码失败 · $message")
+                    return@dispatch
+                }
+                record("小牛手机热点：$message，保留连接，重建解码器并请求关键帧")
+                checkDecoderRecovery(recovery, replacement, retry = true)
+            }
+        }
+
+        private fun checkDecoderRecovery(recovery: NiuDecoderRecovery, decoder: H264Decoder, retry: Boolean) {
+            main.postDelayed({
+                if (source !== this || hotspotDecoderRecovery !== recovery || output == null) return@postDelayed
+                val waiting = synchronized(this) {
+                    if (closed || !instrumentRequested || instrumentDecoder !== decoder) return@postDelayed
+                    instrumentWaitingForKey
+                }
+                if (!waiting) {
+                    record("小牛手机热点：新解码器已收到关键帧")
+                } else if (retry) {
+                    receiver.execute { requestFrame() }
+                    checkDecoderRecovery(recovery, decoder, retry = false)
+                } else {
+                    record("小牛手机热点：重建解码器后未收到完整关键帧，停止仪表输出")
+                    stopOutput("仪表转码失败 · 等待关键帧超时")
+                }
+            }, 3000L)
+        }
+
         override fun onDecoderError(message: String) {
             val failed = instrumentDecoder
             dispatch {

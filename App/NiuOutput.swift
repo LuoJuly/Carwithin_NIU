@@ -285,7 +285,22 @@ final class NiuPhoneAddressRecheck: @unchecked Sendable {
     func result() -> String? { lock.withLock { address } }
 }
 
+/// One request from the serial video worker to the main-thread BLE owner.
+/// Timeout, user stop and asynchronous join callbacks race to finish only once.
+final class NiuDashboardRecoveryRequest: @unchecked Sendable {
+    enum Outcome { case retry(String), stop }
+    let previousTarget: String
+    private let lock = NSLock()
+    private var outcome: Outcome?
+    init(previousTarget: String) { self.previousTarget = previousTarget }
+    var result: Outcome? { lock.withLock { outcome } }
+    func finish(_ value: Outcome) {
+        lock.withLock { if outcome == nil { outcome = value } }
+    }
+}
+
 enum NiuOutputDiagnosticKind: String, Sendable {
+    case dashboardRecovery
     case sessionStarted
     case phoneAddressRecheck
     case tcpConnected
@@ -496,13 +511,16 @@ final class NiuOutput: @unchecked Sendable {
 
         private func emitDiagnostic(_ kind: NiuOutputDiagnosticKind,
                                     recheck: NiuPhoneAddressRecheck? = nil,
-                                    dashboardFailure: String? = nil) {
+                                    dashboardFailure: String? = nil,
+                                    recovery: NiuDashboardRecoveryRequest? = nil) {
             let session = diagnosticSessionID
             let phoneTarget = linkMode == .phoneHotspot ? targetAddress : ""
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.active else { return }
                 var info: [String: Any] = [NiuOutput.diagnosticKindKey: kind.rawValue,
                                            NiuOutput.diagnosticSessionKey: session, "phoneTarget": phoneTarget]
+                info["dashboardAP"] = self.dashboardAP
+                info["dashboardRecovery"] = recovery
                 info["recheck"] = recheck
                 info["dashboardFailure"] = dashboardFailure
                 if self.linkMode == .phoneHotspot && (kind == .firstFrameFailed || kind == .stoppedWithoutRecovery) {
@@ -681,7 +699,12 @@ final class NiuOutput: @unchecked Sendable {
                 var lastProblem: String?
                 var phoneConnectDeadline = phoneStartup?.discoveryDeadline
                 if phoneConnectDeadline != nil { phonePeers.attempts = 4 }
+                var dashboardFailures = 0
                 while active {
+                    if dashboardFailures > 0 {
+                        waitRetryDelay(1.5)
+                        guard active, recoverDashboard(attempt: dashboardFailures) else { return }
+                    }
                     // 每次重试都按保存的连接方式取当前地址：热点接口、仪表 Wi-Fi 或已配置网络，
                     // 蜂窝 / VPN / 回环地址永远不会被选中。
                     let local: String
@@ -691,6 +714,7 @@ final class NiuOutput: @unchecked Sendable {
                     case .failure(let message):
                         report(message)
                         if lastProblem != message { onLog("小牛投屏：\(message)"); lastProblem = message }
+                        if dashboardAP && framesSent > 0 { dashboardFailures += 1; continue }
                         if linkMode == .instrumentWiFi { waitRetryDelay(1.5); continue }
                         guard let delay = nextRetryDelay(&retry) else {
                             let reason = "小牛仪表重连 5 次未恢复，未确认仪表出画，请检查网络并手动重新启动投屏。"
@@ -707,6 +731,7 @@ final class NiuOutput: @unchecked Sendable {
                         let message = mismatchMessage(local: local)
                         report(message)
                         if lastProblem != message { onLog("小牛投屏：\(message)；仪表 \(targetAddress):\(NiuProtocol.port)"); lastProblem = message }
+                        if dashboardAP && framesSent > 0 { dashboardFailures += 1; continue }
                         waitRetryDelay(2)
                         continue
                     }
@@ -809,6 +834,14 @@ final class NiuOutput: @unchecked Sendable {
                                 }
                             default: break
                             }
+                        }
+                        if dashboardAP, active, !isRefreshing, refused == nil, framesSent > 0 {
+                            // A broken video link is not a user stop. 05/08 can shut down the AP.
+                            detachForFinish(graceful: false)?.link.close()
+                            emitRuntimeStatus()
+                            dashboardFailures = framesSent > previousFrames ? 1 : dashboardFailures + 1
+                            onLog("兼容 Wi-Fi：视频连接中断，" + error.localizedDescription)
+                            continue
                         }
                         if linkMode == .phoneHotspot, navigationRequested, active, !isRefreshing,
                            refused == nil, framesSent == previousFrames,
@@ -1146,6 +1179,31 @@ final class NiuOutput: @unchecked Sendable {
             }
         }
 
+        // Runs only on the output worker. The receiver and its local CarPlay
+        // session continue to run while the main actor checks BLE and Wi-Fi.
+        private func recoverDashboard(attempt: Int) -> Bool {
+            if attempt <= 5 {
+                let request = NiuDashboardRecoveryRequest(previousTarget: targetAddress)
+                report("正在复查仪表热点并恢复投屏…")
+                onLog("兼容 Wi-Fi：保留本机会话，复查仪表连接（\(attempt)/5）")
+                emitDiagnostic(.dashboardRecovery, recovery: request)
+                let deadline = ProcessInfo.processInfo.systemUptime + 75
+                while active && request.result == nil && ProcessInfo.processInfo.systemUptime < deadline {
+                    Thread.sleep(forTimeInterval: 0.1)
+                }
+                request.finish(.stop)
+                guard active else { return false }
+                if case .retry(let server)? = request.result {
+                    targetAddress = server
+                    return true
+                }
+            }
+            report("未能恢复仪表连接，请检查仪表 Wi-Fi 和蓝牙预设后重新投屏。")
+            onLog("兼容 Wi-Fi：自动恢复已停止，保留本机会话")
+            emitDiagnostic(.stoppedWithoutRecovery)
+            return false
+        }
+
         private func install(_ socket: TailingSocket) -> NiuOutboundLink {
             let now = ProcessInfo.processInfo.systemUptime
             let installed = lock.withLock { () -> NiuOutboundLink in
@@ -1407,6 +1465,9 @@ final class NiuOutput: @unchecked Sendable {
                 }
             }
             if handledByPendingStop { return }
+            if dashboardAP && validResponseRecorded && kind.isHeartbeat {
+                onLog("兼容 Wi-Fi：收到仪表心跳 06/09")
+            }
             if let logLine { onLog(logLine) }
             if validResponseRecorded { emitRuntimeStatus() }
         }
@@ -1507,7 +1568,9 @@ final class NiuOutput: @unchecked Sendable {
             if sendBeat {
                 try link.writeControl(NiuProtocol.handshake, timeout: 2)
                 recordSuccessfulWrite(generation: generation, at: ProcessInfo.processInfo.systemUptime, videoFrame: false)
-                if logFirstRuntimeBeat {
+                if dashboardAP {
+                    onLog("兼容 Wi-Fi：周期心跳 05/09 已写入（3 秒）")
+                } else if logFirstRuntimeBeat {
                     onLog("小牛投屏：已发送周期心跳 05/09")
                 }
             }

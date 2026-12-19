@@ -469,6 +469,33 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
     private var dashboardPreflightID: UUID?
     private var dashboardRun: NiuAutoProvisionContext?
+    @MainActor private final class DashboardRuntime {
+        let session: UUID
+        let scope: String
+        let ssid: String?
+        let peer: String?
+        let owner: NiuBluetoothViewController?
+        let adapter: NiuHotspotAdapter?
+        var recovery = NiuDashboardAP.Recovery()
+        var pending: NiuDashboardRecoveryRequest?
+        var monitor: Task<Void, Never>?
+        var check: Task<Void, Never>?
+
+        init(session: UUID, scope: String, ssid: String?, peer: String?, owner: NiuBluetoothViewController?) {
+            self.session = session
+            self.scope = scope
+            self.ssid = ssid
+            self.peer = peer
+            self.owner = owner
+            self.adapter = peer.flatMap { owner?.dashboardAdapter(for: $0) }
+        }
+
+        var authorizedAdapter: NiuHotspotAdapter? {
+            guard let peer, let adapter, owner?.dashboardAdapter(for: peer) === adapter else { return nil }
+            return adapter
+        }
+    }
+    private var dashboardRuntime: DashboardRuntime?
     private var dashboardRestart: (scope: String, peer: String, until: TimeInterval)?
     private var dashboardHoldID: UUID?
     private var activeNiuAutoProvisioning: NiuAutoProvisionContext?
@@ -4914,10 +4941,19 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                   self.activeNiuAutoProvisioning == nil, self.niuSetup == nil, self.pendingNiuProvisioning == nil,
                   self.niuStartSelectionMatches(context) else { return }
             let local = ReceiverConfiguration.wifiIPv4Address()
+            // A saved Wi-Fi association can outlive the vehicle grant. In
+            // that case reacquire the selected peer and read status first.
+            var launch = context
+            if let ssid = snapshot.ssid, currentSSID?.utf8.elementsEqual(ssid.utf8) == true,
+               let peer = snapshot.digest, snapshot.vehicle != nil, snapshot.password != nil,
+               self.networkBluetooth?.dashboardAdapter(for: peer) == nil,
+               NiuBluetoothViewController.dashboardOwner(for: peer) == nil {
+                launch.recheckDashboard = true
+            }
             let plan = NiuDashboardAP.startPlan(boundSSID: snapshot.ssid, currentSSID: currentSSID,
                 localReady: local.map { NiuIPv4.isValid($0) && ReceiverConfiguration.isBindable($0) } ?? false,
                 availability: snapshot.availability,
-                recheck: context.recheckDashboard && snapshot.password != nil &&
+                recheck: launch.recheckDashboard && snapshot.password != nil &&
                     snapshot.vehicle != nil && snapshot.digest != nil)
             if plan == .connected {
                 self.dashboardRun = context
@@ -4941,7 +4977,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             let action = NiuProvisioningConfirmedAction(profile: nil, autoJoinPreset: joinSSID != nil,
                 joinSSID: joinSSID, startAfterProvisioning: joinSSID != nil,
                 targetName: name, targetDigest: digest, targetIsAutomatic: source == .boundCurrentVehicle)
-            self.startNiuAutoProvisioning(action: action, mode: .instrumentWiFi, context: context)
+            self.startNiuAutoProvisioning(action: action, mode: .instrumentWiFi, context: launch)
         }
         if snapshot.ssid == nil || ReceiverConfiguration.wifiIPv4Address() == nil {
             resolve(nil)
@@ -5586,6 +5622,164 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
     }
 
+    private func beginDashboardRuntime(_ id: UUID) {
+        let peer = NiuBLEPreset.selected?.digest
+        let owner = peer.flatMap { peer in
+            networkBluetooth?.dashboardAdapter(for: peer) != nil
+                ? networkBluetooth : NiuBluetoothViewController.dashboardOwner(for: peer)
+        }
+        let runtime = DashboardRuntime(session: id, scope: niuWLANModelKey,
+                                       ssid: niuScopedJoinName(for: .instrumentWiFi), peer: peer, owner: owner)
+        dashboardRuntime = runtime
+        owner?.retainingDashboardSession = { [weak self, weak runtime] in
+            guard let self, let runtime else { return false }
+            return self.dashboardRuntime === runtime && self.running && self.niuOutputSessionID == id
+        }
+        log("兼容 Wi-Fi：周期心跳 3 秒，" + (owner == nil ? "无可用的已授权蓝牙，仅保留 TCP 重试" : "保留已授权仪表蓝牙"))
+    }
+
+    private func endDashboardRuntime() {
+        guard let runtime = dashboardRuntime else { return }
+        dashboardRuntime = nil
+        runtime.owner?.retainingDashboardSession = nil
+        runtime.monitor?.cancel()
+        runtime.check?.cancel()
+        if let pending = runtime.pending {
+            pending.finish(.stop)
+            cancelNiuDashboardAutoJoin()
+        }
+    }
+
+    private func dashboardCurrent(_ runtime: DashboardRuntime) -> Bool {
+        dashboardRuntime === runtime && running && outputMode == .niu && niuOutputSessionID == runtime.session &&
+            NiuDashboardAP.selected() && niuWLANModelKey == runtime.scope &&
+            NiuBLEPreset.selected?.digest == runtime.peer && niuScopedJoinName(for: .instrumentWiFi) == runtime.ssid
+    }
+
+    private func monitorDashboard(_ runtime: DashboardRuntime) {
+        runtime.monitor?.cancel()
+        runtime.monitor = Task { @MainActor [weak self, weak runtime] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 16_000_000_000)
+                guard !Task.isCancelled, let self, let runtime, self.dashboardRuntime === runtime else { return }
+                guard runtime.pending == nil, UIApplication.shared.isProtectedDataAvailable,
+                      self.dashboardCurrent(runtime) else { continue }
+                guard let adapter = runtime.authorizedAdapter else {
+                    self.log("兼容 Wi-Fi：未检测到本车已授权蓝牙，保持视频发送")
+                    continue
+                }
+                // Sample only. A missed or stale BLE reply never interrupts a healthy video stream.
+                adapter.readDashboardForRestart(generation: adapter.projectionSessionGeneration) { [weak self, weak runtime] action in
+                    guard let self, let runtime, self.dashboardRuntime === runtime, runtime.pending == nil else { return }
+                    self.logDashboardStatus(action, adapter: adapter)
+                }
+            }
+        }
+    }
+
+    private func logDashboardStatus(_ action: NiuDashboardAP.RestartAction, adapter: NiuHotspotAdapter) {
+        let state: String
+        switch action {
+        case .open: state = "TCP=0"
+        case .wait: state = "TCP=1，等待就绪"
+        case .resume: state = "TCP=2，服务就绪"
+        case .stop: state = "服务状态未知"
+        }
+        let local = ReceiverConfiguration.wifiIPv4Address().map { ReceiverConfiguration.isBindable($0) } == true
+        log("兼容 Wi-Fi：蓝牙复查 \(state)，仪表 IP \(adapter.dashboardServerIPv4 == nil ? "不可用" : "有效")，本机 IP \(local ? "可用" : "不可用")")
+    }
+
+    private func recoverDashboard(_ request: NiuDashboardRecoveryRequest, session: UUID) {
+        guard let runtime = dashboardRuntime, runtime.session == session, runtime.pending == nil,
+              request.result == nil else { request.finish(.stop); return }
+        runtime.pending = request
+        runtime.monitor?.cancel()
+        runtime.check = Task { @MainActor [weak self, weak runtime] in
+            guard let self, let runtime else { request.finish(.stop); return }
+            defer {
+                request.finish(.stop)
+                if runtime.pending === request { runtime.pending = nil }
+                runtime.check = nil
+            }
+            @MainActor func current() -> Bool {
+                !Task.isCancelled && request.result == nil && runtime.pending === request && self.dashboardCurrent(runtime)
+            }
+            // No BLE command or system join while locked. Wait for foreground
+            // when the route is down, otherwise allow a TCP-only recovery.
+            for index in 0..<12 {
+                if index > 0 { try? await Task.sleep(nanoseconds: 1_000_000_000) }
+                guard !Task.isCancelled, request.result == nil, self.dashboardRuntime === runtime else { return }
+                let network = await NEHotspotNetwork.fetchCurrent()
+                guard !Task.isCancelled, request.result == nil, self.dashboardRuntime === runtime else { return }
+                let sameSSID = runtime.ssid.flatMap { network?.ssid.utf8.elementsEqual($0.utf8) }
+                let local = ReceiverConfiguration.wifiIPv4Address()
+                @MainActor func routed(_ server: String) -> Bool {
+                    guard let local, ReceiverConfiguration.isBindable(local) else { return false }
+                    return self.dashboardLink(server, .instrumentWiFi)?.address == local
+                }
+                let oldRoute = sameSSID != false && routed(request.previousTarget)
+                if index == 0 {
+                    let wifi = sameSSID.map { $0 ? "匹配" : "已变化" } ?? "未知"
+                    self.log("兼容 Wi-Fi：视频中断，SSID \(wifi)，原路由\(oldRoute ? "有效" : "不可用")，蓝牙\(runtime.authorizedAdapter == nil ? "未授权或断开" : "已授权")")
+                }
+                guard UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable else {
+                    if oldRoute { request.finish(.retry(request.previousTarget)); return }
+                    continue
+                }
+                guard current() else { return }
+                guard let adapter = runtime.authorizedAdapter, let owner = runtime.owner, let peer = runtime.peer else {
+                    if oldRoute { request.finish(.retry(request.previousTarget)); return }
+                    continue
+                }
+                let generation = adapter.projectionSessionGeneration
+                let action = await withCheckedContinuation { continuation in
+                    adapter.readDashboardForRestart(generation: generation) { continuation.resume(returning: $0) }
+                }
+                guard current(), runtime.authorizedAdapter === adapter else { return }
+                self.logDashboardStatus(action, adapter: adapter)
+                let server = adapter.dashboardServerIPv4
+                let step = runtime.recovery.observe(action, hasServer: server != nil)
+                if step == .unavailable {
+                    if oldRoute { request.finish(.retry(request.previousTarget)); return }
+                    continue
+                }
+                if step == .poll { continue }
+                if step == .ready, let server, sameSSID != false, routed(server) {
+                    self.log("兼容 Wi-Fi：热点路由有效，重新连接仪表 TCP")
+                    request.finish(.retry(server))
+                    return
+                }
+                guard let ssid = runtime.ssid, let password = self.niuDashboardPresetSnapshot(for: .instrumentWiFi).1,
+                      UIApplication.shared.applicationState == .active else { return }
+                if step == .reopen {
+                    self.log("兼容 Wi-Fi：连续两次确认服务关闭且无仪表 IP，向原仪表请求开启热点")
+                    let accepted = await withCheckedContinuation { continuation in
+                        owner.reopenDashboard(for: peer, adapter: adapter) { continuation.resume(returning: $0) }
+                    }
+                    guard current() else { return }
+                    self.log(accepted ? "兼容 Wi-Fi：仪表确认开启请求，等待服务就绪" : "兼容 Wi-Fi：开启请求未确认，仅复查状态")
+                    continue
+                }
+                guard let server else { return }
+                self.log("兼容 Wi-Fi：热点服务已就绪，重新加入绑定网络")
+                var joined = false
+                self.startNiuDashboardAutoJoin(ssid: ssid, password: password, adapter: adapter, generation: generation,
+                        live: { current() && runtime.authorizedAdapter === adapter &&
+                            self.niuDashboardPresetSnapshot(for: .instrumentWiFi).1 == password },
+                        onStatus: { self.log("兼容 Wi-Fi：" + $0) },
+                        completion: { success, _ in joined = success })
+                await self.niuDashboardJoinTask?.value
+                guard current(), joined, runtime.authorizedAdapter === adapter else { return }
+                let target = adapter.dashboardServerIPv4 ?? server
+                guard let address = ReceiverConfiguration.wifiIPv4Address(), ReceiverConfiguration.isBindable(address),
+                      self.dashboardLink(target, .instrumentWiFi)?.address == address else { continue }
+                self.log("兼容 Wi-Fi：已重新加入并核实路由，恢复仪表视频")
+                request.finish(.retry(target))
+                return
+            }
+        }
+    }
+
     @objc private func niuOutputDiagnosticEvent(_ notification: Notification) {
         guard let info = notification.userInfo,
               let rawKind = info[NiuOutput.diagnosticKindKey] as? String,
@@ -5595,7 +5789,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         switch kind {
         case .sessionStarted:
             guard running, outputMode == .niu else { return }
+            endDashboardRuntime()
             niuOutputSessionID = sessionID
+            if info["dashboardAP"] as? Bool == true { beginDashboardRuntime(sessionID) }
             let mode = NiuWifiLinkSettings.load().mode
             pendingPhoneRoute = nil
             phoneRetrySource = nil
@@ -5607,6 +5803,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 phoneRetryGeneration = phoneRetrySource?.projectionConnectionGeneration
             }
             niuOutputDiagnosticToken = activeNiuSetupDiagnosticToken(for: mode)
+        case .dashboardRecovery:
+            if let request = info["dashboardRecovery"] as? NiuDashboardRecoveryRequest {
+                recoverDashboard(request, session: sessionID)
+            }
         case .phoneAddressRecheck:
             if let request = info["recheck"] as? NiuPhoneAddressRecheck {
                 recheckPhoneAddress(request, sessionID: sessionID)
@@ -5622,7 +5822,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 diagnostic.pending(.firstFrame, detail: "等待首帧写入", at: now)
             }
         case .firstFrameWritten:
-            if sessionID == niuOutputSessionID { dashboardRun = nil }
+            if sessionID == niuOutputSessionID {
+                dashboardRun = nil
+                if let runtime = dashboardRuntime, runtime.session == sessionID {
+                    networkStartupTask?.cancel()
+                    if runtime.monitor != nil { log("兼容 Wi-Fi：重连后首帧已写入，继续投屏") }
+                    runtime.recovery = NiuDashboardAP.Recovery()
+                    monitorDashboard(runtime)
+                }
+            }
             if sessionID == niuOutputSessionID, let route = pendingPhoneRoute,
                route.scope == phoneRouteScope(), NiuWifiLinkSettings.load().mode == .phoneHotspot,
                let actual = info["phoneTarget"] as? String,
@@ -5645,6 +5853,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             }
         case .firstFrameFailed, .stoppedWithoutRecovery:
             guard sessionID == niuOutputSessionID else { return }
+            endDashboardRuntime()
             // A manual startup may have no setup diagnostic. Clean up the actual
             // output independently of the diagnostic token, only for its own session.
             defer {
@@ -8313,6 +8522,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         if stoppingDashboard, let peer = NiuBLEPreset.selected?.digest {
             dashboardRestart = (niuWLANModelKey, peer, ProcessInfo.processInfo.systemUptime + 90)
         }
+        endDashboardRuntime()
         dashboardRun = nil
         dashboardPreflightID = nil
         if outputMode == .niu {
@@ -11493,7 +11703,7 @@ extension ReceiverViewController {
         let settings = NiuVideoSettings.load().adapted(for: link.mode)
         let dashboardAP = NiuDashboardAP.selected()
         let detail = dashboardAP
-            ? CWL("先发送 05/09，再发送两次 05/07。收到有效 06/07 确认并等待仪表就绪后，分开发送 SPS/PPS 和关键帧。")
+            ? CWL("先发送 05/09，再发送两次 05/07。收到有效 06/07 确认并等待仪表就绪后，分开发送 SPS/PPS 和关键帧。投屏期间每 3 秒发送一次 05/09，并保留本车已授权蓝牙连接。")
             : link.mode == .instrumentWiFi
             ? CWL("兼容模式临时使用旧握手、零校验并关闭心跳和超时。关闭可恢复原设置，手动调参会退出兼容模式。开启导航启动确认后，收到仪表确认才发送画面。空闲心跳需同时开启周期心跳。")
             : CWL("手机热点先发送 05/09 握手，再发送两次 05/07。收到有效 06/07 确认并等待仪表就绪后发送画面。开启空闲心跳后，写入空闲超过 3 秒时补发 05/09。")
@@ -11524,19 +11734,26 @@ extension ReceiverViewController {
                 self.saveNiuTransport { $0.heartbeatTimeout = value ? .second10 : .off }
             })
         } else {
+            if dashboardAP {
+                rows.append(niuToggleRow(CWL("周期心跳（3 秒）"), icon: ("waveform.path.ecg", .systemTeal),
+                                         value: true, enabled: false) { _ in })
+            } else {
+                rows += [
+                    niuToggleRow(CWL("周期心跳"), icon: ("waveform.path.ecg", .systemTeal),
+                                 value: settings.periodicHeartbeat) { [unowned self] value in
+                        self.saveNiuTransport { $0.periodicHeartbeat = value }
+                    },
+                    niuToggleRow(CWL("空闲心跳兼容（写>3s/读>10s）"), icon: ("waveform.path.ecg.rectangle", .systemTeal),
+                                 value: settings.idleHeartbeatCompat) { [unowned self] value in
+                        self.saveNiuTransport { $0.idleHeartbeatCompat = value }
+                    },
+                    SettingsRow.page(CWL("心跳发送间隔"), icon: ("clock", .systemBlue),
+                                     detail: { "\(settings.heartbeatInterval.rawValue) 秒" }) { [unowned self] in
+                        self.niuHeartbeatIntervalPage()
+                    }
+                ]
+            }
             rows += [
-                niuToggleRow(CWL("周期心跳"), icon: ("waveform.path.ecg", .systemTeal),
-                             value: settings.periodicHeartbeat) { [unowned self] value in
-                    self.saveNiuTransport { $0.periodicHeartbeat = value }
-                },
-                niuToggleRow(CWL("空闲心跳兼容（写>3s/读>10s）"), icon: ("waveform.path.ecg.rectangle", .systemTeal),
-                             value: settings.idleHeartbeatCompat) { [unowned self] value in
-                    self.saveNiuTransport { $0.idleHeartbeatCompat = value }
-                },
-                SettingsRow.page(CWL("心跳发送间隔"), icon: ("clock", .systemBlue),
-                                 detail: { "\(settings.heartbeatInterval.rawValue) 秒" }) { [unowned self] in
-                    self.niuHeartbeatIntervalPage()
-                },
                 SettingsRow.page(CWL("心跳超时检测"), icon: ("timer", .systemOrange),
                                  detail: { settings.heartbeatTimeout.title }) { [unowned self] in
                     self.niuHeartbeatTimeoutPage()

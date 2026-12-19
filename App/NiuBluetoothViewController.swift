@@ -2006,6 +2006,40 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         appendDiagnosticLog(.photoStage("手机热点兼容：TX 写入模式=\(modeText)"))
     }
 
+    // Only the selected, already authorized dashboard may participate in a
+    // running projection. Never discover or authorize another vehicle here.
+    static func dashboardOwner(for peer: String) -> NiuBluetoothViewController? {
+        guard let owner = addressOwner, owner.dashboardAdapter(for: peer) != nil else { return nil }
+        return owner
+    }
+
+    func dashboardAdapter(for peer: String) -> NiuHotspotAdapter? {
+        guard NiuDashboardAP.selected(), NiuBLEPreset.selected?.digest == peer,
+              networkProvisioningPeerDigest == peer, networkProvisioningProtocolVersion == 21,
+              networkProvisioningSessionCurrent, let adapter = liveHotspot,
+              adapter.supportsSetup(.instrumentWiFi) else { return nil }
+        return adapter
+    }
+
+    var retainingDashboardSession: (() -> Bool)?
+
+    // This path can only write the fixed AP command, never a credential
+    // submission. The caller has rechecked the live transport and AP state.
+    func reopenDashboard(for peer: String, adapter: NiuHotspotAdapter,
+                         completion: @escaping (Bool) -> Void) {
+        guard retainingDashboardSession?() == true, dashboardAdapter(for: peer) === adapter,
+              UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable,
+              adapter.dashboardServiceClosed,
+              let owner = adapter.link as? NiuPhoneHotspot20,
+              let op = NiuHotspot20.prepareDashboard(protocolVersion: 21, protectedDataAvailable: true)
+        else { completion(false); return }
+        transmitNetwork(op, owner: owner, timeout: 3.2) { [weak self] reply in
+            guard self?.dashboardAdapter(for: peer) === adapter, case .success = op.result,
+                  reply == Data([1]) else { completion(false); return }
+            completion(true)
+        }
+    }
+
     fileprivate func sendNetwork(_ op: NiuHotspot20, owner: NiuPhoneHotspot20, timeout: TimeInterval,
                                  completion: @escaping (Data?) -> Void) {
         precondition(Thread.isMainThread)
@@ -2015,6 +2049,16 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             completion(nil)
             return
         }
+        guard op.isQuery || allowNetworkSubmission?() == true else {
+            op.clearFrame()
+            completion(nil)
+            return
+        }
+        transmitNetwork(op, owner: owner, timeout: timeout, completion: completion)
+    }
+
+    private func transmitNetwork(_ op: NiuHotspot20, owner: NiuPhoneHotspot20, timeout: TimeInterval,
+                                 completion: @escaping (Data?) -> Void) {
         let negotiated = niuMatch?.protocolVersion
         let protocolMatches: Bool
         if op.fxPhoneCompatibility {
@@ -2028,7 +2072,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         guard pendingNetwork == nil, !pendingFXChallengeWrite, !networkWriteInFlight,
               abandonedWriteCallbacks == 0, owner.authorized, networkIdle(owner),
               protocolMatches, compatibilityPermitted,
-              (op.isQuery || allowNetworkSubmission?() == true), let peer = connectedPeripheral, peer.state == .connected,
+              let peer = connectedPeripheral, peer.state == .connected,
               let tx = transmitCharacteristic else {
             op.clearFrame()
             completion(nil)
@@ -10054,9 +10098,10 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private func suspendForBackground() {
         guard !isDisposed else { return }
         stopScan()
+        let streaming = retainingDashboardSession?() == true && networkProvisioningSessionCurrent
         let pendingSetup = liveReconnectActive || phoneHotspotRecovery.isRecovering ||
             provisioningGate?.isAwaitingConnection == true || liveSessionController.state.isPending ||
-            pendingNetwork != nil || pendingFXChallengeWrite || networkWriteInFlight ||
+            (!streaming && (pendingNetwork != nil || networkWriteInFlight)) || pendingFXChallengeWrite ||
             kqiAuth != nil || instructionPending != nil || directStartupProbeToken != nil
         let action = NiuBluetoothBackgroundAction.resolve(
             connected: connectedPeripheral?.state == .connected,

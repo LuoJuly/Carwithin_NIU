@@ -1530,9 +1530,11 @@ struct NiuTransportSettings: Equatable, Sendable {
             var copy = self
             let dashboard = self.dashboard.effective
             copy.strictStart = dashboardAP || dashboard.strictStart
-            copy.periodicHeartbeat = dashboard.periodicHeartbeat
-            copy.heartbeatInterval = dashboard.heartbeatInterval
-            copy.idleHeartbeatCompat = dashboard.idleHeartbeatCompat
+            // Active dashboard AP sessions need beats even during continuous video.
+            // Never persist these overrides into ordinary dashboard Wi-Fi.
+            copy.periodicHeartbeat = dashboardAP || dashboard.periodicHeartbeat
+            copy.heartbeatInterval = dashboardAP ? .second3 : dashboard.heartbeatInterval
+            copy.idleHeartbeatCompat = !dashboardAP && dashboard.idleHeartbeatCompat
             copy.responseLogging = dashboard.responseLogging
             copy.phoneHotspotIdleHeartbeat = false
             copy.idleHeartbeatWriteIntervalOverride = nil
@@ -3606,6 +3608,31 @@ enum NiuDashboardAP {
             guard ready, let server, NiuIPv4.isValid(server) else { return .stop }
             return .resume
         default: return .stop
+        }
+    }
+
+    // One output outage, including any TCP reconnects before the next IDR.
+    // A missed BLE notification, a changed SSID or a single zero must never
+    // be interpreted as an instruction to switch the dashboard into AP mode.
+    struct Recovery {
+        enum Step: Equatable { case poll, reopen, ready, unavailable }
+        private var closedSamples = 0
+        private(set) var didReopen = false
+        mutating func observe(_ action: RestartAction, hasServer: Bool) -> Step {
+            if action == .open && !hasServer && !didReopen {
+                closedSamples += 1
+                if closedSamples >= 2 {
+                    didReopen = true
+                    return .reopen
+                }
+            } else {
+                closedSamples = 0
+            }
+            switch action {
+            case .resume: return hasServer ? .ready : .unavailable
+            case .wait, .open: return .poll
+            case .stop: return .unavailable
+            }
         }
     }
 
@@ -6873,6 +6900,9 @@ final class NiuHotspotAdapter: NiuProjectionEventSource, NiuAuthorizedNetworkSet
     }
 
     private var dashboardTCPState: UInt8?
+    var dashboardServiceClosed: Bool {
+        submittedBranch == .dashboard && dashboardTCPState == 0 && dashboardServerIPv4 == nil
+    }
     private(set) var dashboardTCPReady = false
     private(set) var dashboardServerIPv4: String?
     private(set) var dashboardHotspotState: NiuHotspotState = .unknown
