@@ -2395,12 +2395,18 @@ class MainActivity : ComponentActivity() {
                 val rate = if (niu.autoBitrate) "自动" else "${niu.fixedMbps} Mbps"
                 val selected = !state.needsNiuModelSelection && state.model == model && state.niuActiveCustomPresetId == null
                 val selectionMode = if (model.resetsToDashboardWifiOnSelection) NiuConnectionMode.DASHBOARD_WIFI else niu.connectionMode
-                val selectionLabel = if (niuPhoneHotspotCompatibilityModel(model)) "兼容 Wi-Fi" else selectionMode.presetLabel
-                val currentLabel = if (niu.dashboardCompatibility) "兼容 Wi-Fi" else niu.connectionMode.presetLabel
+                val dualMode = niuPhoneHotspotCompatibilityModel(model)
+                val selectionLabel = if (dualMode) "兼容 Wi-Fi" else selectionMode.presetLabel
+                val rowLabel = when {
+                    dualMode -> "${NiuConnectionMode.PHONE_HOTSPOT.title}/$selectionLabel"
+                    !selected -> selectionLabel
+                    niu.dashboardCompatibility -> "兼容 Wi-Fi"
+                    else -> niu.connectionMode.presetLabel
+                }
                 NiuPresetRow(
                     icon = niuPresetIcon(model),
                     label = niuPresetLabel(model),
-                    subtitle = "${if (selected) currentLabel else selectionLabel} · ${niu.width}×${niu.height} · ${niu.fpsLabel} · $rate",
+                    subtitle = "$rowLabel · ${niu.width}×${niu.height} · ${niu.fpsLabel} · $rate",
                     selected = selected,
                     enabled = enabled && service.canEditNiuPresets(),
                     onClick = {
@@ -2830,7 +2836,7 @@ class MainActivity : ComponentActivity() {
             if (state.model.usesNiu && niu != null) {
                 Rule()
                 val presetLabel = if (niu.connectionMode == NiuConnectionMode.PHONE_HOTSPOT) {
-                    service.niuPhoneHotspotDisplayProfile(state.model)?.name ?: "手机热点 · 未设置"
+                    niu.wifiPresetLabel(service.niuPhoneHotspotDisplayProfile(state.model)?.name)
                 } else {
                     val bound = remember(state.niuPresetRevision, joinId) {
                         joinId?.let { id -> runCatching { service.niuJoinStore.read(id)?.name }.getOrNull() }

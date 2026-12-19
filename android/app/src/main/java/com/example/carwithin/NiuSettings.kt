@@ -219,7 +219,7 @@ internal enum class NiuConnectionMode(val title: String, val summary: String) {
         "使用系统 Wi-Fi 已加入的小牛仪表热点；留空时使用 192.168.1.1。",
     ),
     PHONE_HOTSPOT(
-        "手机热点",
+        "手机 Wi-Fi",
         "选择热点来源，开始投屏时通过已授权蓝牙自动配网。",
     ),
     CONFIGURED_NETWORK(
@@ -249,7 +249,7 @@ internal fun niuWifiPresetSelectionLabel(mode: NiuConnectionMode, boundSSID: Str
         NiuConnectionMode.DASHBOARD_WIFI ->
             if (ssid.isEmpty()) "仪表 Wi-Fi · 仅使用当前网络" else ssid
         NiuConnectionMode.PHONE_HOTSPOT ->
-            if (ssid.isEmpty()) "手机热点 · 未设置" else ssid
+            if (ssid.isEmpty()) "${mode.title} · 未设置" else ssid
         NiuConnectionMode.CONFIGURED_NETWORK ->
             if (ssid.isEmpty()) "已配置网络" else ssid
         NiuConnectionMode.WIFI_DIRECT_P2P -> "Wi-Fi 直连（P2P）"

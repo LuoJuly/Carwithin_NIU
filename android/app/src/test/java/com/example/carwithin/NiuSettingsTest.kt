@@ -1393,13 +1393,13 @@ class NiuSettingsTest {
         assertEquals("仪表 Wi-Fi · 仅使用当前网络",
             niuWifiPresetSelectionLabel(NiuConnectionMode.DASHBOARD_WIFI, "  "))
         assertEquals("MyPhone", niuWifiPresetSelectionLabel(NiuConnectionMode.PHONE_HOTSPOT, "MyPhone"))
-        assertEquals("手机热点 · 未设置", niuWifiPresetSelectionLabel(NiuConnectionMode.PHONE_HOTSPOT, null))
+        assertEquals("手机 Wi-Fi · 未设置", niuWifiPresetSelectionLabel(NiuConnectionMode.PHONE_HOTSPOT, null))
         assertEquals("HomeAP", niuWifiPresetSelectionLabel(NiuConnectionMode.CONFIGURED_NETWORK, "HomeAP"))
         assertEquals("已配置网络", niuWifiPresetSelectionLabel(NiuConnectionMode.CONFIGURED_NETWORK, null))
         assertEquals("Wi-Fi 直连（P2P）", niuWifiPresetSelectionLabel(NiuConnectionMode.WIFI_DIRECT_P2P, null))
         assertEquals("Wi-Fi 预设：MyPhone  ›",
             niuWifiPresetShortcutText(NiuConnectionMode.PHONE_HOTSPOT, "MyPhone"))
-        assertEquals("Wi-Fi 预设：手机热点 · 未设置  ›",
+        assertEquals("Wi-Fi 预设：手机 Wi-Fi · 未设置  ›",
             niuWifiPresetShortcutText(NiuConnectionMode.PHONE_HOTSPOT, null))
         assertEquals("Wi-Fi 预设：NIU Link+ 123456  ›",
             niuWifiPresetShortcutText(NiuConnectionMode.DASHBOARD_WIFI, "NIU Link+ 123456"))

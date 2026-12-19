@@ -347,7 +347,7 @@ internal fun NiuNetworkSettingsPage(
         }
     }
 
-    Group("手机热点（仪表连手机）") {
+    Group("${NiuConnectionMode.PHONE_HOTSPOT.title}（仪表连手机）") {
         Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             val mode = NiuConnectionMode.PHONE_HOTSPOT
