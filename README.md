@@ -31,7 +31,7 @@ CarPlay 和 CarLife 分别截自 iPhone 和安卓手机的本机预览。安卓�
   </tr>
   <tr>
     <td width="50%"><strong>骑行仪表 · 纯黑</strong><br><img src="docs/images/projection/dash-black.svg" width="460" alt="骑行仪表 · 纯黑"></td>
-    <td width="50%"><strong>安卓整屏投屏 · 实拍修图</strong><br><img src="docs/images/projection/android-mirror-gold.png" width="460" alt="安卓整屏投屏 · 实拍修图"></td>
+    <td width="50%"><strong>安卓整屏投屏 · 实拍</strong><br><img src="docs/images/projection/android-mirror-gold.png" width="460" alt="安卓整屏投屏 · 实拍"></td>
   </tr>
 </table>
 

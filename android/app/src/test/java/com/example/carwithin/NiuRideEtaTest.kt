@@ -8,6 +8,25 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NiuRideEtaTest {
+    @Test fun staticMapSoftensOnlyStairStepsBeforeDrawingTheRoute() {
+        val ramp = (242..255).map { (niuAmapNightPixel(it * 0x010101) ushr 8) and 255 }
+        assertTrue(ramp.zipWithNext().all { (a, b) -> b - a in 1..10 })
+        for (night in listOf(false, true)) {
+            val land = if (night) 35 else 242
+            val road = if (night) 163 else 255
+            val pixels = IntArray(25) { index ->
+                val limit = if (index / 5 < 2) 2 else 3
+                val gray = if (index % 5 < limit) road else land
+                0xFF000000.toInt() or (gray * 0x010101)
+            }
+            niuSmoothAmapEdges(pixels, 5, 5, night)
+            assertEquals(if (night) 131 else 252, pixels[12] and 255)
+            assertEquals(if (night) 67 else 245, pixels[7] and 255)
+            assertEquals(road, pixels[17] and 255)
+            assertEquals(255, pixels[12] ushr 24)
+        }
+    }
+
     @Test fun nightMapKeepsLandRoadsTextWaterAndParksDistinct() {
         assertEquals(0xFF172332.toInt(), niuAmapNightPixel(0xFFF9F7F2.toInt()))
         assertEquals(0xFFCFDBEA.toInt(), niuAmapNightPixel(0xFF8C8C8C.toInt()))

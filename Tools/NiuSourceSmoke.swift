@@ -78,6 +78,29 @@ struct NiuSourceSmoke {
                NiuAmapNightPalette.rgb(161, 202, 248) == 0x103B59 &&
                NiuAmapNightPalette.rgb(178, 215, 160) == 0x163C3B,
                "高德夜间反色保留道路、水域和绿地层次")
+        let streetRamp = (242...255).map { (NiuAmapNightPalette.rgb($0, $0, $0) >> 8) & 255 }
+        expect(zip(streetRamp, streetRamp.dropFirst()).allSatisfy { pair in
+            (1...10).contains(pair.1 - pair.0)
+        }, "高德夜间道路边缘应保留连续的灰阶过渡")
+        for night in [true, false] {
+            let land: UInt8 = night ? 35 : 242
+            let road: UInt8 = night ? 163 : 255
+            var pixels = [UInt8](repeating: land, count: 5 * 24)
+            for y in 0..<5 {
+                for x in 0..<(y < 2 ? 2 : 3) {
+                    let offset = y * 24 + x * 4
+                    for channel in 0..<3 { pixels[offset + channel] = road }
+                }
+            }
+            pixels.withUnsafeMutableBufferPointer {
+                NiuAmapRoadEdges.smooth($0, width: 5, height: 5, rowBytes: 24, night: night)
+            }
+            let corner = 2 * 24 + 2 * 4
+            expect(pixels[corner] > land && pixels[corner] < road &&
+                   pixels[corner - 24] > land && pixels[corner - 24] < road &&
+                   pixels[corner + 24] == road && pixels[corner + 3] == land && pixels[47] == land,
+                   "高德底图只平滑阶梯转折，保留直线、填充字节和行尾")
+        }
         let peakTest = NiuPeakController(cap: 1_000_000, trigger: 128, target: 60, retries: 2)
         var peakAttempts = 0
         let peakThreshold = peakTest.protect(128 * 1024, at: 0, bytes: { $0 }, log: { _ in }) { _ in

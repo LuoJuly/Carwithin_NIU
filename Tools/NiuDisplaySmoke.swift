@@ -3358,7 +3358,9 @@ struct NiuDisplaySmoke {
                          !staleAdapter.dashboardTCPReady && !staleSession.projectionInfoReady)
             // Dashboard Wi-Fi and configured-network branches stay legacy even
             // when the model supports compatibility.
-            let dashboardCompat = FakeHotspotBusiness(network: true, status: named, compatibility: true)
+            // The dashboard reports only the IP and TCP fields after AP normalization.
+            let apStatus = projectionStatusField(address: [192, 168, 1, 50], tcp: 2, hotspot: 0, order: [1, 2])
+            let dashboardCompat = FakeHotspotBusiness(network: true, status: apStatus, compatibility: true)
             let dashboardCompatAdapter = NiuHotspotAdapter(dashboardCompat)
             let dashboardCompatSession = NiuProjectionSessionCoordinator()
             dashboardCompatSession.activate(provider: dashboardCompatAdapter, mode: .instrumentWiFi,
@@ -3372,7 +3374,7 @@ struct NiuDisplaySmoke {
             restartAction = nil
             dashboardCompatAdapter.readDashboardForRestart(generation: 7) { restartAction = $0 }
             precondition(restartAction == .stop && !dashboardCompatAdapter.dashboardTCPReady)
-            dashboardCompat.status = named
+            dashboardCompat.status = apStatus
             let dashboardCompatAttempt = NiuNetworkSetupAttempt(mode: .instrumentWiFi, generation: 7)
             guard let dashboardCompatRequest = dashboardCompatAttempt.request(nil, active: 7) else {
                 preconditionFailure("dashboard compatibility request")

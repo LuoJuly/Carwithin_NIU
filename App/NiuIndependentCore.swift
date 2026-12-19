@@ -16,10 +16,50 @@ enum NiuAmapNightPalette {
             if g > r && g > b { return 0x163C3B }
             if r > b && r >= g { return 0xA3855F }
         }
-        let street = max(0, min(r, g, b) - 247) * 16
+        // Keep fractional coverage of pale road edges. Map the warm land
+        // floor (242) through white to the same 0...128 night contrast.
+        let street = (max(0, min(r, g, b) - 242) * 128 + 6) / 13
         // Lift antialiased label edges before scaling, keeping the land and black endpoints.
         let light = max(street, min(192, max(0, 232 - y) * 2))
         return ((23 + light) << 16) | ((35 + light) << 8) | (50 + light)
+    }
+}
+
+/// One pass over an opaque RGBX static map, before rotating and drawing overlays.
+/// Blend only pixels at a stair step, where both horizontal and vertical
+/// neighbours change. Preserve flat fills, straight lines and thin stroke centres.
+enum NiuAmapRoadEdges {
+    static func smooth(_ pixels: UnsafeMutableBufferPointer<UInt8>, width: Int, height: Int,
+                       rowBytes: Int, night: Bool) {
+        guard width >= 3, height >= 3, rowBytes / 4 >= width,
+              pixels.count / rowBytes >= height, let base = pixels.baseAddress else { return }
+        let threshold = night ? 18 : 4
+        let lower = night ? 30 : 202
+        let upper = night ? 170 : 255
+        // Keep two original scanlines so no output pixel becomes an input.
+        var above = Array(pixels.prefix(rowBytes))
+        var row = above
+        for y in 1..<(height - 1) {
+            let output = base.advanced(by: y * rowBytes)
+            row.withUnsafeMutableBufferPointer {
+                $0.baseAddress!.update(from: output, count: rowBytes)
+            }
+            for i in stride(from: 4, to: (width - 1) * 4, by: 4) {
+                let center = Int(row[i + 1])
+                guard center >= lower, center <= upper else { continue }
+                let left = Int(row[i - 3]), right = Int(row[i + 5])
+                guard abs(right - left) >= threshold else { continue }
+                let top = Int(above[i + 1]), bottom = Int(output[rowBytes + i + 1])
+                guard abs(bottom - top) >= threshold,
+                      min(left, right, top, bottom) >= lower,
+                      max(left, right, top, bottom) <= upper else { continue }
+                for j in i..<(i + 3) {
+                    let sum = Int(row[j - 4]) + Int(row[j + 4]) + Int(above[j]) + Int(output[rowBytes + j])
+                    output[j] = UInt8((4 * Int(row[j]) + sum + 4) / 8)
+                }
+            }
+            swap(&above, &row)
+        }
     }
 }
 

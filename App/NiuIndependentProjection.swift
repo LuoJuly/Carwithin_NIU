@@ -1798,7 +1798,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     private var weatherGPSFix: NiuWeatherFix?
     private var weatherNetworkFix: NiuWeatherFix?
     private var amapBasemap: NiuAmapBasemap?
-    private var amapBasemapNightImage: UIImage?
+    private var amapPreparedImage: (night: Bool, image: UIImage)?
     private var amapStandardUntil: TimeInterval = 0
     private var amapBasemapTask: URLSessionDataTask?
     private var amapBasemapInFlight = false
@@ -2608,7 +2608,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         amapBasemapTask = nil
         amapBasemapInFlight = false
         amapBasemap = nil
-        amapBasemapNightImage = nil
+        amapPreparedImage = nil
         amapBasemapLastAttemptAt = -.infinity
         amapBasemapRetryAfter = 0
         amapBasemapBackoff = 0
@@ -3447,7 +3447,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                     scaleX: plan.scaleX, scaleY: plan.scaleY,
                     following: plan.following
                 )
-                self.amapBasemapNightImage = nil
+                self.amapPreparedImage = nil
                 self.amapBasemapBackoff = 0
                 self.amapBasemapRetryAfter = 0
                 self.amapBasemapFallbackActive = false
@@ -3583,7 +3583,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         var drawBase: ((CGContext, UIImage) -> Void)?
         let project: (NiuGeoPoint) -> CGPoint
         if let basemap = usedBasemap {
-            baseImageForScene = isDark ? nightBasemapImage(for: basemap.image) : basemap.image
+            baseImageForScene = preparedAmapImage(for: basemap, night: isDark)
             if following {
                 let riderWorld = NiuAmapStaticMapProjection.worldPoint(forWGS84: currentWGS, zoom: basemap.zoom)
                     ?? NiuMapProjectedPoint(x: basemap.originWorldX + basemap.width / 2,
@@ -3711,8 +3711,12 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     }
 
     /// Convert the source tile once, before rotation, route, markers and HUD.
-    private func nightBasemapImage(for image: UIImage) -> UIImage {
-        if let cached = amapBasemapNightImage { return cached }
+    private func preparedAmapImage(for basemap: NiuAmapBasemap, night: Bool) -> UIImage {
+        if let cached = amapPreparedImage, cached.night == night { return cached.image }
+        let image = basemap.image
+        // High-density day tiles already have subpixel coverage from downsampling.
+        let standardDensity = image.cgImage?.width == Int(basemap.width)
+        if !night && !standardDensity { return image }
         guard let source = image.cgImage,
               let space = CGColorSpace(name: CGColorSpace.sRGB),
               let ctx = CGContext(data: nil, width: source.width, height: source.height,
@@ -3721,15 +3725,22 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
               let data = ctx.data else { return image }
         ctx.draw(source, in: CGRect(x: 0, y: 0, width: source.width, height: source.height))
         let bytes = data.assumingMemoryBound(to: UInt8.self)
-        for i in stride(from: 0, to: ctx.bytesPerRow * source.height, by: 4) {
-            let rgb = NiuAmapNightPalette.rgb(Int(bytes[i]), Int(bytes[i + 1]), Int(bytes[i + 2]))
-            bytes[i] = UInt8(truncatingIfNeeded: rgb >> 16)
-            bytes[i + 1] = UInt8(truncatingIfNeeded: rgb >> 8)
-            bytes[i + 2] = UInt8(truncatingIfNeeded: rgb)
+        if night {
+            for i in stride(from: 0, to: ctx.bytesPerRow * source.height, by: 4) {
+                let rgb = NiuAmapNightPalette.rgb(Int(bytes[i]), Int(bytes[i + 1]), Int(bytes[i + 2]))
+                bytes[i] = UInt8(truncatingIfNeeded: rgb >> 16)
+                bytes[i + 1] = UInt8(truncatingIfNeeded: rgb >> 8)
+                bytes[i + 2] = UInt8(truncatingIfNeeded: rgb)
+            }
+        }
+        if standardDensity {
+            let pixels = UnsafeMutableBufferPointer(start: bytes, count: ctx.bytesPerRow * source.height)
+            NiuAmapRoadEdges.smooth(pixels, width: source.width, height: source.height,
+                                    rowBytes: ctx.bytesPerRow, night: night)
         }
         guard let cg = ctx.makeImage() else { return image }
         let result = UIImage(cgImage: cg, scale: image.scale, orientation: image.imageOrientation)
-        amapBasemapNightImage = result
+        amapPreparedImage = (night, result)
         return result
     }
 

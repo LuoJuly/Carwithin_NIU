@@ -29,7 +29,7 @@ CarPlay and CarLife show local previews on iOS and Android. The Android screen m
   </tr>
   <tr>
     <td width="50%"><strong>Ride dashboard · Black</strong><br><img src="docs/images/projection/dash-black.svg" width="460" alt="Ride dashboard · Black"></td>
-    <td width="50%"><strong>Android screen mirroring · Retouched photo</strong><br><img src="docs/images/projection/android-mirror-gold.png" width="460" alt="Android screen mirroring"></td>
+    <td width="50%"><strong>Android screen mirroring · Photo</strong><br><img src="docs/images/projection/android-mirror-gold.png" width="460" alt="Android screen mirroring"></td>
   </tr>
 </table>
 
