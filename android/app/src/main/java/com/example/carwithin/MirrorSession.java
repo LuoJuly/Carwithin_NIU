@@ -74,6 +74,8 @@ public final class MirrorSession {
     private volatile ThinkerRideConnection thinkerRide;
     private volatile ShouquConnection shouqu;
     private volatile NiuConnection.Session niu;
+    private NiuDashboardRouteRecovery dashboardRecovery;
+    void setDashboardRecovery(NiuDashboardRouteRecovery recovery) { dashboardRecovery = recovery; }
     private NiuPhonePeers niuPhonePeers;
     void setNiuPhonePeers(NiuPhonePeers peers) { niuPhonePeers = peers; }
     java.net.Inet4Address connectedPhoneHost() {
@@ -169,6 +171,7 @@ public final class MirrorSession {
         boolean niuMap = niuLink != null && profile.fps() == NiuSettingsKt.NIU_MAP_FPS;
         if (niuLink != null) {
             niuLink.setPhonePeers(niuPhonePeers);
+            niuLink.setDashboardRecovery(dashboardRecovery);
             niuLink.current().setReplyLogger(listener::log);
             niuLink.current().setLinkObserver(new NiuConnection.LinkObserver() {
                 @Override public void tcpConnected() { listener.niuTcpConnected(); }
@@ -370,7 +373,7 @@ public final class MirrorSession {
                 if(thinker!=null) thinker.checkHealth();
                 if(sq!=null) sq.checkHealth();
                 if(niuLink!=null) {
-                    niuLink.current().checkHealth();
+                    niuLink.checkHealth();
                     if (packets[0] == 0 && now - began >= 15_000L)
                         throw new IllegalStateException("15 秒内未生成可独立解码的首帧，未启动仪表投屏，请检查画面来源");
                 }
@@ -598,7 +601,7 @@ public final class MirrorSession {
                                     nextNiuBeat=SystemClock.elapsedRealtime()+niuBeatMs;
                                     listener.log("小牛 TCP 首帧已写入，共 "+frame.data.length+" 字节，等待仪表显示");
                                     listener.linkReady();
-                                } else niuLink.current().send(frame.data);
+                                } else niuLink.send(frame.data);
                                 packets[0]++;bytes[0]+=frame.data.length;frames++;
                                 long sentNs=SystemClock.elapsedRealtimeNanos(),sendElapsed=sentNs-sendStartedNs;
                                 if (niuAdaptive != null) niuAdaptive.recordWrite(sendElapsed / 1e6,
@@ -639,7 +642,7 @@ public final class MirrorSession {
                                 nextNiuBeat=SystemClock.elapsedRealtime()+niuBeatMs;
                                 listener.log("小牛 TCP 首帧已写入，共 "+data.length+" 字节，等待仪表显示");
                                 listener.linkReady();
-                            } else niuLink.current().send(data);
+                            } else niuLink.send(data);
                             packets[0]++;
                             bytes[0]+=data.length;
                         } else protocol.sendFrame(data,timestamp,key,repeatKey,p->{
@@ -669,7 +672,7 @@ public final class MirrorSession {
                             nextNiuBeat=SystemClock.elapsedRealtime()+niuBeatMs;
                             listener.log("小牛 TCP 首帧已写入，共 "+frame.data.length+" 字节，等待仪表显示");
                             listener.linkReady();
-                        } else niuLink.current().send(frame.data);
+                        } else niuLink.send(frame.data);
                         packets[0]++;bytes[0]+=frame.data.length;frames++;
                         long sentNs=SystemClock.elapsedRealtimeNanos(),sendElapsed=sentNs-sendStartedNs;
                         if (niuAdaptive != null) niuAdaptive.recordWrite(sendElapsed / 1e6,
@@ -684,7 +687,7 @@ public final class MirrorSession {
                 }
                 now=SystemClock.elapsedRealtime();
                 if(niuPeriodicHeartbeat && packets[0]>0 && now>=nextNiuBeat) {
-                    niuLink.current().heartbeat();
+                    niuLink.heartbeat();
                     nextNiuBeat=now+niuBeatMs;
                 }
                 if(niuIdleHeartbeat && packets[0]>0) niuLink.current().heartbeatIfIdleDue();
@@ -748,7 +751,9 @@ public final class MirrorSession {
             if (!stopped) {
                 listener.log("会话失败："+e.getClass().getSimpleName()+" / "+e.getMessage());
                 if(niuLink!=null) {
-                    if (niuLink.current().startupConnectFailed()) {
+                    if (niuLink.handlesDashboardRecovery()) {
+                        closeReason = "兼容 Wi-Fi 已停止：" + e.getMessage();
+                    } else if (niuLink.current().startupConnectFailed()) {
                         closeReason = (niuLink.current().startRejected()
                             ? "启动确认失败：仪表拒绝导航启动（06/07 非 0），已停止自动重试："
                             : "手机热点启动失败，已停止自动重试：") + e.getMessage();

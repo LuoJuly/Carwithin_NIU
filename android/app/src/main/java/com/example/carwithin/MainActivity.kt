@@ -449,7 +449,7 @@ class MainActivity : ComponentActivity() {
             return true
         }
         if (allowNiuAutoProvision && withInstrument &&
-            service.requestNiuPhoneAutoProvisionForCarLife(withInstrument, host)) return true
+            service.requestNiuAutoProvisionForCarLife(withInstrument, host)) return true
         if (!service.startCarLife(withInstrument = withInstrument, canReconnect = hasWifiPermission(), host = host)) return false
         service.setFullAmapPending(fullAmapEnabled)
         if (fullAmapEnabled && !unrestricted) service.record("省电策略未设为无限制，锁屏后 CarLife 会断流")
@@ -602,16 +602,18 @@ class MainActivity : ComponentActivity() {
         }
         if (service != null && autoProvisionRequest != null) {
             val request = autoProvisionRequest
-            val phoneModeActive = runCatching {
-                service.niuSettings(request.model).connectionMode == NiuConnectionMode.PHONE_HOTSPOT
+            val setupModeActive = runCatching {
+                service.niuSettings(request.model).let {
+                    it.connectionMode == request.mode && (request.mode != NiuConnectionMode.DASHBOARD_WIFI || it.dashboardCompatibility)
+                }
             }.getOrDefault(false)
-            if (state.model != request.model || !phoneModeActive) {
-                LaunchedEffect(request.id, state.model, phoneModeActive) {
+            if (state.model != request.model || !setupModeActive) {
+                LaunchedEffect(request.id, state.model, setupModeActive) {
                     service.cancelNiuAutoProvision(request.id)
                 }
             } else {
                 NiuNetworkSetupDialog(
-                    service, request.model, NiuConnectionMode.PHONE_HOTSPOT,
+                    service, request.model, request.mode,
                     dismiss = { service.cancelNiuAutoProvision(request.id) },
                     onStartProjection = {
                         val started = when (val kind = request.kind) {
@@ -1133,6 +1135,7 @@ class MainActivity : ComponentActivity() {
                                     NiuUsageGuide(
                                         model = label, ble = ble, firstUse = state.needsNiuModelSelection,
                                         mode = if (ble) null else service?.niuSettings(state.model)?.connectionMode,
+                                        dashboardAP = !ble && service?.niuSettings(state.model)?.dashboardCompatibility == true,
                                         editable = service != null && !state.carLifeRunning && !state.outputRunning &&
                                             !state.connected && !state.connecting,
                                         openModels = { niuPresetParent = Page.NIU_GUIDE; page = Page.NIU_PRESETS },
@@ -1810,14 +1813,14 @@ class MainActivity : ComponentActivity() {
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(
-                            "Wi-Fi 预设：" + niuWifiPresetSelectionLabel(homeNiu.connectionMode, homeShortcutName),
+                            "Wi-Fi 预设：" + homeNiu.wifiPresetLabel(homeShortcutName),
                             modifier = Modifier.weight(1f),
                             textAlign = TextAlign.Start,
                         )
                         Text("›")
                     }
                 }
-                if (homeNiu == null || (homeNiu.connectionMode != NiuConnectionMode.DASHBOARD_WIFI &&
+                if (homeNiu == null || homeNiu.dashboardCompatibility || (homeNiu.connectionMode != NiuConnectionMode.DASHBOARD_WIFI &&
                     (!homeNiu.wifiDirect || homeNiu.p2pTransmitActive))) {
                     TextButton(
                         onClick = { if (!presetShortcutLocked) openPresets() },
@@ -2003,6 +2006,7 @@ class MainActivity : ComponentActivity() {
                         when {
                             state.connecting -> "连接期间请保持仪表在投屏页面。"
                             state.connected -> state.output
+                            homeNiu?.dashboardCompatibility == true -> "兼容 Wi-Fi 将通过已授权蓝牙开启仪表热点。绑定仪表 Wi-Fi 后，开始投屏时会自动请求加入。"
                             else -> homeNiu?.connectionMode?.summary.orEmpty()
                         },
                         style = MaterialTheme.typography.bodyMedium,
@@ -2391,15 +2395,16 @@ class MainActivity : ComponentActivity() {
                 val rate = if (niu.autoBitrate) "自动" else "${niu.fixedMbps} Mbps"
                 val selected = !state.needsNiuModelSelection && state.model == model && state.niuActiveCustomPresetId == null
                 val selectionMode = if (model.resetsToDashboardWifiOnSelection) NiuConnectionMode.DASHBOARD_WIFI else niu.connectionMode
-                val mode = if (selected) niu.connectionMode else selectionMode
+                val selectionLabel = if (niuPhoneHotspotCompatibilityModel(model)) "兼容 Wi-Fi" else selectionMode.presetLabel
+                val currentLabel = if (niu.dashboardCompatibility) "兼容 Wi-Fi" else niu.connectionMode.presetLabel
                 NiuPresetRow(
                     icon = niuPresetIcon(model),
                     label = niuPresetLabel(model),
-                    subtitle = "${mode.presetLabel} · ${niu.width}×${niu.height} · ${niu.fpsLabel} · $rate",
+                    subtitle = "${if (selected) currentLabel else selectionLabel} · ${niu.width}×${niu.height} · ${niu.fpsLabel} · $rate",
                     selected = selected,
                     enabled = enabled && service.canEditNiuPresets(),
                     onClick = {
-                        confirmModel(niuPresetLabel(model), "${selectionMode.presetLabel} · ${niu.width}×${niu.height}") {
+                        confirmModel(niuPresetLabel(model), "$selectionLabel · ${niu.width}×${niu.height}") {
                             if (state.model.usesNiu && !state.needsNiuModelSelection && state.model != model)
                                 saveNiuWifiModel(service, state.model)
                             if (service.selectNiuBuiltin(model)) {
@@ -2830,9 +2835,8 @@ class MainActivity : ComponentActivity() {
                     val bound = remember(state.niuPresetRevision, joinId) {
                         joinId?.let { id -> runCatching { service.niuJoinStore.read(id)?.name }.getOrNull() }
                     }
-                    if (bound.isNullOrBlank()) niu.connectionMode.title else "${
-                        niuWifiPresetSelectionLabel(niu.connectionMode, bound)
-                    }"
+                    if (bound.isNullOrBlank() && !niu.dashboardCompatibility) niu.connectionTitle
+                    else niu.wifiPresetLabel(bound)
                 }
                 Setting(SettingsSymbols.Router, IconGreen, "Wi-Fi 预设",
                     presetLabel,
@@ -2846,8 +2850,9 @@ class MainActivity : ComponentActivity() {
                         val modeHint = when (niu.connectionMode) {
                             NiuConnectionMode.PHONE_HOTSPOT ->
                                 "在 Wi-Fi 预设中选择应用临时热点或系统热点。开始投屏时通过已授权蓝牙自动配网。"
-                            else ->
-                                "请在系统设置中连接仪表 Wi-Fi。仪表 IP 留空时使用当前网关，无需蓝牙配网。"
+                            else -> if (niu.dashboardCompatibility)
+                                "兼容 Wi-Fi 将通过已授权蓝牙开启仪表热点。绑定仪表 Wi-Fi 后，开始投屏时会自动请求加入。"
+                            else "请在系统设置中连接仪表 Wi-Fi。仪表 IP 留空时使用当前网关，无需蓝牙配网。"
                         }
                         Text(modeHint,
                             Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
@@ -2855,7 +2860,7 @@ class MainActivity : ComponentActivity() {
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                         if (state.model.supportsAp) {
                             Rule()
-                            Setting(SettingsSymbols.Router, IconGreen, "连接：${niu.connectionMode.title}") {
+                            Setting(SettingsSymbols.Router, IconGreen, "连接：${niu.connectionTitle}") {
                                 if (state.model.usesNamedAp &&
                                     checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
                                     instrumentHotspotPermission.launch(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION))
