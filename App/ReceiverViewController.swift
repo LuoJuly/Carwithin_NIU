@@ -13556,6 +13556,11 @@ extension ReceiverViewController {
         }
         controller.onPresetChange = { [weak self] in self?.refreshNiuBLECard() }
         if mode == .projectionExperiment {
+            controller.canContinueProjectionInBackground = { [weak self, weak controller] in
+                guard let self, let controller, self.projectionBluetooth === controller,
+                      self.outputMode == .niuBLE, self.running else { return false }
+                return self.canRunInBackground || self.independentCoordinator.producer.isProjectionBackgroundActive
+            }
             controller.onProjectionChange = { [weak self] in self?.refreshNiuBLECard() }
             controller.onConfirmedJPEG = { [weak self] jpeg in self?.showBLEOutput(jpeg) }
         }

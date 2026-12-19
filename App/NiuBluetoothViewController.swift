@@ -1202,6 +1202,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     }
     var presentationMode: PresentationMode = .diagnostics
     var onProjectionChange: (() -> Void)?
+    var canContinueProjectionInBackground: (() -> Bool)?
     var onConfirmedJPEG: ((Data?) -> Void)?
     private var pendingOutputJPEG: Data?
     private var singleFrame = false
@@ -7123,7 +7124,8 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     }
 
     private func startLiveReconnectAfterUnexpectedLoss() -> Bool {
-        guard livePhotoID != nil, !singleFrame, NiuPhotoField.autoReconnect,
+        guard UIApplication.shared.applicationState != .background,
+              livePhotoID != nil, !singleFrame, NiuPhotoField.autoReconnect,
               !liveReconnectActive, liveReconnectContextMatches() else { return false }
         let nowMs = Int(ProcessInfo.processInfo.systemUptime * 1000)
         guard liveAutoReconnect.onUnexpectedDisconnect(enabled: true, nowMilliseconds: nowMs) else {
@@ -10050,6 +10052,38 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     }
 
     private func suspendForBackground() {
+        guard !isDisposed else { return }
+        stopScan()
+        let pendingSetup = liveReconnectActive || phoneHotspotRecovery.isRecovering ||
+            provisioningGate?.isAwaitingConnection == true || liveSessionController.state.isPending ||
+            pendingNetwork != nil || pendingFXChallengeWrite || networkWriteInFlight ||
+            kqiAuth != nil || instructionPending != nil || directStartupProbeToken != nil
+        let action = NiuBluetoothBackgroundAction.resolve(
+            connected: connectedPeripheral?.state == .connected,
+            pendingSetup: pendingSetup,
+            authorized: networkProvisioningSessionCurrent,
+            continuousProjection: presentationMode == .projectionExperiment && livePhotoID != nil &&
+                !singleFrame && canContinueProjectionInBackground?() == true)
+        if action != .cancelPending {
+            // Retain the peripheral, its notification binding and the existing
+            // vehicle grant. The dashboard AP can disappear if BLE is released.
+            if notificationTestPhase != .idle {
+                finishNotificationTest(.cancelled, packets: notificationTestObservedPackets,
+                                       bytes: notificationTestObservedBytes,
+                                       detail: CWL("应用进入后台，已停止通知测试。"))
+            }
+            cancelSampleWriteTest(detail: CWL("应用进入后台，已停止写入测试。"))
+            if action == .keepConnection {
+                photoAutoStart.cancel()
+                if livePhotoID != nil || imagePreparationID != nil || authorizedIntegration.isTransferActive {
+                    stopImageTransfer()
+                }
+            }
+            recordConnection(action == .continueProjection
+                ? "应用进入后台，保留蓝牙连接并继续投屏"
+                : "应用进入后台，保留已有蓝牙连接和通知状态")
+            return
+        }
         cancelPhoneHotspotPollingRecovery(CWL("应用进入后台，已停止蓝牙自动重连。"))
         if presentationMode == .networkProvisioning, let gate = provisioningGate, gate.isActive {
             gate.cancel()
@@ -10057,7 +10091,6 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         }
         if livePhotoID != nil || imagePreparationID != nil { stopImageTransfer() }
         cancelLiveReconnect(cleanupConnection: true)
-        stopScan()
         resetNotificationState(disable: true)
         kqiNavigationHandoff.invalidate()
         if let peripheral = connectedPeripheral ?? connectingPeripheral {

@@ -2746,6 +2746,19 @@ struct NiuDisplaySmoke {
 
     /// Persistent BLE settings: defaults, ranges, independent fields and preview estimates.
     private static func bluetoothSettings() {
+        // A stable GATT link survives backgrounding even when video goes over Wi-Fi.
+        typealias Action = NiuBluetoothBackgroundAction
+        for authorized in [false, true] {
+            for streaming in [false, true] {
+                precondition(Action.resolve(connected: true, pendingSetup: false, authorized: authorized,
+                                            continuousProjection: streaming) ==
+                             (authorized && streaming ? .continueProjection : .keepConnection))
+                precondition(Action.resolve(connected: true, pendingSetup: true, authorized: authorized,
+                                            continuousProjection: streaming) == .cancelPending)
+                precondition(Action.resolve(connected: false, pendingSetup: false, authorized: authorized,
+                                            continuousProjection: streaming) == .cancelPending)
+            }
+        }
         let base = NiuBluetoothSettings()
         precondition(base.scanDurationSeconds == 12)
         precondition(base.connectTimeoutSeconds == 12)
