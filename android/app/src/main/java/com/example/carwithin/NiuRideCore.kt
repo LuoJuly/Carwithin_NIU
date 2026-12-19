@@ -1030,13 +1030,13 @@ internal object NiuAmap {
 
     fun parseBicycling(json: String): NiuRoute = parseDirection(json, NiuRideVehicleMode.BICYCLE)
 
-    fun staticMapUrl(key: String, centerGcj: NiuGeoPoint, zoom: Int, width: Int, height: Int): String {
+    fun staticMapUrl(key: String, centerGcj: NiuGeoPoint, zoom: Int, width: Int, height: Int, highDensity: Boolean = true): String {
         require(key.trim().isNotEmpty()) { "请填写高德 Web 服务 Key" }
         require(centerGcj.isValid) { "坐标无效" }
         require(zoom in 1..17) { "缩放级别无效" }
         require(width in 1..1024 && height in 1..1024 && width * height <= 1024 * 1024) { "底图尺寸无效" }
         val location = String.format(Locale.US, "%.6f,%.6f", centerGcj.longitude, centerGcj.latitude)
-        return "https://$HOST/v3/staticmap?location=${enc(location)}&zoom=$zoom&size=$width*$height&scale=1&key=${enc(key.trim())}"
+        return "https://$HOST/v3/staticmap?location=${enc(location)}&zoom=$zoom&size=$width*$height&scale=${if (highDensity && zoom < 17) 2 else 1}&key=${enc(key.trim())}"
     }
 
     fun fetchStaticMap(
@@ -1047,9 +1047,10 @@ internal object NiuAmap {
         width: Int,
         height: Int,
         maxBytes: Int = 4 * 1024 * 1024,
+        highDensity: Boolean = true,
     ): ByteArray {
         val url = try {
-            staticMapUrl(key, centerGcj, zoom, width, height)
+            staticMapUrl(key, centerGcj, zoom, width, height, highDensity)
         } catch (_: Exception) {
             throw NiuAmapException("高德底图请求参数无效")
         }

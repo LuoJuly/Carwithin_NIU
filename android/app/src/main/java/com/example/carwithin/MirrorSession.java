@@ -341,6 +341,10 @@ public final class MirrorSession {
             boolean niuMotionRefresh=niuLink!=null && niuOptions!=null && niuOptions.refreshAfterMotion();
             boolean niuStaticGlow=niuOptions!=null && niuOptions.staticFlashGlow();
             int niuActiveDelayMs=niuOptions==null?0:niuOptions.activeDelayMs();
+            NiuFrameOptions tuning = niuOptions == null ? new NiuFrameOptions() : niuOptions.frames();
+            NiuFrameProtection guard = niuLink == null ? null : new NiuFrameProtection(tuning, bitrate);
+            NiuSticker sticker = niuLink != null && tuning.getSticker() && niuStaticFlashSeconds > 0 &&
+                niuActiveDelayMs == 0 ? new NiuSticker(context, tuning) : null;
             NiuStaticRefresh staticRefresh=new NiuStaticRefresh();
             staticRefresh.configure(began,niuStaticFlashSeconds,niuStaticFlashStyle,niuStaticGlow,niuActiveDelayMs);
             NiuFrameDelayQueue delayQueue=niuLink!=null && niuActiveDelayMs>0
@@ -431,7 +435,7 @@ public final class MirrorSession {
                     boolean shouldSubmit=FramePacing.niuShouldSubmit(nowNs,niuNextFrameNs,now,lastSubmittedAt,
                         sourceFresh,niuForce,niuOptions==null?1000L:niuOptions.keepAliveMillis(),hasPicture);
                     if(staticFrameDue) shouldSubmit=true;
-                    allow=inFlight.size()<2 && shouldSubmit;
+                    allow=inFlight.size()<2 && shouldSubmit && guard.canSubmit(inFlight.size(), now-lastSubmittedAt);
                 } else {
                     allow=(kcpRef==null || kcpRef.waitSnd()<256) && inFlight.size()<2 &&
                         FramePacing.shouldSubmit(now,nextFrame,lastSubmittedAt,sourceFresh,fps);
@@ -493,7 +497,7 @@ public final class MirrorSession {
                                 manualRefreshNoted=false;
                             }
                         }
-                        if(staticEffect!=NiuStaticRefresh.Effect.NONE) {
+                        if(staticEffect!=NiuStaticRefresh.Effect.NONE && (sticker==null || !sticker.draw(canvas,width,height,now))) {
                             NiuStaticOverlay.draw(canvas,width,height,now,staticEffect,staticRefresh.glowEnabled());
                         }
                         long pts=(now-began)*1000;
@@ -548,82 +552,112 @@ public final class MirrorSession {
                         data = keyframeMerge ? Avc.ensureParameterSets(data, csd) : Avc.join(csd, data);
                     }
                     if(key && (!Avc.hasNal(data,7)||!Avc.hasNal(data,8)))throw new IllegalStateException("关键帧缺少 SPS/PPS");
-                    if ((thinker != null || zx != null) && firstPts < 0 && !key) continue;
-                    if(firstPts<0)firstPts=info.presentationTimeUs;
-                    long timestamp=Math.max(0,(info.presentationTimeUs-firstPts)/1000);
-                    if(saved!=null)saved.write(data);
-                    if(niuLink!=null && delayQueue!=null) {
-                        NiuFrameDelayQueue.AddResult addResult=delayQueue.add(data,key,SystemClock.elapsedRealtimeNanos());
-                        if(addResult!=NiuFrameDelayQueue.AddResult.ACCEPTED) {
-                            Bundle b=new Bundle();b.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME,0);codec.setParameters(b);nextSync=now;
+                    byte[] reference = guard == null ? null : guard.process(codec, data,
+                        SystemClock.elapsedRealtime(), inFlight.isEmpty() && pending != null);
+                    if (guard != null && guard.getDiagnostic() != null) listener.log(guard.getDiagnostic());
+                    if (reference != null && reference.length == 0) {
+                        long retryAt = SystemClock.elapsedRealtime();
+                        long retryPts = Math.max(info.presentationTimeUs + 1, (retryAt - began) * 1000);
+                        int index = gpu != null ? 0 : codec.dequeueInputBuffer(25000);
+                        if (index < 0) {
+                            guard.abandonRetry();
+                            reference = null;
+                            listener.log("小牛大帧保护 · 暂无输入缓冲，发送原帧");
+                        } else if (gpu != null) gpu.submit(bitmap, retryPts, false);
+                        else {
+                            Image retryImage = codec.getInputImage(index);
+                            if (retryImage == null) throw new IllegalStateException("缺少重编输入图像");
+                            try { writeYuv(retryImage, rgb, width, height, yRow); } finally { retryImage.close(); }
+                            codec.queueInputBuffer(index, 0, width*height*3/2, retryPts, 0);
                         }
-                        List<NiuFrameDelayQueue.Frame> due=delayQueue.drainDue(SystemClock.elapsedRealtimeNanos());
-                        for(NiuFrameDelayQueue.Frame frame:due) {
-                            long sendStartedNs=SystemClock.elapsedRealtimeNanos();
-                            if(packets[0]==0) {
-                                if(!niuLink.startWithFirstFrame(frame.data)) continue;
-                                nextNiuBeat=SystemClock.elapsedRealtime()+niuBeatMs;
-                                listener.log("小牛 TCP 首帧已写入，共 "+frame.data.length+" 字节，等待仪表显示");
-                                listener.linkReady();
-                            } else niuLink.current().send(frame.data);
-                            packets[0]++;bytes[0]+=frame.data.length;frames++;
-                            long sentNs=SystemClock.elapsedRealtimeNanos(),sendElapsed=sentNs-sendStartedNs;
-                            if (niuAdaptive != null) niuAdaptive.recordWrite(sendElapsed / 1e6,
-                                niuLink.current().pendingOutputBytesForAdaptive(), SystemClock.elapsedRealtime());
-                            if(lastOutputNs>0)outputGapMaxNs=Math.max(outputGapMaxNs,sentNs-lastOutputNs);
-                            lastOutputNs=sentNs;maxFrameBytes=Math.max(maxFrameBytes,frame.data.length);if(frame.keyframe)keyCount++;
-                            sendNs+=sendElapsed;sendMaxNs=Math.max(sendMaxNs,sendElapsed);sendCount++;
+                        if (index >= 0) {
+                            inFlight.put(retryPts, pending);
+                            lastSubmittedAt = retryAt;
+                            continue;
                         }
-                        if(delayQueue.resyncRequested()) {
-                            Bundle b=new Bundle();b.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME,0);codec.setParameters(b);nextSync=now;
-                        }
-                        continue;
                     }
-                    long sendStartedNs=SystemClock.elapsedRealtimeNanos();
-                    if(kove!=null) {
-                        kove.send(data,timestamp);
-                        packets[0]++;
-                        bytes[0]+=data.length;
-                    } else if (zx != null) {
-                        zx.send(data,timestamp,now);
-                        packets[0]++;
-                        bytes[0]+=data.length;
-                    } else if (thinker != null) {
-                        thinker.send(data);
-                        packets[0]++;
-                        bytes[0]+=data.length;
-                    } else if(sq!=null) {
-                        sq.sendVideo(data);
-                        packets[0]++;
-                        bytes[0]+=data.length;
-                    } else if(pxc!=null) {
-                        pxc.sendAvc(data);
-                        packets[0]++;
-                        bytes[0]+=data.length;
-                    } else if(niuLink!=null) {
-                        if (packets[0] == 0) {
-                            if (!niuLink.startWithFirstFrame(data)) continue;
-                            nextNiuBeat=SystemClock.elapsedRealtime()+niuBeatMs;
-                            listener.log("小牛 TCP 首帧已写入，共 "+data.length+" 字节，等待仪表显示");
-                            listener.linkReady();
-                        } else niuLink.current().send(data);
-                        packets[0]++;
-                        bytes[0]+=data.length;
-                    } else protocol.sendFrame(data,timestamp,key,repeatKey,p->{
-                        if(stopped)throw new InterruptedIOException("已停止");
-                        if(kcpRef!=null){kcpRef.send(p);kcpRef.update(SystemClock.elapsedRealtime());}
-                        else{if(video!=null)video.send(new DatagramPacket(p,p.length));packets[0]++;bytes[0]+=p.length;}
-                    });frames++;
-                    long sentNs=SystemClock.elapsedRealtimeNanos(),sendElapsed=sentNs-sendStartedNs;
-                    if (niuAdaptive != null) niuAdaptive.recordWrite(sendElapsed / 1e6,
-                        niuLink.current().pendingOutputBytesForAdaptive(), SystemClock.elapsedRealtime());
-                    if(lastOutputNs>0)outputGapMaxNs=Math.max(outputGapMaxNs,sentNs-lastOutputNs);
-                    lastOutputNs=sentNs;maxFrameBytes=Math.max(maxFrameBytes,data.length);if(key)keyCount++;
-                    sendNs+=sendElapsed;sendMaxNs=Math.max(sendMaxNs,sendElapsed);sendCount++;
-                    if(pending!=null && pending.fresh()) {
-                        sourceNs+=Math.max(0,pending.ready()-pending.captured());
-                        busNs+=Math.max(0,pending.drawStarted()-pending.ready());
-                        long age=Math.max(0,sentNs-pending.captured());phoneNs+=age;phoneMaxNs=Math.max(phoneMaxNs,age);freshCount++;
+                    byte[] outputFrame = data;
+                    boolean outputKey = key;
+                    for (int part = reference == null ? 1 : 0; part <= 1; part++) {
+                        data = part == 0 ? reference : outputFrame;
+                        key = part == 0 ? Avc.hasNal(reference,5) : outputKey;
+                        if ((thinker != null || zx != null) && firstPts < 0 && !key) continue;
+                        if(firstPts<0)firstPts=info.presentationTimeUs;
+                        long timestamp=Math.max(0,(info.presentationTimeUs-firstPts)/1000);
+                        if(saved!=null)saved.write(data);
+                        if(niuLink!=null && delayQueue!=null) {
+                            NiuFrameDelayQueue.AddResult addResult=delayQueue.add(data,key,SystemClock.elapsedRealtimeNanos());
+                            if(addResult!=NiuFrameDelayQueue.AddResult.ACCEPTED) {
+                                Bundle b=new Bundle();b.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME,0);codec.setParameters(b);nextSync=now;
+                            }
+                            List<NiuFrameDelayQueue.Frame> due=delayQueue.drainDue(SystemClock.elapsedRealtimeNanos());
+                            for(NiuFrameDelayQueue.Frame frame:due) {
+                                long sendStartedNs=SystemClock.elapsedRealtimeNanos();
+                                if(packets[0]==0) {
+                                    if(!niuLink.startWithFirstFrame(frame.data)) continue;
+                                    nextNiuBeat=SystemClock.elapsedRealtime()+niuBeatMs;
+                                    listener.log("小牛 TCP 首帧已写入，共 "+frame.data.length+" 字节，等待仪表显示");
+                                    listener.linkReady();
+                                } else niuLink.current().send(frame.data);
+                                packets[0]++;bytes[0]+=frame.data.length;frames++;
+                                long sentNs=SystemClock.elapsedRealtimeNanos(),sendElapsed=sentNs-sendStartedNs;
+                                if (niuAdaptive != null) niuAdaptive.recordWrite(sendElapsed / 1e6,
+                                    niuLink.current().pendingOutputBytesForAdaptive(), SystemClock.elapsedRealtime());
+                                if(lastOutputNs>0)outputGapMaxNs=Math.max(outputGapMaxNs,sentNs-lastOutputNs);
+                                lastOutputNs=sentNs;maxFrameBytes=Math.max(maxFrameBytes,frame.data.length);if(frame.keyframe)keyCount++;
+                                sendNs+=sendElapsed;sendMaxNs=Math.max(sendMaxNs,sendElapsed);sendCount++;
+                            }
+                            if(delayQueue.resyncRequested()) {
+                                Bundle b=new Bundle();b.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME,0);codec.setParameters(b);nextSync=now;
+                            }
+                            continue;
+                        }
+                        long sendStartedNs=SystemClock.elapsedRealtimeNanos();
+                        if(kove!=null) {
+                            kove.send(data,timestamp);
+                            packets[0]++;
+                            bytes[0]+=data.length;
+                        } else if (zx != null) {
+                            zx.send(data,timestamp,now);
+                            packets[0]++;
+                            bytes[0]+=data.length;
+                        } else if (thinker != null) {
+                            thinker.send(data);
+                            packets[0]++;
+                            bytes[0]+=data.length;
+                        } else if(sq!=null) {
+                            sq.sendVideo(data);
+                            packets[0]++;
+                            bytes[0]+=data.length;
+                        } else if(pxc!=null) {
+                            pxc.sendAvc(data);
+                            packets[0]++;
+                            bytes[0]+=data.length;
+                        } else if(niuLink!=null) {
+                            if (packets[0] == 0) {
+                                if (!niuLink.startWithFirstFrame(data)) continue;
+                                nextNiuBeat=SystemClock.elapsedRealtime()+niuBeatMs;
+                                listener.log("小牛 TCP 首帧已写入，共 "+data.length+" 字节，等待仪表显示");
+                                listener.linkReady();
+                            } else niuLink.current().send(data);
+                            packets[0]++;
+                            bytes[0]+=data.length;
+                        } else protocol.sendFrame(data,timestamp,key,repeatKey,p->{
+                            if(stopped)throw new InterruptedIOException("已停止");
+                            if(kcpRef!=null){kcpRef.send(p);kcpRef.update(SystemClock.elapsedRealtime());}
+                            else{if(video!=null)video.send(new DatagramPacket(p,p.length));packets[0]++;bytes[0]+=p.length;}
+                        });frames++;
+                        long sentNs=SystemClock.elapsedRealtimeNanos(),sendElapsed=sentNs-sendStartedNs;
+                        if (niuAdaptive != null) niuAdaptive.recordWrite(sendElapsed / 1e6,
+                            niuLink.current().pendingOutputBytesForAdaptive(), SystemClock.elapsedRealtime());
+                        if(lastOutputNs>0)outputGapMaxNs=Math.max(outputGapMaxNs,sentNs-lastOutputNs);
+                        lastOutputNs=sentNs;maxFrameBytes=Math.max(maxFrameBytes,data.length);if(key)keyCount++;
+                        sendNs+=sendElapsed;sendMaxNs=Math.max(sendMaxNs,sendElapsed);sendCount++;
+                        if(pending!=null && pending.fresh()) {
+                            sourceNs+=Math.max(0,pending.ready()-pending.captured());
+                            busNs+=Math.max(0,pending.drawStarted()-pending.ready());
+                            long age=Math.max(0,sentNs-pending.captured());phoneNs+=age;phoneMaxNs=Math.max(phoneMaxNs,age);freshCount++;
+                        }
                     }
                 }
                 if(niuLink!=null && delayQueue!=null) {

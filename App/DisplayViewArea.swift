@@ -622,6 +622,19 @@ enum NiuBluetoothServiceIdentifier {
         )
     }
 
+    /// Only public NIU UUIDs from the allowlist, never a peripheral identifier or arbitrary data.
+    static func photoDiagnostic(service: String, characteristics: [(String, UInt)]?) -> String? {
+        guard let match = match(serviceUUIDs: [service]) else { return nil }
+        func short(_ uuid: String) -> String {
+            String(uuid.prefix(8)).uppercased() + "…" + String(uuid.suffix(4)).uppercased()
+        }
+        let prefix = "GATT v\(match.protocolVersion) · 服务 " + short(match.serviceUUID)
+        guard let characteristics else { return prefix }
+        let found = characteristics.filter { match.characteristicUUIDs.contains($0.0.lowercased()) }
+            .prefix(4).map { short($0.0) + "/0x" + String($0.1, radix: 16) }
+        return prefix + " · 特征/属性 " + (found.isEmpty ? "未发现" : found.joined(separator: ", "))
+    }
+
     /// `nil` 表示尚未检查；两者都存在才算 complete。
     static func pairStatus(for match: NiuBluetoothServiceMatch,
                           characteristicUUIDs: [String]?) -> NiuBluetoothCharacteristicPairStatus {
@@ -2700,6 +2713,19 @@ struct NiuLiveResponseTelemetry: Equatable, Sendable {
 
 /// A route suggestion alone must never replace a manually selected instrument.
 struct NiuProjectionRecommendation: Equatable {
+    // Output switching retains both sets of settings. Only an explicit model choice changes this flag.
+    static var selectedWiFiPreset: Bool {
+        get { UserDefaults.standard.bool(forKey: "niu.explicitWiFiPreset") }
+        set { UserDefaults.standard.set(newValue, forKey: "niu.explicitWiFiPreset") }
+    }
+
+    static func bluetoothImageWarning(_ flags: [String: Bool], wifiPreset: Bool) -> String? {
+        if flags["wifi_navigation"] == true && flags["bluetooth_pic_navigation"] == false {
+            return CWL("您的仪表仅兼容 Wi-Fi 导航，不兼容蓝牙图片导航，相关功能将停止运行。")
+        }
+        return wifiPreset ? CWL("您已经选择了 Wi-Fi 投屏机型配置，系统不兼容蓝牙投屏，相关功能将停止运行。") : nil
+    }
+
     let title: String
     let guidance: String
     let preset: NiuPreset?
@@ -7535,6 +7561,7 @@ struct NiuCustomPresetRecord: Codable, Equatable, Sendable {
     var responseLogging: Bool
     var nxDirectStartupPolicyRaw: String
     var dashboardInterop: NiuDashboardInterop? = nil
+    var frameOptions: NiuFrameOptions? = nil
 
     var name: String {
         get { payload.name }
@@ -7997,7 +8024,32 @@ enum NiuActiveDelayPolicy {
     }
 }
 
+struct NiuFrameOptions: Codable, Equatable, Sendable {
+    static let triggers = [32, 48, 60, 80, 96, 128, 160, 192, 256]
+    static let targets = [24, 32, 40, 48, 60, 80, 96, 128, 160, 192, 256]
+    static let sizes = [10, 15, 20, 25, 30, 40, 50, 60, 70]
+    static let speeds = [40, 60, 80, 100, 140, 180, 240, 320]
+    var enabled = true
+    var trigger = 128
+    var target = 60
+    var retries = 2
+    var sticker = false
+    var size = 30
+    var speed = 80
+
+    var bounded: Self {
+        var value = self
+        if !Self.triggers.contains(trigger) { value.trigger = 128 }
+        value.target = min(value.trigger, Self.targets.contains(target) ? target : 60)
+        if !(1...2).contains(retries) { value.retries = 2 }
+        if !Self.sizes.contains(size) { value.size = 30 }
+        if !Self.speeds.contains(speed) { value.speed = 80 }
+        return value
+    }
+}
+
 struct NiuAdvancedProjectionSettings: Equatable, Sendable {
+    var frames = NiuFrameOptions()
     /// P2P 兼容会话已接通的既有能力各留独立开关，默认仍为开启。
     var adaptiveFragmentPacing = true
     var linkWatchdogReconnect = true
@@ -8059,6 +8111,10 @@ enum NiuAdvancedProjectionStore {
            let value = NiuStaticRefreshEffect(rawValue: raw) {
             settings.staticRefreshEffect = value
         }
+        if let data = defaults.data(forKey: key(model: model, preset: preset, suffix: "frames")),
+           let frames = try? JSONDecoder().decode(NiuFrameOptions.self, from: data) {
+            settings.frames = frames.bounded
+        }
         if let value = bool(ringSuffix) { settings.showBreathingRing = value }
         if let value = bool(encodingStrategySuffix) { settings.encodingStrategy1_5_44 = value }
         if let value = bool(delayEnabledSuffix) { settings.activeDelayEnabled = value }
@@ -8077,6 +8133,7 @@ enum NiuAdvancedProjectionStore {
         defaults.set(settings.linkWatchdogReconnect, forKey: storageKey(watchdogSuffix))
         defaults.set(settings.staticRefreshInterval.rawValue, forKey: storageKey(staticIntervalSuffix))
         defaults.set(settings.staticRefreshEffect.rawValue, forKey: storageKey(staticEffectSuffix))
+        defaults.set(try? JSONEncoder().encode(settings.frames), forKey: storageKey("frames"))
         defaults.set(settings.showBreathingRing, forKey: storageKey(ringSuffix))
         defaults.set(settings.encodingStrategy1_5_44, forKey: storageKey(encodingStrategySuffix))
         defaults.set(settings.activeDelayEnabled, forKey: storageKey(delayEnabledSuffix))

@@ -49,11 +49,32 @@ struct NiuSourceSmoke {
                NiuPhoneHotspotTcpWait.retryTarget(primary: primary, current: other, alternate: nil) == primary,
                "候选失败后重新尝试原地址")
         expect(NiuAmapNightPalette.rgb(249, 247, 242) == 0x172332 &&
-               NiuAmapNightPalette.rgb(255, 255, 255) == 0x5F6B7A &&
+               NiuAmapNightPalette.rgb(255, 255, 255) == 0x7F8B9A &&
+               NiuAmapNightPalette.rgb(140, 140, 140) == 0xA1ADBC &&
                NiuAmapNightPalette.rgb(0, 0, 0) == 0xD7E3F2 &&
                NiuAmapNightPalette.rgb(161, 202, 248) == 0x103B59 &&
                NiuAmapNightPalette.rgb(178, 215, 160) == 0x163C3B,
                "高德夜间反色保留道路、水域和绿地层次")
+        let peakTest = NiuPeakController(cap: 1_000_000, trigger: 128, target: 60, retries: 2)
+        var peakAttempts = 0
+        let peakThreshold = peakTest.protect(128 * 1024, at: 0, bytes: { $0 }, log: { _ in }) { _ in
+            peakAttempts += 1
+            return 0
+        }
+        precondition(peakThreshold == 128 * 1024 && peakAttempts == 0)
+        let compressed = peakTest.protect(160 * 1024, at: 1, bytes: { $0 }, log: { _ in }) { _ in
+            peakAttempts += 1
+            return 59 * 1024
+        }
+        precondition(compressed == 59 * 1024 && peakAttempts == 1 && peakTest.rate == 200_000)
+        peakTest.restore(at: 6.99, apply: { _ in true }, log: { _ in })
+        precondition(peakTest.rate == 200_000)
+        peakTest.restore(at: 7, apply: { _ in true }, log: { _ in })
+        precondition(peakTest.rate == 600_000)
+        peakTest.restore(at: 8, apply: { _ in true }, log: { _ in })
+        precondition(peakTest.rate == 600_000)
+        for tick in [9.0, 11.0, 13.0] { peakTest.restore(at: tick, apply: { _ in true }, log: { _ in }) }
+        precondition(peakTest.rate == 1_000_000)
         var hotspot = NiuPhoneHotspotAdaptivePolicy(enabled: true, userFps: 60, userBitrate: 6_000_000)
         precondition(hotspot.targetFps == 15 && hotspot.bitrate == 1_000_000)
         for tick in 0...12 { hotspot.recordWrite(writeMillis: 5, pendingBytes: 32768, now: Double(tick) / 2) }
@@ -943,8 +964,11 @@ struct NiuSourceSmoke {
     expect(staticMapURL.scheme == "https" && staticMapURL.host == "restapi.amap.com" &&
            staticMapURL.path == "/v3/staticmap", "高德静态底图应使用 HTTPS restapi.amap.com/v3/staticmap")
     expect(staticQuery["location"] == "116.397000,39.908000" && staticQuery["zoom"] == "16" &&
-           staticQuery["size"] == "800*260" && staticQuery["scale"] == "1" && staticQuery["key"] == "test-key",
+           staticQuery["size"] == "800*260" && staticQuery["scale"] == "2" && staticQuery["key"] == "test-key",
            "静态底图参数应含六位小数 GCJ 中心、zoom、size、scale 与 key")
+    expect(NiuAmapWeb.staticMapURL(centerGcj02: gcjCenter, zoom: 17, width: 800, height: 260, key: "k")?.query?.contains("scale=1") == true &&
+           NiuAmapWeb.staticMapURL(centerGcj02: gcjCenter, zoom: 16, width: 800, height: 260, key: "k", highDensity: false)?.query?.contains("scale=1") == true,
+           "最高缩放级别与高清失败回退应使用普通图")
     expect(staticQuery["traffic"] == nil && staticQuery["markers"] == nil,
            "静态底图不得请求路况或标记参数")
     expect(NiuAmapWeb.staticMapURL(centerGcj02: gcjCenter, zoom: 0, width: 800, height: 260, key: "k") == nil &&

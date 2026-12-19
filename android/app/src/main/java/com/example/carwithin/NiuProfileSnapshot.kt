@@ -38,7 +38,10 @@ internal data class NiuWifiProfileSnapshot(
     val adaptiveFragmentPacing: Boolean = false,
     val autoReconnectOnStall: Boolean = false,
     /** Advanced options; legacy snapshots decode as all off/default. */
+    // Derived locally from the source model. The JSON model and connection mode are verified before decode.
+    val dashboardCompatModel: Boolean = false,
     val staticFlashSeconds: Int = 0,
+    val frames: NiuFrameOptions = NiuFrameOptions(),
     val staticFlashStyle: NiuStaticFlashStyle = NiuStaticFlashStyle.BREATHE,
     val staticGlowEnabled: Boolean = false,
     val encodingStrategyEnabled: Boolean = false,
@@ -85,7 +88,9 @@ internal object NiuProfileSnapshotCodec {
         dashboardInterop = settings.dashboardInterop.takeIf { settings.dashboardHotspotCompatActive },
         adaptiveFragmentPacing = settings.adaptiveFragmentPacing,
         autoReconnectOnStall = settings.autoReconnectOnStall,
+        dashboardCompatModel = settings.nxHyper || settings.u3Pro2026,
         staticFlashSeconds = settings.staticFlashSeconds,
+        frames = settings.frames,
         staticFlashStyle = settings.staticFlashStyle,
         staticGlowEnabled = settings.staticGlowEnabled,
         encodingStrategyEnabled = settings.encodingStrategyEnabled,
@@ -130,6 +135,7 @@ internal object NiuProfileSnapshotCodec {
             put("adaptivePacing", snapshot.adaptiveFragmentPacing)
             put("autoReconnect", snapshot.autoReconnectOnStall)
             put("staticFlashSeconds", snapshot.staticFlashSeconds)
+            put("frames", snapshot.frames.json())
             put("staticFlashStyle", snapshot.staticFlashStyle.name)
             put("staticGlow", snapshot.staticGlowEnabled)
             put("encodingStrategy", snapshot.encodingStrategyEnabled)
@@ -193,7 +199,9 @@ internal object NiuProfileSnapshotCodec {
             dashboardInterop = json.optJSONObject("dashboardInterop")?.let { NiuSettingsCodec.decodeInterop(it) },
             adaptiveFragmentPacing = optionalBool(json, "adaptivePacing", false) ?: return null,
             autoReconnectOnStall = optionalBool(json, "autoReconnect", false) ?: return null,
+            dashboardCompatModel = niuDashboardHotspotCompatModel(model),
             staticFlashSeconds = if (json.has("staticFlashSeconds")) int(json, "staticFlashSeconds") ?: return null else 0,
+            frames = NiuFrameOptions.load(json.optJSONObject("frames")),
             staticFlashStyle = if (json.has("staticFlashStyle")) {
                 enumValue<NiuStaticFlashStyle>(string(json, "staticFlashStyle")) ?: return null
             } else NiuStaticFlashStyle.BREATHE,
@@ -225,6 +233,7 @@ internal object NiuProfileSnapshotCodec {
     /** 恢复视频发送参数，保留当前网络、连接方式、车型身份与滚轮设置。 */
     fun applyWifi(snapshot: NiuWifiProfileSnapshot, base: NiuSettings): NiuSettings? {
         if (!validWifi(snapshot)) return null
+        val restoreEffects = snapshot.dashboardCompatModel == (base.nxHyper || base.u3Pro2026)
         return base.copy(
             width = snapshot.width,
             height = snapshot.height,
@@ -258,9 +267,10 @@ internal object NiuProfileSnapshotCodec {
             } else false,
             adaptiveFragmentPacing = if (base.nxHyper || base.u3Pro2026) snapshot.adaptiveFragmentPacing else false,
             autoReconnectOnStall = if (base.nxHyper || base.u3Pro2026) snapshot.autoReconnectOnStall else false,
-            staticFlashSeconds = if (base.nxHyper || base.u3Pro2026) snapshot.staticFlashSeconds else 0,
-            staticFlashStyle = if (base.nxHyper || base.u3Pro2026) snapshot.staticFlashStyle else NiuStaticFlashStyle.BREATHE,
-            staticGlowEnabled = if (base.nxHyper || base.u3Pro2026) snapshot.staticGlowEnabled else false,
+            staticFlashSeconds = if (restoreEffects) snapshot.staticFlashSeconds else base.staticFlashSeconds,
+            frames = if (restoreEffects) snapshot.frames else base.frames,
+            staticFlashStyle = if (restoreEffects) snapshot.staticFlashStyle else base.staticFlashStyle,
+            staticGlowEnabled = if (restoreEffects) snapshot.staticGlowEnabled else base.staticGlowEnabled,
             encodingStrategyEnabled = if (base.nxHyper || base.u3Pro2026) snapshot.encodingStrategyEnabled else false,
             activeDelayEnabled = if (base.nxHyper || base.u3Pro2026) snapshot.activeDelayEnabled else false,
             activeDelayTenths = if (base.nxHyper || base.u3Pro2026) snapshot.activeDelayTenths else NIU_DEFAULT_ACTIVE_DELAY_TENTHS,

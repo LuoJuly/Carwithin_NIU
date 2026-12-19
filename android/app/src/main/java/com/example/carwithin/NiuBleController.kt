@@ -65,6 +65,24 @@ internal class NiuBleController(
     private val phoneHotspotSetup: Boolean = false,
 ) : NiuKqiImageHandoffHost {
     private val context = context.applicationContext
+
+    override fun photoConfirmationRecorder(binding: NiuLiveConnectionContext): (() -> Unit)? {
+        val credentials = NiuKqiCredentialVault.current() ?: return null
+        if (NiuBlePhotoPolicy.blocked(credentials, binding) != null) return null
+        val key = NiuBlePhotoPolicy.key(binding, niuCurrentVehicleDigest(credentials) ?: return null)
+        val prefs = context.getSharedPreferences("niu_photo_receipts", Context.MODE_PRIVATE)
+        if (NiuBlePhotoPolicy.recent(prefs.getLong(key, 0L), System.currentTimeMillis())) {
+            diagnostics.record(NiuBlePhotoPolicy.HISTORY)
+        }
+        return {
+            if (NiuKqiCredentialVault.current() === credentials &&
+                NiuBlePhotoPolicy.blocked(credentials, binding) == null) {
+                prefs.edit().putLong(key, System.currentTimeMillis()).apply()
+                diagnostics.record(NiuBlePhotoPolicy.CONFIRMED)
+            }
+        }
+    }
+
     private val main = Handler(Looper.getMainLooper())
     private val mutableState = MutableStateFlow(NiuBleUiState())
     val state = mutableState.asStateFlow()
@@ -1237,6 +1255,7 @@ internal class NiuBleController(
                         setStatus("未发现 GATT 服务，请重试", NiuBleConnectionPhase.ERROR)
                         return@post
                     }
+                    NiuBlePhotoPolicy.gatt(mapped).forEach { diagnostics.record(it) }
                     val matches = niuBleDetectServices(mapped)
                     val matchedOrder = matches.map { it.serviceUuid.lowercase() }
                     fun matchPriority(uuid: String): Int =

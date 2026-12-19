@@ -1818,6 +1818,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     private var weatherNetworkFix: NiuWeatherFix?
     private var amapBasemap: NiuAmapBasemap?
     private var amapBasemapNightImage: UIImage?
+    private var amapStandardUntil: TimeInterval = 0
     private var amapBasemapTask: URLSessionDataTask?
     private var amapBasemapInFlight = false
     private var amapBasemapGeneration = 0
@@ -3544,9 +3545,10 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
               now - amapBasemapLastAttemptAt >= amapBasemapMinimumInterval,
               now >= amapBasemapRetryAfter else { return }
         let key = amapKey
+        let highDensity = plan.zoom < 17 && now >= amapStandardUntil
         guard let url = NiuAmapWeb.staticMapURL(centerGcj02: plan.centerGcj02, zoom: plan.zoom,
                                                 width: plan.requestWidth, height: plan.requestHeight,
-                                                key: key) else { return }
+                                                key: key, highDensity: highDensity) else { return }
         let token = amapBasemapGeneration
         let configGeneration = routingConfigGeneration
         let sessionGeneration = generation
@@ -3565,17 +3567,22 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                   self.amapKey == key else { return }
             self.amapBasemapInFlight = false
             self.amapBasemapTask = nil
+            func failed() {
+                // Retain normal backoff and consent checks. Retry at 1x for the next five minutes.
+                if highDensity { self.amapStandardUntil = self.clock() + 300 }
+                self.handleAmapBasemapFailure()
+            }
             switch result {
             case .failure:
-                self.handleAmapBasemapFailure()
+                failed()
             case .success(let data):
                 guard self.isValidAmapStaticMapImageData(data),
                       let image = UIImage(data: data),
                       let cgImage = image.cgImage,
-                      cgImage.width == plan.requestWidth, cgImage.height == plan.requestHeight,
-                      cgImage.width >= 1, cgImage.width <= 1024,
-                      cgImage.height >= 1, cgImage.height <= 1024 else {
-                    self.handleAmapBasemapFailure()
+                      (cgImage.width == plan.requestWidth && cgImage.height == plan.requestHeight) ||
+                        (highDensity && cgImage.width == 2 * plan.requestWidth &&
+                         cgImage.height == 2 * plan.requestHeight) else {
+                    failed()
                     return
                 }
                 self.amapBasemap = NiuAmapBasemap(
@@ -3744,6 +3751,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                 }
                 drawBase = { cg, image in
                     cg.saveGState()
+                    cg.interpolationQuality = .high
                     cg.concatenate(cgAffine)
                     image.draw(in: CGRect(x: basemap.originWorldX, y: basemap.originWorldY,
                                           width: basemap.width, height: basemap.height))
@@ -3760,7 +3768,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                     return CGPoint(x: bounds.minX + CGFloat((world.x - basemap.originWorldX) * basemap.scaleX) * scale,
                                    y: bounds.minY + CGFloat((world.y - basemap.originWorldY) * basemap.scaleY) * scale)
                 }
-                drawBase = { _, image in image.draw(in: bounds) }
+                drawBase = { cg, image in cg.interpolationQuality = .high; image.draw(in: bounds) }
             }
         } else if following {
             let zoom = max(1, min(0, mapZoomStep) + NiuAmapStaticMapProjection.followingZoom(

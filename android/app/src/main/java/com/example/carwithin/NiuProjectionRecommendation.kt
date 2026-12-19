@@ -14,6 +14,16 @@ internal data class NiuProjectionRecommendation(
     }
 
     companion object {
+        const val WIFI_PRESET_SELECTED = "explicit_wifi_preset"
+
+        fun bluetoothImageWarning(flags: Map<String, Boolean>, wifiPreset: Boolean): String? = when {
+            flags["wifi_navigation"] == true && flags["bluetooth_pic_navigation"] == false ->
+                "您的仪表仅兼容 Wi-Fi 导航，不兼容蓝牙图片导航，相关功能将停止运行。"
+            wifiPreset -> "您已经选择了 Wi-Fi 投屏机型配置，系统不兼容蓝牙投屏，相关功能将停止运行。"
+            else -> null
+        }
+
+
         fun settingsFor(model: InstrumentModel, current: NiuSettings, preferredMode: NiuConnectionMode? = null): NiuSettings {
             val standard = NiuSettings.standardFor(model, current)
             val preserveDynamic = current.dynamicFps &&

@@ -314,17 +314,23 @@ internal class NiuKqiAuthorizedSdkSession(
             if (business.authorized()) return NiuAuthorizedSdkCapabilities(hotspot = business)
         }
         return runCatching {
-            val v21PhotoAllowed = context.protocolVersion != 21 ||
-                credentials.projectionFeatures["bluetooth_pic_navigation"] != false
-            if (windEnabled && capabilityProvider is NiuKqiImageHandoff &&
-                context.protocolVersion == credentials.protocolVersion &&
-                credentials.matchesPeer(context.peer) &&
-                context.protocolVersion in setOf(10, 20, 21) &&
-                v21PhotoAllowed
-            ) {
+            // Network capabilities are handled above. Do not fall through to another image
+            // provider on a denial, even for the legacy protocols.
+            if (windEnabled) {
+                val reason = if (NiuKqiCredentialVault.current() !== credentials) NiuBlePhotoPolicy.AUTH_CHANGED
+                    else NiuBlePhotoPolicy.blocked(credentials, context)
+                if (reason != null) {
+                    NiuBleDiagnosticLog.shared().record(reason)
+                    return NiuAuthorizedSdkCapabilities(imageUnavailableReason = reason)
+                }
+            }
+            if (windEnabled && capabilityProvider is NiuKqiImageHandoff) {
                 capabilityProvider.capabilitiesFor(context) { binding, mtu ->
                     NiuWindPhotoChannel(binding, mtu) {
-                        if (NiuKqiCredentialVault.current() !== credentials) null
+                        // isReady also runs before sending queued writes. Never honor a
+                        // previous authorization after a ticket change or capability update.
+                        if (NiuKqiCredentialVault.current() !== credentials ||
+                            credentials.projectionFeatures["bluetooth_pic_navigation"] == false) null
                         else synchronized(lock) {
                             if (authorized && !closed && binding.sameAs(context)) photoKey else null
                         }

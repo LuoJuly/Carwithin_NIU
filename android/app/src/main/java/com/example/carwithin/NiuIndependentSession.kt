@@ -219,6 +219,9 @@ internal class NiuIndependentSession(
             val codecStallMs = 5_000L
             delayQueue = if (options.activeDelayMs() > 0) NiuFrameDelayQueue(options.activeDelayMs()) else null
             val delayedQueue = delayQueue
+            val protection = NiuFrameProtection(options.frames(), bitrate)
+            val sticker = if (options.frames().sticker && options.staticFlashSeconds() > 0 &&
+                options.activeDelayMs() == 0) NiuSticker(context, options.frames()) else null
             val staticRefresh = NiuStaticRefresh().also {
                 it.configure(began, options.staticFlashSeconds(), options.staticFlashStyle(),
                     options.staticFlashGlow(), options.activeDelayMs())
@@ -337,13 +340,24 @@ internal class NiuIndependentSession(
                         throw IllegalStateException("关键帧缺少 SPS/PPS")
                     }
                     val outNow = SystemClock.elapsedRealtime()
-                    if (delayedQueue != null) {
-                        val add = delayedQueue.add(frame, key, SystemClock.elapsedRealtimeNanos())
-                        if (add != NiuFrameDelayQueue.AddResult.ACCEPTED) requestSyncNow(outNow)
-                        drainDelayed(outNow)
-                    } else {
-                        deliverFrame(frame, key, outNow)
+                    val reference = protection.process(encoder, frame, outNow, inFlight == 0)
+                    protection.diagnostic?.let(onLog)
+                    if (reference != null && reference.isEmpty()) {
+                        gpu!!.submit(frameBitmap, maxOf(info.presentationTimeUs + 1, (outNow - began) * 1000L), false)
+                        inFlight++
+                        continue
                     }
+                    fun deliver(data: ByteArray, isKey: Boolean) {
+                        if (delayedQueue != null) {
+                            val add = delayedQueue.add(data, isKey, SystemClock.elapsedRealtimeNanos())
+                            if (add != NiuFrameDelayQueue.AddResult.ACCEPTED) requestSyncNow(outNow)
+                            drainDelayed(outNow)
+                        } else {
+                            deliverFrame(data, isKey, outNow)
+                        }
+                    }
+                    if (reference != null) deliver(reference, Avc.hasNal(reference, 5))
+                    deliver(frame, key)
                 }
             }
 
@@ -371,7 +385,8 @@ internal class NiuIndependentSession(
                 val animationPhaseDue = staticRefresh.animationPhaseDue(now)
                 val staticPending = staticRefresh.hasPendingFrame()
                 val animationFrameAllowed = !animationCadence || !loopAnimation || animationPhaseDue
-                if ((staticPending || (now >= nextFrame && animationFrameAllowed)) && inFlight < 2) {
+                if ((staticPending || (now >= nextFrame && animationFrameAllowed)) && inFlight < 2 &&
+                    protection.canSubmit(inFlight, now - lastEncoderActivity)) {
                     var ready = true
                     // Take one snapshot per frame, including any static effect. Never resize the encoder.
                     val area = displayArea
@@ -466,7 +481,8 @@ internal class NiuIndependentSession(
                         val staticEffect = staticRefresh.beginFrame(frameNow, staticAnimation)
                         if (staticEffect != NiuStaticRefresh.Effect.NONE) {
                             area.drawInside(canvas, width, height) { w, h ->
-                                NiuStaticOverlay.draw(canvas, w, h, frameNow, staticEffect, staticRefresh.glowEnabled())
+                                if (sticker?.draw(canvas, w, h, frameNow) != true)
+                                    NiuStaticOverlay.draw(canvas, w, h, frameNow, staticEffect, staticRefresh.glowEnabled())
                             }
                         }
                         val staticKey = staticRefresh.isKeyframeRequested()

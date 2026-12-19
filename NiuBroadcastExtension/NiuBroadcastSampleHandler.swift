@@ -606,7 +606,7 @@ private final class BroadcastH264Encoder {
                              value: kVTProfileLevel_H264_High_AutoLevel)
         VTSessionSetProperty(created, key: kVTCompressionPropertyKey_AllowFrameReordering, value: kCFBooleanFalse)
         VTSessionSetProperty(created, key: kVTCompressionPropertyKey_AverageBitRate,
-                             value: NSNumber(value: max(300_000, bitrate)))
+                             value: NSNumber(value: max(200_000, bitrate)))
         VTSessionSetProperty(created, key: kVTCompressionPropertyKey_MaxKeyFrameInterval,
                              value: NSNumber(value: max(1, keyframeIntervalSeconds * self.fps)))
         VTSessionSetProperty(created, key: kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration,
@@ -618,6 +618,12 @@ private final class BroadcastH264Encoder {
         if let session {
             VTCompressionSessionInvalidate(session)
         }
+    }
+
+    func updateRate(_ rate: Int) -> Bool {
+        guard let session else { return false }
+        return VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate,
+                                    value: NSNumber(value: rate)) == noErr
     }
 
     func encode(_ pixelBuffer: CVPixelBuffer, presentationTime: CMTime, forceKeyframe: Bool) -> (Data, Bool)? {
@@ -738,6 +744,7 @@ private final class NiuBroadcastWifiSender {
     private let queue = DispatchQueue(label: "CarWithin.niu.broadcast.wifi", qos: .userInitiated)
     private let gateLock = NSLock()
     private var encoder: BroadcastH264Encoder?
+    private var peak: NiuPeakController?
     private var descriptor: Int32 = -1
     private var readDescriptor: Int32 = -1
     private var readerGeneration = 0
@@ -809,6 +816,11 @@ private final class NiuBroadcastWifiSender {
                     userFps: max(1, min(20, self.configuration.frameRate)),
                     userBitrate: max(300_000, self.configuration.bitrate))
                 self.adaptivePolicy = adaptive
+                if self.configuration.frameGuardEnabled != false {
+                    self.peak = NiuPeakController(cap: adaptive.bitrate,
+                        trigger: self.configuration.frameTrigger ?? 128, target: self.configuration.frameTarget ?? 60,
+                        retries: self.configuration.frameRetries ?? 2)
+                }
                 self.encoder = try BroadcastH264Encoder(
                     width: max(160, self.configuration.width), height: max(96, self.configuration.height),
                     fps: adaptive.enabled ? adaptive.maxFpsAllowed : max(1, min(20, self.configuration.frameRate)),
@@ -895,11 +907,31 @@ private final class NiuBroadcastWifiSender {
         if adaptivePolicy?.enabled == true, now - lastEncodedAt < (1.0 / Double(max(1, targetFps))) - 0.002 {
             return // 编码之前限帧，避免丢已编码参考帧
         }
-        guard let (annexB, _) = encoder.encode(
-            pixelBuffer,
-            presentationTime: CMTime(value: frameIndex, timescale: CMTimeScale(targetFps)),
-            forceKeyframe: frameIndex % targetFps == 0
-        ) else { return }
+        let logPeak: (String) -> Void = { NSLog("%@", $0) }
+        peak?.restore(at: now, apply: encoder.updateRate, log: logPeak)
+        let time = CMTime(value: frameIndex, timescale: CMTimeScale(targetFps))
+        guard let (initial, _) = encoder.encode(pixelBuffer, presentationTime: time,
+            forceKeyframe: frameIndex % targetFps == 0) else { return }
+        var annexB = initial
+        if let peak {
+            var lastGood = initial
+            do {
+                annexB = try peak.protect(initial, at: now, bytes: { $0.count }, log: logPeak) { rate in
+                    let next = try BroadcastH264Encoder(width: max(160, configuration.width),
+                        height: max(96, configuration.height),
+                        fps: adaptivePolicy?.enabled == true ? (adaptivePolicy?.maxFpsAllowed ?? Int(baseFps)) : Int(baseFps),
+                        bitrate: rate, keyframeIntervalSeconds: 1,
+                        mergeKeyframeParameterSets: configuration.mergeKeyframeParameterSets == true)
+                    guard let (data, key) = next.encode(pixelBuffer, presentationTime: time,
+                                                      forceKeyframe: true), key else {
+                        throw NSError(domain: "NiuBroadcastEncoder", code: -1)
+                    }
+                    self.encoder = next
+                    lastGood = data
+                    return data
+                }
+            } catch { annexB = lastGood }
+        }
         lastEncodedAt = now
         frameIndex += 1
         let format = phoneHotspotRuntime ?

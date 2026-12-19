@@ -881,7 +881,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             let name = model.title + (model == .wind ? "" : CWL(" · 待验证"))
             alert.addAction(UIAlertAction(title: name, style: .default) { [weak self] _ in
                 NiuPhotoModel.current = model
+                NiuProjectionRecommendation.selectedWiFiPreset = false
                 self?.reloadVisibleSettings()
+                self?.warnIfWifiOnly()
             })
         }
         alert.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
@@ -1727,6 +1729,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private static let vehiclePresetAutoUpdateKey = "vehiclePresetAutomaticUpdate"
     private static let vehiclePresetCheckDatesKey = "vehiclePresetCheckDates"
     private var vehiclePresets: [VehiclePresetStore.Entry] = []
+    private var stickerPicker: UIDocumentPickerViewController?
+    private var processingSticker = false
     private var vehiclePresetPicker: UIDocumentPickerViewController?
     private var identityPicker: UIDocumentPickerViewController?
     private var importedVehicle: VehiclePreset? {
@@ -4077,8 +4081,31 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         log("无极 250RR · 已停止测试图案")
     }
 
+    /// Read the same saved vehicle flags as 小牛账号. This never blocks BLE Wi-Fi setup.
+    @discardableResult
+    private func warnIfWifiOnly() -> Bool {
+        let flags = NiuKqiCredentialVault.shared.projectionSummary()?.flags ?? [:]
+        guard let message = NiuProjectionRecommendation.bluetoothImageWarning(
+            flags, wifiPreset: NiuProjectionRecommendation.selectedWiFiPreset) else { return false }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.viewIfLoaded?.window != nil else { return }
+            var presenter: UIViewController = self
+            while let child = presenter.presentedViewController, !child.isBeingDismissed { presenter = child }
+            guard !(presenter is UIAlertController) else { return }
+            let notice = UIAlertController(title: CWL("小牛蓝牙投屏"), message: message, preferredStyle: .alert)
+            notice.addAction(UIAlertAction(title: CWL("知道了"), style: .default))
+            if let transition = presenter.transitionCoordinator {
+                transition.animate(alongsideTransition: nil) { _ in presenter.present(notice, animated: true) }
+            } else {
+                presenter.present(notice, animated: true)
+            }
+        }
+        return true
+    }
+
     @objc private func toggleReceiver() {
         if running || waitingForNetwork { stop(); return }
+        if modeControl.selectedSegmentIndex == 1, outputMode == .niuBLE, warnIfWifiOnly() { return }
         if beginGlobalAutoMatchCurrentWiFiIfNeeded(onReady: { [weak self] in self?.toggleReceiver() }) { return }
         if modeControl.selectedSegmentIndex == 1,
            (outputMode == .niu || outputMode == .niuBLE),
@@ -9629,6 +9656,7 @@ extension ReceiverViewController {
         updateVideoAspect()
         updateIndependentPanelState()
         reloadVisibleSettings()
+        if outputMode == .niuBLE { warnIfWifiOnly() }
     }
     @objc private func audioSettingChanged() {
         UserDefaults.standard.set(selectedSoundOutput.rawValue, forKey: "soundOutput")
@@ -9890,7 +9918,13 @@ extension ReceiverViewController {
             }) { [weak self] in
                 let page = NiuAccountController()
                 page.applyRecommendation = { [weak self] in self?.applyNiuRecommendation($0) == true }
-                page.onChange = { [weak self] in self?.reloadVisibleSettings() }
+                page.onChange = { [weak self] in
+                    guard let self else { return }
+                    self.reloadVisibleSettings()
+                    if self.outputMode == .niuBLE, self.running || self.waitingForNetwork, self.warnIfWifiOnly() {
+                        self.stop()
+                    }
+                }
                 return page
             })
             if needsNetworkDetails {
@@ -10351,6 +10385,7 @@ extension ReceiverViewController {
             updated.responseLogging = settings.responseLogging
             updated.nxDirectStartupPolicyRaw = settings.transport.nxDirectStartupPolicy.rawValue
             updated.dashboardInterop = settings.transport.dashboard
+            updated.frameOptions = settings.advanced.frames
             NiuCustomPresetStore.upsert(updated)
             persistNiuCustomActiveIdentity(settings)
             return true
@@ -10395,6 +10430,7 @@ extension ReceiverViewController {
             return
         }
         NiuCustomPresetStore.setSelectedID(record.id)
+        NiuProjectionRecommendation.selectedWiFiPreset = true
         var settings = NiuVideoSettings.loadBase()
         settings.applyCustomPreset(record)
         persistNiuCustomActiveIdentity(settings)
@@ -10745,6 +10781,7 @@ extension ReceiverViewController {
             settings.mergeKeyframeParameterSets = false
         }
         if modelSelection {
+            NiuProjectionRecommendation.selectedWiFiPreset = true
             settings.save()
             applyNiuModelLinkSelection(settings.model, preferredMode: preferredMode ?? preset.defaultLinkMode)
         } else {
@@ -10830,6 +10867,7 @@ extension ReceiverViewController {
             var row = SettingsRow.action(model.title, icon: (icon, .label)) { [weak self] in
                 guard let self, !self.running, !self.waitingForNetwork else { return }
                 NiuPhotoModel.current = model
+                NiuProjectionRecommendation.selectedWiFiPreset = false
                 self.headUnitOutput.selectedSegmentIndex = HeadUnitOutput.niuBLE.menuIndex
                 self.headUnitOutputChanged()
             }
@@ -11085,6 +11123,46 @@ extension ReceiverViewController {
                 },
                 .info(CWL("BMS 悬浮窗"), CWL("保留合成，不提供关闭"), icon: ("battery.100", .systemGreen))
             ]
+            let frame = settings.advanced.frames
+            var compression = [niuToggleRow(CWL("大帧动态压缩"), icon: ("arrow.down.right.and.arrow.up.left", .systemTeal),
+                value: frame.enabled, enabled: editable) { [unowned self] value in
+                    self.saveNiuAdvanced { $0.frames.enabled = value }
+                }]
+            if frame.enabled {
+                compression.append(self.frameChoice(CWL("触发阈值"), \.trigger, NiuFrameOptions.triggers, " KiB"))
+                compression.append(self.frameChoice(CWL("压缩后目标"), \.target,
+                    NiuFrameOptions.targets.filter { $0 <= frame.trigger }, " KiB"))
+                compression.append(self.frameChoice(CWL("最大重编码次数"), \.retries, [1, 2], " 次"))
+            }
+            var stickers = [niuToggleRow(CWL("自定义弹跳图案"), icon: ("photo", .systemPurple),
+                value: frame.sticker, enabled: editable) { [unowned self] value in
+                    self.saveNiuAdvanced {
+                        $0.frames.sticker = value
+                        if value && $0.staticRefreshInterval == .off { $0.staticRefreshInterval = .seconds5 }
+                    }
+                }]
+            if frame.sticker {
+                if self.processingSticker {
+                    stickers.append(.info(CWL("图案"), CWL("正在处理…"), icon: ("photo", .systemGray)))
+                } else if editable {
+                    stickers.append(.action(NiuLocalSticker.available ? CWL("更换图案") : CWL("导入 PNG 或 5 秒内绿幕视频"),
+                        icon: ("folder", .systemBlue)) { [unowned self] in
+                        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.png, .movie], asCopy: true)
+                        self.stickerPicker = picker
+                        picker.delegate = self
+                        (self.settingsNavigation?.topViewController ?? self).present(picker, animated: true)
+                    })
+                    if NiuLocalSticker.available {
+                        stickers.append(.action(CWL("删除本机图案"), icon: ("trash", .systemRed), destructive: true) { [unowned self] in
+                            do { try NiuLocalSticker.remove() }
+                            catch { self.alert(CWL("删除失败"), error.localizedDescription) }
+                            self.reloadVisibleSettings()
+                        })
+                    }
+                }
+                stickers.append(self.frameChoice(CWL("图案大小"), \.size, NiuFrameOptions.sizes, "%"))
+                stickers.append(self.frameChoice(CWL("反弹速度"), \.speed, NiuFrameOptions.speeds, " 像素/秒"))
+            }
             var staticRows: [SettingsRow] = [
                 .page(CWL("静止刷新间隔"), icon: ("timer", .systemTeal), detail: {
                     NiuVideoSettings.load().advanced.staticRefreshInterval.title
@@ -11120,6 +11198,8 @@ extension ReceiverViewController {
                     .info(CWL("当前会话"), scopeText, icon: ("info.circle", .systemGray))
                 ]),
                 SettingsSection(CWL("投屏链路"), footer: CWL("自适应分片与链路卡顿重连默认开启，可分别关闭。关闭后仍保留明确拒绝/占用停发等安全行为。"), linkRows),
+                SettingsSection(CWL("大帧保护"), footer: CWL("适用于所有小牛 Wi-Fi 模式。超限时临时降码率重编当前画面，稳定 6 秒后逐步恢复。目标为尽力压缩，重编可能增加延迟。"), compression),
+                SettingsSection(CWL("弹跳图案"), footer: CWL("素材在本机共用，开启时替代静止刷新方式，未导入时使用呼吸光影。关闭静止刷新或启用主动延迟时暂停。系统整屏直播扩展不叠加图案。"), stickers),
                 SettingsSection(CWL("静止动态刷新"), footer: CWL("关闭（默认）时不产生额外帧或内存负担。画面变化超过 18% 时重新计时，局部倒计时等小变化不会中断静止刷新。达到设定秒数后，呼吸和水波按 10 Hz 连续刷新（不重复绘制同一相位）：亮度 5 秒周期 ±3%，水波沿 8 秒环形轨迹，独立白圈为相反轨迹的淡白色径向柔光（0.06→0，半径短边 0.55），仅呼吸/水波绘制；暗场为 0.12 遮罩、黑场单帧后立即恢复原图并强制关键帧，二者不画光圈。开启静止动效时抑制周期软刷新（含等待静止期间），恢复运动立即退出并请求关键帧；主动延迟开启时暂停动效与自动刷新。保留 BMS 与原图方向比例。"), staticRows),
                 SettingsSection(CWL("编码与主动延迟"), footer: CWL("编码策略默认关：开启后按分辨率宏块数与帧率匹配 SPS level 2.2/3.0，动效期间按 60 秒长 GOP 抑制大 IDR，恢复运动/恢复原图强制关键帧；不影响其它输出。主动延迟默认关，0.1–2.0 秒步进 0.1（默认 0.5 秒），会缓冲压缩帧并严格保序，导航/操作反馈相应滞后；暂停周期/大变化刷新与静止动效，适用于 CarPlay 与独立地图/骑行仪表，手机整屏直播扩展不适用。"), codingRows + delayRows)
             ]
@@ -11134,6 +11214,27 @@ extension ReceiverViewController {
         case .denied: return CWL("已拒绝；请在系统设置允许“始终”")
         case .restricted: return CWL("受限")
         @unknown default: return CWL("未知")
+        }
+    }
+
+    private func frameChoice(_ title: String, _ field: WritableKeyPath<NiuFrameOptions, Int>,
+                             _ values: [Int], _ unit: String) -> SettingsRow {
+        .page(title, icon: ("slider.horizontal.3", .systemBlue), detail: {
+            "\(NiuVideoSettings.load().advanced.frames[keyPath: field])\(unit)"
+        }) { [unowned self] in
+            self.page(title) { [unowned self] in
+                let rows = values.map { value -> SettingsRow in
+                    var row = SettingsRow.action("\(value)\(unit)", icon: ("slider.horizontal.3", .systemBlue)) { [unowned self] in
+                        self.saveNiuAdvanced {
+                            $0.frames[keyPath: field] = value
+                            $0.frames = $0.frames.bounded
+                        }
+                    }
+                    row.checked = { NiuVideoSettings.load().advanced.frames[keyPath: field] == value }
+                    return row
+                }
+                return [SettingsSection(footer: CWL("按车型保存，下次启动生效。"), rows)]
+            }
         }
     }
 
@@ -12558,6 +12659,10 @@ extension ReceiverViewController {
     /// Opens the shared NIU Bluetooth page without touching the saved output or presets, so the
     /// Bluetooth shortcuts in 当前输出 can never switch away from WiFi projection by accident.
     private func openNiuBluetooth(_ mode: NiuBluetoothViewController.PresentationMode) {
+        if mode == .singleImageTest || mode == .projectionExperiment, warnIfWifiOnly() {
+            if mode == .projectionExperiment && running { stop() }
+            return
+        }
         if mode == .projectionExperiment {
             guard projectionBluetooth == nil else { return }
             let controller = makeNiuBluetoothController(mode)
@@ -12798,6 +12903,7 @@ extension ReceiverViewController {
         guard !running, !waitingForNetwork, mode.isIndependent else { return }
         let output = outputMode
         guard output == .niu || output == .niuBLE, modeControl.selectedSegmentIndex == 1 else { return }
+        if output == .niuBLE, warnIfWifiOnly() { return }
         if allowGlobalAutoMatch,
            beginGlobalAutoMatchCurrentWiFiIfNeeded(onReady: { [weak self] in
                guard let self, !self.running, self.outputMode == .niu || self.outputMode == .niuBLE,
@@ -12896,7 +13002,11 @@ extension ReceiverViewController {
                     heartbeatIntervalSeconds: adapted.heartbeatInterval.rawValue,
                     idleHeartbeat: adapted.idleHeartbeatCompat,
                     responseLogging: adapted.responseLogging,
-                phoneStartup: phoneStartup(for: link.mode)
+                    phoneStartup: phoneStartup(for: link.mode),
+                    frameGuardEnabled: settings.advanced.frames.enabled,
+                    frameTrigger: settings.advanced.frames.trigger,
+                    frameTarget: settings.advanced.frames.target,
+                    frameRetries: settings.advanced.frames.retries
                 )
             }
             let token = UUID()
@@ -14397,6 +14507,12 @@ extension ReceiverViewController {
         name.accessibilityTraits.insert(.header)
         let version = UILabel()
         version.text = CWL("版本 {1}（{2}）", [String(describing: info["CFBundleShortVersionString"] as? String ?? "-"), String(describing: info["CFBundleVersion"] as? String ?? "-")])
+        if let commit = info["CarWithinGitCommit"] as? String, commit.count >= 7,
+           commit.allSatisfy({ $0.isHexDigit && $0.isASCII }) {
+            version.text = (version.text ?? "") + " · " + String(commit.prefix(7))
+        }
+        version.numberOfLines = 0
+        version.textAlignment = .center
         version.font = .preferredFont(forTextStyle: .subheadline)
         version.textColor = .secondaryLabel
         version.adjustsFontForContentSizeCategory = true
@@ -14423,6 +14539,22 @@ extension ReceiverViewController {
 
 extension ReceiverViewController: UIDocumentPickerDelegate {
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        if controller === stickerPicker {
+            stickerPicker = nil
+            guard let file = urls.first, !running, !waitingForNetwork, !processingSticker else { return }
+            processingSticker = true
+            reloadVisibleSettings()
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let success = (try? NiuLocalSticker.importFile(file)) != nil
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    self.processingSticker = false
+                    self.reloadVisibleSettings()
+                    if !success { self.alert(CWL("图案导入失败"), CWL("请选择透明 PNG 或不超过 5 秒的绿幕视频。")) }
+                }
+            }
+            return
+        }
         if controller === identityPicker {
             identityPicker = nil
             let finish: () -> Void = { [weak self] in self?.finishIdentityImport(urls) }
@@ -14488,6 +14620,7 @@ extension ReceiverViewController: UIDocumentPickerDelegate {
     }
 
     func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        if controller === stickerPicker { stickerPicker = nil }
         if controller === identityPicker { identityPicker = nil }
         if controller === vehiclePresetPicker { vehiclePresetPicker = nil }
         if controller === logFolderPicker { logFolderPicker = nil }

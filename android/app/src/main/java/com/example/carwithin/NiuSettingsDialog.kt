@@ -1,6 +1,8 @@
 package com.example.carwithin
 
 import android.Manifest
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.*
 import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -815,6 +817,7 @@ internal fun NiuVideoSettingsPage(
             adaptiveFragmentPacing = draft.adaptiveFragmentPacing,
             autoReconnectOnStall = draft.autoReconnectOnStall,
             staticFlashSeconds = draft.staticFlashSeconds,
+            frames = draft.frames,
             staticFlashStyle = draft.staticFlashStyle,
             staticGlowEnabled = draft.staticGlowEnabled,
             encodingStrategyEnabled = draft.encodingStrategyEnabled,
@@ -880,6 +883,12 @@ internal fun NiuVideoSettingsPage(
                     enabled = !locked,
                 ) {
                     draft = draft.copy(adaptiveFragmentPacing = it)
+                    touched()
+                }
+                NiuFrameControls(draft.frames, !locked) { frames ->
+                    draft = draft.copy(frames = frames,
+                        staticFlashSeconds = if (frames.sticker && !draft.frames.sticker && draft.staticFlashSeconds == 0)
+                            5 else draft.staticFlashSeconds)
                     touched()
                 }
                 NiuDropdownRow(
@@ -1964,5 +1973,70 @@ private fun NiuDropdownRow(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun NiuFrameControls(value: NiuFrameOptions, editable: Boolean, change: (NiuFrameOptions) -> Unit) {
+    val context = LocalContext.current.applicationContext
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    var present by remember { mutableStateOf(NiuStickerStore.exists(context)) }
+    var notice by remember { mutableStateOf("") }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null && editable && !busy) {
+            busy = true
+            scope.launch {
+                try {
+                    withContext(Dispatchers.IO) { NiuStickerStore.importMedia(context, uri) }
+                    present = true
+                    notice = "已导入本机图案"
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    notice = "导入失败，请选择透明 PNG 或 5 秒内的绿幕视频"
+                } finally { busy = false }
+            }
+        }
+    }
+    NiuSwitchRow("大帧动态压缩", "所有小牛 Wi-Fi 模式独立生效，超限时重编当前帧，稳定 6 秒后逐步恢复码率。",
+        icon = SettingsSymbols.Sliders, accent = IconTeal, checked = value.enabled, enabled = editable) {
+        change(value.copy(enabled = it))
+    }
+    if (value.enabled) {
+        NiuFrameChoice("触发阈值", value.trigger, NiuFrameOptions.triggers, " KiB", editable) {
+            change(value.copy(trigger = it, target = minOf(it, value.target)))
+        }
+        NiuFrameChoice("压缩后目标", value.target, NiuFrameOptions.targets.filter { it <= value.trigger }, " KiB", editable) {
+            change(value.copy(target = it))
+        }
+        NiuFrameChoice("最大重编码次数", value.retries, listOf(1, 2), " 次", editable) { change(value.copy(retries = it)) }
+    }
+    NiuSwitchRow("自定义弹跳图案", "静止刷新时优先使用本机素材，未导入时使用呼吸光影。关闭静止刷新或启用主动延迟时暂停。",
+        icon = SettingsSymbols.Photo, accent = IconPurple, checked = value.sticker, enabled = editable) {
+        change(value.copy(sticker = it))
+    }
+    if (value.sticker) {
+        TextButton(enabled = editable && !busy, onClick = { picker.launch(arrayOf("image/png", "video/*")) }) {
+            Text(if (busy) "正在处理图案…" else if (present) "更换图案" else "导入 PNG 或 5 秒内绿幕视频")
+        }
+        if (notice.isNotEmpty()) Text(notice, style = MaterialTheme.typography.bodySmall)
+        if (present) TextButton(enabled = editable && !busy, onClick = {
+            NiuStickerStore.delete(context)
+            present = false
+            notice = "已删除本机图案"
+        }) { Text("删除本机图案", color = MaterialTheme.colorScheme.error) }
+        NiuFrameChoice("图案大小", value.size, NiuFrameOptions.sizes, "%", editable) { change(value.copy(size = it)) }
+        NiuFrameChoice("反弹速度", value.speed, NiuFrameOptions.speeds, " 像素/秒", editable) { change(value.copy(speed = it)) }
+    }
+}
+
+@Composable
+private fun NiuFrameChoice(label: String, value: Int, choices: List<Int>, unit: String,
+                           editable: Boolean, change: (Int) -> Unit) {
+    var open by remember(label) { mutableStateOf(false) }
+    NiuDropdownRow(label, "$value$unit", SettingsSymbols.Sliders, IconTeal, choices.map { "$it$unit" },
+        editable, open, { open = it }) { index ->
+        open = false
+        change(choices[index])
     }
 }

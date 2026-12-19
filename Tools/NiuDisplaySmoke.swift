@@ -89,6 +89,13 @@ struct NiuDisplaySmoke {
     /// Old versions wrote only `niuVideo.width`; the three old widths must survive, anything else falls back.
     private static func projectionRecommendations() {
         let wifi = ["wifi_navigation": true, "p2p_navigation": false]
+        let warning = NiuProjectionRecommendation.bluetoothImageWarning
+        precondition(warning(wifi, false) == nil)
+        precondition(warning(["wifi_navigation": true, "bluetooth_pic_navigation": true], false) == nil)
+        precondition(warning([:], true) != nil)
+        let wifiOnly = ["wifi_navigation": true, "bluetooth_pic_navigation": false, "bluetooth_navigation": true]
+        precondition(warning(wifiOnly, false) != nil && warning(wifiOnly, true) == warning(wifiOnly, false))
+        precondition(warning(wifiOnly, false) != warning([:], true))
         let direct = ["wifi_navigation": true, "p2p_navigation": true]
         func suggest(_ model: String, _ panel: String?, _ flags: [String: Bool]) -> NiuProjectionRecommendation {
             .suggest(label: "测试车 · \(model) · SN …TEST", panel: panel, flags: flags)
@@ -1645,6 +1652,11 @@ struct NiuDisplaySmoke {
         var custom = NiuAdvancedProjectionSettings()
         custom.adaptiveFragmentPacing = false
         custom.linkWatchdogReconnect = false
+        precondition(defaultsExpected.frames.enabled && defaultsExpected.frames.trigger == 128 &&
+                     defaultsExpected.frames.target == 60 && !defaultsExpected.frames.sticker)
+        custom.frames = NiuFrameOptions(enabled: false, trigger: 48, target: 96, retries: 1,
+                                        sticker: true, size: 40, speed: 100).bounded
+        precondition(custom.frames.target == 48)
         custom.staticRefreshInterval = .seconds15
         custom.staticRefreshEffect = .water
         custom.showBreathingRing = true
@@ -2392,6 +2404,12 @@ struct NiuDisplaySmoke {
 
     private static func bluetoothServiceIdentification() {
         let prefix = "8ec94e30-f315-4f60-9fb8-838830da"
+        let service = prefix + "ea51"
+        let diagnostic = NiuBluetoothServiceIdentifier.photoDiagnostic(service: service,
+            characteristics: [("8ec94e31-f315-4f60-9fb8-838830daea51", 16), ("private-id", 2)])
+        precondition(diagnostic?.contains("8EC94E31…EA51/0x10") == true)
+        precondition(diagnostic?.contains("private-id") == false)
+        precondition(NiuBluetoothServiceIdentifier.photoDiagnostic(service: "unknown", characteristics: nil) == nil)
         let v10 = NiuBluetoothServiceIdentifier.match(serviceUUIDs: ["\(prefix)ea50"])
         precondition(v10?.protocolVersion == 10)
         precondition(v10?.serviceUUID == "\(prefix)ea50")
@@ -4304,6 +4322,12 @@ struct NiuDisplaySmoke {
             mode: .phoneHotspot, flags: ["wifi_navigation": true],
             sessionProtocolVersion: 21, credentialProtocolVersion: 21),
             "unknown sup_conf_network stays pending, not false")
+        var wifiWithoutPhotos = declaredConfigured
+        wifiWithoutPhotos["bluetooth_pic_navigation"] = false
+        precondition(NiuProvisioningCapabilityPolicy.modeSupported(
+            mode: .phoneHotspot, flags: wifiWithoutPhotos, sessionProtocolVersion: 21, credentialProtocolVersion: 21))
+        precondition(NiuProvisioningCapabilityPolicy.modeSupported(
+            mode: .instrumentWiFi, flags: wifiWithoutPhotos, sessionProtocolVersion: 20, credentialProtocolVersion: 20))
         precondition(NiuProvisioningCapabilityPolicy.modeSupported(
             mode: .phoneHotspot, flags: declaredConfigured, sessionProtocolVersion: 21, credentialProtocolVersion: 21))
         precondition(NiuProvisioningCapabilityPolicy.modeSupported(

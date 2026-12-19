@@ -1631,6 +1631,9 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     var kqiNavigationControlModuleFactory: ((NiuLiveVehicleConnectionContext)
         -> NiuBLEAuthorizedNavigationModule?)?
     private let kqiNavigationHandoff = NiuBLEAuthorizedNavigationHandoff()
+    private var photoReceiptBinding: NiuLiveVehicleConnectionContext?
+    private var photoReceiptKey: String?
+    private var photoAuthorizationNotice: String?
     private var lastAppliedLiveSessionState: NiuLiveVehicleSessionState = .idle
     private var liveAttachedNavigationSource: AnyObject?
     private var liveNavigationAttachSkipped = false
@@ -2326,7 +2329,14 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     static func recordDiagnosticEvent(_ event: NiuBLEDiagnosticLog.Event, at date: Date = Date()) {
         let apply = {
             NiuBluetoothViewController.diagnosticLog.record(event, at: date)
-            // Persist connection milestones only. Raw frames and per-packet activity stay in memory.
+            // Persist only public GATT summaries and photo milestones, never payloads or peer IDs.
+            if case .photoStage(let text) = event,
+               ["GATT v", "蓝牙图片 · ", "进入图片导航 · ", "读取导航状态 · ",
+                "图片传输失败 · ", NiuPhotoCapability.unsupported, NiuPhotoCapability.changed,
+                NiuPhotoCapability.busy].contains(where: { text.hasPrefix($0) }) {
+                let stamp = NiuBluetoothViewController.logTimeFormatter.string(from: date)
+                LocalDiagnosticLog.append("\(stamp)  [蓝牙] \(text)")
+            }
             switch event {
             case .connected, .serviceMatched, .limits, .disconnected, .notificationRequest,
                  .notificationConfirmed, .notificationFailed, .notificationTimedOut, .transmitFailure,
@@ -3622,11 +3632,15 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             let previous = lastAppliedLiveSessionState
             lastAppliedLiveSessionState = state
             if state.isAuthorized && !previous.isAuthorized {
+                if windPhotoEnabled { preparePhotoEvidence() }
                 installLiveSessionCapabilities()
                 photoAutoStart.arm(epoch: connectionEpoch,
                                    projection: presentationMode == .projectionExperiment && windPhotoEnabled,
                                    busy: photoSenderBusy)
             } else if previous.isAuthorized && !state.isAuthorized {
+                photoReceiptBinding = nil
+                photoReceiptKey = nil
+                photoAuthorizationNotice = nil
                 photoAutoStart.cancel()
                 cancelDirectStartupProbe(CWL("车辆蓝牙会话已结束，本次预检已中止；请重新点击启动。"))
                 pendingOutputJPEG = nil
@@ -4052,6 +4066,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     /// must offer its own verified ACK decoding before image tests can run.
     private func liveSessionBLECapabilityText(_ state: NiuLiveVehicleSessionState) -> String? {
         guard state.isAuthorized else { return nil }
+        if windPhotoEnabled, let photoAuthorizationNotice { return CWL(photoAuthorizationNotice) }
         guard liveSessionController.capabilities.contains(.bluetoothNavigation) else {
             if let current = navigationProvider,
                (current as AnyObject) !== liveAttachedNavigationSource {
@@ -4082,6 +4097,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     }
 
     private func liveSessionStatusText(_ state: NiuLiveVehicleSessionState) -> String {
+        if state.isAuthorized, windPhotoEnabled, let photoAuthorizationNotice { return CWL(photoAuthorizationNotice) }
         if presentationMode == .singleImageTest {
             switch state {
             case .idle: return CWL("正在准备连接…")
@@ -7007,9 +7023,62 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         }
     }
 
+    private func preparePhotoEvidence() {
+        photoReceiptBinding = nil
+        photoReceiptKey = nil
+        photoAuthorizationNotice = nil
+        guard let binding = liveSessionController.context,
+              let auth = liveSessionController.session?.authorizationProvider as? NiuKqiAuthorizationProvider else { return }
+        if let reason = auth.photoRefusal(binding) {
+            photoAuthorizationNotice = reason
+            appendDiagnosticLog(.photoStage(reason))
+            return
+        }
+        let key = auth.photoReceiptKey(binding)
+        photoReceiptKey = key
+        photoReceiptBinding = binding
+        if NiuPhotoCapability.recent(UserDefaults.standard.double(forKey: key), now: Date().timeIntervalSince1970) {
+            appendDiagnosticLog(.photoStage("蓝牙图片 · 该仪表近 30 天有完整分片回执记录，仅供参考"))
+        }
+    }
+
+    private func recordPhotoReceipt() {
+        guard windPhotoEnabled, let key = photoReceiptKey, let binding = photoReceiptBinding,
+              liveSessionController.context == binding, liveSessionController.state.isAuthorized,
+              liveSessionBindingMatches(),
+              let auth = liveSessionController.session?.authorizationProvider as? NiuKqiAuthorizationProvider,
+              auth.photoRefusal(binding) == nil else { return }
+        photoReceiptKey = nil
+        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: key)
+        appendDiagnosticLog(.photoStage("蓝牙图片 · 本次会话首次收到完整分片回执，不代表仪表已显示"))
+    }
+
+    private func imageSendRefusal() -> String? {
+        // The network path never calls this guard. Independent diagnostic adapters keep their own authorization.
+        guard windPhotoEnabled || (navigationProvider as? NiuBLEAuthorizedNavigationModuleProvider)?.usesWindChannel == true
+            else { return nil }
+        guard liveSessionController.state.isAuthorized, liveSessionBindingMatches(),
+              let binding = liveSessionController.context,
+              let auth = liveSessionController.session?.authorizationProvider as? NiuKqiAuthorizationProvider
+            else { return NiuPhotoCapability.changed }
+        if let refusal = auth.photoRefusal(binding) { return refusal }
+        guard let provider = navigationProvider, isNavigationProviderLive(provider),
+              (provider as AnyObject) === liveAttachedNavigationSource else { return "蓝牙图片通道未就绪或已被其他会话占用" }
+        return nil
+    }
+
     private func sendPreparedImageOnce() {
-        guard imagePreparationID == nil, !authorizedIntegration.isTransferActive,
-              let image = preparedImage else { return }
+        guard imagePreparationID == nil, !authorizedIntegration.isTransferActive else {
+            appendDiagnosticLog(.photoStage(NiuPhotoCapability.busy))
+            imageStatusLabel.text = CWL(NiuPhotoCapability.busy)
+            return
+        }
+        guard let image = preparedImage else { return }
+        if let refusal = imageSendRefusal() {
+            appendDiagnosticLog(.photoStage(refusal))
+            endLivePhotos(CWL(refusal))
+            return
+        }
         guard image.inspection.isCompatible else {
             imageStatusLabel.text = CWL("图片发送已阻止（文件格式问题）：\(image.inspection.reason ?? image.inspection.detail) 未发送。")
             appendDiagnosticLog(.test(kind: .navigationImage, state: .unavailable, packets: 0,
@@ -7083,6 +7152,12 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     }
 
     private func transmitPreparedImage(_ image: NiuBLEPreparedNavigationImage) {
+        // Navigation preparation is asynchronous. A vehicle change while waiting invalidates the grant.
+        if let refusal = imageSendRefusal() {
+            appendDiagnosticLog(.photoStage(refusal))
+            endLivePhotos(CWL(refusal))
+            return
+        }
         liveTransferStartedAt = ProcessInfo.processInfo.systemUptime
         if case .ready(let usable) = authorizedIntegration.imageReadiness(
             imageProfile, fileChecksumPolicy: authorizedFileChecksumPolicy) {
@@ -7160,6 +7235,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                                       packets: result.chunkCount, bytes: result.byteCount))
             appendDiagnosticLog(.photoStage(traceSummary))
         } else if result.completed {
+            if let sent, sent.count == result.byteCount, result.chunkCount > 0 { recordPhotoReceipt() }
             let completedAt = ProcessInfo.processInfo.systemUptime
             let elapsedMs = Int(max(0, (completedAt - lastCapture) * 1000))
             let confirmMs = liveTransferStartedAt > 0
@@ -7202,7 +7278,8 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                                       packets: result.chunkCount, bytes: result.byteCount))
         } else {
             liveTransferStartedAt = 0
-            let reason = result.error.map { String(describing: $0) } ?? CWL("未获得全部确认")
+            let reason = result.error.map(NiuPhotoCapability.failure) ?? CWL("未获得全部确认")
+            appendDiagnosticLog(.photoStage("图片传输失败 · " + reason))
             imageStatusLabel.text = CWL("图片传输失败：\(reason) · \(result.chunkCount) 分片 / \(result.byteCount) 字节。已停止。")
             appendDiagnosticLog(.photoStage(traceSummary))
             appendDiagnosticLog(.test(kind: .navigationImage, state: .failed,
@@ -8779,6 +8856,12 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             return
         }
         let services = peripheral.services ?? []
+        for service in services {
+            if let entry = NiuBluetoothServiceIdentifier.photoDiagnostic(service: service.uuid.uuidString,
+                                                                         characteristics: nil) {
+                appendDiagnosticLog(.photoStage(entry))
+            }
+        }
         clear(servicesStack)
         if services.isEmpty {
             controllerPhase = .serviceDetected
@@ -8930,6 +9013,11 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                     didDiscoverCharacteristicsFor service: CBService,
                     error: Error?) {
         guard !isDisposed, connectedPeripheral === peripheral else { return }
+        if error == nil, let entry = NiuBluetoothServiceIdentifier.photoDiagnostic(
+            service: service.uuid.uuidString,
+            characteristics: service.characteristics?.map { ($0.uuid.uuidString, $0.properties.rawValue) }) {
+            appendDiagnosticLog(.photoStage(entry))
+        }
         if fxProDiscoveryActive, isPhoneHotspotCompatibilityProvisioning,
            fxProDiscoveryPendingServices.contains(ObjectIdentifier(service)) {
             fxProDiscoveryPendingServices.remove(ObjectIdentifier(service))
@@ -11446,16 +11534,19 @@ final class NiuKqiAuthorizationProvider: NiuVehicleAuthorizationProvider {
             return self.photoKey
         }
     }
+    func photoReceiptKey(_ binding: NiuLiveVehicleConnectionContext) -> String {
+        NiuPhotoCapability.receiptKey(vehicle: credentials.normalizedMac, binding: binding)
+    }
+
+    func photoRefusal(_ binding: NiuLiveVehicleConnectionContext) -> String? {
+        guard binding.peerIdentifier == peer,
+              binding.connectionGeneration == authorizedConnectionGeneration else { return NiuPhotoCapability.changed }
+        return NiuPhotoCapability.refusal(vehicle: NiuKqiCredentialVault.shared.boundPhotoVehicle(),
+                                          authorized: credentials, binding: binding)
+    }
+
     func photoChannel(_ binding: NiuLiveVehicleConnectionContext, mtu: Int) -> NiuWindPhotoChannel? {
-        guard controller?.windPhotoEnabled == true,
-              binding.peerIdentifier == peer,
-              credentials.protocolVersion == binding.protocolVersion,
-              [10, 20, 21].contains(binding.protocolVersion),
-              binding.connectionGeneration == authorizedConnectionGeneration,
-              credentials.projectionFeatures?["bluetooth_pic_navigation"] != false,
-              NiuKqiCredentialVault.shared.current(for: peer) == credentials,
-              NiuKqiCredentialVault.shared.boundPeerDigest()
-                == NiuLocalDashboardProfile.hashIdentifier(peer.uuidString) else { return nil }
+        guard controller?.windPhotoEnabled == true, photoRefusal(binding) == nil else { return nil }
         if binding.protocolVersion == 21 {
             // v2.1 uses plain frames and strict ACKs; no legacy v20 AES key.
             return NiuWindPhotoChannel(context: binding, mtu: mtu, key: "")

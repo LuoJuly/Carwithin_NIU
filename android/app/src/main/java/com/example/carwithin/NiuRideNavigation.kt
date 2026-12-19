@@ -572,6 +572,7 @@ internal object NiuNavigationStore {
     private var basemapGeneration = 0L
     @Volatile private var basemapInFlight = false
     private var lastBasemapRequestAtMs = 0L
+    private var basemapStandardUntilMs = 0L
     private var basemapErrorBackoffUntilMs = 0L
     private var basemapRetryJob: Job? = null
     private var overviewCameraCache: NiuBasemapCamera? = null
@@ -1560,12 +1561,16 @@ internal object NiuNavigationStore {
             val mode = activeRoute?.vehicleMode
             val destination = snapshot.routeDestination
             val activeAtRequest = active
+            val highDensity = camera.zoom < 17 && elapsedMs >= basemapStandardUntilMs
             replanScope.launch {
                 try {
-                    val bytes = NiuAmap.fetchStaticMap(app, key, camera.centerGcj, camera.zoom, camera.widthPx, camera.heightPx)
+                    val bytes = NiuAmap.fetchStaticMap(app, key, camera.centerGcj, camera.zoom,
+                        camera.widthPx, camera.heightPx, highDensity = highDensity)
                     val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
                     android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-                    if (bounds.outWidth != camera.widthPx || bounds.outHeight != camera.heightPx) {
+                    val standard = bounds.outWidth == camera.widthPx && bounds.outHeight == camera.heightPx
+                    val retina = highDensity && bounds.outWidth == 2 * camera.widthPx && bounds.outHeight == 2 * camera.heightPx
+                    if (!standard && !retina) {
                         throw NiuAmapException("高德底图尺寸不匹配")
                     }
                     val options = android.graphics.BitmapFactory.Options().apply {
@@ -1605,6 +1610,7 @@ internal object NiuNavigationStore {
                     synchronized(basemapLock) {
                         if (token == basemapGeneration) {
                             basemapInFlight = false
+                            if (highDensity) basemapStandardUntilMs = SystemClock.elapsedRealtime() + 300_000L
                             basemapErrorBackoffUntilMs = SystemClock.elapsedRealtime() + NIU_BASEMAP_ERROR_BACKOFF_MS
                             _state.update { current ->
                                 val preRouteError = current.route == null && current.onlineConsent &&

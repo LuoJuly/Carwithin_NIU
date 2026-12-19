@@ -73,6 +73,9 @@ class NiuKqiImageHandoffTest {
         var staleDetachIgnored = 0
         val wakeRequests = CopyOnWriteArrayList<NiuBleAuthorizedNavigationSession>()
 
+        var confirmations = 0
+        override fun photoConfirmationRecorder(binding: NiuLiveConnectionContext): () -> Unit =
+            { confirmations++ }
         override fun liveConnectionContext(): NiuLiveConnectionContext? = context
         override fun liveObservedMtu(): Int? = mtu
         override fun attachAuthorizedNavigationSession(session: NiuBleAuthorizedNavigationSession) {
@@ -764,6 +767,7 @@ class NiuKqiImageHandoffTest {
                 assertTrue(frameSizes.all { it <= minOf(NiuBleV21CompatibleMaxFrameBytes, mtu - 3) })
                 assertTrue(frameSizes.all { it <= NiuBleV21CompatibleMaxFrameBytes })
                 assertEquals(0, transfer.retransmits)
+                assertEquals(1, fixture.fakeHost.confirmations)
 
                 // The v21 session stays reusable after a confirmed frame until stopped.
                 assertTrue(session.ready)
@@ -773,6 +777,45 @@ class NiuKqiImageHandoffTest {
                 assertNull(fixture.fakeHost.attached)
                 assertFalse(NiuBleFileTransfer.transfer(data, settings, session).success)
                 assertNull(session.nextWrite())
+            } finally { fixture.close() }
+        }
+    }
+
+    @Test fun changingTicketBeforeSendStopsAnAlreadyAuthorizedChannel() {
+        for (version in listOf(20, 21)) {
+            val connection = context(protocolVersion = version)
+            val fixture = createFixture(connection, 512, wind = true) { null }
+            try {
+                assertTrue(fixture.liveHost.start(connection))
+                fixture.kqiHost.attempts.single().callback(NiuKqiAuthResult.Authorized("01".repeat(16)))
+                val session = fixture.fakeHost.attached as NiuBleMixedWriteSession
+                assertTrue(session.ready)
+                val previous = requireNotNull(NiuKqiCredentialVault.current())
+                NiuKqiCredentialVault.store(previous.copy(projectionFeatures = mapOf("bluetooth_pic_navigation" to false)))
+                assertFalse(session.ready)
+                val settings = NiuPhotoOptions().applyTo(NiuBleSettings())
+                val result = NiuBleFileTransfer.transfer(jpeg(), settings, session)
+                assertFalse(result.success)
+                assertEquals(NiuBlePhotoPolicy.UNSUPPORTED, result.reason)
+                assertNull(session.nextWrite())
+                assertEquals(0, fixture.fakeHost.confirmations)
+            } finally { fixture.close() }
+        }
+    }
+
+    @Test fun allPhotoProtocolsRespectExplicitDenialButKeepAuthorization() {
+        for (version in listOf(10, 20, 21)) {
+            val binding = context(protocolVersion = version)
+            val fixture = createFixture(binding, 512, wind = true, features = mapOf(
+                "bluetooth_pic_navigation" to false, "bluetooth_navigation" to true, "wifi_navigation" to true
+            )) { error("must not invoke image provider on denial") }
+            try {
+                assertTrue(fixture.liveHost.start(binding))
+                fixture.kqiHost.authorize()
+                assertTrue(fixture.liveHost.state.authorized)
+                assertFalse(NiuAuthorizedIntegration.hasImageTransport())
+                assertNull(fixture.fakeHost.attached)
+                assertTrue(fixture.liveHost.state.reason.orEmpty().contains("不支持蓝牙图片导航"))
             } finally { fixture.close() }
         }
     }
@@ -818,6 +861,7 @@ class NiuKqiImageHandoffTest {
             val settings = NiuPhotoOptions().applyTo(NiuBleSettings())
             assertFalse(NiuBleFileTransfer.transfer(jpeg(width = 480), settings, session).success)
             assertNull(session.nextWrite())
+            assertEquals(0, fixture.fakeHost.confirmations)
             var preparationWrites = 0
             for (length in listOf(650, 900)) {
                 val data = jpeg(entropy = ByteArray(length) { 1 })
@@ -871,6 +915,7 @@ class NiuKqiImageHandoffTest {
                 worker.join(500)
                 assertEquals(4, writes)
                 assertTrue(result.get()?.toString(), result.get()?.success == true)
+                assertEquals(1, fixture.fakeHost.confirmations)
             }
             fixture.liveHost.stop()
             assertFalse(session.ready)

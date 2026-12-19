@@ -307,6 +307,7 @@ internal data class NiuSettings(
     val adaptiveFragmentPacing: Boolean = false,
     val autoReconnectOnStall: Boolean = false,
     /** Advanced options for all NIU Wi-Fi modes. */
+    val frames: NiuFrameOptions = NiuFrameOptions(),
     val staticFlashSeconds: Int = 0,
     val staticFlashStyle: NiuStaticFlashStyle = NiuStaticFlashStyle.BREATHE,
     val staticGlowEnabled: Boolean = false,
@@ -658,12 +659,13 @@ internal data class NiuSettings(
         effectiveAutoReconnectOnStall,
         effectiveActiveDelayMillis,
         effectiveStaticFlashSeconds,
-        effectiveStaticFlashStyle.ordinal,
-        effectiveStaticGlow,
+        if (frames.sticker) 0 else effectiveStaticFlashStyle.ordinal,
+        !frames.sticker && effectiveStaticGlow,
         effectiveEncodingStrategy,
         connectionMode == NiuConnectionMode.PHONE_HOTSPOT,
         phoneHotspotLowBitrateActive,
         wifiDirect,
+        frames,
     )
 
     companion object {
@@ -868,6 +870,7 @@ internal object NiuSettingsCodec {
         put("hotspotCompat", settings.dashboardHotspotCompatEnabled)
         put("adaptivePacing", settings.adaptiveFragmentPacing)
         put("autoReconnect", settings.autoReconnectOnStall)
+        put("frames", settings.frames.json())
         put("staticFlashSeconds", settings.staticFlashSeconds)
         put("staticFlashStyle", settings.staticFlashStyle.name)
         put("staticGlow", settings.staticGlowEnabled)
@@ -977,6 +980,7 @@ internal object NiuSettingsCodec {
             dashboardHotspotCompatEnabled = json.optBoolean("hotspotCompat", false),
             adaptiveFragmentPacing = json.optBoolean("adaptivePacing", false),
             autoReconnectOnStall = json.optBoolean("autoReconnect", false),
+            frames = NiuFrameOptions.load(json.optJSONObject("frames")),
             staticFlashSeconds = json.optInt("staticFlashSeconds", 0),
             staticFlashStyle = enumValue(json.optString("staticFlashStyle"), NiuStaticFlashStyle.BREATHE),
             staticGlowEnabled = json.optBoolean("staticGlow", false),

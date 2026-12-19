@@ -16,7 +16,7 @@ CarWithin 在同一台 Android 手机上接收系统 CarLife 画面，支持手�
 
 ## 下载与安装
 
-小牛分支为 **1.1.5（构建 11）**，最低 Android 8.0（API 26）。[下载 Android Release](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.5-niu.5)。同机 CarLife 可使用 OPPO Car+、小米 CarWith、vivo Jovi InCar 或独立百度 CarLife+。
+小牛分支当前源码版本为 **1.1.6（构建 12）**，最低 Android 8.0（API 26）。[下载 Android Release](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.5-niu.5)。同机 CarLife 可使用 OPPO Car+、小米 CarWith、vivo Jovi InCar 或独立百度 CarLife+。
 
 试装请选择 `release-test-signed.apk`。每次构建使用新的临时签名，无法覆盖其他签名安装的同包名应用。长期升级建议下载 `release-unsigned.apk`，用自己的固定密钥签名。
 

@@ -57,8 +57,8 @@ internal fun niuAmapNightPixel(pixel: Int): Int {
         if (g > r && g > b) return alpha or 0x163C3B
         if (r > b && r >= g) return alpha or 0x826A4C
     }
-    val street = max(0, minOf(r, g, b) - 247) * 9
-    val light = max(street, max(0, 240 - y) * 4 / 5)
+    val street = max(0, minOf(r, g, b) - 247) * 13
+    val light = max(street, minOf(192, max(0, 232 - y) * 3 / 2))
     return alpha or ((23 + light) shl 16) or ((35 + light) shl 8) or (50 + light)
 }
 

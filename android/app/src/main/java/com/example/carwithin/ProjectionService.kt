@@ -1693,6 +1693,11 @@ class ProjectionService : Service() {
         mutableState.update { it.copy(showAllP2pDevices = enabled) }
     }
 
+    private fun markExplicitWifiPreset() {
+        getSharedPreferences("niu_photo", MODE_PRIVATE).edit()
+            .putBoolean(NiuProjectionRecommendation.WIFI_PRESET_SELECTED, true).apply()
+    }
+
     internal fun applyNiuRecommendation(advice: NiuProjectionRecommendation): Boolean {
         val model = advice.model ?: return false
         if (independentBusy() || !niuIndependentModelEligible(model) || source != null || output != null || route != null ||
@@ -1700,6 +1705,7 @@ class ProjectionService : Service() {
         val preset = NiuProjectionRecommendation.settingsFor(model, niuBuiltinSettings(model), advice.preferredMode)
         selectModel(model)
         return applyNiuSettings(model, preset, resetDisplayArea = false, manual = false)
+            .also { if (it) markExplicitWifiPreset() }
     }
 
     // Only explicit taps on these stock profiles should reset their connection route.
@@ -1707,6 +1713,7 @@ class ProjectionService : Service() {
         if (!canEditNiuPresets()) return false
         selectModel(model)
         if (state.value.model != model || activeNiuCustomPresetId != null) return false
+        markExplicitWifiPreset()
         if (model != InstrumentModel.NIU_NXT_HYPER && !niuDashboardHotspotCompatModel(model)) return true
         val builtIn = niuBuiltinSettings(model)
         if (builtIn.connectionMode == NiuConnectionMode.DASHBOARD_WIFI) return true
@@ -3462,7 +3469,9 @@ class ProjectionService : Service() {
         if (!canEditNiuPresets()) return false
         val item = niuCustomPresetList.firstOrNull { it.id == id } ?: return false
         switchModel(item.model, item)
-        return activeNiuCustomPresetId == id
+        if (activeNiuCustomPresetId != id) return false
+        markExplicitWifiPreset()
+        return true
     }
 
     internal fun createNiuCustom(name: String, model: InstrumentModel, imported: NiuPresetShare?): Boolean {

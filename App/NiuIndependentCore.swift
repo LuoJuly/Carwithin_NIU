@@ -16,8 +16,9 @@ enum NiuAmapNightPalette {
             if g > r && g > b { return 0x163C3B }
             if r > b && r >= g { return 0x826A4C }
         }
-        let street = max(0, min(r, g, b) - 247) * 9
-        let light = max(street, max(0, 240 - y) * 4 / 5)
+        let street = max(0, min(r, g, b) - 247) * 13
+        // Lift mid-gray antialiased labels while retaining the original land and black endpoints.
+        let light = max(street, min(192, max(0, 232 - y) * 3 / 2))
         return ((23 + light) << 16) | ((35 + light) << 8) | (50 + light)
     }
 }
@@ -1867,7 +1868,7 @@ enum NiuAmapWeb {
         return String(format: "%.6f,%.6f", rounded.longitude, rounded.latitude)
     }
 
-    static func staticMapURL(centerGcj02: NiuGeoPoint, zoom: Int, width: Int, height: Int, key: String) -> URL? {
+    static func staticMapURL(centerGcj02: NiuGeoPoint, zoom: Int, width: Int, height: Int, key: String, highDensity: Bool = true) -> URL? {
         let trimmedKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedKey.isEmpty,
               (1...17).contains(zoom),
@@ -1882,7 +1883,7 @@ enum NiuAmapWeb {
             URLQueryItem(name: "location", value: formattingGcj02Coordinate(centerGcj02)),
             URLQueryItem(name: "zoom", value: String(zoom)),
             URLQueryItem(name: "size", value: "\(width)*\(height)"),
-            URLQueryItem(name: "scale", value: "1"),
+            URLQueryItem(name: "scale", value: highDensity && zoom < 17 ? "2" : "1"),
             URLQueryItem(name: "key", value: trimmedKey)
         ]
         return components.url
@@ -2697,6 +2698,73 @@ struct NiuPhoneHotspotAdaptivePolicy: Equatable, Sendable {
     }
 }
 
+/// One controller per encoder session. Never persist the temporary rate to the preset.
+final class NiuPeakController {
+    private(set) var rate: Int
+    private let cap: Int
+    private let trigger: Int
+    private let target: Int
+    private let retries: Int
+    private var lastPeak = -Double.infinity
+    private var lastRaise = -Double.infinity
+    private var lastLog = -Double.infinity
+    private var events = 0
+    private var retriesTotal = 0
+    private var misses = 0
+
+    init(cap: Int, trigger: Int, target: Int, retries: Int) {
+        self.cap = cap
+        self.rate = cap
+        self.trigger = min(256, max(32, trigger)) * 1024
+        self.target = min(self.trigger, min(256, max(24, target)) * 1024)
+        self.retries = min(2, max(1, retries))
+    }
+
+    func restore(at now: Double, apply: (Int) -> Bool, log: (String) -> Void) {
+        guard rate < cap, now - lastPeak >= 6, now - lastRaise >= 2 else { return }
+        lastRaise = now
+        let candidate = min(cap, rate + max(250_000, (cap - rate + 1) / 2))
+        if apply(candidate) {
+            rate = candidate
+            log("小牛大帧保护 · 码率恢复至 \(rate / 1000) kbps")
+        } else {
+            log("小牛大帧保护 · 编码器拒绝恢复码率，稍后重试")
+        }
+    }
+
+    func protect<Frame>(_ original: Frame, at now: Double, bytes: (Frame) -> Int,
+                        log: (String) -> Void, encodeIDR: (Int) throws -> Frame) rethrows -> Frame {
+        let before = bytes(original)
+        guard before > trigger, now - lastPeak >= 0.5 else { return original }
+        lastPeak = now
+        events += 1
+        let start = ProcessInfo.processInfo.systemUptime
+        var frame = original
+        var attempts = 0
+        var failed = false
+        defer {
+            if failed || bytes(frame) > target { misses += 1 }
+            if now - lastLog >= 1.5 || failed {
+                lastLog = now
+                let ms = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
+                let result = failed ? "重编失败" : "\(bytes(frame)) B"
+                log("小牛大帧保护 #\(events) · \(before) → \(result) · 重编 \(attempts) 次 · \(ms) ms · \(rate / 1000) kbps · 累计重编 \(retriesTotal)，未达标 \(misses)")
+            }
+        }
+        while attempts < retries && bytes(frame) > target {
+            let next = max(200_000, rate * target / (2 * bytes(frame)))
+            guard next <= rate - 25_000 else { break }
+            attempts += 1
+            retriesTotal += 1
+            failed = true
+            frame = try encodeIDR(next)
+            rate = next
+            failed = false
+        }
+        return frame
+    }
+}
+
 struct NiuBroadcastWifiConfiguration: Codable, Equatable, Sendable {
     var targetAddress: String
     var localAddress: String
@@ -2726,6 +2794,10 @@ struct NiuBroadcastWifiConfiguration: Codable, Equatable, Sendable {
     var idleHeartbeat: Bool? = nil
     var responseLogging: Bool? = nil
     var phoneStartup: NiuPhoneStartup? = nil
+    var frameGuardEnabled: Bool? = nil
+    var frameTrigger: Int? = nil
+    var frameTarget: Int? = nil
+    var frameRetries: Int? = nil
 
     func heartbeatDue(phone: Bool, elapsedSinceWrite: TimeInterval, elapsedSinceBeat: TimeInterval) -> Bool {
         guard heartbeatEnabled == true else { return false }

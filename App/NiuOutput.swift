@@ -1,4 +1,7 @@
 import CoreImage
+import AVFoundation
+import ImageIO
+import UniformTypeIdentifiers
 import Foundation
 import VideoToolbox
 import CoreLocation
@@ -482,6 +485,15 @@ final class NiuOutput: @unchecked Sendable {
         private var sentConfiguration = NiuSentConfigurationTracker()
         private var decoder: TailingH264Decoder?
         private var encoder: H264Encoder?
+        private lazy var peak: NiuPeakController? = {
+            let frame = advanced.frames.bounded
+            guard frame.enabled else { return nil }
+            return NiuPeakController(cap: adaptivePolicy.bitrate, trigger: frame.trigger,
+                                     target: frame.target, retries: frame.retries)
+        }()
+        private lazy var sticker = NiuLocalSticker.load()
+        private var stickerStart = 0.0
+        private var lastSticker = -Double.infinity
         private var parameters = VideoParameterSets(codec: .h264)
         private var waitingForIDR = true
         private var latest: CVPixelBuffer?
@@ -526,7 +538,12 @@ final class NiuOutput: @unchecked Sendable {
                 enabled: linkMode == .phoneHotspot && adaptedSettings.phoneHotspotLowBitrateAdaptive,
                 userFps: adaptedSettings.effectiveFrameRate,
                 userBitrate: adaptedSettings.bitrate)
-            self.advanced = adaptedSettings.advanced
+            var advancedOptions = adaptedSettings.advanced
+            if advancedOptions.frames.sticker {
+                advancedOptions.staticRefreshEffect = .breathe
+                advancedOptions.showBreathingRing = false
+            }
+            self.advanced = advancedOptions
             self.adaptivePacingActive = adaptedSettings.advanced.adaptiveFragmentPacing
             self.linkWatchdogActive = adaptedSettings.advanced.linkWatchdogReconnect
             self.advanceDelayActive = adaptedSettings.advanced.activeDelayEnabled
@@ -2089,28 +2106,34 @@ final class NiuOutput: @unchecked Sendable {
                 }
             }
             do {
-                if encoder == nil {
-                    guard now - lastCodecFailure >= 0.5 else { return nil }
+                func makeEncoder(_ bitrate: Int) throws -> H264Encoder {
                     let resolution = settings.resolution
                     // 编码策略开启且配置静止动效时使用 60 秒长 GOP，由显式 forceKeyframe
                     // 决定普通关键帧；不影响其它输出或关闭策略时的请求。
                     let encoderGOP = strategy && staticEnabled
                         ? NiuEncodingStrategyPolicy.longAnimationGOPSeconds
                         : settings.keyframeInterval.rawValue
-                    encoder = try H264Encoder(width: resolution.width, height: resolution.height,
+                    return try H264Encoder(width: resolution.width, height: resolution.height,
                                               fps: adaptivePolicy.enabled
                                                 ? min(settings.effectiveFrameRate, adaptivePolicy.maxFpsAllowed)
                                                 : settings.effectiveFrameRate,
-                                              bitrate: adaptivePolicy.bitrate,
+                                              bitrate: bitrate,
                                               profileLevel: encoderProfileLevel,
                                               keyframeInterval: encoderGOP) { [weak self] result in
                         guard let self else { return }
                         self.lock.withLock { self.encoded = result }
                     }
+                }
+                if encoder == nil {
+                    guard now - lastCodecFailure >= 0.5 else { return nil }
+                    encoder = try makeEncoder(peak?.rate ?? adaptivePolicy.bitrate)
                     lastKeyframe = -.infinity
                 }
-                guard let encoder else { return nil }
-                lock.withLock { encoded = nil }
+                guard let current = encoder else { return nil }
+                peak?.restore(at: now, apply: { value in
+                    do { try current.updateVideoRate(value); return true }
+                    catch { return false }
+                }, log: onLog)
                 var forceKeyframe = forceRestore || now - lastKeyframe >= keyframeInterval
                 if action == .effect {
                     // 动画帧仅在长 GOP 策略开启时按 60 秒抑制大 IDR；恢复运动/恢复原图强制关键帧。
@@ -2125,15 +2148,35 @@ final class NiuOutput: @unchecked Sendable {
                 let frameImage = try fittedImage(image, effect: effectForFrame,
                                                  phaseTime: staticPhaseTime,
                                                  showRing: supportsGlow && advanced.showBreathingRing)
-                try encoder.encode(frameImage,
-                    presentationTime: CMTime(seconds: now, preferredTimescale: 1_000_000),
-                    forceKeyframe: forceKeyframe)
-                encoder.complete()
-                let result = lock.withLock {
-                    defer { encoded = nil }
-                    return encoded
+                func encodeOnce(_ codec: H264Encoder, force: Bool) throws -> H264EncodedFrame {
+                    lock.withLock { encoded = nil }
+                    try codec.encode(frameImage,
+                        presentationTime: CMTime(seconds: now, preferredTimescale: 1_000_000),
+                        forceKeyframe: force)
+                    codec.complete()
+                    let result = lock.withLock {
+                        defer { encoded = nil }
+                        return encoded
+                    }
+                    guard let value = try result?.get() else { throw H264EncoderError.frameDropped }
+                    return value
                 }
-                guard let frame = try result?.get() else { return nil }
+                var frame = try encodeOnce(current, force: forceKeyframe)
+                if let peak {
+                    // Keep a valid reference chain until the replacement IDR is complete.
+                    var lastGood = frame
+                    do {
+                        frame = try peak.protect(frame, at: now, bytes: { $0.data.count }, log: onLog) { rate in
+                            let replacement = try makeEncoder(rate)
+                            let value = try encodeOnce(replacement, force: true)
+                            guard value.isKeyframe else { throw H264EncoderError.frameDropped }
+                            self.encoder?.invalidate()
+                            self.encoder = replacement
+                            lastGood = value
+                            return value
+                        }
+                    } catch { frame = lastGood }
+                }
                 if frame.isKeyframe { lastKeyframe = now }
                 lastSentHash = hash
                 lastSentAt = now
@@ -2250,7 +2293,17 @@ final class NiuOutput: @unchecked Sendable {
             // 动效只改亮度/水波光影，按原图方向与比例绘制在已适配画面上；
             // BMS 悬浮窗在动效之后合成，始终保持可见。
             if let effect {
-                canvas = Self.applyingStaticRefreshEffect(effect, to: canvas, phaseTime: phaseTime, bounds: bounds)
+                if advanced.frames.sticker, let sticker {
+                    if phaseTime - lastSticker > 0.8 { stickerStart = phaseTime }
+                    lastSticker = phaseTime
+                    let inset = independentArea.rect(width: width, height: height)
+                    let region = CGRect(x: inset.x, y: height - inset.y - inset.height,
+                                        width: inset.width, height: inset.height)
+                    canvas = sticker.layer(in: region, elapsed: max(0, phaseTime - stickerStart),
+                                           options: advanced.frames).composited(over: canvas)
+                } else {
+                    canvas = Self.applyingStaticRefreshEffect(effect, to: canvas, phaseTime: phaseTime, bounds: bounds)
+                }
                 if showRing, effect == .breathe || effect == .water {
                     canvas = Self.addingBreathingRing(to: canvas, bounds: bounds, phaseTime: phaseTime)
                 }
@@ -2771,13 +2824,14 @@ struct NiuVideoSettings: Equatable {
             aspectVerticalPercent: aspectCompensation.verticalPercent,
             responseLogging: responseLogging,
             nxDirectStartupPolicyRaw: transport.nxDirectStartupPolicy.rawValue,
-            dashboardInterop: transport.dashboard)
+            dashboardInterop: transport.dashboard, frameOptions: advanced.frames)
     }
 
     /// 应用本机自定义配置：保留本机私有权限/绑定选项（背景定位保活、按车自动 Wi-Fi 等）。
     mutating func applyCustomPreset(_ record: NiuCustomPresetRecord) {
         let payload = record.payload
         guard NiuCustomPresetFileCodec.isValid(payload) else { return }
+        advanced.frames = record.frameOptions?.bounded ?? NiuFrameOptions()
         model = NiuCustomPresetModelMapping.modelIdentity(for: payload.model)
         preset = NiuCustomPresetModelMapping.preset(
             for: payload.model, width: payload.width, height: payload.height,
@@ -3215,4 +3269,114 @@ enum NiuProtocol {
     static let handshake = Data([0x5a, 0xa5, 0x00, 0x0a, 0x05, 0x09, 0x00, 0x00, 0x00, 0x00, 0x01, 0x1c, 0xd3, 0x96])
     static let start = Data([0x5a, 0xa5, 0x00, 0x06, 0x05, 0x07, 0x00, 0x34, 0x68, 0x96])
     static let end = Data([0x5a, 0xa5, 0x00, 0x06, 0x05, 0x08, 0x00, 0x60, 0xb2, 0x96])
+}
+
+/// Private device asset shared by local profiles, never attached to exported presets.
+struct NiuLocalSticker {
+    private let images: [CGImage]
+    private static var url: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("niu-bounce.plist")
+    }
+
+    static var available: Bool { FileManager.default.fileExists(atPath: url.path) }
+    static func remove() throws { try FileManager.default.removeItem(at: url) }
+
+    static func load() -> Self? {
+        guard let data = try? Data(contentsOf: url),
+              let raw = try? PropertyListDecoder().decode([Data].self, from: data),
+              (1...50).contains(raw.count) else { return nil }
+        let frames = raw.compactMap { UIImage(data: $0)?.cgImage }
+        guard frames.count == raw.count else { return nil }
+        return Self(images: frames)
+    }
+
+    enum ImportFailure: Error { case invalid }
+
+    static func importFile(_ file: URL) throws {
+        let frames: [CGImage]
+        if let source = CGImageSourceCreateWithURL(file as CFURL, nil),
+           CGImageSourceGetType(source) as String? == UTType.png.identifier {
+            let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceThumbnailMaxPixelSize: 320, kCGImageSourceCreateThumbnailWithTransform: true]
+            guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+                throw ImportFailure.invalid
+            }
+            frames = [image]
+        } else {
+            let asset = AVURLAsset(url: file)
+            let duration = asset.duration.seconds
+            guard duration.isFinite, duration > 0, duration <= 5 else { throw ImportFailure.invalid }
+            let generator = AVAssetImageGenerator(asset: asset)
+            generator.appliesPreferredTrackTransform = true
+            generator.maximumSize = CGSize(width: 320, height: 320)
+            generator.requestedTimeToleranceBefore = CMTime(value: 1, timescale: 10)
+            generator.requestedTimeToleranceAfter = CMTime(value: 1, timescale: 10)
+            frames = try (0..<min(50, Int(ceil(duration * 10)))).map { index in
+                try generator.copyCGImage(at: CMTime(value: Int64(index), timescale: 10), actualTime: nil)
+            }
+        }
+        var crop = CGRect.null
+        let clean: [CGImage] = try frames.map { image in
+            let w = image.width, h = image.height
+            guard w > 0, h > 0, w <= 320, h <= 320,
+                  let bitmap = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8,
+                    bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue),
+                  let raw = bitmap.data else { throw ImportFailure.invalid }
+            bitmap.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+            let bytes = raw.assumingMemoryBound(to: UInt8.self)
+            let keyGreen = frames.count > 1 || !stride(from: 3, to: 4*w*h, by: 4).contains { bytes[$0] < 250 }
+            var left = w, right = -1, top = h, bottom = -1
+            for pixel in 0..<(w*h) {
+                let i = pixel * 4
+                if keyGreen {
+                    let r = Int(bytes[i]), g = Int(bytes[i+1]), b = Int(bytes[i+2])
+                    let excess = g - max(r, b)
+                    if excess > 24 {
+                        let alpha = max(0, 255 - (excess - 24) * 5)
+                        bytes[i] = UInt8(r * alpha / 255)
+                        bytes[i+1] = UInt8(max(r, b) * alpha / 255)
+                        bytes[i+2] = UInt8(b * alpha / 255)
+                        bytes[i+3] = UInt8(alpha)
+                    }
+                }
+                if bytes[i+3] > 12 {
+                    left = min(left, pixel % w)
+                    right = max(right, pixel % w)
+                    top = min(top, pixel / w)
+                    bottom = max(bottom, pixel / w)
+                }
+            }
+            if right >= left {
+                crop = crop.union(CGRect(x: left, y: top, width: right-left+1, height: bottom-top+1))
+            }
+            guard let result = bitmap.makeImage() else { throw ImportFailure.invalid }
+            return result
+        }
+        guard !crop.isNull else { throw ImportFailure.invalid }
+        let pngs = try clean.map { image -> Data in
+            guard let part = image.cropping(to: crop),
+                  let data = UIImage(cgImage: part).pngData() else { throw ImportFailure.invalid }
+            return data
+        }
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try PropertyListEncoder().encode(pngs).write(to: url, options: .atomic)
+    }
+
+    func layer(in bounds: CGRect, elapsed: Double, options: NiuFrameOptions) -> CIImage {
+        let image = images[Int(elapsed * 10) % images.count]
+        let scale = min(bounds.width, bounds.height) * CGFloat(options.size) /
+            (100 * CGFloat(max(image.width, image.height)))
+        let distance = CGFloat(elapsed) * CGFloat(options.speed) * bounds.height / 480
+        func bounce(_ span: CGFloat, _ velocity: CGFloat) -> CGFloat {
+            guard span > 0 else { return 0 }
+            let position = (distance * velocity + span * 0.2).truncatingRemainder(dividingBy: span * 2)
+            return span - abs(span - position)
+        }
+        let dx = bounds.minX + bounce(bounds.width - CGFloat(image.width)*scale, 0.829)
+        let dy = bounds.minY + bounce(bounds.height - CGFloat(image.height)*scale, 0.559)
+        return CIImage(cgImage: image).transformed(by:
+            CGAffineTransform(a: scale, b: 0, c: 0, d: scale, tx: dx, ty: dy))
+    }
 }

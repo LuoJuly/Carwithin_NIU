@@ -6991,6 +6991,7 @@ final class NiuBLEAuthorizedNavigationModuleProvider:
             invalidate()
             return
         }
+        onPhotoEvent?((expectedSubtype == 1 ? "开始传输" : "图片信息") + " · v21 业务确认成功")
         switch expectedSubtype {
         case 0x01:
             controlState = .awaitingInfo
@@ -10145,6 +10146,13 @@ final class NiuKqiCredentialVault: @unchecked Sendable {
         return ok
     }
 
+    // An unbound ticket may authorize a first connection but must never send a photo.
+    // Use one keychain snapshot for both the device binding and the current feature flags.
+    func boundPhotoVehicle() -> NiuSavedVehicle? {
+        lock.lock(); defer { lock.unlock() }
+        return read().0
+    }
+
     func current(for id: UUID) -> NiuKqiCredentials? {
         lock.lock(); defer { lock.unlock() }
         guard let saved = read().0, saved.permits(id) else { return nil }
@@ -10470,6 +10478,42 @@ enum NiuInstructionResult: Equatable {
     case failed(String)
 }
 
+/// Local evidence is deliberately not an input to the authorization decision.
+enum NiuPhotoCapability {
+    static let unsupported = "当前车辆明确不支持蓝牙图片导航，未开启图片通道。"
+    static let changed = "车辆授权失效或绑定已变化，未发送图片。"
+    static let busy = "蓝牙图片通道已占用，请等待上一张图片结束。"
+
+    static func refusal(vehicle: NiuSavedVehicle?, authorized: NiuKqiCredentials,
+                        binding: NiuLiveVehicleConnectionContext) -> String? {
+        guard let vehicle, vehicle.peer == binding.peerIdentifier,
+              binding.connectionGeneration > 0, [10, 20, 21].contains(binding.protocolVersion),
+              vehicle.credential.normalizedMac == authorized.normalizedMac,
+              vehicle.credential.protocolVersion == binding.protocolVersion else { return changed }
+        if vehicle.credential.projectionFeatures?["bluetooth_pic_navigation"] == false { return unsupported }
+        return vehicle.credential == authorized ? nil : changed
+    }
+
+    static func receiptKey(vehicle: String, binding: NiuLiveVehicleConnectionContext) -> String {
+        let value = "photo.v1|\(vehicle)|\(binding.peerIdentifier.uuidString)|\(binding.protocolVersion)"
+        return "niu.photo.receipt." + SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func recent(_ timestamp: TimeInterval, now: TimeInterval) -> Bool {
+        timestamp > 0 && timestamp <= now && now - timestamp < 30 * 86400
+    }
+
+    static func failure(_ error: NiuBLEProjectionError) -> String {
+        switch error {
+        case .busy: return busy
+        case .acknowledgementTimeout: return "仪表图片回执超时"
+        case .sessionNotBound, .sessionMismatch: return changed
+        case .notConnected, .disconnected: return "蓝牙连接已断开"
+        default: return error.description
+        }
+    }
+}
+
 /// A photo channel exists only for the granted connection. No vehicle commands
 /// are issued when the channel is attached.
 final class NiuWindPhotoChannel: NiuBLEAuthorizedNavigationModule,
@@ -10586,6 +10630,7 @@ final class NiuWindPhotoChannel: NiuBLEAuthorizedNavigationModule,
             preparationMessage = stage.label + " · 业务回执匹配"
         case stage.rawValue + 0xA0, stage.rawValue + 0xC0:
             stopPreparation()
+            preparationMessage = stage.label + " · 仪表拒绝本次请求，未发送图片"
         default: return false
         }
         return true

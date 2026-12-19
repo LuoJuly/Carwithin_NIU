@@ -624,6 +624,10 @@ internal fun NiuBleSection(
         }
         if (!selectingPreset && !singleTest) {
             if (!ready && testIssue != null) Text(testIssue.orEmpty(), color = MaterialTheme.colorScheme.error)
+            else if (!ready && liveAuthState.authorized) {
+                Text(liveAuthState.reason.orEmpty(), color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall)
+            }
             val noPreset = NiuBlePresets.selected(context) == null
             Row(
                 Modifier.fillMaxWidth().clickable { expanded = true }.padding(vertical = 6.dp),
@@ -679,7 +683,7 @@ internal fun NiuBleSection(
                 sawScan && !state.scanning && target != null -> "未找到预设仪表，请检查车辆蓝牙后重新打开测试。"
                 !state.notify.listening -> state.gattRoleFailure?.text ?: state.status
                 !liveAuthState.authorized -> liveAuthState.status.text
-                !ready -> "已授权，图片通道尚未就绪。"
+                !ready -> liveAuthState.reason ?: "已授权，图片通道尚未就绪。"
                 else -> null
             }
             NiuBleImagePreviewDialog(settings, state.detectedProtocolVersion, localVersionForPreview,

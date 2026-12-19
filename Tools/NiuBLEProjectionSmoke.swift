@@ -443,7 +443,43 @@ private final class MockLiveAdapterFactory: NiuLiveVehicleAdapterFactory {
 
 @main
 struct NiuBLEProjectionSmoke {
+    static func photoPolicyChecks() {
+        let peer = UUID()
+        var keys = Set<String>()
+        for version in [10, 20, 21] {
+            let binding = NiuLiveVehicleConnectionContext(peerIdentifier: peer, connectionGeneration: 1,
+                                                          protocolVersion: version)
+            let ticket = NiuKqiCredentials(bleMac: "00:11:22:33:44:55", blePassword: "test",
+                bleAes: nil, bleSign: nil, bleName: nil, protocolVersion: version)
+            let current = NiuSavedVehicle(credential: ticket, peer: peer)
+            precondition(NiuPhotoCapability.refusal(vehicle: current, authorized: ticket, binding: binding) == nil)
+            var denied = ticket
+            denied.projectionFeatures = ["wifi_navigation": true, "bluetooth_navigation": true,
+                                         "bluetooth_pic_navigation": false]
+            let noImage = NiuSavedVehicle(credential: denied, peer: peer)
+            precondition(NiuPhotoCapability.refusal(vehicle: noImage, authorized: ticket, binding: binding)
+                == NiuPhotoCapability.unsupported)
+            precondition(NiuPhotoCapability.refusal(vehicle: noImage, authorized: denied, binding: binding)
+                == NiuPhotoCapability.unsupported)
+            for wrongPeer in [nil, UUID()] as [UUID?] {
+                let wrong = NiuSavedVehicle(credential: ticket, peer: wrongPeer)
+                precondition(NiuPhotoCapability.refusal(vehicle: wrong, authorized: ticket, binding: binding)
+                    == NiuPhotoCapability.changed)
+            }
+            let key = NiuPhotoCapability.receiptKey(vehicle: ticket.normalizedMac, binding: binding)
+            precondition(!key.contains(peer.uuidString) && !key.contains(ticket.normalizedMac))
+            precondition(keys.insert(key).inserted)
+            precondition(key != NiuPhotoCapability.receiptKey(vehicle: "other", binding: binding))
+        }
+        precondition(NiuPhotoCapability.recent(10, now: 11))
+        precondition(!NiuPhotoCapability.recent(10, now: 10 + 30 * 86400))
+        precondition(!NiuPhotoCapability.recent(10, now: 9))
+        precondition(NiuPhotoCapability.failure(.busy) == NiuPhotoCapability.busy)
+        precondition(NiuPhotoCapability.failure(.acknowledgementTimeout(attempts: 2)).contains("超时"))
+    }
+
     static func main() {
+        photoPolicyChecks()
         var autoPhotos = NiuBLEPhotoAutoStart()
         autoPhotos.arm(epoch: 1, projection: false, busy: false)
         precondition(!autoPhotos.claim(epoch: 1, authorized: true, busy: false, ready: true))

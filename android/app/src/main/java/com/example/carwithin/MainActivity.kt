@@ -189,6 +189,15 @@ internal fun loadPhotoOptions(prefs: android.content.SharedPreferences, model: N
 
 class MainActivity : ComponentActivity() {
     private var projection by mutableStateOf<ProjectionService?>(null)
+    private var niuPhotoWarning by mutableStateOf<String?>(null)
+
+    private fun warnIfWifiOnly(): Boolean {
+        val flags = NiuKqiCredentialVault.current()?.projectionFeatures.orEmpty()
+        val wifiPreset = getSharedPreferences("niu_photo", MODE_PRIVATE)
+            .getBoolean(NiuProjectionRecommendation.WIFI_PRESET_SELECTED, false)
+        niuPhotoWarning = NiuProjectionRecommendation.bluetoothImageWarning(flags, wifiPreset) ?: return false
+        return true
+    }
     private var wifiPermissionDenied by mutableStateOf(false)
     private var inspectOnly = false
     private var bound = false
@@ -423,6 +432,7 @@ class MainActivity : ComponentActivity() {
         allowNiuAutoProvision: Boolean = true,
         hostOverride: LocalCarLifeHost? = null,
     ): Boolean {
+        if (withInstrument && service.state.value.model == InstrumentModel.NIU_BLE && warnIfWifiOnly()) return false
         val host = hostOverride ?: selectedHost
         if (resumeExisting && withInstrument && service.state.value.carLifeRunning) {
             if (!service.attachInstrumentToRunningCarLife(canReconnect = hasWifiPermission())) return false
@@ -532,6 +542,14 @@ class MainActivity : ComponentActivity() {
         var showBackgroundKeepAliveRationale by remember { mutableStateOf(false) }
         val service = projection
         val state = service?.state?.collectAsState()?.value ?: ProjectionState()
+        niuPhotoWarning?.let { message ->
+            AlertDialog(
+                onDismissRequest = { niuPhotoWarning = null },
+                title = { Text("小牛蓝牙投屏") },
+                text = { Text(message) },
+                confirmButton = { TextButton(onClick = { niuPhotoWarning = null }) { Text("知道了") } },
+            )
+        }
         val autoProvisionRequest = service?.niuAutoProvisionRequest?.collectAsState()?.value
         val niuControl = rememberNiuIndependentControl(
             service = service,
@@ -629,6 +647,7 @@ class MainActivity : ComponentActivity() {
             if (service != null && bleModel && state.carLifeRunning && state.pictureReady &&
                 resumed && page == Page.HOME && !attemptedBle && !presetPicker) {
                 attemptedBle = true
+                if (selectedPreset != null && warnIfWifiOnly()) return@LaunchedEffect
                 if (selectedPreset != null) {
                     service.record("蓝牙投屏：CarLife 画面就绪，开始匹配预设仪表")
                     bleConnection = true
@@ -646,7 +665,7 @@ class MainActivity : ComponentActivity() {
                     presetPicker = false
                 },
                 onManualConnect = if (page == Page.HOME && bleModel) {
-                    { attemptedBle = true; bleConnection = true }
+                    { if (!warnIfWifiOnly()) { attemptedBle = true; bleConnection = true } }
                 } else null)
         }
         // Move the running sender with its composition rather than disposing the BLE
@@ -1305,7 +1324,9 @@ class MainActivity : ComponentActivity() {
                                             Image(painterResource(R.drawable.carwithin_ios_icon), null,
                                                 Modifier.size(76.dp).clip(RoundedCornerShape(16.dp)))
                                             Text("CarWithin", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Medium)
-                                            Text("版本 ${BuildConfig.VERSION_NAME}（${BuildConfig.VERSION_CODE}）",
+                                            Text("版本 ${BuildConfig.VERSION_NAME}（${BuildConfig.VERSION_CODE}）" +
+                                                BuildConfig.GIT_COMMIT.takeIf { it.matches(Regex("[0-9a-fA-F]{7}")) }
+                                                    ?.let { " · $it" }.orEmpty(),
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                                             Text("在 Android 手机上运行本机 CarLife，并把画面投送到兼容仪表。",
                                                 modifier = Modifier.padding(top = 4.dp), textAlign = TextAlign.Center,
@@ -2022,6 +2043,7 @@ class MainActivity : ComponentActivity() {
                     },
                     OutputPickerItem("蓝牙投屏", state.model == InstrumentModel.NIU_BLE) {
                         choose(InstrumentModel.NIU_BLE)
+                        warnIfWifiOnly()
                     },
                 )
             } else {
@@ -2099,7 +2121,8 @@ class MainActivity : ComponentActivity() {
         photoSelection ?: NiuPhotoModel.entries.find { it.name == prefs.getString("model", null) } ?: NiuPhotoModel.WIND
 
     private fun selectPhotoModel(prefs: android.content.SharedPreferences, model: NiuPhotoModel) {
-        prefs.edit().putString("model", model.name).apply()
+        prefs.edit().putString("model", model.name)
+            .putBoolean(NiuProjectionRecommendation.WIFI_PRESET_SELECTED, false).apply()
         photoSelection = model
     }
 
@@ -2310,6 +2333,7 @@ class MainActivity : ComponentActivity() {
                         selectPhotoModel(photoPrefs, photo)
                         if (state.model != InstrumentModel.NIU_BLE) service.selectModel(InstrumentModel.NIU_BLE)
                         onDone()
+                        warnIfWifiOnly()
                     },
                 )
             }
@@ -2435,6 +2459,7 @@ class MainActivity : ComponentActivity() {
                         TextButton(onClick = {
                             selectPhotoModel(prefs, item)
                             modelOpen = false
+                            warnIfWifiOnly()
                         }) { Text(item.title + if (item != NiuPhotoModel.WIND) " · 待验证" else "") }
                     }
                 } }, confirmButton = { TextButton(onClick = { modelOpen = false }) { Text("取消") } })
@@ -2618,7 +2643,7 @@ class MainActivity : ComponentActivity() {
             var testing by remember { mutableStateOf(false) }
             Group {
                 Setting(SettingsSymbols.Photo, Blue, "测试发送一张图片", "",
-                    subtitle = "使用 NXT Hyper 侧面图和当前首图参数，无需启动 CarLife。请停车后操作。") { testing = true }
+                    subtitle = "使用 NXT Hyper 侧面图和当前首图参数，无需启动 CarLife。请停车后操作。") { if (!warnIfWifiOnly()) testing = true }
             }
             if (testing) NiuBleSection(diagnostics = service.niuBleLog, onLog = service::record,
                 photoOptions = options, homeDismiss = { testing = false }, singleTest = true)
