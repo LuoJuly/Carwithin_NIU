@@ -106,8 +106,10 @@ class NiuWifiJoinTest {
     }
 
     @Test fun mtSportPhotoDefaults() {
+        assertEquals(listOf(NiuPhotoModel.WIND, NiuPhotoModel.MT_SPORT_2026, NiuPhotoModel.PLAY), NiuPhotoModel.entries)
+        assertEquals(listOf(NiuPhotoModel.PLAY), NiuPhotoModel.entries.filter { it.needsVerification })
         val options = NiuPhotoOptions(NiuPhotoModel.MT_SPORT_2026)
-        assertEquals("小牛 MT Sport 2026", options.model.title)
+        assertEquals("小牛 MT Sport 2026 4.3 寸", options.model.title)
         assertEquals(345, options[NiuPhotoField.WIDTH])
         assertEquals(255, options[NiuPhotoField.HEIGHT])
         assertEquals(50, options[NiuPhotoField.FIRST])

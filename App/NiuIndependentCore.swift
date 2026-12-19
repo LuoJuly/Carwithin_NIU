@@ -14,11 +14,11 @@ enum NiuAmapNightPalette {
         if spread >= 18 {
             if b > r && b >= g { return 0x103B59 }
             if g > r && g > b { return 0x163C3B }
-            if r > b && r >= g { return 0x826A4C }
+            if r > b && r >= g { return 0xA3855F }
         }
-        let street = max(0, min(r, g, b) - 247) * 13
-        // Lift mid-gray antialiased labels while retaining the original land and black endpoints.
-        let light = max(street, min(192, max(0, 232 - y) * 3 / 2))
+        let street = max(0, min(r, g, b) - 247) * 16
+        // Lift antialiased label edges before scaling, keeping the land and black endpoints.
+        let light = max(street, min(192, max(0, 232 - y) * 2))
         return ((23 + light) << 16) | ((35 + light) << 8) | (50 + light)
     }
 }
@@ -671,6 +671,32 @@ struct NiuRouteStepGeometry: Equatable, Sendable {
     let startDistanceMeters: Double
     let distanceMeters: Double
     let instruction: String
+    let cue: NiuStepCue
+    var maneuverMeters: Double { startDistanceMeters + (cue.atEnd ? distanceMeters : 0) }
+}
+
+/// AMap can describe a turn *after* riding the step. Keep the provider text for
+/// route details, but derive the live cue once, before processing GPS samples.
+struct NiuStepCue: Equatable, Sendable {
+    let text: String
+    let atEnd: Bool
+    let approach: String
+
+    init(_ raw: String) {
+        let original = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let distance = #"(?:约\s*)?[0-9]+(?:\.[0-9]+)?\s*(?:公里|千米|米|km|m)\s*(?:后)?[\s，,、]*(?=左转|右转|向左|向右|靠左|靠右|左前方|右前方|掉头|调头|直行|到达|抵达|进入|$)"#
+        guard let range = original.range(of: distance, options: .regularExpression) else {
+            text = original
+            atEnd = false
+            approach = ""
+            return
+        }
+        let lead = String(original[..<range.lowerBound]).trimmingCharacters(in: .whitespaces)
+        let action = String(original[range.upperBound...])
+        atEnd = !action.isEmpty && (lead.isEmpty || ["骑行", "行驶", "步行", "直行", "前行", "行进", "前方"].contains { lead.hasSuffix($0) })
+        approach = atEnd && lead.hasPrefix("沿") ? lead : ""
+        text = atEnd ? action : (lead + action).trimmingCharacters(in: CharacterSet(charactersIn: " ，,、"))
+    }
 }
 
 enum NiuManeuverDirection: Equatable, Sendable {
@@ -690,6 +716,15 @@ struct NiuUpcomingManeuver: Equatable, Sendable {
     let direction: NiuManeuverDirection
     let stepIndex: Int
     let startDistanceMeters: Double
+    var approach: String = ""
+
+    var distanceText: String {
+        if distanceMeters >= 1000 { return String(format: "%.1f 公里", distanceMeters / 1000) }
+        return String(format: "%.0f 米", distanceMeters.rounded())
+    }
+    var guidanceText: String {
+        (approach.isEmpty ? "" : approach + "，") + "\(distanceText)后\(instruction)"
+    }
 }
 
 struct NiuRecentDestination: Codable, Equatable, Sendable, Identifiable {
@@ -871,7 +906,7 @@ struct NiuRouteGeometry: Equatable, Sendable {
             let distance = step.distanceMeters.isFinite ? max(0, step.distanceMeters) : 0
             stepGeometry.append(NiuRouteStepGeometry(startDistanceMeters: accumulated,
                                                       distanceMeters: distance,
-                                                      instruction: step.instruction))
+                                                      instruction: step.instruction, cue: NiuStepCue(step.instruction)))
             accumulated += distance
         }
         self.steps = stepGeometry
@@ -1020,14 +1055,15 @@ enum NiuNavigationGeometry {
     static func upcomingManeuver(in geometry: NiuRouteGeometry, traveledMeters: Double) -> NiuUpcomingManeuver? {
         let traveled = max(0, traveledMeters)
         for (index, step) in geometry.steps.enumerated() {
-            let instruction = step.instruction.trimmingCharacters(in: .whitespacesAndNewlines)
+            let instruction = step.cue.text
             guard !instruction.isEmpty else { continue }
-            guard step.startDistanceMeters > traveled + 0.001 else { continue }
+            guard step.maneuverMeters > traveled + 0.001 else { continue }
             return NiuUpcomingManeuver(instruction: instruction,
-                                       distanceMeters: max(0, step.startDistanceMeters - traveled),
+                                       distanceMeters: step.maneuverMeters - traveled,
                                        direction: direction(for: instruction),
                                        stepIndex: index,
-                                       startDistanceMeters: step.startDistanceMeters)
+                                       startDistanceMeters: step.startDistanceMeters,
+                                       approach: step.cue.approach)
         }
         return nil
     }
@@ -1044,7 +1080,7 @@ enum NiuNavigationGeometry {
             text.contains("on your left") || text.contains("on your right") {
             return .destination
         }
-        if text.contains("掉头") || text.contains("uturn") || text.contains("u-turn") { return .uTurn }
+        if text.contains("掉头") || text.contains("调头") || text.contains("uturn") || text.contains("u-turn") { return .uTurn }
         if text.contains("左前方") || text.contains("靠左") || text.contains("keep left") ||
             text.contains("slight left") || text.contains("bear left") {
             return .slightLeft
@@ -1238,9 +1274,9 @@ struct NiuRouteLineStyle {
 
     init(night: Bool, viewportWidth: Double) {
         scale = min(2, max(0.6, viewportWidth / 800))
-        core = night ? "#96B9F0" : "#BDD6FF"
+        core = night ? "#A9CEFF" : "#BDD6FF"
         edge = night ? "#153056" : "#29477B"
-        mainCore = night ? "#45AC78" : "#86D780"
+        mainCore = night ? "#54D694" : "#86D780"
         mainEdge = night ? "#679FFC" : "#2458CC"
     }
 }
@@ -1260,6 +1296,15 @@ struct NiuMapInfoBoxColors {
 /// 0...100 percent transparent; default 34% transparent => background alpha 0.66.
 enum NiuMapInfoBoxSettings {
     private static let showSpeedKey = "niu.map.showSpeed"
+    private static let bleWhiteDotKey = "niu.map.ble.useInstrumentDot"
+
+    static func useBLEWhiteDot(defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: bleWhiteDotKey) as? Bool ?? true
+    }
+
+    static func setUseBLEWhiteDot(_ enabled: Bool, defaults: UserDefaults = .standard) {
+        defaults.set(enabled, forKey: bleWhiteDotKey)
+    }
 
     static func showSpeed(defaults: UserDefaults = .standard) -> Bool {
         defaults.object(forKey: showSpeedKey) as? Bool ?? true
@@ -1753,6 +1798,16 @@ enum NiuAmapStaticMapProjection {
 
     static func followingAnchor(width: Double, height: Double) -> NiuMapProjectedPoint {
         NiuMapProjectedPoint(x: width * 0.5, y: height * 0.68)
+    }
+
+    // The instrument draws its own fixed dot in the BLE JPEG viewport.
+    // Move map pixels and route geometry together, never the GPS coordinate.
+    static func bleSnapshotOrigin(rider: CGPoint, image: CGSize, output: CGSize) -> CGPoint? {
+        let anchor = followingAnchor(width: Double(output.width), height: Double(output.height))
+        let origin = CGPoint(x: CGFloat(anchor.x) - rider.x, y: CGFloat(anchor.y) - rider.y)
+        guard origin.x <= 0, origin.y <= 0,
+              origin.x + image.width >= output.width, origin.y + image.height >= output.height else { return nil }
+        return origin
     }
 
     static func followingPixelsPerWorldPixel(latitude: Double, zoom: Int,

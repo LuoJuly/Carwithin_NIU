@@ -5,6 +5,30 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NiuVehicleEnvelopeTest {
+    @Test fun vehicleListRetryIsBoundedAndDoesNotExposeRawErrors() {
+        kotlinx.coroutines.runBlocking {
+            var calls = 0
+            val result = NiuKqiCloud.readVehicleList {
+                if (++calls == 1) throw java.net.SocketTimeoutException()
+                emptyList()
+            }
+            assertEquals(2, calls)
+            assertTrue(result.isEmpty())
+            calls = 0
+            val outage = runCatching {
+                NiuKqiCloud.readVehicleList { calls++; throw java.net.UnknownHostException("private-data") }
+            }.exceptionOrNull()!!
+            assertEquals(2, calls)
+            assertFalse(NiuKqiCloud.listFailureMessage(outage).contains("private-data"))
+            calls = 0
+            val refusal = runCatching {
+                NiuKqiCloud.readVehicleList { calls++; throw NiuKqiCloudError("private-data") }
+            }.exceptionOrNull()!!
+            assertEquals(1, calls)
+            assertFalse(NiuKqiCloud.listFailureMessage(refusal).contains("private-data"))
+        }
+    }
+
     private val value = NiuKqiCredentials("00:11:22:33:44:55", "synthetic-only", "sample",
         null, "试验车辆", 20)
     private fun key() = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
@@ -134,11 +158,11 @@ class NiuVehicleEnvelopeTest {
         assertTrue(runCatching { parse("""{"data":[{"sn":null}]}""") }.isFailure)
     }
 
-    @Test fun savedSummarySeparatesModelAndMaskedSerialWithoutChangingPicker() {
+    @Test fun savedSummaryKeepsModelAndMaskedSerialTogetherWithoutChangingPicker() {
         val vehicle = NiuKqiBoundVehicle("TEST1234", "U MAX", "U MAX 动力版 哑光珍珠白")
         assertEquals("U MAX · U MAX 动力版 哑光珍珠白 · SN …1234", vehicle.selectionLabel)
-        assertEquals("U MAX\nU MAX 动力版 哑光珍珠白\nSN …1234", niuSavedVehicleSummary(vehicle.selectionLabel))
-        assertEquals("通勤\nNX · 蓝\nSN …****", niuSavedVehicleSummary("通勤 · NX · 蓝 · SN …****"))
+        assertEquals("U MAX\nU MAX 动力版 哑光珍珠白 · SN …1234", niuSavedVehicleSummary(vehicle.selectionLabel))
+        assertEquals("通勤\nNX · 蓝 · SN …****", niuSavedVehicleSummary("通勤 · NX · 蓝 · SN …****"))
         assertEquals("通勤\nSN …0001", niuSavedVehicleSummary("通勤 · SN …0001"))
         assertEquals("NIU Link · AB12", niuSavedVehicleSummary("NIU Link · AB12"))
     }

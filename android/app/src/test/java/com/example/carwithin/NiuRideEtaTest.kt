@@ -10,8 +10,12 @@ import org.junit.Test
 class NiuRideEtaTest {
     @Test fun nightMapKeepsLandRoadsTextWaterAndParksDistinct() {
         assertEquals(0xFF172332.toInt(), niuAmapNightPixel(0xFFF9F7F2.toInt()))
-        assertEquals(0xFFA1ADBC.toInt(), niuAmapNightPixel(0xFF8C8C8C.toInt()))
-        assertEquals(0xFF7F8B9A.toInt(), niuAmapNightPixel(0xFFFFFFFF.toInt()))
+        assertEquals(0xFFCFDBEA.toInt(), niuAmapNightPixel(0xFF8C8C8C.toInt()))
+        assertEquals(0xFF97A3B2.toInt(), niuAmapNightPixel(0xFFFFFFFF.toInt()))
+        assertEquals(0xFFA3855F.toInt(), niuAmapNightPixel(0xFFFFCF80.toInt()))
+        assertEquals(0xFF54D694.toInt(), niuNavPalette(true).routeCore)
+        assertEquals(0xFFA9CEFF.toInt(), niuNavPalette(true).routeAlternative)
+        assertEquals(0xFF86D780.toInt(), niuNavPalette(false).routeCore)
         assertEquals(0xFFD7E3F2.toInt(), niuAmapNightPixel(0xFF000000.toInt()))
         assertEquals(0xFF103B59.toInt(), niuAmapNightPixel(0xFFA1CAF8.toInt()))
         assertEquals(0xFF163C3B.toInt(), niuAmapNightPixel(0xFFB2D7A0.toInt()))

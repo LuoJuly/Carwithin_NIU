@@ -421,7 +421,13 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
-            CarLifeShortcut.STOP -> service.stopCarLife()
+            CarLifeShortcut.STOP -> {
+                service.niuAutoProvisionRequest.value?.let { request ->
+                    if (request.kind is NiuAutoStartKind.CarLife) service.cancelNiuAutoProvision(request.id)
+                }
+                // An idle stop shortcut must not release a map or screen-capture session.
+                if (service.state.value.carLifeRunning) service.stopCarLife()
+            }
         }
     }
 
@@ -555,7 +561,7 @@ class MainActivity : ComponentActivity() {
             service = service,
             onStartCarLife = { service != null && startLocalCarLife(service) },
             onStopCarLife = { service?.stopCarLife() },
-            loadSavedKey = niuIndependentModelEligible(state.model),
+            loadSavedKey = niuIndependentModelEligible(state.model) || state.model == InstrumentModel.NIU_BLE,
         )
         var editingArea by remember(state.model) { mutableStateOf(false) }
         val niuPageActions = remember(page, state.model) { NiuSettingsPageActions() }
@@ -641,15 +647,28 @@ class MainActivity : ComponentActivity() {
         val presetCapabilityMode = if (state.model.usesNiu) {
             service?.let { runCatching { it.niuSettings(state.model).connectionMode }.getOrNull() }
         } else null
-        LaunchedEffect(bleModel, state.carLifeRunning, state.pictureReady, resumed, page, presetPicker) {
-            if (!bleModel || !state.carLifeRunning) attemptedBle = false
+        val independentRunning = service?.niuIndependentState?.collectAsState()?.value?.running == true
+        val bleMap = bleModel && independentRunning
+        val bleRunning = state.carLifeRunning || bleMap
+        val bleReady = bleMap || state.pictureReady
+        var wasBleMap by remember(service) { mutableStateOf(false) }
+        LaunchedEffect(bleMap) {
+            if (bleMap && page == Page.NIU_INDEPENDENT) page = Page.HOME
+            if (wasBleMap && !bleMap) bleConnection = false
+            wasBleMap = bleMap
+        }
+        LaunchedEffect(bleModel, bleRunning, bleReady, resumed, page, presetPicker) {
+            if (!bleModel || !bleRunning) attemptedBle = false
             if (!bleModel) bleConnection = false
-            if (service != null && bleModel && state.carLifeRunning && state.pictureReady &&
+            if (service != null && bleModel && bleRunning && bleReady &&
                 resumed && page == Page.HOME && !attemptedBle && !presetPicker) {
                 attemptedBle = true
-                if (selectedPreset != null && warnIfWifiOnly()) return@LaunchedEffect
+                if (selectedPreset != null && warnIfWifiOnly()) {
+                    if (bleMap) service.stopIndependentNiuSource()
+                    return@LaunchedEffect
+                }
                 if (selectedPreset != null) {
-                    service.record("蓝牙投屏：CarLife 画面就绪，开始匹配预设仪表")
+                    service.record("蓝牙投屏：画面就绪，开始匹配预设仪表")
                     bleConnection = true
                 } else {
                     service.record("蓝牙投屏：画面已就绪，未选择蓝牙预设，等待手动连接")
@@ -671,22 +690,28 @@ class MainActivity : ComponentActivity() {
         // Move the running sender with its composition rather than disposing the BLE
         // owner when AnimatedContent removes HOME. No new capture or authorization.
         val activePhotos = remember(service) { mutableStateOf(false) }
-        val homePanel = remember(service) {
+        val homePanel = remember(service, bleMap) {
             androidx.compose.runtime.movableContentOf<Boolean> { ready ->
                 if (service != null) {
                     val options = remember(page, activePhotos.value, photoSelection) { currentPhotoOptions(service) }
                     NiuBleSection(diagnostics = service.niuBleLog, onLog = service::record,
-                        currentPreviewFrame = service::currentPreviewFrame, requestFrames = service::requestNiuFrames,
-                        photoOptions = options, homeDismiss = { bleConnection = false }, pictureReady = ready,
+                        currentPreviewFrame = if (bleMap) service::currentBleMapFrame else service::currentPreviewFrame,
+                        requestFrames = { if (!bleMap) service.requestNiuFrames(it) },
+                        onPhotoConfirmed = { if (bleMap) service.confirmBleMapFrame() },
+                        mapStreamEnded = if (bleMap) service.bleMapEndCallback() else null,
+                        photoOptions = options, homeDismiss = {
+                            bleConnection = false
+                            if (bleMap) service.stopIndependentNiuSource()
+                        }, pictureReady = ready,
                         homeStream = activePhotos)
                 }
             }
         }
-        LaunchedEffect(state.carLifeRunning, activePhotos.value) {
-            if (activePhotos.value && !state.carLifeRunning) bleConnection = false
+        LaunchedEffect(bleRunning, activePhotos.value) {
+            if (activePhotos.value && !bleRunning) bleConnection = false
         }
-        if (page != Page.HOME && activePhotos.value && bleModel && bleConnection && state.carLifeRunning) {
-            Box(Modifier.size(0.dp).clipToBounds()) { homePanel(state.pictureReady) }
+        if (page != Page.HOME && (activePhotos.value || bleMap) && bleModel && bleConnection && bleRunning) {
+            Box(Modifier.size(0.dp).clipToBounds()) { homePanel(bleReady) }
         }
         val pageState = rememberSaveableStateHolder()
         LaunchedEffect(widgetOpenRequest, resumed, state.pictureReady, state.carLifeRunning, service) {
@@ -803,7 +828,6 @@ class MainActivity : ComponentActivity() {
         val hasModal = result != null || releaseDetails != null || downloadingUpdate != null
         val otherDialogOpen = wifiManager || hasModal || editingArea || contactAuthor || presetPicker ||
             bleConnection || autoProvisionRequest != null || showBackgroundKeepAliveRationale
-        val independentRunning = service?.niuIndependentState?.collectAsState()?.value?.running == true
         val projecting = state.carLifeRunning || state.outputRunning || state.browserUrl != null || independentRunning
         val canExplainKeepAlive = service != null && projecting && state.backgroundLocationKeepAlive &&
             resumed && !otherDialogOpen
@@ -1000,7 +1024,7 @@ class MainActivity : ComponentActivity() {
                                     else Home(service, state, { showOutput(Page.HOME) }, ::showPairing, { page = Page.FULLSCREEN }, visiblePage == page,
                                         openPresets = { bleConnection = false; presetPicker = true },
                                         bleConnection = bleConnection, closeBle = { bleConnection = false },
-                                        homePanel = { if (page == Page.HOME) homePanel(state.pictureReady) },
+                                        homePanel = { if (page == Page.HOME) homePanel(bleReady) },
                                         preset = selectedPreset,
                                         niuControl = niuControl,
                                         openNiuNetwork = {
@@ -1095,6 +1119,7 @@ class MainActivity : ComponentActivity() {
                                 Page.SOUND -> if (service != null) SoundSettings(service, state)
                                 Page.NIU_ACCOUNT -> NiuKqiCredentialScreen(
                                     standalone = true,
+                                    onVehicleListFailure = { service?.record("小牛账户 · $it") },
                                     onApplyRecommendation = { service?.applyNiuRecommendation(it) == true },
                                     onBusyChanged = { if (page == Page.NIU_ACCOUNT) accountBusy = it },
                                     onDismiss = ::back,
@@ -1672,7 +1697,7 @@ class MainActivity : ComponentActivity() {
         val independent by service.niuIndependentState.collectAsState()
         val tempHotspot by service.niuTempHotspotState.collectAsState()
         val independentActive = independent.running || independent.pending
-        val independentEligible = niuIndependentModelEligible(state.model)
+        val independentEligible = niuIndependentModelEligible(state.model) || state.model == InstrumentModel.NIU_BLE
         val selectedSource = niuControl.selected
         val homeNiu = if (state.model.usesNiu) service.niuSettings(state.model) else null
         val homeJoinId = homeNiu?.let { niuJoinKey(state.model, it.connectionMode) }
@@ -1721,6 +1746,9 @@ class MainActivity : ComponentActivity() {
                                     "本机 CarLife 已显示 · $stage"
                                 }
                                 state.carLifeRunning -> state.source
+                                independentActive -> independent.status
+                                independentEligible && selectedSource != NiuWifiSourceMode.CARLIFE ->
+                                    "独立来源已选择 · " + selectedSource.title
                                 selectedHost != null -> selectedHost?.title.orEmpty()
                                 LocalCarLifeHost.HONOR in installedHosts -> "请在设置中选择荣耀车联（实验）"
                                 honorAdapterNeedsHost -> "荣耀内置转换盒不支持同机连接"
@@ -1730,7 +1758,8 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                 }
-                if (!state.carLifeRunning && selectedHost == null && honorAdapterNeedsHost) {
+                if (!state.carLifeRunning && selectedHost == null && honorAdapterNeedsHost &&
+                    (!independentEligible || selectedSource == NiuWifiSourceMode.CARLIFE)) {
                     Text(
                         if (LocalCarLifeHost.HONOR in installedHosts) "可手动选择荣耀车联，也可安装独立百度 CarLife+。"
                         else "请在荣耀应用市场安装独立百度 CarLife+（包名 com.baidu.carlife），再返回重试。",
@@ -1838,12 +1867,16 @@ class MainActivity : ComponentActivity() {
                         minLines = 2, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                         color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                     Text(when {
+                        independentActive -> independent.status
+                        selectedSource == NiuWifiSourceMode.NAVIGATION && !state.carLifeRunning -> "等待启动独立地图"
                         !state.carLifeRunning -> "等待启动 CarLife"
                         !state.pictureReady -> "等待 CarLife 首帧"
                         else -> "CarLife 画面已就绪 · ${state.width}×${state.height}"
                     },
                         color = colors.primary, style = MaterialTheme.typography.bodyMedium)
-                    Text("停车后选择蓝牙预设或手动连接。授权成功且 CarLife 画面就绪后自动连续发送，切页或切后台会继续投屏，可在首页停止。修改参数后请重新开始发送，修改图片尺寸后需重新启动 CarLife 生效。",
+                    Text(if (selectedSource == NiuWifiSourceMode.NAVIGATION && !state.carLifeRunning)
+                        "停车后选择蓝牙预设。启动地图并完成授权后，仪表会持续收到地图画面。"
+                    else "停车后选择蓝牙预设或手动连接。授权成功且 CarLife 画面就绪后自动连续发送，切页或切后台会继续投屏，可在首页停止。修改参数后请重新开始发送，修改图片尺寸后需重新启动 CarLife 生效。",
                         color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                     FilledTonalButton(onClick = showOutput, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                         colors = ButtonDefaults.filledTonalButtonColors(
@@ -2325,7 +2358,7 @@ class MainActivity : ComponentActivity() {
                     },
                     label = photo.title,
                     subtitle = "蓝牙 · JPEG ${options[NiuPhotoField.WIDTH]}×${options[NiuPhotoField.HEIGHT]} · " +
-                        "${options[NiuPhotoField.INTERVAL]} ms" + if (photo != NiuPhotoModel.WIND) " · 待验证" else "",
+                        "${options[NiuPhotoField.INTERVAL]} ms" + if (photo.needsVerification) " · 待验证" else "",
                     selected = state.model == InstrumentModel.NIU_BLE && selectedPhoto == photo,
                     enabled = enabled,
                     onClick = {
@@ -2460,7 +2493,7 @@ class MainActivity : ComponentActivity() {
                             selectPhotoModel(prefs, item)
                             modelOpen = false
                             warnIfWifiOnly()
-                        }) { Text(item.title + if (item != NiuPhotoModel.WIND) " · 待验证" else "") }
+                        }) { Text(item.title + if (item.needsVerification) " · 待验证" else "") }
                     }
                 } }, confirmButton = { TextButton(onClick = { modelOpen = false }) { Text("取消") } })
             var editor by remember { mutableStateOf<NiuPhotoField?>(null) }
@@ -2484,7 +2517,11 @@ class MainActivity : ComponentActivity() {
             Group("蓝牙输出设置") { ModelSelector(service, state) }
             Group("小牛蓝牙投屏", headerIcon = R.drawable.niu_nx_wind_pro) {
                 Setting(SettingsSymbols.Cube, Blue, "车型预设", model.title,
-                    subtitle = if (model != NiuPhotoModel.WIND) "蓝牙图片导航 · 待实车验证" else "蓝牙图片导航 · 非 Pro 版") { modelOpen = true }
+                    subtitle = when {
+                        model.needsVerification -> "蓝牙图片导航 · 待实车验证"
+                        model == NiuPhotoModel.WIND -> "蓝牙图片导航 · 非 Pro 版"
+                        else -> "蓝牙图片导航 · 已验证"
+                    }) { modelOpen = true }
                 Rule()
                 val aspect = options.compensation
                 Setting(SettingsSymbols.Photo, Blue, "画面比例补偿", chevron = false,

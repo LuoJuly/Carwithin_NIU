@@ -22,7 +22,7 @@ Speed, turn and arrival panels follow the map theme, with dark text on white by 
 
 - Choose Wi-Fi 投屏 or 蓝牙投屏 under 当前输出 → 小牛, then open 设置 → 车型预设 to select a [NIU profile](../README.en.md#supported-devices). Selecting a model switches to its output mode. Review the recommendation after sign-in or choose manually.
 - Wi-Fi uses H.264 over TCP 11119. Choose the dashboard AP, phone hotspot, configured network or Wi-Fi Direct. Authorized protocols 20 and 21 offer experimental AP activation and network provisioning. See [setup and verification limits](../README.en.md#ble-provisioning-and-wi-fi-transport).
-- Save a device under 蓝牙预设 and test a single JPEG under 蓝牙输出设置 before starting continuous CarLife projection. NX Wind has a reported vehicle result. NXT Play and MT Sport 2026 still need vehicle testing. MT Sport defaults to 345×255, 50% first-frame quality, 70% subsequent quality and a 300 ms minimum interval with repeated frames enabled.
+- Save a device under 蓝牙预设 and test a single JPEG under 蓝牙输出设置 before starting continuous CarLife projection. NX Wind has a reported vehicle result. MT Sport 2026 (4.3-inch display) is verified on Android. NXT Play still needs vehicle testing. MT Sport defaults to 345×255, 50% first-frame quality, 70% subsequent quality and a 300 ms minimum interval with repeated frames enabled.
 - The widget opens the app and shows a recent frame. Open 诊断与实验 to inspect Bluetooth and export combined logs.
 
 The test APK uses a fresh signing key for each build. For upgrades, sign the unsigned APK with your own consistent key.
@@ -61,6 +61,8 @@ Advanced projection options work with all four NIU Wi-Fi modes and are saved per
 These features are verified only by JVM unit tests and a Debug build, not on Android hardware or a real dashboard; no real-device test pass is claimed. Verify connection, display and authorization behavior while parked first. Sending/connection behavior follows this repository's iOS 1.5.44 reference sources; compatibility pacing, watchdog and BMS composition reference open-source `DestroyerNo18/Carwithin-NX2026pro5inch` commit `8a24d92` as an implementation reference only.
 
 The app defaults to NIU Wi-Fi on a fresh install. NXT Hyper 2024 stays at 800×260 / 60 FPS / 6 Mbps. NX Pro 2025 (phone hotspot) and FX Pro 2025 (phone hotspot) plus NXT Ultra 2025 and FXT Ultra 2025 (phone hotspot, strict confirmation and heartbeat) use new defaults of 800×336, 60 FPS send rate, fixed 6 Mbps and 60 FPS source; saved old 15 FPS / 1 Mbps or custom settings and snapshots remain until reset/reselect. NX Wind Pro 2026 is unchanged at 800×480 / 60 FPS / 6 Mbps. See [video and connection settings](../README.en.md) for frame pacing, packet formats and diagnostics.
+
+Bluetooth models offer CarLife and Map. Save a Bluetooth preset, select Map, open settings and start projection. The app sends JPEG frames after authorization. Live maps and navigation use the instrument’s white dot by default. For instruments without a dot, turn off alignment below Show speed to restore the rider marker.
 
 Use the home screen to preview a map or ride dashboard before connecting to the instrument. Android supports AMap routes with a locally encrypted Web Services key and offline GPX tracks. See [independent projection and navigation](../README.en.md#independent-projection-and-navigation) for guidance, weather and battery options.
 

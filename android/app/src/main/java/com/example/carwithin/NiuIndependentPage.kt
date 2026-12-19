@@ -164,7 +164,9 @@ internal class NiuIndependentControl(
     private val service: ProjectionService?,
     private val appContext: Context,
 ) {
-    var selected by mutableStateOf(NiuWifiSourcePrefs.selected(appContext))
+    val ble = service?.state?.value?.model == InstrumentModel.NIU_BLE
+    val modes = niuSourceModes(ble)
+    var selected by mutableStateOf(NiuWifiSourcePrefs.selected(appContext, ble))
     var localMessage by mutableStateOf<String?>(null)
     var permissionTick by mutableStateOf(0)
     var key by mutableStateOf(NiuNavigationStore.sessionKey())
@@ -264,7 +266,7 @@ internal class NiuIndependentControl(
                         localMessage = "无法打开定位权限请求，请在系统设置中允许定位"
                     } else action()
                 } else if (!svc.startIndependentNiuSource(selected, null)) {
-                    localMessage = "无法开始独立投屏，请查看状态说明。"
+                    localMessage = if (ble) independent().status else "无法开始独立投屏，请查看状态说明。"
                 }
             }
             NiuWifiSourceMode.SCREEN -> {
@@ -304,7 +306,8 @@ internal class NiuIndependentControl(
                 NiuWifiSourceMode.NAVIGATION, NiuWifiSourceMode.DASHBOARD,
             )) {
             val ok = service?.startIndependentNiuSource(pending, null) == true
-            localMessage = if (ok) null else "无法开始独立投屏，请查看状态说明。"
+            localMessage = if (ok) null else if (ble) independent().status else "无法开始独立投屏，请查看状态说明。"
+            if (ble) return
             service?.reportNiuIndependentNotice(
                 if (ok) "定位权限已授予，正在按所选模式开始独立投屏" else "定位权限已授予，但独立投屏未启动",
             )
@@ -363,7 +366,7 @@ internal fun rememberNiuIndependentControl(
     loadSavedKey: Boolean = true,
 ): NiuIndependentControl {
     val context = LocalContext.current
-    val control = remember(service) {
+    val control = remember(service, service?.state?.value?.model) {
         NiuIndependentControl(service, context.applicationContext)
     }
     SideEffect { control.bindLifecycleCallbacks(onStartCarLife, onStopCarLife) }
@@ -425,7 +428,7 @@ internal fun NiuIndependentHomeCard(
 ) {
     val independent by service.niuIndependentState.collectAsState()
     val colors = MaterialTheme.colorScheme
-    val labels = NiuWifiSourceMode.entries.map { niuSourceShortLabel(it) to niuSourceShortLabel(it) }
+    val labels = control.modes.map { niuSourceShortLabel(it) to niuSourceShortLabel(it) }
     val active = independent.running || independent.pending
     val selected = control.selected
     Group("小牛独立投屏来源") {
@@ -435,11 +438,12 @@ internal fun NiuIndependentHomeCard(
         ) {
             NiuSegmentedPillBar(
                 labels = labels,
-                selectedIndex = selected.ordinal,
+                selectedIndex = control.modes.indexOf(selected).coerceAtLeast(0),
                 enabled = !control.selectingLocked,
-            ) { index -> control.selectMode(NiuWifiSourceMode.entries[index]) }
+            ) { index -> control.selectMode(control.modes[index]) }
             Text(
-                "地图与骑行仪表在独立投屏页面本地预览；开始后才连接仪表，不影响 CarLife 默认流程。",
+                if (control.ble) "选择蓝牙预设后，可在独立地图中预览路线并开始投屏。"
+                else "地图与骑行仪表在独立投屏页面本地预览；开始后才连接仪表，不影响 CarLife 默认流程。",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant,
             )
@@ -504,7 +508,7 @@ internal fun NiuIndependentPage(
     }
     val permissionTick = control.permissionTick
     val hasPermission = niuHasLocationPermission(context)
-    val settings = remember(state.model) { service.niuSettings(state.model) }
+    val settings = remember(state.model) { service.niuIndependentPageSettings(state.model) }
     val projectionSampleOwner = independent.running && !independent.pending
 
     LaunchedEffect(Unit) {
@@ -536,6 +540,8 @@ internal fun NiuIndependentPage(
             selected == NiuWifiSourceMode.DASHBOARD && lifecycleVisible && niuHasLocationPermission(context),
         )
     }
+    val livePosition = stats.position.takeIf { stats.hasRecentFix && selected == NiuWifiSourceMode.NAVIGATION }
+    val liveFollow = remember(nav.route, livePosition) { niuFollowRoute(nav.route, livePosition) }
     LaunchedEffect(stats, nav, permissionTick, selected, lifecycleVisible, projectionSampleOwner) {
         val permission = niuHasLocationPermission(context)
         val route = nav.route
@@ -552,7 +558,7 @@ internal fun NiuIndependentPage(
             permissionGranted = permission,
             hasRecentFix = stats.hasRecentFix,
             route = route,
-            follow = niuFollowRoute(route, position),
+            follow = liveFollow,
             endpointDistanceMeters = if (position != null && route != null && route.points.isNotEmpty()) {
                 niuDistanceMeters(position, route.points.last())
             } else null,
@@ -621,10 +627,10 @@ internal fun NiuIndependentPage(
             )
         }
         NiuSegmentedPillBar(
-            labels = NiuWifiSourceMode.entries.map { niuSourceFullLabel(it) to niuSourceShortLabel(it) },
-            selectedIndex = selected.ordinal,
+            labels = control.modes.map { niuSourceFullLabel(it) to niuSourceShortLabel(it) },
+            selectedIndex = control.modes.indexOf(selected).coerceAtLeast(0),
             enabled = !control.selectingLocked,
-        ) { index -> control.selectMode(NiuWifiSourceMode.entries[index]) }
+        ) { index -> control.selectMode(control.modes[index]) }
 
         if (!isTopControl) {
             Text(
@@ -761,6 +767,8 @@ internal fun NiuIndependentPage(
                 independent.pending -> rawStatus.ifBlank { "正在等待 Wi-Fi 入网或路由就绪…" }
                 nav.planning -> nav.message?.takeIf { it.isNotBlank() } ?: "正在处理…"
                 !nav.autoReplanNotice.isNullOrBlank() -> nav.autoReplanNotice.orEmpty()
+                hasPermission && nav.error.isNullOrBlank() && liveFollow?.guidanceText != null ->
+                    (if (nav.navigationActive) "导航中" else "骑行路线") + " · 下一步：" + liveFollow.guidanceText
                 !nav.message.isNullOrBlank() -> nav.message.orEmpty()
                 independent.running -> rawStatus.ifBlank { if (independent.connected) "投屏中" else "正在连接…" }
                 rawStatus.isNotBlank() && !rawStatus.startsWith("未开始") -> rawStatus
@@ -814,7 +822,8 @@ internal fun NiuIndependentPage(
                 hasPermission = hasPermission,
                 warningColor = warningColor,
                 reconnectGuidance = if (independent.mode == selected) independent.reconnectGuidance else "",
-                outputSummary = "输出 ${settings.width}×${settings.height} · ${settings.effectiveFps()} FPS",
+                outputSummary = if (control.ble) "蓝牙 JPEG ${settings.width}×${settings.height}"
+                    else "输出 ${settings.width}×${settings.height} · ${settings.effectiveFps()} FPS",
             )
         } else {
             val rawStatus = independent.status.trim()
@@ -1674,6 +1683,21 @@ private fun NiuNavigationSections(
                 checked = nav.showMapSpeed,
                 onCheckedChange = { NiuNavigationStore.setShowMapSpeed(context, it) },
             )
+        }
+    }
+
+    if (model == InstrumentModel.NIU_BLE) {
+        NiuCard {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text("对齐仪表白点并隐藏车辆箭头", style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                Switch(checked = nav.useBleWhiteDot,
+                    onCheckedChange = { NiuNavigationStore.setUseBleWhiteDot(context, it) })
+            }
         }
     }
 

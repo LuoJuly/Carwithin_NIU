@@ -878,7 +878,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private func choosePhotoModel() {
         let alert = UIAlertController(title: CWL("蓝牙车型预设"), message: nil, preferredStyle: .alert)
         for model in NiuPhotoModel.allCases {
-            let name = model.title + (model == .wind ? "" : CWL(" · 待验证"))
+            let name = model.title + (model.needsVerification ? CWL(" · 待验证") : "")
             alert.addAction(UIAlertAction(title: name, style: .default) { [weak self] _ in
                 NiuPhotoModel.current = model
                 NiuProjectionRecommendation.selectedWiFiPreset = false
@@ -5374,13 +5374,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             if running, outputMode == .niu {
                 updateNiuStatus(CWL("小牛 TCP 首帧已写入，实车画面待确认"))
             }
-        case .firstFrameFailed:
-            guard sessionID == niuOutputSessionID,
-                  let token = niuOutputDiagnosticToken else { return }
-            failActiveNiuSetupDiagnostic(token: token,
-                                         stage: .firstFrame,
-                                         detail: "启动或首帧未确认")
-        case .stoppedWithoutRecovery:
+        case .firstFrameFailed, .stoppedWithoutRecovery:
             guard sessionID == niuOutputSessionID,
                   let token = niuOutputDiagnosticToken else { return }
             let tcpDone: Bool
@@ -5391,9 +5385,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             } else {
                 tcpDone = false
             }
+            let detail: String
+            if case .firstFrameFailed = kind {
+                detail = tcpDone ? "启动或首帧未确认" : "仪表 TCP 连接未建立"
+            } else {
+                detail = "网络或仪表未恢复"
+            }
             failActiveNiuSetupDiagnostic(token: token,
                                          stage: tcpDone ? .firstFrame : .tcp,
-                                         detail: "网络或仪表未恢复")
+                                         detail: detail)
         }
     }
 
@@ -10876,7 +10876,7 @@ extension ReceiverViewController {
                 let height = NiuPhotoField.height.read(for: model)
                 let interval = NiuPhotoField.interval.read(for: model)
                 return CWL("蓝牙") + " · JPEG \(width)×\(height) · \(interval) ms" +
-                    (model == .wind ? "" : CWL(" · 待验证"))
+                    (model.needsVerification ? CWL(" · 待验证") : "")
             }
             row.checked = { [weak self] in
                 self?.outputMode == .niuBLE && NiuPhotoModel.current == model
@@ -12845,7 +12845,8 @@ extension ReceiverViewController {
             return
         }
         let targetSize = independentTargetSize(for: outputMode, sourceMode: mode)
-        let controller = NiuIndependentProjectionViewController(coordinator: independentCoordinator, mode: mode, initialTargetSize: targetSize)
+        let controller = NiuIndependentProjectionViewController(coordinator: independentCoordinator, mode: mode,
+                                                               initialTargetSize: targetSize, isBLEOutput: outputMode == .niuBLE)
         independentDetailsController = controller
         controller.onRequestTargetSize = { [weak self] source in
             guard let self else { return targetSize }
@@ -13555,7 +13556,7 @@ extension ReceiverViewController {
             }
             return [
                 SettingsSection(outputMode.title, headerImage: "niu_nxt_hyper",
-                    footer: (model == .wind ? CWL("普通版，非 Pro 版。") : CWL("参数待实车验证。")) + CWL("连接并授权仪表后可测试单张图片，无需启动 CarPlay。仅限停车测试。") + CWL("CarPlay 按实际视频比例自动校正，保留四角并模糊填边。微调 100% 表示保持自动校正结果。关闭补偿后可选择拉伸铺满。"), [
+                    footer: (model.needsVerification ? CWL("参数待实车验证。") : model == .wind ? CWL("普通版，非 Pro 版。") : CWL("已验证。")) + CWL("连接并授权仪表后可测试单张图片，无需启动 CarPlay。仅限停车测试。") + CWL("CarPlay 按实际视频比例自动校正，保留四角并模糊填边。微调 100% 表示保持自动校正结果。关闭补偿后可选择拉伸铺满。"), [
                     .action(CWL("车型预设"), icon: ("scooter", .systemBlue), detail: { model.title }) { [weak self] in
                         self?.choosePhotoModel()
                     },
@@ -14205,11 +14206,8 @@ extension ReceiverViewController {
 
     fileprivate func logPage() -> SettingsPageController {
         let controller = page(CWL("日志")) { [unowned self] in
-            let debugEnabled = LocalDiagnosticLog.isDebugModeEnabled
-            let footer = debugEnabled
-                ? CWL("最近 200 条。完整导出包含已存储日志和本次运行保留的小牛蓝牙日志。")
-                : CWL("最近 200 条。完整导出包含本次运行保留的小牛蓝牙日志。")
-            var rows: [SettingsRow] = [
+            let footer = CWL("最近 200 条。完整导出包含已存储日志和本次运行保留的小牛蓝牙日志。")
+            let rows: [SettingsRow] = [
                 .action(CWL("复制日志"), icon: ("doc.on.doc.fill", .systemBlue)) { [unowned self] in
                     self.copyLog(); self.alert(CWL("已复制"), CWL("日志已复制到剪贴板。"))
                 },
@@ -14274,9 +14272,6 @@ extension ReceiverViewController {
                         .page(CWL("查看日志"), icon: ("doc.text.magnifyingglass", .systemBlue), detail: fileDetail) {
                             DebugLogViewerController()
                         },
-                        .action(CWL("分享日志"), icon: ("square.and.arrow.up", .systemBlue)) { [unowned self] in
-                            self.shareStoredLogs()
-                        },
                         .action(CWL("一键清理日志"), icon: ("trash.fill", .systemRed), destructive: true) { [unowned self] in
                             self.clearStoredLogs()
                         }
@@ -14296,17 +14291,6 @@ extension ReceiverViewController {
         } else {
             log(CWL("调试模式已关闭，继续保留简短的诊断日志"))
             (settingsNavigation?.topViewController as? SettingsPageController)?.refreshDetails()
-        }
-    }
-
-    private func shareStoredLogs() {
-        LocalDiagnosticLog.export { [weak self] url in
-            guard let self else { return }
-            guard let url else {
-                self.alert(CWL("暂无已存储的日志"), CWL("请先开启「调试模式」并运行后再分享，或在「日志」页面复制当前会话日志。"))
-                return
-            }
-            self.presentShareSheet(for: url)
         }
     }
 

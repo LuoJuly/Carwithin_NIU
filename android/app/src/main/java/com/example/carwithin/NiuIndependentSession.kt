@@ -421,30 +421,7 @@ internal class NiuIndependentSession(
                                 } else waitLogged = false
                             }
                             NiuWifiSourceMode.NAVIGATION -> {
-                                val stats = NiuRideTracker.stats.value
-                                NiuNavigationStore.onTrackerSample(context, stats, SystemClock.elapsedRealtime())
-                                val nav = NiuNavigationStore.state.value
-                                val mapDark = nav.mapAppearanceMode.isNight(niuSystemDark(context))
-                                NiuNavRenderer.render(
-                                    canvas, contentWidth, contentHeight,
-                                    nav.route,
-                                    stats,
-                                    NiuRideTracker.heading.value,
-                                    NiuRideTracker.status.value,
-                                    nav.vehicleMode,
-                                    nav.navigationActive,
-                                    mapDark,
-                                    routeAlternatives = nav.alternatives,
-                                    weather = nav.weather,
-                                    basemap = nav.basemap,
-                                    etaAverageSpeedKmh = nav.navigationAverageSpeedKmh,
-                                    navigationEtaAnchor = nav.navigationEtaAnchor,
-                                    infoBoxTransparencyPercent = nav.mapInfoBoxTransparencyPercent,
-                                    mapZoomStep = nav.mapZoomStep,
-                                    showMapSpeed = nav.showMapSpeed,
-                                    weatherDownPx = nav.weatherDownPx[model] ?: NiuMapAppearancePrefs.defaultWeatherDownPx(model),
-                                    weatherLeftPx = nav.weatherLeftPx[model] ?: 0,
-                                )
+                                renderIndependentMap(context, canvas, contentWidth, contentHeight, model)
                             }
                             NiuWifiSourceMode.DASHBOARD -> {
                                 val stats = NiuRideTracker.stats.value

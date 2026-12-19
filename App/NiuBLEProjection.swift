@@ -8611,6 +8611,7 @@ struct NiuHotspotSetupResponseTracker: Equatable, Sendable {
 enum NiuHotspotObservationDemultiplexerEvent: Equatable, Sendable {
     case setup(Data)
     case status(Data)
+    case projectionNotice
     case challenge(Data)
     case passthrough(Data)
     case malformed
@@ -8621,6 +8622,7 @@ struct NiuHotspotObservationDemultiplexer: Equatable, Sendable {
         case fiveA
         case setup
         case status
+        case notification
         case challenge
     }
 
@@ -8646,7 +8648,7 @@ struct NiuHotspotObservationDemultiplexer: Equatable, Sendable {
         switch kind {
         case .some(.setup):
             return true
-        case .some(.status), .some(.challenge):
+        case .some(.status), .some(.notification), .some(.challenge):
             return false
         case .some(.fiveA):
             let base = buffer.startIndex
@@ -8713,7 +8715,7 @@ struct NiuHotspotObservationDemultiplexer: Equatable, Sendable {
                     events.append(.malformed)
                     resetBuffer()
                 }
-            case .fiveA, .setup, .status:
+            case .fiveA, .setup, .status, .notification:
                 buffer.append(byte)
                 let count = buffer.count
                 let base = buffer.startIndex
@@ -8743,6 +8745,11 @@ struct NiuHotspotObservationDemultiplexer: Equatable, Sendable {
                     if code == 0x81 {
                         kind = .status
                         expectedLength = Int(length) + 4
+                    } else if (code == 0x02 && length >= 6) || (code == 0x82 && length == 4) {
+                        // NX Pro interleaves field notifications and unrelated write ACKs
+                        // with polling. Neither can acknowledge setup or satisfy a read.
+                        kind = .notification
+                        expectedLength = Int(length) + 4
                     } else if length == 4, code == 0x93 || code == 0xd3 {
                         kind = .setup
                         expectedLength = 8
@@ -8764,6 +8771,17 @@ struct NiuHotspotObservationDemultiplexer: Equatable, Sendable {
                         events.append(.setup(frame))
                     case .some(.status):
                         events.append(.status(frame))
+                    case .some(.notification):
+                        guard frame.last == 0x96,
+                              frame.dropLast(2).reduce(UInt8(0), &+) == frame[frame.endIndex - 2] else {
+                            events.append(.malformed)
+                            continue
+                        }
+                        // Encoded 10 00 56 (projection info). Only a separate poll
+                        // may supply an address for the current authorized session.
+                        if frame.dropFirst(4).starts(with: [0x02, 0x43, 0x33, 0x89]) {
+                            events.append(.projectionNotice)
+                        }
                     default:
                         events.append(.malformed)
                     }
@@ -9630,7 +9648,7 @@ struct NiuKqiBoundVehicle: Sendable, Equatable {
         let display = label[..<marker.lowerBound]
         let serial = "SN …\(label[marker.upperBound...])"
         guard let separator = display.range(of: " · ") else { return "\(display)\n\(serial)" }
-        return "\(display[..<separator.lowerBound])\n\(display[separator.upperBound...])\n\(serial)"
+        return "\(display[..<separator.lowerBound])\n\(display[separator.upperBound...]) · \(serial)"
     }
 
     static func unique(_ vehicles: [Self]) -> [Self] {
@@ -9890,6 +9908,39 @@ enum NiuKqiCloud {
 
     /// Return all vehicles bound to the signed-in account.
     static func fetchBoundVehicles(_ session: NiuKqiCloudSession) async throws -> [NiuKqiBoundVehicle] {
+        do {
+            return try await readVehicleList(session)
+        } catch let error as URLError where shouldRetryVehicleList(error) {
+            // Retry just the read, in this login task. Cancellation stops the retry.
+            try await Task.sleep(nanoseconds: 650_000_000)
+            try Task.checkCancellation()
+            return try await readVehicleList(session)
+        }
+    }
+
+    static func shouldRetryVehicleList(_ error: URLError) -> Bool {
+        [.timedOut, .networkConnectionLost, .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed]
+            .contains(error.code)
+    }
+
+    static func vehicleListFailureMessage(_ error: Error) -> String {
+        if let network = error as? URLError {
+            return network.code == .timedOut
+                ? "账户已登录，读取车辆列表超时。请检查网络后重试。"
+                : "账户已登录，无法连接小牛云。请检查手机能否上网。"
+        }
+        if let cloud = error as? NiuKqiError {
+            switch cloud {
+            case .message("车辆列表格式无效"), .message("车辆条目缺少 SN"):
+                return "账户已登录，车辆列表格式异常。请导出日志反馈。"
+            default:
+                return "账户已登录，小牛云未返回可用的车辆列表。请核对账号区域后重试。"
+            }
+        }
+        return "账户已登录，但未能读取车辆列表。请稍后重试。"
+    }
+
+    private static func readVehicleList(_ session: NiuKqiCloudSession) async throws -> [NiuKqiBoundVehicle] {
         let response = try await request(
             method: "GET",
             url: session.region.apiHost + "v5/scooter/list",
@@ -10663,7 +10714,8 @@ final class NiuWindPhotoChannel: NiuBLEAuthorizedNavigationModule,
 }
 
 enum NiuPhotoModel: String, CaseIterable {
-    case wind, play, mtSport2026
+    case wind, mtSport2026, play
+    var needsVerification: Bool { self == .play }
     static var current: Self {
         get { Self(rawValue: UserDefaults.standard.string(forKey: "niu.photo.model") ?? "") ?? .wind }
         set { UserDefaults.standard.set(newValue.rawValue, forKey: "niu.photo.model") }
@@ -10672,7 +10724,7 @@ enum NiuPhotoModel: String, CaseIterable {
         switch self {
         case .wind: return "小牛 NX 风速 2025 4.3 寸"
         case .play: return "小牛 NXT Play 2024 5 寸"
-        case .mtSport2026: return "小牛 MT Sport 2026"
+        case .mtSport2026: return "小牛 MT Sport 2026 4.3 寸"
         }
     }
     var repeatsByDefault: Bool { self != .wind }

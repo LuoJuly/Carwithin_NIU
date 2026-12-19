@@ -2486,7 +2486,8 @@ internal fun NiuNetworkSetupDialog(
         return
     }
     if (credentialDialog) {
-        NiuKqiCredentialScreen(onDismiss = { credentialDialog = false }, onLoaded = {
+        NiuKqiCredentialScreen(onVehicleListFailure = { service.record("小牛账户 · $it") },
+            onDismiss = { credentialDialog = false }, onLoaded = {
             credentialDialog = false
             presetRefresh++
             credentialRefresh++

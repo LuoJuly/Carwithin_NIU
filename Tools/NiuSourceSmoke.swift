@@ -49,8 +49,12 @@ struct NiuSourceSmoke {
                NiuPhoneHotspotTcpWait.retryTarget(primary: primary, current: other, alternate: nil) == primary,
                "候选失败后重新尝试原地址")
         expect(NiuAmapNightPalette.rgb(249, 247, 242) == 0x172332 &&
-               NiuAmapNightPalette.rgb(255, 255, 255) == 0x7F8B9A &&
-               NiuAmapNightPalette.rgb(140, 140, 140) == 0xA1ADBC &&
+               NiuAmapNightPalette.rgb(255, 255, 255) == 0x97A3B2 &&
+               NiuAmapNightPalette.rgb(140, 140, 140) == 0xCFDBEA &&
+               NiuAmapNightPalette.rgb(255, 207, 128) == 0xA3855F &&
+               NiuRouteLineStyle(night: true, viewportWidth: 640).mainCore == "#54D694" &&
+               NiuRouteLineStyle(night: true, viewportWidth: 640).core == "#A9CEFF" &&
+               NiuRouteLineStyle(night: false, viewportWidth: 640).mainCore == "#86D780" &&
                NiuAmapNightPalette.rgb(0, 0, 0) == 0xD7E3F2 &&
                NiuAmapNightPalette.rgb(161, 202, 248) == 0x103B59 &&
                NiuAmapNightPalette.rgb(178, 215, 160) == 0x163C3B,
@@ -226,6 +230,25 @@ struct NiuSourceSmoke {
         NiuGeoPoint(latitude: 31.0, longitude: 121.004),
         NiuGeoPoint(latitude: 31.0, longitude: 121.006)
     ]
+    do {
+        let raw = "沿栗庙路向西北骑行426米左转"
+        let riding = NiuRouteGeometry(points: navPoints, steps: [
+            NiuRouteStepInput(distanceMeters: 426, instruction: raw),
+            NiuRouteStepInput(distanceMeters: 100, instruction: "骑行100米后右转")
+        ], expectedTravelTime: 600)!
+        let turn = riding.upcomingManeuver(traveledMeters: 358.3)!
+        expect(riding.steps.first?.instruction == raw && turn.instruction == "左转" &&
+               turn.distanceText == "68 米" && turn.guidanceText == "沿栗庙路向西北骑行，68 米后左转",
+               "高德路段末尾转弯按实时沿线距离提示，保留原始步骤")
+        let spoken = NiuVoiceGuidancePolicy.decision(maneuver: turn, distanceToDestinationMeters: 210,
+                                                      isStale: false, isOffRoute: false)
+        expect(spoken?.text == "前方68米，左转", "语音与导航卡片距离一致")
+        expect(riding.upcomingManeuver(traveledMeters: 398)?.guidanceText == "沿栗庙路向西北骑行，28 米后左转" &&
+               riding.upcomingManeuver(traveledMeters: 427)?.guidanceText == "99 米后右转" &&
+               riding.upcomingManeuver(traveledMeters: 530) == nil, "经过路口后切到后续转向")
+        expect(NiuStepCue("骑行 1.2 公里后，左转进入G318国道").text == "左转进入G318国道" &&
+               NiuStepCue("右转进入500米大道").text == "右转进入500米大道", "保留道路编号和路名")
+    }
     let navSteps = [
         NiuRouteStepInput(distanceMeters: 300, instruction: "沿主路向东直行"),
         NiuRouteStepInput(distanceMeters: 100, instruction: "左转进入台山溪西路"),
@@ -1434,6 +1457,19 @@ struct NiuSourceSmoke {
            nightBox.accent != dayBox.accent && nightBox.warning != dayBox.warning, "信息框应按地图昼夜模式切换配色")
     // Independent map info-box transparency: default 34% transparent (alpha 0.66), clamp, persist.
     let infoBoxDefaults = UserDefaults(suiteName: "NiuMapInfoBoxSmoke-\(UUID().uuidString)")!
+    expect(NiuMapInfoBoxSettings.useBLEWhiteDot(defaults: infoBoxDefaults), "蓝牙导航默认使用仪表白点")
+    NiuMapInfoBoxSettings.setUseBLEWhiteDot(false, defaults: infoBoxDefaults)
+    expect(!NiuMapInfoBoxSettings.useBLEWhiteDot(defaults: infoBoxDefaults), "记住蓝牙车辆箭头设置")
+    for rider in [CGPoint(x: 276, y: 204), CGPoint(x: 290, y: 188)] {
+        let origin = NiuAmapStaticMapProjection.bleSnapshotOrigin(
+            rider: rider, image: CGSize(width: 552, height: 408), output: CGSize(width: 345, height: 255))
+        expect(origin.map { abs($0.x + rider.x - 172.5) < 0.001 &&
+                            abs($0.y + rider.y - 173.4) < 0.001 } == true,
+               "新快照与复用快照都应将车辆对齐到蓝牙仪表白点")
+    }
+    expect(NiuAmapStaticMapProjection.bleSnapshotOrigin(
+        rider: .zero, image: CGSize(width: 552, height: 408), output: CGSize(width: 345, height: 255)) == nil,
+        "蓝牙白点对齐不能使用裁切后有空白的快照")
     expect(NiuMapInfoBoxSettings.showSpeed(defaults: infoBoxDefaults), "地图默认显示速度")
     NiuMapInfoBoxSettings.setShowSpeed(false, defaults: infoBoxDefaults)
     expect(!NiuMapInfoBoxSettings.showSpeed(defaults: infoBoxDefaults), "地图记住隐藏速度设置")

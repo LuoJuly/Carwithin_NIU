@@ -42,14 +42,14 @@ Bluetooth image projection requests the dashboard aspect ratio from CarLife or C
 | Dashboard profile | Image size | Minimum interval | Image size limit | First / subsequent JPEG quality | Verification status |
 | --- | --- | --- | --- | --- | --- |
 | 小牛 NX 风速 2025 4.3 寸 | 345×255 | 300 ms | 9216 bytes | 40% / 30% | Verified on Android |
+| 小牛 MT Sport 2026 4.3 寸 | 345×255 | 300 ms | 9216 bytes | 50% / 70% | Verified on iOS and Android |
 | 小牛 NXT Play 2024 5 寸 | 345×255 | 300 ms | 3500 bytes | 50% / 30% | Pending verification |
-| 小牛 MT Sport 2026 | 345×255 | 300 ms | 9216 bytes | 50% / 70% | Verified on Android |
 
 While parked, select the Bluetooth preset and start projection. All Bluetooth profiles start streaming automatically once vehicle authorization succeeds, the image channel is bound and a frame is available. Stopping the stream keeps it stopped for that session. The single-image test in 蓝牙输出设置 still sends only one image.
 
-NX Wind skips duplicate frames by default. NXT Play and MT Sport allow repeated frames by default. Each image must be acknowledged before the next one can be sent.
+NX Wind skips duplicate frames by default. MT Sport and NXT Play allow repeated frames by default. Each image must be acknowledged before the next one can be sent.
 
-**MT Sport 2026** is available under 设置 → 车型预设 → 小牛蓝牙投屏 on iOS and Android. It uses automatic protocol detection and needs no dashboard Wi-Fi setup. A capture from the official NIU app 5.14.0 showed BLE v20, up to 501 JPEG bytes per chunk and approximately 2.17 seconds between stationary frames. CarWithin uses a 300 ms minimum interval and a 9 KiB image cap. Actual refresh times depend on image size and dashboard acknowledgments.
+**MT Sport 2026 (4.3-inch display)** is available under 设置 → 车型预设 → 小牛蓝牙投屏 on iOS and Android. It uses automatic protocol detection and needs no dashboard Wi-Fi setup. A capture from the official NIU app 5.14.0 showed BLE v20, up to 501 JPEG bytes per chunk and approximately 2.17 seconds between stationary frames. CarWithin uses a 300 ms minimum interval and a 9 KiB image cap. Actual refresh times depend on image size and dashboard acknowledgments.
 
 ### Other displays
 
@@ -99,6 +99,8 @@ These instructions describe the current source tree. Published builds may have f
 - Wi-Fi carries H.264 video. BLE can help configure the network or carry JPEG images independently. Turn prompts alone do not establish image support.
 
 ### Independent projection and navigation
+
+**Bluetooth maps** — Save a Bluetooth preset and select your vehicle, then choose Map under independent projection. Android supports AMap and iOS supports AMap and Apple Maps. Live and follow views align with the instrument’s white dot and hide the rider marker by default. Turn this off below Show speed. The route overview retains its marker. This switch is available only for Bluetooth models.
 
 Select **小牛独立投屏来源** on the home screen. Open the controls to preview the map or ride dashboard locally with location permission. Start navigation to follow a route, then start projection when you want the instrument to display it. Map, dashboard and screen sharing work independently of CarPlay and CarLife. Whole-screen sharing requires system permission and can expose notifications.
 

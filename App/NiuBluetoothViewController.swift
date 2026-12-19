@@ -433,10 +433,16 @@ final class NiuAccountController: UIViewController {
                 guard let self, self.isCurrentOperation(operation), !Task.isCancelled else { return }
                 self.setBusy(false)
                 self.status.text = signedIn
-                    ? CWL("账户已登录，但未能读取车辆列表。请检查网络后重试。")
+                    ? self.vehicleListFailure(error)
                     : CWL("登录失败，请检查账号、密码、区域和网络。")
             }
         }
+    }
+
+    private func vehicleListFailure(_ error: Error) -> String {
+        let summary = NiuKqiCloud.vehicleListFailureMessage(error)
+        NiuBluetoothViewController.recordDiagnosticEvent(.photoStage("小牛账户 · " + summary))
+        return CWL(summary)
     }
 
     private func updateTicket() {
@@ -532,7 +538,7 @@ final class NiuAccountController: UIViewController {
                 self.resetSelection()
                 self.status.isHidden = false
                 self.status.text = signedIn
-                    ? CWL("账户已登录，但未能读取车辆列表。请检查网络后重试。")
+                    ? self.vehicleListFailure(error)
                     : CWL("登录失败，请检查账号、密码、区域和网络。")
             }
         }
@@ -2331,7 +2337,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             NiuBluetoothViewController.diagnosticLog.record(event, at: date)
             // Persist only public GATT summaries and photo milestones, never payloads or peer IDs.
             if case .photoStage(let text) = event,
-               ["GATT v", "蓝牙图片 · ", "进入图片导航 · ", "读取导航状态 · ",
+               ["GATT v", "蓝牙图片 · ", "进入图片导航 · ", "读取导航状态 · ", "小牛账户 · ",
                 "图片传输失败 · ", NiuPhotoCapability.unsupported, NiuPhotoCapability.changed,
                 NiuPhotoCapability.busy].contains(where: { text.hasPrefix($0) }) {
                 let stamp = NiuBluetoothViewController.logTimeFormatter.string(from: date)
@@ -9302,6 +9308,9 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                     case .none, .partial:
                         break
                     }
+                case .projectionNotice:
+                    consumedByFrame = true
+                    appendDiagnosticLog(.photoStage("手机热点：收到仪表主动状态通知，继续轮询确认地址"))
                 case .status(let frame):
                     consumedByFrame = true
                     if let request = pendingNetwork, request.op.isQuery,

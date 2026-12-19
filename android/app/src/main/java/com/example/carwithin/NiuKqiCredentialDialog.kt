@@ -56,6 +56,7 @@ internal fun NiuKqiCredentialScreen(
     standalone: Boolean = false,
     onBusyChanged: (Boolean) -> Unit = {},
     onApplyRecommendation: ((NiuProjectionRecommendation) -> Boolean)? = null,
+    onVehicleListFailure: (String) -> Unit = {},
     onDismiss: () -> Unit,
     onLoaded: (NiuKqiCredentials) -> Unit,
 ) {
@@ -200,7 +201,7 @@ internal fun NiuKqiCredentialScreen(
                 // A new account/session never reuses the previous bound vehicle's cached cloud data.
                 NiuKqiCredentialVault.resetLogin()
                 val list = withContext(Dispatchers.IO) {
-                    NiuKqiCloud.fetchBoundVehicles(session).getOrThrow()
+                    NiuKqiCloud.readVehicleList { NiuKqiCloud.fetchBoundVehicles(session).getOrThrow() }
                 }
                 when (list.size) {
                     0 -> {
@@ -218,10 +219,10 @@ internal fun NiuKqiCredentialScreen(
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
-            } catch (_: Exception) {
+            } catch (error: Exception) {
                 busy = false
                 failed = true
-                message = if (signedIn) "账户已登录，但未能读取车辆列表。请检查网络后重试。"
+                message = if (signedIn) NiuKqiCloud.listFailureMessage(error).also(onVehicleListFailure)
                     else "登录失败，请检查账号、密码、区域和网络。"
             }
         }

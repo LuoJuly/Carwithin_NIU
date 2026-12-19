@@ -17,6 +17,22 @@ class NiuFxHotspotTest {
     private val ack = hex("5aa500049333c996")
     private val busyWifi = hex("5aa50004d33c1296")
 
+    @Test fun nxProFieldNotificationsNeverReplaceTheRequestedStatusOrHideBusy() {
+        val query = NiuFxHotspotProtocol.query(key)
+        val setup = NiuHotspot20.configure(profile, 21)
+        for (ready in listOf(false, true)) {
+            val field = byteArrayOf(78, 87, 40, 1, 0, 0, 0, 0, 2, 0).copyOf(40)
+            if (ready) byteArrayOf(192.toByte(), 168.toByte(), 83, 44, 2, 2).copyInto(field, 4)
+            val notice = NiuHotspot20.bigFrameBytes(2, byteArrayOf(16, 0, 86) + field)
+            assertNull(query.receive(notice))
+            assertNull(setup.receive(notice))
+        }
+        assertNull(query.receive(NiuHotspot20.bigFrameBytes(0x82, byteArrayOf(0))))
+        assertArrayEquals(readyStatus(), query.receive(maybeStatus()))
+        assertTrue(setup.receive(busyWifi)!!.isEmpty())
+        assertSame(NiuHotspotResult.WifiOccupied, setup.result)
+    }
+
     private fun readyStatus(ip: String = "192.168.43.2"): ByteArray {
         val octets = ip.split('.').map { it.toInt().toByte() }
         val data = byteArrayOf(78, 87, 0, 1) + octets.toByteArray() + byteArrayOf(2, 2, 3, 3)
