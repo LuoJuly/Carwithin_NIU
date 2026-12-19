@@ -292,7 +292,11 @@ final class NiuDashboardRecoveryRequest: @unchecked Sendable {
     let previousTarget: String
     private let lock = NSLock()
     private var outcome: Outcome?
-    init(previousTarget: String) { self.previousTarget = previousTarget }
+    let requireFreshStatus: Bool
+    init(previousTarget: String, requireFreshStatus: Bool) {
+        self.previousTarget = previousTarget
+        self.requireFreshStatus = requireFreshStatus
+    }
     var result: Outcome? { lock.withLock { outcome } }
     func finish(_ value: Outcome) {
         lock.withLock { if outcome == nil { outcome = value } }
@@ -501,6 +505,11 @@ final class NiuOutput: @unchecked Sendable {
         private var readerGeneration: Int?
         private var telemetry = NiuLiveResponseTelemetry()
         /// 当前连接的严格启动确认与心跳状态；只在新连接安装时重置。
+        private struct DashboardAckTimeout: LocalizedError {
+            let message: String
+            var errorDescription: String? { message }
+        }
+        private var dashboardReplies = NiuDashboardAP.StartupReplies()
         private var startGate = NiuStartAcknowledgementGate()
         private var phoneStart: NiuPhoneHotspotStartSequence?
         private var heartbeat = NiuHeartbeatState()
@@ -700,10 +709,11 @@ final class NiuOutput: @unchecked Sendable {
                 var phoneConnectDeadline = phoneStartup?.discoveryDeadline
                 if phoneConnectDeadline != nil { phonePeers.attempts = 4 }
                 var dashboardFailures = 0
+                var requireFreshStatus = false
                 while active {
                     if dashboardFailures > 0 {
                         waitRetryDelay(1.5)
-                        guard active, recoverDashboard(attempt: dashboardFailures) else { return }
+                        guard active, recoverDashboard(attempt: dashboardFailures, requireFreshStatus: requireFreshStatus) else { return }
                     }
                     // 每次重试都按保存的连接方式取当前地址：热点接口、仪表 Wi-Fi 或已配置网络，
                     // 蜂窝 / VPN / 回环地址永远不会被选中。
@@ -815,6 +825,32 @@ final class NiuOutput: @unchecked Sendable {
                         return
                     } catch {
                         let (isRefreshing, refused) = lock.withLock { (refreshing, startGate.refusedStatus) }
+                        if dashboardAP, active, !isRefreshing, refused == nil {
+                            let ackTimedOut = error is DashboardAckTimeout
+                            requireFreshStatus = ackTimedOut
+                            if !navigationRequested, framesSent == 0, dashboardSSID != nil,
+                               let transport = error as? TailingError {
+                                switch transport {
+                                case .timeout, .system: requireFreshStatus = true
+                                default: break
+                                }
+                            }
+                            if navigationRequested {
+                                let summary = lock.withLock { dashboardReplies.summary }
+                                onLog("兼容 Wi-Fi：启动阶段 · " + summary)
+                            }
+                            if requireFreshStatus {
+                                // The dashboard may shut down its AP on 05/08. Never send
+                                // a stop for an unconfirmed start or reuse this ACK gate.
+                                detachForFinish(graceful: false)?.link.close()
+                                emitRuntimeStatus()
+                                dashboardFailures = framesSent > previousFrames ? 1 : dashboardFailures + 1
+                                onLog(ackTimedOut
+                                    ? "兼容 Wi-Fi：未收到有效 06/07，先复查蓝牙服务再重连"
+                                    : "兼容 Wi-Fi：连接 TCP 11119 失败，先复查蓝牙服务再重连 · " + error.localizedDescription)
+                                continue
+                            }
+                        }
                         if dashboardAP, active, !isRefreshing, refused == nil,
                            let transportError = error as? TailingError {
                             if navigationRequested, case .timeout = transportError {
@@ -1181,9 +1217,9 @@ final class NiuOutput: @unchecked Sendable {
 
         // Runs only on the output worker. The receiver and its local CarPlay
         // session continue to run while the main actor checks BLE and Wi-Fi.
-        private func recoverDashboard(attempt: Int) -> Bool {
+        private func recoverDashboard(attempt: Int, requireFreshStatus: Bool) -> Bool {
             if attempt <= 5 {
-                let request = NiuDashboardRecoveryRequest(previousTarget: targetAddress)
+                let request = NiuDashboardRecoveryRequest(previousTarget: targetAddress, requireFreshStatus: requireFreshStatus)
                 report("正在复查仪表热点并恢复投屏…")
                 onLog("兼容 Wi-Fi：保留本机会话，复查仪表连接（\(attempt)/5）")
                 emitDiagnostic(.dashboardRecovery, recovery: request)
@@ -1199,8 +1235,14 @@ final class NiuOutput: @unchecked Sendable {
                 }
             }
             report("未能恢复仪表连接，请检查仪表 Wi-Fi 和蓝牙预设后重新投屏。")
-            onLog("兼容 Wi-Fi：自动恢复已停止，保留本机会话")
-            emitDiagnostic(.stoppedWithoutRecovery)
+            if requireFreshStatus && framesSent == 0 {
+                let message = CWL("仪表投屏服务未确认启动。请检查仪表热点、蓝牙和本地网络权限后重试。")
+                onLog(message)
+                emitDiagnostic(.stoppedWithoutRecovery, dashboardFailure: message)
+            } else {
+                onLog("兼容 Wi-Fi：自动恢复已停止，保留本机会话")
+                emitDiagnostic(.stoppedWithoutRecovery)
+            }
             return false
         }
 
@@ -1226,6 +1268,7 @@ final class NiuOutput: @unchecked Sendable {
                 if linkMode != .wifiDirectP2P { heartbeat.restart(at: now) }
                 telemetry.reset()
                 responseLog = NiuResponseLogTracker()
+                dashboardReplies = NiuDashboardAP.StartupReplies()
                 didLogRuntimeHeartbeat = false
                 firstFrameWritten = false
                 watchdog.reset()
@@ -1323,12 +1366,13 @@ final class NiuOutput: @unchecked Sendable {
             }
         }
 
-        private func recordReaderFailure(_ category: NiuResponseLogCategory, generation: Int) {
-            guard settings.responseLogging else { return }
+        private func recordReaderFailure(_ category: NiuResponseLogCategory, generation: Int, bytes: Int) {
+            guard dashboardAP || settings.responseLogging else { return }
             let now = ProcessInfo.processInfo.systemUptime
             let line = lock.withLock { () -> String? in
                 guard generation == socketGeneration, !cancelled else { return nil }
-                return responseLog.record(category, at: now)
+                if dashboardAP && !startGate.acknowledged { dashboardReplies.recordPartial(bytes) }
+                return settings.responseLogging ? responseLog.record(category, at: now) : nil
             }
             if let line { onLog(line) }
         }
@@ -1376,7 +1420,7 @@ final class NiuOutput: @unchecked Sendable {
                     } catch TailingError.protocolFailure(let message) {
                         let now = ProcessInfo.processInfo.systemUptime
                         if failPendingStop(generation: generation, at: now) { return }
-                        recordReaderFailure(failureCategory ?? .lengthMismatch, generation: generation)
+                        recordReaderFailure(failureCategory ?? .lengthMismatch, generation: generation, bytes: frameBytes)
                         // A malformed response does not imply that the write side is closed.
                         let diagnostic = lock.withLock { () -> String? in
                             guard generation == socketGeneration, !cancelled else { return nil }
@@ -1391,7 +1435,7 @@ final class NiuOutput: @unchecked Sendable {
                         if failPendingStop(generation: generation, at: now) { return }
                         recordReaderFailure(
                             NiuResponseFrameLogClassifier.classifyReadFailure(bytesReceived: frameBytes),
-                            generation: generation)
+                            generation: generation, bytes: frameBytes)
                         let diagnostic = lock.withLock { () -> String? in
                             guard generation == socketGeneration, !cancelled else { return nil }
                             readerFailure = operation
@@ -1406,7 +1450,7 @@ final class NiuOutput: @unchecked Sendable {
                         if failPendingStop(generation: generation, at: now) { return }
                         if frameBytes > 0 {
                             recordReaderFailure(.incompleteFrame(receivedBytes: frameBytes),
-                                                generation: generation)
+                                                generation: generation, bytes: frameBytes)
                         }
                         markClosed(generation, at: now)
                         return
@@ -1436,6 +1480,9 @@ final class NiuOutput: @unchecked Sendable {
                     return
                 }
                 guard generation == socketGeneration, !cancelled else { return }
+                if dashboardAP && !startGate.acknowledged {
+                    dashboardReplies.record(frame, category: category)
+                }
                 watchdog.responseReceived(at: now)
                 if linkMode == .phoneHotspot {
                     telemetry.record(kind, at: now)
@@ -1482,6 +1529,7 @@ final class NiuOutput: @unchecked Sendable {
             var repeatStart = false
             var failure: String?
             var closeConnection = false
+            var dashboardAckTimeout = false
             var strictPending = false
             var timeoutDescription: String?
             var telemetryDiagnostic: String?
@@ -1505,6 +1553,7 @@ final class NiuOutput: @unchecked Sendable {
                     case .refused(let status):
                         failure = NiuDashboardRefusal.message(status: status)
                     case .timedOut:
+                        dashboardAckTimeout = dashboardAP
                         failure = CWL("仪表未在 {1} 秒内确认导航启动",
                                       [String(Int(startAckWindow))])
                         timeoutDescription = CWL("启动等待超时（严格确认未收到有效 06/07）")
@@ -1557,6 +1606,7 @@ final class NiuOutput: @unchecked Sendable {
                     onLog("小牛超时阶段：\(timeoutDescription) · \(failure)\(suffix)")
                 }
                 if let telemetryDiagnostic { onLog(telemetryDiagnostic) }
+                if dashboardAckTimeout { throw DashboardAckTimeout(message: failure) }
                 throw TailingError.protocolFailure(failure)
             }
             if repeatStart {

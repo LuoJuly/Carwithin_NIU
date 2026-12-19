@@ -28,6 +28,12 @@ class NiuConnectionSettingsTest {
         }
     }
 
+    @Test fun dashboardAckTimeoutRequiresFreshStatusBeforeSecondSocket() {
+        val options = NiuSettings.defaultFor(InstrumentModel.NIU_FX_PRO_2025).toStreamOptions()
+        assertTrue(options.dashboardAP())
+        NiuConnectionTest.checkDashboardRecovery(options)
+    }
+
     @Test fun nxProPhoneAndDashboardApSendIdenticalVideoPackets() {
         val ap = NiuSettings.defaultFor(InstrumentModel.NIU_NX_PRO_2025)
         val phone = ap.copy(connectionMode = NiuConnectionMode.PHONE_HOTSPOT, dashboardApRequested = false)

@@ -4,6 +4,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NiuWifiJoinTest {
+    @Test fun manualDashboardIpMustStayStableAndNeverOverrideKnownMismatch() {
+        val ip = "192.168.1.2"
+        assertTrue(niuConfirmedDashboardWifi("AP", null, ip, ip))
+        assertTrue(niuConfirmedDashboardWifi("AP", "AP", ip, ip))
+        assertFalse(niuConfirmedDashboardWifi("AP", "other", ip, ip))
+        assertFalse(niuConfirmedDashboardWifi("AP", null, ip, "192.168.1.3"))
+        assertFalse(niuConfirmedDashboardWifi("AP", null, ip, null))
+        assertFalse(niuConfirmedDashboardWifi("AP", null, "169.254.1.1", "169.254.1.1"))
+    }
+
     @Test fun onlyHiddenNetworksWithValidAddressesCanOfferConfirmation() {
         assertTrue(niuHiddenDashboardWifi(null, "192.168.1.2"))
         assertTrue(niuHiddenDashboardWifi("<unknown ssid>", "192.168.1.2"))

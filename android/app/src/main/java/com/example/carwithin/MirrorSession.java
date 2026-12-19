@@ -365,7 +365,17 @@ public final class MirrorSession {
             long conversionNs=0,conversionCount=0,codecNs=0,codecCount=0;
             long sourceNs=0,busNs=0,phoneNs=0,phoneMaxNs=0,freshCount=0,sendNs=0,sendMaxNs=0,sendCount=0;
             long inputMaxNs=0,lastOutputNs=0,outputGapMaxNs=0;int keyCount=0,maxFrameBytes=0;
-            if (niuLink != null && !stopped) niuLink.prepareNetwork();
+            if (niuLink != null && !stopped) {
+                try {
+                    niuLink.prepareNetwork();
+                } finally {
+                    if (!stopped && niuOptions != null && niuOptions.dashboardAP()) {
+                        long fresh = source.freshFrames();
+                        listener.log("兼容 Wi-Fi · 本机画面源 · " + (fresh < 0 ? "未提供帧数"
+                                : fresh == 0 ? "尚未收到首帧" : "已收到 " + fresh + " 帧"));
+                    }
+                }
+            }
             while(!stopped && (!self || SystemClock.elapsedRealtime()-began<3000)) {
                 long now=SystemClock.elapsedRealtime();
                 if(kove!=null) kove.tick(now);

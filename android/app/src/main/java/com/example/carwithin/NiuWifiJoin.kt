@@ -770,6 +770,11 @@ internal fun niuHiddenDashboardWifi(reported: String?, local: String?): Boolean 
     (reported.isNullOrEmpty() || reported.removeSurrounding("\"").equals("<unknown ssid>", true)) &&
         niuJoinLocalIpv4Valid(local)
 
+internal fun niuConfirmedDashboardWifi(expected: String, reported: String?,
+                                       confirmedAddress: String, currentAddress: String?): Boolean =
+    confirmedAddress == currentAddress && niuJoinLocalIpv4Valid(currentAddress) &&
+        (niuMatchesDashboardWifi(expected, reported) || niuHiddenDashboardWifi(reported, currentAddress))
+
 /** The request is held for the life of the route. Never change the process default network. */
 internal class NiuWifiJoin(private val manager: ConnectivityManager, private val main: Handler) {
     private val currentChoice = MutableStateFlow<((Boolean) -> Unit)?>(null)
@@ -796,13 +801,17 @@ internal class NiuWifiJoin(private val manager: ConnectivityManager, private val
         return true
     }
 
-    fun start(profile: NiuJoinProfile, dashboard: Boolean = false, ready: () -> Unit, failed: (String, Long) -> Unit): Long =
-        startJoin(profile, dashboard, null, ready, failed)
+    fun start(profile: NiuJoinProfile, dashboard: Boolean = false, manualOnly: Boolean = false,
+              ready: () -> Unit, failed: (String, Long) -> Unit): Long {
+        release()
+        return startJoin(profile, dashboard, null, ready, failed, manualOnly)
+    }
 
     private fun startJoin(profile: NiuJoinProfile, dashboard: Boolean, confirmed: Pair<Network, String>?,
-                          ready: () -> Unit, failed: (String, Long) -> Unit): Long {
-        release()
-        val token = ++generation
+                          ready: () -> Unit, failed: (String, Long) -> Unit, manualOnly: Boolean = false): Long {
+        // Manual confirmation continues the same request. Its owner still holds this
+        // token and must be able to cancel it and receive onLost for this network.
+        val token = generation
         if (Build.VERSION.SDK_INT < 29 || !profile.valid()) {
             failed("请在系统设置中加入目标 Wi-Fi", token)
             return token
@@ -816,8 +825,8 @@ internal class NiuWifiJoin(private val manager: ConnectivityManager, private val
             val caps = wifi(net) ?: return@runCatching false
             val ssid = (caps.transportInfo as? android.net.wifi.WifiInfo)?.ssid
             if (confirmed == null) niuMatchesDashboardWifi(profile.name, ssid)
-            else net == confirmed.first && local(net) == confirmed.second &&
-                (niuMatchesDashboardWifi(profile.name, ssid) || niuHiddenDashboardWifi(ssid, confirmed.second))
+            else net == confirmed.first &&
+                niuConfirmedDashboardWifi(profile.name, ssid, confirmed.second, local(net))
         }.getOrDefault(false)
         @Suppress("DEPRECATION")
         val existing = confirmed?.first ?: if (dashboard) runCatching { manager.allNetworks.singleOrNull(::matches) }.getOrNull() else null
@@ -837,8 +846,14 @@ internal class NiuWifiJoin(private val manager: ConnectivityManager, private val
                 return
             }
             timeout?.let(main::removeCallbacks)
+            val old = callback
+            callback = null
+            if (old != null) runCatching { manager.unregisterNetworkCallback(old) }
             val answer: (Boolean) -> Unit = answer@{ accepted ->
                 if (generation != token || currentChoice.value == null) return@answer
+                currentChoice.value = null
+                timeout?.let(main::removeCallbacks)
+                timeout = null
                 if (accepted) startJoin(profile, true, candidate, ready, failed)
                 else {
                     release(token)
@@ -847,6 +862,10 @@ internal class NiuWifiJoin(private val manager: ConnectivityManager, private val
             }
             currentChoice.value = answer
             timeout = Runnable { answer(false) }.also { main.postDelayed(it, 30_000L) }
+        }
+        if (manualOnly && existing == null && dashboard) {
+            joinFailed("请先在系统 Wi-Fi 中连接仪表热点，返回后重试。自动加入需要允许附近设备或定位权限。")
+            return token
         }
         val listener = object : ConnectivityManager.NetworkCallback() {
             private fun owns() = callback === this && generation == token

@@ -187,6 +187,26 @@ struct NiuDisplaySmoke {
     }
 
     static func dashboardManualJoin() {
+        let joinFlag = "com.apple.developer.networking.HotspotConfiguration"
+        let infoFlag = "com.apple.developer.networking.wifi-info"
+        for join in [false, true] {
+            for info in [false, true] {
+                let profile = NiuDashboardAP.Profile(flags: [joinFlag: join, infoFlag: info])
+                precondition(profile.join == join && profile.info == info)
+            }
+        }
+        let missing = NiuDashboardAP.Profile(flags: [:])
+        precondition(!missing.join && !missing.info)
+        var replies = NiuDashboardAP.StartupReplies()
+        replies.recordPartial(3)
+        let sample = Data([0x5a, 0xa5, 0, 7, 6, 7, 3, 0, 0, 0, 0x96])
+        for _ in 0..<8 {
+            replies.record(sample, category: .sequenceMismatch(type: 6, subtype: 7))
+        }
+        precondition(replies.frames == 8 && replies.invalid == 9 && replies.bytes == 88)
+        precondition(replies.summary.components(separatedBy: "06/07 11B").count == 6)
+        precondition(replies.summary.contains("残帧 3B"))
+
         precondition(NiuDashboardAP.joinAction(hotspotError: 7) == .cancel)
         precondition(NiuDashboardAP.joinAction(hotspotError: 8) == .manual)
         precondition(NiuDashboardAP.joinAction(hotspotError: nil) == .manual)

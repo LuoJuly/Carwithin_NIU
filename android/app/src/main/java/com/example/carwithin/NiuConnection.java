@@ -86,6 +86,7 @@ final class NiuConnection implements AutoCloseable {
                     throw new IOException("重连已取消", ex);
                 }
                 if (stopped) throw failure;
+                if (!current.ackReceived) policy.requireStartupCheck();
                 P2pController.Route route = dashboardRecovery.restore(policy,
                     () -> stopped || System.nanoTime() >= recoveryDeadline);
                 if (route == null || stopped || System.nanoTime() >= recoveryDeadline)
@@ -335,6 +336,7 @@ final class NiuConnection implements AutoCloseable {
     private volatile int validHeartbeats;
     private volatile int refusedReplies;
     private volatile int invalidReplies;
+    private volatile String startupSamples = "";
     private volatile int lengthMismatches;
     private volatile int checksumMismatches;
     private volatile int sequenceMismatches;
@@ -601,6 +603,7 @@ final class NiuConnection implements AutoCloseable {
             validHeartbeats = 0;
             refusedReplies = 0;
             invalidReplies = 0;
+            startupSamples = "";
             lengthMismatches = 0;
             checksumMismatches = 0;
             sequenceMismatches = 0;
@@ -677,6 +680,10 @@ final class NiuConnection implements AutoCloseable {
             startWatchdog();
         } catch (IOException | RuntimeException error) {
             watchdog.stop();
+            Consumer<String> diagnostic = replyLogger;
+            if (doubleStart && !phoneHotspot && diagnostic != null && (!cancelled || failure != null)) {
+                diagnostic.accept("兼容 Wi-Fi · 启动失败 · " + replySummary());
+            }
             if (startSent && !closed) stopAndClose();
             else closeSocket();
             throw error;
@@ -1153,6 +1160,10 @@ final class NiuConnection implements AutoCloseable {
                     }
                     watchdog.noteInboundData(System.nanoTime());
                     replies++;
+                    if (doubleStart && !phoneHotspot && !ackReceived && replies <= 5) {
+                        startupSamples += String.format(Locale.US, " %02X/%02X %dB",
+                                reply.type, reply.subtype, reply.totalLength);
+                    }
                     handleReply(reply);
                 } catch (NiuProtocol.IncompleteFrameException incomplete) {
                     invalidReplies++;
@@ -1315,6 +1326,7 @@ final class NiuConnection implements AutoCloseable {
             return;
         }
         // Unknown payloads are intentionally ignored by the lenient and strict readers.
+        if (doubleStart && !phoneHotspot) invalidReplies++;
         if (replyLogging) logReply(reply, "未知载荷，已忽略", 0);
     }
 
@@ -1393,6 +1405,12 @@ final class NiuConnection implements AutoCloseable {
             .append(" · 明确拒绝/占用 ").append(refusedReplies)
             .append(" · 仅心跳 ").append(validHeartbeats)
             .append(" · 无效帧 ").append(invalidReplies);
+        if (doubleStart && !phoneHotspot) {
+            summary.append(" · 长度异常 ").append(lengthMismatches)
+                .append(" · 校验异常 ").append(checksumMismatches)
+                .append(" · 序号异常 ").append(sequenceMismatches);
+            if (!startupSamples.isEmpty()) summary.append(" · 启动采样").append(startupSamples);
+        }
         if (validAcks == 0 && refusedReplies == 0 && validHeartbeats > 0) {
             summary.append("（仅收到心跳，未收到有效确认）");
         } else if (bytes > 0 && replies == 0) {

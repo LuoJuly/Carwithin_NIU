@@ -2559,9 +2559,18 @@ class ProjectionService : Service() {
                         attempt.live(niuValidatedProvider())
                     if (!valid()) return@recovery null
                     val locked = getSystemService(android.app.KeyguardManager::class.java)
-                    if (locked.isDeviceLocked) return@recovery niuDashboardWifiRoute(niuSettings(model)).route
+                    if (locked.isDeviceLocked && !policy.requireFreshStatus) {
+                        return@recovery niuDashboardWifiRoute(niuSettings(model)).route
+                    }
+                    if (policy.requireFreshStatus) {
+                        record("兼容 Wi-Fi · 启动未确认，重连前复查授权仪表服务")
+                    }
                     repeat(4) {
-                        if (!valid() || locked.isDeviceLocked) return@recovery null
+                        if (!valid()) return@recovery null
+                        if (locked.isDeviceLocked) {
+                            delay(1000)
+                            return@repeat
+                        }
                         val status = withContext(Dispatchers.IO) { adapter.dashboardStatus(1500) }
                         if (!valid()) return@recovery null
                         when (policy.observe(status)) {
@@ -2582,6 +2591,12 @@ class ProjectionService : Service() {
                                 if (!valid() || locked.isDeviceLocked) return@recovery null
                                 val joined = joinNiuDashboardWithRetry(attempt, snapshot, ::valid)
                                 if (joined !is NiuDashboardJoinOutcome.Joined || !valid()) return@recovery null
+                                if (policy.requireFreshStatus) {
+                                    if (locked.isDeviceLocked) return@recovery null
+                                    val fresh = withContext(Dispatchers.IO) { adapter.dashboardStatus(1500) }
+                                    if (!valid() || fresh?.ready != true) return@recovery null
+                                    niuSetupTarget = fresh.server
+                                }
                                 return@recovery niuDashboardWifiRoute(settings).route
                             }
                             NiuDashboardRecovery.Step.POLL -> Unit
@@ -2641,7 +2656,11 @@ class ProjectionService : Service() {
         clearNiuJoinOwner()
         niuJoinOwnerKey = snapshot.id
         niuJoinOwnerProfile = snapshot.profile
-        joinGeneration = niuJoin.start(snapshot.profile, dashboard = true, ready = {
+        // Known networks can still be observed. Only skip a new system join request
+        // if neither the nearby-device nor the location grant is present.
+        val manualOnly = niuSettings(attempt.model).dashboardCompatibility && !niuWifiSsidReadPermission(this)
+        if (manualOnly) record("兼容 Wi-Fi · 未获 Wi-Fi 权限，优先核对已连接网络的本机 IPv4")
+        joinGeneration = niuJoin.start(snapshot.profile, dashboard = true, manualOnly = manualOnly, ready = {
             if (stillCurrent() && niuJoin.generation == joinGeneration) {
                 joined = true
                 deferred.complete(NiuDashboardJoinOutcome.Joined(snapshot.ssid))

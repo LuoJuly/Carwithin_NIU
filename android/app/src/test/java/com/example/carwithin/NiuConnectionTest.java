@@ -92,6 +92,43 @@ public class NiuConnectionTest {
         checkDoubleStartVideo(PHONE);
     }
 
+    static void checkDashboardRecovery(NiuStreamOptions options) throws Exception {
+        java.util.concurrent.atomic.AtomicInteger checks = new java.util.concurrent.atomic.AtomicInteger();
+        java.util.List<String> logs = new java.util.concurrent.CopyOnWriteArrayList<>();
+        runPeers((route, port) -> {
+            try (NiuConnection.Session session = new NiuConnection.Session(route,
+                    NiuProtocol.FORMAT_TIMESTAMP_COUNTDOWN, options, true, port, 900)) {
+                session.current().setReplyLogger(logs::add);
+                session.setDashboardRecovery((policy, stopped) -> {
+                    assertTrue(policy.getRequireFreshStatus());
+                    assertFalse(stopped.getAsBoolean());
+                    checks.incrementAndGet();
+                    return route;
+                });
+                session.prepareNetwork();
+                assertTrue(session.current().ackReceivedForTest());
+                assertEquals(1, checks.get());
+                assertTrue(logs.toString(), logs.stream().anyMatch(line ->
+                        line.contains("06/07 11B") && line.contains("序号异常 1")));
+            }
+        }, (socket, in, out) -> {
+            socket.setSoTimeout(5000);
+            assertFrame(in, NiuProtocol.HANDSHAKE);
+            assertFrame(in, NiuProtocol.START);
+            out.write(reply(6, 7, 3, new byte[]{0}, true));
+            assertFrame(in, NiuProtocol.START);
+            assertEquals("no STOP on an unconfirmed startup", -1, in.read());
+        }, (socket, in, out) -> {
+            socket.setSoTimeout(5000);
+            assertEquals(1, checks.get());
+            assertFrame(in, NiuProtocol.HANDSHAKE);
+            assertFrame(in, NiuProtocol.START);
+            out.write(reply(6, 7, 0, new byte[]{0}, true));
+            assertFrame(in, NiuProtocol.START);
+            assertEquals(-1, in.read());
+        });
+    }
+
     static void checkDoubleStartVideo(NiuStreamOptions options) throws Exception {
         byte[] config = {0,0,0,1,0x67,100,0,31,1,2,3,4,5,0,0,0,1,0x68,1,2,3,4};
         byte[] idr = new byte[0x4535];

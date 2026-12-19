@@ -3596,6 +3596,48 @@ enum NiuPhoneHotspotStartupDiagnosis {
 /// An explicit AP preparation option. Once the iPhone has
 /// joined the dashboard, video and local CarPlay use ordinary dashboard Wi-Fi.
 enum NiuDashboardAP {
+    // A profile can rule out a capability, but cannot guarantee a successful API call.
+    struct Profile: Sendable {
+        let join: Bool
+        let info: Bool
+
+        init(flags: [String: Any]) {
+            join = flags["com.apple.developer.networking.HotspotConfiguration"] as? Bool == true
+            info = flags["com.apple.developer.networking.wifi-info"] as? Bool == true
+        }
+    }
+
+    struct StartupReplies: Sendable {
+        private(set) var frames = 0
+        private(set) var invalid = 0
+        private(set) var bytes = 0
+        private var samples = [String]()
+        private var partialBytes = 0
+
+        mutating func recordPartial(_ count: Int) {
+            guard count > 0 else { return }
+            invalid += 1
+            partialBytes += count
+        }
+
+        mutating func record(_ frame: Data, category: NiuResponseLogCategory) {
+            frames += 1
+            bytes += frame.count
+            switch category {
+            case .lengthMismatch, .checksumMismatch, .sequenceMismatch, .ignored: invalid += 1
+            default: break
+            }
+            guard samples.count < 5 else { return }
+            let type = frame.count >= 6 ? String(format: "%02X/%02X", frame[frame.startIndex + 4], frame[frame.startIndex + 5]) : "短帧"
+            samples.append("\(type) \(frame.count)B")
+        }
+
+        var summary: String {
+            "完整回包 \(frames) · \(bytes)B · 残帧 \(partialBytes)B · 无效或忽略 \(invalid)" +
+                (samples.isEmpty ? "" : " · " + samples.joined(separator: ", "))
+        }
+    }
+
     static let joinAttempts = 3
     static let restartChecks = 4
 
