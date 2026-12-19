@@ -327,7 +327,7 @@ final class NiuOutput: @unchecked Sendable {
               requestKeyframe: requestKeyframe)
     }
 
-    /// 独立来源（手机整屏/地图/仪表）：不依赖本机 CarPlay 解码，直接向编码队列送入原始 CVPixelBuffer。
+    /// 独立来源（地图/仪表）：不依赖本机 CarPlay 解码，直接向编码队列送入原始 CVPixelBuffer。
     func startIndependent(localAddress: String, targetAddress: String, linkMode: NiuWifiLinkMode = .instrumentWiFi, phoneStartup: NiuPhoneStartup? = nil,
                           onState: @escaping (String) -> Void,
                           onLog: @escaping (String) -> Void,
@@ -542,6 +542,9 @@ final class NiuOutput: @unchecked Sendable {
         private var lastReport = -Double.infinity
         private var lastReportAt = ProcessInfo.processInfo.systemUptime
         private var lastReportFrames = 0
+        private var peakWriteMilliseconds = 0
+        private var inputResyncCount = 0
+        private var decodeFailureCount = 0
         private var lastSentHash: UInt64?
         private var lastSentAt = -Double.infinity
         private var lastSentWasKeyframe = false
@@ -1675,7 +1678,7 @@ final class NiuOutput: @unchecked Sendable {
                 if independentSource {
                     if !waitingReported {
                         waitingReported = true
-                        report("TCP 已连接，等待独立来源首帧（手机整屏/地图/仪表）…")
+                        report("TCP 已连接，等待独立来源首帧（地图/仪表）…")
                     }
                 } else {
                     requestKeyframeThrottled()
@@ -1938,6 +1941,9 @@ final class NiuOutput: @unchecked Sendable {
                                 adaptivePacing: adaptivePacingActive,
                                 frameBytes: frame.data.count)
             let writeFinished = ProcessInfo.processInfo.systemUptime
+            if dashboardAP {
+                peakWriteMilliseconds = max(peakWriteMilliseconds, Int((writeFinished - writeStarted) * 1000))
+            }
             if adaptivePolicy.enabled {
                 adaptivePolicy.recordWrite(writeMillis: max(0, writeFinished - writeStarted) * 1000,
                                            pendingBytes: 0, now: writeFinished)
@@ -1992,9 +1998,15 @@ final class NiuOutput: @unchecked Sendable {
             } else {
                 report("正在投屏 · \(resolution.title)\(sourceHint) · H.264 · \(settings.frameRate.summary)")
             }
-            let (skipped, requests) = lock.withLock { (skippedStatic, keyframeRequests) }
+            let (skipped, requests, resyncs, failures) = lock.withLock {
+                (skippedStatic, keyframeRequests, inputResyncCount, decodeFailureCount)
+            }
             let kbps = framesSent > 0 ? (bytesSent * 8 / 1000) / max(1, Int(now - startTime)) : 0
-            let sentSummary = "小牛 H.264：已发送 \(framesSent) 帧、跳过 \(skipped) 张静止画面，平均 \(bytesSent / max(framesSent, 1)) 字节/帧，最大 \(maxFrameBytes / 1024) KB，约 \(kbps) kbps，关键帧请求 \(requests) 次"
+            var sentSummary = "小牛 H.264：已发送 \(framesSent) 帧、跳过 \(skipped) 张静止画面，平均 \(bytesSent / max(framesSent, 1)) 字节/帧，最大 \(maxFrameBytes / 1024) KB，约 \(kbps) kbps，关键帧请求 \(requests) 次"
+            if dashboardAP {
+                sentSummary += "，本段写入峰值 \(peakWriteMilliseconds) ms，累计输入积压 \(resyncs) 次、解码失败 \(failures) 次，主动延迟 \(activeDelayTimeoutAllowance) 秒"
+                peakWriteMilliseconds = 0
+            }
             if automatic {
                 onLog("\(sentSummary)\(compensationLog)，动态目标 \(target) FPS、实际 \(actualText) FPS（源上限 \(settings.effectiveFrameRate) FPS）")
             } else {
@@ -2085,6 +2097,7 @@ final class NiuOutput: @unchecked Sendable {
                         accepted = true
                     }
                 } else if queued >= NiuOutput.maximumQueuedFrames {
+                    inputResyncCount += 1
                     resyncPending = true
                     if keyframe {
                         resyncPending = false
@@ -2169,6 +2182,7 @@ final class NiuOutput: @unchecked Sendable {
                 previousSample = nil
                 lock.withLock { decoded = nil; decodeError = nil }
                 waitingForIDR = true
+                lock.withLock { decodeFailureCount += 1 }
                 logCodecFailure("解码", error)
                 requestKeyframeThrottled()
             }
@@ -2930,7 +2944,8 @@ struct NiuVideoSettings: Equatable {
             aspectVerticalPercent: aspectCompensation.verticalPercent,
             responseLogging: responseLogging,
             nxDirectStartupPolicyRaw: transport.nxDirectStartupPolicy.rawValue,
-            dashboardInterop: transport.dashboard, frameOptions: advanced.frames)
+            dashboardInterop: transport.dashboard, frameOptions: advanced.frames,
+            dashboardAP: mode == .instrumentWiFi && NiuDashboardAP.selected())
     }
 
     /// 应用本机自定义配置：保留本机私有权限/绑定选项（背景定位保活、按车自动 Wi-Fi 等）。

@@ -149,7 +149,7 @@ final class NativeReceiver {
         eylink.reconnectNow()
     }
 
-    /// 小牛独立来源（手机整屏/独立地图/骑行仪表）：不启动 CarPlay，直接把原始帧送入 NiuOutput。
+    /// 小牛独立来源（独立地图/骑行仪表）：不启动 CarPlay，直接把原始帧送入 NiuOutput。
     func startNiuIndependent(localAddress: String, targetAddress: String, linkMode: NiuWifiLinkMode, phoneStartup: NiuPhoneStartup? = nil,
                              onState: @escaping (String) -> Void, onLog: @escaping (String) -> Void,
                              onStatus: ((NiuOutputRuntimeStatus) -> Void)? = nil,

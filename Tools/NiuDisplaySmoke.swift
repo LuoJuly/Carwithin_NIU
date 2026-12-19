@@ -89,6 +89,16 @@ struct NiuDisplaySmoke {
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         NiuModelStore.save(.nxPro2025, defaults: defaults)
+        // Only a matching, usable Wi-Fi connection may skip Bluetooth setup.
+        do {
+            let ready = NiuWiFiJoin.DashboardJoinAvailability.ready(ssid: "dash")
+            precondition(NiuDashboardAP.startPlan(boundSSID: "dash", currentSSID: "dash", localReady: true, availability: ready) == .connected)
+            precondition(NiuDashboardAP.startPlan(boundSSID: "dash", currentSSID: "dash", localReady: false, availability: ready) == .openAndJoin("dash"))
+            precondition(NiuDashboardAP.startPlan(boundSSID: "dash", currentSSID: "other", localReady: true, availability: ready) == .openAndJoin("dash"))
+            precondition(NiuDashboardAP.startPlan(boundSSID: nil, currentSSID: "other", localReady: true, availability: .unbound) == .openOnly)
+            precondition(NiuDashboardAP.startPlan(boundSSID: "dash", currentSSID: nil, localReady: true, availability: .missingPassword("dash")) == .openOnly)
+            precondition(NiuDashboardAP.startPlan(boundSSID: "other", currentSSID: nil, localReady: false, availability: ready) == .openOnly)
+        }
         precondition(!NiuDashboardAP.selected(defaults: defaults))
         defaults.set(true, forKey: "niuVideo.link.nxPro2025.bluetoothAP")
         precondition(NiuDashboardAP.selected(defaults: defaults))
@@ -2245,6 +2255,13 @@ struct NiuDisplaySmoke {
             id: id2, payload: payload2, basePresetRaw: NiuPreset.u3All2026.rawValue,
             aspectEnabled: false, aspectHorizontalPercent: 100, aspectVerticalPercent: 100,
             responseLogging: false, nxDirectStartupPolicyRaw: NiuNXDirectStartupPolicy.strict.rawValue)
+        precondition(record2.dashboardAP == nil)
+        var compatible = record2
+        compatible.dashboardAP = true
+        NiuCustomPresetStore.upsert(compatible, defaults: storeDefaults)
+        precondition(NiuCustomPresetStore.record(id: id2, defaults: storeDefaults)?.dashboardAP == true)
+        precondition(compatible.payload == record2.payload)
+        NiuCustomPresetStore.remove(id: id2, defaults: storeDefaults)
         NiuCustomPresetStore.upsert(record1, defaults: storeDefaults)
         NiuCustomPresetStore.setSelectedID(id1, defaults: storeDefaults)
         precondition(NiuCustomPresetStore.load(defaults: storeDefaults) == [record1])

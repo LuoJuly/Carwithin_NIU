@@ -6,76 +6,32 @@
 
 CarWithin runs CarPlay on an iPhone and receives local CarLife on Android. Use navigation or music on your phone and send the picture to a compatible head unit or dashboard. This community fork of [CarWithin](https://github.com/xmz28/CarWithin/commit/75d6b348406041adefd43aeea2d4b73543571dc9) adds NIU Wi-Fi video, Bluetooth connection checks and Bluetooth image projection. Use the phone for touch input when projecting to a NIU dashboard.
 
-![CarWithin connections between the phone, browsers, wireless CarLife and compatible dashboards](docs/images/carwithin-connections-en.png)
+## Projection previews
 
-## Android screenshots
+The CarPlay and Android screen mirroring photos show real dashboards. The CarLife image shows the local preview on Android. Map and dashboard illustrations use fictional routes and sample data.
 
-Captured in CarWithin 1.1.6 on an Android 14 emulator using the Chinese interface. Tap an image to see the original. No vehicle was connected.
-
-| First launch | Vehicle presets | Ride dashboard |
-|:---:|:---:|:---:|
-| [<img src="docs/images/android/welcome.png" alt="First launch" width="230">](docs/images/android/welcome.png) | [<img src="docs/images/android/models.png" alt="Vehicle presets" width="230">](docs/images/android/models.png) | [<img src="docs/images/android/ride-direct.png" alt="Ride dashboard" width="230">](docs/images/android/ride-direct.png) |
-
-<details>
-<summary>Getting started</summary>
-
-| Setup guide | Settings | NIU account |
-|:---:|:---:|:---:|
-| [<img src="docs/images/android/guide.png" alt="Setup guide" width="230">](docs/images/android/guide.png) | [<img src="docs/images/android/settings.png" alt="Settings" width="230">](docs/images/android/settings.png) | [<img src="docs/images/android/account.png" alt="NIU account" width="230">](docs/images/android/account.png) |
-
-| Output selection | Confirm vehicle | Bluetooth presets |
-|:---:|:---:|:---:|
-| [<img src="docs/images/android/outputs.png" alt="Output selection" width="230">](docs/images/android/outputs.png) | [<img src="docs/images/android/confirm.png" alt="Confirm vehicle" width="230">](docs/images/android/confirm.png) | [<img src="docs/images/android/models-ble.png" alt="Bluetooth presets" width="230">](docs/images/android/models-ble.png) |
-
-</details>
-
-<details>
-<summary>Wi-Fi and hotspots</summary>
-
-| Dashboard Wi-Fi | Temporary hotspot | Wi-Fi Direct |
-|:---:|:---:|:---:|
-| [<img src="docs/images/android/instrument.png" alt="Dashboard Wi-Fi" width="230">](docs/images/android/instrument.png) | [<img src="docs/images/android/hotspot.png" alt="Temporary hotspot" width="230">](docs/images/android/hotspot.png) | [<img src="docs/images/android/direct.png" alt="Wi-Fi Direct" width="230">](docs/images/android/direct.png) |
-
-| Wi-Fi manager | System hotspot | Wi-Fi output |
-|:---:|:---:|:---:|
-| [<img src="docs/images/android/wifi.png" alt="Wi-Fi manager" width="230">](docs/images/android/wifi.png) | [<img src="docs/images/android/hotspot-system.png" alt="System hotspot" width="230">](docs/images/android/hotspot-system.png) | [<img src="docs/images/android/wifi-output.png" alt="Wi-Fi output" width="230">](docs/images/android/wifi-output.png) |
-
-</details>
-
-<details>
-<summary>Bluetooth and battery</summary>
-
-| Bluetooth presets | Bluetooth output | JPEG settings |
-|:---:|:---:|:---:|
-| [<img src="docs/images/android/bluetooth.png" alt="Bluetooth presets" width="230">](docs/images/android/bluetooth.png) | [<img src="docs/images/android/ble-home.png" alt="Bluetooth output" width="230">](docs/images/android/ble-home.png) | [<img src="docs/images/android/ble-output.png" alt="JPEG settings" width="230">](docs/images/android/ble-output.png) |
-
-| Bluetooth diagnostics | Bluetooth options | Battery and BMS |
-|:---:|:---:|:---:|
-| [<img src="docs/images/android/ble-debug.png" alt="Bluetooth diagnostics" width="230">](docs/images/android/ble-debug.png) | [<img src="docs/images/android/ble-params.png" alt="Bluetooth options" width="230">](docs/images/android/ble-params.png) | [<img src="docs/images/android/battery.png" alt="Battery and BMS" width="230">](docs/images/android/battery.png) |
-
-</details>
-
-<details>
-<summary>Map and video projection</summary>
-
-| Projection sources | Waiting for location | Map and route options |
-|:---:|:---:|:---:|
-| [<img src="docs/images/android/sources.png" alt="Projection sources" width="230">](docs/images/android/sources.png) | [<img src="docs/images/android/map-local.png" alt="Waiting for location" width="230">](docs/images/android/map-local.png) | [<img src="docs/images/android/map-options.png" alt="Map and route options" width="230">](docs/images/android/map-options.png) |
-
-| Full screen | Smart video | Background settings |
-|:---:|:---:|:---:|
-| [<img src="docs/images/android/mirror.png" alt="Full screen" width="230">](docs/images/android/mirror.png) | [<img src="docs/images/android/smart.png" alt="Smart video" width="230">](docs/images/android/smart.png) | [<img src="docs/images/android/settings-more.png" alt="Background settings" width="230">](docs/images/android/settings-more.png) |
-
-</details>
-
-<details>
-<summary>Diagnostics and version</summary>
-
-| Diagnostics | Logs | About |
-|:---:|:---:|:---:|
-| [<img src="docs/images/android/diagnostics.png" alt="Diagnostics" width="230">](docs/images/android/diagnostics.png) | [<img src="docs/images/android/logs.png" alt="Logs" width="230">](docs/images/android/logs.png) | [<img src="docs/images/android/about.png" alt="About" width="230">](docs/images/android/about.png) |
-
-</details>
+<table>
+  <tr>
+    <td width="50%"><strong>CarPlay · NX Pro</strong><br><img src="docs/images/projection/nx-pro-carplay.jpg" width="460" alt="CarPlay · NX Pro"></td>
+    <td width="50%"><strong>CarLife · Android preview</strong><br><img src="docs/images/projection/carlife-home.png" width="460" alt="CarLife · Android preview"></td>
+  </tr>
+  <tr>
+    <td width="50%"><strong>Apple Maps · Day routes</strong><br><img src="docs/images/projection/apple-day.svg" width="460" alt="Apple Maps · Day routes"></td>
+    <td width="50%"><strong>Apple Maps · Night routes</strong><br><img src="docs/images/projection/apple-night.svg" width="460" alt="Apple Maps · Night routes"></td>
+  </tr>
+  <tr>
+    <td width="50%"><strong>AMap · Day navigation</strong><br><img src="docs/images/projection/amap-day.svg" width="460" alt="AMap · Day navigation"></td>
+    <td width="50%"><strong>AMap · Night navigation</strong><br><img src="docs/images/projection/amap-night.svg" width="460" alt="AMap · Night navigation"></td>
+  </tr>
+  <tr>
+    <td width="50%"><strong>Ride dashboard · Snow</strong><br><img src="docs/images/projection/dash-snow.svg" width="460" alt="Ride dashboard · Snow"></td>
+    <td width="50%"><strong>Ride dashboard · Sunset</strong><br><img src="docs/images/projection/dash-sunset.svg" width="460" alt="Ride dashboard · Sunset"></td>
+  </tr>
+  <tr>
+    <td width="50%"><strong>Ride dashboard · Black</strong><br><img src="docs/images/projection/dash-black.svg" width="460" alt="Ride dashboard · Black"></td>
+    <td width="50%"><strong>Android screen mirroring · Retouched photo</strong><br><img src="docs/images/projection/android-mirror-gold.png" width="460" alt="Android screen mirroring"></td>
+  </tr>
+</table>
 
 ## Supported devices
 
@@ -91,10 +47,10 @@ Choose NIU Wi-Fi under Current Output, then open Settings → 车型预设 and s
 | 小牛 NX Hyper 2024 5 寸 | Dashboard Wi-Fi | 800×480 | 60 FPS · 6 Mbps | iOS verified |
 | 小牛 NX 风速 Pro 2026 5 寸 | Android – Wi-Fi Direct<br>iOS – Dashboard Wi-Fi | 800×480 | 60 FPS · 6 Mbps | iOS and Android verified |
 | 小牛 U3 Pro 2026 4.3 寸 | Dashboard Wi-Fi | 480×192 | 60 FPS · 6 Mbps | iOS verified |
-| 小牛 NX Pro 2025 5 寸 | Wi-Fi compatibility mode | 800×336 | 60 FPS · 6 Mbps | Android verified |
-| 小牛 FX Pro 2025 5 寸 | Wi-Fi compatibility mode | 800×336 | 60 FPS · 6 Mbps | Pending |
-| 小牛 NXT Ultra 2025 5 寸 | Wi-Fi compatibility mode | 800×336 | 60 FPS · 6 Mbps | Android verified |
-| 小牛 FXT Ultra 2025 5 寸 | Wi-Fi compatibility mode | 800×336 | 60 FPS · 6 Mbps | Pending |
+| 小牛 NX Pro 2025 5 寸 | iOS compatible Wi-Fi / Android phone hotspot | 800×336 | 60 FPS · 6 Mbps | iOS and Android verified |
+| 小牛 FX Pro 2025 5 寸 | iOS compatible Wi-Fi / Android phone hotspot | 800×336 | 60 FPS · 6 Mbps | Pending |
+| 小牛 NXT Ultra 2025 5 寸 | iOS compatible Wi-Fi / Android phone hotspot | 800×336 | 60 FPS · 6 Mbps | Android verified |
+| 小牛 FXT Ultra 2025 5 寸 | iOS compatible Wi-Fi / Android phone hotspot | 800×336 | 60 FPS · 6 Mbps | Pending |
 
 > NXT Hyper, NX Hyper and U3 Pro use dashboard Wi-Fi. NX Wind Pro 2026 uses dashboard Wi-Fi on iOS and native Wi-Fi Direct on Android.
 
@@ -161,11 +117,13 @@ To request a network when projection starts, select **启动时加入 Wi-Fi** in
 
 ## NIU features
 
-### Wi-Fi compatibility mode (enable the dashboard hotspot via Bluetooth)
+### Compatible Wi-Fi (iOS only)
 
-All NIU Wi-Fi presets show this option. Selecting or reselecting the 2025 NX Pro, FX Pro, NXT Ultra or FXT Ultra enables it by default. Phone hotspot remains available. Support depends on the dashboard and its authorization status. Park first, select your actual model, sign in to NIU and choose your dashboard in **Settings → Bluetooth presets**. Compatibility mode uses that selection. Under **Wi-Fi presets → Wi-Fi compatibility mode (Wi-Fi 兼容模式)**, confirm the request to enable the dashboard hotspot over Bluetooth. The app sends no phone hotspot credentials.
+All NIU Wi-Fi presets on iOS show this option. Selecting or reselecting the 2025 NX Pro, FX Pro, NXT Ultra or FXT Ultra enables it by default. On Android, these models default to phone hotspot mode. Support depends on the dashboard and its authorization status. Park first, select your actual model, sign in to NIU and choose your dashboard in **Settings → Bluetooth presets**. Compatibility mode uses that selection. Bind the dashboard network in **Wi-Fi presets → Compatible Wi-Fi (兼容 Wi-Fi)** and tap **Start local CarPlay**. If the iPhone is already connected to the bound network, projection starts directly. Otherwise the app requests the dashboard hotspot over Bluetooth and asks iOS to join it when ready. Approve any system prompt. Map and dashboard projection use the same process when you tap Start.
 
-With a saved dashboard network, choose the option to enable and join it. Otherwise wait for the dashboard to report readiness, join its Wi-Fi in your phone’s settings, then select that network in CarWithin and start projection. After connecting to TCP 11119, the sender sends one 05/09 and two 05/07 messages. It waits for a valid 06/07 and decoder startup before sending separate SPS/PPS and keyframe packets with timestamps, fragment countdowns and CRC16. Stopping projection does not request a hotspot shutdown.
+If the preset or password is missing, tap Start to turn on the dashboard hotspot. Join it in iPhone Settings, save and bind it in **Compatible Wi-Fi → Edit network**, then tap Start again. iOS remembers the secured dashboard network. The app sends no phone hotspot credentials to the dashboard.
+
+After connecting to TCP 11119, the sender sends one 05/09 and two 05/07 messages. It waits for a valid 06/07 and decoder startup before sending separate SPS/PPS and keyframe packets with timestamps, fragment countdowns and CRC16. Stopping projection does not request a hotspot shutdown.
 
 These instructions describe the current source tree. Published builds may have fewer features. Park before testing and select the profile for the dashboard actually installed.
 
@@ -177,7 +135,7 @@ These instructions describe the current source tree. Published builds may have f
 
 **Bluetooth maps** — Save a Bluetooth preset and select your vehicle, then choose Map under independent projection. Android supports AMap and iOS supports AMap and Apple Maps. Live and follow views align with the instrument’s white dot and hide the rider marker by default. Turn this off below Show speed. The route overview retains its marker. This switch is available only for Bluetooth models.
 
-Select **小牛独立投屏来源** on the home screen. Open the controls to preview the map or ride dashboard locally with location permission. Start navigation to follow a route, then start projection when you want the instrument to display it. Map, dashboard and screen sharing work independently of CarPlay and CarLife. Whole-screen sharing requires system permission and can expose notifications.
+Select **小牛独立投屏来源** on the home screen. Open the controls to preview the map or ride dashboard locally with location permission. Start navigation to follow a route, then start projection when you want the instrument to display it. Maps and ride dashboards work independently of CarPlay and CarLife. Only Android offers whole-screen sharing. It requires system permission and can expose notifications.
 
 - **Maps.** Use Apple Maps on iOS or AMap Web Services on either platform. Android also accepts offline GPX tracks. Enter your own AMap Web Services key and opt in to online requests. The key is saved locally in the iOS Keychain or encrypted Android storage. Clear the key to remove it.
 - **Navigation.** Search for a destination, compare routes when available and start guidance. Apple cycling times and missing AMap durations use 25 km/h before departure and adapt to the moving average. Valid AMap durations take priority. Voice prompts are optional. Online rerouting can be turned off or set to 30, 50 or 100 metres. Guidance does not include lane selection.
@@ -189,7 +147,9 @@ Select **小牛独立投屏来源** on the home screen. Open the controls to pre
 | Mode | Setup | Dashboard address |
 | --- | --- | --- |
 | Dashboard Wi-Fi | Join the dashboard network in system settings or select a saved Wi-Fi preset. | A manual IPv4 address takes precedence. The default is `192.168.1.1`, TCP port 11119. |
-| Phone hotspot | Select the vehicle and Bluetooth preset. Enable Personal Hotspot manually on iOS. Android requests a local-only hotspot automatically. Tap Start to provision over the authorized BLE connection when needed. | Use the reported instrument IP or enter it manually. |
+| Compatible Wi-Fi (iOS) | Select the dashboard in Bluetooth presets and bind its network. | Tap Start to enable the hotspot and connect. |
+| External Wi-Fi (iOS) | Join a router or another phone’s hotspot and select the matching preset. | For Wi-Fi projection, the dashboard must join the same network. |
+| Phone hotspot (Android) | Select the vehicle and Bluetooth preset. Android requests a local-only hotspot automatically. Tap Start to provision over the authorized BLE connection when needed. | Use the reported instrument IP or enter it manually. |
 | Wi-Fi Direct (P2P) | Scan for the group owner on Android or join a compatible existing network on iOS. | Use the peer address. |
 | Configured network | Connect the phone to the target Wi-Fi. With vehicle network support, scan or enter its details and confirm the BLE submission. Skip setup if both devices already share the LAN. | Use a reachable address on the same LAN. Manual entries take priority. |
 
@@ -219,7 +179,9 @@ After confirming a stable image, stop projection and select 保存实测参数 i
 
 **Starting projection.** Phone hotspot setup checks authorization, association and TCP readiness before resuming the requested source. The optional start-after-setup checkbox applies to manual provisioning flows.
 
-**Android local-only hotspot.** Grant the requested permissions when selecting phone hotspot mode. This network is for local communication only. Retry or choose a manually configured hotspot if creation fails. On iOS, enable Personal Hotspot in Settings and enter the same name and password in the preset.
+**Android local-only hotspot.** Grant the requested permissions when selecting phone hotspot mode. This network is for local communication only. Retry or choose a manually configured hotspot if creation fails.
+
+**Bluetooth projection on iOS.** For local CarPlay, connect the iPhone to an external Wi-Fi network. The iPhone’s own hotspot cannot substitute for this connection. The dashboard receives the image over Bluetooth. Maps and ride dashboards skip this Wi-Fi check.
 
 **Vehicle testing is still needed** for BLE activation of the dashboard AP and standalone provisioning of phone and shared networks. TCP readiness and a successful write cannot confirm a visible image. A lost link can prevent the dashboard from receiving the stop request.
 
@@ -231,7 +193,7 @@ Park first and confirm that the dashboard supports Wi-Fi projection. Choose a [d
 
 On **Instrument Wi-Fi**, iOS and Android first use the vehicle’s configured transport. If TCP connection, startup confirmation or the first frame write fails, the app can reopen the same Wi-Fi route and target IP with the iOS NX Wind Pro compatibility handshake. This switch is skipped if compatibility is already active, the dashboard explicitly refuses, the user stops or the first frame has been written. The saved mode, SSID and vehicle settings stay unchanged.
 
-All NIU Wi-Fi model presets request a **60 FPS source** by default. The 2025 NX Pro, FX Pro, NXT Ultra and FXT Ultra use Wi-Fi compatibility mode, 60 FPS output and fixed 6 Mbps with model-specific startup and heartbeat settings. Saved custom values and unmodified legacy stock migration are handled separately; a custom 15 FPS / 1 Mbps value is not blanket-rewritten. U3 Pro 2026 uses **480×192**. You can still enter a custom size. Its fresh selection uses instrument Wi-Fi with 60 FPS, 6 Mbps, 60 FPS source and 2 s GOP.
+All NIU Wi-Fi model presets request a **60 FPS source** by default. The 2025 NX Pro, FX Pro, NXT Ultra and FXT Ultra default to compatible Wi-Fi on iOS and phone hotspot on Android, with 60 FPS output and fixed 6 Mbps with model-specific startup and heartbeat settings. Saved custom values and unmodified legacy stock migration are handled separately; a custom 15 FPS / 1 Mbps value is not blanket-rewritten. U3 Pro 2026 uses **480×192**. You can still enter a custom size. Its fresh selection uses instrument Wi-Fi with 60 FPS, 6 Mbps, 60 FPS source and 2 s GOP.
 
 ### Standalone navigation
 
@@ -257,7 +219,7 @@ Speed, turn and arrival panels follow the map theme, with dark text on white by 
 - The **Advanced Projection Options** page under Settings shows the current scope and supports all four NIU Wi-Fi modes without forcing P2P compatibility; editing is locked while running/waiting/in a session and changes take effect on next start. New features default off and BMS composition stays enabled:
   - **Static dynamic refresh**: off (default) / 5 / 8 / 10 / 15 / 20 / 25 / 30 s; breathe, water, dim or black effect; independent white glow ring default off. Breathe/water continuously refresh at a 10 Hz time phase once real stillness reaches the selected seconds (no redraw of the same phase; 10 Hz when the frame-rate cap allows): brightness follows a 5 s ±3% cycle, water follows an 8 s circular orbit, and the ring is a soft white radial glow on the opposite orbit (alpha 0.06→0, radius 0.55 of the short side, no fixed stroke), drawn only for breathe/water. Dim applies a 0.12 dark overlay; black sends a single frame then immediately restores the original image with a forced keyframe; neither draws a ring. While static effects are configured (including waiting for stillness), periodic soft refresh is suppressed so the 3 s timer cannot reset stillness detection. Motion exits immediately and requests a keyframe; active delay pauses auto-refresh and effects; disconnect/switch clears state. Real encoded output (including BMS) and original orientation/aspect are preserved; off causes no extra frames or memory.
   - **1.5.44 encoding strategy** (default off): matches SPS level 2.2/3.0 by macroblocks and frame rate; uses a 60 s long GOP during animation to suppress large IDRs and forces a keyframe when motion returns or the original image is restored; does not affect other outputs.
-  - **Active delay** (default off, 0.1–2.0 s in 0.1 steps, default 0.5 s): delays real frames and warns about navigation/input lag; bounded monotonic queue buffers compressed frames, preserves strict order, never blocks source/stop threads, clears on disconnect/switch, and pauses periodic/motion refresh and static effects while delaying. Applies to CarPlay and independent map/ride-dashboard sources; the phone-screen broadcast extension is out of scope.
+  - **Active delay** (default off, 0.1–2.0 s in 0.1 steps, default 0.5 s): delays real frames and warns about navigation/input lag; bounded monotonic queue buffers compressed frames, preserves strict order, never blocks source/stop threads, clears on disconnect/switch, and pauses periodic/motion refresh and static effects while delaying. Applies to CarPlay, independent maps and ride dashboards.
   - **Background location keep-alive (legacy per-vehicle P2P)** (default off): retained for compatibility, only used in NIU P2P compatible sessions. The global switch lives in Settings > Background & PiP; the two are independent but share the location component and permissions. See the global section below.
   - **Auto use current Wi-Fi (per-vehicle P2P)** (default off): retains the legacy per-vehicle logic; only matches an already saved preset with the same current SSID that belongs to this vehicle's history and binds it to the P2P independent key; never reads system passwords or touches phone hotspot/legacy instrument Wi-Fi/joined network bindings. It is independent of the global “Auto-match current Wi-Fi” switch at the very bottom of the Wi-Fi Presets page.
 
@@ -299,7 +261,7 @@ Select **Dynamic (10–60 FPS)** and restart projection. The app reduces the tar
 | Output frame rate | 10, 13, 15, 20, 30, 40, 50 or 60 FPS, Map cadence (2–6 FPS), or Dynamic (10–60 FPS) |
 | Bitrate | Fixed 1–6 Mbps or automatic. Quality affects automatic mode only. |
 | Restart projection | After independent projection stops, Android verifies the P2P group again. If the dashboard stays connected, start projection directly. If the link is lost, scan and select it again. Disconnect the dashboard first to change devices. |
-| Top margin | Adjust independently under Display Area. Maps and ride dashboards adapt to the visible area without changing the encoded resolution. Android applies margins immediately, including screen mirroring. Phone previews of maps and dashboards show only the usable content. The inline CarPlay and screen broadcast previews on iOS also omit app-added padding. On iOS, restart the independent map or ride dashboard to apply changes. NX Wind Pro defaults to a 32 px top margin and NX Hyper to 48 px only when the original 320 px minimum fits; U3 Pro and other models default to full screen. Margins are saved per model without leaking to other models. |
+| Top margin | Adjust independently under Display Area. Maps and ride dashboards adapt to the visible area without changing the encoded resolution. Android applies margins immediately, including screen mirroring. Phone previews of maps and dashboards show only the usable content. The inline CarPlay preview on iOS also omits app-added padding. On iOS, restart the independent map or ride dashboard to apply changes. NX Wind Pro defaults to a 32 px top margin and NX Hyper to 48 px only when the original 320 px minimum fits; U3 Pro and other models default to full screen. Margins are saved per model without leaking to other models. |
 | Keyframe interval | 1, 2, 3 or 5 seconds (default still 1 s; compatibility models stay at 2 s), wired through settings, persistence, measured snapshots, real encoding and send layers. A refresh can trigger a keyframe sooner. |
 | H.264 level | Auto keeps the encoder's declaration. Manual 2.2, 3.0, 3.1, 3.2, 4.0 or 4.2 changes only the SPS level declaration. Decoder capabilities stay the same. |
 | Packet format | Countdown, timestamp with byte offset, or timestamp with countdown |

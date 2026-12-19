@@ -2809,7 +2809,7 @@ struct NiuProjectionRecommendation: Equatable {
         }
         if !direct, candidate.modelIdentity?.usesPhoneHotspotCompatibility == true {
             return Self(title: NiuDashboardAP.title,
-                        guidance: CWL("在「蓝牙预设」选择本车仪表，再到「兼容 Wi-Fi」开启仪表热点。"),
+                        guidance: CWL("选择本车蓝牙预设，在「兼容 Wi-Fi」绑定仪表网络，启动投屏时自动开启热点并连接。"),
                         preset: candidate, preferredMode: .instrumentWiFi)
         }
         if !direct, flags["sup_conf_network"] == true {
@@ -3594,6 +3594,26 @@ enum NiuPhoneHotspotStartupDiagnosis {
 /// An explicit AP preparation option. Once the iPhone has
 /// joined the dashboard, video and local CarPlay use ordinary dashboard Wi-Fi.
 enum NiuDashboardAP {
+    enum StartPlan: Equatable {
+        case connected
+        case openAndJoin(String)
+        case openOnly
+    }
+
+    static func startPlan(boundSSID: String?, currentSSID: String?, localReady: Bool,
+                          availability: NiuWiFiJoin.DashboardJoinAvailability) -> StartPlan {
+        guard let boundSSID, !boundSSID.isEmpty, boundSSID != NiuNetworkProfile.exampleSSID else {
+            return .openOnly
+        }
+        if localReady, currentSSID?.utf8.elementsEqual(boundSSID.utf8) == true {
+            return .connected
+        }
+        guard case .ready(let name) = availability, name.utf8.elementsEqual(boundSSID.utf8) else {
+            return .openOnly
+        }
+        return .openAndJoin(name)
+    }
+
     private static func selectionKey(_ defaults: UserDefaults) -> String {
         let model = NiuModelStore.load(defaults: defaults)
         // Keep the existing NX Pro preference without enabling it for other presets.
@@ -7722,6 +7742,8 @@ struct NiuCustomPresetRecord: Codable, Equatable, Sendable {
     var nxDirectStartupPolicyRaw: String
     var dashboardInterop: NiuDashboardInterop? = nil
     var frameOptions: NiuFrameOptions? = nil
+    // Local only. Legacy and imported profiles leave the model's existing setting intact.
+    var dashboardAP: Bool? = nil
 
     var name: String {
         get { payload.name }

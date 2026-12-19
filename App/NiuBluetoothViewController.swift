@@ -1652,7 +1652,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     // adapter is ready; no default provider exists in this app.
 
     var windPhotoEnabled = false
-    /// 来源为独立投屏（手机整屏/地图/仪表）时，连续发送读取独立帧而不是 CarPlay 本地画面。
+    /// 来源为独立投屏（地图/仪表）时，连续发送读取独立帧而不是 CarPlay 本地画面。
     var usesIndependentProjectionSource = false
     private let livePhotoButton = UIButton(type: .system)
     private var photoAutoStart = NiuBLEPhotoAutoStart()

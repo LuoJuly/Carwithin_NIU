@@ -2,7 +2,6 @@ import AVFoundation
 import CoreImage
 import CoreLocation
 import MapKit
-import ReplayKit
 import Security
 import UIKit
 
@@ -1337,8 +1336,7 @@ final class NiuIndependentCoordinator: NSObject, CLLocationManagerDelegate {
 
     /// 只启动来源并推送真实帧；不会自行开启 CarPlay 或 BLE 授权。
     @discardableResult
-    func start(mode: NiuProjectionSourceMode, channel: OutputChannel, targetSize: CGSize,
-               wifiConfiguration: NiuBroadcastWifiConfiguration? = nil) -> Bool {
+    func start(mode: NiuProjectionSourceMode, channel: OutputChannel, targetSize: CGSize) -> Bool {
         guard mode.isIndependent else {
             stop()
             return false
@@ -1360,36 +1358,15 @@ final class NiuIndependentCoordinator: NSObject, CLLocationManagerDelegate {
         producer.setBLEMapOutput(channel == .ble)
         let token = UUID()
         generation = token
-        if mode == .phoneScreen {
-            guard let defaults = NiuBroadcastSharedStore.ensureSharedDefaults() else {
-                handleStatus("无法访问 App Group 共享容器：请使用包含 App Groups 授权的签名安装，并先打开一次 App。")
-                handlePreview(nil, "无法访问 App Group 共享容器：请使用包含 App Groups 授权的签名安装，并先打开一次 App。")
-                return false
-            }
-            _ = NiuBroadcastSharedStore.rotateSession(defaults: defaults)
-            if let wifiConfiguration {
-                NiuBroadcastSharedStore.save(configuration: wifiConfiguration, defaults: defaults)
-            } else {
-                defaults.removeObject(forKey: NiuBroadcastSharedStore.configKey)
-            }
-            NiuBroadcastSharedStore.save(status: NiuBroadcastStatus(state: "waiting",
-                message: "等待在系统屏幕直播中选择 CarWithin", updatedAt: clock(), frames: 0), defaults: defaults)
-        }
         producer.start(mode: mode, targetSize: targetSize)
         return true
     }
 
     func stop(reason: String? = nil) {
         generation = UUID()
-        let wasPhoneScreen = activeMode == .phoneScreen && producer.isRunning
         let wasIndependent = activeMode.isIndependent
         activeMode = .carPlay
         channel = .preview
-        if wasPhoneScreen, let defaults = NiuBroadcastSharedStore.sharedDefaults() {
-            // 显式停止：通知扩展结束并撤销旧配置/端口，返回后不自动恢复旧直播。
-            NiuBroadcastSharedStore.requestStop(defaults: defaults)
-            defaults.removeObject(forKey: NiuBroadcastSharedStore.statusKey)
-        }
         producer.setProjectionBackgroundEnabled(false)
         producer.stop()
         if let reason, wasIndependent {
@@ -1437,7 +1414,7 @@ final class NiuIndependentCoordinator: NSObject, CLLocationManagerDelegate {
     }
 }
 
-// MARK: - 来源帧生产者（定位、地图、仪表、整屏回环）
+// MARK: - 来源帧生产者（定位、地图、仪表）
 
 private struct NiuNavigationHUDModel: Equatable {
     let speedText: String
@@ -1940,17 +1917,6 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     private var activeDirections: MKDirections?
     private var lastRouteStatus: String?
     private var routeFailureMessage: String?
-    private var screenClient: NiuScreenLoopbackClient?
-    private var screenSession: UUID?
-    private var screenTimer: DispatchSourceTimer?
-    private var screenInFlight = false
-    private var screenHadFrame = false
-    private var screenLastFrameAt: TimeInterval = 0
-    private var screenStatusMessage = ""
-    private var screenLastSequence: UInt32?
-    private var lastBroadcastProblem: String?
-    private var lastBroadcastProblemAt: TimeInterval = -.infinity
-    private var lastScreenNotifiedStatus = ""
     private var latestAcceptedLocationTimestamp: TimeInterval = 0
 
     var onFrame: ((CVPixelBuffer) -> Void)?
@@ -2133,7 +2099,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     var isPreviewSuspended: Bool { previewSuspended }
 
     /// Receiver-owned: only actual liveMap/rideDashboard output may ask iOS for
-    /// background location. Preview, screen relay, stop and revocation keep false.
+    /// background location. Preview, stop and revocation keep false.
     func setProjectionBackgroundEnabled(_ enabled: Bool) {
         projectionBackgroundRequested = enabled
         applyProjectionBackgroundState()
@@ -2276,8 +2242,6 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             latestBufferAt = 0
         }
         switch mode {
-        case .phoneScreen:
-            startScreenRelay(token: token)
         case .liveMap:
             mapInterfaceStyle = effectiveMapInterfaceStyle()
             rideTracker.start(at: clock())
@@ -2309,7 +2273,6 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         generation = UUID()
         mapTimer?.cancel(); mapTimer = nil
         dashboardTimer?.cancel(); dashboardTimer = nil
-        screenTimer?.cancel(); screenTimer = nil
         projectionBackgroundRequested = false
         locationManager.allowsBackgroundLocationUpdates = false
         locationManager.showsBackgroundLocationIndicator = false
@@ -2333,14 +2296,6 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         destinationRequestGeneration += 1
         routeInFlight = false
         routeAttempted = false
-        screenInFlight = false
-        screenClient = nil
-        screenSession = nil
-        screenHadFrame = false
-        screenLastSequence = nil
-        lastBroadcastProblem = nil
-        lastBroadcastProblemAt = -.infinity
-        lastScreenNotifiedStatus = ""
         latestAcceptedLocationTimestamp = 0
         showingLastMapPosition = false
         routeOptions = []
@@ -2418,134 +2373,6 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             guard !self.isBackgroundExecution else { return }
             let image = self.latestImageFromBuffer()
             self.onPreviewImage?(image, self.statusText)
-        }
-    }
-
-    // MARK: 手机整屏（ReplayKit 扩展帧，经认证的本机回环读取）
-
-    private func startScreenRelay(token: UUID) {
-        guard let defaults = NiuBroadcastSharedStore.sharedDefaults(),
-              let current = NiuBroadcastSharedStore.currentSession(defaults: defaults) else {
-            publishStatus("无法读取手机整屏会话：请确认签名包含 App Groups 授权。")
-            return
-        }
-        screenSession = current.session
-        screenClient = NiuScreenLoopbackClient(secret: current.secret, sessionID: current.session)
-        screenLastFrameAt = clock()
-        screenLastSequence = nil
-        lastBroadcastProblem = nil
-        lastBroadcastProblemAt = -.infinity
-        lastScreenNotifiedStatus = ""
-        publishStatus("等待 iPhone 屏幕直播帧…请在系统「屏幕录制」中选择 CarWithin 直播。")
-        emitPreview(nil, statusText)
-        let timer = DispatchSource.makeTimerSource(queue: renderQueue)
-        timer.schedule(deadline: .now() + 0.1, repeating: .milliseconds(90), leeway: .milliseconds(15))
-        timer.setEventHandler { [weak self] in self?.pollScreen(token: token) }
-        timer.resume()
-        screenTimer = timer
-    }
-
-    private func notifyScreenStatusIfChanged(_ status: String, token: UUID) {
-        guard status != lastScreenNotifiedStatus else { return }
-        lastScreenNotifiedStatus = status
-        statusText = status
-        DispatchQueue.main.async { [weak self] in
-            guard let self, token == self.generation, self.isRunning, self.mode == .phoneScreen else { return }
-            self.onStatus?(status)
-        }
-    }
-
-    private func pollScreen(token: UUID) {
-        guard token == generation, isRunning, mode == .phoneScreen else { return }
-        guard !screenInFlight else { return }
-        screenInFlight = true
-        defer { screenInFlight = false }
-        guard let defaults = NiuBroadcastSharedStore.sharedDefaults() else { return }
-        let now = clock()
-        // 读取扩展报告的传输/签名状态；Wi-Fi 失败不能被后续回环预览覆盖。
-        if let broadcastStatus = NiuBroadcastSharedStore.loadStatus(defaults: defaults) {
-            let age = now - broadcastStatus.updatedAt
-            if age >= 0, age < 30 {
-                if broadcastStatus.isFailure, !broadcastStatus.message.isEmpty {
-                    lastBroadcastProblem = broadcastStatus.message
-                    lastBroadcastProblemAt = now
-                } else if broadcastStatus.state == "live" || broadcastStatus.state == "waiting" || broadcastStatus.state == "stopped" {
-                    lastBroadcastProblem = nil
-                }
-            }
-        }
-        let extensionProblem: String? = lastBroadcastProblem.flatMap { now - lastBroadcastProblemAt < 30 ? $0 : nil }
-        guard let port = NiuBroadcastSharedStore.loadPort(defaults: defaults),
-              let client = screenClient else {
-            if screenHadFrame || now - screenLastFrameAt > 2.5 {
-                screenHadFrame = false
-                screenLastSequence = nil
-                lock.withLock { latestBuffer = nil; latestBufferAt = 0 }
-                let base = "手机整屏直播未运行：请打开系统屏幕录制选择 CarWithin 直播（不保持后台时请停留本页）。"
-                let status = extensionProblem.map { "\($0)（直播已停止或不可用）" } ?? base
-                notifyScreenStatusIfChanged(status, token: token)
-                emitPreview(nil, status)
-            }
-            return
-        }
-        guard let decoded = client.fetch(port: port) else {
-            if let extensionProblem {
-                notifyScreenStatusIfChanged("手机整屏：\(extensionProblem)", token: token)
-            }
-            if screenHadFrame && now - screenLastFrameAt > 2.5 {
-                screenHadFrame = false
-                screenLastSequence = nil
-                lock.withLock { latestBuffer = nil; latestBufferAt = 0 }
-                let status = extensionProblem.map { "手机整屏：\($0)" } ?? "手机整屏直播画面中断，等待新的屏幕帧…"
-                notifyScreenStatusIfChanged(status, token: token)
-                emitPreview(nil, status)
-            }
-            return
-        }
-        // 取消/停止/切换来源后丢弃迟到结果。
-        guard token == generation, isRunning, mode == .phoneScreen else { return }
-        // 拒绝超过 3 秒的旧帧、时间戳缺失/异常的帧与重复序号，避免旧图重新冒充实时画面。
-        let header = decoded.header
-        guard header.timestampMilliseconds > 0 else {
-            notifyScreenStatusIfChanged("手机整屏帧缺少有效时间戳，已丢弃。", token: token)
-            return
-        }
-        let frameEpoch = Double(header.timestampMilliseconds) / 1000
-        let frameAge = now - frameEpoch
-        guard frameAge >= -2, frameAge <= 3 else {
-            let status = "手机整屏帧已过期（\(String(format: "%.1f", max(0, frameAge))) 秒前），已丢弃并等待新帧。"
-            if screenHadFrame && now - screenLastFrameAt > 2.5 {
-                screenHadFrame = false
-                screenLastSequence = nil
-                lock.withLock { latestBuffer = nil; latestBufferAt = 0 }
-                emitPreview(nil, status)
-            }
-            notifyScreenStatusIfChanged(status, token: token)
-            return
-        }
-        if let last = screenLastSequence, last == header.sequence { return }
-        guard let cgImage = UIImage(data: decoded.jpegData)?.cgImage else { return }
-        let width = Int(targetSize.width), height = Int(targetSize.height)
-        guard let buffer = NiuPixelBufferRenderer.render(image: cgImage, width: width, height: height) else {
-            notifyScreenStatusIfChanged("无法转换手机整屏画面（内存不足）。", token: token)
-            return
-        }
-        screenLastSequence = header.sequence
-        screenHadFrame = true
-        screenLastFrameAt = now
-        let baseStatus = "手机整屏直播中 · \(width)×\(height) · 帧 \(header.sequence)"
-        let status = extensionProblem.map { "\(baseStatus) · Wi-Fi 输出异常：\($0)" } ?? baseStatus
-        notifyScreenStatusIfChanged(status, token: token)
-        lock.withLock {
-            latestBuffer = buffer
-            latestBufferAt = now
-        }
-        let image = UIImage(cgImage: cgImage)
-        DispatchQueue.main.async { [weak self] in
-            guard let self, token == self.generation, self.isRunning, self.mode == .phoneScreen else { return }
-            self.onFrame?(buffer)
-            guard !self.isBackgroundExecution else { return }
-            self.onPreviewImage?(image, status)
         }
     }
 
@@ -6358,7 +6185,7 @@ final class NiuIndependentPanelView: UIView {
     }
 }
 
-// MARK: - 独立投屏详情页（预览、地图控制、系统屏幕直播）
+// MARK: - 独立投屏详情页（预览、地图与仪表控制）
 
 final class NiuIndependentProjectionViewController: UIViewController, MKMapViewDelegate, UITextFieldDelegate, UIGestureRecognizerDelegate {
     let coordinator: NiuIndependentCoordinator
@@ -6441,11 +6268,6 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
     private let replanCard = UIView()
     private let replanControl = UISegmentedControl(items: NiuOffRouteReplanThreshold.allCases.map(\.title))
     private let routeInfoButton = UIButton(type: .system)
-    private let broadcastContainer = UIStackView()
-    private let broadcastNote = UILabel()
-    private let broadcastPicker = RPSystemBroadcastPickerView()
-    private weak var pickerHost: UIView?
-    private let usableBroadcastExtensionID: String?
     private var selectedMode: NiuProjectionSourceMode
     private var previewImage: UIImage?
     private var pendingSearchReveal = false
@@ -6503,7 +6325,6 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         self.coordinator = coordinator
         self.selectedMode = mode
         self.initialTargetSize = initialTargetSize
-        self.usableBroadcastExtensionID = NiuIndependentSettings.availableBroadcastExtensionIdentifier()
         let stored = NiuDashPreferences.loadState()
         self.dashOptions = stored.options
         self.dashStoredBits = stored.storedBits
@@ -6656,87 +6477,8 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         configureRouteInfoButton()
         stack.addArrangedSubview(routeInfoButton)
 
-        broadcastNote.font = .preferredFont(forTextStyle: .footnote)
-        broadcastNote.textColor = .secondaryLabel
-        broadcastNote.numberOfLines = 0
-        broadcastNote.text = "手机整屏需要系统 ReplayKit 直播：点击下方系统按钮，在「屏幕录制」选择 CarWithin 并手动开始。不采集麦克风/音频；系统允许时扩展会保持 Wi-Fi 输出，离开 App 后受系统后台策略影响，详见文档。"
-        broadcastContainer.axis = .vertical
-        broadcastContainer.spacing = 8
-        addScreenVideoControls()
-        broadcastContainer.addArrangedSubview(broadcastNote)
-        let host = UIView()
-        host.translatesAutoresizingMaskIntoConstraints = false
-        host.heightAnchor.constraint(equalToConstant: 48).isActive = true
-        broadcastPicker.translatesAutoresizingMaskIntoConstraints = false
-        broadcastPicker.preferredExtension = usableBroadcastExtensionID ??
-            NiuIndependentSettings.broadcastExtensionBundleIdentifier()
-        broadcastPicker.showsMicrophoneButton = false
-        host.addSubview(broadcastPicker)
-        NSLayoutConstraint.activate([
-            broadcastPicker.centerXAnchor.constraint(equalTo: host.centerXAnchor),
-            broadcastPicker.centerYAnchor.constraint(equalTo: host.centerYAnchor),
-            broadcastPicker.widthAnchor.constraint(equalToConstant: 44),
-            broadcastPicker.heightAnchor.constraint(equalToConstant: 44)
-        ])
-        pickerHost = host
-        broadcastContainer.addArrangedSubview(host)
-        stack.addArrangedSubview(broadcastContainer)
-
         // 预览与状态通过 coordinator 的当前值轮询，避免覆盖首页面板的回调。
         refreshUI()
-    }
-
-    private func addScreenVideoControls() {
-        guard let shared = NiuBroadcastSharedStore.sharedDefaults() else { return }
-        var choice = NiuScreenVideoChoice.load(shared)
-        let title = UILabel()
-        title.font = .preferredFont(forTextStyle: .headline)
-        title.text = "智能视频投屏"
-        let modes = UISegmentedControl(items: ["原始画面", "智能识别视频区域", "手动框选区域"])
-        modes.selectedSegmentIndex = choice.mode.rawValue
-        modes.apportionsSegmentWidthsByContent = true
-        let help = UILabel()
-        help.font = .preferredFont(forTextStyle: .footnote)
-        help.textColor = .secondaryLabel
-        help.numberOfLines = 0
-        let editor = NiuScreenBoxEditor()
-        editor.box = choice.box
-        let reset = UIButton(type: .system)
-        reset.setTitle("重置 16:9", for: .normal)
-        let row = UIStackView(arrangedSubviews: [editor, reset])
-        row.alignment = .center
-        row.spacing = 20
-        row.distribution = .equalSpacing
-        let screen = view.window?.windowScene?.screen.bounds.size ?? UIScreen.main.bounds.size
-        let ratio = min(screen.width, screen.height) / max(1, max(screen.width, screen.height))
-        let height = editor.heightAnchor.constraint(equalToConstant: 268)
-        height.priority = .defaultHigh
-        NSLayoutConstraint.activate([height, editor.widthAnchor.constraint(equalTo: editor.heightAnchor, multiplier: ratio)])
-        func update() {
-            row.isHidden = choice.mode != .manual
-            switch choice.mode {
-            case .original: help.text = "按原比例显示完整画面。"
-            case .smart: help.text = "自动识别竖屏上方的横向视频。未识别或转为横屏时显示完整画面，可能包含通知。"
-            case .manual: help.text = "竖屏示意图 · 拖动选框移动，拖动边角调整大小。横屏时显示完整画面。"
-            }
-        }
-        modes.addAction(UIAction { [weak modes] _ in
-            guard let modes, let mode = NiuScreenVideoMode(rawValue: modes.selectedSegmentIndex) else { return }
-            choice.mode = mode
-            choice.save(shared)
-            update()
-        }, for: .valueChanged)
-        editor.onCommit = { rect in
-            choice.box = rect
-            choice.save(shared)
-        }
-        reset.addAction(UIAction { [weak editor] _ in
-            choice.box = CGRect(x: 0, y: 0.04, width: 1, height: ratio * 9 / 16)
-            editor?.box = choice.box
-            choice.save(shared)
-        }, for: .touchUpInside)
-        for item in [title, modes, help, row] as [UIView] { broadcastContainer.addArrangedSubview(item) }
-        update()
     }
 
     private func makeIconView(_ name: String, color: UIColor, pointSize: CGFloat = 15) -> UIImageView {
@@ -8423,28 +8165,9 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         startButton.configuration?.title = casting ? "停止独立投屏"
             : (previewing ? "开始投屏" : "开始独立投屏")
         modeControl.isEnabled = !coordinator.isCastingIndependent
-        broadcastContainer.isHidden = selectedMode != .phoneScreen
-        broadcastPicker.isHidden = usableBroadcastExtensionID == nil
         if selectedMode == .rideDashboard { refreshDashboardControls() }
         refreshNavigationControls()
         refreshLiveMapSection()
-        if selectedMode == .phoneScreen, !casting {
-            if let problem = NiuIndependentSettings.phoneScreenSigningProblem() {
-                pickerHost?.isHidden = true
-                broadcastNote.text = usableBroadcastExtensionID == nil
-                    ? "请安装包含 CarWithin 屏幕直播扩展的完整安装包。"
-                    : "请为主 App 和直播扩展签入同一个 App Group，保留直播扩展后重新安装。地图和骑行仪表可直接使用。"
-                statusLabel.text = problem
-                startButton.isEnabled = false
-            } else {
-                pickerHost?.isHidden = false
-                broadcastNote.text = "先点「开始独立投屏」，再点下方系统录屏按钮，选择 CarWithin 并开始直播。不采集音频。请在停车时设置和观看。"
-                if ((statusLabel.text?.isEmpty) ?? true) {
-                    statusLabel.text = "点击「开始独立投屏」准备会话，再点系统直播按钮手动开始屏幕直播。"
-                }
-            }
-            return
-        }
         if !isIndependent {
             statusLabel.text = "CarPlay 默认来源不需要独立投屏；请在首页直接启动 CarPlay。"
         } else if !active && ((statusLabel.text?.isEmpty) ?? true) {
@@ -8755,70 +8478,5 @@ final class NiuRecentDestinationsViewController: UITableViewController {
             self.onChange?(updated)
         })
         present(alert, animated: true)
-    }
-}
-
-// Portrait schematic only. Never feed the screen capture back into its own selector.
-private final class NiuScreenBoxEditor: UIView {
-    var box = NiuScreenVideoChoice().box { didSet { setNeedsDisplay() } }
-    var onCommit: ((CGRect) -> Void)?
-    private var initial = CGRect.zero
-    private var start = CGPoint.zero
-
-    init() {
-        super.init(frame: .zero)
-        backgroundColor = .tertiarySystemFill
-        layer.cornerRadius = 12
-        clipsToBounds = true
-        addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(drag(_:))))
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    override func draw(_ rect: CGRect) {
-        let frame = CGRect(x: bounds.width * box.minX, y: bounds.height * box.minY,
-                           width: bounds.width * box.width, height: bounds.height * box.height)
-        UIColor.systemBlue.withAlphaComponent(0.18).setFill()
-        let path = UIBezierPath(rect: frame)
-        path.fill()
-        UIColor.systemBlue.setStroke()
-        path.lineWidth = 3
-        path.stroke()
-        UIColor.systemBlue.setFill()
-        for x in [frame.minX, frame.maxX] {
-            for y in [frame.minY, frame.maxY] {
-                UIBezierPath(ovalIn: CGRect(x: x - 6, y: y - 6, width: 12, height: 12)).fill()
-            }
-        }
-    }
-
-    @objc private func drag(_ pan: UIPanGestureRecognizer) {
-        guard bounds.width > 0, bounds.height > 0 else { return }
-        let delta = pan.translation(in: self)
-        if pan.state == .began {
-            initial = box
-            let p = pan.location(in: self)
-            start = CGPoint(x: (p.x - delta.x) / bounds.width, y: (p.y - delta.y) / bounds.height)
-        }
-        if pan.state == .cancelled || pan.state == .failed { box = initial; return }
-        let dx = delta.x / bounds.width, dy = delta.y / bounds.height
-        var l = initial.minX, t = initial.minY, r = initial.maxX, b = initial.maxY
-        var resize = false
-        if abs(start.x - l) < 0.12 && start.x < initial.midX {
-            l = max(0, min(l + dx, r - 0.25)); resize = true
-        } else if abs(start.x - r) < 0.12 {
-            r = min(1, max(r + dx, l + 0.25)); resize = true
-        }
-        if abs(start.y - t) < 0.055 && start.y < initial.midY {
-            t = max(0, min(t + dy, b - 0.12)); resize = true
-        } else if abs(start.y - b) < 0.055 {
-            b = min(1, max(b + dy, t + 0.12)); resize = true
-        }
-        if resize {
-            box = CGRect(x: l, y: t, width: r - l, height: b - t)
-        } else {
-            box = initial.offsetBy(dx: min(1 - r, max(-l, dx)), dy: min(1 - b, max(-t, dy)))
-        }
-        if pan.state == .ended { onCommit?(box) }
     }
 }

@@ -108,18 +108,17 @@ struct NiuSourceSmoke {
     // 1. 来源选择：默认 CarPlay，可持久化切换。
     let defaults = UserDefaults(suiteName: "NiuSourceSmoke-\(UUID().uuidString)")!
     expect(NiuIndependentSettings.sourceMode(defaults: defaults) == .carPlay, "默认来源必须保持 CarPlay")
-    expect(NiuProjectionSourceMode.allCases == [.carPlay, .liveMap, .rideDashboard, .phoneScreen],
-           "来源顺序应为 CarPlay、独立地图、骑行仪表、手机投屏且 rawValue 不变")
+    expect(NiuProjectionSourceMode.allCases == [.carPlay, .liveMap, .rideDashboard],
+           "来源顺序应为 CarPlay、独立地图、骑行仪表")
     expect(NiuProjectionSourceMode.liveMap.rawValue == "liveMap" &&
-           NiuProjectionSourceMode.phoneScreen.rawValue == "phoneScreen", "来源 rawValue 必须保持不变")
-    expect(NiuProjectionSourceMode.phoneScreen.title == "投屏" &&
-           NiuProjectionSourceMode.phoneScreen.shortTitle == "投屏", "手机投屏统一短标题")
+           NiuProjectionSourceMode.rideDashboard.rawValue == "rideDashboard", "来源 rawValue 必须保持不变")
+    defaults.set("phoneScreen", forKey: NiuIndependentSettings.sourceModeKey)
+    expect(NiuIndependentSettings.sourceMode(defaults: defaults) == .carPlay, "旧版整屏来源应回到 CarPlay")
     expect(NiuProjectionSourceMode.carPlay.shortTitle == "CarPlay" &&
            NiuProjectionSourceMode.liveMap.shortTitle == "地图" &&
            NiuProjectionSourceMode.rideDashboard.shortTitle == "仪表", "其他来源短标签保持不变")
     expect(NiuProjectionSourceMode.liveMap.startButtonTitle == "启动地图" &&
            NiuProjectionSourceMode.rideDashboard.startButtonTitle == "启动仪表" &&
-           NiuProjectionSourceMode.phoneScreen.startButtonTitle == "启动投屏" &&
            NiuProjectionSourceMode.carPlay.startButtonTitle == "启动本机 CarPlay",
            "启动按钮标题必须跟随当前来源")
     for mode in NiuProjectionSourceMode.allCases {
@@ -913,10 +912,10 @@ struct NiuSourceSmoke {
     expect(NiuPreviewPolicy.allowsBackgroundKeepAlive(casting: true, mode: .liveMap, settingOn: true) &&
            !NiuPreviewPolicy.allowsBackgroundKeepAlive(casting: false, mode: .liveMap, settingOn: true) &&
            !NiuPreviewPolicy.allowsBackgroundKeepAlive(casting: true, mode: .liveMap, settingOn: false) &&
-           !NiuPreviewPolicy.allowsBackgroundKeepAlive(casting: true, mode: .phoneScreen, settingOn: true),
+           !NiuPreviewPolicy.allowsBackgroundKeepAlive(casting: true, mode: .carPlay, settingOn: true),
            "background keep alive only when actually casting map/dashboard and setting on")
     expect(NiuPreviewPolicy.supportsLocalPreview(.liveMap) && NiuPreviewPolicy.supportsLocalPreview(.rideDashboard) &&
-           !NiuPreviewPolicy.supportsLocalPreview(.carPlay) && !NiuPreviewPolicy.supportsLocalPreview(.phoneScreen),
+           !NiuPreviewPolicy.supportsLocalPreview(.carPlay),
            "only map/dashboard have local preview")
     expect(NiuPreviewPolicy.allowsBackgroundLocation(requested: true, running: true, mode: .liveMap,
                                                       authorized: true, backgroundModeDeclared: true) &&
@@ -924,7 +923,7 @@ struct NiuSourceSmoke {
                                                        authorized: false, backgroundModeDeclared: true) &&
            !NiuPreviewPolicy.allowsBackgroundLocation(requested: true, running: true, mode: .liveMap,
                                                        authorized: true, backgroundModeDeclared: false) &&
-           !NiuPreviewPolicy.allowsBackgroundLocation(requested: true, running: true, mode: .phoneScreen,
+           !NiuPreviewPolicy.allowsBackgroundLocation(requested: true, running: true, mode: .carPlay,
                                                        authorized: true, backgroundModeDeclared: true) &&
            !NiuPreviewPolicy.allowsBackgroundLocation(requested: false, running: true, mode: .rideDashboard,
                                                        authorized: true, backgroundModeDeclared: true),

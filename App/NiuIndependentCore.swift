@@ -23,21 +23,19 @@ enum NiuAmapNightPalette {
     }
 }
 
-// MARK: - 来源选择（CarPlay 默认 + 三个本机独立来源）
+// MARK: - 来源选择（CarPlay 默认 + 地图与骑行仪表）
 
 /// 小牛 Wi-Fi / 蓝牙投屏共用的画面来源。`.carPlay` 保持原有行为不变。
 enum NiuProjectionSourceMode: String, CaseIterable, Sendable {
     case carPlay
     case liveMap
     case rideDashboard
-    case phoneScreen
 
     var title: String { shortTitle }
 
     var shortTitle: String {
         switch self {
         case .carPlay: return "CarPlay"
-        case .phoneScreen: return "投屏"
         case .liveMap: return "地图"
         case .rideDashboard: return "仪表"
         }
@@ -46,7 +44,6 @@ enum NiuProjectionSourceMode: String, CaseIterable, Sendable {
     var startButtonTitle: String {
         switch self {
         case .carPlay: return "启动本机 CarPlay"
-        case .phoneScreen: return "启动投屏"
         case .liveMap: return "启动地图"
         case .rideDashboard: return "启动仪表"
         }
@@ -56,8 +53,6 @@ enum NiuProjectionSourceMode: String, CaseIterable, Sendable {
         switch self {
         case .carPlay:
             return "沿用现有 CarPlay 画面与连接流程。"
-        case .phoneScreen:
-            return "通过 ReplayKit 系统直播把本机屏幕（含其他 App）送到小牛仪表；需在系统选择器中手动开始。"
         case .liveMap:
             return "使用真实定位与可选骑行路线，支持备选路线、简单步骤、可选语音和偏航自动重算（可关闭）；不提供车道级指引，可选 Apple 或高德 Web 服务路线。"
         case .rideDashboard:
@@ -68,7 +63,6 @@ enum NiuProjectionSourceMode: String, CaseIterable, Sendable {
     var symbolName: String {
         switch self {
         case .carPlay: return "car.fill"
-        case .phoneScreen: return "rectangle.inset.filled.and.person.filled"
         case .liveMap: return "map.fill"
         case .rideDashboard: return "speedometer"
         }
@@ -81,7 +75,6 @@ enum NiuIndependentSettings {
     static let sourceModeKey = "niu.projection.sourceMode.v1"
     static let appGroupID = "group.com.luojuly.SameDeviceCarPlayPoC"
     static let appGroupInfoKey = "NiuAppGroupIdentifier"
-    static let broadcastExtensionSuffix = ".NiuBroadcastExtension"
 
     // Re-signers may update ALTAppGroups and the profiles but leave NiuAppGroupIdentifier intact.
     // These are hints only. Both processes still have to open their own entitled container.
@@ -158,42 +151,6 @@ enum NiuIndependentSettings {
 
     static func setSourceMode(_ mode: NiuProjectionSourceMode, defaults: UserDefaults = .standard) {
         defaults.set(mode.rawValue, forKey: sourceModeKey)
-    }
-
-    static func broadcastExtensionBundleIdentifier(mainBundle: Bundle = .main) -> String {
-        (mainBundle.bundleIdentifier ?? "local.tds.carkit") + broadcastExtensionSuffix
-    }
-
-    /// 侧载重签名可能改写 App 与扩展的 Bundle ID，甚至剥离内嵌扩展；以实际内嵌扩展 Info.plist 为准。
-    static func availableBroadcastExtensionIdentifier(mainBundle: Bundle = .main) -> String? {
-        guard let plugins = mainBundle.builtInPlugInsURL,
-              let entries = try? FileManager.default.contentsOfDirectory(at: plugins,
-                  includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) else { return nil }
-        for url in entries where url.pathExtension == "appex" {
-            let plistURL = url.appendingPathComponent("Info.plist")
-            guard let data = try? Data(contentsOf: plistURL),
-                  let object = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil),
-                  let plist = object as? [String: Any],
-                  let extensionInfo = plist["NSExtension"] as? [String: Any],
-                  let point = extensionInfo["NSExtensionPointIdentifier"] as? String,
-                  point == "com.apple.broadcast-services-upload",
-                  let identifier = plist["CFBundleIdentifier"] as? String,
-                  !identifier.isEmpty else { continue }
-            return identifier
-        }
-        return nil
-    }
-
-    /// 手机整屏在启动前、面板与详情页共用的签名/安装诊断；地图和仪表不受此限制影响。
-    static func phoneScreenSigningProblem(mainBundle: Bundle = .main) -> String? {
-        if availableBroadcastExtensionIdentifier(mainBundle: mainBundle) == nil {
-            return "当前安装包未包含 ReplayKit 屏幕直播扩展（可能被侧载工具剥离）；手机整屏不可用。独立地图与骑行仪表不受影响。"
-        }
-        let group = appGroupIdentifier(bundle: mainBundle)
-        if NiuBroadcastSharedStore.sharedDefaults(groupID: group) == nil {
-            return "未找到可用的共享 App Group，无法启动屏幕直播。"
-        }
-        return nil
     }
 }
 

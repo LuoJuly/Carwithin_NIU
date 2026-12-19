@@ -123,7 +123,8 @@ In Settings → Battery & BMS, scan for a device, configure the battery card, or
 | OPPO PHB110, Android 16 | Local CarLife display and touch input verified |
 | NIU NX Wind Pro 2026 5-inch | Earlier Android Wi-Fi projection verified. The new heartbeat and 32 px inset await vehicle testing. |
 | NIU NX Hyper 2024 5-inch, U3 Pro 2026 | Dashboard-hotspot compatibility defaults/settings, keyframe 1/2/3/5 s, global Wi-Fi match/keepalive, fullscreen exit fade and second-round advanced projection options (off by default) provided; Android hardware verification pending |
-| NIU NX Pro 2025, FX Pro 2025, NXT Ultra 2025, FXT Ultra 2025 | 800×336 / 60 FPS / 6 Mbps defaults provided; Android hardware verification pending |
+| NIU NX Pro 2025 5-inch | iOS and Android verified. Compatible Wi-Fi on iOS and phone hotspot on Android. Defaults to 800×336 at 60 FPS and 6 Mbps. |
+| NIU FX Pro 2025, NXT Ultra 2025, FXT Ultra 2025 | 800×336 / 60 FPS / 6 Mbps defaults provided; Android hardware verification pending |
 | Ninebot KZ110 5-inch | CarLife display verified through the OPPO phone |
 | Ninebot 4.3-inch | Pairing, automatic navigation startup, and projection verified on a Redmi K30 5G (Android 13) and one dashboard |
 | Ninebot 7-inch | Experimental profile, hardware verification pending |
