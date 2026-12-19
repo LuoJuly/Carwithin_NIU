@@ -21,14 +21,8 @@ struct ReceiverConfiguration {
     // Same-device projection only. No network credentials are sent on this route.
     var usesBLELocalSession = false
     var niuControlRoute: NiuCarPlayControlRoute = .network
-    // Per-listener state. Interface scope belongs to local sockets, never to iAP2.
     var controlPublicKey: Data?
-    var controlIPv6: String?
-    var controlBindAddress: String {
-        if niuControlRoute.loopback { return NiuCarPlayControlRoute.localAddress }
-        return controlIPv6 ?? address
-    }
-    var controlAddress: String { String(controlBindAddress.prefix { $0 != "%" }) }
+    var controlAddress: String { niuControlRoute.loopback ? NiuCarPlayControlRoute.localAddress : address }
 
     func controlInterface() -> String? {
         let names = Set(Self.localIPv4Interfaces().compactMap { link -> String? in
@@ -39,24 +33,6 @@ struct ReceiverConfiguration {
         return names.count == 1 ? names.first : nil
     }
 
-    static func linkLocalIPv6(on interface: String) -> String? {
-        var first: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&first) == 0 else { return nil }
-        defer { freeifaddrs(first) }
-        var current = first
-        while let entry = current {
-            defer { current = entry.pointee.ifa_next }
-            guard String(cString: entry.pointee.ifa_name) == interface,
-                  entry.pointee.ifa_flags & UInt32(IFF_UP | IFF_LOOPBACK) == UInt32(IFF_UP),
-                  let address = entry.pointee.ifa_addr, address.pointee.sa_family == UInt8(AF_INET6) else { continue }
-            var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-            guard getnameinfo(address, socklen_t(address.pointee.sa_len), &host, socklen_t(host.count),
-                              nil, 0, NI_NUMERICHOST) == 0 else { continue }
-            let ip = String(cString: host).prefix { $0 != "%" }
-            if ip.hasPrefix("fe80:") { return String(ip) + "%" + interface }
-        }
-        return nil
-    }
     var airPlayStreamID: UUID?
     var rightHandDrive = false
     var videoOutputPort: UInt16?

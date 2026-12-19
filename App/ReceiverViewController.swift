@@ -3700,7 +3700,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             field.addTarget(self, action: #selector(niuPhoneHotspotFieldsChanged), for: .editingChanged)
         }
         niuPhoneHotspotNameField.accessibilityLabel = CWL("热点名称")
-        niuPhoneHotspotNameField.placeholder = CWL("例如 iPhone 的个人热点")
+        niuPhoneHotspotNameField.placeholder = CWL("例如另一部手机的热点")
         niuPhoneHotspotPasswordField.accessibilityLabel = CWL("热点密码")
         niuPhoneHotspotPasswordField.placeholder = CWL("8–63 位 WPA2 密码")
         niuPhoneHotspotPasswordField.isSecureTextEntry = true
@@ -3711,7 +3711,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             label.numberOfLines = 0
             label.adjustsFontForContentSizeCategory = true
         }
-        niuPhoneHotspotHintLabel.text = CWL("可使用本机或外部热点。使用外部热点时，请先让 iPhone 连上该热点，再填写相同的名称和密码。")
+        niuPhoneHotspotHintLabel.text = CWL("先让 iPhone 连接外部 Wi-Fi，再填写同一热点的名称和密码。")
         niuPhoneHotspotStatusLabel.isHidden = true
     }
 
@@ -3808,7 +3808,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private func niuConnectionInstructions(_ mode: NiuWifiLinkMode) -> String {
         switch mode {
         case .phoneHotspot:
-            return CWL("让仪表加入本机热点，或让 iPhone 和仪表连接同一个外部热点。获取仪表地址后将连接 TCP 11119。")
+            return CWL("让 iPhone 和仪表连接同一个外部 Wi-Fi。获取仪表地址后将连接 TCP 11119。")
         case .instrumentWiFi:
             if NiuDashboardAP.selected() {
                 return CWL("在「Wi-Fi 预设」中通过蓝牙开启仪表热点，iPhone 加入该网络后再启动投屏。")
@@ -3826,17 +3826,20 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         refreshNiuBLECard()
         let local = modeControl.selectedSegmentIndex == 1
         let remote = modeControl.selectedSegmentIndex == 2
-        let hideWiFi = local && outputMode == .niuBLE
+        let bluetoothCarPlay = local && outputMode == .niuBLE && NiuIndependentSettings.sourceMode() == .carPlay
+        let hideWiFi = local && outputMode == .niuBLE && !bluetoothCarPlay
         let showPresetShortcut = !hideWiFi && (outputMode == .niu || needsNetworkDetails)
         connectionHelp.isHidden = hideWiFi
         wifiPresetButton.isHidden = !showPresetShortcut
         blePresetButton.isHidden = outputMode == .niu && NiuWifiLinkSettings.load().mode == .instrumentWiFi && !NiuDashboardAP.selected()
         networkSummary.isHidden = hideWiFi || showPresetShortcut
         updateHomePresetShortcutLock()
-        if outputMode == .niu {
+        if bluetoothCarPlay {
+            connectionHelp.text = CWL("请先让 iPhone 连接外部 Wi-Fi，再选择同名预设。仪表通过蓝牙接收画面，无需连接 Wi-Fi。")
+        } else if outputMode == .niu {
             switch NiuWifiLinkSettings.load().mode {
             case .phoneHotspot:
-                connectionHelp.text = CWL("开启个人热点，或连接外部热点并选择对应的 Wi-Fi 预设。开始投屏时通过已授权蓝牙自动配网。")
+                connectionHelp.text = CWL("先让 iPhone 连接外部 Wi-Fi，在「Wi-Fi 预设」选择同名网络。启动时通过蓝牙让仪表加入该热点。")
             case .instrumentWiFi:
                 connectionHelp.text = NiuDashboardAP.selected()
                     ? CWL("先在「Wi-Fi 预设 → Wi-Fi 兼容模式」开启仪表热点，再让 iPhone 加入仪表 Wi-Fi。")
@@ -3862,8 +3865,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             let selection = outputMode == .niu && NiuDashboardAP.selected()
                 ? NiuDashboardAP.title + " · " + niuJoinSelectionDetail(for: .instrumentWiFi)
                 : homeWiFiPresetSelection()
-            wifiPresetButton.setTitle(NiuHomeWiFiPresetSummary.shortcut(selection: selection), for: .normal)
-            wifiPresetButton.accessibilityLabel = CWL("Wi-Fi 预设：") + selection
+            let shortcut = NiuHomeWiFiPresetSummary.shortcut(selection: selection, bluetoothCarPlay: bluetoothCarPlay)
+            wifiPresetButton.setTitle(shortcut, for: .normal)
+            wifiPresetButton.accessibilityLabel = bluetoothCarPlay ? CWL("外部 Wi-Fi") : CWL("Wi-Fi 预设")
             wifiPresetButton.accessibilityHint = CWL("打开 Wi-Fi 预设")
             wifiPresetButton.accessibilityValue = selection
             networkSummary.text = nil
@@ -4154,6 +4158,24 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         return true
     }
 
+    private var hasExternalCarPlayWiFi: Bool {
+        guard let address = ReceiverConfiguration.wifiIPv4Address() else { return false }
+        return ReceiverConfiguration.isBindable(address)
+    }
+
+    private func showExternalWiFiRequired() {
+        let presenter: UIViewController = settingsNavigation ?? self
+        guard presenter.presentedViewController == nil else { return }
+        let notice = UIAlertController(title: CWL("启动本机 CarPlay"),
+            message: CWL("由于 CarPlay 本身的限制，CarPlay 启动必须依赖外部 Wi-Fi（不支持本机热点），请在 Wi-Fi 预设中连接外部 Wi-Fi。"),
+            preferredStyle: .alert)
+        notice.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
+        notice.addAction(UIAlertAction(title: CWL("去 Wi-Fi 预设"), style: .default) { [weak self] _ in
+            self?.openHomeWiFiPresets()
+        })
+        presenter.present(notice, animated: true)
+    }
+
     @objc private func toggleReceiver() {
         if running || waitingForNetwork { stop(); return }
         if openNiuModelSelectionIfNeeded() { return }
@@ -4163,6 +4185,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
            (outputMode == .niu || outputMode == .niuBLE),
            NiuIndependentSettings.sourceMode().isIndependent {
             startIndependentProjection(mode: NiuIndependentSettings.sourceMode(), allowGlobalAutoMatch: false)
+            return
+        }
+        // Independent sources have already returned. Check before starting BLE or provisioning the dashboard.
+        if modeControl.selectedSegmentIndex == 1,
+           outputMode == .niuBLE || (outputMode == .niu && NiuWifiLinkSettings.load().mode == .phoneHotspot),
+           !hasExternalCarPlayWiFi {
+            showExternalWiFiRequired()
             return
         }
         if modeControl.selectedSegmentIndex == 1, outputMode == .niu,
@@ -4203,7 +4232,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         let localBLE = modeControl.selectedSegmentIndex == 1 && outputMode == .niuBLE
         let bleAddress = localBLE ? ReceiverConfiguration.bluetoothCarPlayAddress() : nil
-        let omitWiFi = localBLE && (bleAddress == nil || bleAddress != ReceiverConfiguration.wifiIPv4Address()
+        // BLE models share the local CarPlay preset. Never provision the instrument with this network.
+        let blePreset = localBLE ? WiFiPresetStore.selected() : nil
+        if let blePreset, let bleAddress, bleAddress == ReceiverConfiguration.wifiIPv4Address() {
+            applyWiFiPreset(blePreset)
+        }
+        let omitWiFi = localBLE && (blePreset == nil || bleAddress == nil || bleAddress != ReceiverConfiguration.wifiIPv4Address()
             || (ssidField.text ?? "").isEmpty || (!openNetworkSwitch.isOn && (passwordField.text ?? "").isEmpty))
         let localHotspot = modeControl.selectedSegmentIndex == 1 && outputMode == .niu &&
             NiuWifiLinkSettings.load().mode == .phoneHotspot
@@ -4212,7 +4246,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             failActiveNiuSetupDiagnostic(token: activeNiuSetupDiagnosticToken(), stage: .firstFrame,
                                          detail: "未载入当前车辆的手机热点资料")
             stopVehicleProjection()
-            statusLabel.text = CWL("请先在 Wi-Fi 预设的「手机热点（仪表连手机）」填写热点名称和密码；开始投屏时会自动配网。")
+            statusLabel.text = CWL("请先在 Wi-Fi 预设的「外部 Wi-Fi（手机连外部热点）」填写热点名称和密码；开始投屏时会自动配网。")
             return
         }
         let channel: UInt8 = omitWiFi || localHotspot ? 36 : (UInt8(channelField.text ?? "") ?? 36)
@@ -4342,7 +4376,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             config.usesBLELocalSession = omitWiFi
             if let hotspotLink {
                 if !hotspotLink.usesPersonalHotspot {
-                    log(CWL("外部热点：使用当前 Wi-Fi 地址启动 CarPlay，跳过回环"))
+                    log(CWL("外部 Wi-Fi：使用当前 Wi-Fi 地址启动 CarPlay，跳过回环"))
                 } else if ReceiverConfiguration.isBindable(NiuCarPlayControlRoute.localAddress) {
                     config.niuControlRoute = .hotspotLoopback
                     log(CWL("iPhone 个人热点：优先使用本机回环启动 CarPlay"))
@@ -4743,8 +4777,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         switch mode {
         case .phoneHotspot:
             return timedOut
-                ? CWL("未获得仪表地址。请检查热点名称和密码，确认仪表已加入本机热点或与 iPhone 连接同一外部热点。")
-                : CWL("正在等待仪表获取地址。请让仪表加入本机热点，或与 iPhone 连接同一外部热点。")
+                ? CWL("未获得仪表地址。请检查热点名称和密码，确认仪表与 iPhone 连接同一外部 Wi-Fi。")
+                : CWL("正在等待仪表获取地址。请让仪表与 iPhone 连接同一外部 Wi-Fi。")
         case .joinedNetwork:
             return timedOut
                 ? CWL("未获得已配置网络地址。请确认 iPhone 已加入该网络后重试。")
@@ -4833,12 +4867,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         guard niuPhoneHotspotStartupProblem() != nil else { return false }
         let scope = niuPhoneHotspotScope
         guard let profile = currentNiuPhoneHotspotProfile(), profile.valid else {
-            let message = CWL("请先在 Wi-Fi 预设的「手机热点（仪表连手机）」填写热点名称和密码；开始投屏时会自动配网。")
+            let message = CWL("请先在 Wi-Fi 预设的「外部 Wi-Fi（手机连外部热点）」填写热点名称和密码；开始投屏时会自动配网。")
             statusLabel.text = message
             updateNiuStatus(message)
             if case .independent(_) = kind { updateIndependentPanelState(status: message) }
             log(CWL("无法自动配网：手机热点名称或密码未设置。"))
-            let alert = UIAlertController(title: CWL("手机热点未设置"), message: message, preferredStyle: .alert)
+            let alert = UIAlertController(title: CWL("外部 Wi-Fi 未设置"), message: message, preferredStyle: .alert)
             alert.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
             alert.addAction(UIAlertAction(title: CWL("打开 Wi-Fi 预设"), style: .default) { [weak self] _ in
                 self?.openHomeWiFiPresets()
@@ -4905,7 +4939,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         return true
     }
 
-    private func finishNiuAutoProvisioning(message: String?, title: String = CWL("手机热点自动配网")) {
+    private func finishNiuAutoProvisioning(message: String?, title: String = CWL("外部 Wi-Fi 自动配网")) {
         guard let context = activeNiuAutoProvisioning else {
             if let message { niuSetupNote(message, title: title) }
             return
@@ -4969,12 +5003,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         niuProvisioningStartToken = nil
         niuProvisioningStartTarget = nil
         cancelNiuDashboardAutoJoin()
-        cancelNiuAutoProvisioning(message: CWL("已取消手机热点自动配网。"))
+        cancelNiuAutoProvisioning(message: CWL("已取消外部 Wi-Fi 自动配网。"))
     }
 
     private func makeNiuAutoProvisioningRoot() -> UIViewController {
         let controller = UIViewController()
-        controller.title = CWL("手机热点自动配网")
+        controller.title = CWL("外部 Wi-Fi 自动配网")
         controller.view.backgroundColor = .systemGroupedBackground
         let label = UILabel()
         label.text = CWL("正在通过已授权蓝牙连接仪表并自动配网…")
@@ -5654,7 +5688,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         guard mode == .phoneHotspot || (mode == .instrumentWiFi && NiuDashboardAP.selected() &&
             autoContext == nil && scanned == nil && NiuVideoSettings.load().model == NiuModelStore.load()) else {
             logNiuBlocked(.capabilityUnknown, mode: mode)
-            let message = CWL("请先选择手机热点或 Wi-Fi 兼容模式。")
+            let message = CWL("请先选择外部 Wi-Fi 或 Wi-Fi 兼容模式。")
             if autoContext != nil { finishNiuAutoProvisioning(message: message) } else { niuSetupNote(message) }
             return
         }
@@ -5708,7 +5742,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let vehicle = setup?.setupVehicleName ?? NiuKqiCredentialVault.shared.selectedVehicle() ?? CWL("未登录小牛车辆")
         let instruction = mode == .phoneHotspot
             ? (hotspotCompatibility ? NiuPhoneHotspotCompatibility.setupInstruction
-                : CWL("停车后开启手机热点，核对车辆与热点名称。"))
+                : CWL("停车后连接外部 Wi-Fi，核对车辆与网络名称。"))
             : CWL("请先让手机加入目标 Wi-Fi，并核对车辆与网络名称。")
         let startOptionNotice = CWL("「配网后启动投屏」仅本次生效且默认关闭：只有配网被明确接受、新状态/TCP/地址/本机路由均就绪且界面与会话未变化时，才沿用正常入口启动一次；不会接管已有投屏。")
         let dashboardNotice: String
@@ -6045,7 +6079,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     }
                     self.cancelNiuDashboardAutoJoin()
                     if autoContext != nil || self.activeNiuAutoProvisioning != nil {
-                        self.cancelNiuAutoProvisioning(message: CWL("已取消手机热点自动配网。"))
+                        self.cancelNiuAutoProvisioning(message: CWL("已取消外部 Wi-Fi 自动配网。"))
                     }
                 }
             }
@@ -6453,7 +6487,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                             let routes = self.niuLocalCandidates(for: .phoneHotspot)
                             guard routes.count == 1, let route = routes.first else {
                                 let message = routes.isEmpty
-                                    ? CWL("未找到可用的热点连接。请开启 iPhone 个人热点，或将 iPhone 和仪表连接到同一个外部热点。")
+                                    ? CWL("未找到可用的热点连接。请让 iPhone 和仪表连接同一个外部 Wi-Fi。")
                                     : CWL("检测到多个热点接口，无法确定仪表所在网络，请检查后重试。")
                                 self.failActiveNiuSetupDiagnostic(token: diagnosticToken, stage: .networkJoin,
                                                                  detail: message)
@@ -6507,7 +6541,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                                                              detail: "手机热点兼容模式等待网络/TCP/地址超时",
                                                              at: ProcessInfo.processInfo.systemUptime)
                             finish(self, startAfterProvisioning ? NiuProvisioningStartBlock.timeout.message
-                                : CWL("18 秒内未能确认仪表地址和投屏服务，未自动重发密码。请确认仪表已加入 iPhone 个人热点，或两台设备连接了同一个允许设备互访的外部热点，再重试。"))
+                                : CWL("18 秒内未能确认仪表地址和投屏服务，未自动重发密码。请确认两台设备连接了同一个允许设备互访的外部 Wi-Fi，再重试。"))
                             return
                         }
                         ReceiverViewController.logNiuNetworkSetup("蓝牙配网：超时（等待 TCP 状态）")
@@ -6826,7 +6860,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                                                                       detail: "车辆网络失败",
                                                                       at: ProcessInfo.processInfo.systemUptime)
                                     finish(owner, hotspotCompatibility
-                                        ? CWL("车辆加入手机热点失败，请核对所用热点的名称与密码，未自动重发。")
+                                        ? CWL("车辆加入外部 Wi-Fi 失败，请核对所用热点的名称与密码，未自动重发。")
                                         : CWL("仪表入网失败，请检查热点名称与密码。"))
                                     return
                                 case .busy:
@@ -6848,7 +6882,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                                     }
                                 case .waitingForTCP:
                                     progress.message = hotspotCompatibility
-                                        ? CWL("车辆已加入手机热点，等待 TCP 11119 就绪并上报当前 IPv4…")
+                                        ? CWL("车辆已加入外部 Wi-Fi，等待 TCP 11119 就绪并上报当前 IPv4…")
                                         : CWL("仪表已入网，等待 TCP 服务就绪…")
                                     owner.updateNiuSetupDiagnostic(token: diagnosticToken,
                                                                    at: ProcessInfo.processInfo.systemUptime) { diagnostic in
@@ -9152,7 +9186,7 @@ extension ReceiverViewController {
         setEditing(false)
         startButton.setTitle(CWL("取消连接"), for: .normal)
         statusLabel.text = compatibility
-            ? CWL("等待车辆加入手机热点并上报当前 IPv4 与 TCP 11119 就绪（每 1 秒读取，共 18 秒）…")
+            ? CWL("等待车辆加入外部 Wi-Fi 并上报当前 IPv4 与 TCP 11119 就绪（每 1 秒读取，共 18 秒）…")
             : CWL("等待仪表加入网络并报告 TCP 地址…")
         networkStartupTask?.cancel()
         networkStartupTask = Task { [weak self, weak source] in
@@ -9182,7 +9216,7 @@ extension ReceiverViewController {
                                                       stage: .networkJoin,
                                                       detail: "车辆网络失败")
                     let fallback = compatibility
-                        ? CWL("车辆加入手机热点失败，请核对所用热点的名称与密码，未自动重发。")
+                        ? CWL("车辆加入外部 Wi-Fi 失败，请核对所用热点的名称与密码，未自动重发。")
                         : CWL("仪表入网失败，请检查热点名称与密码。")
                     self.failNiuJoin(link.mode == .phoneHotspot
                         ? (self.niuPhoneHotspotStartupProblem()?.message ?? fallback) : fallback)
@@ -9214,7 +9248,7 @@ extension ReceiverViewController {
                                                stage: .networkJoin,
                                                detail: compatibility ? "兼容模式等待网络/TCP/地址超时" : "未收到车辆地址或入网状态")
             let fallback = compatibility
-                ? CWL("未收到仪表地址。请确认仪表已加入 iPhone 个人热点，或两台设备已连接同一个外部热点，再重试。")
+                ? CWL("未收到仪表地址。请确认两台设备已连接同一个外部 Wi-Fi，再重试。")
                 : CWL("未收到可用的仪表地址，请检查网络或手动填写 IPv4。")
             self?.failNiuJoin(link.mode == .phoneHotspot
                 ? (self?.niuPhoneHotspotStartupProblem()?.message ?? fallback) : fallback)
@@ -9969,7 +10003,7 @@ extension ReceiverViewController {
         let firstUse = needsNiuModelSelection
         let hotspot = !ble && NiuWifiLinkSettings.load().mode.currentMode == .phoneHotspot
         let dashboardAP = !ble && NiuDashboardAP.selected()
-        let mode = dashboardAP ? NiuDashboardAP.title : (ble ? CWL("蓝牙投屏") : (hotspot ? CWL("手机热点") : CWL("仪表 Wi-Fi")))
+        let mode = dashboardAP ? NiuDashboardAP.title : (ble ? CWL("蓝牙投屏") : (hotspot ? CWL("外部 Wi-Fi") : CWL("仪表 Wi-Fi")))
         let model = SettingsSection(CWL("1. 确认车型"),
             footer: CWL("请停车操作。按年款和屏幕尺寸选择车型，改装车以实际安装的仪表为准。"), [
                 .page(CWL("车型预设"), icon: ("shippingbox", .systemBlue),
@@ -9988,28 +10022,29 @@ extension ReceiverViewController {
         let showPairing = firstUse || hotspot || ble || dashboardAP
         var steps: [SettingsRow] = showPairing ? pairing : []
         if ble {
+            steps.append(SettingsRow(title: CWL("外部 Wi-Fi（手机连外部热点）"), icon: ("wifi", .systemTeal),
+                kind: .page({ [unowned self] in self.presetsPage() }),
+                subtitle: { CWL("启动本机 CarPlay 前，在系统设置连接另一部手机的热点或路由器，再到「Wi-Fi 预设」选择同名网络。本机热点不可用。仪表只连蓝牙，选「地图」「仪表」或「投屏」时无需外部 Wi-Fi。") }))
             steps.append(.guide(CWL("启动时自动授权"), icon: ("checkmark.shield.fill", .systemTeal),
                 CWL("回首页开始投屏，App 会连接并授权所选仪表。蓝牙传图无需开启个人热点。")))
         } else if firstUse {
             steps.append(.guide(CWL("按车型选择连接方式"), icon: ("wifi", .systemTeal),
-                CWL("普通仪表 Wi-Fi 可跳过账号和蓝牙步骤。Wi-Fi 兼容模式和手机热点需要蓝牙配网。选好车型后，回这里查看对应步骤。")))
+                CWL("普通仪表 Wi-Fi 可跳过账号和蓝牙步骤。使用蓝牙投屏或外部 Wi-Fi 启动本机 CarPlay 时，请让 iPhone 连接另一部手机的热点或路由器。选好车型后，回这里查看对应步骤。")))
         } else if dashboardAP {
             steps.append(SettingsRow(title: CWL("开启仪表热点"), icon: ("wifi.router.fill", .systemTeal),
                 kind: .page({ [unowned self] in self.presetsPage() }),
                 subtitle: { CWL("在「Wi-Fi 预设」选择「Wi-Fi 兼容模式」，通过蓝牙开启仪表热点。确认 iPhone 已加入仪表 Wi-Fi 后，回首页启动投屏。") }))
         } else if hotspot {
-            steps.append(SettingsRow(title: CWL("设置手机热点"), icon: ("personalhotspot", .systemTeal),
+            steps.append(SettingsRow(title: CWL("外部 Wi-Fi（手机连外部热点）"), icon: ("personalhotspot", .systemTeal),
                 kind: .page({ [unowned self] in self.presetsPage() }),
-                subtitle: { CWL("开启个人热点，在「Wi-Fi 预设」选同名网络，核对密码。开始投屏时会通过蓝牙自动配网。") }))
-            steps.append(.guide(CWL("使用另一部手机的热点"), icon: ("wifi", .systemTeal),
-                CWL("让 iPhone 先加入外部热点，再选对应的 Wi-Fi 预设，让仪表加入同一网络。")))
+                subtitle: { CWL("在系统设置连接另一部手机的热点或路由器，再到「Wi-Fi 预设」选同名网络并核对密码。启动时通过蓝牙让仪表加入同一网络。本机 CarPlay 不支持 iPhone 自开的热点。") }))
         } else {
             steps.append(SettingsRow(title: CWL("加入仪表 Wi-Fi"), icon: ("wifi", .systemBlue),
                 kind: .page({ [unowned self] in self.presetsPage() }),
                 subtitle: { CWL("打开仪表热点，在 iPhone「设置」中加入该网络。回到「Wi-Fi 预设」选择同名网络，无需登录小牛账号或连接蓝牙。") }))
         }
         let connection = SettingsSection(firstUse ? CWL("2. 连接仪表") : CWL("2. 连接仪表 · {1}", [mode]),
-            footer: firstUse ? CWL("手机热点和蓝牙投屏需要完成账号授权。") : nil, steps)
+            footer: firstUse ? CWL("Wi-Fi 兼容模式、外部 Wi-Fi 配网和蓝牙投屏需要完成账号授权。") : nil, steps)
         let sources = SettingsSection(CWL("3. 回首页选择画面"), [
             .guide(CWL("本机 CarPlay"), icon: ("car.fill", .systemBlue),
                    CWL("在「小牛独立投屏来源」选 CarPlay，点「启动本机 CarPlay」。首次使用请先检查「MFi 身份」。")),
@@ -10024,7 +10059,7 @@ extension ReceiverViewController {
                     ? CWL("核对账号里的车辆和蓝牙预设，允许蓝牙访问。断开其他手机与仪表的连接，再重新扫描。")
                     : CWL("确认 iPhone 仍连着仪表热点，允许 CarWithin 访问本地网络，再核对仪表 IP。")),
             .guide(CWL("已连接但没有画面"), icon: ("arrow.clockwise", .systemOrange),
-                   CWL("先点「刷新画面」。若地图能显示，只有 CarPlay 卡住，请检查「MFi 身份」并重新启动 CarPlay。")),
+                   CWL("先点「刷新画面」。若只有 CarPlay 卡住，请核对「MFi 身份」和 Wi-Fi 预设。使用蓝牙投屏或外部 Wi-Fi 时，请检查 iPhone 已加入外部网络。")),
             .guide(CWL("导出日志"), icon: ("doc.text", .systemGray),
                    CWL("在「设置 → 诊断与实验」打开调试模式。重现问题后，进入「日志」点「导出完整日志」。"))
         ])
@@ -12476,23 +12511,23 @@ extension ReceiverViewController {
             switch mode {
             case .phoneHotspot:
                 guard !preset.isOpen, (8...63).contains(password.utf8.count) else {
-                    alert(CWL("无法用于手机热点"), CWL("手机热点需要 WPA2 密码；开放网络或缺少有效密码的记录不能使用，请先编辑该记录。"))
+                    alert(CWL("无法用于外部 Wi-Fi"), CWL("外部 Wi-Fi 配网需要 WPA2 密码；开放网络或缺少有效密码的记录不能使用，请先编辑该记录。"))
                     return false
                 }
                 let profile = NiuPhoneHotspotProfile(name: preset.ssid, password: password)
                 guard profile.valid else {
-                    alert(CWL("无法用于手机热点"), CWL("热点名称需 1–32 字节，WPA2 密码需 8–63 个可打印 ASCII 字符。"))
+                    alert(CWL("无法用于外部 Wi-Fi"), CWL("热点名称需 1–32 字节，WPA2 密码需 8–63 个可打印 ASCII 字符。"))
                     return false
                 }
                 let result = NiuPhoneHotspotStore.save(scope: niuPhoneHotspotScope, profile: profile)
                 guard result == .saved || result == .memoryOnly else {
-                    alert(CWL("保存失败"), CWL("无法保存手机热点配置，未更改当前选择。"))
+                    alert(CWL("保存失败"), CWL("无法保存外部 Wi-Fi 配置，未更改当前选择。"))
                     return false
                 }
                 NiuPhoneHotspotStore.syncNamed(preset.ssid, to: profile, isOpen: false)
                 log(result == .memoryOnly
-                    ? CWL("已选用保存的网络到手机热点；密码仅本次有效（当前签名无钥匙串权限），未发送配网信息。")
-                    : CWL("已选用保存的网络到手机热点；仅保存选择，未发送配网信息。"))
+                    ? CWL("已选用保存的外部 Wi-Fi；密码仅本次有效（当前签名无钥匙串权限），未发送配网信息。")
+                    : CWL("已选用保存的外部 Wi-Fi；仅保存选择，未发送配网信息。"))
             case .instrumentWiFi, .joinedNetwork, .wifiDirectP2P:
                 bindExplicitWiFi(preset, mode: .instrumentWiFi)
                 log(CWL("已选用保存的网络，未发送配网信息。"))
@@ -12610,7 +12645,7 @@ extension ReceiverViewController {
             return false
         }
         if requireWPA2 && isOpen {
-            alert(CWL("无法新建"), CWL("手机热点需要 WPA2 密码，开放网络不能保存为手机热点。"))
+            alert(CWL("无法新建"), CWL("外部 Wi-Fi 配网需要 WPA2 密码，开放网络不能用于仪表配网。"))
             return false
         }
         guard isOpen || (8...63).contains(password.utf8.count) else {
@@ -12684,7 +12719,7 @@ extension ReceiverViewController {
             }
             fields += [
                 .field(CWL("Wi-Fi 名称"), ssidField),
-                .field(CWL("密码"), passwordField, placeholder: hotspot ? CWL("个人热点密码") : CWL("开放网络留空"))
+                .field(CWL("密码"), passwordField, placeholder: hotspot ? CWL("外部 Wi-Fi 密码") : CWL("开放网络留空"))
             ]
             if !hotspot { fields += [
                 .control(CWL("开放网络（无密码）"), openNetworkSwitch),
@@ -12714,7 +12749,7 @@ extension ReceiverViewController {
             if !current.isEmpty { sections.append(SettingsSection(current)) }
             let footer: String
             if hotspot {
-                footer = CWL("请填写系统个人热点的名称和密码。新建后，点已保存的网络即可选用。")
+                footer = CWL("请填写 iPhone 所连外部 Wi-Fi 的名称和密码。新建后，点已保存的网络即可选用。")
             } else {
                 footer = editingLockedFooter ?? (editable
                     ? CWL("打开系统设置只会进入本 App 的设置页；WLAN 请在系统「设置」→「无线局域网」中手动连接。iOS 不向 App 提供系统 Wi-Fi 密码。顶部为独立新建表单，必须点“新建”；轻点已保存的网络即可选用。")
@@ -12774,7 +12809,7 @@ extension ReceiverViewController {
         }
         return SettingsSection(
             CWL("当前 Wi-Fi"),
-            footer: CWL("全局设置，适用于所有车型。开启后在进入 Wi-Fi 预设、回到前台或启动投屏前，按当前 Wi-Fi 名称匹配已保存的预设。需允许精确定位。未匹配时保留原选择，不覆盖已指定的仪表网络、手机热点或直连绑定。"),
+            footer: CWL("全局设置，适用于所有车型。开启后在进入 Wi-Fi 预设、回到前台或启动投屏前，按当前 Wi-Fi 名称匹配已保存的预设。需允许精确定位。未匹配时保留原选择，不覆盖已指定的仪表网络、外部 Wi-Fi 或直连绑定。"),
             [manualRow, autoRow])
     }
 
@@ -12794,9 +12829,14 @@ extension ReceiverViewController {
                 ? self.niuWifiPresetSections(selectedPreset: selectedPreset, onDelete: deletePreset)
                 : []
             if self.outputMode != .niu {
-                sections.append(SettingsSection(CWL("已保存"),
-                    footer: editable ? CWL("轻点选中，长按编辑，左滑可编辑或删除。") : nil,
-                    self.sharedWiFiRows(mode: nil, editable: editable)))
+                let ble = self.outputMode == .niuBLE
+                let hint = ble
+                    ? CWL("仅启动本机 CarPlay 时需要。请先在系统设置连接外部 Wi-Fi，再选择同名网络。仪表仍通过蓝牙接收画面。")
+                    : CWL("轻点选中，长按编辑，左滑可编辑或删除。")
+                let saved = self.sharedWiFiRows(mode: nil, editable: editable)
+                sections.append(SettingsSection(ble ? CWL("外部 Wi-Fi（手机连外部热点）") : CWL("已保存"),
+                    footer: editable ? hint : nil,
+                    ble && saved.isEmpty ? [.note(CWL("暂无已保存网络，请在「Wi-Fi 管理」中添加。"))] : saved))
             }
             if editable && self.outputMode != .niu {
                 sections.append(SettingsSection([.page(CWL("Wi-Fi 管理"), icon: ("wifi", .systemBlue), detail: {
@@ -12906,7 +12946,7 @@ extension ReceiverViewController {
             apRows))
         var phoneRows: [SettingsRow] = [
             modeRow(.phoneHotspot, icon: "wifi.router") {
-                CWL("可使用本机热点，也可让 iPhone 和仪表连接同一个外部热点。")
+                CWL("先让 iPhone 连接另一部手机的热点或路由器，再选择同名网络。")
             }
         ]
         if niuExpandedPresetMode == .phoneHotspot {
@@ -12921,7 +12961,7 @@ extension ReceiverViewController {
             phoneRows.append(.note(CWL("开始投屏时通过已授权蓝牙自动配网。")))
         }
         let phoneSection = SettingsSection(
-            CWL("手机热点（仪表连手机）"),
+            CWL("外部 Wi-Fi（手机连外部热点）"),
             footer: editable ? nil : lockFooter,
             phoneRows)
         return sections + [phoneSection]
@@ -13019,6 +13059,7 @@ extension ReceiverViewController {
             guard let self, !self.running, !self.waitingForNetwork else { return }
             if mode == .rideDashboard { self.refreshBoundVehicle() }
             NiuIndependentSettings.setSourceMode(mode)
+            if self.outputMode == .niuBLE { self.refreshNetworkSummary() }
             if mode.isIndependent {
                 self.independentCoordinator.stop(reason: nil)
             }
@@ -13160,6 +13201,7 @@ extension ReceiverViewController {
             guard let self, !self.running else { return }
             if mode == .rideDashboard { self.refreshBoundVehicle() }
             NiuIndependentSettings.setSourceMode(mode)
+            if self.outputMode == .niuBLE { self.refreshNetworkSummary() }
             self.independentPanel.setMode(mode)
             self.updateIndependentPanelState()
         }
@@ -13255,7 +13297,7 @@ extension ReceiverViewController {
                 guard let address = localCarPlayAddress else {
                     let message = CWL("无法启动小牛独立投屏：") +
                         (niuPhoneHotspotStartupProblem()?.message
-                         ?? CWL("请确认仪表已加入手机热点，并检查当前仪表地址。"))
+                         ?? CWL("请确认仪表已加入外部 Wi-Fi，并检查当前仪表地址。"))
                     statusLabel.text = message
                     updateNiuStatus(message)
                     updateIndependentPanelState(status: message)
@@ -13922,11 +13964,11 @@ extension ReceiverViewController {
             let niuEffective = niuSettings.adapted(for: niuLink.mode)
             let niuSessionNote = niuLink.mode == .instrumentWiFi ? CWL("（仪表 Wi-Fi 固定使用倒计数）") : ""
             var sections = [
-                SettingsSection(outputMode.title, headerImage: "niu_nxt_hyper", footer: CWL("仪表 Wi-Fi 使用当前网络，IP 留空时使用 192.168.1.1。手机热点由仪表加入手机网络。切换方式不覆盖其他方式的地址。"), [
+                SettingsSection(outputMode.title, headerImage: "niu_nxt_hyper", footer: CWL("仪表 Wi-Fi 使用当前网络，IP 留空时使用 192.168.1.1。外部 Wi-Fi 需 iPhone 和仪表加入同一网络。切换方式不覆盖其他方式的地址。"), [
                     .page(CWL("Wi-Fi 预设"), icon: ("wifi.router", .systemGreen), detail: { [unowned self] in
                         let mode = self.selectedNiuLinkMode
                         if mode == .phoneHotspot {
-                            return self.currentNiuPhoneHotspotProfile()?.name ?? CWL("手机热点 · 未设置")
+                            return self.currentNiuPhoneHotspotProfile()?.name ?? CWL("外部 Wi-Fi · 未设置")
                         }
                         return "\(mode.title) · \(self.niuJoinSelectionDetail(for: mode))"
                     }) { [unowned self] in self.presetsPage() },

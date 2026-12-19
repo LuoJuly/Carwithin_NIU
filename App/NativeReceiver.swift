@@ -527,8 +527,7 @@ final class NativeReceiver {
         monitor.pathUpdateHandler = { [weak self, weak monitor] path in
             guard let self, let monitor, self.controlPathMonitor === monitor else { return }
             let name = configuration.controlInterface()
-            let v6 = name.flatMap { ReceiverConfiguration.linkLocalIPv6(on: $0) } != nil
-            let snapshot = "\(path.status) · Wi-Fi=\(path.usesInterfaceType(.wifi)) · cellular=\(path.usesInterfaceType(.cellular)) · interface=\(name ?? "-") · linkIPv6=\(v6)"
+            let snapshot = "\(path.status) · Wi-Fi=\(path.usesInterfaceType(.wifi)) · cellular=\(path.usesInterfaceType(.cellular)) · interface=\(name ?? "-")"
             guard previous != snapshot else { return }
             previous = snapshot
             self.log(CWL("本机控制网络变化 · {1}", [snapshot]))
@@ -541,16 +540,12 @@ final class NativeReceiver {
         let generation = self.generation
         let route = input.niuControlRoute
         var resolved = input
-        resolved.controlIPv6 = nil
         resolved.controlPublicKey = nil
         if route != .network {
             observeControlPath(input)
             if !route.loopback {
                 let name = input.controlInterface()
-                if route.linkLocalIPv6 {
-                    resolved.controlIPv6 = name.flatMap { ReceiverConfiguration.linkLocalIPv6(on: $0) }
-                }
-                if name == nil || (route.linkLocalIPv6 && resolved.controlIPv6 == nil) {
+                if name == nil {
                     log(CWL("跳过不可用的本机控制地址 · {1}", [route.label]))
                     guard let next = route.recovery else {
                         fail(CWL("个人热点接口已变化，请确认仪表仍连接本机热点后重试。"))
@@ -612,7 +607,7 @@ final class NativeReceiver {
         }
         do {
             let candidate = try route.makeControlListener(port: port,
-                bindAddress: route == .network ? nil : configuration.controlBindAddress)
+                bindAddress: route == .network ? nil : configuration.controlAddress)
             if let airPlayIdentity, !route.loopback {
                 let features = CarPlayInfo.features(audio: configuration.audioEnabled)
                 let txt: [String: String] = ["deviceid": configuration.deviceID,
@@ -646,7 +641,7 @@ final class NativeReceiver {
                             self.log(CWL("CarPlay 启动请求与 AirPlay 接收端公钥一致"))
                         }
                         do {
-                            let target = try MediaSocketAddress(configuration.controlBindAddress, port: actualPort)
+                            let target = try MediaSocketAddress(configuration.controlAddress, port: actualPort)
                             let probe = try target.localProbe()
                             probeSocket = probe.socket
                             probePort = probe.port
@@ -698,11 +693,6 @@ final class NativeReceiver {
                 if case .ipv4(let ip)? = peer, case .ipv4(let expected) = NWEndpoint.Host(configuration.address) {
                     localInterface = ip.rawValue == expected.rawValue
                 }
-                if route.linkLocalIPv6 {
-                    guard case .ipv6(let ip)? = peer, case .ipv6(let expected) = NWEndpoint.Host(configuration.controlAddress),
-                          ip.rawValue == expected.rawValue else { connection.cancel(); return }
-                    localInterface = true
-                }
                 if let probePort, case .hostPort(_, let port) = connection.endpoint, port.rawValue == probePort,
                    (route.loopback ? loopback != nil : localInterface) {
                     connection.cancel()
@@ -730,8 +720,7 @@ final class NativeReceiver {
                 let id = UUID(); self.connections[id] = connection
                 let state = SessionState(credentials: self.airPlayIdentity)
                 self.sessions[id] = state
-                if route.linkLocalIPv6 { state.peerAddress = configuration.controlBindAddress }
-                else if let peer { state.peerAddress = loopback ?? "\(peer)" }
+                if let peer { state.peerAddress = loopback ?? "\(peer)" }
                 connection.stateUpdateHandler = { [weak self, weak connection] update in
                     guard let self, let connection, self.generation == generation,
                           self.connections[id] === connection, self.sessions[id] === state else { return }

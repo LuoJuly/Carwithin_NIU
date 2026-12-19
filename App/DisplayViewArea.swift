@@ -2856,7 +2856,7 @@ enum NiuWifiLinkMode: Int, CaseIterable, Sendable {
     var title: String {
         switch self {
         case .instrumentWiFi: return CWL("仪表 Wi-Fi")
-        case .phoneHotspot: return CWL("手机热点")
+        case .phoneHotspot: return CWL("外部 Wi-Fi")
         case .joinedNetwork: return CWL("已配置网络")
         case .wifiDirectP2P: return CWL("Wi-Fi 直连（P2P）")
         }
@@ -2866,7 +2866,7 @@ enum NiuWifiLinkMode: Int, CaseIterable, Sendable {
     var shortTitle: String {
         switch self {
         case .instrumentWiFi: return CWL("仪表 Wi-Fi")
-        case .phoneHotspot: return CWL("手机热点")
+        case .phoneHotspot: return CWL("外部 Wi-Fi")
         case .joinedNetwork: return CWL("已配置网络")
         case .wifiDirectP2P: return CWL("直连 P2P")
         }
@@ -2892,7 +2892,7 @@ enum NiuWifiLinkMode: Int, CaseIterable, Sendable {
         case .instrumentWiFi:
             return CWL("请先在系统设置连接仪表 Wi-Fi。可扫码或手填保存预设，IP 留空时使用 192.168.1.1。")
         case .phoneHotspot:
-            return CWL("请手动开启 iPhone 个人热点让仪表加入，或让两台设备连接同一个外部热点。iOS 不能自动开启个人热点。手填仪表 IP 优先。")
+            return CWL("请让 iPhone 和仪表连接同一个外部 Wi-Fi。手填仪表 IP 优先。")
         case .joinedNetwork:
             return CWL("已配置网络：先让手机和仪表加入同一 Wi-Fi；可在「车辆 Wi-Fi 配网」使用手机预设请求加入。")
         case .wifiDirectP2P:
@@ -2942,27 +2942,24 @@ enum NiuPhonePollInterruption: Equatable, Sendable {
 /// Only controls the same-device CarPlay listener. The instrument keeps its own transport.
 enum NiuCarPlayControlRoute: Equatable {
     case network
-    case hotspotLoopback, hotspotBridge, hotspotIPv6, hotspotConfigured
-    case bluetoothNetwork, bluetoothLoopback, bluetoothIPv6, bluetoothRetry
+    case hotspotLoopback, hotspotBridge, hotspotConfigured
+    case bluetoothNetwork, bluetoothLoopback, bluetoothRetry
 
     static let localAddress = "127.0.0.1"
     var loopback: Bool { self == .hotspotLoopback || self == .bluetoothLoopback || self == .bluetoothRetry }
-    var linkLocalIPv6: Bool { self == .hotspotIPv6 || self == .bluetoothIPv6 }
-    var usesDynamicPort: Bool { loopback || self == .hotspotBridge || linkLocalIPv6 }
-    var isBluetooth: Bool { self == .bluetoothNetwork || self == .bluetoothLoopback || self == .bluetoothRetry || self == .bluetoothIPv6 }
+    var usesDynamicPort: Bool { loopback || self == .hotspotBridge }
+    var isBluetooth: Bool { self == .bluetoothNetwork || self == .bluetoothLoopback || self == .bluetoothRetry }
     func sendsWiFi(localBLE: Bool) -> Bool {
-        !localBLE && (self == .network || self == .hotspotConfigured || self == .hotspotIPv6 || self == .bluetoothNetwork)
+        !localBLE && (self == .network || self == .hotspotConfigured || self == .bluetoothNetwork)
     }
     var label: String {
         switch self {
         case .network: return CWL("网络地址")
         case .hotspotLoopback: return CWL("个人热点 · 本机回环")
         case .hotspotBridge: return CWL("个人热点 · 桥接地址")
-        case .hotspotIPv6: return CWL("个人热点 · IPv6 试连")
         case .hotspotConfigured: return CWL("个人热点 · 桥接地址与热点配置")
         case .bluetoothNetwork: return CWL("蓝牙 · 本机网络地址")
         case .bluetoothLoopback: return CWL("蓝牙 · 本机回环")
-        case .bluetoothIPv6: return CWL("蓝牙 · IPv6 试连")
         case .bluetoothRetry: return CWL("蓝牙 · 更换回环端口")
         }
     }
@@ -3002,12 +2999,10 @@ enum NiuCarPlayControlRoute: Equatable {
     var recovery: Self? {
         switch self {
         case .hotspotLoopback: return .hotspotBridge
-        case .hotspotBridge: return .hotspotIPv6
-        case .hotspotIPv6: return .hotspotConfigured
+        case .hotspotBridge: return .hotspotConfigured
         case .bluetoothNetwork: return .bluetoothLoopback
         // A newly available Wi-Fi/bridge IP is handled by watchStartupAddress.
-        case .bluetoothLoopback: return .bluetoothIPv6
-        case .bluetoothIPv6: return .bluetoothRetry
+        case .bluetoothLoopback: return .bluetoothRetry
         case .network, .hotspotConfigured, .bluetoothRetry: return nil
         }
     }
@@ -3045,9 +3040,9 @@ enum NiuPhoneHotspotCompatibility {
         }
     }
 
-    static let setupInstruction = CWL("停车后，可开启 iPhone「个人热点」，也可先让 iPhone 连接安卓手机等设备的热点。核对车辆后，填写该热点的名称和 WPA2 密码，让仪表加入同一网络。不要填写 NIU 仪表自身的热点。")
+    static let setupInstruction = CWL("停车后，让 iPhone 连接外部 Wi-Fi，例如另一部手机的热点或路由器。核对车辆后，填写该热点的名称和 WPA2 密码，让仪表加入同一网络。不要填写 NIU 仪表自身的热点。")
     static let pollNotice = CWL("热点资料只发送一次。前 18 秒每秒读取仪表状态。检测到个人热点后，若未收到确认，再只读核实最多 18 秒。收到确认后可同时在热点内查找仪表，最长 90 秒。")
-    static let guidance = CWL("开启 iPhone 个人热点，或连接其他手机的热点。在「Wi-Fi 预设」核对该热点的名称和密码，启动投屏时自动为仪表配网。")
+    static let guidance = CWL("让 iPhone 连接另一部手机的热点或路由器。在「Wi-Fi 预设」核对该热点的名称和密码，启动投屏时自动为仪表配网。")
 
     /// Active phone-hotspot attempts for every NIU preset, even when the preset
     /// has no bound model identity. Other Wi-Fi modes and BLE images are untouched.
@@ -3074,7 +3069,7 @@ enum NiuHomeWiFiPresetSummary {
         let ssid = scopedSSID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         switch mode {
         case .phoneHotspot:
-            return ssid.isEmpty ? CWL("手机热点 · 未设置") : ssid
+            return ssid.isEmpty ? CWL("外部 Wi-Fi · 未设置") : ssid
         case .instrumentWiFi:
             if !ssid.isEmpty { return ssid }
             let preset = selectedPresetSSID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -3086,8 +3081,8 @@ enum NiuHomeWiFiPresetSummary {
         }
     }
 
-    static func shortcut(selection: String) -> String {
-        CWL("Wi-Fi 预设：") + selection + "  ›"
+    static func shortcut(selection: String, bluetoothCarPlay: Bool = false) -> String {
+        (bluetoothCarPlay ? CWL("外部 Wi-Fi：") : CWL("Wi-Fi 预设：")) + selection + "  ›"
     }
 
     static func genericSelection(savedSSID: String?) -> String {
@@ -3354,7 +3349,7 @@ enum NiuLocalAddressSelection: Equatable, Sendable {
         case .missingLocalAddress(let mode):
             switch mode {
             case .phoneHotspot:
-                return CWL("请让仪表加入 iPhone 个人热点，或让 iPhone 和仪表连接同一个外部热点，再重试。")
+                return CWL("请让 iPhone 和仪表连接同一个外部 Wi-Fi，再重试。")
             case .instrumentWiFi:
                 return CWL("仪表 Wi-Fi：未获得 Wi-Fi 的 IPv4。请先加入仪表热点或同一局域网。")
             case .joinedNetwork:
@@ -3547,19 +3542,19 @@ enum NiuHotspotStartupProblem: Equatable, Sendable {
     var message: String {
         switch self {
         case .bluetoothDisconnected:
-            return CWL("未连接仪表蓝牙，请先打开「小牛蓝牙连接」连接仪表并完成授权，再启动手机热点投屏。")
+            return CWL("未连接仪表蓝牙，请先打开「小牛蓝牙连接」连接仪表并完成授权，再启动外部 Wi-Fi 投屏。")
         case .bluetoothAuthorizationUnavailable:
             return CWL("已连接仪表蓝牙，但授权不可用；请在「小牛蓝牙连接」重新完成授权后再试。")
         case .missingAuthorizedBluetooth:
-            return CWL("未检测到已授权的仪表蓝牙连接。手机热点需要蓝牙 v21，请打开「小牛蓝牙连接」连接并授权仪表。")
+            return CWL("未检测到已授权的仪表蓝牙连接。外部 Wi-Fi 配网需要蓝牙 v21，请打开「小牛蓝牙连接」连接并授权仪表。")
         case .missingVehicleAddressOrPairing:
-            return CWL("仪表蓝牙已授权，但尚未取得车辆仪表 IP 或配网信息。请在「Wi-Fi 预设」核对手机热点后重新启动投屏。")
+            return CWL("仪表蓝牙已授权，但尚未取得车辆仪表 IP 或配网信息。请在「Wi-Fi 预设」核对外部 Wi-Fi 后重新启动投屏。")
         case .vehicleNetworkFailed:
-            return CWL("车辆加入手机热点失败。请确认所用热点已开启，并核对「Wi-Fi 预设」中的热点名称和密码。")
+            return CWL("车辆加入外部 Wi-Fi 失败。请确认所用热点已开启，并核对「Wi-Fi 预设」中的热点名称和密码。")
         case .tcpNotReady:
-            return CWL("车辆已加入手机热点，但仪表 TCP 11119 尚未就绪；请稍候重试或检查仪表投屏服务。")
+            return CWL("车辆已加入外部 Wi-Fi，但仪表 TCP 11119 尚未就绪；请稍候重试或检查仪表投屏服务。")
         case .noHotspotNetwork:
-            return CWL("请让仪表加入 iPhone 个人热点，或让 iPhone 和仪表连接同一个外部热点，再重试。")
+            return CWL("请让 iPhone 和仪表连接同一个外部 Wi-Fi，再重试。")
         }
     }
 }

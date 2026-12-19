@@ -16,8 +16,8 @@ struct NiuDisplaySmoke {
     static func carPlayRouteRecovery() {
         precondition(NiuCarPlayControlRoute.network.requestedPort(7000) == 7000)
         precondition(!NiuCarPlayControlRoute.network.canRetrySetup(attempt: 1, wasReady: false))
-        for route in [NiuCarPlayControlRoute.hotspotLoopback, .hotspotBridge, .hotspotIPv6,
-                      .bluetoothLoopback, .bluetoothIPv6, .bluetoothRetry] {
+        for route in [NiuCarPlayControlRoute.hotspotLoopback, .hotspotBridge,
+                      .bluetoothLoopback, .bluetoothRetry] {
             precondition(route.requestedPort(7000) == nil)
             precondition(route.canRetrySetup(attempt: 1, wasReady: false))
             precondition(!route.canRetrySetup(attempt: 2, wasReady: false))
@@ -27,8 +27,8 @@ struct NiuDisplaySmoke {
             #endif
         }
         let paths: [[NiuCarPlayControlRoute]] = [
-            [.hotspotLoopback, .hotspotBridge, .hotspotIPv6, .hotspotConfigured],
-            [.bluetoothNetwork, .bluetoothLoopback, .bluetoothIPv6, .bluetoothRetry],
+            [.hotspotLoopback, .hotspotBridge, .hotspotConfigured],
+            [.bluetoothNetwork, .bluetoothLoopback, .bluetoothRetry],
             [.network]
         ]
         for path in paths {
@@ -44,10 +44,10 @@ struct NiuDisplaySmoke {
                     precondition(route.canResume(on: other) == path.dropFirst(index + 1).contains(other))
                 }
                 let configured = route == .network || route == .hotspotConfigured || route == .bluetoothNetwork
-                precondition(route.sendsWiFi(localBLE: false) == (configured || route == .hotspotIPv6))
+                precondition(route.sendsWiFi(localBLE: false) == configured)
                 precondition(!route.sendsWiFi(localBLE: true))
                 precondition((route.requestedPort(7000) == 7000) == configured)
-                precondition(route.loopback == (!configured && route != .hotspotBridge && !route.linkLocalIPv6))
+                precondition(route.loopback == (!configured && route != .hotspotBridge))
             }
         }
         #if canImport(Network)
@@ -65,7 +65,7 @@ struct NiuDisplaySmoke {
         let queue = DispatchQueue(label: "CarWithin.test.localControl")
         let ready = DispatchSemaphore(value: 0)
         let accepted = DispatchSemaphore(value: 0)
-        let target = route.linkLocalIPv6 ? "::1" : "127.0.0.1"
+        let target = "127.0.0.1"
         let listener = try! route.makeControlListener(port: route.requestedPort(7000), bindAddress: target)
         listener.newConnectionHandler = { peer in
             defer { peer.cancel() }
@@ -366,7 +366,7 @@ struct NiuDisplaySmoke {
                          NiuWifiLinkMode.instrumentWiFi.guidance,
                          "legacy instrument Wi-Fi guidance must stay restored")
         }
-        precondition(NiuPhoneHotspotCompatibility.setupInstruction.contains("个人热点") &&
+        precondition(NiuPhoneHotspotCompatibility.setupInstruction.contains("外部 Wi-Fi") &&
                      NiuPhoneHotspotCompatibility.setupInstruction.contains("不要") &&
                      NiuPhoneHotspotCompatibility.setupInstruction.contains("NIU") &&
                      NiuPhoneHotspotCompatibility.pollNotice.contains("18 秒"))
@@ -5271,18 +5271,18 @@ struct NiuDisplaySmoke {
         precondition(messages[1].contains("已连接仪表蓝牙") && messages[1].contains("授权不可用"))
         precondition(messages[2].contains("未检测到已授权的仪表蓝牙连接"))
         precondition(messages[3].contains("车辆仪表 IP") && messages[3].contains("Wi-Fi 预设"))
-        precondition(messages[4].contains("车辆加入手机热点失败"))
+        precondition(messages[4].contains("车辆加入外部 Wi-Fi 失败"))
         precondition(messages[5].contains("TCP 11119"))
-        precondition(messages[6].contains("外部热点") && messages[6].contains("个人热点"))
+        precondition(messages[6].contains("外部 Wi-Fi") && messages[6].contains("iPhone 和仪表"))
         precondition(messages.allSatisfy { !$0.contains("test-only") })
 
         // Home shortcut text uses actual SSID/name with no mode prefix and never "CarPlay".
         precondition(NiuHomeWiFiPresetSummary.selection(mode: .phoneHotspot, scopedSSID: "MyPhone")
                      == "MyPhone")
         precondition(NiuHomeWiFiPresetSummary.selection(mode: .phoneHotspot, scopedSSID: nil)
-                     == "手机热点 · 未设置")
+                     == "外部 Wi-Fi · 未设置")
         precondition(NiuHomeWiFiPresetSummary.selection(mode: .phoneHotspot, scopedSSID: "  ")
-                     == "手机热点 · 未设置")
+                     == "外部 Wi-Fi · 未设置")
         precondition(NiuHomeWiFiPresetSummary.selection(mode: .instrumentWiFi, scopedSSID: "NIU Link+ 123456")
                      == "NIU Link+ 123456")
         precondition(NiuHomeWiFiPresetSummary.selection(mode: .instrumentWiFi, scopedSSID: "NIU Link+ 123456",
@@ -5303,7 +5303,7 @@ struct NiuDisplaySmoke {
                      == CWL("仪表 Wi-Fi · 未选择"))
         precondition(NiuHomeWiFiPresetSummary.selection(mode: .phoneHotspot, scopedSSID: nil,
                                                         selectedPresetSSID: "HomeAP")
-                     == "手机热点 · 未设置")
+                     == "外部 Wi-Fi · 未设置")
         precondition(NiuHomeWiFiPresetSummary.selection(mode: .joinedNetwork, scopedSSID: "",
                                                         selectedPresetSSID: "HomeAP")
                      == NiuWifiLinkMode.joinedNetwork.title)
@@ -5322,6 +5322,9 @@ struct NiuDisplaySmoke {
             selection: NiuHomeWiFiPresetSummary.selection(mode: .phoneHotspot, scopedSSID: "MyPhone"))
         precondition(shortcut == "Wi-Fi 预设：MyPhone  ›")
         precondition(!shortcut.contains("CarPlay"))
+        precondition(NiuWifiLinkMode.phoneHotspot.title == "外部 Wi-Fi")
+        precondition(NiuWifiLinkMode.phoneHotspot.shortTitle == "外部 Wi-Fi")
+        precondition(NiuHomeWiFiPresetSummary.shortcut(selection: "HomeAP", bluetoothCarPlay: true) == "外部 Wi-Fi：HomeAP  ›")
         precondition(NiuHomeWiFiPresetSummary.genericSelection(savedSSID: "HomeAP") == "HomeAP")
         precondition(NiuHomeWiFiPresetSummary.genericSelection(savedSSID: nil) == CWL("未选择"))
         let phoneProfile = NiuPhoneHotspotProfile(name: " MyPhone ", password: "12345678")
@@ -6879,7 +6882,7 @@ struct NiuDisplaySmoke {
         setup.begin(.firstFrame, at: 1.7)
         setup.noteFirstFrameWritten(at: 1.9)
         let line = setup.summary(at: 2.0)
-        precondition(line.contains("Wi-Fi诊断（手机热点）"))
+        precondition(line.contains("Wi-Fi诊断（外部 Wi-Fi）"))
         precondition(line.contains("蓝牙准备 完成 100ms"))
         precondition(line.contains("授权 完成 100ms"))
         precondition(line.contains("配置提交 完成 100ms"))
