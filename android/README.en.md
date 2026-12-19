@@ -1,6 +1,6 @@
 # CarWithin for Android
 
-**English** · [简体中文](README.md) · [CarWithin project home](../README.en.md)
+**English** · [简体中文](README.md) · [CarWithin project home](../README.en.md) · [Android screenshots](../README.en.md#android-screenshots)
 
 CarWithin receives the system CarLife interface on the same Android phone and provides local preview, touch input, and Wi-Fi Direct projection to compatible dashboards.
 

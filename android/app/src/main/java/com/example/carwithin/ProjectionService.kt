@@ -1818,7 +1818,7 @@ class ProjectionService : Service() {
         selectModel(model)
         if (state.value.model != model || activeNiuCustomPresetId != null) return false
         markExplicitWifiPreset()
-        if (model != InstrumentModel.NIU_NXT_HYPER && !niuDashboardHotspotCompatModel(model)) return true
+        if (!model.resetsToDashboardWifiOnSelection) return true
         val builtIn = niuBuiltinSettings(model)
         if (builtIn.connectionMode == NiuConnectionMode.DASHBOARD_WIFI) return true
         return applyNiuSettings(model, builtIn.copy(connectionMode = NiuConnectionMode.DASHBOARD_WIFI),

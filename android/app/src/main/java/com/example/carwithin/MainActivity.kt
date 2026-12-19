@@ -146,8 +146,8 @@ import kotlinx.coroutines.launch
 private val instrumentBrands = listOf(
     "小牛" to listOf(
         InstrumentModel.NIU_NXT_HYPER, InstrumentModel.NIU_NX_HYPER, InstrumentModel.NIU_OS_FIVE,
-        InstrumentModel.NIU_NX_PRO_2025, InstrumentModel.NIU_FX_PRO_2025,
-        InstrumentModel.NIU_NXT_MASTER_2025, InstrumentModel.NIU_FXT_ULTRA_2025, InstrumentModel.NIU_U3_2026, InstrumentModel.NIU_BLE,
+        InstrumentModel.NIU_U3_2026, InstrumentModel.NIU_NX_PRO_2025, InstrumentModel.NIU_FX_PRO_2025,
+        InstrumentModel.NIU_NXT_MASTER_2025, InstrumentModel.NIU_FXT_ULTRA_2025, InstrumentModel.NIU_BLE,
     ),
     "九号" to listOf(InstrumentModel.NINEBOT_JPEG, InstrumentModel.NINEBOT_FIVE, InstrumentModel.NINEBOT_SEVEN),
     "台铃" to listOf(InstrumentModel.TAILING),
@@ -2389,14 +2389,17 @@ class MainActivity : ComponentActivity() {
                 if (index > 0) Rule()
                 val niu = service.niuBuiltinSettings(model)
                 val rate = if (niu.autoBitrate) "自动" else "${niu.fixedMbps} Mbps"
+                val selected = !state.needsNiuModelSelection && state.model == model && state.niuActiveCustomPresetId == null
+                val selectionMode = if (model.resetsToDashboardWifiOnSelection) NiuConnectionMode.DASHBOARD_WIFI else niu.connectionMode
+                val mode = if (selected) niu.connectionMode else selectionMode
                 NiuPresetRow(
                     icon = niuPresetIcon(model),
                     label = niuPresetLabel(model),
-                    subtitle = "Wi-Fi · ${niu.width}×${niu.height} · ${niu.fpsLabel} · $rate",
-                    selected = !state.needsNiuModelSelection && state.model == model && state.niuActiveCustomPresetId == null,
+                    subtitle = "${mode.presetLabel} · ${niu.width}×${niu.height} · ${niu.fpsLabel} · $rate",
+                    selected = selected,
                     enabled = enabled && service.canEditNiuPresets(),
                     onClick = {
-                        confirmModel(niuPresetLabel(model), "Wi-Fi · ${niu.width}×${niu.height}") {
+                        confirmModel(niuPresetLabel(model), "${selectionMode.presetLabel} · ${niu.width}×${niu.height}") {
                             if (state.model.usesNiu && !state.needsNiuModelSelection && state.model != model)
                                 saveNiuWifiModel(service, state.model)
                             if (service.selectNiuBuiltin(model)) {

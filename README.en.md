@@ -8,6 +8,75 @@ CarWithin runs CarPlay on an iPhone and receives local CarLife on Android. Use n
 
 ![CarWithin connections between the phone, browsers, wireless CarLife and compatible dashboards](docs/images/carwithin-connections-en.png)
 
+## Android screenshots
+
+Captured in CarWithin 1.1.6 on an Android 14 emulator using the Chinese interface. Tap an image to see the original. No vehicle was connected.
+
+| First launch | Vehicle presets | Ride dashboard |
+|:---:|:---:|:---:|
+| [<img src="docs/images/android/welcome.png" alt="First launch" width="230">](docs/images/android/welcome.png) | [<img src="docs/images/android/models.png" alt="Vehicle presets" width="230">](docs/images/android/models.png) | [<img src="docs/images/android/ride-direct.png" alt="Ride dashboard" width="230">](docs/images/android/ride-direct.png) |
+
+<details>
+<summary>Getting started</summary>
+
+| Setup guide | Settings | NIU account |
+|:---:|:---:|:---:|
+| [<img src="docs/images/android/guide.png" alt="Setup guide" width="230">](docs/images/android/guide.png) | [<img src="docs/images/android/settings.png" alt="Settings" width="230">](docs/images/android/settings.png) | [<img src="docs/images/android/account.png" alt="NIU account" width="230">](docs/images/android/account.png) |
+
+| Output selection | Confirm vehicle | Bluetooth presets |
+|:---:|:---:|:---:|
+| [<img src="docs/images/android/outputs.png" alt="Output selection" width="230">](docs/images/android/outputs.png) | [<img src="docs/images/android/confirm.png" alt="Confirm vehicle" width="230">](docs/images/android/confirm.png) | [<img src="docs/images/android/models-ble.png" alt="Bluetooth presets" width="230">](docs/images/android/models-ble.png) |
+
+</details>
+
+<details>
+<summary>Wi-Fi and hotspots</summary>
+
+| Dashboard Wi-Fi | Temporary hotspot | Wi-Fi Direct |
+|:---:|:---:|:---:|
+| [<img src="docs/images/android/instrument.png" alt="Dashboard Wi-Fi" width="230">](docs/images/android/instrument.png) | [<img src="docs/images/android/hotspot.png" alt="Temporary hotspot" width="230">](docs/images/android/hotspot.png) | [<img src="docs/images/android/direct.png" alt="Wi-Fi Direct" width="230">](docs/images/android/direct.png) |
+
+| Wi-Fi manager | System hotspot | Wi-Fi output |
+|:---:|:---:|:---:|
+| [<img src="docs/images/android/wifi.png" alt="Wi-Fi manager" width="230">](docs/images/android/wifi.png) | [<img src="docs/images/android/hotspot-system.png" alt="System hotspot" width="230">](docs/images/android/hotspot-system.png) | [<img src="docs/images/android/wifi-output.png" alt="Wi-Fi output" width="230">](docs/images/android/wifi-output.png) |
+
+</details>
+
+<details>
+<summary>Bluetooth and battery</summary>
+
+| Bluetooth presets | Bluetooth output | JPEG settings |
+|:---:|:---:|:---:|
+| [<img src="docs/images/android/bluetooth.png" alt="Bluetooth presets" width="230">](docs/images/android/bluetooth.png) | [<img src="docs/images/android/ble-home.png" alt="Bluetooth output" width="230">](docs/images/android/ble-home.png) | [<img src="docs/images/android/ble-output.png" alt="JPEG settings" width="230">](docs/images/android/ble-output.png) |
+
+| Bluetooth diagnostics | Bluetooth options | Battery and BMS |
+|:---:|:---:|:---:|
+| [<img src="docs/images/android/ble-debug.png" alt="Bluetooth diagnostics" width="230">](docs/images/android/ble-debug.png) | [<img src="docs/images/android/ble-params.png" alt="Bluetooth options" width="230">](docs/images/android/ble-params.png) | [<img src="docs/images/android/battery.png" alt="Battery and BMS" width="230">](docs/images/android/battery.png) |
+
+</details>
+
+<details>
+<summary>Map and video projection</summary>
+
+| Projection sources | Waiting for location | Map and route options |
+|:---:|:---:|:---:|
+| [<img src="docs/images/android/sources.png" alt="Projection sources" width="230">](docs/images/android/sources.png) | [<img src="docs/images/android/map-local.png" alt="Waiting for location" width="230">](docs/images/android/map-local.png) | [<img src="docs/images/android/map-options.png" alt="Map and route options" width="230">](docs/images/android/map-options.png) |
+
+| Full screen | Smart video | Background settings |
+|:---:|:---:|:---:|
+| [<img src="docs/images/android/mirror.png" alt="Full screen" width="230">](docs/images/android/mirror.png) | [<img src="docs/images/android/smart.png" alt="Smart video" width="230">](docs/images/android/smart.png) | [<img src="docs/images/android/settings-more.png" alt="Background settings" width="230">](docs/images/android/settings-more.png) |
+
+</details>
+
+<details>
+<summary>Diagnostics and version</summary>
+
+| Diagnostics | Logs | About |
+|:---:|:---:|:---:|
+| [<img src="docs/images/android/diagnostics.png" alt="Diagnostics" width="230">](docs/images/android/diagnostics.png) | [<img src="docs/images/android/logs.png" alt="Logs" width="230">](docs/images/android/logs.png) | [<img src="docs/images/android/about.png" alt="About" width="230">](docs/images/android/about.png) |
+
+</details>
+
 ## Supported devices
 
 Local CarPlay requires an iPhone running iOS 16 or later. On Android, use a phone running Android 8.0 or later with a compatible local CarLife service.
@@ -21,11 +90,11 @@ Choose NIU Wi-Fi under Current Output, then open Settings → 车型预设 and s
 | 小牛 NXT Hyper 2024 5 寸 | Dashboard Wi-Fi | 800×260 | 60 FPS · 6 Mbps | iOS verified |
 | 小牛 NX Hyper 2024 5 寸 | Dashboard Wi-Fi | 800×480 | 60 FPS · 6 Mbps | iOS verified |
 | 小牛 NX 风速 Pro 2026 5 寸 | Android – Wi-Fi Direct<br>iOS – Dashboard Wi-Fi | 800×480 | 60 FPS · 6 Mbps | iOS and Android verified |
+| 小牛 U3 Pro 2026 4.3 寸 | Dashboard Wi-Fi | 480×192 | 60 FPS · 6 Mbps | iOS verified |
 | 小牛 NX Pro 2025 5 寸 | Phone hotspot | 800×336 | 60 FPS · 6 Mbps | Android verified |
 | 小牛 FX Pro 2025 5 寸 | Phone hotspot | 800×336 | 60 FPS · 6 Mbps | Pending |
 | 小牛 NXT Ultra 2025 5 寸 | Phone hotspot | 800×336 | 60 FPS · 6 Mbps | Android verified |
 | 小牛 FXT Ultra 2025 5 寸 | Phone hotspot | 800×336 | 60 FPS · 6 Mbps | Pending |
-| 小牛 U3 Pro 2026 4.3 寸 | Dashboard Wi-Fi | 480×192 | 60 FPS · 6 Mbps | iOS verified |
 
 > NXT Hyper, NX Hyper and U3 Pro use dashboard Wi-Fi. NX Wind Pro 2026 uses dashboard Wi-Fi on iOS and native Wi-Fi Direct on Android.
 
@@ -42,7 +111,7 @@ Bluetooth image projection requests the dashboard aspect ratio from CarLife or C
 | Dashboard profile | Image size | Minimum interval | Image size limit | First / subsequent JPEG quality | Verification status |
 | --- | --- | --- | --- | --- | --- |
 | 小牛 NX 风速 2026 4.3 寸 | 345×255 | 300 ms | 9216 bytes | 40% / 30% | Verified on Android |
-| 小牛 MT Sport 2026 4.3 寸 | 345×255 | 300 ms | 9216 bytes | 50% / 70% | Verified on iOS and Android |
+| 小牛 MT Sport 2026 4.3 寸 | 345×255 | 300 ms | 9216 bytes | 50% / 70% | Verified on Android |
 | 小牛 NXT Play 2024 5 寸 | 345×255 | 300 ms | 3500 bytes | 50% / 30% | Pending verification |
 
 While parked, select the Bluetooth preset and start projection. All Bluetooth profiles start streaming automatically once vehicle authorization succeeds, the image channel is bound and a frame is available. Stopping the stream keeps it stopped for that session. The single-image test in 蓝牙输出设置 still sends only one image.

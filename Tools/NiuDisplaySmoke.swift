@@ -16,7 +16,8 @@ struct NiuDisplaySmoke {
     static func carPlayRouteRecovery() {
         precondition(NiuCarPlayControlRoute.network.requestedPort(7000) == 7000)
         precondition(!NiuCarPlayControlRoute.network.canRetrySetup(attempt: 1, wasReady: false))
-        for route in [NiuCarPlayControlRoute.hotspotLoopback, .hotspotBridge, .bluetoothLoopback, .bluetoothRetry] {
+        for route in [NiuCarPlayControlRoute.hotspotLoopback, .hotspotBridge, .hotspotIPv6,
+                      .bluetoothLoopback, .bluetoothIPv6, .bluetoothRetry] {
             precondition(route.requestedPort(7000) == nil)
             precondition(route.canRetrySetup(attempt: 1, wasReady: false))
             precondition(!route.canRetrySetup(attempt: 2, wasReady: false))
@@ -26,8 +27,8 @@ struct NiuDisplaySmoke {
             #endif
         }
         let paths: [[NiuCarPlayControlRoute]] = [
-            [.hotspotLoopback, .hotspotBridge, .hotspotConfigured],
-            [.bluetoothNetwork, .bluetoothLoopback, .bluetoothRetry],
+            [.hotspotLoopback, .hotspotBridge, .hotspotIPv6, .hotspotConfigured],
+            [.bluetoothNetwork, .bluetoothLoopback, .bluetoothIPv6, .bluetoothRetry],
             [.network]
         ]
         for path in paths {
@@ -43,10 +44,10 @@ struct NiuDisplaySmoke {
                     precondition(route.canResume(on: other) == path.dropFirst(index + 1).contains(other))
                 }
                 let configured = route == .network || route == .hotspotConfigured || route == .bluetoothNetwork
-                precondition(route.sendsWiFi(localBLE: false) == configured)
+                precondition(route.sendsWiFi(localBLE: false) == (configured || route == .hotspotIPv6))
                 precondition(!route.sendsWiFi(localBLE: true))
                 precondition((route.requestedPort(7000) == 7000) == configured)
-                precondition(route.loopback == (!configured && route != .hotspotBridge))
+                precondition(route.loopback == (!configured && route != .hotspotBridge && !route.linkLocalIPv6))
             }
         }
         #if canImport(Network)
@@ -64,7 +65,8 @@ struct NiuDisplaySmoke {
         let queue = DispatchQueue(label: "CarWithin.test.localControl")
         let ready = DispatchSemaphore(value: 0)
         let accepted = DispatchSemaphore(value: 0)
-        let listener = try! route.makeControlListener(port: route.requestedPort(7000))
+        let target = route.linkLocalIPv6 ? "::1" : "127.0.0.1"
+        let listener = try! route.makeControlListener(port: route.requestedPort(7000), bindAddress: target)
         listener.newConnectionHandler = { peer in
             defer { peer.cancel() }
             if case .hostPort(let host, _) = peer.endpoint,
@@ -75,7 +77,7 @@ struct NiuDisplaySmoke {
         defer { listener.cancel() }
         precondition(ready.wait(timeout: .now() + 5) == .success)
         guard let port = listener.port, port.rawValue != 0 else { preconditionFailure("no loopback port") }
-        let client = NWConnection(host: "127.0.0.1", port: port, using: .tcp)
+        let client = NWConnection(host: NWEndpoint.Host(target), port: port, using: .tcp)
         client.start(queue: queue)
         defer { client.cancel() }
         precondition(accepted.wait(timeout: .now() + 5) == .success)
@@ -494,7 +496,6 @@ struct NiuDisplaySmoke {
 
         // 小牛 iOS 车型预设：800×260 是全新安装默认值但不是 Android 官方尺寸；
         // 800×336 仍保留为旧备选，已保存的尺寸/预设不能被新默认值覆盖。
-        precondition(NiuPreset.niuModelCases == [.nxtHyper260, .nxHyper2026, .niuOS800x480, .nxPro2025, .fxPro2025, .nxtMaster2025, .fxtUltra2025, .u3All2026])
         precondition(NiuPreset.niuModelCases.count == 8)
         precondition(!NiuPreset.nxtHyper260.isAndroidOfficial)
         precondition(NiuPreset.nxtHyper260.resolution == .w260)
@@ -602,11 +603,13 @@ struct NiuDisplaySmoke {
         precondition(NiuSPSLevel.legacyInitialLevel(width: 0, height: 0, frameRate: 60) == .auto)
     }
 
-    /// 六个车型预设；与四个官方尺寸分开。
+    /// 车型列表顺序和 iOS 连接方式。
     private static func modelPresets(_ defaults: UserDefaults) {
         defaults.removePersistentDomain(forName: "CarWithin.NiuDisplaySmoke")
-        precondition(NiuPreset.niuModelCases == [.nxtHyper260, .nxHyper2026, .niuOS800x480, .nxPro2025, .fxPro2025, .nxtMaster2025, .fxtUltra2025, .u3All2026])
-        precondition(NiuPreset.niuModelCases.count == 8)
+        precondition(NiuPreset.niuModelCases == [.nxtHyper260, .nxHyper2026, .niuOS800x480, .u3All2026,
+                                                  .nxPro2025, .fxPro2025, .nxtMaster2025, .fxtUltra2025])
+        precondition(NiuPreset.niuModelCases.prefix(4).allSatisfy { $0.defaultLinkMode == .instrumentWiFi })
+        precondition(NiuPreset.niuModelCases.suffix(4).allSatisfy { $0.defaultLinkMode == .phoneHotspot })
         let fx = NiuPreset.fxPro2025
         precondition(fx.modelIdentity == .fxPro2025 && NiuModelIdentity.fxPro2025.preset == fx)
         precondition(fx.modelTransportDefaults?.periodicHeartbeat == false &&

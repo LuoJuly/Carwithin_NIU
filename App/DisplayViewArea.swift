@@ -471,7 +471,8 @@ enum NiuPreset: String, CaseIterable, Sendable {
 
     static let androidCases: [NiuPreset] = [.nxtHyper336, .niuOS800x480, .niuOS480x192, .niuOS1024x600]
     /// 车型预设页直接列出的小牛车型；尺寸与四个 Android 官方尺寸分开保存。
-    static let niuModelCases: [NiuPreset] = [.nxtHyper260, .nxHyper2026, .niuOS800x480, .nxPro2025, .fxPro2025, .nxtMaster2025, .fxtUltra2025, .u3All2026]
+    static let niuModelCases: [NiuPreset] = [.nxtHyper260, .nxHyper2026, .niuOS800x480, .u3All2026,
+                                              .nxPro2025, .fxPro2025, .nxtMaster2025, .fxtUltra2025]
 
     var isAndroidOfficial: Bool { Self.androidCases.contains(self) }
 
@@ -2730,7 +2731,7 @@ struct NiuProjectionRecommendation: Equatable {
 
     static func bluetoothImageWarning(_ flags: [String: Bool], wifiPreset: Bool) -> String? {
         if flags["wifi_navigation"] == true && flags["bluetooth_pic_navigation"] == false {
-            return CWL("您的仪表仅兼容 Wi-Fi 导航，不兼容蓝牙图片导航，相关功能将停止运行。")
+            return CWL("检测到您小牛账号关联选择的车型仪表仅兼容 Wi-Fi 导航，不兼容蓝牙图片导航，相关功能将停止运行。")
         }
         return wifiPreset ? CWL("您已经选择了 Wi-Fi 投屏机型配置，系统不兼容蓝牙投屏，相关功能将停止运行。") : nil
     }
@@ -2937,22 +2938,27 @@ enum NiuPhonePollInterruption: Equatable, Sendable {
 /// Only controls the same-device CarPlay listener. The instrument keeps its own transport.
 enum NiuCarPlayControlRoute: Equatable {
     case network
-    case hotspotLoopback, hotspotBridge, hotspotConfigured
-    case bluetoothNetwork, bluetoothLoopback, bluetoothRetry
+    case hotspotLoopback, hotspotBridge, hotspotIPv6, hotspotConfigured
+    case bluetoothNetwork, bluetoothLoopback, bluetoothIPv6, bluetoothRetry
 
     static let localAddress = "127.0.0.1"
     var loopback: Bool { self == .hotspotLoopback || self == .bluetoothLoopback || self == .bluetoothRetry }
-    var usesDynamicPort: Bool { loopback || self == .hotspotBridge }
-    var isBluetooth: Bool { self == .bluetoothNetwork || self == .bluetoothLoopback || self == .bluetoothRetry }
-    func sendsWiFi(localBLE: Bool) -> Bool { !loopback && self != .hotspotBridge && !localBLE }
+    var linkLocalIPv6: Bool { self == .hotspotIPv6 || self == .bluetoothIPv6 }
+    var usesDynamicPort: Bool { loopback || self == .hotspotBridge || linkLocalIPv6 }
+    var isBluetooth: Bool { self == .bluetoothNetwork || self == .bluetoothLoopback || self == .bluetoothRetry || self == .bluetoothIPv6 }
+    func sendsWiFi(localBLE: Bool) -> Bool {
+        !localBLE && (self == .network || self == .hotspotConfigured || self == .hotspotIPv6 || self == .bluetoothNetwork)
+    }
     var label: String {
         switch self {
         case .network: return CWL("网络地址")
         case .hotspotLoopback: return CWL("个人热点 · 本机回环")
         case .hotspotBridge: return CWL("个人热点 · 桥接地址")
+        case .hotspotIPv6: return CWL("个人热点 · IPv6 试连")
         case .hotspotConfigured: return CWL("个人热点 · 桥接地址与热点配置")
         case .bluetoothNetwork: return CWL("蓝牙 · 本机网络地址")
         case .bluetoothLoopback: return CWL("蓝牙 · 本机回环")
+        case .bluetoothIPv6: return CWL("蓝牙 · IPv6 试连")
         case .bluetoothRetry: return CWL("蓝牙 · 更换回环端口")
         }
     }
@@ -2976,10 +2982,11 @@ enum NiuCarPlayControlRoute: Equatable {
         default: return nil
         }
     }
-    func makeControlListener(port: UInt16?) throws -> NWListener {
+    func makeControlListener(port: UInt16?, bindAddress: String? = nil) throws -> NWListener {
         let parameters = NWParameters.tcp
-        if loopback {
-            parameters.requiredLocalEndpoint = .hostPort(host: NWEndpoint.Host(Self.localAddress), port: .any)
+        if let host = loopback ? Self.localAddress : bindAddress {
+            parameters.requiredLocalEndpoint = .hostPort(host: NWEndpoint.Host(host),
+                port: port.flatMap(NWEndpoint.Port.init(rawValue:)) ?? .any)
             return try NWListener(using: parameters)
         }
         return try NWListener(using: parameters, on: port.flatMap(NWEndpoint.Port.init(rawValue:)) ?? .any)
@@ -2991,15 +2998,24 @@ enum NiuCarPlayControlRoute: Equatable {
     var recovery: Self? {
         switch self {
         case .hotspotLoopback: return .hotspotBridge
-        case .hotspotBridge: return .hotspotConfigured
+        case .hotspotBridge: return .hotspotIPv6
+        case .hotspotIPv6: return .hotspotConfigured
         case .bluetoothNetwork: return .bluetoothLoopback
         // A newly available Wi-Fi/bridge IP is handled by watchStartupAddress.
-        case .bluetoothLoopback: return .bluetoothRetry
+        case .bluetoothLoopback: return .bluetoothIPv6
+        case .bluetoothIPv6: return .bluetoothRetry
         case .network, .hotspotConfigured, .bluetoothRetry: return nil
         }
     }
     // A failed listener can be skipped before its probe ever starts.
-    func canResume(on next: Self) -> Bool { recovery == next || recovery?.recovery == next }
+    func canResume(on next: Self) -> Bool {
+        var candidate = recovery
+        while let route = candidate {
+            if route == next { return true }
+            candidate = route.recovery
+        }
+        return false
+    }
     func shouldRebind(after delay: TimeInterval, verified: Bool, video: Bool) -> Bool {
         recovery != nil && delay >= 6 && !verified && !video
     }

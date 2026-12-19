@@ -1,6 +1,6 @@
 # CarWithin Android
 
-**简体中文** · [English](README.en.md) · [CarWithin 项目首页](../README.md)
+**简体中文** · [English](README.en.md) · [CarWithin 项目首页](../README.md) · [安卓界面截图](../README.md#安卓界面截图)
 
 CarWithin 在同一台 Android 手机上接收系统 CarLife 画面，支持手机预览、触控回传和 Wi-Fi Direct 仪表投屏。
 

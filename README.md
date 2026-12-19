@@ -10,6 +10,75 @@ CarWithin 可以在 iPhone 上运行 CarPlay，在 Android 手机上接收本机
 
 **快速入口**　[下载与安装](#下载与安装) · [车型参数](#支持的设备) · [地图导航](#第一次规划骑行路线) · [骑行仪表](#骑行仪表和天气) · [Wi-Fi 预设](#四种-wi-fi-连接方式) · [蓝牙调节](#蓝牙参数怎么调) · [投屏排查](#投屏排查) · [日志导出](#调试日志)
 
+## 安卓界面截图
+
+使用 Android 14 模拟器运行 CarWithin 1.1.6 实际截取，点击可查看原图。截图时未连接实车，地图页展示等待定位的状态。
+
+| 首次启动 | 车型预设 | 骑行仪表 |
+|:---:|:---:|:---:|
+| [<img src="docs/images/android/welcome.png" alt="首次启动" width="230">](docs/images/android/welcome.png) | [<img src="docs/images/android/models.png" alt="车型预设" width="230">](docs/images/android/models.png) | [<img src="docs/images/android/ride-direct.png" alt="骑行仪表" width="230">](docs/images/android/ride-direct.png) |
+
+<details>
+<summary>开始使用</summary>
+
+| 使用说明 | 设置 | 小牛账号 |
+|:---:|:---:|:---:|
+| [<img src="docs/images/android/guide.png" alt="使用说明" width="230">](docs/images/android/guide.png) | [<img src="docs/images/android/settings.png" alt="设置" width="230">](docs/images/android/settings.png) | [<img src="docs/images/android/account.png" alt="小牛账号" width="230">](docs/images/android/account.png) |
+
+| 当前输出 | 确认车型 | 蓝牙车型 |
+|:---:|:---:|:---:|
+| [<img src="docs/images/android/outputs.png" alt="当前输出" width="230">](docs/images/android/outputs.png) | [<img src="docs/images/android/confirm.png" alt="确认车型" width="230">](docs/images/android/confirm.png) | [<img src="docs/images/android/models-ble.png" alt="蓝牙车型" width="230">](docs/images/android/models-ble.png) |
+
+</details>
+
+<details>
+<summary>Wi-Fi 与热点</summary>
+
+| 仪表 Wi-Fi | 应用临时热点 | Wi-Fi Direct |
+|:---:|:---:|:---:|
+| [<img src="docs/images/android/instrument.png" alt="仪表 Wi-Fi" width="230">](docs/images/android/instrument.png) | [<img src="docs/images/android/hotspot.png" alt="应用临时热点" width="230">](docs/images/android/hotspot.png) | [<img src="docs/images/android/direct.png" alt="Wi-Fi Direct" width="230">](docs/images/android/direct.png) |
+
+| Wi-Fi 管理 | 系统热点 | Wi-Fi 输出设置 |
+|:---:|:---:|:---:|
+| [<img src="docs/images/android/wifi.png" alt="Wi-Fi 管理" width="230">](docs/images/android/wifi.png) | [<img src="docs/images/android/hotspot-system.png" alt="系统热点" width="230">](docs/images/android/hotspot-system.png) | [<img src="docs/images/android/wifi-output.png" alt="Wi-Fi 输出设置" width="230">](docs/images/android/wifi-output.png) |
+
+</details>
+
+<details>
+<summary>蓝牙与电池</summary>
+
+| 蓝牙预设 | 蓝牙投屏首页 | 蓝牙图片参数 |
+|:---:|:---:|:---:|
+| [<img src="docs/images/android/bluetooth.png" alt="蓝牙预设" width="230">](docs/images/android/bluetooth.png) | [<img src="docs/images/android/ble-home.png" alt="蓝牙投屏首页" width="230">](docs/images/android/ble-home.png) | [<img src="docs/images/android/ble-output.png" alt="蓝牙图片参数" width="230">](docs/images/android/ble-output.png) |
+
+| 蓝牙连接与调试 | 蓝牙参数 | 电池与 BMS |
+|:---:|:---:|:---:|
+| [<img src="docs/images/android/ble-debug.png" alt="蓝牙连接与调试" width="230">](docs/images/android/ble-debug.png) | [<img src="docs/images/android/ble-params.png" alt="蓝牙参数" width="230">](docs/images/android/ble-params.png) | [<img src="docs/images/android/battery.png" alt="电池与 BMS" width="230">](docs/images/android/battery.png) |
+
+</details>
+
+<details>
+<summary>地图与视频投屏</summary>
+
+| 画面来源 | 地图等待定位 | 地图与路线设置 |
+|:---:|:---:|:---:|
+| [<img src="docs/images/android/sources.png" alt="画面来源" width="230">](docs/images/android/sources.png) | [<img src="docs/images/android/map-local.png" alt="地图等待定位" width="230">](docs/images/android/map-local.png) | [<img src="docs/images/android/map-options.png" alt="地图与路线设置" width="230">](docs/images/android/map-options.png) |
+
+| 原始画面 | 智能视频投屏 | 后台与保活 |
+|:---:|:---:|:---:|
+| [<img src="docs/images/android/mirror.png" alt="原始画面" width="230">](docs/images/android/mirror.png) | [<img src="docs/images/android/smart.png" alt="智能视频投屏" width="230">](docs/images/android/smart.png) | [<img src="docs/images/android/settings-more.png" alt="后台与保活" width="230">](docs/images/android/settings-more.png) |
+
+</details>
+
+<details>
+<summary>诊断与版本</summary>
+
+| 诊断与实验 | 日志 | 关于 |
+|:---:|:---:|:---:|
+| [<img src="docs/images/android/diagnostics.png" alt="诊断与实验" width="230">](docs/images/android/diagnostics.png) | [<img src="docs/images/android/logs.png" alt="日志" width="230">](docs/images/android/logs.png) | [<img src="docs/images/android/about.png" alt="关于" width="230">](docs/images/android/about.png) |
+
+</details>
+
 ## 当前源码功能
 
 以下说明对应当前源码。下载已发布的安装包时，请以对应版本的发布说明为准。
@@ -32,14 +101,14 @@ iPhone 需运行 iOS 16 或更高版本，Android 手机需运行 Android 8.0 �
 | --- | --- | --- | --- | --- |
 | 小牛 NXT Hyper 2024 5 寸 | 仪表 Wi-Fi | 800×260 | 60 FPS · 6 Mbps | iOS 已验证 |
 | 小牛 NX Hyper 2024 5 寸 | 仪表 Wi-Fi | 800×480 | 60 FPS · 6 Mbps | iOS 已验证 |
-| 小牛 NX 风速 Pro 2026 5 寸 | 安卓-WiFi Direct<br>iOS-仪表 Wi-Fi | 800×480 | 60 FPS · 6 Mbps | iOS & 安卓已验证 |
+| 小牛 NX 风速 Pro 2026 5 寸 | 安卓 Wi-Fi Direct<br>iOS 仪表 Wi-Fi | 800×480 | 60 FPS · 6 Mbps | iOS & 安卓已验证 |
+| 小牛 U3 Pro 2026 4.3 寸 | 仪表 Wi-Fi | 480×192 | 60 FPS · 6 Mbps | iOS 已验证 |
 | 小牛 NX Pro 2025 5 寸 | 手机热点 | 800×336 | 60 FPS · 6 Mbps | 安卓已验证 |
 | 小牛 FX Pro 2025 5 寸 | 手机热点 | 800×336 | 60 FPS · 6 Mbps | 待验证 |
 | 小牛 NXT Ultra 2025 5 寸 | 手机热点 | 800×336 | 60 FPS · 6 Mbps | 安卓已验证 |
 | 小牛 FXT Ultra 2025 5 寸 | 手机热点 | 800×336 | 60 FPS · 6 Mbps | 待验证 |
-| 小牛 U3 Pro 2026 4.3 寸 | 仪表 Wi-Fi | 480×192 | 60 FPS · 6 Mbps | iOS 已验证 |
 
-> 安卓 NX 风速 Pro 2026 默认使用 WiFi Direct，可手动切换到仪表 Wi-Fi。两种方式共用画面参数，分别使用各自的分片格式和校验方式。
+> NX 风速 Pro 2026 在 iOS 上默认使用仪表 Wi-Fi，在安卓上默认使用 Wi-Fi Direct。安卓可手动切换到仪表 Wi-Fi。两种方式共用画面参数，分别使用各自的分片格式和校验方式。
 
 Wi-Fi 投屏要求仪表支持 TCP 11119 视频接收。详见[小牛连接方式](docs/小牛GO投屏与仪表适配.md#连接方式)和[投屏参数](#两端的小牛投屏设置)。
 
@@ -52,7 +121,7 @@ Wi-Fi 投屏要求仪表支持 TCP 11119 视频接收。详见[小牛连接方�
 | 车型预设 | 图片尺寸 | 最短发送间隔 | 单图上限 | 首图 / 后续 JPEG 质量 | 验证情况 |
 | --- | --- | --- | --- | --- | --- |
 | 小牛 NX 风速 2026 4.3 寸 | 345×255 | 300 ms | 9216 字节 | 40% / 30% | 安卓已验证 |
-| 小牛 MT Sport 2026 4.3 寸 | 345×255 | 300 ms | 9216 字节 | 50% / 70% | iOS & 安卓已验证 |
+| 小牛 MT Sport 2026 4.3 寸 | 345×255 | 300 ms | 9216 字节 | 50% / 70% | 安卓已验证 |
 | 小牛 NXT Play 2024 5 寸 | 345×255 | 300 ms | 3500 字节 | 50% / 30% | 待验证 |
 
 停车后选好蓝牙预设并启动投屏。车辆授权成功、图片通道已绑定且画面就绪后，所有蓝牙车型都会自动连续发送。手动停止发送后，本次会话不会自行重启。「蓝牙输出设置」里的「测试发送一张图片」仍只发一张。

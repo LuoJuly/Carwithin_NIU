@@ -11049,10 +11049,11 @@ extension ReceiverViewController {
             footer: CWL("左滑或长按可分享、编辑名称、删除；分享导出 .cwprofile 文件，不包含 Wi-Fi/密码/IP/蓝牙/车辆/账户/定位或私有权限；导入不会覆盖同名配置，也不会改动本机网络绑定或私有权限。切换配置不会自动启动或发起连接。"),
             customRows)
         let wifiRows: [SettingsRow] = NiuPreset.niuModelCases.map { preset in
+            let selectionMode = preset.defaultLinkMode ?? .instrumentWiFi
             var row = SettingsRow.action(preset.modelName ?? preset.title,
                                          icon: Self.niuModelIcon(preset)) { [weak self] in
                 self?.confirmNiuModel(preset.modelName ?? preset.title,
-                                      detail: "Wi-Fi · " + Self.niuModelSubtitle(preset, current: nil)) { [weak self] in
+                                      detail: selectionMode.shortTitle + " · " + Self.niuModelSubtitle(preset, current: nil)) { [weak self] in
                     self?.applyNiuPreset(preset, selectingOutput: true, modelSelection: true)
                 }
             }
@@ -11061,7 +11062,8 @@ extension ReceiverViewController {
                 let builtInSelected = NiuCustomPresetStore.activeRecord() == nil &&
                     (preset.modelIdentity.map { settings.model == $0 }
                         ?? (settings.model == nil && settings.preset == preset))
-                return "Wi-Fi · " + Self.niuModelSubtitle(preset, current: builtInSelected ? settings : nil)
+                let mode = builtInSelected ? NiuWifiLinkSettings.load().mode.currentMode : selectionMode
+                return mode.shortTitle + " · " + Self.niuModelSubtitle(preset, current: builtInSelected ? settings : nil)
             }
             row.checked = { [weak self] in
                 guard let self, self.outputMode == .niu,

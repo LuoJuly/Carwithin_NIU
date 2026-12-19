@@ -110,6 +110,9 @@ internal val niuNewSessionModels = setOf(
 internal fun niuDashboardHotspotCompatModel(model: InstrumentModel): Boolean =
     model == InstrumentModel.NIU_NX_HYPER || model == InstrumentModel.NIU_U3_2026
 
+internal val InstrumentModel.resetsToDashboardWifiOnSelection: Boolean
+    get() = this == InstrumentModel.NIU_NXT_HYPER || niuDashboardHotspotCompatModel(this)
+
 /** Output preset size for NEW/default/reset settings; physical profile sizes stay untouched. */
 internal fun niuModelDefaultVideoSize(model: InstrumentModel): Pair<Int, Int> = when (model) {
     InstrumentModel.NIU_NX_HYPER -> 800 to 480
@@ -228,6 +231,13 @@ internal enum class NiuConnectionMode(val title: String, val summary: String) {
         "扫描并选择仪表，使用系统 P2P 组主地址；不使用手动 IPv4。",
     ),
 }
+
+internal val NiuConnectionMode.presetLabel: String
+    get() = when (this) {
+        NiuConnectionMode.DASHBOARD_WIFI -> "仪表 Wi-Fi"
+        NiuConnectionMode.WIFI_DIRECT_P2P -> "Wi-Fi Direct"
+        else -> title
+    }
 
 internal fun niuConnectionMode(raw: String?, fallback: NiuConnectionMode) =
     NiuConnectionMode.entries.firstOrNull { it.name == raw } ?: fallback
