@@ -5492,9 +5492,11 @@ struct NiuDisplaySmoke {
         NiuWiFiJoin.bind("test-ap", to: .phoneHotspot, defaults: defaults)
         precondition(NiuWiFiJoin.name(.phoneHotspot, defaults: defaults) == nil)
         precondition(NiuWiFiJoin.name(.wifiDirectP2P, defaults: defaults) == nil)
-        precondition(NiuWifiLinkMode.phoneHotspot.guidance.contains("iOS 不能"),
-                     "iOS must clearly say the system manual hotspot is required")
-        precondition(NiuWifiLinkMode.phoneHotspot.guidance.contains("手动"), "hotspot hint must stay manual")
+        let externalWiFiHint = NiuWifiLinkMode.phoneHotspot.guidance
+        precondition(externalWiFiHint.contains("iPhone 和仪表") && externalWiFiHint.contains("同一个外部 Wi-Fi"),
+                     "iPhone and dashboard must join the same external Wi-Fi")
+        precondition(externalWiFiHint.contains("手填仪表 IP 优先"),
+                     "external Wi-Fi must explain the manual dashboard IP override")
         precondition(NiuWifiLinkMode.instrumentWiFi.guidance.contains("扫码"),
                      "instrument Wi-Fi hint must mention first-time scan or manual setup")
         precondition(NiuWifiLinkMode.joinedNetwork.guidance.contains("手机预设"),
