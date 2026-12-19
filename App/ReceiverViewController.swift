@@ -11083,7 +11083,7 @@ extension ReceiverViewController {
 
     private func confirmNiuPhotoModel(_ model: NiuPhotoModel, apply: @escaping () -> Void) {
         let size = "\(NiuPhotoField.width.read(for: model))×\(NiuPhotoField.height.read(for: model))"
-        confirmNiuModel(model.title, detail: CWL("蓝牙") + " · JPEG " + size, apply: apply)
+        confirmNiuModel(model.title, detail: CWL("蓝牙 · 外部 Wi-Fi") + " · JPEG " + size, apply: apply)
     }
 
     private func niuPresetSections() -> [SettingsSection] {
@@ -11170,7 +11170,7 @@ extension ReceiverViewController {
                 let width = NiuPhotoField.width.read(for: model)
                 let height = NiuPhotoField.height.read(for: model)
                 let interval = NiuPhotoField.interval.read(for: model)
-                return CWL("蓝牙") + " · JPEG \(width)×\(height) · \(interval) ms" +
+                return CWL("蓝牙 · 外部 Wi-Fi") + " · JPEG \(width)×\(height) · \(interval) ms" +
                     (model.needsVerification ? CWL(" · 待验证") : "")
             }
             row.checked = { [weak self] in
