@@ -3597,6 +3597,36 @@ enum NiuPhoneHotspotStartupDiagnosis {
     }
 }
 
+/// An explicit AP preparation option. Once the iPhone has
+/// joined the dashboard, video and local CarPlay use ordinary dashboard Wi-Fi.
+enum NiuDashboardAP {
+    static let selectionKey = "niuVideo.link.nxPro2025.bluetoothAP"
+    static var title: String { CWL("Wi-Fi 兼容模式") }
+
+    static func selected(defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: selectionKey) &&
+            NiuModelStore.load(defaults: defaults) == .nxPro2025 &&
+            NiuWifiLinkSettings.load(defaults: defaults).mode == .instrumentWiFi
+    }
+
+    // In the official NX Pro response byte 2 contains the field size (0x28).
+    // Limit normalization to the observed AP record, never external WLAN data.
+    static func status(_ data: Data) -> Data? {
+        var bytes = Array(data)
+        guard bytes.count == 40, bytes.starts(with: [0x4e, 0x57, 0x28, 1]),
+              bytes[8] == 2, bytes[9] <= 2, bytes.dropFirst(10).allSatisfy({ $0 == 0 }) else { return nil }
+        if bytes[4...7].allSatisfy({ $0 == 0 }) {
+            guard bytes[9] != 2 else { return nil }
+            return Data([0x4e, 0x57, 0, 2, bytes[9]] + [UInt8](repeating: 0, count: 35))
+        }
+        bytes[2] = 0
+        let result = Data(bytes)
+        guard case .success(let snapshot) = NiuProjectionStatusDecoder.decodePartial(result),
+              snapshot.serverIPv4 != nil else { return nil }
+        return result
+    }
+}
+
 /// 保存的连接方式与每种方式各自的目标 IPv4。
 ///
 /// 原有「仪表 Wi-Fi」沿用已有键 `niuAddress`，切换其他方式不会写入该键，
@@ -4725,6 +4755,11 @@ enum NiuProvisioningCapabilityPolicy {
     static func protocolMatches(mode: NiuWifiLinkMode, model: NiuModelIdentity?,
                                 session: Int, credential: Int) -> Bool {
         guard [20, 21].contains(session) else { return false }
+        if mode == .instrumentWiFi && model == .nxPro2025 && NiuDashboardAP.selected() {
+            // Peer identity and any v20/v21 credential transition are independently
+            // verified by the same v21 GATT authorization flow before submission.
+            return session == 21 && (credential == 21 || credential == 20)
+        }
         if mode == .phoneHotspot {
             return session == 21 && (credential == 21 ||
                 (credential == 20 && NiuPhoneHotspotCompatibility.applies(model: model, mode: mode)))

@@ -4905,14 +4905,17 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
 
     // MARK: - Connection lifecycle
 
-    /// Applies to every eligible NIU phone-hotspot compatibility attempt
-    /// (including nil model identities). Other Wi-Fi modes keep their existing
-    /// single-service/legacy paths.
+    /// The two v21 provisioning paths share GATT discovery, ticket checks and
+    /// authorization. Only the phone hotspot branch transmits credentials.
     private var isPhoneHotspotCompatibilityProvisioning: Bool {
         guard presentationMode == .networkProvisioning,
-              let gate = provisioningGate, gate.mode == .phoneHotspot else { return false }
+              let gate = provisioningGate else { return false }
         let settings = NiuVideoSettings.load()
         let mode = NiuWifiLinkSettings.load().mode
+        guard gate.mode == mode else { return false }
+        if mode == .instrumentWiFi {
+            return settings.model == .nxPro2025 && NiuDashboardAP.selected()
+        }
         return mode == .phoneHotspot &&
             NiuPhoneHotspotCompatibility.applies(model: settings.model, mode: mode)
     }
@@ -4940,12 +4943,10 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private func phoneHotspotDiscoveryStillCurrent() -> Bool {
         let settings = NiuVideoSettings.load()
         let mode = NiuWifiLinkSettings.load().mode
-        return provisioningGate?.mode == .phoneHotspot &&
-            mode == .phoneHotspot && mode == phoneHotspotDiscoveryMode &&
+        return isPhoneHotspotCompatibilityProvisioning && mode == phoneHotspotDiscoveryMode &&
             settings.model == phoneHotspotDiscoveryModel &&
             NiuModelStore.load() == phoneHotspotDiscoveryModel &&
-            settings.preset == phoneHotspotDiscoveryPreset &&
-            NiuPhoneHotspotCompatibility.applies(model: settings.model, mode: mode)
+            settings.preset == phoneHotspotDiscoveryPreset
     }
 
     private func updateNIUDetection(_ match: NiuBluetoothServiceMatch?) {
@@ -8836,7 +8837,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
               let negotiated = niuMatch?.protocolVersion ?? inferredProtocolVersion,
               [20, 21].contains(negotiated),
               negotiated == 21,
-              NiuProvisioningCapabilityPolicy.protocolMatches(mode: .phoneHotspot, model: phoneHotspotDiscoveryModel,
+              NiuProvisioningCapabilityPolicy.protocolMatches(mode: gate.mode, model: phoneHotspotDiscoveryModel,
                                                             session: negotiated, credential: credentials.protocolVersion),
               notificationPhase == .listening,
               notificationEpoch == connectionEpoch,
@@ -11354,7 +11355,9 @@ final class NiuPhoneHotspot20: NiuHotspotBusiness, NiuDashboardHotspotBusiness {
         self.key = key
     }
 
+    private var dashboardAPAttempt = false
     private func clearPhoneHotspotAttempt() {
+        dashboardAPAttempt = false
         phoneHotspotAttempt = false
         selectedModel = nil
         selectedPreset = nil
@@ -11496,6 +11499,16 @@ final class NiuPhoneHotspot20: NiuHotspotBusiness, NiuDashboardHotspotBusiness {
     func prepareDashboard(generation: UInt32, completion: @escaping (NiuNetworkReply) -> Void) {
         guard authorized, navigationIdle, generation == self.generation else { completion(.rejected); return }
         clearPhoneHotspotAttempt()
+        if NiuDashboardAP.selected() {
+            // NX Pro requests AP mode before polling 10 00 56. A cold AP does
+            // not yet have a valid IP to return for the ordinary preflight.
+            guard let host, protocolVersion == 21, UIApplication.shared.isProtectedDataAvailable else {
+                completion(.rejected); return
+            }
+            dashboardAPAttempt = true
+            requestDashboardAP(host: host, generation: generation, completion: completion)
+            return
+        }
         readTCPStatus(type: 1, generation: generation) { [weak self] data in
             guard let self, let host = self.host, self.authorized, self.navigationIdle,
                   generation == self.generation, let data else { completion(.rejected); return }
@@ -11515,28 +11528,33 @@ final class NiuPhoneHotspot20: NiuHotspotBusiness, NiuDashboardHotspotBusiness {
             case .submit:
                 break
             }
-            guard let write = NiuHotspot20.prepareDashboard(protocolVersion: self.protocolVersion,
-                protectedDataAvailable: UIApplication.shared.isProtectedDataAvailable)
-            else { completion(.rejected); return }
-            host.sendNetwork(write, owner: self, timeout: 3.2) { [weak self] reply in
-                guard let self, self.authorized, self.navigationIdle,
-                      generation == self.generation, reply != nil else {
-                    completion(.rejected); return
-                }
-                switch write.result {
-                case .success:
-                    completion(reply == Data([1]) ? .dashboardRequested : .rejected)
-                case .statusCode(let code):
-                    completion(.statusCode(code))
-                case .wifiOccupied:
-                    completion(.channelOccupied)
-                case .bluetoothOccupied:
-                    completion(.bluetoothOccupied)
-                case .abnormalCode(let code):
-                    completion(.abnormal(code))
-                default:
-                    completion(.rejected)
-                }
+            self.requestDashboardAP(host: host, generation: generation, completion: completion)
+        }
+    }
+
+    private func requestDashboardAP(host: NiuBluetoothViewController, generation: UInt32,
+                                    completion: @escaping (NiuNetworkReply) -> Void) {
+        guard let write = NiuHotspot20.prepareDashboard(protocolVersion: self.protocolVersion,
+            protectedDataAvailable: UIApplication.shared.isProtectedDataAvailable)
+        else { completion(.rejected); return }
+        host.sendNetwork(write, owner: self, timeout: 3.2) { [weak self] reply in
+            guard let self, self.authorized, self.navigationIdle,
+                  generation == self.generation, reply != nil else {
+                completion(.rejected); return
+            }
+            switch write.result {
+            case .success:
+                completion(reply == Data([1]) ? .dashboardRequested : .rejected)
+            case .statusCode(let code):
+                completion(.statusCode(code))
+            case .wifiOccupied:
+                completion(.channelOccupied)
+            case .bluetoothOccupied:
+                completion(.bluetoothOccupied)
+            case .abnormalCode(let code):
+                completion(.abnormal(code))
+            default:
+                completion(.rejected)
             }
         }
     }
@@ -11588,12 +11606,19 @@ final class NiuPhoneHotspot20: NiuHotspotBusiness, NiuDashboardHotspotBusiness {
     }
 
     func readTCPStatus(type: Int, generation: UInt32, completion: @escaping (Data?) -> Void) {
+        let dashboard = dashboardAPAttempt
+        guard !dashboard || NiuDashboardAP.selected() else { completion(nil); return }
         guard let host, type == 1, generation == self.generation, let secret = key(),
               let read = try? NiuHotspot20.query(key: secret, protocolVersion: protocolVersion,
-                                                  canBus: canBus) else { completion(nil); return }
+                                                  canBus: !dashboard && canBus) else { completion(nil); return }
         host.sendNetwork(read, owner: self, timeout: 1.3) { [weak self] data in
             guard let self, self.authorized, self.navigationIdle,
-                  generation == self.generation else { completion(nil); return }
+                  generation == self.generation, dashboard == self.dashboardAPAttempt,
+                  !dashboard || NiuDashboardAP.selected() else { completion(nil); return }
+            if dashboard {
+                completion(data.flatMap(NiuDashboardAP.status))
+                return
+            }
             completion(data?.count == 40 ? data : nil)
         }
     }

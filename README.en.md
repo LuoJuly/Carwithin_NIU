@@ -161,6 +161,12 @@ To request a network when projection starts, select **启动时加入 Wi-Fi** in
 
 ## NIU features
 
+### NX Pro 2025 Wi-Fi compatibility mode (experimental on iOS)
+
+Park first. Select the NX Pro 2025 preset, sign in to NIU and select your dashboard in Bluetooth presets. Under **Wi-Fi presets → Wi-Fi compatibility mode (Wi-Fi 兼容模式)**, confirm the request to enable the dashboard hotspot over Bluetooth. The app sends no phone hotspot credentials.
+
+With a saved dashboard network, choose the option to enable and join it. Otherwise wait for the dashboard to report readiness, join its Wi-Fi in iPhone Settings, then select that network in CarWithin and start projection. Stopping projection does not request a hotspot shutdown.
+
 These instructions describe the current source tree. Published builds may have fewer features. Park before testing and select the profile for the dashboard actually installed.
 
 - The iPhone runs local CarPlay and Android receives local CarLife. The home screen shows the selected output, connection status and preview. Home screen widgets show a recent picture and open the app for interaction.

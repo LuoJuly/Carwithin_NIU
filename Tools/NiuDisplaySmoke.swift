@@ -84,7 +84,41 @@ struct NiuDisplaySmoke {
     }
     #endif
 
+    static func dashboardAPCompatibility() {
+        let suite = "CarWithin.test.dashboardAP." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        NiuModelStore.save(.nxPro2025, defaults: defaults)
+        precondition(!NiuDashboardAP.selected(defaults: defaults))
+        defaults.set(true, forKey: NiuDashboardAP.selectionKey)
+        precondition(NiuDashboardAP.selected(defaults: defaults))
+        defaults.set(NiuWifiLinkMode.phoneHotspot.rawValue, forKey: NiuWifiLinkSettings.modeKey)
+        precondition(!NiuDashboardAP.selected(defaults: defaults))
+        defaults.set(NiuWifiLinkMode.instrumentWiFi.rawValue, forKey: NiuWifiLinkSettings.modeKey)
+        NiuModelStore.save(.fxPro2025, defaults: defaults)
+        precondition(!NiuDashboardAP.selected(defaults: defaults))
+
+        let padding = Data(count: 30)
+        let waiting = Data([0x4e,0x57,40,1,0,0,0,0,2,0]) + padding
+        let ready = Data([0x4e,0x57,40,1,192,168,1,1,2,2]) + padding
+        guard let pending = NiuDashboardAP.status(waiting), let live = NiuDashboardAP.status(ready),
+              case .success(let first) = NiuProjectionStatusDecoder.decodePartial(pending),
+              case .success(let last) = NiuProjectionStatusDecoder.decodePartial(live) else {
+            preconditionFailure("NX Pro AP status")
+        }
+        precondition(!first.reportsAPTCPReady && first.serverIPv4 == nil)
+        precondition(last.reportsAPTCPReady && last.serverIPv4 == "192.168.1.1")
+        precondition(NiuDashboardAP.status(ready.dropLast()) == nil)
+        var bad = waiting
+        bad[9] = 2
+        precondition(NiuDashboardAP.status(bad) == nil)
+        bad = ready
+        bad[39] = 1
+        precondition(NiuDashboardAP.status(bad) == nil)
+    }
+
     static func main() {
+        dashboardAPCompatibility()
         let speeds: [Double?] = [nil, .nan, -1, 0, 1, 10, 10.1, 20, 20.1, 25, 25.1, 30, 31]
         precondition(speeds.map { NiuMapCadence.milliseconds(speedKmh: $0) } ==
                      [500, 500, 500, 500, 170, 170, 200, 200, 250, 250, 320, 320, 500])

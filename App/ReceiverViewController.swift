@@ -3810,6 +3810,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         case .phoneHotspot:
             return CWL("让仪表加入本机热点，或让 iPhone 和仪表连接同一个外部热点。获取仪表地址后将连接 TCP 11119。")
         case .instrumentWiFi:
+            if NiuDashboardAP.selected() {
+                return CWL("在「Wi-Fi 预设」中通过蓝牙开启仪表热点，iPhone 加入该网络后再启动投屏。")
+            }
             return CWL("请连接仪表 Wi-Fi。仪表 IP 手填优先，留空使用 192.168.1.1。TCP 11119。")
         case .joinedNetwork:
             return CWL("请让 iPhone 和仪表加入同一网络，再连接仪表 TCP 11119。")
@@ -3827,7 +3830,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let showPresetShortcut = !hideWiFi && (outputMode == .niu || needsNetworkDetails)
         connectionHelp.isHidden = hideWiFi
         wifiPresetButton.isHidden = !showPresetShortcut
-        blePresetButton.isHidden = outputMode == .niu && NiuWifiLinkSettings.load().mode == .instrumentWiFi
+        blePresetButton.isHidden = outputMode == .niu && NiuWifiLinkSettings.load().mode == .instrumentWiFi && !NiuDashboardAP.selected()
         networkSummary.isHidden = hideWiFi || showPresetShortcut
         updateHomePresetShortcutLock()
         if outputMode == .niu {
@@ -3835,7 +3838,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             case .phoneHotspot:
                 connectionHelp.text = CWL("开启个人热点，或连接外部热点并选择对应的 Wi-Fi 预设。开始投屏时通过已授权蓝牙自动配网。")
             case .instrumentWiFi:
-                connectionHelp.text = CWL("先在系统设置加入仪表 Wi-Fi，再在 CarWithin 选择对应预设。")
+                connectionHelp.text = NiuDashboardAP.selected()
+                    ? CWL("先在「Wi-Fi 预设 → Wi-Fi 兼容模式」开启仪表热点，再让 iPhone 加入仪表 Wi-Fi。")
+                    : CWL("先在系统设置加入仪表 Wi-Fi，再在 CarWithin 选择对应预设。")
             case .joinedNetwork:
                 connectionHelp.text = CWL("请先让手机加入目标 Wi-Fi，再在 CarWithin 选择对应预设。")
             case .wifiDirectP2P: connectionHelp.text = CWL("请先连接仪表 Wi-Fi。")
@@ -3854,7 +3859,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             return
         }
         if showPresetShortcut {
-            let selection = homeWiFiPresetSelection()
+            let selection = outputMode == .niu && NiuDashboardAP.selected()
+                ? NiuDashboardAP.title + " · " + niuJoinSelectionDetail(for: .instrumentWiFi)
+                : homeWiFiPresetSelection()
             wifiPresetButton.setTitle(NiuHomeWiFiPresetSummary.shortcut(selection: selection), for: .normal)
             wifiPresetButton.accessibilityLabel = CWL("Wi-Fi 预设：") + selection
             wifiPresetButton.accessibilityHint = CWL("打开 Wi-Fi 预设")
@@ -5644,9 +5651,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         niuProvisioningDispatchSnapshot = nil
         let mode = selectedNiuLinkMode
-        guard mode == .phoneHotspot else {
+        guard mode == .phoneHotspot || (mode == .instrumentWiFi && NiuDashboardAP.selected() &&
+            autoContext == nil && scanned == nil && NiuVideoSettings.load().model == .nxPro2025) else {
             logNiuBlocked(.capabilityUnknown, mode: mode)
-            let message = CWL("仅手机热点需要蓝牙配网。")
+            let message = CWL("请先选择手机热点或 Wi-Fi 兼容模式。")
             if autoContext != nil { finishNiuAutoProvisioning(message: message) } else { niuSetupNote(message) }
             return
         }
@@ -5699,7 +5707,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             : CWL("请先让手机加入目标 Wi-Fi，并核对车辆与网络名称。")
         let startOptionNotice = CWL("「配网后启动投屏」仅本次生效且默认关闭：只有配网被明确接受、新状态/TCP/地址/本机路由均就绪且界面与会话未变化时，才沿用正常入口启动一次；不会接管已有投屏。")
         let dashboardNotice: String
-        do {
+        if dashboard {
+            dashboardNotice = CWL("请在停车后操作。确认后通过蓝牙请求仪表开启热点，不发送 Wi-Fi 名称或密码。开启后需让 iPhone 加入仪表网络。")
+        } else {
             let prefillNote = prefill.prefilledFromSavedPreset
                 ? CWL("已从本机保存的 Wi-Fi 预设预填名称和密码；仅在本次界面临时使用，不新建或改写预设、不写日志。")
                 : CWL("可直接手填、扫码或从本机预设填入；表单内容仅本次界面临时使用，不写入预设、不写日志。")
@@ -5749,7 +5759,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             helpNote = NiuProvisioningHelpState.noBluetoothSelected.message
         }
         let fullNotice = helpNote + "\n" + dashboardNotice
-        let dialog = UIAlertController(title: mode.shortTitle + " · " + vehicle, message: fullNotice, preferredStyle: .alert)
+        let dialog = UIAlertController(title: (dashboard ? NiuDashboardAP.title : mode.shortTitle) + " · " + vehicle, message: fullNotice, preferredStyle: .alert)
         if !dashboard {
             dialog.addTextField { field in
                 field.placeholder = CWL("网络名称")
@@ -5893,6 +5903,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 let settings = NiuVideoSettings.load()
                 return owner.outputMode == .niu && !owner.running && !owner.waitingForNetwork &&
                     owner.selectedNiuLinkMode == mode &&
+                    (!dashboard || NiuDashboardAP.selected()) &&
                     (!startAfterProvisioning || owner.modeControl.selectedSegmentIndex == 1) &&
                     owner.headUnitOutput.selectedTitle == modelSnapshot &&
                     settings.model == modelIdentityAtSubmit &&
@@ -6412,7 +6423,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                             progress.message = waiting
                         }
                     }
-                    let settled = DispatchTime.now() + (submitted && !hotspotCompatibility ? 1.0 : 0.0)
+                    let settled = DispatchTime.now() + (submitted && !hotspotCompatibility && !dashboard ? 1.0 : 0.0)
                     let deadline = settled + route.budget
                     var followUpMessage: String?
                     var discoveredPeer: (address: String, local: String, expires: TimeInterval)?
@@ -6776,7 +6787,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                                         diagnostic.begin(.firstFrame, at: now)
                                         diagnostic.pending(.firstFrame, detail: "等待手动启动", at: now)
                                     }
-                                    finish(owner, CWL("仪表报告 TCP 已就绪。请在「Wi-Fi 管理」中扫码或选用仪表热点，再启动投屏。"))
+                                    finish(owner, CWL("仪表已报告热点就绪。请在 iPhone「设置 → Wi-Fi」加入仪表网络，回到 CarWithin 选择对应预设并启动投屏。"))
                                     return
                                 }
                                 if freshStatus {
@@ -7020,7 +7031,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                             }
                         }
                     }
-                    poll(self, requestAt: settled + route.delay(first: submitted))
+                    poll(self, requestAt: dashboard ? settled : settled + route.delay(first: submitted))
                 }
             }
         }
@@ -7041,7 +7052,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     self?.discoverNiuDashboard(start: false)
                 }
             })
-        }
             dialog.addAction(UIAlertAction(title: CWL("确认发送"), style: .default) { [weak self, weak dialog] _ in
                 guard let self, let dialog else { return }
                 submit(autoJoinPreset: false, joinSsid: nil, dialog: dialog)
@@ -7052,6 +7062,18 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     submit(autoJoinPreset: false, joinSsid: nil, startAfterProvisioning: true, dialog: dialog)
                 })
             }
+        } else {
+            dialog.addAction(UIAlertAction(title: CWL("开启仪表热点"), style: .default) { [weak dialog] _ in
+                guard let dialog else { return }
+                submit(autoJoinPreset: false, joinSsid: nil, dialog: dialog)
+            })
+            if case .ready(let ssid) = niuDashboardPresetSnapshot(for: mode).0 {
+                dialog.addAction(UIAlertAction(title: CWL("开启并加入「{1}」", [ssid]), style: .default) { [weak dialog] _ in
+                    guard let dialog else { return }
+                    submit(autoJoinPreset: true, joinSsid: ssid, dialog: dialog)
+                })
+            }
+        }
         (settingsNavigation?.topViewController ?? self).present(dialog, animated: true)
     }
 
@@ -7130,6 +7152,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                                           expectedGeneration: UInt32,
                                           gate: NiuProvisioningAssistGate?) -> NiuProvisioningSendBlock? {
         guard let snapshot = niuProvisioningDispatchSnapshot else { return .notConfirmed }
+        if mode == .instrumentWiFi && !NiuDashboardAP.selected() { return .cancelled }
         guard outputMode == .niu, !running, !waitingForNetwork,
               (settingsNavigation != nil || activeNiuAutoProvisioning != nil),
               selectedNiuLinkMode == mode else { return .busy }
@@ -10121,7 +10144,7 @@ extension ReceiverViewController {
                 }) { [unowned self] in self.wifiForm(adding: true) })
             }
             connection.append(.page(CWL("Wi-Fi 预设"), icon: ("list.bullet", .systemBlue), detail: { [unowned self] in
-                self.outputMode == .niu ? NiuWifiLinkSettings.load().mode.shortTitle
+                self.outputMode == .niu ? (NiuDashboardAP.selected() ? NiuDashboardAP.title : NiuWifiLinkSettings.load().mode.shortTitle)
                     : (WiFiPresetStore.selected()?.ssid ?? CWL("未选择"))
             }) { [unowned self] in self.presetsPage() })
             connection.append(.page(CWL("蓝牙预设"), icon: ("antenna.radiowaves.left.and.right", .systemBlue),
@@ -12790,17 +12813,25 @@ extension ReceiverViewController {
         syncNiuPhoneHotspotFieldsIfNeeded()
         let editable = !homePresetShortcutsLocked
         let lockFooter = CWL("CarPlay 运行或等待入网/路由期间不能切换连接方式。")
-        func modeRow(_ mode: NiuWifiLinkMode, title: String? = nil, icon: String,
+        let showAP = NiuModelStore.load() == .nxPro2025 && NiuVideoSettings.load().model == .nxPro2025
+        let apSelected = showAP && NiuDashboardAP.selected()
+        func modeRow(_ mode: NiuWifiLinkMode, title: String? = nil, icon: String, ap: Bool = false,
                      subtitle: @escaping () -> String?) -> SettingsRow {
             var row = SettingsRow.action(title ?? mode.title, icon: (icon, .systemBlue)) { [weak self] in
-                guard let self, !self.homePresetShortcutsLocked else { return }
-                let collapsing = self.niuExpandedPresetMode == mode
+                guard let self, !self.homePresetShortcutsLocked, self.niuSetup == nil,
+                      self.pendingNiuProvisioning == nil else { return }
+                let collapsing = self.niuExpandedPresetMode == mode && apSelected == ap
+                if showAP && !collapsing {
+                    UserDefaults.standard.set(ap, forKey: NiuDashboardAP.selectionKey)
+                    if apSelected != ap { self.clearNiuTransientAddress(cancelAutoJoin: true) }
+                }
                 self.niuExpandedPresetMode = collapsing ? nil : mode
                 if !collapsing { self.selectNiuLinkModeFromPresets(mode) }
+                self.refreshNetworkSummary()
                 self.reloadVisibleSettings()
             }
-            if niuExpandedPresetMode == mode { row.subtitle = subtitle }
-            row.checked = { NiuWifiLinkSettings.load().mode == mode }
+            if niuExpandedPresetMode == mode && apSelected == ap { row.subtitle = subtitle }
+            row.checked = { NiuWifiLinkSettings.load().mode == mode && apSelected == ap }
             return row
         }
         var wifiRows: [SettingsRow] = [
@@ -12813,21 +12844,51 @@ extension ReceiverViewController {
             }
         ]
         let instrumentExpanded = niuExpandedPresetMode == .instrumentWiFi
+        var networkRows: [SettingsRow] = []
         if instrumentExpanded {
             if editable {
                 var row = SettingsRow.page(selectedPreset?.ssid ?? CWL("未设置"), icon: ("wifi", .systemBlue), detail: { CWL("编辑网络") }) { [unowned self] in
                     self.wifiForm(adding: true, mode: .instrumentWiFi)
                 }
                 if let selectedPreset { row.onDelete = { onDelete(selectedPreset) } }
-                wifiRows.append(row)
+                networkRows.append(row)
             } else if let selectedPreset {
-                wifiRows.append(.info(CWL("当前预设"), selectedPreset.ssid, icon: ("lock.fill", .systemGray)))
+                networkRows.append(.info(CWL("当前预设"), selectedPreset.ssid, icon: ("lock.fill", .systemGray)))
             }
         }
+        if !apSelected { wifiRows += networkRows }
         let wifiSection = SettingsSection(
             CWL("仪表 Wi-Fi（手机连仪表）"),
             footer: editable ? nil : lockFooter,
             wifiRows)
+        var sections = [wifiSection]
+        if showAP {
+            var apRows = [
+                modeRow(.instrumentWiFi, title: NiuDashboardAP.title, icon: "wifi.router.fill", ap: true) {
+                    CWL("通过蓝牙开启 NX Pro 仪表热点，iPhone 连接仪表 Wi-Fi。无需开启个人热点。")
+                }
+            ]
+            if apSelected && instrumentExpanded {
+                if editable {
+                    apRows.append(.page(CWL("蓝牙预设"), icon: ("antenna.radiowaves.left.and.right", .systemBlue),
+                        detail: { NiuBLEPreset.selected?.name ?? CWL("未选择") }) { [unowned self] in
+                        self.makeNiuBluetoothController(.presets)
+                    })
+                }
+                apRows += networkRows
+                if editable {
+                    apRows.append(.action(CWL("开启仪表热点"), icon: ("personalhotspot", .systemGreen)) { [weak self] in
+                        guard let self, NiuDashboardAP.selected(), self.niuSetup == nil,
+                              self.pendingNiuProvisioning == nil else { return }
+                        self.configureNiuNetwork()
+                    })
+                }
+            }
+            sections.append(SettingsSection(CWL("蓝牙开启仪表热点（实验）"),
+                footer: editable ? (apSelected && instrumentExpanded
+                    ? CWL("先登录小牛账号并选择对应仪表。已绑定仪表网络时，可在确认后请求系统加入。") : nil) : lockFooter,
+                apRows))
+        }
         var phoneRows: [SettingsRow] = [
             modeRow(.phoneHotspot, icon: "wifi.router") {
                 CWL("可使用本机热点，也可让 iPhone 和仪表连接同一个外部热点。")
@@ -12848,7 +12909,7 @@ extension ReceiverViewController {
             CWL("手机热点（仪表连手机）"),
             footer: editable ? nil : lockFooter,
             phoneRows)
-        return [wifiSection, phoneSection]
+        return sections + [phoneSection]
     }
 
     // MARK: 输出方式
