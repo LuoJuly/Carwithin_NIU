@@ -37,6 +37,7 @@ internal class NiuIndependentSession(
     private val onLog: (String) -> Unit = {},
     private val gateNotice: String = "",
     private val phonePeers: NiuPhonePeers? = null,
+    private val dashboardRecovery: NiuDashboardRouteRecovery? = null,
     private val onPhoneConfirmed: (java.net.Inet4Address) -> Unit = {},
 ) {
     @Volatile private var displayArea = initialArea.bounded(settings.width, settings.height)
@@ -176,6 +177,7 @@ internal class NiuIndependentSession(
             val conn = NiuConnection.Session(route, niuFormat, options,
                 settings.connectionMode == NiuConnectionMode.DASHBOARD_WIFI)
             conn.setPhonePeers(phonePeers)
+            conn.setDashboardRecovery(dashboardRecovery)
             localConnection = conn
             connection = conn
             conn.current().setReplyLogger { message ->
@@ -268,7 +270,7 @@ internal class NiuIndependentSession(
                             (if (options.keyframeMergeEnabled()) "开启" else "关闭") +
                             (if (gateNotice.isNotBlank()) " · $gateNotice" else ""))
                 } else {
-                    conn.current().send(frame)
+                    conn.send(frame)
                     if (adaptive.enabled) adaptive.recordWrite(
                         (SystemClock.elapsedRealtimeNanos() - writeStartedNs) / 1e6,
                         conn.current().pendingOutputBytesForAdaptive(),
@@ -364,7 +366,7 @@ internal class NiuIndependentSession(
             state(false, "正在准备可独立解码的首帧…", gateNotice)
             while (running.get() && !stopping.get()) {
                 val now = SystemClock.elapsedRealtime()
-                conn.current().checkHealth()
+                conn.checkHealth()
                 if (now >= nextNetworkCheck) {
                     nextNetworkCheck = now + 1_000L
                     if (!routeStillAvailable()) {
@@ -493,7 +495,7 @@ internal class NiuIndependentSession(
                             firstSent, beatEnabled, idleBeatEnabled, nextBeat, afterDrain,
                         )
                     ) {
-                        conn.current().heartbeat()
+                        conn.heartbeat()
                         nextBeat = SystemClock.elapsedRealtime() + beatMs
                     } else if (NiuIdleHeartbeatPolicy.idleHeartbeatEligible(
                             firstSent, beatEnabled, idleBeatEnabled,

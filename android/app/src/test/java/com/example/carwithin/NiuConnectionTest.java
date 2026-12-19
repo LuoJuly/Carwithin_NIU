@@ -121,8 +121,12 @@ public class NiuConnectionTest {
                 org.junit.Assert.assertArrayEquals(packets.get(0), wire);
                 for (int i = 1; i < packets.size(); i++) assertFrame(in, packets.get(i));
             }
-            assertFrame(in, NiuProtocol.STOP);
-            out.write(reply(6, 8, 0, new byte[]{0}, true));
+            if (options.dashboardAP()) {
+                assertEquals("dashboard AP should close without 05/08", -1, in.read());
+            } else {
+                assertFrame(in, NiuProtocol.STOP);
+                out.write(reply(6, 8, 0, new byte[]{0}, true));
+            }
         }, (route, port) -> {
             try (NiuConnection connection = new NiuConnection(route, NiuProtocol.FORMAT_TIMESTAMP_COUNTDOWN, options, port, 5000)) {
                 assertTrue(connection.startWithFirstFrame(Avc.join(config, idr)));
