@@ -10828,8 +10828,8 @@ extension ReceiverViewController {
                     .page(CWL("诊断与实验"), icon: ("stethoscope", .systemTeal), detail: {
                         LocalDiagnosticLog.isDebugModeEnabled ? CWL("调试模式已开启") : nil
                     }) { [unowned self] in self.diagnosticsPage() },
-                    .externalLink(CWL("反馈与建议"), icon: ("bubble.left.and.bubble.right.fill", .systemBlue)) {
-                        UIApplication.shared.open(Self.projectURL.appendingPathComponent("issues"))
+                    .page(CWL("反馈和建议"), icon: ("bubble.left.and.bubble.right.fill", .systemBlue)) { [unowned self] in
+                        self.feedbackPage()
                     },
                     .page(CWL("关于"), icon: ("info.circle.fill", .systemGray)) { [unowned self] in self.aboutPage() }
                 ])
@@ -15264,6 +15264,88 @@ extension ReceiverViewController {
             }
         }
         return sections
+    }
+
+    private func feedbackPage() -> SettingsPageController {
+        page(CWL("反馈和建议")) { [unowned self] in
+            [SettingsSection(CWL("无法连接、断连、黑屏或卡顿"), [
+                SettingsRow(title: CWL("1. 开启调试模式"), icon: ("stethoscope", .systemOrange),
+                    kind: .page({ [unowned self] in self.diagnosticsPage() }),
+                    subtitle: { CWL("在「设置 → 诊断与实验」打开「调试模式」。问题刚发生时，先按第 3 步保存现有日志。") }),
+                .guide(CWL("2. 重现问题"), icon: ("clock.fill", .systemBlue),
+                       CWL("停车后重新连接并开始投屏，记下出问题的时间、操作步骤和屏幕提示。")),
+                SettingsRow(title: CWL("3. 导出完整日志"), icon: ("doc.text.fill", .systemTeal),
+                    kind: .page({ [unowned self] in self.logPage() }),
+                    subtitle: { CWL("进入「诊断与实验 → 日志」，点「导出完整日志」保存文件。导出后可关闭调试模式。") })
+            ]),
+            SettingsSection(CWL("申请车型适配"), [
+                .guide(CWL("提供仪表信息"), icon: ("car.fill", .systemIndigo),
+                       CWL("写明车型、年款、仪表尺寸、固件版本和官方 App 能否投屏。普通故障无需抓包。")),
+                SettingsRow(title: CWL("蓝牙 HCI 抓包"), icon: ("antenna.radiowaves.left.and.right", .systemBlue),
+                    kind: .page({ [unowned self] in self.bluetoothCapturePage() }),
+                    subtitle: { CWL("安卓步骤 · 蓝牙连接、配网和图片投屏") }),
+                SettingsRow(title: CWL("Wi-Fi 抓包"), icon: ("wifi", .systemGreen),
+                    kind: .page({ [unowned self] in self.wifiCapturePage() }),
+                    subtitle: { CWL("安卓步骤 · 仪表入网后的投屏通信") })
+            ]),
+            SettingsSection(CWL("通过 GitHub Issues 反馈"), [
+                .guide(CWL("描述问题或建议"), icon: ("iphone", .systemBlue),
+                       CWL("附上手机型号、系统版本、App 版本和提交号、投屏方式、预期和实际表现。功能建议可直接提交。")),
+                .guide(CWL("公开前检查隐私"), icon: ("lock.shield.fill", .systemOrange),
+                       CWL("只附脱敏日志和截图，遮住账号、车架号、SN、设备地址、位置、热点名称、密码和令牌。原始抓包和系统报告请勿公开。")),
+                .externalLink(CWL("查看已有 Issue"), icon: ("text.magnifyingglass", .systemGray)) {
+                    UIApplication.shared.open(Self.projectURL.appendingPathComponent("issues"))
+                },
+                .externalLink(CWL("新建 Issue"), icon: ("paperplane.fill", .systemBlue)) {
+                    UIApplication.shared.open(Self.projectURL.appendingPathComponent("issues").appendingPathComponent("new"))
+                }
+            ])]
+        }
+    }
+
+    private func bluetoothCapturePage() -> SettingsPageController {
+        page(CWL("蓝牙 HCI 抓包")) {
+            [SettingsSection(CWL("安卓 · 申请车型适配"), [
+                .guide(CWL("1. 打开开发者选项"), icon: ("iphone", .systemIndigo),
+                       CWL("在「设置 → 关于手机」连续点击「版本号」7 次。部分手机的版本号在「软件信息」里。")),
+                .guide(CWL("2. 开启蓝牙 HCI 日志"), icon: ("antenna.radiowaves.left.and.right", .systemBlue),
+                       CWL("在「开发者选项」搜索并开启「蓝牙 HCI 信息收集日志」，再关闭并重新打开蓝牙。")),
+                .guide(CWL("3. 记录一次投屏"), icon: ("car.fill", .systemGreen),
+                       CWL("停车后只连接自己的仪表。用官方 App 从连接到开始投屏，出画后停止，记下各步时间。失败时记录卡在哪一步。")),
+                .guide(CWL("4. 保存错误报告"), icon: ("doc.text.fill", .systemTeal),
+                       CWL("在「开发者选项」点「提交错误报告」，如可选则选「完整报告」。等通知提示完成，将 ZIP 保存到本机。")),
+                .guide(CWL("5. 关闭日志并查找文件"), icon: ("slider.horizontal.3", .systemOrange),
+                       CWL("关闭蓝牙 HCI 日志，重启蓝牙。解压 ZIP 搜索 btsnoop_hci.log。部分系统不提供该文件，反馈时说明即可。"))
+            ]),
+            SettingsSection(CWL("提交前"), [
+                .guide(CWL("原始文件仅保存在本机"), icon: ("lock.shield.fill", .systemOrange),
+                       CWL("在 Issue 中说明已抓包，和维护者确认安全的传递方式。请勿公开上传抓包、完整报告或分享链接。"))
+            ])]
+        }
+    }
+
+    private func wifiCapturePage() -> SettingsPageController {
+        page(CWL("Wi-Fi 抓包")) {
+            [SettingsSection(CWL("安卓 · 申请车型适配"), [
+                .externalLink(CWL("获取 PCAPdroid"), icon: ("arrow.down.app.fill", .systemBlue)) {
+                    UIApplication.shared.open(URL(string: "https://github.com/emanuele-f/PCAPdroid/releases/latest")!)
+                },
+                .guide(CWL("1. 仅选择投屏应用"), icon: ("slider.horizontal.3", .systemIndigo),
+                       CWL("打开 PCAPdroid，在「应用过滤器」中只选用于投屏的官方 App，导出方式选「PCAP 文件」。")),
+                .guide(CWL("2. 开始抓包"), icon: ("wifi", .systemTeal),
+                       CWL("连接仪表前点开始，允许本地 VPN。无需安装证书或解密流量。")),
+                .guide(CWL("3. 记录一次投屏"), icon: ("display", .systemGreen),
+                       CWL("停车后用官方 App 连接自己的仪表，开始投屏。出画几秒后停止投屏，记下连接方式和各步时间。")),
+                .guide(CWL("4. 停止并保存"), icon: ("doc.text.fill", .systemBlue),
+                       CWL("回到 PCAPdroid 停止抓包，在保存位置查找 .pcap 文件，通常在「下载 → PCAPdroid」。")),
+                .guide(CWL("未抓到仪表流量"), icon: ("wifi.exclamationmark", .systemOrange),
+                       CWL("本地 VPN 可能影响连接，部分局域网流量也可能绕过 VPN。停止抓包后复测，在 Issue 中说明差异。"))
+            ]),
+            SettingsSection(CWL("提交前"), [
+                .guide(CWL("原始文件仅保存在本机"), icon: ("lock.shield.fill", .systemOrange),
+                       CWL("在 Issue 中说明已抓包，和维护者确认安全的传递方式。请勿公开上传抓包、完整报告或分享链接。"))
+            ])]
+        }
     }
 
     private func diagnosticsSection() -> SettingsSection {

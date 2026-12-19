@@ -98,3 +98,95 @@ private fun NiuPairingGuide(editable: Boolean, openAccount: () -> Unit, openBle:
         subtitle = "打开仪表和手机蓝牙，在「蓝牙预设」点「扫描附近仪表」。选中自己的仪表，点「保存并自动连接」。",
         onClick = openBle)
 }
+
+@Composable
+internal fun FeedbackGuide(
+    openDiagnostics: () -> Unit,
+    openLogs: () -> Unit,
+    openBluetooth: () -> Unit,
+    openWifi: () -> Unit,
+    openIssues: () -> Unit,
+    newIssue: () -> Unit,
+) {
+    Group("无法连接、断连、黑屏或卡顿") {
+        Setting(SettingsSymbols.Stethoscope, IconOrange, "1. 开启调试模式",
+            subtitle = "在「设置 → 诊断与实验」打开「调试模式」。问题刚发生时，先按第 3 步保存现有日志。", onClick = openDiagnostics)
+        Rule()
+        Setting(SettingsSymbols.Clock, IconBlue, "2. 重现问题",
+            subtitle = "停车后重新连接并开始投屏，记下出问题的时间、操作步骤和屏幕提示。")
+        Rule()
+        Setting(SettingsSymbols.Document, IconTeal, "3. 导出完整日志",
+            subtitle = "进入「诊断与实验 → 日志」，点「导出完整日志」保存文件。导出后可关闭调试模式。", onClick = openLogs)
+    }
+    Group("申请车型适配") {
+        Setting(SettingsSymbols.Car, IconIndigo, "提供仪表信息",
+            subtitle = "写明车型、年款、仪表尺寸、固件版本和官方 App 能否投屏。普通故障无需抓包。")
+        Rule()
+        Setting(SettingsSymbols.Antenna, IconBlue, "蓝牙 HCI 抓包",
+            subtitle = "安卓步骤 · 蓝牙连接、配网和图片投屏", onClick = openBluetooth)
+        Rule()
+        Setting(SettingsSymbols.Wifi, IconGreen, "Wi-Fi 抓包",
+            subtitle = "安卓步骤 · 仪表入网后的投屏通信", onClick = openWifi)
+    }
+    Group("通过 GitHub Issues 反馈") {
+        Setting(SettingsSymbols.Phone, IconBlue, "描述问题或建议",
+            subtitle = "附上手机型号、系统版本、App 版本和提交号、投屏方式、预期和实际表现。功能建议可直接提交。")
+        Rule()
+        Setting(SettingsSymbols.ShieldCheck, IconOrange, "公开前检查隐私",
+            subtitle = "只附脱敏日志和截图，遮住账号、车架号、SN、设备地址、位置、热点名称、密码和令牌。原始抓包和系统报告请勿公开。")
+        Rule()
+        Setting(SettingsSymbols.Book, IconGray, "查看已有 Issue", external = true, onClick = openIssues)
+        Rule()
+        Setting(SettingsSymbols.ShareTriangle, IconBlue, "新建 Issue", external = true, onClick = newIssue)
+    }
+}
+
+@Composable
+internal fun BluetoothCaptureGuide() {
+    Group("安卓 · 申请车型适配") {
+        Setting(SettingsSymbols.Phone, IconIndigo, "1. 打开开发者选项",
+            subtitle = "在「设置 → 关于手机」连续点击「版本号」7 次。部分手机的版本号在「软件信息」里。")
+        Rule()
+        Setting(SettingsSymbols.Antenna, IconBlue, "2. 开启蓝牙 HCI 日志",
+            subtitle = "在「开发者选项」搜索并开启「蓝牙 HCI 信息收集日志」，再关闭并重新打开蓝牙。")
+        Rule()
+        Setting(SettingsSymbols.Car, IconGreen, "3. 记录一次投屏",
+            subtitle = "停车后只连接自己的仪表。用官方 App 从连接到开始投屏，出画后停止，记下各步时间。失败时记录卡在哪一步。")
+        Rule()
+        Setting(SettingsSymbols.Document, IconTeal, "4. 保存错误报告",
+            subtitle = "在「开发者选项」点「提交错误报告」，如可选则选「完整报告」。等通知提示完成，将 ZIP 保存到本机。")
+        Rule()
+        Setting(SettingsSymbols.Sliders, IconOrange, "5. 关闭日志并查找文件",
+            subtitle = "关闭蓝牙 HCI 日志，重启蓝牙。解压 ZIP 搜索 btsnoop_hci.log。部分系统不提供该文件，反馈时说明即可。")
+    }
+    Group("提交前") {
+        Setting(SettingsSymbols.ShieldCheck, IconOrange, "原始文件仅保存在本机",
+            subtitle = "在 Issue 中说明已抓包，和维护者确认安全的传递方式。请勿公开上传抓包、完整报告或分享链接。")
+    }
+}
+
+@Composable
+internal fun WifiCaptureGuide(getPcap: () -> Unit) {
+    Group("安卓 · 申请车型适配") {
+        Setting(SettingsSymbols.ShareTriangle, IconBlue, "获取 PCAPdroid", external = true, onClick = getPcap)
+        Rule()
+        Setting(SettingsSymbols.Sliders, IconIndigo, "1. 仅选择投屏应用",
+            subtitle = "打开 PCAPdroid，在「应用过滤器」中只选用于投屏的官方 App，导出方式选「PCAP 文件」。")
+        Rule()
+        Setting(SettingsSymbols.Wifi, IconTeal, "2. 开始抓包",
+            subtitle = "连接仪表前点开始，允许本地 VPN。无需安装证书或解密流量。")
+        Rule()
+        Setting(SettingsSymbols.Monitor, IconGreen, "3. 记录一次投屏",
+            subtitle = "停车后用官方 App 连接自己的仪表，开始投屏。出画几秒后停止投屏，记下连接方式和各步时间。")
+        Rule()
+        Setting(SettingsSymbols.Document, IconBlue, "4. 停止并保存",
+            subtitle = "回到 PCAPdroid 停止抓包，在保存位置查找 .pcap 文件，通常在「下载 → PCAPdroid」。")
+        Rule()
+        Setting(SettingsSymbols.Router, IconOrange, "未抓到仪表流量",
+            subtitle = "本地 VPN 可能影响连接，部分局域网流量也可能绕过 VPN。停止抓包后复测，在 Issue 中说明差异。")
+    }
+    Group("提交前") {
+        Setting(SettingsSymbols.ShieldCheck, IconOrange, "原始文件仅保存在本机",
+            subtitle = "在 Issue 中说明已抓包，和维护者确认安全的传递方式。请勿公开上传抓包、完整报告或分享链接。")
+    }
+}

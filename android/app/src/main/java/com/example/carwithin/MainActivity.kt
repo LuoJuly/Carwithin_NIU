@@ -498,7 +498,7 @@ class MainActivity : ComponentActivity() {
         super.onPause()
     }
 
-    private enum class Page { HOME, SETTINGS, NIU_GUIDE, NIU_ACCOUNT, OUTPUT, NIU_NETWORK, NIU_VIDEO, NIU_PRESETS, VEHICLES, VEHICLE_NAME, BATTERY, BATTERY_DEVICE, BATTERY_SUPPORT, BATTERY_CARD, BATTERY_FIELDS, BATTERY_RECORDS, BATTERY_DETAILS, SOUND, ABOUT, HISTORY, DIAGNOSTICS, LOGS, COFFEE, THANKS, SUPPORT_INFO, FULLSCREEN, NIU_INDEPENDENT }
+    private enum class Page { HOME, SETTINGS, NIU_GUIDE, NIU_ACCOUNT, OUTPUT, NIU_NETWORK, NIU_VIDEO, NIU_PRESETS, VEHICLES, VEHICLE_NAME, BATTERY, BATTERY_DEVICE, BATTERY_SUPPORT, BATTERY_CARD, BATTERY_FIELDS, BATTERY_RECORDS, BATTERY_DETAILS, SOUND, ABOUT, HISTORY, FEEDBACK, HCI_GUIDE, WIFI_GUIDE, DIAGNOSTICS, LOGS, COFFEE, THANKS, SUPPORT_INFO, FULLSCREEN, NIU_INDEPENDENT }
 
     @Composable
     private fun Interface() {
@@ -516,6 +516,14 @@ class MainActivity : ComponentActivity() {
         var niuPresetParent by rememberSaveable { mutableStateOf(Page.SETTINGS) }
         var supportRoot by rememberSaveable { mutableStateOf(Page.COFFEE) }
         var supportParent by rememberSaveable { mutableStateOf(Page.SETTINGS) }
+        var feedbackParent by rememberSaveable { mutableStateOf(Page.SETTINGS) }
+        var feedbackShortcut by rememberSaveable { mutableStateOf<Page?>(null) }
+        fun showFeedback() {
+            feedbackParent = page
+            feedbackShortcut = null
+            page = Page.FEEDBACK
+        }
+        fun feedbackDepth() = if (feedbackParent == Page.ABOUT) 3 else 2
         var contactAuthor by rememberSaveable { mutableStateOf(false) }
         fun showOutput(parent: Page) {
             outputParent = parent
@@ -533,11 +541,19 @@ class MainActivity : ComponentActivity() {
                 else -> 1
             }
             Page.SETTINGS, Page.FULLSCREEN -> 1
-            Page.ABOUT, Page.DIAGNOSTICS, Page.VEHICLES, Page.VEHICLE_NAME, Page.BATTERY, Page.SOUND, Page.NIU_GUIDE -> 2
+            Page.FEEDBACK -> feedbackDepth()
+            Page.HCI_GUIDE, Page.WIFI_GUIDE -> feedbackDepth() + 1
+            Page.DIAGNOSTICS -> if (feedbackShortcut == Page.DIAGNOSTICS) feedbackDepth() + 1 else 2
+            Page.LOGS -> when (feedbackShortcut) {
+                Page.LOGS -> feedbackDepth() + 1
+                Page.DIAGNOSTICS -> feedbackDepth() + 2
+                else -> 3
+            }
+            Page.ABOUT, Page.VEHICLES, Page.VEHICLE_NAME, Page.BATTERY, Page.SOUND, Page.NIU_GUIDE -> 2
             Page.NIU_ACCOUNT -> if (niuAccountParent == Page.NIU_GUIDE) 3 else 2
             Page.NIU_PRESETS -> if (niuPresetParent == Page.NIU_GUIDE || (niuPresetParent == Page.OUTPUT && outputParent == Page.SETTINGS)) 3 else 2
             Page.COFFEE, Page.THANKS -> (if (supportParent == Page.ABOUT) 3 else 2) + if (destination == supportRoot) 0 else 1
-            Page.BATTERY_DEVICE, Page.BATTERY_SUPPORT, Page.BATTERY_CARD, Page.BATTERY_RECORDS, Page.BATTERY_DETAILS, Page.HISTORY, Page.LOGS -> 3
+            Page.BATTERY_DEVICE, Page.BATTERY_SUPPORT, Page.BATTERY_CARD, Page.BATTERY_RECORDS, Page.BATTERY_DETAILS, Page.HISTORY -> 3
             Page.BATTERY_FIELDS -> 4
             Page.SUPPORT_INFO -> if (supportParent == Page.ABOUT) 4 else 3
         }
@@ -811,9 +827,12 @@ class MainActivity : ComponentActivity() {
             if (page == Page.FULLSCREEN) widgetOpenRequest = null
             page = when (page) {
                 Page.VEHICLES -> pairingParent
-                Page.ABOUT, Page.DIAGNOSTICS, Page.VEHICLE_NAME, Page.BATTERY, Page.SOUND, Page.NIU_GUIDE -> Page.SETTINGS
+                Page.FEEDBACK -> feedbackParent
+                Page.HCI_GUIDE, Page.WIFI_GUIDE -> Page.FEEDBACK
+                Page.DIAGNOSTICS -> if (feedbackShortcut == Page.DIAGNOSTICS) Page.FEEDBACK else Page.SETTINGS
+                Page.ABOUT, Page.VEHICLE_NAME, Page.BATTERY, Page.SOUND, Page.NIU_GUIDE -> Page.SETTINGS
                 Page.NIU_ACCOUNT -> niuAccountParent
-                Page.LOGS -> Page.DIAGNOSTICS
+                Page.LOGS -> if (feedbackShortcut == Page.LOGS) Page.FEEDBACK else Page.DIAGNOSTICS
                 Page.NIU_PRESETS -> niuPresetParent
                 Page.BATTERY_FIELDS -> Page.BATTERY_CARD
                 Page.BATTERY_DEVICE, Page.BATTERY_SUPPORT, Page.BATTERY_CARD, Page.BATTERY_RECORDS, Page.BATTERY_DETAILS -> Page.BATTERY
@@ -965,6 +984,9 @@ class MainActivity : ComponentActivity() {
                             Page.BATTERY_RECORDS -> "本次统计与记录"
                             Page.BATTERY_DETAILS -> "电池详情"
                             Page.SOUND -> "声音"
+                            Page.FEEDBACK -> "反馈和建议"
+                            Page.HCI_GUIDE -> "蓝牙 HCI 抓包"
+                            Page.WIFI_GUIDE -> "Wi-Fi 抓包"
                             Page.ABOUT -> "关于"
                             Page.HISTORY -> "版本记录"
                             Page.DIAGNOSTICS -> "诊断与实验"
@@ -1365,7 +1387,12 @@ class MainActivity : ComponentActivity() {
                                             page = Page.COFFEE
                                         }
                                         Rule()
-                                        Setting(SettingsSymbols.Stethoscope, IconTeal, "诊断与实验") { page = Page.DIAGNOSTICS }
+                                        Setting(SettingsSymbols.Stethoscope, IconTeal, "诊断与实验") {
+                                            feedbackShortcut = null
+                                            page = Page.DIAGNOSTICS
+                                        }
+                                        Rule()
+                                        Setting(Icons.AutoMirrored.Outlined.Send, Blue, "反馈和建议", onClick = ::showFeedback)
                                         Rule()
                                         Setting(Icons.Outlined.Info, Blue, "关于", BuildConfig.VERSION_NAME) { page = Page.ABOUT }
                                     }
@@ -1392,9 +1419,7 @@ class MainActivity : ComponentActivity() {
                                         Group {
                                             Setting(Icons.Outlined.Share, Indigo, "GitHub 项目", external = true) { open(AndroidUpdates.REPO) }
                                             Rule()
-                                            Setting(Icons.AutoMirrored.Outlined.Send, Orange, "反馈和建议", "GitHub Issues", external = true) {
-                                                open("https://github.com/LuoJuly/Carwithin_NIU/issues")
-                                            }
+                                            Setting(Icons.AutoMirrored.Outlined.Send, Blue, "反馈和建议", "GitHub Issues", onClick = ::showFeedback)
                                             Rule()
                                             Setting(Icons.Outlined.Email, Blue, "联系作者", SUPPORT_EMAIL) { contactAuthor = true }
                                             Rule()
@@ -1432,6 +1457,18 @@ class MainActivity : ComponentActivity() {
                                 Page.HISTORY -> History { release ->
                                     releaseError = null
                                     releaseDetails = AndroidReleaseDetails(release)
+                                }
+                                Page.FEEDBACK -> FeedbackGuide(
+                                    openDiagnostics = { feedbackShortcut = Page.DIAGNOSTICS; page = Page.DIAGNOSTICS },
+                                    openLogs = { feedbackShortcut = Page.LOGS; page = Page.LOGS },
+                                    openBluetooth = { page = Page.HCI_GUIDE },
+                                    openWifi = { page = Page.WIFI_GUIDE },
+                                    openIssues = { open("${AndroidUpdates.REPO}/issues") },
+                                    newIssue = { open("${AndroidUpdates.REPO}/issues/new") },
+                                )
+                                Page.HCI_GUIDE -> BluetoothCaptureGuide()
+                                Page.WIFI_GUIDE -> WifiCaptureGuide {
+                                    open("https://github.com/emanuele-f/PCAPdroid/releases/latest")
                                 }
                                 Page.DIAGNOSTICS -> {
                                     service?.let { current ->

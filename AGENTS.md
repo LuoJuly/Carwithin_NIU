@@ -7,19 +7,19 @@
 - 逐项核对两端在未启动、预览中、连接中、运行中、停止和失败等状态下的显示与操作。交付时说明两端的同步和验证结果，标明未验证项。
 - 用户明确限定只改一端时遵守该范围。CarPlay、CarLife、权限、后台运行及硬件等平台差异使用各端原生能力处理，保留平台特有功能，并说明必要差异及原因。
 
-## 小牛投屏的平台专属功能（双端同步的例外）
+## 小牛投屏的平台差异
 
-| 功能 | iOS | Android |
-| --- | --- | --- |
-| 兼容 Wi-Fi（通过蓝牙开启仪表热点，手机加入） | 支持 | 无 |
-| 外部 Wi-Fi（外部热点，手机连外部热点） | 支持 | 无 |
-| Wi-Fi Direct（P2P 直连） | 无 | 支持 |
-| 手机热点（手机开热点，仪表加入，含临时和系统热点） | 无 | 支持 |
-| 手机屏幕投屏（整屏镜像） | 无 | 支持 |
+- iOS 和 Android 均支持「仪表 Wi-Fi」和「兼容 Wi-Fi」（通过蓝牙开启仪表热点，手机加入）。两端同步维护连接流程、车型预设、设置入口、导入恢复及使用说明。地图和骑行仪表投屏也由双端共同支持。
+- 仅 iOS 提供「外部 Wi-Fi」（手机加入外部热点）。仅 Android 提供「手机 Wi-Fi」（手机开热点，仪表加入，含临时和系统热点）、Wi-Fi Direct（P2P 直连）和手机屏幕投屏。导入或恢复预设时也要核对平台支持情况。
+- Android 连接菜单依次为仪表 Wi-Fi、手机 Wi-Fi、Wi-Fi Direct（P2P）、兼容 Wi-Fi。
+- NX Pro、FX Pro、NXT Ultra、FXT Ultra 的 2025 款双端默认使用兼容 Wi-Fi，Android 车型预设副标题显示「手机 Wi-Fi/兼容 Wi-Fi」。NX 风速 Pro 2026 在 iOS 默认使用仪表 Wi-Fi，在 Android 默认使用 Wi-Fi Direct。
 
-- 上表优先于双端同步要求。新增或修改车型、连接预设、投屏来源、设置入口和使用说明时，只在支持的平台提供对应功能。导入或恢复预设时也要核对平台，避免重新启用另一端的专属功能。
-- 「外部 Wi-Fi」仅在 iOS 提供，手机加入外部热点。Android 仅提供手机自身开热点的「手机热点」预设，不增加「外部 Wi-Fi」入口。两端都保留普通「仪表 Wi-Fi」、地图和骑行仪表投屏。
-- 核对默认值时，NX Pro、FX Pro、NXT Ultra、FXT Ultra 的 2025 款在 iOS 使用兼容 Wi-Fi，在 Android 使用手机热点。NX 风速 Pro 2026 在 iOS 使用仪表 Wi-Fi，在 Android 使用 Wi-Fi Direct。
+## Android Release 本地统一签名
+
+- 每次获准发布 Android Release 时，从 GitHub Actions 下载目标提交成功构建的 `CarWithin-NIU-release-apk`。核对提交、构建产物摘要和 `SHA256SUMS.txt`，仅使用其中的 `*-release-unsigned.apk` 在本机签名。
+- 固定使用本机 `%LOCALAPPDATA%\CarWithin-NIU\Signing` 中的发布密钥，别名 `carwithin-release`。唯一允许的签名证书 SHA-256 为 `E37E394992C6E61D382DED86F12EFFF865E823A88ED27CE5A535D2E7F2CD161D`。密钥不可用或证书不一致时停止发布，禁止自动生成或改用其他密钥。
+- 发布前核对包名、版本、对齐、APK 签名和证书指纹。Android 仅发布通过验证的本地签名 APK 和对应的 SHA-256。禁止发布 Actions 的临时测试签名包、未签名包、原始压缩包或 Debug 包。
+- 密钥库、私钥、密码及其 DPAPI 文件只保存在本机，禁止写入 Git、Actions、发布附件或日志。不得把密码放在命令行参数中。
 
 ## 新增车型预设
 
