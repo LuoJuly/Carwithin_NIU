@@ -10,15 +10,14 @@ internal fun niuGuideRequiresBle(ble: Boolean, mode: NiuConnectionMode?) =
 
 @Composable
 internal fun NiuUsageGuide(
-    model: String, ble: Boolean, firstUse: Boolean, mode: NiuConnectionMode?, dashboardAP: Boolean, editable: Boolean,
+    model: String, ble: Boolean, firstUse: Boolean, mode: NiuConnectionMode?, editable: Boolean,
     openModels: () -> Unit, openAccount: () -> Unit, openBle: () -> Unit, openWifi: () -> Unit,
 ) {
     val hotspot = mode == NiuConnectionMode.PHONE_HOTSPOT
-    val bluetooth = dashboardAP || niuGuideRequiresBle(ble, mode)
+    val bluetooth = niuGuideRequiresBle(ble, mode)
     val connection = when {
         firstUse -> ""
         ble -> " · 蓝牙投屏"
-        dashboardAP -> " · Wi-Fi 兼容模式"
         mode == NiuConnectionMode.DASHBOARD_WIFI -> " · 仪表 Wi-Fi"
         mode == null -> ""
         else -> " · " + mode.title
@@ -35,12 +34,9 @@ internal fun NiuUsageGuide(
         }
         when {
             firstUse -> Setting(SettingsSymbols.Wifi, IconTeal, "按车型选择连接方式",
-                subtitle = "仪表 Wi-Fi 和 Wi-Fi 直连可跳过账号和蓝牙步骤。Wi-Fi 兼容模式和手机热点需要蓝牙配网。选好车型后，回这里查看对应步骤。")
+                subtitle = "仪表 Wi-Fi 和 Wi-Fi 直连可跳过账号和蓝牙步骤。手机热点需要蓝牙配网。选好车型后，回这里查看对应步骤。")
             ble -> Setting(SettingsSymbols.ShieldCheck, IconTeal, "启动时自动授权",
                 subtitle = "回首页开始投屏，App 会连接并授权所选仪表。蓝牙传图无需开启手机热点。")
-            dashboardAP -> Setting(SettingsSymbols.Wifi, IconTeal, "开启仪表热点", enabled = editable,
-                subtitle = "在「Wi-Fi 预设」选择「Wi-Fi 兼容模式」，通过蓝牙开启仪表热点。确认手机已加入仪表 Wi-Fi 后，回首页启动投屏。",
-                onClick = openWifi)
             hotspot -> {
                 Setting(SettingsSymbols.PhoneHotspot, IconTeal, "设置手机热点", enabled = editable,
                     subtitle = "在「Wi-Fi 预设」选择应用临时热点或系统热点。使用系统热点时，先开启热点并核对名称和密码。开始投屏时会通过蓝牙自动配网。",

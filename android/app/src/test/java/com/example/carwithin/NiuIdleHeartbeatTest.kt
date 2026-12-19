@@ -100,8 +100,7 @@ class NiuIdleHeartbeatTest {
         assertEquals(base.heartbeatTimeoutSeconds, decoded.heartbeatTimeoutSeconds)
 
         // Explicitly disabling periodic heartbeat stays disabled even if idle compatibility is on.
-        val noPeriodic = base.copy(connectionMode = NiuConnectionMode.PHONE_HOTSPOT, dashboardApRequested = false,
-            heartbeatEnabled = false, heartbeatIntervalSeconds = 5, heartbeatTimeoutSeconds = 15,
+        val noPeriodic = base.copy(heartbeatEnabled = false, heartbeatIntervalSeconds = 5, heartbeatTimeoutSeconds = 15,
             idleHeartbeatEnabled = true)
         val orders = noPeriodic.toStreamOptions()
         assertFalse(orders.heartbeatEnabled())
