@@ -32,6 +32,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.Executors
 
@@ -309,6 +312,7 @@ class ProjectionService : Service() {
     private val niuQuery = Executors.newSingleThreadExecutor()
     private val mutableState = MutableStateFlow(ProjectionState())
     internal val state = mutableState.asStateFlow()
+    private var widgetObserver: kotlinx.coroutines.Job? = null
     internal var widgetSession: Any? = null
 
     private fun endWidgetSession() {
@@ -1266,6 +1270,11 @@ class ProjectionService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        widgetObserver = kotlinx.coroutines.CoroutineScope(Dispatchers.Main.immediate).launch {
+            state.map { it.carLifeRunning to it.pictureReady }.distinctUntilChanged().collect { (active, ready) ->
+                CarLifeWidget.session(this@ProjectionService, active, ready)
+            }
+        }
         NiuDiagnosticArchive.install(java.io.File(noBackupFilesDir, "Diagnostics"),
             getSharedPreferences("niu_diagnostic_export", MODE_PRIVATE).getBoolean("debug", false))
         NiuDiagnosticArchive.record("投屏服务启动 · ${BuildConfig.VERSION_NAME} · Git ${BuildConfig.GIT_COMMIT}")
@@ -5477,6 +5486,8 @@ class ProjectionService : Service() {
     }
 
     override fun onDestroy() {
+        widgetObserver?.cancel()
+        CarLifeWidget.session(this, false, false)
         cancelNiuBleLaunchGate()
         pendingIndependentTimeout?.let { main.removeCallbacks(it) }
         pendingIndependentTimeout = null
