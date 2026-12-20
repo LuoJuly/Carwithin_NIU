@@ -21,8 +21,8 @@ struct CarWithinWidgets: WidgetBundle {
 private struct StartCarPlayControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: "CarWithin.StartLocalCarPlay") {
-            ControlWidgetButton(action: CarPlayControlIntent(.start)) {
-                Label("Start CarPlay", systemImage: "play.rectangle.fill")
+            ControlWidgetButton("Start CarPlay", action: CarPlayControlIntent(.start)) { _ in
+                Image(systemName: "play.fill")
             }
         }
         .displayName("Start CarPlay")
@@ -34,8 +34,8 @@ private struct StartCarPlayControl: ControlWidget {
 private struct StopCarPlayControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: "CarWithin.StopCarPlay") {
-            ControlWidgetButton(action: CarPlayControlIntent(.stop)) {
-                Label("Stop CarPlay", systemImage: "stop.fill")
+            ControlWidgetButton("Stop CarPlay", action: CarPlayControlIntent(.stop)) { _ in
+                Image(systemName: "stop.fill")
             }
         }
         .displayName("Stop CarPlay")

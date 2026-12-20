@@ -10,7 +10,6 @@ on:
       - Sources/**
       - TDSCarKit.xcodeproj/**
       - Tools/Niu*Smoke.swift
-      - NiuBroadcastExtension/**
       - Tools/UpdateSmoke.swift
   workflow_dispatch:
 
@@ -176,18 +175,11 @@ jobs:
           test "$widget_build" = "$bundle_build"
           unzip -tq "$out/$ipa_name" "$widget/ProjectionWidget"
           echo "Verified ProjectionWidget.appex $widget_version ($widget_build)"
-          broadcast="Payload/TDSCarKit.app/PlugIns/NiuBroadcastExtension.appex"
-          unzip -p "$out/$ipa_name" "$broadcast/Info.plist" > "$RUNNER_TEMP/broadcast.plist"
-          broadcast_version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$RUNNER_TEMP/broadcast.plist")"
-          broadcast_build="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$RUNNER_TEMP/broadcast.plist")"
-          broadcast_point="$(/usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionPointIdentifier' "$RUNNER_TEMP/broadcast.plist")"
-          broadcast_mode="$(/usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionAttributes:RPBroadcastProcessMode' "$RUNNER_TEMP/broadcast.plist")"
-          test "$broadcast_point" = com.apple.broadcast-services-upload
-          test "$broadcast_mode" = RPBroadcastProcessModeSampleBuffer
-          test "$broadcast_version" = "$bundle_version"
-          test "$broadcast_build" = "$bundle_build"
-          unzip -tq "$out/$ipa_name" "$broadcast/NiuBroadcastExtension"
-          echo "Verified NiuBroadcastExtension.appex $broadcast_version ($broadcast_build)"
+          unzip -Z1 "$out/$ipa_name" > "$RUNNER_TEMP/ipa-contents.txt"
+          if grep -q '^Payload/TDSCarKit\.app/PlugIns/NiuBroadcastExtension\.appex/' "$RUNNER_TEMP/ipa-contents.txt"; then
+            echo "::error::Unexpected legacy screen broadcast extension in IPA"
+            exit 1
+          fi
           extensions="0"
           if [ -d "$stage/Payload/TDSCarKit.app/PlugIns" ]; then
             extensions="$(find "$stage/Payload/TDSCarKit.app/PlugIns" -maxdepth 1 -type d -name '*.appex' | wc -l | tr -d ' ')"
