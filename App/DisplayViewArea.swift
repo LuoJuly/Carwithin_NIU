@@ -3640,6 +3640,9 @@ enum NiuDashboardAP {
 
     static let joinAttempts = 3
     static let restartChecks = 4
+    static let restartInterval: TimeInterval = 1
+    // STOP settling + four 1.5 s reads + three delays + one 5 s open request, with scheduling margin.
+    static let restartTimeout: TimeInterval = 16
 
     enum JoinAction { case cancel, verify, manual }
     static func joinAction(hotspotError: Int?) -> JoinAction {
@@ -3705,6 +3708,16 @@ enum NiuDashboardAP {
         enum Step: Equatable { case poll, reopen, ready, unavailable }
         private var closedSamples = 0
         private(set) var didReopen = false
+        // Called only while the original vehicle, grant and session are still live.
+        // An unreadable status resets the closed streak, but does not end the first poll.
+        mutating func restartStep(_ action: RestartAction, hasServer: Bool, check: Int) -> Step {
+            switch observe(action, hasServer: hasServer) {
+            case .reopen: return .reopen
+            case .ready: return .ready
+            case .poll, .unavailable: return check < NiuDashboardAP.restartChecks ? .poll : .unavailable
+            }
+        }
+
         mutating func observe(_ action: RestartAction, hasServer: Bool) -> Step {
             if action == .open && !hasServer && !didReopen {
                 closedSamples += 1

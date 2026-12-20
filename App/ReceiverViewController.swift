@@ -5726,6 +5726,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             }
             // No BLE command or system join while locked. Wait for foreground
             // when the route is down, otherwise allow a TCP-only recovery.
+            var missingReplies = 0
             for index in 0..<12 {
                 if index > 0 { try? await Task.sleep(nanoseconds: 1_000_000_000) }
                 guard !Task.isCancelled, request.result == nil, self.dashboardRuntime === runtime else { return }
@@ -5761,14 +5762,18 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 let server = adapter.dashboardServerIPv4
                 let step = runtime.recovery.observe(action, hasServer: server != nil)
                 if step == .unavailable {
+                    guard adapter.supportsSetup(.instrumentWiFi) else { return }
+                    missingReplies += 1
+                    self.log("兼容 Wi-Fi：恢复时状态未确认 \(missingReplies)/\(NiuDashboardAP.restartChecks)")
+                    if missingReplies < NiuDashboardAP.restartChecks { continue }
                     if request.requireFreshStatus {
-                        if index < 2 && !adapter.isNavigationBusy { continue }
                         self.log("兼容 Wi-Fi：未取得新的授权仪表状态，停止启动重试")
                         return
                     }
-                    if oldRoute { request.finish(.retry(request.previousTarget)); return }
-                    continue
+                    if oldRoute { request.finish(.retry(request.previousTarget)) }
+                    return
                 }
+                missingReplies = 0
                 if step == .poll { continue }
                 if step == .ready, let server, sameSSID != false, routed(server) {
                     self.log("兼容 Wi-Fi：热点路由有效，重新连接仪表 TCP")
@@ -6694,7 +6699,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             let restart = dashboard && autoContext?.recheckDashboard == true && joinPasswordSnapshot != nil
             // Rechecks use a separate, finite budget. The original open request is sent at most once.
             let acknowledgementTimeout: TimeInterval = setup is NiuHotspotAdapter
-                ? (phoneCompatibilityTimeout ? NiuHotspotAdapter.fxPhoneHotspotCompatibilityAcknowledgementTimeout : (restart ? 14 : 5))
+                ? (phoneCompatibilityTimeout ? NiuHotspotAdapter.fxPhoneHotspotCompatibilityAcknowledgementTimeout : (restart ? NiuDashboardAP.restartTimeout : 5))
                 : 20
             DispatchQueue.main.asyncAfter(deadline: .now() + acknowledgementTimeout) { [weak self] in
                 guard let self, self.niuSetup === attempt, !attempt.acknowledged else { return }
@@ -7569,10 +7574,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 return
             }
             progress.message = CWL("正在复查仪表热点和 TCP 服务…")
-            @MainActor func recheck(_ remaining: Int) {
+            @MainActor func recheck(_ check: Int, _ previous: NiuDashboardAP.Recovery) {
                 guard self.niuSetup === attempt, !attempt.acknowledged else { return }
                 guard live(self), self.isNiuProvisioningUIActive(presenter) else {
                     finish(self, NiuProvisioningStartBlock.inactiveUI.message)
+                    return
+                }
+                guard UIApplication.shared.isProtectedDataAvailable, adapter.supportsSetup(.instrumentWiFi) else {
+                    finish(self, CWL("请解锁手机并确认仪表蓝牙已授权后重试。"))
                     return
                 }
                 adapter.readDashboardForRestart(generation: attempt.generation) { result in
@@ -7582,26 +7591,37 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                             finish(self, NiuProvisioningStartBlock.inactiveUI.message)
                             return
                         }
+                        guard UIApplication.shared.isProtectedDataAvailable, adapter.supportsSetup(.instrumentWiFi) else {
+                            finish(self, CWL("请解锁手机并确认仪表蓝牙已授权后重试。"))
+                            return
+                        }
                         previousRevision = adapter.networkStatusRevision
-                        switch result {
-                        case .open:
-                            self.log("兼容 Wi-Fi：仪表服务未开启，重新请求开启热点")
+                        var policy = previous
+                        let step = policy.restartStep(result, hasServer: adapter.dashboardServerIPv4 != nil, check: check)
+                        self.logDashboardStatus(result, adapter: adapter)
+                        self.log("兼容 Wi-Fi：重启复查 \(check)/\(NiuDashboardAP.restartChecks) · \(step)")
+                        switch step {
+                        case .reopen:
+                            self.log("兼容 Wi-Fi：连续两次确认仪表服务关闭且无 IP，请求开启一次")
                             setup.submitNetwork(request, generation: attempt.generation, completion: receiveReply)
-                        case .resume:
+                        case .ready:
                             self.log("兼容 Wi-Fi：仪表仍报告服务就绪，复核新状态后再入网")
                             receiveReply(.dashboardResumed)
-                        case .wait where remaining > 1:
-                            progress.message = CWL("仪表热点正在启动，等待服务就绪…")
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { recheck(remaining - 1) }
-                        case .stop, .wait:
-                            self.failActiveNiuSetupDiagnostic(token: diagnosticToken, detail: "未确认仪表热点状态")
-                            finish(self, CWL("未能确认仪表热点状态，请稍后重新启动投屏。"))
+                        case .poll:
+                            progress.message = CWL("正在复查仪表热点和 TCP 服务…")
+                            let next = policy
+                            DispatchQueue.main.asyncAfter(deadline: .now() + NiuDashboardAP.restartInterval) {
+                                recheck(check + 1, next)
+                            }
+                        case .unavailable:
+                            self.failActiveNiuSetupDiagnostic(token: diagnosticToken, detail: "多次复查未确认仪表热点状态")
+                            finish(self, CWL("未能确认仪表热点状态。请等仪表 Wi-Fi 图标消失后再启动投屏。"))
                         }
                     }
                 }
             }
             // Allow the previous STOP to settle before sampling the AP.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { recheck(NiuDashboardAP.restartChecks) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { recheck(1, NiuDashboardAP.Recovery()) }
         }
         if let confirmedAction {
             submit(profileOverride: confirmedAction.profile,

@@ -22,7 +22,19 @@ internal data class NiuDashboardStatus(val tcp: Int, val server: NiuIpv4?) {
 
 /** Only consecutive explicit "closed, no IP" reports permit one re-open per outage. */
 internal class NiuDashboardRecovery {
+    companion object {
+        const val RESTART_CHECKS = 4
+        const val RESTART_INTERVAL_MS = 1000L
+    }
     enum class Step { POLL, REOPEN, READY, STOP }
+
+    // Only use while the same authorized dashboard session is live.
+    fun restartStep(status: NiuDashboardStatus?, check: Int): Step = when (observe(status)) {
+        Step.READY -> Step.READY
+        Step.REOPEN -> Step.REOPEN
+        Step.POLL, Step.STOP -> if (check < RESTART_CHECKS) Step.POLL else Step.STOP
+    }
+
     // Only a previously streaming session may reuse the locked-screen route.
     var requireFreshStatus = false
         private set

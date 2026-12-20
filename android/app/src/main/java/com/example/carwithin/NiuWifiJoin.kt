@@ -2912,20 +2912,41 @@ internal fun NiuNetworkSetupDialog(
                     var resumedAp = false
                     if (dashboard && dashboardAdapter != null && joinSnapshot != null && service.shouldRecheckDashboard(model)) {
                         status = "正在复查上次的仪表热点…"
-                        for (index in 1..4) {
-                            if (!pageActive || !lifecycleResumed || !setup.live(service.setupSession(setup))) return@setup
-                            val state = runInterruptible(Dispatchers.IO) { dashboardAdapter.dashboardStatus(1500) }
-                            if (state?.tcp == 0) break
-                            if (state?.ready == true) {
-                                resumedAp = true
-                                break
-                            }
-                            if (state == null || index == 4) {
-                                status = "未确认仪表热点状态，已停止本次连接，未重复请求。"
-                                diag.fail(status)
+                        val policy = NiuDashboardRecovery()
+                        val keyguard = appContext.getSystemService(android.app.KeyguardManager::class.java)
+                        fun canRecheck() = pageActive && lifecycleResumed &&
+                            lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && !keyguard.isDeviceLocked &&
+                            service.state.value.model == model && service.niuSettings(model).dashboardCompatibility &&
+                            setup.live(service.setupSession(setup)) &&
+                            joinSnapshot.sameAs(runCatching { service.niuJoinStore.read(joinSnapshot.id) }.getOrNull())
+                        // Give the previous STOP time to settle before the first read.
+                        delay(800L)
+                        for (index in 1..NiuDashboardRecovery.RESTART_CHECKS) {
+                            if (!canRecheck()) {
+                                diag.cancel("重启复查已取消，页面、设备或授权状态已变化")
                                 return@setup
                             }
-                            delay(1000)
+                            val state = runInterruptible(Dispatchers.IO) { dashboardAdapter.dashboardStatus(1500) }
+                            if (!canRecheck()) {
+                                diag.cancel("复查后页面、设备或授权状态已变化")
+                                return@setup
+                            }
+                            val step = policy.restartStep(state, index)
+                            service.record("兼容 Wi-Fi · 重启复查 $index/${NiuDashboardRecovery.RESTART_CHECKS}" +
+                                " · TCP=${state?.tcp ?: "未知"} · 仪表 IP 有效 ${state?.server != null} · $step")
+                            when (step) {
+                                NiuDashboardRecovery.Step.READY -> {
+                                    resumedAp = true
+                                    break
+                                }
+                                NiuDashboardRecovery.Step.REOPEN -> break
+                                NiuDashboardRecovery.Step.POLL -> delay(NiuDashboardRecovery.RESTART_INTERVAL_MS)
+                                NiuDashboardRecovery.Step.STOP -> {
+                                    status = "未能确认仪表热点状态。请等仪表 Wi-Fi 图标消失后再启动投屏。"
+                                    diag.fail(status)
+                                    return@setup
+                                }
+                            }
                         }
                     }
                     val reply = if (resumedAp) NiuNetworkReply.Reusing else runInterruptible(Dispatchers.IO) {

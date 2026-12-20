@@ -58,6 +58,25 @@ class NiuDashboardApTest {
         assertEquals(NiuDashboardRecovery.Step.STOP, policy.observe(null))
     }
 
+    @Test fun restartWaitsForFreshEvidenceAndStopsWhenExhausted() {
+        val unknown = NiuDashboardStatus.parse(status(2, false))
+        val ready = NiuDashboardStatus.parse(status(2, true))
+        val closed = NiuDashboardStatus.parse(status(0, false))
+        val stale = NiuDashboardStatus.parse(status(0, true))
+        val starting = NiuDashboardStatus.parse(status(1, false))
+        fun steps(vararg replies: NiuDashboardStatus?): List<NiuDashboardRecovery.Step> {
+            val policy = NiuDashboardRecovery()
+            return replies.mapIndexed { index, reply -> policy.restartStep(reply, index + 1) }
+        }
+        val poll = NiuDashboardRecovery.Step.POLL
+        val stop = NiuDashboardRecovery.Step.STOP
+        assertEquals(4, NiuDashboardRecovery.RESTART_CHECKS)
+        assertEquals(listOf(poll, poll, poll, stop), steps(null, unknown, null, null))
+        assertEquals(listOf(poll, poll, poll, stop), steps(closed, stale, unknown, closed))
+        assertEquals(listOf(poll, poll, poll, NiuDashboardRecovery.Step.READY), steps(null, closed, starting, ready))
+        assertEquals(listOf(poll, poll, poll, NiuDashboardRecovery.Step.REOPEN), steps(closed, unknown, closed, closed))
+    }
+
     @Test fun earlyAuthNotificationAdvancesExactlyOnceAfterWrite() {
         val order = NiuAuthWriteOrder()
         val step = NiuKqiAuthStep.Write("01")

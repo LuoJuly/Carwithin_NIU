@@ -134,6 +134,24 @@ struct NiuDisplaySmoke {
         NiuModelStore.save(.nxPro2025, defaults: defaults)
         precondition(NiuDashboardAP.selected(defaults: defaults))
 
+        do {
+            typealias Step = NiuDashboardAP.Recovery.Step
+            func steps(_ replies: [(NiuDashboardAP.RestartAction, Bool)]) -> [Step] {
+                var policy = NiuDashboardAP.Recovery()
+                return replies.enumerated().map { index, sample in
+                    policy.restartStep(sample.0, hasServer: sample.1, check: index + 1)
+                }
+            }
+            precondition(NiuDashboardAP.restartChecks == 4)
+            precondition(steps([(.stop, false), (.stop, false), (.stop, false), (.stop, false)])
+                         == [.poll, .poll, .poll, .unavailable])
+            precondition(steps([(.open, false), (.open, true), (.stop, false), (.open, false)])
+                         == [.poll, .poll, .poll, .unavailable])
+            precondition(steps([(.stop, false), (.open, false), (.wait, false), (.resume, true)])
+                         == [.poll, .poll, .poll, .ready])
+            precondition(steps([(.open, false), (.stop, false), (.open, false), (.open, false)])
+                         == [.poll, .poll, .poll, .reopen])
+        }
         var recovery = NiuDashboardAP.Recovery()
         precondition(recovery.observe(.open, hasServer: false) == .poll)
         precondition(recovery.observe(.stop, hasServer: false) == .unavailable)

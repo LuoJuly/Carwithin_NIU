@@ -2784,15 +2784,20 @@ class ProjectionService : Service() {
                     if (policy.requireFreshStatus) {
                         record("兼容 Wi-Fi · 启动未确认，重连前复查授权仪表服务")
                     }
-                    repeat(4) {
+                    var check = 0
+                    while (check < NiuDashboardRecovery.RESTART_CHECKS) {
+                        check++
                         if (!valid()) return@recovery null
                         if (locked.isDeviceLocked) {
-                            delay(1000)
-                            return@repeat
+                            delay(NiuDashboardRecovery.RESTART_INTERVAL_MS)
+                            continue
                         }
                         val status = withContext(Dispatchers.IO) { adapter.dashboardStatus(1500) }
-                        if (!valid()) return@recovery null
-                        when (policy.observe(status)) {
+                        if (!valid() || locked.isDeviceLocked) return@recovery null
+                        val step = policy.restartStep(status, check)
+                        record("兼容 Wi-Fi · 恢复复查 $check/${NiuDashboardRecovery.RESTART_CHECKS}" +
+                            " · TCP=${status?.tcp ?: "未知"} · 仪表 IP 有效 ${status?.server != null} · $step")
+                        when (step) {
                             NiuDashboardRecovery.Step.STOP -> return@recovery null
                             NiuDashboardRecovery.Step.REOPEN -> {
                                 if (locked.isDeviceLocked) return@recovery null
@@ -2802,6 +2807,8 @@ class ProjectionService : Service() {
                                         NiuNetworkRequest.PrepareDashboard, attempt.generation, 3200)
                                 }
                                 if (reply !== NiuNetworkReply.DashboardRequested) return@recovery null
+                                // REOPEN is single-use. Even on the last read, allow the AP time to start.
+                                check = 0
                             }
                             NiuDashboardRecovery.Step.READY -> {
                                 niuSetupTarget = status?.server
@@ -2820,7 +2827,7 @@ class ProjectionService : Service() {
                             }
                             NiuDashboardRecovery.Step.POLL -> Unit
                         }
-                        delay(1000)
+                        delay(NiuDashboardRecovery.RESTART_INTERVAL_MS)
                     }
                     null
                 }
