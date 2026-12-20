@@ -2843,6 +2843,20 @@ struct NiuProjectionRecommendation: Equatable {
     }
 }
 
+/// A skipped launch is final as well: returning from Settings must never start projection.
+struct NiuColdStart {
+    static let preferenceKey = "niu.launchAutoStart"
+    private var pending = true
+
+    mutating func cancel() { pending = false }
+
+    mutating func consume(enabled: Bool, niuOutput: Bool, localCarPlay: Bool, ready: Bool) -> Bool {
+        guard pending else { return false }
+        pending = false
+        return enabled && niuOutput && localCarPlay && ready
+    }
+}
+
 /// 小牛 Wi-Fi 投屏的连接方式。顺序与设置页分段控件一致；第一项保持原有流程不变。
 enum NiuWifiLinkMode: Int, CaseIterable, Sendable {
     case instrumentWiFi = 0

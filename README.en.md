@@ -124,6 +124,12 @@ To request a network when projection starts, select **启动时加入 Wi-Fi** in
 
 ## NIU features
 
+### Auto-start
+
+In Settings → CarPlay (CarLife on Android), enable **自动启动** below the display row. This switch is off by default and shared by NIU Wi-Fi and Bluetooth presets. Select the vehicle and confirm that a manual start works first.
+
+Opening the app from a cold start attempts local CarPlay or CarLife once with the selected preset. Returning to the foreground, stopping manually or failing to connect does not trigger another attempt. Standalone navigation, ride dashboard and screen sharing require manual start. Confirm any system permission or network prompts.
+
 ### Compatible Wi-Fi
 
 All NIU Wi-Fi presets on iOS and Android show this option. Selecting or reselecting the 2025 NX Pro, FX Pro, NXT Ultra or FXT Ultra defaults to compatible Wi-Fi on iOS and phone hotspot on Android. Android users can select compatible Wi-Fi manually. Support depends on the dashboard and its authorization status. Park first, select your actual model, sign in to NIU and choose your dashboard in **Settings → Bluetooth presets**. Compatibility mode uses that selection. Bind the dashboard network in **Wi-Fi presets → Compatible Wi-Fi (兼容 Wi-Fi)** and tap **Start local CarPlay**. If the iPhone is already connected to the bound network, projection starts directly. Otherwise the app requests the dashboard hotspot over Bluetooth and asks iOS to join it when ready. Approve any system prompt. Map and dashboard projection use the same process when you tap Start.

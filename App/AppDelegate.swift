@@ -159,6 +159,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     func sceneDidBecomeActive(_ scene: UIScene) {
         receiverController?.runPendingProjectionCommand()
+        receiverController?.startNiuOnFirstActivation()
     }
 
     func scene(_ scene: UIScene, openURLContexts contexts: Set<UIOpenURLContext>) {

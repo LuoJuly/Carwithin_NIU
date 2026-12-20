@@ -7,6 +7,21 @@ import java.net.Socket
 import org.json.JSONObject
 import kotlin.random.Random
 
+internal val InstrumentModel.isNiuProjection get() = usesNiu || this == InstrumentModel.NIU_BLE
+
+/** One decision per process, on the main thread. Never queue a later start after a failed check. */
+internal class NiuColdStart {
+    private var pending = true
+
+    fun cancel() { pending = false }
+
+    fun consume(enabled: Boolean, model: InstrumentModel, source: NiuWifiSourceMode, ready: Boolean): Boolean {
+        if (!pending) return false
+        pending = false
+        return enabled && ready && model.isNiuProjection && source == NiuWifiSourceMode.CARLIFE
+    }
+}
+
 internal val InstrumentModel.canProbe get() = supportsVehicleBle ||
     profile?.easyConn() == true && !usesEasyConnBle && supportsPeer ||
     profile?.isZeeho() == true || this == InstrumentModel.VOGE_250RR || this == InstrumentModel.TAILING

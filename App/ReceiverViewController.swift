@@ -645,8 +645,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let cfmotoCardStatus = UILabel()
     private let cfmotoStatus = StatusLabel()
     private let cfmotoAddressField = UITextField()
-    private let instrumentAutoStartSwitch = UISwitch()
-    private let connectionAutoStartSwitch = UISwitch()
+    private static var niuColdStart = NiuColdStart()
+    private static let probeAutoStartKey = "experimentalInstrumentAutoStart"
+    private var isNiuProjection: Bool { outputMode == .niu || outputMode == .niuBLE }
+    private var probeAutoStartEnabled: Bool {
+        supportsInstrumentAutoStart && UserDefaults.standard.bool(forKey: Self.probeAutoStartKey)
+    }
     private var instrumentAutoStartTimer: Timer?
     private var instrumentAutoStartProbing = false
     private var instrumentAutoStartSuppressed: String?
@@ -1940,6 +1944,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     func handleProjectionURL(_ url: URL) {
+        Self.niuColdStart.cancel()
         #if os(iOS) && !targetEnvironment(macCatalyst)
         if url.absoluteString == CarPlayLauncher.launchURL.absoluteString {
             log("[桌面小组件] 收到启动或返回请求")
@@ -1958,6 +1963,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     func handleProjectionCommand(_ command: ProjectionCommand) {
+        Self.niuColdStart.cancel()
         log("[投屏入口] 收到 \(command)，窗口就绪=\(isViewLoaded && view.window != nil)")
         pendingProjectionCommand = command
         runPendingProjectionCommand()
@@ -3214,6 +3220,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     private func refreshVideoOutputSummary() {
+        ensureInstrumentAutoStartTimer()
         videoOutputSwitch.isEnabled = !running && outputMode == .browser
         browserMapSwitch.isEnabled = !running
         videoOutputPortField.isEnabled = !running && outputMode == .browser && videoOutputSwitch.isOn
@@ -4239,7 +4246,39 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         presenter.present(notice, animated: true)
     }
 
+    func startNiuOnFirstActivation() {
+        // Let pending URL, widget and App Intent commands take precedence over a plain launch.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.isViewLoaded else { return }
+            let ready = self.view.window?.windowScene?.activationState == .foregroundActive &&
+                self.presentedViewController == nil && self.pendingProjectionCommand == nil &&
+                !self.homePresetShortcutsLocked && !self.needsNiuModelSelection &&
+                self.activeNiuAutoProvisioning == nil && self.dashboardPreflightID == nil &&
+                self.niuSetup == nil && self.pendingNiuProvisioning == nil && !self.globalAutoMatchContinuing
+            guard Self.niuColdStart.consume(
+                enabled: UserDefaults.standard.bool(forKey: NiuColdStart.preferenceKey),
+                niuOutput: self.isNiuProjection,
+                localCarPlay: self.modeControl.selectedSegmentIndex == 1 && NiuIndependentSettings.sourceMode() == .carPlay,
+                ready: ready
+            ) else { return }
+            guard self.identity != nil else {
+                self.log("自动启动已跳过：尚未导入有效的 MFi 身份")
+                return
+            }
+            let needsBluetooth = self.outputMode == .niuBLE || NiuDashboardAP.selected() ||
+                NiuWifiLinkSettings.load().mode == .phoneHotspot
+            if needsBluetooth && NiuBLEPreset.selected == nil {
+                self.statusLabel.text = CWL("请先选择蓝牙预设")
+                self.log("自动启动已跳过：请先选择蓝牙预设")
+                return
+            }
+            self.log("自动启动：按已选小牛预设启动本机 CarPlay")
+            self.toggleReceiver()
+        }
+    }
+
     @objc private func toggleReceiver() {
+        Self.niuColdStart.cancel()
         if running || waitingForNetwork { stop(holdDashboard: true); return }
         if openNiuModelSelectionIfNeeded() { return }
         if modeControl.selectedSegmentIndex == 1, outputMode == .niuBLE, warnIfWifiOnly() { return }
@@ -8856,6 +8895,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private func stop(keepVehicleNavigation: Bool = false, preservingBackgroundAudio: Bool = false,
                       preservingProjectionActivity: Bool = false, allowInstrumentAutoRestart: Bool = false,
                       preserveIndependentPreview: Bool = true, holdDashboard: Bool = false) {
+        Self.niuColdStart.cancel()
         let stoppingDashboard = running && outputMode == .niu && NiuDashboardAP.selected()
         if stoppingDashboard, let peer = NiuBLEPreset.selected?.digest {
             dashboardRestart = (niuWLANModelKey, peer, ProcessInfo.processInfo.systemUptime + 90)
@@ -9070,17 +9110,30 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         return (local, targets, "\(outputMode.rawValue):\(local):\(targets.joined(separator: ","))",
                 outputMode.cfmoto ? .android : .iOS, ninebot, shouqu, easyConn)
     }
-    @objc private func instrumentAutoStartChanged(_ sender: UISwitch) {
-        let enabled = sender.isOn
-        instrumentAutoStartSwitch.setOn(enabled, animated: false)
-        connectionAutoStartSwitch.setOn(enabled, animated: false)
-        UserDefaults.standard.set(enabled, forKey: "experimentalInstrumentAutoStart")
-        instrumentAutoStartGeneration = UUID()
-        instrumentAutoStartSuppressed = nil
-        ensureInstrumentAutoStartTimer()
+    private var autoStartHelp: String {
+        if isNiuProjection {
+            return CWL("完全退出后打开 App，按已选小牛预设启动本机 CarPlay。从后台返回时不会重复启动。")
+        }
+        return supportsInstrumentAutoStart ? CWL("在首页收到仪表应答后启动本机 CarPlay。") : CWL("当前输出不支持自动启动。")
+    }
+
+    private func autoStartRow() -> SettingsRow {
+        let niu = isNiuProjection
+        let key = niu ? NiuColdStart.preferenceKey : Self.probeAutoStartKey
+        let toggle = UISwitch()
+        toggle.isEnabled = niu || supportsInstrumentAutoStart
+        toggle.isOn = toggle.isEnabled && UserDefaults.standard.bool(forKey: key)
+        toggle.addAction(UIAction { [weak self, weak toggle] _ in
+            guard let self, let toggle, self.isNiuProjection == niu else { return }
+            UserDefaults.standard.set(toggle.isOn, forKey: key)
+            self.instrumentAutoStartGeneration = UUID()
+            self.instrumentAutoStartSuppressed = nil
+            self.ensureInstrumentAutoStartTimer()
+        }, for: .valueChanged)
+        return .control(CWL("自动启动"), icon: ("play.fill", .systemGreen), toggle)
     }
     private func ensureInstrumentAutoStartTimer() {
-        guard instrumentAutoStartSwitch.isOn, UIApplication.shared.applicationState == .active else {
+        guard probeAutoStartEnabled, UIApplication.shared.applicationState == .active else {
             instrumentAutoStartTimer?.invalidate(); instrumentAutoStartTimer = nil
             return
         }
@@ -9093,7 +9146,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         if !outputMode.cfmoto, ReceiverConfiguration.wifiIPv4Address() == nil {
             instrumentAutoStartSuppressed = nil
         }
-        guard instrumentAutoStartSwitch.isOn, !instrumentAutoStartProbing, !running, !waitingForNetwork,
+        guard probeAutoStartEnabled, !instrumentAutoStartProbing, !running, !waitingForNetwork,
               modeControl.selectedSegmentIndex == 1, identity != nil,
               UIApplication.shared.applicationState == .active, presentedViewController == nil,
               let endpoint = instrumentAutoStartEndpoint(), endpoint.key != instrumentAutoStartSuppressed else { return }
@@ -9125,7 +9178,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 guard let self else { return }
                 self.instrumentAutoStartProbing = false
                 guard verified, generation == self.instrumentAutoStartGeneration,
-                      self.instrumentAutoStartSwitch.isOn, !self.running, !self.waitingForNetwork,
+                      self.probeAutoStartEnabled, !self.running, !self.waitingForNetwork,
                       self.modeControl.selectedSegmentIndex == 1,
                       UIApplication.shared.applicationState == .active, self.presentedViewController == nil,
                       self.instrumentAutoStartEndpoint()?.key == endpoint.key else { return }
@@ -9140,7 +9193,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     @objc private func modeChanged() {
         niuPhoneHotspotPasswordField.remaskPassword()
         stopVogeTestPattern()
-        ensureInstrumentAutoStartTimer()
         if UIDevice.current.userInterfaceIdiom == .phone { modeControl.selectedSegmentIndex = 1 }
         UserDefaults.standard.set(modeControl.selectedSegmentIndex, forKey: "connectionMode")
         let local = modeControl.selectedSegmentIndex == 1
@@ -9223,6 +9275,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         carLinkHeadUnitAddressField.isEnabled = value
     }
     @objc private func willResignActive() {
+        Self.niuColdStart.cancel()
         dashboardPreflightID = nil
         if independentCoordinator.isCastingIndependent {
             if independentCanBackgroundKeepAlive {
@@ -9635,11 +9688,6 @@ extension ReceiverViewController {
         headUnitOutput.setMenuTitle(CWL("蓝牙投屏"), forSegmentAt: HeadUnitOutput.niuBLE.menuIndex)
         headUnitOutput.setMenuTitle(CWL("Wi-Fi 投屏"), forSegmentAt: HeadUnitOutput.niu.menuIndex)
 
-        let automaticStartEnabled = UserDefaults.standard.bool(forKey: "experimentalInstrumentAutoStart")
-        for control in [instrumentAutoStartSwitch, connectionAutoStartSwitch] {
-            control.isOn = automaticStartEnabled
-            control.addTarget(self, action: #selector(instrumentAutoStartChanged(_:)), for: .valueChanged)
-        }
         debugModeSwitch.isOn = LocalDiagnosticLog.isDebugModeEnabled
         debugModeSwitch.addTarget(self, action: #selector(debugModeChanged), for: .valueChanged)
         let defaults = UserDefaults.standard
@@ -10987,12 +11035,13 @@ extension ReceiverViewController {
             }
             return [
                 SettingsSection(CWL("连接与输出"), connection),
-                SettingsSection("CarPlay", footer: CWL("停止投屏后可切换。纯地图只影响外接画面，请在手机上操作。等待副屏或副屏断开时显示主屏。"), [
+                SettingsSection("CarPlay", footer: autoStartHelp + "\n" + CWL("停止投屏后可切换。纯地图只影响外接画面，请在手机上操作。等待副屏或副屏断开时显示主屏。"), [
                     .page(CWL("画面"), icon: ("rectangle.on.rectangle", .systemGreen), detail: { [unowned self] in
                         if self.outputMode.isZXMoto { return "800×400 · H.264 · 30 FPS" }
                         if self.outputMode.zeehoProfile.map({ $0 != .zeeho62 }) == true || (self.outputMode.motorcycleProfile != nil && self.outputMode.motorcycleProfile?.transport != .thinkerRide) { return "跟随仪表上报尺寸" }
                         return self.outputMode.usesInstrumentWiFi ? CWL("仪表固定尺寸") : self.followsCarScreen ? CWL("跟随车机") : self.resolutionControl.selectedTitle.components(separatedBy: "（").first
                     }) { [unowned self] in self.displayPage() },
+                    autoStartRow(),
                     .control(CWL("副屏纯地图"), icon: ("map", .systemGreen), browserMapSwitch),
                     .control(CWL("CarPlay 外观"), icon: ("circle.lefthalf.filled", .systemBlue), appearanceControl),
                     .page(CWL("声音"), icon: ("speaker.wave.2.fill", .systemOrange), detail: { [unowned self] in
@@ -13892,9 +13941,6 @@ extension ReceiverViewController {
                     }) { [unowned self] in self.niuAdvancedProjectionPage() }
                 ]))
             }
-            if outputMode != .niuBLE && supportsInstrumentAutoStart {
-                sections.append(instrumentAutoStartSection(control: connectionAutoStartSwitch))
-            }
             return sections
         }
     }
@@ -15575,14 +15621,8 @@ extension ReceiverViewController {
         }
     }
 
-    private func instrumentAutoStartSection(control: UISwitch) -> SettingsSection {
-        SettingsSection(CWL("仪表自动启动（实验）"), footer: CWL("默认关闭。支持的档位会在输出设置显示此开关。加入仪表 Wi-Fi 后，退出设置并保持 App 在前台。收到仪表应答后会自动启动。手动停止后，可重新打开开关以在同一网络重试。"), [
-            .control(CWL("检测到仪表后自动启动"), icon: ("bolt.car.fill", .systemOrange), control)
-        ])
-    }
-
     private func experimentSections() -> [SettingsSection] {
-        var sections = [instrumentAutoStartSection(control: instrumentAutoStartSwitch), SettingsSection(CWL("实验性功能"), footer: CWL("检查这台 iPhone 是否允许 App 发布本机 iAP2 配件端点（本机 CarPlay 的前提）。CarPlay 运行中不能测试。"), [
+        var sections = [SettingsSection(CWL("实验性功能"), footer: CWL("检查这台 iPhone 是否允许 App 发布本机 iAP2 配件端点（本机 CarPlay 的前提）。CarPlay 运行中不能测试。"), [
             .action(CWL("测试本机传输能力"), icon: ("checkmark.shield.fill", .systemPink), detail: { [unowned self] in self.statusLabel.text }) { [unowned self] in
                 self.testSameDeviceTransport()
             }

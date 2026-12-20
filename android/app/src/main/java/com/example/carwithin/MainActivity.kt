@@ -192,6 +192,12 @@ internal fun loadPhotoOptions(prefs: android.content.SharedPreferences, model: N
 }
 
 class MainActivity : ComponentActivity() {
+    private companion object {
+        // Shared across NIU presets, independent of the per-model instrument probe.
+        const val NIU_AUTO_START = "niu.launchAutoStart"
+        val niuColdStart = NiuColdStart()
+    }
+
     private var projection by mutableStateOf<ProjectionService?>(null)
     private var niuPhotoWarning by mutableStateOf<String?>(null)
 
@@ -251,6 +257,7 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= 33 && !hasWifiPermission()) missing += Manifest.permission.NEARBY_WIFI_DEVICES
         hostPreferences.edit().putBoolean(key, true).apply()
         if (missing.isNotEmpty()) {
+            niuColdStart.cancel()
             initialNetworkAccess.launch(missing.toTypedArray())
         }
     }
@@ -371,6 +378,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState != null || intent.action != Intent.ACTION_MAIN ||
+            !intent.hasCategory(Intent.CATEGORY_LAUNCHER) || !isTaskRoot) niuColdStart.cancel()
         fullAmapEnabled = Build.VERSION.SDK_INT >= 29 && navigationPreferences.getBoolean("full_amap", false)
         enableEdgeToEdge()
         val savedHost = hostPreferences.getString("carlife_host", null)
@@ -402,6 +411,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        niuColdStart.cancel()
         setIntent(intent)
         runCarLifeShortcut()
     }
@@ -439,6 +449,7 @@ class MainActivity : ComponentActivity() {
         allowNiuAutoProvision: Boolean = true,
         hostOverride: LocalCarLifeHost? = null,
     ): Boolean {
+        niuColdStart.cancel()
         if (withInstrument && service.state.value.needsNiuModelSelection) return false
         if (withInstrument && service.state.value.model == InstrumentModel.NIU_BLE && warnIfWifiOnly()) return false
         val host = hostOverride ?: selectedHost
@@ -552,6 +563,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        niuColdStart.cancel()
         projection?.record("应用离开前台")
         heldBarKeys.clear()
         wheelPress.reset()
@@ -865,6 +877,30 @@ class MainActivity : ComponentActivity() {
         }
         val canAutoCheck = resumed && idle && !checking && downloadingUpdate == null &&
             releaseDetails == null && result == null && page == Page.HOME
+        LaunchedEffect(service, resumed) {
+            if (service == null || !resumed) return@LaunchedEffect
+            val current = service.state.value
+            val ready = canAutoCheck && !isInPictureInPictureMode && !current.needsNiuModelSelection &&
+                !presetPicker && !wifiManager && !editingArea && niuPhotoWarning == null &&
+                service.niuAutoProvisionRequest.value == null && service.canEditNiuPresets()
+            if (!niuColdStart.consume(hostPreferences.getBoolean(NIU_AUTO_START, false),
+                    current.model, niuControl.selected, ready)) return@LaunchedEffect
+            val settings = if (current.model.usesNiu) service.niuSettings(current.model) else null
+            val needsBle = current.model == InstrumentModel.NIU_BLE || settings?.dashboardCompatibility == true ||
+                settings?.connectionMode == NiuConnectionMode.PHONE_HOTSPOT
+            val missing = when {
+                selectedHost == null -> "请先安装或选择本机车联组件"
+                needsBle && NiuBlePresets.selected(service) == null -> "请先选择蓝牙预设"
+                else -> null
+            }
+            if (missing != null) {
+                service.record("自动启动已跳过 · $missing")
+                android.widget.Toast.makeText(this@MainActivity, missing, android.widget.Toast.LENGTH_SHORT).show()
+                return@LaunchedEffect
+            }
+            service.record("自动启动 · 按已选小牛预设启动本机 CarLife")
+            startLocalCarLife(service)
+        }
         LaunchedEffect(canAutoCheck, service, state.model, selectedHost) {
             if (canAutoCheck && service != null && service.automatic(state.model) && selectedHost != null) {
                 while (true) {
@@ -1356,6 +1392,9 @@ class MainActivity : ComponentActivity() {
                                                     }
                                                 }
                                             }
+                                        } else {
+                                            Setting(SettingsSymbols.Monitor, Green, "画面", "仪表固定尺寸",
+                                                enabled = idle) { showOutput(Page.SETTINGS) }
                                         }
                                         Text(if (state.model.usesNiu)
                                             "本机 CarLife 请求的源帧率。小牛可在「Wi-Fi 输出设置」中按机型选择自动/30/60，发送帧率独立设置。"
@@ -1364,6 +1403,24 @@ class MainActivity : ComponentActivity() {
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         Rule()
+                                        if (service != null && (state.model.isNiuProjection || state.model.canProbe)) {
+                                            val niuLaunch = state.model.isNiuProjection
+                                            var automatic by remember(service, state.model) {
+                                                mutableStateOf(if (niuLaunch) hostPreferences.getBoolean(NIU_AUTO_START, false)
+                                                    else service.automatic(state.model))
+                                            }
+                                            Setting(Icons.Outlined.PlayArrow, Green, "自动启动",
+                                                subtitle = if (niuLaunch) "完全退出后打开 App，按已选小牛预设启动本机 CarLife。从后台返回时不会重复启动。"
+                                                else "在首页收到仪表应答后启动本机 CarLife。",
+                                                trailing = {
+                                                    Switch(automatic, { enabled ->
+                                                        automatic = enabled
+                                                        if (niuLaunch) hostPreferences.edit().putBoolean(NIU_AUTO_START, enabled).apply()
+                                                        else service.setAutomatic(enabled)
+                                                    })
+                                                })
+                                            Rule()
+                                        }
                                         Setting(SettingsSymbols.Speaker, Orange, "声音",
                                             if (state.model == InstrumentModel.BROWSER && state.browserSound) "Wi-Fi 伴音" else "手机输出") { page = Page.SOUND }
                                         Rule()
@@ -3303,22 +3360,12 @@ class MainActivity : ComponentActivity() {
             Setting(Icons.Outlined.Refresh, Blue, "恢复仪表投屏页", onClick = service::restoreDashboard)
         }
         val profile = state.model.profile
-        if (state.model.canProbe || profile?.easyConn() == true) Group("自动化与控制") {
-            if (state.model.canProbe) {
-                var automatic by remember(state.model) { mutableStateOf(service.automatic(state.model)) }
-                Setting(Icons.Outlined.PlayArrow, Blue, "仪表应答后启动 CarLife",
-                    subtitle = "仅在首页前台生效。手动停止后，可重新打开此开关。", trailing = {
-                        Switch(automatic, { automatic = it; service.setAutomatic(it) })
-                    })
-            }
+        if (profile?.isZeeho() == true || profile?.easyConn() == true || state.model == InstrumentModel.TAILING) Group("仪表控制") {
             if (profile?.isZeeho() == true) {
-                Rule()
                 InputOption(service, state.model, "instrument_buttons", "车把方向与媒体键")
-            }
-            if (profile?.isZeeho() == true || profile?.easyConn() == true || state.model == InstrumentModel.TAILING) {
                 Rule()
-                InputOption(service, state.model, "instrument_touch", "仪表触控回传")
             }
+            InputOption(service, state.model, "instrument_touch", "仪表触控回传")
         }
         Group("帮助") {
             var expanded by remember(state.model) { mutableStateOf(false) }

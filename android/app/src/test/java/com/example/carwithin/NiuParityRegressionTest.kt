@@ -8,6 +8,32 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NiuParityRegressionTest {
+    @Test fun niuColdStartRunsOnceForLocalCarLifeOnly() {
+        for (model in listOf(InstrumentModel.NIU_BLE, InstrumentModel.NIU_NX_PRO_2025, InstrumentModel.NIU_NXT_MASTER_2025)) {
+            val launch = NiuColdStart()
+            assertTrue(launch.consume(true, model, NiuWifiSourceMode.CARLIFE, true))
+            assertFalse(launch.consume(true, model, NiuWifiSourceMode.CARLIFE, true))
+            for (mode in NiuWifiSourceMode.entries.filter { it != NiuWifiSourceMode.CARLIFE }) {
+                assertFalse(NiuColdStart().consume(true, model, mode, true))
+            }
+        }
+    }
+
+    @Test fun niuColdStartNeverReplaysOnResumeOrAfterFailedChecks() {
+        val model = InstrumentModel.NIU_NX_PRO_2025
+        val source = NiuWifiSourceMode.CARLIFE
+        val cancelled = NiuColdStart().apply { cancel() }
+        assertFalse(cancelled.consume(true, model, source, true))
+        fun skipped(enabled: Boolean = true, vehicle: InstrumentModel = model, ready: Boolean = true) {
+            val launch = NiuColdStart()
+            assertFalse(launch.consume(enabled, vehicle, source, ready))
+            assertFalse(launch.consume(true, model, source, true))
+        }
+        skipped(enabled = false)
+        skipped(vehicle = InstrumentModel.TAILING)
+        skipped(ready = false)
+    }
+
     private val nxHyper = InstrumentModel.NIU_NX_HYPER
     private val u3 = InstrumentModel.NIU_U3_2026
 
