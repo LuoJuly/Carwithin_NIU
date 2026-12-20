@@ -1,12 +1,10 @@
 {
   "sourceLanguage": "en",
   "strings": {
-    "Artwork": {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "图案"}}}},
-    "Map illustration": {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "静态地图"}}}},
-    "Screen mirroring": {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "投屏"}}}},
-    "Power symbol": {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "电源"}}}},
-    "Local CarPlay": {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "本机 CarPlay"}}}},
-    "Choose a static illustration. Tap to start CarPlay or return to your session.": {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "轻点启动或返回 CarPlay。长按编辑小组件，可切换静态地图、投屏或电源图案。"}}}},
+    "CarPlay · Map": {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "CarPlay · 静态地图"}}}},
+    "CarPlay · Screen Mirroring": {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "CarPlay · 投屏"}}}},
+    "CarPlay · Power": {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "CarPlay · 电源"}}}},
+    "Tap to start CarPlay or return to your session.": {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "轻点启动 CarPlay，或返回正在投屏的画面。"}}}},
     "Start CarPlay": {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "启动 CarPlay"}}}},
     "Battery status": {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "电池状态"}}}},
     "Waiting for battery data": {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "等待电池数据"}}}},

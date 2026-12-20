@@ -1,6 +1,5 @@
 #if os(iOS) && !targetEnvironment(macCatalyst)
 import ActivityKit
-import AppIntents
 import Foundation
 import SwiftUI
 import UIKit
@@ -9,79 +8,63 @@ import WidgetKit
 @main
 struct CarWithinWidgets: WidgetBundle {
     var body: some Widget {
-        CarPlayLauncherWidget()
+        MapLauncherWidget()
+        ProjectionLauncherWidget()
+        PowerLauncherWidget()
         ProjectionWidget()
     }
 }
 
-enum LauncherStyle: String, AppEnum {
+private enum LauncherStyle: String {
     case map, projection, power
-
-    static let typeDisplayRepresentation: TypeDisplayRepresentation = "Artwork"
-    static let caseDisplayRepresentations: [Self: DisplayRepresentation] = [
-        .map: "Map illustration", .projection: "Screen mirroring", .power: "Power symbol"
-    ]
-}
-
-// Keep the existing intent identifier so installed launchers retain their kind.
-@available(iOS 17.0, *)
-struct CarPlayDialConfiguration: WidgetConfigurationIntent {
-    static let title: LocalizedStringResource = "Local CarPlay"
-
-    @Parameter(title: "Artwork", default: .map)
-    var artwork: LauncherStyle
 }
 
 private struct LauncherEntry: TimelineEntry {
     let date = Date()
-    var artwork: LauncherStyle = .map
-
-    var timeline: Timeline<Self> { Timeline(entries: [self], policy: .never) }
 }
 
-private struct LegacyLauncherProvider: TimelineProvider {
+private struct LauncherProvider: TimelineProvider {
     func placeholder(in context: Context) -> LauncherEntry { LauncherEntry() }
+
     func getSnapshot(in context: Context, completion: @escaping (LauncherEntry) -> Void) {
         completion(LauncherEntry())
     }
+
     func getTimeline(in context: Context, completion: @escaping (Timeline<LauncherEntry>) -> Void) {
-        completion(LauncherEntry().timeline)
+        completion(Timeline(entries: [LauncherEntry()], policy: .never))
     }
 }
 
-@available(iOS 17.0, *)
-private struct LauncherProvider: AppIntentTimelineProvider {
-    func placeholder(in context: Context) -> LauncherEntry { LauncherEntry() }
-
-    func snapshot(for configuration: CarPlayDialConfiguration, in context: Context) async -> LauncherEntry {
-        LauncherEntry(artwork: configuration.artwork)
+// Bind the illustration to the widget kind, including in the gallery and placeholder.
+@MainActor
+private func launcherConfiguration(_ artwork: LauncherStyle, kind: String) -> some WidgetConfiguration {
+    StaticConfiguration(kind: kind, provider: LauncherProvider()) { _ in
+        CarPlayLauncherView(artwork: artwork)
     }
-
-    func timeline(for configuration: CarPlayDialConfiguration, in context: Context) async -> Timeline<LauncherEntry> {
-        LauncherEntry(artwork: configuration.artwork).timeline
-    }
+    .description("Tap to start CarPlay or return to your session.")
+    .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
+    .contentMarginsDisabled()
 }
 
-private struct CarPlayLauncherWidget: Widget {
+private struct MapLauncherWidget: Widget {
     var body: some WidgetConfiguration {
-        configuration()
-            .configurationDisplayName("Local CarPlay")
-            .description("Choose a static illustration. Tap to start CarPlay or return to your session.")
-            .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
-            .contentMarginsDisabled()
+        // Reuse the original kind for existing Home Screen widgets.
+        launcherConfiguration(.map, kind: CarPlayLauncher.kind)
+            .configurationDisplayName("CarPlay · Map")
     }
+}
 
-    private func configuration() -> some WidgetConfiguration {
-        if #available(iOS 17.0, *) {
-            return AppIntentConfiguration(kind: CarPlayLauncher.kind, intent: CarPlayDialConfiguration.self,
-                                          provider: LauncherProvider()) { entry in
-                CarPlayLauncherView(artwork: entry.artwork)
-            }
-        } else {
-            return StaticConfiguration(kind: CarPlayLauncher.kind, provider: LegacyLauncherProvider()) { entry in
-                CarPlayLauncherView(artwork: entry.artwork)
-            }
-        }
+private struct ProjectionLauncherWidget: Widget {
+    var body: some WidgetConfiguration {
+        launcherConfiguration(.projection, kind: "CarWithinScreenMirroring")
+            .configurationDisplayName("CarPlay · Screen Mirroring")
+    }
+}
+
+private struct PowerLauncherWidget: Widget {
+    var body: some WidgetConfiguration {
+        launcherConfiguration(.power, kind: "CarWithinPower")
+            .configurationDisplayName("CarPlay · Power")
     }
 }
 
