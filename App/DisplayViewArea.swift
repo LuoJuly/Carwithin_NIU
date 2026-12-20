@@ -3700,6 +3700,25 @@ enum NiuDashboardAP {
         }
     }
 
+    // Entry to the existing BLE, stable IPv4 and subnet checks. Never infer a
+    // dashboard from an unrelated Wi-Fi route that predates the join request.
+    struct JoinRecheck {
+        let initialLocal: String?
+        private(set) var confirmed = false
+        private var sawDisconnect = false
+
+        init(initialLocal: String?) { self.initialLocal = initialLocal }
+
+        mutating func observe(local: String?, tapped: Bool) {
+            if tapped { confirmed = true }
+            if local == nil { sawDisconnect = true }
+        }
+
+        func canVerifyHiddenSSID(local: String) -> Bool {
+            confirmed || sawDisconnect || local != initialLocal
+        }
+    }
+
     // A manual check is valid only for this BLE status revision and Wi-Fi route.
     // Do not turn a missing SSID into a verified network name.
     struct ManualRoute: Equatable, Sendable {

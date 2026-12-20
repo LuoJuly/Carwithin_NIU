@@ -6028,17 +6028,17 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     private static var dashboardJoinHint: String {
         if dashboardProfile?.join == false {
-            return CWL("启动后按提示到系统「设置 → 无线局域网」手动加入仪表热点，看到蓝勾后返回重新检测。")
+            return CWL("启动后按提示到系统「设置 → 无线局域网」手动加入仪表热点，看到蓝勾后返回 App，系统会自动复查连接。")
         }
         if dashboardProfile?.info == false {
-            return CWL("启动后按系统提示加入仪表热点。当前签名无法读取网络名称，请返回手动确认。")
+            return CWL("启动后按系统提示加入仪表热点。当前签名无法读取网络名称，返回 App 后会自动复查仪表连接。")
         }
         return CWL("点击启动后自动开启仪表热点并连接。首次使用请按提示加入仪表 Wi-Fi。")
     }
 
     private func checkManualDashboardJoin(
         ssid: String, adapter: NiuHotspotAdapter, generation: UInt32,
-        willStartProjection: Bool,
+        willStartProjection: Bool, recheck: NiuDashboardAP.JoinRecheck,
         current: @MainActor () -> Bool
     ) async -> (NiuDashboardAP.JoinEvidence?, String) {
         let changed = CWL("会话或网络已变化，请回到前台重新检测。")
@@ -6060,6 +6060,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         guard let local = address, NiuIPv4.isValid(local),
               ReceiverConfiguration.isBindable(local) else { return (nil, noIP) }
+        if first == nil, !recheck.canVerifyHiddenSSID(local: local) {
+            return (nil, CWL("无法读取网络名称，且 Wi-Fi 地址未变化。已连接仪表热点时可点「立即检测」。"))
+        }
         let previous = adapter.networkStatusRevision
         adapter.refreshNetworkStatus(generation: generation)
         for _ in 0..<20 {
@@ -6082,8 +6085,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             else { return (nil, noRoute) }
             return (.observed(name), "")
         }
-        // Without a readable SSID require explicit confirmation, a fresh BLE-reported
-        // endpoint and a connection from this Wi-Fi address to that endpoint only.
+        // With no readable name, also require a changed network or an explicit
+        // tap, a fresh BLE endpoint, and a route via the stable Wi-Fi interface.
+        guard recheck.canVerifyHiddenSSID(local: local) else { return (nil, changed) }
         guard let route = NiuDashboardAP.ManualRoute.verified(
             firstLocal: local, secondLocal: secondLocal, server: adapter.dashboardServerIPv4,
             revision: revision, previousRevision: previous, ready: adapter.dashboardTCPReady,
@@ -6156,6 +6160,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 }
                 return true
             }
+            var recheck = NiuDashboardAP.JoinRecheck(initialLocal: ReceiverConfiguration.wifiIPv4Address())
             var reason = CWL("暂时无法确认仪表 Wi-Fi 或本机地址。")
             let attempts = progress == nil ? NiuDashboardAP.joinAttempts : 1
             for index in 0..<attempts {
@@ -6266,19 +6271,37 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 self.cancelNiuDashboardAutoJoin()
                 completion(nil, CWL("等待手动连接超时，请重新启动投屏。"))
             }
-            while await progress.waitForManualCheck(ssid: ssid, reason: reason) {
+            var lastProblem: String?
+            while let tapped = await progress.waitForManualCheck(ssid: ssid, reason: reason) {
+                guard self.niuManualJoinRequest == request, !Task.isCancelled else { return }
+                guard UIApplication.shared.applicationState == .active,
+                      UIApplication.shared.isProtectedDataAvailable else { continue }
                 guard currentAttempt() else { return }
-                onStatus(CWL("正在核对仪表服务和本机 Wi-Fi 地址…"))
-                let check = await self.checkManualDashboardJoin(ssid: ssid, adapter: adapter, generation: generation, willStartProjection: willStartProjection) {
+                let local = ReceiverConfiguration.wifiIPv4Address()
+                recheck.observe(local: local, tapped: tapped)
+                if local == nil && !tapped { continue }
+                if tapped { onStatus(CWL("正在核对仪表服务和本机 Wi-Fi 地址…")) }
+                let check = await self.checkManualDashboardJoin(
+                    ssid: ssid, adapter: adapter, generation: generation,
+                    willStartProjection: willStartProjection, recheck: recheck
+                ) {
                     !Task.isCancelled && self.niuDashboardJoinRequest == request &&
-                    UIApplication.shared.applicationState == .active && live()
+                    UIApplication.shared.applicationState == .active &&
+                    UIApplication.shared.isProtectedDataAvailable && live()
                 }
+                guard self.niuManualJoinRequest == request, !Task.isCancelled else { return }
+                guard UIApplication.shared.applicationState == .active,
+                      UIApplication.shared.isProtectedDataAvailable else { continue }
                 guard currentAttempt() else { return }
                 guard let evidence = check.0 else {
                     reason = check.1
-                    self.log("兼容 Wi-Fi：手动复核未通过 · " + reason)
+                    if lastProblem != reason || tapped {
+                        self.log("兼容 Wi-Fi：等待入网，继续自动复查 · " + reason)
+                        lastProblem = reason
+                    }
                     continue
                 }
+                if !tapped { self.log("兼容 Wi-Fi：自动复查通过，继续本次配网") }
                 self.niuDashboardJoinTask = nil
                 self.niuManualJoinRequest = nil
                 self.niuDashboardJoinRequest = nil
@@ -15980,24 +16003,32 @@ private final class NiuSetupProgressController: UIViewController {
     private let stop = UIButton(type: .system)
     private var onRecheck: (() -> Void)?
 
-    func waitForManualCheck(ssid: String, reason: String) async -> Bool {
+    // Both the button and the timer wake the same serial join task. Only its
+    // owner can validate the route and start projection; neither starts a new join.
+    func waitForManualCheck(ssid: String, reason: String) async -> Bool? {
         loadViewIfNeeded()
         heading.text = CWL("手动连接仪表 Wi-Fi")
         steps.isHidden = true
-        message = reason + "\n\n" + CWL("在「设置 → 无线局域网」中加入「{1}」。看到蓝勾后即可返回重新检测，显示「无互联网连接」也可以。", [ssid])
+        message = reason + "\n\n" + CWL("在「设置 → 无线局域网」中加入「{1}」。看到蓝勾后返回 App，将自动检测并继续。显示「无互联网连接」也可以。", [ssid])
         stop.configuration?.title = CWL("取消")
         recheck.isHidden = false
         recheck.isEnabled = true
-        defer { onRecheck = nil; recheck.isEnabled = false }
-        // Cancellation of the owning task ends the stream even if no button was pressed.
-        let taps = AsyncStream<Void> { continuation in
+        let events = AsyncStream<Bool> { continuation in
             self.onRecheck = {
-                continuation.yield(())
+                continuation.yield(true)
                 continuation.finish()
             }
+            let timer = Task {
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                guard !Task.isCancelled else { return }
+                continuation.yield(false)
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in timer.cancel() }
         }
-        for await _ in taps { return !Task.isCancelled }
-        return false
+        defer { onRecheck = nil; recheck.isEnabled = false }
+        for await tapped in events { return Task.isCancelled ? nil : tapped }
+        return nil
     }
 
     override func viewDidLoad() {
@@ -16038,7 +16069,7 @@ private final class NiuSetupProgressController: UIViewController {
         detail.numberOfLines = 0
         card.addArrangedSubview(detail)
         var primary = UIButton.Configuration.filled()
-        primary.title = CWL("已连接，重新检测")
+        primary.title = CWL("立即检测")
         primary.cornerStyle = .large
         recheck.configuration = primary
         recheck.isHidden = true

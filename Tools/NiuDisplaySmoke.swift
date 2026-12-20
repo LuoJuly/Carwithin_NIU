@@ -257,6 +257,24 @@ struct NiuDisplaySmoke {
     }
 
     static func dashboardManualJoin() {
+        do {
+            let address = "192.168.1.3"
+            var late = NiuDashboardAP.JoinRecheck(initialLocal: nil)
+            late.observe(local: nil, tapped: false)
+            late.observe(local: address, tapped: false)
+            precondition(late.canVerifyHiddenSSID(local: address))
+            var existing = NiuDashboardAP.JoinRecheck(initialLocal: address)
+            existing.observe(local: address, tapped: false)
+            precondition(!existing.canVerifyHiddenSSID(local: address))
+            precondition(existing.canVerifyHiddenSSID(local: "192.168.1.4"))
+            var manual = existing
+            manual.observe(local: address, tapped: true)
+            manual.observe(local: address, tapped: false)
+            precondition(manual.canVerifyHiddenSSID(local: address))
+            existing.observe(local: nil, tapped: false)
+            existing.observe(local: address, tapped: false)
+            precondition(existing.canVerifyHiddenSSID(local: address))
+        }
         let joinFlag = "com.apple.developer.networking.HotspotConfiguration"
         let infoFlag = "com.apple.developer.networking.wifi-info"
         for join in [false, true] {
