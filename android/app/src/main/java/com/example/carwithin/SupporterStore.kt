@@ -19,6 +19,22 @@ internal data class SupporterDirectory(
     val contributors: List<SupportContributor>,
 )
 
+internal val niuSupporters = listOf(
+    Supporter("niu-secorxn", "secorxn", SupportColor.BLUE),
+)
+
+internal val niuContributors = listOf(
+    SupportContributor("LuoJuly", "小牛版开发与维护", "LuoJuly"),
+    SupportContributor("DestroyerNo18", "小牛版代码仓库贡献者，NX 风速 Pro iOS 版本连接协议开发者", "DestroyerNo18"),
+    SupportContributor("SakanaToT", "NX Pro 以及兼容 Wi-Fi 协议实车深度测试验证", "SakanaToT"),
+    SupportContributor("wirket", "NX 风速 Pro 安卓 Wi-Fi Direct 协议协助开发者以及深度测试者", "wirket"),
+    SupportContributor("Wilsonpan0505", "FX Pro & NXT Ultra 安卓手机热点连接协议开发者", "Wilsonpan0505"),
+    SupportContributor("dt1262", "NXT Ultra 深度测试者", "dt1262"),
+    SupportContributor("riczs2022", "U3 Pro 适配源码与测试记录", "riczs2022"),
+    SupportContributor("BaesTheorem", "小牛账号与蓝牙握手协议参考", "BaesTheorem"),
+    SupportContributor("loyekozej483-design", "蓝牙图片投屏协议参考", "loyekozej483-design"),
+)
+
 internal val appContributors = listOf(
     SupportContributor("yiquchangge1", "极核 SE+ 5/5.5 寸适配", "yiquchangge1"),
     SupportContributor("武汉", "极核 AE2 Pro 5 寸适配", "yuliang-shuji"),
