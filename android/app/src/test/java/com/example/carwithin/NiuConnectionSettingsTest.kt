@@ -7,6 +7,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NiuConnectionSettingsTest {
+    @Test fun handlebarEditsCannotOverwriteWifiOrVideoSettings() {
+        val base = NiuSettings.defaultFor(InstrumentModel.NIU_NX_PRO_2025)
+        val edited = base.copy(wheelZoomEnabled = false, wheelInvert = true,
+            wheelDoubleAction = HandlebarAction.BACK, wheelDoubleKey = NiuWheelMediaKey.PREVIOUS)
+        assertEquals(edited, base.withWheelControls(edited.copy(ipOverride = "192.168.1.42", width = 640)))
+    }
+
     @Test fun wheelDoubleActionIsOptInAndPersistsSeparatelyFromRotation() {
         val vehicle = InstrumentModel.NIU_NX_PRO_2025
         val base = NiuSettings.defaultFor(vehicle)

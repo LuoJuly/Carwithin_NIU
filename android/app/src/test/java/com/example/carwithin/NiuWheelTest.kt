@@ -7,6 +7,28 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NiuWheelTest {
+    @Test fun classicAndLegacyCustomMappingsStaySeparate() {
+        assertEquals(BarMapping.CLASSIC, BarMapping.resolve(null, false))
+        assertEquals(BarMapping.CUSTOM, BarMapping.resolve(null, true))
+        val classic = BarMapping.resolve("CLASSIC", true)
+        assertEquals(BarMapping.CLASSIC, classic)
+        assertEquals(BarGesture.PLUS.default, classic.action(BarGesture.PLUS, "BACK"))
+        assertEquals(HandlebarAction.BACK, BarMapping.CUSTOM.action(BarGesture.PLUS, "BACK"))
+        assertEquals(HandlebarAction.NONE, BarMapping.CUSTOM.action(BarGesture.DOUBLE_PLUS, "NONE"))
+    }
+
+    @Test fun settingsTakeEffectWithoutReplacingTheAuthorizedWheelSession() {
+        val sent = mutableListOf<BarGesture>()
+        val wheel = NiuWheelIntegration(true, false, sent::add)
+        wheel.bindSession(Session())
+        wheel.submit(2)
+        wheel.update(false, true)
+        assertEquals(NiuWheelOutcome.DISABLED, wheel.submit(2).outcome)
+        wheel.update(true, true)
+        wheel.submit(2)
+        assertEquals(listOf(BarGesture.PLUS, BarGesture.MINUS), sent)
+    }
+
     @Test fun mapZoomToggleRespectsDirectionAndBounds() {
         for (direction in NiuWheelDirection.entries) {
             for (inverted in listOf(false, true)) {

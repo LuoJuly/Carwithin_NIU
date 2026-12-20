@@ -92,8 +92,21 @@ internal enum class HandlebarAction(val title: String, val code: Int) {
 }
 
 internal enum class BarGesture(val title: String, val default: HandlebarAction) {
-    PLUS("音量加 · 单击",HandlebarAction.NEXT),
-    MINUS("音量减 · 单击",HandlebarAction.PREVIOUS),
-    DOUBLE_PLUS("音量加 · 双击",HandlebarAction.OK),
-    DOUBLE_MINUS("音量减 · 双击",HandlebarAction.BACK)
+    PLUS("音量＋",HandlebarAction.NEXT),
+    MINUS("音量－",HandlebarAction.PREVIOUS),
+    DOUBLE_PLUS("双击音量＋",HandlebarAction.OK),
+    DOUBLE_MINUS("双击音量－",HandlebarAction.BACK)
+}
+
+internal enum class BarMapping(val title: String) {
+    CLASSIC("经典"), CUSTOM("自定义");
+
+    companion object {
+        fun resolve(saved: String?, hasSavedAction: Boolean): BarMapping =
+            entries.firstOrNull { it.name == saved } ?: if (hasSavedAction) CUSTOM else CLASSIC
+    }
+
+    fun action(gesture: BarGesture, saved: String?): HandlebarAction =
+        if (this == CLASSIC) gesture.default
+        else HandlebarAction.entries.firstOrNull { it.name == saved } ?: gesture.default
 }

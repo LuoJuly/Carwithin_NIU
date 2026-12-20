@@ -3237,7 +3237,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         wheelStatusLabel.font = .preferredFont(forTextStyle: .footnote)
         wheelStatusLabel.textColor = .secondaryLabel
         wheelStatusLabel.numberOfLines = 0
-        wheelStatusLabel.text = CWL("魔术轮默认开启。可在「旋钮与车把按键」中关闭或反转方向。")
+        wheelStatusLabel.text = CWL("魔术轮默认开启。可在「设置 → 车把按键」中关闭或反转方向。")
         for (button, title) in [(wheelPreviousButton, CWL("本地测试：上一项（缩小）")),
                                 (wheelNextButton, CWL("本地测试：下一项（放大）"))] {
             button.setTitle(title, for: .normal)
@@ -5959,8 +5959,8 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         let router = authorizedIntegration.wheelRouter
         let wheel = router.settings
         var text = wheel.enabled
-            ? CWL("魔术轮：已开启（{1}）· 在「旋钮与车把按键」中修改", [wheel.invert ? CWL("方向反转") : CWL("方向正常")])
-            : CWL("魔术轮：已关闭（在「旋钮与车把按键」中开启）")
+            ? CWL("魔术轮：已开启（{1}）· 在「设置 → 车把按键」中修改", [wheel.invert ? CWL("方向反转") : CWL("方向正常")])
+            : CWL("魔术轮：已关闭（在「设置 → 车把按键」中开启）")
         text += "\n" + CWL("业务会话：{1}", [router.isBusinessSessionBound ? CWL("已绑定（仅已授权适配器）") : CWL("未绑定：旋转会被忽略")])
         text += "\n" + CWL("计数：放大 {1} · 缩小 {2} · 忽略 {3} · 未绑定拒绝 {4} · 本地测试 {5}",
                            [String(router.counters.zoomInCommands), String(router.counters.zoomOutCommands),

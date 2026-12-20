@@ -562,7 +562,7 @@ class MainActivity : ComponentActivity() {
         super.onPause()
     }
 
-    private enum class Page { HOME, SETTINGS, NIU_GUIDE, NIU_ACCOUNT, OUTPUT, NIU_NETWORK, NIU_VIDEO, NIU_PRESETS, VEHICLES, VEHICLE_NAME, BATTERY, BATTERY_DEVICE, BATTERY_SUPPORT, BATTERY_CARD, BATTERY_FIELDS, BATTERY_RECORDS, BATTERY_DETAILS, SOUND, ABOUT, HISTORY, FEEDBACK, HCI_GUIDE, WIFI_GUIDE, DIAGNOSTICS, LOGS, COFFEE, THANKS, SUPPORT_INFO, FULLSCREEN, NIU_INDEPENDENT }
+    private enum class Page { HOME, SETTINGS, NIU_GUIDE, NIU_ACCOUNT, OUTPUT, NIU_NETWORK, NIU_VIDEO, NIU_PRESETS, VEHICLES, VEHICLE_NAME, BATTERY, BATTERY_DEVICE, BATTERY_SUPPORT, BATTERY_CARD, BATTERY_FIELDS, BATTERY_RECORDS, BATTERY_DETAILS, HANDLEBAR, SOUND, ABOUT, HISTORY, FEEDBACK, HCI_GUIDE, WIFI_GUIDE, DIAGNOSTICS, LOGS, COFFEE, THANKS, SUPPORT_INFO, FULLSCREEN, NIU_INDEPENDENT }
 
     @Composable
     private fun Interface() {
@@ -613,7 +613,7 @@ class MainActivity : ComponentActivity() {
                 Page.DIAGNOSTICS -> feedbackDepth() + 2
                 else -> 3
             }
-            Page.ABOUT, Page.VEHICLES, Page.VEHICLE_NAME, Page.BATTERY, Page.SOUND, Page.NIU_GUIDE -> 2
+            Page.ABOUT, Page.VEHICLES, Page.VEHICLE_NAME, Page.BATTERY, Page.HANDLEBAR, Page.SOUND, Page.NIU_GUIDE -> 2
             Page.NIU_ACCOUNT -> if (niuAccountParent == Page.NIU_GUIDE) 3 else 2
             Page.NIU_PRESETS -> if (niuPresetParent == Page.NIU_GUIDE || (niuPresetParent == Page.OUTPUT && outputParent == Page.SETTINGS)) 3 else 2
             Page.COFFEE, Page.THANKS -> (if (supportParent == Page.ABOUT) 3 else 2) + if (destination == supportRoot) 0 else 1
@@ -906,7 +906,7 @@ class MainActivity : ComponentActivity() {
                 Page.FEEDBACK -> feedbackParent
                 Page.HCI_GUIDE, Page.WIFI_GUIDE -> Page.FEEDBACK
                 Page.DIAGNOSTICS -> if (feedbackShortcut == Page.DIAGNOSTICS) Page.FEEDBACK else Page.SETTINGS
-                Page.ABOUT, Page.VEHICLE_NAME, Page.BATTERY, Page.SOUND, Page.NIU_GUIDE -> Page.SETTINGS
+                Page.ABOUT, Page.VEHICLE_NAME, Page.BATTERY, Page.HANDLEBAR, Page.SOUND, Page.NIU_GUIDE -> Page.SETTINGS
                 Page.NIU_ACCOUNT -> niuAccountParent
                 Page.LOGS -> if (feedbackShortcut == Page.LOGS) Page.FEEDBACK else Page.DIAGNOSTICS
                 Page.NIU_PRESETS -> niuPresetParent
@@ -1052,6 +1052,7 @@ class MainActivity : ComponentActivity() {
                             Page.NIU_PRESETS -> "车型预设"
                             Page.VEHICLES -> "车辆配对"
                             Page.VEHICLE_NAME -> "车辆名称与按钮"
+                            Page.HANDLEBAR -> "车把按键"
                             Page.BATTERY -> "电池与 BMS"
                             Page.BATTERY_DEVICE -> "BMS 连接设备"
                             Page.BATTERY_SUPPORT -> "板型与支持范围"
@@ -1190,6 +1191,9 @@ class MainActivity : ComponentActivity() {
                                 Page.NIU_PRESETS -> if (service != null) NiuPresetPage(service, state) { page = niuPresetParent }
                                 Page.VEHICLES -> if (service != null) VehiclePairing(service, state)
                                 Page.VEHICLE_NAME -> if (service != null) VehicleName(service, state)
+                                Page.HANDLEBAR -> if (service != null && state.model.isInstrument) {
+                                    HandlebarOptions(service, state)
+                                }
                                 Page.BATTERY -> if (service != null) BatteryOverview(service,
                                     toggle = { enabled ->
                                         service.setBatteryReading(enabled)
@@ -1364,6 +1368,10 @@ class MainActivity : ComponentActivity() {
                                             if (state.model == InstrumentModel.BROWSER && state.browserSound) "Wi-Fi 伴音" else "手机输出") { page = Page.SOUND }
                                         Rule()
                                         Setting(SettingsSymbols.Gamepad, Indigo, "车辆名称与按钮") { page = Page.VEHICLE_NAME }
+                                        if (state.model.isInstrument) {
+                                            Rule()
+                                            Setting(SettingsSymbols.Clockwise, IconPurple, "车把按键") { page = Page.HANDLEBAR }
+                                        }
                                     }
                                     if (Build.VERSION.SDK_INT >= 29) {
                                         Group("导航") {
@@ -1457,9 +1465,6 @@ class MainActivity : ComponentActivity() {
                                                 )
                                             }
                                         }
-                                    }
-                                    if (service != null && state.model.isInstrument) {
-                                        HandlebarOptions(service, state)
                                     }
                                     Group("电池") {
                                         Setting(Icons.Outlined.CheckCircle, Green, "电池与 BMS") { page = Page.BATTERY }
@@ -3335,31 +3340,99 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun HandlebarOptions(service: ProjectionService, state: ProjectionState) {
-        var enabled by remember(state.model,state.imported) { mutableStateOf(service.inputEnabled("volume_keys")) }
-        val wheel = if (state.model.usesNiu) service.niuSettings(state.model).takeIf { it.wheelZoomEnabled } else null
-        Group("车把按键") {
-            Setting(SettingsSymbols.Speaker, Blue, "映射音量键", subtitle = if (enabled)
-                "仅在本应用前台投屏时接管音量键。部分车联组件不响应硬键。" else "适用于发送音量键的蓝牙车把", trailing = {
-                Switch(enabled, { enabled = it; service.setInputEnabled("volume_keys",it) })
-            })
-            if (wheel != null) {
-                var zoom by remember(state.model, state.imported) { mutableStateOf(service.wheelMapZoomEnabled) }
+        val model = state.model
+        val preset = state.niuActiveCustomPresetId
+        var volume by remember(model, state.imported) { mutableStateOf(service.inputEnabled("volume_keys")) }
+        var mapping by remember(model, state.imported) { mutableStateOf(service.barMapping) }
+        var wheel by remember(model, preset, state.niuPresetRevision) {
+            mutableStateOf(if (model.usesNiu) service.niuSettings(model) else null)
+        }
+        fun save(next: NiuSettings) {
+            if (service.saveWheelControls(model, preset, next)) wheel = next
+        }
+        val config = wheel
+        val active = config?.takeIf { it.wheelZoomEnabled }
+        val custom = mapping == BarMapping.CUSTOM
+        Group(state.niuActiveCustomPresetName ?: state.imported?.name ?: model.title) {
+            if (config != null) {
+                Setting(SettingsSymbols.Gamepad, IconPurple, "小牛魔术轮", trailing = {
+                    Switch(config.wheelZoomEnabled, { save(config.copy(wheelZoomEnabled = it)) })
+                })
                 Rule()
-                Setting(SettingsSymbols.Compass, IconPurple, "独立地图缩放控制",
-                    subtitle = "关闭后仍可用屏幕按钮缩放地图。", trailing = {
-                        Switch(zoom, { zoom = it; service.wheelMapZoomEnabled = it })
-                    })
+                Setting(SettingsSymbols.DoubleArrow, IconPurple, "旋钮方向反转", enabled = active != null, trailing = {
+                    Switch(config.wheelInvert, { save(config.copy(wheelInvert = it)) }, enabled = active != null)
+                })
+                Rule()
+                if (active != null && !custom) {
+                    WheelDoubleRows(active, ::save)
+                    Rule()
+                }
+            }
+            Setting(SettingsSymbols.Speaker, Blue, "音量键控制", trailing = {
+                Switch(volume, { volume = it; service.setInputEnabled("volume_keys", it) })
+            })
+            Rule()
+            BarChoice(SettingsSymbols.Gamepad, Blue, "按键映射", mapping.title,
+                BarMapping.entries.map { it.title }) {
+                mapping = BarMapping.entries[it]
+                service.barMapping = mapping
+            }
+            if (active != null) {
+                var zoom by remember(model, state.imported) { mutableStateOf(service.wheelMapZoomEnabled) }
+                Rule()
+                Setting(SettingsSymbols.Compass, IconPurple, "独立地图缩放控制", trailing = {
+                    Switch(zoom, { zoom = it; service.wheelMapZoomEnabled = it })
+                })
             }
         }
-        if (wheel != null) Group("自定义旋钮") {
-            HandlebarActionRow(service, state, BarGesture.PLUS, rotary = true, inverted = wheel.wheelInvert)
-            Rule()
-            HandlebarActionRow(service, state, BarGesture.MINUS, rotary = true, inverted = wheel.wheelInvert)
+        if (active != null) {
+            Hint("旋钮双击默认不映射，仅在前台 CarLife 投屏时响应仪表媒体键。关闭独立地图缩放控制后，仍可用屏幕按钮缩放。")
         }
-        if (enabled) Group("自定义音量键") {
-            BarGesture.entries.forEachIndexed { index, gesture ->
-                if (index > 0) Rule()
-                HandlebarActionRow(service, state, gesture)
+        if (custom && active != null) {
+            Group("自定义旋钮") {
+                HandlebarActionRow(service, state, BarGesture.PLUS, rotary = true, inverted = active.wheelInvert)
+                Rule()
+                HandlebarActionRow(service, state, BarGesture.MINUS, rotary = true, inverted = active.wheelInvert)
+                Rule()
+                WheelDoubleRows(active, ::save)
+            }
+            Hint("旋钮方向反转只交换旋转动作，不影响双击。")
+        }
+        if (custom && volume) {
+            Group("自定义音量键") {
+                BarGesture.entries.forEachIndexed { index, gesture ->
+                    if (index > 0) Rule()
+                    HandlebarActionRow(service, state, gesture)
+                }
+            }
+            Hint("双击设为不映射时，对应的单击立即执行。")
+        }
+        if (volume) Hint("仅在本应用前台投屏时接管音量键。部分车联组件不响应硬键。")
+    }
+
+    @Composable
+    private fun WheelDoubleRows(config: NiuSettings, save: (NiuSettings) -> Unit) {
+        val actions = HandlebarAction.entries
+        BarChoice(SettingsSymbols.DoublePlus, IconPurple, "旋钮双击", config.wheelDoubleAction.title,
+            actions.map { it.title }) { save(config.copy(wheelDoubleAction = actions[it])) }
+        if (config.wheelDoubleAction != HandlebarAction.NONE) {
+            Rule()
+            val keys = NiuWheelMediaKey.entries
+            BarChoice(SettingsSymbols.Wave, IconPurple, "双击触发键", config.wheelDoubleKey.title,
+                keys.map { it.title }) { save(config.copy(wheelDoubleKey = keys[it])) }
+        }
+    }
+
+    @Composable
+    private fun BarChoice(icon: ImageVector, color: UiColor, label: String, detail: String,
+                          options: List<String>, select: (Int) -> Unit) {
+        var open by remember { mutableStateOf(false) }
+        Box {
+            Setting(icon, color, label, detail, selector = true) { open = true }
+            DropdownMenu(open, { open = false }) {
+                options.forEachIndexed { index, title ->
+                    DropdownMenuItem(text = { Text(title) }, onClick = { open = false; select(index) })
+                }
             }
         }
     }
@@ -3379,18 +3452,10 @@ class MainActivity : ComponentActivity() {
         var action by remember(gesture, rotary, state.model, state.imported) {
             mutableStateOf(service.mapped(gesture, rotary))
         }
-        var open by remember(gesture, rotary, state.model, state.imported) { mutableStateOf(false) }
-        Box {
-            Setting(icon, if (rotary) IconPurple else Blue, label, action.title, selector = true) { open = true }
-            DropdownMenu(open, { open = false }) {
-                HandlebarAction.entries.forEach { choice ->
-                    DropdownMenuItem(text = { Text(choice.title) }, onClick = {
-                        action = choice
-                        service.mapKey(gesture, choice, rotary)
-                        open = false
-                    })
-                }
-            }
+        BarChoice(icon, if (rotary) IconPurple else Blue, label, action.title,
+            HandlebarAction.entries.map { it.title }) {
+            action = HandlebarAction.entries[it]
+            service.mapKey(gesture, action, rotary)
         }
     }
 

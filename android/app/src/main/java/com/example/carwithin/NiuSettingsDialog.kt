@@ -65,7 +65,7 @@ internal class NiuSettingsPageActions {
 }
 
 /**
- * Full-page NIU network and wheel settings. Draft edits are discarded on back and only the
+ * Full-page NIU network settings. Draft edits are discarded on back and only the
  * network fields are merged when saved.
  */
 @Composable
@@ -270,10 +270,6 @@ internal fun NiuNetworkSettingsPage(
             hotspotIpOverride = preview.hotspotIpOverride,
             configuredIpOverride = preview.configuredIpOverride,
             phoneHotspotLowBitrateAdaptive = draft.phoneHotspotLowBitrateAdaptive,
-            wheelZoomEnabled = draft.wheelZoomEnabled,
-            wheelInvert = draft.wheelInvert,
-            wheelDoubleAction = draft.wheelDoubleAction,
-            wheelDoubleKey = draft.wheelDoubleKey,
             nxStartupStrategy = draft.nxStartupStrategy,
         )
         if (service.applyNiuSettings(model, next, resetDisplayArea = false)) return true
@@ -547,59 +543,6 @@ internal fun NiuNetworkSettingsPage(
                 Text("回首页启动投屏时，应用会自动连接已选蓝牙并加入绑定的仪表 Wi-Fi。首次未绑定时，按提示加入并保存网络。",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-        }
-    }
-
-    Group("魔术轮（实验）") {
-        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            NiuSwitchRow(
-                "小牛魔术轮",
-                "默认开启。关闭后旋转和双击均停用。",
-                icon = SettingsSymbols.Gamepad,
-                accent = IconPurple,
-                checked = draft.wheelZoomEnabled,
-                enabled = !locked,
-            ) {
-                draft = draft.copy(wheelZoomEnabled = it)
-                touched()
-            }
-            NiuSwitchRow(
-                "旋钮方向反转",
-                "交换两个旋转方向的动作，双击动作保持不变。",
-                icon = SettingsSymbols.Gamepad,
-                accent = IconPurple,
-                checked = draft.wheelInvert,
-                enabled = !locked && draft.wheelZoomEnabled,
-            ) {
-                draft = draft.copy(wheelInvert = it)
-                touched()
-            }
-            var actionOpen by remember { mutableStateOf(false) }
-            var triggerOpen by remember { mutableStateOf(false) }
-            val actions = HandlebarAction.entries
-            NiuDropdownRow("旋钮双击动作", draft.wheelDoubleAction.title, SettingsSymbols.Gamepad,
-                IconPurple, actions.map { it.title }, !locked && draft.wheelZoomEnabled,
-                actionOpen, { actionOpen = it }) {
-                actionOpen = false
-                draft = draft.copy(wheelDoubleAction = actions[it])
-                touched()
-            }
-            if (draft.wheelDoubleAction != HandlebarAction.NONE) {
-                val keys = NiuWheelMediaKey.entries
-                NiuDropdownRow("双击触发键", draft.wheelDoubleKey.title, SettingsSymbols.Gamepad,
-                    IconPurple, keys.map { it.title }, !locked && draft.wheelZoomEnabled,
-                    triggerOpen, { triggerOpen = it }) {
-                    triggerOpen = false
-                    draft = draft.copy(wheelDoubleKey = keys[it])
-                    touched()
-                }
-            }
-            Text("双击默认不映射。仅在本应用前台投屏 CarLife 时响应系统交给本应用的小牛仪表媒体键。若双击无效，可尝试切换触发键。",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text("在「车把按键」中可分别设置旋钮和音量键动作，也可关闭魔术轮对独立地图的缩放控制。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 

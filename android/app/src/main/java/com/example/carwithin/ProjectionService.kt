@@ -4667,6 +4667,26 @@ class ProjectionService : Service() {
     private var lastButton = -250L
     private fun inputKey(key: String) = "input_" + (state.value.imported?.id ?: state.value.model.name) + "_" + key
     internal fun inputEnabled(key: String) = settings.getBoolean(inputKey(key),false)
+    internal var barMapping: BarMapping
+        get() = BarMapping.resolve(settings.getString(inputKey("mapping"), null),
+            BarGesture.entries.any { settings.contains(inputKey(it.name)) || settings.contains(inputKey("wheel_" + it.name)) })
+        set(value) { settings.edit().putString(inputKey("mapping"), value.name).apply() }
+
+    // Handlebar changes must not replace a Wi-Fi profile or restart an active connection.
+    internal fun saveWheelControls(model: InstrumentModel, presetId: String?, controls: NiuSettings): Boolean {
+        if (!model.usesNiu || model != state.value.model || activeNiuCustomPresetId != presetId) return false
+        val saved = niuSettings(model).withWheelControls(controls)
+        if (presetId == null) {
+            NiuSettingsStore.save(settings, model, saved)
+        } else {
+            val active = currentActiveNiuCustomPreset()?.takeIf { it.model == model } ?: return false
+            saveNiuCustomList(niuCustomPresetList.map {
+                if (it.id == active.id) it.copy(settings = it.settings.withWheelControls(controls)) else it
+            })
+        }
+        niuWheelIntegration?.update(saved.wheelZoomEnabled, saved.wheelInvert)
+        return true
+    }
     internal var wheelMapZoomEnabled: Boolean
         get() = settings.getBoolean(inputKey("wheel_map_zoom"), true)
         set(value) = setInputEnabled("wheel_map_zoom", value)
@@ -4674,7 +4694,7 @@ class ProjectionService : Service() {
     internal fun mapped(gesture: BarGesture, rotary: Boolean = false): HandlebarAction {
         val value = if (rotary) settings.getString(inputKey("wheel_" + gesture.name), null) else null
         val stored = value ?: settings.getString(inputKey(gesture.name), null)
-        return HandlebarAction.entries.firstOrNull { it.name == stored } ?: gesture.default
+        return barMapping.action(gesture, stored)
     }
     internal fun mapKey(gesture: BarGesture, action: HandlebarAction, rotary: Boolean = false) {
         val wheelKey = inputKey("wheel_" + gesture.name)

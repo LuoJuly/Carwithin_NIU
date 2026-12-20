@@ -101,10 +101,19 @@ internal interface NiuWheelCommandSink {
 
 /** Only the CarLife control channel consumes these actions. Map zoom is handled separately. */
 internal class NiuWheelIntegration(
-    val enabled: Boolean,
-    private val inverted: Boolean,
+    enabled: Boolean,
+    inverted: Boolean,
     private val send: (BarGesture) -> Boolean,
 ) : NiuWheelCommandSink {
+    @Volatile var enabled = enabled
+        private set
+    @Volatile private var inverted = inverted
+
+    fun update(enabled: Boolean, inverted: Boolean) {
+        this.inverted = inverted
+        this.enabled = enabled
+    }
+
     private var session: NiuAuthorizedWheelSession? = null
     private var stopped = false
 

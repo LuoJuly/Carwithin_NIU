@@ -13140,7 +13140,7 @@ extension ReceiverViewController {
             if outputMode == .zeehoAE6 {
                 return [SettingsSection(footer: CWL("当前档位使用极核仪表按键。上下键移动焦点，确认键选择，长按确认唤出 Siri。"), [])]
             }
-            let volume = savedSwitch(handlebarPreference("volume")) { [weak self] _ in
+            let volume = savedSwitch(handlebarPreference("volume"), defaultValue: false) { [weak self] _ in
                 self?.refreshHandlebarBluetooth()
                 self?.reloadVisibleSettings()
             }
@@ -14863,13 +14863,6 @@ extension ReceiverViewController {
                     }) { [unowned self] in self.discoverNiuDashboard(start: false) },
                     .action(CWL("查看本机可用地址"), icon: ("network.badge.shield.half.filled", .systemTeal)) { [unowned self] in
                         self.showNiuLocalInterfaces()
-                    },
-                    .page(CWL("旋钮与车把按键"), icon: ("gamecontroller", .systemPurple), detail: { [unowned self] in
-                        let wheel = NiuWheelSettings.load(output: self.outputMode.rawValue)
-                        guard wheel.enabled else { return CWL("旋钮关") }
-                        return wheel.invert ? CWL("旋钮开 · 反转") : CWL("旋钮开")
-                    }) { [unowned self] in
-                        self.handlebarPage()
                     },
                     .info(CWL("当前预设"), Self.niuPresetSummary(niuSettings), icon: ("slider.horizontal.3", .systemIndigo)),
                     .page(CWL("车型预设"), icon: ("shippingbox", .systemBlue), detail: { Self.niuPresetSummary(NiuVideoSettings.load()) }) { [unowned self] in self.niuModelPresetsPage() },

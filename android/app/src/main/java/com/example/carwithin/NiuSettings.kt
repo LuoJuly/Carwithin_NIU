@@ -1124,6 +1124,13 @@ internal object NiuSettingsCodec {
             json.optInt("aspectV", 100) == 100
 }
 
+internal fun NiuSettings.withWheelControls(from: NiuSettings) = copy(
+    wheelZoomEnabled = from.wheelZoomEnabled,
+    wheelInvert = from.wheelInvert,
+    wheelDoubleAction = from.wheelDoubleAction,
+    wheelDoubleKey = from.wheelDoubleKey,
+)
+
 internal object NiuSettingsStore {
     private const val PREFIX = "niu_settings_v1_"
 
