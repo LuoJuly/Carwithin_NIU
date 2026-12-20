@@ -3689,7 +3689,7 @@ enum NiuDashboardAP {
         return host == 0 || host == mask ? nil : route
     }
 
-    enum RestartAction: Equatable { case open, wait, resume, stop }
+    enum RestartAction: Equatable { case open, wait, resume, stop, blocked }
     static func restartAction(status: UInt8?, ready: Bool, server: String?) -> RestartAction {
         switch status {
         case 0: return .open
@@ -3705,17 +3705,26 @@ enum NiuDashboardAP {
     // A missed BLE notification, a changed SSID or a single zero must never
     // be interpreted as an instruction to switch the dashboard into AP mode.
     struct Recovery {
-        enum Step: Equatable { case poll, reopen, ready, unavailable }
+        enum Step: Equatable { case poll, reopen, ready, unavailable, coldStart }
         private var closedSamples = 0
+        private var unknownReads = 0
         private(set) var didReopen = false
         // Called only while the original vehicle, grant and session are still live.
         // An unreadable status resets the closed streak, but does not end the first poll.
-        mutating func restartStep(_ action: RestartAction, hasServer: Bool, check: Int) -> Step {
-            switch observe(action, hasServer: hasServer) {
-            case .reopen: return .reopen
-            case .ready: return .ready
-            case .poll, .unavailable: return check < NiuDashboardAP.restartChecks ? .poll : .unavailable
+        mutating func restartStep(_ action: RestartAction, hasServer: Bool, check: Int,
+                                  userStart: Bool = false) -> Step {
+            guard action != .blocked else { return .unavailable }
+            // Only a fresh foreground launch can fall back. Runtime recovery uses observe directly.
+            if userStart && action == .stop && !hasServer && check == unknownReads + 1 {
+                unknownReads += 1
+                if unknownReads == NiuDashboardAP.restartChecks && !didReopen {
+                    didReopen = true
+                    return .coldStart
+                }
             }
+            let step = observe(action, hasServer: hasServer)
+            if step == .reopen || step == .ready { return step }
+            return check < NiuDashboardAP.restartChecks ? .poll : .unavailable
         }
 
         mutating func observe(_ action: RestartAction, hasServer: Bool) -> Step {
@@ -3731,7 +3740,7 @@ enum NiuDashboardAP {
             switch action {
             case .resume: return hasServer ? .ready : .unavailable
             case .wait, .open: return .poll
-            case .stop: return .unavailable
+            case .stop, .blocked: return .unavailable
             }
         }
     }
@@ -6547,6 +6556,7 @@ protocol NiuProjectionEventSource: AnyObject {
 /// Typed, authorized SDK calls only. The owner checks the generation and navigation
 /// slot at the write and delivers matching vehicle replies on the main queue.
 protocol NiuDashboardHotspotBusiness: AnyObject {
+    var dashboardReadBlocked: Bool { get }
     func beginDashboardStatusCheck(generation: UInt32) -> Bool
     func prepareDashboard(generation: UInt32, completion: @escaping (NiuNetworkReply) -> Void)
 }
@@ -6997,10 +7007,11 @@ final class NiuHotspotAdapter: NiuProjectionEventSource, NiuAuthorizedNetworkSet
                                  completion: @escaping (NiuDashboardAP.RestartAction) -> Void) {
         guard generation == projectionSessionGeneration, supportsSetup(.instrumentWiFi),
               handler != nil, let ap = link as? NiuDashboardHotspotBusiness,
-              ap.beginDashboardStatusCheck(generation: generation) else { completion(.stop); return }
+              ap.beginDashboardStatusCheck(generation: generation) else { completion(.blocked); return }
         submittedBranch = .dashboard
         let previous = networkStatusRevision
         refreshNetworkStatus(generation: generation) { [weak self] fresh in
+            guard !ap.dashboardReadBlocked else { completion(.blocked); return }
             guard let self, fresh, previous != self.networkStatusRevision,
                   self.supportsSetup(.instrumentWiFi) else { completion(.stop); return }
             completion(NiuDashboardAP.restartAction(status: self.dashboardTCPState,

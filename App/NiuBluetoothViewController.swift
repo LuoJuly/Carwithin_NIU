@@ -11434,6 +11434,7 @@ final class NiuPhoneHotspot20: NiuHotspotBusiness, NiuDashboardHotspotBusiness {
     }
 
     private var dashboardAPAttempt = false
+    private(set) var dashboardReadBlocked = true
     private func clearPhoneHotspotAttempt() {
         dashboardAPAttempt = false
         phoneHotspotAttempt = false
@@ -11575,6 +11576,7 @@ final class NiuPhoneHotspot20: NiuHotspotBusiness, NiuDashboardHotspotBusiness {
     }
 
     func beginDashboardStatusCheck(generation: UInt32) -> Bool {
+        dashboardReadBlocked = true
         guard NiuDashboardAP.selected(), authorized, navigationIdle, generation == self.generation,
               host != nil, protocolVersion == 21, UIApplication.shared.isProtectedDataAvailable else { return false }
         clearPhoneHotspotAttempt()
@@ -11702,7 +11704,17 @@ final class NiuPhoneHotspot20: NiuHotspotBusiness, NiuDashboardHotspotBusiness {
                   generation == self.generation, dashboard == self.dashboardAPAttempt,
                   !dashboard || NiuDashboardAP.selected() else { completion(nil); return }
             if dashboard {
-                completion(data.flatMap(NiuDashboardAP.status))
+                // A valid business refusal must not be mistaken for an unreadable status.
+                let status = data.flatMap(NiuDashboardAP.status)
+                switch read.result {
+                case .wifiOccupied, .bluetoothOccupied, .abnormalCode, .statusCode:
+                    self.dashboardReadBlocked = true
+                default:
+                    // Even a noncanonical AP record may still carry an address.
+                    self.dashboardReadBlocked = status == nil && data?.count == 40 &&
+                        data?.dropFirst(4).prefix(4).contains(where: { $0 != 0 }) == true
+                }
+                completion(status)
                 return
             }
             completion(data?.count == 40 ? data : nil)

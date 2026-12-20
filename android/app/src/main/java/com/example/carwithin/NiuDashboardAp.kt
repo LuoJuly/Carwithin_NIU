@@ -20,19 +20,36 @@ internal data class NiuDashboardStatus(val tcp: Int, val server: NiuIpv4?) {
     }
 }
 
-/** Only consecutive explicit "closed, no IP" reports permit one re-open per outage. */
+/** An explicit refusal or an invalid session must never count as a missing answer. */
+internal data class NiuDashboardRead(val status: NiuDashboardStatus?, val blocked: Boolean = false)
+
+/** Runtime recovery still requires two explicit "closed, no IP" reports. */
 internal class NiuDashboardRecovery {
     companion object {
         const val RESTART_CHECKS = 4
         const val RESTART_INTERVAL_MS = 1000L
     }
-    enum class Step { POLL, REOPEN, READY, STOP }
+    enum class Step { POLL, REOPEN, READY, STOP, COLD_START }
+    private var unknownReads = 0
+
+    // Only the foreground start dialog can request a fresh AP after four unknown reads.
+    fun launchStep(read: NiuDashboardRead, check: Int, userStart: Boolean): Step {
+        if (read.blocked) return Step.STOP
+        if (userStart && read.status == null && check == unknownReads + 1) {
+            unknownReads++
+            if (unknownReads == RESTART_CHECKS && !reopened) {
+                reopened = true
+                return Step.COLD_START
+            }
+        }
+        return restartStep(read.status, check)
+    }
 
     // Only use while the same authorized dashboard session is live.
-    fun restartStep(status: NiuDashboardStatus?, check: Int): Step = when (observe(status)) {
-        Step.READY -> Step.READY
-        Step.REOPEN -> Step.REOPEN
-        Step.POLL, Step.STOP -> if (check < RESTART_CHECKS) Step.POLL else Step.STOP
+    fun restartStep(status: NiuDashboardStatus?, check: Int): Step {
+        val step = observe(status)
+        if (step == Step.READY || step == Step.REOPEN) return step
+        return if (check < RESTART_CHECKS) Step.POLL else Step.STOP
     }
 
     // Only a previously streaming session may reuse the locked-screen route.

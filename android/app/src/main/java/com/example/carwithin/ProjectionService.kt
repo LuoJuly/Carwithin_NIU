@@ -2798,7 +2798,7 @@ class ProjectionService : Service() {
                         record("兼容 Wi-Fi · 恢复复查 $check/${NiuDashboardRecovery.RESTART_CHECKS}" +
                             " · TCP=${status?.tcp ?: "未知"} · 仪表 IP 有效 ${status?.server != null} · $step")
                         when (step) {
-                            NiuDashboardRecovery.Step.STOP -> return@recovery null
+                            NiuDashboardRecovery.Step.STOP, NiuDashboardRecovery.Step.COLD_START -> return@recovery null
                             NiuDashboardRecovery.Step.REOPEN -> {
                                 if (locked.isDeviceLocked) return@recovery null
                                 record("兼容 Wi-Fi · 连续两次确认热点关闭，仅重新请求一次")

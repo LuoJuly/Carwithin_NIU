@@ -151,6 +151,24 @@ struct NiuDisplaySmoke {
                          == [.poll, .poll, .poll, .ready])
             precondition(steps([(.open, false), (.stop, false), (.open, false), (.open, false)])
                          == [.poll, .poll, .poll, .reopen])
+            var launch = NiuDashboardAP.Recovery()
+            for i in 1...3 {
+                precondition(launch.restartStep(.stop, hasServer: false, check: i, userStart: true) == .poll)
+            }
+            precondition(launch.restartStep(.stop, hasServer: false, check: 4, userStart: true) == .coldStart)
+            precondition(launch.restartStep(.stop, hasServer: false, check: 4, userStart: true) == .unavailable)
+            let mixed: [(NiuDashboardAP.RestartAction, Bool)] = [(.open, false), (.wait, false), (.stop, true)]
+            for (sample, address) in mixed {
+                var policy = NiuDashboardAP.Recovery()
+                for i in 1...4 {
+                    let step = policy.restartStep(i == 2 ? sample : .stop, hasServer: i == 2 && address,
+                                                  check: i, userStart: true)
+                    precondition(step == (i == 4 ? .unavailable : .poll))
+                }
+            }
+            var refused = NiuDashboardAP.Recovery()
+            precondition(refused.restartStep(.blocked, hasServer: false, check: 1, userStart: true) == .unavailable)
+            precondition(refused.restartStep(.stop, hasServer: false, check: 4, userStart: true) == .unavailable)
         }
         var recovery = NiuDashboardAP.Recovery()
         precondition(recovery.observe(.open, hasServer: false) == .poll)
@@ -3488,11 +3506,15 @@ struct NiuDisplaySmoke {
             dashboardCompatAdapter.readDashboardForRestart(generation: 7) { restartAction = $0 }
             precondition(restartAction == .resume && dashboardCompat.events.last == "tcp1")
             dashboardCompatAdapter.readDashboardForRestart(generation: 8) { restartAction = $0 }
-            precondition(restartAction == .stop)
+            precondition(restartAction == .blocked)
             dashboardCompat.status = nil
             restartAction = nil
             dashboardCompatAdapter.readDashboardForRestart(generation: 7) { restartAction = $0 }
             precondition(restartAction == .stop && !dashboardCompatAdapter.dashboardTCPReady)
+            dashboardCompat.dashboardReadBlocked = true
+            dashboardCompatAdapter.readDashboardForRestart(generation: 7) { restartAction = $0 }
+            precondition(restartAction == .blocked)
+            dashboardCompat.dashboardReadBlocked = false
             dashboardCompat.status = apStatus
             let dashboardCompatAttempt = NiuNetworkSetupAttempt(mode: .instrumentWiFi, generation: 7)
             guard let dashboardCompatRequest = dashboardCompatAttempt.request(nil, active: 7) else {
@@ -5508,6 +5530,7 @@ struct NiuDisplaySmoke {
     }
 
     private final class FakeHotspotBusiness: NiuHotspotBusiness, NiuDashboardHotspotBusiness {
+        var dashboardReadBlocked = false
         var dashboardReply: NiuNetworkReply = .dashboardRequested
         func beginDashboardStatusCheck(generation: UInt32) -> Bool {
             self.generation == generation && authorized && navigationIdle

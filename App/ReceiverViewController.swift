@@ -5701,6 +5701,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         case .wait: state = "TCP=1，等待就绪"
         case .resume: state = "TCP=2，服务就绪"
         case .stop: state = "服务状态未知"
+        case .blocked: state = "复查受阻，未请求开启热点"
         }
         let local = ReceiverConfiguration.wifiIPv4Address().map { ReceiverConfiguration.isBindable($0) } == true
         log("兼容 Wi-Fi：蓝牙复查 \(state)，仪表 IP \(adapter.dashboardServerIPv4 == nil ? "不可用" : "有效")，本机 IP \(local ? "可用" : "不可用")")
@@ -7597,12 +7598,16 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                         }
                         previousRevision = adapter.networkStatusRevision
                         var policy = previous
-                        let step = policy.restartStep(result, hasServer: adapter.dashboardServerIPv4 != nil, check: check)
+                        let step = policy.restartStep(result, hasServer: adapter.dashboardServerIPv4 != nil,
+                            check: check, userStart: autoContext?.recoveringDashboard == false &&
+                                startAfterProvisioning && autoJoinPreset)
                         self.logDashboardStatus(result, adapter: adapter)
                         self.log("兼容 Wi-Fi：重启复查 \(check)/\(NiuDashboardAP.restartChecks) · \(step)")
                         switch step {
-                        case .reopen:
-                            self.log("兼容 Wi-Fi：连续两次确认仪表服务关闭且无 IP，请求开启一次")
+                        case .coldStart, .reopen:
+                            self.log(step == .coldStart
+                                ? "兼容 Wi-Fi：连续四次未取得仪表状态或地址，按本次启动请求开启一次热点"
+                                : "兼容 Wi-Fi：连续两次确认仪表服务关闭且无 IP，请求开启一次")
                             setup.submitNetwork(request, generation: attempt.generation, completion: receiveReply)
                         case .ready:
                             self.log("兼容 Wi-Fi：仪表仍报告服务就绪，复核新状态后再入网")

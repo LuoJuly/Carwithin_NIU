@@ -1831,16 +1831,20 @@ internal class NiuHotspotAdapter(private val link: NiuHotspotBusiness) :
     @Volatile var dashboardServer: NiuIpv4? = null
         private set
 
-    @Synchronized fun dashboardStatus(timeoutMillis: Long): NiuDashboardStatus? {
-        if (!link.dashboardSetup || timeoutMillis <= 0 || !supportsSetup(NiuConnectionMode.DASHBOARD_WIFI)) return null
-        val reply = link.readTcpStatus(1, bound, timeoutMillis) ?: return null
+    fun dashboardStatus(timeoutMillis: Long): NiuDashboardStatus? = readDashboard(timeoutMillis).status
+
+    @Synchronized fun readDashboard(timeoutMillis: Long): NiuDashboardRead {
+        val blocked = NiuDashboardRead(null, blocked = true)
+        if (!link.dashboardSetup || timeoutMillis <= 0 || !supportsSetup(NiuConnectionMode.DASHBOARD_WIFI)) return blocked
+        val reply = link.readTcpStatus(1, bound, timeoutMillis) ?: return NiuDashboardRead(null)
         if (reply.generation != bound || !isAuthorized() || !link.navigationIdle() ||
-            reply.navigation != NiuProjectionNavigationReply.ALLOWED_IDLE) return null
+            reply.navigation != NiuProjectionNavigationReply.ALLOWED_IDLE) return blocked
         val status = NiuDashboardStatus.parse(reply.data)
         dashboardServer = status?.takeIf { it.ready }?.server
         NiuBleDiagnosticLog.shared().record("兼容 Wi-Fi · 仪表 TCP " + (status?.tcp ?: "状态无效") +
             " · 地址有效 " + (dashboardServer != null))
-        return status
+        return NiuDashboardRead(status, blocked = status == null && reply.data.size == 40 &&
+            (4..7).any { reply.data[it] != 0.toByte() })
     }
 
     @Synchronized fun dashboardTcpReady(timeoutMillis: Long): Boolean {
@@ -2926,12 +2930,13 @@ internal fun NiuNetworkSetupDialog(
                                 diag.cancel("重启复查已取消，页面、设备或授权状态已变化")
                                 return@setup
                             }
-                            val state = runInterruptible(Dispatchers.IO) { dashboardAdapter.dashboardStatus(1500) }
+                            val read = runInterruptible(Dispatchers.IO) { dashboardAdapter.readDashboard(1500) }
                             if (!canRecheck()) {
                                 diag.cancel("复查后页面、设备或授权状态已变化")
                                 return@setup
                             }
-                            val step = policy.restartStep(state, index)
+                            val state = read.status
+                            val step = policy.launchStep(read, index, userStart = autoMode && startRequested)
                             service.record("兼容 Wi-Fi · 重启复查 $index/${NiuDashboardRecovery.RESTART_CHECKS}" +
                                 " · TCP=${state?.tcp ?: "未知"} · 仪表 IP 有效 ${state?.server != null} · $step")
                             when (step) {
@@ -2940,6 +2945,10 @@ internal fun NiuNetworkSetupDialog(
                                     break
                                 }
                                 NiuDashboardRecovery.Step.REOPEN -> break
+                                NiuDashboardRecovery.Step.COLD_START -> {
+                                    diag.detail("连续四次未取得仪表状态或地址，按本次启动请求开启一次热点")
+                                    break
+                                }
                                 NiuDashboardRecovery.Step.POLL -> delay(NiuDashboardRecovery.RESTART_INTERVAL_MS)
                                 NiuDashboardRecovery.Step.STOP -> {
                                     status = "未能确认仪表热点状态。请等仪表 Wi-Fi 图标消失后再启动投屏。"
