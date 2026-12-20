@@ -1827,6 +1827,87 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     var provisioningEnvironmentCurrent: (() -> Bool)?
     var onProvisioningState: ((NiuProvisioningHelpState) -> Void)?
     var onProvisioningAuthorized: (() -> Void)?
+    private var dashboardRepair = false
+
+    /// The repair page owns a new authorization only. No profile, AP setup or projection follows it.
+    func prepareDashboardRepair() {
+        dashboardRepair = true
+        allowNetworkSubmission = { false }
+        onProvisioningAuthorized = { [weak self] in
+            DispatchQueue.main.async { [weak self] in self?.confirmDashboardRepair() }
+        }
+    }
+
+    private func dashboardRepairOwner() -> NiuPhoneHotspot20? {
+        guard dashboardRepair, !isDisposed, presentationMode == .networkProvisioning,
+              let gate = provisioningGate, gate.canSubmit, provisioningEnvironmentIsCurrent(),
+              networkProvisioningSessionCurrent, networkProvisioningProtocolVersion == 21,
+              networkProvisioningPeerDigest == gate.presetDigest,
+              let peer = connectedPeripheral, NiuKqiCredentialVault.shared.isExactBound(peer.identifier),
+              let owner = liveHotspot?.link as? NiuPhoneHotspot20,
+              owner.protocolVersion == 21, owner.authorized, networkIdle(owner),
+              transmitCharacteristic?.properties.contains(.write) == true,
+              pendingNetwork == nil, !networkWriteInFlight, !pendingFXChallengeWrite else { return nil }
+        return owner
+    }
+
+    private func confirmDashboardRepair() {
+        guard let owner = dashboardRepairOwner(), let gate = provisioningGate,
+              let summary = NiuKqiCredentialVault.shared.projectionSummary(),
+              let canBus = summary.flags["can_bus"], presentedViewController == nil else {
+            finishDashboardRepair(CWL("需要当前车辆的蓝牙 v21 授权和明确的总线类型，未发送重启请求。"))
+            return
+        }
+        let alert = UIAlertController(title: CWL("蓝牙重启仪表（实验）"),
+            message: CWL("已授权车辆：{1}", [summary.label]) + "\n\n" +
+                NiuDashboardWiFiRepair.finalConfirmationMessage, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: CWL("取消"), style: .cancel) { [weak self] _ in
+            self?.navigationController?.popViewController(animated: true)
+        })
+        alert.addAction(UIAlertAction(title: CWL("已停车，确认重启"), style: .destructive) {
+            [weak self, weak owner, weak gate] _ in
+            guard let self else { return }
+            guard let owner, let gate, self.provisioningGate === gate,
+                  self.dashboardRepairOwner() === owner,
+                  NiuKqiCredentialVault.shared.projectionSummary() == summary,
+                  gate.consumeContinuation(environmentCurrent: self.provisioningEnvironmentIsCurrent()),
+                  let op = NiuHotspot20.restartDashboard(canBus: canBus) else {
+                self.finishDashboardRepair(CWL("车辆或授权已变化，未发送重启请求。"))
+                return
+            }
+            self.setStatus(CWL("正在等待仪表应答…"))
+            self.transmitNetwork(op, owner: owner, timeout: 1) { [weak self] reply in
+                let message: String
+                if reply == Data([1]), op.result == .success {
+                    message = CWL("仪表已应答。请观察仪表，确认重启完成后再手动连接。")
+                } else if reply != nil && op.result != .rejected && op.result != .pending {
+                    message = CWL("车辆未接受重启请求，未重试。请使用官方小牛 App 检查。")
+                } else {
+                    message = CWL("未确认重启结果，未自动重试。请先查看仪表状态，避免重复操作。")
+                }
+                DispatchQueue.main.async { [weak self] in self?.finishDashboardRepair(message) }
+            }
+        })
+        present(alert, animated: true)
+    }
+
+    private func finishDashboardRepair(_ message: String) {
+        guard dashboardRepair, !isDisposed else { return }
+        disposeBluetooth()
+        setStatus(message)
+        appendDiagnosticLog(.photoStage(message))
+        guard navigationController?.topViewController === self,
+              UIApplication.shared.applicationState == .active else { return }
+        let result = UIAlertController(title: CWL("修复仪表 Wi-Fi"), message: message, preferredStyle: .alert)
+        result.addAction(UIAlertAction(title: CWL("完成"), style: .default) { [weak self] _ in
+            self?.navigationController?.popViewController(animated: true)
+        })
+        if let prompt = presentedViewController as? UIAlertController {
+            prompt.dismiss(animated: false) { [weak self] in self?.present(result, animated: true) }
+        } else {
+            present(result, animated: true)
+        }
+    }
     private var provisioningAuthorizedNotified = false
     var ownsNetworkSession: Bool { liveHotspot?.projectionSessionIsActive == true && liveSessionBindingMatches() }
     /// Internal read-only evidence from the actual connected controller. Missing
@@ -2069,7 +2150,10 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         }
         let compatibilityPermitted = !op.fxPhoneCompatibility ||
             owner.phoneHotspotCompatibilityAttemptStillSelected
-        guard pendingNetwork == nil, !pendingFXChallengeWrite, !networkWriteInFlight,
+        guard op.dashboardRestart == dashboardRepair,
+              !op.dashboardRestart || (provisioningGate?.continuationConsumed == true &&
+                  dashboardRepairOwner() === owner),
+              pendingNetwork == nil, !pendingFXChallengeWrite, !networkWriteInFlight,
               abandonedWriteCallbacks == 0, owner.authorized, networkIdle(owner),
               protocolMatches, compatibilityPermitted,
               let peer = connectedPeripheral, peer.state == .connected,
@@ -2593,7 +2677,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         case .presets: title = CWL("蓝牙预设")
         case .projectionExperiment: title = CWL("连接设置")
         case .singleImageTest: title = CWL("测试发送一张图片")
-        case .networkProvisioning: title = CWL("配网自动授权")
+        case .networkProvisioning: title = dashboardRepair ? CWL("仪表重启授权") : CWL("配网自动授权")
         }
         if windPhotoEnabled { imageProfile = NiuPhotoField.profile() }
         view.backgroundColor = .systemBackground
@@ -8437,6 +8521,10 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
         guard !isDisposed,
               connectedPeripheral === peripheral || connectingPeripheral === peripheral else { return }
+        if dashboardRepair && provisioningGate?.continuationConsumed != true {
+            finishDashboardRepair(CWL("蓝牙已断开，未发送重启请求。请重新进入修复页面。"))
+            return
+        }
         if phoneHotspotRecoveryCleanupInProgress { return }
         let detail = error?.localizedDescription
         if connectedPeripheral === peripheral,
@@ -10097,6 +10185,11 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
 
     private func suspendForBackground() {
         guard !isDisposed else { return }
+        if dashboardRepair {
+            (presentedViewController as? UIAlertController)?.dismiss(animated: false)
+            finishDashboardRepair(CWL("已离开前台，修复会话已结束。请查看仪表状态，未自动重试。"))
+            return
+        }
         stopScan()
         let streaming = retainingDashboardSession?() == true && networkProvisioningSessionCurrent
         let pendingSetup = liveReconnectActive || phoneHotspotRecovery.isRecovering ||

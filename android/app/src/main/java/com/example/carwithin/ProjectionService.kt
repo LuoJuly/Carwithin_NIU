@@ -3785,6 +3785,10 @@ class ProjectionService : Service() {
             (includeConnecting && state.value.connecting) || niuJoin.pending || niuJoin.network != null ||
             independentBusy()
 
+    internal fun dashboardRepairIdle(model: InstrumentModel): Boolean =
+        state.value.model == model && model.usesNiu && !niuCurrentWifiBusy() &&
+            !niuVehicleAddressState.value.busy && !niuNavigationBusy()
+
     private fun niuCurrentWifiSelectionBlocked(includeConnecting: Boolean = true): Boolean =
         niuPresetEditingActive || niuCurrentWifiBusy(includeConnecting)
 

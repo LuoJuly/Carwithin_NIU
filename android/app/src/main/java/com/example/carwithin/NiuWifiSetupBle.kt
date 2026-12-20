@@ -530,6 +530,7 @@ internal class NiuSetupBleLink(
     stillValid: (() -> Boolean)?,
     phoneHotspotSetup: Boolean,
     dashboardSetup: Boolean = false,
+    private val restartAttempt: NiuDashboardRestartAttempt? = null,
     onPhase: ((NiuSetupBlePhase, String) -> Unit)?,
 ) {
     private val main = Handler(Looper.getMainLooper())
@@ -569,6 +570,41 @@ internal class NiuSetupBleLink(
     private var lastMessage = ""
 
     val isReleased: Boolean get() = released
+
+    // Called from the explicit confirmation only. Recheck the original link again
+    // on the GATT thread at dispatch, including the case where the UI was closed.
+    suspend fun restartDashboardOnce(): String {
+        val owner = readyContext
+        val credentials = boundCredentials
+        if (owner == null || credentials == null || restartAttempt == null || owner.protocolVersion != 21) {
+            return "需要当前车辆的蓝牙 v21 授权，未发送重启请求。"
+        }
+        fun valid() = !released && !detached && contextStillValidNow() &&
+            readyContext === owner && liveHost.state.authorized &&
+            liveHost.state.context?.sameAs(owner) == true &&
+            liveHost.state.projection == NiuLiveCapabilityState.BOUND &&
+            credentials === NiuKqiCredentialVault.current() && credentials.matchesPeer(owner.peer) &&
+            NiuBlePresets.selected(appContext)?.digest == boundPresetDigest
+        if (!valid()) return "车辆或授权已变化，未发送重启请求。"
+        val op = restartAttempt.claim(owner.protocolVersion, credentials.projectionFeatures[NiuKqiCloud.CAN_BUS])
+            ?: return "总线类型未知或已尝试重启，未发送新请求。"
+        val reply = try {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                controller.exchangeHotspot(owner, op, 1_000L, ::valid)
+            }
+        } catch (_: SecurityException) {
+            return NiuWifiRepairGuidance.UNCONFIRMED
+        } catch (_: InterruptedException) {
+            return NiuWifiRepairGuidance.UNCONFIRMED
+        }
+        return when {
+            reply == null -> NiuWifiRepairGuidance.UNCONFIRMED
+            reply.singleOrNull() == 1.toByte() && op.result == NiuHotspotResult.Success ->
+                "仪表已应答。请观察仪表，确认重启完成后再手动连接。"
+            op.result == NiuHotspotResult.Rejected -> NiuWifiRepairGuidance.UNCONFIRMED
+            else -> "车辆未接受重启请求，未重试。请使用官方小牛 App 检查。"
+        }
+    }
 
     /**
      * Drops every dialog/form/Activity callback and keeps only the service guard plus the

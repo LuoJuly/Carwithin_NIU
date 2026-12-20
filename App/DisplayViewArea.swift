@@ -6864,10 +6864,10 @@ enum NiuWiFiRepairReconnect {
     }
 }
 
-/// 「修复仪表 Wi-Fi」手动入口的纯文案与门禁：不构造重启彩屏指令，也不清除密码/预设。
+/// Manual guidance is available independently of the authenticated restart action.
 enum NiuDashboardWiFiRepair {
     static let title = CWL("修复仪表 Wi-Fi")
-    static let entryDetail = CWL("停车并停止投屏后查看手动修复选项")
+    static let entryDetail = CWL("停车后手动重连或通过蓝牙重启仪表（实验）")
 
     static func blockReason(running: Bool, waitingForNetwork: Bool,
                             independentCasting: Bool) -> String? {
@@ -6878,16 +6878,16 @@ enum NiuDashboardWiFiRepair {
     }
 
     static func firstConfirmationMessage(mode: NiuWifiLinkMode) -> String {
-        CWL("仅限停车且已停止投屏（当前：{1}）。本应用不会自动重启仪表、发送修复指令或清除密码/预设。确认后查看手动修复选项？",
+        CWL("仅限安全停车且已停止投屏（当前：{1}）。可手动重连，或连接蓝牙核对车辆后单独确认重启。不会清除密码或预设。",
             [mode.title])
     }
 
-    static let finalConfirmationMessage = CWL("本应用没有经过验证的彩屏重启协议，不会自动重启或写车端，也不会清除 Wi-Fi 密码或预设。确认后只显示手动修复选项？")
+    static let finalConfirmationMessage = CWL("重启会暂时中断仪表显示，尚未实车验证。请确认车辆已安全停稳、没有升级任务。只发送一次，不会自动重启或重试，不能保证恢复 Wi-Fi。")
 
     static func steps(mode: NiuWifiLinkMode) -> [String] {
         var list = [
-            CWL("1. 停车并停止投屏；不会自动重启或发送车辆指令。"),
-            CWL("2. 在官方小牛 App 执行“修复车辆 WiFi”或按提示重新连接仪表网络。"),
+            CWL("1. 停车并停止投屏。查看选项不会自动重启仪表。"),
+            CWL("2. 官方小牛 App 的投屏导航失败弹窗可能提供“修复车辆 WiFi”，也可按提示重新连接仪表网络。"),
             CWL("3. 在系统设置确认已加入仪表网络（{1}），再回本应用手动启动投屏。", [mode.title])
         ]
         if mode == .instrumentWiFi || mode == .joinedNetwork {

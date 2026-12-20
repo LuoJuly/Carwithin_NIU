@@ -354,7 +354,11 @@ internal class NiuBleController(
             if (!writeBusinessFrame(link, characteristic, op.frame.copyOf())) finishHotspot(null)
             else {
                 hotspotWriteInFlight = true
-                diagnostics.submitted(if (op.isQuery) "网络状态查询" else "车辆 Wi-Fi 配网", op.frame.size)
+                diagnostics.submitted(when {
+                    op.dashboardRestart -> "仪表重启请求"
+                    op.isQuery -> "网络状态查询"
+                    else -> "车辆 Wi-Fi 配网"
+                }, op.frame.size)
             }
         }
         try {
@@ -383,7 +387,10 @@ internal class NiuBleController(
         val task = hotspotPending ?: return
         hotspotPending = null
         if (!task.cancelled && result != null && task.valid()) task.result = result
-        diagnostics.record(when (task.result?.size) {
+        diagnostics.record(if (task.op.dashboardRestart) {
+            if (task.result?.singleOrNull() == 1.toByte()) "仪表重启请求已应答，重启结果待确认"
+            else "仪表重启请求未确认，未重试"
+        } else when (task.result?.size) {
             40 -> "已收到仪表网络状态"
             1 -> "已收到热点配置回执"
             else -> if (task.op.channelOccupied) "车辆报告 Wi-Fi 通道被占用" else "网络业务未确认"

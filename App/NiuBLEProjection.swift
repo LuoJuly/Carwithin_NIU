@@ -8078,6 +8078,17 @@ enum NiuHotspotResult: Equatable {
 
 /// Network setup. Both formats contain recoverable credentials. Never trace the payload.
 final class NiuHotspot20 {
+    private(set) var dashboardRestart = false
+
+    /// A v21 database write. Never substitute the other table or send an AP setup.
+    static func restartDashboard(canBus: Bool?) -> NiuHotspot20? {
+        guard let canBus else { return nil }
+        let field: [UInt8] = canBus ? [5, 0, 11, 0, 0, 0, 12] : [16, 0, 82, 0, 201]
+        let op = NiuHotspot20(command: 2, payload: field)
+        op.dashboardRestart = true
+        return op
+    }
+
     private(set) var channelOccupied = false
     private(set) var result: NiuHotspotResult = .pending
     private(set) var frame: Data
@@ -8279,7 +8290,7 @@ final class NiuHotspot20 {
     private func receive21(_ data: Data) -> Data? {
         let variableStatus = fxPhoneCompatibility && isQuery
         let maxBytes = variableStatus ? 132 : 47
-        let expected: UInt8 = isQuery ? 0x81 : 0x93
+        let expected: UInt8 = dashboardRestart ? 0x82 : (isQuery ? 0x81 : 0x93)
         if pending21.isEmpty {
             guard !data.isEmpty, data[data.startIndex] == 0x5a else { return nil }
             if data.count >= 2, data[data.startIndex + 1] != 0xa5 { return nil }
@@ -9788,10 +9799,14 @@ enum NiuKqiCloud {
             }
         }
         for key in conflicts { flags.removeValue(forKey: key) }
-        if let bus = data["bus_protocol_type"], let type = Int(String(describing: bus)), (0...2).contains(type) {
-            flags["can_bus"] = type == 1
-        }
+        flags["can_bus"] = canBusType(data)
         return flags
+    }
+
+    private static func canBusType(_ data: [String: Any]) -> Bool? {
+        guard let bus = data["bus_protocol_type"], let type = Int(String(describing: bus)),
+              (0...2).contains(type) else { return nil }
+        return type == 1
     }
 
     static func screenSize(_ raw: String?) -> String? {
@@ -10006,7 +10021,7 @@ enum NiuKqiCloud {
             bleSign: (data["bleSign"] as? String).flatMap { $0.isEmpty ? nil : $0 },
             bleName: (data["bleName"] as? String).flatMap { $0.isEmpty ? nil : $0 },
             protocolVersion: version,
-            projectionFeatures: bus == 1 ? ["can_bus": true] : nil
+            projectionFeatures: canBusType(data).map { ["can_bus": $0] }
         )
     }
 

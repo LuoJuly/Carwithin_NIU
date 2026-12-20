@@ -1191,26 +1191,60 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                                       preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
         alert.addAction(UIAlertAction(title: CWL("已停车并停止投屏，继续"), style: .default) { [weak self] _ in
-            self?.confirmNiuWiFiRepairGuide(mode: mode)
+            self?.runAfterNiuAlertDismiss { [weak self] in self?.presentNiuWiFiRepairSteps(mode: mode) }
         })
         (settingsNavigation?.topViewController ?? self).present(alert, animated: true)
     }
 
-    private func confirmNiuWiFiRepairGuide(mode: NiuWifiLinkMode) {
-        if let reason = niuWiFiRepairBlockReason() {
-            statusLabel.text = reason
-            updateNiuStatus(reason)
-            log("小牛投屏：修复仪表 Wi-Fi 未执行：\(reason)")
+    private func beginDashboardRepair(mode: NiuWifiLinkMode) {
+        let title = CWL("蓝牙重启仪表（实验）")
+        guard canSwitchAccountVehicle, dashboardPreflightID == nil, outputMode == .niu,
+              UIApplication.shared.applicationState == .active, selectedNiuLinkMode == mode,
+              let navigation = settingsNavigation, navigation.presentedViewController == nil else {
+            alert(title, CWL("请先停止投屏和连接，并保持修复页面在前台。"))
             return
         }
-        let alert = UIAlertController(title: NiuDashboardWiFiRepair.title,
-                                      message: NiuDashboardWiFiRepair.finalConfirmationMessage,
-                                      preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
-        alert.addAction(UIAlertAction(title: CWL("确认查看手动选项"), style: .default) { [weak self] _ in
-            self?.presentNiuWiFiRepairSteps(mode: mode)
-        })
-        (settingsNavigation?.topViewController ?? self).present(alert, animated: true)
+        guard let summary = NiuKqiCredentialVault.shared.projectionSummary(),
+              let digest = summary.boundPeerDigest, !digest.isEmpty,
+              summary.flags["can_bus"] != nil else {
+            alert(title, CWL("请先登录并绑定当前车辆蓝牙，刷新车辆总线资料。也可使用官方 App 手动修复。"))
+            return
+        }
+        let selected = NiuBLEPreset.selected
+        let model = NiuModelStore.load()
+        let gate = NiuProvisioningAssistGate(
+            mode: mode, vehicleTitle: niuWLANModelKey, importedVehicleID: nil,
+            accountVehicle: summary.label, presetDigest: digest,
+            presetName: selected?.name ?? summary.label, wifiBinding: nil,
+            boundPeerDigest: digest, targetIsAutomatic: selected == nil)
+        // A repair must own a fresh, isolated link. Never reuse a pending AP write.
+        if let held = networkBluetooth, held.parent == nil,
+           held.presentationMode == .networkProvisioning {
+            dashboardHoldID = nil
+            networkBluetooth = nil
+            held.releaseNetworkSession()
+        }
+        let occupied = networkBluetooth?.ownsNetworkSession == true ||
+            (NiuAuthorizedVehicleAdapterRegistry.shared.projectionInfoSource?.projectionConnectionGeneration ?? 0) > 0
+        guard case .connectSelectedDevice = gate.start(
+            hasExistingAuthorizedSession: false, busy: occupied, selectedPresetDigest: selected?.digest) else {
+            alert(title, gate.state.message)
+            return
+        }
+        let controller = makeNiuBluetoothController(.networkProvisioning)
+        controller.retainNetworkOwner = nil
+        controller.provisioningGate = gate
+        controller.provisioningEnvironmentCurrent = { [weak self, weak controller] in
+            guard let self, let controller else { return false }
+            return self.settingsNavigation?.topViewController === controller &&
+                UIApplication.shared.applicationState == .active && self.canSwitchAccountVehicle &&
+                self.dashboardPreflightID == nil && self.outputMode == .niu &&
+                self.selectedNiuLinkMode == mode && NiuModelStore.load() == model &&
+                NiuBLEPreset.selected?.digest == selected?.digest &&
+                NiuKqiCredentialVault.shared.projectionSummary() == summary
+        }
+        controller.prepareDashboardRepair()
+        navigation.pushViewController(controller, animated: true)
     }
 
     private func niuWiFiRepairSavedNetwork(mode: NiuWifiLinkMode)
@@ -1246,6 +1280,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         let text = NiuDashboardWiFiRepair.steps(mode: mode).joined(separator: "\n")
         let alert = UIAlertController(title: CWL("修复仪表 Wi-Fi"), message: text, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: CWL("蓝牙重启仪表（实验）"), style: .default) { [weak self] _ in
+            self?.runAfterNiuAlertDismiss { [weak self] in self?.beginDashboardRepair(mode: mode) }
+        })
         if let saved = niuWiFiRepairSavedNetwork(mode: mode) {
             alert.addAction(UIAlertAction(title: CWL("系统重连已保存网络"), style: .default) { [weak self] _ in
                 self?.performNiuWiFiRepairReconnect(expected: saved)
@@ -1260,7 +1297,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         })
         alert.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
         (settingsNavigation?.topViewController ?? self).present(alert, animated: true)
-        log("小牛投屏：已显示修复仪表 Wi-Fi 手动选项（未发送重启/车端指令，未清除密码或预设）")
+        log("小牛投屏：已显示修复仪表 Wi-Fi 选项，尚未发送重启请求")
     }
 
     private func openNiuWiFiPresetsForRepair() {

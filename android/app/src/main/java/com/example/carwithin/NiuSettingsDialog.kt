@@ -1647,7 +1647,7 @@ internal fun NiuVideoSettingsPage(
         Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
-                "官方重启彩屏目前只有 selector，没有可靠已验证协议；本应用不会自动重启彩屏、不会发送猜测指令、不会伪报成功，也不会清除已保存 Wi-Fi 密码、预设或车辆身份。仅提供手动修复步骤。",
+                "可手动重新连接，或在停车后通过蓝牙重启仪表（实验）。需要当前车辆授权和明确的总线类型。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -1665,6 +1665,12 @@ internal fun NiuVideoSettingsPage(
             Text("仅停车并停止投屏/CarLife 后可查看；需要二次确认车辆已安全停车，不会自动重试或重启。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+    if (repairStage == 3 && repairParked) {
+        DashboardRestartDialog(service, model) {
+            repairParked = false
+            repairStage = 0
         }
     }
     if (repairStage == 1) {
@@ -1694,7 +1700,7 @@ internal fun NiuVideoSettingsPage(
                 TextButton(
                     enabled = repairParked && !repairLocked && repairBlocked == null,
                     onClick = { repairStage = 2 },
-                ) { Text("查看手动修复步骤") }
+                ) { Text("查看修复选项") }
             },
             dismissButton = {
                 TextButton(onClick = { repairStage = 0 }) { Text("取消") }
@@ -1704,14 +1710,17 @@ internal fun NiuVideoSettingsPage(
     if (repairStage == 2) {
         NiuSettingsScreen(
             onDismissRequest = { repairStage = 0 },
-            title = { Text("${NiuWifiRepairGuidance.ENTRY_TITLE} · 手动步骤") },
+            title = { Text(NiuWifiRepairGuidance.ENTRY_TITLE) },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    NiuWifiRepairGuidance.MANUAL_STEPS.forEach { Text(it) }
                     Text(NiuWifiRepairGuidance.SAFETY_NOTE,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    OutlinedButton(enabled = repairParked && !repairLocked, onClick = { repairStage = 3 }) {
+                        Text("蓝牙重启仪表（实验）")
+                    }
+                    NiuWifiRepairGuidance.MANUAL_STEPS.forEach { Text(it) }
                     OutlinedButton(onClick = {
                         runCatching {
                             snapshotContext.startActivity(

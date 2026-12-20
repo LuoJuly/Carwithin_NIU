@@ -508,6 +508,10 @@ struct NiuBLEProjectionSmoke {
         precondition(NiuKqiCloud.projectionFeatures(["features": reportedFeatures]) ==
             ["wifi_navigation": true, "bluetooth_pic_navigation": false])
         precondition(NiuKqiCloud.projectionFeatures([:]).isEmpty)
+        for bus in [0, 1, 2] {
+            precondition(NiuKqiCloud.projectionFeatures(["bus_protocol_type": bus])["can_bus"] == (bus == 1))
+        }
+        precondition(NiuKqiCloud.projectionFeatures(["bus_protocol_type": 21])["can_bus"] == nil)
         let numericInfo: [String: Any] = [
             "features": [["featureType": 16, "isSupport": 1], ["featureType": 17, "isSupport": 1],
                          ["featureType": 52, "isSupport": 0]],
@@ -937,6 +941,23 @@ struct NiuBLEProjectionSmoke {
             let invalid = try NiuHotspot20.query(key: negotiated)
             check(invalid.receive(head + tail) == Data(), "reject missing network fragment")
             func packet21(_ hex: String) -> Data { Data(NiuKqiCrypto.hexToBytes(hex)) }
+            do {
+                let ordinary = NiuHotspot20.restartDashboard(canBus: false)
+                let can = NiuHotspot20.restartDashboard(canBus: true)
+                check(NiuHotspot20.restartDashboard(canBus: nil) == nil, "no implicit restart bus")
+                check(ordinary?.frame == packet21("5aa500080243338533fc3396"), "ordinary restart")
+                check(can?.frame == packet21("5aa5000a0238333e3333333f8c96"), "CAN restart")
+                check(ordinary?.receive(packet21("5aa500049333c996")) == nil, "ignore AP acknowledgement")
+                check(ordinary?.receive(packet21("5aa500")) == nil, "partial restart reply")
+                check(ordinary?.receive(packet21("048233b896")) == Data([1]), "database write acknowledged")
+                check(ordinary?.receive(packet21("5aa500048233b896")) == nil, "consume reply once")
+                check(can?.receive(packet21("5aa50004c233f896")) == Data() &&
+                    can?.result != .success, "restart exception")
+                check(NiuHotspot20.restartDashboard(canBus: false)?
+                    .receive(packet21("5aa5000482330096")) == Data(), "reject invalid checksum")
+                check(NiuHotspot20.restartDashboard(canBus: false)?
+                    .receive(packet21("5aa500048234b996")) == Data(), "reject nonzero restart reply")
+            }
             func config21(_ available: Bool) -> NiuHotspot20? {
                 NiuHotspot20.configure(ssid: "测试", password: "abcdefgh", protocolVersion: 21,
                                        protectedDataAvailable: available)
