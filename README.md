@@ -1,4 +1,4 @@
-# CarWithin
+![CarWithin · iOS 与 Android](docs/images/carwithin-niu-banner.webp)
 
 [English](README.en.md) · **简体中文** · [支持的设备](#支持的设备) · [官网与车型查询](https://www.carwithin.top/) · [小牛仪表适配表](docs/小牛GO投屏与仪表适配.md)
 
