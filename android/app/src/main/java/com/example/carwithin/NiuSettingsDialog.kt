@@ -1074,21 +1074,24 @@ internal fun NiuVideoSettingsPage(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary)
             }
-            Text("官方尺寸", style = MaterialTheme.typography.titleSmall,
+            Text("标准预设", style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
-            niuOfficialSizes.forEach { (width, height) ->
+            niuStandardSizes.forEach { size ->
+                val (width, height) = size
                 NiuChoiceRow(
-                    title = "${width}×${height}",
+                    title = if (size == niuWideSize) "800×260 · 宽屏仪表" else "${width}×${height}",
                     subtitle = if (niuUsesOfficialVideoDefaults(model)) {
                         val rate = if (draft.dynamicFps) "保留动态帧率" else "60 FPS"
                         "$rate · 固定 6 Mbps · 标准倒计数分片 · 保留已保存边距"
+                    } else if (size == niuWideSize) {
+                        "保留当前发送参数与已保存边距"
                     } else {
                         "Android 官方尺寸，未验证具体仪表；保留当前发送参数与已保存边距"
                     },
                     selected = !fxSelected && draft.preset == NiuPresetKind.CUSTOM &&
                         draft.width == width && draft.height == height,
                     enabled = !locked,
-                    onClick = { usePreset(NiuSettings.officialSizeFor(model, width, height, draft)) },
+                    onClick = { usePreset(NiuSettings.standardSizeFor(model, width, height, draft)) },
                 )
             }
             Text("自定义尺寸（偶数，240–1920，面积 ≤ 1920×1080；480×192 例外）",

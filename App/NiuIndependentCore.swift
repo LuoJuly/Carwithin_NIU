@@ -3336,9 +3336,18 @@ enum NiuDashAppearance {
         }
     }
 
+    static let customScenes = 3...5
+
     static func clampedScene(_ scene: Int) -> Int {
-        max(0, min(2, scene))
+        customScenes.contains(scene) ? scene : max(0, min(2, scene))
     }
+
+    static func availableScene(_ scene: Int, hasPhoto: (Int) -> Bool) -> Int {
+        if customScenes.contains(scene) && !hasPhoto(scene) { return 0 }
+        return clampedScene(scene)
+    }
+
+    static func cloudSource(_ saved: Bool?) -> Bool { saved ?? true }
 
     static let paletteNight: [[String]] = [
         ["#01040b", "#081b37", "#337fab", "#4d8dbb", "#102a48", "#071528", "#030912", "#54d0ef", "#237caf"],
@@ -3353,7 +3362,7 @@ enum NiuDashAppearance {
     ]
 
     static func palette(night: Bool, scene: Int) -> [String] {
-        let scene = clampedScene(scene)
+        let scene = customScenes.contains(scene) ? 0 : clampedScene(scene)
         return night ? paletteNight[scene] : paletteDay[scene]
     }
 }

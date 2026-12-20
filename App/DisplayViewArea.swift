@@ -470,6 +470,13 @@ enum NiuPreset: String, CaseIterable, Sendable {
     case custom = "custom"
 
     static let androidCases: [NiuPreset] = [.nxtHyper336, .niuOS800x480, .niuOS480x192, .niuOS1024x600]
+    /// 仪表尺寸快捷入口。800×260 不是 Android 官方尺寸，不改变编码器的官方尺寸判定。
+    static let standardSizeRows: [NiuPreset] = [.nxtHyper260] + androidCases
+
+    static func standardSizeRow(for resolution: NiuResolution) -> NiuPreset? {
+        standardSizeRows.first { $0.resolution == resolution }
+    }
+
     /// 车型预设页直接列出的小牛车型；尺寸与四个 Android 官方尺寸分开保存。
     static let niuModelCases: [NiuPreset] = [.nxtHyper260, .nxHyper2026, .niuOS800x480, .u3All2026,
                                               .nxPro2025, .fxPro2025, .nxtMaster2025, .fxtUltra2025]
@@ -918,7 +925,7 @@ extension NiuPreset {
     func videoDefaults(selecting row: NiuPreset) -> NiuPresetVideoDefaults? {
         switch self {
         case .nxPro2025, .fxPro2025:
-            return row.isAndroidOfficial ? row.standardVideoDefaults : nil
+            return Self.standardSizeRows.contains(row) ? row.standardVideoDefaults : nil
         default:
             return standardVideoDefaults
         }

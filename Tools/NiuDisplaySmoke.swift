@@ -747,6 +747,12 @@ struct NiuDisplaySmoke {
         defaults.removePersistentDomain(forName: "CarWithin.NiuDisplaySmoke")
         precondition(NiuPreset.androidCases == [.nxtHyper336, .niuOS800x480, .niuOS480x192, .niuOS1024x600])
         precondition(NiuResolution.androidPresets == NiuPreset.androidCases.compactMap(\.resolution))
+        precondition(NiuPreset.standardSizeRows == [.nxtHyper260] + NiuPreset.androidCases)
+        precondition(NiuPreset.standardSizeRow(for: .w260) == .nxtHyper260)
+        precondition(NiuPreset.standardSizeRow(for: NiuResolution(width: 640, height: 260)) == nil)
+        for size in NiuPreset.standardSizeRows {
+            precondition(NiuPreset.standardSizeRow(for: size.resolution!) == size)
+        }
         let expected: [(NiuPreset, NiuResolution, Int, Int)] = [
             (.nxtHyper336, .w336, 800, 336),
             (.niuOS800x480, .w800, 800, 480),
@@ -820,7 +826,7 @@ struct NiuDisplaySmoke {
                          "\(preset) must default to 60 FPS / 6 Mbps")
         }
         for model in [NiuPreset.nxPro2025, .fxPro2025] {
-            for size in NiuPreset.androidCases {
+            for size in NiuPreset.standardSizeRows {
                 precondition(model.videoDefaults(selecting: size) == NiuPresetVideoDefaults(frameRate: 60, bitrateMbps: 6))
             }
             precondition(model.videoDefaults(selecting: .custom) == nil)

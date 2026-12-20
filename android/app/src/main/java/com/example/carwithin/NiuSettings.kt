@@ -90,7 +90,11 @@ internal val niuSpsLevels = listOf(0, 22, 30, 31, 32, 40, 42)
 /** Four Android official sizes; the NXT Hyper model default is 800×260. */
 internal val niuOfficialSizes = listOf(800 to 336, 800 to 480, 480 to 192, 1024 to 600)
 
-/** Only explicit official-size choices on these models also select the standard video settings. */
+/** The wide shortcut is available without changing the four official protocol sizes. */
+internal val niuWideSize = 800 to 260
+internal val niuStandardSizes = listOf(niuWideSize) + niuOfficialSizes
+
+/** Only explicit standard-size choices on these models also select the standard video settings. */
 internal fun niuUsesOfficialVideoDefaults(model: InstrumentModel): Boolean =
     model == InstrumentModel.NIU_NX_PRO_2025 || model == InstrumentModel.NIU_FX_PRO_2025
 
@@ -822,9 +826,9 @@ internal data class NiuSettings(
                 wheelDoubleKey = current.wheelDoubleKey,
             )
 
-        fun officialSizeFor(model: InstrumentModel, width: Int, height: Int, current: NiuSettings): NiuSettings {
+        fun standardSizeFor(model: InstrumentModel, width: Int, height: Int, current: NiuSettings): NiuSettings {
             val sized = customFor(model, width, height, current)
-            if (!niuUsesOfficialVideoDefaults(model) || (width to height) !in niuOfficialSizes) return sized
+            if (!niuUsesOfficialVideoDefaults(model) || (width to height) !in niuStandardSizes) return sized
             return sized.copy(
                 fps = if (current.dynamicFps) NIU_DYNAMIC_FPS else 60,
                 autoBitrate = false,

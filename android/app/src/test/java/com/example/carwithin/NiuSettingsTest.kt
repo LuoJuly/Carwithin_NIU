@@ -189,8 +189,8 @@ class NiuSettingsTest {
                     spsLevel = 30, checksum = false, hotspotIpOverride = "172.20.10.4",
                     keyframeMergeEnabled = vehicle == InstrumentModel.NIU_FX_PRO_2025,
                 )
-                for ((width, height) in niuOfficialSizes) {
-                    val selected = NiuSettings.officialSizeFor(vehicle, width, height, current)
+                for ((width, height) in niuStandardSizes) {
+                    val selected = NiuSettings.standardSizeFor(vehicle, width, height, current)
                     val sizeOnly = current.copy(width = width, height = height, preset = NiuPresetKind.CUSTOM)
                     assertEquals(sizeOnly, NiuSettings.customFor(vehicle, width, height, current))
                     assertEquals(sizeOnly.copy(
@@ -206,12 +206,12 @@ class NiuSettingsTest {
     }
 
     @Test
-    fun officialSizesKeepOtherModelsVideoSettings() {
+    fun standardSizesKeepOtherModelsVideoSettings() {
         for (vehicle in models) {
             val current = NiuSettings.defaultFor(vehicle).copy(fps = 20, fixedMbps = 3)
-            for ((width, height) in niuOfficialSizes) {
+            for ((width, height) in niuStandardSizes) {
                 assertEquals(NiuSettings.customFor(vehicle, width, height, current),
-                    NiuSettings.officialSizeFor(vehicle, width, height, current))
+                    NiuSettings.standardSizeFor(vehicle, width, height, current))
             }
         }
     }
@@ -615,6 +615,7 @@ class NiuSettingsTest {
         // The generic custom editor still accepts normal valid even sizes without
         // changing U3 model identity or the compatibility chain.
         assertEquals(listOf(800 to 336, 800 to 480, 480 to 192, 1024 to 600), niuOfficialSizes)
+        assertEquals(listOf(800 to 260) + niuOfficialSizes, niuStandardSizes)
         val custom = NiuSettings.customFor(candidate, 640, 384, settings)
         assertEquals(NiuPresetKind.CUSTOM, custom.preset)
         assertEquals(640, custom.width)

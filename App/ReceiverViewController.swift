@@ -11788,8 +11788,8 @@ extension ReceiverViewController {
         settings.resolution = resolution ?? preset.resolution ?? settings.resolution
         let effectiveModelDefaults = settings.model?.modelTransportDefaults ?? preset.modelTransportDefaults
         if !modelSelection, let model = settings.model,
-           model.usesPhoneHotspotCompatibility || model == .u3Pro2026 {
-            // A size change must not reset this model's packet layout or compatibility chain.
+           model.usesPhoneHotspotCompatibility || model == .u3Pro2026 || preset == .nxtHyper260 {
+            // Keep the vehicle scope so 800×260 alone never enables NXT Hyper's 125% compensation.
             settings.preset = model.preset
         } else if let modelDefaults = effectiveModelDefaults {
             settings.frameRate = NiuFrameRate(rawValue: modelDefaults.frameRate) ?? settings.frameRate
@@ -12620,15 +12620,15 @@ extension ReceiverViewController {
                 return current == current.niuFxProVideo()
             }
             func presetRow(_ preset: NiuPreset) -> SettingsRow {
-                var row = SettingsRow.action(preset.title) { [unowned self] in
+                let title = preset == .nxtHyper260 ? CWL("800×260 · 宽屏仪表") : preset.title
+                var row = SettingsRow.action(title) { [unowned self] in
                     self.applyNiuPreset(preset)
                 }
                 row.subtitle = { preset.detail }
                 row.checked = {
                     let current = NiuVideoSettings.load()
                     if current == current.niuFxProVideo() { return false }
-                    if current.model == .nxPro2025 || current.model == .fxPro2025 { return current.resolution == preset.resolution }
-                    return current.preset == preset
+                    return NiuPreset.standardSizeRow(for: current.resolution) == preset
                 }
                 return row
             }
@@ -12639,12 +12639,11 @@ extension ReceiverViewController {
             custom.checked = {
                 let current = NiuVideoSettings.load()
                 if current == current.niuFxProVideo() { return false }
-                return current.preset == .custom || ((current.model == .nxPro2025 || current.model == .fxPro2025) &&
-                    !NiuResolution.androidPresets.contains(current.resolution))
+                return NiuPreset.standardSizeRow(for: current.resolution) == nil
             }
             let sections = [
                 SettingsSection(CWL("视频参数"), [fxVideo]),
-                SettingsSection(CWL("标准预设"), footer: CWL("选择标准尺寸会自动保存，默认使用 60 FPS、6 Mbps 和倒计数分片，已选动态帧率时保留动态。NX Pro 2025 和 FX Pro 2025 同样适用。U3 Pro、NXT Ultra 和 FXT Ultra 保留原发送参数。更改尺寸不会切换车型或连接方式。"), NiuPreset.androidCases.map(presetRow)),
+                SettingsSection(CWL("标准预设"), footer: CWL("选择标准尺寸会自动保存，默认使用 60 FPS、6 Mbps 和倒计数分片，已选动态帧率时保留动态。NX Pro 2025 和 FX Pro 2025 同样适用。U3 Pro、NXT Ultra 和 FXT Ultra 保留原发送参数。更改尺寸不会切换车型或连接方式。"), NiuPreset.standardSizeRows.map(presetRow)),
                 SettingsSection(footer: CWL("自定义尺寸需为偶数，范围 240–1920（480×192 例外），面积不超过 1920×1080。CarPlay 每边至少 320 像素，小屏会自动放大源画布再缩到仪表尺寸。自定义尺寸不会改动四个官方尺寸或车型预设。"), [custom])
             ]
             return sections
