@@ -28,6 +28,7 @@ internal val niuContributors = listOf(
     SupportContributor("DestroyerNo18", "小牛版代码仓库贡献者，NX 风速 Pro iOS 版本连接协议开发者", "DestroyerNo18"),
     SupportContributor("SakanaToT", "NX Pro 以及兼容 Wi-Fi 协议实车深度测试验证", "SakanaToT"),
     SupportContributor("wirket", "NX 风速 Pro 安卓 Wi-Fi Direct 协议协助开发者以及深度测试者", "wirket"),
+    SupportContributor("xuyuc86", "NX 风速深入测试者", "xuyuc86"),
     SupportContributor("Wilsonpan0505", "FX Pro & NXT Ultra 安卓手机热点连接协议开发者", "Wilsonpan0505"),
     SupportContributor("dt1262", "NXT Ultra 深度测试者", "dt1262"),
     SupportContributor("riczs2022", "U3 Pro 适配源码与测试记录", "riczs2022"),

@@ -54,6 +54,7 @@ struct SupporterDirectory: Codable {
         Contributor(name: "DestroyerNo18", contribution: "小牛版代码仓库贡献者，NX 风速 Pro iOS 版本连接协议开发者", category: "code", github: "DestroyerNo18"),
         Contributor(name: "SakanaToT", contribution: "NX Pro 以及兼容 Wi-Fi 协议实车深度测试验证", category: "test", github: "SakanaToT"),
         Contributor(name: "wirket", contribution: "NX 风速 Pro 安卓 Wi-Fi Direct 协议协助开发者以及深度测试者", category: "code", github: "wirket"),
+        Contributor(name: "xuyuc86", contribution: "NX 风速深入测试者", category: "test", github: "xuyuc86"),
         Contributor(name: "Wilsonpan0505", contribution: "FX Pro & NXT Ultra 安卓手机热点连接协议开发者", category: "code", github: "Wilsonpan0505"),
         Contributor(name: "dt1262", contribution: "NXT Ultra 深度测试者", category: "test", github: "dt1262"),
         Contributor(name: "riczs2022", contribution: "U3 Pro 适配源码与测试记录", category: "code", github: "riczs2022"),
