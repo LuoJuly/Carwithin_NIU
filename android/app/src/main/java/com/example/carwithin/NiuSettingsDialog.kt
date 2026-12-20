@@ -92,7 +92,6 @@ internal fun NiuNetworkSettingsPage(
     var error by remember(model) { mutableStateOf<String?>(null) }
 
     var tempAutoRequested by remember(model, draft.connectionMode, appHotspot) { mutableStateOf(false) }
-    var showDashboardSetup by remember(model) { mutableStateOf(false) }
     var expandedNetworkMode by remember(model) { mutableStateOf<NiuConnectionMode?>(draft.connectionMode) }
     var networkEditorMode by remember(model) { mutableStateOf<NiuConnectionMode?>(null) }
     var sharedNetworkVersion by remember(model) { mutableStateOf(0) }
@@ -543,25 +542,10 @@ internal fun NiuNetworkSettingsPage(
                 NiuSharedNetworkRow(value = dashboardPresetName ?: "未设置", enabled = !locked) {
                     networkEditorMode = mode
                 }
-                TextButton(enabled = !locked && validation == null, onClick = {
-                    if (!commit()) return@TextButton
-                    if (NiuBlePresets.selected(context) == null) {
-                        error = "请先返回上一级，在「蓝牙预设」中选择本车仪表。"
-                    } else {
-                        error = null
-                        showDashboardSetup = true
-                    }
-                }) { Text("开启仪表热点") }
-                Text("开始投屏时自动连接已选蓝牙，开启仪表热点并加入绑定的 Wi-Fi。开启连接保活后每 3 秒发送一次心跳。",
+                Text("回首页启动投屏时，应用会自动连接已选蓝牙并加入绑定的仪表 Wi-Fi。首次未绑定时，按提示加入并保存网络。",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-    }
-    if (showDashboardSetup) {
-        NiuNetworkSetupDialog(service, model, NiuConnectionMode.DASHBOARD_WIFI, dismiss = {
-            showDashboardSetup = false
-            sharedNetworkVersion++
-        })
     }
 
     Group("魔术轮（实验）") {

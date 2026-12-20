@@ -94,7 +94,7 @@ internal data class NiuProjectionRecommendation(
             if (reason == null && !direct && candidate != null && niuPhoneHotspotCompatibilityModel(candidate)) {
                 val hotspotDefaults = defaults ?: NiuSettings.defaultFor(candidate)
                 return NiuProjectionRecommendation("兼容 Wi-Fi",
-                    "在「蓝牙预设」选择本车仪表，再到「兼容 Wi-Fi」开启仪表热点。推荐预设 " +
+                    "在「蓝牙预设」选择本车仪表，保存「兼容 Wi-Fi」后回首页启动投屏，应用会自动请求开启仪表热点。推荐预设 " +
                         "${hotspotDefaults.width}×${hotspotDefaults.height} · 60 FPS · 6 Mbps（源 60 FPS）。请勿同时启动两路投屏。",
                     candidate, NiuConnectionMode.DASHBOARD_WIFI)
             }
