@@ -366,7 +366,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let locationManager = CLLocationManager()
     private var awaitingNetworkPermission = false
     private let niuExampleSSID = NiuNetworkProfile.exampleSSID
-    private let niuSSIDHiddenKey = "niu.dashboardSSID.exampleHidden"
     private var activeWiFiForm: UUID?
     /// Wi-Fi form that asked to open this App's Settings; consumed once on the next activation.
     private var settingsReturnWiFiForm: UUID?
@@ -13543,7 +13542,11 @@ extension ReceiverViewController {
 
     private func createNewSharedWiFi(name: String, password: String, isOpen: Bool, channel: UInt8, requireWPA2: Bool) -> Bool {
         let ssid = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !ssid.isEmpty, ssid != niuExampleSSID, ssid.utf8.count <= 32 else {
+        guard ssid != niuExampleSSID else {
+            alert(CWL("无法新建"), CWL("请将 XXXXXX 换成仪表实际后缀，或清空后输入完整名称。"))
+            return false
+        }
+        guard !ssid.isEmpty, ssid.utf8.count <= 32 else {
             alert(CWL("无法新建"), CWL("请输入 1–32 字节的 Wi-Fi 名称。"))
             return false
         }
@@ -13580,19 +13583,17 @@ extension ReceiverViewController {
         let form = UUID()
         let selectedAtEntry = WiFiPresetStore.selected()?.ssid
         let previous = (ssidField.text, passwordField.text, channelField.text, openNetworkSwitch.isOn, passwordLoadedForSSID, passwordStatus.text)
-        let suggestName = outputMode == .niu && selectedNiuLinkMode == .instrumentWiFi
-            && !UserDefaults.standard.bool(forKey: niuSSIDHiddenKey)
-        ssidField.text = initialSSID ?? ""
+        let contextMode: NiuWifiLinkMode? = mode ?? (outputMode == .niu ? selectedNiuLinkMode : nil)
+        ssidField.text = NiuNetworkProfile.newSSID(mode: contextMode, initial: initialSSID)
         passwordField.text = ""
         channelField.text = "36"
         openNetworkSwitch.isOn = false
         passwordLoadedForSSID = nil
         passwordStatus.text = nil
-        ssidField.placeholder = suggestName ? CWL("例如 NIU Link+ XXXXXX") : CWL("Wi-Fi 名称")
+        ssidField.placeholder = CWL("Wi-Fi 名称")
         ssidField.clearButtonMode = .whileEditing
         activeWiFiForm = form
         let title = CWL("Wi-Fi 管理")
-        let contextMode: NiuWifiLinkMode? = mode ?? (outputMode == .niu ? selectedNiuLinkMode : nil)
         let hotspot = contextMode == .phoneHotspot
         let controller = page(title) { [unowned self] in
             var current: [SettingsRow] = []
@@ -13640,7 +13641,7 @@ extension ReceiverViewController {
                     let password = self.openNetworkSwitch.isOn ? "" : (self.passwordField.text ?? "")
                     if self.createNewSharedWiFi(name: ssid, password: password, isOpen: self.openNetworkSwitch.isOn,
                                                 channel: channel, requireWPA2: hotspot) {
-                        self.ssidField.text = ""
+                        self.ssidField.text = NiuNetworkProfile.newSSID(mode: contextMode)
                         self.passwordField.text = ""
                         self.passwordLoadedForSSID = nil
                         self.passwordStatus.text = nil
@@ -13658,7 +13659,7 @@ extension ReceiverViewController {
                     ? CWL("打开系统设置只会进入本 App 的设置页；WLAN 请在系统「设置」→「无线局域网」中手动连接。iOS 不向 App 提供系统 Wi-Fi 密码。顶部为独立新建表单，必须点“新建”；轻点已保存的网络即可选用。")
                     : CWL("运行或等待期间不可编辑。"))
             }
-            let hint = suggestName ? CWL("请将 XXXXXX 换成仪表实际后缀，或清空后输入完整名称。") + "\n" : ""
+            let hint = contextMode == .instrumentWiFi ? CWL("请将 XXXXXX 换成仪表实际后缀，或清空后输入完整名称。") + "\n" : ""
             sections.append(SettingsSection(footer: hint + footer, fields))
             if editable, passwordStatus.text?.isEmpty == false { sections.append(SettingsSection([.note(passwordStatus)])) }
             let saved = self.sharedWiFiRows(mode: contextMode, editable: editable)

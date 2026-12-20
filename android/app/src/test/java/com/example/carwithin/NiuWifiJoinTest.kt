@@ -4,6 +4,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NiuWifiJoinTest {
+    @Test fun sharedEditorPrefillsOnlyNewDashboardNetworks() {
+        val dashboard = NiuConnectionMode.DASHBOARD_WIFI
+        assertEquals("NIU Link+ XXXXXX", niuNewNetworkSsid(dashboard))
+        assertFalse(NiuJoinProfile(niuNewNetworkSsid(dashboard), "12345678").valid())
+        for (mode in NiuConnectionMode.entries) {
+            assertEquals("my network", niuNewNetworkSsid(mode, "my network"))
+            if (mode != dashboard) assertEquals("", niuNewNetworkSsid(mode))
+        }
+    }
+
     @Test fun manualDashboardIpMustStayStableAndNeverOverrideKnownMismatch() {
         val ip = "192.168.1.2"
         assertTrue(niuConfirmedDashboardWifi("AP", null, ip, ip))

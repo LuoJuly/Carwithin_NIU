@@ -4283,6 +4283,12 @@ protocol NiuWiFiProjectionInfoSource: AnyObject {
 /// of the current projection source can opt into transmitting credentials.
 struct NiuNetworkProfile: CustomStringConvertible, CustomDebugStringConvertible {
     static let exampleSSID = "NIU Link+ XXXXXX"
+
+    static func newSSID(mode: NiuWifiLinkMode?, initial: String? = nil) -> String {
+        if let initial, !initial.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return initial }
+        return mode == .instrumentWiFi ? exampleSSID : ""
+    }
+
     let ssid: String
     let password: String
     var description: String { "<Wi-Fi>" }

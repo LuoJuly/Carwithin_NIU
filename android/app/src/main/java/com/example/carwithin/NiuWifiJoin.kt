@@ -62,6 +62,9 @@ internal const val NIU_SSID_EXAMPLE = "NIU Link+ XXXXXX"
 internal const val NIU_PHONE_HOTSPOT_TEMPORARY_NOTICE =
     "当前签名无法访问系统安全存储，热点密码仅在本次 App 运行期间保留，重新启动后需重新输入。"
 
+internal fun niuNewNetworkSsid(mode: NiuConnectionMode, initial: String = ""): String =
+    initial.ifBlank { if (mode == NiuConnectionMode.DASHBOARD_WIFI) NIU_SSID_EXAMPLE else "" }
+
 internal fun niuSuggestedSsid(id: String, existing: String?, hidden: Boolean, connected: String? = null): String {
     if (existing != null) return existing
     if (hidden || !id.endsWith("." + NiuConnectionMode.DASHBOARD_WIFI.name)) return ""

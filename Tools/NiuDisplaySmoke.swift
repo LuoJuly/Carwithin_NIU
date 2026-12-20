@@ -3795,6 +3795,10 @@ struct NiuDisplaySmoke {
         precondition(!String(reflecting: profile).contains(profile.password))
         precondition(!NiuNetworkProfile(ssid: String(repeating: "车", count: 11), password: "test-only").valid)
         precondition(!NiuNetworkProfile(ssid: "ap", password: "short").valid)
+        precondition(NiuNetworkProfile.newSSID(mode: .instrumentWiFi) == "NIU Link+ XXXXXX")
+        precondition(NiuNetworkProfile.newSSID(mode: .instrumentWiFi, initial: "NIU Link+ AB1234") == "NIU Link+ AB1234")
+        precondition(NiuNetworkProfile.newSSID(mode: .phoneHotspot).isEmpty)
+        precondition(NiuNetworkProfile.newSSID(mode: nil).isEmpty)
         precondition(!NiuNetworkProfile(ssid: NiuNetworkProfile.exampleSSID, password: "test-only").valid)
         precondition(NiuNetworkProfile(ssid: "NIU Link+ 123ABC", password: "test-only").valid)
         for reply in [NiuNetworkReply.observing, .reusing] {
