@@ -38,10 +38,26 @@ class NiuConnectionSettingsTest {
         }
     }
 
-    @Test fun dashboardCompatibilityUsesExistingRouteAndDefaultsForFourModels() {
+    @Test fun onlyFour2025ModelsDefaultAndReselectToPhoneHotspot() {
+        val phoneModels = setOf(
+            InstrumentModel.NIU_NX_PRO_2025, InstrumentModel.NIU_FX_PRO_2025,
+            InstrumentModel.NIU_NXT_MASTER_2025, InstrumentModel.NIU_FXT_ULTRA_2025,
+        )
+        for (vehicle in InstrumentModel.entries.filter { it.usesNiu }) {
+            val stock = NiuSettings.defaultFor(vehicle)
+            assertEquals(vehicle in phoneModels, stock.connectionMode == NiuConnectionMode.PHONE_HOTSPOT)
+            if (vehicle !in phoneModels) continue
+            val manual = stock.copy(connectionMode = NiuConnectionMode.DASHBOARD_WIFI, dashboardApRequested = true, fixedMbps = 4)
+            assertEquals(stock.copy(fixedMbps = 4), manual.forBuiltinSelection(vehicle))
+            assertEquals(stock, NiuProjectionRecommendation.settingsFor(vehicle, manual))
+            assertEquals("手机 Wi-Fi", stock.connectionMode.presetLabel)
+        }
+    }
+
+    @Test fun dashboardCompatibilityIsOptInAndSurvivesReload() {
         for (vehicle in InstrumentModel.entries.filter { it.usesNiu }) {
             val base = NiuSettings.defaultFor(vehicle)
-            assertEquals(niuPhoneHotspotCompatibilityModel(vehicle), base.dashboardCompatibility)
+            assertFalse(base.dashboardCompatibility)
             val enabled = base.copy(connectionMode = NiuConnectionMode.DASHBOARD_WIFI, dashboardApRequested = true)
             val restored = NiuSettingsCodec.decode(NiuSettingsCodec.encode(enabled), base, vehicle)
             assertTrue(restored.dashboardCompatibility)
@@ -60,14 +76,15 @@ class NiuConnectionSettingsTest {
     }
 
     @Test fun dashboardAckTimeoutRequiresFreshStatusBeforeSecondSocket() {
-        val options = NiuSettings.defaultFor(InstrumentModel.NIU_FX_PRO_2025).toStreamOptions()
+        val options = NiuSettings.defaultFor(InstrumentModel.NIU_FX_PRO_2025)
+            .copy(connectionMode = NiuConnectionMode.DASHBOARD_WIFI, dashboardApRequested = true).toStreamOptions()
         assertTrue(options.dashboardAP())
         NiuConnectionTest.checkDashboardRecovery(options)
     }
 
     @Test fun nxProPhoneAndDashboardApSendIdenticalVideoPackets() {
-        val ap = NiuSettings.defaultFor(InstrumentModel.NIU_NX_PRO_2025)
-        val phone = ap.copy(connectionMode = NiuConnectionMode.PHONE_HOTSPOT, dashboardApRequested = false)
+        val phone = NiuSettings.defaultFor(InstrumentModel.NIU_NX_PRO_2025)
+        val ap = phone.copy(connectionMode = NiuConnectionMode.DASHBOARD_WIFI, dashboardApRequested = true)
         for (settings in listOf(phone, ap)) {
             assertEquals(NiuPacketFormat.TIMESTAMP_COUNTDOWN, settings.effectivePacketFormat)
             NiuConnectionTest.checkDoubleStartVideo(settings.toStreamOptions())

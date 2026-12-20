@@ -2555,11 +2555,9 @@ class MainActivity : ComponentActivity() {
                 val niu = service.niuBuiltinSettings(model)
                 val rate = if (niu.autoBitrate) "自动" else "${niu.fixedMbps} Mbps"
                 val selected = !state.needsNiuModelSelection && state.model == model && state.niuActiveCustomPresetId == null
-                val selectionMode = if (model.resetsToDashboardWifiOnSelection) NiuConnectionMode.DASHBOARD_WIFI else niu.connectionMode
-                val dualMode = niuPhoneHotspotCompatibilityModel(model)
-                val selectionLabel = if (dualMode) "兼容 Wi-Fi" else selectionMode.presetLabel
+                val selection = niu.forBuiltinSelection(model)
+                val selectionLabel = if (selection.dashboardCompatibility) "兼容 Wi-Fi" else selection.connectionMode.presetLabel
                 val rowLabel = when {
-                    dualMode -> "${NiuConnectionMode.PHONE_HOTSPOT.title}/$selectionLabel"
                     !selected -> selectionLabel
                     niu.dashboardCompatibility -> "兼容 Wi-Fi"
                     else -> niu.connectionMode.presetLabel
@@ -2594,6 +2592,7 @@ class MainActivity : ComponentActivity() {
                         NiuPhotoModel.PLAY -> R.drawable.niu_nxt_play
                         NiuPhotoModel.MT_SPORT_2026 -> R.drawable.niu_mt_sport
                         NiuPhotoModel.FXT_SPORT -> R.drawable.niu_fxt_sport
+                        NiuPhotoModel.NXT_SPORT -> R.drawable.niu_nxt_sport
                     },
                     label = photo.title,
                     subtitle = "蓝牙 · JPEG ${options[NiuPhotoField.WIDTH]}×${options[NiuPhotoField.HEIGHT]} · " +

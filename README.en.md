@@ -49,9 +49,9 @@ Choose NIU Wi-Fi under Current Output, then open Settings → 车型预设 and s
 | 小牛 NX Hyper 2024 5 寸 | Dashboard Wi-Fi | 800×480 | 60 FPS · 6 Mbps | iOS verified |
 | 小牛 NX 风速 Pro 2026 5 寸 | iOS dashboard Wi-Fi / Android Wi-Fi Direct | 800×480 | 60 FPS · 6 Mbps | iOS and Android verified |
 | 小牛 U3 Pro 2026 4.3 寸 | Dashboard Wi-Fi | 480×192 | 60 FPS · 6 Mbps | iOS verified |
-| 小牛 NX Pro 2025 5 寸 | iOS compatible Wi-Fi / Android phone hotspot | 800×336 | 60 FPS · 6 Mbps | iOS and Android verified |
-| 小牛 FX Pro 2025 5 寸 | iOS compatible Wi-Fi / Android phone hotspot | 800×336 | 60 FPS · 6 Mbps | iOS verified |
-| 小牛 NXT Ultra 2025 5 寸 | iOS compatible Wi-Fi / Android phone hotspot | 800×336 | 60 FPS · 6 Mbps | Android verified |
+| 小牛 NX Pro 2025 5 寸 | iOS compatible Wi-Fi / Android phone hotspot | 800×336 | 60 FPS · 6 Mbps | Verified on iOS and on Android with both phone hotspot and compatible Wi-Fi |
+| 小牛 FX Pro 2025 5 寸 | iOS compatible Wi-Fi / Android phone hotspot | 800×336 | 60 FPS · 6 Mbps | Verified on iOS and Android |
+| 小牛 NXT Ultra 2025 5 寸 | iOS compatible Wi-Fi / Android phone hotspot | 800×336 | 60 FPS · 6 Mbps | Android phone hotspot verified, compatible Wi-Fi pending |
 | 小牛 FXT Ultra 2025 5 寸 | iOS compatible Wi-Fi / Android phone hotspot | 800×336 | 60 FPS · 6 Mbps | Pending |
 
 > NXT Hyper, NX Hyper and U3 Pro use dashboard Wi-Fi. NX Wind Pro 2026 uses dashboard Wi-Fi on iOS and native Wi-Fi Direct on Android.
@@ -74,11 +74,12 @@ Bluetooth image projection requests the dashboard aspect ratio from CarLife or C
 | 小牛 FX 风速 2026 4.3 寸 | 345×255 | 300 ms | 9216 bytes | 40% / 30% | Pending |
 | 小牛 MT Sport 2026 4.3 寸 | 345×255 | 300 ms | 9216 bytes | 50% / 70% | Verified on Android |
 | 小牛 FXT Sport 2025 5 寸 | 345×255 | 300 ms | 9216 bytes | 50% / 30% | Maps and ride dashboard verified on iOS |
+| 小牛 NXT Sport 2025 5 寸 | 345×255 | 300 ms | 9216 bytes | 50% / 30% | Pending vehicle verification |
 | 小牛 NXT Play 2024 5 寸 | 345×255 | 300 ms | 3500 bytes | 50% / 30% | Pending verification |
 
 While parked, select the Bluetooth preset and start projection. All Bluetooth profiles start streaming automatically once vehicle authorization succeeds, the image channel is bound and a frame is available. Stopping the stream keeps it stopped for that session. The single-image test in 蓝牙输出设置 still sends only one image.
 
-NX Wind and FX Wind skip duplicate frames by default. MT Sport, FXT Sport and NXT Play allow repeated frames by default. Each image must be acknowledged before the next one can be sent.
+NX Wind and FX Wind skip duplicate frames by default. MT Sport, FXT Sport, NXT Sport and NXT Play allow repeated frames by default. Each image must be acknowledged before the next one can be sent.
 
 **MT Sport 2026 (4.3-inch display)** is available under 设置 → 车型预设 → 小牛蓝牙投屏 on iOS and Android. It uses automatic protocol detection and needs no dashboard Wi-Fi setup. A capture from the official NIU app 5.14.0 showed BLE v20, up to 501 JPEG bytes per chunk and approximately 2.17 seconds between stationary frames. CarWithin uses a 300 ms minimum interval and a 9 KiB image cap. Actual refresh times depend on image size and dashboard acknowledgments.
 
@@ -123,9 +124,9 @@ To request a network when projection starts, select **启动时加入 Wi-Fi** in
 
 ## NIU features
 
-### Compatible Wi-Fi (iOS only)
+### Compatible Wi-Fi
 
-All NIU Wi-Fi presets on iOS show this option. Selecting or reselecting the 2025 NX Pro, FX Pro, NXT Ultra or FXT Ultra enables it by default. On Android, these models default to phone hotspot mode. Support depends on the dashboard and its authorization status. Park first, select your actual model, sign in to NIU and choose your dashboard in **Settings → Bluetooth presets**. Compatibility mode uses that selection. Bind the dashboard network in **Wi-Fi presets → Compatible Wi-Fi (兼容 Wi-Fi)** and tap **Start local CarPlay**. If the iPhone is already connected to the bound network, projection starts directly. Otherwise the app requests the dashboard hotspot over Bluetooth and asks iOS to join it when ready. Approve any system prompt. Map and dashboard projection use the same process when you tap Start.
+All NIU Wi-Fi presets on iOS and Android show this option. Selecting or reselecting the 2025 NX Pro, FX Pro, NXT Ultra or FXT Ultra defaults to compatible Wi-Fi on iOS and phone hotspot on Android. Android users can select compatible Wi-Fi manually. Support depends on the dashboard and its authorization status. Park first, select your actual model, sign in to NIU and choose your dashboard in **Settings → Bluetooth presets**. Compatibility mode uses that selection. Bind the dashboard network in **Wi-Fi presets → Compatible Wi-Fi (兼容 Wi-Fi)** and tap **Start local CarPlay**. If the iPhone is already connected to the bound network, projection starts directly. Otherwise the app requests the dashboard hotspot over Bluetooth and asks iOS to join it when ready. Approve any system prompt. Map and dashboard projection use the same process when you tap Start.
 
 If iOS requires a manual join, select the bound hotspot in Settings → Wi-Fi and return to the app. It checks the Wi-Fi address and the authorized dashboard service automatically. If iOS hides the network name and the address has stayed the same, confirm the hotspot and tap **立即检测** once.
 

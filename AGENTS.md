@@ -12,7 +12,7 @@
 - iOS 和 Android 均支持「仪表 Wi-Fi」和「兼容 Wi-Fi」（通过蓝牙开启仪表热点，手机加入）。两端同步维护连接流程、车型预设、设置入口、导入恢复及使用说明。地图和骑行仪表投屏也由双端共同支持。
 - 仅 iOS 提供「外部 Wi-Fi」（手机加入外部热点）。仅 Android 提供「手机 Wi-Fi」（手机开热点，仪表加入，含临时和系统热点）、Wi-Fi Direct（P2P 直连）和手机屏幕投屏。导入或恢复预设时也要核对平台支持情况。
 - Android 连接菜单依次为仪表 Wi-Fi、手机 Wi-Fi、Wi-Fi Direct（P2P）、兼容 Wi-Fi。
-- NX Pro、FX Pro、NXT Ultra、FXT Ultra 的 2025 款双端默认使用兼容 Wi-Fi，Android 车型预设副标题显示「手机 Wi-Fi/兼容 Wi-Fi」。NX 风速 Pro 2026 在 iOS 默认使用仪表 Wi-Fi，在 Android 默认使用 Wi-Fi Direct。
+- NX Pro、FX Pro、NXT Ultra、FXT Ultra 的 2025 款在 Android 默认使用「手机 Wi-Fi」（手机热点），iOS 默认使用「兼容 Wi-Fi」。这四款的默认连接、重选车型、账号推荐和说明按平台独立维护，后续不要从 iOS 同步覆盖 Android。NX 风速 Pro 2026 在 iOS 默认使用仪表 Wi-Fi，在 Android 默认使用 Wi-Fi Direct。
 
 ## iOS IPA 本地打包 MFi
 

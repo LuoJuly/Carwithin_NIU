@@ -1554,6 +1554,13 @@ struct NiuBLEProjectionSmoke {
                     let canvas = NiuPhotoCanvas.sourceSize(for: model, defaults: store)
                     check(canvas.width == 736 && canvas.height == 544, "photo canvas default 736x544")
                 }
+                store.set(480, forKey: "niu.photo.nxtSport.width")
+                store.set(272, forKey: "niu.photo.nxtSport.height")
+                let nxtSportCanvas = NiuPhotoCanvas.sourceSize(for: .nxtSport, defaults: store)
+                let fxtSportCanvas = NiuPhotoCanvas.sourceSize(for: .fxtSport, defaults: store)
+                check(nxtSportCanvas.width == 960 && nxtSportCanvas.height == 544 &&
+                      fxtSportCanvas.width == 736 && fxtSportCanvas.height == 544,
+                      "NXT Sport custom size is independent of FXT Sport")
                 store.set(480, forKey: "niu.photo.wind.width")
                 store.set(272, forKey: "niu.photo.wind.height")
                 let windCanvas = NiuPhotoCanvas.sourceSize(for: .wind, defaults: store)
@@ -1578,8 +1585,8 @@ struct NiuBLEProjectionSmoke {
                       "photo canvas keeps 320 floor on tall custom dimensions")
             } else { check(false, "local pacing store") }
             let mtSport = NiuPhotoModel.mtSport2026
-            check(NiuPhotoModel.allCases == [.wind, .fxWind, .mtSport2026, .fxtSport, .play] &&
-                  NiuPhotoModel.allCases.filter { $0.needsVerification } == [.play], "BLE preset order and verification")
+            check(NiuPhotoModel.allCases == [.wind, .fxWind, .mtSport2026, .fxtSport, .nxtSport, .play] &&
+                  NiuPhotoModel.allCases.filter { $0.needsVerification } == [.nxtSport, .play], "BLE preset order and verification")
             check(NiuPhotoModel.wind.title == "小牛 NX 风速 2026 4.3 寸", "NX Wind preset title")
             let fxWind = NiuPhotoModel.fxWind
             check(fxWind.title == "小牛 FX 风速 2026 4.3 寸" &&
@@ -1588,6 +1595,12 @@ struct NiuBLEProjectionSmoke {
                   NiuPhotoField.allCases.allSatisfy { fxWind.initial($0) == NiuPhotoModel.wind.initial($0) },
                   "FX Wind uses NX Wind defaults with separate storage")
             check(NiuPhotoModel.fxtSport.title == "小牛 FXT Sport 2025 5 寸", "FXT Sport preset title")
+            let nxtSport = NiuPhotoModel.nxtSport
+            check(nxtSport.title == "小牛 NXT Sport 2025 5 寸" &&
+                  nxtSport.repeatsByDefault && nxtSport.initial(.first) == 50 &&
+                  nxtSport.initial(.next) == 30 && nxtSport.initial(.limit) == 9216 &&
+                  NiuPhotoField.allCases.allSatisfy { nxtSport.initial($0) == NiuPhotoModel.fxtSport.initial($0) },
+                  "NXT Sport shares FXT Sport BLE photo defaults")
             check(NiuPhotoModel.allCases.allSatisfy {
                 $0.initial(.width) == 345 && $0.initial(.height) == 255 && $0.initial(.interval) == 300
             }, "common BLE image size and interval")

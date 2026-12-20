@@ -1065,7 +1065,7 @@ internal fun NiuVideoSettingsPage(
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (niuPhoneHotspotCompatibilityModel(model)) {
-                Text("NX Pro 2025 / FX Pro 2025 / NXT Ultra 2025 / FXT Ultra 2025 新默认预设：兼容 Wi-Fi，800×336 · 60 FPS · 6 Mbps（源 60 FPS）；已保存的旧尺寸、旧连接方式与自定义会保留在下方。",
+                Text("NX Pro 2025 / FX Pro 2025 / NXT Ultra 2025 / FXT Ultra 2025 新默认预设：手机 Wi-Fi（手机热点），800×336 · 60 FPS · 6 Mbps（源 60 FPS）；已保存的旧尺寸、旧连接方式与自定义会保留在下方。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary)
             }

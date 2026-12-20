@@ -101,13 +101,14 @@ internal enum class NiuPhotoModel(val title: String) {
     FX_WIND("小牛 FX 风速 2026 4.3 寸"),
     MT_SPORT_2026("小牛 MT Sport 2026 4.3 寸"),
     FXT_SPORT("小牛 FXT Sport 2025 5 寸"),
+    NXT_SPORT("小牛 NXT Sport 2025 5 寸"),
     PLAY("小牛 NXT Play 2024 5 寸");
 
     companion object { val sizePresets = listOf(4096, 6144, 9216) }
 
     val isWind get() = this == WIND || this == FX_WIND
     val skipSameByDefault get() = isWind
-    val needsVerification get() = this == PLAY
+    val needsVerification get() = this == NXT_SPORT || this == PLAY
 
     fun initial(field: NiuPhotoField) = when {
         this == PLAY && field == NiuPhotoField.LIMIT -> 3500

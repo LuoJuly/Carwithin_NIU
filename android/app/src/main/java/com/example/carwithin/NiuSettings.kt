@@ -113,6 +113,15 @@ internal fun niuDashboardHotspotCompatModel(model: InstrumentModel): Boolean =
 internal val InstrumentModel.resetsToDashboardWifiOnSelection: Boolean
     get() = this == InstrumentModel.NIU_NXT_HYPER || niuDashboardHotspotCompatModel(this)
 
+/** Only explicit stock selection resets the route. Loading a saved preset keeps manual edits. */
+internal fun NiuSettings.forBuiltinSelection(model: InstrumentModel): NiuSettings = when {
+    niuPhoneHotspotCompatibilityModel(model) ->
+        copy(connectionMode = NiuConnectionMode.PHONE_HOTSPOT, dashboardApRequested = false)
+    model.resetsToDashboardWifiOnSelection ->
+        copy(connectionMode = NiuConnectionMode.DASHBOARD_WIFI, dashboardApRequested = false)
+    else -> this
+}
+
 /** Output preset size for NEW/default/reset settings; physical profile sizes stay untouched. */
 internal fun niuModelDefaultVideoSize(model: InstrumentModel): Pair<Int, Int> = when (model) {
     InstrumentModel.NIU_NX_HYPER -> 800 to 480
@@ -770,9 +779,9 @@ internal data class NiuSettings(
                 },
                 connectionMode = when {
                     nxProReference -> NiuConnectionMode.WIFI_DIRECT_P2P
+                    niuPhoneHotspotCompatibilityModel(model) -> NiuConnectionMode.PHONE_HOTSPOT
                     else -> NiuConnectionMode.DASHBOARD_WIFI
                 },
-                dashboardApRequested = shared2025 || u3Reference,
                 strictNavigation = strict,
                 heartbeatEnabled = !nxProReference && !shared2025 && !u3Reference,
                 heartbeatIntervalSeconds = if (shared2025 || u3Reference) 3 else 2,

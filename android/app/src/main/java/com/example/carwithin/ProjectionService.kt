@@ -2015,12 +2015,9 @@ class ProjectionService : Service() {
         selectModel(model)
         if (state.value.model != model || activeNiuCustomPresetId != null) return false
         markExplicitWifiPreset()
-        val ap = niuPhoneHotspotCompatibilityModel(model)
-        if (!model.resetsToDashboardWifiOnSelection && !ap) return true
         val builtIn = niuBuiltinSettings(model)
-        if (builtIn.connectionMode == NiuConnectionMode.DASHBOARD_WIFI && builtIn.dashboardCompatibility == ap) return true
-        return applyNiuSettings(model, builtIn.copy(connectionMode = NiuConnectionMode.DASHBOARD_WIFI, dashboardApRequested = ap),
-            resetDisplayArea = false, manual = false)
+        val selected = builtIn.forBuiltinSelection(model)
+        return selected == builtIn || applyNiuSettings(model, selected, resetDisplayArea = false, manual = false)
     }
 
     internal fun selectModel(model: InstrumentModel, imported: VehicleProfile? = null) = switchModel(model, null, imported)
