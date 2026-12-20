@@ -3639,6 +3639,52 @@ enum NiuDashboardAP {
     }
 
     static let joinAttempts = 3
+    // A service-ready BLE reply does not mean the video socket accepted START.
+    struct StartFailures {
+        private var misses = 0
+        private var escalated = false
+        mutating func shouldRejoin(ackTimeout: Bool, sentVideo: Bool) -> Bool {
+            if sentVideo { self = Self() }
+            misses = ackTimeout ? misses + 1 : 0
+            guard misses == 2, !escalated else { return false }
+            escalated = true
+            return true
+        }
+    }
+
+    // Track incoming CarPlay data, not encoded output (which may repeat a still).
+    struct SourceWatch {
+        enum Action: Equatable { case wait, probe, restart }
+        var video: TimeInterval?
+        var feedback: TimeInterval?
+        private var suspect: TimeInterval?
+        private var lastRestart: TimeInterval?
+        private var attempts = 0
+
+        mutating func sample(at now: TimeInterval, event: Bool) -> Action {
+            guard let video, attempts < 2 else { return .wait }
+            if let lastRestart, now - lastRestart < 30 { return .wait }
+            let videoSilent = now - video >= 6
+            let controlSilent = feedback.map { now - $0 >= 6 } ?? false
+            // Require two independent symptoms. A static screen with live control is normal.
+            guard (!event && (controlSilent || videoSilent)) || (controlSilent && videoSilent) else {
+                suspect = nil
+                return .wait
+            }
+            guard let first = suspect, now - first <= 5 else {
+                suspect = now
+                return .probe
+            }
+            guard now - first >= 1.5 else { return .wait }
+            suspect = nil
+            attempts += 1
+            lastRestart = now
+            self.video = nil
+            feedback = nil
+            return .restart
+        }
+    }
+
     static let restartChecks = 4
     static let restartInterval: TimeInterval = 1
     // STOP settling + four 1.5 s reads + three delays + one 5 s open request, with scheduling margin.

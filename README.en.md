@@ -50,7 +50,7 @@ Choose NIU Wi-Fi under Current Output, then open Settings → 车型预设 and s
 | 小牛 NX 风速 Pro 2026 5 寸 | iOS dashboard Wi-Fi / Android Wi-Fi Direct | 800×480 | 60 FPS · 6 Mbps | iOS and Android verified |
 | 小牛 U3 Pro 2026 4.3 寸 | Dashboard Wi-Fi | 480×192 | 60 FPS · 6 Mbps | iOS verified |
 | 小牛 NX Pro 2025 5 寸 | iOS compatible Wi-Fi / Android phone hotspot | 800×336 | 60 FPS · 6 Mbps | iOS and Android verified |
-| 小牛 FX Pro 2025 5 寸 | iOS compatible Wi-Fi / Android phone hotspot | 800×336 | 60 FPS · 6 Mbps | Pending |
+| 小牛 FX Pro 2025 5 寸 | iOS compatible Wi-Fi / Android phone hotspot | 800×336 | 60 FPS · 6 Mbps | iOS verified |
 | 小牛 NXT Ultra 2025 5 寸 | iOS compatible Wi-Fi / Android phone hotspot | 800×336 | 60 FPS · 6 Mbps | Android verified |
 | 小牛 FXT Ultra 2025 5 寸 | iOS compatible Wi-Fi / Android phone hotspot | 800×336 | 60 FPS · 6 Mbps | Pending |
 
@@ -60,7 +60,7 @@ Wi-Fi projection requires a dashboard that accepts video on TCP port 11119. See 
 
 ### NIU Bluetooth image projection
 
-Choose NIU Bluetooth under Current Output, then select a Bluetooth model in Settings → 车型预设. You can also switch Bluetooth models in 蓝牙输出设置. The standard NX Wind uses Bluetooth images. The NX Wind Pro appears in the Wi-Fi table above.
+Choose NIU Bluetooth under Current Output, then select a Bluetooth model in Settings → 车型预设. You can also switch Bluetooth models in 蓝牙输出设置. The standard NX Wind and FX Wind use Bluetooth images. The NX Wind Pro appears in the Wi-Fi table above.
 
 The map overview shows travel times, the first route as suggested, and the fastest and shortest options when distinct. The chosen route is green with a blue outline and white arrows. Alternatives are light blue with a blue outline. Navigation hides the traveled section while on route. Speed is visible by default. Turn off “Show speed” to move the turn card to the speed badge’s position. Use − and + below the preview to zoom and tap the middle button to reset. Weather offsets are saved per model. The NX Wind Pro 2026 weather badge starts 96 px lower to clear the gear indicator.
 
@@ -71,13 +71,14 @@ Bluetooth image projection requests the dashboard aspect ratio from CarLife or C
 | Dashboard profile | Image size | Minimum interval | Image size limit | First / subsequent JPEG quality | Verification status |
 | --- | --- | --- | --- | --- | --- |
 | 小牛 NX 风速 2026 4.3 寸 | 345×255 | 300 ms | 9216 bytes | 40% / 30% | Verified on Android |
+| 小牛 FX 风速 2026 4.3 寸 | 345×255 | 300 ms | 9216 bytes | 40% / 30% | Pending |
 | 小牛 MT Sport 2026 4.3 寸 | 345×255 | 300 ms | 9216 bytes | 50% / 70% | Verified on Android |
 | 小牛 FXT Sport 2025 5 寸 | 345×255 | 300 ms | 9216 bytes | 50% / 30% | Maps and ride dashboard verified on iOS |
 | 小牛 NXT Play 2024 5 寸 | 345×255 | 300 ms | 3500 bytes | 50% / 30% | Pending verification |
 
 While parked, select the Bluetooth preset and start projection. All Bluetooth profiles start streaming automatically once vehicle authorization succeeds, the image channel is bound and a frame is available. Stopping the stream keeps it stopped for that session. The single-image test in 蓝牙输出设置 still sends only one image.
 
-NX Wind skips duplicate frames by default. MT Sport, FXT Sport and NXT Play allow repeated frames by default. Each image must be acknowledged before the next one can be sent.
+NX Wind and FX Wind skip duplicate frames by default. MT Sport, FXT Sport and NXT Play allow repeated frames by default. Each image must be acknowledged before the next one can be sent.
 
 **MT Sport 2026 (4.3-inch display)** is available under 设置 → 车型预设 → 小牛蓝牙投屏 on iOS and Android. It uses automatic protocol detection and needs no dashboard Wi-Fi setup. A capture from the official NIU app 5.14.0 showed BLE v20, up to 501 JPEG bytes per chunk and approximately 2.17 seconds between stationary frames. CarWithin uses a 300 ms minimum interval and a 9 KiB image cap. Actual refresh times depend on image size and dashboard acknowledgments.
 

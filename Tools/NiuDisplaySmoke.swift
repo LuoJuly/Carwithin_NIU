@@ -85,6 +85,40 @@ struct NiuDisplaySmoke {
     #endif
 
     static func dashboardAPCompatibility() {
+        do {
+            var failures = NiuDashboardAP.StartFailures()
+            precondition(!failures.shouldRejoin(ackTimeout: false, sentVideo: true))
+            precondition(!failures.shouldRejoin(ackTimeout: true, sentVideo: false))
+            precondition(!failures.shouldRejoin(ackTimeout: false, sentVideo: false))
+            precondition(!failures.shouldRejoin(ackTimeout: true, sentVideo: false))
+            precondition(failures.shouldRejoin(ackTimeout: true, sentVideo: false))
+            precondition(!failures.shouldRejoin(ackTimeout: true, sentVideo: false))
+            precondition(!failures.shouldRejoin(ackTimeout: false, sentVideo: true))
+            precondition(!failures.shouldRejoin(ackTimeout: true, sentVideo: false))
+            precondition(failures.shouldRejoin(ackTimeout: true, sentVideo: false))
+        }
+        do {
+            var watch = NiuDashboardAP.SourceWatch()
+            precondition(watch.sample(at: 1, event: false) == .wait)
+            watch.video = 1
+            watch.feedback = 20
+            precondition(watch.sample(at: 21, event: true) == .wait) // static picture
+            precondition(watch.sample(at: 26, event: false) == .probe)
+            watch.feedback = 27
+            watch.video = 27
+            precondition(watch.sample(at: 28, event: true) == .wait)
+            precondition(watch.sample(at: 34, event: false) == .probe)
+            precondition(watch.sample(at: 36, event: false) == .restart)
+            precondition(watch.sample(at: 38, event: false) == .wait)
+            watch.video = 39
+            watch.feedback = 40
+            precondition(watch.sample(at: 50, event: false) == .wait) // cooldown
+            precondition(watch.sample(at: 70, event: true) == .probe)
+            precondition(watch.sample(at: 80, event: true) == .probe) // stale check
+            precondition(watch.sample(at: 82, event: true) == .restart)
+            watch.video = 83
+            precondition(watch.sample(at: 120, event: false) == .wait)
+        }
         let suite = "CarWithin.test.dashboardAP." + UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }

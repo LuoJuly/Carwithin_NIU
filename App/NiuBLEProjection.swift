@@ -10727,7 +10727,7 @@ final class NiuWindPhotoChannel: NiuBLEAuthorizedNavigationModule,
 }
 
 enum NiuPhotoModel: String, CaseIterable {
-    case wind, mtSport2026, fxtSport, play
+    case wind, fxWind, mtSport2026, fxtSport, play
     var needsVerification: Bool { self == .play }
     static var current: Self {
         get { Self(rawValue: UserDefaults.standard.string(forKey: "niu.photo.model") ?? "") ?? .wind }
@@ -10736,12 +10736,13 @@ enum NiuPhotoModel: String, CaseIterable {
     var title: String {
         switch self {
         case .wind: return "小牛 NX 风速 2026 4.3 寸"
+        case .fxWind: return "小牛 FX 风速 2026 4.3 寸"
         case .play: return "小牛 NXT Play 2024 5 寸"
         case .mtSport2026: return "小牛 MT Sport 2026 4.3 寸"
         case .fxtSport: return "小牛 FXT Sport 2025 5 寸"
         }
     }
-    var repeatsByDefault: Bool { self != .wind }
+    var repeatsByDefault: Bool { self != .wind && self != .fxWind }
     func initial(_ field: NiuPhotoField) -> Int {
         switch (self, field) {
         case (.play, .limit): return 3500

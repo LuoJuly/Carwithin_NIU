@@ -480,6 +480,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         var recovery = NiuDashboardAP.Recovery()
         var pending: NiuDashboardRecoveryRequest?
         var monitor: Task<Void, Never>?
+        var sourceWatch: Task<Void, Never>?
         var check: Task<Void, Never>?
 
         init(session: UUID, scope: String, ssid: String?, peer: String?, owner: NiuBluetoothViewController?) {
@@ -4544,6 +4545,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 niuOutputDiagnosticToken = nil
             }
             receiver.start(configuration: config, identity: identity, preferredViewer: primaryViewer,
+                           dashboardSourceID: outputMode == .niu && NiuDashboardAP.selected() ? startupID : nil,
                            requestNinebotNavigation: requestNinebotNavigation)
             beginVehicleProjection()
             watchStartupAddress(address)
@@ -5660,6 +5662,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         dashboardRuntime = nil
         runtime.owner?.retainingDashboardSession = nil
         runtime.monitor?.cancel()
+        runtime.sourceWatch?.cancel()
         runtime.check?.cancel()
         if let pending = runtime.pending {
             pending.finish(.stop)
@@ -5671,6 +5674,36 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         dashboardRuntime === runtime && running && outputMode == .niu && niuOutputSessionID == runtime.session &&
             NiuDashboardAP.selected() && niuWLANModelKey == runtime.scope &&
             NiuBLEPreset.selected?.digest == runtime.peer && niuScopedJoinName(for: .instrumentWiFi) == runtime.ssid
+    }
+
+    private func dashboardSourceReady(_ runtime: DashboardRuntime, startup: UUID) -> Bool {
+        guard dashboardCurrent(runtime), runtime.pending == nil, localStartupID == startup,
+              independentWifiSessionID == nil, modeControl.selectedSegmentIndex == 1,
+              UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable,
+              let status = niuRuntimeStatus, status.tcpConnected, let reply = status.lastValidResponseAt
+        else { return false }
+        return ProcessInfo.processInfo.systemUptime - reply < 6
+    }
+
+    private func watchDashboardSource(_ runtime: DashboardRuntime) {
+        guard runtime.sourceWatch == nil, independentWifiSessionID == nil,
+              let startup = localStartupID, modeControl.selectedSegmentIndex == 1 else { return }
+        runtime.sourceWatch = Task { @MainActor [weak self, weak runtime] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                guard !Task.isCancelled, let self, let runtime, self.dashboardRuntime === runtime else { return }
+                guard self.dashboardSourceReady(runtime, startup: startup) else { continue }
+                self.receiver.checkDashboardSource(startup) { [weak self, weak runtime] in
+                    guard let self, let runtime, self.dashboardSourceReady(runtime, startup: startup),
+                          let address = ReceiverConfiguration.wifiIPv4Address(), ReceiverConfiguration.isBindable(address),
+                          self.sameDevice.rebuildDashboardSource(address: address) else { return }
+                    self.receiver.retireDashboardControl(startup)
+                    self.activeNiuLocalAddress = address
+                    self.log("兼容 Wi-Fi：仪表仍有回包，重建本机 CarPlay，保留蓝牙、热点和仪表 TCP")
+                    self.updateProjectionActivity("reconnecting")
+                }
+            }
+        }
     }
 
     private func monitorDashboard(_ runtime: DashboardRuntime) {
@@ -5727,12 +5760,26 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             }
             // No BLE command or system join while locked. Wait for foreground
             // when the route is down, otherwise allow a TCP-only recovery.
+            // Re-read Wi-Fi after BLE I/O. A transiently valid route can disappear during DHCP.
+            @MainActor func stable(_ server: String, local: String?) async -> Bool {
+                guard let local else { return false }
+                try? await Task.sleep(nanoseconds: 600_000_000)
+                guard current() else { return false }
+                let network = await Self.dashboardNetwork()
+                guard current(), ReceiverConfiguration.wifiIPv4Address() == local,
+                      ReceiverConfiguration.isBindable(local),
+                      NiuDashboardAP.link(server, candidates: self.dashboardLinks())?.address == local else { return false }
+                if let expected = runtime.ssid, let actual = network?.ssid {
+                    return expected.utf8.elementsEqual(actual.utf8)
+                }
+                return true
+            }
             var missingReplies = 0
             for index in 0..<12 {
                 if index > 0 { try? await Task.sleep(nanoseconds: 1_000_000_000) }
-                guard !Task.isCancelled, request.result == nil, self.dashboardRuntime === runtime else { return }
+                guard current() else { return }
                 let network = await Self.dashboardNetwork()
-                guard !Task.isCancelled, request.result == nil, self.dashboardRuntime === runtime else { return }
+                guard current() else { return }
                 let sameSSID = runtime.ssid.flatMap { network?.ssid.utf8.elementsEqual($0.utf8) }
                 let local = ReceiverConfiguration.wifiIPv4Address()
                 @MainActor func routed(_ server: String) -> Bool {
@@ -5746,12 +5793,18 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     self.log("兼容 Wi-Fi：\(stage)，SSID \(wifi)，原路由\(oldRoute ? "有效" : "不可用")，蓝牙\(runtime.authorizedAdapter == nil ? "未授权或断开" : "已授权")")
                 }
                 guard UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable else {
-                    if oldRoute && !request.requireFreshStatus { request.finish(.retry(request.previousTarget)); return }
+                    if oldRoute, !request.requireFreshStatus, await stable(request.previousTarget, local: local) {
+                        request.finish(.retry(request.previousTarget))
+                        return
+                    }
                     continue
                 }
                 guard current() else { return }
                 guard let adapter = runtime.authorizedAdapter, let owner = runtime.owner, let peer = runtime.peer else {
-                    if oldRoute && !request.requireFreshStatus { request.finish(.retry(request.previousTarget)); return }
+                    if oldRoute, !request.requireFreshStatus, await stable(request.previousTarget, local: local) {
+                        request.finish(.retry(request.previousTarget))
+                        return
+                    }
                     continue
                 }
                 let generation = adapter.projectionSessionGeneration
@@ -5771,13 +5824,20 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                         self.log("兼容 Wi-Fi：未取得新的授权仪表状态，停止启动重试")
                         return
                     }
-                    if oldRoute { request.finish(.retry(request.previousTarget)) }
+                    if oldRoute, await stable(request.previousTarget, local: local) { request.finish(.retry(request.previousTarget)) }
                     return
                 }
                 missingReplies = 0
                 if step == .poll { continue }
-                if step == .ready, let server, sameSSID != false, routed(server) {
-                    self.log("兼容 Wi-Fi：热点路由有效，重新连接仪表 TCP")
+                let forceJoin = request.rejoin && runtime.ssid != nil &&
+                    self.niuDashboardPresetSnapshot(for: .instrumentWiFi).1 != nil &&
+                    Self.dashboardProfile?.join != false && Self.dashboardProfile?.info != false
+                if step == .ready, let server, sameSSID != false, routed(server), !forceJoin {
+                    guard await stable(server, local: local) else {
+                        self.log("兼容 Wi-Fi：地址或路由仍在变化，等待稳定")
+                        continue
+                    }
+                    self.log("兼容 Wi-Fi：热点路由稳定，重新连接仪表 TCP")
                     request.finish(.retry(server))
                     return
                 }
@@ -5793,9 +5853,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     continue
                 }
                 guard let server else { return }
-                self.log("兼容 Wi-Fi：热点服务已就绪，重新加入绑定网络")
+                self.log(forceJoin ? "兼容 Wi-Fi：连续两次未收到 06/07，重新申请加入绑定热点"
+                                   : "兼容 Wi-Fi：热点服务已就绪，重新加入绑定网络")
                 var joined = false
                 self.startNiuDashboardAutoJoin(ssid: ssid, password: password, adapter: adapter, generation: generation,
+                        forceRequest: forceJoin,
                         live: { current() && runtime.authorizedAdapter === adapter &&
                             self.niuDashboardPresetSnapshot(for: .instrumentWiFi).1 == password },
                         onStatus: { self.log("兼容 Wi-Fi：" + $0) },
@@ -5861,6 +5923,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     if runtime.monitor != nil { log("兼容 Wi-Fi：重连后首帧已写入，继续投屏") }
                     runtime.recovery = NiuDashboardAP.Recovery()
                     monitorDashboard(runtime)
+                    watchDashboardSource(runtime)
                 }
             }
             if sessionID == niuOutputSessionID, let route = pendingPhoneRoute,
@@ -6050,6 +6113,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         generation: UInt32,
         progress: NiuSetupProgressController? = nil,
         willStartProjection: Bool = false,
+        forceRequest: Bool = false,
         live: @escaping @MainActor () -> Bool,
         onStatus: @escaping @MainActor (String) -> Void,
         completion: @escaping @MainActor (NiuDashboardAP.JoinEvidence?, String) -> Void
@@ -6116,7 +6180,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 }
                 let current = await Self.dashboardNetwork()
                 guard currentAttempt() else { return }
-                if current?.ssid.utf8.elementsEqual(ssid.utf8) != true {
+                if (forceRequest && index == 0) || current?.ssid.utf8.elementsEqual(ssid.utf8) != true {
                     guard UIApplication.shared.applicationState == .active else { break }
                     if Self.dashboardProfile?.join == false {
                         self.log("兼容 Wi-Fi：跳过自动加入，" + Self.dashboardProfileHint())
@@ -11827,6 +11891,7 @@ extension ReceiverViewController {
             let icon: String
             switch model {
             case .wind: icon = "niu_nx_wind"
+            case .fxWind: icon = "niu_fx_wind"
             case .play: icon = "niu_nxt_play"
             case .mtSport2026: icon = "niu_mt_sport"
             case .fxtSport: icon = "niu_fxt_sport"
@@ -14537,7 +14602,7 @@ extension ReceiverViewController {
             }
             let modelNote: String
             switch model {
-            case .wind: modelNote = CWL("普通版，非 Pro 版。")
+            case .wind, .fxWind: modelNote = CWL("普通版，非 Pro 版。")
             case .mtSport2026: modelNote = CWL("已验证。")
             case .fxtSport: modelNote = ""
             case .play: modelNote = CWL("参数待实车验证。")

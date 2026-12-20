@@ -2569,6 +2569,7 @@ class MainActivity : ComponentActivity() {
                 NiuPresetRow(
                     icon = when (photo) {
                         NiuPhotoModel.WIND -> R.drawable.niu_nx_wind
+                        NiuPhotoModel.FX_WIND -> R.drawable.niu_fx_wind
                         NiuPhotoModel.PLAY -> R.drawable.niu_nxt_play
                         NiuPhotoModel.MT_SPORT_2026 -> R.drawable.niu_mt_sport
                         NiuPhotoModel.FXT_SPORT -> R.drawable.niu_fxt_sport
@@ -2739,7 +2740,7 @@ class MainActivity : ComponentActivity() {
                 Setting(SettingsSymbols.Cube, Blue, "车型预设", model.title,
                     subtitle = when {
                         model.needsVerification -> "蓝牙图片导航 · 待实车验证"
-                        model == NiuPhotoModel.WIND -> "蓝牙图片导航 · 非 Pro 版"
+                        model.isWind -> "蓝牙图片导航 · 非 Pro 版"
                         model == NiuPhotoModel.MT_SPORT_2026 -> "蓝牙图片导航 · 已验证"
                         else -> "蓝牙图片导航"
                     }) { modelOpen = true }

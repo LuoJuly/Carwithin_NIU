@@ -115,8 +115,17 @@ class NiuWifiJoinTest {
         assertEquals("小牛 NXT Play 2024 5 寸", NiuPhotoModel.PLAY.title)
     }
 
+    @Test fun fxWindSharesNxDefaultsWithIndependentSettings() {
+        val fx = NiuPhotoOptions(NiuPhotoModel.FX_WIND)
+        val nx = NiuPhotoOptions(NiuPhotoModel.WIND)
+        assertEquals("小牛 FX 风速 2026 4.3 寸", fx.model.title)
+        assertEquals(nx.copy(model = fx.model), fx)
+        for (field in NiuPhotoField.entries) assertEquals(nx[field], fx[field])
+        assertEquals(false, NiuProfileSnapshotCodec.keyPhoto(nx.model) == NiuProfileSnapshotCodec.keyPhoto(fx.model))
+    }
+
     @Test fun mtSportPhotoDefaults() {
-        assertEquals(listOf(NiuPhotoModel.WIND, NiuPhotoModel.MT_SPORT_2026, NiuPhotoModel.FXT_SPORT, NiuPhotoModel.PLAY), NiuPhotoModel.entries)
+        assertEquals(listOf(NiuPhotoModel.WIND, NiuPhotoModel.FX_WIND, NiuPhotoModel.MT_SPORT_2026, NiuPhotoModel.FXT_SPORT, NiuPhotoModel.PLAY), NiuPhotoModel.entries)
         assertEquals(listOf(NiuPhotoModel.PLAY), NiuPhotoModel.entries.filter { it.needsVerification })
         assertEquals("小牛 FXT Sport 2025 5 寸", NiuPhotoModel.FXT_SPORT.title)
         val options = NiuPhotoOptions(NiuPhotoModel.MT_SPORT_2026)

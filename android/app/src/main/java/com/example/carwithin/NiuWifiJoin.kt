@@ -801,14 +801,14 @@ internal class NiuWifiJoin(private val manager: ConnectivityManager, private val
         return true
     }
 
-    fun start(profile: NiuJoinProfile, dashboard: Boolean = false, manualOnly: Boolean = false,
+    fun start(profile: NiuJoinProfile, dashboard: Boolean = false, manualOnly: Boolean = false, forceRequest: Boolean = false,
               ready: () -> Unit, failed: (String, Long) -> Unit): Long {
         release()
-        return startJoin(profile, dashboard, null, ready, failed, manualOnly)
+        return startJoin(profile, dashboard, null, ready, failed, manualOnly, forceRequest)
     }
 
     private fun startJoin(profile: NiuJoinProfile, dashboard: Boolean, confirmed: Pair<Network, String>?,
-                          ready: () -> Unit, failed: (String, Long) -> Unit, manualOnly: Boolean = false): Long {
+                          ready: () -> Unit, failed: (String, Long) -> Unit, manualOnly: Boolean = false, forceRequest: Boolean = false): Long {
         // Manual confirmation continues the same request. Its owner still holds this
         // token and must be able to cancel it and receive onLost for this network.
         val token = generation
@@ -829,7 +829,7 @@ internal class NiuWifiJoin(private val manager: ConnectivityManager, private val
                 niuConfirmedDashboardWifi(profile.name, ssid, confirmed.second, local(net))
         }.getOrDefault(false)
         @Suppress("DEPRECATION")
-        val existing = confirmed?.first ?: if (dashboard) runCatching { manager.allNetworks.singleOrNull(::matches) }.getOrNull() else null
+        val existing = confirmed?.first ?: if (dashboard && (!forceRequest || manualOnly)) runCatching { manager.allNetworks.singleOrNull(::matches) }.getOrNull() else null
         fun joinFailed(message: String) {
             if (generation != token || network != null || currentChoice.value != null) return
             @Suppress("DEPRECATION")

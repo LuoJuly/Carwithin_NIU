@@ -57,6 +57,17 @@ internal class NiuDashboardRecovery {
         private set
     fun requireStartupCheck() { requireFreshStatus = true }
 
+    // One escalation per outage. The caller resets the policy after the new IDR.
+    private var missingAcks = 0
+    private var escalated = false
+    var rejoinRequired = false
+        private set
+    fun recordFailure(ackTimeout: Boolean) {
+        missingAcks = if (ackTimeout) missingAcks + 1 else 0
+        rejoinRequired = missingAcks == 2 && !escalated
+        if (rejoinRequired) escalated = true
+    }
+
     private var closedSamples = 0
     private var reopened = false
     fun observe(status: NiuDashboardStatus?): Step {
@@ -71,6 +82,38 @@ internal class NiuDashboardRecovery {
             status.ready -> Step.READY
             else -> Step.POLL
         }
+    }
+}
+
+// Per output. A static CarLife image alone never tears down a working source.
+internal class NiuDashboardSourceWatch {
+    private var lastReply: Long? = null
+    private var lastProbe: Long? = null
+    private var lastRestart: Long? = null
+    private var attempts = 0
+    private var failedFrame: Long? = null
+
+    fun probeOnReply(now: Long, frame: Long): Boolean {
+        lastReply = now
+        if (frame <= 0 || now - frame < 6000 || attempts >= 2) return false
+        if (lastProbe?.let { now - it < 3000 } == true) return false
+        lastProbe = now
+        return true
+    }
+
+    fun probeResult(now: Long, frame: Long, sent: Boolean): Boolean {
+        val failedAgain = !sent && failedFrame == frame
+        failedFrame = if (sent) null else frame
+        return failedAgain && restart(now)
+    }
+
+    fun restart(now: Long): Boolean {
+        val reply = lastReply ?: return false
+        if (now - reply >= 6000 || attempts >= 2 || lastRestart?.let { now - it < 30000 } == true) return false
+        lastRestart = now
+        failedFrame = null
+        attempts++
+        return true
     }
 }
 

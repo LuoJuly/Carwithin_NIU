@@ -4,6 +4,43 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NiuDashboardApTest {
+    @Test fun healthyStaticSourceAndStaleDashboardAreNotRestarted() {
+        val watch = NiuDashboardSourceWatch()
+        assertFalse(watch.restart(100))
+        assertFalse(watch.probeOnReply(5000, 1000))
+        assertTrue(watch.probeOnReply(8000, 1000))
+        assertFalse(watch.probeResult(8001, 1000, true))
+        assertFalse(watch.probeOnReply(9000, 1000))
+        assertTrue(watch.probeOnReply(11000, 1000))
+        assertFalse(watch.probeResult(11001, 1000, false))
+        assertTrue(watch.probeOnReply(14000, 2000))
+        assertFalse(watch.probeResult(14001, 2000, false))
+        assertTrue(watch.probeOnReply(17000, 2000))
+        assertTrue(watch.probeResult(17001, 2000, false))
+        assertFalse(watch.restart(18000))
+        assertFalse(watch.restart(50000))
+        watch.probeOnReply(51000, 51000)
+        assertTrue(watch.restart(51001))
+        watch.probeOnReply(91000, 91000)
+        assertFalse(watch.restart(91001))
+    }
+
+    @Test fun rejoinOnlyOnSecondConsecutiveAckTimeout() {
+        val policy = NiuDashboardRecovery()
+        policy.requireStartupCheck()
+        assertFalse(policy.rejoinRequired)
+        policy.recordFailure(true)
+        assertFalse(policy.rejoinRequired)
+        policy.recordFailure(false)
+        policy.recordFailure(true)
+        assertFalse(policy.rejoinRequired)
+        policy.recordFailure(true)
+        assertTrue(policy.rejoinRequired)
+        policy.recordFailure(true)
+        assertFalse(policy.rejoinRequired)
+        assertFalse(NiuDashboardRecovery().rejoinRequired)
+    }
+
     private fun status(tcp: Int, host: Boolean) = ByteArray(40).also {
         byteArrayOf(0x4e, 0x57, 40, 1).copyInto(it)
         if (host) byteArrayOf(-64, -88, 1, 2).copyInto(it, 4)

@@ -779,6 +779,7 @@ class ProjectionService : Service() {
     private var source: CarLifeSession? = null
     private var output: InstrumentOutput? = null
     @Volatile private var hotspotDecoderRecovery: NiuDecoderRecovery? = null
+    private var dashboardSourceWatch: NiuDashboardSourceWatch? = null
     private data class PendingIndependent(val ticket: NiuPendingTicket, val consent: Intent?)
 
     private var niuIndependent: NiuIndependentSession? = null
@@ -2778,8 +2779,23 @@ class ProjectionService : Service() {
                         attempt.live(niuValidatedProvider())
                     if (!valid()) return@recovery null
                     val locked = getSystemService(android.app.KeyguardManager::class.java)
+                    suspend fun stableRoute(): P2pController.Route? {
+                        var previous: P2pController.Route? = null
+                        repeat(4) { index ->
+                            if (index > 0) delay(500)
+                            if (!valid()) return null
+                            val route = niuDashboardWifiRoute(niuSettings(model)).route
+                            val prior = previous
+                            if (route != null && prior != null && route.network() == prior.network() &&
+                                route.iface() == prior.iface() && route.local() == prior.local() &&
+                                route.remote() == prior.remote()) return route
+                            previous = route
+                        }
+                        record("兼容 Wi-Fi · 未确认稳定的仪表网络和地址")
+                        return null
+                    }
                     if (locked.isDeviceLocked && !policy.requireFreshStatus) {
-                        return@recovery niuDashboardWifiRoute(niuSettings(model)).route
+                        return@recovery stableRoute()
                     }
                     if (policy.requireFreshStatus) {
                         record("兼容 Wi-Fi · 启动未确认，重连前复查授权仪表服务")
@@ -2812,10 +2828,15 @@ class ProjectionService : Service() {
                             }
                             NiuDashboardRecovery.Step.READY -> {
                                 niuSetupTarget = status?.server
-                                val settings = niuSettings(model)
-                                niuDashboardWifiRoute(settings).route?.let { return@recovery it }
+                                if (policy.rejoinRequired) {
+                                    record("兼容 Wi-Fi · 连续两次未收到 06/07，重新申请绑定的仪表网络")
+                                } else {
+                                    stableRoute()?.let { return@recovery it }
+                                }
                                 if (!valid() || locked.isDeviceLocked) return@recovery null
-                                val joined = joinNiuDashboardWithRetry(attempt, snapshot, ::valid)
+                                val joined = joinNiuDashboardWithRetry(attempt, snapshot, forceRequest = policy.rejoinRequired) {
+                                    valid() && !locked.isDeviceLocked
+                                }
                                 if (joined !is NiuDashboardJoinOutcome.Joined || !valid()) return@recovery null
                                 if (policy.requireFreshStatus) {
                                     if (locked.isDeviceLocked) return@recovery null
@@ -2823,7 +2844,7 @@ class ProjectionService : Service() {
                                     if (!valid() || fresh?.ready != true) return@recovery null
                                     niuSetupTarget = fresh.server
                                 }
-                                return@recovery niuDashboardWifiRoute(settings).route
+                                return@recovery stableRoute()
                             }
                             NiuDashboardRecovery.Step.POLL -> Unit
                         }
@@ -2836,10 +2857,10 @@ class ProjectionService : Service() {
     }
 
     internal suspend fun joinNiuDashboardWithRetry(
-        attempt: NiuNetworkSetupAttempt, snapshot: NiuDashboardJoinSnapshot, recovering: (() -> Boolean)? = null,
+        attempt: NiuNetworkSetupAttempt, snapshot: NiuDashboardJoinSnapshot, forceRequest: Boolean = false, recovering: (() -> Boolean)? = null,
     ): NiuDashboardJoinOutcome {
         repeat(3) { index ->
-            val result = joinNiuDashboardSetupPreset(attempt, snapshot, recovering)
+            val result = joinNiuDashboardSetupPreset(attempt, snapshot, recovering, forceRequest && index == 0)
             if (index == 2 || !niuDashboardRetryJoin(result)) return result
             delay(1000)
         }
@@ -2850,6 +2871,7 @@ class ProjectionService : Service() {
         attempt: NiuNetworkSetupAttempt,
         snapshot: NiuDashboardJoinSnapshot,
         recovering: (() -> Boolean)? = null,
+        forceRequest: Boolean = false,
     ): NiuDashboardJoinOutcome {
         fun live() = if (recovering == null) attempt.live(setupSession(attempt))
             else recovering() && attempt.live(niuValidatedProvider())
@@ -2886,7 +2908,7 @@ class ProjectionService : Service() {
         // if neither the nearby-device nor the location grant is present.
         val manualOnly = niuSettings(attempt.model).dashboardCompatibility && !niuWifiSsidReadPermission(this)
         if (manualOnly) record("兼容 Wi-Fi · 未获 Wi-Fi 权限，优先核对已连接网络的本机 IPv4")
-        joinGeneration = niuJoin.start(snapshot.profile, dashboard = true, manualOnly = manualOnly, ready = {
+        joinGeneration = niuJoin.start(snapshot.profile, dashboard = true, manualOnly = manualOnly, forceRequest = forceRequest, ready = {
             if (stillCurrent() && niuJoin.generation == joinGeneration) {
                 joined = true
                 deferred.complete(NiuDashboardJoinOutcome.Joined(snapshot.ssid))
@@ -5023,6 +5045,7 @@ class ProjectionService : Service() {
                 main.post {
                     if (output === session) {
                         niuReplyReceived = true
+                        dashboardSourceWatch?.let { watch -> source?.checkDashboardSource(watch) }
                         val stage = niuHomeLinkStatus(niuFrameSent, niuReplyReceived)
                         val detail = if (latencyMillis >= 0) "耗时 $latencyMillis ms" else "耗时未知"
                         mutableState.update {
@@ -5052,7 +5075,10 @@ class ProjectionService : Service() {
         output = session
         syncBackgroundLocationKeepAlive()
         activeNiuLaunchIdentity = niuLaunchIdentity
-        hotspotDecoderRecovery = if (!testPattern && niu?.connectionMode == NiuConnectionMode.PHONE_HOTSPOT)
+        dashboardSourceWatch = if (!testPattern && niu?.dashboardCompatibility == true)
+            NiuDashboardSourceWatch() else null
+        hotspotDecoderRecovery = if (!testPattern && niu != null &&
+            (niu.connectionMode == NiuConnectionMode.PHONE_HOTSPOT || niu.dashboardCompatibility))
             NiuDecoderRecovery() else null
         if (wheelIntegration != null) {
             niuWheelIntegration = wheelIntegration
@@ -5145,6 +5171,7 @@ class ProjectionService : Service() {
         syncBackgroundLocationKeepAlive()
         activeNiuLaunchIdentity = null
         hotspotDecoderRecovery = null
+        dashboardSourceWatch = null
         if (state.value.model.isInstrument) {
             wantedCanvas = null
             resizeTask?.let { main.removeCallbacks(it) }
@@ -5590,6 +5617,7 @@ class ProjectionService : Service() {
         private var pps: ByteArray? = null
         @Volatile private var initialized = false
         private var received = 0L
+        @Volatile private var videoAt = 0L
         private var lastReceived = 0L
         private var lastRendered = 0L
         private var lastRequested = 0L
@@ -5624,6 +5652,7 @@ class ProjectionService : Service() {
             if (closed) return
             try {
                 val bytes = Avc.annexB(data)
+                videoAt = SystemClock.elapsedRealtime()
                 lastPts = maxOf(lastPts + 1, SystemClock.elapsedRealtimeNanos() / 1000)
                 received++
                 val key = Avc.hasNal(bytes, 5)
@@ -5677,7 +5706,31 @@ class ProjectionService : Service() {
 
         private val startedAt = SystemClock.elapsedRealtime()
 
+        fun checkDashboardSource(watch: NiuDashboardSourceWatch) {
+            val frame = videoAt
+            if (!hasPicture || !watch.probeOnReply(SystemClock.elapsedRealtime(), frame)) return
+            receiver.execute {
+                if (videoAt != frame) return@execute
+                val sent = link.requestKeyframe()
+                dispatch {
+                    if (dashboardSourceWatch !== watch || videoAt != frame || output == null) return@dispatch
+                    record("兼容 Wi-Fi · 仪表仍有回包，复查 CarLife 视频，关键帧请求已发出 $sent")
+                    if (watch.probeResult(SystemClock.elapsedRealtime(), frame, sent)) restoreDashboardSource()
+                }
+            }
+        }
+
+        private fun restoreDashboardSource() {
+            record("兼容 Wi-Fi · 重建本机 CarLife，保留蓝牙和仪表连接")
+            connectCarLifeSource(host, false, target = requested)
+        }
+
         override fun onClosed(reason: String) = dispatch {
+            if (hasPicture && output != null && reason.startsWith("视频通道断开") &&
+                dashboardSourceWatch?.restart(SystemClock.elapsedRealtime()) == true) {
+                restoreDashboardSource()
+                return@dispatch
+            }
             val starterRestarted = retryStarterRestart && SystemClock.elapsedRealtime() - startedAt < 15000 &&
                 reason.startsWith("视频通道断开")
             if (fallback != null && !hasPicture && initialized) {
@@ -5690,6 +5743,9 @@ class ProjectionService : Service() {
             } else finishSource(this, reason)
         }
         override fun onDecoderReady(width: Int, height: Int) = Unit
+        private fun decoderLinkName() =
+            if (niuSettings(state.value.model).dashboardCompatibility) "兼容 Wi-Fi" else "小牛手机热点"
+
         override fun onDecoderInputTimeout(message: String) {
             val recovery = hotspotDecoderRecovery ?: return onDecoderError(message)
             val failed = instrumentDecoder ?: return
@@ -5706,11 +5762,11 @@ class ProjectionService : Service() {
                     } else null
                 }
                 if (replacement == null) {
-                    record("小牛手机热点：解码器短时间内连续超时，停止仪表输出")
+                    record("${decoderLinkName()}：解码器短时间内连续超时，停止仪表输出")
                     stopOutput("仪表转码失败 · $message")
                     return@dispatch
                 }
-                record("小牛手机热点：$message，保留连接，重建解码器并请求关键帧")
+                record("${decoderLinkName()}：$message，保留连接，重建解码器并请求关键帧")
                 checkDecoderRecovery(recovery, replacement, retry = true)
             }
         }
@@ -5723,12 +5779,12 @@ class ProjectionService : Service() {
                     instrumentWaitingForKey
                 }
                 if (!waiting) {
-                    record("小牛手机热点：新解码器已收到关键帧")
+                    record("${decoderLinkName()}：新解码器已收到关键帧")
                 } else if (retry) {
                     receiver.execute { requestFrame() }
                     checkDecoderRecovery(recovery, decoder, retry = false)
                 } else {
-                    record("小牛手机热点：重建解码器后未收到完整关键帧，停止仪表输出")
+                    record("${decoderLinkName()}：重建解码器后未收到完整关键帧，停止仪表输出")
                     stopOutput("仪表转码失败 · 等待关键帧超时")
                 }
             }, 3000L)
