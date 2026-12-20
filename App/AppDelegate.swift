@@ -63,13 +63,14 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         }
         // Install before scene creation. SceneDelegate queues cold-launch requests.
         if #available(iOS 18.0, *) {
-            ControlCenter.shared.reloadAllControls()
             CarPlayControlIntent.handle = { action in
+                LocalDiagnosticLog.append("\(Date()) [控制中心] 主 App 收到 \(action.rawValue)")
                 switch action {
                 case .start: SceneDelegate.routeProjection(.start)
                 case .stop: SceneDelegate.routeProjection(.stop)
                 }
             }
+            ControlCenter.shared.reloadAllControls()
         }
         #endif
     }
@@ -119,6 +120,32 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
             controller.handleProjectionCommand(command)
         }
         if let url = connectionOptions.urlContexts.first?.url { controller.handleProjectionURL(url) }
+    }
+
+    func sceneDidBecomeActive(_ scene: UIScene) {
+        receiverController?.runPendingProjectionCommand()
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        if #available(iOS 18.0, *), LocalDiagnosticLog.isDebugModeEnabled {
+            let plugin = Bundle.main.builtInPlugInsURL?.appendingPathComponent("ProjectionWidget.appex")
+            let widget = plugin.flatMap { Bundle(url: $0) }
+            let identifier = Bundle.main.bundleIdentifier ?? ""
+            let matches = !identifier.isEmpty && (widget?.bundleIdentifier?.hasPrefix(identifier + ".") == true)
+            let hasArt = widget?.url(forResource: "DefaultScooter", withExtension: "png") != nil
+            LocalDiagnosticLog.append("\(Date()) [桌面小组件] 扩展标识前缀匹配=\(matches)，内置车图存在=\(hasArt)")
+            Task {
+                do {
+                    let controls = try await ControlCenter.shared.currentControls()
+                    let kinds = Set(controls.map(\.kind))
+                    let start = kinds.contains("CarWithin.StartLocalCarPlay")
+                    let stop = kinds.contains("CarWithin.StopCarPlay")
+                    LocalDiagnosticLog.append("\(Date()) [控制中心] 已添加启动=\(start)，停止=\(stop)")
+                } catch {
+                    let failure = error as NSError
+                    LocalDiagnosticLog.append("\(Date()) [控制中心] 查询失败 \(failure.domain) \(failure.code)")
+                }
+            }
+        }
+        #endif
     }
 
     func scene(_ scene: UIScene, openURLContexts contexts: Set<UIOpenURLContext>) {

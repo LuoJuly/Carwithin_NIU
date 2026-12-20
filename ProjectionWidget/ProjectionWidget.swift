@@ -1,6 +1,7 @@
 #if os(iOS) && !targetEnvironment(macCatalyst)
 import ActivityKit
 import AppIntents
+import ImageIO
 import UIKit
 import SwiftUI
 import WidgetKit
@@ -18,20 +19,11 @@ struct CarWithinWidgets: WidgetBundle {
 }
 
 @available(iOS 18.0, *)
-private struct CarPlaySymbolProvider: ControlValueProvider {
-    let previewValue: String
-    func currentValue() async throws -> String { previewValue }
-}
-
-@available(iOS 18.0, *)
 private struct StartCarPlayControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
-        StaticControlConfiguration(kind: "CarWithin.StartLocalCarPlay",
-                                   provider: CarPlaySymbolProvider(previewValue: "play.circle.fill")) { symbol in
-            ControlWidgetButton(action: CarPlayControlIntent(.start)) {
-                Label("Start CarPlay", systemImage: symbol)
-            } actionLabel: { _ in
-                Image(systemName: symbol)
+        StaticControlConfiguration(kind: "CarWithin.StartLocalCarPlay") {
+            ControlWidgetButton(action: StartCarPlayButtonIntent()) {
+                Label("Start CarPlay", systemImage: "play.fill")
             }
         }
         .displayName("Start CarPlay")
@@ -42,12 +34,9 @@ private struct StartCarPlayControl: ControlWidget {
 @available(iOS 18.0, *)
 private struct StopCarPlayControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
-        StaticControlConfiguration(kind: "CarWithin.StopCarPlay",
-                                   provider: CarPlaySymbolProvider(previewValue: "stop.circle.fill")) { symbol in
-            ControlWidgetButton(action: CarPlayControlIntent(.stop)) {
-                Label("Stop CarPlay", systemImage: symbol)
-            } actionLabel: { _ in
-                Image(systemName: symbol)
+        StaticControlConfiguration(kind: "CarWithin.StopCarPlay") {
+            ControlWidgetButton(action: StopCarPlayButtonIntent()) {
+                Label("Stop CarPlay", systemImage: "stop.fill")
             }
         }
         .displayName("Stop CarPlay")
@@ -65,32 +54,75 @@ private struct CarPlayEntry: TimelineEntry {
     var captured: Date?
 }
 
+// Render a bounded bitmap in the extension process. The gallery and Home Screen
+// must not need to resolve a named PNG in the host's bundle.
+private struct WidgetImages {
+    let maxPixels: Int
+
+    init(context: TimelineProviderContext) {
+        let wide = context.family == .systemMedium
+        let width = context.displaySize.width * (wide ? 0.45 : 0.9)
+        let height = context.displaySize.height * (wide ? 0.65 : 0.55)
+        let limit = context.family == .systemLarge ? 720 : 400
+        maxPixels = min(limit, max(120, Int(max(width, height) * 2.5)))
+    }
+
+    func decode(_ data: Data) -> UIImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        return thumbnail(source)
+    }
+
+    func defaultVehicle() -> UIImage? {
+        guard let url = Bundle.main.url(forResource: "DefaultScooter", withExtension: "png") else { return nil }
+        if let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+           let image = thumbnail(source) { return image }
+        // UIKit also understands Xcode-optimized PNG files.
+        let edge = CGFloat(maxPixels)
+        return UIImage(contentsOfFile: url.path)?.preparingThumbnail(of: CGSize(width: edge, height: edge))
+    }
+
+    private func thumbnail(_ source: CGImageSource) -> UIImage? {
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixels
+        ]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        return UIImage(cgImage: cg, scale: 2.5, orientation: .up)
+    }
+}
+
 private struct CarPlayTimeline: TimelineProvider {
-    func placeholder(in context: Context) -> CarPlayEntry { CarPlayEntry(date: .now) }
+    func placeholder(in context: Context) -> CarPlayEntry {
+        CarPlayEntry(date: .now, day: WidgetImages(context: context).defaultVehicle())
+    }
 
     func getSnapshot(in context: Context, completion: @escaping (CarPlayEntry) -> Void) {
-        completion(entries(for: context.family)[0])
+        completion(entries(for: context)[0])
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<CarPlayEntry>) -> Void) {
-        completion(Timeline(entries: entries(for: context.family), policy: .never))
+        completion(Timeline(entries: entries(for: context), policy: .never))
     }
 
-    private func entries(for family: WidgetFamily) -> [CarPlayEntry] {
+    private func entries(for context: Context) -> [CarPlayEntry] {
         let now = Date()
+        let images = WidgetImages(context: context)
         let art = ProjectionPreviewStore.artwork()
         var entry = CarPlayEntry(date: now)
-        entry.day = art.flatMap { UIImage(data: $0.day) }
-        entry.night = art?.night.flatMap { UIImage(data: $0) }
+        entry.night = art?.night.flatMap(images.decode)
+        entry.day = art.flatMap { images.decode($0.day) } ?? entry.night ?? images.defaultVehicle()
         let status = ProjectionPreviewStore.read(now: now)
-        let battery = family == .systemSmall ? nil : ProjectionPreviewStore.battery(now: now)
+        let preview = status?.jpeg.flatMap(images.decode)
+        let battery = context.family == .systemSmall ? nil : ProjectionPreviewStore.battery(now: now)
         let dates = Set([now, status?.expiry, battery?.expiry].compactMap { $0 })
         return dates.sorted().map { date in
             var current = entry
             current.date = date
             if let status, date < status.expiry {
                 current.phase = status.phase
-                current.preview = status.jpeg.flatMap { UIImage(data: $0) }
+                current.preview = preview
                 current.captured = status.date
             } else if let battery, date < battery.expiry {
                 current.battery = battery
@@ -184,16 +216,20 @@ private struct CarPlayLauncherView: View {
     }
 
     @ViewBuilder private var artwork: some View {
-        Group {
+        ZStack {
             if let preview = entry.preview {
                 Image(uiImage: preview).resizable().scaledToFit()
                     .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                     .privacySensitive()
+            } else if let vehicle = dark ? (entry.night ?? entry.day) : entry.day {
+                if dark {
+                    RadialGradient(colors: [.white.opacity(0.14), .clear], center: .center,
+                                   startRadius: 0, endRadius: family == .systemLarge ? 150 : 78)
+                }
+                Image(uiImage: vehicle).renderingMode(.original).resizable().scaledToFit()
             } else {
-                let vehicle = dark ? (entry.night ?? entry.day) : entry.day
-                let image = vehicle.map { Image(uiImage: $0) } ?? Image("DefaultScooter")
-                image.resizable().scaledToFit()
-                    .shadow(color: .black.opacity(dark ? 0.45 : 0.18), radius: 3, y: 2)
+                Image(systemName: "scooter").resizable().scaledToFit()
+                    .padding(12).foregroundStyle(.primary)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

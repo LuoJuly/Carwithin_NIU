@@ -3,8 +3,33 @@ import ActivityKit
 import AppIntents
 import Foundation
 
-// Both targets need the same OpenIntent metadata. Only the foreground app
-// installs the receiver route, without relying on a shared App Group.
+// Control Center can invoke the button in the widget extension. Give each
+// button a fixed, parameterless action; let the system open the app to route it.
+@available(iOS 18.0, *)
+struct StartCarPlayButtonIntent: AppIntent {
+    static let title: LocalizedStringResource = "启动 CarPlay"
+    static var isDiscoverable: Bool { false }
+    static var authenticationPolicy: IntentAuthenticationPolicy { .requiresAuthentication }
+
+    func perform() async throws -> some IntentResult & OpensIntent {
+        NSLog("[CarWithin] Control Center start requested")
+        return .result(opensIntent: CarPlayControlIntent(.start))
+    }
+}
+
+@available(iOS 18.0, *)
+struct StopCarPlayButtonIntent: AppIntent {
+    static let title: LocalizedStringResource = "停止 CarPlay"
+    static var isDiscoverable: Bool { false }
+    static var authenticationPolicy: IntentAuthenticationPolicy { .requiresAuthentication }
+
+    func perform() async throws -> some IntentResult & OpensIntent {
+        NSLog("[CarWithin] Control Center stop requested")
+        return .result(opensIntent: CarPlayControlIntent(.stop))
+    }
+}
+
+// Only the foreground app installs the receiver route. No App Group required.
 @available(iOS 18.0, *)
 enum CarPlayControlAction: String, AppEnum {
     case start, stop
@@ -29,7 +54,10 @@ struct CarPlayControlIntent: OpenIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        guard let handle = Self.handle else { throw CocoaError(.executableNotLoadable) }
+        guard let handle = Self.handle else {
+            NSLog("[CarWithin] Control Center foreground route unavailable")
+            throw CocoaError(.executableNotLoadable)
+        }
         handle(target)
         return .result()
     }

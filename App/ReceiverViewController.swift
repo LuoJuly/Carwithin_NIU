@@ -1946,6 +1946,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     func handleProjectionURL(_ url: URL) {
         #if os(iOS) && !targetEnvironment(macCatalyst)
         if url.absoluteString == ProjectionPreviewStore.launchURL.absoluteString {
+            log("[桌面小组件] 收到启动或返回请求")
             handleProjectionCommand(.widget)
             return
         }
@@ -1961,15 +1962,17 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     func handleProjectionCommand(_ command: ProjectionCommand) {
+        log("[投屏入口] 收到 \(command)，窗口就绪=\(isViewLoaded && view.window != nil)")
         pendingProjectionCommand = command
         runPendingProjectionCommand()
     }
 
-    private func runPendingProjectionCommand() {
+    func runPendingProjectionCommand() {
         guard isViewLoaded, view.window != nil,
               view.window?.windowScene?.activationState == .foregroundActive,
               let command = pendingProjectionCommand else { return }
         pendingProjectionCommand = nil
+        log("[投屏入口] 执行 \(command)，运行中=\(running)，等待网络=\(waitingForNetwork)")
         switch command {
         case .widget, .start:
             if command == .widget {
@@ -9335,6 +9338,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     @objc private func becameActive() {
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        if LocalDiagnosticLog.isDebugModeEnabled {
+            let shared = ProjectionPreviewStore.available
+            let hasArt = shared && ProjectionPreviewStore.artwork() != nil
+            log("[桌面小组件] 主 App 共享容器可用=\(shared)，已缓存车图=\(hasArt)")
+        }
+        #endif
         requestInitialLocationPermission()
         niuLocationKeepAlive.resumeAuthorizationIfNeeded()
         if running { syncNiuLocationKeepAlive() }
