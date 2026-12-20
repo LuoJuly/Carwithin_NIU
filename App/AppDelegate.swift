@@ -1,6 +1,7 @@
 import UIKit
 #if !targetEnvironment(macCatalyst)
 import AppIntents
+import WidgetKit
 
 @available(iOS 16.0, *)
 struct OpenCarWithinIntent: AppIntent {
@@ -55,8 +56,14 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     override init() {
         super.init()
         #if os(iOS) && !targetEnvironment(macCatalyst)
+        // A previous process may have been terminated while streaming.
+        if ProjectionPreviewStore.read(now: .now) != nil {
+            ProjectionPreviewStore.clear()
+            WidgetCenter.shared.reloadTimelines(ofKind: ProjectionPreviewStore.kind)
+        }
         // Install before scene creation. SceneDelegate queues cold-launch requests.
         if #available(iOS 18.0, *) {
+            ControlCenter.shared.reloadAllControls()
             CarPlayControlIntent.handle = { action in
                 switch action {
                 case .start: SceneDelegate.routeProjection(.start)

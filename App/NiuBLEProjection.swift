@@ -9670,10 +9670,32 @@ enum NiuKqiCloudMemorySession {
 }
 
 /// One vehicle bound to the logged-in account.
+struct NiuVehicleArt: Sendable, Equatable {
+    var day: [URL] = []
+    var night: [URL] = []
+
+    static func parse(_ item: [String: Any]) -> Self {
+        func link(_ key: String) -> URL? {
+            guard let raw = (item[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  var parts = URLComponents(string: raw.hasPrefix("//") ? "https:" + raw : raw),
+                  let scheme = parts.scheme?.lowercased(), ["http", "https"].contains(scheme),
+                  parts.user == nil, parts.password == nil, parts.port == nil,
+                  let host = parts.host?.lowercased(),
+                  ["niu.com", "niucache.com", "niu.net"].contains(where: { host == $0 || host.hasSuffix("." + $0) })
+            else { return nil }
+            parts.scheme = "https"
+            return parts.url
+        }
+        return Self(day: ["index_scooter_img", "list_scooter_img"].compactMap(link),
+                    night: ["index_scooter_img_dark", "list_scooter_img_dark"].compactMap(link))
+    }
+}
+
 struct NiuKqiBoundVehicle: Sendable, Equatable {
     let sn: String
     let name: String
     let model: String
+    var art = NiuVehicleArt()
 
     var displayName: String {
         model.isEmpty || model == name ? name : "\(name) · \(model)"
@@ -9847,12 +9869,31 @@ enum NiuKqiCloud {
     }
 
     static func fetchFeatures(_ session: NiuKqiCloudSession, vehicle: NiuKqiBoundVehicle) async
-        -> (flags: [String: Bool], panel: String?) {
+        -> (flags: [String: Bool], panel: String?, art: NiuVehicleArt) {
         guard vehicle.sn.range(of: "^[a-zA-Z0-9_-]{4,64}$", options: .regularExpression) != nil,
               let data = try? await request(method: "GET",
                  url: session.region.apiHost + "v5/scooter/detail/" + encode(vehicle.sn),
-                 token: session.token, timeout: 4.5) else { return ([:], nil) }
-        return (projectionFeatures(data), screenSize(firstString(in: data, keys: ["screen_resolution", "screenResolution"])))
+                 token: session.token, timeout: 4.5) else { return ([:], nil, vehicle.art) }
+        var art = NiuVehicleArt.parse(data)
+        art.day = art.day + vehicle.art.day.filter { !art.day.contains($0) }
+        art.night = art.night + vehicle.art.night.filter { !art.night.contains($0) }
+        return (projectionFeatures(data), screenSize(firstString(in: data, keys: ["screen_resolution", "screenResolution"])), art)
+    }
+
+    // Public CDN only. Never forward an account token or follow a redirect.
+    static func downloadArtwork(_ url: URL) async throws -> Data? {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpCookieStorage = nil
+        configuration.urlCredentialStorage = nil
+        configuration.urlCache = nil
+        configuration.timeoutIntervalForResource = 10
+        let session = URLSession(configuration: configuration, delegate: DirectRequest(), delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        let (file, response) = try await session.download(from: url)
+        guard (response as? HTTPURLResponse)?.statusCode == 200,
+              let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+              size > 0, size <= 6 * 1024 * 1024 else { return nil }
+        return try Data(contentsOf: file)
     }
 
     static func fetchBySerial(_ session: NiuKqiCloudSession, sn: String) async throws -> NiuKqiCredentials {
@@ -10007,7 +10048,7 @@ enum NiuKqiCloud {
             guard let sn = firstString(in: item, keys: ["sn_id", "sn"]) else { throw NiuKqiError.message("车辆条目缺少 SN") }
             let name = firstString(in: item, keys: ["scooter_name", "vehicleName", "nickName", "name", "vehicleNickName"]) ?? "车辆"
             let model = firstString(in: item, keys: ["sku_name", "skuName", "model", "vehicleModel", "vehicleType", "seriesName", "product_type", "productType"]) ?? ""
-            return NiuKqiBoundVehicle(sn: sn, name: name, model: model)
+            return NiuKqiBoundVehicle(sn: sn, name: name, model: model, art: NiuVehicleArt.parse(item))
         }
         return NiuKqiBoundVehicle.unique(vehicles)
     }

@@ -547,6 +547,14 @@ struct NiuBLEProjectionSmoke {
         precondition(!NiuKqiCloud.vehicleListFailureMessage(NiuKqiError.message("private-data")).contains("private-data"))
         precondition(NiuKqiCloud.vehicleListFailureMessage(NiuKqiError.message("private-data")) ==
                      "账户已登录，但未能读取车辆列表。请在小牛 APP 中重新登录账号然后回到 Carwithin 重新登录账号尝试，或检查网络后重试。")
+        let art = NiuVehicleArt.parse(["index_scooter_img": "//img.niu.com/car.png",
+                                       "list_scooter_img": "http://img.niucache.com/list.png",
+                                       "index_scooter_img_dark": "https://img.niu.net/night.png"])
+        precondition(art.day.map(\.absoluteString) == ["https://img.niu.com/car.png", "https://img.niucache.com/list.png"])
+        precondition(art.night.first?.lastPathComponent == "night.png")
+        for bad in ["https://niu.com.example.org/a", "https://user@niu.com/a", "file:///a", "https://badniu.com/a", ""] {
+            precondition(NiuVehicleArt.parse(["index_scooter_img": bad]) == NiuVehicleArt())
+        }
         let domesticCars = try? NiuKqiCloud.parseBoundVehicles(["data": ["items": [
             ["sn_id": " TEST0001 ", "scooter_name": "A", "sku_name": "NX", "product_type": "B"],
             ["sn_id": "TEST0002", "sku_name": "", "product_type": "NXT"], ["sn": "TEST0001"]

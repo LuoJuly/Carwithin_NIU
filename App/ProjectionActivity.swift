@@ -11,7 +11,8 @@ enum CarPlayControlAction: String, AppEnum {
 
     static let typeDisplayRepresentation: TypeDisplayRepresentation = "CarPlay"
     static let caseDisplayRepresentations: [Self: DisplayRepresentation] = [
-        .start: "启动 CarPlay", .stop: "停止 CarPlay"
+        .start: .init(title: "启动 CarPlay", image: .init(systemName: "play.circle.fill")),
+        .stop: .init(title: "停止 CarPlay", image: .init(systemName: "stop.circle.fill"))
     ]
 }
 
@@ -65,33 +66,52 @@ enum ProjectionPreviewStore {
     static let launchURL = URL(string: "carwithin-niu://projection")!
     static let lifetime: TimeInterval = 300
 
+    enum Phase: String, Codable { case connecting, video, reconnecting }
     struct Snapshot: Codable {
         let date: Date
-        let jpeg: Data
+        let phase: Phase
+        let jpeg: Data?
+        var expiry: Date { date.addingTimeInterval(phase == .video ? lifetime : 90) }
+    }
+    struct Artwork: Codable {
+        let day: Data
+        let night: Data?
+    }
+    struct Battery: Codable {
+        let date: Date
+        let percent: Int?
+        let rangeKm: Int?
+        var expiry: Date { date.addingTimeInterval(15 * 60) }
     }
 
-    private static var file: URL? {
+    private static let container: URL? = {
         guard let id = Bundle.main.bundleIdentifier else { return nil }
         let suffix = ".ProjectionWidget"
         let base = id.hasSuffix(suffix) ? String(id.dropLast(suffix.count)) : id
-        return FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.\(base).projection")?
-            .appendingPathComponent("carplay-preview.plist")
+        let configured = Bundle.main.object(forInfoDictionaryKey: "NiuAppGroupIdentifier") as? String
+        var seen = Set<String>()
+        for group in [configured ?? "", "group.\(base)", "group.\(base).projection"]
+            where group.hasPrefix("group.") && seen.insert(group).inserted {
+            if let url = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) { return url }
+        }
+        return nil
+    }()
+
+    static var available: Bool { container != nil }
+    private static let preview = "carplay-preview.plist"
+    private static let vehicle = "carplay-art.plist"
+    private static let charge = "carplay-charge.plist"
+
+    private static func load<T: Decodable>(_ name: String) -> T? {
+        guard let file = container?.appendingPathComponent(name),
+              let data = try? Data(contentsOf: file) else { return nil }
+        return try? PropertyListDecoder().decode(T.self, from: data)
     }
 
-    static var available: Bool { file != nil }
-
-    static func read(now: Date) -> Snapshot? {
-        guard let file, let data = try? Data(contentsOf: file),
-              let shot = try? PropertyListDecoder().decode(Snapshot.self, from: data) else { return nil }
-        let age = now.timeIntervalSince(shot.date)
-        guard age >= 0, age < lifetime else { return nil }
-        return shot
-    }
-
-    @discardableResult static func save(_ jpeg: Data) -> Bool {
-        guard var file, !jpeg.isEmpty, jpeg.count <= 512 * 1024 else { return false }
+    private static func write<T: Encodable>(_ value: T, to name: String) -> Bool {
+        guard var file = container?.appendingPathComponent(name) else { return false }
         do {
-            let data = try PropertyListEncoder().encode(Snapshot(date: Date(), jpeg: jpeg))
+            let data = try PropertyListEncoder().encode(value)
             try data.write(to: file, options: [.atomic, .completeFileProtection])
             var values = URLResourceValues()
             values.isExcludedFromBackup = true
@@ -103,8 +123,33 @@ enum ProjectionPreviewStore {
         }
     }
 
-    static func clear() {
-        if let file { try? FileManager.default.removeItem(at: file) }
+    static func read(now: Date) -> Snapshot? {
+        guard let shot: Snapshot = load(preview), shot.date <= now, now < shot.expiry else { return nil }
+        return shot
+    }
+
+    static func battery(now: Date) -> Battery? {
+        guard let entry: Battery = load(charge), entry.date <= now, now < entry.expiry else { return nil }
+        return entry
+    }
+
+    static func artwork() -> Artwork? { load(vehicle) }
+    static func saveArtwork(_ art: Artwork) -> Bool { write(art, to: vehicle) }
+    static func saveBattery(_ value: Battery) -> Bool { write(value, to: charge) }
+
+    static func save(phase: Phase, jpeg: Data? = nil) -> Bool {
+        if let jpeg, jpeg.isEmpty || jpeg.count > 512 * 1024 || phase != .video { return false }
+        return write(Snapshot(date: Date(), phase: phase, jpeg: jpeg), to: preview)
+    }
+
+    private static func remove(_ name: String) {
+        if let file = container?.appendingPathComponent(name) { try? FileManager.default.removeItem(at: file) }
+    }
+    static func clear() { remove(preview) }
+    static func clearVehicle() {
+        remove(vehicle)
+        remove(charge)
+        clear()
     }
 }
 #endif

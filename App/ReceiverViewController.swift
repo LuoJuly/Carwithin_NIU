@@ -2026,14 +2026,26 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let thumbnail = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
         guard let frame = CIContext().createCGImage(thumbnail, from: thumbnail.extent.integral),
               let jpeg = UIImage(cgImage: frame).jpegData(compressionQuality: 0.78),
-              ProjectionPreviewStore.save(jpeg) else { return }
-        WidgetCenter.shared.reloadTimelines(ofKind: ProjectionPreviewStore.kind)
-        widgetPreviewExpiry?.cancel()
-        let cleanup = DispatchWorkItem { [weak self] in self?.clearWidgetPreview() }
-        widgetPreviewExpiry = cleanup
-        DispatchQueue.main.asyncAfter(deadline: .now() + ProjectionPreviewStore.lifetime, execute: cleanup)
+              projectionPhase == "video" else { return }
+        publishWidgetPhase(.video, jpeg: jpeg)
         #endif
     }
+
+    #if os(iOS) && !targetEnvironment(macCatalyst)
+    private func publishWidgetPhase(_ phase: ProjectionPreviewStore.Phase, jpeg: Data? = nil) {
+        guard ProjectionPreviewStore.save(phase: phase, jpeg: jpeg) else { return }
+        WidgetCenter.shared.reloadTimelines(ofKind: ProjectionPreviewStore.kind)
+        widgetPreviewExpiry?.cancel()
+        guard phase == .video else { return }
+        // Expire the still independently from the live session. Never recapture here.
+        let expiry = DispatchWorkItem { [weak self] in
+            guard let self, self.running, self.projectionPhase == "video" else { return }
+            self.publishWidgetPhase(.video)
+        }
+        widgetPreviewExpiry = expiry
+        DispatchQueue.main.asyncAfter(deadline: .now() + ProjectionPreviewStore.lifetime, execute: expiry)
+    }
+    #endif
 
     private func clearWidgetPreview() {
         #if os(iOS) && !targetEnvironment(macCatalyst)
@@ -2049,10 +2061,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         guard widgetSession else { return }
         widgetSession = false
         widgetPiPOnExit = false
-        clearWidgetPreview()
     }
 
     private func updateProjectionActivity(_ phase: String, force: Bool = false) {
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        if projectionPhase != phase, let state = ProjectionPreviewStore.Phase(rawValue: phase) {
+            publishWidgetPhase(state)
+        }
+        #endif
         projectionPhase = phase
         refreshProjectionActivity(force: force)
     }
@@ -2121,7 +2137,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     private func endProjectionActivity(clearPhase: Bool = true) {
-        if clearPhase { projectionPhase = nil }
+        if clearPhase {
+            if projectionPhase != nil { clearWidgetPreview() }
+            projectionPhase = nil
+        }
         #if os(iOS) && !targetEnvironment(macCatalyst)
         projectionLastPhase = nil
         projectionLastBattery = []
@@ -9296,6 +9315,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             return
         }
         if NiuDashOptions.load().cloudSoc { NiuDashData.requestCloudRefresh() }
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        VehicleWidgetSync.refresh()
+        #endif
         autoTicketRefresh = Task { @MainActor [weak self] in
             defer { self?.autoTicketRefresh = nil }
             do {

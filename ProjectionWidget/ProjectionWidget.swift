@@ -18,11 +18,20 @@ struct CarWithinWidgets: WidgetBundle {
 }
 
 @available(iOS 18.0, *)
+private struct CarPlaySymbolProvider: ControlValueProvider {
+    let previewValue: String
+    func currentValue() async throws -> String { previewValue }
+}
+
+@available(iOS 18.0, *)
 private struct StartCarPlayControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
-        StaticControlConfiguration(kind: "CarWithin.StartLocalCarPlay") {
-            ControlWidgetButton("Start CarPlay", action: CarPlayControlIntent(.start)) { _ in
-                Image(systemName: "play.fill")
+        StaticControlConfiguration(kind: "CarWithin.StartLocalCarPlay",
+                                   provider: CarPlaySymbolProvider(previewValue: "play.circle.fill")) { symbol in
+            ControlWidgetButton(action: CarPlayControlIntent(.start)) {
+                Label("Start CarPlay", systemImage: symbol)
+            } actionLabel: { _ in
+                Image(systemName: symbol)
             }
         }
         .displayName("Start CarPlay")
@@ -33,9 +42,12 @@ private struct StartCarPlayControl: ControlWidget {
 @available(iOS 18.0, *)
 private struct StopCarPlayControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
-        StaticControlConfiguration(kind: "CarWithin.StopCarPlay") {
-            ControlWidgetButton("Stop CarPlay", action: CarPlayControlIntent(.stop)) { _ in
-                Image(systemName: "stop.fill")
+        StaticControlConfiguration(kind: "CarWithin.StopCarPlay",
+                                   provider: CarPlaySymbolProvider(previewValue: "stop.circle.fill")) { symbol in
+            ControlWidgetButton(action: CarPlayControlIntent(.stop)) {
+                Label("Stop CarPlay", systemImage: symbol)
+            } actionLabel: { _ in
+                Image(systemName: symbol)
             }
         }
         .displayName("Stop CarPlay")
@@ -44,27 +56,47 @@ private struct StopCarPlayControl: ControlWidget {
 }
 
 private struct CarPlayEntry: TimelineEntry {
-    let date: Date
-    var preview: UIImage? = nil
+    var date: Date
+    var day: UIImage?
+    var night: UIImage?
+    var battery: ProjectionPreviewStore.Battery?
+    var phase: ProjectionPreviewStore.Phase?
+    var preview: UIImage?
+    var captured: Date?
 }
 
 private struct CarPlayTimeline: TimelineProvider {
     func placeholder(in context: Context) -> CarPlayEntry { CarPlayEntry(date: .now) }
 
     func getSnapshot(in context: Context, completion: @escaping (CarPlayEntry) -> Void) {
-        completion(placeholder(in: context))
+        completion(entries(for: context.family)[0])
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<CarPlayEntry>) -> Void) {
+        completion(Timeline(entries: entries(for: context.family), policy: .never))
+    }
+
+    private func entries(for family: WidgetFamily) -> [CarPlayEntry] {
         let now = Date()
-        guard let snapshot = ProjectionPreviewStore.read(now: now),
-              let image = UIImage(data: snapshot.jpeg) else {
-            completion(Timeline(entries: [CarPlayEntry(date: now)], policy: .never))
-            return
+        let art = ProjectionPreviewStore.artwork()
+        var entry = CarPlayEntry(date: now)
+        entry.day = art.flatMap { UIImage(data: $0.day) }
+        entry.night = art?.night.flatMap { UIImage(data: $0) }
+        let status = ProjectionPreviewStore.read(now: now)
+        let battery = family == .systemSmall ? nil : ProjectionPreviewStore.battery(now: now)
+        let dates = Set([now, status?.expiry, battery?.expiry].compactMap { $0 })
+        return dates.sorted().map { date in
+            var current = entry
+            current.date = date
+            if let status, date < status.expiry {
+                current.phase = status.phase
+                current.preview = status.jpeg.flatMap { UIImage(data: $0) }
+                current.captured = status.date
+            } else if let battery, date < battery.expiry {
+                current.battery = battery
+            }
+            return current
         }
-        let expiry = snapshot.date.addingTimeInterval(ProjectionPreviewStore.lifetime)
-        let entry = CarPlayEntry(date: snapshot.date, preview: image)
-        completion(Timeline(entries: [entry, CarPlayEntry(date: expiry)], policy: .after(expiry)))
     }
 }
 
@@ -77,18 +109,19 @@ private struct CarPlayLauncherWidget: Widget {
         .configurationDisplayName("Local CarPlay")
         .description("Start CarPlay or return to your current session.")
         .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
+        .contentMarginsDisabled()
     }
 }
 
 private struct CarPlayLauncherView: View {
     @Environment(\.widgetFamily) private var family
+    @Environment(\.colorScheme) private var scheme
     let entry: CarPlayEntry
-    private var small: Bool { family == .systemSmall }
-    private var large: Bool { family == .systemLarge }
-
-    private var backdrop: some View {
-        LinearGradient(colors: [Color(red: 0.055, green: 0.105, blue: 0.19),
-                                Color(red: 0.045, green: 0.24, blue: 0.29)],
+    private var dark: Bool { scheme == .dark }
+    private var red: Color { Color(red: 0.96, green: 0.055, blue: 0.13) }
+    private var backdrop: LinearGradient {
+        LinearGradient(colors: dark ? [Color(white: 0.15), Color(white: 0.055)]
+                                    : [Color(white: 0.99), Color(white: 0.90)],
                        startPoint: .topLeading, endPoint: .bottomTrailing)
     }
 
@@ -96,59 +129,136 @@ private struct CarPlayLauncherView: View {
         if #available(iOS 17.0, *) {
             content.containerBackground(for: .widget) { backdrop }
         } else {
-            content.padding(14).background(backdrop)
+            content.background(backdrop)
         }
     }
 
-    @ViewBuilder private var content: some View {
-        if let preview = entry.preview {
-            VStack(spacing: 6) {
-                Image(uiImage: preview)
-                    .resizable().scaledToFit()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .accessibilityHidden(true)
-                HStack(spacing: 5) {
-                    Text("Preview")
-                    Text(entry.date, style: .time).monospacedDigit()
-                    Spacer(minLength: 0)
-                    if !small { Text("Open CarPlay").fontWeight(.semibold) }
-                    Image(systemName: "arrow.up.right")
+    private var content: some View {
+        GeometryReader { proxy in
+            let w = proxy.size.width
+            let h = proxy.size.height
+            let unit = min(w, h)
+            if family == .systemMedium {
+                VStack(spacing: h * 0.04) {
+                    header(size: unit * 0.112)
+                    HStack(spacing: w * 0.026) {
+                        artwork.frame(width: w * 0.45)
+                        Divider()
+                        VStack(spacing: h * 0.05) {
+                            details(size: unit * 0.095)
+                            action(height: h * 0.23)
+                        }
+                    }
                 }
-                .font(.caption2).lineLimit(1).minimumScaleFactor(0.72)
+                .padding(.horizontal, w * 0.04)
+                .padding(.vertical, h * 0.095)
+            } else {
+                let large = family == .systemLarge
+                VStack(spacing: 0) {
+                    header(size: unit * (large ? 0.063 : 0.085))
+                        .padding(.horizontal, w * 0.04)
+                        .frame(height: h * 0.11)
+                    details(size: unit * (large ? 0.055 : 0.066))
+                        .padding(.horizontal, w * 0.04)
+                    artwork.padding(.vertical, h * 0.022)
+                    action(height: h * (large ? 0.145 : 0.185))
+                }
+                .padding(.horizontal, w * 0.05)
+                .padding(.top, h * 0.07)
+                .padding(.bottom, h * 0.065)
             }
-            .privacySensitive()
-            .foregroundStyle(.white)
-        } else {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text("CarWithin").font(.caption.weight(.semibold)).opacity(0.8)
-                    Spacer()
-                    Image(systemName: "arrow.up.right").font(.caption.weight(.medium))
-                }
-                if large {
-                    Spacer(minLength: 0)
-                    Image(systemName: "car.fill")
-                        .font(.system(size: 76, weight: .medium))
-                        .frame(maxWidth: .infinity)
-                        .foregroundStyle(Color.mint)
-                        .accessibilityHidden(true)
-                }
-                Spacer(minLength: 0)
-                HStack(spacing: small ? 7 : 12) {
-                    Image(systemName: "play.fill")
-                        .font(.system(size: small ? 12 : 16, weight: .bold))
-                        .foregroundStyle(Color(red: 0.04, green: 0.14, blue: 0.18))
-                        .frame(width: small ? 28 : 40, height: small ? 28 : 40)
-                        .background(Color.mint, in: Circle())
-                    Text("Start local CarPlay")
-                        .font(.system(small ? .subheadline : .title3, design: .rounded, weight: .semibold))
-                        .lineLimit(2).minimumScaleFactor(0.72)
-                }
-            }
-            .foregroundStyle(.white)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         }
+        .foregroundStyle(.primary)
+        .lineLimit(1).minimumScaleFactor(0.65)
+    }
+
+    private func header(size: CGFloat) -> some View {
+        HStack(spacing: size * 0.34) {
+            Image(systemName: "speedometer").foregroundStyle(red).accessibilityHidden(true)
+            Text(verbatim: "CarWithin")
+            Spacer(minLength: 2)
+            Image(systemName: "arrow.up.right").font(.system(size: size * 0.82, weight: .semibold))
+                .accessibilityHidden(true)
+        }
+        .font(.system(size: size, weight: .bold))
+    }
+
+    @ViewBuilder private var artwork: some View {
+        Group {
+            if let preview = entry.preview {
+                Image(uiImage: preview).resizable().scaledToFit()
+                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .privacySensitive()
+            } else {
+                let vehicle = dark ? (entry.night ?? entry.day) : entry.day
+                let image = vehicle.map { Image(uiImage: $0) } ?? Image("DefaultScooter")
+                image.resizable().scaledToFit()
+                    .shadow(color: .black.opacity(dark ? 0.45 : 0.18), radius: 3, y: 2)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityHidden(true)
+    }
+
+    private var statusTitle: LocalizedStringKey {
+        switch entry.phase {
+        case .connecting: "Connecting"
+        case .reconnecting: "Reconnecting"
+        default: "Casting"
+        }
+    }
+
+    @ViewBuilder private func details(size: CGFloat) -> some View {
+        if let phase = entry.phase {
+            HStack(spacing: size * 0.3) {
+                Circle().fill(phase == .video ? Color.green : Color.orange)
+                    .frame(width: size * 0.6, height: size * 0.6)
+                Text(statusTitle).fontWeight(.semibold)
+                if entry.preview != nil, let date = entry.captured {
+                    Spacer(minLength: 2)
+                    Text("Preview").foregroundStyle(.secondary)
+                    Text(date, style: .time).monospacedDigit()
+                }
+            }
+            .font(.system(size: size))
+            .padding(.top, size * 0.3)
+        } else if let battery = entry.battery {
+            VStack(spacing: size * 0.15) {
+                HStack(spacing: size * 0.45) {
+                    if let percent = battery.percent {
+                        ZStack {
+                            Circle().stroke(.secondary.opacity(0.22), lineWidth: size * 0.22)
+                            Circle().trim(from: 0, to: CGFloat(percent) / 100)
+                                .stroke(percent <= 15 ? red : Color.green, style: StrokeStyle(lineWidth: size * 0.22, lineCap: .round))
+                                .rotationEffect(.degrees(-90))
+                        }.frame(width: size, height: size)
+                        Text(verbatim: "\(percent)%")
+                    }
+                    if let km = battery.rangeKm {
+                        Text(verbatim: "\(km) km").accessibilityLabel(Text("Estimated range") + Text(" \(km) km"))
+                    }
+                }.font(.system(size: size * 1.38, weight: .bold, design: .rounded))
+                HStack(spacing: 3) {
+                    Text("Updated")
+                    Text(battery.date, style: .time)
+                }.font(.system(size: size * 0.75)).foregroundStyle(.secondary)
+            }
+            .padding(.top, size * 0.25)
+            .privacySensitive()
+        }
+    }
+
+    private func action(height: CGFloat) -> some View {
+        HStack(spacing: height * 0.22) {
+            Image(systemName: entry.phase == nil ? "play.fill" : "arrow.up.forward.app.fill")
+                .font(.system(size: height * 0.43, weight: .bold))
+            if entry.phase == nil { Text("Start CarPlay") } else { Text("Return to CarPlay") }
+        }
+        .font(.system(size: height * 0.455, weight: .bold))
+        .foregroundStyle(.white)
+        .padding(.horizontal, height * 0.3)
+        .frame(maxWidth: .infinity).frame(height: height)
+        .background(red, in: Capsule())
     }
 }
 
