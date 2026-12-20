@@ -11,14 +11,16 @@ internal val InstrumentModel.isNiuProjection get() = usesNiu || this == Instrume
 
 /** One decision per process, on the main thread. Never queue a later start after a failed check. */
 internal class NiuColdStart {
-    private var pending = true
+    var pending = true
+        private set
 
     fun cancel() { pending = false }
 
-    fun consume(enabled: Boolean, model: InstrumentModel, source: NiuWifiSourceMode, ready: Boolean): Boolean {
-        if (!pending) return false
+    fun consume(enabled: Boolean, model: InstrumentModel, source: NiuWifiSourceMode, ready: Boolean): NiuWifiSourceMode? {
+        if (!pending) return null
         pending = false
-        return enabled && ready && model.isNiuProjection && source == NiuWifiSourceMode.CARLIFE
+        if (!enabled || !ready || !model.isNiuProjection) return null
+        return source.takeIf { it in niuSourceModes(model == InstrumentModel.NIU_BLE) }
     }
 }
 

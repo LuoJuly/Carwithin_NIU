@@ -4250,18 +4250,31 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         // Let pending URL, widget and App Intent commands take precedence over a plain launch.
         DispatchQueue.main.async { [weak self] in
             guard let self, self.isViewLoaded else { return }
-            let ready = self.view.window?.windowScene?.activationState == .foregroundActive &&
-                self.presentedViewController == nil && self.pendingProjectionCommand == nil &&
-                !self.homePresetShortcutsLocked && !self.needsNiuModelSelection &&
-                self.activeNiuAutoProvisioning == nil && self.dashboardPreflightID == nil &&
-                self.niuSetup == nil && self.pendingNiuProvisioning == nil && !self.globalAutoMatchContinuing
-            guard Self.niuColdStart.consume(
-                enabled: UserDefaults.standard.bool(forKey: NiuColdStart.preferenceKey),
-                niuOutput: self.isNiuProjection,
-                localCarPlay: self.modeControl.selectedSegmentIndex == 1 && NiuIndependentSettings.sourceMode() == .carPlay,
-                ready: ready
-            ) else { return }
-            guard self.identity != nil else {
+            guard Self.niuColdStart.pending else { return }
+            let blocked: String?
+            if self.view.window?.windowScene?.activationState != .foregroundActive {
+                blocked = "窗口未激活"
+            } else if self.presentedViewController != nil || self.pendingProjectionCommand != nil {
+                blocked = "有弹窗或待执行的投屏操作"
+            } else if self.needsNiuModelSelection {
+                blocked = "尚未选择车型预设"
+            } else if self.homePresetShortcutsLocked || self.activeNiuAutoProvisioning != nil ||
+                        self.dashboardPreflightID != nil || self.niuSetup != nil ||
+                        self.pendingNiuProvisioning != nil || self.globalAutoMatchContinuing {
+                blocked = "投屏或配网正在进行"
+            } else {
+                blocked = nil
+            }
+            let localMode = self.modeControl.selectedSegmentIndex == 1
+            guard let source = Self.niuColdStart.consume(
+                niuOutput: self.isNiuProjection, localMode: localMode, ready: blocked == nil
+            ) else {
+                if self.isNiuProjection && UserDefaults.standard.bool(forKey: NiuColdStart.preferenceKey) {
+                    self.log("自动启动已跳过：" + (blocked ?? "未选择本机模式"))
+                }
+                return
+            }
+            guard source.isIndependent || self.identity != nil else {
                 self.log("自动启动已跳过：尚未导入有效的 MFi 身份")
                 return
             }
@@ -4272,8 +4285,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 self.log("自动启动已跳过：请先选择蓝牙预设")
                 return
             }
-            self.log("自动启动：按已选小牛预设启动本机 CarPlay")
-            self.toggleReceiver()
+            self.log("自动启动：按已选小牛预设\(source.startButtonTitle)")
+            if source.isIndependent {
+                self.startIndependentProjection(mode: source)
+            } else {
+                self.toggleReceiver()
+            }
         }
     }
 
@@ -9112,7 +9129,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
     private var autoStartHelp: String {
         if isNiuProjection {
-            return CWL("完全退出后打开 App，按已选小牛预设启动本机 CarPlay。从后台返回时不会重复启动。")
+            return CWL("完全退出后打开 App，按上次选择的 CarPlay、地图或仪表模式启动。从后台返回时不会重复启动。")
         }
         return supportsInstrumentAutoStart ? CWL("在首页收到仪表应答后启动本机 CarPlay。") : CWL("当前输出不支持自动启动。")
     }

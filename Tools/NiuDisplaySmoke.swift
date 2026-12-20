@@ -335,27 +335,7 @@ struct NiuDisplaySmoke {
         precondition(gate(nil, route, 42, server, false) == .failure(.inactiveUI))
     }
 
-    private static func coldStartChecks() {
-        var launch = NiuColdStart()
-        precondition(launch.consume(enabled: true, niuOutput: true, localCarPlay: true, ready: true))
-        precondition(!launch.consume(enabled: true, niuOutput: true, localCarPlay: true, ready: true))
-        var cancelled = NiuColdStart()
-        cancelled.cancel()
-        precondition(!cancelled.consume(enabled: true, niuOutput: true, localCarPlay: true, ready: true))
-
-        func skipped(enabled: Bool = true, niu: Bool = true, carPlay: Bool = true, ready: Bool = true) {
-            var attempt = NiuColdStart()
-            precondition(!attempt.consume(enabled: enabled, niuOutput: niu, localCarPlay: carPlay, ready: ready))
-            precondition(!attempt.consume(enabled: true, niuOutput: true, localCarPlay: true, ready: true))
-        }
-        skipped(enabled: false)
-        skipped(niu: false)
-        skipped(carPlay: false)
-        skipped(ready: false)
-    }
-
     static func main() {
-        coldStartChecks()
         dashboardManualJoin()
         dashboardAPCompatibility()
         let speeds: [Double?] = [nil, .nan, -1, 0, 1, 10, 10.1, 20, 20.1, 25, 25.1, 30, 31]

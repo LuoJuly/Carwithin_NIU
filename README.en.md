@@ -128,7 +128,7 @@ To request a network when projection starts, select **启动时加入 Wi-Fi** in
 
 In Settings → CarPlay (CarLife on Android), enable **自动启动** below the display row. This switch is off by default and shared by NIU Wi-Fi and Bluetooth presets. Select the vehicle and confirm that a manual start works first.
 
-Opening the app from a cold start attempts local CarPlay or CarLife once with the selected preset. Returning to the foreground, stopping manually or failing to connect does not trigger another attempt. Standalone navigation, ride dashboard and screen sharing require manual start. Confirm any system permission or network prompts.
+On a cold start, the app tries the last selected source once. iOS supports CarPlay, navigation and the ride dashboard. Android Wi-Fi supports CarLife, navigation, the ride dashboard and screen sharing. Android Bluetooth supports CarLife and navigation. Screen sharing requires fresh system approval each time. Confirm any location and network prompts. Returning to the foreground, stopping manually or failing to connect does not trigger another attempt.
 
 ### Compatible Wi-Fi
 

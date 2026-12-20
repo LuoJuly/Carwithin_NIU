@@ -111,6 +111,23 @@ enum NiuProjectionSourceMode: String, CaseIterable, Sendable {
     var isIndependent: Bool { self != .carPlay }
 }
 
+/// Read the persisted source only on the first eligible activation. A skipped launch
+/// is final too: returning from an authorization sheet must not trigger a second start.
+struct NiuColdStart {
+    static let preferenceKey = "niu.launchAutoStart"
+    private(set) var pending = true
+
+    mutating func cancel() { pending = false }
+
+    mutating func consume(niuOutput: Bool, localMode: Bool, ready: Bool,
+                          defaults: UserDefaults = .standard) -> NiuProjectionSourceMode? {
+        guard pending else { return nil }
+        pending = false
+        guard defaults.bool(forKey: Self.preferenceKey), niuOutput, localMode, ready else { return nil }
+        return NiuIndependentSettings.sourceMode(defaults: defaults)
+    }
+}
+
 enum NiuIndependentSettings {
     static let sourceModeKey = "niu.projection.sourceMode.v1"
     static let appGroupID = "group.com.luojuly.SameDeviceCarPlayPoC"

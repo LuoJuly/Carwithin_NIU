@@ -878,18 +878,28 @@ class MainActivity : ComponentActivity() {
         val canAutoCheck = resumed && idle && !checking && downloadingUpdate == null &&
             releaseDetails == null && result == null && page == Page.HOME
         LaunchedEffect(service, resumed) {
-            if (service == null || !resumed) return@LaunchedEffect
+            if (service == null || !resumed || !niuColdStart.pending) return@LaunchedEffect
             val current = service.state.value
             val ready = canAutoCheck && !isInPictureInPictureMode && !current.needsNiuModelSelection &&
                 !presetPicker && !wifiManager && !editingArea && niuPhotoWarning == null &&
                 service.niuAutoProvisionRequest.value == null && service.canEditNiuPresets()
-            if (!niuColdStart.consume(hostPreferences.getBoolean(NIU_AUTO_START, false),
-                    current.model, niuControl.selected, ready)) return@LaunchedEffect
+            val enabled = hostPreferences.getBoolean(NIU_AUTO_START, false)
+            val source = niuColdStart.consume(enabled, current.model, niuControl.selected, ready)
+            if (source == null) {
+                if (enabled && current.model.isNiuProjection) {
+                    service.record("自动启动已跳过 · " + when {
+                        current.needsNiuModelSelection -> "尚未选择车型预设"
+                        !ready -> "首页未就绪或已有操作正在进行"
+                        else -> "当前预设不支持所选来源"
+                    })
+                }
+                return@LaunchedEffect
+            }
             val settings = if (current.model.usesNiu) service.niuSettings(current.model) else null
             val needsBle = current.model == InstrumentModel.NIU_BLE || settings?.dashboardCompatibility == true ||
                 settings?.connectionMode == NiuConnectionMode.PHONE_HOTSPOT
             val missing = when {
-                selectedHost == null -> "请先安装或选择本机车联组件"
+                source == NiuWifiSourceMode.CARLIFE && selectedHost == null -> "请先安装或选择本机车联组件"
                 needsBle && NiuBlePresets.selected(service) == null -> "请先选择蓝牙预设"
                 else -> null
             }
@@ -898,8 +908,13 @@ class MainActivity : ComponentActivity() {
                 android.widget.Toast.makeText(this@MainActivity, missing, android.widget.Toast.LENGTH_SHORT).show()
                 return@LaunchedEffect
             }
-            service.record("自动启动 · 按已选小牛预设启动本机 CarLife")
-            startLocalCarLife(service)
+            service.record("自动启动 · 按上次选择启动 " + source.title)
+            if (source == NiuWifiSourceMode.CARLIFE) {
+                startLocalCarLife(service)
+            } else {
+                // Use the same location / screen consent launchers as the home button.
+                niuControl.requestStartSelected()
+            }
         }
         LaunchedEffect(canAutoCheck, service, state.model, selectedHost) {
             if (canAutoCheck && service != null && service.automatic(state.model) && selectedHost != null) {
@@ -1410,7 +1425,7 @@ class MainActivity : ComponentActivity() {
                                                     else service.automatic(state.model))
                                             }
                                             Setting(Icons.Outlined.PlayArrow, Green, "自动启动",
-                                                subtitle = if (niuLaunch) "完全退出后打开 App，按已选小牛预设启动本机 CarLife。从后台返回时不会重复启动。"
+                                                subtitle = if (niuLaunch) "完全退出后打开 App，按上次选择的模式启动。整屏投屏需要系统授权。从后台返回时不会重复启动。"
                                                 else "在首页收到仪表应答后启动本机 CarLife。",
                                                 trailing = {
                                                     Switch(automatic, { enabled ->

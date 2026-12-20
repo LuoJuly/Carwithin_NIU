@@ -103,7 +103,7 @@ In development builds, the P2P scan lists the current connection first. AP-capab
 
 Development builds also include experimental Voge 250RR support based on [#143](https://github.com/xmz28/CarWithin/pull/143), a separate 1024×600 Tailing 7-inch profile, and local .cwprofile packages under Current output. Auto-start, dashboard input and volume key mappings are opt-in.
 
-Find **自动启动** under Settings → CarLife, below the display row. NIU Wi-Fi and Bluetooth share this setting. With a configured vehicle and CarLife host, a cold launch attempts local CarLife once. Foreground resume, manual stop and failure do not retrigger it. Standalone sources require manual start. Other supported vehicles still start on a verified dashboard response.
+Find **自动启动** under Settings → CarLife, below the display row. NIU Wi-Fi and Bluetooth share this setting. On a cold launch the app tries the last selected source once. Wi-Fi supports CarLife, navigation, the ride dashboard and screen sharing. Bluetooth supports CarLife and navigation. Only CarLife needs a local host. Navigation and the dashboard need location permission. Screen sharing requires system approval each time. Foreground resume, manual stop and failure do not retrigger it. Other supported vehicles still start on a verified dashboard response.
 
 Select the matching dashboard profile first. For dashboard hotspots, join your dashboard in Android Wi-Fi settings, then use the current Wi-Fi hotspot option in CarWithin when available. For Wi-Fi Direct, open the dashboard's projection mode, scan, and verify its name and MAC address before connecting. Compatibility depends on the dashboard firmware and connection mode.
 
