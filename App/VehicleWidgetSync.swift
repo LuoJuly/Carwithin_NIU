@@ -93,13 +93,16 @@ enum VehicleWidgetSync {
     nonisolated private static func trim(_ image: CGImage) -> CGImage? {
         let w = image.width, h = image.height
         guard w > 0, h > 0, w <= 800, h <= 800,
-              let mask = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
-                                   space: nil, bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue),
+              let mask = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                   space: CGColorSpaceCreateDeviceRGB(),
+                                   bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue),
               let pixels = mask.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
+        defer { withExtendedLifetime(mask) {} }
+        mask.setBlendMode(.copy)
         mask.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
         var left = w, right = -1, top = h, bottom = -1
         for y in 0..<h {
-            for x in 0..<w where pixels[y * w + x] > 12 {
+            for x in 0..<w where pixels[(y * w + x) * 4 + 3] > 12 {
                 left = min(left, x)
                 right = max(right, x)
                 top = min(top, y)
