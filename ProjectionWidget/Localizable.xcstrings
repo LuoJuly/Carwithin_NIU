@@ -1,6 +1,15 @@
 {
   "sourceLanguage": "en",
   "strings": {
+  "CarPlay dial": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "CarPlay 仪表盘" } } } },
+  "Display only. CarPlay starts with the settings in the app.": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "仅更改小组件显示，启动时仍使用 App 内的投屏设置。" } } } },
+  "Vehicle": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "显示车型" } } } },
+  "Connection": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "显示连接模式" } } } },
+  "Automatic": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "自动" } } } },
+  "Hidden": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "不显示" } } } },
+  "Instrument Wi-Fi": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "仪表 Wi-Fi" } } } },
+  "Compatible Wi-Fi": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "兼容 Wi-Fi" } } } },
+  "External Wi-Fi": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "外部 Wi-Fi" } } } },
   "Return to CarPlay": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "返回 CarPlay" } } } },
   "Casting": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "投屏中" } } } },
   "Updated": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "更新于" } } } },

@@ -15,30 +15,6 @@ struct OpenCarWithinIntent: AppIntent {
 }
 
 @available(iOS 16.0, *)
-struct StartLocalCarPlayIntent: AppIntent {
-    static let title: LocalizedStringResource = "启动本机 CarPlay"
-    static let openAppWhenRun = true
-
-    @MainActor
-    func perform() async throws -> some IntentResult {
-        SceneDelegate.routeProjection(.start)
-        return .result()
-    }
-}
-
-@available(iOS 16.0, *)
-struct StopCarPlayIntent: AppIntent {
-    static let title: LocalizedStringResource = "停止 CarPlay"
-    static let openAppWhenRun = true
-
-    @MainActor
-    func perform() async throws -> some IntentResult {
-        SceneDelegate.routeProjection(.stop)
-        return .result()
-    }
-}
-
-@available(iOS 16.0, *)
 struct CarWithinShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(intent: StartLocalCarPlayIntent(), phrases: [
@@ -62,14 +38,14 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
             WidgetCenter.shared.reloadTimelines(ofKind: ProjectionPreviewStore.kind)
         }
         // Install before scene creation. SceneDelegate queues cold-launch requests.
-        if #available(iOS 18.0, *) {
-            CarPlayControlIntent.handle = { action in
-                LocalDiagnosticLog.append("\(Date()) [控制中心] 主 App 收到 \(action.rawValue)")
-                switch action {
-                case .start: SceneDelegate.routeProjection(.start)
-                case .stop: SceneDelegate.routeProjection(.stop)
-                }
+        CarPlayControlAction.handle = { action in
+            LocalDiagnosticLog.append("\(Date()) [控制中心/快捷指令] 主 App 收到 \(action.rawValue)")
+            switch action {
+            case .start: SceneDelegate.routeProjection(.start)
+            case .stop: SceneDelegate.routeProjection(.stop)
             }
+        }
+        if #available(iOS 18.0, *) {
             ControlCenter.shared.reloadAllControls()
         }
         #endif
@@ -136,9 +112,10 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
                 do {
                     let controls = try await ControlCenter.shared.currentControls()
                     let kinds = Set(controls.map(\.kind))
-                    let start = kinds.contains("CarWithin.StartLocalCarPlay")
-                    let stop = kinds.contains("CarWithin.StopCarPlay")
-                    LocalDiagnosticLog.append("\(Date()) [控制中心] 已添加启动=\(start)，停止=\(stop)")
+                    let start = kinds.contains(CarPlayControlAction.startKind)
+                    let stop = kinds.contains(CarPlayControlAction.stopKind)
+                    let legacy = !kinds.isDisjoint(with: ["CarWithin.StartLocalCarPlay", "CarWithin.StopCarPlay"])
+                    LocalDiagnosticLog.append("\(Date()) [控制中心] 已添加启动=\(start)，停止=\(stop)，旧控件=\(legacy)")
                 } catch {
                     let failure = error as NSError
                     LocalDiagnosticLog.append("\(Date()) [控制中心] 查询失败 \(failure.domain) \(failure.code)")

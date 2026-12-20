@@ -21,9 +21,9 @@ struct CarWithinWidgets: WidgetBundle {
 @available(iOS 18.0, *)
 private struct StartCarPlayControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
-        StaticControlConfiguration(kind: "CarWithin.StartLocalCarPlay") {
-            ControlWidgetButton(action: StartCarPlayButtonIntent()) {
-                Label("Start CarPlay", systemImage: "play.fill")
+        StaticControlConfiguration(kind: CarPlayControlAction.startKind) {
+            ControlWidgetButton(action: StartLocalCarPlayIntent()) {
+                Label("Start CarPlay", systemImage: "play.circle.fill")
             }
         }
         .displayName("Start CarPlay")
@@ -34,9 +34,9 @@ private struct StartCarPlayControl: ControlWidget {
 @available(iOS 18.0, *)
 private struct StopCarPlayControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
-        StaticControlConfiguration(kind: "CarWithin.StopCarPlay") {
-            ControlWidgetButton(action: StopCarPlayButtonIntent()) {
-                Label("Stop CarPlay", systemImage: "stop.fill")
+        StaticControlConfiguration(kind: CarPlayControlAction.stopKind) {
+            ControlWidgetButton(action: StopCarPlayIntent()) {
+                Label("Stop CarPlay", systemImage: "stop.circle.fill")
             }
         }
         .displayName("Stop CarPlay")
@@ -44,8 +44,56 @@ private struct StopCarPlayControl: ControlWidget {
     }
 }
 
+// A widget instance owns these labels. They must never change the receiver's
+// selected vehicle or connection policy when the user taps the widget.
+enum DialVehicle: String, AppEnum {
+    case automatic, carPlay = "CarPlay", nxtUltra = "NXT Ultra", nxPro = "NX Pro"
+    case fxPro = "FX Pro", fxtUltra = "FXT Ultra", nxWind = "NX 风速 Pro"
+    case nxHyper = "NX Hyper", nxtHyper = "NXT Hyper", u3Pro = "U3 Pro", uMax = "U MAX"
+
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = "Vehicle"
+    static let caseDisplayRepresentations: [Self: DisplayRepresentation] = [
+        .automatic: "Automatic", .carPlay: "CarPlay", .nxtUltra: "NXT Ultra",
+        .nxPro: "NX Pro", .fxPro: "FX Pro", .fxtUltra: "FXT Ultra",
+        .nxWind: "NX 风速 Pro", .nxHyper: "NX Hyper", .nxtHyper: "NXT Hyper",
+        .u3Pro: "U3 Pro", .uMax: "U MAX"
+    ]
+}
+
+enum DialConnection: String, AppEnum {
+    case hidden, instrument, compatible, external
+
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = "Connection"
+    static let caseDisplayRepresentations: [Self: DisplayRepresentation] = [
+        .hidden: "Hidden", .instrument: "Instrument Wi-Fi",
+        .compatible: "Compatible Wi-Fi", .external: "External Wi-Fi"
+    ]
+
+    var title: LocalizedStringKey? {
+        switch self {
+        case .hidden: nil
+        case .instrument: "Instrument Wi-Fi"
+        case .compatible: "Compatible Wi-Fi"
+        case .external: "External Wi-Fi"
+        }
+    }
+}
+
+@available(iOS 17.0, *)
+struct CarPlayDialConfiguration: WidgetConfigurationIntent {
+    static let title: LocalizedStringResource = "CarPlay dial"
+    static let description = IntentDescription("Display only. CarPlay starts with the settings in the app.")
+
+    @Parameter(title: "Vehicle", default: .automatic)
+    var vehicle: DialVehicle
+    @Parameter(title: "Connection", default: .hidden)
+    var connection: DialConnection
+}
+
 private struct CarPlayEntry: TimelineEntry {
     var date: Date
+    var vehicle: DialVehicle = .automatic
+    var connection: DialConnection = .hidden
     var day: UIImage?
     var night: UIImage?
     var battery: ProjectionPreviewStore.Battery?
@@ -95,7 +143,7 @@ private struct WidgetImages {
 
 private struct CarPlayTimeline: TimelineProvider {
     func placeholder(in context: Context) -> CarPlayEntry {
-        CarPlayEntry(date: .now, day: WidgetImages(context: context).defaultVehicle())
+        CarPlayEntry(date: .now)
     }
 
     func getSnapshot(in context: Context, completion: @escaping (CarPlayEntry) -> Void) {
@@ -106,13 +154,18 @@ private struct CarPlayTimeline: TimelineProvider {
         completion(Timeline(entries: entries(for: context), policy: .never))
     }
 
-    private func entries(for context: Context) -> [CarPlayEntry] {
+    func entries(for context: Context, vehicle: DialVehicle = .automatic,
+                 connection: DialConnection = .hidden) -> [CarPlayEntry] {
         let now = Date()
+        var entry = CarPlayEntry(date: now, vehicle: vehicle, connection: connection)
+        // Re-signed builds may have no shared container. A dial is fully local.
+        guard ProjectionPreviewStore.available else { return [entry] }
         let images = WidgetImages(context: context)
-        let art = ProjectionPreviewStore.artwork()
-        var entry = CarPlayEntry(date: now)
-        entry.night = art?.night.flatMap(images.decode)
-        entry.day = art.flatMap { images.decode($0.day) } ?? entry.night ?? images.defaultVehicle()
+        if vehicle == .automatic && connection == .hidden {
+            let art = ProjectionPreviewStore.artwork()
+            entry.night = art?.night.flatMap(images.decode)
+            entry.day = art.flatMap { images.decode($0.day) } ?? entry.night ?? images.defaultVehicle()
+        }
         let status = ProjectionPreviewStore.read(now: now)
         let preview = status?.jpeg.flatMap(images.decode)
         let battery = context.family == .systemSmall ? nil : ProjectionPreviewStore.battery(now: now)
@@ -132,16 +185,45 @@ private struct CarPlayTimeline: TimelineProvider {
     }
 }
 
+@available(iOS 17.0, *)
+private struct EditableCarPlayTimeline: AppIntentTimelineProvider {
+    private let provider = CarPlayTimeline()
+
+    func placeholder(in context: Context) -> CarPlayEntry {
+        provider.placeholder(in: context)
+    }
+
+    func snapshot(for configuration: CarPlayDialConfiguration, in context: Context) async -> CarPlayEntry {
+        provider.entries(for: context, vehicle: configuration.vehicle, connection: configuration.connection)[0]
+    }
+
+    func timeline(for configuration: CarPlayDialConfiguration, in context: Context) async -> Timeline<CarPlayEntry> {
+        let entries = provider.entries(for: context, vehicle: configuration.vehicle, connection: configuration.connection)
+        return Timeline(entries: entries, policy: .never)
+    }
+}
+
 private struct CarPlayLauncherWidget: Widget {
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: ProjectionPreviewStore.kind, provider: CarPlayTimeline()) { entry in
-            CarPlayLauncherView(entry: entry)
-                .widgetURL(ProjectionPreviewStore.launchURL)
+        makeWidgetConfiguration()
+            .configurationDisplayName("Local CarPlay")
+            .description("Start CarPlay or return to your current session.")
+            .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
+            .contentMarginsDisabled()
+    }
+
+    private func makeWidgetConfiguration() -> some WidgetConfiguration {
+        if #available(iOS 17.0, *) {
+            return AppIntentConfiguration(kind: ProjectionPreviewStore.kind,
+                                          intent: CarPlayDialConfiguration.self,
+                                          provider: EditableCarPlayTimeline()) { entry in
+                CarPlayLauncherView(entry: entry).widgetURL(ProjectionPreviewStore.launchURL)
+            }
+        } else {
+            return StaticConfiguration(kind: ProjectionPreviewStore.kind, provider: CarPlayTimeline()) { entry in
+                CarPlayLauncherView(entry: entry).widgetURL(ProjectionPreviewStore.launchURL)
+            }
         }
-        .configurationDisplayName("Local CarPlay")
-        .description("Start CarPlay or return to your current session.")
-        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
-        .contentMarginsDisabled()
     }
 }
 
@@ -206,7 +288,15 @@ private struct CarPlayLauncherView: View {
 
     private func header(size: CGFloat) -> some View {
         HStack(spacing: size * 0.34) {
-            Image(systemName: "speedometer").foregroundStyle(red).accessibilityHidden(true)
+            ZStack {
+                Circle().trim(from: 0.5, to: 1).stroke(red, lineWidth: size * 0.14)
+                Capsule().fill(.primary).frame(width: size * 0.15, height: size * 0.61)
+                    .offset(y: -size * 0.23).rotationEffect(.degrees(42))
+            }
+            .frame(width: size * 1.46, height: size * 1.46)
+            .offset(y: size * 0.34)
+            .frame(height: size)
+            .accessibilityHidden(true)
             Text(verbatim: "CarWithin")
             Spacer(minLength: 2)
             Image(systemName: "arrow.up.right").font(.system(size: size * 0.82, weight: .semibold))
@@ -228,12 +318,11 @@ private struct CarPlayLauncherView: View {
                 }
                 Image(uiImage: vehicle).renderingMode(.original).resizable().scaledToFit()
             } else {
-                Image(systemName: "scooter").resizable().scaledToFit()
-                    .padding(12).foregroundStyle(.primary)
+                CarPlayDial(vehicle: entry.vehicle, connection: entry.connection)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .accessibilityHidden(true)
+        .accessibilityHidden(entry.preview != nil || entry.day != nil)
     }
 
     private var statusTitle: LocalizedStringKey {
@@ -295,6 +384,58 @@ private struct CarPlayLauncherView: View {
         .padding(.horizontal, height * 0.3)
         .frame(maxWidth: .infinity).frame(height: height)
         .background(red, in: Capsule())
+    }
+}
+
+private struct CarPlayDial: View {
+    let vehicle: DialVehicle
+    let connection: DialConnection
+
+    var body: some View {
+        GeometryReader { proxy in
+            let w = proxy.size.width
+            let h = proxy.size.height
+            let radius = min(w * 0.435, h * 0.72)
+            let center = CGPoint(x: w / 2, y: h * 0.48 + radius * 0.50)
+            ZStack {
+                Path { arc in
+                    arc.addArc(center: center, radius: radius, startAngle: .degrees(180),
+                               endAngle: .degrees(360), clockwise: false)
+                }
+                .stroke(arcColor, style: StrokeStyle(lineWidth: radius * 0.033, lineCap: .round))
+                Path { ticks in
+                    for index in 1...5 {
+                        let angle = CGFloat(index) * .pi / 6
+                        let dx = cos(angle) * radius, dy = sin(angle) * radius
+                        ticks.move(to: CGPoint(x: center.x + dx * 0.91, y: center.y - dy * 0.91))
+                        ticks.addLine(to: CGPoint(x: center.x + dx * 0.82, y: center.y - dy * 0.82))
+                    }
+                }
+                .stroke(Color.primary.opacity(0.72), style: StrokeStyle(lineWidth: radius * 0.018, lineCap: .round))
+                VStack(spacing: radius * 0.015) {
+                    Text(verbatim: vehicle == .automatic ? "CarPlay" : vehicle.rawValue)
+                        .font(.system(size: radius * 0.29, weight: .heavy))
+                    if let title = connection.title {
+                        Text(title).font(.system(size: radius * 0.17, weight: .semibold))
+                    }
+                }
+                .lineLimit(1).minimumScaleFactor(0.65)
+                .frame(width: radius * 1.48)
+                .position(x: center.x, y: center.y - radius * 0.23)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private var arcColor: LinearGradient {
+        let red = Color(red: 0.96, green: 0.055, blue: 0.13)
+        return LinearGradient(stops: [
+            .init(color: red.opacity(0.18), location: 0.06),
+            .init(color: red, location: 0.12),
+            .init(color: red, location: 0.5),
+            .init(color: .primary.opacity(0.44), location: 0.74),
+            .init(color: .primary.opacity(0.12), location: 0.94)
+        ], startPoint: .leading, endPoint: .trailing)
     }
 }
 

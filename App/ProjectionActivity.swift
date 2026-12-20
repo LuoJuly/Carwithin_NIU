@@ -3,36 +3,52 @@ import ActivityKit
 import AppIntents
 import Foundation
 
-// Control Center can invoke the button in the widget extension. Give each
-// button a fixed, parameterless action; let the system open the app to route it.
-@available(iOS 18.0, *)
-struct StartCarPlayButtonIntent: AppIntent {
-    static let title: LocalizedStringResource = "启动 CarPlay"
-    static var isDiscoverable: Bool { false }
+// Share the same foreground actions between Control Center and Shortcuts.
+// Neither the widget process nor a shared container owns the receiver.
+@available(iOS 16.0, *)
+struct StartLocalCarPlayIntent: AppIntent {
+    static let title: LocalizedStringResource = "启动本机 CarPlay"
+    static let openAppWhenRun = true
+    @available(iOS 26.0, *)
+    static var supportedModes: IntentModes { .foreground(.immediate) }
     static var authenticationPolicy: IntentAuthenticationPolicy { .requiresAuthentication }
 
-    func perform() async throws -> some IntentResult & OpensIntent {
-        NSLog("[CarWithin] Control Center start requested")
-        return .result(opensIntent: CarPlayControlIntent(.start))
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        try CarPlayControlAction.start.route()
+        return .result()
     }
 }
 
-@available(iOS 18.0, *)
-struct StopCarPlayButtonIntent: AppIntent {
+@available(iOS 16.0, *)
+struct StopCarPlayIntent: AppIntent {
     static let title: LocalizedStringResource = "停止 CarPlay"
-    static var isDiscoverable: Bool { false }
+    static let openAppWhenRun = true
+    @available(iOS 26.0, *)
+    static var supportedModes: IntentModes { .foreground(.immediate) }
     static var authenticationPolicy: IntentAuthenticationPolicy { .requiresAuthentication }
 
-    func perform() async throws -> some IntentResult & OpensIntent {
-        NSLog("[CarWithin] Control Center stop requested")
-        return .result(opensIntent: CarPlayControlIntent(.stop))
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        try CarPlayControlAction.stop.route()
+        return .result()
     }
 }
 
-// Only the foreground app installs the receiver route. No App Group required.
-@available(iOS 18.0, *)
+@available(iOS 16.0, *)
 enum CarPlayControlAction: String, AppEnum {
     case start, stop
+    static let startKind = "com.luojuly.CarWithin.controls.startCarPlay"
+    static let stopKind = "com.luojuly.CarWithin.controls.stopCarPlay"
+    @MainActor static var handle: ((CarPlayControlAction) -> Void)?
+
+    @MainActor func route() throws {
+        guard let handle = Self.handle else {
+            NSLog("[CarWithin] CarPlay foreground route unavailable")
+            throw CocoaError(.executableNotLoadable)
+        }
+        handle(self)
+    }
 
     static let typeDisplayRepresentation: TypeDisplayRepresentation = "CarPlay"
     static let caseDisplayRepresentations: [Self: DisplayRepresentation] = [
@@ -41,24 +57,20 @@ enum CarPlayControlAction: String, AppEnum {
     ]
 }
 
+// Keep previously saved parameterized Shortcuts working.
 @available(iOS 18.0, *)
 struct CarPlayControlIntent: OpenIntent {
     static let title: LocalizedStringResource = "控制本机 CarPlay"
     static let openAppWhenRun = true
     static var authenticationPolicy: IntentAuthenticationPolicy { .requiresAuthentication }
     @Parameter(title: "操作") var target: CarPlayControlAction
-    @MainActor static var handle: ((CarPlayControlAction) -> Void)?
 
     init() {}
     init(_ action: CarPlayControlAction) { target = action }
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        guard let handle = Self.handle else {
-            NSLog("[CarWithin] Control Center foreground route unavailable")
-            throw CocoaError(.executableNotLoadable)
-        }
-        handle(target)
+        try target.route()
         return .result()
     }
 }
