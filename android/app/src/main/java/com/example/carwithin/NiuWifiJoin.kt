@@ -2695,7 +2695,7 @@ internal fun NiuNetworkSetupDialog(
                     if (!stillBound()) return false
                     var ready = false
                     val link = NiuSetupBleLink(appContext, service.niuBleLog, ::stillBound,
-                        niuPhoneHotspotCompatibility(model, mode)) { phase, _ ->
+                        niuPhoneHotspotCompatibility(model, mode), onWheel = service::onNiuWheel) { phase, _ ->
                         blePhase = phase
                         bleMessage = "重连 $recoveryCount/4 · " + phase.text
                     }
@@ -3530,6 +3530,7 @@ internal fun NiuNetworkSetupDialog(
             diagnostics = service.niuBleLog,
             phoneHotspotSetup = niuPhoneHotspotCompatibility(model, mode),
             dashboardSetup = dashboard && service.niuSettings(model).dashboardCompatibility,
+            onWheel = service::onNiuWheel,
             stillValid = {
                 pageActive && service.state.value.model == model &&
                     service.niuSettings(model).connectionMode == mode

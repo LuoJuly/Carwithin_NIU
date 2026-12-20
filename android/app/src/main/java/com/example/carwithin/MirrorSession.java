@@ -83,7 +83,6 @@ public final class MirrorSession {
         NiuConnection.Session active = niu;
         return active == null ? null : active.connectedPhoneHost();
     }
-    private volatile NiuWheelZoomState niuWheelZoom;
 
     public MirrorSession(android.content.Context context,P2pController.Route route,File capture,boolean repeatKey,StreamProfile profile,FrameSource source,Listener listener) {
         this(context, route, capture, repeatKey, profile, source, listener, null, null, false);
@@ -114,10 +113,6 @@ public final class MirrorSession {
         if (connection != null) connection.current().resendParameterSetsOnNextIdr();
     }
 
-    /** Optional local wheel zoom for the outgoing NIU mirror only. */
-    void setNiuWheelZoom(NiuWheelZoomState zoom) {
-        niuWheelZoom = zoom;
-    }
     private VehicleProfile external;
     private volatile DeclaredOutput declared;
     void externalProfile(VehicleProfile value) { if (value != null && value.getRules() != null) external = value; }
@@ -535,21 +530,7 @@ public final class MirrorSession {
                     boolean staticKeepAlive=!sourceFresh && !staticEffectActive;
                     if(!niuFrame && now>=nextSync) {Bundle b=new Bundle();b.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME,0);codec.setParameters(b);nextSync=now+500;}
                     long drawStartedNs=SystemClock.elapsedRealtimeNanos();
-                    NiuWheelZoomState wheelZoom=niuFrame?niuWheelZoom:null;
-                    float wheelScale=wheelZoom!=null&&wheelZoom.getEnabled()?wheelZoom.getScale():1f;
-                    boolean wheelZoomActive=wheelScale>1.0001f;
-                    int input;
-                    if (wheelZoomActive) {
-                        canvas.save();
-                        try {
-                            canvas.scale(wheelScale,wheelScale,width/2f,height/2f);
-                            input=source.draw(canvas,paint,submitted)?(gpu!=null?0:codec.dequeueInputBuffer(0)):-1;
-                        } finally {
-                            canvas.restore();
-                        }
-                    } else {
-                        input=source.draw(canvas,paint,submitted)?(gpu!=null?0:codec.dequeueInputBuffer(0)):-1;
-                    }
+                    int input=source.draw(canvas,paint,submitted)?(gpu!=null?0:codec.dequeueInputBuffer(0)):-1;
                     if(input>=0) {
                         if(submitted==0 && niuFrame) staticRefresh.noteFirstPicture(now);
                         if(motionDetector!=null && !animationRedraw && source.freshFrame()) {

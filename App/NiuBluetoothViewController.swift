@@ -3237,7 +3237,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         wheelStatusLabel.font = .preferredFont(forTextStyle: .footnote)
         wheelStatusLabel.textColor = .secondaryLabel
         wheelStatusLabel.numberOfLines = 0
-        wheelStatusLabel.text = CWL("魔术轮：默认关闭，仅旋转生效；在「车把按键（实验）」页开关，并沿用同一组上下键动作。")
+        wheelStatusLabel.text = CWL("魔术轮默认开启。可在「旋钮与车把按键」中关闭或反转方向。")
         for (button, title) in [(wheelPreviousButton, CWL("本地测试：上一项（缩小）")),
                                 (wheelNextButton, CWL("本地测试：下一项（放大）"))] {
             button.setTitle(title, for: .normal)
@@ -3254,7 +3254,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         wheelNextButton.addAction(UIAction { [weak self] _ in
             self?.runLocalWheelTest(.next)
         }, for: .touchUpInside)
-        let note = makePlaceholder(CWL("旋转只发送 CarPlay 旋钮“上一项 / 下一项”，不保证第三方地图会缩放；双击仍只属于音量键。两个按钮是本机测试，不写入车辆。"))
+        let note = makePlaceholder(CWL("旋转和双击动作可在「车把按键」中分别设置。两个按钮是本机测试，不写入车辆。"))
         return makeSection(title: CWL("魔术轮（实验）"),
                            views: [wheelStatusLabel, wheelPreviousButton, wheelNextButton, note])
     }
@@ -5889,6 +5889,10 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         updateWheelStatus()
     }
 
+    private var dashboardWheelSessionCurrent: Bool {
+        networkProvisioningProtocolVersion == 21 && networkProvisioningSessionCurrent
+    }
+
     private func refreshAuthorizedSessionBinding() {
         let registry = NiuAuthorizedVehicleAdapterRegistry.shared
         let registrySource = registry.projectionInfoSource
@@ -5897,7 +5901,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             && registrySource === liveOwnedProjectionSource
         guard !isDisposed, notificationPhase == .listening,
               let provider = navigationProvider, isNavigationProviderLive(provider) else {
-            authorizedIntegration.setBusinessSessionBound(false)
+            authorizedIntegration.setBusinessSessionBound(dashboardWheelSessionCurrent)
             // A Wi-Fi-only live session owns its projection source; repeated
             // notification/refresh calls must not clear it.
             if liveProjectionOwned { return }
@@ -5955,8 +5959,8 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         let router = authorizedIntegration.wheelRouter
         let wheel = router.settings
         var text = wheel.enabled
-            ? CWL("魔术轮：已开启（{1}）· 在「车把按键（实验）」中修改", [wheel.invert ? CWL("方向反转") : CWL("方向正常")])
-            : CWL("魔术轮：已关闭（在「车把按键（实验）」中开启，默认关闭）")
+            ? CWL("魔术轮：已开启（{1}）· 在「旋钮与车把按键」中修改", [wheel.invert ? CWL("方向反转") : CWL("方向正常")])
+            : CWL("魔术轮：已关闭（在「旋钮与车把按键」中开启）")
         text += "\n" + CWL("业务会话：{1}", [router.isBusinessSessionBound ? CWL("已绑定（仅已授权适配器）") : CWL("未绑定：旋转会被忽略")])
         text += "\n" + CWL("计数：放大 {1} · 缩小 {2} · 忽略 {3} · 未绑定拒绝 {4} · 本地测试 {5}",
                            [String(router.counters.zoomInCommands), String(router.counters.zoomOutCommands),
@@ -5978,15 +5982,21 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         wheelStatusLabel.text = text
     }
 
-    /// Typed in-process injection: an authorized provider passes an already
-    /// decoded `db_app_cmd`. Raw notification bytes never reach this method.
+    /// The Wi-Fi provisioning session has no image navigation provider.
+    /// Validate its own live grant without relaxing the separate provider gate.
     func deliverDecodedWheelCommand(_ command: NiuWheelDecodedCommand) {
         precondition(Thread.isMainThread)
-        guard !isDisposed, notificationPhase == .listening,
-              let provider = navigationProvider, isNavigationProviderLive(provider) else {
+        let bound: Bool
+        if command.source == .dashboardV21 {
+            bound = dashboardWheelSessionCurrent
+        } else {
+            bound = navigationProvider.map { isNavigationProviderLive($0) } ?? false
+        }
+        guard !isDisposed, notificationPhase == .listening, bound else {
             wheelStatusLabel.text = CWL("魔术轮：未绑定业务会话，已忽略本次旋转。")
             return
         }
+        authorizedIntegration.wheelRouter.update(settings: NiuWheelSettings.load())
         authorizedIntegration.setBusinessSessionBound(true)
         let handling = authorizedIntegration.handleDecodedWheelCommand(source: command.source,
                                                                         appCommand: command.appCommand)
@@ -9606,6 +9616,12 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         appendDiagnosticLog(.notifications(count: 1,
                                            bytes: max(0, characteristic.value?.count ?? 0)))
         updateNotificationUI()
+        // A wheel event is independent of any in-flight AP query or image receipt.
+        if match.protocolVersion == 21, let value = characteristic.value,
+           let command = NiuWheelDecoder.dashboardNotification(value) {
+            deliverDecodedWheelCommand(command)
+            return
+        }
         var demuxedValue: Data?
         if let owner = liveHotspot?.link as? NiuPhoneHotspot20,
            owner.phoneHotspotObservingReadOnly,

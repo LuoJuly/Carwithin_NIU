@@ -1930,6 +1930,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var latestProjectionReading: ANTBMSReading?
     private var projectionPhase: String?
     private let handlebarBluetooth = HandlebarBluetoothControl()
+    private var wheelMediaTarget: (command: MPRemoteCommand, token: Any, enabled: Bool, id: UUID)?
+    private var wheelMediaGate = NiuWheelMediaGate()
     private let projectionActivityEnabledKey = "projectionActivityEnabled"
     private let projectionActivityDefaultEnabled = false
     private let projectionBatteryOutputKey = "projectionActivityBMSOutput"
@@ -2638,6 +2640,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 if !self.displayedVideo {
                     self.inlineVideoContainer.isHidden = false
                     self.displayedVideo = true
+                    self.refreshWheelMediaCommand()
                     self.updateCarPlayHomeStatus()
                     self.clearStartupHint()
                     self.networkStartupTask?.cancel()
@@ -2867,6 +2870,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
     }
     deinit {
+        if let target = wheelMediaTarget {
+            target.command.removeTarget(target.token)
+            target.command.isEnabled = target.enabled
+        }
         independentCoordinator.stop(reason: nil)
         fullscreenFadeTimer?.invalidate()
         ae6MemoryTimer?.invalidate()
@@ -8923,6 +8930,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             endProjectionActivity()
         }
         handlebarBluetooth.stop()
+        stopWheelMediaCommand()
         if !keepVehicleNavigation { stopVehicleProjection() }
         instrumentAutoStartGeneration = UUID()
         instrumentAutoStartSuppressed = allowInstrumentAutoRestart ? nil : instrumentAutoStartEndpoint()?.key
@@ -11031,7 +11039,7 @@ extension ReceiverViewController {
                     }) { [unowned self] in self.soundPage() },
                     .control(CWL("驾驶位"), icon: ("steeringwheel", .systemTeal), driveControl),
                     .page(CWL("车辆名称与按钮"), icon: ("car.fill", .systemTeal)) { [unowned self] in self.vehiclePage() },
-                    .page(CWL("车把按键（实验）"), icon: ("gamecontroller", .systemBlue)) { [unowned self] in self.handlebarPage() }
+                    .page(CWL("车把按键"), icon: ("gamecontroller", .systemBlue)) { [unowned self] in self.handlebarPage() }
                 ]),
                 SettingsSection("电池", [
                     .page("电池与 BMS", icon: ("battery.100", .systemGreen)) { [unowned self] in self.antBMS.settingsPage() }
@@ -13046,14 +13054,19 @@ extension ReceiverViewController {
         let defaults = UserDefaults.standard
         if let raw = defaults.object(forKey: handlebarPreference("mapping")) as? Int,
            let mapping = HandlebarBluetoothControl.Mapping(rawValue: raw) { return mapping }
-        return hasLegacySingleTapMapping ? .custom : .navigation
+        if defaults.object(forKey: handlebarPreference("mapping")) == nil,
+           let legacy = defaults.object(forKey: handlebarPreference("singleTapActions")) as? Bool {
+            return legacy ? .custom : .navigation
+        }
+        return .custom
     }
 
-    private func customHandlebarActions() -> HandlebarBluetoothControl.Actions {
+    private func customHandlebarActions(rotary: Bool = false) -> HandlebarBluetoothControl.Actions {
         let defaults = UserDefaults.standard
         var actions: HandlebarBluetoothControl.Actions = hasLegacySingleTapMapping ? .confirmBack : .navigation
         for gesture in HandlebarBluetoothControl.Gesture.allCases {
-            if let raw = defaults.string(forKey: handlebarPreference("action." + gesture.rawValue)) {
+            let wheelValue = rotary ? defaults.string(forKey: handlebarPreference("wheelAction." + gesture.rawValue)) : nil
+            if let raw = wheelValue ?? defaults.string(forKey: handlebarPreference("action." + gesture.rawValue)) {
                 actions.values[gesture] = CarPlayControl(rawValue: raw)
             }
         }
@@ -13068,7 +13081,50 @@ extension ReceiverViewController {
         }
     }
 
+    private var wheelDoubleAction: CarPlayControl? {
+        guard outputMode == .niu, NiuWheelSettings.load().enabled,
+              let raw = UserDefaults.standard.string(forKey: handlebarPreference("wheelDoubleAction")) else { return nil }
+        return CarPlayControl(rawValue: raw)
+    }
+
+    private func stopWheelMediaCommand() {
+        guard let target = wheelMediaTarget else { return }
+        wheelMediaTarget = nil
+        target.command.removeTarget(target.token)
+        target.command.isEnabled = target.enabled
+        wheelMediaGate = NiuWheelMediaGate()
+    }
+
+    // One media command represents a complete gesture. Never infer it from rotation timing.
+    // Do not start audio or claim Now Playing from another player to capture buttons.
+    private func refreshWheelMediaCommand() {
+        stopWheelMediaCommand()
+        guard running, displayedVideo, !waitingForNetwork, modeControl.selectedSegmentIndex == 1,
+              !independentCoordinator.isCastingIndependent, wheelDoubleAction != nil,
+              let startup = localStartupID else { return }
+        let previous = UserDefaults.standard.bool(forKey: handlebarPreference("wheelDoublePrevious"))
+        let center = MPRemoteCommandCenter.shared()
+        let command = previous ? center.previousTrackCommand : center.nextTrackCommand
+        let id = UUID()
+        let enabled = command.isEnabled
+        let token = command.addTarget { [weak self] event in
+            let time = event.timestamp
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.wheelMediaTarget?.id == id, self.localStartupID == startup,
+                      self.running, self.displayedVideo, !self.waitingForNetwork,
+                      self.modeControl.selectedSegmentIndex == 1, !self.independentCoordinator.isCastingIndependent,
+                      let action = self.wheelDoubleAction, self.wheelMediaGate.accept(time) else { return }
+                self.log("魔术轮双击（媒体键）→ " + action.title)
+                self.receiver.press(action)
+            }
+            return .success
+        }
+        wheelMediaTarget = (command, token, enabled, id)
+        command.isEnabled = true
+    }
+
     private func refreshHandlebarBluetooth() {
+        refreshWheelMediaCommand()
         guard running, modeControl.selectedSegmentIndex == 1, outputMode != .zeehoAE6 else {
             handlebarBluetooth.stop(); return
         }
@@ -13080,12 +13136,16 @@ extension ReceiverViewController {
     }
 
     private func handlebarPage() -> SettingsPageController {
-        page(CWL("车把按键（实验）")) { [unowned self] in
+        page(CWL("车把按键")) { [unowned self] in
             if outputMode == .zeehoAE6 {
                 return [SettingsSection(footer: CWL("当前档位使用极核仪表按键。上下键移动焦点，确认键选择，长按确认唤出 Siri。"), [])]
             }
-            let volume = savedSwitch(handlebarPreference("volume")) { [weak self] _ in self?.refreshHandlebarBluetooth() }
-            let wheel = savedSwitch(NiuWheelSettings.enabledKey(output: outputMode.rawValue)) { [weak self] _ in
+            let volume = savedSwitch(handlebarPreference("volume")) { [weak self] _ in
+                self?.refreshHandlebarBluetooth()
+                self?.reloadVisibleSettings()
+            }
+            let wheel = savedSwitch(NiuWheelSettings.enabledKey(output: outputMode.rawValue), defaultValue: NiuWheelSettings().enabled) { [weak self] _ in
+                self?.refreshWheelMediaCommand()
                 self?.reloadVisibleSettings()
             }
             let wheelInvert = savedSwitch(NiuWheelSettings.invertKey(output: outputMode.rawValue)) { [weak self] _ in
@@ -13118,53 +13178,105 @@ extension ReceiverViewController {
             slider.showsRouteButton = false
             slider.heightAnchor.constraint(greaterThanOrEqualToConstant: 36).isActive = true
             var wheelRows: [SettingsRow] = []
+            var wheelDoubleRows: [SettingsRow] = []
+            let wheelEnabled = outputMode == .niu && wheel.isOn
             if outputMode == .niu {
+                let available: [CarPlayControl?] = [nil] + CarPlayControl.allCases.map(Optional.some)
+                let actionKey = handlebarPreference("wheelDoubleAction")
+                let signalKey = handlebarPreference("wheelDoublePrevious")
+                let saved = UserDefaults.standard.string(forKey: actionKey).flatMap { CarPlayControl(rawValue: $0) }
+                let action = ChoiceMenu(items: available.map { $0?.title ?? CWL("不映射") }, wrapsTitle: true)
+                action.selectedSegmentIndex = available.firstIndex(of: saved) ?? 0
+                action.isEnabled = wheel.isOn
+                action.addAction(UIAction { [weak self, weak action] _ in
+                    guard let action, available.indices.contains(action.selectedSegmentIndex) else { return }
+                    UserDefaults.standard.set(available[action.selectedSegmentIndex]?.rawValue ?? "", forKey: actionKey)
+                    self?.refreshWheelMediaCommand()
+                    self?.reloadVisibleSettings()
+                }, for: .valueChanged)
                 wheelRows = [
-                    .control(CWL("旋钮控制（小牛魔术轮）"), icon: ("dial.high", .systemPurple), wheel),
+                    .control(CWL("小牛魔术轮"), icon: ("dial.high", .systemPurple), wheel),
                     .control(CWL("旋钮方向反转"), icon: ("arrow.left.arrow.right", .systemPurple), wheelInvert)
                 ]
+                if wheelEnabled {
+                    wheelDoubleRows.append(.control(CWL("旋钮双击"), icon: ("hand.tap", .systemPurple), action))
+                }
+                if wheelEnabled && saved != nil {
+                    let signal = ChoiceMenu(items: [CWL("下一曲"), CWL("上一曲")], wrapsTitle: true)
+                    signal.selectedSegmentIndex = UserDefaults.standard.bool(forKey: signalKey) ? 1 : 0
+                    signal.isEnabled = wheel.isOn
+                    signal.addAction(UIAction { [weak self, weak signal] _ in
+                        guard let signal else { return }
+                        UserDefaults.standard.set(signal.selectedSegmentIndex == 1, forKey: signalKey)
+                        self?.refreshWheelMediaCommand()
+                    }, for: .valueChanged)
+                    wheelDoubleRows.append(.control(CWL("双击触发键"), icon: ("music.note", .systemPurple), signal))
+                }
+                if handlebarMapping != .custom { wheelRows += wheelDoubleRows }
             }
-            var sections = [SettingsSection(headUnitOutput.selectedTitle, footer: outputMode == .niu
-                ? CWL("设置按档位保存。旋钮控制独立于音量键：默认关闭，只处理旋转（放大/缩小），忽略按下/长按；双击仍只由音量键处理。两种开关都关闭时不会读取音频路由或监听音量。")
-                : CWL("设置按档位保存。经典模式单击上下移动，双击确认或返回。Siri＋主页模式下，单击音量＋唤出 Siri，单击音量－回主页。"), wheelRows + [
+            wheelRows += [
                 .control(CWL("音量键控制"), icon: ("speaker.wave.2", .systemBlue), volume),
                 .control(CWL("按键映射"), icon: ("checkmark.circle", .systemBlue), mapping),
                 .control(CWL("音量自动拨回"), icon: ("arrow.uturn.backward.circle", .systemBlue), restore)
-            ])]
-            if handlebarMapping == .custom {
+            ]
+            if wheelEnabled {
+                let mapZoom = savedSwitch(NiuWheelSettings.mapZoomKey(output: outputMode.rawValue),
+                                          defaultValue: NiuWheelSettings().mapZoomEnabled) { _ in }
+                wheelRows.append(.control(CWL("独立地图缩放控制"), icon: ("map", .systemPurple), mapZoom))
+            }
+            var sections = [SettingsSection(headUnitOutput.selectedTitle, footer: outputMode == .niu
+                ? (wheelEnabled
+                    ? CWL("关闭独立地图缩放控制后，仍可用屏幕按钮缩放地图。旋钮双击默认不映射，仅在 CarPlay 运行且系统将媒体键交给本应用时生效。耳机、锁屏等相同媒体键也会触发所选动作。")
+                    : CWL("开启小牛魔术轮后，可设置旋转、双击和独立地图缩放。"))
+                : CWL("设置按档位保存。经典模式单击上下移动，双击确认或返回。Siri＋主页模式下，单击音量＋唤出 Siri，单击音量－回主页。"), wheelRows)]
+            if handlebarMapping == .custom && (wheelEnabled || volume.isOn) {
                 let available: [CarPlayControl?] = [nil] + CarPlayControl.allCases.map(Optional.some)
-                let actions = customHandlebarActions()
-                let wheelEnabled = outputMode == .niu && UserDefaults.standard.bool(
-                    forKey: NiuWheelSettings.enabledKey(output: outputMode.rawValue))
-                let wheelInverted = UserDefaults.standard.bool(
-                    forKey: NiuWheelSettings.invertKey(output: outputMode.rawValue))
-                let rows = HandlebarBluetoothControl.Gesture.allCases.map { gesture in
+                let volumeActions = customHandlebarActions()
+                let rotaryActions = customHandlebarActions(rotary: true)
+                let niuOutput = outputMode == .niu
+                func actionRow(_ gesture: HandlebarBluetoothControl.Gesture, rotary: Bool) -> SettingsRow {
                     let menu = ChoiceMenu(items: available.map { $0?.title ?? CWL("不映射") }, wrapsTitle: true)
+                    let actions = rotary ? rotaryActions : volumeActions
                     menu.selectedSegmentIndex = available.firstIndex(of: actions.values[gesture]) ?? 0
-                    let key = handlebarPreference("action." + gesture.rawValue)
+                    let wheelKey = self.handlebarPreference("wheelAction." + gesture.rawValue)
+                    let key = rotary ? wheelKey : self.handlebarPreference("action." + gesture.rawValue)
+                    let previous = volumeActions.values[gesture]?.rawValue ?? ""
                     menu.addAction(UIAction { [weak self, weak menu] _ in
                         guard let menu, available.indices.contains(menu.selectedSegmentIndex) else { return }
-                        UserDefaults.standard.set(available[menu.selectedSegmentIndex]?.rawValue ?? "", forKey: key)
-                        self?.refreshHandlebarBluetooth()
+                        let defaults = UserDefaults.standard
+                        // Freeze the shared legacy action before the first volume-only change.
+                        if niuOutput && !rotary && (gesture == .up || gesture == .down),
+                           defaults.object(forKey: wheelKey) == nil {
+                            defaults.set(previous, forKey: wheelKey)
+                        }
+                        defaults.set(available[menu.selectedSegmentIndex]?.rawValue ?? "", forKey: key)
+                        if !rotary { self?.refreshHandlebarBluetooth() }
                     }, for: .valueChanged)
-                    let title: String
-                    switch gesture {
-                    case .up:
-                        title = wheelEnabled
-                            ? NiuWheelSettings.upActionTitle(inverted: wheelInverted)
-                            : gesture.title
-                    case .down:
-                        title = wheelEnabled
-                            ? NiuWheelSettings.downActionTitle(inverted: wheelInverted)
-                            : gesture.title
-                    default: title = gesture.title
+                    if rotary {
+                        let clockwise = (gesture == .up) != wheelInvert.isOn
+                        let symbol = clockwise ? "arrow.clockwise" : "arrow.counterclockwise"
+                        return .control(CWL(NiuWheelSettings.rotationTitle(clockwise: clockwise)),
+                                        icon: (symbol, .systemPurple), menu)
                     }
-                    return SettingsRow.control(title, menu)
+                    let symbol: String
+                    switch gesture {
+                    case .up: symbol = "speaker.wave.3"
+                    case .down: symbol = "speaker.wave.1"
+                    case .doubleUp: symbol = "plus.circle"
+                    case .doubleDown: symbol = "minus.circle"
+                    }
+                    return .control(gesture.title, icon: (symbol, .systemBlue), menu)
                 }
-                let footer = wheelEnabled
-                    ? CWL("上/下键同时服务音量键与旋钮，只有一组动作；双击设为不映射时，对应的单击立即执行。")
-                    : CWL("双击设为不映射时，对应的单击立即执行。")
-                sections.append(SettingsSection(CWL("自定义按键"), footer: footer, rows))
+                if wheelEnabled {
+                    let rotationRows = [actionRow(.up, rotary: true), actionRow(.down, rotary: true)]
+                    sections.append(SettingsSection(CWL("自定义旋钮"),
+                        footer: CWL("旋钮方向反转只交换旋转动作，不影响双击。"), rotationRows + wheelDoubleRows))
+                }
+                if volume.isOn {
+                    let volumeRows = HandlebarBluetoothControl.Gesture.allCases.map { actionRow($0, rotary: false) }
+                    sections.append(SettingsSection(CWL("自定义音量键"),
+                        footer: CWL("双击设为不映射时，对应的单击立即执行。"), volumeRows))
+                }
             }
             sections.append(SettingsSection(CWL("系统音量"), footer: CWL("启用自动拨回时沿用当前音量。若已到 0% 或 100%，向内调约两档，按键后回到该音量。需要手动调音量时，先关闭自动拨回。"), [.view(slider)]))
             return sections
@@ -13851,11 +13963,19 @@ extension ReceiverViewController {
         }
     }
 
-    /// 小牛魔术轮：与音量键共用同一组上下动作，按最新保存的映射即时读取。
+    /// 自定义模式下单独读取旋钮动作，旧配置沿用拆分前的动作。
     /// 旋转只发一个方向，不合成双击；没有映射时忽略。
     private func dispatchNiuWheel(_ direction: NiuWheelDirection) {
+        if independentCoordinator.isCastingIndependent {
+            guard outputMode == .niu, independentCoordinator.activeMode == .liveMap,
+                  NiuWheelSettings.load(output: outputMode.rawValue).mapZoomEnabled else { return }
+            let producer = independentCoordinator.producer
+            producer.setMapZoom(producer.mapZoomStep + (direction == .next ? 1 : -1))
+            log("小牛魔术轮 → 地图缩放档位 \(producer.mapZoomStep)")
+            return
+        }
         guard running, outputMode == .niu, !waitingForNetwork else { return }
-        let actions = handlebarActions
+        let actions = handlebarMapping == .custom ? customHandlebarActions(rotary: true) : handlebarActions
         let control: CarPlayControl?
         switch direction {
         case .next: control = actions.values[.up]
@@ -14319,8 +14439,11 @@ extension ReceiverViewController {
         }
         controller.windPhotoEnabled = outputMode == .niuBLE
         controller.applyRecommendation = { [weak self] in self?.applyNiuRecommendation($0) == true }
-        controller.onWheelDirection = { [weak self] direction in
-            self?.dispatchNiuWheel(direction)
+        controller.onWheelDirection = { [weak self, weak controller] direction in
+            guard let self, let controller else { return }
+            if let owner = self.dashboardRuntime?.owner ?? self.networkBluetooth,
+               owner !== controller { return }
+            self.dispatchNiuWheel(direction)
         }
         bindNiuBLEProjectionFrameProvider(controller)
         return controller
@@ -14741,7 +14864,7 @@ extension ReceiverViewController {
                     .action(CWL("查看本机可用地址"), icon: ("network.badge.shield.half.filled", .systemTeal)) { [unowned self] in
                         self.showNiuLocalInterfaces()
                     },
-                    .page(CWL("旋钮与车把按键（实验）"), icon: ("gamecontroller", .systemPurple), detail: { [unowned self] in
+                    .page(CWL("旋钮与车把按键"), icon: ("gamecontroller", .systemPurple), detail: { [unowned self] in
                         let wheel = NiuWheelSettings.load(output: self.outputMode.rawValue)
                         guard wheel.enabled else { return CWL("旋钮关") }
                         return wheel.invert ? CWL("旋钮开 · 反转") : CWL("旋钮开")

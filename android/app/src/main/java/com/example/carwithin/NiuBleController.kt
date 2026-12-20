@@ -836,7 +836,10 @@ internal class NiuBleController(
         )
     }
 
+    var onWheelNotification: ((NiuLiveConnectionContext, NiuWheelDirection) -> Unit)? = null
+
     fun release() = main.post {
+        onWheelNotification = null
         finishScanOnMain(null)
         closeGattOnMain()
         navigationSession = null
@@ -1414,7 +1417,7 @@ internal class NiuBleController(
                 characteristic: BluetoothGattCharacteristic,
             ) {
                 if (Build.VERSION.SDK_INT >= 33) return
-                val value = characteristic.value ?: return
+                val value = characteristic.value?.copyOf() ?: return
                 handleCharacteristicChangedOnMain(gatt, characteristic, value)
             }
 
@@ -1552,6 +1555,16 @@ internal class NiuBleController(
             if (!notifyTracker.notification(connectionToken, value.size)) return@post
             publishNotifyOnMain()
             diagnostics.received(value.size)
+            niuWheelNotification(value)?.let { direction ->
+                val owner = liveConnectionContext()
+                if (owner?.protocolVersion == 21) {
+                    val grant = mutableState.value.liveAuthorization
+                    if (grant != null && grant.generation == owner.generation && grant.projection) {
+                        onWheelNotification?.invoke(owner, direction)
+                    }
+                    return@post
+                }
+            }
             fxHotspotPending?.let { task ->
                 if (task.valid()) {
                     val session = task.session

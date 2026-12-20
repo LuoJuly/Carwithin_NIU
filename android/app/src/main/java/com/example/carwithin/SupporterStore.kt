@@ -21,6 +21,7 @@ internal data class SupporterDirectory(
 
 internal val niuSupporters = listOf(
     Supporter("niu-secorxn", "secorxn", SupportColor.BLUE),
+    Supporter("niu-z666", "z666", SupportColor.BLUE),
 )
 
 internal val niuContributors = listOf(

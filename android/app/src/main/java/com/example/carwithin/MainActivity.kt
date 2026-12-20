@@ -497,6 +497,21 @@ class MainActivity : ComponentActivity() {
     private var pendingCode = 0
 
     private val heldBarKeys = mutableSetOf<Int>()
+    private val wheelPress = NiuWheelMediaPress()
+
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        if (resumed && NiuWheelMediaKey.entries.any { it.code == event.keyCode } &&
+            (event.action == android.view.KeyEvent.ACTION_DOWN || event.action == android.view.KeyEvent.ACTION_UP)) {
+            val handled = wheelPress.handle(event.deviceId, event.keyCode,
+                event.action == android.view.KeyEvent.ACTION_DOWN, event.repeatCount) {
+                val device = event.device
+                device != null && !device.isVirtual && !event.isCanceled &&
+                    projection?.onNiuWheelMediaKey(device.name, event.keyCode) == true
+            }
+            if (handled) return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
 
     override fun onKeyUp(keyCode: Int, event: android.view.KeyEvent): Boolean =
         heldBarKeys.remove(keyCode) || super.onKeyUp(keyCode,event)
@@ -539,6 +554,7 @@ class MainActivity : ComponentActivity() {
     override fun onPause() {
         projection?.record("应用离开前台")
         heldBarKeys.clear()
+        wheelPress.reset()
         barHandler.removeCallbacksAndMessages(null)
         pendingBar = null
         resumed = false
@@ -3041,26 +3057,6 @@ class MainActivity : ComponentActivity() {
             }
         }
         if (state.model.usesNiu && niu != null) {
-            val wheel by service.niuWheelStatus.collectAsState()
-            Group {
-                Setting(SettingsSymbols.Gamepad, IconPurple, "魔术轮（实验）",
-                    wheel.message + " · " + wheel.scaleLabel)
-                Row(Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(
-                        enabled = wheel.active && wheel.enabled,
-                        onClick = { service.testNiuWheel(NiuWheelDirection.ZOOM_IN) },
-                    ) { Text("本地测试：放大") }
-                    TextButton(
-                        enabled = wheel.active && wheel.enabled,
-                        onClick = { service.testNiuWheel(NiuWheelDirection.ZOOM_OUT) },
-                    ) { Text("本地测试：缩小") }
-                }
-                Text("仅本地缩放当前小牛投屏画面，不注入系统手势、不控制第三方地图；车辆旋转仍需授权业务会话。",
-                    Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
             Group {
                 Setting(SettingsSymbols.Cube, Blue, "车型预设", if (state.needsNiuModelSelection) "未选择" else state.niuActiveCustomPresetName ?: niuPresetLabel(state.model),
                     enabled = !state.carLifeRunning && !state.outputRunning && !state.connected && !state.connecting && !independentActive) {
@@ -3340,26 +3336,59 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun HandlebarOptions(service: ProjectionService, state: ProjectionState) {
         var enabled by remember(state.model,state.imported) { mutableStateOf(service.inputEnabled("volume_keys")) }
-        Group("车把按键（实验）") {
-            Setting(Icons.Outlined.Settings, Blue, "映射音量键", subtitle = if (enabled)
+        val wheel = if (state.model.usesNiu) service.niuSettings(state.model).takeIf { it.wheelZoomEnabled } else null
+        Group("车把按键") {
+            Setting(SettingsSymbols.Speaker, Blue, "映射音量键", subtitle = if (enabled)
                 "仅在本应用前台投屏时接管音量键。部分车联组件不响应硬键。" else "适用于发送音量键的蓝牙车把", trailing = {
                 Switch(enabled, { enabled = it; service.setInputEnabled("volume_keys",it) })
             })
-            if (enabled) BarGesture.entries.forEach { gesture ->
+            if (wheel != null) {
+                var zoom by remember(state.model, state.imported) { mutableStateOf(service.wheelMapZoomEnabled) }
                 Rule()
-                var action by remember(gesture,state.model,state.imported) { mutableStateOf(service.mapped(gesture)) }
-                var open by remember { mutableStateOf(false) }
-                Box {
-                    Setting(Icons.Outlined.Build, Gray, gesture.title, action.title, selector = true) { open = true }
-                    DropdownMenu(open, { open = false }) {
-                        HandlebarAction.entries.forEach { choice ->
-                            DropdownMenuItem(text = { Text(choice.title) }, onClick = {
-                                action = choice
-                                service.mapKey(gesture,choice)
-                                open = false
-                            })
-                        }
-                    }
+                Setting(SettingsSymbols.Compass, IconPurple, "独立地图缩放控制",
+                    subtitle = "关闭后仍可用屏幕按钮缩放地图。", trailing = {
+                        Switch(zoom, { zoom = it; service.wheelMapZoomEnabled = it })
+                    })
+            }
+        }
+        if (wheel != null) Group("自定义旋钮") {
+            HandlebarActionRow(service, state, BarGesture.PLUS, rotary = true, inverted = wheel.wheelInvert)
+            Rule()
+            HandlebarActionRow(service, state, BarGesture.MINUS, rotary = true, inverted = wheel.wheelInvert)
+        }
+        if (enabled) Group("自定义音量键") {
+            BarGesture.entries.forEachIndexed { index, gesture ->
+                if (index > 0) Rule()
+                HandlebarActionRow(service, state, gesture)
+            }
+        }
+    }
+
+    @Composable
+    private fun HandlebarActionRow(service: ProjectionService, state: ProjectionState, gesture: BarGesture,
+                                   rotary: Boolean = false, inverted: Boolean = false) {
+        val clockwise = (gesture == BarGesture.PLUS) != inverted
+        val label = if (!rotary) gesture.title else if (clockwise) "顺时针旋钮" else "逆时针旋钮"
+        val icon = when {
+            rotary -> if (clockwise) SettingsSymbols.Clockwise else SettingsSymbols.CounterClockwise
+            gesture == BarGesture.PLUS -> SettingsSymbols.VolumeUp
+            gesture == BarGesture.MINUS -> SettingsSymbols.VolumeDown
+            gesture == BarGesture.DOUBLE_PLUS -> SettingsSymbols.DoublePlus
+            else -> SettingsSymbols.DoubleMinus
+        }
+        var action by remember(gesture, rotary, state.model, state.imported) {
+            mutableStateOf(service.mapped(gesture, rotary))
+        }
+        var open by remember(gesture, rotary, state.model, state.imported) { mutableStateOf(false) }
+        Box {
+            Setting(icon, if (rotary) IconPurple else Blue, label, action.title, selector = true) { open = true }
+            DropdownMenu(open, { open = false }) {
+                HandlebarAction.entries.forEach { choice ->
+                    DropdownMenuItem(text = { Text(choice.title) }, onClick = {
+                        action = choice
+                        service.mapKey(gesture, choice, rotary)
+                        open = false
+                    })
                 }
             }
         }

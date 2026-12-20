@@ -296,8 +296,10 @@ internal data class NiuSettings(
     val configuredIpOverride: String = "",
     /** Phone-hotspot-only optional low-bitrate adaptive runtime; default off, persisted. */
     val phoneHotspotLowBitrateAdaptive: Boolean = false,
-    val wheelZoomEnabled: Boolean = false,
+    val wheelZoomEnabled: Boolean = true,
     val wheelInvert: Boolean = false,
+    val wheelDoubleAction: HandlebarAction = HandlebarAction.NONE,
+    val wheelDoubleKey: NiuWheelMediaKey = NiuWheelMediaKey.NEXT,
     val strictNavigation: Boolean = false,
     val fxDashboardStrict: Boolean = false,
     val heartbeatEnabled: Boolean = true,
@@ -807,6 +809,8 @@ internal data class NiuSettings(
                 configuredIpOverride = current.configuredIpOverride,
                 wheelZoomEnabled = current.wheelZoomEnabled,
                 wheelInvert = current.wheelInvert,
+                wheelDoubleAction = current.wheelDoubleAction,
+                wheelDoubleKey = current.wheelDoubleKey,
             )
 
         fun officialSizeFor(model: InstrumentModel, width: Int, height: Int, current: NiuSettings): NiuSettings {
@@ -882,6 +886,8 @@ internal object NiuSettingsCodec {
         put("phoneLowBitrate", settings.phoneHotspotLowBitrateAdaptive)
         put("wheel", settings.wheelZoomEnabled)
         put("wheelInvert", settings.wheelInvert)
+        put("wheelDoubleAction", settings.wheelDoubleAction.name)
+        put("wheelDoubleKey", settings.wheelDoubleKey.name)
         put("dashboardInterop", encodeInterop(settings.dashboardInterop))
         put("strict", settings.strictNavigation)
         put("fxDashboardStrict", settings.fxDashboardStrict)
@@ -990,6 +996,8 @@ internal object NiuSettingsCodec {
             phoneHotspotLowBitrateAdaptive = json.optBoolean("phoneLowBitrate", false),
             wheelZoomEnabled = json.optBoolean("wheel", fallback.wheelZoomEnabled),
             wheelInvert = json.optBoolean("wheelInvert", fallback.wheelInvert),
+            wheelDoubleAction = enumValue(json.optString("wheelDoubleAction"), HandlebarAction.NONE),
+            wheelDoubleKey = enumValue(json.optString("wheelDoubleKey"), NiuWheelMediaKey.NEXT),
             dashboardInterop = decodeInterop(json.optJSONObject("dashboardInterop")),
             strictNavigation = json.optBoolean("strict", fallback.strictNavigation),
             fxDashboardStrict = json.optBoolean("fxDashboardStrict", false),

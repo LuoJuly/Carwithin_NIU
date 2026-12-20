@@ -318,7 +318,7 @@ class ProjectionService : Service() {
     }
 
     internal val niuBleLog get() = NiuBleDiagnosticLog.shared()
-    internal val niuWifiOwner = NiuWifiBleOwner {
+    internal val niuWifiOwner = NiuWifiBleOwner(::onNiuWheel) {
         state.value.let { it.model.usesNiu && (it.connecting || it.connected || it.outputRunning) }
     }
     private var setupBleLink: NiuSetupBleLink? = null
@@ -1250,8 +1250,6 @@ class ProjectionService : Service() {
     private var niuReconnectAttempts = 0
     private val niuRecoveryState = NiuBlackScreenRecoveryState()
     private var niuWheelIntegration: NiuWheelIntegration? = null
-    private val niuWheelState = MutableStateFlow(NiuWheelStatus())
-    internal val niuWheelStatus get() = niuWheelState.asStateFlow()
     private var niuLearnedTarget: NiuIpv4? = null
     private var niuLearnedMode: NiuConnectionMode? = null
     private var niuLearnedModel: InstrumentModel? = null
@@ -4124,53 +4122,36 @@ class ProjectionService : Service() {
         return result.action != NiuRecoveryAction.REJECTED
     }
 
-    /**
-     * Manual local direction test. It calls the exact same typed direction handler used by
-     * an authorized adapter, but is explicitly a local test and never fabricates a wheel
-     * press or a vehicle session.
-     */
-    internal fun testNiuWheel(direction: NiuWheelDirection) {
-        val integration = niuWheelIntegration
-        if (integration == null) {
-            niuWheelState.value = NiuWheelStatus(
-                active = false,
-                message = "未启动小牛投屏，无法本地测试旋转",
-            )
-            return
-        }
-        val result = integration.submit(direction.dbAppCmd, NiuWheelSource.LOCAL_TEST)
-        if (result.outcome == NiuWheelOutcome.APPLIED && result.changed) {
-            output?.requestNiuRefresh()
-            preview.requestRedraw()
-        }
-        niuWheelState.value = NiuWheelStatus(
-            active = true,
-            enabled = integration.enabled,
-            scale = result.scale,
-            message = result.message,
-        )
+    internal fun onNiuWheelMediaKey(device: String, key: Int): Boolean {
+        val live = state.value
+        if (!live.model.usesNiu || !live.outputRunning || !live.pictureReady || live.testPattern ||
+            !live.carLifeRunning || output == null || niuIndependent != null ||
+            niuIndependentStateFlow.value.running || niuWheelIntegration?.enabled != true) return false
+        val config = niuSettings(live.model)
+        val action = config.wheelDoubleAction
+        if (!config.wheelZoomEnabled || action == HandlebarAction.NONE) return false
+        if (!niuWheelDeviceMatches(device, NiuBlePresets.selected(applicationContext)?.name)) return false
+        record("魔术轮媒体键 $key · 设定触发键 " + config.wheelDoubleKey.title)
+        if (key != config.wheelDoubleKey.code) return false
+        val sent = source?.link?.dashboardKey(action.code) == true
+        if (sent) record("魔术轮双击 → " + action.title)
+        return sent
     }
 
-    private fun publishNiuWheel() {
-        val integration = niuWheelIntegration
-        niuWheelState.value = if (integration == null) {
-            NiuWheelStatus()
-        } else {
-            NiuWheelStatus(
-                active = true,
-                enabled = integration.enabled,
-                scale = integration.scale,
-                message = if (!integration.enabled) {
-                    "魔术轮未启用（可在「Wi-Fi 输出设置」中开启）"
-                } else if (integration.bound) {
-                    "已绑定业务会话，等待旋转；当前 ${integration.scale.let { s ->
-                        java.lang.String.format(java.util.Locale.ROOT, "%.2f×", s)
-                    }}"
-                } else {
-                    "本地缩放就绪；未绑定车辆业务会话，车辆旋转不会改变画面"
-                },
-            )
+    internal fun onNiuWheel(direction: NiuWheelDirection, session: NiuAuthorizedWheelSession) {
+        val model = state.value.model
+        if (!model.usesNiu) return
+        val independent = niuIndependentStateFlow.value
+        if (niuIndependent != null || independent.running || independent.pending) {
+            if (!independent.running || independent.mode != NiuWifiSourceMode.NAVIGATION || !session.isReady()) return
+            val settings = niuSettings(model)
+            if (!settings.wheelZoomEnabled) return
+            val step = NiuNavigationStore.state.value.mapZoomStep
+            val next = direction.mapZoomStep(step, settings.wheelInvert, wheelMapZoomEnabled)
+            if (next != step) NiuNavigationStore.setMapZoom(applicationContext, next)
+            return
         }
+        if (output != null) niuWheelIntegration?.submit(direction.dbAppCmd, session)
     }
 
     /** Immutable identity captured when the owning MirrorSession is created, never at failure time. */
@@ -4686,12 +4667,24 @@ class ProjectionService : Service() {
     private var lastButton = -250L
     private fun inputKey(key: String) = "input_" + (state.value.imported?.id ?: state.value.model.name) + "_" + key
     internal fun inputEnabled(key: String) = settings.getBoolean(inputKey(key),false)
-    internal fun mapped(gesture: BarGesture): HandlebarAction {
-        val value = settings.getString(inputKey(gesture.name), null)
-        return HandlebarAction.entries.firstOrNull { it.name == value } ?: gesture.default
+    internal var wheelMapZoomEnabled: Boolean
+        get() = settings.getBoolean(inputKey("wheel_map_zoom"), true)
+        set(value) = setInputEnabled("wheel_map_zoom", value)
+
+    internal fun mapped(gesture: BarGesture, rotary: Boolean = false): HandlebarAction {
+        val value = if (rotary) settings.getString(inputKey("wheel_" + gesture.name), null) else null
+        val stored = value ?: settings.getString(inputKey(gesture.name), null)
+        return HandlebarAction.entries.firstOrNull { it.name == stored } ?: gesture.default
     }
-    internal fun mapKey(gesture: BarGesture, action: HandlebarAction) {
-        settings.edit().putString(inputKey(gesture.name), action.name).apply()
+    internal fun mapKey(gesture: BarGesture, action: HandlebarAction, rotary: Boolean = false) {
+        val wheelKey = inputKey("wheel_" + gesture.name)
+        val edit = settings.edit()
+        // Preserve the previously shared action before changing volume for the first time.
+        if (!rotary && state.value.model.usesNiu &&
+            (gesture == BarGesture.PLUS || gesture == BarGesture.MINUS) && !settings.contains(wheelKey)) {
+            edit.putString(wheelKey, mapped(gesture).name)
+        }
+        edit.putString(if (rotary) wheelKey else inputKey(gesture.name), action.name).apply()
     }
     internal fun sendKey(action: HandlebarAction) {
         if (state.value.pictureReady && action != HandlebarAction.NONE) source?.link?.dashboardKey(action.code)
@@ -4874,16 +4867,6 @@ class ProjectionService : Service() {
                 ?: current
         } else null
         val niuAspect = niu?.aspectCompensation ?: NiuAspectCompensation.NONE
-        val wheelZoom = niu?.let { NiuWheelZoomState(it.wheelZoomEnabled, it.wheelInvert) }
-        val wheelIntegration = wheelZoom?.let { zoom ->
-            NiuWheelIntegration(zoom) {
-                main.post {
-                    output?.requestNiuRefresh()
-                    preview.requestRedraw()
-                    publishNiuWheel()
-                }
-            }
-        }
         var canvasW = profile.width()
         var canvasH = profile.height()
         var failed: String? = null
@@ -5072,7 +5055,6 @@ class ProjectionService : Service() {
             },
             niuOptions = niuOptions,
             niuDashboardWifi = niu?.connectionMode == NiuConnectionMode.DASHBOARD_WIFI,
-            niuWheelZoom = wheelZoom,
             niuAspectCompensation = niuAspect,
         )
         recovery.beginTransport()
@@ -5084,10 +5066,16 @@ class ProjectionService : Service() {
         hotspotDecoderRecovery = if (!testPattern && niu != null &&
             (niu.connectionMode == NiuConnectionMode.PHONE_HOTSPOT || niu.dashboardCompatibility))
             NiuDecoderRecovery() else null
-        if (wheelIntegration != null) {
-            niuWheelIntegration = wheelIntegration
-            NiuAuthorizedIntegration.attachWheelSink(wheelIntegration)
-            publishNiuWheel()
+        if (niu != null && !testPattern) {
+            val wheel = NiuWheelIntegration(niu.wheelZoomEnabled, niu.wheelInvert) { gesture ->
+                val live = state.value
+                if (output !== session || !live.outputRunning || !live.carLifeRunning ||
+                    !live.pictureReady || live.testPattern || niuIndependent != null) return@NiuWheelIntegration false
+                val action = mapped(gesture, rotary = true)
+                action != HandlebarAction.NONE && source?.link?.dashboardKey(action.code) == true
+            }
+            niuWheelIntegration = wheel
+            NiuAuthorizedIntegration.attachWheelSink(wheel)
         }
         if (!testPattern) source?.enableInstrument(true)
         mutableState.update { it.copy(
@@ -5188,7 +5176,6 @@ class ProjectionService : Service() {
             NiuAuthorizedIntegration.detachWheelSink(wheel)
             wheel.stop()
         }
-        if (niu) publishNiuWheel()
         if (niu) {
             apRoute = false
             route = null

@@ -364,7 +364,6 @@ internal class InstrumentOutput(
     onLinkReady: () -> Unit = {},
     niuOptions: NiuStreamOptions? = null,
     niuDashboardWifi: Boolean = false,
-    niuWheelZoom: NiuWheelZoomState? = null,
     niuAspectCompensation: NiuAspectCompensation = NiuAspectCompensation.NONE,
     onNiuTcpConnected: () -> Unit = {},
     onNiuValidReply: (Long) -> Unit = {},
@@ -407,7 +406,6 @@ internal class InstrumentOutput(
         session.externalProfile(imported)
         session.setNiuPhonePeers(phonePeers)
         session.setDashboardRecovery(dashboardRecovery)
-        session.setNiuWheelZoom(niuWheelZoom)
     }
 
     fun connectedPhoneHost() = session.connectedPhoneHost()

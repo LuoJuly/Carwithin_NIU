@@ -531,6 +531,7 @@ internal class NiuSetupBleLink(
     phoneHotspotSetup: Boolean,
     dashboardSetup: Boolean = false,
     private val restartAttempt: NiuDashboardRestartAttempt? = null,
+    private val onWheel: (NiuWheelDirection, NiuAuthorizedWheelSession) -> Unit,
     onPhase: ((NiuSetupBlePhase, String) -> Unit)?,
 ) {
     private val main = Handler(Looper.getMainLooper())
@@ -655,6 +656,15 @@ internal class NiuSetupBleLink(
         if (!NiuAuthorizedSdkRegistry.install(factory)) {
             report(NiuSetupBlePhase.FAILED, "已有其他蓝牙连接或授权会话正在进行，未覆盖；请先等待完成或断开后重试。")
             return false
+        }
+        controller.onWheelNotification = { owner, direction ->
+            onWheel(direction, NiuLiveWheelSession {
+                val auth = liveHost.state
+                !released && contextStillValidNow() && auth.authorized &&
+                    auth.context?.sameAs(owner) == true && auth.projection == NiuLiveCapabilityState.BOUND &&
+                    boundCredentials === NiuKqiCredentialVault.current() &&
+                    NiuBlePresets.selected(appContext)?.digest == boundPresetDigest
+            })
         }
         liveHost.onStateChanged = onState@{ state ->
             if (released) return@onState

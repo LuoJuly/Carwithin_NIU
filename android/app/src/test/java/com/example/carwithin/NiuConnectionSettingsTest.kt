@@ -7,6 +7,30 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NiuConnectionSettingsTest {
+    @Test fun wheelDoubleActionIsOptInAndPersistsSeparatelyFromRotation() {
+        val vehicle = InstrumentModel.NIU_NX_PRO_2025
+        val base = NiuSettings.defaultFor(vehicle)
+        assertEquals(HandlebarAction.NONE, base.wheelDoubleAction)
+        val custom = base.copy(wheelDoubleAction = HandlebarAction.BACK,
+            wheelDoubleKey = NiuWheelMediaKey.PREVIOUS, wheelInvert = true)
+        val read = NiuSettingsCodec.decode(NiuSettingsCodec.encode(custom), base, vehicle)
+        assertEquals(HandlebarAction.BACK, read.wheelDoubleAction)
+        assertEquals(NiuWheelMediaKey.PREVIOUS, read.wheelDoubleKey)
+        assertTrue(read.wheelInvert)
+        val unknown = NiuSettingsCodec.decode("""{"wheelDoubleAction":"UNSUPPORTED"}""", base, vehicle)
+        assertEquals(HandlebarAction.NONE, unknown.wheelDoubleAction)
+    }
+
+    @Test fun wheelDefaultsOnButRespectsSavedOffForEveryNiuModel() {
+        for (vehicle in InstrumentModel.entries.filter { it.usesNiu }) {
+            val base = NiuSettings.defaultFor(vehicle)
+            assertTrue(base.wheelZoomEnabled)
+            assertFalse(base.wheelInvert)
+            val off = NiuSettingsCodec.encode(base.copy(wheelZoomEnabled = false))
+            assertFalse(NiuSettingsCodec.decode(off, base, vehicle).wheelZoomEnabled)
+        }
+    }
+
     @Test fun dashboardCompatibilityUsesExistingRouteAndDefaultsForFourModels() {
         for (vehicle in InstrumentModel.entries.filter { it.usesNiu }) {
             val base = NiuSettings.defaultFor(vehicle)
@@ -78,13 +102,13 @@ class NiuConnectionSettingsTest {
         assertTrue(p2p.effectiveHeartbeatEnabled)
     }
 
-    @Test fun nxDefaultConnectionIsDirectAndWheelOff() {
+    @Test fun nxDefaultConnectionIsDirectAndWheelOn() {
         val settings = NiuSettings.defaultFor(model)
         assertEquals(NiuConnectionMode.WIFI_DIRECT_P2P, settings.connectionMode)
         assertEquals("", settings.targetOverride())
         assertEquals("", settings.hotspotIpOverride)
         assertEquals("", settings.configuredIpOverride)
-        assertFalse(settings.wheelZoomEnabled)
+        assertTrue(settings.wheelZoomEnabled)
         assertFalse(settings.wheelInvert)
         assertNull(settings.validationMessage(model))
     }

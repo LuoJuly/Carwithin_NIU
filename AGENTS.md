@@ -14,6 +14,13 @@
 - Android 连接菜单依次为仪表 Wi-Fi、手机 Wi-Fi、Wi-Fi Direct（P2P）、兼容 Wi-Fi。
 - NX Pro、FX Pro、NXT Ultra、FXT Ultra 的 2025 款双端默认使用兼容 Wi-Fi，Android 车型预设副标题显示「手机 Wi-Fi/兼容 Wi-Fi」。NX 风速 Pro 2026 在 iOS 默认使用仪表 Wi-Fi，在 Android 默认使用 Wi-Fi Direct。
 
+## iOS IPA 本地打包 MFi
+
+- 每次下载 iOS IPA 后，除非用户明确只要原包，默认同时制作一份内置 MFi 身份的本地私用 IPA。核对目标提交、Actions 产物 `CarWithin-NIU-unsigned-ipa` 的摘要和 `SHA256SUMS.txt`，保留原包不变。
+- 仅使用本机 `.local/mfi/` 下获授权的同一套 `certificate.p7b`、`leaf.cer`、`private.x963`。先验证证书包包含叶证书且私钥与叶证书匹配。材料缺失或不匹配时保留原包并报告，不生成或替换身份。
+- 在仓库外的本地版本目录中复制原包，命名为 `CarWithin-NIU-<提交短哈希>-MFi-unsigned.ipa`。只将上述三个文件加入副本的 `Payload/TDSCarKit.app/` 根目录。校验归档完整性、版本号、原有文件内容与权限、三个新增文件的路径及内容，并为私用包单独生成 SHA-256 校验文件。
+- 交付时注明 MFi 私用包仍需 iOS 签名安装。身份材料、含身份的 IPA 及其解包内容仅保存在本地，不提交 Git，不上传 Actions、Release 或其他服务，不在日志中输出身份材料。
+
 ## Android Release 本地统一签名
 
 - 每次获准发布 Android Release 时，从 GitHub Actions 下载目标提交成功构建的 `CarWithin-NIU-release-apk`。核对提交、构建产物摘要和 `SHA256SUMS.txt`，仅使用其中的 `*-release-unsigned.apk` 在本机签名。

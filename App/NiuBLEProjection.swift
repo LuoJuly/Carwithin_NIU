@@ -3573,9 +3573,9 @@ public enum NiuAdaptiveNavigationJPEG {
 
 /// Typed, already-decoded `db_app_cmd` values for the NIU magic wheel.
 ///
-/// Only a provider that owns the authorized vehicle session may decode the
-/// command; this module never parses raw packets, GATT bytes or offsets.
+/// The authorized dashboard and image providers share rotation semantics.
 public enum NiuWheelProtocol: String, Equatable, Sendable {
+    case dashboardV21 = "DB_APP_CMD_V21"
     case dbPngV3 = "DB_PNG_V3"
     case dbPngV4 = "DB_PNG_V4"
 
@@ -3637,7 +3637,7 @@ public struct NiuWheelSettings: Equatable, Sendable {
     /// shared with the existing handlebar key page.
     public static let niuOutputIdentifier = 63
 
-    /// Keys used by the existing 车把按键（实验） page for the same NIU output.
+    /// Keys used by the existing 车把按键 page for the same NIU output.
     public static func enabledKey(output: Int = niuOutputIdentifier) -> String {
         "handlebarBluetooth.\(output).wheel"
     }
@@ -3646,12 +3646,18 @@ public struct NiuWheelSettings: Equatable, Sendable {
         "handlebarBluetooth.\(output).wheelInvert"
     }
 
+    public static func mapZoomKey(output: Int = niuOutputIdentifier) -> String {
+        "handlebarBluetooth.\(output).wheelMapZoom"
+    }
+
     public var enabled: Bool
     public var invert: Bool
+    public var mapZoomEnabled: Bool
 
-    public init(enabled: Bool = false, invert: Bool = false) {
+    public init(enabled: Bool = true, invert: Bool = false, mapZoomEnabled: Bool = true) {
         self.enabled = enabled
         self.invert = invert
+        self.mapZoomEnabled = mapZoomEnabled
     }
 
     public static func load(defaults: UserDefaults = .standard,
@@ -3663,6 +3669,9 @@ public struct NiuWheelSettings: Equatable, Sendable {
         if defaults.object(forKey: invertKey(output: output)) != nil {
             settings.invert = defaults.bool(forKey: invertKey(output: output))
         }
+        if let zoom = defaults.object(forKey: mapZoomKey(output: output)) as? Bool {
+            settings.mapZoomEnabled = zoom
+        }
         return settings
     }
 
@@ -3670,21 +3679,42 @@ public struct NiuWheelSettings: Equatable, Sendable {
                      output: Int = niuOutputIdentifier) {
         defaults.set(enabled, forKey: Self.enabledKey(output: output))
         defaults.set(invert, forKey: Self.invertKey(output: output))
+        defaults.set(mapZoomEnabled, forKey: Self.mapZoomKey(output: output))
     }
 
-    /// Custom-row label for the shared single up/down actions; reflects invert.
-    public static func upActionTitle(inverted: Bool) -> String {
-        inverted ? "音量＋ / 旋钮缩小" : "音量＋ / 旋钮放大"
+    public static func rotationTitle(clockwise: Bool) -> String {
+        clockwise ? "顺时针旋钮" : "逆时针旋钮"
     }
+}
 
-    public static func downActionTitle(inverted: Bool) -> String {
-        inverted ? "音量－ / 旋钮放大" : "音量－ / 旋钮缩小"
+/// Ignore duplicate media callbacks for the same HID gesture.
+struct NiuWheelMediaGate {
+    private var last: TimeInterval?
+
+    mutating func accept(_ timestamp: TimeInterval) -> Bool {
+        guard timestamp.isFinite else { return false }
+        if let last, timestamp - last < 0.25 { return false }
+        last = timestamp
+        return true
     }
 }
 
 public enum NiuWheelDecoder {
     public static let zoomOutCommand = 1
     public static let zoomInCommand = 2
+
+    /// One complete ATT notification (12 bytes, fits the minimum ATT MTU).
+    /// Match the full field before consuming anything from a provisioning transaction.
+    static func dashboardNotification(_ value: Data) -> NiuWheelDecodedCommand? {
+        guard value.count == 12,
+              value.starts(with: [0x5a, 0xa5, 0, 8, 2, 0x43, 0x33, 0xb2, 0x33]),
+              value.last == 0x96 else { return nil }
+        let start = value.startIndex
+        guard value.dropLast(2).reduce(UInt8(0), &+) == value[start + 10] else { return nil }
+        let raw = Int(value[start + 9] &- 0x33)
+        guard NiuWheelRotation(rawValue: raw) != nil else { return nil }
+        return NiuWheelDecodedCommand(source: .dashboardV21, appCommand: raw)
+    }
 
     /// Rotation only: 1 shrinks, 2 enlarges; press/hold/anything else is ignored.
     public static func decode(_ command: NiuWheelDecodedCommand) -> NiuWheelRotation? {

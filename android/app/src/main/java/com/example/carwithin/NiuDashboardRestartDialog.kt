@@ -53,6 +53,7 @@ internal fun DashboardRestartDialog(service: ProjectionService, model: Instrumen
             else -> {
                 val session = NiuSetupBleLink(context, service.niuBleLog, ::current,
                     phoneHotspotSetup = true, restartAttempt = NiuDashboardRestartAttempt(),
+                    onWheel = { _, _ -> },
                     onPhase = { phase, detail ->
                         if (phase == NiuSetupBlePhase.FAILED || phase == NiuSetupBlePhase.CANCELLED) {
                             finish(if (step == RepairStep.SENDING) NiuWifiRepairGuidance.UNCONFIRMED else detail)

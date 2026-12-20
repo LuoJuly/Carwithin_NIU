@@ -1121,12 +1121,12 @@
         }
       }
     },
-    "车把按键（实验）": {
+    "车把按键": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Handlebar controls (experimental)"
+            "value": "Handlebar controls"
           }
         }
       }

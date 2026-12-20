@@ -3005,21 +3005,47 @@ struct NiuBLEProjectionSmoke {
               "diagnostic log restarts elapsed time after clear")
 
         // MARK: Magic wheel typed rotation routing
+        var mediaGate = NiuWheelMediaGate()
+        check(mediaGate.accept(100), "first HID media command is a complete gesture")
+        check(!mediaGate.accept(100.001), "duplicate callback is ignored")
+        check(mediaGate.accept(100.5), "subsequent gesture is independent")
+        let wheelOut = Data([0x5a, 0xa5, 0, 8, 2, 0x43, 0x33, 0xb2, 0x33, 0x34, 0x98, 0x96])
+        let wheelIn = Data([0x5a, 0xa5, 0, 8, 2, 0x43, 0x33, 0xb2, 0x33, 0x35, 0x99, 0x96])
+        check(NiuWheelDecoder.dashboardNotification(wheelOut) ==
+              NiuWheelDecodedCommand(source: .dashboardV21, appCommand: 1), "dashboard zoom out")
+        check(NiuWheelDecoder.dashboardNotification(wheelIn) ==
+              NiuWheelDecodedCommand(source: .dashboardV21, appCommand: 2), "dashboard zoom in")
+        for i in wheelIn.indices {
+            var damaged = wheelIn
+            damaged[i] ^= 1
+            check(NiuWheelDecoder.dashboardNotification(damaged) == nil, "reject corrupted wheel notification")
+        }
+        var unknownWheel = wheelIn
+        unknownWheel[9] = 0x36
+        unknownWheel[10] = 0x9a
+        check(NiuWheelDecoder.dashboardNotification(unknownWheel) == nil, "unknown rotation code")
+        check(NiuWheelDecoder.dashboardNotification(wheelIn.dropLast()) == nil, "truncated rotation")
 
         let wheelSuite = "CarWithin.NiuWheelSmoke"
         if let wheelDefaults = UserDefaults(suiteName: wheelSuite) {
             wheelDefaults.removePersistentDomain(forName: wheelSuite)
+            check(NiuWheelSettings.load(defaults: wheelDefaults).enabled, "magic wheel defaults on")
+            check(NiuWheelSettings.load(defaults: wheelDefaults).mapZoomEnabled, "wheel map zoom defaults on")
             NiuWheelSettings(enabled: false, invert: false).save(defaults: wheelDefaults, output: 63)
             check(NiuWheelSettings.load(defaults: wheelDefaults, output: 63).enabled == false,
-                  "magic wheel is off by default")
-            NiuWheelSettings(enabled: true, invert: true).save(defaults: wheelDefaults, output: 63)
+                  "explicitly disabled wheel stays off")
+            NiuWheelSettings(enabled: true, invert: true, mapZoomEnabled: false).save(defaults: wheelDefaults, output: 63)
+            wheelDefaults.set(false, forKey: NiuWheelSettings.enabledKey())
+            wheelDefaults.set(true, forKey: NiuWheelSettings.enabledKey())
             let storedWheel = NiuWheelSettings.load(defaults: wheelDefaults, output: 63)
+            check(!storedWheel.mapZoomEnabled, "wheel toggle preserves disabled map zoom")
             check(storedWheel.enabled && storedWheel.invert,
                   "wheel enable/invert persist per output")
             check(NiuWheelSettings.load(defaults: wheelDefaults, output: 64) == NiuWheelSettings(),
                   "wheel settings are per output")
-            check(NiuWheelSettings.upActionTitle(inverted: false) != NiuWheelSettings.upActionTitle(inverted: true),
-                  "custom up label reflects invert")
+            check(NiuWheelSettings.rotationTitle(clockwise: true) == "顺时针旋钮" &&
+                  NiuWheelSettings.rotationTitle(clockwise: false) == "逆时针旋钮",
+                  "wheel labels are independent of volume gestures")
             wheelDefaults.removePersistentDomain(forName: wheelSuite)
         } else {
             check(false, "wheel defaults suite")
