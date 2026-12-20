@@ -279,6 +279,7 @@ internal data class ProjectionState(
     val resolvedCanvasWidth: Int = InstrumentOutput.WIDTH,
     val resolvedCanvasHeight: Int = InstrumentOutput.HEIGHT,
     val model: InstrumentModel = InstrumentModel.BROWSER,
+    val imported: VehicleProfile? = null,
     val logs: List<String> = emptyList(),
     val browserUrl: String? = null,
     val browserSound: Boolean = false,
@@ -615,13 +616,15 @@ class ProjectionService : Service() {
     internal val rememberedBattery get() = batteryDeviceState.asStateFlow()
 
     private val stopBatteryDiscoveryTask = Runnable { stopBatteryDiscovery() }
+    private val recoverableBms = setOf(ReadOnlyBms.ANT.name, ReadOnlyBms.LUXING.name)
     private var antRetryDelay = 2000L
     private val retryAntBattery = Runnable { reconnectRememberedAnt() }
 
     private fun reconnectRememberedAnt() {
         val device = batteryDeviceState.value ?: return
-        if (batteryEnabledState.value && device.protocol == ReadOnlyBms.ANT.name) {
-            bms.reconnectAnt(device.id, device.name)
+        if (batteryEnabledState.value && device.protocol in recoverableBms) {
+            if (device.protocol == ReadOnlyBms.LUXING.name) bms.rediscoverLuxing(device.id)
+            else bms.reconnectAnt(device.id, device.name)
         }
     }
 
@@ -632,7 +635,7 @@ class ProjectionService : Service() {
     }
 
     private fun scheduleAntRetry() {
-        if (!batteryEnabledState.value || batteryDeviceState.value?.protocol != ReadOnlyBms.ANT.name) return
+        if (!batteryEnabledState.value || batteryDeviceState.value?.protocol !in recoverableBms) return
         main.removeCallbacks(retryAntBattery)
         main.postDelayed(retryAntBattery, antRetryDelay)
         antRetryDelay = (antRetryDelay * 2).coerceAtMost(30000L)
@@ -718,7 +721,7 @@ class ProjectionService : Service() {
     internal fun resumeRememberedBattery(): Boolean {
         val device = batteryDeviceState.value ?: return false
         if (!batteryEnabledState.value) return false
-        if (device.protocol == ReadOnlyBms.ANT.name) resumeAntBattery()
+        if (device.protocol in recoverableBms) resumeAntBattery()
         else if (device.protocol == null) xiaoha.start()
         else bms.start { candidate ->
             if (candidate.device.address == device.id) {
@@ -745,7 +748,7 @@ class ProjectionService : Service() {
     }
     internal val bms: BmsBattery by lazy {
         BmsBattery(this, ::scheduleAntRetry) {
-            if (it != null && batteryDeviceState.value?.protocol == ReadOnlyBms.ANT.name) {
+            if (it != null && batteryDeviceState.value?.protocol in recoverableBms) {
                 antRetryDelay = 2000L
             }
             val source = bms.state.value
@@ -761,6 +764,7 @@ class ProjectionService : Service() {
     }
     private var previewSurface: Surface? = null
     private lateinit var p2p: P2pController
+    private lateinit var profileAp: ProfileApController
     internal lateinit var vehicleBle: NinebotVehicleBle
         private set
     internal val thinkerRideScanner by lazy { ThinkerRideBle.Scanner(this) }
@@ -768,6 +772,8 @@ class ProjectionService : Service() {
     private var easyConnBleLink: EasyConnBleLink? = null
     private var route: P2pController.Route? = null
     private var apRoute = false
+    private var bypassApRoute = false
+    private var pendingProfileApSave: Triple<String, PanelAp, String>? = null
     private var selectedAp: Hotspot? = null
     private var inspection = 0
     private var source: CarLifeSession? = null
@@ -1287,7 +1293,8 @@ class ProjectionService : Service() {
         if (pendingModel) settings.edit().putBoolean("niu.needsFirstWifiModel", true).apply()
         val savedModel = if (savedName == "PHONE") InstrumentModel.BROWSER
             else InstrumentModel.entries.find { it.name == savedName }
-        val initialModel = activeCustom?.model ?: migratedModel ?: savedModel ?: InstrumentModel.NIU_NXT_HYPER
+        val initialProfile = profiles().firstOrNull { it.id == settings.getString("selected_preset",null) }
+        val initialModel = activeCustom?.model ?: migratedModel ?: savedModel?.takeUnless { it == InstrumentModel.IMPORTED && initialProfile == null } ?: InstrumentModel.NIU_NXT_HYPER
         if (activeCustom != null && settings.getString("model", null) != initialModel.name) {
             settings.edit().putString("model", initialModel.name).apply()
         }
@@ -1311,7 +1318,7 @@ class ProjectionService : Service() {
                 resolutionMode = savedResMode,
                 resolvedCanvasWidth = canvasW,
                 resolvedCanvasHeight = canvasH,
-                model = initialModel, needsNiuWifiPreset = pendingModel, browserScreens = savedBrowserScreens(),
+                model = initialModel, imported = initialProfile.takeIf { initialModel == InstrumentModel.IMPORTED }, needsNiuWifiPreset = pendingModel, browserScreens = savedBrowserScreens(),
                 browserSound = settings.getBoolean("browser_sound", false),
                 showAllP2pDevices = settings.getBoolean("show_all_p2p_devices", false),
                 vehicleLabel = settings.getString("vehicle_label", "").orEmpty(),
@@ -1356,8 +1363,10 @@ class ProjectionService : Service() {
                     }
                     return
                 }
-                if (apRoute || state.value.model.usesEasyConnBle || !state.value.model.isInstrument) return
+                if (apRoute || bypassApRoute || state.value.model.usesEasyConnBle || !state.value.model.isInstrument) return
                 if (next != route) stopOutput()
+                if (route != null && next == null && !intentionallyDisconnected) autoBlocked = false
+                intentionallyDisconnected = false
                 route = next
                 mutableState.update { it.copy(
                     connected = next != null, existingPeer = null, hotspot = null, testFinished = false,
@@ -1366,7 +1375,7 @@ class ProjectionService : Service() {
                     output = if (next == null && autoOutput) "等待连接仪表" else it.output,
                 ) }
                 if (next != null) {
-                    val key = state.value.model.name
+                    val key = connectionKey(state.value.model)
                     settings.edit().putString("target_name_" + key, next.target().name())
                         .putString("target_mac_" + key, next.target().mac()).apply()
                     if (needsVehicleNavigation && vehicleNavigationReady && pendingVehicleTarget == next.target()) {
@@ -1382,10 +1391,60 @@ class ProjectionService : Service() {
                     mutableState.update { it.copy(connection = message, connecting = connecting) }
                     return
                 }
-                if (apRoute || state.value.model.usesEasyConnBle || !state.value.model.isInstrument) return
+                if (apRoute || bypassApRoute || state.value.model.usesEasyConnBle || !state.value.model.isInstrument) return
                 mutableState.update { it.copy(connection = message, connecting = connecting) }
             }
         })
+        profileAp = ProfileApController(
+            context = this,
+            onLog = ::record,
+            onStatus = { message, connecting ->
+                if (!bypassApRoute || state.value.model != InstrumentModel.IMPORTED) return@ProfileApController
+                mutableState.update {
+                    it.copy(
+                        connection = message,
+                        connecting = connecting,
+                        connected = route != null && !connecting,
+                    )
+                }
+                if (!connecting && route == null) bypassApRoute = false
+            },
+            onRoute = { next ->
+                if (!bypassApRoute || state.value.model != InstrumentModel.IMPORTED) return@ProfileApController
+                if (next != route) stopOutput()
+                route = next
+                apRoute = next != null
+                if (next == null) {
+                    bypassApRoute = false
+                    pendingProfileApSave = null
+                } else {
+                    pendingProfileApSave?.let { (presetId, ap, pass) ->
+                        if (next.target().name() == ap.ssid && next.target().mac().equals(ap.bssid, true)) {
+                            settings.edit()
+                                .putString("profile_ap_ssid_$presetId", ap.ssid)
+                                .putString("profile_ap_bssid_$presetId", next.target().mac())
+                                .putString("profile_ap_pass_$presetId", pass)
+                                .apply()
+                        }
+                    }
+                    pendingProfileApSave = null
+                }
+                mutableState.update {
+                    it.copy(
+                        connected = next != null,
+                        existingPeer = null,
+                        hotspot = null,
+                        testFinished = false,
+                        connecting = false,
+                        connection = next?.let { r ->
+                            "已连接仪表热点 · ${r.target().name()} (${r.remote().hostAddress})"
+                        } ?: it.connection,
+                        output = if (next == null && autoOutput) "等待连接仪表" else it.output,
+                    )
+                }
+                if (next != null && autoOutput) startOutput(false)
+            },
+        )
         val notifications = getSystemService(NotificationManager::class.java)
         notifications.createNotificationChannel(NotificationChannel(CHANNEL, "投屏会话", NotificationManager.IMPORTANCE_LOW))
         batteryCard.setReadingEnabled(batteryEnabledState.value, batteryDeviceState.value?.name)
@@ -1823,6 +1882,67 @@ class ProjectionService : Service() {
         session.stop()
     }
 
+    private var autoBlocked = false
+    private var intentionallyDisconnected = false
+    internal fun setAutomatic(enabled: Boolean) {
+        intentionallyDisconnected = false
+        autoBlocked = false
+        settings.edit().putBoolean("auto_start_" + state.value.model.name, enabled).apply()
+    }
+
+    internal fun automatic(model: InstrumentModel) = model.canProbe &&
+        settings.getBoolean("auto_start_" + model.name, false)
+
+    private fun boundPeer(model: InstrumentModel): Target? {
+        val name = settings.getString("target_name_" + connectionKey(model), null) ?: return null
+        val mac = settings.getString("target_mac_" + connectionKey(model), null) ?: return null
+        return runCatching { Target(name, mac) }.getOrNull()
+    }
+
+    // Only reuse an existing exact match. Never start discovery, create a group or toggle Wi-Fi.
+    internal suspend fun instrumentReady(canInspect: Boolean): Boolean {
+        val model = state.value.model
+        if (!automatic(model) || source != null || output != null || state.value.connecting) return false
+        val current = route
+        if (current == null) {
+            if (autoBlocked) return false
+            val peer = boundPeer(model)
+            if (canInspect && peer != null) {
+                val found = kotlinx.coroutines.CompletableDeferred<Target?>()
+                p2p.inspect { found.complete(it) }
+                val actual = kotlinx.coroutines.withTimeoutOrNull(1000) { found.await() }
+                if (model != state.value.model || source != null || output != null || route != null ||
+                    state.value.connecting || !automatic(model) || autoBlocked) return false
+                if (actual != null) {
+                    if (actual == peer && model.matchesP2p(actual.name(), state.value.showAllP2pDevices))
+                        p2p.connect(peer, true, true)
+                    return false
+                }
+            }
+            val identity = settings.getString("hotspot_" + connectionKey(model), null)
+            if (model.supportsAp && identity != null) {
+                val ap = selectedHotspot(model)
+                if (ap != null && ap.identity == identity) connectInstrumentAp(ap, instrumentGateway())
+            }
+            return false
+        }
+        if (autoBlocked || !apRoute && current.target() != boundPeer(model)) return false
+        if (apRoute) {
+            val saved = settings.getString("hotspot_" + connectionKey(model), null) ?: return false
+            if (selectedHotspot(model)?.identity != saved) return false
+        }
+        val verified = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            verifyInstrument(model, current, packageName)
+        }
+        if (apRoute && (selectedAp == null || selectedHotspot(model) != selectedAp)) return false
+        if (verified && route === current && state.value.model == model && automatic(model) &&
+            !autoBlocked && source == null && output == null && !state.value.connecting) {
+            autoBlocked = true
+            return true
+        }
+        return false
+    }
+
     internal fun scan() {
         if (!state.value.model.supportsPeer || route != null || apRoute || state.value.connecting) return
         if (state.value.model.usesNiu && !niuP2pMode()) return
@@ -1833,6 +1953,35 @@ class ProjectionService : Service() {
     internal fun setShowAllP2pDevices(enabled: Boolean) {
         settings.edit().putBoolean("show_all_p2p_devices", enabled).apply()
         mutableState.update { it.copy(showAllP2pDevices = enabled) }
+    }
+
+    internal fun profiles(): List<VehicleProfile> = settings.all.mapNotNull { (key,value) ->
+        if (!key.startsWith("external_preset_") || value !is String) null
+        else runCatching { readVehicleProfiles(value).single() }.getOrNull()
+    }.sortedBy { it.name }
+
+    internal fun saveProfiles(items: List<VehicleProfile>) {
+        val old = profiles().associateBy { it.id }
+        require(items.isNotEmpty() && (old.keys + items.map { it.id }).size <= 48 && state.value.canChangeModel && !independentBusy())
+        val edit = settings.edit()
+        items.forEach {
+            require((old[it.id]?.revision ?: 0) <= it.revision)
+            if (old[it.id]?.raw?.toString() != it.raw.toString()) {
+                edit.remove("profile_ap_ssid_" + it.id)
+                    .remove("profile_ap_bssid_" + it.id)
+                    .remove("profile_ap_pass_" + it.id)
+            }
+            edit.putString("external_preset_" + it.id,it.raw.toString())
+        }
+        edit.apply()
+        selectModel(InstrumentModel.IMPORTED,items.first())
+    }
+
+    internal fun removeProfile(item: VehicleProfile) {
+        if (!state.value.canChangeModel || independentBusy()) return
+        if (state.value.imported?.id == item.id) selectModel(InstrumentModel.BROWSER)
+        forgetProfileAp(item.id)
+        settings.edit().remove("external_preset_" + item.id).apply()
     }
 
     private fun markExplicitWifiPreset() {
@@ -1866,16 +2015,17 @@ class ProjectionService : Service() {
             resetDisplayArea = false, manual = false)
     }
 
-    internal fun selectModel(model: InstrumentModel) = switchModel(model, null)
+    internal fun selectModel(model: InstrumentModel, imported: VehicleProfile? = null) = switchModel(model, null, imported)
 
-    private fun switchModel(model: InstrumentModel, custom: NiuCustomPreset?) {
+    private fun switchModel(model: InstrumentModel, custom: NiuCustomPreset?, imported: VehicleProfile? = null) {
         if (state.value.model != model) cancelNiuBleLaunchGate()
         if (pendingIndependent != null) {
             abortPendingIndependent("车型已切换，已取消独立源启动")
         }
         if (niuIndependent != null || niuIndependentStateFlow.value.running || niuIndependentStateFlow.value.pending) return
         if (source != null || output != null || !state.value.canChangeModel) return
-        if (state.value.model == model && activeNiuCustomPresetId == custom?.id) return
+        if ((model == InstrumentModel.IMPORTED) != (imported != null)) return
+        if (state.value.model == model && state.value.imported == imported && activeNiuCustomPresetId == custom?.id) return
         cancelNiuCurrentWifiAutoMatch()
         activeNiuCustomPresetId = custom?.id
         NiuCustomPresetStore.setActiveId(niuCustomPrefs, custom?.id)
@@ -1889,6 +2039,7 @@ class ProjectionService : Service() {
         endVehicleNavigation()
         if (state.value.model.supportsVehicleBle) vehicleBle.cancelPairing()
         disconnect()
+        autoBlocked = false
         if (state.value.model.usesEasyConnBle) easyConnBleScanner.stop()
         if (state.value.model.usesThinkerRide) thinkerRideScanner.stop()
         val mode = if (settings.getString("carlife_resolution_mode", null) == null) {
@@ -1896,13 +2047,13 @@ class ProjectionService : Service() {
         } else state.value.resolutionMode
         val (canvasW, canvasH) = resolvedCanvasFor(mode, model)
         mutableState.update {
-            it.copy(model = model, niuActiveCustomPresetId = custom?.id, niuActiveCustomPresetName = custom?.name,
+            it.copy(model = model, imported = imported, niuActiveCustomPresetId = custom?.id, niuActiveCustomPresetName = custom?.name,
                 resolutionMode = mode, resolvedCanvasWidth = canvasW, resolvedCanvasHeight = canvasH,
                 peers = emptyList(), existingPeer = null, hotspot = null, connecting = false, connected = false,
                 lastReplyMs = 0, outputFailure = null, testFinished = false, connection = "仪表未连接", output = "投屏未开始")
         }
         vehicleBle.useSize(model)
-        settings.edit().putString("model", model.name).apply()
+        settings.edit().putString("model", model.name).putString("selected_preset",imported?.id).apply()
     }
 
     internal fun scanThinkerRide() {
@@ -2018,6 +2169,8 @@ class ProjectionService : Service() {
         niuWifiOwner.stop()
         releaseNiuSetupBleLink()
         releaseNiuTempHotspotOnLifecycle()
+        intentionallyDisconnected = route != null && !apRoute
+        autoBlocked = true
         inspection++
         selectedAp = null
         pendingVehicleTarget = null
@@ -2037,6 +2190,15 @@ class ProjectionService : Service() {
             mutableState.update { it.copy(connected = false, connecting = false, connection = "仪表未连接") }
             return
         }
+        if (bypassApRoute || profileAp.isActive) {
+            stopOutput()
+            bypassApRoute = false
+            apRoute = false
+            route = null
+            profileAp.disconnect()
+            mutableState.update { it.copy(connected = false, connecting = false, connection = "仪表未连接") }
+            return
+        }
         if (!apRoute) {
             p2p.disconnect()
             return
@@ -2045,6 +2207,46 @@ class ProjectionService : Service() {
         apRoute = false
         route = null
         mutableState.update { it.copy(connected = false, connection = "仪表未连接") }
+    }
+
+    internal fun rememberedProfileAp(presetId: String): Pair<PanelAp, String>? {
+        val ssid = settings.getString("profile_ap_ssid_$presetId", null) ?: return null
+        val bssid = settings.getString("profile_ap_bssid_$presetId", null) ?: return null
+        val pass = settings.getString("profile_ap_pass_$presetId", null) ?: return null
+        if (!validWpa2(pass) || runCatching { Target(ssid, bssid) }.isFailure) return null
+        return PanelAp(ssid, bssid) to pass
+    }
+
+    internal fun forgetProfileAp(presetId: String) {
+        settings.edit()
+            .remove("profile_ap_ssid_$presetId")
+            .remove("profile_ap_bssid_$presetId")
+            .remove("profile_ap_pass_$presetId")
+            .apply()
+    }
+
+    internal fun connectProfileAp(ap: PanelAp, passphrase: String, remember: Boolean = true) {
+        val current = state.value
+        val preset = current.imported
+        if (current.model != InstrumentModel.IMPORTED || preset?.rules == null || route != null || current.connecting) return
+        val wanted = runCatching { Target(ap.ssid, ap.bssid) }.getOrNull()
+        if (wanted == null) {
+            mutableState.update { it.copy(connection = "仪表热点名称或 BSSID 无效") }
+            return
+        }
+        if (!validWpa2(passphrase)) {
+            mutableState.update { it.copy(connection = "Wi-Fi 密码须为 8–63 位可见 ASCII 字符") }
+            return
+        }
+        inspection++
+        p2p.disconnect()
+        selectedAp = null
+        apRoute = false
+        bypassApRoute = true
+        if (!remember) forgetProfileAp(preset.id)
+        pendingProfileApSave = if (remember) Triple(preset.id, PanelAp(wanted.name(), wanted.mac()), passphrase) else null
+        mutableState.update { it.copy(existingPeer = null, hotspot = null, connecting = true, connected = false) }
+        profileAp.connect(wanted, passphrase, preset.address)
     }
 
     internal fun connectRc401(address: String) {
@@ -2060,6 +2262,23 @@ class ProjectionService : Service() {
         if (autoOutput) startOutput(false)
     }
 
+    private fun connectionKey(model: InstrumentModel): String {
+        if (model != InstrumentModel.IMPORTED) return model.name
+        // A replaced profile, even at the same revision, needs fresh confirmation.
+        val raw = requireNotNull(state.value.imported).raw.toString()
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(raw.toByteArray())
+        return "IMPORTED_" + android.util.Base64.encodeToString(digest, android.util.Base64.NO_WRAP)
+    }
+
+    private fun selectedHotspot(model: InstrumentModel): Hotspot? {
+        val declared = if (model == InstrumentModel.IMPORTED)
+            state.value.imported?.takeIf { it.rules != null }?.address ?: return null
+        else null
+        val hotspot = currentHotspot(model, declared, instrumentGateway()) ?: return null
+        val wifi = if (model == InstrumentModel.IMPORTED) state.value.imported?.wifi else null
+        return hotspot.takeIf { wifi == null || wifi.matchesHotspot(it.ssid, it.bssid) }
+    }
+
     internal fun instrumentGateway(): String {
         val model = state.value.model
         return settings.getString("gateway_" + model.name, model.apGateway).orEmpty()
@@ -2069,12 +2288,12 @@ class ProjectionService : Service() {
         val model = state.value.model
         if (!model.supportsPeer || route != null || state.value.connecting) return
         val id = ++inspection
-        val ap = currentHotspot(model)
+        val ap = selectedHotspot(model)
         mutableState.update { it.copy(existingPeer = null, hotspot = ap) }
         p2p.inspect { peer ->
             if (id != inspection || state.value.model != model || route != null || state.value.connecting) return@inspect
             mutableState.update { it.copy(existingPeer = peer) }
-            val remembered = settings.getString("hotspot_" + model.name, null)
+            val remembered = settings.getString("hotspot_" + connectionKey(model), null)
             if (tryRememberedAp && autoOutput && peer == null && ap != null &&
                 remembered != null && remembered == ap.identity) {
                 connectInstrumentAp(ap, instrumentGateway())
@@ -2097,10 +2316,10 @@ class ProjectionService : Service() {
             connectNiuAp()
             return
         }
-        val ap = currentHotspot(model)
+        val ap = selectedHotspot(model)
         val address = gatewayOverride ?: instrumentGateway()
         val problem = when {
-            ap == null -> "未检测到可用的仪表热点，请检查系统 Wi-Fi 和网关"
+            ap == null -> "未检测到可用的仪表热点，请检查系统 Wi-Fi 和仪表地址"
             ap != expected -> "当前网络已改变，请重新核对热点"
             model.usesNamedAp && ap.ssid == null -> "无法读取热点名，请检查精确位置权限和系统定位开关"
             model.usesNamedAp && !model.matches(ap.ssid) -> "热点名称与所选仪表不符，请核对车型和网络"
@@ -2116,7 +2335,7 @@ class ProjectionService : Service() {
         p2p.disconnect()
         settings.edit().apply {
             if (model.usesManualGateway) putString("gateway_" + model.name, address)
-            putString("hotspot_" + model.name, ap.identity)
+            putString("hotspot_" + connectionKey(model), ap.identity)
         }.apply()
         apRoute = true
         selectedAp = ap
@@ -3766,7 +3985,7 @@ class ProjectionService : Service() {
     }
 
     internal fun effectiveProfile(model: InstrumentModel = state.value.model): StreamProfile? =
-        niuEffectiveProfile(model) ?: model.profile
+        if (model == InstrumentModel.IMPORTED) state.value.imported?.profile else niuEffectiveProfile(model) ?: model.profile
 
     private fun niuEffectiveProfile(model: InstrumentModel): StreamProfile? =
         if (model.usesNiu) niuSettings(model).toStreamProfile(model) else null
@@ -4134,7 +4353,7 @@ class ProjectionService : Service() {
                 ?: return niuDefaultDisplayArea(model, profile.width(), profile.height())
             return OutputDisplayArea.decode(saved).bounded(profile.width(), profile.height())
         }
-        val saved = settings.getString("output_area_${model.name}", null)
+        val saved = settings.getString("output_area_" + (if (model == InstrumentModel.IMPORTED) state.value.imported?.id else model.name), null)
         return if (saved == null && model == InstrumentModel.KOVE_800X_HARD) OutputDisplayArea(bottom = 30)
         else OutputDisplayArea.decode(saved).bounded(profile.width(), profile.height())
     }
@@ -4144,7 +4363,7 @@ class ProjectionService : Service() {
         val profile = effectiveProfile(model) ?: return
         val bounded = area.bounded(profile.width(), profile.height())
         val key = if (model.usesNiu) niuDisplayAreaKey(model, niuSettings(model))
-        else "output_area_${model.name}"
+        else "output_area_" + (if (model == InstrumentModel.IMPORTED) state.value.imported?.id else model.name)
         settings.edit().putString(key, bounded.encode()).apply()
         if (model.usesNiu) {
             niuIndependent?.updateDisplayArea(key, bounded)
@@ -4236,6 +4455,14 @@ class ProjectionService : Service() {
         } else prepareInstrument(canReconnect)
     }
 
+    private fun canvasKey(host: LocalCarLifeHost?): String? {
+        val model = state.value.model
+        if (model.usesNiu || model == InstrumentModel.IMPORTED || host != LocalCarLifeHost.BAIDU_CARLIFE || !model.isInstrument ||
+            model == InstrumentModel.CFMOTO_800MTX ||
+            getSharedPreferences("android_navigation", MODE_PRIVATE).getBoolean("full_amap", false)) return null
+        return "instrument_canvas_" + model.name + "_" + displayArea(model).encode()
+    }
+
     private fun connectCarLifeSource(
         host: LocalCarLifeHost?, retryStarterRestart: Boolean,
         target: Pair<Int, Int>? = null, fallback: Pair<Int, Int>? = null,
@@ -4257,7 +4484,7 @@ class ProjectionService : Service() {
         } else if (fullAmap || usesPortraitDefault || model.usesNiu) {
             resolvedCanvasFor(state.value.resolutionMode)
         } else if (model.isInstrument) {
-            instrumentCanvas(checkNotNull(model.profile), displayArea(model))
+            state.value.imported?.sourceSize ?: instrumentCanvas(checkNotNull(model.profile), displayArea(model))
         } else {
             InstrumentOutput.WIDTH to InstrumentOutput.HEIGHT
         }
@@ -4265,12 +4492,16 @@ class ProjectionService : Service() {
         val effectiveFps = if (state.value.model.profile?.usesMtxHandshake() == true || state.value.model.is500rr) {
             state.value.model.profile?.let { minOf(state.value.fps, it.fps()) } ?: state.value.fps
         } else state.value.fps
-        val size = target ?: browserSize ?: (preferredWidth to preferredHeight)
+        val remembered = canvasKey(host)?.let { cachedInstrumentSize(settings.getString(it,null)) }
+        val size = target ?: browserSize ?: remembered ?: (preferredWidth to preferredHeight)
         val audio = if (state.value.model == InstrumentModel.BROWSER && state.value.browserSound)
             previous?.browserAudio ?: BrowserAudioFeed() else null
         val recoverySize = fallback ?: if (target == null &&
             (host == LocalCarLifeHost.BAIDU_CARLIFE || state.value.model == InstrumentModel.NIU_BLE) &&
-            size != (848 to 480) && (!fullAmap || model == InstrumentModel.NIU_BLE) && !usesPortraitDefault) 848 to 480 else null
+            size != (848 to 480) && (!fullAmap || model == InstrumentModel.NIU_BLE) && !usesPortraitDefault) {
+            if (!model.usesNiu && remembered != null && remembered != (preferredWidth to preferredHeight)) preferredWidth to preferredHeight
+            else 848 to 480
+        } else null
         val sourceFps = niu?.resolvedSourceFps() ?: effectiveFps
         if (niu != null) {
             record("小牛源帧率：${niu.sourceFrameRateLabel}；发送 ${niu.fpsLabel}（启动实际 ${niu.effectiveFps()} FPS）")
@@ -4377,7 +4608,18 @@ class ProjectionService : Service() {
             return
         }
         val model = state.value.model
-        val key = model.name
+        if (model == InstrumentModel.IMPORTED && route == null && !state.value.connecting &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val saved = state.value.imported?.id?.let(::rememberedProfileAp)
+            if (saved != null) {
+                val msg = "正在自动连接已记住的仪表热点 · ${saved.first.ssid}"
+                mutableState.update { it.copy(output = msg) }
+                record("CarLife 自动输出 · $msg")
+                connectProfileAp(saved.first, saved.second, remember = true)
+                return
+            }
+        }
+        val key = connectionKey(model)
         val name = settings.getString("target_name_" + key, null)
         val mac = settings.getString("target_mac_" + key, null)
         val target = if (needsVehicleNavigation) vehicleTarget
@@ -4388,6 +4630,7 @@ class ProjectionService : Service() {
             needsVehicleNavigation && route != null -> "当前 Wi-Fi 仪表未与此车辆关联，请断开后重新选择仪表"
             state.value.connecting -> "等待连接仪表"
             target == null && needsVehicleNavigation -> "导航已开启，请扫描并选择这辆车的 Wi-Fi 仪表"
+            model == InstrumentModel.IMPORTED -> "正在检查已有连接，首次使用请到连接设置确认仪表"
             model == InstrumentModel.ZONGSHEN_RC401 -> "请到连接设置填写加入手机热点的仪表地址"
             target == null -> "请到连接设置选择仪表 · ${model.connectionMethod}"
             !canReconnect -> "请在当前输出中授权并连接仪表"
@@ -4397,14 +4640,43 @@ class ProjectionService : Service() {
         record("CarLife 自动输出 · " + message)
         if (route == null && !state.value.connecting && model.supportsPeer) {
             inspectConnections(tryRememberedAp = true) {
-                if (autoOutput && target != null && canReconnect) p2p.connect(target, true)
+                val existing = state.value.existingPeer
+                if (autoOutput && target != null && canReconnect) {
+                    if (existing == target) p2p.connect(target, true, true)
+                    else if (existing == null && model != InstrumentModel.IMPORTED) p2p.connect(target, true)
+                }
             }
         }
+    }
+
+    private val dashboardTouch = DashboardTouch(::touch)
+    private var lastButton = -250L
+    private fun inputKey(key: String) = "input_" + (state.value.imported?.id ?: state.value.model.name) + "_" + key
+    internal fun inputEnabled(key: String) = settings.getBoolean(inputKey(key),false)
+    internal fun mapped(gesture: BarGesture): HandlebarAction {
+        val value = settings.getString(inputKey(gesture.name), null)
+        return HandlebarAction.entries.firstOrNull { it.name == value } ?: gesture.default
+    }
+    internal fun mapKey(gesture: BarGesture, action: HandlebarAction) {
+        settings.edit().putString(inputKey(gesture.name), action.name).apply()
+    }
+    internal fun sendKey(action: HandlebarAction) {
+        if (state.value.pictureReady && action != HandlebarAction.NONE) source?.link?.dashboardKey(action.code)
+    }
+    internal fun setInputEnabled(key: String, enabled: Boolean) {
+        if (key == "instrument_touch" && !enabled) dashboardTouch.release()
+        settings.edit().putBoolean(inputKey(key),enabled).apply()
+    }
+
+    internal fun restoreDashboard() {
+        val sent = state.value.model == InstrumentModel.HONDA_NS125LA && output?.restorePage() == true
+        android.widget.Toast.makeText(this, if (sent) "已请求恢复投屏页" else "请等首帧发出后再试，操作间隔 3 秒", android.widget.Toast.LENGTH_SHORT).show()
     }
 
     internal fun stopCarLife() {
         niuWifiOwner.stop()
         releaseNiuSetupBleLink()
+        autoBlocked = true
         source?.let { finishSource(it, "CarLife 已停止") }
     }
 
@@ -4456,7 +4728,7 @@ class ProjectionService : Service() {
                 return
             }
         } else if (apRoute) {
-            if (!state.value.model.usesNiu && (selectedAp == null || selectedAp != currentHotspot(state.value.model))) {
+            if (!state.value.model.usesNiu && !bypassApRoute && (selectedAp == null || selectedAp != selectedHotspot(state.value.model))) {
                 disconnect()
                 mutableState.update { it.copy(connection = "热点已变化，请重新确认仪表网络") }
                 return
@@ -4489,7 +4761,12 @@ class ProjectionService : Service() {
         if ((!testPattern && source == null) || output != null) return
         val settings = state.value
         val model = settings.model
-        val preset = model.profile ?: return
+        val preset = settings.imported?.profile ?: model.profile ?: return
+        if (model == InstrumentModel.IMPORTED && settings.imported?.address != target.remote()?.hostAddress) {
+            mutableState.update { it.copy(outputFailure = "当前仪表地址与预设不符，请重新确认连接。") }
+            autoOutput = false
+            return
+        }
         if (model.usesNiu) {
             autoMatchNiuCurrentWifiNow(model)
         }
@@ -4574,6 +4851,8 @@ class ProjectionService : Service() {
                 }
             }
         }
+        var canvasW = profile.width()
+        var canvasH = profile.height()
         var failed: String? = null
         // Capture the owning session identity before MirrorSession starts; late callbacks
         // must never re-read a newer vehicle/authorization session as their launch identity.
@@ -4585,6 +4864,8 @@ class ProjectionService : Service() {
             thinkerRideBle = thinkerRideBle,
             onGeometry = { width, height ->
                 main.post {
+                    canvasW = width
+                    canvasH = height
                     if (output === session && !testPattern && model != InstrumentModel.CFMOTO_800MTX &&
                         !getSharedPreferences("android_navigation", MODE_PRIVATE).getBoolean("full_amap", false) &&
                         (width != profile.width() || height != profile.height())) {
@@ -4633,6 +4914,35 @@ class ProjectionService : Service() {
                     if (output === session) {
                         recovery.acknowledged(elapsed)
                         mutableState.update { it.copy(lastReplyMs = elapsed) }
+                    }
+                }
+            },
+            imported = settings.imported,
+            onInput = { button, payload ->
+                if (!testPattern && payload.size <= 512) main.post {
+                    if (output !== session || !state.value.pictureReady) return@post
+                    if (button && profile.isZeeho() && inputEnabled("instrument_buttons")) {
+                        val key = dashboardButton(payload) ?: return@post
+                        val now = android.os.SystemClock.elapsedRealtime()
+                        if (now - lastButton >= 200) {
+                            lastButton = now
+                            val action = HandlebarAction.dashboard(key)
+                            if (action != null) sendKey(action)
+                            else runCatching { getSystemService(android.media.AudioManager::class.java).handleDashboardKey(key) }
+                        }
+                    } else if (!button && inputEnabled("instrument_touch")) {
+                        dashboardTouch.receive(payload,profile.isZeeho()) { x,y ->
+                            val area = displayArea(model).bounded(canvasW,canvasH)
+                            if (x !in area.left until canvasW-area.right || y !in area.top until canvasH-area.bottom)
+                                return@receive null
+                            val live = state.value
+                            if (live.width <= 0 || live.height <= 0) return@receive null
+                            val r = profile.rect(live.width,live.height,
+                                canvasW-area.left-area.right,canvasH-area.top-area.bottom)
+                            val u = (x-area.left-r[0]) / (r[2]-r[0])
+                            val v = (y-area.top-r[1]) / (r[3]-r[1])
+                            if (u >= 0 && u < 1 && v >= 0 && v < 1) u to v else null
+                        }
                     }
                 }
             },
@@ -4803,6 +5113,7 @@ class ProjectionService : Service() {
     }
 
     private fun stopOutput(message: String = "投屏已停止", retainNiuNetwork: Boolean = false) {
+        dashboardTouch.release()
         niuReconnectToken++
         cancelNiuBleLaunchGate()
         clearNiuRetryTimer()
@@ -4927,6 +5238,15 @@ class ProjectionService : Service() {
     internal fun browserAddress(): Inet4Address? {
         val connectivity = getSystemService(ConnectivityManager::class.java)
         val networks = listOfNotNull(connectivity.activeNetwork) + connectivity.allNetworks
+        // Android 的共享热点通常没有对应的上游 Network。只接受独立的本机 WLAN 接口。
+        val attached = networks.mapNotNull { connectivity.getLinkProperties(it)?.interfaceName }.toSet()
+        val hotspot = runCatching {
+            java.net.NetworkInterface.getNetworkInterfaces().toList()
+                .filter { it.isUp && !it.isLoopback && it.name !in attached }
+                .flatMap { nic -> nic.inetAddresses.toList().filterIsInstance<Inet4Address>()
+                    .filter { browserHotspot(nic.name, it) } }.singleOrNull()
+        }.getOrNull()
+        if (hotspot != null) return hotspot
         return networks.distinct().firstNotNullOfOrNull { network ->
             if (connectivity.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) != true) null
             else connectivity.getLinkProperties(network)?.linkAddresses?.map { it.address }
@@ -4935,15 +5255,31 @@ class ProjectionService : Service() {
     }
 
     internal fun startBrowser() {
-        startBrowserAt(browserAddress())
+        main.removeCallbacks(checkBrowserNetwork)
+        checkBrowserNetwork.run()
+    }
+
+    private var browserAddressInUse: Inet4Address? = null
+    private val checkBrowserNetwork = object : Runnable {
+        override fun run() {
+            if (source == null || state.value.model != InstrumentModel.BROWSER) return
+            val address = browserAddress()
+            if (address != browserAddressInUse || browser == null && address != null) {
+                stopBrowser()
+                startBrowserAt(address)
+            } else if (address == null && browser == null) {
+                mutableState.update { it.copy(output = "等待手机热点或 Wi-Fi") }
+            }
+            main.postDelayed(this, 3000)
+        }
     }
 
     internal fun startBrowserAt(address: Inet4Address?) {
         val current = source ?: return
         if (state.value.model != InstrumentModel.BROWSER || browser != null) return
         if (address == null) {
-            record("请先加入 Wi-Fi，再启动局域网接收")
-            mutableState.update { it.copy(output = "请先加入 Wi-Fi，再启动局域网接收") }
+            record("等待手机热点或 Wi-Fi")
+            mutableState.update { it.copy(output = "等待手机热点或 Wi-Fi") }
             return
         }
         try {
@@ -4966,6 +5302,7 @@ class ProjectionService : Service() {
                     }
                 } },
             )
+            browserAddressInUse = address
             browser = session
             browserOwner = BrowserScreenOwner()
             browserAvc = avc
@@ -4977,6 +5314,8 @@ class ProjectionService : Service() {
     }
 
     private fun stopBrowser() {
+        main.removeCallbacks(checkBrowserNetwork)
+        browserAddressInUse = null
         val session = browser ?: return
         browser = null
         browserAvc = null
@@ -5012,6 +5351,11 @@ class ProjectionService : Service() {
         val line = "$stamp $safe"
         mutableState.update { it.copy(logs = (listOf(line) + it.logs).take(200)) }
         NiuDiagnosticArchive.record(safe, at)
+    }
+
+    internal fun retainedLog(): String = java.io.ByteArrayOutputStream().use { output ->
+        NiuDiagnosticArchive.writeTo(output)
+        output.toString("UTF-8")
     }
 
     internal fun clearRecentLogs() {
@@ -5132,6 +5476,7 @@ class ProjectionService : Service() {
         source = null
         session?.close()
         vehicleBle.close()
+        profileAp.close()
         p2p.close()
         receiver.shutdownNow()
         sender.shutdown()
@@ -5174,6 +5519,7 @@ class ProjectionService : Service() {
             record("目标尺寸未出画，回退至 ${fallback.first}×${fallback.second}")
             if (state.value.model == InstrumentModel.BROWSER)
                 settings.edit().putString("browser_preferred_size", "${fallback.first}×${fallback.second}").apply()
+            canvasKey(host)?.let { settings.edit().remove(it).apply() }
             rejectedCanvas = requested
             connectCarLifeSource(host, false, fallback)
         }
@@ -5280,6 +5626,12 @@ class ProjectionService : Service() {
                     hasPicture = true
                     dispatch {
                         mutableState.update { it.copy(pictureReady = true) }
+                        canvasKey(host)?.let { key ->
+                            val size = width.toString() + "x" + height
+                            if (cachedInstrumentSize(size) != null && (size != "848x480" || rejectedCanvas == null)) {
+                                settings.edit().putString(key,size).apply()
+                            }
+                        }
                         record("CarLife 已接收首个完整关键帧")
                     val current = state.value
                     if (autoOutput && !promptedForInstrument && !current.connected && !current.connecting &&
@@ -5411,7 +5763,7 @@ class ProjectionService : Service() {
             if ((instrumentDecoder != null) == enabled) return
             instrumentDecoder?.release()
             instrumentDecoder = if (enabled) {
-                val profile = state.value.model.profile
+                val profile = state.value.imported?.profile ?: state.value.model.profile
                 if (profile != null) H264Decoder(this, profile.width(), profile.height(), profile.fps() + 2)
                 else H264Decoder(this, 960, 960, 30)
             } else null
@@ -5485,3 +5837,6 @@ class ProjectionService : Service() {
         private const val STOP = "com.example.carwithin.STOP_PROJECTION"
     }
 }
+
+internal fun browserHotspot(name: String, ip: Inet4Address): Boolean =
+    name.matches(Regex("(?:ap|swlan|softap|wlan|wifi)[0-9]+")) && ip.isSiteLocalAddress

@@ -4,7 +4,7 @@
 
 [![iOS 16.0+](https://img.shields.io/badge/iOS-16.0%2B-blue)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/ios-v1.2.0-niu.8) [![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-brightgreen)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.5-niu.8) [![IPA 1.2.0](https://img.shields.io/badge/IPA-Releases-007ec6)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/ios-v1.2.0-niu.8) [![APK 1.1.5](https://img.shields.io/badge/APK-v1.1.5-007ec6)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.5-niu.8)
 
-CarWithin 可以在 iPhone 上运行 CarPlay，在 Android 手机上接收本机 CarLife。你可以在手机上操作导航和音乐，也能把画面投到兼容的车机或仪表。本分支在 [CarWithin 原版](https://github.com/xmz28/CarWithin/commit/015601d097d31e4543c2c81b3d6ca9a7f39b4f58) 的基础上增加了小牛 Wi-Fi 投屏、蓝牙连接检查和蓝牙图片投屏。小牛仪表只接收画面，操作仍在手机上完成。
+CarWithin 可以在 iPhone 上运行 CarPlay，在 Android 手机上接收本机 CarLife。你可以在手机上操作导航和音乐，也能把画面投到兼容的车机或仪表。本分支在 [CarWithin 原版](https://github.com/xmz28/CarWithin/commit/9804af09a3f9492aaf2f56a34fdd76389f7b07d7) 的基础上增加了小牛 Wi-Fi 投屏、蓝牙连接检查和蓝牙图片投屏。小牛仪表只接收画面，操作仍在手机上完成。
 
 **快速入口**　[下载与安装](#下载与安装) · [车型参数](#支持的设备) · [地图导航](#第一次规划骑行路线) · [骑行仪表](#骑行仪表和天气) · [Wi-Fi 预设](#wi-fi-连接方式) · [蓝牙调节](#蓝牙参数怎么调) · [投屏排查](#投屏排查) · [日志导出](#调试日志)
 
@@ -43,6 +43,7 @@ CarPlay 和 CarLife 分别截自 iPhone 和安卓手机的本机预览。安卓�
 - [Wi-Fi 预设](#wi-fi-连接方式)可从首页切换。NX Pro、FX Pro、NXT Ultra 和 FXT Ultra 的 2025 款在 iOS 和安卓上默认使用「兼容 Wi-Fi」。
 - [骑行仪表](#骑行仪表和天气)可独立选择电量与续航来源，云端电量模式只展示可取得的电池数据。
 - [蓝牙图片投屏](#蓝牙图片投屏)支持 NX 风速 2026、MT Sport 2026、FXT Sport 2025 和 NXT Play 2024。每款车可单独保存画质、发送间隔、画面比例、自适应传输和自动重连设置。
+- **Android 1.2.2**　合入 [上游 Android 1.2.1](https://github.com/xmz28/CarWithin/compare/015601d...9804af0)，支持外部车型预设导入、相机扫码、热点配对、车把按键和竖版电池卡片，新增无极 250RR 和台铃 7 寸实验档。小牛车型继续使用本分支的连接和视频发送设置。
 - **Android 上游同步**　合入 [CarWithin 的 Android 更新](https://github.com/xmz28/CarWithin/compare/2b17cab402d4fd8b9a16480211a870d42e471d7f...015601d097d31e4543c2c81b3d6ca9a7f39b4f58)，包括自适应画布、浏览器追帧、仪表配对提示、更多实验车型和达锂、天邦达只读试连。详见 [Android 说明](android/README.md#上游仪表与连接更新)。
 
 ## 支持的设备

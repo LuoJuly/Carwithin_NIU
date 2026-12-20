@@ -16,6 +16,12 @@ Swipe left or long-press a custom profile to share a .cwprofile file, rename it 
 
 Speed, turn and arrival panels follow the map theme, with dark text on white by day and white text on navy at night. Alternate routes use outlined sky-blue dashes. Compare addresses and straight-line distances before choosing a destination. The optional motorcycle plate is stored encrypted on this device and can be cleared. Sending it to AMap for motorcycle routing and rerouting requires separate consent, which resets on edits. The information panel transparency slider above Map weather adjusts the panel background opacity in the preview and projected map. The default is 34% transparent. Text and route colors stay unchanged.
 
+
+
+## Upstream Android 1.2.1 features
+
+This fork targets Android 1.2.2 (build 13). Stop projection and open Settings → Import and manage external vehicles. Import a file or GitHub link, scan a QR code or select an image. Check the source before saving. Select the dashboard hotspot and follow the password hint if provided. Confirm the network in Android. Open Diagnostics to copy recent messages or export retained logs. Review device details before sharing.
+
 ## Download and install
 
 [Download Android builds](https://github.com/LuoJuly/Carwithin_NIU/releases) for Android 8.0 or newer. The current source may include features missing from older builds.
@@ -77,7 +83,7 @@ After opening the app once, you can long-press the CarWithin launcher icon and s
 
 Settings offers 20, 30, and 60 FPS for local CarLife. Actual rates depend on the phone and dashboard. Other profiles use their own presets.
 
-Under Output settings → Display area, adjust and preview the margins for each dashboard model or restore the defaults.
+In development builds, under Settings → Picture and sound → Display area, adjust and preview the margins for each dashboard model or restore the defaults.
 
 ### New experimental profiles in Android 1.0.11
 
@@ -92,6 +98,10 @@ Full-map mode for Amap is optional under Settings → CarLife. Projection and to
 - Kaiyue 800X Hard and 450RR High Performance, and Shouqu 5-inch JPEG. The Shouqu 5-inch H.264 profile remains available separately.
 - CFMOTO 5-inch, 6.2-inch, 700MT-ADV, 800MT, 675SRR, and 500SR, plus Benelli TRK 502/702/702X.
 - Voge DS800X and SR150C, Zontes 368E, 368G, and 703RR, and QJMotor SRT550.
+
+In development builds, the P2P scan lists the current connection first. AP-capable profiles include a hotspot scan below the P2P controls. Use Android Wi-Fi settings to join the dashboard network. For browser output, the viewing device can join the phone hotspot or the same trusted Wi-Fi network. Reopen the address shown on the home screen when the network changes.
+
+Development builds also include experimental Voge 250RR support based on [#143](https://github.com/xmz28/CarWithin/pull/143), a separate 1024×600 Tailing 7-inch profile, and local .cwprofile packages under Current output. Auto-start, dashboard input and volume key mappings are opt-in.
 
 Select the matching dashboard profile first. For dashboard hotspots, join your dashboard in Android Wi-Fi settings, then use the current Wi-Fi hotspot option in CarWithin when available. For Wi-Fi Direct, open the dashboard's projection mode, scan, and verify its name and MAC address before connecting. Compatibility depends on the dashboard firmware and connection mode.
 
@@ -132,7 +142,7 @@ In Settings → Battery & BMS, scan for a device, configure the battery card, or
 
 ## Build from source
 
-Open `android/` from `android-v1.1.5-niu.5` in Android Studio with JDK 21 and Android SDK 37.
+Open `android/` from this checkout in Android Studio with JDK 21 and Android SDK 37.
 
 ```sh
 ./gradlew testDebugUnitTest lintDebug assembleDebug
