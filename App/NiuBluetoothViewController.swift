@@ -261,9 +261,6 @@ final class NiuAccountController: UIViewController {
                 self.resetSelection()
                 self.beforeChange?()
                 let ok = NiuKqiCredentialVault.shared.clear()
-                #if os(iOS) && !targetEnvironment(macCatalyst)
-                if ok { VehicleWidgetSync.clear() }
-                #endif
                 self.status.isHidden = false
                 self.status.text = ok ? CWL("本机凭据已移除") : CWL("未能移除，请解锁后重试。")
                 self.refresh()
@@ -750,9 +747,6 @@ final class NiuAccountController: UIViewController {
         switch NiuKqiCredentialVault.shared.updateSameVehicle(fresh, target: target) {
         case .updated:
             NiuKqiCloudMemorySession.set(session: cloud, sn: sn)
-            #if os(iOS) && !targetEnvironment(macCatalyst)
-            VehicleWidgetSync.refresh()
-            #endif
             resetSelection()
             setBusy(false)
             refresh()
@@ -844,9 +838,6 @@ final class NiuAccountController: UIViewController {
                     NiuBLEPreset.switchVehicle(previousIdentity: oldIdentity, previousDigest: oldPreset)
                 }
                 NiuKqiCloudMemorySession.set(session: session, sn: vehicle.sn)
-                #if os(iOS) && !targetEnvironment(macCatalyst)
-                VehicleWidgetSync.refresh(links: info.art)
-                #endif
                 self.resetSelection()
                 self.setBusy(false)
                 self.refresh()

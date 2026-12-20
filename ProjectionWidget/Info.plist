@@ -3,7 +3,6 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleDisplayName</key><string>CarWithin</string>
-    <key>NiuAppGroupIdentifier</key><string>$(NIU_APP_GROUP_IDENTIFIER)</string>
     <key>NSExtension</key>
     <dict>
         <key>NSExtensionPointIdentifier</key><string>com.apple.widgetkit-extension</string>

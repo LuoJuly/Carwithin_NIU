@@ -80,8 +80,8 @@ widget_loc_path = 'ProjectionWidget/Localizable.xcstrings'
 widget_loc = add('ref:'+widget_loc_path, f'isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = {q(widget_loc_path)}; sourceTree = "<group>";')
 refs.append(widget_loc)
 widget_resources = add('widget-loc-build', f'isa = PBXBuildFile; fileRef = {widget_loc};')
-art_path = 'ProjectionWidget/DefaultScooter.png'
-art_ref = add('ref:'+art_path, f'isa = PBXFileReference; lastKnownFileType = image.png; path = {q(art_path)}; sourceTree = "<group>";')
+art_path = 'ProjectionWidget/Artwork'
+art_ref = add('ref:'+art_path, f'isa = PBXFileReference; lastKnownFileType = folder; path = {q(art_path)}; sourceTree = "<group>";')
 refs.append(art_ref)
 art_build = add('widget-art-build', f'isa = PBXBuildFile; fileRef = {art_ref};')
 add('widget-resources', f'isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = ({widget_resources},{art_build},); runOnlyForDeploymentPostprocessing = 0;')
@@ -145,7 +145,6 @@ for name in ['Debug', 'Release']:
         'APPLICATION_EXTENSION_API_ONLY': 'YES', 'CODE_SIGN_STYLE': 'Automatic',
         'DEVELOPMENT_TEAM': team, 'SKIP_INSTALL': 'YES',
         'GENERATE_INFOPLIST_FILE': 'YES', 'INFOPLIST_FILE': 'ProjectionWidget/Info.plist',
-        'NIU_APP_GROUP_IDENTIFIER': 'group.' + app_id, 'CODE_SIGN_ENTITLEMENTS': '$(PROJECTION_WIDGET_ENTITLEMENTS)',
         'MARKETING_VERSION': app_version['CFBundleShortVersionString'], 'CURRENT_PROJECT_VERSION': app_version['CFBundleVersion'],
         'LD_RUNPATH_SEARCH_PATHS': '$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks',
     }

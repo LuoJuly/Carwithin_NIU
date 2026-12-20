@@ -1,7 +1,74 @@
 import UIKit
 #if !targetEnvironment(macCatalyst)
 import AppIntents
-import WidgetKit
+
+@available(iOS 16.0, *)
+struct StartLocalCarPlayIntent: AppIntent {
+    static let title: LocalizedStringResource = "启动本机 CarPlay"
+    static let openAppWhenRun = true
+    @available(iOS 26.0, *)
+    static var supportedModes: IntentModes { .foreground(.immediate) }
+    static var authenticationPolicy: IntentAuthenticationPolicy { .requiresAuthentication }
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        try CarPlayControlAction.start.route()
+        return .result()
+    }
+}
+
+@available(iOS 16.0, *)
+struct StopCarPlayIntent: AppIntent {
+    static let title: LocalizedStringResource = "停止 CarPlay"
+    static let openAppWhenRun = true
+    @available(iOS 26.0, *)
+    static var supportedModes: IntentModes { .foreground(.immediate) }
+    static var authenticationPolicy: IntentAuthenticationPolicy { .requiresAuthentication }
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        try CarPlayControlAction.stop.route()
+        return .result()
+    }
+}
+
+@available(iOS 16.0, *)
+enum CarPlayControlAction: String, AppEnum {
+    case start, stop
+    @MainActor static var handle: ((CarPlayControlAction) -> Void)?
+
+    @MainActor func route() throws {
+        guard let handle = Self.handle else {
+            NSLog("[CarWithin] CarPlay foreground route unavailable")
+            throw CocoaError(.executableNotLoadable)
+        }
+        handle(self)
+    }
+
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = "CarPlay"
+    static let caseDisplayRepresentations: [Self: DisplayRepresentation] = [
+        .start: .init(title: "启动 CarPlay", image: .init(systemName: "play.circle.fill")),
+        .stop: .init(title: "停止 CarPlay", image: .init(systemName: "stop.circle.fill"))
+    ]
+}
+
+// Keep previously saved parameterized Shortcuts working.
+@available(iOS 18.0, *)
+struct CarPlayControlIntent: OpenIntent {
+    static let title: LocalizedStringResource = "控制本机 CarPlay"
+    static let openAppWhenRun = true
+    static var authenticationPolicy: IntentAuthenticationPolicy { .requiresAuthentication }
+    @Parameter(title: "操作") var target: CarPlayControlAction
+
+    init() {}
+    init(_ action: CarPlayControlAction) { target = action }
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        try target.route()
+        return .result()
+    }
+}
 
 @available(iOS 16.0, *)
 struct OpenCarWithinIntent: AppIntent {
@@ -32,21 +99,13 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     override init() {
         super.init()
         #if os(iOS) && !targetEnvironment(macCatalyst)
-        // A previous process may have been terminated while streaming.
-        if ProjectionPreviewStore.read(now: .now) != nil {
-            ProjectionPreviewStore.clear()
-            WidgetCenter.shared.reloadTimelines(ofKind: ProjectionPreviewStore.kind)
-        }
         // Install before scene creation. SceneDelegate queues cold-launch requests.
         CarPlayControlAction.handle = { action in
-            LocalDiagnosticLog.append("\(Date()) [控制中心/快捷指令] 主 App 收到 \(action.rawValue)")
+            LocalDiagnosticLog.append("\(Date()) [快捷指令] 主 App 收到 \(action.rawValue)")
             switch action {
             case .start: SceneDelegate.routeProjection(.start)
             case .stop: SceneDelegate.routeProjection(.stop)
             }
-        }
-        if #available(iOS 18.0, *) {
-            ControlCenter.shared.reloadAllControls()
         }
         #endif
     }
@@ -100,29 +159,6 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     func sceneDidBecomeActive(_ scene: UIScene) {
         receiverController?.runPendingProjectionCommand()
-        #if os(iOS) && !targetEnvironment(macCatalyst)
-        if #available(iOS 18.0, *), LocalDiagnosticLog.isDebugModeEnabled {
-            let plugin = Bundle.main.builtInPlugInsURL?.appendingPathComponent("ProjectionWidget.appex")
-            let widget = plugin.flatMap { Bundle(url: $0) }
-            let identifier = Bundle.main.bundleIdentifier ?? ""
-            let matches = !identifier.isEmpty && (widget?.bundleIdentifier?.hasPrefix(identifier + ".") == true)
-            let hasArt = widget?.url(forResource: "DefaultScooter", withExtension: "png") != nil
-            LocalDiagnosticLog.append("\(Date()) [桌面小组件] 扩展标识前缀匹配=\(matches)，内置车图存在=\(hasArt)")
-            Task {
-                do {
-                    let controls = try await ControlCenter.shared.currentControls()
-                    let kinds = Set(controls.map(\.kind))
-                    let start = kinds.contains(CarPlayControlAction.startKind)
-                    let stop = kinds.contains(CarPlayControlAction.stopKind)
-                    let legacy = !kinds.isDisjoint(with: ["CarWithin.StartLocalCarPlay", "CarWithin.StopCarPlay"])
-                    LocalDiagnosticLog.append("\(Date()) [控制中心] 已添加启动=\(start)，停止=\(stop)，旧控件=\(legacy)")
-                } catch {
-                    let failure = error as NSError
-                    LocalDiagnosticLog.append("\(Date()) [控制中心] 查询失败 \(failure.domain) \(failure.code)")
-                }
-            }
-        }
-        #endif
     }
 
     func scene(_ scene: UIScene, openURLContexts contexts: Set<UIOpenURLContext>) {

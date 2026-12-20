@@ -1369,9 +1369,6 @@ private final class NiuDashRuntime: @unchecked Sendable {
         cloudInFlightGeneration = nil
         if let info {
             cloudCache = CloudCache(info: info, updatedAt: now)
-            #if os(iOS) && !targetEnvironment(macCatalyst)
-            Task { @MainActor in VehicleWidgetSync.updateBattery(info, generation: generation) }
-            #endif
             cloudLastFailure = false
             cloudLastFailureAt = nil
             if let soc = info.socPercent, let rounded = Self.roundedSOCPercent(soc) {

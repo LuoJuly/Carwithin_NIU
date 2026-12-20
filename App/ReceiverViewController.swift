@@ -1,7 +1,5 @@
 #if os(iOS) && !targetEnvironment(macCatalyst)
 import ActivityKit
-import WidgetKit
-import CoreImage
 #endif
 import UIKit
 import MediaPlayer
@@ -1915,7 +1913,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     enum ProjectionCommand { case start, stop, widget }
     private var widgetSession = false
     private var widgetPiPOnExit = false
-    private var widgetPreviewExpiry: DispatchWorkItem?
 
     private var pendingProjectionCommand: ProjectionCommand?
     #if os(iOS) && !targetEnvironment(macCatalyst)
@@ -1945,7 +1942,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     func handleProjectionURL(_ url: URL) {
         #if os(iOS) && !targetEnvironment(macCatalyst)
-        if url.absoluteString == ProjectionPreviewStore.launchURL.absoluteString {
+        if url.absoluteString == CarPlayLauncher.launchURL.absoluteString {
             log("[桌面小组件] 收到启动或返回请求")
             handleProjectionCommand(.widget)
             return
@@ -2014,52 +2011,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
     }
 
-    // Take one downscaled still when leaving a widget-launched session. No
-    // continuous capture, network access, or work on the video callback.
-    private func saveWidgetPreview() {
-        #if os(iOS) && !targetEnvironment(macCatalyst)
-        guard #available(iOS 17.4, *), widgetSession, running, displayedVideo,
-              ProjectionPreviewStore.available,
-              let buffer = videoSurface.pictureInPictureLayer.sampleBufferRenderer.displayedPixelBuffer()
-        else { return }
-        let image = CIImage(cvPixelBuffer: buffer)
-        let size = image.extent.size
-        guard size.width > 0, size.height > 0 else { return }
-        let scale = min(1, 720 / max(size.width, size.height))
-        let thumbnail = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-        guard let frame = CIContext().createCGImage(thumbnail, from: thumbnail.extent.integral),
-              let jpeg = UIImage(cgImage: frame).jpegData(compressionQuality: 0.78),
-              projectionPhase == "video" else { return }
-        publishWidgetPhase(.video, jpeg: jpeg)
-        #endif
-    }
-
-    #if os(iOS) && !targetEnvironment(macCatalyst)
-    private func publishWidgetPhase(_ phase: ProjectionPreviewStore.Phase, jpeg: Data? = nil) {
-        guard ProjectionPreviewStore.save(phase: phase, jpeg: jpeg) else { return }
-        WidgetCenter.shared.reloadTimelines(ofKind: ProjectionPreviewStore.kind)
-        widgetPreviewExpiry?.cancel()
-        guard phase == .video else { return }
-        // Expire the still independently from the live session. Never recapture here.
-        let expiry = DispatchWorkItem { [weak self] in
-            guard let self, self.running, self.projectionPhase == "video" else { return }
-            self.publishWidgetPhase(.video)
-        }
-        widgetPreviewExpiry = expiry
-        DispatchQueue.main.asyncAfter(deadline: .now() + ProjectionPreviewStore.lifetime, execute: expiry)
-    }
-    #endif
-
-    private func clearWidgetPreview() {
-        #if os(iOS) && !targetEnvironment(macCatalyst)
-        widgetPreviewExpiry?.cancel()
-        widgetPreviewExpiry = nil
-        guard ProjectionPreviewStore.available else { return }
-        ProjectionPreviewStore.clear()
-        WidgetCenter.shared.reloadTimelines(ofKind: ProjectionPreviewStore.kind)
-        #endif
-    }
-
     private func endWidgetSession() {
         guard widgetSession else { return }
         widgetSession = false
@@ -2067,11 +2018,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     private func updateProjectionActivity(_ phase: String, force: Bool = false) {
-        #if os(iOS) && !targetEnvironment(macCatalyst)
-        if projectionPhase != phase, let state = ProjectionPreviewStore.Phase(rawValue: phase) {
-            publishWidgetPhase(state)
-        }
-        #endif
         projectionPhase = phase
         refreshProjectionActivity(force: force)
     }
@@ -2141,7 +2087,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     private func endProjectionActivity(clearPhase: Bool = true) {
         if clearPhase {
-            if projectionPhase != nil { clearWidgetPreview() }
             projectionPhase = nil
         }
         #if os(iOS) && !targetEnvironment(macCatalyst)
@@ -9289,7 +9234,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             return
         }
         guard running else { return }
-        if widgetSession { saveWidgetPreview() }
         // Normally already running; retry if foreground activation failed.
         if keepAliveSwitch.isOn { keepAlive.start() }
         if pausesLocalPreviewWhenInactive {
@@ -9318,9 +9262,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             return
         }
         if NiuDashOptions.load().cloudSoc { NiuDashData.requestCloudRefresh() }
-        #if os(iOS) && !targetEnvironment(macCatalyst)
-        VehicleWidgetSync.refresh()
-        #endif
         autoTicketRefresh = Task { @MainActor [weak self] in
             defer { self?.autoTicketRefresh = nil }
             do {
@@ -9338,13 +9279,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     @objc private func becameActive() {
-        #if os(iOS) && !targetEnvironment(macCatalyst)
-        if LocalDiagnosticLog.isDebugModeEnabled {
-            let shared = ProjectionPreviewStore.available
-            let hasArt = shared && ProjectionPreviewStore.artwork() != nil
-            log("[桌面小组件] 主 App 共享容器可用=\(shared)，已缓存车图=\(hasArt)")
-        }
-        #endif
         requestInitialLocationPermission()
         niuLocationKeepAlive.resumeAuthorizationIfNeeded()
         if running { syncNiuLocationKeepAlive() }
