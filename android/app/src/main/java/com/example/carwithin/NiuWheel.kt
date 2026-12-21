@@ -25,6 +25,58 @@ internal enum class NiuWheelField(val title: String, val bytes: String) {
     CAN("CAN U16 05 00 38", "05 00 38"),
 }
 
+internal enum class NiuWheelConnectionDisplay { CONNECTED, DISCONNECTED, CONNECTING, UNKNOWN }
+
+internal enum class NiuWheelNotificationDisplay {
+    LISTENING, OFF, SUBSCRIBING, STOPPING, ERROR, TIMEOUT, NOT_CONNECTED, UNKNOWN,
+}
+
+internal enum class NiuWheelBusDisplay { CAN, ORDINARY, UNKNOWN }
+
+/** Structured, locale-independent live status for UI rendering; raw text stays diagnostic-only. */
+internal data class NiuWheelLiveStatusDisplay(
+    val connection: NiuWheelConnectionDisplay = NiuWheelConnectionDisplay.UNKNOWN,
+    val notification: NiuWheelNotificationDisplay = NiuWheelNotificationDisplay.UNKNOWN,
+    val protocolVersion: Int? = null,
+    val bus: NiuWheelBusDisplay = NiuWheelBusDisplay.UNKNOWN,
+) {
+    internal fun displayText(): String {
+        val connectionText = NiuLoc.pick(
+            when (connection) {
+                NiuWheelConnectionDisplay.CONNECTED -> "已连接"
+                NiuWheelConnectionDisplay.DISCONNECTED -> "未连接"
+                NiuWheelConnectionDisplay.CONNECTING -> "连接中"
+                NiuWheelConnectionDisplay.UNKNOWN -> "未知"
+            },
+            when (connection) {
+                NiuWheelConnectionDisplay.CONNECTED -> "Connected"
+                NiuWheelConnectionDisplay.DISCONNECTED -> "Not connected"
+                NiuWheelConnectionDisplay.CONNECTING -> "Connecting"
+                NiuWheelConnectionDisplay.UNKNOWN -> "Unknown"
+            },
+        )
+        val notificationText = when (notification) {
+            NiuWheelNotificationDisplay.LISTENING -> NiuLoc.pick("监听中", "Listening")
+            NiuWheelNotificationDisplay.OFF -> NiuLoc.pick("未开启", "Not enabled")
+            NiuWheelNotificationDisplay.SUBSCRIBING -> NiuLoc.pick("订阅中", "Subscribing")
+            NiuWheelNotificationDisplay.STOPPING -> NiuLoc.pick("停止中", "Stopping")
+            NiuWheelNotificationDisplay.ERROR -> NiuLoc.pick("错误", "Error")
+            NiuWheelNotificationDisplay.TIMEOUT -> NiuLoc.pick("超时", "Timed out")
+            NiuWheelNotificationDisplay.NOT_CONNECTED -> NiuLoc.pick("未连接", "Not connected")
+            NiuWheelNotificationDisplay.UNKNOWN -> NiuLoc.pick("未知", "Unknown")
+        }
+        val gatt = protocolVersion?.let { "v$it" } ?: NiuLoc.pick("未知", "Unknown")
+        val busText = when (bus) {
+            NiuWheelBusDisplay.CAN -> "CAN"
+            NiuWheelBusDisplay.ORDINARY -> NiuLoc.pick("普通", "Normal")
+            NiuWheelBusDisplay.UNKNOWN -> NiuLoc.pick("未知", "Unknown")
+        }
+        val notificationLabel = NiuLoc.pick("通知", "Notification")
+        val busLabel = NiuLoc.pick("总线", "Bus")
+        return "$connectionText · $notificationLabel $notificationText · GATT $gatt · $busLabel $busText"
+    }
+}
+
 internal data class NiuWheelFrame(
     val field: NiuWheelField,
     val direction: NiuWheelDirection,
@@ -79,6 +131,38 @@ internal object NiuWheelCapture {
         val gatt = protocolVersion?.let { "v$it" } ?: "未知"
         val bus = canBus?.let { if (it) "CAN" else "普通" } ?: "未知"
         return "$connection · 通知 $notificationState · GATT $gatt · 总线 $bus"
+    }
+
+    private fun liveStatusDisplayLocked(): NiuWheelLiveStatusDisplay {
+        val connectionDisplay = when (connectionLabel) {
+            "已连接" -> NiuWheelConnectionDisplay.CONNECTED
+            "未连接" -> NiuWheelConnectionDisplay.DISCONNECTED
+            "连接中" -> NiuWheelConnectionDisplay.CONNECTING
+            "未知" -> NiuWheelConnectionDisplay.UNKNOWN
+            null -> when (connected) {
+                true -> NiuWheelConnectionDisplay.CONNECTED
+                false -> NiuWheelConnectionDisplay.DISCONNECTED
+                null -> NiuWheelConnectionDisplay.UNKNOWN
+            }
+            else -> NiuWheelConnectionDisplay.UNKNOWN
+        }
+        val notificationDisplay = when (notificationState) {
+            "监听中", "LISTENING" -> NiuWheelNotificationDisplay.LISTENING
+            "未开启", "OFF" -> NiuWheelNotificationDisplay.OFF
+            "订阅中", "SUBSCRIBING" -> NiuWheelNotificationDisplay.SUBSCRIBING
+            "停止中", "STOPPING" -> NiuWheelNotificationDisplay.STOPPING
+            "错误", "ERROR" -> NiuWheelNotificationDisplay.ERROR
+            "超时", "TIMEOUT" -> NiuWheelNotificationDisplay.TIMEOUT
+            "未连接" -> NiuWheelNotificationDisplay.NOT_CONNECTED
+            else -> NiuWheelNotificationDisplay.UNKNOWN
+        }
+        return NiuWheelLiveStatusDisplay(
+            connection = connectionDisplay,
+            notification = notificationDisplay,
+            protocolVersion = protocolVersion,
+            bus = canBus?.let { if (it) NiuWheelBusDisplay.CAN else NiuWheelBusDisplay.ORDINARY }
+                ?: NiuWheelBusDisplay.UNKNOWN,
+        )
     }
 
     @Synchronized fun liveStatusText(): String = liveStatusLocked()
@@ -164,6 +248,7 @@ internal object NiuWheelCapture {
         capacity = CAPACITY,
         version = version,
         liveStatus = liveStatusLocked(),
+        liveStatusDisplay = liveStatusDisplayLocked(),
     )
 
     @Synchronized fun exportText(): String {
@@ -209,6 +294,7 @@ internal data class NiuWheelCaptureSnapshot(
     val capacity: Int,
     val version: Long,
     val liveStatus: String = "未知 · 通知 未知 · GATT 未知 · 总线 未知",
+    val liveStatusDisplay: NiuWheelLiveStatusDisplay = NiuWheelLiveStatusDisplay(),
 )
 
 /** Plain instrument Wi-Fi only: optional BLE wheel link must never conflict or write config. */

@@ -655,7 +655,8 @@ private class DashDraw(
         skewX: Float = 0f,
         centerY: Float? = null,
     ): Float {
-        if (text.isEmpty()) return 0f
+        val shownText = NiuLoc.tr(text)
+        if (shownText.isEmpty()) return 0f
         val p = prepareText(size, weight, color, align, letterSpacingEm, skewX)
         fun baseline(shown: String): Float {
             val center = centerY ?: return y
@@ -663,27 +664,27 @@ private class DashDraw(
             return center - rowBounds.exactCenterY()
         }
         if (maxWidth != null && maxWidth > 0f) {
-            val measured = p.measureText(text)
+            val measured = p.measureText(shownText)
             if (measured > maxWidth) {
                 val fitted = (size * maxWidth / measured).coerceAtLeast(minSize)
                 p.textSize = fitted
-                if (p.measureText(text) > maxWidth) {
-                    val shown = ellipsize(text, p, maxWidth)
+                if (p.measureText(shownText) > maxWidth) {
+                    val shown = ellipsize(shownText, p, maxWidth)
                     if (shown.isEmpty()) return 0f
                     canvas.drawText(shown, x, baseline(shown), p)
                     return p.measureText(shown)
                 }
             }
         }
-        canvas.drawText(text, x, baseline(text), p)
-        return p.measureText(text)
+        canvas.drawText(shownText, x, baseline(shownText), p)
+        return p.measureText(shownText)
     }
 
     private fun measureTextFor(size: Float, weight: Int, text: String): Float {
         val p = Paint(Paint.ANTI_ALIAS_FLAG)
         p.typeface = dashTypeface(weight)
         p.textSize = size
-        return p.measureText(text)
+        return p.measureText(NiuLoc.tr(text))
     }
 
     private fun valueUnitCentered(
@@ -709,19 +710,21 @@ private class DashDraw(
             textSize = unitSize
             color = unitColor
         }
+        val shownValue = NiuLoc.tr(value)
+        val shownUnit = NiuLoc.tr(unit)
         var gap = valueSize * 0.22f
-        var total = vp.measureText(value) + gap + up.measureText(unit)
+        var total = vp.measureText(shownValue) + gap + up.measureText(shownUnit)
         if (maxWidth > 0f && total > maxWidth) {
             val factor = (maxWidth / total).coerceAtLeast(0.1f)
             vp.textSize = valueSize * factor
             up.textSize = unitSize * factor
             gap *= factor
-            total = vp.measureText(value) + gap + up.measureText(unit)
+            total = vp.measureText(shownValue) + gap + up.measureText(shownUnit)
         }
         val start = cx - total / 2f
-        val vw = vp.measureText(value)
-        canvas.drawText(value, start, y, vp)
-        canvas.drawText(unit, start + vw + gap, y, up)
+        val vw = vp.measureText(shownValue)
+        canvas.drawText(shownValue, start, y, vp)
+        canvas.drawText(shownUnit, start + vw + gap, y, up)
     }
 
     private fun valueThenUnit(

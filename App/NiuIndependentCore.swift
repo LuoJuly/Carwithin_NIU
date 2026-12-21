@@ -5,6 +5,32 @@ import CryptoKit
 import Darwin
 import Foundation
 
+/// Shared localization for code compiled into both the app and the broadcast extension.
+/// The extension has no localization resources of its own, so it reads the host app bundle.
+private let niuCoreLocalizationBundle: Bundle = {
+    let own = Bundle.main
+    if own.bundleURL.pathExtension == "appex" {
+        let parentURL = own.bundleURL.deletingLastPathComponent().deletingLastPathComponent()
+        if let app = Bundle(url: parentURL) { return app }
+    }
+    return own
+}()
+
+private let niuCoreArgumentPattern = try! NSRegularExpression(pattern: #"\{([0-9]+)\}"#)
+
+func NiuCL(_ key: String, _ arguments: [String] = []) -> String {
+    let format = niuCoreLocalizationBundle.localizedString(forKey: key, value: key, table: nil)
+    guard !arguments.isEmpty else { return format }
+    var result = format
+    for match in niuCoreArgumentPattern.matches(in: format, range: NSRange(format.startIndex..., in: format)).reversed() {
+        guard let range = Range(match.range(at: 1), in: format),
+              let index = Int(format[range]), arguments.indices.contains(index - 1),
+              let whole = Range(match.range, in: result) else { continue }
+        result.replaceSubrange(whole, with: arguments[index - 1])
+    }
+    return result
+}
+
 /// Static AMap pixels only. Invert neutral tones, keeping near-white streets
 /// brighter than the warm land fill. Preserve hue cues for water, parks and roads.
 enum NiuAmapNightPalette {
@@ -76,27 +102,27 @@ enum NiuProjectionSourceMode: String, CaseIterable, Sendable {
     var shortTitle: String {
         switch self {
         case .carPlay: return "CarPlay"
-        case .liveMap: return "地图"
-        case .rideDashboard: return "仪表"
+        case .liveMap: return NiuCL("地图")
+        case .rideDashboard: return NiuCL("仪表")
         }
     }
 
     var startButtonTitle: String {
         switch self {
-        case .carPlay: return "启动本机 CarPlay"
-        case .liveMap: return "启动地图"
-        case .rideDashboard: return "启动仪表"
+        case .carPlay: return NiuCL("启动本机 CarPlay")
+        case .liveMap: return NiuCL("启动地图")
+        case .rideDashboard: return NiuCL("启动仪表")
         }
     }
 
     var detail: String {
         switch self {
         case .carPlay:
-            return "沿用现有 CarPlay 画面与连接流程。"
+            return NiuCL("沿用现有 CarPlay 画面与连接流程。")
         case .liveMap:
-            return "使用真实定位与可选骑行路线，支持备选路线、简单步骤、可选语音和偏航自动重算（可关闭）；不提供车道级指引，可选 Apple 或高德 Web 服务路线。"
+            return NiuCL("使用真实定位与可选骑行路线，支持备选路线、简单步骤、可选语音和偏航自动重算（可关闭）；不提供车道级指引，可选 Apple 或高德 Web 服务路线。")
         case .rideDashboard:
-            return "真实 GPS 骑行仪表：速度、时长、里程与定位状态，可选 BMS 或云端电量/续航及 Open-Meteo 本地天气，不虚构数据。"
+            return NiuCL("真实 GPS 骑行仪表：速度、时长、里程与定位状态，可选 BMS 或云端电量/续航及 Open-Meteo 本地天气，不虚构数据。")
         }
     }
 
@@ -812,11 +838,11 @@ struct NiuUpcomingManeuver: Equatable, Sendable {
     var approach: String = ""
 
     var distanceText: String {
-        if distanceMeters >= 1000 { return String(format: "%.1f 公里", distanceMeters / 1000) }
-        return String(format: "%.0f 米", distanceMeters.rounded())
+        if distanceMeters >= 1000 { return String(format: NiuCL("%.1f 公里"), distanceMeters / 1000) }
+        return String(format: NiuCL("%.0f 米"), distanceMeters.rounded())
     }
     var guidanceText: String {
-        (approach.isEmpty ? "" : approach + "，") + "\(distanceText)后\(instruction)"
+        (approach.isEmpty ? "" : approach + "，") + NiuCL("{1}后{2}", [String(describing: (distanceText)), String(describing: (instruction))])
     }
 }
 
@@ -857,7 +883,7 @@ enum NiuRecentDestinationsStore {
         }?.area
         let area = trimmedArea?.isEmpty == false ? trimmedArea : existingArea
         let item = NiuRecentDestination(
-            name: trimmedName.isEmpty ? "已选终点" : trimmedName,
+            name: trimmedName.isEmpty ? NiuCL("已选终点") : trimmedName,
             area: area,
             latitude: destination.latitude,
             longitude: destination.longitude
@@ -925,7 +951,7 @@ enum NiuVoiceGuidancePolicy {
         guard !isStale, !isOffRoute else { return nil }
         if distanceToDestinationMeters.isFinite, distanceToDestinationMeters >= 0,
            distanceToDestinationMeters < destinationThresholdMeters {
-            return NiuVoiceDecision(token: "arrival", text: "即将到达目的地",
+            return NiuVoiceDecision(token: "arrival", text: NiuCL("即将到达目的地"),
                                     languageCode: "zh-CN", stage: .arrival)
         }
         guard let maneuver, maneuver.distanceMeters.isFinite, maneuver.distanceMeters >= 0 else { return nil }
@@ -941,7 +967,7 @@ enum NiuVoiceGuidancePolicy {
         let language = languageCode(for: maneuver.instruction)
         let text: String
         if language == "zh-CN" {
-            text = "前方\(meters)米，\(maneuver.instruction)"
+            text = NiuCL("前方{1}米，{2}", [String(describing: (meters)), String(describing: (maneuver.instruction))])
         } else {
             text = "In \(meters) meters, \(maneuver.instruction)"
         }
@@ -1165,6 +1191,7 @@ enum NiuNavigationGeometry {
         let text = instruction.lowercased()
         let englishDestinationCue = text.contains("destination") && (
             text.contains("your destination") || text.contains("arrive") ||
+            text.contains("arriving") || text.contains("arrival") ||
             text.contains("destination is") || text.contains("destination on") ||
             text.contains("destination will") || text.contains("destination ahead")
         )
@@ -1303,11 +1330,11 @@ enum NiuRouteProvider: String, CaseIterable, Sendable {
     case apple
     case amap
 
-    var title: String { self == .apple ? "Apple 地图" : "高德地图" }
+    var title: String { self == .apple ? NiuCL("Apple 地图") : NiuCL("高德地图") }
     var detail: String {
         switch self {
-        case .apple: return "使用系统 MapKit 底图、搜索与路线，均来自 Apple 地图。"
-        case .amap: return "使用高德静态底图、搜索与路线（Web 服务）；Key 保存在本机钥匙串（仅本设备、不同步），清空即可删除，不写日志。失败时显示路线示意。"
+        case .apple: return NiuCL("使用系统 MapKit 底图、搜索与路线，均来自 Apple 地图。")
+        case .amap: return NiuCL("使用高德静态底图、搜索与路线（Web 服务）；Key 保存在本机钥匙串（仅本设备、不同步），清空即可删除，不写日志。失败时显示路线示意。")
         }
     }
 }
@@ -1319,9 +1346,9 @@ enum NiuMapAppearanceMode: String, CaseIterable, Sendable {
 
     var title: String {
         switch self {
-        case .auto: return "自动"
-        case .day: return "日间"
-        case .night: return "夜间"
+        case .auto: return NiuCL("自动")
+        case .day: return NiuCL("日间")
+        case .night: return NiuCL("夜间")
         }
     }
 
@@ -1457,9 +1484,9 @@ enum NiuAmapVehicleMode: String, CaseIterable, Sendable {
 
     var title: String {
         switch self {
-        case .bicycle: return "自行车"
-        case .electrobike: return "电动自行车/电摩"
-        case .motor: return "摩托车"
+        case .bicycle: return NiuCL("自行车")
+        case .electrobike: return NiuCL("电动自行车/电摩")
+        case .motor: return NiuCL("摩托车")
         }
     }
     var apiPath: String {
@@ -1580,7 +1607,7 @@ enum NiuOffRouteReplanThreshold: String, CaseIterable, Sendable {
     }
     var title: String {
         switch self {
-        case .off: return "关闭"
+        case .off: return NiuCL("关闭")
         case .meters30: return "30m"
         case .meters50: return "50m"
         case .meters100: return "100m"
@@ -2275,7 +2302,7 @@ enum NiuAmapWeb {
                 parts.append(value)
             }
             let area = parts.isEmpty ? nil : parts.joined(separator: " ")
-            result.append(NiuAmapPoi(name: name.isEmpty ? "未命名地点" : name, area: area, coordinate: coordinate))
+            result.append(NiuAmapPoi(name: name.isEmpty ? NiuCL("未命名地点") : name, area: area, coordinate: coordinate))
         }
         guard !result.isEmpty else { throw NiuAmapWebError.noResult }
         return result
@@ -2927,9 +2954,9 @@ enum NiuPhoneHotspotTcpWait {
         let shown = address?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let addressPart = shown.isEmpty ? "" : " \(shown)"
         let retryNote = retrying
-            ? "连接暂未就绪，\(max(1, Int(gap.rounded(.up)))) 秒后重试"
-            : "正在尝试连接"
-        return "已获取仪表地址\(addressPart)，正在等待仪表投屏服务（TCP 11119）… 第 \(attempt) 次尝试 · 已用 \(elapsedSec) 秒 / 剩余 \(remainingSec) 秒 · \(retryNote)"
+            ? NiuCL("连接暂未就绪，{1} 秒后重试", [String(describing: (max(1, Int(gap.rounded(.up)))))])
+            : NiuCL("正在尝试连接")
+        return NiuCL("已获取仪表地址{1}，正在等待仪表投屏服务（TCP 11119）… 第 {2} 次尝试 · 已用 {3} 秒 / 剩余 {4} 秒 · {5}", [String(describing: (addressPart)), String(describing: (attempt)), String(describing: (elapsedSec)), String(describing: (remainingSec)), String(describing: (retryNote))])
     }
 
     static func diagnostic(attempt: Int, elapsed: TimeInterval, remaining: TimeInterval,
@@ -2937,15 +2964,15 @@ enum NiuPhoneHotspotTcpWait {
         let elapsedSec = max(0, Int(elapsed.rounded(.down)))
         let remainingSec = max(0, Int(remaining.rounded(.up)))
         let retryNote = retrying
-            ? "连接暂未就绪，\(max(1, Int(gap.rounded(.up)))) 秒后重试"
-            : "正在尝试连接"
-        return "小牛手机热点：已获取有效仪表地址（已脱敏） · 等待仪表投屏服务 TCP 11119 · 第 \(attempt) 次尝试 · 已用 \(elapsedSec) 秒 / 剩余 \(remainingSec) 秒 · \(retryNote) · 若持续超时，请确认仪表投屏服务已开启后手动重试 · 未报告出画"
+            ? NiuCL("连接暂未就绪，{1} 秒后重试", [String(describing: (max(1, Int(gap.rounded(.up)))))])
+            : NiuCL("正在尝试连接")
+        return NiuCL("小牛手机热点：已获取有效仪表地址（已脱敏） · 等待仪表投屏服务 TCP 11119 · 第 {1} 次尝试 · 已用 {2} 秒 / 剩余 {3} 秒 · {4} · 若持续超时，请确认仪表投屏服务已开启后手动重试 · 未报告出画", [String(describing: (attempt)), String(describing: (elapsedSec)), String(describing: (remainingSec)), String(describing: (retryNote))])
     }
 
-    static let timeoutMessage = "等待仪表投屏服务超时（90 秒）。自动重试后仍未连上 TCP 11119，请确认仪表已加入本机热点或与手机连接同一个允许设备互访的外部热点，并开启仪表投屏，再点启动重试。"
+    static let timeoutMessage = NiuCL("等待仪表投屏服务超时（90 秒）。自动重试后仍未连上 TCP 11119，请确认仪表已加入本机热点或与手机连接同一个允许设备互访的外部热点，并开启仪表投屏，再点启动重试。")
 
     static func nonTransientMessage(_ error: Error) -> String {
-        "手机热点启动配置失败，已停止自动重试：\(error.localizedDescription)。未放宽凭据或会话检查，未报告已出画。"
+        NiuCL("手机热点启动配置失败，已停止自动重试：{1}。未放宽凭据或会话检查，未报告已出画。", [String(describing: (error.localizedDescription))])
     }
 }
 
@@ -3105,7 +3132,7 @@ final class NiuPeakController {
             if now - lastLog >= 1.5 || failed {
                 lastLog = now
                 let ms = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
-                let result = failed ? "重编失败" : "\(bytes(frame)) B"
+                let result = failed ? NiuCL("重编失败") : "\(bytes(frame)) B"
                 log("小牛大帧保护 #\(events) · \(before) → \(result) · 重编 \(attempts) 次 · \(ms) ms · \(rate / 1000) kbps · 累计重编 \(retriesTotal)，未达标 \(misses)")
             }
         }
@@ -3585,8 +3612,8 @@ enum NiuDashFormatting {
     static let maximumGaugeSpeedKmh = 120.0
     static let maximumFreshFixAge: TimeInterval = 5
     /// 手机端控制项沿用「内阻差」；投屏读数使用更准确的「电阻差」。
-    static let metricLabels = ["电量", "预计续航", "平均能耗", "电流", "内阻差", "压差"]
-    static let projectedMetricLabels = ["电量", "预计续航", "平均能耗", "电流", "电阻差", "压差"]
+    static let metricLabels = [NiuCL("电量"), NiuCL("预计续航"), NiuCL("平均能耗"), NiuCL("电流"), NiuCL("内阻差"), NiuCL("压差")]
+    static let projectedMetricLabels = [NiuCL("电量"), NiuCL("预计续航"), NiuCL("平均能耗"), NiuCL("电流"), NiuCL("电阻差"), NiuCL("压差")]
     static let metricUnits = ["%", "km", "Wh/km", "A", "mΩ", "mV"]
 
     static func isFreshFixAge(_ age: TimeInterval?) -> Bool {
@@ -3655,7 +3682,7 @@ enum NiuDashFormatting {
         return value + "°C"
     }
 
-    static let dashWeekdays = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"]
+    static let dashWeekdays = [NiuCL("周日"), NiuCL("周一"), NiuCL("周二"), NiuCL("周三"), NiuCL("周四"), NiuCL("周五"), NiuCL("周六")]
 
     /// Local weekday + 24-hour two-digit clock, e.g. 周五 21:32.
     static func dashClockText(_ date: Date, calendar: Calendar = .current) -> String {
@@ -3747,9 +3774,9 @@ enum NiuOpenMeteoWeatherError: Error, Equatable {
 
     var message: String {
         switch self {
-        case .invalidResponse: return "Open-Meteo 天气数据格式无效"
-        case .missingCurrent: return "Open-Meteo 天气数据缺少当前天气"
-        case .missingTemperature: return "Open-Meteo 天气数据缺少气温"
+        case .invalidResponse: return NiuCL("Open-Meteo 天气数据格式无效")
+        case .missingCurrent: return NiuCL("Open-Meteo 天气数据缺少当前天气")
+        case .missingTemperature: return NiuCL("Open-Meteo 天气数据缺少气温")
         }
     }
 }
@@ -3774,7 +3801,7 @@ struct NiuOpenMeteoWeather: Equatable, Sendable {
 
     var display: NiuWeatherDisplay {
         NiuWeatherDisplay(
-            city: "当前位置",
+            city: NiuCL("当前位置"),
             condition: condition,
             temperature: String(temperatureC),
             dayTemp: dayMaxC.map(String.init),
@@ -3785,23 +3812,23 @@ struct NiuOpenMeteoWeather: Equatable, Sendable {
     /// WMO weather code mapping matching the BMS_app_WearOS Weather.kt table.
     static func phrase(for code: Int) -> String {
         switch code {
-        case 0: return "晴"
-        case 1: return "大部晴"
-        case 2: return "多云"
-        case 3: return "阴"
-        case 45, 48: return "雾"
-        case 51, 53, 55, 56, 57: return "毛毛雨"
-        case 61, 80: return "小雨"
-        case 63, 81: return "中雨"
-        case 65, 82: return "大雨"
-        case 66, 67: return "冻雨"
-        case 71, 85: return "小雪"
-        case 73: return "中雪"
-        case 75, 86: return "大雪"
-        case 77: return "雪粒"
-        case 95: return "雷暴"
-        case 96, 99: return "雷暴冰雹"
-        default: return "未知"
+        case 0: return NiuCL("晴")
+        case 1: return NiuCL("大部晴")
+        case 2: return NiuCL("多云")
+        case 3: return NiuCL("阴")
+        case 45, 48: return NiuCL("雾")
+        case 51, 53, 55, 56, 57: return NiuCL("毛毛雨")
+        case 61, 80: return NiuCL("小雨")
+        case 63, 81: return NiuCL("中雨")
+        case 65, 82: return NiuCL("大雨")
+        case 66, 67: return NiuCL("冻雨")
+        case 71, 85: return NiuCL("小雪")
+        case 73: return NiuCL("中雪")
+        case 75, 86: return NiuCL("大雪")
+        case 77: return NiuCL("雪粒")
+        case 95: return NiuCL("雷暴")
+        case 96, 99: return NiuCL("雷暴冰雹")
+        default: return NiuCL("未知")
         }
     }
 

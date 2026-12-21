@@ -83,7 +83,7 @@ final class KoveOutput {
         }
 
         func start() {
-            report("正在连接凯越 800X 蓝牙与仪表…")
+            report(CWL("正在连接凯越 800X 蓝牙与仪表…"))
             connection.start()
             DispatchQueue.global(qos: .userInitiated).async { [self] in
                 var first = true
@@ -95,7 +95,7 @@ final class KoveOutput {
                         do {
                             generation = try connection.waitForVideo()
                         } catch TailingError.timeout {
-                            report("正在等待凯越 800X 回连，请在仪表打开屏幕导航…")
+                            report(CWL("正在等待凯越 800X 回连，请在仪表打开屏幕导航…"))
                             continue
                         }
                         if generation != videoGeneration {
@@ -103,7 +103,7 @@ final class KoveOutput {
                             askForIDR()
                             first = true
                             nextFrame = ProcessInfo.processInfo.systemUptime
-                            report("凯越 800X 已连接，等待 CarPlay 画面…")
+                            report(CWL("凯越 800X 已连接，等待 CarPlay 画面…"))
                         }
                         let ready = queue.sync { () -> Bool in
                             let now = ProcessInfo.processInfo.systemUptime
@@ -113,7 +113,7 @@ final class KoveOutput {
                             return latest != nil
                         }
                         if !ready {
-                            report("凯越 800X 已连接，等待 CarPlay 画面…")
+                            report(CWL("凯越 800X 已连接，等待 CarPlay 画面…"))
                             Thread.sleep(forTimeInterval: 0.05)
                             continue
                         }
@@ -129,7 +129,7 @@ final class KoveOutput {
                         }
                         guard let result else {
                             first = true
-                            report("凯越 800X 正在恢复视频编码…")
+                            report(CWL("凯越 800X 正在恢复视频编码…"))
                             Thread.sleep(forTimeInterval: 0.05)
                             continue
                         }
@@ -150,12 +150,12 @@ final class KoveOutput {
                             onLog("凯越 800X 视频进度 · 通道 \(generation) · 解码 \(progress.0) · 已发 \(sentCount) · 最新画面距今 \(Int((now - min(now, progress.1)) * 1000)) ms")
                         }
                         first = false
-                        report("正在投屏 · \(profile.title) · H.264 · 等比显示 \(profile.viewportWidth)×\(profile.viewportHeight)")
+                        report(CWL("正在投屏 · {1} · H.264 · 等比显示 {2}×{3}", [String(describing: (profile.title)), String(describing: (profile.viewportWidth)), String(describing: (profile.viewportHeight))]))
                     }
                 } catch {
                     if active {
                         onLog("凯越 800X 输出失败：\(error.localizedDescription)")
-                        report("凯越 800X 连接失败：\(error.localizedDescription)")
+                        report(CWL("凯越 800X 连接失败：{1}", [String(describing: (error.localizedDescription))]))
                     }
                 }
                 connection.stop()
@@ -252,7 +252,7 @@ final class KoveOutput {
                     emptyDecodes = 0
                 } else {
                     emptyDecodes += 1
-                    if emptyDecodes >= 12 { throw ConfigurationError("解码器连续未输出画面") }
+                    if emptyDecodes >= 12 { throw ConfigurationError(CWL("解码器连续未输出画面")) }
                 }
             } catch {
                 decoder?.invalidate()
@@ -324,7 +324,7 @@ final class KoveOutput {
             let status = CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA,
                 [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &buffer)
             guard status == kCVReturnSuccess, let buffer else {
-                throw ConfigurationError("凯越 800X 画面缓冲区创建失败（\(status)）")
+                throw ConfigurationError(CWL("凯越 800X 画面缓冲区创建失败（{1}）", [String(describing: (status))]))
             }
             let source = CIImage(cvPixelBuffer: image)
             let layout = profile.contentLayout(sourceWidth: CVPixelBufferGetWidth(image), sourceHeight: CVPixelBufferGetHeight(image))
@@ -339,11 +339,11 @@ final class KoveOutput {
 
             // BGRA starts at the top. Round only the two upper corners of the viewport.
             guard CVPixelBufferLockBaseAddress(buffer, []) == kCVReturnSuccess else {
-                throw ConfigurationError("凯越 800X 画面缓冲区锁定失败")
+                throw ConfigurationError(CWL("凯越 800X 画面缓冲区锁定失败"))
             }
             defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
             guard let base = CVPixelBufferGetBaseAddress(buffer) else {
-                throw ConfigurationError("凯越 800X 画面缓冲区不可用")
+                throw ConfigurationError(CWL("凯越 800X 画面缓冲区不可用"))
             }
             let top = profile.viewportTop
             let left = (width - profile.viewportWidth) / 2

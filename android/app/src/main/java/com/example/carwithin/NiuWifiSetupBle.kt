@@ -163,7 +163,7 @@ internal fun niuPresetSetupCapabilityLabel(
 
 private fun niuFeatureDeclaration(features: Map<String, Boolean>, key: String): String =
     when (features[key]) {
-        true -> "支持"
+        true -> NiuLoc.pick("支持", "Supported")
         false -> "不支持"
         null -> "未知"
     }

@@ -58,7 +58,8 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
+import com.example.carwithin.LocalizedText as Text
+import androidx.compose.material3.Text as RawText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
@@ -242,7 +243,7 @@ class MainActivity : ComponentActivity() {
     private val initialNetworkAccess = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         wifiPermissionDenied = !hasWifiPermission()
         if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
-            android.widget.Toast.makeText(this, "未开启精确位置，可手动连接 Wi-Fi，或稍后到系统设置授权。", android.widget.Toast.LENGTH_LONG).show()
+            NiuToast.makeText(this, "未开启精确位置，可手动连接 Wi-Fi，或稍后到系统设置授权。", android.widget.Toast.LENGTH_LONG).show()
         }
     }
 
@@ -276,7 +277,7 @@ class MainActivity : ComponentActivity() {
     }
     private val thinkerRidePermissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         if (ThinkerRideBle.hasPermissions(this, scan = true)) projection?.scanThinkerRide()
-        else android.widget.Toast.makeText(this, "请允许仪表蓝牙扫描权限", android.widget.Toast.LENGTH_SHORT).show()
+        else NiuToast.makeText(this, "请允许仪表蓝牙扫描权限", android.widget.Toast.LENGTH_SHORT).show()
     }
 
     private fun scanThinkerRide() {
@@ -292,10 +293,10 @@ class MainActivity : ComponentActivity() {
         pendingEasyConnBleShowAll = false
         if (connectTarget != null) {
             if (EasyConnBleLink.hasPermissions(this, scan = false)) projection?.connectEasyConnBle(connectTarget)
-            else android.widget.Toast.makeText(this, "请允许蓝牙与附近 Wi-Fi 设备权限", android.widget.Toast.LENGTH_SHORT).show()
+            else NiuToast.makeText(this, "请允许蓝牙与附近 Wi-Fi 设备权限", android.widget.Toast.LENGTH_SHORT).show()
         } else {
             if (EasyConnBleLink.hasPermissions(this, scan = true)) projection?.scanEasyConnBle(showAll)
-            else android.widget.Toast.makeText(this, "请允许蓝牙与附近 Wi-Fi 设备权限", android.widget.Toast.LENGTH_SHORT).show()
+            else NiuToast.makeText(this, "请允许蓝牙与附近 Wi-Fi 设备权限", android.widget.Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -354,7 +355,7 @@ class MainActivity : ComponentActivity() {
             else if (pair != null) projection?.vehicleBle?.pair(pair)
         } else {
             projection?.record("请在应用权限中允许九号车辆蓝牙访问")
-            android.widget.Toast.makeText(this, "请允许九号车辆蓝牙权限", android.widget.Toast.LENGTH_SHORT).show()
+            NiuToast.makeText(this, "请允许九号车辆蓝牙权限", android.widget.Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -686,7 +687,7 @@ class MainActivity : ComponentActivity() {
                         Column(Modifier.verticalScroll(rememberScrollState())) {
                             Text("仅选择你能确认的仪表。局域网服务名称不能证明设备身份。地址只用于本次连接。")
                             addresses.forEach { ip ->
-                                TextButton(onClick = { service.chooseNiuDashboard(ip) }) { Text(ip) }
+                                TextButton(onClick = { service.chooseNiuDashboard(ip) }) { RawText(ip) }
                             }
                         }
                     },
@@ -907,7 +908,7 @@ class MainActivity : ComponentActivity() {
             }
             if (missing != null) {
                 service.record("自动启动已跳过 · $missing")
-                android.widget.Toast.makeText(this@MainActivity, missing, android.widget.Toast.LENGTH_SHORT).show()
+                NiuToast.makeText(this@MainActivity, missing, android.widget.Toast.LENGTH_SHORT).show()
                 return@LaunchedEffect
             }
             service.record("自动启动 · 按上次选择启动 " + source.title)
@@ -1332,7 +1333,9 @@ class MainActivity : ComponentActivity() {
                                         else -> state.niuActiveCustomPresetName ?: niuPresetSummaryLabel(niuPresetLabel(state.model))
                                     }
                                     NiuUsageGuide(
-                                        model = label, ble = ble, firstUse = state.needsNiuModelSelection,
+                                        model = label, rawModel = !state.needsNiuModelSelection && service != null &&
+                                            !ble && state.niuActiveCustomPresetName != null,
+                                        ble = ble, firstUse = state.needsNiuModelSelection,
                                         mode = if (ble) null else service?.niuSettings(state.model)?.connectionMode,
                                         dashboardAP = !ble && service?.niuSettings(state.model)?.dashboardCompatibility == true,
                                         editable = service != null && !state.carLifeRunning && !state.outputRunning &&
@@ -1374,17 +1377,19 @@ class MainActivity : ComponentActivity() {
                                                 service.niuSelectedNetworkSsid(state.model, mode) ?: "未选择"
                                             }
                                         } else null
-                                        Setting(SettingsSymbols.Wifi, Blue, "Wi-Fi 管理", selectedSsid) {
+                                        Setting(SettingsSymbols.Wifi, Blue, "Wi-Fi 管理", selectedSsid,
+                                            rawDetail = selectedSsid != null && selectedSsid != "未选择") {
                                             if (service != null && state.model.usesNiu) wifiManager = true
                                             else open("", android.provider.Settings.ACTION_WIFI_SETTINGS)
                                         }
                                         Rule()
                                         Setting(SettingsSymbols.Antenna, Blue, "蓝牙预设",
                                             selectedPreset?.name ?: "未选择",
-                                            enabled = service != null) { presetPicker = true }
+                                            enabled = service != null,
+                                            rawDetail = selectedPreset != null) { presetPicker = true }
                                         Rule()
                                         if (service != null) ModelSelector(service, state)
-                                        else Setting(SettingsSymbols.ShareTriangle, Indigo, "当前输出", state.imported?.name ?: state.model.title, enabled = false)
+                                        else Setting(SettingsSymbols.ShareTriangle, Indigo, "当前输出", state.imported?.name ?: state.model.title, enabled = false, rawDetail = state.imported != null)
                                         if (service != null && (state.model.usesNiu || state.model == InstrumentModel.NIU_BLE)) {
                                             val photoPrefs = remember(service) { service.getSharedPreferences("niu_photo", MODE_PRIVATE) }
                                             val presetName = if (state.needsNiuModelSelection) "未选择" else if (state.model.usesNiu) {
@@ -1394,7 +1399,8 @@ class MainActivity : ComponentActivity() {
                                             }
                                             Rule()
                                             Setting(SettingsSymbols.Cube, Blue, "车型预设", presetName,
-                                                enabled = !state.carLifeRunning && !state.outputRunning && !state.connected && !state.connecting) {
+                                                enabled = !state.carLifeRunning && !state.outputRunning && !state.connected && !state.connecting,
+                                                rawDetail = state.model.usesNiu && state.niuActiveCustomPresetName != null) {
                                                 niuPresetParent = Page.SETTINGS
                                                 page = Page.NIU_PRESETS
                                             }
@@ -1402,7 +1408,7 @@ class MainActivity : ComponentActivity() {
                                         if (service != null && state.model.supportsVehicleBle) {
                                             val ble by service.vehicleBle.state.collectAsState()
                                             Rule()
-                                            Setting(Icons.Outlined.Share, Blue, "车辆配对", ble.saved?.name ?: "未选车辆") {
+                                            Setting(Icons.Outlined.Share, Blue, "车辆配对", ble.saved?.name ?: "未选车辆", rawDetail = ble.saved != null) {
                                                 showPairing()
                                             }
                                         }
@@ -1619,7 +1625,7 @@ class MainActivity : ComponentActivity() {
                                             Image(painterResource(R.drawable.carwithin_ios_icon), null,
                                                 Modifier.size(76.dp).clip(RoundedCornerShape(16.dp)))
                                             Text("CarWithin", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Medium)
-                                            Text("版本 ${BuildConfig.VERSION_NAME}（${BuildConfig.VERSION_CODE}）" +
+                                            Text(NiuLoc.tr("版本 ${BuildConfig.VERSION_NAME}（${BuildConfig.VERSION_CODE}）") +
                                                 BuildConfig.GIT_COMMIT.takeIf { it.matches(Regex("[0-9a-fA-F]{7}")) }
                                                     ?.let { " · $it" }.orEmpty(),
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1739,7 +1745,7 @@ class MainActivity : ComponentActivity() {
                                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                                             ) {
                                                 items(state.logs.size) { index ->
-                                                    Text(state.logs[index], style = MaterialTheme.typography.bodySmall)
+                                                    RawText(state.logs[index], style = MaterialTheme.typography.bodySmall)
                                                 }
                                             }
                                         }
@@ -1761,14 +1767,14 @@ class MainActivity : ComponentActivity() {
                                         }
                                         val summary = NiuBleDiagnosticLog.shared().summary()
                                         Group("蓝牙摘要") {
-                                            Text(summary, Modifier.padding(16.dp),
+                                            RawText(summary, Modifier.padding(16.dp),
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
                                     } else Group("连接日志") {
                                         LogActions(service, state.logs)
                                         if (state.logs.isEmpty()) Text("暂无日志", Modifier.padding(16.dp))
-                                        else state.logs.forEach { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 7.dp),
+                                        else state.logs.forEach { RawText(it, Modifier.padding(horizontal = 16.dp, vertical = 7.dp),
                                             style = MaterialTheme.typography.bodySmall) }
                                     }
                                 }
@@ -1862,7 +1868,7 @@ class MainActivity : ComponentActivity() {
                 },
                 profile = service.effectiveProfile(state.model) ?: requireNotNull(state.model.profile),
                 summary = if (state.model.usesNiu)
-                    service.niuSettings(state.model).let { it.detailSummary(state.model, it.resolvedSourceFps()) } else null,
+                    service.niuSettings(state.model).let { niuUiDetailSummary(it, state.model, it.resolvedSourceFps()) } else null,
             )
         }
         if (showBackgroundKeepAliveRationale) {
@@ -1944,7 +1950,7 @@ class MainActivity : ComponentActivity() {
                 else -> items.orEmpty().forEachIndexed { index, release ->
                     if (index > 0) Rule()
                     Setting(Icons.Outlined.DateRange, Blue, release.name,
-                        androidReleaseDate(release.published).takeIf(String::isNotBlank)) { show(release) }
+                        androidReleaseDate(release.published).takeIf(String::isNotBlank), rawLabel = true) { show(release) }
                 }
             }
             Rule()
@@ -2031,7 +2037,7 @@ class MainActivity : ComponentActivity() {
                 Text(when {
                     !state.model.isInstrument -> "可先启动本机预览。接收设备连接本机热点或同一 Wi-Fi 后，打开下方地址。"
                     state.model.p2pOnly -> "本机可独立预览。投到仪表需连接 P2P，无需加入普通 Wi-Fi。"
-                    else -> "可先启动并在手机预览。仪表投屏还需连接车辆，当前方式为 " + state.model.connectionMethod + "。"
+                    else -> NiuLoc.tr("可先启动并在手机预览。仪表投屏还需连接车辆，当前方式为 ") + state.model.connectionMethod + "。"
                 },
                     color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
                 Surface(color = colors.primaryContainer, contentColor = colors.onPrimaryContainer,
@@ -2053,7 +2059,7 @@ class MainActivity : ComponentActivity() {
                                 state.carLifeRunning -> state.source
                                 independentActive -> independent.status
                                 independentEligible && selectedSource != NiuWifiSourceMode.CARLIFE ->
-                                    "独立来源已选择 · " + selectedSource.title
+                                    NiuLoc.tr("独立来源已选择 · ") + selectedSource.title
                                 selectedHost != null -> selectedHost?.title.orEmpty()
                                 LocalCarLifeHost.HONOR in installedHosts -> "请在设置中选择荣耀车联（实验）"
                                 honorAdapterNeedsHost -> "荣耀内置转换盒不支持同机连接"
@@ -2078,8 +2084,8 @@ class MainActivity : ComponentActivity() {
                         enabled = !presetShortcutLocked,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text(
-                            "Wi-Fi 预设：" + homeNiu.wifiPresetLabel(homeShortcutName),
+                        RawText(
+                            NiuLoc.tr("Wi-Fi 预设：") + niuUiWifiPresetLabel(homeNiu, homeShortcutName),
                             modifier = Modifier.weight(1f),
                             textAlign = TextAlign.Start,
                         )
@@ -2092,7 +2098,7 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     val auto = state.model == InstrumentModel.NIU_BLE && preset != null
-                    Text("蓝牙预设：" + (preset?.name ?: "未选择") + (if (auto) " · 自动连接" else ""),
+                    RawText(NiuLoc.tr("蓝牙预设：") + (preset?.name ?: NiuLoc.tr("未选择")) + (if (auto) NiuLoc.tr(" · 自动连接") else ""),
                         modifier = Modifier.weight(1f), textAlign = TextAlign.Start)
                     Text("›")
                 }
@@ -2214,13 +2220,13 @@ class MainActivity : ComponentActivity() {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Box(Modifier.weight(1f)) {
                                 androidx.compose.foundation.text.selection.SelectionContainer {
-                                    Text(address.removeSuffix("/"), fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                                    RawText(address.removeSuffix("/"), fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
                                         style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                                 }
                             }
                             FilledTonalButton(onClick = {
                                 getSystemService(android.content.ClipboardManager::class.java)
-                                    .setPrimaryClip(android.content.ClipData.newPlainText("局域网浏览器地址", address))
+                                    .setPrimaryClip(android.content.ClipData.newPlainText(NiuLoc.tr("局域网浏览器地址"), address))
                             }, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp)) {
                                 Icon(ImageVector.vectorResource(R.drawable.ic_copy_address), null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(5.dp))
@@ -2260,8 +2266,15 @@ class MainActivity : ComponentActivity() {
                     } else {
                         Icon(ImageVector.vectorResource(R.drawable.ic_output_screen), null, tint = colors.tertiary)
                     }
-                    Text(if (state.model.usesNiu) state.niuActiveCustomPresetName ?: "小牛 Wi-Fi 投屏" else state.vehicleLabel.ifBlank { state.imported?.name ?: state.model.title },
-                        style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    val heroTitle = if (state.model.usesNiu) {
+                        state.niuActiveCustomPresetName ?: NiuLoc.tr("小牛 Wi-Fi 投屏")
+                    } else {
+                        state.vehicleLabel.ifBlank { state.imported?.name ?: NiuLoc.tr(state.model.title) }
+                    }
+                    val heroRaw = if (state.model.usesNiu) state.niuActiveCustomPresetName != null
+                        else state.vehicleLabel.isNotBlank() || state.imported != null
+                    if (heroRaw) RawText(heroTitle, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    else Text(heroTitle, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 }
                 if (state.model.usesNiu) {
                     Text(
@@ -2321,8 +2334,8 @@ class MainActivity : ComponentActivity() {
             state.connecting -> state.connection
             !state.connected && state.existingPeer != null -> "发现已有 P2P 连接，请在连接设置中选择仪表"
             !state.connected && state.hotspot != null -> "检测到 Wi-Fi，请在连接设置中确认仪表热点"
-            !state.connected && state.pictureReady -> "手机已有画面，仪表尚未连接 · " + model.connectionMethod
-            !state.connected -> "仪表尚未连接 · " + model.connectionMethod
+            !state.connected && state.pictureReady -> NiuLoc.tr("手机已有画面，仪表尚未连接 · ") + model.connectionMethod
+            !state.connected -> NiuLoc.tr("仪表尚未连接 · ") + model.connectionMethod
             !state.outputRunning -> state.connection
             reply != null -> reply
             else -> state.output
@@ -2424,6 +2437,7 @@ class MainActivity : ComponentActivity() {
                 else -> state.imported?.name ?: state.model.title
             }
             Setting(SettingsSymbols.ShareTriangle, Indigo, "当前输出", title, enabled = enabled, selector = true,
+                rawDetail = !state.model.usesNiu && state.model != InstrumentModel.NIU_BLE && state.imported != null,
                 subtitle = when {
                     state.testPattern -> "停止动态测试图后可切换"
                     !enabled -> "停止 CarLife 后可切换"
@@ -2494,7 +2508,7 @@ class MainActivity : ComponentActivity() {
             AlertDialog(
                 onDismissRequest = { pending = null },
                 title = { Text("确认车型") },
-                text = { Text(choice.first + "\n\n请核对车辆型号和仪表规格，确认后应用此配置。") },
+                text = { RawText(choice.first + NiuLoc.tr("\n\n请核对车辆型号和仪表规格，确认后应用此配置。")) },
                 confirmButton = { TextButton(onClick = { pending = null; choice.second() }) { Text("确认使用") } },
                 dismissButton = { TextButton(onClick = { pending = null }) { Text("取消") } },
             )
@@ -2518,7 +2532,7 @@ class MainActivity : ComponentActivity() {
         val canEdit = enabled && !loading && service.canEditNiuPresets()
 
         fun message(text: String) {
-            android.widget.Toast.makeText(this@MainActivity, text, android.widget.Toast.LENGTH_LONG).show()
+            NiuToast.makeText(this@MainActivity, text, android.widget.Toast.LENGTH_LONG).show()
         }
         fun selected(ok: Boolean) {
             if (ok) {
@@ -2559,7 +2573,7 @@ class MainActivity : ComponentActivity() {
                 val data = niuPresetShareFromLocal(item.name, item.model, item.settings).getOrThrow()
                 val file = NiuPresetShareFiles.writeCacheProfile(applicationContext, encodeNiuPresetShare(data))
                 val send = NiuPresetShareFiles.shareIntent(applicationContext, file)
-                startActivity(Intent.createChooser(send, "分享配置"))
+                startActivity(Intent.createChooser(send, NiuLoc.tr("分享配置")))
             }.onFailure { message(if (it is NiuPresetFormatException) it.message ?: "参数有误" else "无法分享配置文件") }
         }
         Group {
@@ -2585,13 +2599,13 @@ class MainActivity : ComponentActivity() {
                                     selected(service.selectNiuCustom(item.id))
                                 }
                             },
-                            onLongClick = { close(); menu = item }, modifier = modifier)
+                            onLongClick = { close(); menu = item }, modifier = modifier, rawLabel = true)
                     }
                 }
             }
         }
         menu?.let { item ->
-            AlertDialog(onDismissRequest = { menu = null }, title = { Text(item.name) },
+            AlertDialog(onDismissRequest = { menu = null }, title = { RawText(item.name) },
                 text = {
                     Column {
                         TextButton(enabled = canEdit, onClick = {
@@ -2612,7 +2626,7 @@ class MainActivity : ComponentActivity() {
         }
         deleting?.let { item ->
             AlertDialog(onDismissRequest = { deleting = null },
-                title = { Text("删除“${item.name}”？") },
+                title = { RawText(NiuLoc.template("删除“{1}”？", item.name)) },
                 text = { Text("原车型的内置配置会保留。") },
                 dismissButton = { TextButton(onClick = { deleting = null }) { Text("取消") } },
                 confirmButton = {
@@ -2640,9 +2654,9 @@ class MainActivity : ComponentActivity() {
                             onValueChange = { name = it }, singleLine = true,
                             label = { Text("配置名称") }, isError = input.isNotEmpty() && unique == null)
                         if (unique == null) Text("请输入 1–64 个字符")
-                        else if (unique != input.trim()) Text("重名，将保存为“$unique”")
+                        else if (unique != input.trim()) RawText(NiuLoc.template("重名，将保存为“{1}”", unique))
                         if (payload != null) {
-                            Text(niuPresetShareSummary(payload))
+                            RawText(niuPresetShareSummary(payload).lineSequence().joinToString("\n") { NiuLoc.tr(it) })
                             niuShareCompatibilityNotice(payload)?.let { Text(it) }
                             Text("导入后选中新配置，保留本机网络绑定。")
                         } else if (edit == null) Text("基于${niuPresetLabel(model)}，后续调整将自动保存到此配置。")
@@ -2716,11 +2730,12 @@ class MainActivity : ComponentActivity() {
                         NiuPhotoModel.FX_WIND -> R.drawable.niu_fx_wind
                         NiuPhotoModel.PLAY -> R.drawable.niu_nxt_play
                         NiuPhotoModel.MT_SPORT_2026 -> R.drawable.niu_mt_sport
+                        NiuPhotoModel.NLT_CITI_2025 -> R.drawable.niu_nlt_citi
                         NiuPhotoModel.FXT_SPORT -> R.drawable.niu_fxt_sport
                         NiuPhotoModel.NXT_SPORT -> R.drawable.niu_nxt_sport
                     },
                     label = photo.title,
-                    subtitle = "蓝牙 · JPEG ${options[NiuPhotoField.WIDTH]}×${options[NiuPhotoField.HEIGHT]} · " +
+                    subtitle = NiuLoc.tr("蓝牙 · JPEG ${options[NiuPhotoField.WIDTH]}×${options[NiuPhotoField.HEIGHT]} · ") +
                         "${options[NiuPhotoField.INTERVAL]} ms" + if (photo.showsVerificationBadge) " · 待验证" else "",
                     selected = state.model == InstrumentModel.NIU_BLE && selectedPhoto == photo,
                     enabled = enabled,
@@ -2764,6 +2779,7 @@ class MainActivity : ComponentActivity() {
     private fun NiuPresetRow(
         icon: Int, label: String, subtitle: String, selected: Boolean, enabled: Boolean, onClick: () -> Unit,
         onLongClick: (() -> Unit)? = null, modifier: Modifier = Modifier,
+        rawLabel: Boolean = false, rawSubtitle: Boolean = false,
     ) {
         val colors = MaterialTheme.colorScheme
         Row(
@@ -2776,9 +2792,12 @@ class MainActivity : ComponentActivity() {
             Icon(painterResource(icon), null, Modifier.size(32.dp, 22.dp),
                 tint = colors.onSurfaceVariant)
             Column(Modifier.weight(1f)) {
-                Text(label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium,
+                if (rawLabel) RawText(label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium,
                     color = if (enabled) colors.onSurface else colors.onSurfaceVariant)
-                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                else Text(label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium,
+                    color = if (enabled) colors.onSurface else colors.onSurfaceVariant)
+                if (rawSubtitle) RawText(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                else Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
             }
             if (selected) Icon(Icons.Outlined.Check, "当前选中",
                 tint = if (enabled) colors.primary else colors.onSurfaceVariant)
@@ -2809,14 +2828,14 @@ class MainActivity : ComponentActivity() {
                     instrumentHotspotPermission.launch(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION))
                 }
             } else {
-                Setting(Icons.Outlined.Share, Indigo, "使用当前热点", subtitle = ap.label, enabled = !model.usesManualGateway || gateway.isNotBlank()) {
+                Setting(Icons.Outlined.Share, Indigo, "使用当前热点", subtitle = ap.label, rawSubtitle = true, enabled = !model.usesManualGateway || gateway.isNotBlank()) {
                     confirming = true
                 }
             }
             if (confirming) AlertDialog(
                 onDismissRequest = { confirming = false },
                 title = { Text("确认这是仪表热点？") },
-                text = { Text(ap.label + "\n请确认手机已连接自己的仪表热点。连接后可能立即投屏，切勿选择家庭或办公网络。") },
+                text = { RawText(ap.label + NiuLoc.tr("\n请确认手机已连接自己的仪表热点。连接后可能立即投屏，切勿选择家庭或办公网络。")) },
                 confirmButton = { TextButton(onClick = {
                     confirming = false
                     service.connectInstrumentAp(ap, gateway)
@@ -2887,6 +2906,7 @@ class MainActivity : ComponentActivity() {
                         model.showsVerificationBadge -> "蓝牙图片导航 · 待实车验证"
                         model.isWind -> "蓝牙图片导航 · 非 Pro 版"
                         model == NiuPhotoModel.MT_SPORT_2026 -> "蓝牙图片导航 · 已验证"
+                        model == NiuPhotoModel.NLT_CITI_2025 -> "蓝牙图片导航"
                         else -> "蓝牙图片导航"
                     }) { modelOpen = true }
                 Rule()
@@ -3108,18 +3128,17 @@ class MainActivity : ComponentActivity() {
             ModelSelector(service, state)
             if (state.model.usesNiu && niu != null) {
                 Rule()
-                val presetLabel = if (niu.connectionMode == NiuConnectionMode.PHONE_HOTSPOT) {
-                    niu.wifiPresetLabel(service.niuPhoneHotspotDisplayProfile(state.model)?.name)
+                val presetSsid = if (niu.connectionMode == NiuConnectionMode.PHONE_HOTSPOT) {
+                    service.niuPhoneHotspotDisplayProfile(state.model)?.name
                 } else {
-                    val bound = remember(state.niuPresetRevision, joinId) {
+                    remember(state.niuPresetRevision, joinId) {
                         joinId?.let { id -> runCatching { service.niuJoinStore.read(id)?.name }.getOrNull() }
                     }
-                    if (bound.isNullOrBlank() && !niu.dashboardCompatibility) niu.connectionTitle
-                    else niu.wifiPresetLabel(bound)
                 }
+                val presetLabel = niuUiWifiPresetLabel(niu, presetSsid)
                 Setting(SettingsSymbols.Router, IconGreen, "Wi-Fi 预设",
                     presetLabel,
-                    enabled = !state.connecting && !independentActive) {
+                    enabled = !state.connecting && !independentActive, rawDetail = true) {
                     openNiuNetwork()
                 }
                 Rule()
@@ -3171,7 +3190,7 @@ class MainActivity : ComponentActivity() {
                             .filter { niuP2p || state.model.matchesP2p(it.deviceName, state.showAllP2pDevices) }
                             .sortedBy { it.deviceName.orEmpty() }.forEach { device ->
                                 Rule()
-                                Setting(ImageVector.vectorResource(R.drawable.ic_output_screen), Indigo, device.deviceName.orEmpty(), device.deviceAddress.orEmpty()) {
+                                Setting(ImageVector.vectorResource(R.drawable.ic_output_screen), Indigo, device.deviceName.orEmpty(), device.deviceAddress.orEmpty(), rawLabel = true, rawDetail = true) {
                                     service.connect(device)
                                 }
                             }
@@ -3188,7 +3207,8 @@ class MainActivity : ComponentActivity() {
         if (state.model.usesNiu && niu != null) {
             Group {
                 Setting(SettingsSymbols.Cube, Blue, "车型预设", if (state.needsNiuModelSelection) "未选择" else state.niuActiveCustomPresetName ?: niuPresetLabel(state.model),
-                    enabled = !state.carLifeRunning && !state.outputRunning && !state.connected && !state.connecting && !independentActive) {
+                    enabled = !state.carLifeRunning && !state.outputRunning && !state.connected && !state.connecting && !independentActive,
+                    rawDetail = !state.needsNiuModelSelection && state.niuActiveCustomPresetName != null) {
                     openNiuPresets()
                 }
                 Rule()
@@ -3204,7 +3224,7 @@ class MainActivity : ComponentActivity() {
                 ) { openNiuIndependent() }
                 Rule()
                 Setting(SettingsSymbols.Sliders, Gray, "Wi-Fi 输出设置",
-                    niu.shortSummary(state.model),
+                    niuUiShortSummary(niu, state.model),
                     enabled = !state.connecting || independentActive) {
                     openNiuVideo()
                 }
@@ -3294,22 +3314,22 @@ class MainActivity : ComponentActivity() {
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         if (state.niuBleGateNotice.isNotEmpty()) {
-                            Text("BLE 占用核验：${state.niuBleGateNotice}",
+                            RawText(NiuLoc.tr("BLE 占用核验：") + NiuLoc.tr(state.niuBleGateNotice),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.primary)
                         }
                         if (state.niuLinkStage.isNotEmpty()) {
-                            Text("小牛链路：${state.niuLinkStage}（画面是否显示无法由 App 证明）",
+                            RawText(NiuLoc.tr("小牛链路：") + NiuLoc.tr(state.niuLinkStage) + NiuLoc.tr("（画面是否显示无法由 App 证明）"),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         if (state.niuLastReply.isNotEmpty()) {
-                            Text(state.niuLastReply,
+                            RawText(state.niuLastReply,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         if (state.niuRecoveryStatus.isNotEmpty()) {
-                            Text("黑屏恢复：${state.niuRecoveryStatus}",
+                            RawText(NiuLoc.tr("黑屏恢复：") + NiuLoc.tr(state.niuRecoveryStatus),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
@@ -3362,7 +3382,7 @@ class MainActivity : ComponentActivity() {
                 val current = state.existingPeer
                 if (current != null) {
                     Rule()
-                    Setting(Icons.Outlined.CheckCircle, Green, current.name(), "已连接",
+                    Setting(Icons.Outlined.CheckCircle, Green, current.name(), "已连接", rawLabel = true,
                         subtitle = if (!state.model.matchesP2p(current.name(), state.showAllP2pDevices)) "与当前车型不匹配" else null,
                         enabled = state.model.matchesP2p(current.name(), state.showAllP2pDevices)) {
                         service.reusePeer(current)
@@ -3375,7 +3395,8 @@ class MainActivity : ComponentActivity() {
                 available.forEach { device ->
                     Rule()
                     Setting(ImageVector.vectorResource(R.drawable.ic_output_screen), Indigo,
-                        device.deviceName.orEmpty().ifBlank { "未命名设备" }, subtitle = device.deviceAddress) {
+                        device.deviceName.orEmpty().ifBlank { "未命名设备" }, subtitle = device.deviceAddress,
+                        rawLabel = device.deviceName.orEmpty().isNotBlank(), rawSubtitle = true) {
                         service.connect(device)
                     }
                 }
@@ -3442,8 +3463,8 @@ class MainActivity : ComponentActivity() {
                 selector = true) { expanded = !expanded }
             if (expanded) Hint(when {
                 state.imported == null -> state.model.setup
-                state.imported.rules == null -> "连接九号 P2P 仪表，组主地址需为 " + state.imported.address
-                else -> state.model.setup + " 目标地址为 " + state.imported.address
+                state.imported.rules == null -> NiuLoc.tr("连接九号 P2P 仪表，组主地址需为 ") + state.imported.address
+                else -> state.model.setup + NiuLoc.tr(" 目标地址为 ") + state.imported.address
             })
             if (state.model.supportsVehicleBle && !state.outputRunning) {
                 Rule()
@@ -3467,7 +3488,8 @@ class MainActivity : ComponentActivity() {
         val config = wheel
         val active = config?.takeIf { it.wheelZoomEnabled }
         val custom = mapping == BarMapping.CUSTOM
-        Group(state.niuActiveCustomPresetName ?: state.imported?.name ?: model.title) {
+        Group(state.niuActiveCustomPresetName ?: state.imported?.name ?: model.title,
+            rawTitle = state.niuActiveCustomPresetName != null || state.imported?.name != null) {
             if (config != null) {
                 Setting(SettingsSymbols.Gamepad, IconPurple, "小牛魔术轮", trailing = {
                     Switch(config.wheelZoomEnabled, { save(config.copy(wheelZoomEnabled = it)) })
@@ -3644,9 +3666,10 @@ class MainActivity : ComponentActivity() {
             Setting(
                 icon = Icons.Outlined.CheckCircle,
                 accent = Green,
-                label = "重连 ${remembered.first.ssid}",
+                label = NiuLoc.template("重连 {1}", remembered.first.ssid),
                 detail = "已记住密码",
                 subtitle = remembered.first.bssid.uppercase(java.util.Locale.US),
+                rawLabel = true, rawSubtitle = true,
             ) {
                 service.connectProfileAp(remembered.first, remembered.second, remember = true)
             }
@@ -3679,6 +3702,7 @@ class MainActivity : ComponentActivity() {
                     accent = Indigo,
                     label = ap.ssid,
                     subtitle = ap.bssid.uppercase(java.util.Locale.US),
+                    rawLabel = true, rawSubtitle = true,
                     external = !canConfigureInApp,
                     onLongClick = { copyTarget = ap },
                 ) {
@@ -3692,7 +3716,9 @@ class MainActivity : ComponentActivity() {
                 fun copyText(label: String, text: String) {
                     getSystemService(android.content.ClipboardManager::class.java)
                         .setPrimaryClip(android.content.ClipData.newPlainText(label, text))
-                    android.widget.Toast.makeText(this@MainActivity, "已复制$label：$text", android.widget.Toast.LENGTH_SHORT).show()
+                    android.widget.Toast.makeText(this@MainActivity,
+                        NiuLoc.tr("已复制 ") + NiuLoc.tr(label) + NiuLoc.pick("：", ": ") + text,
+                        android.widget.Toast.LENGTH_SHORT).show()
                     copyTarget = null
                 }
                 AlertDialog(
@@ -3700,9 +3726,9 @@ class MainActivity : ComponentActivity() {
                     title = { Text("复制热点信息") },
                     text = {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("名称：${ap.ssid}", style = MaterialTheme.typography.bodyMedium)
+                            RawText(NiuLoc.tr("名称：") + ap.ssid, style = MaterialTheme.typography.bodyMedium)
                             if (mac.isNotEmpty()) {
-                                Text("MAC：$mac", style = MaterialTheme.typography.bodyMedium)
+                                RawText(NiuLoc.tr("MAC：") + mac, style = MaterialTheme.typography.bodyMedium)
                             }
                             FilledTonalButton(
                                 onClick = { copyText("名称", ap.ssid) },
@@ -3755,7 +3781,7 @@ class MainActivity : ComponentActivity() {
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         modifier = Modifier.fillMaxWidth(),
                                     ) {
-                                        Text(
+                                        RawText(
                                             ap.ssid,
                                             style = MaterialTheme.typography.titleSmall,
                                             fontWeight = FontWeight.SemiBold,
@@ -3769,7 +3795,7 @@ class MainActivity : ComponentActivity() {
                                             )
                                         }
                                     }
-                                    Text(
+                                    RawText(
                                         ap.bssid.uppercase(java.util.Locale.US),
                                         style = MaterialTheme.typography.bodySmall,
                                         fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
@@ -3825,7 +3851,7 @@ class MainActivity : ComponentActivity() {
                                             FilterChip(
                                                 selected = password == candidate,
                                                 onClick = { password = candidate },
-                                                label = { Text(candidate, style = MaterialTheme.typography.bodySmall) },
+                                                label = { RawText(candidate, style = MaterialTheme.typography.bodySmall) },
                                             )
                                         }
                                     }
@@ -3868,7 +3894,7 @@ class MainActivity : ComponentActivity() {
                                             },
                                             shape = RoundedCornerShape(12.dp),
                                             modifier = Modifier.fillMaxWidth(),
-                                        ) { Text("直连 · " + config.label) }
+                                        ) { RawText(NiuLoc.tr("直连 · ") + config.label) }
                                     }
                                 }
                             }
@@ -3883,7 +3909,7 @@ class MainActivity : ComponentActivity() {
                 )
             }
             if (nearby.size > 4) TextButton({ expanded = !expanded }, Modifier.padding(horizontal = 10.dp)) {
-                Text(if (expanded) "收起" else "显示全部热点（" + nearby.size + "）")
+                Text(if (expanded) "收起" else NiuLoc.tr("显示全部热点（") + nearby.size + "）")
             }
         }
     }
@@ -3896,7 +3922,7 @@ class MainActivity : ComponentActivity() {
             Text("先扫描并选择自己的仪表蓝牙。开始投屏后，请按仪表提示确认配对，并在连接过程中长按仪表向上键（UP）开启投屏。",
                 Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium)
             Rule()
-            Setting(Icons.Outlined.CheckCircle, Blue, selected?.name ?: "未选择仪表蓝牙", selected?.address, chevron = false)
+            Setting(Icons.Outlined.CheckCircle, Blue, selected?.name ?: "未选择仪表蓝牙", selected?.address, chevron = false, rawLabel = selected != null, rawDetail = selected != null)
             Rule()
             Setting(Icons.Outlined.Search, Blue, "扫描仪表蓝牙", enabled = !state.outputRunning && !scan.scanning,
                 onClick = ::scanThinkerRide)
@@ -3910,7 +3936,7 @@ class MainActivity : ComponentActivity() {
             }
             scan.devices.filter { it.address != selected?.address }.forEach { device ->
                 Rule()
-                Setting(Icons.Outlined.Share, Indigo, device.name, device.address, enabled = !state.outputRunning) {
+                Setting(Icons.Outlined.Share, Indigo, device.name, device.address, enabled = !state.outputRunning, rawLabel = true, rawDetail = true) {
                     service.selectThinkerRideDevice(device)
                 }
             }
@@ -3953,7 +3979,7 @@ class MainActivity : ComponentActivity() {
                 }
                 scan.devices.forEach { device ->
                     Rule()
-                    Setting(Icons.Outlined.Share, Indigo, device.name, device.address) {
+                    Setting(Icons.Outlined.Share, Indigo, device.name, device.address, rawLabel = true, rawDetail = true) {
                         connectEasyConnBle(device)
                     }
                 }
@@ -3966,7 +3992,7 @@ class MainActivity : ComponentActivity() {
         var editingVehicle by remember { mutableStateOf(false) }
         var vehicleName by remember { mutableStateOf("") }
         Group("车辆名称") {
-            Setting(Icons.Outlined.Build, Blue, "编辑显示名称", state.vehicleLabel.ifBlank { "使用默认名称" }) {
+            Setting(Icons.Outlined.Build, Blue, "编辑显示名称", state.vehicleLabel.ifBlank { NiuLoc.tr("使用默认名称") }, rawDetail = true) {
                 vehicleName = state.vehicleLabel
                 editingVehicle = true
             }
@@ -4010,15 +4036,15 @@ class MainActivity : ComponentActivity() {
             }
             ble.devices.filter { device -> ble.vehicles.none { it.address == device.address } }.forEach { vehicle ->
                 Rule()
-                Setting(Icons.Outlined.CheckCircle, Indigo, "配对 ${vehicle.name}", vehicle.address,
-                    enabled = available && (!ble.busy || ble.scanning)) { requestVehicleAccess(vehicle) }
+                Setting(Icons.Outlined.CheckCircle, Indigo, NiuLoc.tr("配对 ") + vehicle.name, vehicle.address,
+                    enabled = available && (!ble.busy || ble.scanning), rawLabel = true, rawDetail = true) { requestVehicleAccess(vehicle) }
             }
             ble.vehicles.forEach { vehicle ->
                 val selected = vehicle.address == ble.saved?.address
                 Rule()
                 Setting(Icons.Outlined.CheckCircle, Indigo, vehicle.name,
-                    if (selected) "自动连接 · ${vehicle.address}" else vehicle.address,
-                    enabled = available && !ble.busy) { service.vehicleBle.select(if (selected) null else vehicle) }
+                    if (selected) NiuLoc.tr("自动连接 · ") + vehicle.address else vehicle.address,
+                    enabled = available && !ble.busy, rawLabel = true, rawDetail = true) { service.vehicleBle.select(if (selected) null else vehicle) }
                 if (selected && state.connected) {
                     Rule()
                     Setting(Icons.Outlined.Share, Indigo, "将已连接仪表关联到此车辆",
@@ -4038,7 +4064,7 @@ class MainActivity : ComponentActivity() {
 
     private fun open(url: String, action: String = Intent.ACTION_VIEW) {
         runCatching { startActivity(Intent(action).apply { if (url.isNotEmpty()) data = android.net.Uri.parse(url) }) }
-            .onFailure { android.widget.Toast.makeText(this, "找不到可打开此链接的应用", android.widget.Toast.LENGTH_SHORT).show() }
+            .onFailure { NiuToast.makeText(this, "找不到可打开此链接的应用", android.widget.Toast.LENGTH_SHORT).show() }
     }
 
 
@@ -4164,6 +4190,7 @@ internal fun Group(
     title: String? = null,
     titleStyle: androidx.compose.ui.text.TextStyle = MaterialTheme.typography.titleSmall,
     headerIcon: Int? = null,
+    rawTitle: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
@@ -4171,7 +4198,8 @@ internal fun Group(
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (headerIcon != null) Icon(painterResource(headerIcon), null, Modifier.size(27.dp, 18.dp),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(title, style = titleStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (rawTitle) RawText(title, style = titleStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            else Text(title, style = titleStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Surface(shape = RoundedCornerShape(25.dp), color = MaterialTheme.colorScheme.surface) {
             Column(Modifier.fillMaxWidth(), content = content)
@@ -4189,6 +4217,7 @@ internal fun Setting(
     icon: ImageVector, accent: UiColor, label: String, detail: String? = null,
     enabled: Boolean = true, external: Boolean = false, trailing: (@Composable () -> Unit)? = null,
     selector: Boolean = false, chevron: Boolean = true, subtitle: String? = null,
+    rawLabel: Boolean = false, rawDetail: Boolean = false, rawSubtitle: Boolean = false,
     onLongClick: (() -> Unit)? = null, onClick: (() -> Unit)? = null,
 ) {
     val action = when {
@@ -4209,14 +4238,27 @@ internal fun Setting(
                     modifier = Modifier.size(18.dp))
             }
             Column(Modifier.weight(1f)) {
-                Text(label, style = MaterialTheme.typography.bodyLarge,
+                if (rawLabel) RawText(label, style = MaterialTheme.typography.bodyLarge,
                     color = if (enabled) colors.onSurface else colors.onSurfaceVariant)
-                if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                if (detail != null && !inlineDetail) Text(detail, style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant)
+                else Text(label, style = MaterialTheme.typography.bodyLarge,
+                    color = if (enabled) colors.onSurface else colors.onSurfaceVariant)
+                if (subtitle != null) {
+                    if (rawSubtitle) RawText(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                    else Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                }
+                if (detail != null && !inlineDetail) {
+                    if (rawDetail) RawText(detail, style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant)
+                    else Text(detail, style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant)
+                }
             }
-            if (detail != null && inlineDetail) Text(detail, Modifier.widthIn(max = detailWidth),
-                textAlign = TextAlign.End, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+            if (detail != null && inlineDetail) {
+                if (rawDetail) RawText(detail, Modifier.widthIn(max = detailWidth),
+                    textAlign = TextAlign.End, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+                else Text(detail, Modifier.widthIn(max = detailWidth),
+                    textAlign = TextAlign.End, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+            }
             if (trailing != null) trailing()
             else if (onClick != null && enabled && chevron) Icon(
                 when {
@@ -4249,7 +4291,7 @@ private class PreviewView(
 
     init {
         holder.addCallback(this)
-        contentDescription = "CarLife 画面与触控区域"
+        contentDescription = NiuLoc.tr("CarLife 画面与触控区域")
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {

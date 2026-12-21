@@ -123,9 +123,9 @@ final class NativeReceiver {
 
         var name: String {
             switch self {
-            case .ninebot: return "九号"
-            case .zeeho62: return "极核 6.2 寸"
-            case .cfmoto: return "春风"
+            case .ninebot: return CWL("九号")
+            case .zeeho62: return CWL("极核 6.2 寸")
+            case .cfmoto: return CWL("春风")
             }
         }
     }
@@ -240,7 +240,7 @@ final class NativeReceiver {
             let probe = UUID(), reconnectAt = ProcessInfo.processInfo.systemUptime
             self.instrumentReconnectProbe = probe
             if instrument != .ninebot {
-                self.requestKeyFrameOnQueue(reason: "\(instrument.name)回连")
+                self.requestKeyFrameOnQueue(reason: CWL("{1}回连", [String(describing: (instrument.name))]))
             }
             self.queue.asyncAfter(deadline: .now() + 3) { [weak self] in
                 guard let self, self.generation == run, self.instrumentReconnectProbe == probe,
@@ -363,7 +363,7 @@ final class NativeReceiver {
                         targetAddress: configuration.zeehoAutomaticAddress ? "" : target, phone: legacyPhone,
                         onState: { [weak self] in self?.onZeehoState?($0) },
                         onLog: { [weak self] in self?.log($0) },
-                        requestKeyframe: { [weak self] in self?.requestKeyFrame(reason: "极核 6.2 寸解码恢复") },
+                        requestKeyframe: { [weak self] in self?.requestKeyFrame(reason: CWL("极核 6.2 寸解码恢复")) },
                         onReconnected: { [weak self] address in self?.watchVideoAfterReconnect(.zeeho62, address: address, run: run) },
                         onGiveUp: { [weak self] in self?.expireInstrumentRecovery(.zeeho62, run: run) })
                 } else {
@@ -395,7 +395,7 @@ final class NativeReceiver {
                 output.start(localAddress: configuration.address, targetAddress: target, phone: phone, profile: profile,
                              onState: { [weak self] in self?.onCfmotoState?($0) },
                              onLog: { [weak self] in self?.log($0) },
-                             requestKeyframe: { [weak self] in self?.requestKeyFrame(reason: "春风解码恢复") },
+                             requestKeyframe: { [weak self] in self?.requestKeyFrame(reason: CWL("春风解码恢复")) },
                              onGiveUp: { [weak self] in self?.expireInstrumentRecovery(.cfmoto, run: run) },
                              onReconnected: { [weak self] address in self?.watchVideoAfterReconnect(.cfmoto, address: address, run: run) },
                              onTouch: { [weak self] in self?.handleInstrumentTouch($0, run: run) },
@@ -405,7 +405,7 @@ final class NativeReceiver {
                 let address = configuration.motorcycleAddress ?? ""
                 let state: (String) -> Void = { [weak self] in self?.onMotorcycleState?($0) }
                 let log: (String) -> Void = { [weak self] in self?.log($0) }
-                let keyframe: () -> Void = { [weak self] in self?.requestKeyFrame(reason: "摩托车仪表解码恢复") }
+                let keyframe: () -> Void = { [weak self] in self?.requestKeyFrame(reason: CWL("摩托车仪表解码恢复")) }
                 if profile.transport == .kove800XEY {
                     self.kove800XEY.start(targetAddress: address.isEmpty ? profile.defaultAddress : address,
                                           width: profile.width, height: profile.height, onState: state, onLog: log, requestKeyframe: keyframe)
@@ -426,15 +426,15 @@ final class NativeReceiver {
                             self?.queue.async { [weak self] in
                                 guard let self, self.generation == generation else { return }
                                 self.fail(profile.pxcProfile.pxcVariant == .easyConnLegacy
-                                    ? "\(profile.title) 未能建立或恢复仪表视频连接，已停止 CarPlay，请查看前面的日志"
-                                    : "NS150LA 仪表持续连接失败超过 3 分钟，已停止 CarPlay")
+                                    ? CWL("{1} 未能建立或恢复仪表视频连接，已停止 CarPlay，请查看前面的日志", [String(describing: (profile.title))])
+                                    : CWL("NS150LA 仪表持续连接失败超过 3 分钟，已停止 CarPlay"))
                             }
                         }
                     } else if profile == .cfmoto800MTX {
                         onGiveUp = { [weak self] in
                             self?.queue.async { [weak self] in
                                 guard let self, self.generation == generation else { return }
-                                self.fail("春风 800MT-X 仪表持续连接失败超过 3 分钟，已停止 CarPlay")
+                                self.fail(CWL("春风 800MT-X 仪表持续连接失败超过 3 分钟，已停止 CarPlay"))
                             }
                         }
                     } else {
@@ -482,7 +482,7 @@ final class NativeReceiver {
                 self.eylink.start(localAddress: configuration.address, targetAddress: target, profile: profile,
                                   onState: { [weak self] in self?.onEylinkState?($0) },
                                   onLog: { [weak self] in self?.log($0) },
-                                  requestKeyframe: { [weak self] in self?.requestKeyFrame(reason: "ZXMOTO 解码恢复") })
+                                  requestKeyframe: { [weak self] in self?.requestKeyFrame(reason: CWL("ZXMOTO 解码恢复")) })
             }
             if let target = configuration.ninebotAddress {
                 let run = self.generation
@@ -501,7 +501,7 @@ final class NativeReceiver {
                 self.tailingSeven.start(local: configuration.address, instrument: target, state: { [weak self] message in
                     DispatchQueue.main.async { [weak self] in self?.onTailingState?(message) }
                 }, log: { [weak self] in self?.log($0) },
-                requestKeyframe: { [weak self] in self?.requestKeyFrame(reason: "台铃 7 寸视频连接") })
+                requestKeyframe: { [weak self] in self?.requestKeyFrame(reason: CWL("台铃 7 寸视频连接")) })
             }
             if let targetText = configuration.niuLinkTarget ?? configuration.niuAddress {
                 let target = configuration.niuLinkMode == .instrumentWiFi && targetText.isEmpty
@@ -517,7 +517,7 @@ final class NativeReceiver {
                         guard let self, self.generation == niuRun else { return }
                         self.onNiuRuntimeStatus?($0)
                     },
-                    requestKeyframe: { [weak self] in self?.requestKeyFrame(reason: "小牛仪表解码恢复") })
+                    requestKeyframe: { [weak self] in self?.requestKeyFrame(reason: CWL("小牛仪表解码恢复")) })
             }
             if let target = configuration.tailingAddress {
                 self.tailing.onLog = { [weak self] in self?.log($0) }
@@ -617,7 +617,7 @@ final class NativeReceiver {
             case .wait: return
             case .probe:
                 self.log("兼容 Wi-Fi：复查 CarPlay，事件通道 \(event)，距视频 \(videoAge)s，距反馈 \(feedbackAge)s")
-                if event { self.requestKeyFrameOnQueue(reason: "复查本机 CarPlay 视频") }
+                if event { self.requestKeyFrameOnQueue(reason: CWL("复查本机 CarPlay 视频")) }
             case .restart:
                 DispatchQueue.main.async(execute: restart)
             }
@@ -1258,7 +1258,7 @@ final class NativeReceiver {
                     log("外接副屏已启用，等待 111，暂用主屏")
                     media.onResumeBrowserMain = { [weak self, weak media, weak state] in
                         guard let media, state?.media === media else { return }
-                        self?.requestKeyFrameOnQueue(reason: "副屏切回主屏")
+                        self?.requestKeyFrameOnQueue(reason: CWL("副屏切回主屏"))
                     }
                     media.browserScreens = BrowserScreenRouter { [weak self, weak media, weak state] data, codec, map, changed in
                         guard let self, let media, state?.media === media else { return }
@@ -1410,8 +1410,8 @@ final class NativeReceiver {
             log(CWL("Pair-Setup 状态 {1}，方法 {2}", [String(describing: fields[6]?.first ?? 0), String(describing: fields[0]?.first.map(String.init) ?? CWL("缺失"))]))
             let pairingState = fields[6]?.first ?? 0
             if pairingState == 3 {
-                let publicKeyLength = fields[3].map { String($0.count) } ?? "缺失"
-                let proofLength = fields[4].map { String($0.count) } ?? "缺失"
+                let publicKeyLength = fields[3].map { String($0.count) } ?? CWL("缺失")
+                let proofLength = fields[4].map { String($0.count) } ?? CWL("缺失")
                 log("Pair-Setup SRP 字段长度：公钥 \(publicKeyLength) 字节，证明 \(proofLength) 字节")
             }
             let started = ProcessInfo.processInfo.systemUptime

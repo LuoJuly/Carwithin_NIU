@@ -9,6 +9,32 @@ import Security
 import UIKit
 #endif
 
+/// Self-contained localization for this reference module, which is also compiled
+/// standalone by the smoke check without the app's Localization.swift.
+private let niuBLELocalizationBundle: Bundle = {
+    let own = Bundle.main
+    if own.bundleURL.pathExtension == "appex" {
+        let parentURL = own.bundleURL.deletingLastPathComponent().deletingLastPathComponent()
+        if let app = Bundle(url: parentURL) { return app }
+    }
+    return own
+}()
+
+private let niuBLEArgumentPattern = try! NSRegularExpression(pattern: #"\{([0-9]+)\}"#)
+
+func NiuBLECL(_ key: String, _ arguments: [String] = []) -> String {
+    let format = niuBLELocalizationBundle.localizedString(forKey: key, value: key, table: nil)
+    guard !arguments.isEmpty else { return format }
+    var result = format
+    for match in niuBLEArgumentPattern.matches(in: format, range: NSRange(format.startIndex..., in: format)).reversed() {
+        guard let range = Range(match.range(at: 1), in: format),
+              let index = Int(format[range]), arguments.indices.contains(index - 1),
+              let whole = Range(match.range, in: result) else { continue }
+        result.replaceSubrange(whole, with: arguments[index - 1])
+    }
+    return result
+}
+
 /// Armed only on a fresh vehicle grant. A manual stop, a competing transfer or
 /// a connection change consumes the grant even if the first frame is still pending.
 struct NiuBLEPhotoAutoStart {
@@ -556,13 +582,13 @@ public enum NiuBLEControllerState: Equatable, Sendable {
 
     public var title: String {
         switch self {
-        case .idle: return "空闲"
-        case .connecting: return "正在连接"
-        case .systemConnected: return "系统已连接"
-        case .serviceDetectedWaitingForAuthorizedSession: return "服务已发现，等待已授权车辆会话"
-        case .ready: return "已授权会话就绪"
-        case .disconnected: return "已断开"
-        case .error: return "连接错误"
+        case .idle: return NiuBLECL("空闲")
+        case .connecting: return NiuBLECL("正在连接")
+        case .systemConnected: return NiuBLECL("系统已连接")
+        case .serviceDetectedWaitingForAuthorizedSession: return NiuBLECL("服务已发现，等待已授权车辆会话")
+        case .ready: return NiuBLECL("已授权会话就绪")
+        case .disconnected: return NiuBLECL("已断开")
+        case .error: return NiuBLECL("连接错误")
         }
     }
 }
@@ -1392,13 +1418,13 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
            let report = provider.onPhotoEvent {
             let stage: String
             switch provider.controlState {
-            case .awaitingStart: stage = "开始传输"
-            case .awaitingInfo: stage = "图片信息"
-            case .ready: stage = "图片分片或补发"
-            default: stage = "图片准备"
+            case .awaitingStart: stage = NiuBLECL("开始传输")
+            case .awaitingInfo: stage = NiuBLECL("图片信息")
+            case .ready: stage = NiuBLECL("图片分片或补发")
+            default: stage = NiuBLECL("图片准备")
             }
-            let reason = writeInFlight ? "等待系统写入完成" : "未收到下一步业务确认"
-            timeoutQueue.async { report(stage + " · " + reason + "，图片任务超时，请重新连接并授权") }
+            let reason = writeInFlight ? NiuBLECL("等待系统写入完成") : NiuBLECL("未收到下一步业务确认")
+            timeoutQueue.async { report(stage + " · " + reason + NiuBLECL("，图片任务超时，请重新连接并授权")) }
         }
         photo = nil
         currentState = .failed(error)
@@ -3217,10 +3243,10 @@ public enum NiuBLEJPEGFrame: Equatable, Sendable {
 
     public var label: String {
         switch self {
-        case .baseline: return "基线 SOF0"
-        case .progressive: return "渐进 SOF2"
+        case .baseline: return NiuBLECL("基线 SOF0")
+        case .progressive: return NiuBLECL("渐进 SOF2")
         case .other(let marker):
-            return "其他帧 SOF\(max(0, Int(marker) - 0xC0))"
+            return NiuBLECL("其他帧 SOF{1}", [String(describing: (max(0, Int(marker) - 0xC0)))])
         }
     }
 }
@@ -3237,7 +3263,7 @@ public enum NiuBLEJPEGSampling: Equatable, Sendable {
         case .yuv422: return "4:2:2"
         case .yuv444: return "4:4:4"
         case .other(let lumaH, let lumaV, let chromaH, let chromaV):
-            return "其他采样 \(lumaH)×\(lumaV) / \(chromaH)×\(chromaV)"
+            return NiuBLECL("其他采样 {1}×{2} / {3}×{4}", [String(describing: (lumaH)), String(describing: (lumaV)), String(describing: (chromaH)), String(describing: (chromaV))])
         }
     }
 }
@@ -3262,10 +3288,10 @@ public struct NiuBLEJPEGInspection: Equatable, Sendable {
     public let warning: String?
 
     public var verdict: String {
-        if !isHeaderValid { return "格式无效，已阻止真实发送" }
-        if !isCompatible { return "格式不兼容，已阻止真实发送" }
-        if isAdvisoryOnly { return "格式可用（仅提示）" }
-        return "格式兼容"
+        if !isHeaderValid { return NiuBLECL("格式无效，已阻止真实发送") }
+        if !isCompatible { return NiuBLECL("格式不兼容，已阻止真实发送") }
+        if isAdvisoryOnly { return NiuBLECL("格式可用（仅提示）") }
+        return NiuBLECL("格式兼容")
     }
 }
 
@@ -3287,11 +3313,11 @@ public enum NiuBLEJPEGInspector {
                                  sampling: nil, samplingDetail: nil,
                                  isHeaderValid: false, isCompatible: false,
                                  isAdvisoryOnly: false,
-                                 detail: "无效：\(why)", reason: why,
+                                 detail: NiuBLECL("无效：{1}", [String(describing: (why))]), reason: why,
                                  warning: nil)
         }
         guard bytes.count >= 2, bytes[0] == 0xFF, bytes[1] == 0xD8 else {
-            return invalid("缺少 JPEG SOI 头")
+            return invalid(NiuBLECL("缺少 JPEG SOI 头"))
         }
         var offset = 2
         var frame: NiuBLEJPEGFrame?
@@ -3311,39 +3337,39 @@ public enum NiuBLEJPEGInspector {
 
         while offset < bytes.count {
             guard bytes[offset] == 0xFF else {
-                return invalid("JPEG 标记损坏（偏移 \(offset)）")
+                return invalid(NiuBLECL("JPEG 标记损坏（偏移 {1}）", [String(describing: (offset))]))
             }
             while offset < bytes.count, bytes[offset] == 0xFF { offset += 1 }
-            guard offset < bytes.count else { return invalid("JPEG 标记被截断") }
+            guard offset < bytes.count else { return invalid(NiuBLECL("JPEG 标记被截断")) }
             let marker = bytes[offset]
             offset += 1
-            if marker == 0x00 { return invalid("JPEG 标记损坏（偏移 \(offset - 1)）") }
-            if marker == 0xD8 { return invalid("重复的 SOI 标记") }
-            if marker == 0xD9 { return invalid("SOS 前出现 EOI，JPEG 不完整") }
+            if marker == 0x00 { return invalid(NiuBLECL("JPEG 标记损坏（偏移 {1}）", [String(describing: (offset - 1))])) }
+            if marker == 0xD8 { return invalid(NiuBLECL("重复的 SOI 标记")) }
+            if marker == 0xD9 { return invalid(NiuBLECL("SOS 前出现 EOI，JPEG 不完整")) }
             if marker == 0x01 || (0xD0...0xD7).contains(marker) { continue }
-            guard offset + 2 <= bytes.count else { return invalid("段长度被截断") }
+            guard offset + 2 <= bytes.count else { return invalid(NiuBLECL("段长度被截断")) }
             let length = read16(offset)
-            guard length >= 2 else { return invalid("段长度无效（\(length)）") }
+            guard length >= 2 else { return invalid(NiuBLECL("段长度无效（{1}）", [String(describing: (length))])) }
             let payloadStart = offset + 2
             let segmentEnd = offset + length
             guard segmentEnd <= bytes.count else {
-                return invalid("段越界或被截断（偏移 \(offset)）")
+                return invalid(NiuBLECL("段越界或被截断（偏移 {1}）", [String(describing: (offset))]))
             }
             let payloadCount = length - 2
 
             if sofMarkers.contains(marker) {
-                guard frame == nil else { return invalid("重复 SOF 段") }
-                guard payloadCount >= 6 else { return invalid("SOF 段长度不足") }
+                guard frame == nil else { return invalid(NiuBLECL("重复 SOF 段")) }
+                guard payloadCount >= 6 else { return invalid(NiuBLECL("SOF 段长度不足")) }
                 let p = Int(bytes[payloadStart])
-                guard (2...16).contains(p) else { return invalid("非法样本精度 \(p)") }
+                guard (2...16).contains(p) else { return invalid(NiuBLECL("非法样本精度 {1}", [String(describing: (p))])) }
                 let h = read16(payloadStart + 1)
                 let w = read16(payloadStart + 3)
                 let n = Int(bytes[payloadStart + 5])
-                guard n > 0 else { return invalid("SOF 分量数为 0") }
+                guard n > 0 else { return invalid(NiuBLECL("SOF 分量数为 0")) }
                 guard payloadCount == 6 + 3 * n else {
-                    return invalid("SOF 段长度与分量数不符")
+                    return invalid(NiuBLECL("SOF 段长度与分量数不符"))
                 }
-                guard w > 0, h > 0 else { return invalid("SOF 尺寸为 0") }
+                guard w > 0, h > 0 else { return invalid(NiuBLECL("SOF 尺寸为 0")) }
                 var components: [(h: Int, v: Int)] = []
                 var componentIDs: [UInt8] = []
                 components.reserveCapacity(min(n, 3))
@@ -3352,14 +3378,14 @@ public enum NiuBLEJPEGInspector {
                     let base = payloadStart + 6 + index * 3
                     let id = bytes[base]
                     guard !componentIDs.contains(id) else {
-                        return invalid("重复的 SOF 分量 ID \(id)")
+                        return invalid(NiuBLECL("重复的 SOF 分量 ID {1}", [String(describing: (id))]))
                     }
                     componentIDs.append(id)
                     let pair = bytes[base + 1]
                     let ch = Int((pair >> 4) & 0x0F)
                     let cv = Int(pair & 0x0F)
                     guard (1...4).contains(ch), (1...4).contains(cv) else {
-                        return invalid("非法采样因子 \(ch)×\(cv)")
+                        return invalid(NiuBLECL("非法采样因子 {1}×{2}", [String(describing: (ch)), String(describing: (cv))]))
                     }
                     if index < 3 { components.append((ch, cv)) }
                 }
@@ -3392,42 +3418,42 @@ public enum NiuBLEJPEGInspector {
                                           chromaH: cb.h, chromaV: cb.v)
                     }
                 } else {
-                    samplingDetail = "\(n) 分量"
+                    samplingDetail = NiuBLECL("{1} 分量", [String(describing: (n))])
                 }
             } else if marker == 0xDA {
-                guard payloadCount >= 1 else { return invalid("SOS 段长度不足") }
+                guard payloadCount >= 1 else { return invalid(NiuBLECL("SOS 段长度不足")) }
                 let ns = Int(bytes[payloadStart])
-                guard ns > 0 else { return invalid("SOS 分量数为 0") }
+                guard ns > 0 else { return invalid(NiuBLECL("SOS 分量数为 0")) }
                 guard payloadCount == 4 + 2 * ns else {
-                    return invalid("SOS 段长度与分量数不符")
+                    return invalid(NiuBLECL("SOS 段长度与分量数不符"))
                 }
                 guard let currentFrame = frame else {
-                    return invalid("SOS 出现在 SOF 之前")
+                    return invalid(NiuBLECL("SOS 出现在 SOF 之前"))
                 }
                 var selectors: [UInt8] = []
                 selectors.reserveCapacity(ns)
                 for index in 0..<ns {
                     let selector = bytes[payloadStart + 1 + index * 2]
                     guard sofComponentIDs.contains(selector) else {
-                        return invalid("SOS 分量选择器 \(selector) 不在 SOF 中")
+                        return invalid(NiuBLECL("SOS 分量选择器 {1} 不在 SOF 中", [String(describing: (selector))]))
                     }
                     guard !selectors.contains(selector) else {
-                        return invalid("重复的 SOS 分量选择器 \(selector)")
+                        return invalid(NiuBLECL("重复的 SOS 分量选择器 {1}", [String(describing: (selector))]))
                     }
                     selectors.append(selector)
                 }
                 if currentFrame == .baseline, ns != sofComponentIDs.count {
-                    return invalid("基线 SOF0 扫描分量数不完整（SOS \(ns) / SOF \(sofComponentIDs.count)）")
+                    return invalid(NiuBLECL("基线 SOF0 扫描分量数不完整（SOS {1} / SOF {2}）", [String(describing: (ns)), String(describing: (sofComponentIDs.count))]))
                 }
                 let fieldsStart = payloadStart + 1 + 2 * ns
                 let ss = Int(bytes[fieldsStart])
                 let se = Int(bytes[fieldsStart + 1])
                 let ahAl = Int(bytes[fieldsStart + 2])
                 if currentFrame == .baseline, ss != 0 || se != 63 || ahAl != 0 {
-                    return invalid("基线 SOF0 扫描参数无效（需 Ss=0, Se=63, Ah/Al=0）")
+                    return invalid(NiuBLECL("基线 SOF0 扫描参数无效（需 Ss=0, Se=63, Ah/Al=0）"))
                 }
                 guard segmentEnd <= bytes.count - 2 else {
-                    return invalid("SOS 段越界或缺少扫描数据")
+                    return invalid(NiuBLECL("SOS 段越界或缺少扫描数据"))
                 }
                 scanStart = segmentEnd
                 reachedSOS = true
@@ -3435,25 +3461,25 @@ public enum NiuBLEJPEGInspector {
             }
             offset = segmentEnd
         }
-        guard reachedSOS else { return invalid("缺少 SOS 扫描段") }
+        guard reachedSOS else { return invalid(NiuBLECL("缺少 SOS 扫描段")) }
         guard let frame, let width, let height,
               let precision, let componentCount else {
-            return invalid("缺少 SOF 帧头")
+            return invalid(NiuBLECL("缺少 SOF 帧头"))
         }
         guard bytes.count >= 2,
               bytes[bytes.count - 2] == 0xFF,
               bytes[bytes.count - 1] == 0xD9 else {
-            return invalid("缺少 EOI 结尾（可能被截断）")
+            return invalid(NiuBLECL("缺少 EOI 结尾（可能被截断）"))
         }
         if frame == .baseline {
-            guard let scanStart else { return invalid("缺少扫描数据") }
+            guard let scanStart else { return invalid(NiuBLECL("缺少扫描数据")) }
             guard scanStart < bytes.count - 2 else {
-                return invalid("扫描数据为空或立即出现 EOI")
+                return invalid(NiuBLECL("扫描数据为空或立即出现 EOI"))
             }
             var cursor = scanStart
             while cursor < bytes.count - 2 {
                 if bytes[cursor] == 0xFF, bytes[cursor + 1] == 0xD9 {
-                    return invalid("EOI 后存在多余数据")
+                    return invalid(NiuBLECL("EOI 后存在多余数据"))
                 }
                 cursor += 1
             }
@@ -3461,23 +3487,23 @@ public enum NiuBLEJPEGInspector {
 
         let isStandard = expectedWidth == NiuAdaptiveNavigationImageProfile.defaultWidth
             && expectedHeight == NiuAdaptiveNavigationImageProfile.defaultHeight
-        let samplingLabel = sampling?.label ?? "非 3 分量"
-        let detail = "\(frame.label) · \(precision) 位 · \(componentCount) 分量 · \(samplingLabel)（\(samplingDetail ?? "无")）· 文件 \(width)×\(height) / 配置 \(expectedWidth)×\(expectedHeight)"
+        let samplingLabel = sampling?.label ?? NiuBLECL("非 3 分量")
+        let detail = NiuBLECL("{1} · {2} 位 · {3} 分量 · {4}（{5}）· 文件 {6}×{7} / 配置 {8}×{9}", [String(describing: (frame.label)), String(describing: (precision)), String(describing: (componentCount)), String(describing: (samplingLabel)), String(describing: (samplingDetail ?? NiuBLECL("无"))), String(describing: (width)), String(describing: (height)), String(describing: (expectedWidth)), String(describing: (expectedHeight))])
         var baseIssues: [String] = []
         if frame != .baseline {
             if frame == .progressive {
-                baseIssues.append("渐进式 SOF2（需基线 SOF0）")
+                baseIssues.append(NiuBLECL("渐进式 SOF2（需基线 SOF0）"))
             } else {
-                baseIssues.append("\(frame.label)（需基线 SOF0）")
+                baseIssues.append(NiuBLECL("{1}（需基线 SOF0）", [String(describing: (frame.label))]))
             }
         }
         if precision != 8 { baseIssues.append("\(precision) 位精度（需 8 位）") }
         if componentCount != 3 { baseIssues.append("\(componentCount) 分量（需 3 分量 YCbCr）") }
         let samplingIssue: String? = sampling != .yuv420
-            ? "\(samplingLabel) 采样（需 4:2:0，Y 2×2、Cb/Cr 1×1）"
+            ? NiuBLECL("{1} 采样（需 4:2:0，Y 2×2、Cb/Cr 1×1）", [String(describing: (samplingLabel))])
             : nil
         if width != expectedWidth || height != expectedHeight {
-            let mismatch = "尺寸不一致：文件 \(width)×\(height)，配置 \(expectedWidth)×\(expectedHeight)"
+            let mismatch = NiuBLECL("尺寸不一致：文件 {1}×{2}，配置 {3}×{4}", [String(describing: (width)), String(describing: (height)), String(describing: (expectedWidth)), String(describing: (expectedHeight))])
             var allIssues = [mismatch]
             allIssues.append(contentsOf: baseIssues)
             if let samplingIssue { allIssues.append(samplingIssue) }
@@ -3520,7 +3546,7 @@ public enum NiuBLEJPEGInspector {
                                         isAdvisoryOnly: false, detail: detail,
                                         reason: nil, warning: nil)
         }
-        let warning = "自定义尺寸（默认推荐 345×255）"
+        let warning = NiuBLECL("自定义尺寸（默认推荐 345×255）")
         return NiuBLEJPEGInspection(expectedWidth: expectedWidth,
                                     expectedHeight: expectedHeight,
                                     width: width, height: height,
@@ -3644,9 +3670,9 @@ public enum NiuAdaptiveNavigationJPEG {
                                           adoptedRetry: false,
                                           warning: nil)
         }
-        let initialSampling = initialInspection.sampling?.label ?? "非 4:2:0"
+        let initialSampling = initialInspection.sampling?.label ?? NiuBLECL("非 4:2:0")
         guard let retryQuality = non420RetryQuality(current: initialQuality) else {
-            let warning = "当前质量无法继续降低重试，保留原文件。"
+            let warning = NiuBLECL("当前质量无法继续降低重试，保留原文件。")
             return NiuBLEJPEGRetryOutcome(jpegData: initialData,
                                           quality: initialQuality,
                                           iterations: initialIterations,
@@ -3659,7 +3685,7 @@ public enum NiuAdaptiveNavigationJPEG {
                                           warning: warning)
         }
         guard let retryData = encoder(retryQuality) else {
-            let warning = "按 \(percent(retryQuality)) 质量重试一次编码失败，保留原文件。"
+            let warning = NiuBLECL("按 {1} 质量重试一次编码失败，保留原文件。", [String(describing: (percent(retryQuality)))])
             return NiuBLEJPEGRetryOutcome(jpegData: initialData,
                                           quality: initialQuality,
                                           iterations: initialIterations + 1,
@@ -3684,7 +3710,7 @@ public enum NiuAdaptiveNavigationJPEG {
             && retryInspection.height == expectedHeight
             && retryInspection.sampling == .yuv420
         if confirmed {
-            let warning = "已由 \(initialSampling) 按 \(percent(retryQuality)) 质量重试一次得到 4:2:0（原 \(percent(initialQuality))，\(initialData.count) 字节）。"
+            let warning = NiuBLECL("已由 {1} 按 {2} 质量重试一次得到 4:2:0（原 {3}，{4} 字节）。", [String(describing: (initialSampling)), String(describing: (percent(retryQuality))), String(describing: (percent(initialQuality))), String(describing: (initialData.count))])
             return NiuBLEJPEGRetryOutcome(jpegData: retryData,
                                           quality: retryQuality,
                                           iterations: initialIterations + 1,
@@ -3698,9 +3724,9 @@ public enum NiuAdaptiveNavigationJPEG {
         }
         let warning: String
         if !withinBudget {
-            warning = "按 \(percent(retryQuality)) 质量重试一次超出字节上限（\(retryData.count) 字节），已保留原文件。"
+            warning = NiuBLECL("按 {1} 质量重试一次超出字节上限（{2} 字节），已保留原文件。", [String(describing: (percent(retryQuality))), String(describing: (retryData.count))])
         } else {
-            warning = "按 \(percent(retryQuality)) 质量重试一次仍未通过格式预检，已保留原文件。"
+            warning = NiuBLECL("按 {1} 质量重试一次仍未通过格式预检，已保留原文件。", [String(describing: (percent(retryQuality)))])
         }
         return NiuBLEJPEGRetryOutcome(jpegData: initialData,
                                       quality: initialQuality,
@@ -3749,8 +3775,8 @@ public enum NiuWheelRotation: Int, Equatable, Sendable {
 
     public var title: String {
         switch self {
-        case .zoomOut: return "缩小"
-        case .zoomIn: return "放大"
+        case .zoomOut: return NiuBLECL("缩小")
+        case .zoomIn: return NiuBLECL("放大")
         }
     }
 }
@@ -3762,8 +3788,8 @@ public enum NiuWheelDirection: Equatable, Sendable {
 
     public var title: String {
         switch self {
-        case .previous: return "上一项"
-        case .next: return "下一项"
+        case .previous: return NiuBLECL("上一项")
+        case .next: return NiuBLECL("下一项")
         }
     }
 }
@@ -3833,7 +3859,7 @@ public struct NiuWheelSettings: Equatable, Sendable {
     }
 
     public static func rotationTitle(clockwise: Bool) -> String {
-        clockwise ? "顺时针旋钮" : "逆时针旋钮"
+        clockwise ? NiuBLECL("顺时针旋钮") : NiuBLECL("逆时针旋钮")
     }
 }
 
@@ -3899,7 +3925,7 @@ public final class NiuWheelCaptureRecorder {
     public private(set) var entries: [String] = []
     public private(set) var connected: Bool?
     private var connectionLabel: String?
-    public private(set) var notificationState = "未知"
+    public private(set) var notificationState = NiuBLECL("未知")
     public private(set) var protocolVersion: Int?
     public private(set) var canBus: Bool?
     private var statusSourceId: ObjectIdentifier?
@@ -3917,10 +3943,10 @@ public final class NiuWheelCaptureRecorder {
     }
 
     public var liveStatusText: String {
-        let connection = connectionLabel ?? connected.map { $0 ? "已连接" : "未连接" } ?? "未知"
-        let protocolLabel = protocolVersion.map { "v\($0)" } ?? "未知"
-        let busLabel = canBus.map { $0 ? "CAN" : "普通" } ?? "未知"
-        return "\(connection) · 通知 \(notificationState) · GATT \(protocolLabel) · 总线 \(busLabel)"
+        let connection = connectionLabel ?? connected.map { $0 ? NiuBLECL("已连接") : NiuBLECL("未连接") } ?? NiuBLECL("未知")
+        let protocolLabel = protocolVersion.map { "v\($0)" } ?? NiuBLECL("未知")
+        let busLabel = canBus.map { $0 ? "CAN" : NiuBLECL("普通") } ?? NiuBLECL("未知")
+        return NiuBLECL("{1} · 通知 {2} · GATT {3} · 总线 {4}", [String(describing: (connection)), String(describing: (notificationState)), String(describing: (protocolLabel)), String(describing: (busLabel))])
     }
 
     /// Updates live BLE/subscription metadata even while capture is stopped. A connected
@@ -3968,21 +3994,21 @@ public final class NiuWheelCaptureRecorder {
         let timestamp = formatter.string(from: clock())
         if let protocolVersion { self.protocolVersion = protocolVersion }
         if let canBus { self.canBus = canBus }
-        let protocolLabel = protocolVersion.map { "v\($0)" } ?? "未知"
-        let busLabel = canBus.map { $0 ? "CAN" : "普通" } ?? "未知"
+        let protocolLabel = protocolVersion.map { "v\($0)" } ?? NiuBLECL("未知")
+        let busLabel = canBus.map { $0 ? "CAN" : NiuBLECL("普通") } ?? NiuBLECL("未知")
         if let command = NiuWheelDecoder.dashboardNotification(value),
            let rotation = NiuWheelDecoder.decode(command) {
             switch rotation {
             case .zoomIn: zoomInCount += 1
             case .zoomOut: zoomOutCount += 1
             }
-            let field = command.source == .dashboardCAN ? "CAN U16 05 00 38" : "普通 U16 10 00 7F"
+            let field = command.source == .dashboardCAN ? "CAN U16 05 00 38" : NiuBLECL("普通 U16 10 00 7F")
             append("\(timestamp) \(rotation.title) · 字段 \(field) · 值 \(command.appCommand) · 协议 GATT \(protocolLabel) · 总线 \(busLabel) · 通知 \(notificationState) · \(value.count) 字节")
         } else {
             unknownCount += 1
             let bytes = [UInt8](value)
             let type = bytes.starts(with: [0x5a, 0xa5, 0, 8, 2])
-                ? "魔术轮候选帧（校验失败或未知值）" : "未知通知"
+                ? NiuBLECL("魔术轮候选帧（校验失败或未知值）") : NiuBLECL("未知通知")
             append("\(timestamp) 未知通知 · 类型 \(type) · 长度 \(value.count) 字节 · 协议 GATT \(protocolLabel) · 总线 \(busLabel) · 通知 \(notificationState)")
         }
         postChange()
@@ -3990,12 +4016,12 @@ public final class NiuWheelCaptureRecorder {
 
     public func exportText() -> String {
         var lines = [
-            "CarWithin 魔术轮抓取",
-            "说明：仅记录真实蓝牙通知；本机测试按钮不计入。导出不含原始载荷、凭据或设备标识。",
-            "状态：\(isCapturing ? "抓取中" : "已停止")",
-            "连接状态：\(liveStatusText)",
-            "计数：放大 \(zoomInCount) · 缩小 \(zoomOutCount) · 未知通知 \(unknownCount)",
-            "条目（最多 \(capacity) 条）：",
+            NiuBLECL("CarWithin 魔术轮抓取"),
+            NiuBLECL("说明：仅记录真实蓝牙通知；本机测试按钮不计入。导出不含原始载荷、凭据或设备标识。"),
+            NiuBLECL("状态：{1}", [String(describing: (isCapturing ? NiuBLECL("抓取中") : NiuBLECL("已停止")))]),
+            NiuBLECL("连接状态：{1}", [String(describing: (liveStatusText))]),
+            NiuBLECL("计数：放大 {1} · 缩小 {2} · 未知通知 {3}", [String(describing: (zoomInCount)), String(describing: (zoomOutCount)), String(describing: (unknownCount))]),
+            NiuBLECL("条目（最多 {1} 条）：", [String(describing: (capacity))]),
         ]
         lines.append(contentsOf: entries.isEmpty ? ["（暂无）"] : entries)
         return lines.joined(separator: "\n")
@@ -4152,21 +4178,21 @@ public enum NiuBLEIntegrationReadiness: Equatable, Sendable {
     public var detail: String {
         switch self {
         case .ready(let bytes):
-            return "已授权通道就绪：每片有效载荷 \(bytes) 字节（任务 MTU、GATT 写上限、帧上限与用户限制取最小）"
+            return NiuBLECL("已授权通道就绪：每片有效载荷 {1} 字节（任务 MTU、GATT 写上限、帧上限与用户限制取最小）", [String(describing: (bytes))])
         case .noAuthorizedSession:
-            return "未接入已授权导航适配器：不会写入任何特征。"
+            return NiuBLECL("未接入已授权导航适配器：不会写入任何特征。")
         case .sessionNotReady:
-            return "已授权会话未就绪或已断开：停止发送。"
+            return NiuBLECL("已授权会话未就绪或已断开：停止发送。")
         case .missingFileChecksumCapability:
-            return "授权模块未提供 V3/V4 版本表能力：无法确定文件校验与目标，已阻止发送（不猜测）。"
+            return NiuBLECL("授权模块未提供 V3/V4 版本表能力：无法确定文件校验与目标，已阻止发送（不猜测）。")
         case .unsupportedProtocol(let version):
-            return "协议 \(version) 不在自适应图片配置支持范围（10/20/21）。"
+            return NiuBLECL("协议 {1} 不在自适应图片配置支持范围（10/20/21）。", [String(describing: (version))])
         case .invalidWriteLimit(let limit):
-            return "GATT 可写上限 \(limit) 非法，已拒绝发送。"
+            return NiuBLECL("GATT 可写上限 {1} 非法，已拒绝发送。", [String(describing: (limit))])
         case .invalidBudget(let mtu, let version):
-            return "会话 MTU \(mtu) 减去协议 \(version) 开销后没有可用载荷，已拒绝发送。"
+            return NiuBLECL("会话 MTU {1} 减去协议 {2} 开销后没有可用载荷，已拒绝发送。", [String(describing: (mtu)), String(describing: (version))])
         case .invalidProfile:
-            return "图片传输配置无效，已拒绝发送。"
+            return NiuBLECL("图片传输配置无效，已拒绝发送。")
         }
     }
 }
@@ -4182,10 +4208,10 @@ public enum NiuBLEIntegrationError: Error, Equatable, CustomStringConvertible {
     public var description: String {
         switch self {
         case .notReady(let readiness): return readiness.detail
-        case .busy: return "已有图片传输在进行"
-        case .invalidImage: return "准备好的导航图片无效"
-        case .noActiveTransfer: return "当前没有进行中的图片传输"
-        case .rejectedAcknowledgement: return "确认不属于当前会话或分组"
+        case .busy: return NiuBLECL("已有图片传输在进行")
+        case .invalidImage: return NiuBLECL("准备好的导航图片无效")
+        case .noActiveTransfer: return NiuBLECL("当前没有进行中的图片传输")
+        case .rejectedAcknowledgement: return NiuBLECL("确认不属于当前会话或分组")
         case .projection(let error): return String(describing: error)
         }
     }
@@ -4239,11 +4265,11 @@ public enum NiuBLEProjectionControlStage: Equatable, Sendable {
 
     public var label: String {
         switch self {
-        case .idle: return "控制空闲"
-        case .awaitingStart: return "等待传输开始确认"
-        case .awaitingInfo: return "等待图片信息确认"
-        case .ready: return "控制已确认，可发数据"
-        case .invalidated: return "控制已失效"
+        case .idle: return NiuBLECL("控制空闲")
+        case .awaitingStart: return NiuBLECL("等待传输开始确认")
+        case .awaitingInfo: return NiuBLECL("等待图片信息确认")
+        case .ready: return NiuBLECL("控制已确认，可发数据")
+        case .invalidated: return NiuBLECL("控制已失效")
         }
     }
 }
@@ -4307,7 +4333,7 @@ public enum NiuBLEProjectionTransferDiagnostics {
     public static func summary(trace: [NiuBLEProjectionTransferEvent],
                                byteCount: Int = 0,
                                chunkCount: Int = 0) -> String {
-        guard !trace.isEmpty else { return "图片传输诊断：无阶段记录" }
+        guard !trace.isEmpty else { return NiuBLECL("图片传输诊断：无阶段记录") }
         func ms(_ elapsed: TimeInterval) -> Int {
             max(0, Int((elapsed * 1000).rounded()))
         }
@@ -4359,12 +4385,12 @@ public enum NiuBLEProjectionTransferDiagnostics {
         }
         let bytes = max(byteCount, finalEvent?.byteCount ?? 0)
         let chunks = max(chunkCount, finalEvent?.chunkCount ?? 0)
-        var line = "图片传输诊断" + " · " + parts.joined(separator: " → ")
+        var line = NiuBLECL("图片传输诊断") + " · " + parts.joined(separator: " → ")
         if chunks > 0 || bytes > 0 {
-            line += " · " + "分片 \(chunks) · 字节 \(bytes)"
+            line += " · " + NiuBLECL("分片 {1} · 字节 {2}", [String(describing: (chunks)), String(describing: (bytes))])
         }
         if !trace.contains(where: { $0.stage == .completed }) {
-            line += " · " + "仪表画面未确认为已显示"
+            line += " · " + NiuBLECL("仪表画面未确认为已显示")
         }
         return line
     }
@@ -4410,7 +4436,7 @@ public final class NiuBLEAuthorizedIntegration {
     }
 
     public var isCompatibilityTransferActive: Bool { compatibilityPhotoRunning }
-    public var compatibilityStage: String { compatibilitySession?.currentStage ?? "空闲" }
+    public var compatibilityStage: String { compatibilitySession?.currentStage ?? NiuBLECL("空闲") }
 
     public var activeSenderState: NiuBLEProjectionSenderState? { activeSender?.state }
 
@@ -4426,7 +4452,7 @@ public final class NiuBLEAuthorizedIntegration {
         return handled
     }
 
-    public func endCompatibilitySession(reason: String = "投屏会话结束") {
+    public func endCompatibilitySession(reason: String = NiuBLECL("投屏会话结束")) {
         guard compatibilitySession != nil || compatibilityPhotoRunning else { return }
         compatibilitySession?.endTimeline(reason: reason)
         compatibilitySession = nil
@@ -4544,7 +4570,7 @@ public final class NiuBLEAuthorizedIntegration {
         if !NiuBLEPlayCompatSchedule.supports(model: photoModel,
                                               protocolVersion: transport.protocolVersion),
            compatibilitySession != nil {
-            endCompatibilitySession(reason: "车型或协议切换")
+            endCompatibilitySession(reason: NiuBLECL("车型或协议切换"))
         }
         if try beginCompatibilityImageIfEligible(
             image: image,
@@ -4665,7 +4691,7 @@ public final class NiuBLEAuthorizedIntegration {
            compatibilityProviderID == providerID {
             session = existing
         } else {
-            compatibilitySession?.endTimeline(reason: "兼容会话替换")
+            compatibilitySession?.endTimeline(reason: NiuBLECL("兼容会话替换"))
             let codec = NiuBLEPlayCompatCodec(
                 isReady: { [weak provider, weak navTransport] in
                     guard let provider, let navTransport else { return false }
@@ -4767,7 +4793,9 @@ public final class NiuBLEAuthorizedIntegration {
         let error: NiuBLEProjectionError?
         if outcome.completed || outcome.cancelled {
             error = nil
-        } else if outcome.reason?.contains("超时") == true {
+        } else if outcome.reason?.contains("超时") == true ||
+                    outcome.reason?.localizedCaseInsensitiveContains("timeout") == true ||
+                    outcome.reason?.localizedCaseInsensitiveContains("timed out") == true {
             error = .acknowledgementTimeout(attempts: 1)
         } else {
             error = .transportFailure
@@ -4901,7 +4929,7 @@ public final class NiuBLEAuthorizedIntegration {
 
     public func stop() {
         if compatibilitySession != nil || compatibilityPhotoRunning {
-            compatibilitySession?.stop(reason: "已取消")
+            compatibilitySession?.stop(reason: NiuBLECL("已取消"))
             compatibilitySession = nil
             compatibilityTransportID = nil
             compatibilityProviderID = nil
@@ -5052,8 +5080,8 @@ public enum NiuNavigationCapability: String, CaseIterable, Equatable, Sendable {
 
     public var title: String {
         switch self {
-        case .compact: return "精简转向"
-        case .full: return "完整转向"
+        case .compact: return NiuBLECL("精简转向")
+        case .full: return NiuBLECL("完整转向")
         }
     }
 }
@@ -5099,17 +5127,17 @@ public enum NiuNavigationAssemblyError: Error, Equatable, CustomStringConvertibl
     public var description: String {
         switch self {
         case .invalidManeuver(let code):
-            return "转向码 \(code) 无效（1 直行 / 2 左转 / 3 右转）。"
+            return NiuBLECL("转向码 {1} 无效（1 直行 / 2 左转 / 3 右转）。", [String(describing: (code))])
         case .invalidDistance(let metres):
-            return "剩余米数 \(metres) 超出 0–99999。"
+            return NiuBLECL("剩余米数 {1} 超出 0–99999。", [String(describing: (metres))])
         case .invalidProgress(let percent):
-            return "行程进度 \(percent) 超出 0–100。"
+            return NiuBLECL("行程进度 {1} 超出 0–100。", [String(describing: (percent))])
         case .invalidRemaining(let decametres):
-            return "剩余距离 \(decametres) 十米超出 0–999999。"
+            return NiuBLECL("剩余距离 {1} 十米超出 0–999999。", [String(describing: (decametres))])
         case .invalidETA(let hour, let minute):
-            return "ETA \(hour):\(minute) 无效（小时 0–23，分钟 0–59）。"
+            return NiuBLECL("ETA {1}:{2} 无效（小时 0–23，分钟 0–59）。", [String(describing: (hour)), String(describing: (minute))])
         case .invalidUTF8Bytes(let bytes):
-            return "下一道路名 \(bytes) 字节，超过上限 32 字节。"
+            return NiuBLECL("下一道路名 {1} 字节，超过上限 32 字节。", [String(describing: (bytes))])
         }
     }
 }
@@ -5124,15 +5152,15 @@ public struct NiuNavigationAssembly: Equatable, Sendable {
     public var summary: String {
         let maneuver: String
         switch fields[family.turnField] {
-        case "1": maneuver = "直行"
-        case "2": maneuver = "左转"
-        case "3": maneuver = "右转"
-        default: maneuver = "未知"
+        case "1": maneuver = NiuBLECL("直行")
+        case "2": maneuver = NiuBLECL("左转")
+        case "3": maneuver = NiuBLECL("右转")
+        default: maneuver = NiuBLECL("未知")
         }
-        var text = "\(capability.title) · \(maneuver) · 剩余 \(fields[family.distanceField] ?? "—") 米"
+        var text = NiuBLECL("{1} · {2} · 剩余 {3} 米", [String(describing: (capability.title)), String(describing: (maneuver)), String(describing: (fields[family.distanceField] ?? "—"))])
         if capability == .full {
-            text += " · 进度 \(fields[family.rateField] ?? "0")% · 全程剩余 \(fields[family.remainingField] ?? "0") 十米 · ETA \(Self.etaText(fields[family.etaField] ?? "0")) · \(fields[family.nameField] ?? "")"
-            if roadWasTruncated { text += "（道路名已按 32 字节截断）" }
+            text += NiuBLECL(" · 进度 {1}% · 全程剩余 {2} 十米 · ETA {3} · {4}", [String(describing: (fields[family.rateField] ?? "0")), String(describing: (fields[family.remainingField] ?? "0")), String(describing: (Self.etaText(fields[family.etaField] ?? "0"))), String(describing: (fields[family.nameField] ?? ""))])
+            if roadWasTruncated { text += NiuBLECL("（道路名已按 32 字节截断）") }
         }
         return text
     }
@@ -5304,11 +5332,11 @@ public enum NiuBLEImagePreparationError: Error, Equatable, CustomStringConvertib
 
     public var description: String {
         switch self {
-        case .unreadableSource: return "无法读取所选图片"
-        case .decodeFailed: return "无法解码所选图片"
-        case .invalidProfile: return "图片传输配置无效"
-        case .encodeFailed: return "无法生成 JPEG"
-        case .tooLarge(let bytes): return "JPEG \(bytes) 字节超过 9216 字节上限；即使最低质量仍过大，请换一张更简单的图片。"
+        case .unreadableSource: return NiuBLECL("无法读取所选图片")
+        case .decodeFailed: return NiuBLECL("无法解码所选图片")
+        case .invalidProfile: return NiuBLECL("图片传输配置无效")
+        case .encodeFailed: return NiuBLECL("无法生成 JPEG")
+        case .tooLarge(let bytes): return NiuBLECL("JPEG {1} 字节超过 9216 字节上限；即使最低质量仍过大，请换一张更简单的图片。", [String(describing: (bytes))])
         }
     }
 }
@@ -6003,11 +6031,11 @@ public enum NiuVehicleAuthorizationSimulationScenario: Int, CaseIterable, Equata
 
     public var title: String {
         switch self {
-        case .success: return "模拟成功（仅离线）"
-        case .rejection: return "车辆拒绝（终止）"
-        case .transientThenSuccess: return "暂时失败后重试成功"
-        case .repeatedTimeout: return "连续超时直至用尽"
-        case .disconnectThenStaleReply: return "断开/重连后丢弃过期回复"
+        case .success: return NiuBLECL("模拟成功（仅离线）")
+        case .rejection: return NiuBLECL("车辆拒绝（终止）")
+        case .transientThenSuccess: return NiuBLECL("暂时失败后重试成功")
+        case .repeatedTimeout: return NiuBLECL("连续超时直至用尽")
+        case .disconnectThenStaleReply: return NiuBLECL("断开/重连后丢弃过期回复")
         }
     }
 }
@@ -6174,9 +6202,9 @@ public struct NiuLiveAdapterCapabilitySet: OptionSet, Equatable, Sendable {
 
     public var title: String {
         var parts: [String] = []
-        if contains(.projectionStatus) { parts.append("Wi-Fi 投影状态") }
-        if contains(.bluetoothNavigation) { parts.append("蓝牙导航图片/字段") }
-        return parts.isEmpty ? "无" : parts.joined(separator: "、")
+        if contains(.projectionStatus) { parts.append(NiuBLECL("Wi-Fi 投影状态")) }
+        if contains(.bluetoothNavigation) { parts.append(NiuBLECL("蓝牙导航图片/字段")) }
+        return parts.isEmpty ? NiuBLECL("无") : parts.joined(separator: NiuBLECL("、"))
     }
 }
 
@@ -6250,13 +6278,13 @@ public enum NiuLiveVehicleStartGate: Equatable, Sendable {
     public var guidance: String {
         switch self {
         case .ready:
-            return "已连接、已精确匹配小牛服务且通知已开启。"
+            return NiuBLECL("已连接、已精确匹配小牛服务且通知已开启。")
         case .notConnected:
-            return "未连接设备：不会请求车辆 SDK 适配器。"
+            return NiuBLECL("未连接设备：不会请求车辆 SDK 适配器。")
         case .notificationsInactive:
-            return "通知未开启或正在切换：不会请求车辆 SDK 适配器。"
+            return NiuBLECL("通知未开启或正在切换：不会请求车辆 SDK 适配器。")
         case .notMatched:
-            return "未精确匹配小牛服务与配套特征：不会请求车辆 SDK 适配器。"
+            return NiuBLECL("未精确匹配小牛服务与配套特征：不会请求车辆 SDK 适配器。")
         }
     }
 }
@@ -6274,21 +6302,21 @@ public enum NiuLiveVehicleStartRejection: Equatable, Sendable {
     public var message: String {
         switch self {
         case .disposed:
-            return "页面已释放，未开始车辆授权会话。"
+            return NiuBLECL("页面已释放，未开始车辆授权会话。")
         case .busy:
-            return "已有进行中或已授权的车辆会话；请先停止。"
+            return NiuBLECL("已有进行中或已授权的车辆会话；请先停止。")
         case .gate(let gate):
             return gate.guidance
         case .noFactory:
-            return "未安装车辆 SDK 适配器：无法进行真实授权，也没有离线或手动回退。"
+            return NiuBLECL("未安装车辆 SDK 适配器：无法进行真实授权，也没有离线或手动回退。")
         case .unsupportedContext:
-            return "当前连接代次或协议版本不受支持：不会请求车辆 SDK 适配器，也不会沿用旧结果。"
+            return NiuBLECL("当前连接代次或协议版本不受支持：不会请求车辆 SDK 适配器，也不会沿用旧结果。")
         case .factoryDeclined:
-            return "已安装的 SDK 适配器拒绝当前连接（未保存车辆凭证，或设备、代次、协议不匹配），未获得授权。"
+            return NiuBLECL("已安装的 SDK 适配器拒绝当前连接（未保存车辆凭证，或设备、代次、协议不匹配），未获得授权。")
         case .providerMismatch:
-            return "SDK 适配器不是实时适配器，既未绑定当前连接代次，也未声明可对该代次开始认证；结果已作废。"
+            return NiuBLECL("SDK 适配器不是实时适配器，既未绑定当前连接代次，也未声明可对该代次开始认证；结果已作废。")
         case .capabilityIncomplete:
-            return "SDK 适配器声明的能力缺少对应对象；为保证真实可用性，本次授权未开始。"
+            return NiuBLECL("SDK 适配器声明的能力缺少对应对象；为保证真实可用性，本次授权未开始。")
         }
     }
 }
@@ -6371,10 +6399,10 @@ public enum NiuLiveRouteKind: Int, CaseIterable, Equatable, Sendable {
 
     public var title: String {
         switch self {
-        case .phoneHotspot: return "手机热点"
-        case .joinedNetwork: return "已配置网络"
-        case .wifiDirect: return "Wi-Fi 直连"
-        case .bleImage: return "蓝牙图片"
+        case .phoneHotspot: return NiuBLECL("手机热点")
+        case .joinedNetwork: return NiuBLECL("已配置网络")
+        case .wifiDirect: return NiuBLECL("Wi-Fi 直连")
+        case .bleImage: return NiuBLECL("蓝牙图片")
         }
     }
 
@@ -6406,14 +6434,14 @@ public enum NiuLiveRouteOutcome: Equatable, Sendable {
 
     public var title: String {
         switch self {
-        case .authorized: return "已授权可尝试（地址仍需校验）"
-        case .awaitingAuthorization: return "等待已授权会话"
-        case .missingCapability: return "适配器未提供该能力"
-        case .denied: return "车辆已拒绝"
-        case .ended: return "会话已结束或不可用"
-        case .manualNetworkOnly: return "仅手动已加入网络（不使用 P2P/自动配对）"
-        case .systemRoute: return "系统 Wi-Fi Direct 路由（与授权无关）"
-        case .offlinePreviewOnly: return "离线模拟：不驱动真实路由"
+        case .authorized: return NiuBLECL("已授权可尝试（地址仍需校验）")
+        case .awaitingAuthorization: return NiuBLECL("等待已授权会话")
+        case .missingCapability: return NiuBLECL("适配器未提供该能力")
+        case .denied: return NiuBLECL("车辆已拒绝")
+        case .ended: return NiuBLECL("会话已结束或不可用")
+        case .manualNetworkOnly: return NiuBLECL("仅手动已加入网络（不使用 P2P/自动配对）")
+        case .systemRoute: return NiuBLECL("系统 Wi-Fi Direct 路由（与授权无关）")
+        case .offlinePreviewOnly: return NiuBLECL("离线模拟：不驱动真实路由")
         }
     }
 }
@@ -6950,7 +6978,7 @@ final class NiuPhotoStartup {
     private var stopped = false
     private var verificationReads = 0
     private var verificationRetries = 0
-    private(set) var baudNote = "蓝牙速率未验证，当前适配器没有报告速率状态"
+    private(set) var baudNote = NiuBLECL("蓝牙速率未验证，当前适配器没有报告速率状态")
     private let clock: () -> TimeInterval
 
     init(clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
@@ -6964,7 +6992,7 @@ final class NiuPhotoStartup {
     }
 
     private func verifyBaud(_ module: NiuBLEAuthorizedNavigationModule, request: Bool) -> String? {
-        if stopped { return "速率验证已中止，请重新连接" }
+        if stopped { return NiuBLECL("速率验证已中止，请重新连接") }
         if verified { return nil }
         if !baudRequested {
             if initial == nil && request {
@@ -6972,47 +7000,47 @@ final class NiuPhotoStartup {
                 initial = probe
                 guard module.readBaudStatus(probe) else {
                     stopped = true
-                    return "无法读取蓝牙速率状态，未请求切换"
+                    return NiuBLECL("无法读取蓝牙速率状态，未请求切换")
                 }
             }
-            guard let enabled = initial?.enabled else { return pending("等待蓝牙速率状态") }
+            guard let enabled = initial?.enabled else { return pending(NiuBLECL("等待蓝牙速率状态")) }
             if enabled {
                 verified = true
-                baudNote = "蓝牙速率状态已开启，无需切换"
+                baudNote = NiuBLECL("蓝牙速率状态已开启，无需切换")
                 return nil
             }
-            guard request else { return pending("等待蓝牙速率同步") }
+            guard request else { return pending(NiuBLECL("等待蓝牙速率同步")) }
             guard module.hidBacklink != true, module.baudPreparation == .required else {
                 stopped = true
                 initial = nil
-                return "速率同步条件已变化，请重新连接"
+                return NiuBLECL("速率同步条件已变化，请重新连接")
             }
             baudRequested = true
             module.requestBaudSync()
-            return pending("等待蓝牙速率切换回执")
+            return pending(NiuBLECL("等待蓝牙速率切换回执"))
         }
 
         guard module.baudReplyTimedOut || module.baudPreparation == .ready else {
-            return pending("等待蓝牙速率切换回执")
+            return pending(NiuBLECL("等待蓝牙速率切换回执"))
         }
         let now = clock()
         if verifyAt == nil { verifyAt = now + (module.baudReplyTimedOut ? 1.2 : 2.0) }
-        guard let verifyAt, now >= verifyAt else { return pending("等待回读蓝牙速率状态") }
+        guard let verifyAt, now >= verifyAt else { return pending(NiuBLECL("等待回读蓝牙速率状态")) }
         if verification == nil {
-            guard request else { return pending("等待回读蓝牙速率状态") }
+            guard request else { return pending(NiuBLECL("等待回读蓝牙速率状态")) }
             let probe = NiuBaudProbe(module.connectionGeneration)
             verification = probe
             verificationReads += 1
             guard module.readBaudStatus(probe) else {
                 stopped = true
                 verification = nil
-                return "蓝牙速率回读未启动，请重新连接"
+                return NiuBLECL("蓝牙速率回读未启动，请重新连接")
             }
         }
-        guard let switched = verification?.enabled else { return pending("等待仪表确认蓝牙速率状态") }
+        guard let switched = verification?.enabled else { return pending(NiuBLECL("等待仪表确认蓝牙速率状态")) }
         if switched {
             verified = true
-            baudNote = "蓝牙速率切换已由仪表状态回读确认"
+            baudNote = NiuBLECL("蓝牙速率切换已由仪表状态回读确认")
             return nil
         }
         let failureEvidence = module.baudReplyTimedOut || module.baudPreparation == .failed
@@ -7022,16 +7050,16 @@ final class NiuPhotoStartup {
             verificationRetries += 1
             verification = nil
             self.verifyAt = now + 0.3
-            return pending("等待复核蓝牙原速状态")
+            return pending(NiuBLECL("等待复核蓝牙原速状态"))
         }
         if failureEvidence && verificationReads >= 2 {
             verified = true
-            baudNote = "蓝牙速率切换未生效，已按回读回退原速"
+            baudNote = NiuBLECL("蓝牙速率切换未生效，已按回读回退原速")
             return nil
         }
         stopped = true
         verification = nil
-        return "回读未确认蓝牙速率切换，请重新连接"
+        return NiuBLECL("回读未确认蓝牙速率切换，请重新连接")
     }
 
     private var navigationRequested = false
@@ -7046,39 +7074,39 @@ final class NiuPhotoStartup {
 
     func blocked(_ module: NiuBLEAuthorizedNavigationModule, request: Bool) -> String? {
         waiting = false
-        guard module.isReady else { return "车辆会话不可用" }
-        if stopped { return "速率验证已中止，请重新连接" }
-        if module.synchronizingBaudRate == true { return pending("蓝牙速率同步中") }
+        guard module.isReady else { return NiuBLECL("车辆会话不可用") }
+        if stopped { return NiuBLECL("速率验证已中止，请重新连接") }
+        if module.synchronizingBaudRate == true { return pending(NiuBLECL("蓝牙速率同步中")) }
         if module.hidBacklink == true && initial == nil {
-            baudNote = "HID 回连，无需请求速率切换"
+            baudNote = NiuBLECL("HID 回连，无需请求速率切换")
         } else {
             let state = module.baudPreparation
             if state == .required || state == .pending { baudExpected = true }
-            if state == .unknown && baudExpected { return "蓝牙速率确认丢失，请重新连接" }
+            if state == .unknown && baudExpected { return NiuBLECL("蓝牙速率确认丢失，请重新连接") }
             if state == .failed && !(baudRequested && module.baudReplyTimedOut) {
-                return "蓝牙速率同步失败，请重新连接"
+                return NiuBLECL("蓝牙速率同步失败，请重新连接")
             }
             if initial != nil || state == .required {
                 if let reason = verifyBaud(module, request: request) { return reason }
             } else if state == .pending {
-                return pending("等待蓝牙速率同步")
+                return pending(NiuBLECL("等待蓝牙速率同步"))
             } else if state == .ready {
-                baudNote = "适配器报告速率就绪，未验证切换"
+                baudNote = NiuBLECL("适配器报告速率就绪，未验证切换")
             }
         }
-        guard module.isReady else { return "车辆会话不可用" }
-        if module.synchronizingBaudRate == true { return pending("蓝牙速率同步中") }
+        guard module.isReady else { return NiuBLECL("车辆会话不可用") }
+        if module.synchronizingBaudRate == true { return pending(NiuBLECL("蓝牙速率同步中")) }
         if module.navigationPreparation == .required || module.navigationPreparation == .pending { navigationExpected = true }
         if module.navigationPreparation == .required && request && !navigationRequested {
             navigationRequested = true
             module.requestNavigationStart()
         }
-        guard module.isReady else { return "车辆会话不可用" }
-        if module.synchronizingBaudRate == true { return pending("蓝牙速率同步中") }
+        guard module.isReady else { return NiuBLECL("车辆会话不可用") }
+        if module.synchronizingBaudRate == true { return pending(NiuBLECL("蓝牙速率同步中")) }
         switch module.navigationPreparation {
-        case .required, .pending: return pending("等待仪表确认导航启动")
-        case .unknown where navigationExpected: return "导航启动确认丢失，请重新连接"
-        case .failed: return "仪表导航启动失败，请重新连接"
+        case .required, .pending: return pending(NiuBLECL("等待仪表确认导航启动"))
+        case .unknown where navigationExpected: return NiuBLECL("导航启动确认丢失，请重新连接")
+        case .failed: return NiuBLECL("仪表导航启动失败，请重新连接")
         default: return nil
         }
     }
@@ -7088,8 +7116,8 @@ final class NiuPhotoStartup {
         let bytes = [UInt8](data)
         guard bytes[0] == 1, bytes[2] == 0, bytes.prefix(19).reduce(UInt8(0), &+) == bytes[19] else { return nil }
         switch bytes[1] {
-        case 0xA1, 0x81: return "导航通道 · 收到读取响应"
-        case 0xA2, 0x82: return "导航通道 · 收到写入响应"
+        case 0xA1, 0x81: return NiuBLECL("导航通道 · 收到读取响应")
+        case 0xA2, 0x82: return NiuBLECL("导航通道 · 收到写入响应")
         default: return nil
         }
     }
@@ -7277,11 +7305,11 @@ final class NiuBLEAuthorizedNavigationModuleProvider:
     }
 
     func pollPhotoPreparation() -> String? {
-        guard isBound else { return "车辆授权会话已变化" }
+        guard isBound else { return NiuBLECL("车辆授权会话已变化") }
         let wind = module as? NiuWindPhotoChannel
         wind?.advancePreparation()
         let reason = startup.blocked(module, request: true)
-        guard isBound else { return "车辆授权会话已变化" }
+        guard isBound else { return NiuBLECL("车辆授权会话已变化") }
         if reason == nil && lastBaudNote != startup.baudNote {
             lastBaudNote = startup.baudNote
             onPhotoEvent?(startup.baudNote)
@@ -7461,7 +7489,7 @@ final class NiuBLEAuthorizedNavigationModuleProvider:
     func receiveNavigationNotification(_ data: Data) {
         guard isReady else { return }
         if let wind = module as? NiuWindPhotoChannel, wind.receivePreparation(data) {
-            onPhotoEvent?(wind.preparationMessage ?? "图片导航准备回执匹配")
+            onPhotoEvent?(wind.preparationMessage ?? NiuBLECL("图片导航准备回执匹配"))
             return
         }
         if module.protocolVersion != 21, let activity = NiuPhotoStartup.activity(data) {
@@ -7629,7 +7657,7 @@ final class NiuBLEAuthorizedNavigationModuleProvider:
             invalidate()
             return
         }
-        onPhotoEvent?((expectedSubtype == 1 ? "开始传输" : "图片信息") + " · v21 业务确认成功")
+        onPhotoEvent?((expectedSubtype == 1 ? NiuBLECL("开始传输") : NiuBLECL("图片信息")) + NiuBLECL(" · v21 业务确认成功"))
         switch expectedSubtype {
         case 0x01:
             controlState = .awaitingInfo
@@ -7645,25 +7673,25 @@ final class NiuBLEAuthorizedNavigationModuleProvider:
     private func handleLegacyControlReply(_ data: Data, expectedChild: Int) {
         let bytes = [UInt8](data)
         guard bytes.count >= 2, bytes[0] == 0x01, bytes[1] == 0x8D || bytes[1] == 0xCD else { return }
-        let stage = expectedChild == 1 ? "开始传输" : "图片信息"
+        let stage = expectedChild == 1 ? NiuBLECL("开始传输") : NiuBLECL("图片信息")
         guard let decoded = NiuBLEImageFrame.legacyControlBody(
             version: module.protocolVersion, target: module.targetID, expectedChild: expectedChild,
             frame: data, command: bytes[1], unprotect: { [module = self.module] protected in
                 try module.unprotectNavigationControlReplyPayload(protected)
             }) else {
             if bytes[1] == 0xCD { return }
-            onPhotoEvent?(stage + " · 回执校验失败")
+            onPhotoEvent?(stage + NiuBLECL(" · 回执校验失败"))
             invalidate()
             return
         }
         let status = bytes[1] == 0x8D ? module.controlStatus(child: expectedChild, decoded: decoded) : nil
         guard bytes[1] == 0x8D, status == nil || status == 0 else {
-            let detail = status.map { "（状态 " + String($0) + "）" } ?? "（CD 回执）"
-            onPhotoEvent?(stage + " · 仪表返回异常" + detail)
+            let detail = status.map { NiuBLECL("（状态 ") + String($0) + "）" } ?? NiuBLECL("（CD 回执）")
+            onPhotoEvent?(stage + NiuBLECL(" · 仪表返回异常") + detail)
             invalidate()
             return
         }
-        onPhotoEvent?(stage + (status == nil ? " · 回执匹配，状态码未知" : " · 业务确认成功"))
+        onPhotoEvent?(stage + (status == nil ? NiuBLECL(" · 回执匹配，状态码未知") : NiuBLECL(" · 业务确认成功")))
         switch expectedChild {
         case 0x01:
             controlState = .awaitingInfo
@@ -7732,7 +7760,7 @@ final class NiuBLEAuthorizedNavigationModuleProvider:
         }
         let command = bytes[1]
         if command == 0xC1 || command == 0xE1 || command == 0xC2 || command == 0xE2 {
-            return "初始化 · 仪表明确拒绝或异常（0x" + String(format: "%02X", Int(command)) + "）"
+            return NiuBLECL("初始化 · 仪表明确拒绝或异常（0x") + String(format: "%02X", Int(command)) + "）"
         }
         guard command == 0xCD || command == 0x8D else { return nil }
         for child in 1...2 {
@@ -7745,10 +7773,10 @@ final class NiuBLEAuthorizedNavigationModuleProvider:
                 command: command,
                 unprotect: { try module.unprotectNavigationControlReplyPayload($0) }
             ) else { continue }
-            let stage = child == 1 ? "开始传输" : "图片信息"
-            if command == 0xCD { return stage + " · 仪表异常回执 CD" }
+            let stage = child == 1 ? NiuBLECL("开始传输") : NiuBLECL("图片信息")
+            if command == 0xCD { return stage + NiuBLECL(" · 仪表异常回执 CD") }
             if let status = module.controlStatus(child: child, decoded: body), status != 0 {
-                return stage + " · 仪表返回异常（状态 \(status)）"
+                return stage + NiuBLECL(" · 仪表返回异常（状态 {1}）", [String(describing: (status))])
             }
             return nil
         }
@@ -7782,7 +7810,7 @@ final class NiuBLEAuthorizedNavigationModuleProvider:
                 return .missing(through: Int(echoed))
             default:
                 return .rejected(through: Int(echoed),
-                                 reason: "仪表返回显式业务错误状态 \(acknowledged.status.rawValue)")
+                                 reason: NiuBLECL("仪表返回显式业务错误状态 {1}", [String(describing: (acknowledged.status.rawValue))]))
             }
         } catch let error as NiuBLEProjectionInnerAckError {
             switch error {
@@ -8168,8 +8196,8 @@ public enum NiuNavigationImageSource: String, CaseIterable, Equatable, Sendable 
 
     public var title: String {
         switch self {
-        case .sample: return "动态样图"
-        case .currentProjection: return "当前投屏画面"
+        case .sample: return NiuBLECL("动态样图")
+        case .currentProjection: return NiuBLECL("当前投屏画面")
         }
     }
 }
@@ -8202,23 +8230,23 @@ public enum NiuNavigationAuthorizationState: Equatable, Sendable {
     public var detail: String {
         switch self {
         case .noSession:
-            return "未接入已授权适配器：真实通道不可用，连续图片只能在本地回环中验证。"
+            return NiuBLECL("未接入已授权适配器：真实通道不可用，连续图片只能在本地回环中验证。")
         case .staleGeneration(let current, let expected):
-            return "连接代已变更（适配器 \(current)，当前 \(expected)）：旧证据作废，需要重新同步。"
+            return NiuBLECL("连接代已变更（适配器 {1}，当前 {2}）：旧证据作废，需要重新同步。", [String(describing: (current)), String(describing: (expected))])
         case .unsupported:
-            return "当前会话未提供导航图片能力，或能力未知。"
+            return NiuBLECL("当前会话未提供导航图片能力，或能力未知。")
         case .navigationUnavailable:
-            return "当前会话导航不可用。"
+            return NiuBLECL("当前会话导航不可用。")
         case .busy:
-            return "导航通道忙，请稍后重试。"
+            return NiuBLECL("导航通道忙，请稍后重试。")
         case .disconnected:
-            return "蓝牙已断开。"
+            return NiuBLECL("蓝牙已断开。")
         case .transportNotReady:
-            return "传输通道尚未就绪。"
+            return NiuBLECL("传输通道尚未就绪。")
         case .rateNotReady:
-            return "速率同步尚未确认。"
+            return NiuBLECL("速率同步尚未确认。")
         case .ready:
-            return "已授权且速率同步完成。"
+            return NiuBLECL("已授权且速率同步完成。")
         }
     }
 }
@@ -8282,16 +8310,16 @@ public enum NiuNavigationSyncFailure: Int, Equatable, Sendable {
 
     public var detail: String {
         switch self {
-        case .denied: return "已授权适配器拒绝了速率同步。"
-        case .busy: return "已授权适配器忙。"
-        case .unsupported: return "已授权适配器不支持速率同步。"
-        case .timeout: return "速率同步超时（5 秒）。"
-        case .disconnected: return "速率同步期间连接断开。"
-        case .revoked: return "授权已撤销或会话已失效。"
-        case .generationChanged: return "连接代已变更，旧同步结果作废。"
-        case .transportLost: return "传输通道已失去就绪状态。"
-        case .capabilityLost: return "导航能力或可用性已失效。"
-        case .cancelled: return "本地页面已离开，速率同步已取消。"
+        case .denied: return NiuBLECL("已授权适配器拒绝了速率同步。")
+        case .busy: return NiuBLECL("已授权适配器忙。")
+        case .unsupported: return NiuBLECL("已授权适配器不支持速率同步。")
+        case .timeout: return NiuBLECL("速率同步超时（5 秒）。")
+        case .disconnected: return NiuBLECL("速率同步期间连接断开。")
+        case .revoked: return NiuBLECL("授权已撤销或会话已失效。")
+        case .generationChanged: return NiuBLECL("连接代已变更，旧同步结果作废。")
+        case .transportLost: return NiuBLECL("传输通道已失去就绪状态。")
+        case .capabilityLost: return NiuBLECL("导航能力或可用性已失效。")
+        case .cancelled: return NiuBLECL("本地页面已离开，速率同步已取消。")
         }
     }
 }
@@ -8493,8 +8521,8 @@ public enum NiuNavigationLocalScenario: Int, CaseIterable, Equatable, Sendable {
 
     public var title: String {
         switch self {
-        case .success: return "成功"
-        case .timeout: return "超时"
+        case .success: return NiuBLECL("成功")
+        case .timeout: return NiuBLECL("超时")
         }
     }
 }
@@ -9013,7 +9041,7 @@ final class NiuHotspot20 {
         if protocolVersion == 21 {
             return NiuHotspot20(command: 1, payload: canBus ? [5, 0, 0x2f] : [0x10, 0, 0x56])
         }
-        guard protocolVersion == 20 else { throw NiuKqiError.message("不支持当前配网协议") }
+        guard protocolVersion == 20 else { throw NiuKqiError.message(NiuBLECL("不支持当前配网协议")) }
         let table = canBus ? "05002F" : "100056"
         let cipher = try NiuKqiCrypto.aes(table + String(repeating: "0", count: 32 - table.count),
                                           key: key, decrypt: false)
@@ -10077,7 +10105,7 @@ enum NiuKqiAuthResult {
     case failed(String)
 }
 
-enum NiuKqiRegion: Sendable {
+enum NiuKqiRegion: Sendable, Equatable {
     case domestic
     case overseas
 
@@ -10096,7 +10124,7 @@ enum NiuKqiRegion: Sendable {
     }
 }
 
-struct NiuKqiCloudSession: Sendable {
+struct NiuKqiCloudSession: Sendable, Equatable {
     let token: String
     let region: NiuKqiRegion
     let appId: String
@@ -10113,6 +10141,13 @@ struct NiuKqiCloudSession: Sendable {
         guard let expiresAt else { return false }
         return now >= expiresAt
     }
+}
+
+/// Three-state result for the selected NIU vehicle's latest power state.
+enum NiuPowerState: Equatable, Sendable {
+    case poweredOn
+    case poweredOff
+    case unknown
 }
 
 /// Verified cloud values from `v3/motor_data/battery_info`.
@@ -10469,7 +10504,7 @@ enum NiuKqiCloud {
                       region: NiuKqiRegion,
                       appId: String? = nil) async throws -> NiuKqiCloudSession {
         guard !account.isEmpty, !password.isEmpty else {
-            throw NiuKqiError.message("账号或密码为空")
+            throw NiuKqiError.message(NiuBLECL("账号或密码为空"))
         }
         let hash = Insecure.MD5.hash(data: Data(password.utf8))
             .map { String(format: "%02x", $0) }
@@ -10496,12 +10531,12 @@ enum NiuKqiCloud {
                     return NiuKqiCloudSession(token: token, region: region, appId: candidate,
                                               expiresAt: expiresAt)
                 }
-                lastError = NiuKqiError.message("登录响应缺少 token")
+                lastError = NiuKqiError.message(NiuBLECL("登录响应缺少 token"))
             } catch {
                 lastError = error
             }
         }
-        throw lastError ?? NiuKqiError.message("登录失败")
+        throw lastError ?? NiuKqiError.message(NiuBLECL("登录失败"))
     }
 
     private static func tokenExpiry(from tokenInfo: [String: Any]?, now: Date) -> Date? {
@@ -10520,13 +10555,13 @@ enum NiuKqiCloud {
     }
 
     static let projectionLabels = [
-        ("cast_navigation", "导航投屏"),
-        ("wifi_navigation", "Wi-Fi 导航"),
-        ("bluetooth_pic_navigation", "蓝牙图片导航"),
-        ("bluetooth_navigation", "蓝牙导航提示"),
-        ("p2p_navigation", "Wi-Fi 直连"),
-        ("sup_conf_network", "车辆网络配置"),
-        ("dashboard_ble", "仪表蓝牙")
+        ("cast_navigation", NiuBLECL("导航投屏")),
+        ("wifi_navigation", NiuBLECL("Wi-Fi 导航")),
+        ("bluetooth_pic_navigation", NiuBLECL("蓝牙图片导航")),
+        ("bluetooth_navigation", NiuBLECL("蓝牙导航提示")),
+        ("p2p_navigation", NiuBLECL("Wi-Fi 直连")),
+        ("sup_conf_network", NiuBLECL("车辆网络配置")),
+        ("dashboard_ble", NiuBLECL("仪表蓝牙"))
     ]
 
     static func projectionFeatures(_ data: [String: Any]) -> [String: Bool] {
@@ -10619,7 +10654,7 @@ enum NiuKqiCloud {
     }
 
     static func fetchBySerial(_ session: NiuKqiCloudSession, sn: String) async throws -> NiuKqiCredentials {
-        guard !sn.isEmpty else { throw NiuKqiError.message("车辆 SN 为空") }
+        guard !sn.isEmpty else { throw NiuKqiError.message(NiuBLECL("车辆 SN 为空")) }
         let data = try await request(
             method: "GET",
             url: session.region.apiHost + "v5/ble/bleinfo?sn=" + encode(sn),
@@ -10632,7 +10667,7 @@ enum NiuKqiCloud {
     static func fetchBatteryInfo(_ session: NiuKqiCloudSession, sn: String) async throws -> NiuKqiCloudBatteryInfo {
         let normalized = sn.trimmingCharacters(in: .whitespacesAndNewlines)
         guard normalized.range(of: "^[a-zA-Z0-9_-]{4,64}$", options: .regularExpression) != nil else {
-            throw NiuKqiError.message("车辆 SN 无效")
+            throw NiuKqiError.message(NiuBLECL("车辆 SN 无效"))
         }
         let data = try await request(
             method: "GET",
@@ -10643,7 +10678,7 @@ enum NiuKqiCloud {
             strictStatus: true
         )
         guard let info = parseBatteryInfo(response: data) else {
-            throw NiuKqiError.message("云端电池数据无效")
+            throw NiuKqiError.message(NiuBLECL("云端电池数据无效"))
         }
         return info
     }
@@ -10671,6 +10706,123 @@ enum NiuKqiCloud {
         }
         guard soc != nil || mileage != nil else { return nil }
         return NiuKqiCloudBatteryInfo(socPercent: soc, estimatedMileageKm: mileage)
+    }
+
+    /// Read-only power state for the currently logged-in account's selected vehicle.
+    /// May restore saved keep-login into memory, but never signs in, picks another vehicle,
+    /// displays UI, starts projection, or writes vehicle state.
+    static func fetchCurrentPowerState() async -> NiuPowerState {
+        guard let target = NiuKqiCredentialVault.shared.refreshTarget() else { return .unknown }
+        if NiuKqiCloudMemorySession.current() == nil {
+            NiuKqiCloudKeepLogin.restore(mac: target.normalizedMac)
+        }
+        guard let bound = NiuKqiCloudMemorySession.current(), bound.isUsable(),
+              let verifiedTarget = NiuKqiCredentialVault.shared.refreshTarget(),
+              verifiedTarget == target else { return .unknown }
+        let state = await fetchPowerState(bound.session, sn: bound.sn)
+        guard let current = NiuKqiCloudMemorySession.current(), current.isUsable(),
+              current.generation == bound.generation,
+              current.sn == bound.sn, current.session == bound.session,
+              let latestTarget = NiuKqiCredentialVault.shared.refreshTarget(),
+              latestTarget == verifiedTarget else { return .unknown }
+        return state
+    }
+
+    /// Read-only latest power state for one bound vehicle using the existing account token.
+    static let powerFreshnessMaximumAgeMilliseconds: Int64 = 60_000
+    static let powerFreshnessFutureToleranceMilliseconds: Int64 = 5_000
+    private static let minimumMillisecondTimestamp: Int64 = 100_000_000_000
+
+    static func fetchPowerState(_ session: NiuKqiCloudSession, sn: String) async -> NiuPowerState {
+        let normalized = sn.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !session.token.isEmpty, !session.isExpired(),
+              normalized.range(of: "^[a-zA-Z0-9_-]{4,64}$", options: .regularExpression) != nil else {
+            return .unknown
+        }
+        do {
+            let response = try await request(
+                method: "GET",
+                url: session.region.apiHost + "v5/scooter/motor_data/index_info?sn=" + encode(normalized),
+                token: session.token,
+                keepEnvelope: true,
+                timeout: 4.5,
+                strictStatus: true
+            )
+            return parsePowerState(response: response, sn: normalized,
+                                   nowMilliseconds: currentMilliseconds())
+        } catch {
+            return .unknown
+        }
+    }
+
+    /// Pure three-state parser for the already-received `index_info` envelope.
+    static func parsePowerState(response: [String: Any], sn: String,
+                                nowMilliseconds: Int64) -> NiuPowerState {
+        guard !sn.isEmpty,
+              let status = cloudNumber(response["status"]), status == 0,
+              let data = response["data"] as? [String: Any] else { return .unknown }
+        if let rawSN = data["sn"] {
+            guard let value = rawSN as? String, value == sn else { return .unknown }
+        }
+        if let rawOnline = data["ss_online_sta"] {
+            guard strictPowerBit(rawOnline) == 1 else { return .unknown }
+        }
+        guard let acc = strictPowerBit(data["isAccOn"]),
+              let timestamp = strictMilliseconds(data["infoTimestamp"]),
+              timestamp >= minimumMillisecondTimestamp else { return .unknown }
+        let (age, overflow) = nowMilliseconds.subtractingReportingOverflow(timestamp)
+        guard !overflow,
+              age >= -powerFreshnessFutureToleranceMilliseconds,
+              age <= powerFreshnessMaximumAgeMilliseconds else { return .unknown }
+        return acc == 1 ? .poweredOn : .poweredOff
+    }
+
+    private static func currentMilliseconds(_ date: Date = Date()) -> Int64 {
+        let value = (date.timeIntervalSince1970 * 1000).rounded(.down)
+        guard value.isFinite, value >= Double(Int64.min), value <= Double(Int64.max) else { return 0 }
+        return Int64(value)
+    }
+
+    private static func strictPowerBit(_ raw: Any?) -> Int? {
+        guard let raw else { return nil }
+        if let number = raw as? NSNumber {
+            if CFGetTypeID(number) == CFBooleanGetTypeID() { return nil }
+            guard strictIntegerType(number) else { return nil }
+            let value = number.int64Value
+            return value == 0 || value == 1 ? Int(value) : nil
+        }
+        if let value = raw as? Int {
+            return value == 0 || value == 1 ? value : nil
+        }
+        if let text = raw as? String {
+            switch text.trimmingCharacters(in: .whitespacesAndNewlines) {
+            case "0": return 0
+            case "1": return 1
+            default: return nil
+            }
+        }
+        return nil
+    }
+
+    private static func strictMilliseconds(_ raw: Any?) -> Int64? {
+        guard let raw else { return nil }
+        if let number = raw as? NSNumber {
+            if CFGetTypeID(number) == CFBooleanGetTypeID() { return nil }
+            guard strictIntegerType(number) else { return nil }
+            return number.int64Value
+        }
+        if let value = raw as? Int { return Int64(value) }
+        if let text = raw as? String {
+            let bytes = Array(text.utf8)
+            guard bytes.count == 13, bytes.allSatisfy({ (48...57).contains($0) }) else { return nil }
+            return Int64(text)
+        }
+        return nil
+    }
+
+    private static func strictIntegerType(_ number: NSNumber) -> Bool {
+        ["c", "i", "s", "l", "q", "C", "I", "S", "L", "Q"]
+            .contains(String(cString: number.objCType))
     }
 
     private static func cloudNumber(_ raw: Any?) -> Double? {
@@ -10711,7 +10863,7 @@ enum NiuKqiCloud {
     }
 
     static func fetchByMac(_ session: NiuKqiCloudSession, mac: String) async throws -> NiuKqiCredentials {
-        guard !mac.isEmpty else { throw NiuKqiError.message("车辆 MAC 为空") }
+        guard !mac.isEmpty else { throw NiuKqiError.message(NiuBLECL("车辆 MAC 为空")) }
         let data = try await request(
             method: "GET",
             url: session.region.apiHost + "v5/device/bluetooth_secret?mac=" + encode(mac),
@@ -10740,18 +10892,18 @@ enum NiuKqiCloud {
     static func vehicleListFailureMessage(_ error: Error) -> String {
         if let network = error as? URLError {
             return network.code == .timedOut
-                ? "账户已登录，读取车辆列表超时。请检查网络后重试。"
-                : "账户已登录，无法连接小牛云。请检查手机能否上网。"
+                ? NiuBLECL("账户已登录，读取车辆列表超时。请检查网络后重试。")
+                : NiuBLECL("账户已登录，无法连接小牛云。请检查手机能否上网。")
         }
         if let cloud = error as? NiuKqiError {
             switch cloud {
-            case .message("车辆列表格式无效"), .message("车辆条目缺少 SN"):
-                return "账户已登录，车辆列表格式异常。请导出日志反馈。"
+            case .message(NiuBLECL("车辆列表格式无效")), .message(NiuBLECL("车辆条目缺少 SN")):
+                return NiuBLECL("账户已登录，车辆列表格式异常。请导出日志反馈。")
             default:
                 break
             }
         }
-        return "账户已登录，但未能读取车辆列表。请在小牛 APP 中重新登录账号然后回到 Carwithin 重新登录账号尝试，或检查网络后重试。"
+        return NiuBLECL("账户已登录，但未能读取车辆列表。请在小牛 APP 中重新登录账号然后回到 Carwithin 重新登录账号尝试，或检查网络后重试。")
     }
 
     private static func readVehicleList(_ session: NiuKqiCloudSession) async throws -> [NiuKqiBoundVehicle] {
@@ -10765,10 +10917,10 @@ enum NiuKqiCloud {
     }
 
     static func parseBoundVehicles(_ response: [String: Any]) throws -> [NiuKqiBoundVehicle] {
-        guard let array = vehicleArray(in: response) else { throw NiuKqiError.message("车辆列表格式无效") }
+        guard let array = vehicleArray(in: response) else { throw NiuKqiError.message(NiuBLECL("车辆列表格式无效")) }
         let vehicles = try array.map { item -> NiuKqiBoundVehicle in
-            guard let sn = firstString(in: item, keys: ["sn_id", "sn"]) else { throw NiuKqiError.message("车辆条目缺少 SN") }
-            let name = firstString(in: item, keys: ["scooter_name", "vehicleName", "nickName", "name", "vehicleNickName"]) ?? "车辆"
+            guard let sn = firstString(in: item, keys: ["sn_id", "sn"]) else { throw NiuKqiError.message(NiuBLECL("车辆条目缺少 SN")) }
+            let name = firstString(in: item, keys: ["scooter_name", "vehicleName", "nickName", "name", "vehicleNickName"]) ?? NiuBLECL("车辆")
             let model = firstString(in: item, keys: ["sku_name", "skuName", "model", "vehicleModel", "vehicleType", "seriesName", "product_type", "productType"]) ?? ""
             return NiuKqiBoundVehicle(sn: sn, name: name, model: model, art: NiuVehicleArt.parse(item))
         }
@@ -10795,8 +10947,8 @@ enum NiuKqiCloud {
     private static func parse(_ data: [String: Any], fallbackMac: String?) throws -> NiuKqiCredentials {
         let mac = (data["bleMac"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? fallbackMac ?? ""
         let password = data["blePassword"] as? String ?? ""
-        guard !mac.isEmpty else { throw NiuKqiError.message("车辆凭据缺少 BLE MAC") }
-        guard !password.isEmpty else { throw NiuKqiError.message("车辆凭据缺少 BLE 密码") }
+        guard !mac.isEmpty else { throw NiuKqiError.message(NiuBLECL("车辆凭据缺少 BLE MAC")) }
+        guard !password.isEmpty else { throw NiuKqiError.message(NiuBLECL("车辆凭据缺少 BLE 密码")) }
         let explicit = Int(String(describing: data["protocolVersion"] ?? "")) ?? 0
         let bus = Int(String(describing: data["bus_protocol_type"] ?? ""))
         let rawVersion = [10, 20, 21].contains(explicit) ? explicit : (bus ?? explicit)
@@ -10826,7 +10978,7 @@ enum NiuKqiCloud {
                                 timeout: TimeInterval = 15,
                                 strictStatus: Bool = false) async throws -> [String: Any] {
         guard let target = URL(string: url), target.scheme?.lowercased() == "https", target.host != nil else {
-            throw NiuKqiError.message("无效的云端地址")
+            throw NiuKqiError.message(NiuBLECL("无效的云端地址"))
         }
         var request = URLRequest(url: target)
         request.httpMethod = method
@@ -10851,27 +11003,27 @@ enum NiuKqiCloud {
         defer { session.finishTasksAndInvalidate() }
         let (body, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else {
-            throw NiuKqiError.message("云端未返回 HTTP 响应")
+            throw NiuKqiError.message(NiuBLECL("云端未返回 HTTP 响应"))
         }
         guard !(300...399).contains(http.statusCode) else {
-            throw NiuKqiError.message("云端地址发生跳转，请检查区域或网络。")
+            throw NiuKqiError.message(NiuBLECL("云端地址发生跳转，请检查区域或网络。"))
         }
         guard let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else {
-            throw NiuKqiError.message("服务器返回了非 JSON 内容（HTTP \(http.statusCode)）")
+            throw NiuKqiError.message(NiuBLECL("服务器返回了非 JSON 内容（HTTP {1}）", [String(describing: (http.statusCode))]))
         }
         if strictStatus {
             guard let status = cloudNumber(json["status"]), status == 0 else {
-                let desc = json["desc"] as? String ?? "错误"
-                throw NiuKqiError.message("小牛云返回 \(desc)")
+                let desc = json["desc"] as? String ?? NiuBLECL("错误")
+                throw NiuKqiError.message(NiuBLECL("小牛云返回 {1}", [String(describing: (desc))]))
             }
         } else {
             let status = json["status"] as? Int ?? 0
             if status != 0 {
-                let desc = json["desc"] as? String ?? "错误"
-                throw NiuKqiError.message("小牛云返回 \(desc)（status \(status)）")
+                let desc = json["desc"] as? String ?? NiuBLECL("错误")
+                throw NiuKqiError.message(NiuBLECL("小牛云返回 {1}（status {2}）", [String(describing: (desc)), String(describing: (status))]))
             }
         }
-        guard (200...299).contains(http.statusCode) else { throw NiuKqiError.message("云端请求失败") }
+        guard (200...299).contains(http.statusCode) else { throw NiuKqiError.message(NiuBLECL("云端请求失败")) }
         if keepEnvelope { return json }
         return json["data"] as? [String: Any] ?? [:]
     }
@@ -11095,9 +11247,9 @@ final class NiuKqiCredentialVault: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         let (record, status) = read()
         guard let credentials = record?.credential else {
-            return status == errSecItemNotFound ? "未载入车辆凭据" : "无法读取钥匙串，请解锁或重新导入"
+            return status == errSecItemNotFound ? NiuBLECL("未载入车辆凭据") : NiuBLECL("无法读取钥匙串，请解锁或重新导入")
         }
-        return "已保存 \(credentials.vehicleLabel ?? credentials.bleName ?? "车辆") · \(credentials.maskedMac) · 协议 \(credentials.protocolVersion)"
+        return NiuBLECL("已保存 {1} · {2} · 协议 {3}", [String(describing: (credentials.vehicleLabel ?? credentials.bleName ?? NiuBLECL("车辆"))), String(describing: (credentials.maskedMac)), String(describing: (credentials.protocolVersion))])
     }
 }
 
@@ -11157,37 +11309,37 @@ enum NiuInstruction: UInt32, CaseIterable {
 
     var title: String {
         switch self {
-        case .leaseOn: return "租赁开机"
-        case .leaseOff: return "租赁关机"
-        case .leaseSeat: return "租赁开坐垫"
-        case .v35sStart: return "V35S 一键启动"
-        case .v35sOff: return "V35S 关机"
-        case .v35sArm: return "V35S 设防"
-        case .v35sDisarm: return "V35S 解除"
-        case .v35sAlarm: return "V35S 报警"
-        case .v35sFind: return "V35S 寻车"
-        case .v35lteUnlock: return "V35LTE 感应开锁"
-        case .v35lteLock: return "V35LTE 关锁"
-        case .powerToggle: return "开关电门、遥控器单击启动键"
-        case .remoteDoubleClick: return "遥控器双击"
-        case .hidPair: return "开启 HID 配对 / 遥控器长按 2S"
-        case .hidBindTrigger: return "触发 HID 绑定"
-        case .hidStatus: return "获取当前 HID 状态"
-        case .hidUnbind: return "取消 HID 绑定"
-        case .hidBindResult: return "HID 绑定结果通知"
-        case .hidMultiBindResult: return "多设备 HID 绑定结果通知"
-        case .hidBindList: return "查询所有 HID 绑定信息"
-        case .hidCalibrationStart: return "开始 HID 距离校准"
-        case .hidCalibrationResult: return "HID 距离校准结果查询"
-        case .multimediaPair: return "多媒体配对"
-        case .multimediaBindResult: return "多媒体绑定结果通知"
-        case .multimediaUnbind: return "取消指定设备多媒体绑定"
-        case .multimediaStatus: return "获取当前多媒体状态"
-        case .multimediaBindList: return "查询所有多媒体绑定信息"
-        case .ancsAppIDDownload: return "下发 ANCS AppID 列表（多帧）"
-        case .ancsAppIDList: return "获取 ANCS AppID 列表"
-        case .pairKey1: return "配对钥匙 1"
-        case .pairKey2: return "配对钥匙 2"
+        case .leaseOn: return NiuBLECL("租赁开机")
+        case .leaseOff: return NiuBLECL("租赁关机")
+        case .leaseSeat: return NiuBLECL("租赁开坐垫")
+        case .v35sStart: return NiuBLECL("V35S 一键启动")
+        case .v35sOff: return NiuBLECL("V35S 关机")
+        case .v35sArm: return NiuBLECL("V35S 设防")
+        case .v35sDisarm: return NiuBLECL("V35S 解除")
+        case .v35sAlarm: return NiuBLECL("V35S 报警")
+        case .v35sFind: return NiuBLECL("V35S 寻车")
+        case .v35lteUnlock: return NiuBLECL("V35LTE 感应开锁")
+        case .v35lteLock: return NiuBLECL("V35LTE 关锁")
+        case .powerToggle: return NiuBLECL("开关电门、遥控器单击启动键")
+        case .remoteDoubleClick: return NiuBLECL("遥控器双击")
+        case .hidPair: return NiuBLECL("开启 HID 配对 / 遥控器长按 2S")
+        case .hidBindTrigger: return NiuBLECL("触发 HID 绑定")
+        case .hidStatus: return NiuBLECL("获取当前 HID 状态")
+        case .hidUnbind: return NiuBLECL("取消 HID 绑定")
+        case .hidBindResult: return NiuBLECL("HID 绑定结果通知")
+        case .hidMultiBindResult: return NiuBLECL("多设备 HID 绑定结果通知")
+        case .hidBindList: return NiuBLECL("查询所有 HID 绑定信息")
+        case .hidCalibrationStart: return NiuBLECL("开始 HID 距离校准")
+        case .hidCalibrationResult: return NiuBLECL("HID 距离校准结果查询")
+        case .multimediaPair: return NiuBLECL("多媒体配对")
+        case .multimediaBindResult: return NiuBLECL("多媒体绑定结果通知")
+        case .multimediaUnbind: return NiuBLECL("取消指定设备多媒体绑定")
+        case .multimediaStatus: return NiuBLECL("获取当前多媒体状态")
+        case .multimediaBindList: return NiuBLECL("查询所有多媒体绑定信息")
+        case .ancsAppIDDownload: return NiuBLECL("下发 ANCS AppID 列表（多帧）")
+        case .ancsAppIDList: return NiuBLECL("获取 ANCS AppID 列表")
+        case .pairKey1: return NiuBLECL("配对钥匙 1")
+        case .pairKey2: return NiuBLECL("配对钥匙 2")
         }
     }
 
@@ -11226,9 +11378,9 @@ enum NiuDbField: String, CaseIterable {
 
     var title: String {
         switch self {
-        case .projectionInfo: return "投屏信息"
-        case .dbCommand: return "仪表命令"
-        case .appCommand: return "车端 App 命令"
+        case .projectionInfo: return NiuBLECL("投屏信息")
+        case .dbCommand: return NiuBLECL("仪表命令")
+        case .appCommand: return NiuBLECL("车端 App 命令")
         }
     }
 
@@ -11352,9 +11504,9 @@ enum NiuInstructionResult: Equatable {
 
 /// Local evidence is deliberately not an input to the authorization decision.
 enum NiuPhotoCapability {
-    static let unsupported = "当前车辆明确不支持蓝牙图片导航，未开启图片通道。"
-    static let changed = "车辆授权失效或绑定已变化，未发送图片。"
-    static let busy = "蓝牙图片通道已占用，请等待上一张图片结束。"
+    static let unsupported = NiuBLECL("当前车辆明确不支持蓝牙图片导航，未开启图片通道。")
+    static let changed = NiuBLECL("车辆授权失效或绑定已变化，未发送图片。")
+    static let busy = NiuBLECL("蓝牙图片通道已占用，请等待上一张图片结束。")
 
     static func refusal(vehicle: NiuSavedVehicle?, authorized: NiuKqiCredentials,
                         binding: NiuLiveVehicleConnectionContext) -> String? {
@@ -11378,9 +11530,9 @@ enum NiuPhotoCapability {
     static func failure(_ error: NiuBLEProjectionError) -> String {
         switch error {
         case .busy: return busy
-        case .acknowledgementTimeout: return "仪表图片回执超时"
+        case .acknowledgementTimeout: return NiuBLECL("仪表图片回执超时")
         case .sessionNotBound, .sessionMismatch: return changed
-        case .notConnected, .disconnected: return "蓝牙连接已断开"
+        case .notConnected, .disconnected: return NiuBLECL("蓝牙连接已断开")
         default: return error.description
         }
     }
@@ -11452,7 +11604,7 @@ final class NiuWindPhotoChannel: NiuBLEAuthorizedNavigationModule,
     // The initial write and status read are scoped to one authorized V20 connection.
     private enum Preparation: UInt8 {
         case enter = 0x22, status = 0x21
-        var label: String { self == .enter ? "进入图片导航" : "读取导航状态" }
+        var label: String { self == .enter ? NiuBLECL("进入图片导航") : NiuBLECL("读取导航状态") }
     }
     var writePreparation: ((Data, @escaping (Bool) -> Void) -> Void)?
     private var pending: Preparation?
@@ -11471,7 +11623,7 @@ final class NiuWindPhotoChannel: NiuBLEAuthorizedNavigationModule,
         written = false
         replied = false
         navigationPreparation = .pending
-        preparationMessage = stage.label + " · 等待写入和仪表确认"
+        preparationMessage = stage.label + NiuBLECL(" · 等待写入和仪表确认")
         var body = Data(repeating: 0, count: 16)
         body[0] = 0x44
         body[2] = stage == .enter ? 4 : 5
@@ -11487,7 +11639,7 @@ final class NiuWindPhotoChannel: NiuBLEAuthorizedNavigationModule,
             guard let self, self.pending == stage, self.isReady else { return }
             if !success { self.stopPreparation(); return }
             self.written = true
-            self.preparationMessage = stage.label + " · 等待仪表业务确认"
+            self.preparationMessage = stage.label + NiuBLECL(" · 等待仪表业务确认")
         }
     }
 
@@ -11499,10 +11651,10 @@ final class NiuWindPhotoChannel: NiuBLEAuthorizedNavigationModule,
         switch frame[1] {
         case stage.rawValue + 0x60, stage.rawValue + 0x80:
             replied = true
-            preparationMessage = stage.label + " · 业务回执匹配"
+            preparationMessage = stage.label + NiuBLECL(" · 业务回执匹配")
         case stage.rawValue + 0xA0, stage.rawValue + 0xC0:
             stopPreparation()
-            preparationMessage = stage.label + " · 仪表拒绝本次请求，未发送图片"
+            preparationMessage = stage.label + NiuBLECL(" · 仪表拒绝本次请求，未发送图片")
         default: return false
         }
         return true
@@ -11523,7 +11675,7 @@ final class NiuWindPhotoChannel: NiuBLEAuthorizedNavigationModule,
         guard let stage = pending else { return }
         pending = nil
         navigationPreparation = .failed
-        preparationMessage = stage.label + "失败，请重新连接并授权"
+        preparationMessage = stage.label + NiuBLECL("失败，请重新连接并授权")
     }
 
     func endAuthorizedNavigationModule() {
@@ -11535,7 +11687,7 @@ final class NiuWindPhotoChannel: NiuBLEAuthorizedNavigationModule,
 }
 
 enum NiuPhotoModel: String, CaseIterable {
-    case wind, fxWind, mtSport2026, fxtSport, nxtSport, play
+    case wind, fxWind, mtSport2026, nltCiti2025, fxtSport, nxtSport, play
     var needsVerification: Bool { self == .nxtSport || self == .play }
     /// User-facing pending badge: Play has its own BLE20 compatibility path and must not display it.
     var showsVerificationBadge: Bool { needsVerification && self != .play }
@@ -11545,16 +11697,18 @@ enum NiuPhotoModel: String, CaseIterable {
     }
     var title: String {
         switch self {
-        case .wind: return "小牛 NX 风速 2026 4.3 寸"
-        case .fxWind: return "小牛 FX 风速 2026 4.3 寸"
-        case .play: return "小牛 NXT Play 2024 5 寸"
-        case .mtSport2026: return "小牛 MT Sport 2026 4.3 寸"
-        case .fxtSport: return "小牛 FXT Sport 2025 5 寸"
-        case .nxtSport: return "小牛 NXT Sport 2025 5 寸"
+        case .wind: return NiuBLECL("小牛 NX 风速 2026 4.3 寸")
+        case .fxWind: return NiuBLECL("小牛 FX 风速 2026 4.3 寸")
+        case .play: return NiuBLECL("小牛 NXT Play 2024 5 寸")
+        case .mtSport2026: return NiuBLECL("小牛 MT Sport 2026 4.3 寸")
+        case .nltCiti2025: return NiuBLECL("小牛 NLT Citi 2025 4.3 寸")
+        case .fxtSport: return NiuBLECL("小牛 FXT Sport 2025 5 寸")
+        case .nxtSport: return NiuBLECL("小牛 NXT Sport 2025 5 寸")
         }
     }
     var repeatsByDefault: Bool { self != .wind && self != .fxWind }
     func initial(_ field: NiuPhotoField) -> Int {
+        if self == .nltCiti2025 { return NiuPhotoModel.mtSport2026.initial(field) }
         switch (self, field) {
         case (.play, .limit): return 3500
         case (.play, .first), (.mtSport2026, .first), (.fxtSport, .first), (.nxtSport, .first): return 50
@@ -11568,21 +11722,21 @@ enum NiuPhotoField: String, CaseIterable {
     case width, height, limit, first, next, interval, payload, group
     var spec: (title: String, unit: String, range: ClosedRange<Int>, initial: Int, icon: String) {
         switch self {
-        case .width: return ("图片宽度", "px", 64...1024, 345, "arrow.left.and.right")
-        case .height: return ("图片高度", "px", 64...1024, 255, "arrow.up.and.down")
-        case .limit: return ("图片大小上限", "字节", 1024...9216, 9216, "photo")
-        case .first: return ("首图 JPEG 质量", "%", 1...100, 40, "slider.horizontal.3")
-        case .next: return ("后续 JPEG 质量", "%", 1...100, 30, "slider.horizontal.3")
-        case .interval: return ("最短发送间隔", "ms", 0...60000, 300, "timer")
-        case .payload: return ("分片载荷上限", "字节", 64...501, 501, "square.stack")
-        case .group: return ("每组确认片数", "片", 1...30, 30, "checkmark.shield")
+        case .width: return (NiuBLECL("图片宽度"), "px", 64...1024, 345, "arrow.left.and.right")
+        case .height: return (NiuBLECL("图片高度"), "px", 64...1024, 255, "arrow.up.and.down")
+        case .limit: return (NiuBLECL("图片大小上限"), NiuBLECL("字节"), 1024...9216, 9216, "photo")
+        case .first: return (NiuBLECL("首图 JPEG 质量"), "%", 1...100, 40, "slider.horizontal.3")
+        case .next: return (NiuBLECL("后续 JPEG 质量"), "%", 1...100, 30, "slider.horizontal.3")
+        case .interval: return (NiuBLECL("最短发送间隔"), "ms", 0...60000, 300, "timer")
+        case .payload: return (NiuBLECL("分片载荷上限"), NiuBLECL("字节"), 64...501, 501, "square.stack")
+        case .group: return (NiuBLECL("每组确认片数"), NiuBLECL("片"), 1...30, 30, "checkmark.shield")
         }
     }
 
     static let sizePresets = [4096, 6144, 9216]
     static func sizeLabel(_ bytes: Int) -> String {
         let kib = bytes % 1024 == 0 ? String(bytes / 1024) : String(format: "%.2f", Double(bytes) / 1024)
-        return "\(kib) KiB · \(bytes) 字节"
+        return NiuBLECL("{1} KiB · {2} 字节", [String(describing: (kib)), String(describing: (bytes))])
     }
 
     static var prefix: String { "niu.photo." + NiuPhotoModel.current.rawValue + "." }
@@ -12194,20 +12348,20 @@ enum NiuBLEPlayCompatSchedule {
             FrameSpec(header: hex(header), plaintext: plaintext, label: label)
         }
         return [
-            (offsetMilliseconds: 337, spec: spec("012200", plainHex(["4400040000000c"] + [String(repeating: "00", count: 9)]), "进入图片导航")),
+            (offsetMilliseconds: 337, spec: spec("012200", plainHex(["4400040000000c"] + [String(repeating: "00", count: 9)]), NiuBLECL("进入图片导航"))),
             (offsetMilliseconds: 394, spec: FrameSpec(header: hex("010500"),
                             plaintext: plain([hex("0000000f"), Array(now), Array(later), hex("0000000f")]),
-                            label: "状态查询")),
+                            label: NiuBLECL("状态查询"))),
             (offsetMilliseconds: 459, spec: FrameSpec(header: hex("012200"),
                             plaintext: plain([hex("40004f"), Array(now), [UInt8](repeating: 0, count: 9)]),
-                            label: "时间戳同步")),
-            (offsetMilliseconds: 509, spec: spec("012100", plainHex(["44000541001d"] + [String(repeating: "00", count: 10)]), "导航状态读取")),
-            (offsetMilliseconds: 664, spec: spec("012101", repeat664, "导航初始化 1")),
-            (offsetMilliseconds: 711, spec: spec("010100", repeat711, "导航初始化 2")),
-            (offsetMilliseconds: 825, spec: spec("012100", repeat825, "导航初始化 3")),
-            (offsetMilliseconds: 962, spec: spec("012101", repeat664, "导航初始化 4")),
-            (offsetMilliseconds: 1039, spec: spec("010100", repeat711, "导航初始化 5")),
-            (offsetMilliseconds: 1210, spec: spec("012100", repeat825, "导航初始化 6"))
+                            label: NiuBLECL("时间戳同步"))),
+            (offsetMilliseconds: 509, spec: spec("012100", plainHex(["44000541001d"] + [String(repeating: "00", count: 10)]), NiuBLECL("导航状态读取"))),
+            (offsetMilliseconds: 664, spec: spec("012101", repeat664, NiuBLECL("导航初始化 1"))),
+            (offsetMilliseconds: 711, spec: spec("010100", repeat711, NiuBLECL("导航初始化 2"))),
+            (offsetMilliseconds: 825, spec: spec("012100", repeat825, NiuBLECL("导航初始化 3"))),
+            (offsetMilliseconds: 962, spec: spec("012101", repeat664, NiuBLECL("导航初始化 4"))),
+            (offsetMilliseconds: 1039, spec: spec("010100", repeat711, NiuBLECL("导航初始化 5"))),
+            (offsetMilliseconds: 1210, spec: spec("012100", repeat825, NiuBLECL("导航初始化 6")))
         ]
     }
 
@@ -12248,7 +12402,7 @@ enum NiuBLEPlayCompatSchedule {
         return (0..<4).map { index in
             FrameSpec(header: overlayHeaders[index],
                       plaintext: Data(bytes[(index * 16)..<(index * 16 + 16)]),
-                      label: "导航覆盖层清理 \(index + 1)/4")
+                      label: NiuBLECL("导航覆盖层清理 {1}/4", [String(describing: (index + 1))]))
         }
     }
 }
@@ -12401,11 +12555,11 @@ final class NiuBLEPlayCompatSession {
     var currentStage: String {
         if let inFlight { return inFlight.stage }
         if job != nil {
-            if photoStartedAt == nil { return "兼容调度 · 等待初始化与首图时序" }
-            return "兼容调度 · 分片发送"
+            if photoStartedAt == nil { return NiuBLECL("兼容调度 · 等待初始化与首图时序") }
+            return NiuBLECL("兼容调度 · 分片发送")
         }
-        if timelineActive { return "兼容调度 · 维护任务" }
-        return "空闲"
+        if timelineActive { return NiuBLECL("兼容调度 · 维护任务") }
+        return NiuBLECL("空闲")
     }
     var hasPendingWork: Bool {
         timelineActive || job != nil || inFlight != nil || !overlayQueue.isEmpty ||
@@ -12473,7 +12627,7 @@ final class NiuBLEPlayCompatSession {
         guard timelineActive || job != nil else { return false }
         guard !failed else { return false }
         if let reason = codec.rejectionReason(data) {
-            let stage = reason.components(separatedBy: " · ").first ?? "兼容调度"
+            let stage = reason.components(separatedBy: " · ").first ?? NiuBLECL("兼容调度")
             fail(stage: stage, reason: reason)
             return true
         }
@@ -12499,14 +12653,14 @@ final class NiuBLEPlayCompatSession {
             return acceptedSource(through)
         case .rejected(through: let through, reason: let reason):
             guard acceptedSource(through) else { return false }
-            fail(stage: "业务回执", reason: reason)
+            fail(stage: NiuBLECL("业务回执"), reason: reason)
             return true
         }
     }
 
     /// Explicit stop/cancel: completes an active photo as cancelled, clears all
     /// timers/queued batches and drops late write completions by clearing state.
-    func stop(reason: String = "已取消") {
+    func stop(reason: String = NiuBLECL("已取消")) {
         let activeJob = job
         let hadWork = timelineActive || activeJob != nil || inFlight != nil ||
             overlayActive != nil || !overlayQueue.isEmpty || timerCancel != nil
@@ -12539,7 +12693,7 @@ final class NiuBLEPlayCompatSession {
                 businessConfirmed: false,
                 ackGroups: ackGroups,
                 writtenChunks: writtenChunks,
-                stage: "已取消",
+                stage: NiuBLECL("已取消"),
                 reason: reason
             ))
         }
@@ -12547,7 +12701,7 @@ final class NiuBLEPlayCompatSession {
     }
 
     /// Clears an idle persistent timeline when the projection page/session ends.
-    func endTimeline(reason: String = "投屏会话结束") {
+    func endTimeline(reason: String = NiuBLECL("投屏会话结束")) {
         if job != nil {
             stop(reason: reason)
             return
@@ -12586,9 +12740,9 @@ final class NiuBLEPlayCompatSession {
         guard timelineActive, !failed else { return }
         guard codec.isReady() else {
             if job != nil {
-                fail(stage: "会话失效", reason: "车辆授权会话或蓝牙连接已变化")
+                fail(stage: NiuBLECL("会话失效"), reason: NiuBLECL("车辆授权会话或蓝牙连接已变化"))
             } else {
-                endTimeline(reason: "车辆授权会话或蓝牙连接已变化")
+                endTimeline(reason: NiuBLECL("车辆授权会话或蓝牙连接已变化"))
             }
             return
         }
@@ -12596,7 +12750,7 @@ final class NiuBLEPlayCompatSession {
         prepareOverlays(now: now)
         if let flight = inFlight {
             if now >= flight.startedAt + writeTimeout {
-                fail(stage: flight.stage, reason: "系统写入超时 · \(flight.stage)")
+                fail(stage: flight.stage, reason: NiuBLECL("系统写入超时 · {1}", [String(describing: (flight.stage))]))
             }
             return
         }
@@ -12733,13 +12887,13 @@ final class NiuBLEPlayCompatSession {
         let spec = initSpecs[index].spec
         do {
             guard let frame = try codec.protectedFrame(spec.header, spec.plaintext) else {
-                fail(stage: "初始化", reason: "初始化帧保护失败 · \(spec.label)")
+                fail(stage: NiuBLECL("初始化"), reason: NiuBLECL("初始化帧保护失败 · {1}", [String(describing: (spec.label))]))
                 return
             }
-            startFlight(kind: .initFrame, stage: "初始化 · \(spec.label)", frame: frame,
+            startFlight(kind: .initFrame, stage: NiuBLECL("初始化 · {1}", [String(describing: (spec.label))]), frame: frame,
                         initIndex: index, now: now)
         } catch {
-            fail(stage: "初始化", reason: "初始化帧保护失败 · \(spec.label)")
+            fail(stage: NiuBLECL("初始化"), reason: NiuBLECL("初始化帧保护失败 · {1}", [String(describing: (spec.label))]))
         }
     }
 
@@ -12753,12 +12907,12 @@ final class NiuBLEPlayCompatSession {
         let spec = active.specs[overlayFrameIndex]
         do {
             guard let frame = try codec.protectedFrame(spec.header, spec.plaintext) else {
-                fail(stage: "覆盖层清理", reason: "导航覆盖层清理保护失败")
+                fail(stage: NiuBLECL("覆盖层清理"), reason: NiuBLECL("导航覆盖层清理保护失败"))
                 return
             }
-            startFlight(kind: .overlayFrame, stage: "导航覆盖层清理", frame: frame, now: now)
+            startFlight(kind: .overlayFrame, stage: NiuBLECL("导航覆盖层清理"), frame: frame, now: now)
         } catch {
-            fail(stage: "覆盖层清理", reason: "导航覆盖层清理保护失败")
+            fail(stage: NiuBLECL("覆盖层清理"), reason: NiuBLECL("导航覆盖层清理保护失败"))
         }
     }
 
@@ -12766,7 +12920,7 @@ final class NiuBLEPlayCompatSession {
         photoStartedAt = now
         lastPhotoStartedAt = now
         photoNextIndex = 1
-        startFlight(kind: .photoStart, stage: "开始传输", frame: activeJob.plan.startFrame, now: now)
+        startFlight(kind: .photoStart, stage: NiuBLECL("开始传输"), frame: activeJob.plan.startFrame, now: now)
     }
 
     private func dispatchPhotoNext(_ activeJob: PhotoJob, now: TimeInterval) {
@@ -12779,17 +12933,17 @@ final class NiuBLEPlayCompatSession {
             return
         }
         if photoNextIndex == 1 {
-            startFlight(kind: .photoInfo, stage: "图片信息", frame: activeJob.plan.infoFrame, now: now)
+            startFlight(kind: .photoInfo, stage: NiuBLECL("图片信息"), frame: activeJob.plan.infoFrame, now: now)
             return
         }
         let chunkIndex = photoNextIndex - 2
         guard chunkIndex >= 0, chunkIndex < activeJob.plan.chunkCount,
               chunkIndex < activeJob.plan.chunkFrames.count else {
-            fail(stage: "分片发送", reason: "分片帧缺失 · 索引 \(chunkIndex)")
+            fail(stage: NiuBLECL("分片发送"), reason: NiuBLECL("分片帧缺失 · 索引 {1}", [String(describing: (chunkIndex))]))
             return
         }
         startFlight(kind: .photoChunk,
-                    stage: "分片 \(chunkIndex + 1)/\(activeJob.plan.chunkCount)",
+                    stage: NiuBLECL("分片 {1}/{2}", [String(describing: (chunkIndex + 1)), String(describing: (activeJob.plan.chunkCount))]),
                     frame: activeJob.plan.chunkFrames[chunkIndex],
                     chunkIndex: chunkIndex,
                     now: now)
@@ -12802,7 +12956,7 @@ final class NiuBLEPlayCompatSession {
         let now = clock()
         switch result {
         case .failure:
-            fail(stage: flight.stage, reason: "系统写入失败 · \(flight.stage)")
+            fail(stage: flight.stage, reason: NiuBLECL("系统写入失败 · {1}", [String(describing: (flight.stage))]))
             return
         case .success:
             break

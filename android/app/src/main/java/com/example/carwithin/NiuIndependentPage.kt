@@ -55,7 +55,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
+import com.example.carwithin.LocalizedText as Text
+import androidx.compose.material3.Text as RawText
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -116,7 +117,7 @@ private fun NiuMapZoomControl(step: Int, onChange: (Int) -> Unit) {
         Surface(shape = CircleShape, color = colors.surface) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 ZoomStepButton(false, step > -2) { onChange(step - 1) }
-                Box(Modifier.clickable(role = Role.Button, onClickLabel = "恢复自动缩放") { onChange(0) }
+                Box(Modifier.clickable(role = Role.Button, onClickLabel = NiuLoc.tr("恢复自动缩放")) { onChange(0) }
                     .padding(vertical = 6.dp).widthIn(min = 68.dp).heightIn(min = 36.dp)
                     .background(colors.primary.copy(alpha = 0.12f), CircleShape).padding(horizontal = 8.dp),
                     contentAlignment = Alignment.Center) {
@@ -133,7 +134,7 @@ private fun NiuMapZoomControl(step: Int, onChange: (Int) -> Unit) {
 private fun ZoomStepButton(increase: Boolean, enabled: Boolean, onClick: () -> Unit) {
     val color = MaterialTheme.colorScheme.primary.copy(alpha = if (enabled) 1f else 0.3f)
     IconButton(enabled = enabled, onClick = onClick) {
-        Canvas(Modifier.size(14.dp), contentDescription = if (increase) "放大地图" else "缩小地图") {
+        Canvas(Modifier.size(14.dp), contentDescription = if (increase) NiuLoc.tr("放大地图") else NiuLoc.tr("缩小地图")) {
             val stroke = 2.dp.toPx()
             val round = androidx.compose.ui.graphics.StrokeCap.Round
             drawLine(color, Offset(0f, center.y), Offset(size.width, center.y), stroke, round)
@@ -801,7 +802,8 @@ internal fun NiuIndependentPage(
                 nav.planning -> nav.message?.takeIf { it.isNotBlank() } ?: "正在处理…"
                 !nav.autoReplanNotice.isNullOrBlank() -> nav.autoReplanNotice.orEmpty()
                 hasPermission && nav.error.isNullOrBlank() && liveFollow?.guidanceText != null ->
-                    (if (nav.navigationActive) "导航中" else "骑行路线") + " · 下一步：" + liveFollow.guidanceText
+                    NiuLoc.tr(if (nav.navigationActive) "导航中" else "骑行路线") +
+                        NiuLoc.tr(" · 下一步：") + liveFollow.guidanceText
                 !nav.message.isNullOrBlank() -> nav.message.orEmpty()
                 independent.running -> rawStatus.ifBlank { if (independent.connected) "投屏中" else "正在连接…" }
                 rawStatus.isNotBlank() && !rawStatus.startsWith("未开始") -> rawStatus
@@ -921,7 +923,10 @@ internal fun NiuIndependentPage(
                 color = colors.onSurfaceVariant,
             )
             if (selected == NiuWifiSourceMode.DASHBOARD) {
-                NiuDashboardSections(nav, stats, hasPermission)
+                NiuDashboardSections(
+                    nav, stats, hasPermission,
+                    targetWidth = settings.width, targetHeight = settings.height,
+                )
             }
             if (!isTopControl) {
                 Button(
@@ -950,6 +955,8 @@ private fun NiuDashboardSections(
     nav: NiuNavigationState,
     stats: NiuRideStats,
     hasPermission: Boolean,
+    targetWidth: Int,
+    targetHeight: Int,
 ) {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
@@ -1015,7 +1022,7 @@ private fun NiuDashboardSections(
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         Box(
-                            Modifier.fillMaxWidth().aspectRatio(1f / 0.45f)
+                            Modifier.fillMaxWidth().aspectRatio(NIU_DASH_BACKGROUND_THUMBNAIL_ASPECT)
                                 .border(
                                     if (selected) 2.dp else 1.dp,
                                     if (selected) colors.primary else colors.outlineVariant,
@@ -1041,7 +1048,7 @@ private fun NiuDashboardSections(
                     }
                 }
             }
-            NiuDashPhotoPicker(options.scene)
+            NiuDashPhotoPicker(options.scene, targetWidth, targetHeight)
             HorizontalDivider(thickness = 0.5.dp, color = colors.outlineVariant)
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val narrow = maxWidth < 340.dp
@@ -1368,7 +1375,7 @@ private fun NiuNavigationSections(
                     tint = colors.error,
                     modifier = Modifier.size(20.dp),
                 )
-                Text(
+                RawText(
                     destinationName,
                     modifier = Modifier.weight(1f),
                     style = MaterialTheme.typography.bodyLarge,
@@ -1439,7 +1446,7 @@ private fun NiuNavigationSections(
                 ) {
                     Icon(
                         Icons.Outlined.Search,
-                        contentDescription = "搜索终点",
+                        contentDescription = NiuLoc.tr("搜索终点"),
                         tint = if (readyForOnline && keywords.isNotBlank()) colors.primary
                         else colors.onSurfaceVariant.copy(alpha = 0.5f),
                     )
@@ -1453,7 +1460,8 @@ private fun NiuNavigationSections(
                     onClick = { showCityFilter = !showCityFilter },
                     modifier = Modifier.weight(1f),
                 ) {
-                    Text(if (city.isBlank()) "城市筛选（可选）" else "城市筛选：$city")
+                    if (city.isBlank()) Text("城市筛选（可选）")
+                    else RawText(NiuLoc.template("城市筛选：{1}", city))
                 }
                 if (routeReady) {
                     TextButton(
@@ -1490,7 +1498,7 @@ private fun NiuNavigationSections(
                             modifier = Modifier.size(18.dp),
                         )
                         Column(Modifier.weight(1f)) {
-                            Text(
+                            RawText(
                                 poi.name,
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = colors.onSurface,
@@ -1498,13 +1506,13 @@ private fun NiuNavigationSections(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             val distance = stats.position?.takeIf { stats.hasRecentFix && it.isValid }?.let {
-                                "直线 " + niuFormatDistance(niuDistanceMeters(it, poi.location))
+                                NiuLoc.tr("直线 ") + niuFormatDistance(niuDistanceMeters(it, poi.location))
                             }
                             val detail = listOfNotNull(distance, poi.address.takeIf { it.isNotBlank() })
                                 .joinToString(" · ").ifEmpty {
                                     String.format(java.util.Locale.ROOT, "%.5f, %.5f", poi.location.latitude, poi.location.longitude)
                                 }
-                            Text(detail, style = MaterialTheme.typography.bodySmall,
+                            RawText(detail, style = MaterialTheme.typography.bodySmall,
                                 color = colors.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
                     }
@@ -1583,7 +1591,7 @@ private fun NiuNavigationSections(
                             modifier = Modifier.size(18.dp),
                         )
                         Column(Modifier.weight(1f)) {
-                            Text(
+                            RawText(
                                 recent.name,
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = colors.onSurface,
@@ -1591,7 +1599,7 @@ private fun NiuNavigationSections(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             if (recent.address.isNotBlank()) {
-                                Text(
+                                RawText(
                                     recent.address,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = colors.onSurfaceVariant,
@@ -1606,7 +1614,7 @@ private fun NiuNavigationSections(
                         ) {
                             Icon(
                                 Icons.Outlined.Close,
-                                contentDescription = "删除",
+                                contentDescription = NiuLoc.tr("删除"),
                                 tint = colors.onSurfaceVariant,
                                 modifier = Modifier.size(18.dp),
                             )
@@ -1623,8 +1631,8 @@ private fun NiuNavigationSections(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             route.restrictionNote?.takeIf { it.isNotBlank() }?.let { note ->
-                Text(
-                    "限行提示：$note",
+                RawText(
+                    NiuLoc.tr("限行提示：") + note,
                     style = MaterialTheme.typography.bodySmall,
                     color = if (note.contains("未知")) colors.error else warningColor,
                 )
@@ -1809,7 +1817,7 @@ private fun NiuNavigationSections(
                         valueRange = -NiuMapAppearancePrefs.MAX_WEATHER_DOWN_PX.toFloat()..NiuMapAppearancePrefs.MAX_WEATHER_DOWN_PX.toFloat(),
                         modifier = Modifier.weight(1f),
                     )
-                    Text((if (vertical < 0) "上 " else if (vertical > 0) "下 " else "") + kotlin.math.abs(vertical) + " px", style = MaterialTheme.typography.bodyMedium, color = colors.primary)
+                    Text((if (vertical < 0) NiuLoc.tr("上 ") else if (vertical > 0) NiuLoc.tr("下 ") else "") + kotlin.math.abs(vertical) + " px", style = MaterialTheme.typography.bodyMedium, color = colors.primary)
                 }
                 val issue = if (!hasPermission) "需要允许定位后才能获取 Open-Meteo 天气。"
                     else nav.weatherStatus?.takeUnless { it.isBlank() || it.startsWith("正在") }
@@ -1974,7 +1982,7 @@ private fun NiuNavigationSections(
                     Text(if (showSdkInfo) "收起 Android SDK 信息（仅参考）" else "查看 Android SDK 信息（仅参考）")
                 }
                 if (showSdkInfo) {
-                    val buildLabel = if (BuildConfig.DEBUG) "debug（调试）" else "release（发布）"
+                    val buildLabel = NiuLoc.tr(if (BuildConfig.DEBUG) "debug（调试）" else "release（发布）")
                     Text(
                         "当前构建：$buildLabel。以下仅用于 Android SDK 配置，当前 Web 服务 Key 不需要它们；仅展示当前安装包实际值。",
                         style = MaterialTheme.typography.bodySmall,
@@ -2116,26 +2124,28 @@ private fun NiuNavigationSections(
                     val total = niuFormatDistance(route.totalMeters)
                     val duration = niuEffectiveDurationSeconds(route)?.let { seconds ->
                         val safe = seconds.coerceAtLeast(0)
-                        if (safe >= 3600) String.format(
-                            java.util.Locale.ROOT,
-                            " · 全程约 %d 小时 %d 分钟",
-                            safe / 3600,
-                            (safe % 3600) / 60,
-                        ) else " · 全程约 ${((safe + 59) / 60).coerceAtLeast(1)} 分钟"
+                        if (safe >= 3600) NiuLoc.template(
+                            " · 全程约 {1} 小时 {2} 分钟",
+                            safe / 3600, (safe % 3600) / 60,
+                        ) else NiuLoc.template(
+                            " · 全程约 {1} 分钟",
+                            ((safe + 59) / 60).coerceAtLeast(1),
+                        )
                     }.orEmpty()
-                    Text(
-                        "路线：${route.label} · 全程 $total$duration · ${if (route.hasTurnInstructions) "含转向提示" else "仅路线模式，无转向提示"}",
+                    RawText(
+                        NiuLoc.tr("路线：") + route.label + " · " + NiuLoc.template("全程 {1}", total) + duration + " · " +
+                            NiuLoc.tr(if (route.hasTurnInstructions) "含转向提示" else "仅路线模式，无转向提示"),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurface,
                     )
-                    Text(
-                        "地图：${NiuNavRenderer.routeMapSourceText(route, basemapReady)}",
+                    RawText(
+                        NiuLoc.tr("地图：") + NiuNavRenderer.routeMapSourceText(route, basemapReady),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant,
                     )
                     if (route.steps.isNotEmpty()) {
                         route.steps.forEachIndexed { index, step ->
-                            Text(
+                            RawText(
                                 "${index + 1}. ${step.instruction}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.onSurfaceVariant,
@@ -2166,8 +2176,8 @@ private fun NiuNavigationSections(
                         color = colors.error,
                     )
                 } else if (gpsStatus.isNotBlank()) {
-                    Text(
-                        "当前定位：$gpsStatus",
+                    RawText(
+                        NiuLoc.tr("当前定位：") + NiuLoc.tr(gpsStatus),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant,
                     )
@@ -2188,8 +2198,8 @@ private fun NiuNavigationSections(
                     color = colors.onSurfaceVariant,
                 )
                 if (reconnectGuidance.isNotBlank()) {
-                    Text(
-                        "连接说明：$reconnectGuidance",
+                    RawText(
+                        NiuLoc.tr("连接说明：") + NiuLoc.tr(reconnectGuidance),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant,
                     )

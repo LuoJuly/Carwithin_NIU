@@ -77,13 +77,13 @@ internal fun niuFormatDistance(meters: Double): String =
     else String.format(Locale.ROOT, "%.0f m", meters.coerceAtLeast(0.0))
 
 internal fun niuTurnDistance(meters: Double): String =
-    if (meters >= 1000) String.format(Locale.ROOT, "%.1f 公里", meters / 1000)
-    else meters.roundToInt().toString() + " 米"
+    if (meters >= 1000) NiuLoc.template("{1} 公里", String.format(Locale.ROOT, "%.1f", meters / 1000))
+    else meters.roundToInt().toString() + NiuLoc.tr(" 米")
 
 internal fun niuFormatMinutes(seconds: Int): String {
     val safe = seconds.coerceAtLeast(0)
-    return if (safe >= 3600) String.format(Locale.ROOT, "%d 小时 %d 分钟", safe / 3600, (safe % 3600) / 60)
-    else "${((safe + 59) / 60).coerceAtLeast(1)} 分钟"
+    return if (safe >= 3600) NiuLoc.template("{1} 小时 {2} 分钟", safe / 3600, (safe % 3600) / 60)
+    else NiuLoc.template("{1} 分钟", ((safe + 59) / 60).coerceAtLeast(1))
 }
 
 internal fun niuEtaClock(nowMs: Long, remainingSeconds: Int, timeZone: java.util.TimeZone = java.util.TimeZone.getDefault()): String {
@@ -346,7 +346,7 @@ internal data class NiuRouteFollow(
     val guidanceText: String? get() {
         if (offRoute || nextStepRemainingMeters == null || nextInstruction.isNullOrBlank()) return null
         val prefix = if (approach.isEmpty()) "" else approach + "，"
-        return prefix + niuTurnDistance(nextStepRemainingMeters) + "后" + nextInstruction
+        return prefix + niuTurnDistance(nextStepRemainingMeters) + NiuLoc.tr("后") + nextInstruction
     }
 }
 

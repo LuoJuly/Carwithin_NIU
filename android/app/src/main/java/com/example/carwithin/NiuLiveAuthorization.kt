@@ -506,8 +506,7 @@ internal class NiuLiveAuthorizationHost(
         return if (missing.isEmpty()) {
             "车辆授权会话已建立；仅附加厂家适配器确认的能力。"
         } else {
-            "车辆已通过授权，但厂家适配器未提供${missing.joinToString("、")}能力；" +
-                "相关功能保持不可用。"
+            "车辆已通过授权，但厂家适配器未提供${missing.joinToString("、")}能力；相关功能保持不可用。"
         }
     }
 

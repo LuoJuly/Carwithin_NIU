@@ -140,7 +140,7 @@ final class KoveConnection: NSObject, @unchecked Sendable {
         while !closed && !stopping && !videoReady {
             if !condition.wait(until: deadline), !videoReady, !stopping, !closed {
                 queue.async { [weak self] in self?.retryMirrorIfNeeded() }
-                throw TailingError.timeout("等待凯越 800X 视频通道")
+                throw TailingError.timeout(CWL("等待凯越 800X 视频通道"))
             }
         }
         guard !closed, !stopping else { throw TailingError.closed }
@@ -163,7 +163,7 @@ final class KoveConnection: NSObject, @unchecked Sendable {
     func sendH264(_ accessUnit: Data, generation: UInt64) throws {
         guard accessUnit.count > 4, accessUnit.count <= 8 * 1024 * 1024,
               accessUnit.prefix(4) == Data([0, 0, 0, 1]) else {
-            throw TailingError.protocolFailure("凯越 800X H.264 Annex B 帧无效或过长")
+            throw TailingError.protocolFailure(CWL("凯越 800X H.264 Annex B 帧无效或过长"))
         }
         condition.lock()
         guard !closed, !stopping, videoReady, videoGeneration == generation, let video = videoConnection else {
@@ -200,13 +200,13 @@ final class KoveConnection: NSObject, @unchecked Sendable {
             if !condition.wait(until: deadline), videoWriteSerial == writeSerial, videoWriteInFlight {
                 // A stalled write drops this video generation only; the session survives and
                 // the next frame waits for a fresh VideoSize handshake and IDR.
-                error = TailingError.timeout("凯越 800X 视频通道写入")
+                error = TailingError.timeout(CWL("凯越 800X 视频通道写入"))
                 videoReady = false
                 videoWriteSerial &+= 1
                 videoWriteInFlight = false
                 condition.broadcast()
                 queue.async { [self] in
-                    markVideoDisconnected(video, reason: "写入超时")
+                    markVideoDisconnected(video, reason: CWL("写入超时"))
                 }
                 break
             }
@@ -392,7 +392,7 @@ final class KoveConnection: NSObject, @unchecked Sendable {
             self.condition.lock()
             let pending = !self.videoReady
             self.condition.unlock()
-            if pending { self.markVideoDisconnected(connection, reason: "视频握手超时") }
+            if pending { self.markVideoDisconnected(connection, reason: CWL("视频握手超时")) }
         }
         connection.stateUpdateHandler = { [weak self, weak connection] state in
             guard let self, let connection, self.videoConnection === connection else { return }
@@ -422,7 +422,7 @@ final class KoveConnection: NSObject, @unchecked Sendable {
             case .failed(let error):
                 self.markVideoDisconnected(connection, reason: error.localizedDescription)
             case .cancelled:
-                self.markVideoDisconnected(connection, reason: "连接已关闭")
+                self.markVideoDisconnected(connection, reason: CWL("连接已关闭"))
             default:
                 break
             }
@@ -435,7 +435,7 @@ final class KoveConnection: NSObject, @unchecked Sendable {
             [weak self, weak connection] _, _, complete, error in
             guard let self, let connection, self.videoConnection === connection else { return }
             if complete || error != nil {
-                self.markVideoDisconnected(connection, reason: error?.localizedDescription ?? "仪表关闭视频")
+                self.markVideoDisconnected(connection, reason: error?.localizedDescription ?? CWL("仪表关闭视频"))
             } else {
                 self.watchVideoClose(connection)
             }

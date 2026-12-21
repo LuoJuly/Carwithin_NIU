@@ -1556,7 +1556,7 @@ class ProjectionService : Service() {
             },
         )
         val notifications = getSystemService(NotificationManager::class.java)
-        notifications.createNotificationChannel(NotificationChannel(CHANNEL, "投屏会话", NotificationManager.IMPORTANCE_LOW))
+        notifications.createNotificationChannel(NotificationChannel(CHANNEL, NiuLoc.tr("投屏会话"), NotificationManager.IMPORTANCE_LOW))
         batteryCard.setReadingEnabled(batteryEnabledState.value, batteryDeviceState.value?.name)
         NiuDashData.selectBattery(
             if (batteryEnabledState.value) batteryDeviceState.value?.id else null,
@@ -4832,7 +4832,7 @@ class ProjectionService : Service() {
 
     internal fun restoreDashboard() {
         val sent = state.value.model == InstrumentModel.HONDA_NS125LA && output?.restorePage() == true
-        android.widget.Toast.makeText(this, if (sent) "已请求恢复投屏页" else "请等首帧发出后再试，操作间隔 3 秒", android.widget.Toast.LENGTH_SHORT).show()
+        NiuToast.makeText(this, if (sent) "已请求恢复投屏页" else "请等首帧发出后再试，操作间隔 3 秒", android.widget.Toast.LENGTH_SHORT).show()
     }
 
     internal fun stopCarLife() {
@@ -5534,10 +5534,10 @@ class ProjectionService : Service() {
         val notification = Notification.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_menu_slideshow)
             .setContentTitle("CarWithin")
-            .setContentText("车联会话运行中")
+            .setContentText(NiuLoc.tr("车联会话运行中"))
             .setContentIntent(open)
             .setOngoing(true)
-            .addAction(Notification.Action.Builder(null, "停止", stop).build())
+            .addAction(Notification.Action.Builder(null, NiuLoc.tr("停止"), stop).build())
             .build()
         startForeground(1, notification)
         foreground = true
@@ -5807,7 +5807,7 @@ class ProjectionService : Service() {
                         (!needsVehicleNavigation || vehicleNavigationReady)) {
                         promptedForInstrument = true
                         val tip = if (current.model.p2pOnly) "回到 CarWithin 连接 P2P 仪表" else "回到 CarWithin 完成仪表连接"
-                        android.widget.Toast.makeText(this@ProjectionService, "手机已有画面，$tip", android.widget.Toast.LENGTH_LONG).show()
+                        NiuToast.makeText(this@ProjectionService, "手机已有画面，$tip", android.widget.Toast.LENGTH_LONG).show()
                     }
                         if (requested != (width to height)) record("宿主调整画布，实际使用 ${width}×${height}")
                         if (current.model == InstrumentModel.NIU_BLE) {

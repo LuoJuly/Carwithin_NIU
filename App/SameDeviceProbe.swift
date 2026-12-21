@@ -27,18 +27,18 @@ final class SameDeviceProbe {
     var onControlTimeout: ((NiuCarPlayControlRoute) -> Void)?
     var startupDiagnostic: String? {
         guard active, expectsLocalControl else { return nil }
-        if receivedVideo { return "视频已到达" }
-        if !authenticated { return "等待配件认证" }
-        if !identified { return "认证通过，等待配件识别" }
-        if !requested { return "识别完成，等待启动请求" }
+        if receivedVideo { return CWL("视频已到达") }
+        if !authenticated { return CWL("等待配件认证") }
+        if !identified { return CWL("认证通过，等待配件识别") }
+        if !requested { return CWL("识别完成，等待启动请求") }
         if !controlVerified {
-            return sawStartupTCP ? "控制 TCP 已到达，等待验证" : "认证通过，已请求启动，尚无控制 TCP 回连"
+            return sawStartupTCP ? CWL("控制 TCP 已到达，等待验证") : CWL("认证通过，已请求启动，尚无控制 TCP 回连")
         }
         switch milestone {
-        case .videoTCP: return "视频 TCP 已连接，等待首帧"
-        case .screenSetup: return "视频已请求，等待视频 TCP"
-        case .record: return "会话已启动，等待视频请求"
-        default: return "控制验证通过，等待建立视频会话"
+        case .videoTCP: return CWL("视频 TCP 已连接，等待首帧")
+        case .screenSetup: return CWL("视频已请求，等待视频 TCP")
+        case .record: return CWL("会话已启动，等待视频请求")
+        default: return CWL("控制验证通过，等待建立视频会话")
         }
     }
 

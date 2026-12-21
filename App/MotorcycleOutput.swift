@@ -116,7 +116,7 @@ final class MotorcycleOutput {
         }
 
         func start() {
-            report("正在连接\(profile.title)仪表…")
+            report(CWL("正在连接{1}仪表…", [String(describing: (profile.title))]))
             DispatchQueue.global(qos: .userInitiated).async { [self] in
                 do {
                     let size: (Int, Int)
@@ -128,7 +128,7 @@ final class MotorcycleOutput {
                     else { throw ConfigurationError(CWL("请先扫描并选择仪表蓝牙。")) }
                     guard active else { return }
                     queue.sync { encodeWidth = size.0; encodeHeight = size.1 }
-                    report("仪表已连接，等待 CarPlay 画面…")
+                    report(CWL("仪表已连接，等待 CarPlay 画面…"))
                     let ityH264 = profile == .kove650
                     let sendFPS = ityH264 ? 25 : profile.fps
                     var first = true
@@ -162,7 +162,7 @@ final class MotorcycleOutput {
                             }
                             guard let jpeg else { continue }
                             try erya?.send(jpeg); try yunmo?.send(jpeg); try shouqu?.send(jpeg)
-                            report("正在投屏 · \(encodeWidth)×\(encodeHeight) · JPEG · \(profile.fps) FPS")
+                            report(CWL("正在投屏 · {1}×{2} · JPEG · {3} FPS", [String(describing: (encodeWidth)), String(describing: (encodeHeight)), String(describing: (profile.fps))]))
                             continue
                         }
                         if profile == .shouqu5 { try shouqu?.waitForVideoSlot() }
@@ -190,12 +190,12 @@ final class MotorcycleOutput {
                                     return autoreleasepool { encode(image, at: ProcessInfo.processInfo.systemUptime, forceKeyframe: true) }
                                 }
                             }
-                            guard let recovered else { throw TailingError.timeout("等待 H.264 编码画面") }
+                            guard let recovered else { throw TailingError.timeout(CWL("等待 H.264 编码画面")) }
                             if let erya { try erya.sendH264(recovered.data) }
                             else { try thinker?.send(recovered.data) }
                             try shouqu?.sendVideo(recovered.data)
                             first = false
-                            report("正在投屏 · \(encodeWidth)×\(encodeHeight) · H.264")
+                            report(CWL("正在投屏 · {1}×{2} · H.264", [String(describing: (encodeWidth)), String(describing: (encodeHeight))]))
                             continue
                         }
                         if let revision, let kove450RR {
@@ -209,14 +209,14 @@ final class MotorcycleOutput {
                         else { try thinker?.send(result.data) }
                         try shouqu?.sendVideo(result.data)
                         first = false
-                        report("正在投屏 · \(encodeWidth)×\(encodeHeight) · H.264", revision: revision)
+                        report(CWL("正在投屏 · {1}×{2} · H.264", [String(describing: (encodeWidth)), String(describing: (encodeHeight))]), revision: revision)
                     }
                 } catch {
                     if kove450RR != nil { lock.withLock { acceptingFrames = false } }
                     if active {
                         onLog("\(profile.title)输出失败：\(error.localizedDescription)")
                         if error is Kove450RRRecovery.Exhausted { report(error.localizedDescription) }
-                        else { report("\(profile.title)连接失败：\(error.localizedDescription)") }
+                        else { report(CWL("{1}连接失败：{2}", [String(describing: (profile.title)), String(describing: (error.localizedDescription))])) }
                     }
                 }
                 erya?.close(); kove450RR?.close(); yunmo?.close(); thinker?.close(); shouqu?.close()
@@ -468,7 +468,7 @@ final class MotorcycleOutput {
             let status = CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA,
                                              [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &buffer)
             guard status == kCVReturnSuccess, let buffer else {
-                throw ConfigurationError("无法分配\(profile.title)缩放画面（\(status)）")
+                throw ConfigurationError(CWL("无法分配{1}缩放画面（{2}）", [String(describing: (profile.title)), String(describing: (status))]))
             }
             let source = CIImage(cvPixelBuffer: image)
             let scale = min(CGFloat(width) / source.extent.width, CGFloat(height) / source.extent.height)

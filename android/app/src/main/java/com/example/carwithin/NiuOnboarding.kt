@@ -10,7 +10,7 @@ internal fun niuGuideRequiresBle(ble: Boolean, mode: NiuConnectionMode?) =
 
 @Composable
 internal fun NiuUsageGuide(
-    model: String, ble: Boolean, firstUse: Boolean, mode: NiuConnectionMode?, dashboardAP: Boolean, editable: Boolean,
+    model: String, rawModel: Boolean = false, ble: Boolean, firstUse: Boolean, mode: NiuConnectionMode?, dashboardAP: Boolean, editable: Boolean,
     openModels: () -> Unit, openAccount: () -> Unit, openBle: () -> Unit, openWifi: () -> Unit,
 ) {
     val hotspot = mode == NiuConnectionMode.PHONE_HOTSPOT
@@ -25,10 +25,10 @@ internal fun NiuUsageGuide(
     }
     Group("1. 确认车型") {
         Setting(SettingsSymbols.Cube, IconBlue, "车型预设", model, enabled = editable,
-            subtitle = niuUsageNotes, onClick = openModels)
+            rawDetail = rawModel, subtitle = niuUsageNotes, onClick = openModels)
     }
     val showPairing = firstUse || bluetooth
-    Group("2. 连接仪表" + connection) {
+    Group(NiuLoc.tr("2. 连接仪表") + connection) {
         if (showPairing) {
             NiuPairingGuide(editable, openAccount, openBle)
             Rule()

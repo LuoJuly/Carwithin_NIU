@@ -1,5 +1,20 @@
 import Foundation
 
+/// Self-contained localization for this reference module, also compiled standalone
+/// by the smoke check without the app's Localization.swift.
+private let niuFrameLocalizationBundle: Bundle = {
+    let own = Bundle.main
+    if own.bundleURL.pathExtension == "appex" {
+        let parentURL = own.bundleURL.deletingLastPathComponent().deletingLastPathComponent()
+        if let app = Bundle(url: parentURL) { return app }
+    }
+    return own
+}()
+
+func NiuFrameCL(_ key: String) -> String {
+    niuFrameLocalizationBundle.localizedString(forKey: key, value: key, table: nil)
+}
+
 /// File-level checksum algorithm for the complete JPEG byte sequence. This is
 /// deliberately separate from the per-frame additive checksum: a frame checksum
 /// protects one wire frame, a file checksum protects the assembled image and is
@@ -371,13 +386,13 @@ internal enum NiuBLEImageFrame {
               b[0] == 0x5A, b[1] == 0xA5, b[2] == 0, Int(b[3]) == b.count - 4,
               Int(b[5]) == target, Int(b[6]) == child, b.last == tailByte,
               checksum(b, count: b.count - 2) == b[b.count - 2] else { return nil }
-        let stage = child == 1 ? "开始传输" : "图片信息"
+        let stage = child == 1 ? NiuFrameCL("开始传输") : NiuFrameCL("图片信息")
         if b[4] == 0xCD {
             let detail = b.count == 10 ? String(format: " 0x%02X", Int(b[7])) : ""
-            return stage + " · 仪表异常回执 CD" + detail
+            return stage + NiuFrameCL(" · 仪表异常回执 CD") + detail
         }
         guard b[4] == replyCommand, b.count == 10, b[7] != 0 else { return nil }
-        return stage + " · 仪表返回异常（状态 " + String(b[7]) + "）"
+        return stage + NiuFrameCL(" · 仪表返回异常（状态 ") + String(b[7]) + NiuFrameCL("）")
     }
 
     private static func reply21(target: UInt8,

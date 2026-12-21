@@ -1797,7 +1797,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         guard let bound = liveCompatibilityModel else { return }
         guard bound != NiuPhotoModel.current else { return }
         liveCompatibilityModel = nil
-        authorizedIntegration.endCompatibilitySession(reason: "车型配置已变化")
+        authorizedIntegration.endCompatibilitySession(reason: CWL("车型配置已变化"))
         if livePhotoID != nil {
             endLivePhotos(CWL("车型配置已变化，已停止兼容发送。"))
         }
@@ -2085,11 +2085,11 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         var logReason: String {
             switch self {
             case .writeModeUnavailable:
-                return "TX 无可用写入模式（非 FX 场景要求有响应写入）"
+                return CWL("TX 无可用写入模式（非 FX 场景要求有响应写入）")
             case .writeLimit(let limit):
-                return "帧长度不满足当前写入模式上限（上限 \(limit) 字节）"
+                return CWL("帧长度不满足当前写入模式上限（上限 {1} 字节）", [String(describing: (limit))])
             case .backpressure:
-                return "无响应写入背压（canSendWriteWithoutResponse=false）"
+                return CWL("无响应写入背压（canSendWriteWithoutResponse=false）")
             }
         }
     }
@@ -2184,12 +2184,12 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
 
     private func phoneHotspotInvalidationLabel(_ reason: NiuHotspotSetupResponseInvalidation) -> String {
         switch reason {
-        case .rejected: return "明确拒绝"
-        case .wifiOccupied: return "Wi-Fi 通道占用"
-        case .bluetoothOccupied: return "蓝牙通道占用"
-        case .statusCode(let code): return "未知/拒绝状态码 \(code)"
-        case .abnormalCode(let code): return "异常状态码 \(code)"
-        case .malformed: return "畸形或不完整回执"
+        case .rejected: return CWL("明确拒绝")
+        case .wifiOccupied: return CWL("Wi-Fi 通道占用")
+        case .bluetoothOccupied: return CWL("蓝牙通道占用")
+        case .statusCode(let code): return CWL("未知/拒绝状态码 {1}", [String(describing: (code))])
+        case .abnormalCode(let code): return CWL("异常状态码 {1}", [String(describing: (code))])
+        case .malformed: return CWL("畸形或不完整回执")
         }
     }
 
@@ -2201,9 +2201,9 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         let modeText: String
         switch mode {
         case .withResponse:
-            modeText = "有响应写入（系统写回调不等于车辆协议 ACK）"
+            modeText = CWL("有响应写入（系统写回调不等于车辆协议 ACK）")
         case .withoutResponse:
-            modeText = "无响应写入（仅本机提交队列，未获得写入确认，不视为成功或车辆协议 ACK）"
+            modeText = CWL("无响应写入（仅本机提交队列，未获得写入确认，不视为成功或车辆协议 ACK）")
         }
         appendDiagnosticLog(.photoStage("手机热点兼容：TX 写入模式=\(modeText)"))
     }
@@ -2362,7 +2362,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                 // fabricating acceptance or retrying credentials.
                 task.owner.notePhoneHotspotReadOnlyObservation()
                 let writeNote = task.credentialWriteState == .confirmed
-                    ? "已确认写入" : "无响应写入仅已排队（未获得写入确认）"
+                    ? CWL("已确认写入") : CWL("无响应写入仅已排队（未获得写入确认）")
                 self.appendDiagnosticLog(.photoStage(
                     "手机热点兼容：密码帧\(writeNote)后等待明确回执超时且无拒绝/错误/部分回执，仅进入只读核实（不视为接受，不重发密码）"))
                 self.finishNetwork(nil)
@@ -3303,8 +3303,8 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
 
         if windPhotoEnabled {
             imageStatusLabel.text = NiuPhotoModel.current == .play
-                ? CWL("\(NiuPhotoModel.current.title) · \(imageProfile.width)×\(imageProfile.height) · 自动调质 · BLE 2.0 兼容模式按兼容时序写入，业务确认独立记录")
-                : CWL("\(NiuPhotoModel.current.title) · \(imageProfile.width)×\(imageProfile.height) · 自动调质 · 完整回执后再发下一帧")
+                ? CWL("{1} · {2}×{3} · 自动调质 · BLE 2.0 兼容模式按兼容时序写入，业务确认独立记录", [String(describing: (NiuPhotoModel.current.title)), String(describing: (imageProfile.width)), String(describing: (imageProfile.height))])
+                : CWL("{1} · {2}×{3} · 自动调质 · 完整回执后再发下一帧", [String(describing: (NiuPhotoModel.current.title)), String(describing: (imageProfile.width)), String(describing: (imageProfile.height))])
         }
         imagePreviewView.contentMode = .scaleAspectFit
         imagePreviewView.backgroundColor = .black
@@ -3407,28 +3407,28 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         let notificationText: String
         if isDisposed {
             connected = false
-            notificationText = "未连接"
+            notificationText = CWL("未连接")
         } else if connectedPeripheral?.state == .connected {
             connected = true
             switch notificationPhase {
-            case .listening: notificationText = "监听中"
-            case .subscribing: notificationText = "订阅中"
-            case .stopping: notificationText = "停止中"
-            case .off, .stopped: notificationText = "未开启"
-            case .timedOut: notificationText = "超时"
-            case .error(_): notificationText = "错误"
-            default: notificationText = "未知"
+            case .listening: notificationText = CWL("监听中")
+            case .subscribing: notificationText = CWL("订阅中")
+            case .stopping: notificationText = CWL("停止中")
+            case .off, .stopped: notificationText = CWL("未开启")
+            case .timedOut: notificationText = CWL("超时")
+            case .error(_): notificationText = CWL("错误")
+            default: notificationText = CWL("未知")
             }
         } else if connectingPeripheral != nil {
             connected = false
-            notificationText = "未知"
+            notificationText = CWL("未知")
         } else {
             connected = false
-            notificationText = "未连接"
+            notificationText = CWL("未连接")
         }
         let protocolVersion = connected == true ? (niuMatch?.protocolVersion ?? inferredProtocolVersion) : nil
         let bus = connected == true ? captureCanBusForCurrentConnection() : nil
-        let connectionLabel: String? = connectingPeripheral != nil && connected != true ? "连接中" : nil
+        let connectionLabel: String? = connectingPeripheral != nil && connected != true ? CWL("连接中") : nil
         NiuWheelCapture.shared.updateLiveStatus(connected: connected,
                                                 notificationState: notificationText,
                                                 protocolVersion: protocolVersion, canBus: bus,
@@ -3581,7 +3581,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             (CWL("投影 + 蓝牙图片能力"), .all)
         ]
         for (name, capabilities) in previews {
-            lines.append(CWL("假设已授权（\(name)）："))
+            lines.append(CWL("假设已授权（{1}）：", [String(describing: (name))]))
             for status in NiuLiveRoutePlanner.plan(session: .authorized(capabilities: capabilities),
                                                    platform: .appleMobile) {
                 lines.append("· " + status.summary)
@@ -3615,16 +3615,16 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
               notificationPhase == .listening,
               connectionEpoch == notificationEpoch,
               let writeMode = networkWriteMode(for: characteristic) else {
-            completion(.failed("蓝牙未连接、通知未开启或写特征不可用"))
+            completion(.failed(CWL("蓝牙未连接、通知未开启或写特征不可用")))
             return
         }
         let writeType: CBCharacteristicWriteType = writeMode == .withResponse ? .withResponse : .withoutResponse
         guard peripheral.maximumWriteValueLength(for: writeType) > 0 else {
-            completion(.failed("蓝牙未连接、通知未开启或写特征不可用"))
+            completion(.failed(CWL("蓝牙未连接、通知未开启或写特征不可用")))
             return
         }
         guard pendingNetwork == nil, kqiAuth == nil else {
-            completion(.failed("蓝牙业务进行中"))
+            completion(.failed(CWL("蓝牙业务进行中")))
             return
         }
         let verifiedDID: String?
@@ -3706,11 +3706,11 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
               connectionEpoch == notificationEpoch,
               characteristic.properties.contains(.write),
               peripheral.maximumWriteValueLength(for: .withResponse) > 0 else {
-            completion(.failed("蓝牙未连接、通知未开启或写特征不可用"))
+            completion(.failed(CWL("蓝牙未连接、通知未开启或写特征不可用")))
             return
         }
         guard pendingNetwork == nil, instructionPending == nil, kqiAuth == nil else {
-            completion(.failed("通道忙，请稍后重试"))
+            completion(.failed(CWL("通道忙，请稍后重试")))
             return
         }
         instructionPending = completion
@@ -3724,18 +3724,18 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
               let characteristic = transmitCharacteristic,
               notificationPhase == .listening,
               connectionEpoch == notificationEpoch else {
-            finishInstruction(.failed("连接已断开"))
+            finishInstruction(.failed(CWL("连接已断开")))
             return
         }
         let limit = peripheral.maximumWriteValueLength(for: .withResponse)
         guard frame.count <= limit, characteristic.properties.contains(.write) else {
-            finishInstruction(.failed("指令帧超出单次写入长度"))
+            finishInstruction(.failed(CWL("指令帧超出单次写入长度")))
             return
         }
         appendDiagnosticLog(.frame(direction: .tx, bytes: frame.count, hex: "—"))
         instructionTimer?.invalidate()
         instructionTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: false) { [weak self] _ in
-            self?.finishInstruction(.failed("指令响应超时"))
+            self?.finishInstruction(.failed(CWL("指令响应超时")))
         }
         peripheral.writeValue(frame, for: characteristic, type: .withResponse)
     }
@@ -3762,12 +3762,12 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
               connectedPeripheral === peripheral,
               notificationPhase == .listening,
               connectionEpoch == notificationEpoch else {
-            finishKqiAuth(.failed("连接已断开"))
+            finishKqiAuth(.failed(CWL("连接已断开")))
             return
         }
         let frame = Data(NiuKqiCrypto.hexToBytes(frameHex))
         guard !frame.isEmpty else {
-            finishKqiAuth(.failed("认证帧超出单次写入长度"))
+            finishKqiAuth(.failed(CWL("认证帧超出单次写入长度")))
             return
         }
         let plan: NetworkWritePlan
@@ -3779,16 +3779,16 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                 logFXProWriteFailure("FX 配网：认证帧写入前校验失败", failure)
             }
             if failure == .backpressure {
-                finishKqiAuth(.failed("蓝牙写入背压，已中止且未重发"))
+                finishKqiAuth(.failed(CWL("蓝牙写入背压，已中止且未重发")))
             } else {
-                finishKqiAuth(.failed("认证帧超出单次写入长度"))
+                finishKqiAuth(.failed(CWL("认证帧超出单次写入长度")))
             }
             return
         }
         appendDiagnosticLog(.frame(direction: .tx, bytes: frame.count, hex: "—"))
         kqiAuthTimeout?.invalidate()
         kqiAuthTimeout = Timer.scheduledTimer(withTimeInterval: 5, repeats: false) { [weak self] _ in
-            self?.finishKqiAuth(.failed("车辆认证超时"))
+            self?.finishKqiAuth(.failed(CWL("车辆认证超时")))
         }
         peripheral.writeValue(frame, for: characteristic, type: plan.type)
     }
@@ -3809,9 +3809,9 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         case .authorized:
             setStatus(CWL("车辆认证完成。"))
         case .rejected(_, let detail):
-            setStatus(CWL("车辆拒绝认证：\(detail)"))
+            setStatus(CWL("车辆拒绝认证：{1}", [String(describing: (detail))]))
         case .failed(let reason):
-            setStatus(CWL("车辆认证失败：\(reason)"))
+            setStatus(CWL("车辆认证失败：{1}", [String(describing: (reason))]))
         }
         completion?(result)
     }
@@ -3861,7 +3861,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         let credentialButton = UIButton(type: .system)
         styleLiveSessionButton(
             credentialButton,
-            title: CWL("车辆凭据：\(NiuKqiCredentialVault.shared.describe())")
+            title: CWL("车辆凭据：{1}", [String(describing: (NiuKqiCredentialVault.shared.describe()))])
         )
         credentialButton.addAction(UIAction { [weak self] _ in
             self?.presentKqiCredentialImport()
@@ -3929,15 +3929,15 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             setStatus(CWL("认证进行中，未发送指令。"))
             return
         }
-        setStatus(CWL("\(instruction.title)：发送中…"))
+        setStatus(CWL("{1}：发送中…", [String(describing: (instruction.title))]))
         sendInstruction(instruction) { [weak self] result in
             guard let self else { return }
             let text: String
             switch result {
             case .acknowledged:
-                text = "\(instruction.title)：已确认"
+                text = CWL("{1}：已确认", [String(describing: (instruction.title))])
             case .rejected:
-                text = "\(instruction.title)：车辆拒绝"
+                text = CWL("{1}：车辆拒绝", [String(describing: (instruction.title))])
             case .failed(let reason):
                 text = "\(instruction.title)：\(reason)"
             }
@@ -3957,15 +3957,15 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         let version = inferredProtocolVersion ?? 20
         let field = NiuDbField.projectionInfo
         let label = field.describe(protocolVersion: version)
-        setStatus(CWL("\(label)：发送中…"))
+        setStatus(CWL("{1}：发送中…", [String(describing: (label))]))
         sendFieldRead(field, protocolVersion: version) { [weak self] result in
             guard let self else { return }
             let text: String
             switch result {
             case .acknowledged:
-                text = "\(label)：已确认"
+                text = CWL("{1}：已确认", [String(describing: (label))])
             case .rejected:
-                text = "\(label)：车辆拒绝"
+                text = CWL("{1}：车辆拒绝", [String(describing: (label))])
             case .failed(let reason):
                 text = "\(label)：\(reason)"
             }
@@ -3986,15 +3986,15 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         let field = NiuDbField.projectionInfo
         let code = field.code(protocolVersion: 20)
         let label = String(format: "V2 A5 5A · 0x%02X", code)
-        setStatus(CWL("\(label)：发送中…"))
+        setStatus(CWL("{1}：发送中…", [String(describing: (label))]))
         sendV2FieldRead(field, protocolVersion: 20) { [weak self] result in
             guard let self else { return }
             let text: String
             switch result {
             case .acknowledged:
-                text = "\(label)：已确认"
+                text = CWL("{1}：已确认", [String(describing: (label))])
             case .rejected:
-                text = "\(label)：车辆拒绝"
+                text = CWL("{1}：车辆拒绝", [String(describing: (label))])
             case .failed(let reason):
                 text = "\(label)：\(reason)"
             }
@@ -4004,7 +4004,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
 
     private func updateCredentialButtonTitle() {
         liveCredentialButton?.setTitle(
-            CWL("车辆凭据：\(NiuKqiCredentialVault.shared.describe())"),
+            CWL("车辆凭据：{1}", [String(describing: (NiuKqiCredentialVault.shared.describe()))]),
             for: .normal
         )
     }
@@ -4607,18 +4607,18 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             return liveSessionController.lastRejection?.message
                 ?? CWL("适配器不可用：SDK 拒绝当前连接或结果不匹配。")
         case .requesting(let attempt):
-            return CWL("已通过实时适配器提交第 \(attempt) 次语义授权请求，等待回复；超时会按上限重试。")
+            return CWL("已通过实时适配器提交第 {1} 次语义授权请求，等待回复；超时会按上限重试。", [String(describing: (attempt))])
         case .waitingToRetry(let nextAttempt):
-            return CWL("等待第 \(nextAttempt) 次重试（有界退避）；断开或停止会立即作废。")
+            return CWL("等待第 {1} 次重试（有界退避）；断开或停止会立即作废。", [String(describing: (nextAttempt))])
         case .authorized(let attempts, let capabilities):
             if capabilities.isEmpty {
-                return CWL("已通过车辆认证（第 \(attempts) 次尝试），但当前没有可用的 Wi-Fi 投影状态或受保护的导航控制模块。仅授权成功：蓝牙图片保持禁用，不会发送导航，也不会读取或显示地址。")
+                return CWL("已通过车辆认证（第 {1} 次尝试），但当前没有可用的 Wi-Fi 投影状态或受保护的导航控制模块。仅授权成功：蓝牙图片保持禁用，不会发送导航，也不会读取或显示地址。", [String(describing: (attempts))])
             }
-            return CWL("已授权（第 \(attempts) 次尝试）。能力：\(capabilities.title)。地址与图片仍需各自校验，授权不代表仪表已显示成功。")
+            return CWL("已授权（第 {1} 次尝试）。能力：{2}。地址与图片仍需各自校验，授权不代表仪表已显示成功。", [String(describing: (attempts)), String(describing: (capabilities.title))])
         case .denied(let attempt):
-            return CWL("车辆拒绝（第 \(attempt) 次尝试后终止）。不会重试，也不会发布任何能力。")
+            return CWL("车辆拒绝（第 {1} 次尝试后终止）。不会重试，也不会发布任何能力。", [String(describing: (attempt))])
         case .exhausted(let attempts):
-            return CWL("尝试用尽（共 \(attempts) 次），未获得授权。")
+            return CWL("尝试用尽（共 {1} 次），未获得授权。", [String(describing: (attempts))])
         case .cancelled:
             return CWL("已取消：本页发起的授权结果已作废，挂接的能力已解除。")
         case .expired:
@@ -4685,7 +4685,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                 return
             }
             liveValidatedAddress = server
-            liveSessionAddressLabel.text = CWL("已验证车辆地址（\(mode.title)）：\(server)\n仅本屏显示；不写入日志、不保存、不导出。")
+            liveSessionAddressLabel.text = CWL("已验证车辆地址（{1}）：{2}\n仅本屏显示；不写入日志、不保存、不导出。", [String(describing: (mode.title)), String(describing: (server))])
         case .rejected(let rejection):
             liveValidatedAddress = nil
             liveSessionAddressLabel.text = rejection.message
@@ -4694,7 +4694,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
 
     private func updateVehicleAuthorizationScenarioButton() {
         let scenario = selectedVehicleAuthorizationScenario
-        vehicleAuthorizationScenarioButton.setTitle(CWL("场景：\(scenario.title) ▾"), for: .normal)
+        vehicleAuthorizationScenarioButton.setTitle(CWL("场景：{1} ▾", [String(describing: (scenario.title))]), for: .normal)
         let actions = NiuVehicleAuthorizationSimulationScenario.allCases.map { candidate in
             UIAction(title: CWL(candidate.title),
                      state: candidate == scenario ? .on : .off) { [weak self] _ in
@@ -4713,14 +4713,14 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private func vehicleAuthorizationScenarioChanged() {
         updateVehicleAuthorizationScenarioButton()
         let scenario = selectedVehicleAuthorizationScenario
-        vehicleAuthorizationStatusLabel.text = CWL("已选择：\(scenario.title)。尚未运行。")
+        vehicleAuthorizationStatusLabel.text = CWL("已选择：{1}。尚未运行。", [String(describing: (scenario.title))])
         vehicleAuthorizationTraceTextView.text = CWL("尚未运行。选择场景后点击“运行离线场景”。")
     }
 
     private func runOfflineVehicleAuthorizationScenario() {
         let result = NiuVehicleAuthorizationSimulation.run(selectedVehicleAuthorizationScenario)
         var lines = [
-            CWL("场景：\(result.scenario.title)"),
+            CWL("场景：{1}", [String(describing: (result.scenario.title))]),
             CWL("来源：离线模拟（不连接车辆）")
         ]
         for event in result.trace {
@@ -4744,16 +4744,16 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         if let outcome = result.outcome {
             switch outcome {
             case .offlineSimulationSucceeded(let attempts):
-                text = CWL("离线模拟成功 · 第 \(attempts) 次尝试 · 未连接车辆，未获得真实授权、设备绑定或车辆能力。")
+                text = CWL("离线模拟成功 · 第 {1} 次尝试 · 未连接车辆，未获得真实授权、设备绑定或车辆能力。", [String(describing: (attempts))])
             case .liveAdapterAccepted(let attempts):
-                text = CWL("已授权适配器语义接受 · 第 \(attempts) 次尝试 · 未执行真实车辆认证。")
+                text = CWL("已授权适配器语义接受 · 第 {1} 次尝试 · 未执行真实车辆认证。", [String(describing: (attempts))])
             }
         } else {
             switch result.phase {
             case .denied(let attempt):
-                text = CWL("模拟车辆拒绝 · 第 \(attempt) 次尝试后终止。")
+                text = CWL("模拟车辆拒绝 · 第 {1} 次尝试后终止。", [String(describing: (attempt))])
             case .exhausted(let attempts):
-                text = CWL("模拟尝试用尽 · 共 \(attempts) 次，未成功。")
+                text = CWL("模拟尝试用尽 · 共 {1} 次，未成功。", [String(describing: (attempts))])
             case .cancelled:
                 text = CWL("离线模拟已取消。")
             case .disconnected:
@@ -4763,15 +4763,15 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             case .idle:
                 text = CWL("离线模拟尚未开始。")
             case .requesting(let attempt):
-                text = CWL("离线模拟等待第 \(attempt) 次回复。")
+                text = CWL("离线模拟等待第 {1} 次回复。", [String(describing: (attempt))])
             case .waitingToRetry(let nextAttempt):
-                text = CWL("离线模拟等待第 \(nextAttempt) 次重试。")
+                text = CWL("离线模拟等待第 {1} 次重试。", [String(describing: (nextAttempt))])
             case .completed:
                 text = CWL("离线模拟结束。")
             }
         }
         if result.ignoredResponseCount > 0 {
-            text += CWL(" 已丢弃 \(result.ignoredResponseCount) 个过期或重复回复。")
+            text += CWL(" 已丢弃 {1} 个过期或重复回复。", [String(describing: (result.ignoredResponseCount))])
         }
         return text
     }
@@ -4887,13 +4887,13 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         lastLoggedCentralState = state
         let message: String
         switch state {
-        case .poweredOn: message = "蓝牙可用"
-        case .poweredOff: message = "蓝牙已关闭"
-        case .unauthorized: message = "蓝牙权限未授权"
-        case .unsupported: message = "蓝牙不支持"
-        case .resetting: message = "蓝牙正在重置"
-        case .unknown: message = "蓝牙状态未知"
-        @unknown default: message = "蓝牙状态不可用"
+        case .poweredOn: message = CWL("蓝牙可用")
+        case .poweredOff: message = CWL("蓝牙已关闭")
+        case .unauthorized: message = CWL("蓝牙权限未授权")
+        case .unsupported: message = CWL("蓝牙不支持")
+        case .resetting: message = CWL("蓝牙正在重置")
+        case .unknown: message = CWL("蓝牙状态未知")
+        @unknown default: message = CWL("蓝牙状态不可用")
         }
         appendDiagnosticLog(.photoStage(message))
     }
@@ -4963,7 +4963,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         scanButton.isEnabled = false
         setScanButtonTitle(CWL("正在扫描…"))
         setStatus(presentationMode == .presets ? CWL("正在查找附近蓝牙设备（名称不用于识别车辆）…") :
-            CWL("正在扫描附近全部蓝牙设备（不限名称），最多显示 \(activeScanDeviceLimit) 个，约 \(Int(duration)) 秒后自动停止。"))
+            CWL("正在扫描附近全部蓝牙设备（不限名称），最多显示 {1} 个，约 {2} 秒后自动停止。", [String(describing: (activeScanDeviceLimit)), String(describing: (Int(duration)))]))
         if let target = scanTarget {
             setStatus(CWL("正在查找预设仪表：") + target.name)
             recordConnection("蓝牙投屏：开始查找预设仪表")
@@ -4993,7 +4993,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                 return
             }
             self.setStatus(self.presentationMode == .presets ? CWL("扫描结束，点按设备即可保存。") :
-                CWL("扫描已结束（约 \(Int(duration)) 秒）。可重新扫描或选择设备。"))
+                CWL("扫描已结束（约 {1} 秒）。可重新扫描或选择设备。", [String(describing: (Int(duration)))]))
         }
         scanWorkItem = work
         DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: work)
@@ -5307,7 +5307,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         case .notChecked:
             roleText = CWL("通知/TX 角色未检查")
         case .unavailable(let failure):
-            roleText = CWL("通知/TX 角色不可用：\(failure.guidance)")
+            roleText = CWL("通知/TX 角色不可用：{1}", [String(describing: (failure.guidance))])
         case .resolved(let roles):
             let transmit: String
             if roles.transmitSupportsWrite {
@@ -5317,7 +5317,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             } else {
                 transmit = CWL("无写入属性")
             }
-            roleText = CWL("通知特征 ✓ · TX 特征 ✓（\(transmit)）")
+            roleText = CWL("通知特征 ✓ · TX 特征 ✓（{1}）", [String(describing: (transmit))])
         }
         let controller = NiuBLEControllerStateMapping.state(
             for: controllerPhase,
@@ -5325,7 +5325,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         let sessionText = liveSessionController.state.isAuthorized
             ? CWL("业务会话：已由本页 SDK 适配器授权")
             : CWL("业务会话未接入（未授权）")
-        niuSummaryLabel.text = CWL("服务 \(match.serviceUUID)\n协议版本 \(match.protocolVersion)（按服务推断）· \(pair)\n\(roleText)\n控制器：\(controller.title) · \(sessionText)；通知开启不代表业务就绪")
+        niuSummaryLabel.text = CWL("服务 {1}\n协议版本 {2}（按服务推断）· {3}\n{4}\n控制器：{5} · {6}；通知开启不代表业务就绪", [String(describing: (match.serviceUUID)), String(describing: (match.protocolVersion)), String(describing: (pair)), String(describing: (roleText)), String(describing: (controller.title)), String(describing: (sessionText))])
     }
 
     private func clearNIUDetection() {
@@ -5492,10 +5492,10 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             abandonPendingNetwork()
         }
         if instructionPending != nil {
-            finishInstruction(.failed("连接已断开或通知已重置"))
+            finishInstruction(.failed(CWL("连接已断开或通知已重置")))
         }
         if kqiAuth != nil {
-            finishKqiAuth(.failed("连接已断开或通知已重置"))
+            finishKqiAuth(.failed(CWL("连接已断开或通知已重置")))
         }
         if notificationTestPhase != .idle {
             finishNotificationTest(.cancelled,
@@ -5579,13 +5579,13 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                     + authorizedBusinessSessionText
             }
             if case .unavailable(let failure) = roleResolution {
-                return CWL("通知不可用：\(failure.guidance) 仅显示，不写入。")
+                return CWL("通知不可用：{1} 仅显示，不写入。", [String(describing: (failure.guidance))])
             }
             return CWL("尚未发现可订阅的小牛通知特征。默认关闭；仅精确匹配服务与特征后才可开启。")
         case .subscribing:
             return CWL("正在请求开启通知…（仅接收，不写入）") + authorizedBusinessSessionText
         case .listening:
-            return CWL("通知已开启 · 已接收 \(notificationPacketCount) 包 / \(notificationByteCount) 字节 · 仅计数，不显示内容或设备标识。")
+            return CWL("通知已开启 · 已接收 {1} 包 / {2} 字节 · 仅计数，不显示内容或设备标识。", [String(describing: (notificationPacketCount)), String(describing: (notificationByteCount))])
                 + authorizedBusinessSessionText
         case .stopping:
             return CWL("正在停止通知…（停止期间的旧回调不再计数）")
@@ -5594,7 +5594,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         case .timedOut:
             return CWL("通知操作超时，已复位。") + authorizedBusinessSessionText
         case .error(let detail):
-            return CWL("通知错误：\(detail)。已复位；") + authorizedBusinessSessionText
+            return CWL("通知错误：{1}。已复位；", [String(describing: (detail))]) + authorizedBusinessSessionText
         }
     }
 
@@ -5624,10 +5624,10 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             // dropping it while the radio may still be subscribed.
             notificationPhase = .error(detail)
             updateWheelCaptureLiveStatus()
-            setStatus(CWL("通知状态失败：\(detail)。正在断开并复位；业务会话仍未接入。"))
+            setStatus(CWL("通知状态失败：{1}。正在断开并复位；业务会话仍未接入。", [String(describing: (detail))]))
             central?.cancelPeripheralConnection(peripheral)
             finishConnectionState()
-            setStatus(CWL("通知状态失败：\(detail)。已断开并复位；业务会话仍未接入。"))
+            setStatus(CWL("通知状态失败：{1}。已断开并复位；业务会话仍未接入。", [String(describing: (detail))]))
             return
         }
         notificationPhase = .error(detail)
@@ -5637,7 +5637,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         updateNIUSummary()
         updateNotificationUI()
         updateWheelCaptureLiveStatus()
-        setStatus(CWL("通知状态失败：\(detail)。已复位；业务会话仍未接入。"))
+        setStatus(CWL("通知状态失败：{1}。已复位；业务会话仍未接入。", [String(describing: (detail))]))
     }
 
     private func refreshCharacteristicRoles(for service: CBService, peripheral: CBPeripheral) {
@@ -5749,7 +5749,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             self.notificationTestObservedPackets = self.notificationPacketCount
             self.notificationTestObservedBytes = self.notificationByteCount
             self.notificationTestPhase = .stopping
-            self.notificationTestStatusLabel.text = CWL("观察结束：收到 \(self.notificationTestObservedPackets) 包 / \(self.notificationTestObservedBytes) 字节，正在请求停止通知并等待设备确认…")
+            self.notificationTestStatusLabel.text = CWL("观察结束：收到 {1} 包 / {2} 字节，正在请求停止通知并等待设备确认…", [String(describing: (self.notificationTestObservedPackets)), String(describing: (self.notificationTestObservedBytes))])
             self.stopNotifications()
             if self.notificationPhase != .stopping {
                 self.finishNotificationTest(.failed,
@@ -5787,7 +5787,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         case .cancelled: title = CWL("通知配置测试已取消")
         case .unavailable: title = CWL("通知配置测试不可用")
         }
-        var text = CWL("\(title)：RX 通知 \(packets) 包 / \(bytes) 字节；TX 写入 0 次；业务 ACK 0 组（未确认）。本测试只验证通知订阅与取消订阅，不解析、不写入、不发送任何车辆指令。")
+        var text = CWL("{1}：RX 通知 {2} 包 / {3} 字节；TX 写入 0 次；业务 ACK 0 组（未确认）。本测试只验证通知订阅与取消订阅，不解析、不写入、不发送任何车辆指令。", [String(describing: (title)), String(describing: (packets)), String(describing: (bytes))])
         if let detail {
             text += "\n" + detail
         }
@@ -5849,23 +5849,23 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         }
         let data = sample.jpegData
         guard sample.inspection.isCompatible else {
-            let retryNote = sample.retryNote.map { CWL("；\($0)") } ?? ""
-            setSampleWriteUnavailable(CWL("本地示例导航图格式不可用（文件格式问题）：\(sample.inspection.reason ?? sample.inspection.detail)\(retryNote)。未写入。"))
+            let retryNote = sample.retryNote.map { CWL("；{1}", [String(describing: ($0))]) } ?? ""
+            setSampleWriteUnavailable(CWL("本地示例导航图格式不可用（文件格式问题）：{1}{2}。未写入。", [String(describing: (sample.inspection.reason ?? sample.inspection.detail)), String(describing: (retryNote))]))
             return
         }
         guard data.count <= NiuBluetoothViewController.sampleMaximumBytes else {
-            setSampleWriteUnavailable(CWL("本地示例导航图 \(data.count) 字节超过测试上限 \(NiuBluetoothViewController.sampleMaximumBytes) 字节，未发送。"))
+            setSampleWriteUnavailable(CWL("本地示例导航图 {1} 字节超过测试上限 {2} 字节，未发送。", [String(describing: (data.count)), String(describing: (NiuBluetoothViewController.sampleMaximumBytes))]))
             return
         }
         guard data.count >= settings.minimumImageLength else {
-            setSampleWriteUnavailable(CWL("本地示例导航图 \(data.count) 字节小于最小长度 \(settings.minimumImageLength) 字节，未发送。"))
+            setSampleWriteUnavailable(CWL("本地示例导航图 {1} 字节小于最小长度 {2} 字节，未发送。", [String(describing: (data.count)), String(describing: (settings.minimumImageLength))]))
             return
         }
         let peer = peripheral.identifier
         let epoch = connectionEpoch
         let alert = UIAlertController(
             title: CWL("确认安全停车"),
-            message: CWL("将通过已授权适配器向当前仪表写入一张本地生成的 345×255 示例导航图（\(data.count) 字节）。请确认车辆已安全停放；只会发送这一次，不会自动重复。"),
+            message: CWL("将通过已授权适配器向当前仪表写入一张本地生成的 345×255 示例导航图（{1} 字节）。请确认车辆已安全停放；只会发送这一次，不会自动重复。", [String(describing: (data.count))]),
             preferredStyle: .alert
         )
         alert.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
@@ -5906,17 +5906,17 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         }
         let data = sample.jpegData
         guard sample.inspection.isCompatible else {
-            let retryNote = sample.retryNote.map { CWL("；\($0)") } ?? ""
-            setSampleWriteUnavailable(CWL("确认后示例导航图格式不可用（文件格式问题）：\(sample.inspection.reason ?? sample.inspection.detail)\(retryNote)。未写入。"))
+            let retryNote = sample.retryNote.map { CWL("；{1}", [String(describing: ($0))]) } ?? ""
+            setSampleWriteUnavailable(CWL("确认后示例导航图格式不可用（文件格式问题）：{1}{2}。未写入。", [String(describing: (sample.inspection.reason ?? sample.inspection.detail)), String(describing: (retryNote))]))
             return
         }
         let current = settings
         guard data.count <= NiuBluetoothViewController.sampleMaximumBytes else {
-            setSampleWriteUnavailable(CWL("本地示例导航图 \(data.count) 字节超过测试上限 \(NiuBluetoothViewController.sampleMaximumBytes) 字节，未发送。"))
+            setSampleWriteUnavailable(CWL("本地示例导航图 {1} 字节超过测试上限 {2} 字节，未发送。", [String(describing: (data.count)), String(describing: (NiuBluetoothViewController.sampleMaximumBytes))]))
             return
         }
         guard data.count >= current.minimumImageLength else {
-            setSampleWriteUnavailable(CWL("本地示例导航图 \(data.count) 字节小于最小长度 \(current.minimumImageLength) 字节，未发送。"))
+            setSampleWriteUnavailable(CWL("本地示例导航图 {1} 字节小于最小长度 {2} 字节，未发送。", [String(describing: (data.count)), String(describing: (current.minimumImageLength))]))
             return
         }
         let configuration = NiuBLEProjectionConfiguration(
@@ -5952,7 +5952,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                              now: ProcessInfo.processInfo.systemUptime)
         } catch {
             finishSampleWriteTest(.failed,
-                                  detail: CWL("发送未开始：\(String(describing: error))"))
+                                  detail: CWL("发送未开始：{1}", [String(describing: (String(describing: error)))]))
             return
         }
         publishSampleWriteProgress(sender)
@@ -5992,7 +5992,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         sampleWriteChunkCount = Int(sender.lastTransferDescriptor?.chunkCount ?? 0)
         guard case .awaitingAcknowledgement(let expected, let attempt) = sender.state else { return }
         let confirmed = sender.confirmedThroughIndex.map { String($0) } ?? CWL("无")
-        sampleWriteStatusLabel.text = CWL("写入中：等待仪表确认到分片 \(expected)（第 \(attempt + 1) 次）· 已确认 \(confirmed) · 共 \(sampleWriteChunkCount) 分片 / \(sampleWriteByteCount) 字节。")
+        sampleWriteStatusLabel.text = CWL("写入中：等待仪表确认到分片 {1}（第 {2} 次）· 已确认 {3} · 共 {4} 分片 / {5} 字节。", [String(describing: (expected)), String(describing: (attempt + 1)), String(describing: (confirmed)), String(describing: (sampleWriteChunkCount)), String(describing: (sampleWriteByteCount))])
     }
 
     private func publishSampleWriteOutcome(_ sender: NiuBLEProjectionSender) {
@@ -6000,7 +6000,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         case .completed:
             finishSampleWriteTest(.succeeded, detail: nil)
         case .failed(let error):
-            finishSampleWriteTest(.failed, detail: CWL("发送器报告：\(String(describing: error))"))
+            finishSampleWriteTest(.failed, detail: CWL("发送器报告：{1}", [String(describing: (String(describing: error)))]))
         case .idle, .awaitingAcknowledgement:
             finishSampleWriteTest(.cancelled, detail: CWL("发送器未处于活动状态。"))
         }
@@ -6026,11 +6026,11 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         let seconds = String(format: "%.1f", elapsed)
         switch outcome {
         case .succeeded:
-            sampleWriteStatusLabel.text = CWL("写入测试成功：仪表已确认全部 \(sampleWriteChunkCount) 分片 / \(sampleWriteByteCount) 字节（耗时 \(seconds) 秒）。仅发送了一张本地示例导航图（传输确认不代表仪表已显示）。")
+            sampleWriteStatusLabel.text = CWL("写入测试成功：仪表已确认全部 {1} 分片 / {2} 字节（耗时 {3} 秒）。仅发送了一张本地示例导航图（传输确认不代表仪表已显示）。", [String(describing: (sampleWriteChunkCount)), String(describing: (sampleWriteByteCount)), String(describing: (seconds))])
         case .failed:
-            sampleWriteStatusLabel.text = CWL("写入测试失败：\(detail ?? CWL("未获得全部确认")) · \(sampleWriteChunkCount) 分片 / \(sampleWriteByteCount) 字节 · 耗时 \(seconds) 秒。已停止后续写入，未发送任何其他数据。")
+            sampleWriteStatusLabel.text = CWL("写入测试失败：{1} · {2} 分片 / {3} 字节 · 耗时 {4} 秒。已停止后续写入，未发送任何其他数据。", [String(describing: (detail ?? CWL("未获得全部确认"))), String(describing: (sampleWriteChunkCount)), String(describing: (sampleWriteByteCount)), String(describing: (seconds))])
         case .cancelled:
-            sampleWriteStatusLabel.text = CWL("写入测试已取消：\(detail ?? CWL("状态已复位")) · 已停止后续写入。")
+            sampleWriteStatusLabel.text = CWL("写入测试已取消：{1} · 已停止后续写入。", [String(describing: (detail ?? CWL("状态已复位")))])
         case .started, .unavailable:
             sampleWriteStatusLabel.text = detail ?? CWL("写入测试状态已更新。")
         }
@@ -6320,41 +6320,41 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private func imageSizeSummary(_ image: NiuBLEPreparedNavigationImage,
                                   readiness: NiuBLEIntegrationReadiness) -> String {
         let qualityText = image.quality > 0
-            ? CWL("质量 \(Int((image.quality * 100).rounded()))%（\(image.searchIterations) 次）")
+            ? CWL("质量 {1}%（{2} 次）", [String(describing: (Int((image.quality * 100).rounded()))), String(describing: (image.searchIterations))])
             : CWL("质量由调用方提供")
         let inspection = image.inspection
         var parts: [String] = []
-        parts.append(CWL("格式预检：\(inspection.verdict)"))
-        parts.append(CWL("JPEG 头：\(inspection.detail)"))
+        parts.append(CWL("格式预检：{1}", [String(describing: (inspection.verdict))]))
+        parts.append(CWL("JPEG 头：{1}", [String(describing: (inspection.detail))]))
         let sums = NiuBLEFileChecksumPolicy.diagnostics(image.jpegData)
         parts.append(String(format: "JPEG · SUM16 %04X · CRC16 %04X · CRC32 %08X",
                             sums.sum16, sums.crc16Modbus, sums.reflectedCRC32))
         if inspection.isHeaderValid, let reason = inspection.reason {
-            parts.append(CWL("原因：\(reason)"))
+            parts.append(CWL("原因：{1}", [String(describing: (reason))]))
         }
         if let warning = inspection.warning {
-            parts.append(CWL("提示：\(warning)"))
+            parts.append(CWL("提示：{1}", [String(describing: (warning))]))
         }
         if let retryNote = image.retryNote {
-            parts.append(CWL("重试：\(retryNote)"))
+            parts.append(CWL("重试：{1}", [String(describing: (retryNote))]))
         }
-        parts.append(CWL("文件：JPEG \(image.byteCount) 字节 / 上限 \(imageProfile.maximumFileBytes) 字节 · \(qualityText) · 每 \(imageProfile.chunkGroupSize) 片一组"))
+        parts.append(CWL("文件：JPEG {1} 字节 / 上限 {2} 字节 · {3} · 每 {4} 片一组", [String(describing: (image.byteCount)), String(describing: (imageProfile.maximumFileBytes)), String(describing: (qualityText)), String(describing: (imageProfile.chunkGroupSize))]))
         parts.append(CWL("元数据：图片序号 1 · 手机类型 0（沿用现有值）"))
         for version in NiuAdaptiveNavigationImageProfile.supportedProtocolVersions {
             guard let usable = imageProfile.usableBytes(mtuSize: settings.mtu,
                                                         protocolVersion: version) else {
-                parts.append(CWL("v\(version)：无有效载荷"))
+                parts.append(CWL("v{1}：无有效载荷", [String(describing: (version))]))
                 continue
             }
             let chunks = NiuBLEProjectionFraming.chunkCount(byteLength: image.byteCount,
                                                             payloadBudget: usable)
             let groups = imageProfile.acknowledgementGroupCount(chunkCount: chunks)
-            parts.append(CWL("v\(version)：载荷 \(usable) · 分片 \(chunks) · 确认 \(groups) 组"))
+            parts.append(CWL("v{1}：载荷 {2} · 分片 {3} · 确认 {4} 组", [String(describing: (version)), String(describing: (usable)), String(describing: (chunks)), String(describing: (groups))]))
         }
         if let usable = readiness.usableBytes {
-            parts.append(CWL("发送通道：可用（实际每片载荷 \(usable) 字节，来自已授权会话）"))
+            parts.append(CWL("发送通道：可用（实际每片载荷 {1} 字节，来自已授权会话）", [String(describing: (usable))]))
         } else {
-            parts.append(CWL("发送通道：不可用（通道问题，非文件格式）· \(readiness.detail)"))
+            parts.append(CWL("发送通道：不可用（通道问题，非文件格式）· {1}", [String(describing: (readiness.detail))]))
         }
         return parts.joined(separator: "\n")
     }
@@ -6388,7 +6388,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         guard !preserveStatus else { return }
         var text: String
         if presentationMode == .singleImageTest, let image = preparedImage {
-            text = CWL("JPEG \(image.width)×\(image.height) · \(image.byteCount) / \(imageProfile.maximumFileBytes) 字节")
+            text = CWL("JPEG {1}×{2} · {3} / {4} 字节", [String(describing: (image.width)), String(describing: (image.height)), String(describing: (image.byteCount)), String(describing: (imageProfile.maximumFileBytes))])
             if let testImageNote { text += "\n" + testImageNote }
             if !image.inspection.isCompatible {
                 text += "\n" + (image.inspection.reason ?? image.inspection.detail)
@@ -6415,7 +6415,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         let mtuSize = settings.mtu
         let version = previewProtocolResolution().version
         isLocalLoopbackRunning = true
-        imageStatusLabel.text = CWL("本地回环：正在按 v\(version)/MTU \(mtuSize) 传输 \(image.byteCount) 字节…（模拟 1 片丢失，不发送）")
+        imageStatusLabel.text = CWL("本地回环：正在按 v{1}/MTU {2} 传输 {3} 字节…（模拟 1 片丢失，不发送）", [String(describing: (version)), String(describing: (mtuSize)), String(describing: (image.byteCount))])
         updateImageTransferControls(preserveStatus: true)
         appendDiagnosticLog(.test(kind: .navigationImage, state: .started, packets: 0,
                                   bytes: image.byteCount))
@@ -6428,12 +6428,12 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.isLocalLoopbackRunning = false
-                let drop = result.simulatedDropIndex.map { CWL(" · 模拟丢失 #\($0) 已重传") } ?? ""
+                let drop = result.simulatedDropIndex.map { CWL(" · 模拟丢失 #{1} 已重传", [String(describing: ($0))]) } ?? ""
                 if result.completed, result.integrityVerified {
-                    self.imageStatusLabel.text = CWL("本地回环成功（未发送）：\(result.byteCount) 字节 · 载荷 \(result.payloadBudget) · 分片 \(result.chunkCount) · ACK \(result.ackGroupCount) 组 · 重传 \(result.retransmissionCount) 次 · 完整性一致\(drop)")
+                    self.imageStatusLabel.text = CWL("本地回环成功（未发送）：{1} 字节 · 载荷 {2} · 分片 {3} · ACK {4} 组 · 重传 {5} 次 · 完整性一致{6}", [String(describing: (result.byteCount)), String(describing: (result.payloadBudget)), String(describing: (result.chunkCount)), String(describing: (result.ackGroupCount)), String(describing: (result.retransmissionCount)), String(describing: (drop))])
                 } else {
                     let reason = result.error.map { String(describing: $0) } ?? CWL("未完成或完整性不一致")
-                    self.imageStatusLabel.text = CWL("本地回环失败（未发送）：\(result.byteCount) 字节 · 分片 \(result.chunkCount) · \(reason)\(drop)")
+                    self.imageStatusLabel.text = CWL("本地回环失败（未发送）：{1} 字节 · 分片 {2} · {3}{4}", [String(describing: (result.byteCount)), String(describing: (result.chunkCount)), String(describing: (reason)), String(describing: (drop))])
                 }
                 self.appendDiagnosticLog(.test(kind: .navigationImage,
                                                state: result.completed && result.integrityVerified ? .succeeded : .failed,
@@ -6494,11 +6494,11 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         } catch {
             let reason: String
             if case NiuBLEImagePreparationError.tooLarge(let bytes) = error {
-                reason = bytes > 0 ? "JPEG \(bytes) 字节超出上限" : "JPEG 编码失败"
+                reason = bytes > 0 ? CWL("JPEG {1} 字节超出上限", [String(describing: (bytes))]) : CWL("JPEG 编码失败")
             } else {
-                reason = (error as? NiuBLEImagePreparationError)?.description ?? "图片处理失败"
+                reason = (error as? NiuBLEImagePreparationError)?.description ?? CWL("图片处理失败")
             }
-            let detail = "测试图准备失败 · \(reason) · \(profile.width)×\(profile.height) · 上限 \(profile.maximumFileBytes) 字节"
+            let detail = CWL("测试图准备失败 · {1} · {2}×{3} · 上限 {4} 字节", [String(describing: (reason)), String(describing: (profile.width)), String(describing: (profile.height)), String(describing: (profile.maximumFileBytes))])
             testImageNote = detail
             imageStatusLabel.text = detail
             appendDiagnosticLog(.photoStage(detail))
@@ -6512,19 +6512,19 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             fileChecksumPolicy: authorizedFileChecksumPolicy)
         guard image.inspection.isCompatible else {
             let channelNote = readiness.usableBytes == nil
-                ? CWL("；发送通道也不可用：\(readiness.detail)")
+                ? CWL("；发送通道也不可用：{1}", [String(describing: (readiness.detail))])
                 : ""
             let reason = image.inspection.reason ?? image.inspection.detail
-            imageStatusLabel.text = CWL("图片发送已阻止（文件格式问题）：\(reason)\(channelNote)。未发送。")
+            imageStatusLabel.text = CWL("图片发送已阻止（文件格式问题）：{1}{2}。未发送。", [String(describing: (reason)), String(describing: (channelNote))])
             return
         }
         guard readiness.usableBytes != nil else {
-            imageStatusLabel.text = CWL("图片发送不可用（发送通道问题，非文件格式）：\(readiness.detail) 未发送。")
+            imageStatusLabel.text = CWL("图片发送不可用（发送通道问题，非文件格式）：{1} 未发送。", [String(describing: (readiness.detail))])
             return
         }
         let alert = UIAlertController(
             title: CWL("确认安全停车"),
-            message: CWL("将通过已授权通道向当前仪表发送一次本地图片（\(image.byteCount) 字节，\(image.inspection.width ?? image.width)×\(image.inspection.height ?? image.height)，格式兼容）。仅发送这一次，不会自动重复；传输确认不代表仪表已显示。") +
+            message: CWL("将通过已授权通道向当前仪表发送一次本地图片（{1} 字节，{2}×{3}，格式兼容）。仅发送这一次，不会自动重复；传输确认不代表仪表已显示。", [String(describing: (image.byteCount)), String(describing: (image.inspection.width ?? image.width)), String(describing: (image.inspection.height ?? image.height))]) +
                 ((navigationProvider?.protocolVersion == 21)
                     ? "\n" + CWL("v2.1 图片导航：请确认仪表已进入图片导航；手机不发送旧版模式切换指令，并按开始与图片信息两次确认。")
                     : ""),
@@ -6619,7 +6619,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         liveStats.reset()
         liveCompatibilityModel = nil
         if let message { imageStatusLabel.text = message }
-        authorizedIntegration.endCompatibilitySession(reason: "连续投屏结束")
+        authorizedIntegration.endCompatibilitySession(reason: CWL("连续投屏结束"))
         updateImageTransferControls(preserveStatus: true)
     }
 
@@ -6680,7 +6680,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             imagePreparationID = nil
         }
         if authorizedIntegration.isTransferActive { authorizedIntegration.stop() }
-        authorizedIntegration.endCompatibilitySession(reason: "自动重连")
+        authorizedIntegration.endCompatibilitySession(reason: CWL("自动重连"))
         liveCompatibilityModel = nil
         pendingOutputJPEG = nil
         photoSource = nil
@@ -6954,7 +6954,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         phoneHotspotRecoveryAttemptStartedAt = now
         appendDiagnosticLog(.photoStage(
             "手机热点同设备自动重连尝试 \(attempt.attempt)/\(NiuPhoneHotspotRecovery.maxAttempts) · 原绑定仪表"))
-        setStatus(CWL("正在重连原绑定仪表并重新授权（\(attempt.attempt)/\(NiuPhoneHotspotRecovery.maxAttempts)）…"))
+        setStatus(CWL("正在重连原绑定仪表并重新授权（{1}/{2}）…", [String(describing: (attempt.attempt)), String(describing: (NiuPhoneHotspotRecovery.maxAttempts))]))
         connect(peripheral)
         guard connectingPeripheral === peripheral else {
             failPhoneHotspotRecoveryAttempt(reason: CWL("原绑定仪表连接未启动"))
@@ -7155,7 +7155,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             let remaining = phoneHotspotRecovery.delayRemaining(at: now)
             appendDiagnosticLog(.photoStage(
                 "手机热点同设备重连第 \(phoneHotspotRecovery.attemptCount)/\(NiuPhoneHotspotRecovery.maxAttempts) 次未成功：\(reason) · 准备有限重试"))
-            setStatus(CWL("蓝牙重连未成功，准备有限重试（\(phoneHotspotRecovery.attemptCount)/\(NiuPhoneHotspotRecovery.maxAttempts)）…"))
+            setStatus(CWL("蓝牙重连未成功，准备有限重试（{1}/{2}）…", [String(describing: (phoneHotspotRecovery.attemptCount)), String(describing: (NiuPhoneHotspotRecovery.maxAttempts))]))
             schedulePhoneHotspotRecoveryAttempt(after: remaining)
         } else {
             appendDiagnosticLog(.photoStage("手机热点同设备重连次数耗尽：\(reason)"))
@@ -7260,7 +7260,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         liveReconnectAuthRequested = false
         liveReconnectSawConnecting = false
         liveReconnectAttemptStartedAt = ProcessInfo.processInfo.systemUptime
-        let progress = CWL("自动重连尝试 \(attempt.attempt)/\(liveAutoReconnect.maxAttempts) · 原绑定仪表…")
+        let progress = CWL("自动重连尝试 {1}/{2} · 原绑定仪表…", [String(describing: (attempt.attempt)), String(describing: (liveAutoReconnect.maxAttempts))])
         imageStatusLabel.text = progress
         appendDiagnosticLog(.photoStage("自动重连尝试 \(attempt.attempt)/\(liveAutoReconnect.maxAttempts) · 原绑定仪表"))
         connect(peripheral)
@@ -7418,7 +7418,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         if more {
             liveReconnectActive = true
             let remaining = liveAutoReconnect.waitingRemainingMilliseconds(nowMilliseconds: nowMs)
-            imageStatusLabel.text = CWL("自动重连第 \(attempt.attempt)/\(liveAutoReconnect.maxAttempts) 次未成功，准备有限重试…")
+            imageStatusLabel.text = CWL("自动重连第 {1}/{2} 次未成功，准备有限重试…", [String(describing: (attempt.attempt)), String(describing: (liveAutoReconnect.maxAttempts))])
             appendDiagnosticLog(.photoStage("自动重连第 \(attempt.attempt)/\(liveAutoReconnect.maxAttempts) 次未成功 · 继续退避"))
             scheduleLiveReconnectAttempt(afterMilliseconds: remaining)
             updateImageTransferControls(preserveStatus: true)
@@ -7484,7 +7484,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         let remaining = liveAutoReconnect.waitingRemainingMilliseconds(nowMilliseconds: nowMs)
         cleanupPartialLiveReconnectConnection()
         let attemptNumber = max(1, liveAutoReconnect.attemptCount + 1)
-        imageStatusLabel.text = CWL("蓝牙意外断开，正在自动重连原绑定仪表（\(attemptNumber)/\(liveAutoReconnect.maxAttempts)）…")
+        imageStatusLabel.text = CWL("蓝牙意外断开，正在自动重连原绑定仪表（{1}/{2}）…", [String(describing: (attemptNumber)), String(describing: (liveAutoReconnect.maxAttempts))])
         appendDiagnosticLog(.photoStage("连续投屏意外断连 · 有限自动重连"))
         scheduleLiveReconnectAttempt(afterMilliseconds: remaining)
         updateImageTransferControls(preserveStatus: true)
@@ -7617,7 +7617,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             else { return NiuPhotoCapability.changed }
         if let refusal = auth.photoRefusal(binding) { return refusal }
         guard let provider = navigationProvider, isNavigationProviderLive(provider),
-              (provider as AnyObject) === liveAttachedNavigationSource else { return "蓝牙图片通道未就绪或已被其他会话占用" }
+              (provider as AnyObject) === liveAttachedNavigationSource else { return CWL("蓝牙图片通道未就绪或已被其他会话占用") }
         return nil
     }
 
@@ -7634,7 +7634,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             return
         }
         guard image.inspection.isCompatible else {
-            imageStatusLabel.text = CWL("图片发送已阻止（文件格式问题）：\(image.inspection.reason ?? image.inspection.detail) 未发送。")
+            imageStatusLabel.text = CWL("图片发送已阻止（文件格式问题）：{1} 未发送。", [String(describing: (image.inspection.reason ?? image.inspection.detail))])
             appendDiagnosticLog(.test(kind: .navigationImage, state: .unavailable, packets: 0,
                                       bytes: image.byteCount))
             updateImageTransferControls(preserveStatus: true)
@@ -7642,7 +7642,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         }
         let readiness = authorizedIntegration.imageReadiness(imageProfile, fileChecksumPolicy: authorizedFileChecksumPolicy)
         guard readiness.usableBytes != nil else {
-            imageStatusLabel.text = CWL("图片发送不可用（发送通道问题，非文件格式）：\(readiness.detail) 未发送。")
+            imageStatusLabel.text = CWL("图片发送不可用（发送通道问题，非文件格式）：{1} 未发送。", [String(describing: (readiness.detail))])
             appendDiagnosticLog(.test(kind: .navigationImage, state: .unavailable, packets: 0,
                                       bytes: image.byteCount))
             updateImageTransferControls(preserveStatus: true)
@@ -7674,11 +7674,11 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         guard !isDisposed, viewIfLoaded?.window != nil, connectionEpoch == epoch,
               navigationProvider === provider, isNavigationProviderLive(provider),
               !authorizedIntegration.isTransferActive, let image = preparedImage else {
-            stop("车辆会话已变化，未发送图片")
+            stop(CWL("车辆会话已变化，未发送图片"))
             return
         }
         guard ProcessInfo.processInfo.systemUptime < deadline else {
-            stop((previous ?? "导航准备") + "超时，未发送图片")
+            stop((previous ?? CWL("导航准备")) + CWL("超时，未发送图片"))
             return
         }
         if let reason = provider.pollPhotoPreparation() {
@@ -7696,7 +7696,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         }
         guard imagePreparationID == id else { return }
         guard connectionEpoch == epoch, navigationProvider === provider, isNavigationProviderLive(provider) else {
-            stop("车辆会话已变化，未发送图片")
+            stop(CWL("车辆会话已变化，未发送图片"))
             return
         }
         imagePreparationID = nil
@@ -7778,7 +7778,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             _ = self.authorizedIntegration.tick(now: ProcessInfo.processInfo.systemUptime)
             if self.authorizedIntegration.isTransferActive {
                 if self.authorizedIntegration.isCompatibilityTransferActive {
-                    self.imageStatusLabel.text = CWL("兼容调度发送中 · \(self.authorizedIntegration.compatibilityStage)")
+                    self.imageStatusLabel.text = CWL("兼容调度发送中 · {1}", [String(describing: (self.authorizedIntegration.compatibilityStage))])
                 } else {
                     let stage = self.authorizedIntegration.lastControlStage
                     self.imageStatusLabel.text = stage == .ready
@@ -7812,8 +7812,8 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         let compatibility = result.compatibility
         if result.cancelled {
             imageStatusLabel.text = compatibility
-                ? CWL("兼容调度已取消：\(result.byteCount) 字节已停止，未继续写入。")
-                : CWL("图片传输已取消：\(result.byteCount) 字节已停止，未继续写入。")
+                ? CWL("兼容调度已取消：{1} 字节已停止，未继续写入。", [String(describing: (result.byteCount))])
+                : CWL("图片传输已取消：{1} 字节已停止，未继续写入。", [String(describing: (result.byteCount))])
             appendDiagnosticLog(.test(kind: .navigationImage, state: .cancelled,
                                       packets: result.chunkCount, bytes: result.byteCount))
             if compatibility {
@@ -7866,19 +7866,19 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                     appendDiagnosticLog(.photoStage(
                         "兼容调度写入完成 · \(result.byteCount) 字节 · \(result.chunkCount) 片 · 协议 v\(imageProfileVersionForLog()) · \(receipt) · 总耗时 \(elapsedMs) ms"))
                 }
-                imageStatusLabel.text = CWL("兼容调度写入完成：\(result.chunkCount) 分片 / \(result.byteCount) 字节 · \(receipt)。")
+                imageStatusLabel.text = CWL("兼容调度写入完成：{1} 分片 / {2} 字节 · {3}。", [String(describing: (result.chunkCount)), String(describing: (result.byteCount)), String(describing: (receipt))])
             } else {
                 if let sent, sent.count == result.byteCount, !isDisposed, connectedPeripheral != nil {
                     onConfirmedJPEG?(sent)
                     if livePhotoID != nil {
                         let adaptiveNote = NiuPhotoField.adaptiveTransfer
-                            ? " · 自适应 Q\(liveAdaptive.quality) · 目标 \(liveAdaptive.byteTargetForNextFrame()) 字节 · 退避 \(liveAdaptive.backoffMilliseconds) ms"
+                            ? CWL(" · 自适应 Q{1} · 目标 {2} 字节 · 退避 {3} ms", [String(describing: (liveAdaptive.quality)), String(describing: (liveAdaptive.byteTargetForNextFrame())), String(describing: (liveAdaptive.backoffMilliseconds))])
                             : ""
                         appendDiagnosticLog(.photoStage(
                             "连续图片已确认 · \(sent.count) 字节 · \(result.chunkCount) 片 · 净载荷 \(result.payloadBudget) 字节 · 协议 v\(imageProfileVersionForLog()) · 回执 \(confirmMs) ms · 重传 \(retransmits) 片 · 总耗时 \(elapsedMs) ms\(adaptiveNote)"))
                     }
                 }
-                imageStatusLabel.text = CWL("图片传输成功：仪表已确认全部 \(result.chunkCount) 分片 / \(result.byteCount) 字节（传输确认不代表仪表已显示）。")
+                imageStatusLabel.text = CWL("图片传输成功：仪表已确认全部 {1} 分片 / {2} 字节（传输确认不代表仪表已显示）。", [String(describing: (result.chunkCount)), String(describing: (result.byteCount))])
             }
             appendDiagnosticLog(.photoStage(traceSummary))
             appendDiagnosticLog(.test(kind: .navigationImage, state: .succeeded,
@@ -7889,13 +7889,13 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             if compatibility {
                 let stage = result.failureStage ?? CWL("发送")
                 let detail = result.compatibilityReason ?? CWL("未收到业务确认")
-                reason = CWL("兼容调度失败 · 阶段：\(stage) · \(detail)")
+                reason = CWL("兼容调度失败 · 阶段：{1} · {2}", [String(describing: (stage)), String(describing: (detail))])
                 appendDiagnosticLog(.photoStage(reason + " · \(result.chunkCount) 片 / \(result.byteCount) 字节"))
-                imageStatusLabel.text = CWL("兼容调度失败：阶段 \(stage) · \(detail) · \(result.byteCount) 字节。已停止。")
+                imageStatusLabel.text = CWL("兼容调度失败：阶段 {1} · {2} · {3} 字节。已停止。", [String(describing: (stage)), String(describing: (detail)), String(describing: (result.byteCount))])
             } else {
                 reason = result.error.map(NiuPhotoCapability.failure) ?? CWL("未获得全部确认")
                 appendDiagnosticLog(.photoStage("图片传输失败 · " + reason))
-                imageStatusLabel.text = CWL("图片传输失败：\(reason) · \(result.chunkCount) 分片 / \(result.byteCount) 字节。已停止。")
+                imageStatusLabel.text = CWL("图片传输失败：{1} · {2} 分片 / {3} 字节。已停止。", [String(describing: (reason)), String(describing: (result.chunkCount)), String(describing: (result.byteCount))])
             }
             appendDiagnosticLog(.photoStage(traceSummary))
             appendDiagnosticLog(.test(kind: .navigationImage, state: .failed,
@@ -8034,7 +8034,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private func runLocalNavigationAssembly() {
         guard let assembly = assembleLocalNavigation() else { return }
         let bytes = assembly.fields.reduce(0) { $0 + $1.key.utf8.count + $1.value.utf8.count }
-        navigationTestStatusLabel.text = CWL("本地组装成功：\(assembly.family.title) · \(assembly.capability.title) · \(assembly.fields.count) 字段 · \(bytes) 字节（仅预览，未发送）")
+        navigationTestStatusLabel.text = CWL("本地组装成功：{1} · {2} · {3} 字段 · {4} 字节（仅预览，未发送）", [String(describing: (assembly.family.title)), String(describing: (assembly.capability.title)), String(describing: (assembly.fields.count)), String(describing: (bytes))])
         appendDiagnosticLog(.test(kind: assembly.capability == .compact ? .navigationCompact : .navigationFull,
                                   state: .succeeded,
                                   packets: assembly.fields.count,
@@ -8087,7 +8087,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         let bytes = assembly.fields.reduce(0) { $0 + $1.key.utf8.count + $1.value.utf8.count }
         let alert = UIAlertController(
             title: CWL("确认安全停车"),
-            message: CWL("将通过已授权适配器发送一次导航字段（\(assembly.family.title) · \(assembly.capability.title) · \(assembly.fields.count) 字段 / \(bytes) 字节）。仅发送一次。"),
+            message: CWL("将通过已授权适配器发送一次导航字段（{1} · {2} · {3} 字段 / {4} 字节）。仅发送一次。", [String(describing: (assembly.family.title)), String(describing: (assembly.capability.title)), String(describing: (assembly.fields.count)), String(describing: (bytes))]),
             preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
         alert.addAction(UIAlertAction(title: CWL("我已安全停车，发送一次"), style: .destructive) { [weak self] _ in
@@ -8148,8 +8148,8 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         var lines: [String] = [
             CWL("CarWithin 蓝牙诊断日志（本机内存，手动导出）"),
             "Git " + (Bundle.main.object(forInfoDictionaryKey: "CarWithinGitCommit") as? String ?? "local"),
-            CWL("共 \(diagnosticLog.entryCount) 条 · 丢弃 \(diagnosticLog.droppedCount) 条 · 已记录 \(elapsed) 秒"),
-            CWL("累计 RX \(diagnosticLog.rxPackets) 包 / \(diagnosticLog.rxBytes) 字节 · TX \(diagnosticLog.txWrites) 次 / \(diagnosticLog.txBytes) 字节（失败 \(diagnosticLog.txFailures)）· 已确认业务 ACK \(diagnosticLog.acknowledgedGroups) 组"),
+            CWL("共 {1} 条 · 丢弃 {2} 条 · 已记录 {3} 秒", [String(describing: (diagnosticLog.entryCount)), String(describing: (diagnosticLog.droppedCount)), String(describing: (elapsed))]),
+            CWL("累计 RX {1} 包 / {2} 字节 · TX {3} 次 / {4} 字节（失败 {5}）· 已确认业务 ACK {6} 组", [String(describing: (diagnosticLog.rxPackets)), String(describing: (diagnosticLog.rxBytes)), String(describing: (diagnosticLog.txWrites)), String(describing: (diagnosticLog.txBytes)), String(describing: (diagnosticLog.txFailures)), String(describing: (diagnosticLog.acknowledgedGroups))]),
             CWL("帧级记录仅含截断 hex（≤32 字节），不含凭据、设备标识、名称或地址；未接入已授权适配器时不会产生 TX 或业务 ACK。"),
             ""
         ]
@@ -8168,38 +8168,38 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private static func diagnosticLogLine(_ entry: NiuBLEDiagnosticLog.Entry) -> String {
         switch entry.event {
         case .connected(let services):
-            return CWL("连接 · GATT 服务 \(services) 个")
+            return CWL("连接 · GATT 服务 {1} 个", [String(describing: (services))])
         case .serviceMatched(let version, let notifyRole, let transmitRole, let acknowledgedWrite):
-            return CWL("小牛服务 · 协议版本 \(version) · 通知特征 \(flagText(notifyRole)) · TX 特征 \(flagText(transmitRole)) · 有响应写入 \(flagText(acknowledgedWrite))")
+            return CWL("小牛服务 · 协议版本 {1} · 通知特征 {2} · TX 特征 {3} · 有响应写入 {4}", [String(describing: (version)), String(describing: (flagText(notifyRole))), String(describing: (flagText(transmitRole))), String(describing: (flagText(acknowledgedWrite)))])
         case .limits(let withResponse, let withoutResponse):
-            return CWL("写入上限 · 有响应 \(withResponse) 字节 · 无响应 \(withoutResponse) 字节")
+            return CWL("写入上限 · 有响应 {1} 字节 · 无响应 {2} 字节", [String(describing: (withResponse)), String(describing: (withoutResponse))])
         case .disconnected(let code):
-            return CWL("断开 · 原因码 \(code)")
+            return CWL("断开 · 原因码 {1}", [String(describing: (code))])
         case .notificationRequest(let enable):
             let action = enable ? CWL("订阅") : CWL("取消订阅")
-            return CWL("通知请求 · \(action)")
+            return CWL("通知请求 · {1}", [String(describing: (action))])
         case .notificationConfirmed(let enable, let elapsed):
             let action = enable ? CWL("订阅") : CWL("取消订阅")
-            return CWL("通知已确认 · \(action) · \(elapsed) 毫秒")
+            return CWL("通知已确认 · {1} · {2} 毫秒", [String(describing: (action)), String(describing: (elapsed))])
         case .notificationFailed(let enable, let elapsed, let errorCode):
             let action = enable ? CWL("订阅") : CWL("取消订阅")
-            return CWL("通知失败 · \(action) · \(elapsed) 毫秒 · 错误码 \(errorCode)")
+            return CWL("通知失败 · {1} · {2} 毫秒 · 错误码 {3}", [String(describing: (action)), String(describing: (elapsed)), String(describing: (errorCode))])
         case .notificationTimedOut(let enable, let elapsed):
             let action = enable ? CWL("订阅") : CWL("取消订阅")
-            return CWL("通知超时 · \(action) · \(elapsed) 毫秒")
+            return CWL("通知超时 · {1} · {2} 毫秒", [String(describing: (action)), String(describing: (elapsed))])
         case .notifications(let count, let bytes):
-            return CWL("RX 通知 · +\(count) 包 · +\(bytes) 字节")
+            return CWL("RX 通知 · +{1} 包 · +{2} 字节", [String(describing: (count)), String(describing: (bytes))])
         case .transmitStart(let bytes):
-            return CWL("TX 写入开始 · \(bytes) 字节 · 有响应")
+            return CWL("TX 写入开始 · {1} 字节 · 有响应", [String(describing: (bytes))])
         case .transmitComplete(let bytes, let elapsed):
-            return CWL("TX 写入完成 · \(bytes) 字节 · \(elapsed) 毫秒")
+            return CWL("TX 写入完成 · {1} 字节 · {2} 毫秒", [String(describing: (bytes)), String(describing: (elapsed))])
         case .transmitFailure(let bytes, let errorCode):
-            return CWL("TX 写入失败 · \(bytes) 字节 · 错误码 \(errorCode)")
+            return CWL("TX 写入失败 · {1} 字节 · 错误码 {2}", [String(describing: (bytes)), String(describing: (errorCode))])
         case .acknowledgement(let group, let missing):
-            return CWL("业务 ACK 已确认 · 分片组 \(group) · 缺失 \(missing)")
+            return CWL("业务 ACK 已确认 · 分片组 {1} · 缺失 {2}", [String(describing: (group)), String(describing: (missing))])
         case .frame(let direction, let bytes, let hex):
             let label = direction == .tx ? "TX" : "RX"
-            return CWL("\(label) 帧 · \(bytes) 字节 · \(hex)")
+            return CWL("{1} 帧 · {2} 字节 · {3}", [String(describing: (label)), String(describing: (bytes)), String(describing: (hex))])
         case .test(let kind, let state, let packets, let bytes):
             let name: String
             switch kind {
@@ -8217,10 +8217,10 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             case .cancelled: stateText = CWL("取消")
             case .unavailable: stateText = CWL("不可用")
             }
-            return CWL("\(name) · \(stateText) · 分片/包 \(packets) · 字节 \(bytes)")
+            return CWL("{1} · {2} · 分片/包 {3} · 字节 {4}", [String(describing: (name)), String(describing: (stateText)), String(describing: (packets)), String(describing: (bytes))])
         case .vehicleAuthorization(let offline, let state, let attempt, let reason):
             let prefix = offline ? CWL("离线车辆认证") : CWL("车辆认证（已授权适配器）")
-            return CWL("\(prefix) · \(vehicleAuthorizationStateText(state)) · 尝试 \(attempt) · \(vehicleAuthorizationReasonText(reason))")
+            return CWL("{1} · {2} · 尝试 {3} · {4}", [String(describing: (prefix)), String(describing: (vehicleAuthorizationStateText(state))), String(describing: (attempt)), String(describing: (vehicleAuthorizationReasonText(reason)))])
         case .photoStage(let text): return text
         case .navigationStream(let summary):
             let channel = summary.local ? CWL("本地回环") : CWL("真实通道")
@@ -8232,7 +8232,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             case .timedOut: phase = CWL("超时")
             case .syncConfirmed: phase = CWL("速率同步确认")
             }
-            return CWL("连续导航图片 · \(channel) · \(phase) · 完成帧 \(summary.completedFrames) · 失败码 \(summary.failureCode)")
+            return CWL("连续导航图片 · {1} · {2} · 完成帧 {3} · 失败码 {4}", [String(describing: (channel)), String(describing: (phase)), String(describing: (summary.completedFrames)), String(describing: (summary.failureCode))])
         }
     }
 
@@ -8260,7 +8260,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         do {
             try data.write(to: url, options: [.atomic])
         } catch {
-            logStatusLabel.text = CWL("导出失败：无法生成临时日志文件（错误码 \((error as NSError).code)）。")
+            logStatusLabel.text = CWL("导出失败：无法生成临时日志文件（错误码 {1}）。", [String(describing: ((error as NSError).code))])
             return
         }
         let activity = UIActivityViewController(activityItems: [url], applicationActivities: nil)
@@ -8536,7 +8536,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
 
     private func invalidateNavigationTransport() {
         precondition(Thread.isMainThread)
-        authorizedIntegration.endCompatibilitySession(reason: "蓝牙连接或导航通道已变化")
+        authorizedIntegration.endCompatibilitySession(reason: CWL("蓝牙连接或导航通道已变化"))
         navigationTransport?.invalidate()
         navigationChannel?.invalidate()
         navigationTransport = nil
@@ -8593,13 +8593,13 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             } else {
                 rememberDashboardButton.setTitle(CWL("替换本地仪表"), for: .normal)
             }
-            var text = CWL("本地仪表：\(profile.maskedDigest) · 协议 \(profile.protocolVersion) · \(profile.capability.title)\n")
+            var text = CWL("本地仪表：{1} · 协议 {2} · {3}\n", [String(describing: (profile.maskedDigest)), String(describing: (profile.protocolVersion)), String(describing: (profile.capability.title))])
             if let connectedDeviceHash {
                 if connectedDeviceHash == profile.deviceHash {
                     text += CWL("当前设备摘要匹配；仅 GATT 记录，每次连接仍需重新验证服务与配套特征，业务会话仍需已授权适配器。")
                     if let match = niuMatch {
                         if match.protocolVersion != profile.protocolVersion {
-                            text += CWL("\n本地档案协议 \(profile.protocolVersion) 与本次 \(match.protocolVersion) 不一致，请重新记住或忘记。")
+                            text += CWL("\n本地档案协议 {1} 与本次 {2} 不一致，请重新记住或忘记。", [String(describing: (profile.protocolVersion)), String(describing: (match.protocolVersion))])
                         }
                         if characteristicPairStatus == .missing {
                             text += CWL("\n本次缺少配套特征，本地档案可能已过期；请重新记住或忘记。")
@@ -8690,7 +8690,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         disconnectButton.isHidden = false
         scanButton.isEnabled = false
         updateWheelCaptureLiveStatus()
-        setStatus(CWL("正在连接 \(displayName(peripheral))…（\(Int(timeout)) 秒超时）"))
+        setStatus(CWL("正在连接 {1}…（{2} 秒超时）", [String(describing: (displayName(peripheral))), String(describing: (Int(timeout)))]))
         central?.connect(peripheral, options: nil)
 
         connectWorkItem?.cancel()
@@ -8773,7 +8773,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         selectedService = nil
         characteristics.removeAll()
         let timeout = TimeInterval(settings.discoveryTimeoutSeconds)
-        setStatus(CWL("已连接 \(displayName(peripheral))，正在发现 GATT 服务…（\(Int(timeout)) 秒超时）"))
+        setStatus(CWL("已连接 {1}，正在发现 GATT 服务…（{2} 秒超时）", [String(describing: (displayName(peripheral))), String(describing: (Int(timeout)))]))
         updateRadioDetails(for: peripheral)
         appendDiagnosticLog(.connected(serviceCount: peripheral.services?.count ?? 0))
         peripheral.discoverServices(nil)
@@ -8797,7 +8797,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         let reconnecting = liveReconnectActive
         finishConnectionState(reason: 2)
         controllerPhase = .error
-        setStatus(reconnecting ? CWL("自动重连连接失败，等待有限重试…") : CWL("连接失败：\(detail)"))
+        setStatus(reconnecting ? CWL("自动重连连接失败，等待有限重试…") : CWL("连接失败：{1}", [String(describing: (detail))]))
     }
 
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
@@ -8836,7 +8836,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             endLivePhotos(CWL("蓝牙意外断开，已停止图片发送，请重新连接后重试。"))
         }
         if let detail {
-            setStatus(CWL("连接已断开：\(detail)"))
+            setStatus(CWL("连接已断开：{1}", [String(describing: (detail))]))
         } else {
             setStatus(CWL("连接已断开，可重新扫描。"))
         }
@@ -8876,7 +8876,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         guard phoneHotspotDiscoveryStillCurrent() else {
             failFXProvisioning(CWL("发现期间车型、预设或连接方式已变化，未继续授权或提交配网。"),
                                reason: .sessionChanged,
-                               detail: "手机热点兼容发现上下文已变化",
+                               detail: CWL("手机热点兼容发现上下文已变化"),
                                peripheral: peripheral)
             return
         }
@@ -8896,7 +8896,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         guard let credentials = NiuKqiCredentialVault.shared.current(for: peripheral.identifier) else {
             failFXProvisioning(CWL("当前账户没有可用于该仪表的车辆凭据，未继续票据读取或授权。"),
                                reason: .notAuthorized,
-                               detail: "服务解析前当前车辆凭据不可用",
+                               detail: CWL("服务解析前当前车辆凭据不可用"),
                                peripheral: peripheral)
             return
         }
@@ -8911,7 +8911,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             let reason = fxProBlockReason(for: failure)
             let detailText: String
             if case .protocolMismatch(let other) = failure {
-                detailText = "手机热点要求蓝牙 v21，发现 v\(other)；未采用其他协议"
+                detailText = CWL("手机热点要求蓝牙 v21，发现 v{1}；未采用其他协议", [String(describing: (other))])
             } else {
                 detailText = "\(failure.logLabel)"
             }
@@ -8932,7 +8932,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                   let transmit = characteristicMap[resolved.transmitServiceUUID]?[resolved.roles.transmitUUID.lowercased()] else {
                 failFXProvisioning(CWL("服务角色已解析但未找到对应特征对象，未继续授权或提交配网。"),
                                    reason: .serviceRoleUnavailable,
-                                   detail: "角色映射缺失",
+                                   detail: CWL("角色映射缺失"),
                                    peripheral: peripheral)
                 return
             }
@@ -8944,7 +8944,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                 guard let ticket = characteristicMap[serviceUUID]?[NiuFXProAllServiceResolver.ticketUUID] else {
                     failFXProvisioning(CWL("设备票据特征映射缺失，未继续授权或提交配网。"),
                                        reason: .ticketVerificationFailed,
-                                       detail: "票据特征映射缺失",
+                                       detail: CWL("票据特征映射缺失"),
                                        peripheral: peripheral)
                     return
                 }
@@ -8979,11 +8979,11 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             logFXProWriteModeIfNeeded()
             let ticketNote: String
             if ticketCharacteristic != nil {
-                ticketNote = "已发现（授权前只读一次）"
+                ticketNote = CWL("已发现（授权前只读一次）")
             } else if phoneHotspotDiscoveryModel == .fxPro2025 && resolved.protocolVersion != 21 {
-                ticketNote = "未发现（FX Pro 2025 无法验证车辆，配网将停止）"
+                ticketNote = CWL("未发现（FX Pro 2025 无法验证车辆，配网将停止）")
             } else {
-                ticketNote = "未发现（使用已绑定车辆的标准授权流程）"
+                ticketNote = CWL("未发现（使用已绑定车辆的标准授权流程）")
             }
             appendDiagnosticLog(.photoStage(
                 "手机热点兼容：全服务发现完成 · 协议 v\(resolved.protocolVersion) · 通知/TX 配对就绪 · 票据特征\(ticketNote)"))
@@ -9024,7 +9024,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                     "手机热点兼容：设备未提供票据特征，FX Pro 2025 未开始车辆授权或发送密码（TicketMissing）"))
                 setStatus(CWL("未发现设备票据特征，已停止车辆授权与配网，不使用其他凭据。"))
                 blockFXProTicketFailure(failure: .missingTicket,
-                                        detail: "设备未提供票据特征",
+                                        detail: CWL("设备未提供票据特征"),
                                         peripheral: peripheral)
                 return true
             }
@@ -9039,7 +9039,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             _ = fxProTicketTracker.fail(token: token, context: context,
                                         environmentCurrent: true, failure: .readFailed)
             blockFXProTicketFailure(failure: .readFailed,
-                                    detail: "票据特征不可读或连接已断开",
+                                    detail: CWL("票据特征不可读或连接已断开"),
                                     peripheral: peripheral)
             return true
         }
@@ -9093,7 +9093,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                 _ = self.fxProTicketTracker.fail(token: token, context: context,
                                                  environmentCurrent: true, failure: .timedOut)
                 self.blockFXProTicketFailure(failure: nil,
-                                             detail: "票据读取期间车辆/账户/模式选择已变化",
+                                             detail: CWL("票据读取期间车辆/账户/模式选择已变化"),
                                              peripheral: peripheral,
                                              reason: .sessionChanged)
                 return
@@ -9101,7 +9101,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             guard self.fxProTicketTracker.timeOut(token: token, context: context,
                                                   environmentCurrent: true) else { return }
             self.blockFXProTicketFailure(failure: .timedOut,
-                                         detail: "只读设备票据超时（\(Int(timeout)) 秒）",
+                                         detail: CWL("只读设备票据超时（{1} 秒）", [String(describing: (Int(timeout)))]),
                                          peripheral: peripheral)
         }
         fxProTicketTimeoutWorkItem = work
@@ -9133,7 +9133,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             _ = fxProTicketTracker.fail(token: token, context: context,
                                         environmentCurrent: true, failure: .readFailed)
             blockFXProTicketFailure(failure: nil,
-                                    detail: "票据读取期间车辆/账户/模式选择已变化",
+                                    detail: CWL("票据读取期间车辆/账户/模式选择已变化"),
                                     peripheral: peripheral,
                                     reason: .sessionChanged)
             return true
@@ -9143,7 +9143,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                                             environmentCurrent: true,
                                             verdict: .invalid(.readFailed))
             blockFXProTicketFailure(failure: .readFailed,
-                                    detail: "CoreBluetooth 读取错误（错误码 \((error as NSError).code)）",
+                                    detail: CWL("CoreBluetooth 读取错误（错误码 {1}）", [String(describing: ((error as NSError).code))]),
                                     peripheral: peripheral)
             return true
         }
@@ -9152,7 +9152,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                                             environmentCurrent: true,
                                             verdict: .invalid(.credentialUnavailable))
             blockFXProTicketFailure(failure: .credentialUnavailable,
-                                    detail: "读取完成但当前账户车辆凭据不可用",
+                                    detail: CWL("读取完成但当前账户车辆凭据不可用"),
                                     peripheral: peripheral)
             return true
         }
@@ -9169,11 +9169,11 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                   normalizedDID == credentials.normalizedMac,
                   let gate = provisioningGate, gate.isActive else {
                 blockFXProTicketFailure(failure: .deviceMismatch,
-                                        detail: "票据验证后会话或凭据已变化",
+                                        detail: CWL("票据验证后会话或凭据已变化"),
                                         peripheral: peripheral)
                 return true
             }
-            let versionNote = versionPresent ? "存在" : "缺失"
+            let versionNote = versionPresent ? CWL("存在") : CWL("缺失")
             appendDiagnosticLog(.photoStage(
                 "手机热点兼容：设备票据已验证且与当前账户车辆凭据一致（版本字段：\(versionNote)）"))
             setStatus(CWL("设备票据已验证，继续既有加密车辆授权…"))
@@ -9181,7 +9181,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             if !liveSessionController.state.isActive { startLiveVehicleSession() }
         case .invalid(let failure):
             blockFXProTicketFailure(failure: failure,
-                                    detail: "设备票据校验拒绝",
+                                    detail: CWL("设备票据校验拒绝"),
                                     peripheral: peripheral)
         }
         return true
@@ -9459,14 +9459,14 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         discoveryWorkItem = nil
         let fxScoped = isPhoneHotspotCompatibilityProvisioning
         if let error {
-            setStatus(CWL("发现 GATT 服务失败：\(error.localizedDescription)"))
+            setStatus(CWL("发现 GATT 服务失败：{1}", [String(describing: (error.localizedDescription))]))
             clear(servicesStack)
             servicesStack.addArrangedSubview(makePlaceholder(CWL("未发现 GATT 服务。")))
             clearNIUDetection()
             if fxScoped {
                 failFXProvisioning(CWL("发现 GATT 服务失败，未继续授权或提交配网。"),
                                    reason: .serviceDiscoveryFailed,
-                                   detail: "服务发现失败（错误码 \((error as NSError).code)）",
+                                   detail: CWL("服务发现失败（错误码 {1}）", [String(describing: ((error as NSError).code))]),
                                    peripheral: peripheral)
                 return
             }
@@ -9496,7 +9496,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             if fxScoped {
                 failFXProvisioning(CWL("未发现任何 GATT 服务，未继续授权或提交配网。"),
                                    reason: .serviceDiscoveryFailed,
-                                   detail: "服务发现结果为空",
+                                   detail: CWL("服务发现结果为空"),
                                    peripheral: peripheral)
                 return
             }
@@ -9511,7 +9511,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             return
         }
         for service in services {
-            let button = makeRowButton("\(service.uuid.uuidString)\n\(service.isPrimary ? CWL("主服务") : CWL("次服务")) · 点击发现特征")
+            let button = makeRowButton(CWL("{1}\n{2} · 点击发现特征", [String(describing: (service.uuid.uuidString)), String(describing: (service.isPrimary ? CWL("主服务") : CWL("次服务")))]))
             button.addAction(UIAction { [weak self] _ in self?.discoverCharacteristics(of: service) }, for: .touchUpInside)
             servicesStack.addArrangedSubview(button)
         }
@@ -9532,7 +9532,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             fxProDiscoveryPendingServices = Set(services.map { ObjectIdentifier($0) })
             fxProDiscoveredByService = [:]
             appendDiagnosticLog(.photoStage("手机热点兼容：发现 \(services.count) 个 GATT 服务，开始全服务特征发现"))
-            setStatus(CWL("正在检查全部 \(services.count) 个 GATT 服务的通知/TX 特征与设备票据…"))
+            setStatus(CWL("正在检查全部 {1} 个 GATT 服务的通知/TX 特征与设备票据…", [String(describing: (services.count))]))
             for service in services {
                 peripheral.discoverCharacteristics(nil, for: service)
             }
@@ -9549,7 +9549,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                 self.fxProDiscoveryActive = false
                 self.failFXProvisioning(CWL("发现全部 GATT 服务特征超时，未继续授权或提交配网。"),
                                         reason: .serviceDiscoveryFailed,
-                                        detail: "全服务特征发现超时",
+                                        detail: CWL("全服务特征发现超时"),
                                         peripheral: peripheral)
             }
             characteristicWorkItem = work
@@ -9573,10 +9573,10 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         }
         if let match,
            let service = services.first(where: { $0.uuid.uuidString.lowercased() == match.serviceUUID.lowercased() }) {
-            setStatus(CWL("已发现 \(services.count) 个 GATT 服务，自动检查小牛配套特征…"))
+            setStatus(CWL("已发现 {1} 个 GATT 服务，自动检查小牛配套特征…", [String(describing: (services.count))]))
             discoverCharacteristics(of: service)
         } else {
-            setStatus(CWL("已发现 \(services.count) 个 GATT 服务。点选服务只发现特征；通知需在小牛服务特征中手动开启，不写入。"))
+            setStatus(CWL("已发现 {1} 个 GATT 服务。点选服务只发现特征；通知需在小牛服务特征中手动开启，不写入。", [String(describing: (services.count))]))
         }
     }
 
@@ -9610,7 +9610,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             updateNIUSummary()
             updateNotificationUI()
         }
-        setStatus(CWL("正在发现服务 \(service.uuid.uuidString) 的特征…（\(Int(timeout)) 秒超时）"))
+        setStatus(CWL("正在发现服务 {1} 的特征…（{2} 秒超时）", [String(describing: (service.uuid.uuidString)), String(describing: (Int(timeout)))]))
         peripheral.discoverCharacteristics(nil, for: service)
         let epoch = connectionEpoch
         let work = DispatchWorkItem { [weak self, weak peripheral] in
@@ -9651,7 +9651,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                 characteristicWorkItem = nil
                 failFXProvisioning(CWL("发现 GATT 服务特征失败，未继续授权或提交配网。"),
                                    reason: .serviceDiscoveryFailed,
-                                   detail: "特征发现失败（错误码 \((error as NSError).code)）",
+                                   detail: CWL("特征发现失败（错误码 {1}）", [String(describing: ((error as NSError).code))]),
                                    peripheral: peripheral)
                 return
             }
@@ -9667,7 +9667,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         characteristicWorkItem?.cancel()
         characteristicWorkItem = nil
         if let error {
-            setStatus(CWL("发现特征失败：\(error.localizedDescription)"))
+            setStatus(CWL("发现特征失败：{1}", [String(describing: (error.localizedDescription))]))
             clear(characteristicsStack)
             characteristicsStack.addArrangedSubview(makePlaceholder(CWL("未发现特征。")))
             if presentationMode == .networkProvisioning {
@@ -9747,11 +9747,11 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                 startNotifications()
                 return
             }
-            setStatus(CWL("已发现 \(characteristics.count) 个特征。仅枚举 UUID 与属性；不读取、不写入，通知需手动开启。"))
+            setStatus(CWL("已发现 {1} 个特征。仅枚举 UUID 与属性；不读取、不写入，通知需手动开启。", [String(describing: (characteristics.count))]))
         } else {
             updateRadioDetails(for: peripheral)
             updateNotificationUI()
-            setStatus(CWL("已发现 \(characteristics.count) 个特征。仅枚举 UUID 与属性；不读取、不写入。"))
+            setStatus(CWL("已发现 {1} 个特征。仅枚举 UUID 与属性；不读取、不写入。", [String(describing: (characteristics.count))]))
         }
     }
 
@@ -9974,11 +9974,11 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                                     owner.lastPhoneQueryResult = request.op.result
                                     let detail: String
                                     switch request.op.result {
-                                    case .abnormalCode(let code), .statusCode(let code): detail = "状态码 \(code)"
-                                    case .rejected: detail = "未解析到可用地址字段"
-                                    case .wifiOccupied, .bluetoothOccupied: detail = "通道占用"
-                                    case .success: detail = "收到地址或网络状态字段"
-                                    case .pending: detail = "等待完整响应"
+                                    case .abnormalCode(let code), .statusCode(let code): detail = CWL("状态码 {1}", [String(describing: (code))])
+                                    case .rejected: detail = CWL("未解析到可用地址字段")
+                                    case .wifiOccupied, .bluetoothOccupied: detail = CWL("通道占用")
+                                    case .success: detail = CWL("收到地址或网络状态字段")
+                                    case .pending: detail = CWL("等待完整响应")
                                     }
                                     appendDiagnosticLog(.photoStage("手机热点状态查询 · \(frame.count) 字节 · \(detail)"))
                                 }
@@ -10102,13 +10102,13 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                     if !request.op.isQuery, request.reply != nil {
                         let resultLabel: String
                         switch request.op.result {
-                        case .success: resultLabel = "成功确认"
-                        case .statusCode(let code): resultLabel = "状态码 \(code)"
-                        case .wifiOccupied: resultLabel = "Wi-Fi 通道占用"
-                        case .bluetoothOccupied: resultLabel = "蓝牙通道占用"
-                        case .abnormalCode(let code): resultLabel = "异常状态码 \(code)"
-                        case .rejected: resultLabel = "拒绝"
-                        case .pending: resultLabel = "待确认"
+                        case .success: resultLabel = CWL("成功确认")
+                        case .statusCode(let code): resultLabel = CWL("状态码 {1}", [String(describing: (code))])
+                        case .wifiOccupied: resultLabel = CWL("Wi-Fi 通道占用")
+                        case .bluetoothOccupied: resultLabel = CWL("蓝牙通道占用")
+                        case .abnormalCode(let code): resultLabel = CWL("异常状态码 {1}", [String(describing: (code))])
+                        case .rejected: resultLabel = CWL("拒绝")
+                        case .pending: resultLabel = CWL("待确认")
                         }
                         appendDiagnosticLog(.photoStage("手机热点兼容：收到车辆回执（\(resultLabel)）；不会自动重发密码"))
                     }
@@ -10274,7 +10274,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                 request.awaitingPreparationWrite = false
                 if request.op.fxPhoneCompatibility, !request.op.isQuery {
                     let status = transportConfirmed
-                        ? "写入完成" : "无响应写入仅已排队（未获得写入确认）"
+                        ? CWL("写入完成") : CWL("无响应写入仅已排队（未获得写入确认）")
                     appendDiagnosticLog(.photoStage(
                         "手机热点兼容：初始化帧 \(request.nextPreparationIndex)/\(request.preparationFrames.count) \(status)，\(Int(NiuHotspot20.fxPreparationSpacing * 1000))ms 后顺序继续"))
                 }
@@ -10477,11 +10477,11 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                 transmitText = CWL("TX 无写入属性")
             }
         } else if case .unavailable(let failure) = roleResolution {
-            transmitText = CWL("TX 不可用：\(failure.guidance)")
+            transmitText = CWL("TX 不可用：{1}", [String(describing: (failure.guidance))])
         } else {
             transmitText = CWL("TX 未确认")
         }
-        radioDetailsLabel.text = CWL("系统报告有响应写入观察上限 \(withResponseText) 字节（不是 MTU）；无响应写入 \(withoutResponseText) 字节。\(transmitText)。仅显示，不写入。")
+        radioDetailsLabel.text = CWL("系统报告有响应写入观察上限 {1} 字节（不是 MTU）；无响应写入 {2} 字节。{3}。仅显示，不写入。", [String(describing: (withResponseText)), String(describing: (withoutResponseText)), String(describing: (transmitText))])
         appendDiagnosticLog(.limits(withResponse: withResponse, withoutResponse: withoutResponse))
     }
 
@@ -10614,7 +10614,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                     verifiedFXProTicket: verifiedFXProTicket,
                     model: model) ?? .projectionStatusUnavailable
                 let capabilityDetail = capabilityReason == .projectionStatusUnavailable
-                    ? "会话未提供 Wi-Fi 投屏状态来源" : "能力/标记/协议未满足"
+                    ? CWL("会话未提供 Wi-Fi 投屏状态来源") : CWL("能力/标记/协议未满足")
                 appendDiagnosticLog(.photoStage(
                     "车辆配网授权后能力检查未通过（\(capabilityReason.logLabel)）：\(capabilityDetail)"))
                 gate.fail(capabilityReason.message, reason: capabilityReason)
@@ -10681,7 +10681,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         liveTransferStartedAt = 0
         let wasConnected = connectedPeripheral != nil || connectingPeripheral != nil
         if livePhotoID != nil || imagePreparationID != nil { stopImageTransfer() }
-        authorizedIntegration.endCompatibilitySession(reason: "蓝牙页面已关闭")
+        authorizedIntegration.endCompatibilitySession(reason: CWL("蓝牙页面已关闭"))
         liveCompatibilityModel = nil
         cancelLiveReconnect(cleanupConnection: true)
         isDisposed = true
@@ -10760,14 +10760,14 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             ? min(current.payloadLimit, budget)
             : budget
         let payloadText = current.payloadLimit > 0
-            ? "手动上限 \(current.payloadLimit)，有效 \(effectivePayload)"
-            : "自动 \(effectivePayload)"
+            ? CWL("手动上限 {1}，有效 {2}", [String(describing: (current.payloadLimit)), String(describing: (effectivePayload))])
+            : CWL("自动 {1}", [String(describing: (effectivePayload))])
 
         var isFirst = true
         for (caption, quality) in [(CWL("首帧"), current.firstJPEGQuality), (CWL("后续"), current.subsequentJPEGQuality)] {
             guard let data = sample.jpegData(compressionQuality: CGFloat(quality) / 100),
                   let image = UIImage(data: data) else {
-                previewStack.addArrangedSubview(makePlaceholder(CWL("\(caption) JPEG 生成失败。")))
+                previewStack.addArrangedSubview(makePlaceholder(CWL("{1} JPEG 生成失败。", [String(describing: (caption))])))
                 continue
             }
             if isFirst {
@@ -10788,15 +10788,15 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             imageView.heightAnchor.constraint(equalToConstant: 150).isActive = true
 
             let skip = estimate.isSkipped
-                ? CWL(" · 小于最小长度 \(current.minimumImageLength) 字节，按规则跳过")
+                ? CWL(" · 小于最小长度 {1} 字节，按规则跳过", [String(describing: (current.minimumImageLength))])
                 : ""
-            let label = makePlaceholder(CWL("\(caption) · \(current.jpegWidth)×\(current.jpegHeight) · JPEG 质量 \(quality)% · \(data.count) 字节\(skip)\n元数据 \(estimate.metadataByteCount) 字节（\(current.jpegWidth)×\(current.jpegHeight)，\(data.count) 字节）· 有效载荷 \(estimate.payloadBudget) 字节 · 分片约 \(estimate.chunkCount) 片 · ACK 每 \(current.ackGroupSize) 片一组（约 \(estimate.ackGroupCount) 组）"))
+            let label = makePlaceholder(CWL("{1} · {2}×{3} · JPEG 质量 {4}% · {5} 字节{6}\n元数据 {7} 字节（{8}×{9}，{10} 字节）· 有效载荷 {11} 字节 · 分片约 {12} 片 · ACK 每 {13} 片一组（约 {14} 组）", [String(describing: (caption)), String(describing: (current.jpegWidth)), String(describing: (current.jpegHeight)), String(describing: (quality)), String(describing: (data.count)), String(describing: (skip)), String(describing: (estimate.metadataByteCount)), String(describing: (current.jpegWidth)), String(describing: (current.jpegHeight)), String(describing: (data.count)), String(describing: (estimate.payloadBudget)), String(describing: (estimate.chunkCount)), String(describing: (current.ackGroupSize)), String(describing: (estimate.ackGroupCount))]))
             container.addArrangedSubview(imageView)
             container.addArrangedSubview(label)
             previewStack.addArrangedSubview(container)
         }
 
-        let summary = makePlaceholder(CWL("协议：\(versionText) · MTU \(current.mtu) 字节（估算）· 有效载荷：\(payloadText) 字节 · 每组确认 \(current.ackGroupSize) 片。\n间隔估算：慢速 <30 km/h \(current.slowRefreshMilliseconds) ms；快速 ≥30 km/h \(current.fastRefreshMilliseconds) ms；忙时超时 \(current.busyTimeoutMilliseconds) ms。未读取 GPS 或车速，仅本地估算。"))
+        let summary = makePlaceholder(CWL("协议：{1} · MTU {2} 字节（估算）· 有效载荷：{3} 字节 · 每组确认 {4} 片。\n间隔估算：慢速 <30 km/h {5} ms；快速 ≥30 km/h {6} ms；忙时超时 {7} ms。未读取 GPS 或车速，仅本地估算。", [String(describing: (versionText)), String(describing: (current.mtu)), String(describing: (payloadText)), String(describing: (current.ackGroupSize)), String(describing: (current.slowRefreshMilliseconds)), String(describing: (current.fastRefreshMilliseconds)), String(describing: (current.busyTimeoutMilliseconds))]))
         previewStack.addArrangedSubview(summary)
 
         let note = makePlaceholder(CWL("以上为本地 JPEG 预览与传输估算，未发送任何蓝牙数据。手动协议、MTU、载荷或确认设置不会改变实际无线电 MTU 或车辆协议版本，也不写入任何蓝牙特征。"))
@@ -10813,7 +10813,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         }
         let current = settings
         if data.count < current.minimumImageLength {
-            loopbackStatusLabel.text = CWL("文件传输 · 仅本地回环：已跳过，JPEG \(data.count) 字节小于最小长度 \(current.minimumImageLength) 字节。")
+            loopbackStatusLabel.text = CWL("文件传输 · 仅本地回环：已跳过，JPEG {1} 字节小于最小长度 {2} 字节。", [String(describing: (data.count)), String(describing: (current.minimumImageLength))])
             return
         }
         let generation = previewGeneration
@@ -10835,10 +10835,10 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                     busyTimeout: TimeInterval(current.busyTimeoutMilliseconds) / 1000,
                     simulateDropAt: losses == 0 ? nil : 0, dropSecondChunk: losses == 2
                 )
-                let label = losses == 0 ? CWL("无丢片") : CWL("模拟丢 \(losses) 片")
+                let label = losses == 0 ? CWL("无丢片") : CWL("模拟丢 {1} 片", [String(describing: (losses))])
                 guard result.completed && result.integrityVerified else {
                     let reason = result.error.map { String(describing: $0) } ?? CWL("重组不一致")
-                    lines.append(label + CWL(" · 失败（\(reason)）"))
+                    lines.append(label + CWL(" · 失败（{1}）", [String(describing: (reason))]))
                     break
                 }
                 pieces = Int(result.chunkCount)
@@ -10848,10 +10848,10 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                     lines.append(label + CWL(" · 失败（重传次数异常）"))
                 } else {
                     passed += 1
-                    lines.append(label + CWL(" · 通过 · \(pieces) 片 · ACK \(result.ackGroupCount) 组 · 补 \(losses) 片"))
+                    lines.append(label + CWL(" · 通过 · {1} 片 · ACK {2} 组 · 补 {3} 片", [String(describing: (pieces)), String(describing: (result.ackGroupCount)), String(describing: (losses))]))
                 }
             }
-            let report = CWL("单图离线测试 · JPEG \(data.count) 字节 · 未发送到车辆") + "\n" + lines.joined(separator: "\n")
+            let report = CWL("单图离线测试 · JPEG {1} 字节 · 未发送到车辆", [String(describing: (data.count))]) + "\n" + lines.joined(separator: "\n")
             DispatchQueue.main.async { [weak self, pieces, passed] in
                 guard let self, self.previewGeneration == generation else { return }
                 self.isLoopbackRunning = false
@@ -10907,7 +10907,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                 .font: UIFont.boldSystemFont(ofSize: 24),
                 .foregroundColor: UIColor.white
             ])
-            let detail = CWL("\(width)×\(height) · 本地生成")
+            let detail = CWL("{1}×{2} · 本地生成", [String(describing: (width)), String(describing: (height))])
             (detail as NSString).draw(at: CGPoint(x: 22, y: 52), withAttributes: [
                 .font: UIFont.systemFont(ofSize: 13),
                 .foregroundColor: UIColor(white: 0.78, alpha: 1)
@@ -11254,7 +11254,7 @@ final class NiuContinuousNavigationTestViewController: UIViewController {
             guard let provider = currentProjectionFrameProvider, let buffer = provider() else {
                 consecutiveMisses += 1
                 statusLabel.text = currentProjectionAvailabilityNote
-                    ?? CWL("当前投屏画面暂不可用（\(consecutiveMisses)/3）。")
+                    ?? CWL("当前投屏画面暂不可用（{1}/3）。", [String(describing: (consecutiveMisses))])
                 if consecutiveMisses >= 3 {
                     stop(reason: CWL("当前投屏画面已不可用，连续测试已停止；未使用样图代替。"))
                 }
@@ -11499,23 +11499,23 @@ final class NiuContinuousNavigationTestViewController: UIViewController {
         }
         switch coordinator.phase {
         case .pending(_, let attempt, let elapsed):
-            realSyncLabel.text = CWL("真实速率同步：等待适配器确认（第 \(attempt) 次，已 \(elapsed) 毫秒）。")
+            realSyncLabel.text = CWL("真实速率同步：等待适配器确认（第 {1} 次，已 {2} 毫秒）。", [String(describing: (attempt)), String(describing: (elapsed))])
             realSyncButton.isEnabled = false
         case .confirmed:
             realSyncLabel.text = CWL("真实速率同步：适配器已确认（仅真实通道）。")
             realSyncButton.isEnabled = false
         case .failed(_, _, let reason):
-            realSyncLabel.text = CWL("真实速率同步：\(reason.detail)可重试。")
+            realSyncLabel.text = CWL("真实速率同步：{1}可重试。", [String(describing: (reason.detail))])
             realSyncButton.isEnabled = liveState == .rateNotReady && requestRateSync != nil
         case .unavailable(let state):
-            realSyncLabel.text = CWL("真实速率同步不可用：\(state.detail)")
+            realSyncLabel.text = CWL("真实速率同步不可用：{1}", [String(describing: (state.detail))])
             realSyncButton.isEnabled = false
         case .idle:
             if liveState == .rateNotReady, requestRateSync != nil {
                 realSyncLabel.text = CWL("真实速率同步：通道已就绪但速率尚未确认。")
                 realSyncButton.isEnabled = true
             } else {
-                realSyncLabel.text = CWL("真实速率同步不可用：\(liveState.detail)")
+                realSyncLabel.text = CWL("真实速率同步不可用：{1}", [String(describing: (liveState.detail))])
                 realSyncButton.isEnabled = false
             }
         }
@@ -11557,11 +11557,11 @@ final class NiuContinuousNavigationTestViewController: UIViewController {
         case .idle:
             syncLabel.text = CWL("尚未演练。本地演练不使用任何真实授权或速率命令。")
         case .running(let scenario, let elapsed):
-            syncLabel.text = CWL("本地演练（\(scenario.title)）进行中 · \(elapsed) 毫秒；不发送命令。")
+            syncLabel.text = CWL("本地演练（{1}）进行中 · {2} 毫秒；不发送命令。", [String(describing: (scenario.title)), String(describing: (elapsed))])
         case .succeeded(let elapsed):
-            syncLabel.text = CWL("本地演练成功 · \(elapsed) 毫秒（仅本地，不代表真实速率同步）。")
+            syncLabel.text = CWL("本地演练成功 · {1} 毫秒（仅本地，不代表真实速率同步）。", [String(describing: (elapsed))])
         case .timedOut(let elapsed):
-            syncLabel.text = CWL("本地演练超时 · \(elapsed) 毫秒（真实计时 5 秒，不代表真实通道）。")
+            syncLabel.text = CWL("本地演练超时 · {1} 毫秒（真实计时 5 秒，不代表真实通道）。", [String(describing: (elapsed))])
         }
     }
 
@@ -11579,15 +11579,15 @@ final class NiuContinuousNavigationTestViewController: UIViewController {
             evidence: snapshot?.evidence,
             expectedGeneration: snapshot?.expectedGeneration ?? expectedGeneration
         )
-        capabilityLabel.text = CWL("本机手动能力（仅提示）：\(localCapability.title) · \(localCapability.guidance)")
-        authorizationLabel.text = CWL("真实通道：\(liveState.detail)")
+        capabilityLabel.text = CWL("本机手动能力（仅提示）：{1} · {2}", [String(describing: (localCapability.title)), String(describing: (localCapability.guidance))])
+        authorizationLabel.text = CWL("真实通道：{1}", [String(describing: (liveState.detail))])
         updateRealSyncUI(snapshot: snapshot, liveState: liveState)
 
         let metrics = engine.metrics
         let percent = metrics.successPercent.map { String(format: "%.0f%%", $0) } ?? "—"
         let latency = metrics.meanLatencyMilliseconds.map { String(format: "%.0f ms", $0) } ?? "—"
         let fps = metrics.successfulFPS(at: now).map { String(format: "%.2f FPS", $0) } ?? "—"
-        metricsLabel.text = CWL("本地回环 · 采集 \(metrics.capturedFrames) · 处理 \(metrics.acceptedFrames) · 失败 \(metrics.failedFrames) · 丢弃 \(metrics.droppedFrames)\n完成 \(metrics.completedFrames) · 成功帧 \(metrics.successfulFrames) · 成功 \(percent) · 平均完成 \(latency) · 成功帧率 \(fps)（本地，不代表车辆 ACK）")
+        metricsLabel.text = CWL("本地回环 · 采集 {1} · 处理 {2} · 失败 {3} · 丢弃 {4}\n完成 {5} · 成功帧 {6} · 成功 {7} · 平均完成 {8} · 成功帧率 {9}（本地，不代表车辆 ACK）", [String(describing: (metrics.capturedFrames)), String(describing: (metrics.acceptedFrames)), String(describing: (metrics.failedFrames)), String(describing: (metrics.droppedFrames)), String(describing: (metrics.completedFrames)), String(describing: (metrics.successfulFrames)), String(describing: (percent)), String(describing: (latency)), String(describing: (fps))])
         startButton.isEnabled = !engine.isRunning
         stopButton.isEnabled = engine.isRunning
         resetButton.isEnabled = !engine.isRunning && metrics.capturedFrames > 0
@@ -11631,7 +11631,7 @@ final class NiuContinuousNavigationTestViewController: UIViewController {
             cg.setFillColor(UIColor.systemBlue.cgColor)
             cg.fillEllipse(in: CGRect(x: marker.x - 14, y: marker.y - 14, width: 28, height: 28))
             let stamp = String(format: "%.2f", Date().timeIntervalSince1970)
-            let text = "帧 \(frameID) · \(stamp)" as NSString
+            let text = CWL("帧 {1} · {2}", [String(describing: (frameID)), String(describing: (stamp))]) as NSString
             text.draw(at: CGPoint(x: 10, y: 10), withAttributes: [
                 .font: UIFont.monospacedDigitSystemFont(ofSize: max(10, size.width * 0.045),
                                                         weight: .semibold),

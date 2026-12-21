@@ -251,7 +251,7 @@ final class NinebotOutput {
                     guard let self else { return }
                     if !self.usesJPEG, let currentWiFiAddress = self.currentWiFiAddress {
                         guard let address = currentWiFiAddress() else {
-                            self.beginTransportRecovery("等待仪表 Wi-Fi 恢复")
+                            self.beginTransportRecovery(CWL("等待仪表 Wi-Fi 恢复"))
                             self.scheduleTicks()
                             return
                         }
@@ -471,7 +471,7 @@ final class NinebotOutput {
                 if now >= nextHeartbeat {
                     if !usesJPEG || waitsForNavigationAfterLoss,
                        let currentWiFiAddress, currentWiFiAddress() != boundAddress {
-                        beginTransportRecovery("Wi-Fi 地址已断开或改变", needsNavigation: needsNavigationForRecovery)
+                        beginTransportRecovery(CWL("Wi-Fi 地址已断开或改变"), needsNavigation: needsNavigationForRecovery)
                         return
                     }
                     nextHeartbeat = now + 1
@@ -557,14 +557,14 @@ final class NinebotOutput {
                 if let lastReply, now - lastReply < Self.replyTimeout, now - loggedQualityAt >= 10 {
                     loggedQualityAt = now
                     let detail = sevenInch ? "KCP ACK=\(acknowledgedVideo)" :
-                        usesJPEG ? "JPEG q\(Int(link.jpegQuality * 100))" : "目标 \(link.bitrate / 1000) kbps"
+                        usesJPEG ? "JPEG q\(Int(link.jpegQuality * 100))" : CWL("目标 {1} kbps", [String(describing: (link.bitrate / 1000))])
                     onLog("九号 \(mode) 心跳往返 \(link.rttMS) ms，\(detail)，丢包反馈 \(link.reports) 次")
                 }
                 if usesJPEG {
                     guard let lastReply else {
                         if now - origin >= Self.replyTimeout {
                             if waitsForNavigationAfterLoss && waitingForRecoveryReply {
-                                beginTransportRecovery("4.3 寸重绑后未收到 RTCP", needsNavigation: true)
+                                beginTransportRecovery(CWL("4.3 寸重绑后未收到 RTCP"), needsNavigation: true)
                             } else {
                                 report(CWL("未收到仪表回应，请检查 Wi-Fi 和仪表 IP。"))
                             }
@@ -573,7 +573,7 @@ final class NinebotOutput {
                     }
                     guard now - lastReply < Self.replyTimeout else {
                         if waitsForNavigationAfterLoss {
-                            beginTransportRecovery("4.3 寸 RTCP 超时", needsNavigation: needsNavigationForRecovery)
+                            beginTransportRecovery(CWL("4.3 寸 RTCP 超时"), needsNavigation: needsNavigationForRecovery)
                             return
                         }
                         let message = CWL("仪表已停止回应，4.3 寸投屏已结束。")
@@ -597,13 +597,13 @@ final class NinebotOutput {
                     return
                 }
                 if currentWiFiAddress != nil, let lastReply, now - lastReply >= Self.replyTimeout {
-                    beginTransportRecovery(sevenInch ? "7 寸 RTCP 超时" : "5 寸 RTCP 超时",
+                    beginTransportRecovery(sevenInch ? CWL("7 寸 RTCP 超时") : CWL("5 寸 RTCP 超时"),
                                            needsNavigation: needsNavigationForRecovery)
                     return
                 }
                 if sevenInch, waitingForRecoveryReply, waitsForNavigationAfterLoss,
                    now - origin >= Self.replyTimeout {
-                    beginTransportRecovery("7 寸重新连接后仍未收到仪表回应", needsNavigation: true)
+                    beginTransportRecovery(CWL("7 寸重新连接后仍未收到仪表回应"), needsNavigation: true)
                     return
                 }
                 if let lastReply, now - lastReply < 4 {

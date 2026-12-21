@@ -284,7 +284,7 @@ final class CarPlayMediaSession {
     @discardableResult func requestMapKeyFrame() -> Bool {
         let now = ProcessInfo.processInfo.systemUptime
         guard mapConnection != nil, now - lastMapRequest >= 0.5,
-              sendCommand(["type": "forceKeyFrame", "params": ["uuid": Self.mapUUID]], label: "副屏关键帧") else { return false }
+              sendCommand(["type": "forceKeyFrame", "params": ["uuid": Self.mapUUID]], label: CWL("副屏关键帧")) else { return false }
         lastMapRequest = now
         return true
     }

@@ -385,7 +385,7 @@ struct NiuAspectGeometry: Equatable, Sendable {
     /// 状态栏/日志里的源尺寸提示；未启用或等比时与旧文案保持完全一致。
     var sourceHint: String {
         let base = sourceWidth == outputWidth && sourceHeight == outputHeight
-            ? "" : " · 源 \(sourceWidth)×\(sourceHeight)"
+            ? "" : CWL(" · 源 {1}×{2}", [String(describing: (sourceWidth)), String(describing: (sourceHeight))])
         return usesCompensation ? base + " · " + compensationLabel : base
     }
 
@@ -639,11 +639,11 @@ enum NiuBluetoothServiceIdentifier {
         func short(_ uuid: String) -> String {
             String(uuid.prefix(8)).uppercased() + "…" + String(uuid.suffix(4)).uppercased()
         }
-        let prefix = "GATT v\(match.protocolVersion) · 服务 " + short(match.serviceUUID)
+        let prefix = CWL("GATT v{1} · 服务 ", [String(describing: (match.protocolVersion))]) + short(match.serviceUUID)
         guard let characteristics else { return prefix }
         let found = characteristics.filter { match.characteristicUUIDs.contains($0.0.lowercased()) }
             .prefix(4).map { short($0.0) + "/0x" + String($0.1, radix: 16) }
-        return prefix + " · 特征/属性 " + (found.isEmpty ? "未发现" : found.joined(separator: ", "))
+        return prefix + CWL(" · 特征/属性 ") + (found.isEmpty ? CWL("未发现") : found.joined(separator: ", "))
     }
 
     /// `nil` 表示尚未检查；两者都存在才算 complete。
@@ -698,29 +698,29 @@ enum NiuFXProTicketFailure: String, Error, Equatable, Sendable {
     var guidance: String {
         switch self {
         case .empty:
-            return "票据内容为空。"
+            return CWL("票据内容为空。")
         case .tooLong:
-            return "票据超出有界长度。"
+            return CWL("票据超出有界长度。")
         case .nonASCII:
-            return "票据不是安全的可打印 ASCII。"
+            return CWL("票据不是安全的可打印 ASCII。")
         case .malformed:
-            return "票据不是有效的 key=value 结构。"
+            return CWL("票据不是有效的 key=value 结构。")
         case .missingDID:
-            return "票据缺少 did 字段。"
+            return CWL("票据缺少 did 字段。")
         case .duplicateDID:
-            return "票据包含重复的 did 字段。"
+            return CWL("票据包含重复的 did 字段。")
         case .invalidDID:
-            return "票据 did 不是 12 位十六进制。"
+            return CWL("票据 did 不是 12 位十六进制。")
         case .deviceMismatch:
-            return "票据 did 与当前账户车辆凭据不一致。"
+            return CWL("票据 did 与当前账户车辆凭据不一致。")
         case .credentialUnavailable:
-            return "当前账户车辆凭据不可用，无法核对票据。"
+            return CWL("当前账户车辆凭据不可用，无法核对票据。")
         case .missingTicket:
-            return "设备未提供票据特征，无法验证车辆身份。"
+            return CWL("设备未提供票据特征，无法验证车辆身份。")
         case .readFailed:
-            return "CoreBluetooth 读取票据失败。"
+            return CWL("CoreBluetooth 读取票据失败。")
         case .timedOut:
-            return "读取票据超时。"
+            return CWL("读取票据超时。")
         }
     }
 }
@@ -1385,7 +1385,7 @@ enum NiuHeartbeatInterval: Int, CaseIterable, Sendable, Codable {
     case second5 = 5
 
     var title: String {
-        self == .second3 ? CWL("3 秒（默认）") : "\(rawValue) 秒"
+        self == .second3 ? CWL("3 秒（默认）") : CWL("{1} 秒", [String(describing: (rawValue))])
     }
     var seconds: TimeInterval { TimeInterval(rawValue) }
 }
@@ -1398,7 +1398,7 @@ enum NiuHeartbeatTimeout: Int, CaseIterable, Sendable, Codable {
     case second30 = 30
 
     var title: String {
-        self == .off ? CWL("关闭（默认）") : "\(rawValue) 秒"
+        self == .off ? CWL("关闭（默认）") : CWL("{1} 秒", [String(describing: (rawValue))])
     }
     var seconds: TimeInterval { TimeInterval(rawValue) }
 }
@@ -1613,7 +1613,7 @@ struct NiuResponseFrameMetadata: Equatable, Sendable {
 
     /// 例如 `回包 06/07 seq 0 · 7 B · CRC 有效 · 状态 0`。
     var summary: String {
-        var parts = [String(format: "回包 %02X/%02X seq %02X", Int(type), Int(subtype), Int(sequence)),
+        var parts = [String(format: CWL("回包 %02X/%02X seq %02X"), Int(type), Int(subtype), Int(sequence)),
                      CWL("{1} B", [String(totalLength)]),
                      checksumValid ? CWL("CRC 有效") : CWL("CRC 无效")]
         if let status { parts.append(CWL("状态 {1}", [String(status)])) }
@@ -1711,9 +1711,9 @@ enum NiuResponseLogCategory: Equatable, Hashable, Sendable {
         case .lengthMismatch:
             return CWL("长度/帧形不符")
         case .checksumMismatch(let type, let subtype):
-            return String(format: "校验不符 %02X/%02X", Int(type), Int(subtype))
+            return String(format: CWL("校验不符 %02X/%02X"), Int(type), Int(subtype))
         case .sequenceMismatch(let type, let subtype):
-            return String(format: "序号不符 %02X/%02X", Int(type), Int(subtype))
+            return String(format: CWL("序号不符 %02X/%02X"), Int(type), Int(subtype))
         case .heartbeatOnly:
             return CWL("仅心跳 06/09")
         case .explicitRefusal(let status):
@@ -1729,7 +1729,7 @@ enum NiuResponseLogCategory: Equatable, Hashable, Sendable {
         case .handshakeEcho:
             return CWL("05/09 握手回显")
         case .ignored(let type, let subtype):
-            return String(format: "未识别回包 %02X/%02X", Int(type), Int(subtype))
+            return String(format: CWL("未识别回包 %02X/%02X"), Int(type), Int(subtype))
         }
     }
 }
@@ -1795,13 +1795,13 @@ struct NiuResponseLogTracker: Equatable, Sendable {
             pendingCount = 0
             lastSummaryAt = now
             let suffix = detail.map { " · \($0)" } ?? ""
-            return "小牛回包分类：\(category.label)\(suffix) · \(summary(at: now))"
+            return CWL("小牛回包分类：{1}{2} · {3}", [String(describing: (category.label)), String(describing: (suffix)), String(describing: (summary(at: now)))])
         }
         if lastSummaryAt == nil { lastSummaryAt = now }
         if let last = lastSummaryAt, now >= last, now - last >= Self.summaryInterval {
             pendingCount = 0
             lastSummaryAt = now
-            return "小牛回包统计（每 \(Int(Self.summaryInterval)) 秒汇总）：\(summary(at: now))"
+            return CWL("小牛回包统计（每 {1} 秒汇总）：{2}", [String(describing: (Int(Self.summaryInterval))), String(describing: (summary(at: now)))])
         }
         return nil
     }
@@ -1810,7 +1810,7 @@ struct NiuResponseLogTracker: Equatable, Sendable {
         guard pendingCount > 0 || counts.isEmpty else { return nil }
         pendingCount = 0
         lastSummaryAt = now
-        return "小牛回包汇总：\(summary(at: now))"
+        return CWL("小牛回包汇总：{1}", [String(describing: (summary(at: now)))])
     }
 
     func summary(at now: TimeInterval) -> String {
@@ -2402,7 +2402,7 @@ enum NiuOutputRetryPolicy {
 /// existing independent-source loop stays active-bounded and uncapped.
 enum NiuFirstPicturePolicy {
     static let carPlayTimeout: TimeInterval = 60
-    static let carPlayTimeoutMessage = "60 秒内未生成可独立解码的首帧，未启动仪表投屏，请检查画面来源并重新启动。"
+    static let carPlayTimeoutMessage = CWL("60 秒内未生成可独立解码的首帧，未启动仪表投屏，请检查画面来源并重新启动。")
 
     static func isWaiting(active: Bool, now: TimeInterval, startedAt: TimeInterval,
                           independentSource: Bool) -> Bool {
@@ -3635,12 +3635,12 @@ enum NiuDashboardAP {
             default: break
             }
             guard samples.count < 5 else { return }
-            let type = frame.count >= 6 ? String(format: "%02X/%02X", frame[frame.startIndex + 4], frame[frame.startIndex + 5]) : "短帧"
+            let type = frame.count >= 6 ? String(format: "%02X/%02X", frame[frame.startIndex + 4], frame[frame.startIndex + 5]) : CWL("短帧")
             samples.append("\(type) \(frame.count)B")
         }
 
         var summary: String {
-            "完整回包 \(frames) · \(bytes)B · 残帧 \(partialBytes)B · 无效或忽略 \(invalid)" +
+            CWL("完整回包 {1} · {2}B · 残帧 {3}B · 无效或忽略 {4}", [String(describing: (frames)), String(describing: (bytes)), String(describing: (partialBytes)), String(describing: (invalid))]) +
                 (samples.isEmpty ? "" : " · " + samples.joined(separator: ", "))
         }
     }
@@ -4332,7 +4332,7 @@ struct NiuPhoneHotspotProfile: Equatable, Sendable, CustomStringConvertible {
         name == other.ssid && password == other.password
     }
 
-    var description: String { "<手机热点>" }
+    var description: String { CWL("<手机热点>") }
 }
 
 enum NiuNetworkRequest {
@@ -5152,12 +5152,12 @@ enum NiuCurrentDeviceCapabilityPolicy {
         let protocolVersion: String
         if verified, let session = sessionProtocolVersion, session > 0 {
             if let credential = credentialProtocolVersion, credential > 0, credential != session {
-                protocolVersion = CWL("协议：会话 v\(session)（与账户声明 v\(credential) 不一致）")
+                protocolVersion = CWL("协议：会话 v{1}（与账户声明 v{2} 不一致）", [String(describing: (session)), String(describing: (credential))])
             } else {
-                protocolVersion = CWL("协议：会话已验证 v\(session)")
+                protocolVersion = CWL("协议：会话已验证 v{1}", [String(describing: (session))])
             }
         } else if let credential = credentialProtocolVersion, credential > 0 {
-            protocolVersion = CWL("协议：账户声明 v\(credential)（会话未验证）")
+            protocolVersion = CWL("协议：账户声明 v{1}（会话未验证）", [String(describing: (credential))])
         } else {
             protocolVersion = CWL("协议：未知")
         }
@@ -5303,7 +5303,7 @@ struct NiuWiFiSetupDiagnostic: Equatable, Sendable {
 
     mutating func awaitingLocalAddress(at now: TimeInterval) {
         guard !entries.contains(where: { $0.stage == .networkJoin && $0.status == .confirmed }) else { return }
-        pending(.networkJoin, detail: "等待本机地址", at: now)
+        pending(.networkJoin, detail: CWL("等待本机地址"), at: now)
     }
 
     /// Records only stages that actually occurred. Re-beginning a completed stage
@@ -5376,7 +5376,7 @@ struct NiuWiFiSetupDiagnostic: Equatable, Sendable {
     /// freezes the report so later callbacks cannot extend it.
     mutating func cancel(at now: TimeInterval,
                          stage: NiuWiFiSetupDiagnosticStage? = nil,
-                         detail: String = "已取消") {
+                         detail: String = CWL("已取消")) {
         guard !isFinished else { return }
         let target = stage ?? entries.last(where: { $0.endedAt == nil })?.stage
         if let target {
@@ -5398,7 +5398,7 @@ struct NiuWiFiSetupDiagnostic: Equatable, Sendable {
     /// First JPEG/frame was written to the transport; the vehicle display still
     /// requires real-device confirmation, so this is never reported as success.
     mutating func noteFirstFrameWritten(at now: TimeInterval,
-                                        detail: String = "手机已写入首帧，实车画面待确认") {
+                                        detail: String = CWL("手机已写入首帧，实车画面待确认")) {
         guard !isFinished else { return }
         noteFirstFrameWrittenWithoutFinish(at: now, detail: detail)
         endedAt = now
@@ -5426,28 +5426,28 @@ struct NiuWiFiSetupDiagnostic: Equatable, Sendable {
             let elapsed = max(0, Int((((entry.endedAt ?? now) - entry.startedAt) * 1000).rounded()))
             switch entry.status {
             case .confirmed:
-                return "\(entry.stage.title) 完成 \(elapsed)ms"
+                return CWL("{1} 完成 {2}ms", [String(describing: (entry.stage.title)), String(describing: (elapsed))])
             case .inProgress:
-                return "\(entry.stage.title) 进行中 \(elapsed)ms"
+                return CWL("{1} 进行中 {2}ms", [String(describing: (entry.stage.title)), String(describing: (elapsed))])
             case .pending(let detail):
-                return "\(entry.stage.title) 待确认" + (detail.isEmpty ? "" : "（\(detail)）") + " \(elapsed)ms"
+                return CWL("{1} 待确认", [String(describing: (entry.stage.title))]) + (detail.isEmpty ? "" : "（\(detail)）") + " \(elapsed)ms"
             case .failed(let detail):
-                return "\(entry.stage.title) 失败" + (detail.isEmpty ? "" : "（\(detail)）") + " \(elapsed)ms"
+                return CWL("{1} 失败", [String(describing: (entry.stage.title))]) + (detail.isEmpty ? "" : "（\(detail)）") + " \(elapsed)ms"
             case .cancelled(let detail):
-                return "\(entry.stage.title) 取消" + (detail.isEmpty ? "" : "（\(detail)）") + " \(elapsed)ms"
+                return CWL("{1} 取消", [String(describing: (entry.stage.title))]) + (detail.isEmpty ? "" : "（\(detail)）") + " \(elapsed)ms"
             }
         }
-        var line = CWL("Wi-Fi诊断（\(mode.title)）· 总耗时 \(total)ms")
+        var line = CWL("Wi-Fi诊断（{1}）· 总耗时 {2}ms", [String(describing: (mode.title)), String(describing: (total))])
         if !parts.isEmpty { line += " · " + parts.joined(separator: " → ") }
         if wasCancelled {
-            line += " · 已取消"
+            line += CWL(" · 已取消")
         }
         if let failureStage {
             line += " · " + (wasCancelled ? CWL("取消位置：") : CWL("失败位置：")) + failureStage.title
         } else if entries.contains(where: { $0.stage == .firstFrame }) {
-            line += " · 实车画面待确认"
+            line += CWL(" · 实车画面待确认")
         } else if endedAt == nil {
-            line += " · 进行中"
+            line += CWL(" · 进行中")
         }
         return line
     }
@@ -6353,14 +6353,14 @@ enum NiuProjectionStatusDecodeError: Error, Equatable, CustomStringConvertible {
 
     var description: String {
         switch self {
-        case .invalidLength(let count): return "投影状态字段长度 \(count) 无效（应为 40）"
-        case .invalidPrefix: return "投影状态字段前缀不是 NW"
-        case .malformedTagSequence: return "投影状态字段标签长度越界"
-        case .duplicateTag(let tag): return "投影状态字段重复标签 \(tag)"
-        case .unknownTag(let tag): return "投影状态字段未知标签 \(tag)"
-        case .missingRequiredField: return "投影状态字段缺少地址、TCP 或热点状态"
-        case .nonzeroPadding: return "投影状态字段填充区非零"
-        case .invalidAddress: return "投影状态字段地址无效"
+        case .invalidLength(let count): return CWL("投影状态字段长度 {1} 无效（应为 40）", [String(describing: (count))])
+        case .invalidPrefix: return CWL("投影状态字段前缀不是 NW")
+        case .malformedTagSequence: return CWL("投影状态字段标签长度越界")
+        case .duplicateTag(let tag): return CWL("投影状态字段重复标签 {1}", [String(describing: (tag))])
+        case .unknownTag(let tag): return CWL("投影状态字段未知标签 {1}", [String(describing: (tag))])
+        case .missingRequiredField: return CWL("投影状态字段缺少地址、TCP 或热点状态")
+        case .nonzeroPadding: return CWL("投影状态字段填充区非零")
+        case .invalidAddress: return CWL("投影状态字段地址无效")
         }
     }
 }
@@ -7218,13 +7218,13 @@ final class NiuProjectionSessionCoordinator: NiuWiFiProjectionInfoSource {
 
         var title: String {
             switch self {
-            case .missingProvider: return "未接入已授权投影来源"
-            case .busy: return "车辆导航忙，暂不可用"
-            case .waitingForNetwork: return "等待车辆热点"
-            case .networkFailed: return "仪表入网失败，请检查热点名称与密码。"
-            case .waitingForTCP: return "热点已连接，等待 TCP 就绪"
-            case .usable(let server): return "可用：\(server)"
-            case .disconnected: return "会话已断开"
+            case .missingProvider: return CWL("未接入已授权投影来源")
+            case .busy: return CWL("车辆导航忙，暂不可用")
+            case .waitingForNetwork: return CWL("等待车辆热点")
+            case .networkFailed: return CWL("仪表入网失败，请检查热点名称与密码。")
+            case .waitingForTCP: return CWL("热点已连接，等待 TCP 就绪")
+            case .usable(let server): return CWL("可用：{1}", [String(describing: (server))])
+            case .disconnected: return CWL("会话已断开")
             }
         }
     }
@@ -7345,10 +7345,10 @@ final class NiuProjectionSessionCoordinator: NiuWiFiProjectionInfoSource {
         if mode == .phoneHotspot {
             let ip: String
             switch result {
-            case .success: ip = "已返回"
-            case .failure: ip = "无可用地址"
+            case .success: ip = CWL("已返回")
+            case .failure: ip = CWL("无可用地址")
             }
-            phoneStatusSummary = "热点=\(progress.rawValue)，TCP=\(tcp.map { String($0) } ?? "未上报")，IPv4=\(ip)"
+            phoneStatusSummary = CWL("热点={1}，TCP={2}，IPv4={3}", [String(describing: (progress.rawValue)), String(describing: (tcp.map { String($0) } ?? CWL("未上报"))), String(describing: (ip))])
         }
         switch result {
         case .success(let decoded):
@@ -7663,7 +7663,7 @@ enum NiuStaticRefreshInterval: Int, CaseIterable, Sendable {
     case seconds30 = 30
 
     var seconds: TimeInterval? { self == .off ? nil : TimeInterval(rawValue) }
-    var title: String { self == .off ? CWL("关闭（默认）") : "\(rawValue) 秒" }
+    var title: String { self == .off ? CWL("关闭（默认）") : CWL("{1} 秒", [String(describing: (rawValue))]) }
 }
 
 enum NiuStaticRefreshEffect: Int, CaseIterable, Sendable {
@@ -8469,7 +8469,7 @@ enum NiuActiveDelayPolicy {
     }
 
     static func title(tenths: Int) -> String {
-        String(format: "%.1f 秒", seconds(tenths: tenths))
+        String(format: CWL("%.1f 秒"), seconds(tenths: tenths))
     }
 }
 

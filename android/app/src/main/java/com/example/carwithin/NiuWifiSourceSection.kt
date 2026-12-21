@@ -20,7 +20,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
+import com.example.carwithin.LocalizedText as Text
+import androidx.compose.material3.Text as RawText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -95,6 +96,7 @@ internal fun NiuSourcePreview(
     val heading by NiuRideTracker.heading.collectAsState()
     val nav by NiuNavigationStore.state.collectAsState()
     val dashOptions by NiuDashPrefs.options.collectAsState()
+    val dashPhotos by NiuDashPhotos.images.collectAsState()
     val cloudRevision by NiuDashCloud.revision.collectAsState()
     val configuration = LocalConfiguration.current
     val darkTheme = (configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
@@ -137,6 +139,7 @@ internal fun NiuSourcePreview(
             view.weatherDownPx = nav.weatherDownPx[state.model] ?: NiuMapAppearancePrefs.defaultWeatherDownPx(state.model)
             view.weatherLeftPx = nav.weatherLeftPx[state.model] ?: 0
             view.dashOptions = dashOptions
+            view.dashPhotoRevision = dashPhotos.hashCode()
             view.dashWeather = if (nav.dashboardWeatherConsent) nav.dashboardWeather else null
             view.dashCloudRevision = cloudRevision
             view.compensation = settings.aspectCompensation
@@ -165,10 +168,10 @@ internal fun NiuRouteOptionsRow(nav: NiuNavigationState, modifier: Modifier = Mo
             val duration = durationValues[index]
             val estimated = option.vehicleMode != null && (option.durationSeconds ?: 0) <= 0
             val durationText = duration?.let {
-                (if (estimated) "约 " else "") + niuFormatMinutes(it)
+                (if (estimated) NiuLoc.tr("约 ") else "") + niuFormatMinutes(it)
             } ?: "--"
             val arrivalText = duration?.let {
-                (if (estimated) "约 " else "") + niuEtaClock(nowMs, it) + " 到达"
+                (if (estimated) NiuLoc.tr("约 ") else "") + niuEtaClock(nowMs, it) + NiuLoc.tr(" 到达")
             } ?: "到达时间 --"
             val viaRoad = option.viaRoad?.trim().orEmpty()
             val via = when {
@@ -232,7 +235,7 @@ internal fun NiuRouteOptionsRow(nav: NiuNavigationState, modifier: Modifier = Mo
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Text(
+                    RawText(
                         via,
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurface,
@@ -240,7 +243,7 @@ internal fun NiuRouteOptionsRow(nav: NiuNavigationState, modifier: Modifier = Mo
                         overflow = TextOverflow.Ellipsis,
                     )
                     option.restrictionNote?.takeIf { it.isNotBlank() }?.let { note ->
-                        Text(
+                        RawText(
                             note,
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.error,
@@ -273,6 +276,7 @@ internal class NiuPreviewView(context: Context) : View(context) {
     var dashOptions: NiuDashOptions = NiuDashOptions()
     var dashWeather: NiuWeather? = null
     var dashCloudRevision: Long = 0L
+    var dashPhotoRevision: Int = 0
     var compensation = NiuAspectCompensation.NONE
     var mapZoomStep = 0
     var showMapSpeed = true

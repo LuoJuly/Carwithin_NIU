@@ -213,7 +213,130 @@ private struct NiuDashRNG {
     }
 }
 
-/// Only the three normalized local JPEGs are retained. Renderers never reopen the picker URL.
+private let niuDashPhotoMaxSide: CGFloat = 1600
+private let niuDashCropFallbackAspect: CGFloat = 3
+private let niuDashCropMaxZoom: CGFloat = 5
+private let niuDashBackgroundThumbnailHeightRatio: CGFloat = 3.0 / 5.0
+
+private struct NiuDashCropState: Equatable {
+    var centerX: CGFloat = 0.5
+    var centerY: CGFloat = 0.5
+    var zoom: CGFloat = 1
+}
+
+private struct NiuDashCropGeometry {
+    let viewWidth: CGFloat
+    let viewHeight: CGFloat
+    let displayWidth: CGFloat
+    let displayHeight: CGFloat
+    let offsetX: CGFloat
+    let offsetY: CGFloat
+    let sourceLeft: CGFloat
+    let sourceTop: CGFloat
+    let sourceWidth: CGFloat
+    let sourceHeight: CGFloat
+    let centerX: CGFloat
+    let centerY: CGFloat
+    let zoom: CGFloat
+}
+
+private struct NiuDashCropFrame {
+    let left: CGFloat
+    let top: CGFloat
+    let width: CGFloat
+    let height: CGFloat
+    var rect: CGRect { CGRect(x: left, y: top, width: width, height: height) }
+}
+
+private func niuDashPhotoTargetAspect(width: CGFloat, height: CGFloat) -> CGFloat {
+    guard width.isFinite, height.isFinite, width > 0, height > 0 else { return niuDashCropFallbackAspect }
+    return width / height
+}
+
+private func niuDashImagePixelSize(_ image: UIImage) -> (width: Int, height: Int) {
+    if let cgImage = image.cgImage {
+        return (width: max(1, cgImage.width), height: max(1, cgImage.height))
+    }
+    return (
+        width: max(1, Int((image.size.width * image.scale).rounded())),
+        height: max(1, Int((image.size.height * image.scale).rounded()))
+    )
+}
+
+private func niuDashCropFrame(maxWidth: CGFloat, maxHeight: CGFloat, aspect: CGFloat) -> NiuDashCropFrame {
+    let safeAspect = aspect.isFinite && aspect > 0 ? aspect : niuDashCropFallbackAspect
+    let w = maxWidth.isFinite && maxWidth > 0 ? maxWidth : 1
+    let h = maxHeight.isFinite && maxHeight > 0 ? maxHeight : 1
+    let frameWidth = min(w, h * safeAspect)
+    let frameHeight = frameWidth / safeAspect
+    return NiuDashCropFrame(left: (w - frameWidth) / 2, top: (h - frameHeight) / 2,
+                            width: frameWidth, height: frameHeight)
+}
+
+private func niuDashCropGeometry(srcWidth: Int, srcHeight: Int, viewWidth: CGFloat, viewHeight: CGFloat,
+                                 state: NiuDashCropState, maxZoom: CGFloat = niuDashCropMaxZoom) -> NiuDashCropGeometry {
+    let sw = CGFloat(max(1, srcWidth))
+    let sh = CGFloat(max(1, srcHeight))
+    let vw = viewWidth.isFinite && viewWidth > 0 ? viewWidth : 1
+    let vh = viewHeight.isFinite && viewHeight > 0 ? viewHeight : 1
+    let safeMaxZoom = maxZoom.isFinite && maxZoom >= 1 ? maxZoom : niuDashCropMaxZoom
+    let requestedZoom = state.zoom.isFinite ? state.zoom : 1
+    let zoom = max(1, min(safeMaxZoom, requestedZoom))
+    let scale = max(vw / sw, vh / sh) * zoom
+    let displayWidth = sw * scale
+    let displayHeight = sh * scale
+    let halfWidth = vw / (2 * displayWidth)
+    let halfHeight = vh / (2 * displayHeight)
+    let requestedX = state.centerX.isFinite ? state.centerX : 0.5
+    let requestedY = state.centerY.isFinite ? state.centerY : 0.5
+    let centerX = halfWidth >= 0.5 ? 0.5 : max(halfWidth, min(1 - halfWidth, requestedX))
+    let centerY = halfHeight >= 0.5 ? 0.5 : max(halfHeight, min(1 - halfHeight, requestedY))
+    let offsetX = vw / 2 - centerX * displayWidth
+    let offsetY = vh / 2 - centerY * displayHeight
+    let sourceWidth = vw / scale
+    let sourceHeight = vh / scale
+    let sourceLeft = max(0, min(max(0, sw - sourceWidth), centerX * sw - sourceWidth / 2))
+    let sourceTop = max(0, min(max(0, sh - sourceHeight), centerY * sh - sourceHeight / 2))
+    return NiuDashCropGeometry(viewWidth: vw, viewHeight: vh, displayWidth: displayWidth,
+                               displayHeight: displayHeight, offsetX: offsetX, offsetY: offsetY,
+                               sourceLeft: sourceLeft, sourceTop: sourceTop, sourceWidth: sourceWidth,
+                               sourceHeight: sourceHeight, centerX: centerX, centerY: centerY, zoom: zoom)
+}
+
+private func niuDashCropApplyGesture(geometry: NiuDashCropGeometry, panX: CGFloat, panY: CGFloat,
+                                     zoomFactor: CGFloat, focusX: CGFloat, focusY: CGFloat,
+                                     maxZoom: CGFloat = niuDashCropMaxZoom) -> NiuDashCropState {
+    let factor = zoomFactor.isFinite && zoomFactor > 0 ? zoomFactor : 1
+    let safeMaxZoom = maxZoom.isFinite && maxZoom >= 1 ? maxZoom : niuDashCropMaxZoom
+    let newZoom = max(1, min(safeMaxZoom, geometry.zoom * factor))
+    let ratio = newZoom / geometry.zoom
+    let displayWidth = geometry.displayWidth * ratio
+    let displayHeight = geometry.displayHeight * ratio
+    let panXSafe = panX.isFinite ? panX : 0
+    let panYSafe = panY.isFinite ? panY : 0
+    let focusXSafe = focusX.isFinite ? focusX : geometry.viewWidth / 2
+    let focusYSafe = focusY.isFinite ? focusY : geometry.viewHeight / 2
+    let offsetX = focusXSafe - (focusXSafe - geometry.offsetX) * ratio + panXSafe
+    let offsetY = focusYSafe - (focusYSafe - geometry.offsetY) * ratio + panYSafe
+    let halfWidth = geometry.viewWidth / (2 * displayWidth)
+    let halfHeight = geometry.viewHeight / (2 * displayHeight)
+    let rawX = (geometry.viewWidth / 2 - offsetX) / displayWidth
+    let rawY = (geometry.viewHeight / 2 - offsetY) / displayHeight
+    let centerX = halfWidth >= 0.5 ? 0.5 : max(halfWidth, min(1 - halfWidth, rawX))
+    let centerY = halfHeight >= 0.5 ? 0.5 : max(halfHeight, min(1 - halfHeight, rawY))
+    return NiuDashCropState(centerX: centerX, centerY: centerY, zoom: newZoom)
+}
+
+private func niuDashCropOutputSize(sourceWidth: CGFloat, sourceHeight: CGFloat,
+                                   maxSide: CGFloat = niuDashPhotoMaxSide) -> CGSize {
+    let w = sourceWidth.isFinite && sourceWidth > 0 ? sourceWidth : 1
+    let h = sourceHeight.isFinite && sourceHeight > 0 ? sourceHeight : 1
+    let limit = max(1, maxSide)
+    let scale = min(1, limit / max(w, h))
+    return CGSize(width: max(1, (w * scale).rounded()), height: max(1, (h * scale).rounded()))
+}
+
+/// Only the three normalized local JPEGs and their source copies are retained. Renderers never reopen the picker URL.
 private final class NiuDashPhotos {
     static let shared = NiuDashPhotos()
     private let lock = NSLock()
@@ -222,6 +345,10 @@ private final class NiuDashPhotos {
         .appendingPathComponent("DashboardPhotos", isDirectory: true)
 
     private func file(_ slot: Int) -> URL { folder.appendingPathComponent("\(slot).jpg") }
+    private func originalFile(_ slot: Int) -> URL { folder.appendingPathComponent("\(slot)-original.jpg") }
+    private func cropKey(_ slot: Int, _ component: String) -> String {
+        "niu.dash.photo.crop.v1.\(slot).\(component)"
+    }
 
     private init() {
         for slot in NiuDashAppearance.customScenes {
@@ -246,31 +373,671 @@ private final class NiuDashPhotos {
         return UIImage(cgImage: image).jpegData(compressionQuality: 0.90)
     }
 
-    func add(_ data: Data) throws -> Int {
-        guard let photo = UIImage(data: data) else { throw CocoaError(.fileReadCorruptFile) }
+    static func normalizedData(_ image: UIImage) -> Data? {
+        let pixelWidth = image.size.width * image.scale
+        let pixelHeight = image.size.height * image.scale
+        guard pixelWidth.isFinite, pixelHeight.isFinite, pixelWidth > 0, pixelHeight > 0 else { return nil }
+        let scale = max(pixelWidth, pixelHeight) > niuDashPhotoMaxSide
+            ? niuDashPhotoMaxSide / max(pixelWidth, pixelHeight) : 1
+        let targetSize = CGSize(width: max(1, (pixelWidth * scale).rounded()),
+                                height: max(1, (pixelHeight * scale).rounded()))
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let normalized = UIGraphicsImageRenderer(size: targetSize, format: format).image { _ in
+            image.draw(in: CGRect(origin: .zero, size: targetSize))
+        }
+        return normalized.jpegData(compressionQuality: 0.90)
+    }
+
+    func original(_ slot: Int) -> UIImage? {
         lock.lock()
         defer { lock.unlock() }
-        guard let slot = NiuDashAppearance.customScenes.first(where: { images[$0] == nil }) else {
-            throw CocoaError(.fileWriteFileExists)
+        if FileManager.default.fileExists(atPath: originalFile(slot).path),
+           let copy = UIImage(contentsOfFile: originalFile(slot).path) {
+            return copy
         }
+        return images[slot]
+    }
+
+    func cropState(_ slot: Int) -> NiuDashCropState {
+        let defaults = UserDefaults.standard
+        let x = defaults.object(forKey: cropKey(slot, "x")) as? Double ?? 0.5
+        let y = defaults.object(forKey: cropKey(slot, "y")) as? Double ?? 0.5
+        let zoom = defaults.object(forKey: cropKey(slot, "zoom")) as? Double ?? 1
+        return NiuDashCropState(centerX: CGFloat(x), centerY: CGFloat(y), zoom: CGFloat(zoom))
+    }
+
+    private func saveCropState(_ slot: Int, _ state: NiuDashCropState) {
+        let defaults = UserDefaults.standard
+        defaults.set(Double(state.centerX), forKey: cropKey(slot, "x"))
+        defaults.set(Double(state.centerY), forKey: cropKey(slot, "y"))
+        defaults.set(Double(state.zoom), forKey: cropKey(slot, "zoom"))
+    }
+
+    private func clearCropState(_ slot: Int) {
+        let defaults = UserDefaults.standard
+        defaults.removeObject(forKey: cropKey(slot, "x"))
+        defaults.removeObject(forKey: cropKey(slot, "y"))
+        defaults.removeObject(forKey: cropKey(slot, "zoom"))
+    }
+
+    private func hasUsableOriginal(_ slot: Int) -> Bool {
+        let url = originalFile(slot)
+        guard FileManager.default.fileExists(atPath: url.path) else { return false }
+        return UIImage(contentsOfFile: url.path) != nil
+    }
+
+    /** Replaces the files together; when a later write fails, earlier files are restored or removed. */
+    private func writeFilesTogether(_ entries: [(url: URL, data: Data)]) throws {
+        var backups: [(url: URL, old: Data?)] = []
+        for entry in entries {
+            if FileManager.default.fileExists(atPath: entry.url.path) {
+                let old = try Data(contentsOf: entry.url)
+                backups.append((url: entry.url, old: old))
+            } else {
+                backups.append((url: entry.url, old: nil))
+            }
+        }
+        var written = 0
+        do {
+            for entry in entries {
+                try entry.data.write(to: entry.url, options: .atomic)
+                written += 1
+            }
+        } catch {
+            for index in 0..<written {
+                let backup = backups[index]
+                if let old = backup.old {
+                    try? old.write(to: backup.url, options: .atomic)
+                } else {
+                    try? FileManager.default.removeItem(at: backup.url)
+                }
+            }
+            throw error
+        }
+    }
+
+    func save(slot: Int?, source: UIImage, originalData suppliedOriginalData: Data?,
+              state: NiuDashCropState, aspect: CGFloat) throws -> Int {
+        guard source.cgImage != nil else { throw CocoaError(.fileReadCorruptFile) }
+        let pixelSize = niuDashImagePixelSize(source)
+        let safeAspect = aspect.isFinite && aspect > 0 ? aspect : niuDashCropFallbackAspect
+        let geometry = niuDashCropGeometry(srcWidth: pixelSize.width, srcHeight: pixelSize.height,
+                                           viewWidth: safeAspect, viewHeight: 1, state: state)
+        let outputSize = niuDashCropOutputSize(sourceWidth: geometry.sourceWidth, sourceHeight: geometry.sourceHeight)
+        let cropWidth = max(1, Int(outputSize.width.rounded()))
+        let cropHeight = max(1, Int(outputSize.height.rounded()))
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let cropped = UIGraphicsImageRenderer(size: CGSize(width: cropWidth, height: cropHeight), format: format)
+            .image { _ in
+                let scaleX = CGFloat(cropWidth) / max(1, geometry.sourceWidth)
+                let scaleY = CGFloat(cropHeight) / max(1, geometry.sourceHeight)
+                let drawRect = CGRect(x: -geometry.sourceLeft * scaleX,
+                                      y: -geometry.sourceTop * scaleY,
+                                      width: CGFloat(pixelSize.width) * scaleX,
+                                      height: CGFloat(pixelSize.height) * scaleY)
+                source.draw(in: drawRect)
+            }
+        guard let croppedData = cropped.jpegData(compressionQuality: 0.90) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+
+        lock.lock()
+        defer { lock.unlock() }
+        let targetSlot: Int
+        if let slot {
+            guard NiuDashAppearance.customScenes.contains(slot) else {
+                throw CocoaError(.fileWriteFileExists)
+            }
+            targetSlot = slot
+        } else {
+            guard let next = NiuDashAppearance.customScenes.first(where: { images[$0] == nil }) else {
+                throw CocoaError(.fileWriteFileExists)
+            }
+            targetSlot = next
+        }
+        let needsOriginal = slot == nil || suppliedOriginalData != nil || !hasUsableOriginal(targetSlot)
+        var entries: [(url: URL, data: Data)] = []
+        if needsOriginal {
+            guard let original = suppliedOriginalData ?? Self.normalizedData(source) else {
+                throw CocoaError(.fileWriteUnknown)
+            }
+            entries.append((url: originalFile(targetSlot), data: original))
+        }
+        entries.append((url: file(targetSlot), data: croppedData))
         var directory = folder
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         var resourceValues = URLResourceValues()
         resourceValues.isExcludedFromBackup = true
         try directory.setResourceValues(resourceValues)
-        try data.write(to: file(slot), options: .atomic)
-        images[slot] = photo
-        return slot
+        try writeFilesTogether(entries)
+        images[targetSlot] = cropped
+        saveCropState(targetSlot, NiuDashCropState(centerX: geometry.centerX, centerY: geometry.centerY,
+                                                   zoom: geometry.zoom))
+        return targetSlot
     }
 
     func remove(_ slot: Int) throws {
+        guard NiuDashAppearance.customScenes.contains(slot) else { return }
         lock.lock()
         defer { lock.unlock() }
-        guard images[slot] != nil else { return }
-        if FileManager.default.fileExists(atPath: file(slot).path) {
-            try FileManager.default.removeItem(at: file(slot))
+        for url in [file(slot), originalFile(slot)] {
+            if FileManager.default.fileExists(atPath: url.path) {
+                try FileManager.default.removeItem(at: url)
+            }
         }
         images[slot] = nil
+        clearCropState(slot)
+    }
+}
+
+/// Interactive crop surface: cover-fits the source, supports drag/pinch, and draws grid + corner marks.
+private final class NiuDashCropView: UIView, UIGestureRecognizerDelegate {
+    var image: UIImage? { didSet { setNeedsDisplay() } }
+    var aspect: CGFloat = niuDashCropFallbackAspect { didSet { setNeedsDisplay() } }
+    var cropState = NiuDashCropState() {
+        didSet {
+            if oldValue != cropState { setNeedsDisplay() }
+        }
+    }
+    var onStateChange: ((NiuDashCropState) -> Void)?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .black
+        clipsToBounds = true
+        isMultipleTouchEnabled = true
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+        pan.delegate = self
+        pan.maximumNumberOfTouches = 1
+        addGestureRecognizer(pan)
+        let pinch = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
+        pinch.delegate = self
+        addGestureRecognizer(pinch)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        true
+    }
+
+    private func currentFrame() -> NiuDashCropFrame {
+        niuDashCropFrame(maxWidth: bounds.width, maxHeight: bounds.height, aspect: aspect)
+    }
+
+    private func currentGeometry() -> NiuDashCropGeometry {
+        let size: (width: Int, height: Int)
+        if let image {
+            size = niuDashImagePixelSize(image)
+        } else {
+            size = (width: 1, height: 1)
+        }
+        let frame = currentFrame()
+        return niuDashCropGeometry(srcWidth: size.width, srcHeight: size.height,
+                                   viewWidth: frame.width, viewHeight: frame.height, state: cropState)
+    }
+
+    private func publish(_ next: NiuDashCropState) {
+        guard next != cropState else { return }
+        cropState = next
+        onStateChange?(next)
+    }
+
+    @objc private func handlePan(_ recognizer: UIPanGestureRecognizer) {
+        guard image != nil else { return }
+        let translation = recognizer.translation(in: self)
+        recognizer.setTranslation(.zero, in: self)
+        guard translation.x != 0 || translation.y != 0 else { return }
+        let frame = currentFrame()
+        let focus = recognizer.location(in: self)
+        let next = niuDashCropApplyGesture(geometry: currentGeometry(),
+                                           panX: translation.x, panY: translation.y,
+                                           zoomFactor: 1,
+                                           focusX: focus.x - frame.left, focusY: focus.y - frame.top)
+        publish(next)
+    }
+
+    @objc private func handlePinch(_ recognizer: UIPinchGestureRecognizer) {
+        guard image != nil else { return }
+        let factor = recognizer.scale
+        recognizer.scale = 1
+        guard factor.isFinite, factor > 0, factor != 1 else { return }
+        let frame = currentFrame()
+        let focus = recognizer.location(in: self)
+        let next = niuDashCropApplyGesture(geometry: currentGeometry(),
+                                           panX: 0, panY: 0, zoomFactor: factor,
+                                           focusX: focus.x - frame.left, focusY: focus.y - frame.top)
+        publish(next)
+    }
+
+    override func draw(_ rect: CGRect) {
+        guard let context = UIGraphicsGetCurrentContext() else { return }
+        let frame = currentFrame()
+        let frameRect = frame.rect
+        if let image {
+            let geometry = currentGeometry()
+            image.draw(in: CGRect(x: frame.left + geometry.offsetX, y: frame.top + geometry.offsetY,
+                                  width: geometry.displayWidth, height: geometry.displayHeight))
+        }
+        context.setFillColor(UIColor.black.withAlphaComponent(0.55).cgColor)
+        context.fill(CGRect(x: 0, y: 0, width: bounds.width, height: frameRect.minY))
+        context.fill(CGRect(x: 0, y: frameRect.maxY, width: bounds.width, height: bounds.height - frameRect.maxY))
+        context.fill(CGRect(x: 0, y: frameRect.minY, width: frameRect.minX, height: frameRect.height))
+        context.fill(CGRect(x: frameRect.maxX, y: frameRect.minY,
+                            width: bounds.width - frameRect.maxX, height: frameRect.height))
+        context.setStrokeColor(UIColor.white.cgColor)
+        context.setLineWidth(2)
+        context.stroke(frameRect)
+        context.setStrokeColor(UIColor.white.withAlphaComponent(0.55).cgColor)
+        context.setLineWidth(1)
+        for index in 1...2 {
+            let x = frameRect.minX + frameRect.width * CGFloat(index) / 3
+            let y = frameRect.minY + frameRect.height * CGFloat(index) / 3
+            context.move(to: CGPoint(x: x, y: frameRect.minY))
+            context.addLine(to: CGPoint(x: x, y: frameRect.maxY))
+            context.move(to: CGPoint(x: frameRect.minX, y: y))
+            context.addLine(to: CGPoint(x: frameRect.maxX, y: y))
+        }
+        context.strokePath()
+        let markLength = min(frameRect.width, frameRect.height) * 0.14
+        context.setStrokeColor(UIColor.white.cgColor)
+        context.setLineWidth(3)
+        let corners: [(CGPoint, CGPoint, CGPoint)] = [
+            (CGPoint(x: frameRect.minX, y: frameRect.minY),
+             CGPoint(x: frameRect.minX + markLength, y: frameRect.minY),
+             CGPoint(x: frameRect.minX, y: frameRect.minY + markLength)),
+            (CGPoint(x: frameRect.maxX, y: frameRect.minY),
+             CGPoint(x: frameRect.maxX - markLength, y: frameRect.minY),
+             CGPoint(x: frameRect.maxX, y: frameRect.minY + markLength)),
+            (CGPoint(x: frameRect.minX, y: frameRect.maxY),
+             CGPoint(x: frameRect.minX + markLength, y: frameRect.maxY),
+             CGPoint(x: frameRect.minX, y: frameRect.maxY - markLength)),
+            (CGPoint(x: frameRect.maxX, y: frameRect.maxY),
+             CGPoint(x: frameRect.maxX - markLength, y: frameRect.maxY),
+             CGPoint(x: frameRect.maxX, y: frameRect.maxY - markLength))
+        ]
+        for (corner, horizontal, vertical) in corners {
+            context.move(to: corner)
+            context.addLine(to: horizontal)
+            context.move(to: corner)
+            context.addLine(to: vertical)
+        }
+        context.strokePath()
+    }
+}
+
+/// Full-screen crop editor shown only after an image is picked, with re-upload, zoom reset, cancel and apply.
+private final class NiuDashPhotoCropViewController: UIViewController, PHPickerViewControllerDelegate {
+    var onApply: ((UIImage, NiuDashCropState, Data?, @escaping (Error?) -> Void) -> Void)?
+
+    private let slot: Int?
+    private let targetAspect: CGFloat
+    private var originalData: Data?
+    private let cropView = NiuDashCropView(frame: .zero)
+    private let zoomSlider = UISlider()
+    private let reuploadButton = UIButton(type: .system)
+    private let resetButton = UIButton(type: .system)
+    private let busyIndicator = UIActivityIndicatorView(style: .medium)
+    private var applyItem: UIBarButtonItem?
+    private var cancelItem: UIBarButtonItem?
+    private var saving = false
+    private var picking = false
+
+    init(image: UIImage, slot: Int?, initialState: NiuDashCropState, originalData: Data?, targetAspect: CGFloat) {
+        let safeAspect = targetAspect.isFinite && targetAspect > 0 ? targetAspect : niuDashCropFallbackAspect
+        self.slot = slot
+        self.targetAspect = safeAspect
+        self.originalData = originalData
+        super.init(nibName: nil, bundle: nil)
+        let pixelSize = niuDashImagePixelSize(image)
+        let geometry = niuDashCropGeometry(srcWidth: pixelSize.width, srcHeight: pixelSize.height,
+                                           viewWidth: safeAspect, viewHeight: 1, state: initialState)
+        cropView.image = image
+        cropView.aspect = safeAspect
+        cropView.cropState = NiuDashCropState(centerX: geometry.centerX, centerY: geometry.centerY,
+                                              zoom: geometry.zoom)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = CWL("编辑图片")
+        view.backgroundColor = .systemBackground
+        let cancel = UIBarButtonItem(title: CWL("取消"), style: .plain, target: self, action: #selector(cancelTapped))
+        let apply = UIBarButtonItem(title: CWL("应用"), style: .done, target: self, action: #selector(applyTapped))
+        cancelItem = cancel
+        applyItem = apply
+        navigationItem.leftBarButtonItem = cancel
+        navigationItem.rightBarButtonItem = apply
+
+        cropView.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(cropView)
+        cropView.onStateChange = { [weak self] state in
+            self?.zoomSlider.value = Float(state.zoom)
+        }
+
+        var reuploadConfig = UIButton.Configuration.bordered()
+        reuploadConfig.title = CWL("重新上传图片")
+        reuploadConfig.image = UIImage(systemName: "photo.on.rectangle.angled")
+        reuploadConfig.imagePadding = 6
+        reuploadConfig.cornerStyle = .medium
+        reuploadButton.configuration = reuploadConfig
+        reuploadButton.translatesAutoresizingMaskIntoConstraints = false
+        reuploadButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        reuploadButton.addAction(UIAction { [weak self] _ in self?.reuploadTapped() }, for: .touchUpInside)
+        view.addSubview(reuploadButton)
+
+        let zoomLabel = UILabel()
+        zoomLabel.text = CWL("缩放")
+        zoomLabel.font = .preferredFont(forTextStyle: .footnote)
+        zoomLabel.textColor = .secondaryLabel
+        zoomLabel.setContentHuggingPriority(.required, for: .horizontal)
+        zoomLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        zoomSlider.minimumValue = 1
+        zoomSlider.maximumValue = Float(niuDashCropMaxZoom)
+        zoomSlider.value = Float(cropView.cropState.zoom)
+        zoomSlider.addAction(UIAction { [weak self] _ in self?.zoomChanged() }, for: .valueChanged)
+        resetButton.configuration = .plain()
+        resetButton.configuration?.title = CWL("重置")
+        resetButton.setContentHuggingPriority(.required, for: .horizontal)
+        resetButton.addAction(UIAction { [weak self] _ in self?.resetCrop() }, for: .touchUpInside)
+        let zoomRow = UIStackView(arrangedSubviews: [zoomLabel, zoomSlider, resetButton])
+        zoomRow.axis = .horizontal
+        zoomRow.spacing = 8
+        zoomRow.alignment = .center
+        zoomRow.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(zoomRow)
+
+        busyIndicator.hidesWhenStopped = true
+        busyIndicator.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(busyIndicator)
+
+        let guide = view.safeAreaLayoutGuide
+        NSLayoutConstraint.activate([
+            cropView.topAnchor.constraint(equalTo: guide.topAnchor, constant: 8),
+            cropView.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 16),
+            cropView.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -16),
+            cropView.bottomAnchor.constraint(equalTo: reuploadButton.topAnchor, constant: -10),
+            reuploadButton.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 16),
+            reuploadButton.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -16),
+            reuploadButton.bottomAnchor.constraint(equalTo: zoomRow.topAnchor, constant: -6),
+            zoomRow.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 16),
+            zoomRow.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -16),
+            zoomRow.bottomAnchor.constraint(equalTo: guide.bottomAnchor, constant: -8),
+            zoomRow.heightAnchor.constraint(greaterThanOrEqualToConstant: 40),
+            busyIndicator.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            busyIndicator.centerYAnchor.constraint(equalTo: view.centerYAnchor)
+        ])
+    }
+
+    private func zoomChanged() {
+        guard !saving, !picking else { return }
+        var state = cropView.cropState
+        state.zoom = CGFloat(zoomSlider.value)
+        cropView.cropState = state
+    }
+
+    private func resetCrop() {
+        guard !saving, !picking else { return }
+        cropView.cropState = NiuDashCropState()
+        zoomSlider.value = 1
+    }
+
+    private func setBusy(_ busy: Bool) {
+        navigationController?.isModalInPresentation = busy
+        cancelItem?.isEnabled = !busy
+        applyItem?.isEnabled = !busy
+        applyItem?.title = busy ? CWL("保存中…") : CWL("应用")
+        reuploadButton.isEnabled = !busy
+        resetButton.isEnabled = !busy
+        zoomSlider.isEnabled = !busy
+        cropView.isUserInteractionEnabled = !busy
+        if busy { busyIndicator.startAnimating() } else { busyIndicator.stopAnimating() }
+    }
+
+    @objc private func cancelTapped() {
+        guard !saving, !picking else { return }
+        if let navigation = navigationController {
+            navigation.dismiss(animated: true)
+        } else {
+            dismiss(animated: true)
+        }
+    }
+
+    @objc private func reuploadTapped() {
+        guard !saving, !picking else { return }
+        picking = true
+        reuploadButton.isEnabled = false
+        var configuration = PHPickerConfiguration()
+        configuration.filter = .images
+        configuration.selectionLimit = 1
+        let picker = PHPickerViewController(configuration: configuration)
+        picker.delegate = self
+        present(picker, animated: true)
+    }
+
+    func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+        guard let provider = results.first?.itemProvider else {
+            picker.dismiss(animated: true) { [weak self] in
+                guard let self else { return }
+                self.picking = false
+                self.reuploadButton.isEnabled = !self.saving
+            }
+            return
+        }
+        let identifier = provider.registeredTypeIdentifiers.first { UTType($0)?.conforms(to: .image) == true }
+            ?? UTType.image.identifier
+        picker.dismiss(animated: true) { [weak self] in
+            provider.loadFileRepresentation(forTypeIdentifier: identifier) { [weak self] url, _ in
+                let data = url.flatMap(NiuDashPhotos.jpeg)
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.picking = false
+                    self.reuploadButton.isEnabled = !self.saving
+                    guard let data, let image = UIImage(data: data) else {
+                        self.showMessage(title: CWL("无法读取图片"), message: CWL("请重试或选择其他图片。"))
+                        return
+                    }
+                    let pixelSize = niuDashImagePixelSize(image)
+                    let geometry = niuDashCropGeometry(srcWidth: pixelSize.width, srcHeight: pixelSize.height,
+                                                       viewWidth: self.targetAspect, viewHeight: 1,
+                                                       state: NiuDashCropState())
+                    self.originalData = data
+                    self.cropView.image = image
+                    self.cropView.cropState = NiuDashCropState(centerX: geometry.centerX,
+                                                               centerY: geometry.centerY,
+                                                               zoom: geometry.zoom)
+                    self.zoomSlider.value = Float(self.cropView.cropState.zoom)
+                }
+            }
+        }
+    }
+
+    @objc private func applyTapped() {
+        guard !saving, !picking, let applyHandler = onApply, let image = cropView.image else { return }
+        saving = true
+        setBusy(true)
+        let state = cropView.cropState
+        let suppliedOriginalData = originalData
+        applyHandler(image, state, suppliedOriginalData) { [weak self] error in
+            guard let self else { return }
+            DispatchQueue.main.async {
+                self.saving = false
+                self.setBusy(false)
+                if error != nil {
+                    self.showMessage(title: CWL("无法保存自定义背景"), message: CWL("请重试或选择其他图片。"))
+                }
+            }
+        }
+    }
+
+    private func showMessage(title: String, message: String) {
+        guard presentedViewController == nil else { return }
+        let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: CWL("好"), style: .default))
+        present(alert, animated: true)
+    }
+}
+
+/// Circular action button fitted to the thumbnail width; its symbol is rebuilt only when the diameter changes.
+private final class NiuDashPhotoIconButton: UIButton {
+    private let symbolName: String
+    private var lastIconDiameter: CGFloat = 0
+
+    init(symbolName: String) {
+        self.symbolName = symbolName
+        super.init(frame: .zero)
+        clipsToBounds = true
+        backgroundColor = UIColor.black.withAlphaComponent(0.62)
+        tintColor = .white
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func updateAppearance(diameter: CGFloat) {
+        layer.cornerRadius = diameter / 2
+        guard abs(diameter - lastIconDiameter) > 0.5 else { return }
+        lastIconDiameter = diameter
+        let pointSize = max(12, min(24, diameter * 0.56))
+        let configuration = UIImage.SymbolConfiguration(pointSize: pointSize, weight: .semibold)
+        setImage(UIImage(systemName: symbolName, withConfiguration: configuration), for: .normal)
+    }
+}
+
+/// Centers the edit and delete buttons over the thumbnail while leaving the outer image selectable.
+private final class NiuDashPhotoThumbnailView: UIView {
+    private var editButton: NiuDashPhotoIconButton?
+    private var removeButton: NiuDashPhotoIconButton?
+
+    func configure(edit: NiuDashPhotoIconButton, remove: NiuDashPhotoIconButton) {
+        editButton = edit
+        removeButton = remove
+        addSubview(edit)
+        addSubview(remove)
+        setNeedsLayout()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let width = bounds.width
+        let height = bounds.height
+        guard width > 0, height > 0 else { return }
+        let diameter = min(width * 0.35, 42)
+        let gap = min(width * 0.10, 12)
+        let startX = (width - diameter * 2 - gap) / 2
+        let originY = (height - diameter) / 2
+        editButton?.frame = CGRect(x: startX, y: originY, width: diameter, height: diameter)
+        removeButton?.frame = CGRect(x: startX + diameter + gap, y: originY, width: diameter, height: diameter)
+        editButton?.updateAppearance(diameter: diameter)
+        removeButton?.updateAppearance(diameter: diameter)
+    }
+}
+
+/// Light gray dashed tile with a blue outline photo-plus glyph above the caption.
+private final class NiuDashUploadButton: UIButton {
+    private static let uploadIcon: UIImage = {
+        let size = CGSize(width: 22, height: 22)
+        let image = UIGraphicsImageRenderer(size: size).image { context in
+            let cg = context.cgContext
+            let scale = size.width / 24
+            cg.scaleBy(x: scale, y: scale)
+            UIColor.black.setStroke()
+            let lineWidth: CGFloat = 1.8
+            let frame = UIBezierPath(roundedRect: CGRect(x: 3, y: 4, width: 18, height: 15), cornerRadius: 2.5)
+            frame.lineWidth = lineWidth
+            frame.lineJoinStyle = .round
+            frame.stroke()
+            let mountain = UIBezierPath()
+            mountain.move(to: CGPoint(x: 6.2, y: 15.7))
+            mountain.addLine(to: CGPoint(x: 9.8, y: 11.4))
+            mountain.addLine(to: CGPoint(x: 12.4, y: 14.1))
+            mountain.addLine(to: CGPoint(x: 14.4, y: 12.1))
+            mountain.addLine(to: CGPoint(x: 17.8, y: 15.7))
+            mountain.lineWidth = lineWidth
+            mountain.lineCapStyle = .round
+            mountain.lineJoinStyle = .round
+            mountain.stroke()
+            cg.setBlendMode(.clear)
+            cg.fillEllipse(in: CGRect(x: 15.7, y: 1.6, width: 7.6, height: 7.6))
+            cg.setBlendMode(.normal)
+            let plus = UIBezierPath()
+            plus.move(to: CGPoint(x: 16.4, y: 5.4))
+            plus.addLine(to: CGPoint(x: 21.8, y: 5.4))
+            plus.move(to: CGPoint(x: 19.1, y: 2.7))
+            plus.addLine(to: CGPoint(x: 19.1, y: 8.1))
+            plus.lineWidth = lineWidth + 0.2
+            plus.lineCapStyle = .round
+            plus.stroke()
+        }
+        return image.withRenderingMode(.alwaysTemplate)
+    }()
+
+    private let borderLayer = CAShapeLayer()
+    private let iconView = UIImageView()
+    private let captionLabel = UILabel()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        borderLayer.fillColor = UIColor.clear.cgColor
+        borderLayer.lineWidth = 1
+        borderLayer.lineDashPattern = [NSNumber(value: 4), NSNumber(value: 3)]
+        layer.addSublayer(borderLayer)
+        iconView.image = Self.uploadIcon
+        iconView.tintColor = .systemBlue
+        iconView.contentMode = .scaleAspectFit
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        iconView.widthAnchor.constraint(equalToConstant: 22).isActive = true
+        iconView.heightAnchor.constraint(equalToConstant: 22).isActive = true
+        iconView.setContentHuggingPriority(.required, for: .horizontal)
+        iconView.setContentCompressionResistancePriority(.required, for: .horizontal)
+        captionLabel.text = CWL("上传")
+        captionLabel.font = UIFontMetrics(forTextStyle: .caption1).scaledFont(
+            for: UIFont.systemFont(ofSize: 12, weight: .medium), maximumPointSize: 13)
+        captionLabel.adjustsFontForContentSizeCategory = true
+        captionLabel.adjustsFontSizeToFitWidth = true
+        captionLabel.minimumScaleFactor = 0.75
+        captionLabel.numberOfLines = 1
+        captionLabel.textColor = .systemBlue
+        captionLabel.textAlignment = .center
+        captionLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let stack = UIStackView(arrangedSubviews: [iconView, captionLabel])
+        stack.axis = .vertical
+        stack.alignment = .center
+        stack.spacing = 2
+        stack.isUserInteractionEnabled = false
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.centerXAnchor.constraint(equalTo: centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: centerYAnchor),
+            stack.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 2),
+            stack.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -2),
+            stack.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 4),
+            stack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -4)
+        ])
+        accessibilityLabel = CWL("上传自定义背景")
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        borderLayer.frame = bounds
+        let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
+        borderLayer.path = UIBezierPath(roundedRect: rect, cornerRadius: 9).cgPath
+        borderLayer.strokeColor = UIColor.separator.resolvedColor(with: traitCollection).cgColor
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        setNeedsLayout()
     }
 }
 
@@ -940,7 +1707,7 @@ private final class NiuDashCanvas {
             drawText("BMS", x: bmsRight, baseline: top, size: bmsSize, weight: .bold,
                      color: ink, anchor: .end, centerY: centerY)
         }
-        let condition = weather?.condition.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let condition = niuLocalizedWeatherCondition(weather?.condition ?? "")
         if !condition.isEmpty {
             let condX = tempX + tempDrawn.width + (small ? 6 : 8)
             let rightLimit = arrowRight - arrowSide - 8
@@ -961,11 +1728,11 @@ private final class NiuDashCanvas {
         let x = side + offset
         let trip = NiuDashFormatting.tripKm(snapshot.distanceMeters)
         let elapsedText = NiuDashFormatting.elapsed(snapshot.elapsed)
-        drawText("本次里程", x: x, baseline: 108, size: 17, weight: .medium, color: dim)
+        drawText(CWL("本次里程"), x: x, baseline: 108, size: 17, weight: .medium, color: dim)
         let tripDrawn = drawText(trip, x: x + 87, baseline: 109, size: 23, weight: .bold,
                                  color: ink, maxWidth: compact ? 46 : 60)
         drawText("km", x: x + 87 + tripDrawn.width + 4, baseline: 109, size: 17, weight: .medium, color: dim)
-        drawText("骑行用时", x: x, baseline: 163, size: 17, weight: .medium, color: dim)
+        drawText(CWL("骑行用时"), x: x, baseline: 163, size: 17, weight: .medium, color: dim)
         drawText(elapsedText, x: x + 81, baseline: 164, size: 22, weight: .semibold, color: ink,
                  maxWidth: compact ? 88 : 110)
     }
@@ -976,12 +1743,12 @@ private final class NiuDashCanvas {
         let trip = NiuDashFormatting.tripKm(snapshot.distanceMeters)
         let elapsedText = NiuDashFormatting.elapsed(snapshot.elapsed)
         drawSymbol(iconName(6), in: CGRect(x: px, y: 84, width: 21, height: 21), color: accent)
-        drawText("本次里程", x: px + 30, baseline: 101, size: 18, weight: .medium, color: dim)
+        drawText(CWL("本次里程"), x: px + 30, baseline: 101, size: 18, weight: .medium, color: dim)
         let tripDrawn = drawText(trip, x: px, baseline: 162, size: 49, weight: .bold, color: ink,
                                  maxWidth: max(30, right - px - 42))
         drawText("km", x: px + tripDrawn.width + 5, baseline: 161, size: 20, weight: .medium, color: dim)
         drawSymbol(iconName(7), in: CGRect(x: right, y: 84, width: 21, height: 21), color: accent)
-        drawText("骑行用时", x: right + 31, baseline: 101, size: 18, weight: .medium, color: dim)
+        drawText(CWL("骑行用时"), x: right + 31, baseline: 101, size: 18, weight: .medium, color: dim)
         drawText(elapsedText, x: right, baseline: 160, size: compact ? 38 : 43, weight: .bold,
                  color: ink, maxWidth: max(30, end - right))
     }
@@ -1006,7 +1773,7 @@ private final class NiuDashCanvas {
         let elapsedFont = fittedFont(elapsedText, size: valueSize, weight: .semibold, maxWidth: elapsedMax)
         let elapsedWidth = measure(elapsedText, font: elapsedFont).width
         let elapsedValueX = end - elapsedWidth
-        let elapsedLabel = drawText("骑行用时", x: elapsedValueX - 6, baseline: y, size: labelSize,
+        let elapsedLabel = drawText(CWL("骑行用时"), x: elapsedValueX - 6, baseline: y, size: labelSize,
                                     weight: .medium, color: dim, anchor: .end, centerY: centerY)
         let elapsedLabelX = elapsedValueX - 6 - elapsedLabel.width
         let elapsedIconX = elapsedLabelX - 6 - iconSide
@@ -1017,7 +1784,7 @@ private final class NiuDashCanvas {
         drawSymbol(iconName(6), in: CGRect(x: px, y: centerY - iconSide / 2,
                                            width: iconSide, height: iconSide), color: accent)
         let tripLabelX = px + iconSide + (small ? 6 : 9)
-        let tripLabel = drawText("本次里程", x: tripLabelX, baseline: y, size: labelSize,
+        let tripLabel = drawText(CWL("本次里程"), x: tripLabelX, baseline: y, size: labelSize,
                                  weight: .medium, color: dim, centerY: centerY)
         let tripValueX = tripLabelX + tripLabel.width + 6
         let kmText = "km"
@@ -1067,13 +1834,13 @@ private final class NiuDashCanvas {
             let span = min(176, side * 1.55)
             let valueSize: CGFloat = compact ? 50 : 57
             drawSymbol(iconName(0), in: CGRect(x: side - 36, y: 67, width: 25, height: 25), color: green)
-            drawText(values.socIsLastKnown ? "上次" : "电量", x: side - 6, baseline: 86, size: 18, weight: .medium, color: dim)
+            drawText(values.socIsLastKnown ? CWL("上次") : CWL("电量"), x: side - 6, baseline: 86, size: 18, weight: .medium, color: dim)
             drawPercentCentered(value: socText, centerX: side, baseline: 150,
                                 valueSize: valueSize, unitSize: 25, color: green, maxWidth: span)
             drawChargeBar(x: side - span / 2, y: 166, width: span, height: 8)
             let right = W - side
             drawSymbol(iconName(1), in: CGRect(x: right - 51, y: 67, width: 25, height: 25), color: accent)
-            drawText("预计续航", x: right - 21, baseline: 86, size: 18, weight: .medium, color: dim)
+            drawText(CWL("预计续航"), x: right - 21, baseline: 86, size: 18, weight: .medium, color: dim)
             drawValueUnitCentered(value: rangeText, unit: "km", centerX: right, baseline: 150,
                                   valueSize: valueSize, unitSize: 22, valueColor: ink, unitColor: dim,
                                   maxWidth: span)
@@ -1101,9 +1868,9 @@ private final class NiuDashCanvas {
             }
             if shows(1) {
                 let y: CGFloat = shows(0) ? 188 : 147
-                drawText("预计续航", x: left, baseline: y - 4, size: 18, weight: .medium, color: dim)
+                drawText(CWL("预计续航"), x: left, baseline: y - 4, size: 18, weight: .medium, color: dim)
                 let valueX = left + (compact ? 133 : 152)
-                let labelWidth = measure("预计续航", font: font(size: 18, weight: .medium)).width
+                let labelWidth = measure(CWL("预计续航"), font: font(size: 18, weight: .medium)).width
                 let maxWidth = max(30, valueX - (left + labelWidth + 5))
                 drawText(rangeText, x: valueX, baseline: y, size: compact ? 32 : 37,
                          weight: .bold, color: ink, anchor: .end, maxWidth: maxWidth)
@@ -1179,8 +1946,8 @@ private final class NiuDashCanvas {
                 }
                 if shows(1) {
                     let x: CGFloat = split ? 190 : mid - 69
-                    drawText("预计续航", x: x, baseline: y, size: 13, weight: .medium, color: dim)
-                    let labelWidth = measure("预计续航", font: font(size: 13, weight: .medium)).width
+                    drawText(CWL("预计续航"), x: x, baseline: y, size: 13, weight: .medium, color: dim)
+                    let labelWidth = measure(CWL("预计续航"), font: font(size: 13, weight: .medium)).width
                     let valueRight = x + 112
                     drawText(rangeText, x: valueRight, baseline: y + 2, size: 28, weight: .bold,
                              color: ink, anchor: .end, maxWidth: max(20, valueRight - (x + labelWidth + 4)))
@@ -1193,7 +1960,7 @@ private final class NiuDashCanvas {
                 if shows(0) {
                     drawSymbol(iconName(0), in: CGRect(x: side - 38, y: cySide - 71, width: 24, height: 24),
                                color: green)
-                    drawText(values.socIsLastKnown ? "上次" : "电量", x: side - 6, baseline: cySide - 52, size: 20, weight: .medium, color: dim)
+                    drawText(values.socIsLastKnown ? CWL("上次") : CWL("电量"), x: side - 6, baseline: cySide - 52, size: 20, weight: .medium, color: dim)
                     drawPercentCentered(value: socText, centerX: side, baseline: cySide + 33,
                                         valueSize: 63, unitSize: 30, color: green, maxWidth: side * 1.42)
                     drawChargeBar(x: side - 72, y: cySide + 52, width: 144, height: 9)
@@ -1202,7 +1969,7 @@ private final class NiuDashCanvas {
                     let x = W - side
                     drawSymbol(iconName(1), in: CGRect(x: x - 53, y: cySide - 71, width: 25, height: 25),
                                color: accent)
-                    drawText("预计续航", x: x - 23, baseline: cySide - 52, size: 20,
+                    drawText(CWL("预计续航"), x: x - 23, baseline: cySide - 52, size: 20,
                              weight: .medium, color: dim)
                     drawText(rangeText, x: x, baseline: cySide + 33, size: 58, weight: .bold,
                              color: ink, anchor: .middle, maxWidth: max(40, side * 1.5))
@@ -1270,8 +2037,8 @@ private final class NiuDashCanvas {
         }
         if shows(1) {
             let y: CGFloat = shows(0) ? (tight ? 146 : 176) : (tight ? 112 : 142)
-            drawText("预计续航", x: left, baseline: y - 3, size: 13, weight: .medium, color: dim)
-            let labelWidth = measure("预计续航", font: font(size: 13, weight: .medium)).width
+            drawText(CWL("预计续航"), x: left, baseline: y - 3, size: 13, weight: .medium, color: dim)
+            let labelWidth = measure(CWL("预计续航"), font: font(size: 13, weight: .medium)).width
             let valueRight = left + 114
             drawText(rangeText, x: valueRight, baseline: y, size: 27, weight: .bold,
                      color: ink, anchor: .end, maxWidth: max(20, valueRight - (left + labelWidth + 4)))
@@ -1450,8 +2217,8 @@ final class NiuIndependentCoordinator: NSObject, CLLocationManagerDelegate {
             handleStatus(reason)
             handlePreview(nil, reason)
         } else if wasIndependent {
-            handleStatus("独立投屏已停止")
-            handlePreview(nil, "独立投屏已停止")
+            handleStatus(CWL("独立投屏已停止"))
+            handlePreview(nil, CWL("独立投屏已停止"))
         }
     }
 
@@ -1552,10 +2319,17 @@ private struct NiuAppleRawSnapshotCache {
     let heading: Double
 }
 
+private func niuLocalizedWeatherCondition(_ condition: String) -> String {
+    let trimmed = condition.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return "" }
+    let localized = CWL(trimmed)
+    return localized == trimmed ? trimmed : localized
+}
+
 private func niuWeatherSymbolName(for condition: String) -> String {
     let text = condition.lowercased()
     if text.contains("雷") || text.contains("thunder") || text.contains("storm") { return "cloud.bolt.rain.fill" }
-    if text.contains("雨") || text.contains("rain") || text.contains("shower") { return "cloud.rain.fill" }
+    if text.contains("雨") || text.contains("rain") || text.contains("shower") || text.contains("drizzle") { return "cloud.rain.fill" }
     if text.contains("雪") || text.contains("snow") || text.contains("sleet") { return "cloud.snow.fill" }
     if text.contains("雾") || text.contains("霾") || text.contains("fog") || text.contains("haze") ||
         text.contains("沙") || text.contains("尘") || text.contains("dust") { return "cloud.fog.fill" }
@@ -1648,7 +2422,7 @@ private final class NiuOpenMeteoHTTPClient: NSObject, URLSessionDataDelegate {
         guard url.scheme?.lowercased() == "https",
               url.host?.lowercased() == NiuOpenMeteoWeather.host,
               (url.port == nil || url.port == 443) else {
-            completion(.failure(NiuOpenMeteoClientError(message: "Open-Meteo 地址无效")))
+            completion(.failure(NiuOpenMeteoClientError(message: CWL("Open-Meteo 地址无效"))))
             return nil
         }
         let configuration = URLSessionConfiguration.ephemeral
@@ -1669,29 +2443,29 @@ private final class NiuOpenMeteoHTTPClient: NSObject, URLSessionDataDelegate {
                 if let error {
                     let message: String
                     if (error as NSError).code == NSURLErrorCancelled {
-                        message = "Open-Meteo 请求已取消"
+                        message = CWL("Open-Meteo 请求已取消")
                     } else if (error as NSError).code == NSURLErrorTimedOut {
-                        message = "Open-Meteo 请求超时，请检查网络后重试"
+                        message = CWL("Open-Meteo 请求超时，请检查网络后重试")
                     } else {
-                        message = "Open-Meteo 天气请求失败，请检查网络后重试"
+                        message = CWL("Open-Meteo 天气请求失败，请检查网络后重试")
                     }
                     completion(.failure(NiuOpenMeteoClientError(message: message)))
                     return
                 }
                 guard let http = response as? HTTPURLResponse else {
-                    completion(.failure(NiuOpenMeteoClientError(message: "Open-Meteo 未返回 HTTP 响应")))
+                    completion(.failure(NiuOpenMeteoClientError(message: CWL("Open-Meteo 未返回 HTTP 响应"))))
                     return
                 }
                 if (300..<400).contains(http.statusCode) {
-                    completion(.failure(NiuOpenMeteoClientError(message: "Open-Meteo 返回重定向，已拒绝")))
+                    completion(.failure(NiuOpenMeteoClientError(message: CWL("Open-Meteo 返回重定向，已拒绝"))))
                     return
                 }
                 guard (200..<300).contains(http.statusCode) else {
-                    completion(.failure(NiuOpenMeteoClientError(message: "Open-Meteo 天气服务暂不可用（HTTP \(http.statusCode)）")))
+                    completion(.failure(NiuOpenMeteoClientError(message: CWL("Open-Meteo 天气服务暂不可用（HTTP {1}）", [String(describing: (http.statusCode))]))))
                     return
                 }
                 guard let data, !data.isEmpty, data.count <= maximumBytes else {
-                    completion(.failure(NiuOpenMeteoClientError(message: "Open-Meteo 天气响应无效")))
+                    completion(.failure(NiuOpenMeteoClientError(message: CWL("Open-Meteo 天气响应无效"))))
                     return
                 }
                 completion(.success(data))
@@ -1843,7 +2617,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         routingConfigGeneration += 1
         if destination != nil || routeInFlight {
             clearDestination()
-            publishStatus("号牌授权已更改，请重新选择目的地。")
+            publishStatus(CWL("号牌授权已更改，请重新选择目的地。"))
         } else {
             _ = cancelDestinationRequests()
         }
@@ -2003,7 +2777,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     var onFrame: ((CVPixelBuffer) -> Void)?
     var onPreviewImage: ((UIImage?, String) -> Void)?
     var onStatus: ((String) -> Void)?
-    private(set) var statusText = "等待启动独立来源"
+    private(set) var statusText = CWL("等待启动独立来源")
     var clock: () -> TimeInterval = { Date().timeIntervalSince1970 }
 
     override init() {
@@ -2105,13 +2879,13 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         let snapshot = currentSnapshot
         let fix: String
         if !snapshot.hasFix {
-            fix = "无"
+            fix = CWL("无")
         } else if snapshot.signalLost {
-            fix = "丢失"
+            fix = CWL("丢失")
         } else if let age = snapshot.lastFixAge, age.isFinite, age >= 0 {
             fix = String(format: "%.1fs", age)
         } else {
-            fix = "新鲜"
+            fix = CWL("新鲜")
         }
         let snapshotState: String
         if routeServiceProvider == .apple {
@@ -2168,29 +2942,30 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     var currentMapWeather: NiuWeatherDisplay? { mapWeatherSlot.report?.display }
     var isBasemapCachePreloadEnabled: Bool { basemapCachePreloadEnabled }
     var isDashboardWeatherEnabled: Bool { dashboardWeatherEnabled }
+    var isMapWeatherError: Bool { mapWeatherSlot.status?.isEmpty == false && !mapWeatherSlot.inFlight }
     var mapWeatherStatusText: String {
         if !mapWeatherEnabled {
-            return "已关闭；开启后仅将当前位置（WGS84 坐标）发送至 Open-Meteo 获取本地天气，不发送路线、目的地或搜索词。"
+            return CWL("已关闭；开启后仅将当前位置（WGS84 坐标）发送至 Open-Meteo 获取本地天气，不发送路线、目的地或搜索词。")
         }
         if let status = mapWeatherSlot.status, !status.isEmpty {
-            return status.hasPrefix("正在") ? status : "Open-Meteo 天气获取失败：\(status)"
+            return mapWeatherSlot.inFlight ? status : CWL("Open-Meteo 天气获取失败：{1}", [String(describing: (status))])
         }
         if let report = mapWeatherSlot.report {
-            return "当前天气（Open-Meteo）：\(report.condition) \(report.temperatureC)°C（20 分钟或移动 3 km 后更新；仅发送当前位置）"
+            return CWL("当前天气（Open-Meteo）：{1} {2}°C（20 分钟或移动 3 km 后更新；仅发送当前位置）", [String(describing: (niuLocalizedWeatherCondition(report.condition))), String(describing: (report.temperatureC))])
         }
-        return "已开启：等待有效定位（GPS 10 分钟内 / 网络 30 分钟内）后获取 Open-Meteo 天气。"
+        return CWL("已开启：等待有效定位（GPS 10 分钟内 / 网络 30 分钟内）后获取 Open-Meteo 天气。")
     }
     var dashboardWeatherStatusText: String {
         if !dashboardWeatherEnabled {
-            return "已关闭；开启后仅将当前位置（WGS84 坐标）发送至 Open-Meteo 获取本地天气，不发送路线、目的地或搜索词。"
+            return CWL("已关闭；开启后仅将当前位置（WGS84 坐标）发送至 Open-Meteo 获取本地天气，不发送路线、目的地或搜索词。")
         }
         if let status = dashboardWeatherSlot.status, !status.isEmpty {
-            return status.hasPrefix("正在") ? status : "Open-Meteo 天气获取失败：\(status)"
+            return dashboardWeatherSlot.inFlight ? status : CWL("Open-Meteo 天气获取失败：{1}", [String(describing: (status))])
         }
         if let report = dashboardWeatherSlot.report {
-            return "当前天气（Open-Meteo）：\(report.condition) \(report.temperatureC)°C（20 分钟或移动 3 km 后更新；仅发送当前位置）"
+            return CWL("当前天气（Open-Meteo）：{1} {2}°C（20 分钟或移动 3 km 后更新；仅发送当前位置）", [String(describing: (niuLocalizedWeatherCondition(report.condition))), String(describing: (report.temperatureC))])
         }
-        return "已开启：等待有效定位（GPS 10 分钟内 / 网络 30 分钟内）后获取 Open-Meteo 天气。"
+        return CWL("已开启：等待有效定位（GPS 10 分钟内 / 网络 30 分钟内）后获取 Open-Meteo 天气。")
     }
     var latestDashValues: NiuDashValues? { lastDashValues }
     var currentSystemIsDark: Bool { currentSystemInterfaceStyle() == .dark }
@@ -2296,14 +3071,14 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         lastDashValues = nil
         lock.withLock { latestBuffer = nil; latestBufferAt = 0 }
         statusText = mode == .liveMap
-            ? "本机预览已暂停（后台不读取定位）；返回后继续。"
-            : "骑行仪表预览已暂停（后台不读取定位）；返回后继续。"
+            ? CWL("本机预览已暂停（后台不读取定位）；返回后继续。")
+            : CWL("骑行仪表预览已暂停（后台不读取定位）；返回后继续。")
     }
 
     func resumePreview() {
         guard previewSuspended, isRunning, mode == .liveMap || mode == .rideDashboard else { return }
         previewSuspended = false
-        statusText = mode == .liveMap ? "正在恢复本机预览…" : "正在恢复骑行仪表预览…"
+        statusText = mode == .liveMap ? CWL("正在恢复本机预览…") : CWL("正在恢复骑行仪表预览…")
         onStatus?(statusText)
         startLocationUpdates()
         if mode == .liveMap {
@@ -2348,12 +3123,12 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             rideTracker.start(at: clock())
             startLocationUpdates()
             startMapTimer(token: token)
-            publishStatus("正在等待真实 GPS 定位与地图快照…")
+            publishStatus(CWL("正在等待真实 GPS 定位与地图快照…"))
         case .rideDashboard:
             rideTracker.start(at: clock())
             startLocationUpdates()
             startDashboardTimer(token: token)
-            publishStatus("正在等待真实 GPS 定位…")
+            publishStatus(CWL("正在等待真实 GPS 定位…"))
         case .carPlay:
             break
         }
@@ -2435,8 +3210,8 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         rideTracker.reset()
         mode = .carPlay
         if notify && wasRunning {
-            publishStatus("独立投屏已停止")
-            emitPreview(nil, "独立投屏已停止")
+            publishStatus(CWL("独立投屏已停止"))
+            emitPreview(nil, CWL("独立投屏已停止"))
         }
     }
 
@@ -2493,10 +3268,10 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             locationManager.requestWhenInUseAuthorization()
         case .denied, .restricted:
             handleLocationPermissionRevoked()
-            publishStatus("定位权限被拒绝：请在系统「设置 › CarWithin › 位置」中允许使用期间访问，无法在不获取定位时生成地图/仪表。")
+            publishStatus(CWL("定位权限被拒绝：请在系统「设置 › CarWithin › 位置」中允许使用期间访问，无法在不获取定位时生成地图/仪表。"))
         @unknown default:
             handleLocationPermissionRevoked()
-            publishStatus("当前定位授权不可用。")
+            publishStatus(CWL("当前定位授权不可用。"))
         }
     }
 
@@ -2509,7 +3284,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         lastSnapshotBuffer = nil
         if mode == .liveMap {
             lock.withLock { latestBuffer = nil; latestBufferAt = 0 }
-            onPreviewImage?(nil, "定位权限已关闭")
+            onPreviewImage?(nil, CWL("定位权限已关闭"))
         }
         projectionBackgroundRequested = false
         locationManager.allowsBackgroundLocationUpdates = false
@@ -2548,12 +3323,12 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             guard !previewSuspended else { return }
             prepareMapLocation()
             manager.startUpdatingLocation()
-            publishStatus("已获得定位权限，等待真实 GPS 信号…")
+            publishStatus(CWL("已获得定位权限，等待真实 GPS 信号…"))
         case .denied, .restricted:
             manager.stopUpdatingLocation()
             handleLocationPermissionRevoked()
             guard !previewSuspended else { return }
-            publishStatus("定位权限被拒绝：请在系统「设置 › CarWithin › 位置」中允许使用期间访问。")
+            publishStatus(CWL("定位权限被拒绝：请在系统「设置 › CarWithin › 位置」中允许使用期间访问。"))
         case .notDetermined:
             break
         @unknown default:
@@ -2570,7 +3345,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         guard CLLocationCoordinate2DIsValid(location.coordinate),
               accuracy >= 0, accuracy <= NiuRideTracker.maximumAccuracyMeters else {
             if mode == .rideDashboard {
-                publishStatus("GPS 精度不足（\(String(format: "%.0f", accuracy)) m），已忽略该样本。")
+                publishStatus(CWL("GPS 精度不足（{1} m），已忽略该样本。", [String(describing: (String(format: "%.0f", accuracy)))]))
             }
             return
         }
@@ -2619,20 +3394,20 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         }
         if mode == .rideDashboard {
             if after.hasFix {
-                statusText = after.signalLost ? "GPS 信号丢失（超过 8 秒未更新）" : "骑行仪表实时显示"
+                statusText = after.signalLost ? CWL("GPS 信号丢失（超过 8 秒未更新）") : CWL("骑行仪表实时显示")
             }
             requestWeatherIfNeeded()
             _ = before
         } else if mode == .liveMap {
             if after.signalLost {
                 stopVoiceGuidance(clearMarker: false)
-                publishStatus("GPS 信号丢失（超过 8 秒未更新），正在等待新的定位样本。")
+                publishStatus(CWL("GPS 信号丢失（超过 8 秒未更新），正在等待新的定位样本。"))
             } else {
                 if destination != nil, !hasSelectedRoute, !routeAttempted, !routeInFlight {
                     calculateRoute()
                 }
                 if !before.hasFix {
-                    publishStatus("已定位，正在生成实时地图…")
+                    publishStatus(CWL("已定位，正在生成实时地图…"))
                 }
                 if isNavigationFollowing {
                     let progress = currentRouteProgress(for: location)
@@ -2667,9 +3442,9 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         if ns.domain == kCLErrorDomain, ns.code == CLError.denied.rawValue {
             manager.stopUpdatingLocation()
             handleLocationPermissionRevoked()
-            publishStatus("定位权限被拒绝：请在系统设置允许 CarWithin 访问位置。")
+            publishStatus(CWL("定位权限被拒绝：请在系统设置允许 CarWithin 访问位置。"))
         } else {
-            publishStatus("定位暂时不可用：\(error.localizedDescription)。等待真实 GPS 信号。")
+            publishStatus(CWL("定位暂时不可用：{1}。等待真实 GPS 信号。", [String(describing: (error.localizedDescription))]))
         }
     }
 
@@ -2763,7 +3538,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         seedPlannedNavigationEtaAnchor()
         lastNavigationHeadingDegrees = nil
         invalidateMapSnapshotForExplicitRefresh()
-        publishStatus("正在进入导航视角…")
+        publishStatus(CWL("正在进入导航视角…"))
         requestImmediateMapRefresh()
     }
 
@@ -2778,7 +3553,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         isNavigationFollowing = false
         lastNavigationHeadingDegrees = nil
         invalidateMapSnapshotForExplicitRefresh()
-        publishStatus("正在返回路线全览…")
+        publishStatus(CWL("正在返回路线全览…"))
         requestImmediateMapRefresh()
     }
 
@@ -2853,7 +3628,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             }
         }
         invalidateMapSnapshotForExplicitRefresh()
-        publishStatus("正在绘制完整骑行路线…")
+        publishStatus(CWL("正在绘制完整骑行路线…"))
         requestImmediateMapRefresh()
     }
 
@@ -2866,7 +3641,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         selectedRouteIndex = index
         recordRouteGeometry(routeOptions[index].geometry)
         invalidateMapSnapshotForExplicitRefresh()
-        publishStatus("正在切换路线…")
+        publishStatus(CWL("正在切换路线…"))
         requestImmediateMapRefresh()
     }
 
@@ -2992,7 +3767,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         slot.generation += 1
         let token = slot.generation
         slot.task = nil
-        slot.status = slot.report == nil ? "正在获取 Open-Meteo 天气…" : "正在刷新 Open-Meteo 天气…"
+        slot.status = slot.report == nil ? CWL("正在获取 Open-Meteo 天气…") : CWL("正在刷新 Open-Meteo 天气…")
         setWeatherSlot(channel, slot)
         let sessionGeneration = generation
         let task = openMeteoClient.fetch(url, timeout: 8) { [weak self] result in
@@ -3019,7 +3794,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                 } catch let error as NiuOpenMeteoWeatherError {
                     self.finishWeatherFailure(channel, token: token, reason: error.message)
                 } catch {
-                    self.finishWeatherFailure(channel, token: token, reason: "Open-Meteo 天气数据格式无效")
+                    self.finishWeatherFailure(channel, token: token, reason: CWL("Open-Meteo 天气数据格式无效"))
                 }
             case .failure(let error):
                 self.finishWeatherFailure(channel, token: token, reason: error.message)
@@ -3052,7 +3827,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         slot.task = nil
         slot.failures = min(slot.failures + 1, 10)
         slot.nextAttemptAt = clock() + NiuOpenMeteoWeather.failureBackoff(consecutiveFailures: slot.failures)
-        slot.status = reason.isEmpty ? "Open-Meteo 天气获取失败" : reason
+        slot.status = reason.isEmpty ? CWL("Open-Meteo 天气获取失败") : reason
         setWeatherSlot(channel, slot)
     }
 
@@ -3207,8 +3982,8 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                 scheduleDashboardTick(token: generation)
             }
             publishStatus(trimmedKey.isEmpty
-                ? "已清空高德 Web 服务 Key（本机钥匙串已删除）；现有路线保留。"
-                : "已更新高德 Web 服务 Key（保存在本机钥匙串）；现有路线保留。")
+                ? CWL("已清空高德 Web 服务 Key（本机钥匙串已删除）；现有路线保留。")
+                : CWL("已更新高德 Web 服务 Key（保存在本机钥匙串）；现有路线保留。"))
             return
         }
         stopVoiceGuidance(clearMarker: true)
@@ -3231,14 +4006,14 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         invalidateMapSnapshotForExplicitRefresh()
         if provider == .amap {
             if !amapConsent {
-                publishStatus("已切换至高德地图：请勾选同意发送搜索词、位置和目的地后再搜索目的地。")
+                publishStatus(CWL("已切换至高德地图：请勾选同意发送搜索词、位置和目的地后再搜索目的地。"))
             } else if amapKey.isEmpty {
-                publishStatus("已切换至高德地图：请填写高德 Web 服务 Key 后再搜索目的地。")
+                publishStatus(CWL("已切换至高德地图：请填写高德 Web 服务 Key 后再搜索目的地。"))
             } else {
-                publishStatus("已切换至高德地图，请重新选择目的地。\(vehicle.title)路线需自行确认通行权限。")
+                publishStatus(CWL("已切换至高德地图，请重新选择目的地。{1}路线需自行确认通行权限。", [String(describing: (vehicle.title))]))
             }
         } else {
-            publishStatus("已切换至 Apple 地图，请重新选择目的地。")
+            publishStatus(CWL("已切换至 Apple 地图，请重新选择目的地。"))
         }
         requestImmediateMapRefresh()
     }
@@ -3273,26 +4048,26 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             if let duration = NiuRouteEtaPresentation.optionDurationSeconds(option, speedKmh: speedKmh),
                duration.isFinite, duration > 0 {
                 let minutes = max(1, Int((duration / 60).rounded()))
-                durationText = estimated ? "约 \(minutes) 分钟" : "\(minutes) 分钟"
+                durationText = estimated ? CWL("约 {1} 分钟", [String(describing: (minutes))]) : CWL("{1} 分钟", [String(describing: (minutes))])
                 let arrivalDate = Date(timeIntervalSince1970: now + duration)
                 let components = Calendar.current.dateComponents([.hour, .minute], from: arrivalDate)
-                arrivalText = String(format: estimated ? "约 %02d:%02d 到达" : "%02d:%02d 到达",
+                arrivalText = String(format: estimated ? CWL("约 %02d:%02d 到达") : CWL("%02d:%02d 到达"),
                                      components.hour ?? 0, components.minute ?? 0)
             } else {
                 durationText = "--"
-                arrivalText = "到达时间 --"
+                arrivalText = CWL("到达时间 --")
             }
             let distanceKm = String(format: "%.1f km", max(0, option.geometry.totalMeters) / 1000)
             let trimmedName = option.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let viaText: String
             if !trimmedName.isEmpty {
-                viaText = "途经 \(trimmedName)"
+                viaText = CWL("途经 {1}", [String(describing: (trimmedName))])
             } else if let firstInstruction = option.geometry.steps
                 .map({ $0.instruction.trimmingCharacters(in: .whitespacesAndNewlines) })
                 .first(where: { !$0.isEmpty }) {
                 viaText = firstInstruction
             } else if !option.geometry.steps.isEmpty {
-                viaText = "共 \(option.geometry.steps.count) 步"
+                viaText = CWL("共 {1} 步", [String(describing: (option.geometry.steps.count))])
             } else {
                 viaText = option.provider.title
             }
@@ -3302,7 +4077,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             if shortestIndex == index { badges.append("最短") }
             return NiuRouteOptionCard(
                 index: index,
-                title: "路线 \(index + 1)",
+                title: CWL("路线 {1}", [String(describing: (index + 1))]),
                 durationText: durationText,
                 distanceText: distanceKm,
                 arrivalText: arrivalText,
@@ -3360,7 +4135,8 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         guard mode == .liveMap, let location = mapDisplayLocation else { return }
         let snapshot = currentSnapshot
         guard !snapshot.hasFix || snapshot.signalLost else { return }
-        if statusText.hasPrefix("地图暂时不可用") || statusText.hasPrefix("地图快照") { return }
+        if statusText.hasPrefix("地图暂时不可用") || statusText.hasPrefix("Map temporarily unavailable") ||
+            statusText.hasPrefix("地图快照") || statusText.hasPrefix("Map snapshot") { return }
         let status = routeStatusText(at: location)
         guard status != statusText else { return }
         statusText = status
@@ -3998,7 +4774,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                 mapBackoff = NiuAppleMapPolicy.nextBackoff(current: mapBackoff)
                 nextMapAttemptAt = now + mapBackoff
                 appleDisplayedKind = .none
-                publishStatus("地图快照超时，将在 \(Int(mapBackoff)) 秒后重试。")
+                publishStatus(CWL("地图快照超时，将在 {1} 秒后重试。", [String(describing: (Int(mapBackoff)))]))
             }
             return
         }
@@ -4094,13 +4870,13 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                     if let error {
                         self.mapBackoff = NiuAppleMapPolicy.nextBackoff(current: self.mapBackoff)
                         self.nextMapAttemptAt = self.clock() + self.mapBackoff
-                        self.publishStatus("地图暂时不可用（可能离线或网络受限）：\(error.localizedDescription)。将在 \(Int(self.mapBackoff)) 秒后重试。")
+                        self.publishStatus(CWL("地图暂时不可用（可能离线或网络受限）：{1}。将在 {2} 秒后重试。", [String(describing: (error.localizedDescription)), String(describing: (Int(self.mapBackoff)))]))
                         return
                     }
                     guard let snap else {
                         self.mapBackoff = NiuAppleMapPolicy.nextBackoff(current: self.mapBackoff)
                         self.nextMapAttemptAt = self.clock() + self.mapBackoff
-                        self.publishStatus("地图快照未返回结果，稍后重试。")
+                        self.publishStatus(CWL("地图快照未返回结果，稍后重试。"))
                         return
                     }
                     // 完成时用最新定位画标记，但缓存按请求时的位置记录，避免移动中错配。
@@ -4164,7 +4940,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                     else {
                         self.mapBackoff = NiuAppleMapPolicy.nextBackoff(current: self.mapBackoff)
                         self.nextMapAttemptAt = self.clock() + self.mapBackoff
-                        self.publishStatus("地图快照渲染失败。将在 \(Int(self.mapBackoff)) 秒后重试。")
+                        self.publishStatus(CWL("地图快照渲染失败。将在 {1} 秒后重试。", [String(describing: (Int(self.mapBackoff)))]))
                         return
                     }
                     self.storeAppleRawSnapshot(snap, requestLocation: location,
@@ -4275,7 +5051,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         if snapshotInFlight, NiuAppleMapPolicy.isSnapshotStalled(startedAt: appleSnapshotStartedAt,
                                                                  now: now, timeout: activeTimeout) {
             cancelMapSnapshot()
-            applyAppleFollowingSnapshotFailureBackoff(now: now, reason: "跟随快照超时")
+            applyAppleFollowingSnapshotFailureBackoff(now: now, reason: CWL("跟随快照超时"))
         }
 
         let cachedReusable = preload && isAppleRawSnapshotCacheReusable(at: location, now: now)
@@ -4622,13 +5398,13 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                         startedAt: startedAt, now: finishedAt,
                         requestToLatestDistanceMeters: drift,
                         timeout: activeTimeout ?? NiuAppleMapPolicy.foregroundFollowingInitialTimeout) {
-                        self.applyAppleFollowingSnapshotFailureBackoff(now: finishedAt, reason: "快照过期或位置偏移")
+                        self.applyAppleFollowingSnapshotFailureBackoff(now: finishedAt, reason: CWL("快照过期或位置偏移"))
                         self.requestImmediateMapRefresh()
                         return
                     }
                     guard error == nil, let snap else {
-                        let code = error.map { "code=\(($0 as NSError).code)" } ?? "无结果"
-                        self.applyAppleFollowingSnapshotFailureBackoff(now: finishedAt, reason: "快照失败 \(code)")
+                        let code = error.map { "code=\(($0 as NSError).code)" } ?? CWL("无结果")
+                        self.applyAppleFollowingSnapshotFailureBackoff(now: finishedAt, reason: CWL("快照失败 {1}", [String(describing: (code))]))
                         self.requestImmediateMapRefresh()
                         return
                     }
@@ -4636,7 +5412,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                     let cropOrigin: CGPoint
                     if needsCrop {
                         guard let origin = self.appleSnapshotCropOrigin(snapshot: snap, location: markerLocation) else {
-                            self.applyAppleFollowingSnapshotFailureBackoff(now: finishedAt, reason: "快照未覆盖当前定位安全区域")
+                            self.applyAppleFollowingSnapshotFailureBackoff(now: finishedAt, reason: CWL("快照未覆盖当前定位安全区域"))
                             self.requestImmediateMapRefresh()
                             return
                         }
@@ -4702,7 +5478,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                           let buffer = NiuPixelBufferRenderer.render(
                             image: cgImage, width: Int(self.targetSize.width), height: Int(self.targetSize.height))
                     else {
-                        self.applyAppleFollowingSnapshotFailureBackoff(now: finishedAt, reason: "快照渲染失败")
+                        self.applyAppleFollowingSnapshotFailureBackoff(now: finishedAt, reason: CWL("快照渲染失败"))
                         self.requestImmediateMapRefresh()
                         return
                     }
@@ -4988,8 +5764,8 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         let etaMinutes: String?
         let etaDistance: String?
         if let minutes = display.minutes, display.arrival != "--" {
-            etaArrival = display.estimated ? "约\(display.arrival)" : display.arrival
-            etaMinutes = display.estimated ? "约\(minutes)" : "\(minutes)"
+            etaArrival = display.estimated ? CWL("约{1}", [String(describing: (display.arrival))]) : display.arrival
+            etaMinutes = display.estimated ? CWL("约{1}", [String(describing: (minutes))]) : "\(minutes)"
             etaDistance = display.km
         } else {
             etaArrival = nil
@@ -4998,16 +5774,16 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         }
         if stale {
             return NiuNavigationHUDModel(speedText: speedText, symbolName: "exclamationmark.triangle.fill",
-                                         distanceText: nil, instructionText: "GPS 信号弱 · 显示上次定位",
+                                         distanceText: nil, instructionText: CWL("GPS 信号弱 · 显示上次定位"),
                                          isWarning: true, progressFraction: fraction,
-                                         pillText: "等待定位", isDark: isDark,
+                                         pillText: CWL("等待定位"), isDark: isDark,
                                          etaArrivalText: etaArrival, etaMinutesText: etaMinutes,
                                          etaDistanceText: etaDistance,
                                          weatherSymbolName: weatherSymbol, weatherTemperature: weatherTemperature)
         }
         if offRoute {
-            let warning = replanStatusMessage ?? "已偏离路线，请沿路线骑行"
-            let pill = rerouteInFlight ? "重新规划中" : (replanStatusMessage != nil ? "请沿原路线" : "已偏离路线")
+            let warning = replanStatusMessage ?? CWL("已偏离路线，请沿路线骑行")
+            let pill = rerouteInFlight ? CWL("重新规划中") : (replanStatusMessage != nil ? CWL("请沿原路线") : CWL("已偏离路线"))
             return NiuNavigationHUDModel(speedText: speedText, symbolName: "exclamationmark.triangle.fill",
                                          distanceText: nil, instructionText: warning,
                                          isWarning: true, progressFraction: fraction,
@@ -5017,7 +5793,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                                          weatherSymbolName: weatherSymbol, weatherTemperature: weatherTemperature)
         }
         let pillText = etaArrival != nil && etaMinutes != nil && etaDistance != nil
-            ? "" : "用时未知 · \(display.km) km"
+            ? "" : CWL("用时未知 · {1} km", [String(describing: (display.km))])
         if let traveled = progress?.traveledMeters,
            let maneuver = geometry.upcomingManeuver(traveledMeters: traveled) {
             return NiuNavigationHUDModel(speedText: speedText,
@@ -5032,7 +5808,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         return NiuNavigationHUDModel(speedText: speedText,
                                      symbolName: navigationSymbolName(for: .destination),
                                      distanceText: formatNavigationDistance(display.remainingMeters),
-                                     instructionText: "到达目的地", isWarning: false,
+                                     instructionText: CWL("到达目的地"), isWarning: false,
                                      progressFraction: fraction, pillText: pillText, isDark: isDark,
                                      etaArrivalText: etaArrival, etaMinutesText: etaMinutes,
                                      etaDistanceText: etaDistance,
@@ -5055,9 +5831,9 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     private func formatNavigationDistance(_ meters: Double) -> String {
         let value = max(0, meters.isFinite ? meters : 0)
         if value >= 1000 {
-            return String(format: "%.1f 公里", value / 1000)
+            return String(format: CWL("%.1f 公里"), value / 1000)
         }
-        return String(format: "%.0f 米", value.rounded())
+        return String(format: CWL("%.0f 米"), value.rounded())
     }
 
     private func mapPoints(for location: CLLocation) -> [NiuGeoPoint] {
@@ -5155,15 +5931,15 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             let arrival = String(format: "%02d:%02d", components.hour ?? 0, components.minute ?? 0)
             return NiuIndependentRouteSummary(destinationName: destinationName,
                                               remainingKm: km,
-                                              remainingMinutes: estimated ? "约 \(minutes) 分钟" : "\(minutes) 分钟",
-                                              arrivalTime: estimated ? "约 \(arrival) 到达" : "\(arrival) 到达",
+                                              remainingMinutes: estimated ? CWL("约 {1} 分钟", [String(describing: (minutes))]) : CWL("{1} 分钟", [String(describing: (minutes))]),
+                                              arrivalTime: estimated ? CWL("约 {1} 到达", [String(describing: (arrival))]) : CWL("{1} 到达", [String(describing: (arrival))]),
                                               warning: warning)
         }
         func summary(display: (remainingMeters: Double, km: String, minutes: Int?, arrival: String, estimated: Bool),
                      warning: String?) -> NiuIndependentRouteSummary {
-            let minutesText = display.minutes.map { display.estimated ? "约 \($0) 分钟" : "\($0) 分钟" } ?? "--"
+            let minutesText = display.minutes.map { display.estimated ? CWL("约 {1} 分钟", [String(describing: ($0))]) : CWL("{1} 分钟", [String(describing: ($0))]) } ?? "--"
             let arrivalText = display.minutes.map { _ in
-                display.estimated ? "约 \(display.arrival) 到达" : "\(display.arrival) 到达"
+                display.estimated ? CWL("约 {1} 到达", [String(describing: (display.arrival))]) : CWL("{1} 到达", [String(describing: (display.arrival))])
             } ?? "--"
             return NiuIndependentRouteSummary(destinationName: destinationName,
                                               remainingKm: "\(display.km) km",
@@ -5173,21 +5949,21 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         }
         guard let location = latestLocation, let geometry = routeNavigationGeometry,
               let progress = currentRouteProgress(for: location) else {
-            if !isNavigationFollowing, !stale { return plannedSummary("路线更新中") }
-            return stale ? plannedSummary("等待定位 · 全程估算")
+            if !isNavigationFollowing, !stale { return plannedSummary(CWL("路线更新中")) }
+            return stale ? plannedSummary(CWL("等待定位 · 全程估算"))
                 : NiuIndependentRouteSummary(destinationName: destinationName,
                                              remainingKm: "--", remainingMinutes: "--", arrivalTime: "--",
-                                             warning: "路线更新中")
+                                             warning: CWL("路线更新中"))
         }
         if stale {
-            if !isNavigationFollowing { return plannedSummary("等待定位 · 全程估算") }
+            if !isNavigationFollowing { return plannedSummary(CWL("等待定位 · 全程估算")) }
             let display = routeRemainingDisplay(progress: progress, geometry: geometry, now: clock())
-            return summary(display: display, warning: "等待定位")
+            return summary(display: display, warning: CWL("等待定位"))
         }
         let offRoute = !progress.isDegenerate && progress.distanceFromRouteMeters > offRouteDistanceLimit
         if offRoute {
             let display = routeRemainingDisplay(progress: progress, geometry: geometry, now: clock())
-            return summary(display: display, warning: replanStatusMessage ?? "已偏离路线")
+            return summary(display: display, warning: replanStatusMessage ?? CWL("已偏离路线"))
         }
         let display = routeRemainingDisplay(progress: progress, geometry: geometry, now: clock())
         return summary(display: display, warning: nil)
@@ -5195,20 +5971,20 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
 
     private func mapFallbackStatusPrefix() -> String {
         if routeServiceProvider == .amap {
-            return amapBasemapFallbackActive ? "路线示意（高德底图不可用） · " : ""
+            return amapBasemapFallbackActive ? CWL("路线示意（高德底图不可用） · ") : ""
         }
         guard routeServiceProvider == .apple else { return "" }
         if let reason = appleSchematicReason {
             switch reason {
             case .background:
-                return "路线示意（后台仅显示实时路线） · "
+                return CWL("路线示意（后台仅显示实时路线） · ")
             case .waitingForSnapshot:
-                return "路线示意（Apple 底图加载中） · "
+                return CWL("路线示意（Apple 底图加载中） · ")
             case .snapshotUnavailable:
-                return "路线示意（Apple 底图暂不可用） · "
+                return CWL("路线示意（Apple 底图暂不可用） · ")
             }
         }
-        return appleDisplayedKind == .cachedBasemap ? "上次底图 · " : ""
+        return appleDisplayedKind == .cachedBasemap ? CWL("上次底图 · ") : ""
     }
 
     private func routeStatusText(at location: CLLocation) -> String {
@@ -5221,35 +5997,35 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         guard hasSelectedRoute else {
             if let destination {
                 if stale {
-                    return routeInFlight ? "上次定位 · 已选终点：\(destination.name ?? "终点") · 正在规划骑行路线…"
-                        : "上次定位 · 已选终点：\(destination.name ?? "终点") · 等待骑行路线"
+                    return routeInFlight ? CWL("上次定位 · 已选终点：{1} · 正在规划骑行路线…", [String(describing: (destination.name ?? CWL("终点")))])
+                        : CWL("上次定位 · 已选终点：{1} · 等待骑行路线", [String(describing: (destination.name ?? CWL("终点")))])
                 }
-                return routeInFlight ? "已选终点：\(destination.name ?? "终点") · 正在规划骑行路线…"
-                    : "已选终点：\(destination.name ?? "终点") · 等待骑行路线"
+                return routeInFlight ? CWL("已选终点：{1} · 正在规划骑行路线…", [String(describing: (destination.name ?? CWL("终点")))])
+                    : CWL("已选终点：{1} · 等待骑行路线", [String(describing: (destination.name ?? CWL("终点")))])
             }
-            return stale ? "\(fallbackPrefix)上次定位 · 等待 GPS 更新"
-                : "\(fallbackPrefix)实时地图 · 跟随当前 GPS 位置"
+            return stale ? CWL("{1}上次定位 · 等待 GPS 更新", [String(describing: (fallbackPrefix))])
+                : CWL("{1}实时地图 · 跟随当前 GPS 位置", [String(describing: (fallbackPrefix))])
         }
-        let modeLabel = isNavigationFollowing ? "导航中" : "骑行路线"
+        let modeLabel = isNavigationFollowing ? CWL("导航中") : CWL("骑行路线")
         guard let geometry = routeNavigationGeometry,
               let progress = currentRouteProgress(for: location) else {
-            return stale ? "上次定位 · \(modeLabel) · 等待定位更新"
-                : "\(modeLabel) · 正在准备路线指引…"
+            return stale ? CWL("上次定位 · {1} · 等待定位更新", [String(describing: (modeLabel))])
+                : CWL("{1} · 正在准备路线指引…", [String(describing: (modeLabel))])
         }
         if stale {
             if !isNavigationFollowing, let summary = routeDisplaySummary() {
-                return "\(modeLabel) · \(summary.warning ?? "等待定位 · 全程估算") · \(summary.remainingKm) · \(summary.remainingMinutes) · \(summary.arrivalTime)"
+                return CWL("{1} · {2} · {3} · {4} · {5}", [String(describing: (modeLabel)), String(describing: (summary.warning ?? CWL("等待定位 · 全程估算"))), String(describing: (summary.remainingKm)), String(describing: (summary.remainingMinutes)), String(describing: (summary.arrivalTime))])
             }
-            return "\(fallbackPrefix)上次定位 · \(modeLabel) · 等待定位更新（不提供实时引导）"
+            return CWL("{1}上次定位 · {2} · 等待定位更新（不提供实时引导）", [String(describing: (fallbackPrefix)), String(describing: (modeLabel))])
         }
         let offRoute = !progress.isDegenerate && progress.distanceFromRouteMeters > offRouteDistanceLimit
         if offRoute {
-            return "\(fallbackPrefix)\(modeLabel) · \(replanStatusMessage ?? "已偏离路线，请沿路线骑行")"
+            return CWL("{1}{2} · {3}", [String(describing: (fallbackPrefix)), String(describing: (modeLabel)), String(describing: (replanStatusMessage ?? CWL("已偏离路线，请沿路线骑行")))])
         }
         if let maneuver = geometry.upcomingManeuver(traveledMeters: progress.traveledMeters) {
-            return "\(fallbackPrefix)\(modeLabel) · 下一步：\(maneuver.guidanceText)"
+            return CWL("{1}{2} · 下一步：{3}", [String(describing: (fallbackPrefix)), String(describing: (modeLabel)), String(describing: (maneuver.guidanceText))])
         }
-        return "\(fallbackPrefix)\(modeLabel) · 即将到达目的地"
+        return CWL("{1}{2} · 即将到达目的地", [String(describing: (fallbackPrefix)), String(describing: (modeLabel))])
     }
 
     private func drawRouteArrows(_ line: [CGPoint], size: CGSize, scale: CGFloat) {
@@ -5480,7 +6256,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                                    symbol: niuWeatherSymbolName(for: weather.condition), temperature: temperature)
             }
             if showingLastMapPosition {
-                let text = "上次定位" as NSString
+                let text = CWL("上次定位") as NSString
                 let attributes: [NSAttributedString.Key: Any] = [
                     .font: UIFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: UIColor.white
                 ]
@@ -5515,15 +6291,15 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             let components = Calendar.current.dateComponents([.hour, .minute], from: arrivalDate)
             let arrival = String(format: "%02d:%02d", components.hour ?? 0, components.minute ?? 0)
             if stale {
-                firstLine = "等待定位 · 全程估算"
-                let prefix = estimated ? "约 " : ""
-                secondLine = "\(km) · \(prefix)\(minutes) 分钟 · \(prefix)\(arrival)"
+                firstLine = CWL("等待定位 · 全程估算")
+                let prefix = estimated ? CWL("约 ") : ""
+                secondLine = CWL("{1} · {2}{3} 分钟 · {4}{5}", [String(describing: (km)), String(describing: (prefix)), String(describing: (minutes)), String(describing: (prefix)), String(describing: (arrival))])
             } else {
-                firstLine = estimated ? "\(km) · 约 \(minutes) 分钟" : "\(km) · \(minutes) 分钟"
-                secondLine = estimated ? "约 \(arrival) 到达" : "\(arrival) 到达"
+                firstLine = estimated ? CWL("{1} · 约 {2} 分钟", [String(describing: (km)), String(describing: (minutes))]) : CWL("{1} · {2} 分钟", [String(describing: (km)), String(describing: (minutes))])
+                secondLine = estimated ? CWL("约 {1} 到达", [String(describing: (arrival))]) : CWL("{1} 到达", [String(describing: (arrival))])
             }
         } else if stale {
-            firstLine = "等待定位 · 全程估算"
+            firstLine = CWL("等待定位 · 全程估算")
             secondLine = km
         } else {
             firstLine = km
@@ -5731,7 +6507,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                 let valueFont = UIFont.monospacedDigitSystemFont(ofSize: layout.compact ? 15 : 19, weight: .bold)
                 let captionFont = UIFont.systemFont(ofSize: layout.compact ? 10 : 12, weight: .bold)
                 let values = [arrival, minutes, distance]
-                let captions = ["预计到达", "分钟", "公里"]
+                let captions = [CWL("预计到达"), CWL("分钟"), CWL("公里")]
                 let valueHeight = valueFont.lineHeight
                 let captionHeight = captionFont.lineHeight
                 let columnGap: CGFloat = layout.compact ? 8 : 10
@@ -5768,7 +6544,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                 }
             } else {
                 let pillFont = UIFont.monospacedDigitSystemFont(ofSize: layout.arrivalFontSize, weight: .semibold)
-                let text = model.pillText.isEmpty ? "用时未知" : model.pillText
+                let text = model.pillText.isEmpty ? CWL("用时未知") : model.pillText
                 let paragraph = NSMutableParagraphStyle()
                 paragraph.alignment = .center
                 paragraph.lineBreakMode = .byTruncatingTail
@@ -5830,7 +6606,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             .first { !$0.isEmpty }
         let area = candidateArea?.isEmpty == false ? candidateArea : fallbackArea
         return NiuRecentDestination(
-            name: name.isEmpty ? "已选终点" : name,
+            name: name.isEmpty ? CWL("已选终点") : name,
             area: area,
             latitude: placemark.coordinate.latitude,
             longitude: placemark.coordinate.longitude
@@ -5860,7 +6636,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         if latestLocation != nil {
             calculateRoute()
         } else {
-            publishStatus("已选择终点：\(item.name ?? "终点")。等待 GPS 定位后规划骑行路线。")
+            publishStatus(CWL("已选择终点：{1}。等待 GPS 定位后规划骑行路线。", [String(describing: (item.name ?? CWL("终点")))]))
         }
         requestImmediateMapRefresh()
     }
@@ -5888,11 +6664,11 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard isRunning, !previewSuspended, mode == .liveMap else {
             completion(.failure(NSError(domain: "NiuMap", code: 16,
-                userInfo: [NSLocalizedDescriptionKey: "本机预览已暂停"])))
+                userInfo: [NSLocalizedDescriptionKey: CWL("本机预览已暂停")])))
             return
         }
         guard !text.isEmpty else {
-            completion(.failure(NSError(domain: "NiuMap", code: 1, userInfo: [NSLocalizedDescriptionKey: "请输入终点名称或地址"])))
+            completion(.failure(NSError(domain: "NiuMap", code: 1, userInfo: [NSLocalizedDescriptionKey: CWL("请输入终点名称或地址")])))
             return
         }
         let requestID = cancelDestinationRequests()
@@ -5906,12 +6682,12 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                 let distance = self.latestLocation.map { $0.distance(from: location) }
                 var details: [String] = []
                 if let meters = distance, meters.isFinite {
-                    details.append(meters < 1000 ? String(format: "直线 %.0f 米", meters)
-                                                : String(format: "直线 %.1f 公里", meters / 1000))
+                    details.append(meters < 1000 ? String(format: CWL("直线 %.0f 米"), meters)
+                                                : String(format: CWL("直线 %.1f 公里"), meters / 1000))
                 }
                 if let area, !area.isEmpty { details.append(area) }
                 else { details.append(String(format: "%.5f, %.5f", point.latitude, point.longitude)) }
-                let title = item.name ?? "未命名地点"
+                let title = item.name ?? CWL("未命名地点")
                 return DestinationChoice(title: title, detail: details.joined(separator: " · ")) { [weak self] in
                     guard let self, self.destinationRequestGeneration == requestID,
                           self.routingConfigGeneration == configGeneration,
@@ -5922,11 +6698,11 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             }
             if choices.count == 1 { choices[0].select() }
             else {
-                self.publishStatus("找到 \(choices.count) 个地点，请选择目的地。")
+                self.publishStatus(CWL("找到 {1} 个地点，请选择目的地。", [String(describing: (choices.count))]))
                 choose(choices)
             }
         }
-        publishStatus("正在使用\(provider.title)搜索终点…")
+        publishStatus(CWL("正在使用{1}搜索终点…", [String(describing: (provider.title))]))
         switch provider {
         case .apple:
             let request = MKLocalSearch.Request()
@@ -5945,12 +6721,12 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                     self.activeSearch = nil
                     if let error {
                         completion(.failure(error))
-                        self.publishStatus("地点搜索失败（可能离线）：\(error.localizedDescription)")
+                        self.publishStatus(CWL("地点搜索失败（可能离线）：{1}", [String(describing: (error.localizedDescription))]))
                         return
                     }
                     guard let items = response?.mapItems, !items.isEmpty else {
-                        completion(.failure(NSError(domain: "NiuMap", code: 2, userInfo: [NSLocalizedDescriptionKey: "未找到匹配地点"])))
-                        self.publishStatus("未找到匹配地点，请换关键词重试。")
+                        completion(.failure(NSError(domain: "NiuMap", code: 2, userInfo: [NSLocalizedDescriptionKey: CWL("未找到匹配地点")])))
+                        self.publishStatus(CWL("未找到匹配地点，请换关键词重试。"))
                         return
                     }
                     offer(items.prefix(10).map { item in
@@ -5962,23 +6738,23 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         case .amap:
             guard amapConsent else {
                 let error = NSError(domain: "NiuMap", code: 11,
-                                    userInfo: [NSLocalizedDescriptionKey: "请先勾选同意将关键词、位置和目的地发送至高德。"])
+                                    userInfo: [NSLocalizedDescriptionKey: CWL("请先勾选同意将关键词、位置和目的地发送至高德。")])
                 completion(.failure(error))
-                publishStatus("高德搜索未启用：请勾选同意发送关键词、位置和目的地。")
+                publishStatus(CWL("高德搜索未启用：请勾选同意发送关键词、位置和目的地。"))
                 return
             }
             guard !amapKey.isEmpty else {
                 let error = NSError(domain: "NiuMap", code: 12,
-                                    userInfo: [NSLocalizedDescriptionKey: "请填写高德 Web 服务 Key。"])
+                                    userInfo: [NSLocalizedDescriptionKey: CWL("请填写高德 Web 服务 Key。")])
                 completion(.failure(error))
-                publishStatus("请先填写并保存高德 Web 服务 Key 到本机钥匙串。")
+                publishStatus(CWL("请先填写并保存高德 Web 服务 Key 到本机钥匙串。"))
                 return
             }
             guard let url = NiuAmapWeb.poiSearchURL(keywords: text, key: amapKey) else {
                 let error = NSError(domain: "NiuMap", code: 13,
-                                    userInfo: [NSLocalizedDescriptionKey: "高德搜索参数无效。"])
+                                    userInfo: [NSLocalizedDescriptionKey: CWL("高德搜索参数无效。")])
                 completion(.failure(error))
-                publishStatus("高德搜索参数无效，请检查关键词与 Key。")
+                publishStatus(CWL("高德搜索参数无效，请检查关键词与 Key。"))
                 return
             }
             let task = amapClient.fetch(url) { [weak self] result in
@@ -5989,9 +6765,9 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                 switch result {
                 case .failure:
                     let error = NSError(domain: "NiuMap", code: 14,
-                                        userInfo: [NSLocalizedDescriptionKey: "高德地点搜索失败，请检查网络、Key 或配额。"])
+                                        userInfo: [NSLocalizedDescriptionKey: CWL("高德地点搜索失败，请检查网络、Key 或配额。")])
                     completion(.failure(error))
-                    self.publishStatus("高德地点搜索失败，请检查网络、Key 或配额后重试。")
+                    self.publishStatus(CWL("高德地点搜索失败，请检查网络、Key 或配额后重试。"))
                 case .success(let data):
                     do {
                         let pois = try NiuAmapWeb.parsePois(data: data)
@@ -6003,9 +6779,9 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                         })
                     } catch {
                         let error = NSError(domain: "NiuMap", code: 15,
-                                            userInfo: [NSLocalizedDescriptionKey: "高德未找到匹配地点或响应无效。"])
+                                            userInfo: [NSLocalizedDescriptionKey: CWL("高德未找到匹配地点或响应无效。")])
                         completion(.failure(error))
-                        self.publishStatus("高德地点搜索未返回可用结果，请更换关键词后重试。")
+                        self.publishStatus(CWL("高德地点搜索未返回可用结果，请更换关键词后重试。"))
                     }
                 }
             }
@@ -6034,9 +6810,9 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         recordRouteGeometry(nil)
         invalidateMapSnapshotForExplicitRefresh()
         if latestLocation != nil && locationAuthorized {
-            publishStatus("已清除终点与路线，正在绘制当前位置地图…")
+            publishStatus(CWL("已清除终点与路线，正在绘制当前位置地图…"))
         } else {
-            publishStatus("已清除终点与路线。")
+            publishStatus(CWL("已清除终点与路线。"))
         }
         requestImmediateMapRefresh()
     }
@@ -6074,7 +6850,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         activeDirections = nil
         activeAmapDirectionsTask?.cancel()
         activeAmapDirectionsTask = nil
-        publishStatus("正在使用\(provider.title)计算路线…")
+        publishStatus(CWL("正在使用{1}计算路线…", [String(describing: (provider.title))]))
         switch provider {
         case .apple:
             let request = MKDirections.Request()
@@ -6097,19 +6873,19 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                     self.routeInFlight = false
                     self.activeDirections = nil
                     if let error {
-                        self.failInitialRoutePlanning("Apple 骑行路线计算失败（可能离线、缺少骑行道路或地区不支持）：\(error.localizedDescription)。可更换终点后重试。")
+                        self.failInitialRoutePlanning(CWL("Apple 骑行路线计算失败（可能离线、缺少骑行道路或地区不支持）：{1}。可更换终点后重试。", [String(describing: (error.localizedDescription))]))
                         return
                     }
                     guard let routes = response?.routes, !routes.isEmpty else {
-                        self.failInitialRoutePlanning("未找到可用的 Apple 骑行路线，请更换终点后重试。")
+                        self.failInitialRoutePlanning(CWL("未找到可用的 Apple 骑行路线，请更换终点后重试。"))
                         return
                     }
                     let options = self.makeAppleRouteOptions(from: routes)
                     guard !options.isEmpty else {
-                        self.failInitialRoutePlanning("未找到可用的 Apple 骑行路线，请更换终点后重试。")
+                        self.failInitialRoutePlanning(CWL("未找到可用的 Apple 骑行路线，请更换终点后重试。"))
                         return
                     }
-                    self.routeSummaryText = "Apple 地图路线 · \(options.count) 条备选"
+                    self.routeSummaryText = CWL("Apple 地图路线 · {1} 条备选", [String(describing: (options.count))])
                     self.lastRouteStatus = self.routeSummaryText
                     self.routeFailureMessage = nil
                     self.applyPlannedRouteOptions(options, recordRecent: true)
@@ -6117,11 +6893,11 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             }
         case .amap:
             guard amapConsent else {
-                failInitialRoutePlanning("高德路线未启用：请勾选同意发送起点、终点与搜索关键词。")
+                failInitialRoutePlanning(CWL("高德路线未启用：请勾选同意发送起点、终点与搜索关键词。"))
                 return
             }
             guard !amapKey.isEmpty else {
-                failInitialRoutePlanning("请先填写高德 Web 服务 Key 后再规划路线。")
+                failInitialRoutePlanning(CWL("请先填写高德 Web 服务 Key 后再规划路线。"))
                 return
             }
             let destinationPoint = NiuGeoPoint(latitude: destination.placemark.coordinate.latitude,
@@ -6130,7 +6906,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             guard let url = NiuAmapWeb.directionURL(mode: amapVehicleMode, key: amapKey,
                                                     originWgs84: originPoint, destinationWgs84: destinationPoint,
                                                     plate: authorizedMotorPlate, plateConsent: hasAuthorizedMotorPlate) else {
-                failInitialRoutePlanning("高德路线规划参数无效，请检查位置、终点与 Key。")
+                failInitialRoutePlanning(CWL("高德路线规划参数无效，请检查位置、终点与 Key。"))
                 return
             }
             let mode = amapVehicleMode
@@ -6142,20 +6918,20 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                 self.activeAmapDirectionsTask = nil
                 switch result {
                 case .failure:
-                    self.failInitialRoutePlanning("高德路线规划失败，请检查网络、Key、配额或服务状态后重试。")
+                    self.failInitialRoutePlanning(CWL("高德路线规划失败，请检查网络、Key、配额或服务状态后重试。"))
                 case .success(let data):
                     do {
                         let options = try NiuAmapWeb.parseRoutes(data: data, mode: mode, plateSubmitted: self.hasAuthorizedMotorPlate)
-                        self.routeSummaryText = "高德地图路线 · \(options.count) 条备选"
+                        self.routeSummaryText = CWL("高德地图路线 · {1} 条备选", [String(describing: (options.count))])
                         self.lastRouteStatus = self.routeSummaryText
                         self.routeFailureMessage = nil
                         self.applyPlannedRouteOptions(options, recordRecent: true)
                     } catch NiuAmapWebError.restrictedRoute {
-                        self.failInitialRoutePlanning("高德路线规划失败：找到的摩托车路线均受限行约束，无法导航。")
+                        self.failInitialRoutePlanning(CWL("高德路线规划失败：找到的摩托车路线均受限行约束，无法导航。"))
                     } catch NiuAmapWebError.noUsableRoute {
-                        self.failInitialRoutePlanning("高德路线规划失败：未找到可用的\(mode.title)路线，请更换终点或出行方式。")
+                        self.failInitialRoutePlanning(CWL("高德路线规划失败：未找到可用的{1}路线，请更换终点或出行方式。", [String(describing: (mode.title))]))
                     } catch {
-                        self.failInitialRoutePlanning("高德路线规划失败：响应无效，请检查 Key、配额或服务状态后重试。")
+                        self.failInitialRoutePlanning(CWL("高德路线规划失败：响应无效，请检查 Key、配额或服务状态后重试。"))
                     }
                 }
             }
@@ -6180,8 +6956,8 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         let token = rerouteGeneration
         rerouteInFlight = true
         stopVoiceGuidance(clearMarker: false)
-        replanStatusMessage = "已偏离路线，正在重新规划路线…"
-        publishStatus(replanStatusMessage ?? "已偏离路线，正在重新规划路线…")
+        replanStatusMessage = CWL("已偏离路线，正在重新规划路线…")
+        publishStatus(replanStatusMessage ?? CWL("已偏离路线，正在重新规划路线…"))
         switch provider {
         case .apple:
             let request = MKDirections.Request()
@@ -6207,13 +6983,13 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                     self.rerouteInFlight = false
                     self.activeRerouteDirections = nil
                     if let error {
-                        self.handleRerouteFailure("Apple 路线服务不可用：\(error.localizedDescription)")
+                        self.handleRerouteFailure(CWL("Apple 路线服务不可用：{1}", [String(describing: (error.localizedDescription))]))
                         return
                     }
                     let routes = response?.routes ?? []
                     let options = self.makeAppleRouteOptions(from: routes)
                     guard !options.isEmpty else {
-                        self.handleRerouteFailure("未找到可用路线")
+                        self.handleRerouteFailure(CWL("未找到可用路线"))
                         return
                     }
                     self.applyRerouteSuccess(options)
@@ -6224,7 +7000,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                   let url = NiuAmapWeb.directionURL(mode: amapVehicleMode, key: amapKey,
                                                     originWgs84: originPoint, destinationWgs84: destinationPoint,
                                                     plate: authorizedMotorPlate, plateConsent: hasAuthorizedMotorPlate) else {
-                handleRerouteFailure("高德设置未就绪，请检查 Key 与同意选项")
+                handleRerouteFailure(CWL("高德设置未就绪，请检查 Key 与同意选项"))
                 return
             }
             let mode = amapVehicleMode
@@ -6240,21 +7016,21 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                 self.activeRerouteAmapTask = nil
                 switch result {
                 case .failure:
-                    self.handleRerouteFailure("高德路线服务不可用")
+                    self.handleRerouteFailure(CWL("高德路线服务不可用"))
                 case .success(let data):
                     do {
                         let options = try NiuAmapWeb.parseRoutes(data: data, mode: mode, plateSubmitted: self.hasAuthorizedMotorPlate)
                         guard !options.isEmpty else {
-                            self.handleRerouteFailure("未找到可用路线")
+                            self.handleRerouteFailure(CWL("未找到可用路线"))
                             return
                         }
                         self.applyRerouteSuccess(options)
                     } catch NiuAmapWebError.restrictedRoute {
-                        self.handleRerouteFailure("摩托车路线均受限行约束")
+                        self.handleRerouteFailure(CWL("摩托车路线均受限行约束"))
                     } catch NiuAmapWebError.noUsableRoute {
-                        self.handleRerouteFailure("未找到可用\(mode.title)路线")
+                        self.handleRerouteFailure(CWL("未找到可用{1}路线", [String(describing: (mode.title))]))
                     } catch {
-                        self.handleRerouteFailure("响应无效")
+                        self.handleRerouteFailure(CWL("响应无效"))
                     }
                 }
             }
@@ -6265,7 +7041,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     private func applyRerouteSuccess(_ options: [NiuRouteOption]) {
         let unique = NiuRouteOption.distinct(options)
         guard let first = unique.first else {
-            handleRerouteFailure("未找到可用路线")
+            handleRerouteFailure(CWL("未找到可用路线"))
             return
         }
         cancelAutomaticReroute()
@@ -6279,7 +7055,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         seedPlannedNavigationEtaAnchor()
         routeFailureMessage = nil
         invalidateMapSnapshotForExplicitRefresh()
-        publishStatus("已重新规划路线，继续导航…")
+        publishStatus(CWL("已重新规划路线，继续导航…"))
         requestImmediateMapRefresh()
     }
 
@@ -6288,7 +7064,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         activeRerouteDirections = nil
         activeRerouteAmapTask = nil
         NiuOffRouteReplanPolicy.finishRequest(success: false, state: &offRouteReplanState)
-        let message = "偏航重算失败，保留原路线：\(reason)"
+        let message = CWL("偏航重算失败，保留原路线：{1}", [String(describing: (reason))])
         replanStatusMessage = message
         publishStatus(message)
     }
@@ -6324,13 +7100,13 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         lastDashValues = values
         let status: String
         if snapshot.signalLost {
-            status = "GPS 信号丢失（超过 8 秒未更新）"
+            status = CWL("GPS 信号丢失（超过 8 秒未更新）")
         } else if snapshot.hasFix {
-            status = "实时 GPS 数据"
+            status = CWL("实时 GPS 数据")
         } else if !locationAuthorized && locationManager.authorizationStatus != .notDetermined {
-            status = "定位权限被拒绝"
+            status = CWL("定位权限被拒绝")
         } else {
-            status = "等待真实 GPS 定位…"
+            status = CWL("等待真实 GPS 定位…")
         }
         statusText = status
         let weather: NiuWeatherDisplay? = dashboardWeatherSlot.report?.display
@@ -6449,7 +7225,7 @@ final class NiuIndependentPanelView: UIView {
             stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
             stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -14)
         ])
-        titleLabel.text = "小牛独立投屏来源"
+        titleLabel.text = CWL("小牛独立投屏来源")
         titleLabel.font = .preferredFont(forTextStyle: .headline)
         titleLabel.numberOfLines = 0
         titleLabel.adjustsFontForContentSizeCategory = true
@@ -6458,7 +7234,7 @@ final class NiuIndependentPanelView: UIView {
         for (index, mode) in NiuProjectionSourceMode.allCases.enumerated() {
             modeControl.setTitle(mode.shortTitle, forSegmentAt: index)
         }
-        modeControl.accessibilityLabel = "小牛画面来源"
+        modeControl.accessibilityLabel = CWL("小牛画面来源")
         modeControl.addAction(UIAction { [weak self] _ in
             guard let self else { return }
             let mode = self.modeForSelectedIndex()
@@ -6481,7 +7257,7 @@ final class NiuIndependentPanelView: UIView {
         statusLabel.adjustsFontForContentSizeCategory = true
         stack.addArrangedSubview(statusLabel)
         detailsButton.configuration = .tinted()
-        detailsButton.configuration?.title = "打开设置"
+        detailsButton.configuration?.title = CWL("打开设置")
         detailsButton.addAction(UIAction { [weak self] _ in self?.onOpenDetails?() }, for: .touchUpInside)
         stack.addArrangedSubview(detailsButton)
         refresh(mode: .carPlay)
@@ -6510,9 +7286,9 @@ final class NiuIndependentPanelView: UIView {
         if let status {
             statusLabel.text = status
         } else if !current.isIndependent {
-            statusLabel.text = "当前保持 CarPlay 默认来源；选择其他来源后才能使用独立投屏。"
+            statusLabel.text = CWL("当前保持 CarPlay 默认来源；选择其他来源后才能使用独立投屏。")
         } else if statusLabel.text?.isEmpty ?? true {
-            statusLabel.text = "独立来源不需要 CarPlay 身份、监听服务或凭据。"
+            statusLabel.text = CWL("独立来源不需要 CarPlay 身份、监听服务或凭据。")
         }
     }
 
@@ -6639,16 +7415,17 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
     // 骑行仪表手机端设置（仅在选中骑行仪表时显示；持久化并即时刷新预览/投屏）
     private let dashboardControls = UIView()
     private let dashboardStack = UIStackView()
-    private let dashModeControl = UISegmentedControl(items: ["自动", "日间", "夜间"])
+    private let dashModeControl = UISegmentedControl(items: [CWL("自动"), CWL("日间"), CWL("夜间")])
     private let dashModeStatusLabel = UILabel()
-    private let dashAddPhoto = UIButton(type: .system)
     private let dashPhotoRow = UIStackView()
-    private var dashPhotoButtons: [Int: UIButton] = [:]
+    private var dashPhotoButtons: [Int: UIView] = [:]
+    private var dashPhotoImportInFlight = false
+    private weak var activeDashCropController: NiuDashPhotoCropViewController?
     private let dashSceneButtons = (0..<3).map { _ in UIButton(type: .custom) }
     private let dashSceneImages = (0..<3).map { _ in UIImageView() }
     private let dashSceneCaptions = (0..<3).map { _ in UILabel() }
-    private let dashSocControl = UISegmentedControl(items: ["BMS", "云端"])
-    private let dashRangeControl = UISegmentedControl(items: ["实时", "云端"])
+    private let dashSocControl = UISegmentedControl(items: ["BMS", CWL("云端")])
+    private let dashRangeControl = UISegmentedControl(items: [CWL("实时"), CWL("云端")])
     private let dashBMSControls = UIStackView()
     private let dashMasterSwitch = UISwitch()
     private let dashFieldSwitches: [UISwitch] = (0..<6).map { _ in UISwitch() }
@@ -6679,7 +7456,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        title = "小牛独立投屏"
+        title = CWL("小牛独立投屏")
         view.backgroundColor = .systemGroupedBackground
         navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak self] _ in
             self?.flushAmapKeyPersistence(applyToProducer: true)
@@ -6710,7 +7487,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
             stack.trailingAnchor.constraint(equalTo: scroll.frameLayoutGuide.trailingAnchor, constant: -20),
             stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -24)
         ])
-        sourceHeadingLabel.text = "画面来源"
+        sourceHeadingLabel.text = CWL("画面来源")
         sourceHeadingLabel.font = .preferredFont(forTextStyle: .headline)
         sourceHeadingLabel.numberOfLines = 0
         stack.addArrangedSubview(sourceHeadingLabel)
@@ -6721,7 +7498,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         detailLabel.textColor = .secondaryLabel
         detailLabel.numberOfLines = 0
         stack.addArrangedSubview(detailLabel)
-        warningLabel.text = "独立来源只在你主动点击开始后运行，不启动 CarPlay、不需要 MFi 身份，也不会解除蓝牙车辆授权。"
+        warningLabel.text = CWL("独立来源只在你主动点击开始后运行，不启动 CarPlay、不需要 MFi 身份，也不会解除蓝牙车辆授权。")
         warningLabel.font = .preferredFont(forTextStyle: .footnote)
         warningLabel.textColor = .secondaryLabel
         warningLabel.numberOfLines = 0
@@ -6735,7 +7512,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         previewView.clipsToBounds = true
         stack.addArrangedSubview(previewView)
         let waiting = UILabel()
-        waiting.text = "正在获取定位和地图…"
+        waiting.text = CWL("正在获取定位和地图…")
         waiting.textColor = .lightGray
         waiting.isHidden = selectedMode != .liveMap
         waiting.font = .preferredFont(forTextStyle: .subheadline)
@@ -6750,7 +7527,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         ])
         mapWaitingLabel = waiting
         let zoomTitle = UILabel()
-        zoomTitle.text = "地图缩放"
+        zoomTitle.text = CWL("地图缩放")
         zoomTitle.font = .preferredFont(forTextStyle: .subheadline)
         zoomTitle.adjustsFontForContentSizeCategory = true
         zoomTitle.numberOfLines = 0
@@ -6764,7 +7541,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         stepper.layer.cornerCurve = .continuous
         mapZoomRow.addArrangedSubview(stepper)
         for (index, button) in zoomButtons.enumerated() {
-            button.accessibilityLabel = ["缩小地图", "恢复自动缩放", "放大地图"][index]
+            button.accessibilityLabel = [CWL("缩小地图"), CWL("恢复自动缩放"), CWL("放大地图")][index]
             button.widthAnchor.constraint(equalToConstant: index == 1 ? 68 : 46).isActive = true
             button.heightAnchor.constraint(equalToConstant: 44).isActive = true
             if index == 1 {
@@ -6815,7 +7592,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         configureVoiceCard()
         stack.addArrangedSubview(voiceCard)
         startButton.configuration = .borderedProminent()
-        startButton.configuration?.title = "开始独立投屏"
+        startButton.configuration?.title = CWL("开始独立投屏")
         startButton.addAction(UIAction { [weak self] _ in self?.toggleStart() }, for: .touchUpInside)
         stack.addArrangedSubview(startButton)
         configureRouteInfoButton()
@@ -6865,10 +7642,10 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         dot.heightAnchor.constraint(equalToConstant: 8).isActive = true
         liveMapStatusLabel.font = .preferredFont(forTextStyle: .subheadline)
         liveMapStatusLabel.textColor = .label
-        liveMapStatusLabel.text = "投屏中"
+        liveMapStatusLabel.text = CWL("投屏中")
         liveMapStatusLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
         stopProjectionButton.configuration = .plain()
-        stopProjectionButton.configuration?.title = "停止投屏"
+        stopProjectionButton.configuration?.title = CWL("停止投屏")
         stopProjectionButton.configuration?.baseForegroundColor = .systemRed
         stopProjectionButton.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 6, bottom: 4, trailing: 0)
         stopProjectionButton.addAction(UIAction { [weak self] _ in self?.toggleStart() }, for: .touchUpInside)
@@ -6877,7 +7654,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         liveMapRunningRow.addArrangedSubview(makeSpacer())
         liveMapRunningRow.addArrangedSubview(stopProjectionButton)
         liveMapStartButton.configuration = .borderedProminent()
-        liveMapStartButton.configuration?.title = "开始独立投屏"
+        liveMapStartButton.configuration?.title = CWL("开始独立投屏")
         liveMapStartButton.addAction(UIAction { [weak self] _ in self?.toggleStart() }, for: .touchUpInside)
         liveMapStatusContainer.addArrangedSubview(liveMapRunningRow)
         liveMapStatusContainer.addArrangedSubview(liveMapStartButton)
@@ -6910,14 +7687,14 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         ])
 
         let heading = UILabel()
-        heading.text = "骑行仪表设置"
+        heading.text = CWL("骑行仪表设置")
         heading.font = .preferredFont(forTextStyle: .subheadline)
         heading.textColor = .secondaryLabel
         heading.adjustsFontForContentSizeCategory = true
         dashboardStack.addArrangedSubview(heading)
 
         // 显示模式
-        let modeHeader = UIStackView(arrangedSubviews: [makeDashboardTitleLabel("显示模式"), makeSpacer(), dashModeStatusLabel])
+        let modeHeader = UIStackView(arrangedSubviews: [makeDashboardTitleLabel(CWL("显示模式")), makeSpacer(), dashModeStatusLabel])
         modeHeader.axis = .horizontal
         modeHeader.spacing = 8
         modeHeader.alignment = .firstBaseline
@@ -6936,12 +7713,12 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         dashboardStack.addArrangedSubview(dashModeControl)
 
         // 背景设置（原生三张场景缩略预览）
-        dashboardStack.addArrangedSubview(makeDashboardTitleLabel("背景设置"))
+        dashboardStack.addArrangedSubview(makeDashboardTitleLabel(CWL("背景设置")))
         let sceneRow = UIStackView(arrangedSubviews: dashSceneButtons)
         sceneRow.axis = .horizontal
         sceneRow.spacing = 8
         sceneRow.distribution = .fillEqually
-        let sceneTitles = ["雪山", "日落余晖", "纯黑"]
+        let sceneTitles = [CWL("雪山"), CWL("日落余晖"), CWL("纯黑")]
         for (index, button) in dashSceneButtons.enumerated() {
             let image = dashSceneImages[index]
             image.contentMode = .scaleAspectFill
@@ -6966,19 +7743,14 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
                 content.leadingAnchor.constraint(equalTo: button.leadingAnchor),
                 content.trailingAnchor.constraint(equalTo: button.trailingAnchor),
                 content.bottomAnchor.constraint(equalTo: button.bottomAnchor),
-                image.heightAnchor.constraint(equalTo: image.widthAnchor, multiplier: 0.45),
+                image.heightAnchor.constraint(equalTo: image.widthAnchor,
+                                              multiplier: niuDashBackgroundThumbnailHeightRatio),
                 button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
             ])
-            button.accessibilityLabel = "背景：\(sceneTitles[index])"
+            button.accessibilityLabel = CWL("背景：{1}", [String(describing: (sceneTitles[index]))])
             button.addAction(UIAction { [weak self] _ in self?.selectDashboardScene(index) }, for: .touchUpInside)
         }
         dashboardStack.addArrangedSubview(sceneRow)
-        var addStyle = UIButton.Configuration.bordered()
-        addStyle.cornerStyle = .medium
-        dashAddPhoto.configuration = addStyle
-        dashAddPhoto.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
-        dashAddPhoto.addAction(UIAction { [weak self] _ in self?.chooseDashPhoto() }, for: .touchUpInside)
-        dashboardStack.addArrangedSubview(dashAddPhoto)
         dashPhotoRow.axis = .horizontal
         dashPhotoRow.spacing = 8
         dashPhotoRow.distribution = .fillEqually
@@ -6989,7 +7761,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         let socGroup = UIStackView()
         socGroup.axis = .vertical
         socGroup.spacing = 6
-        socGroup.addArrangedSubview(makeDashboardTitleLabel("电量来源"))
+        socGroup.addArrangedSubview(makeDashboardTitleLabel(CWL("电量来源")))
         dashSocControl.addAction(UIAction { [weak self] _ in
             guard let self else { return }
             let cloud = self.dashSocControl.selectedSegmentIndex == 1
@@ -7004,7 +7776,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         let rangeGroup = UIStackView()
         rangeGroup.axis = .vertical
         rangeGroup.spacing = 6
-        rangeGroup.addArrangedSubview(makeDashboardTitleLabel("预计续航"))
+        rangeGroup.addArrangedSubview(makeDashboardTitleLabel(CWL("预计续航")))
         dashRangeControl.addAction(UIAction { [weak self] _ in
             guard let self else { return }
             let cloud = self.dashRangeControl.selectedSegmentIndex == 1
@@ -7029,7 +7801,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         dashCloudStatusLabel.numberOfLines = 0
         dashCloudStatusLabel.setContentCompressionResistancePriority(.required, for: .vertical)
         dashCloudRefreshButton.configuration = .plain()
-        dashCloudRefreshButton.configuration?.title = "刷新云端数据"
+        dashCloudRefreshButton.configuration?.title = CWL("刷新云端数据")
         dashCloudRefreshButton.configuration?.baseForegroundColor = .systemBlue
         dashCloudRefreshButton.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 2, leading: 4, bottom: 2, trailing: 0)
         dashCloudRefreshButton.contentHorizontalAlignment = .trailing
@@ -7046,11 +7818,11 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         dashboardStack.addArrangedSubview(dashCloudRow)
 
         // 电池与 BMS 总开关 + 六项独立开关
-        let batteryHeader = UIStackView(arrangedSubviews: [makeDashboardTitleLabel("电池与 BMS"), makeSpacer(), dashMasterSwitch])
+        let batteryHeader = UIStackView(arrangedSubviews: [makeDashboardTitleLabel(CWL("电池与 BMS")), makeSpacer(), dashMasterSwitch])
         batteryHeader.axis = .horizontal
         batteryHeader.spacing = 8
         batteryHeader.alignment = .center
-        dashMasterSwitch.accessibilityLabel = "显示电池与 BMS"
+        dashMasterSwitch.accessibilityLabel = CWL("显示电池与 BMS")
         dashMasterSwitch.addAction(UIAction { [weak self] _ in self?.dashboardMasterChanged() }, for: .valueChanged)
         dashBMSControls.axis = .vertical
         dashBMSControls.spacing = dashboardStack.spacing
@@ -7097,7 +7869,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
 
         // 可选 Open-Meteo 天气（默认开启，可关闭并记住；仅发送当前 WGS84 坐标）
         let weatherLabel = UILabel()
-        weatherLabel.text = "仪表天气"
+        weatherLabel.text = CWL("仪表天气")
         weatherLabel.font = .preferredFont(forTextStyle: .footnote)
         weatherLabel.textColor = .label
         weatherLabel.adjustsFontForContentSizeCategory = true
@@ -7106,7 +7878,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         weatherRow.axis = .horizontal
         weatherRow.spacing = 8
         weatherRow.alignment = .center
-        dashWeatherSwitch.accessibilityLabel = "在骑行仪表显示 Open-Meteo 天气"
+        dashWeatherSwitch.accessibilityLabel = CWL("在骑行仪表显示 Open-Meteo 天气")
         dashWeatherSwitch.addAction(UIAction { [weak self] _ in self?.dashboardWeatherChanged() }, for: .valueChanged)
         dashboardStack.addArrangedSubview(weatherRow)
 
@@ -7122,47 +7894,77 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
     private func reloadDashPhotos() {
         dashPhotoRow.arrangedSubviews.forEach { $0.removeFromSuperview() }
         dashPhotoButtons.removeAll()
-        for slot in NiuDashAppearance.customScenes {
+        let existingSlots = NiuDashAppearance.customScenes.filter { NiuDashPhotos.shared.photo($0) != nil }
+        for slot in existingSlots {
             guard let photo = NiuDashPhotos.shared.photo(slot) else { continue }
-            let button = UIButton(type: .custom)
-            button.clipsToBounds = true
-            button.layer.cornerRadius = 9
-            button.accessibilityLabel = "自定义背景 \(slot - 2)"
-            let preview = UIImageView(image: photo)
-            preview.contentMode = .scaleAspectFill
-            preview.translatesAutoresizingMaskIntoConstraints = false
-            preview.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-            preview.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
-            button.addSubview(preview)
-            NSLayoutConstraint.activate([
-                preview.leadingAnchor.constraint(equalTo: button.leadingAnchor),
-                preview.trailingAnchor.constraint(equalTo: button.trailingAnchor),
-                preview.topAnchor.constraint(equalTo: button.topAnchor),
-                preview.bottomAnchor.constraint(equalTo: button.bottomAnchor),
-                button.heightAnchor.constraint(equalTo: button.widthAnchor, multiplier: 0.45)
-            ])
-            button.addAction(UIAction { [weak self] _ in self?.selectDashboardScene(slot) }, for: .touchUpInside)
-            dashPhotoButtons[slot] = button
-            let remove = UIButton(type: .system)
-            remove.setTitle("移除", for: .normal)
-            remove.accessibilityLabel = "移除自定义背景 \(slot - 2)"
-            remove.tintColor = .systemRed
-            remove.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
-            remove.addAction(UIAction { [weak self] _ in self?.confirmRemoveDashPhoto(slot) }, for: .touchUpInside)
-            let column = UIStackView(arrangedSubviews: [button, remove])
-            column.axis = .vertical
-            dashPhotoRow.addArrangedSubview(column)
+            let view = makeDashPhotoThumbnail(slot: slot, photo: photo)
+            dashPhotoButtons[slot] = view
+            dashPhotoRow.addArrangedSubview(view)
+            let selected = dashOptions.scene == slot
+            view.layer.borderWidth = selected ? 2 : 1
+            view.layer.borderColor = (selected ? UIColor.systemBlue : UIColor.separator).cgColor
+            if let select = view.viewWithTag(1) as? UIButton {
+                select.accessibilityTraits = selected ? [.button, .selected] : [.button]
+            }
         }
-        let count = dashPhotoButtons.count
-        dashPhotoRow.isHidden = count == 0
-        if count > 0 {
-            for _ in count..<3 { dashPhotoRow.addArrangedSubview(UIView()) }
+        if existingSlots.count < 3 {
+            let upload = NiuDashUploadButton(frame: .zero)
+            upload.addAction(UIAction { [weak self] _ in self?.chooseDashPhoto() }, for: .touchUpInside)
+            upload.heightAnchor.constraint(equalTo: upload.widthAnchor,
+                                           multiplier: niuDashBackgroundThumbnailHeightRatio).isActive = true
+            dashPhotoRow.addArrangedSubview(upload)
         }
-        dashAddPhoto.isEnabled = count < 3
-        dashAddPhoto.configuration?.title = count == 3 ? "自定义背景已满（3/3）" : "＋ 添加自定义背景（\(count)/3）"
+        let placeholders = max(0, 3 - existingSlots.count - (existingSlots.count < 3 ? 1 : 0))
+        for _ in 0..<placeholders {
+            let placeholder = UIView()
+            placeholder.heightAnchor.constraint(equalTo: placeholder.widthAnchor,
+                                                multiplier: niuDashBackgroundThumbnailHeightRatio).isActive = true
+            dashPhotoRow.addArrangedSubview(placeholder)
+        }
+        dashPhotoRow.isHidden = false
+    }
+
+    private func makeDashPhotoThumbnail(slot: Int, photo: UIImage) -> UIView {
+        let container = NiuDashPhotoThumbnailView(frame: .zero)
+        container.clipsToBounds = true
+        container.layer.cornerRadius = 9
+        container.backgroundColor = .secondarySystemFill
+        container.accessibilityLabel = CWL("自定义背景 {1}", [String(describing: (slot - 2))])
+        let preview = UIImageView(image: photo)
+        preview.contentMode = .scaleAspectFill
+        preview.clipsToBounds = true
+        preview.translatesAutoresizingMaskIntoConstraints = false
+        let select = UIButton(type: .custom)
+        select.tag = 1
+        select.translatesAutoresizingMaskIntoConstraints = false
+        select.accessibilityLabel = CWL("自定义背景 {1}", [String(describing: (slot - 2))])
+        select.addAction(UIAction { [weak self] _ in self?.selectDashboardScene(slot) }, for: .touchUpInside)
+        container.addSubview(preview)
+        container.addSubview(select)
+        let edit = NiuDashPhotoIconButton(symbolName: "pencil")
+        edit.accessibilityLabel = CWL("编辑自定义背景 {1}", [String(describing: (slot - 2))])
+        edit.addAction(UIAction { [weak self] _ in self?.editDashPhoto(slot) }, for: .touchUpInside)
+        let remove = NiuDashPhotoIconButton(symbolName: "trash")
+        remove.accessibilityLabel = CWL("删除自定义背景 {1}", [String(describing: (slot - 2))])
+        remove.addAction(UIAction { [weak self] _ in self?.confirmRemoveDashPhoto(slot) }, for: .touchUpInside)
+        container.configure(edit: edit, remove: remove)
+        NSLayoutConstraint.activate([
+            preview.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            preview.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            preview.topAnchor.constraint(equalTo: container.topAnchor),
+            preview.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            select.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            select.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            select.topAnchor.constraint(equalTo: container.topAnchor),
+            select.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            container.heightAnchor.constraint(equalTo: container.widthAnchor,
+                                              multiplier: niuDashBackgroundThumbnailHeightRatio)
+        ])
+        return container
     }
 
     private func chooseDashPhoto() {
+        guard !dashPhotoImportInFlight, presentedViewController == nil else { return }
         var configuration = PHPickerConfiguration()
         configuration.filter = .images
         configuration.selectionLimit = 1
@@ -7176,34 +7978,111 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
             picker.dismiss(animated: true)
             return
         }
+        guard !dashPhotoImportInFlight else {
+            picker.dismiss(animated: true)
+            return
+        }
         let identifier = provider.registeredTypeIdentifiers.first { UTType($0)?.conforms(to: .image) == true }
             ?? UTType.image.identifier
-        dashAddPhoto.isEnabled = false
+        dashPhotoImportInFlight = true
         dashPhotoRow.isUserInteractionEnabled = false
-        dashAddPhoto.configuration?.title = "正在导入…"
         picker.dismiss(animated: true) { [weak self] in
             provider.loadFileRepresentation(forTypeIdentifier: identifier) { [weak self] url, _ in
                 let data = url.flatMap(NiuDashPhotos.jpeg)
                 DispatchQueue.main.async {
                     guard let self else { return }
+                    self.dashPhotoImportInFlight = false
                     self.dashPhotoRow.isUserInteractionEnabled = true
-                    guard let data, let slot = try? NiuDashPhotos.shared.add(data) else {
-                        self.reloadDashPhotos()
-                        self.refreshDashboardControls()
+                    guard let data, let image = UIImage(data: data) else {
                         self.showDashPhotoError()
                         return
                     }
-                    self.reloadDashPhotos()
-                    self.selectDashboardScene(slot)
+                    self.presentDashPhotoEditor(image: image, slot: nil, initialState: NiuDashCropState(),
+                                                originalData: data)
                 }
             }
         }
     }
 
+    private func editDashPhoto(_ slot: Int) {
+        guard !dashPhotoImportInFlight, presentedViewController == nil else { return }
+        guard let image = NiuDashPhotos.shared.original(slot) else {
+            showDashPhotoError()
+            return
+        }
+        presentDashPhotoEditor(image: image, slot: slot, initialState: NiuDashPhotos.shared.cropState(slot),
+                               originalData: nil)
+    }
+
+    private func currentDashboardTargetAspect() -> CGFloat {
+        let size = resolvedTargetSize(for: .rideDashboard)
+        return niuDashPhotoTargetAspect(width: size.width, height: size.height)
+    }
+
+    private func presentDashPhotoEditor(image: UIImage, slot: Int?, initialState: NiuDashCropState,
+                                        originalData: Data?) {
+        guard presentedViewController == nil else { return }
+        let targetAspect = currentDashboardTargetAspect()
+        let controller = NiuDashPhotoCropViewController(image: image, slot: slot,
+                                                       initialState: initialState,
+                                                       originalData: originalData,
+                                                       targetAspect: targetAspect)
+        activeDashCropController = controller
+        controller.onApply = { [weak self] source, state, suppliedOriginalData, completion in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let result: Result<Int, Error>
+                do {
+                    let savedSlot = try NiuDashPhotos.shared.save(slot: slot, source: source,
+                                                                  originalData: suppliedOriginalData,
+                                                                  state: state, aspect: targetAspect)
+                    result = .success(savedSlot)
+                } catch {
+                    result = .failure(error)
+                }
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    switch result {
+                    case .success(let savedSlot):
+                        let editor = self.activeDashCropController
+                        editor?.navigationController?.isModalInPresentation = false
+                        let dismissTarget: UIViewController?
+                        if let navigation = editor?.navigationController {
+                            dismissTarget = navigation
+                        } else {
+                            dismissTarget = editor
+                        }
+                        let complete: () -> Void = { [weak self] in
+                            guard let self else { return }
+                            self.activeDashCropController = nil
+                            self.reloadDashPhotos()
+                            if slot == nil {
+                                self.selectDashboardScene(savedSlot)
+                            } else if self.dashOptions.scene == savedSlot {
+                                self.selectDashboardScene(savedSlot)
+                            } else {
+                                self.refreshDashboardControls()
+                            }
+                        }
+                        if let dismissTarget {
+                            dismissTarget.dismiss(animated: true, completion: complete)
+                        } else {
+                            complete()
+                        }
+                    case .failure(let error):
+                        completion(error)
+                    }
+                }
+            }
+        }
+        let navigation = UINavigationController(rootViewController: controller)
+        navigation.modalPresentationStyle = .pageSheet
+        present(navigation, animated: true)
+    }
+
     private func confirmRemoveDashPhoto(_ slot: Int) {
-        let alert = UIAlertController(title: "移除这张自定义背景？", message: "不会删除相册中的原图。", preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-        alert.addAction(UIAlertAction(title: "移除", style: .destructive) { [weak self] _ in
+        let alert = UIAlertController(title: CWL("删除这张自定义背景？"), message: CWL("不会删除相册中的原图。"), preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
+        alert.addAction(UIAlertAction(title: CWL("删除"), style: .destructive) { [weak self] _ in
             guard let self else { return }
             do {
                 try NiuDashPhotos.shared.remove(slot)
@@ -7221,8 +8100,8 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
     }
 
     private func showDashPhotoError() {
-        let alert = UIAlertController(title: "无法更新自定义背景", message: "请重试或选择其他图片。", preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "好", style: .default))
+        let alert = UIAlertController(title: CWL("无法更新自定义背景"), message: CWL("请重试或选择其他图片。"), preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: CWL("好"), style: .default))
         present(alert, animated: true)
     }
 
@@ -7299,7 +8178,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
 
     private func dashboardNoteText() -> String {
         let mask = dashOptions.mask & NiuDashOptions.allVisibleMask
-        if mask == 0 { return "电池信息已隐藏，重新开启可恢复之前的选择。" }
+        if mask == 0 { return CWL("电池信息已隐藏，重新开启可恢复之前的选择。") }
         var parts: [String] = []
         let localRangeVisible = (mask & 2) != 0 && !dashOptions.cloudRange
         let energyVisible = (mask & 4) != 0
@@ -7324,13 +8203,13 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         if dashModeControl.selectedSegmentIndex != dashOptions.mode {
             dashModeControl.selectedSegmentIndex = dashOptions.mode
         }
-        let display = night ? "夜间" : "日间"
-        let modeText = dashOptions.mode == 0 ? "跟随系统 · 当前\(display)" : "固定\(display)模式"
+        let display = night ? CWL("夜间") : CWL("日间")
+        let modeText = dashOptions.mode == 0 ? CWL("跟随系统 · 当前{1}", [String(describing: (display))]) : CWL("固定{1}模式", [String(describing: (display))])
         if dashModeStatusLabel.text != modeText { dashModeStatusLabel.text = modeText }
 
         let sceneAppearanceChanged = lastDashSceneNight != night
         lastDashSceneNight = night
-        let titles = ["雪山", "日落余晖", "纯黑"]
+        let titles = [CWL("雪山"), CWL("日落余晖"), CWL("纯黑")]
         for (index, button) in dashSceneButtons.enumerated() {
             let thumbnail = dashSceneImages[index]
             if sceneAppearanceChanged || thumbnail.image == nil {
@@ -7341,7 +8220,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
             thumbnail.layer.borderWidth = selected ? 2 : 1
             thumbnail.layer.borderColor = (selected ? UIColor.systemBlue : UIColor.separator).cgColor
             dashSceneCaptions[index].textColor = selected ? .systemBlue : .secondaryLabel
-            button.accessibilityLabel = "背景：\(titles[index])\(selected ? "，已选择" : "")"
+            button.accessibilityLabel = CWL("背景：{1}{2}", [String(describing: (titles[index])), String(describing: (selected ? CWL("，已选择") : ""))])
             button.accessibilityTraits = selected ? [.button, .selected] : [.button]
         }
 
@@ -7349,7 +8228,9 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
             let selected = dashOptions.scene == slot
             button.layer.borderWidth = selected ? 2 : 1
             button.layer.borderColor = (selected ? UIColor.systemBlue : UIColor.separator).cgColor
-            button.accessibilityTraits = selected ? [.button, .selected] : [.button]
+            if let select = button.viewWithTag(1) as? UIButton {
+                select.accessibilityTraits = selected ? [.button, .selected] : [.button]
+            }
         }
         let socIndex = dashOptions.cloudSoc ? 1 : 0
         if dashSocControl.selectedSegmentIndex != socIndex { dashSocControl.selectedSegmentIndex = socIndex }
@@ -7386,7 +8267,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
             } else if NiuKqiCloudMemorySession.current() == nil {
                 cloudStatus = NiuDashCloudLoginNote
             } else {
-                cloudStatus = "正在获取云端数据…"
+                cloudStatus = CWL("正在获取云端数据…")
             }
             if dashCloudStatusLabel.text != cloudStatus { dashCloudStatusLabel.text = cloudStatus }
         }
@@ -7418,7 +8299,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         destinationMyLocationRow.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 10, leading: 12, bottom: 10, trailing: 12)
         destinationMyLocationRow.addArrangedSubview(makeIconView("location.fill", color: .systemBlue))
         let myLocationLabel = UILabel()
-        myLocationLabel.text = "我的位置"
+        myLocationLabel.text = CWL("我的位置")
         myLocationLabel.font = .preferredFont(forTextStyle: .body)
         myLocationLabel.textColor = .label
         destinationMyLocationRow.addArrangedSubview(myLocationLabel)
@@ -7430,7 +8311,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         destinationInputRow.isLayoutMarginsRelativeArrangement = true
         destinationInputRow.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 8)
         destinationInputRow.addArrangedSubview(makeIconView("mappin.circle.fill", color: .systemRed))
-        searchField.placeholder = "输入目的地"
+        searchField.placeholder = CWL("输入目的地")
         searchField.borderStyle = .none
         searchField.backgroundColor = .clear
         searchField.font = .preferredFont(forTextStyle: .body)
@@ -7457,7 +8338,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         searchConfig.baseForegroundColor = .systemBlue
         searchConfig.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 10, bottom: 10, trailing: 2)
         searchButton.configuration = searchConfig
-        searchButton.accessibilityLabel = "搜索终点"
+        searchButton.accessibilityLabel = CWL("搜索终点")
         searchButton.setContentHuggingPriority(.required, for: .horizontal)
         searchButton.addAction(UIAction { [weak self] _ in self?.searchDestination() }, for: .touchUpInside)
         destinationInputRow.addArrangedSubview(searchButton)
@@ -7474,7 +8355,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         destinationNameLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
         destinationReadyRow.addArrangedSubview(destinationNameLabel)
         changeDestinationButton.configuration = .plain()
-        changeDestinationButton.configuration?.title = "更换"
+        changeDestinationButton.configuration?.title = CWL("更换")
         changeDestinationButton.configuration?.baseForegroundColor = .systemBlue
         changeDestinationButton.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 8, bottom: 6, trailing: 0)
         changeDestinationButton.setContentHuggingPriority(.required, for: .horizontal)
@@ -7504,11 +8385,11 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         header.spacing = 8
         header.alignment = .center
         let title = UILabel()
-        title.text = "最近目的地"
+        title.text = CWL("最近目的地")
         title.font = .preferredFont(forTextStyle: .subheadline)
         title.textColor = .secondaryLabel
         viewAllRecentsButton.configuration = .plain()
-        viewAllRecentsButton.configuration?.title = "查看全部"
+        viewAllRecentsButton.configuration?.title = CWL("查看全部")
         viewAllRecentsButton.configuration?.baseForegroundColor = .systemBlue
         viewAllRecentsButton.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 2, leading: 4, bottom: 2, trailing: 0)
         viewAllRecentsButton.addAction(UIAction { [weak self] _ in self?.openAllRecents() }, for: .touchUpInside)
@@ -7535,15 +8416,15 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         routeActionsRow.spacing = 8
         routeActionsRow.distribution = .fillEqually
         navigationButton.configuration = .borderedProminent()
-        navigationButton.configuration?.title = "开始导航"
+        navigationButton.configuration?.title = CWL("开始导航")
         navigationButton.configuration?.image = UIImage(systemName: "location.north.fill")
         navigationButton.configuration?.imagePadding = 6
         navigationButton.configuration?.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)
-        navigationButton.accessibilityLabel = "开始导航"
+        navigationButton.accessibilityLabel = CWL("开始导航")
         navigationButton.isHidden = true
         navigationButton.addAction(UIAction { [weak self] _ in self?.toggleNavigationFollowing() }, for: .touchUpInside)
         clearRouteButton.configuration = .bordered()
-        clearRouteButton.configuration?.title = "清除路线"
+        clearRouteButton.configuration?.title = CWL("清除路线")
         clearRouteButton.addAction(UIAction { [weak self] _ in
             guard let self else { return }
             self.flushAmapKeyPersistence(applyToProducer: true)
@@ -7580,7 +8461,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         ])
         row.addArrangedSubview(makeIconView("speaker.wave.2.fill", color: .secondaryLabel))
         let label = UILabel()
-        label.text = "语音播报"
+        label.text = CWL("语音播报")
         label.font = .preferredFont(forTextStyle: .body)
         label.textColor = .label
         row.addArrangedSubview(label)
@@ -7630,7 +8511,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
             routingSettingsStack.bottomAnchor.constraint(equalTo: routingSettingsCard.bottomAnchor)
         ])
         let title = UILabel()
-        title.text = "路线服务"
+        title.text = CWL("路线服务")
         title.font = .preferredFont(forTextStyle: .subheadline)
         title.textColor = .secondaryLabel
         routingSettingsStack.addArrangedSubview(title)
@@ -7638,18 +8519,18 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         providerControl.addAction(UIAction { [weak self] _ in self?.syncRoutingSettingsFromUI() }, for: .valueChanged)
         routingSettingsStack.addArrangedSubview(providerControl)
         let mapModeLabel = UILabel()
-        mapModeLabel.text = "地图显示模式"
+        mapModeLabel.text = CWL("地图显示模式")
         mapModeLabel.font = .preferredFont(forTextStyle: .footnote)
         mapModeLabel.textColor = .secondaryLabel
         mapModeLabel.adjustsFontForContentSizeCategory = true
         routingSettingsStack.addArrangedSubview(mapModeLabel)
         mapModeControl.selectedSegmentIndex = NiuMapAppearanceMode.allCases.firstIndex(of: coordinator.producer.currentMapAppearanceMode) ?? 0
-        mapModeControl.accessibilityLabel = "独立地图显示模式"
+        mapModeControl.accessibilityLabel = CWL("独立地图显示模式")
         mapModeControl.addAction(UIAction { [weak self] _ in self?.mapAppearanceChanged() }, for: .valueChanged)
         routingSettingsStack.addArrangedSubview(mapModeControl)
 
         let speedTitle = UILabel()
-        speedTitle.text = "显示速度"
+        speedTitle.text = CWL("显示速度")
         speedTitle.font = .preferredFont(forTextStyle: .footnote)
         speedTitle.adjustsFontForContentSizeCategory = true
         mapSpeedSwitch.accessibilityLabel = speedTitle.text
@@ -7665,13 +8546,13 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
 
         if isBLEOutput {
             let title = UILabel()
-            title.text = "对齐仪表白点并隐藏车辆箭头"
+            title.text = CWL("对齐仪表白点并隐藏车辆箭头")
             title.font = .preferredFont(forTextStyle: .footnote)
             title.adjustsFontForContentSizeCategory = true
             title.numberOfLines = 0
             let toggle = UISwitch()
             toggle.accessibilityLabel = title.text
-            toggle.accessibilityHint = "仅在蓝牙地图导航投屏时生效"
+            toggle.accessibilityHint = CWL("仅在蓝牙地图导航投屏时生效")
             toggle.isOn = coordinator.producer.useBLEWhiteDot
             toggle.addAction(UIAction { [weak self, weak toggle] _ in
                 guard let toggle else { return }
@@ -7688,7 +8569,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         mapInfoBoxTransparencyRow.spacing = 8
         mapInfoBoxTransparencyRow.alignment = .center
         let transparencyTitleLabel = UILabel()
-        transparencyTitleLabel.text = "信息框透明度"
+        transparencyTitleLabel.text = CWL("信息框透明度")
         transparencyTitleLabel.font = .preferredFont(forTextStyle: .footnote)
         transparencyTitleLabel.textColor = .label
         transparencyTitleLabel.adjustsFontForContentSizeCategory = true
@@ -7700,7 +8581,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         mapInfoBoxTransparencySlider.maximumValue = 100
         mapInfoBoxTransparencySlider.value = Float(initialTransparency)
         mapInfoBoxTransparencySlider.isContinuous = true
-        mapInfoBoxTransparencySlider.accessibilityLabel = "信息框透明度百分比"
+        mapInfoBoxTransparencySlider.accessibilityLabel = CWL("信息框透明度百分比")
         mapInfoBoxTransparencySlider.accessibilityValue = initialTransparencyText
         mapInfoBoxTransparencySlider.setContentHuggingPriority(.defaultLow, for: .horizontal)
         mapInfoBoxTransparencySlider.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -7710,7 +8591,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         mapInfoBoxTransparencyValueLabel.textColor = .label
         mapInfoBoxTransparencyValueLabel.textAlignment = .right
         mapInfoBoxTransparencyValueLabel.text = initialTransparencyText
-        mapInfoBoxTransparencyValueLabel.accessibilityLabel = "当前信息框透明度"
+        mapInfoBoxTransparencyValueLabel.accessibilityLabel = CWL("当前信息框透明度")
         mapInfoBoxTransparencyValueLabel.setContentHuggingPriority(.required, for: .horizontal)
         mapInfoBoxTransparencyValueLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         mapInfoBoxTransparencyValueLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 38).isActive = true
@@ -7724,7 +8605,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         mapWeatherRow.spacing = 8
         mapWeatherRow.alignment = .center
         let mapWeatherLabel = UILabel()
-        mapWeatherLabel.text = "地图天气"
+        mapWeatherLabel.text = CWL("地图天气")
         mapWeatherLabel.font = .preferredFont(forTextStyle: .footnote)
         mapWeatherLabel.textColor = .label
         mapWeatherLabel.numberOfLines = 0
@@ -7734,7 +8615,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         mapWeatherLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         mapWeatherLabel.setContentCompressionResistancePriority(.required, for: .vertical)
         mapWeatherSwitch.isOn = coordinator.producer.isMapWeatherEnabled
-        mapWeatherSwitch.accessibilityLabel = "在独立地图显示 Open-Meteo 天气"
+        mapWeatherSwitch.accessibilityLabel = CWL("在独立地图显示 Open-Meteo 天气")
         mapWeatherSwitch.addAction(UIAction { [weak self] _ in self?.mapWeatherChanged() }, for: .valueChanged)
         mapWeatherSwitch.setContentHuggingPriority(.required, for: .horizontal)
         mapWeatherSwitch.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -7743,7 +8624,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         mapWeatherRow.addArrangedSubview(mapWeatherSwitch)
         routingSettingsStack.addArrangedSubview(mapWeatherRow)
         let offsetTitle = UILabel()
-        offsetTitle.text = "天气左移"
+        offsetTitle.text = CWL("天气左移")
         weatherOffsetRow.spacing = 12
         weatherOffsetRow.alignment = .center
         weatherOffsetSlider.accessibilityLabel = offsetTitle.text
@@ -7763,7 +8644,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         weatherOffsetRow.addArrangedSubview(weatherOffsetValue)
         routingSettingsStack.addArrangedSubview(weatherOffsetRow)
         let verticalTitle = UILabel()
-        verticalTitle.text = "上下偏移"
+        verticalTitle.text = CWL("上下偏移")
         weatherVerticalRow.spacing = 12
         weatherVerticalRow.alignment = .center
         weatherVerticalSlider.accessibilityLabel = verticalTitle.text
@@ -7796,7 +8677,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         mapCachePreloadRow.spacing = 8
         mapCachePreloadRow.alignment = .center
         let mapCachePreloadTitleLabel = UILabel()
-        mapCachePreloadTitleLabel.text = "底图缓存与预加载"
+        mapCachePreloadTitleLabel.text = CWL("底图缓存与预加载")
         mapCachePreloadTitleLabel.font = .preferredFont(forTextStyle: .footnote)
         mapCachePreloadTitleLabel.textColor = .label
         mapCachePreloadTitleLabel.numberOfLines = 0
@@ -7804,8 +8685,8 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         mapCachePreloadTitleLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
         mapCachePreloadTitleLabel.setContentCompressionResistancePriority(.required, for: .vertical)
         mapCachePreloadSwitch.isOn = coordinator.producer.isBasemapCachePreloadEnabled
-        mapCachePreloadSwitch.accessibilityLabel = "底图缓存与预加载"
-        mapCachePreloadSwitch.accessibilityHint = "开启时仅在当前行程内临时复用和预加载已加载的底图范围；超出覆盖范围时保留路线示意，不提供离线地图。"
+        mapCachePreloadSwitch.accessibilityLabel = CWL("底图缓存与预加载")
+        mapCachePreloadSwitch.accessibilityHint = CWL("开启时仅在当前行程内临时复用和预加载已加载的底图范围；超出覆盖范围时保留路线示意，不提供离线地图。")
         mapCachePreloadSwitch.addAction(UIAction { [weak self] _ in self?.mapCachePreloadChanged() },
                                         for: .valueChanged)
         mapCachePreloadSwitch.setContentHuggingPriority(.required, for: .horizontal)
@@ -7814,7 +8695,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         mapCachePreloadRow.addArrangedSubview(mapCachePreloadTitleLabel)
         mapCachePreloadRow.addArrangedSubview(mapCachePreloadSwitch)
         routingSettingsStack.addArrangedSubview(mapCachePreloadRow)
-        mapCachePreloadNote.text = "仅在当前行程内临时复用已加载的底图并提前预取；超出覆盖范围时保留路线示意，不保存离线地图。"
+        mapCachePreloadNote.text = CWL("仅在当前行程内临时复用已加载的底图并提前预取；超出覆盖范围时保留路线示意，不保存离线地图。")
         mapCachePreloadNote.font = .preferredFont(forTextStyle: .caption1)
         mapCachePreloadNote.textColor = .secondaryLabel
         mapCachePreloadNote.numberOfLines = 0
@@ -7823,7 +8704,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
 
         amapSettingsStack.axis = .vertical
         amapSettingsStack.spacing = 8
-        amapKeyField.placeholder = "高德 Web 服务 Key（保存在本机钥匙串，清空即删除）"
+        amapKeyField.placeholder = CWL("高德 Web 服务 Key（保存在本机钥匙串，清空即删除）")
         amapKeyField.borderStyle = .roundedRect
         amapKeyField.isSecureTextEntry = true
         amapKeyField.autocapitalizationType = .none
@@ -7846,7 +8727,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
             self?.syncRoutingSettingsFromUI()
         }, for: .editingDidEndOnExit)
         amapSettingsStack.addArrangedSubview(amapKeyField)
-        amapVehicleLabel.text = "高德出行方式"
+        amapVehicleLabel.text = CWL("高德出行方式")
         amapVehicleLabel.font = .preferredFont(forTextStyle: .footnote)
         amapVehicleLabel.textColor = .secondaryLabel
         amapSettingsStack.addArrangedSubview(amapVehicleLabel)
@@ -7856,13 +8737,13 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         motorPlateStack.axis = .vertical
         motorPlateStack.spacing = 4
         let plateLabel = UILabel()
-        plateLabel.text = "号牌"
+        plateLabel.text = CWL("号牌")
         plateLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         let plateRow = UIStackView(arrangedSubviews: [plateLabel, motorPlateField])
         plateRow.spacing = 12
         plateRow.alignment = .center
-        motorPlateField.placeholder = "可选，本机加密保存"
-        motorPlateField.accessibilityLabel = "摩托车号牌"
+        motorPlateField.placeholder = CWL("可选，本机加密保存")
+        motorPlateField.accessibilityLabel = CWL("摩托车号牌")
         motorPlateField.textAlignment = .right
         motorPlateField.clearButtonMode = .always
         motorPlateField.autocapitalizationType = .allCharacters
@@ -7880,7 +8761,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         motorPlateStorageStatus.isHidden = true
         motorPlateStack.addArrangedSubview(motorPlateStorageStatus)
         let plateConsentLabel = UILabel()
-        plateConsentLabel.text = "同意在摩托车算路和偏航重算时向高德发送号牌，用于限行判断。"
+        plateConsentLabel.text = CWL("同意在摩托车算路和偏航重算时向高德发送号牌，用于限行判断。")
         plateConsentLabel.numberOfLines = 0
         plateConsentLabel.font = .preferredFont(forTextStyle: .footnote)
         plateConsentLabel.textColor = .secondaryLabel
@@ -7902,7 +8783,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         amapConsentRow.spacing = 8
         amapConsentRow.alignment = .center
         let consentLabel = UILabel()
-        consentLabel.text = "同意将搜索词、当前位置（含底图中心）和目的地发送至高德，用于搜索、路线规划、偏航重算与底图加载"
+        consentLabel.text = CWL("同意将搜索词、当前位置（含底图中心）和目的地发送至高德，用于搜索、路线规划、偏航重算与底图加载")
         consentLabel.font = .preferredFont(forTextStyle: .footnote)
         consentLabel.textColor = .label
         consentLabel.numberOfLines = 0
@@ -7923,14 +8804,14 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         amapConsentRow.addArrangedSubview(amapConsentSwitch)
         amapSettingsStack.addArrangedSubview(amapConsentRow)
         amapHowToButton.configuration = .plain()
-        amapHowToButton.configuration?.title = "如何获取高德 Web 服务 Key"
+        amapHowToButton.configuration?.title = CWL("如何获取高德 Web 服务 Key")
         amapHowToButton.configuration?.baseForegroundColor = .systemBlue
         amapHowToButton.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 2, leading: 0, bottom: 2, trailing: 0)
         amapHowToButton.contentHorizontalAlignment = .leading
         amapHowToButton.addAction(UIAction { [weak self] _ in self?.showAmapHelp() }, for: .touchUpInside)
         amapSettingsStack.addArrangedSubview(amapHowToButton)
         let note = UILabel()
-        note.text = "高德模式使用高德 Web 服务提供静态底图、搜索与路线；Apple 模式使用 MapKit 底图与路线。Key 仅保存在本机钥匙串（仅本设备、不同步、不写日志），清空输入框即可删除；底图不可用时显示路线示意。号牌在本机加密保存，可点输入框的清除按钮删除。开启高德在线服务授权后可单独授权发送号牌，请自行核对限行规定。"
+        note.text = CWL("高德模式使用高德 Web 服务提供静态底图、搜索与路线；Apple 模式使用 MapKit 底图与路线。Key 仅保存在本机钥匙串（仅本设备、不同步、不写日志），清空输入框即可删除；底图不可用时显示路线示意。号牌在本机加密保存，可点输入框的清除按钮删除。开启高德在线服务授权后可单独授权发送号牌，请自行核对限行规定。")
         note.font = .preferredFont(forTextStyle: .caption1)
         note.textColor = .secondaryLabel
         note.numberOfLines = 0
@@ -7969,7 +8850,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         }
         let saved = NiuAmapKeyStore.save(raw)
         if !saved, showFailure {
-            statusLabel.text = "无法保存高德 Web 服务 Key 到本机钥匙串，请稍后重试。"
+            statusLabel.text = CWL("无法保存高德 Web 服务 Key 到本机钥匙串，请稍后重试。")
         }
     }
 
@@ -8029,12 +8910,12 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
             content.bottomAnchor.constraint(equalTo: replanCard.bottomAnchor)
         ])
         let title = UILabel()
-        title.text = "偏航自动重算"
+        title.text = CWL("偏航自动重算")
         title.font = .preferredFont(forTextStyle: .subheadline)
         title.textColor = .label
         content.addArrangedSubview(title)
         let note = UILabel()
-        note.text = "导航中连续 5 秒偏离所选路线且定位精度 ≤25m 后自动重算；30 秒冷却，失败保留原路线。"
+        note.text = CWL("导航中连续 5 秒偏离所选路线且定位精度 ≤25m 后自动重算；30 秒冷却，失败保留原路线。")
         note.font = .preferredFont(forTextStyle: .caption1)
         note.textColor = .secondaryLabel
         note.numberOfLines = 0
@@ -8054,7 +8935,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
     private func persistMotorPlate() {
         let value = (motorPlateField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let ok = value.count <= 32 && NiuAmapKeyStore.save(value, slot: NiuAmapKeyStore.plateAccount)
-        motorPlateStorageStatus.text = value.count > 32 ? "号牌过长，请检查。" : "无法更新钥匙串中的号牌，请重试。"
+        motorPlateStorageStatus.text = value.count > 32 ? CWL("号牌过长，请检查。") : CWL("无法更新钥匙串中的号牌，请重试。")
         motorPlateStorageStatus.isHidden = ok
     }
 
@@ -8070,13 +8951,13 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         guard isDetailVisibleForPreview, !isBeingDismissed, presentedViewController == nil,
               navigationController?.topViewController === self,
               NiuRouteProviderSettings.shouldPromptForAmap(mode: selectedMode) else { return }
-        let alert = UIAlertController(title: "允许向高德地图发送位置和搜索信息吗？",
-            message: "使用高德地图时，CarWithin 会将搜索词、当前位置（含底图中心）和目的地发送给高德，用于搜索、路线规划、偏航重算和加载底图。你可以随时在高德地图设置中关闭。",
+        let alert = UIAlertController(title: CWL("允许向高德地图发送位置和搜索信息吗？"),
+            message: CWL("使用高德地图时，CarWithin 会将搜索词、当前位置（含底图中心）和目的地发送给高德，用于搜索、路线规划、偏航重算和加载底图。你可以随时在高德地图设置中关闭。"),
             preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "暂不", style: .cancel) { [weak self] _ in
+        alert.addAction(UIAlertAction(title: CWL("暂不"), style: .cancel) { [weak self] _ in
             self?.applyAmapConsent(false)
         })
-        alert.addAction(UIAlertAction(title: "同意", style: .default) { [weak self] _ in
+        alert.addAction(UIAlertAction(title: CWL("同意"), style: .default) { [weak self] _ in
             self?.applyAmapConsent(true)
         })
         present(alert, animated: true)
@@ -8089,7 +8970,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         let rawKey = NiuAmapKeyStore.normalized(amapKeyField.text ?? "")
         coordinator.producer.setAmapKey(rawKey)
         if !NiuAmapKeyStore.save(rawKey) {
-            statusLabel.text = "无法保存高德 Web 服务 Key 到本机钥匙串，请稍后重试。"
+            statusLabel.text = CWL("无法保存高德 Web 服务 Key 到本机钥匙串，请稍后重试。")
         }
         let providers = NiuRouteProvider.allCases
         let provider = providers.indices.contains(providerControl.selectedSegmentIndex)
@@ -8130,7 +9011,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         if mapCachePreloadSwitch.isOn != producer.isBasemapCachePreloadEnabled {
             mapCachePreloadSwitch.setOn(producer.isBasemapCachePreloadEnabled, animated: false)
         }
-        mapCachePreloadSwitch.accessibilityValue = producer.isBasemapCachePreloadEnabled ? "已开启" : "已关闭"
+        mapCachePreloadSwitch.accessibilityValue = producer.isBasemapCachePreloadEnabled ? CWL("已开启") : CWL("已关闭")
         weatherOffsetRow.isHidden = !producer.isMapWeatherEnabled
         if !weatherOffsetSlider.isTracking {
             weatherOffsetSlider.value = Float(producer.weatherLeftPx)
@@ -8173,7 +9054,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         // Map weather is independent of the selected route provider.
         if mapWeatherRow.isHidden { mapWeatherRow.isHidden = false }
         let weatherStatus = producer.mapWeatherStatusText
-        mapWeatherStatusLabel.isHidden = !weatherStatus.contains("失败")
+        mapWeatherStatusLabel.isHidden = !producer.isMapWeatherError
         mapWeatherSwitch.accessibilityHint = weatherStatus
         if mapWeatherStatusLabel.text != weatherStatus { mapWeatherStatusLabel.text = weatherStatus }
         if amapSettingsStack.isHidden != routeControlsHidden {
@@ -8198,20 +9079,20 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
     }
 
     private func showAmapHelp() {
-        let bundleID = Bundle.main.bundleIdentifier ?? "未知"
-        let message = """
+        let bundleID = Bundle.main.bundleIdentifier ?? CWL("未知")
+        let message = CWL("""
         1. 打开高德开放平台控制台：https://console.amap.com/dev/key/app
         2. 创建应用并添加 Key，服务平台选择「Web 服务」（不要选 Web 端 JS 或 SDK）。
-        3. 当前 Web 服务 Key 不要求绑定 Bundle ID；当前 Bundle ID：\(bundleID)（仅供 SDK 类型信息参考，可复制）。
+        3. 当前 Web 服务 Key 不要求绑定 Bundle ID；当前 Bundle ID：{1}（仅供 SDK 类型信息参考，可复制）。
         4. 将 Key 粘贴到本页输入框。Key 自动保存在本机钥匙串（仅本设备、不同步、不写日志），清空输入框即可删除。
         5. 搜索会发送关键词与当前位置，路线规划与偏航重算会发送起点和终点，底图加载会发送底图中心；高德路线需先勾选同意。
         6. 高德模式由高德 Web 服务提供静态底图、搜索与路线；Apple 模式保留 MapKit 底图与路线。摩托车可选填号牌，单独授权后仅用于高德算路和偏航重算。
-        """
-        let alert = UIAlertController(title: "如何获取高德 Web 服务 Key", message: message, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "复制 Bundle ID", style: .default) { _ in
+        """, [bundleID])
+        let alert = UIAlertController(title: CWL("如何获取高德 Web 服务 Key"), message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: CWL("复制 Bundle ID"), style: .default) { _ in
             UIPasteboard.general.string = bundleID
         })
-        alert.addAction(UIAlertAction(title: "知道了", style: .cancel))
+        alert.addAction(UIAlertAction(title: CWL("知道了"), style: .cancel))
         present(alert, animated: true)
     }
 
@@ -8298,7 +9179,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
 
     private func configureRouteInfoButton() {
         routeInfoButton.configuration = .plain()
-        routeInfoButton.configuration?.title = "骑行路线说明"
+        routeInfoButton.configuration?.title = CWL("骑行路线说明")
         routeInfoButton.configuration?.image = UIImage(systemName: "info.circle")
         routeInfoButton.configuration?.imagePadding = 4
         routeInfoButton.configuration?.baseForegroundColor = .secondaryLabel
@@ -8396,13 +9277,13 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
     private func showRouteInfo() {
         let fallbackNote: String
         if coordinator.producer.currentRouteProvider == .amap {
-            fallbackNote = "高德 Key 保存在本机钥匙串（仅本设备、不同步、不写日志），清空即删除；底图不可用或离线时显示路线示意并保留导航与语音。"
+            fallbackNote = CWL("高德 Key 保存在本机钥匙串（仅本设备、不同步、不写日志），清空即删除；底图不可用或离线时显示路线示意并保留导航与语音。")
         } else {
-            fallbackNote = "Apple 底图不可用、离线或后台无法加载时显示实时路线示意并保留导航与语音。"
+            fallbackNote = CWL("Apple 底图不可用、离线或后台无法加载时显示实时路线示意并保留导航与语音。")
         }
-        let message = "路线服务可选 Apple 地图（MapKit 底图/搜索/MKDirections 路线）或高德 Web 服务（高德静态底图、搜索与路线）。独立地图与骑行仪表各有一个独立的 Open-Meteo 天气开关（默认开启，可分别关闭并保存），开启时仅发送当前位置获取天气，不发送路线或目的地。规划可返回多条备选路线，选中路线与已返回备选可随时切换；Apple 路线按约 25 km/h 距离估算，开始骑行后按本次实际移动均速更新（高德有效时长保持原值，缺失时同样估算并标注“约”）；基于真实定位与所选路线折线计算进度、下一动作距离和预计时间。支持可选语音播报与偏航自动重算（关闭/30m/50m/100m；连续 5 秒、精度≤25m、30 秒冷却；失败保留原路线并显示重试状态），不提供车道级指引。\(fallbackNote)最近目的地仅保存在本机，可在「查看全部」中删除或清空。"
-        let alert = UIAlertController(title: "骑行路线说明", message: message, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "知道了", style: .default))
+        let message = CWL("路线服务可选 Apple 地图（MapKit 底图/搜索/MKDirections 路线）或高德 Web 服务（高德静态底图、搜索与路线）。独立地图与骑行仪表各有一个独立的 Open-Meteo 天气开关（默认开启，可分别关闭并保存），开启时仅发送当前位置获取天气，不发送路线或目的地。规划可返回多条备选路线，选中路线与已返回备选可随时切换；Apple 路线按约 25 km/h 距离估算，开始骑行后按本次实际移动均速更新（高德有效时长保持原值，缺失时同样估算并标注“约”）；基于真实定位与所选路线折线计算进度、下一动作距离和预计时间。支持可选语音播报与偏航自动重算（关闭/30m/50m/100m；连续 5 秒、精度≤25m、30 秒冷却；失败保留原路线并显示重试状态），不提供车道级指引。{1}最近目的地仅保存在本机，可在「查看全部」中删除或清空。", [String(describing: (fallbackNote))])
+        let alert = UIAlertController(title: CWL("骑行路线说明"), message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: CWL("知道了"), style: .default))
         present(alert, animated: true)
     }
 
@@ -8425,7 +9306,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         mapZoomRow.isHidden = !isLiveMap
         let step = producer.mapZoomStep
         zoomButtons[0].isEnabled = step > -2
-        let zoomValue = ["0.25×", "0.5×", "自动", "2×", "4×"][step + 2]
+        let zoomValue = ["0.25×", "0.5×", CWL("自动"), "2×", "4×"][step + 2]
         zoomButtons[1].setTitle(zoomValue, for: .normal)
         zoomButtons[1].accessibilityValue = zoomValue
         zoomButtons[2].isEnabled = step < 2
@@ -8442,21 +9323,21 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         stopProjectionButton.isEnabled = true
         if projectionActive {
             let status = casting
-                ? "投屏中 · \(producer.targetResolutionText)"
-                : "本机预览中（未投屏） · \(producer.targetResolutionText)"
+                ? CWL("投屏中 · {1}", [String(describing: (producer.targetResolutionText))])
+                : CWL("本机预览中（未投屏） · {1}", [String(describing: (producer.targetResolutionText))])
             if liveMapStatusLabel.text != status { liveMapStatusLabel.text = status }
             liveMapRunningRow.isHidden = false
             liveMapStartButton.isHidden = casting
-            if !casting { liveMapStartButton.configuration?.title = "开始投屏" }
+            if !casting { liveMapStartButton.configuration?.title = CWL("开始投屏") }
             stopProjectionButton.isHidden = !casting
         } else {
             liveMapRunningRow.isHidden = true
             liveMapStartButton.isHidden = false
-            liveMapStartButton.configuration?.title = "开始独立投屏"
+            liveMapStartButton.configuration?.title = CWL("开始独立投屏")
             stopProjectionButton.isHidden = false
         }
         let mapWeatherStatus = producer.mapWeatherStatusText
-        mapWeatherStatusLabel.isHidden = !mapWeatherStatus.contains("失败")
+        mapWeatherStatusLabel.isHidden = !producer.isMapWeatherError
         mapWeatherSwitch.accessibilityHint = mapWeatherStatus
         if mapWeatherStatusLabel.text != mapWeatherStatus { mapWeatherStatusLabel.text = mapWeatherStatus }
 
@@ -8468,7 +9349,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
             destinationInputRow.isHidden = showReady
         }
         if let summary {
-            let name = summary.destinationName ?? "已选目的地"
+            let name = summary.destinationName ?? CWL("已选目的地")
             if lastDestNameText != name {
                 lastDestNameText = name
                 destinationNameLabel.text = name
@@ -8564,8 +9445,8 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
                 let status = self.coordinator.currentStatus
                 if self.statusLabel.text != status { self.statusLabel.text = status }
             }
-            let title = casting ? "停止独立投屏"
-                : ((self.coordinator.isPreviewOnly && active) ? "开始投屏" : "开始独立投屏")
+            let title = casting ? CWL("停止独立投屏")
+                : ((self.coordinator.isPreviewOnly && active) ? CWL("开始投屏") : CWL("开始独立投屏"))
             if self.startButton.configuration?.title != title {
                 self.startButton.configuration?.title = title
             }
@@ -8674,16 +9555,16 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         let casting = active && coordinator.isCastingIndependent
         let previewing = active && coordinator.isPreviewOnly
         startButton.isEnabled = isIndependent
-        startButton.configuration?.title = casting ? "停止独立投屏"
-            : (previewing ? "开始投屏" : "开始独立投屏")
+        startButton.configuration?.title = casting ? CWL("停止独立投屏")
+            : (previewing ? CWL("开始投屏") : CWL("开始独立投屏"))
         modeControl.isEnabled = !coordinator.isCastingIndependent
         if selectedMode == .rideDashboard { refreshDashboardControls() }
         refreshNavigationControls()
         refreshLiveMapSection()
         if !isIndependent {
-            statusLabel.text = "CarPlay 默认来源不需要独立投屏；请在首页直接启动 CarPlay。"
+            statusLabel.text = CWL("CarPlay 默认来源不需要独立投屏；请在首页直接启动 CarPlay。")
         } else if !active && ((statusLabel.text?.isEmpty) ?? true) {
-            statusLabel.text = "点击「开始独立投屏」后才会读取或生成画面；当前未运行。"
+            statusLabel.text = CWL("点击「开始独立投屏」后才会读取或生成画面；当前未运行。")
         } else if active {
             statusLabel.text = coordinator.currentStatus
         }
@@ -8702,12 +9583,12 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
             if lastNavigationButtonFollowing != following {
                 lastNavigationButtonFollowing = following
                 var config = UIButton.Configuration.borderedProminent()
-                config.title = following ? "结束导航" : "开始导航"
+                config.title = following ? CWL("结束导航") : CWL("开始导航")
                 config.image = UIImage(systemName: "location.north.fill")
                 config.imagePadding = 6
                 config.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)
                 navigationButton.configuration = config
-                navigationButton.accessibilityLabel = following ? "结束导航" : "开始导航"
+                navigationButton.accessibilityLabel = following ? CWL("结束导航") : CWL("开始导航")
             }
         } else {
             lastNavigationButtonFollowing = nil
@@ -8718,7 +9599,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
             let casting = coordinator.isCastingIndependent && coordinator.activeMode == selectedMode
             let previewing = coordinator.isPreviewOnly && coordinator.activeMode == selectedMode
             let currentTitle = startButton.configuration?.title ??
-                (casting ? "停止独立投屏" : (previewing ? "开始投屏" : "开始独立投屏"))
+                (casting ? CWL("停止独立投屏") : (previewing ? CWL("开始投屏") : CWL("开始独立投屏")))
             var config: UIButton.Configuration = projectionPrimary ? .borderedProminent() : .bordered()
             config.title = currentTitle
             startButton.configuration = config
@@ -8759,7 +9640,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
             ?? UIImage(systemName: "chevron.down", withConfiguration: symbolConfiguration)
         let dismissItem = UIBarButtonItem(image: symbol, style: .plain,
                                           target: self, action: #selector(dismissSearchKeyboard))
-        dismissItem.accessibilityLabel = "收起键盘"
+        dismissItem.accessibilityLabel = CWL("收起键盘")
         toolbar.items = [
             UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil),
             dismissItem
@@ -8888,7 +9769,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         clearDestinationChoices()
         flushAmapKeyPersistence(applyToProducer: true)
         searchField.resignFirstResponder()
-        statusLabel.text = "正在搜索终点…"
+        statusLabel.text = CWL("正在搜索终点…")
         coordinator.producer.searchDestination(query: searchField.text ?? "", choose: { [weak self] choices in
             self?.showDestinationChoices(choices)
         }) { [weak self] result in
@@ -8897,11 +9778,11 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
             case .success(let name):
                 self.isEditingDestination = false
                 self.searchField.text = ""
-                self.statusLabel.text = "已选择终点：\(name)，正在规划路线…"
+                self.statusLabel.text = CWL("已选择终点：{1}，正在规划路线…", [String(describing: (name))])
                 self.refreshLiveMapSection()
                 self.refreshNavigationControls()
             case .failure(let error):
-                self.statusLabel.text = "搜索失败：\(error.localizedDescription)"
+                self.statusLabel.text = CWL("搜索失败：{1}", [String(describing: (error.localizedDescription))])
             }
         }
     }
@@ -8923,7 +9804,7 @@ final class NiuRecentDestinationsViewController: UITableViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        title = "最近目的地"
+        title = CWL("最近目的地")
         tableView.backgroundColor = .systemGroupedBackground
         navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak self] _ in
             self?.dismiss(animated: true)
@@ -8932,7 +9813,7 @@ final class NiuRecentDestinationsViewController: UITableViewController {
     }
 
     private func updateClearButton() {
-        let clear = UIBarButtonItem(title: "清空", style: .plain, target: self, action: #selector(confirmClear))
+        let clear = UIBarButtonItem(title: CWL("清空"), style: .plain, target: self, action: #selector(confirmClear))
         clear.isEnabled = !recents.isEmpty
         navigationItem.leftBarButtonItem = clear
     }
@@ -8979,9 +9860,9 @@ final class NiuRecentDestinationsViewController: UITableViewController {
     }
 
     @objc private func confirmClear() {
-        let alert = UIAlertController(title: "清空最近目的地？", message: "仅清除本机保存的最近目的地，不会清除当前路线。", preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-        alert.addAction(UIAlertAction(title: "清空", style: .destructive) { [weak self] _ in
+        let alert = UIAlertController(title: CWL("清空最近目的地？"), message: CWL("仅清除本机保存的最近目的地，不会清除当前路线。"), preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
+        alert.addAction(UIAlertAction(title: CWL("清空"), style: .destructive) { [weak self] _ in
             guard let self else { return }
             let updated = NiuRecentDestinationsStore.clear()
             self.recents = updated

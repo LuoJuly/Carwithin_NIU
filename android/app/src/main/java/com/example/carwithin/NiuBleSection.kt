@@ -29,7 +29,8 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Text
+import com.example.carwithin.LocalizedText as Text
+import androidx.compose.material3.Text as RawText
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.AlertDialog
 import androidx.compose.runtime.Composable
@@ -76,10 +77,11 @@ internal fun NiuWheelCapturePanel(onLog: (String) -> Unit = {}, showTitle: Boole
         }
         Text("仅记录真实蓝牙通知；本地测试不计入。最多 ${snap.capacity} 条，不保存原始载荷、凭据或设备标识。",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text("状态：" + (if (snap.capturing) "抓取中" else "已停止") +
-            " · 放大 ${snap.zoomIn} · 缩小 ${snap.zoomOut} · 未知通知 ${snap.unknown}",
+        Text(NiuLoc.tr("状态：") + (if (snap.capturing) NiuLoc.tr("抓取中") else NiuLoc.tr("已停止")) +
+            NiuLoc.template(" · 放大 {1} · 缩小 {2} · 未知通知 {3}", snap.zoomIn, snap.zoomOut, snap.unknown),
             style = MaterialTheme.typography.bodySmall)
-        Text("蓝牙：${snap.liveStatus}", style = MaterialTheme.typography.bodySmall,
+        RawText(NiuLoc.pick("蓝牙：", "Bluetooth: ") + snap.liveStatusDisplay.displayText(),
+            style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = { NiuWheelCapture.start() }, enabled = !snap.capturing) { Text("开始抓取") }
@@ -93,7 +95,7 @@ internal fun NiuWheelCapturePanel(onLog: (String) -> Unit = {}, showTitle: Boole
                     putExtra(android.content.Intent.EXTRA_TEXT, text)
                 }
                 runCatching {
-                    val chooser = android.content.Intent.createChooser(send, "导出魔术轮抓取文本")
+                    val chooser = android.content.Intent.createChooser(send, NiuLoc.tr("导出魔术轮抓取文本"))
                     if (context !is android.app.Activity) {
                         chooser.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
                     }
@@ -104,7 +106,7 @@ internal fun NiuWheelCapturePanel(onLog: (String) -> Unit = {}, showTitle: Boole
         if (snap.entries.isNotEmpty()) {
             Column(Modifier.fillMaxWidth().heightIn(max = 180.dp).verticalScroll(rememberScrollState())) {
                 snap.entries.takeLast(60).forEach { line ->
-                    Text(line, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+                    RawText(line, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
                 }
             }
         } else {
@@ -709,7 +711,7 @@ internal fun NiuBleSection(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(state.status + " · " + liveAuthState.status.text,
+                    RawText(NiuLoc.tr(state.status) + " · " + NiuLoc.tr(liveAuthState.status.text),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text("连接详情", style = MaterialTheme.typography.bodyMedium,
@@ -814,14 +816,14 @@ internal fun NiuBleSection(
                             Text(if (showDetails) "收起设备诊断" else "当前车辆与配网能力 · $presetCapabilityLabel")
                         }
                         if (showDetails) {
-                            Text("当前车辆：" + (vehicle.vehicleLabel ?: vehicle.bleName ?: vehicle.maskedMac()),
+                            RawText(NiuLoc.tr("当前车辆：") + (vehicle.vehicleLabel ?: vehicle.bleName ?: vehicle.maskedMac()),
                                 style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                             Text(niuVehicleDashboardBleLabel(vehicle.projectionFeatures),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text("配网能力：$presetCapabilityLabel" +
-                                if (presetCapabilityLabel == "支持配网") "（当前会话已核实）"
-                                else "（需当前设备授权并按连接方式确认）",
+                            RawText(NiuLoc.template("配网能力：{1}", NiuLoc.tr(presetCapabilityLabel)) +
+                                NiuLoc.tr(if (presetCapabilityLabel == "支持配网") "（当前会话已核实）"
+                                else "（需当前设备授权并按连接方式确认）"),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = if (presetCapabilityLabel == "支持配网") MaterialTheme.colorScheme.primary
                                 else MaterialTheme.colorScheme.onSurfaceVariant)
@@ -852,8 +854,8 @@ internal fun NiuBleSection(
                             if (active) add("已选中 · 自动连接")
                             if (verified) add("已验证")
                         }
-                        Text(item.name + " · " + niuBleMaskedDigest(item.digest) +
-                            if (tags.isEmpty()) "" else " · " + tags.joinToString(" · "),
+                        RawText(item.name + " · " + niuBleMaskedDigest(item.digest) +
+                            if (tags.isEmpty()) "" else " · " + tags.joinToString(" · ") { NiuLoc.tr(it) },
                             fontWeight = FontWeight.SemiBold)
                         Row {
                             TextButton(onClick = {
@@ -870,8 +872,9 @@ internal fun NiuBleSection(
                 } else {
                     Text(photoOptions?.model?.title.orEmpty(), fontWeight = FontWeight.SemiBold)
                     target?.let {
-                        Text(if (sawScan && !state.scanning) "未发现预设仪表，可重新扫描或手动选择。"
-                             else "预设仪表：" + it.name)
+                        if (sawScan && !state.scanning)
+                            Text("未发现预设仪表，可重新扫描或手动选择。")
+                        else RawText(NiuLoc.tr("预设仪表：") + it.name)
                     }
                 }
                 if (selectingPreset) {
@@ -902,10 +905,10 @@ internal fun NiuBleSection(
                                         Column(Modifier.fillMaxWidth().clickable {
                                             candidate = NiuBlePreset(digest, device.displayName)
                                         }.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                                            Text(device.displayName, style = MaterialTheme.typography.bodyLarge)
-                                            Text((if (current) "当前车辆 · " else "") +
-                                                (if (selectedItem) "已选中 · 自动连接 · " else "") +
-                                                (if (verified) "已验证 · " else "") +
+                                            RawText(device.displayName, style = MaterialTheme.typography.bodyLarge)
+                                            RawText((if (current) NiuLoc.tr("当前车辆 · ") else "") +
+                                                (if (selectedItem) NiuLoc.tr("已选中 · 自动连接 · ") else "") +
+                                                (if (verified) NiuLoc.tr("已验证 · ") else "") +
                                                 device.shortId + (if (device.rssi == 127) "" else " · " + device.rssi + " dBm"),
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -928,20 +931,20 @@ internal fun NiuBleSection(
                                 target = null
                                 connectImageDevice(device.address, null)
                             }, modifier = Modifier.fillMaxWidth()) {
-                                Text(device.displayName + " · " + device.shortId + " · " + device.rssi + " dBm")
+                                RawText(device.displayName + " · " + device.shortId + " · " + device.rssi + " dBm")
                             }
                         }
                 } else {
                     Text(state.status, color = MaterialTheme.colorScheme.primary)
                     TextButton(onClick = { diagnostics.record("停止蓝牙 · 用户断开"); liveHost.stop(); controller.disconnect() }) { Text("断开连接") }
                     if (state.connected) {
-                        Text(state.connectedName ?: "蓝牙仪表")
+                        RawText(state.connectedName ?: NiuLoc.tr("蓝牙仪表"))
                         if (state.gattRoles == null) {
                             Text(state.gattRoleFailure?.text ?: "等待识别仪表服务…")
                         } else {
-                            Text("接收通知 · " + state.notify.phase.text)
+                            RawText(NiuLoc.tr("接收通知 · ") + NiuLoc.tr(state.notify.phase.text))
                             if (state.notify.phase == NiuBleNotifyPhase.LISTENING) {
-                                Text("车辆授权 · " + liveAuthState.status.text)
+                                RawText(NiuLoc.tr("车辆授权 · ") + NiuLoc.tr(liveAuthState.status.text))
                                 FilledTonalButton(onClick = { liveAuthOpen = true },
                                     modifier = Modifier.fillMaxWidth()) { Text("车辆授权会话") }
                             } else {
@@ -966,7 +969,7 @@ internal fun NiuBleSection(
         }
         candidate?.let { item ->
             AlertDialog(
-                title = { Text(item.name) },
+                title = { RawText(item.name) },
                 text = { Text("保存名称和设备标识摘要，启动蓝牙投屏时自动连接此仪表？") },
                 onDismissRequest = { candidate = null },
                 dismissButton = { TextButton(onClick = { candidate = null }) { Text("取消") } },
@@ -1005,8 +1008,10 @@ internal fun NiuBleSection(
                     NiuDiagnosticCard("连接状态") {
                         Text(state.status, style = MaterialTheme.typography.bodyMedium)
                         if (state.connectedAddress != null) {
-                            Text(
-                                "已连接蓝牙设备：${state.connectedName ?: "蓝牙设备"}（${niuBleShortId(state.connectedAddress!!)}）",
+                            RawText(
+                                NiuLoc.template("已连接蓝牙设备：{1}（{2}）",
+                                    state.connectedName ?: NiuLoc.tr("蓝牙设备"),
+                                    niuBleShortId(state.connectedAddress!!)),
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.SemiBold,
                             )
@@ -1200,7 +1205,7 @@ internal fun NiuBleSection(
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         Column(Modifier.weight(1f)) {
-                                            Text(
+                                            RawText(
                                                 device.displayName,
                                                 style = MaterialTheme.typography.bodyMedium,
                                                 maxLines = 1,
@@ -1264,7 +1269,7 @@ internal fun NiuBleSection(
                                         style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = FontWeight.SemiBold,
                                     )
-                                    Text(
+                                    RawText(
                                         match.serviceUuid,
                                         style = MaterialTheme.typography.bodySmall,
                                         fontFamily = FontFamily.Monospace,
@@ -1282,7 +1287,7 @@ internal fun NiuBleSection(
                                     shape = MaterialTheme.shapes.small,
                                     color = if (selected) MaterialTheme.colorScheme.primaryContainer
                                         else MaterialTheme.colorScheme.surfaceContainerHigh) {
-                                    Text(service.uuid, Modifier.padding(12.dp),
+                                    RawText(service.uuid, Modifier.padding(12.dp),
                                         style = MaterialTheme.typography.bodySmall,
                                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
                                         fontFamily = FontFamily.Monospace)
@@ -1297,7 +1302,7 @@ internal fun NiuBleSection(
                             !service.characteristicsChecked -> Text("正在发现特征…")
                             service.characteristics.isEmpty() -> Text("该服务没有可发现的特征。")
                             else -> service.characteristics.forEach { characteristic ->
-                                Text(characteristic.uuid, style = MaterialTheme.typography.bodySmall,
+                                RawText(characteristic.uuid, style = MaterialTheme.typography.bodySmall,
                                     fontFamily = FontFamily.Monospace)
                                 Text("属性：${niuBlePropertyLabels(characteristic.properties).joinToString(" / ")}",
                                     style = MaterialTheme.typography.bodySmall,
@@ -1370,11 +1375,11 @@ internal fun NiuBleSection(
                             val liveBinding = state.liveAuthorization
                             if (liveBinding != null) {
                                 Text(
-                                    "车辆授权会话：已建立（连接代次 ${liveBinding.generation}）· " +
-                                        "投影 ${if (liveBinding.projection) "已绑定" else "未提供"} · " +
-                                        "图片 ${if (liveBinding.image) "已绑定" else "未提供"} · " +
-                                        "导航 ${if (liveBinding.navigation) "已绑定" else "未提供"}。" +
-                                        "仍不代表仪表已显示、投屏成功或图片已发送。",
+                                    NiuLoc.tr("车辆授权会话：已建立（连接代次 ${liveBinding.generation}）· ") +
+                                        NiuLoc.tr("投影 ${if (liveBinding.projection) "已绑定" else "未提供"} · ") +
+                                        NiuLoc.tr("图片 ${if (liveBinding.image) "已绑定" else "未提供"} · ") +
+                                        NiuLoc.tr("导航 ${if (liveBinding.navigation) "已绑定" else "未提供"}。") +
+                                        NiuLoc.tr("仍不代表仪表已显示、投屏成功或图片已发送。"),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.primary,
                                 )
@@ -1405,7 +1410,7 @@ internal fun NiuBleSection(
                     }
                     if (photoOptions != null) {
                         NiuDiagnosticCard("图片投屏") {
-                            Text("${photoOptions.model.title} · 连接仪表、开启通知并启动车辆授权会话。保持本页打开。")
+                            RawText(NiuLoc.template("{1} · 连接仪表、开启通知并启动车辆授权会话。保持本页打开。", NiuLoc.tr(photoOptions.model.title)))
                             OutlinedButton(onClick = { previewOpen = true }, modifier = Modifier.fillMaxWidth()) {
                                 Text("单张图片测试")
                             }
@@ -1446,9 +1451,9 @@ internal fun NiuBleSection(
                                 ""
                             }
                             Text(
-                                "仅枚举 UUID 与属性；默认不订阅，也不会自动探测。真实 MTU：" +
-                                    (state.observedMtu?.let { "已观测 $it（回调）" } ?: "未观测（未知）") +
-                                    "。离线估算仍使用保存的假设 MTU ${settings.mtu}，$versionLabel；有效 payload $effectivePayload（协议预算 $calculatedBudget$manualLimit），仅为估算，不代表真实连接。",
+                                NiuLoc.tr("仅枚举 UUID 与属性；默认不订阅，也不会自动探测。真实 MTU：") +
+                                    (state.observedMtu?.let { NiuLoc.tr("已观测 $it（回调）") } ?: NiuLoc.tr("未观测（未知）")) +
+                                    NiuLoc.tr("。离线估算仍使用保存的假设 MTU ${settings.mtu}，$versionLabel；有效 payload $effectivePayload（协议预算 $calculatedBudget$manualLimit），仅为估算，不代表真实连接。"),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -1473,7 +1478,7 @@ internal fun NiuBleSection(
                 TextButton(
                     onClick = closeDialog,
                 ) {
-                    Text(if (keepNetwork) "保留连接并返回配网" else if (liveAuthState.active) "关闭并停止会话" else "关闭")
+                    Text(if (keepNetwork) "保留连接并返回配网" else if (liveAuthState.active) "关闭并停止会话" else NiuLoc.pick("关闭", "Close"))
                 }
             },
         )

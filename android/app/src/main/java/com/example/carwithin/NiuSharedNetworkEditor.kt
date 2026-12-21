@@ -33,7 +33,8 @@ import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.ui.graphics.Color
 import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
+import com.example.carwithin.LocalizedText as Text
+import androidx.compose.material3.Text as RawText
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -225,7 +226,7 @@ internal fun NiuSharedNetworkEditorDialog(
                         context.startActivity(android.content.Intent(android.provider.Settings.ACTION_WIFI_SETTINGS))
                     }
                     if (hotspotNeedsWpa2 && tempProfile != null) {
-                        Text("临时热点 ${tempProfile.name} 仅本次有效。选择已保存网络后将使用系统热点。",
+                        RawText(NiuLoc.template("临时热点 {1} 仅本次有效。选择已保存网络后将使用系统热点。", tempProfile.name),
                             Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
                             style = MaterialTheme.typography.bodySmall, color = muted)
                     }
@@ -293,7 +294,7 @@ internal fun NiuSharedNetworkEditorDialog(
         AlertDialog(
             onDismissRequest = { deleteTarget = null },
             title = { Text("删除已保存网络？") },
-            text = { Text("确认删除「$target」？仅删除该共用记录及对应模式绑定，不影响其他网络。") },
+            text = { RawText(NiuLoc.template("确认删除「{1}」？仅删除该共用记录及对应模式绑定，不影响其他网络。", target)) },
             confirmButton = {
                 TextButton(onClick = {
                     val ok = !lockedForEditor(service, model) && service.deleteNiuSharedNetwork(target)
@@ -327,7 +328,7 @@ private fun SavedNetworkRow(
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             NiuSettingIcon(if (hotspot) SettingsSymbols.PhoneHotspot else SettingsSymbols.Wifi, IconBlue, enabled)
             Column(Modifier.weight(1f)) {
-                Text(profile.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                RawText(profile.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(if (profile.password.isEmpty()) "开放网络" else "•••••••• · WPA2",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }

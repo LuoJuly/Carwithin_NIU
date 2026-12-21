@@ -7,7 +7,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Text
+import com.example.carwithin.LocalizedText as Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -271,7 +271,7 @@ internal fun NiuLivePhotos(
                     val image = prepared as? NiuBleImagePreparation.Ready
                     if (image == null) {
                         val reason = (prepared as? NiuBleImagePreparation.Failed)?.reason
-                        status = "图片准备失败" + (reason?.let { "：$it" } ?: "") + "，已停止"
+                        status = NiuLoc.tr("图片准备失败") + (reason?.let { "：$it" } ?: "") + NiuLoc.tr("，已停止")
                         break
                     }
                     val jpeg = image.image.jpeg

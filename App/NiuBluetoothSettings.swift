@@ -21,7 +21,7 @@ enum NiuBluetoothProtocolVersion: Int, CaseIterable, Sendable {
 
     var title: String {
         switch self {
-        case .auto: return "自动"
+        case .auto: return CWL("自动")
         case .v10: return "10"
         case .v20: return "20"
         case .v21: return "21"
@@ -51,34 +51,34 @@ enum NiuBluetoothSettingsField: String, CaseIterable, Sendable {
 
     var title: String {
         switch self {
-        case .scanDuration: return "扫描时长"
-        case .connectTimeout: return "连接超时"
-        case .discoveryTimeout: return "服务发现超时"
-        case .maximumDevices: return "最多显示设备"
-        case .jpegWidth: return "预览宽度"
-        case .jpegHeight: return "预览高度"
-        case .firstQuality: return "首帧 JPEG 质量"
-        case .subsequentQuality: return "后续 JPEG 质量"
-        case .minimumImageLength: return "最小图片长度"
-        case .slowRefresh: return "慢速刷新间隔（<30 km/h）"
-        case .fastRefresh: return "快速刷新间隔（≥30 km/h）"
-        case .busyTimeout: return "忙时超时"
-        case .protocolVersion: return "协议版本"
+        case .scanDuration: return CWL("扫描时长")
+        case .connectTimeout: return CWL("连接超时")
+        case .discoveryTimeout: return CWL("服务发现超时")
+        case .maximumDevices: return CWL("最多显示设备")
+        case .jpegWidth: return CWL("预览宽度")
+        case .jpegHeight: return CWL("预览高度")
+        case .firstQuality: return CWL("首帧 JPEG 质量")
+        case .subsequentQuality: return CWL("后续 JPEG 质量")
+        case .minimumImageLength: return CWL("最小图片长度")
+        case .slowRefresh: return CWL("慢速刷新间隔（<30 km/h）")
+        case .fastRefresh: return CWL("快速刷新间隔（≥30 km/h）")
+        case .busyTimeout: return CWL("忙时超时")
+        case .protocolVersion: return CWL("协议版本")
         case .mtu: return "MTU"
-        case .payloadLimit: return "分片有效载荷上限"
-        case .ackGroupSize: return "每组确认片数"
+        case .payloadLimit: return CWL("分片有效载荷上限")
+        case .ackGroupSize: return CWL("每组确认片数")
         }
     }
 
     var unit: String {
         switch self {
-        case .scanDuration, .connectTimeout, .discoveryTimeout: return "秒"
-        case .maximumDevices: return "个"
-        case .jpegWidth, .jpegHeight: return "像素"
+        case .scanDuration, .connectTimeout, .discoveryTimeout: return CWL("秒")
+        case .maximumDevices: return CWL("个")
+        case .jpegWidth, .jpegHeight: return CWL("像素")
         case .firstQuality, .subsequentQuality: return "%"
-        case .minimumImageLength, .mtu, .payloadLimit: return "字节"
+        case .minimumImageLength, .mtu, .payloadLimit: return CWL("字节")
         case .slowRefresh, .fastRefresh, .busyTimeout: return "ms"
-        case .ackGroupSize: return "片"
+        case .ackGroupSize: return CWL("片")
         case .protocolVersion: return ""
         }
     }
@@ -100,16 +100,16 @@ enum NiuBluetoothSettingsField: String, CaseIterable, Sendable {
 
     var rangeText: String {
         switch self {
-        case .scanDuration, .connectTimeout, .discoveryTimeout: return "3–60 秒"
-        case .maximumDevices: return "5–100 个"
-        case .jpegWidth, .jpegHeight: return "64–1024 像素"
+        case .scanDuration, .connectTimeout, .discoveryTimeout: return CWL("3–60 秒")
+        case .maximumDevices: return CWL("5–100 个")
+        case .jpegWidth, .jpegHeight: return CWL("64–1024 像素")
         case .firstQuality, .subsequentQuality: return "1–100%"
-        case .minimumImageLength: return "0–65535 字节"
+        case .minimumImageLength: return CWL("0–65535 字节")
         case .slowRefresh, .fastRefresh, .busyTimeout: return "100–60000 ms"
-        case .mtu: return "23–517 字节"
-        case .payloadLimit: return "0（自动）或 1–506 字节"
-        case .ackGroupSize: return "1–255 片"
-        case .protocolVersion: return "自动 / 10 / 20 / 21"
+        case .mtu: return CWL("23–517 字节")
+        case .payloadLimit: return CWL("0（自动）或 1–506 字节")
+        case .ackGroupSize: return CWL("1–255 片")
+        case .protocolVersion: return CWL("自动 / 10 / 20 / 21")
         }
     }
 
@@ -121,7 +121,7 @@ enum NiuBluetoothSettingsField: String, CaseIterable, Sendable {
     }
 
     var invalidMessage: String {
-        "\(title)需为 \(rangeText)。"
+        CWL("{1}需为 {2}。", [String(describing: (title)), String(describing: (rangeText))])
     }
 }
 
@@ -133,23 +133,23 @@ enum NiuLocalCapability: String, CaseIterable, Sendable {
 
     var title: String {
         switch self {
-        case .unknown: return "未确认"
-        case .wifi: return "Wi-Fi 投屏"
-        case .bleImage: return "蓝牙图片"
-        case .bleDirection: return "蓝牙方向"
+        case .unknown: return CWL("未确认")
+        case .wifi: return CWL("Wi-Fi 投屏")
+        case .bleImage: return CWL("蓝牙图片")
+        case .bleDirection: return CWL("蓝牙方向")
         }
     }
 
     var guidance: String {
         switch self {
         case .unknown:
-            return "本地能力未确认；只看 GATT，不推断投屏方式。"
+            return CWL("本地能力未确认；只看 GATT，不推断投屏方式。")
         case .wifi:
-            return "本地建议：优先用 Wi-Fi 投屏；蓝牙仅用于发现/连接。"
+            return CWL("本地建议：优先用 Wi-Fi 投屏；蓝牙仅用于发现/连接。")
         case .bleImage:
-            return "本地建议：准备导航图片传输；需已授权的本地适配器，未接入车辆授权。"
+            return CWL("本地建议：准备导航图片传输；需已授权的本地适配器，未接入车辆授权。")
         case .bleDirection:
-            return "本地建议：准备导航方向语义传输；需已授权的本地适配器，未接入车辆授权。"
+            return CWL("本地建议：准备导航方向语义传输；需已授权的本地适配器，未接入车辆授权。")
         }
     }
 }
@@ -214,21 +214,21 @@ enum NiuBLECharacteristicRoleFailure: Equatable, Sendable {
     var guidance: String {
         switch self {
         case .serviceMissing:
-            return "未识别到精确的小牛 GATT 服务。"
+            return CWL("未识别到精确的小牛 GATT 服务。")
         case .ambiguousService(let count):
-            return "发现 \(count) 个同 UUID 的小牛服务，无法确定唯一服务。"
+            return CWL("发现 {1} 个同 UUID 的小牛服务，无法确定唯一服务。", [String(describing: (count))])
         case .missingNotify:
-            return "缺少通知特征（8ec94e31…）。"
+            return CWL("缺少通知特征（8ec94e31…）。")
         case .ambiguousNotify(let count):
-            return "通知特征重复（\(count) 个），无法确定唯一特征。"
+            return CWL("通知特征重复（{1} 个），无法确定唯一特征。", [String(describing: (count))])
         case .notifyPropertyMissing:
-            return "通知特征存在，但没有 notify 属性。"
+            return CWL("通知特征存在，但没有 notify 属性。")
         case .missingTransmit:
-            return "缺少 TX 特征（8ec94e32…）。"
+            return CWL("缺少 TX 特征（8ec94e32…）。")
         case .ambiguousTransmit(let count):
-            return "TX 特征重复（\(count) 个），无法确定唯一特征。"
+            return CWL("TX 特征重复（{1} 个），无法确定唯一特征。", [String(describing: (count))])
         case .transmitPropertyMissing:
-            return "TX 特征存在，但没有可写属性。"
+            return CWL("TX 特征存在，但没有可写属性。")
         }
     }
 }
@@ -340,27 +340,27 @@ enum NiuFXProDiscoveryFailure: Error, Equatable, Sendable {
     var guidance: String {
         switch self {
         case .credentialUnavailable:
-            return "当前车辆凭据不可用，无法确定协议或校验票据。"
+            return CWL("当前车辆凭据不可用，无法确定协议或校验票据。")
         case .credentialProtocolUnsupported:
-            return "当前账户车辆凭据协议不是 20/21，未启用 FX 票据流程。"
+            return CWL("当前账户车辆凭据协议不是 20/21，未启用 FX 票据流程。")
         case .missingNotify:
-            return "所有 GATT 服务中均未找到匹配协议的 NIU 通知特征。"
+            return CWL("所有 GATT 服务中均未找到匹配协议的 NIU 通知特征。")
         case .ambiguousNotify(let count):
-            return "所有 GATT 服务中发现 \(count) 个同 UUID 通知特征，无法安全确定唯一角色。"
+            return CWL("所有 GATT 服务中发现 {1} 个同 UUID 通知特征，无法安全确定唯一角色。", [String(describing: (count))])
         case .notifyPropertyMissing:
-            return "匹配的通知特征缺少通知属性。"
+            return CWL("匹配的通知特征缺少通知属性。")
         case .missingTransmit:
-            return "所有 GATT 服务中均未找到匹配协议的 NIU TX 特征。"
+            return CWL("所有 GATT 服务中均未找到匹配协议的 NIU TX 特征。")
         case .ambiguousTransmit(let count):
-            return "所有 GATT 服务中发现 \(count) 个同 UUID TX 特征，无法安全确定唯一角色。"
+            return CWL("所有 GATT 服务中发现 {1} 个同 UUID TX 特征，无法安全确定唯一角色。", [String(describing: (count))])
         case .transmitPropertyMissing:
-            return "匹配的 TX 特征缺少写入属性。"
+            return CWL("匹配的 TX 特征缺少写入属性。")
         case .protocolMismatch(let other):
-            return "发现协议 v\(other) 的通知/TX 配对，但与当前凭据协议不一致。"
+            return CWL("发现协议 v{1} 的通知/TX 配对，但与当前凭据协议不一致。", [String(describing: (other))])
         case .ticketAmbiguous(let count):
-            return "发现 \(count) 个设备票据特征，无法安全确定唯一票据来源。"
+            return CWL("发现 {1} 个设备票据特征，无法安全确定唯一票据来源。", [String(describing: (count))])
         case .ticketReadUnsupported:
-            return "发现设备票据特征但缺少读取属性，无法在授权前读取票据。"
+            return CWL("发现设备票据特征但缺少读取属性，无法在授权前读取票据。")
         }
     }
 }
@@ -408,10 +408,10 @@ enum NiuFXProAllServiceResolver {
         let roles = supportedProtocolVersions.map { version in
             let rx = counts(notifyUUID(for: version)) { $0.properties.contains(.notify) || $0.properties.contains(.indicate) }
             let tx = counts(transmitUUID(for: version)) { $0.properties.contains(.write) || $0.properties.contains(.writeWithoutResponse) }
-            return "v\(version) 通知 \(rx) 写入 \(tx)"
+            return CWL("v{1} 通知 {2} 写入 {3}", [String(describing: (version)), String(describing: (rx)), String(describing: (tx))])
         }
         let ticket = counts(ticketUUID) { $0.properties.contains(.read) }
-        return "GATT 凭据 v\(credential)（可用/总数）· " + roles.joined(separator: " · ") + " · 票据 \(ticket)"
+        return CWL("GATT 凭据 v{1}（可用/总数）· ", [String(describing: (credential))]) + roles.joined(separator: " · ") + CWL(" · 票据 {1}", [String(describing: (ticket))])
     }
 
     static func resolve(characteristics: [NiuFXProCharacteristicDescriptor],
@@ -618,22 +618,22 @@ extension NiuBluetoothSettings {
                                 eligibleLocalProfile: NiuLocalDashboardProfile?) -> NiuProtocolVersionResolution {
         switch protocolVersion {
         case .v10:
-            return NiuProtocolVersionResolution(version: 10, source: .manual, label: "手动 10")
+            return NiuProtocolVersionResolution(version: 10, source: .manual, label: CWL("手动 10"))
         case .v20:
-            return NiuProtocolVersionResolution(version: 20, source: .manual, label: "手动 20")
+            return NiuProtocolVersionResolution(version: 20, source: .manual, label: CWL("手动 20"))
         case .v21:
-            return NiuProtocolVersionResolution(version: 21, source: .manual, label: "手动 21")
+            return NiuProtocolVersionResolution(version: 21, source: .manual, label: CWL("手动 21"))
         case .auto:
             if let detectedVersion, Self.validProtocolVersions.contains(detectedVersion) {
                 return NiuProtocolVersionResolution(version: detectedVersion, source: .live,
-                                                    label: "自动（按检测 \(detectedVersion)）")
+                                                    label: CWL("自动（按检测 {1}）", [String(describing: (detectedVersion))]))
             }
             if let eligibleLocalProfile {
                 return NiuProtocolVersionResolution(version: eligibleLocalProfile.protocolVersion,
                                                     source: .localProfile,
-                                                    label: "自动（本地档案 \(eligibleLocalProfile.protocolVersion)）")
+                                                    label: CWL("自动（本地档案 {1}）", [String(describing: (eligibleLocalProfile.protocolVersion))]))
             }
-            return NiuProtocolVersionResolution(version: 21, source: .example, label: "自动（示例 21）")
+            return NiuProtocolVersionResolution(version: 21, source: .example, label: CWL("自动（示例 21）"))
         }
     }
 }
@@ -779,12 +779,12 @@ struct NiuBluetoothSettings: Equatable, Sendable {
         switch protocolVersion {
         case .auto:
             if let detectedVersion, Self.validProtocolVersions.contains(detectedVersion) {
-                return "自动（按检测 \(detectedVersion)）"
+                return CWL("自动（按检测 {1}）", [String(describing: (detectedVersion))])
             }
-            return "自动（示例 21）"
-        case .v10: return "手动 10"
-        case .v20: return "手动 20"
-        case .v21: return "手动 21"
+            return CWL("自动（示例 21）")
+        case .v10: return CWL("手动 10")
+        case .v20: return CWL("手动 20")
+        case .v21: return CWL("手动 21")
         }
     }
 
@@ -864,10 +864,10 @@ final class NiuBluetoothSettingsViewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        title = "蓝牙参数"
+        title = CWL("蓝牙参数")
         view.backgroundColor = .systemBackground
-        navigationItem.leftBarButtonItem = UIBarButtonItem(title: "取消", style: .plain, target: self, action: #selector(cancel))
-        navigationItem.rightBarButtonItem = UIBarButtonItem(title: "保存", style: .done, target: self, action: #selector(save))
+        navigationItem.leftBarButtonItem = UIBarButtonItem(title: CWL("取消"), style: .plain, target: self, action: #selector(cancel))
+        navigationItem.rightBarButtonItem = UIBarButtonItem(title: CWL("保存"), style: .done, target: self, action: #selector(save))
         buildLayout()
     }
 
@@ -906,23 +906,23 @@ final class NiuBluetoothSettingsViewController: UIViewController {
         let transportRows = [protocolRow(), row(.mtu), row(.payloadLimit), row(.ackGroupSize), effectiveLabel]
 
         stack.addArrangedSubview(section(
-            title: "连接控制",
-            footer: "仅影响下次扫描/连接；打开本页不需要蓝牙权限。",
+            title: CWL("连接控制"),
+            footer: CWL("仅影响下次扫描/连接；打开本页不需要蓝牙权限。"),
             views: connectionRows
         ))
         stack.addArrangedSubview(section(
-            title: "蓝牙导航图片 · 仅离线预览",
-            footer: "尺寸、质量和间隔只用于本地 JPEG 预览与估算，不读取 GPS 或速度，也不发送数据。",
+            title: CWL("蓝牙导航图片 · 仅离线预览"),
+            footer: CWL("尺寸、质量和间隔只用于本地 JPEG 预览与估算，不读取 GPS 或速度，也不发送数据。"),
             views: imageRows
         ))
         stack.addArrangedSubview(section(
-            title: "传输估算",
-            footer: "协议、MTU、载荷和确认片数只用于估算；手动覆盖不会改变实际无线电 MTU 或车辆协议版本。",
+            title: CWL("传输估算"),
+            footer: CWL("协议、MTU、载荷和确认片数只用于估算；手动覆盖不会改变实际无线电 MTU 或车辆协议版本。"),
             views: transportRows
         ))
 
         let restore = UIButton(type: .system)
-        restore.setTitle("恢复默认（草稿）", for: .normal)
+        restore.setTitle(CWL("恢复默认（草稿）"), for: .normal)
         restore.setTitleColor(.systemBlue, for: .normal)
         restore.layer.borderColor = UIColor.systemBlue.cgColor
         restore.layer.borderWidth = 1
@@ -966,7 +966,7 @@ final class NiuBluetoothSettingsViewController: UIViewController {
         bar.sizeToFit()
         bar.items = [
             UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil),
-            UIBarButtonItem(title: "完成", style: .done, target: self, action: #selector(endEditing))
+            UIBarButtonItem(title: CWL("完成"), style: .done, target: self, action: #selector(endEditing))
         ]
         return bar
     }
@@ -1103,7 +1103,7 @@ final class NiuBluetoothSettingsViewController: UIViewController {
 
     private func updateEffectiveLabel() {
         guard let candidate = parsedDraft() else {
-            effectiveLabel.text = "修正输入后显示有效协议、MTU 和载荷估算。"
+            effectiveLabel.text = CWL("修正输入后显示有效协议、MTU 和载荷估算。")
             return
         }
         let resolution = candidate.resolveProtocolVersion(detectedVersion: detectedVersion,
@@ -1113,8 +1113,8 @@ final class NiuBluetoothSettingsViewController: UIViewController {
         let payload = candidate.payloadLimit > 0
             ? min(candidate.payloadLimit, budget)
             : budget
-        let manual = candidate.payloadLimit > 0 ? "，手动上限 \(candidate.payloadLimit)" : "（自动）"
-        effectiveLabel.text = "\(resolution.label) · MTU \(candidate.mtu) · 有效载荷 \(payload) 字节\(manual) · 协议预算 \(budget) 字节"
+        let manual = candidate.payloadLimit > 0 ? CWL("，手动上限 {1}", [String(describing: (candidate.payloadLimit))]) : CWL("（自动）")
+        effectiveLabel.text = CWL("{1} · MTU {2} · 有效载荷 {3} 字节{4} · 协议预算 {5} 字节", [String(describing: (resolution.label)), String(describing: (candidate.mtu)), String(describing: (payload)), String(describing: (manual)), String(describing: (budget))])
     }
 
     private func close() {

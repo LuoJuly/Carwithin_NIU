@@ -242,6 +242,27 @@ struct OpenCarWithinIntent: AppIntent {
 }
 
 @available(iOS 16.0, *)
+struct GetNiuPowerStateIntent: AppIntent {
+    static let title: LocalizedStringResource = "获取小牛上电状态"
+    static let description = IntentDescription("只读查询当前已登录并选择的小牛车辆最新上电状态，返回已上电、已断电或未知；不会启动投屏或操作车辆。")
+    static let openAppWhenRun = false
+
+    func perform() async throws -> some IntentResult & ReturnsValue<String> {
+        let state = await NiuKqiCloud.fetchCurrentPowerState()
+        let value: String
+        switch state {
+        case .poweredOn:
+            value = String(localized: "已上电")
+        case .poweredOff:
+            value = String(localized: "已断电")
+        case .unknown:
+            value = String(localized: "未知")
+        }
+        return .result(value: value)
+    }
+}
+
+@available(iOS 16.0, *)
 struct CarWithinShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(intent: StartLocalCarPlayIntent(), phrases: [
@@ -253,6 +274,9 @@ struct CarWithinShortcuts: AppShortcutsProvider {
         AppShortcut(intent: StartNiuProjectionByProfileIntent(), phrases: [
             "\(.applicationName) 按车辆启动投屏"
         ], shortTitle: "按车辆启动投屏", systemImageName: "scooter")
+        AppShortcut(intent: GetNiuPowerStateIntent(), phrases: [
+            "\(.applicationName) 获取小牛上电状态"
+        ], shortTitle: "获取小牛上电状态", systemImageName: "bolt.car.fill")
     }
 }
 #endif
