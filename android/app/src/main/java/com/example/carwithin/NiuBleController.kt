@@ -774,6 +774,17 @@ internal class NiuBleController(
     /** Real observed ATT MTU only; never an offline estimate. */
     override fun liveObservedMtu(): Int? = observedMtu
 
+    /** Records the last observed GATT protocol for the currently connected device only. */
+    private fun recordObservedGattProtocolOnMain() {
+        val current = mutableState.value
+        val address = current.connectedAddress ?: return
+        val match = niuBlePrimaryCompleteMatch(
+            current.protocolMatches,
+            current.detectedProtocolVersion,
+        ) ?: return
+        NiuBlePresets.recordProtocol(context, niuBleDeviceDigest(address), match.protocolVersion)
+    }
+
     /** Publishes a live binding only while its generation and notification state still match. */
     internal fun publishLiveAuthorizationBinding(binding: NiuBleLiveAuthorizationBinding) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
@@ -1365,6 +1376,7 @@ internal class NiuBleController(
                             (if (truncated) "（列表已截断）" else ""),
                         liveAuthorization = null,
                     )
+                    recordObservedGattProtocolOnMain()
                     updateCaptureStatusOnMain()
                 }
             }
@@ -2111,6 +2123,7 @@ internal class NiuBleController(
             observedMtu = observedMtu,
             liveAuthorization = if (notifyTracker.state.listening) current.liveAuthorization else null,
         )
+        recordObservedGattProtocolOnMain()
         updateCaptureStatusOnMain()
     }
 

@@ -833,6 +833,177 @@ struct NiuBluetoothSettings: Equatable, Sendable {
     }
 }
 
+enum NiuBLEPresetProtocolReference: Equatable {
+    case v20
+    case v21
+    case uncertain
+
+    var label: String {
+        switch self {
+        case .v20: return CWL("蓝牙 {1}", ["20"])
+        case .v21: return CWL("蓝牙 {1}", ["21"])
+        case .uncertain: return CWL("蓝牙 {1}", ["20/21"])
+        }
+    }
+}
+
+/// Local-only notes and last observed GATT protocol keyed by dashboard digest.
+/// These values never participate in matching, authorization, or preset selection.
+enum NiuBLEPresetMetadata {
+    static let notesKey = "niu.ble.preset.notes.v1"
+    static let lastGattProtocolKey = "niu.ble.preset.lastGattProtocols.v1"
+    static let photoModelsKey = "niu.ble.preset.photoModels.v1"
+    static let supportedPhotoModelRawValues = [
+        "wind", "fxWind", "mtSport2026", "nltCiti2025", "fxtSport",
+        "nxtSport", "play", "nxt2Citi2026", "nxt2Sport2026",
+    ]
+    static let maximumNoteLength = 60
+
+    static func note(for digest: String, defaults: UserDefaults = .standard) -> String? {
+        guard !digest.isEmpty,
+              let notes = defaults.dictionary(forKey: notesKey) as? [String: String],
+              let value = notes[digest]?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !value.isEmpty else { return nil }
+        return value
+    }
+
+    @discardableResult
+    static func setNote(_ note: String?, for digest: String, defaults: UserDefaults = .standard) -> Bool {
+        guard !digest.isEmpty else { return false }
+        var notes = defaults.dictionary(forKey: notesKey) as? [String: String] ?? [:]
+        let cleaned = String((note ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            .prefix(maximumNoteLength))
+        if cleaned.isEmpty {
+            notes.removeValue(forKey: digest)
+        } else {
+            notes[digest] = cleaned
+        }
+        if notes.isEmpty {
+            defaults.removeObject(forKey: notesKey)
+        } else {
+            defaults.set(notes, forKey: notesKey)
+        }
+        return true
+    }
+
+    static func lastProtocol(for digest: String, defaults: UserDefaults = .standard) -> Int? {
+        guard !digest.isEmpty,
+              let values = defaults.dictionary(forKey: lastGattProtocolKey),
+              let number = values[digest] as? NSNumber else { return nil }
+        let version = number.intValue
+        return NiuBluetoothSettings.validProtocolVersions.contains(version) ? version : nil
+    }
+
+    @discardableResult
+    static func recordGattProtocol(_ version: Int?, for digest: String,
+                                   defaults: UserDefaults = .standard) -> Bool {
+        guard !digest.isEmpty, let version,
+              NiuBluetoothSettings.validProtocolVersions.contains(version) else { return false }
+        var values = defaults.dictionary(forKey: lastGattProtocolKey) ?? [:]
+        if let existing = values[digest] as? NSNumber, existing.intValue == version { return true }
+        values[digest] = NSNumber(value: version)
+        defaults.set(values, forKey: lastGattProtocolKey)
+        return true
+    }
+
+    static func associatedModel(for digest: String, defaults: UserDefaults = .standard) -> String? {
+        guard !digest.isEmpty,
+              let values = defaults.dictionary(forKey: photoModelsKey) as? [String: String],
+              let rawValue = values[digest],
+              supportedPhotoModelRawValues.contains(rawValue) else { return nil }
+        return rawValue
+    }
+
+    @discardableResult
+    static func setAssociatedModel(_ rawValue: String?, for digest: String,
+                                   defaults: UserDefaults = .standard) -> Bool {
+        guard !digest.isEmpty else { return false }
+        var values = defaults.dictionary(forKey: photoModelsKey) as? [String: String] ?? [:]
+        if let rawValue {
+            guard supportedPhotoModelRawValues.contains(rawValue) else { return false }
+            values[digest] = rawValue
+        } else {
+            values.removeValue(forKey: digest)
+        }
+        if values.isEmpty {
+            defaults.removeObject(forKey: photoModelsKey)
+        } else {
+            defaults.set(values, forKey: photoModelsKey)
+        }
+        return true
+    }
+
+    /// UI-only reference hint; never consulted by authorization or sending.
+    static func referenceProtocol(forModelRawValue rawValue: String) -> NiuBLEPresetProtocolReference? {
+        switch rawValue {
+        case "play", "nltCiti2025", "wind", "fxWind":
+            return .v20
+        case "mtSport2026", "nxt2Citi2026", "nxt2Sport2026":
+            return .v21
+        case "fxtSport", "nxtSport":
+            return .uncertain
+        default:
+            return nil
+        }
+    }
+
+    static func displayProtocolLabel(for digest: String, defaults: UserDefaults = .standard) -> String {
+        if let version = lastProtocol(for: digest, defaults: defaults) {
+            return protocolLabel(version)
+        }
+        guard let rawValue = associatedModel(for: digest, defaults: defaults),
+              let reference = referenceProtocol(forModelRawValue: rawValue) else {
+            return CWL("待识别")
+        }
+        return reference.label + " · " + CWL("待识别")
+    }
+
+    /// Prefer the selected associated device's real GATT protocol, then the model reference hint.
+    static func modelProtocolLabel(forModelRawValue rawValue: String,
+                                   selectedDigest: String?,
+                                   defaults: UserDefaults = .standard) -> String {
+        if let selectedDigest,
+           associatedModel(for: selectedDigest, defaults: defaults) == rawValue,
+           let actual = lastProtocol(for: selectedDigest, defaults: defaults) {
+            return protocolLabel(actual)
+        }
+        return referenceProtocol(forModelRawValue: rawValue)?.label
+            ?? NiuBLEPresetProtocolReference.uncertain.label
+    }
+
+    static func clear(for digest: String, defaults: UserDefaults = .standard) {
+        guard !digest.isEmpty else { return }
+        var notes = defaults.dictionary(forKey: notesKey) as? [String: String] ?? [:]
+        notes.removeValue(forKey: digest)
+        if notes.isEmpty {
+            defaults.removeObject(forKey: notesKey)
+        } else {
+            defaults.set(notes, forKey: notesKey)
+        }
+        var values = defaults.dictionary(forKey: lastGattProtocolKey) ?? [:]
+        values.removeValue(forKey: digest)
+        if values.isEmpty {
+            defaults.removeObject(forKey: lastGattProtocolKey)
+        } else {
+            defaults.set(values, forKey: lastGattProtocolKey)
+        }
+        var models = defaults.dictionary(forKey: photoModelsKey) as? [String: String] ?? [:]
+        models.removeValue(forKey: digest)
+        if models.isEmpty {
+            defaults.removeObject(forKey: photoModelsKey)
+        } else {
+            defaults.set(models, forKey: photoModelsKey)
+        }
+    }
+
+    static func protocolLabel(_ version: Int?) -> String {
+        guard let version, NiuBluetoothSettings.validProtocolVersions.contains(version) else {
+            return CWL("待识别")
+        }
+        return CWL("蓝牙 {1}", [String(version)])
+    }
+}
+
 #if canImport(UIKit)
 import UIKit
 

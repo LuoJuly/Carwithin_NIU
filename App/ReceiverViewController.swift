@@ -973,7 +973,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private func choosePhotoModel() {
         let alert = UIAlertController(title: CWL("蓝牙车型预设"), message: nil, preferredStyle: .alert)
         for model in NiuPhotoModel.allCases {
-            let name = model.title + (model.showsVerificationBadge ? CWL(" · 待验证") : "")
+            let protocolLabel = NiuBLEPresetMetadata.modelProtocolLabel(
+                forModelRawValue: model.rawValue, selectedDigest: NiuBLEPreset.selected?.digest)
+            let associated = NiuBLEPreset.associatedPresets(with: model)
+            let linkedText = associated.isEmpty ? "" : " · " +
+                CWL("关联设备：{1}", [associated.map(\.name).joined(separator: ", ")])
+            let name = model.title + " · " + protocolLabel +
+                (model.showsVerificationBadge ? CWL(" · 待验证") : "") + linkedText
+            // Keep the existing confirmation, including running guards.
             alert.addAction(UIAlertAction(title: name, style: .default) { [weak self] _ in
                 self?.confirmNiuPhotoModel(model) { [weak self] in
                     NiuPhotoModel.current = model
@@ -12260,6 +12267,10 @@ extension ReceiverViewController {
                 self.outputMode == .niu ? (NiuDashboardAP.selected() ? NiuDashboardAP.title : NiuWifiLinkSettings.load().mode.shortTitle)
                     : (WiFiPresetStore.selected()?.ssid ?? CWL("未选择"))
             }) { [unowned self] in self.presetsPage() })
+            connection.append(.page(CWL("蓝牙管理"), icon: ("antenna.radiowaves.left.and.right", .systemBlue),
+                detail: { NiuBLEPreset.selected?.name ?? CWL("未选择") }) { [unowned self] in
+                self.makeNiuBluetoothController(.bluetoothManagement)
+            })
             connection.append(.page(CWL("蓝牙预设"), icon: ("antenna.radiowaves.left.and.right", .systemBlue),
                 detail: { NiuBLEPreset.selected?.name ?? CWL("未选择") }) { [unowned self] in
                 self.makeNiuBluetoothController(.presets)
@@ -13170,7 +13181,76 @@ extension ReceiverViewController {
 
     private func confirmNiuPhotoModel(_ model: NiuPhotoModel, apply: @escaping () -> Void) {
         let size = "\(NiuPhotoField.width.read(for: model))×\(NiuPhotoField.height.read(for: model))"
-        confirmNiuModel(model.title, detail: CWL("蓝牙 · 外部 Wi-Fi") + " · JPEG " + size, apply: apply)
+        let protocolLabel = NiuBLEPresetMetadata.modelProtocolLabel(
+            forModelRawValue: model.rawValue, selectedDigest: NiuBLEPreset.selected?.digest)
+        let detail = protocolLabel + " · " + CWL("外部 Wi-Fi") + " · JPEG " + size
+        confirmNiuModel(model.title, detail: detail) { [weak self] in
+            guard let self, !self.running, !self.waitingForNetwork,
+                  !self.independentCoordinator.isCastingIndependent else { return }
+            let associated = NiuBLEPreset.associatedPresets(with: model)
+            if associated.isEmpty {
+                apply()
+            } else {
+                DispatchQueue.main.async { [weak self] in
+                    self?.presentAssociatedBluetoothDevicePicker(
+                        for: model, presets: associated, applyModel: apply)
+                }
+            }
+        }
+    }
+
+    private func presentAssociatedBluetoothDevicePicker(for model: NiuPhotoModel,
+                                                        presets: [NiuBLEPreset],
+                                                        applyModel: @escaping () -> Void) {
+        let message = model.title + "\n" + CWL("该机型已关联已保存的蓝牙设备。选择设备会同时切换蓝牙预设，不会自动连接或更改车辆绑定或授权。")
+        let picker = UIAlertController(title: CWL("选择关联蓝牙设备"), message: message, preferredStyle: .alert)
+        for preset in presets {
+            let title = preset.name + " · …" + String(preset.digest.suffix(6))
+            picker.addAction(UIAlertAction(title: title, style: .default) { [weak self] _ in
+                self?.selectAssociatedBluetoothPreset(preset, applyModel: applyModel)
+            })
+        }
+        picker.addAction(UIAlertAction(title: CWL("仅选机型"), style: .default) { [weak self] _ in
+            guard let self, !self.running, !self.waitingForNetwork,
+                  !self.independentCoordinator.isCastingIndependent else { return }
+            applyModel()
+        })
+        picker.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
+        (settingsNavigation?.topViewController ?? self).present(picker, animated: true)
+    }
+
+    private func selectAssociatedBluetoothPreset(_ preset: NiuBLEPreset,
+                                                 applyModel: @escaping () -> Void) {
+        guard !running, !waitingForNetwork,
+              !independentCoordinator.isCastingIndependent else { return }
+        let summary = NiuKqiCredentialVault.shared.projectionSummary()
+        let bound = summary?.boundPeerDigest?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let bound, !bound.isEmpty, bound != preset.digest {
+            let alert = UIAlertController(
+                title: preset.name,
+                message: CWL("此预设与当前车辆已绑定的设备摘要不一致。不会切换车辆或使用当前车辆凭据；仅在你手动确认后设为自动连接。"),
+                preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
+            alert.addAction(UIAlertAction(title: CWL("设为自动连接"), style: .default) { [weak self] _ in
+                self?.commitAssociatedBluetoothPreset(preset, applyModel: applyModel)
+            })
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                (self.settingsNavigation?.topViewController ?? self).present(alert, animated: true)
+            }
+            return
+        }
+        commitAssociatedBluetoothPreset(preset, applyModel: applyModel)
+    }
+
+    private func commitAssociatedBluetoothPreset(_ preset: NiuBLEPreset,
+                                                 applyModel: @escaping () -> Void) {
+        guard !running, !waitingForNetwork,
+              !independentCoordinator.isCastingIndependent else { return }
+        NiuBLEPreset.select(preset)
+        applyModel()
+        refreshNiuBLECard()
+        reloadVisibleSettings()
     }
 
     private func niuPresetSections() -> [SettingsSection] {
@@ -13261,8 +13341,14 @@ extension ReceiverViewController {
                 let width = NiuPhotoField.width.read(for: model)
                 let height = NiuPhotoField.height.read(for: model)
                 let interval = NiuPhotoField.interval.read(for: model)
-                return CWL("蓝牙 · 外部 Wi-Fi") + " · JPEG \(width)×\(height) · \(interval) ms" +
-                    (model.showsVerificationBadge ? CWL(" · 待验证") : "")
+                let protocolLabel = NiuBLEPresetMetadata.modelProtocolLabel(
+                    forModelRawValue: model.rawValue, selectedDigest: NiuBLEPreset.selected?.digest)
+                let associated = NiuBLEPreset.associatedPresets(with: model)
+                let linkedText = associated.isEmpty ? "" : " · " +
+                    CWL("关联设备：{1}", [associated.map(\.name).joined(separator: ", ")])
+                return protocolLabel + " · " + CWL("外部 Wi-Fi") +
+                    " · JPEG \(width)×\(height) · \(interval) ms" +
+                    (model.showsVerificationBadge ? CWL(" · 待验证") : "") + linkedText
             }
             row.checked = { [weak self] in
                 self?.outputMode == .niuBLE && NiuPhotoModel.current == model
@@ -15748,7 +15834,24 @@ extension ReceiverViewController {
                 }
             }
         }
-        controller.onPresetChange = { [weak self] in self?.refreshNiuBLECard() }
+        controller.onPresetChange = { [weak self] in
+            self?.refreshNiuBLECard()
+            self?.reloadVisibleSettings()
+        }
+        controller.onOpenBluetoothManagement = { [weak self, weak controller] in
+            guard let self, let controller,
+                  let navigation = controller.navigationController else { return }
+            let management = self.makeNiuBluetoothController(.bluetoothManagement)
+            navigation.pushViewController(management, animated: true)
+        }
+        controller.onRestorePhotoModel = { [weak self] model in
+            guard let self, !self.running, !self.waitingForNetwork,
+                  !self.independentCoordinator.isCastingIndependent else { return }
+            guard NiuPhotoModel.current != model else { return }
+            NiuPhotoModel.current = model
+            self.refreshNiuBLECard()
+            self.reloadVisibleSettings()
+        }
         if mode == .projectionExperiment {
             controller.canContinueProjectionInBackground = { [weak self, weak controller] in
                 guard let self, let controller, self.projectionBluetooth === controller,
@@ -16129,7 +16232,10 @@ extension ReceiverViewController {
             return [
                 SettingsSection(outputMode.title, headerImage: "niu_nxt_hyper",
                     footer: modelNote + CWL("连接并授权仪表后可测试单张图片，无需启动 CarPlay。仅限停车测试。") + CWL("CarPlay 按实际视频比例自动校正，保留四角并模糊填边。微调 100% 表示保持自动校正结果。关闭补偿后可选择拉伸铺满。"), [
-                    .action(CWL("车型预设"), icon: ("scooter", .systemBlue), detail: { model.title }) { [weak self] in
+                    .action(CWL("车型预设"), icon: ("scooter", .systemBlue), detail: {
+                        model.title + " · " + NiuBLEPresetMetadata.modelProtocolLabel(
+                            forModelRawValue: model.rawValue, selectedDigest: NiuBLEPreset.selected?.digest)
+                    }) { [weak self] in
                         self?.choosePhotoModel()
                     },
                     niuToggleRow(CWL("画面比例补偿"), icon: ("aspectratio", .systemGreen),

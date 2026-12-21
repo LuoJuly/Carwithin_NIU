@@ -72873,6 +72873,347 @@
           }
         }
       }
+    },
+    "蓝牙管理": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bluetooth Management"
+          }
+        }
+      }
+    },
+    "编辑蓝牙": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Edit Bluetooth"
+          }
+        }
+      }
+    },
+    "已保存的蓝牙设备": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved Bluetooth Devices"
+          }
+        }
+      }
+    },
+    "暂无已保存的蓝牙设备。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No saved Bluetooth devices."
+          }
+        }
+      }
+    },
+    "前往蓝牙管理": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Bluetooth Management"
+          }
+        }
+      }
+    },
+    "待识别": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not identified yet"
+          }
+        }
+      }
+    },
+    "蓝牙 {1}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bluetooth {1}"
+          }
+        }
+      }
+    },
+    "备注：{1}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Note: {1}"
+          }
+        }
+      }
+    },
+    "仅在本机保存备注，不改变设备名称、摘要或自动连接选择。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saves the note on this device only; does not change the device name, digest, or auto-connect selection."
+          }
+        }
+      }
+    },
+    "本机备注（可留空）": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local note (optional)"
+          }
+        }
+      }
+    },
+    "清除备注": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear Note"
+          }
+        }
+      }
+    },
+    "点按设备设为自动连接或关闭自动连接；点“编辑蓝牙”修改或清除本机备注。忘记会清理该设备的备注和上次协议记录。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tap a device to enable or disable auto-connect; tap “Edit Bluetooth” to edit or clear its local note. Forgetting it also clears that device's note and last protocol record."
+          }
+        }
+      }
+    },
+    "点按设备设为自动连接或关闭自动连接；点“编辑蓝牙”修改或清除本机备注和关联机型。忘记会清理该设备的备注、关联机型和上次协议记录。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tap a device to enable or disable auto-connect; tap “Edit Bluetooth” to edit or clear its local note and associated model. Forgetting it also clears that device's note, associated model, and last protocol record."
+          }
+        }
+      }
+    },
+    "仅在本机保存备注和关联机型，不改变设备名称、摘要或自动连接选择。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saves the note and associated model on this device only; does not change the device name, digest, or auto-connect selection."
+          }
+        }
+      }
+    },
+    "关联机型：{1}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Associated model: {1}"
+          }
+        }
+      }
+    },
+    "关联设备：{1}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Associated devices: {1}"
+          }
+        }
+      }
+    },
+    "关联机型（仅保存于本机）": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Associated model (this device only)"
+          }
+        }
+      }
+    },
+    "不关联机型": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No associated model"
+          }
+        }
+      }
+    },
+    "选择关联蓝牙设备": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose Associated Bluetooth Device"
+          }
+        }
+      }
+    },
+    "仅选机型": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Model Only"
+          }
+        }
+      }
+    },
+    "确认蓝牙设备": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Confirm Bluetooth Device"
+          }
+        }
+      }
+    },
+    "该机型已关联已保存的蓝牙设备。选择设备会同时切换蓝牙预设，不会自动连接或更改车辆绑定或授权。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This model is associated with saved Bluetooth devices. Choosing a device also switches the Bluetooth preset; it does not auto-connect or change vehicle bindings or authorization."
+          }
+        }
+      }
+    },
+    "可留空": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Optional"
+          }
+        }
+      }
+    },
+    "设备标识摘要": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Device digest suffix"
+          }
+        }
+      }
+    },
+    "本机备注": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local Note"
+          }
+        }
+      }
+    },
+    "关联机型": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Associated Model"
+          }
+        }
+      }
+    },
+    "按已保存设备摘要保存稳定机型标识，仅用于本机界面提示和切换，不影响车辆授权或设备身份。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stores a stable model identifier per saved device digest, used only for local display hints and switching; it does not affect vehicle authorization or device identity."
+          }
+        }
+      }
+    },
+    "车辆票据已更换，请重新连接并授权。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vehicle ticket was replaced. Reconnect and authorize again."
+          }
+        }
+      }
+    },
+    "车辆票据与仪表协议不匹配，未发送图片。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vehicle ticket does not match the dashboard protocol; no image was sent."
+          }
+        }
+      }
+    },
+    "车辆票据与仪表协议不同，蓝牙图片导航能力未知，未发送图片。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vehicle ticket protocol differs from the dashboard; Bluetooth image navigation capability is unknown, no image was sent."
+          }
+        }
+      }
+    },
+    "车辆票据为 v21、仪表为 v20，缺少可用的蓝牙会话密钥，未发送图片。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vehicle ticket is v21 and dashboard is v20; no usable Bluetooth session key is available, so no image was sent."
+          }
+        }
+      }
     }
   },
   "version": "1.0"

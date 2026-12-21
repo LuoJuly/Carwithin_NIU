@@ -335,9 +335,116 @@ struct NiuDisplaySmoke {
         precondition(gate(nil, route, 42, server, false) == .failure(.inactiveUI))
     }
 
+    static func blePresetMetadata() {
+        let suite = "CarWithin.test.blePresetMetadata." + UUID().uuidString
+        guard let defaults = UserDefaults(suiteName: suite) else {
+            preconditionFailure("无法创建蓝牙预设测试 UserDefaults")
+        }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let first = String(repeating: "a", count: 64)
+        let second = String(repeating: "b", count: 64)
+        let third = String(repeating: "c", count: 64)
+        let unknownProtocol = NiuBLEPresetMetadata.protocolLabel(nil)
+
+        precondition(NiuBLEPresetMetadata.note(for: first, defaults: defaults) == nil)
+        precondition(NiuBLEPresetMetadata.setNote("  备用仪表  ", for: first, defaults: defaults))
+        precondition(NiuBLEPresetMetadata.note(for: first, defaults: defaults) == "备用仪表")
+        precondition(NiuBLEPresetMetadata.note(for: second, defaults: defaults) == nil)
+        precondition(NiuBLEPresetMetadata.setNote(String(repeating: "备", count: 80),
+                                                 for: first, defaults: defaults))
+        precondition(NiuBLEPresetMetadata.note(for: first, defaults: defaults)?.count ==
+                     NiuBLEPresetMetadata.maximumNoteLength)
+        precondition(NiuBLEPresetMetadata.setNote("   ", for: first, defaults: defaults))
+        precondition(NiuBLEPresetMetadata.note(for: first, defaults: defaults) == nil)
+        precondition(NiuBLEPresetMetadata.setNote("备用仪表", for: first, defaults: defaults))
+
+        precondition(NiuBLEPresetMetadata.recordGattProtocol(20, for: first, defaults: defaults))
+        precondition(NiuBLEPresetMetadata.lastProtocol(for: first, defaults: defaults) == 20)
+        precondition(NiuBLEPresetMetadata.recordGattProtocol(21, for: first, defaults: defaults))
+        precondition(NiuBLEPresetMetadata.lastProtocol(for: first, defaults: defaults) == 21)
+        precondition(!NiuBLEPresetMetadata.recordGattProtocol(99, for: first, defaults: defaults))
+        precondition(!NiuBLEPresetMetadata.recordGattProtocol(nil, for: first, defaults: defaults))
+        precondition(NiuBLEPresetMetadata.lastProtocol(for: first, defaults: defaults) == 21)
+        precondition(NiuBLEPresetMetadata.lastProtocol(for: second, defaults: defaults) == nil)
+
+        precondition(NiuBLEPresetMetadata.recordGattProtocol(21, for: second, defaults: defaults))
+        precondition(NiuBLEPresetMetadata.setNote("二号备注", for: second, defaults: defaults))
+        precondition(NiuBLEPresetMetadata.associatedModel(for: first, defaults: defaults) == nil)
+        precondition(NiuBLEPresetMetadata.setAssociatedModel("wind", for: first, defaults: defaults))
+        precondition(NiuBLEPresetMetadata.setAssociatedModel("nltCiti2025", for: second, defaults: defaults))
+        precondition(NiuBLEPresetMetadata.setAssociatedModel("wind", for: third, defaults: defaults))
+        precondition(NiuBLEPresetMetadata.associatedModel(for: first, defaults: defaults) == "wind")
+        precondition(!NiuBLEPresetMetadata.setAssociatedModel("not-a-model", for: first, defaults: defaults))
+        precondition(NiuBLEPresetMetadata.associatedModel(for: first, defaults: defaults) == "wind")
+        precondition(NiuBLEPresetMetadata.associatedModel(for: second, defaults: defaults) == "nltCiti2025")
+
+        for raw in ["play", "nltCiti2025", "wind", "fxWind"] {
+            precondition(NiuBLEPresetMetadata.referenceProtocol(forModelRawValue: raw) == .v20)
+        }
+        for raw in ["mtSport2026", "nxt2Citi2026", "nxt2Sport2026"] {
+            precondition(NiuBLEPresetMetadata.referenceProtocol(forModelRawValue: raw) == .v21)
+        }
+        for raw in ["fxtSport", "nxtSport"] {
+            precondition(NiuBLEPresetMetadata.referenceProtocol(forModelRawValue: raw) == .uncertain)
+        }
+        precondition(NiuBLEPresetMetadata.referenceProtocol(forModelRawValue: "unknown") == nil)
+
+        // Real GATT protocol wins over an associated model's reference protocol.
+        precondition(NiuBLEPresetMetadata.displayProtocolLabel(for: first, defaults: defaults) ==
+                     NiuBLEPresetMetadata.protocolLabel(21))
+        precondition(NiuBLEPresetMetadata.displayProtocolLabel(for: second, defaults: defaults) ==
+                     NiuBLEPresetMetadata.protocolLabel(21))
+        // No real GATT: show the associated model's reference and mark it unidentified.
+        precondition(NiuBLEPresetMetadata.displayProtocolLabel(for: third, defaults: defaults) ==
+                     NiuBLEPresetProtocolReference.v20.label + " · " + CWL("待识别"))
+        precondition(NiuBLEPresetMetadata.displayProtocolLabel(for: String(repeating: "d", count: 64),
+                                                               defaults: defaults) == unknownProtocol)
+        precondition(NiuBLEPresetMetadata.modelProtocolLabel(forModelRawValue: "wind",
+                                                             selectedDigest: first,
+                                                             defaults: defaults) ==
+                     NiuBLEPresetMetadata.protocolLabel(21))
+        precondition(NiuBLEPresetMetadata.modelProtocolLabel(forModelRawValue: "mtSport2026",
+                                                             selectedDigest: first,
+                                                             defaults: defaults) ==
+                     NiuBLEPresetProtocolReference.v21.label)
+        precondition(NiuBLEPresetMetadata.modelProtocolLabel(forModelRawValue: "wind",
+                                                             selectedDigest: third,
+                                                             defaults: defaults) ==
+                     NiuBLEPresetProtocolReference.v20.label)
+        precondition(NiuBLEPresetMetadata.modelProtocolLabel(forModelRawValue: "fxtSport",
+                                                             selectedDigest: nil,
+                                                             defaults: defaults) ==
+                     NiuBLEPresetProtocolReference.uncertain.label)
+        precondition(NiuBLEPresetMetadata.modelProtocolLabel(forModelRawValue: "unknown",
+                                                             selectedDigest: nil,
+                                                             defaults: defaults) ==
+                     NiuBLEPresetProtocolReference.uncertain.label)
+
+        NiuBLEPresetMetadata.clear(for: first, defaults: defaults)
+        precondition(NiuBLEPresetMetadata.note(for: first, defaults: defaults) == nil)
+        precondition(NiuBLEPresetMetadata.lastProtocol(for: first, defaults: defaults) == nil)
+        precondition(NiuBLEPresetMetadata.associatedModel(for: first, defaults: defaults) == nil)
+        precondition(NiuBLEPresetMetadata.note(for: second, defaults: defaults) == "二号备注")
+        precondition(NiuBLEPresetMetadata.lastProtocol(for: second, defaults: defaults) == 21)
+        precondition(NiuBLEPresetMetadata.associatedModel(for: second, defaults: defaults) == "nltCiti2025")
+        precondition(NiuBLEPresetMetadata.associatedModel(for: third, defaults: defaults) == "wind")
+
+        precondition(NiuBLEPresetMetadata.protocolLabel(20).contains("20"))
+        precondition(NiuBLEPresetMetadata.protocolLabel(21).contains("21"))
+        precondition(!unknownProtocol.isEmpty && !unknownProtocol.contains("20"))
+        precondition(NiuBLEPresetMetadata.protocolLabel(99) == unknownProtocol)
+
+        NiuBLEPresetMetadata.clear(for: second, defaults: defaults)
+        NiuBLEPresetMetadata.clear(for: third, defaults: defaults)
+        precondition(defaults.object(forKey: NiuBLEPresetMetadata.notesKey) == nil)
+        precondition(defaults.object(forKey: NiuBLEPresetMetadata.lastGattProtocolKey) == nil)
+        precondition(defaults.object(forKey: NiuBLEPresetMetadata.photoModelsKey) == nil)
+    }
+
     static func main() {
         dashboardManualJoin()
         dashboardAPCompatibility()
+        blePresetMetadata()
         let speeds: [Double?] = [nil, .nan, -1, 0, 1, 10, 10.1, 20, 20.1, 25, 25.1, 30, 31]
         precondition(speeds.map { NiuMapCadence.milliseconds(speedKmh: $0) } ==
                      [500, 500, 500, 500, 170, 170, 200, 200, 250, 250, 320, 320, 500])

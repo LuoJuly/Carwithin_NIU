@@ -1150,6 +1150,19 @@ private final class NiuBLECoreBluetoothNavigationChannel: NiuBLEProjectionNaviga
 struct NiuBLEPreset: Codable {
     let name: String
     let digest: String
+    var associatedModel: NiuPhotoModel? {
+        guard let rawValue = NiuBLEPresetMetadata.associatedModel(for: digest) else { return nil }
+        return NiuPhotoModel(rawValue: rawValue)
+    }
+    static func associatedPresets(with model: NiuPhotoModel) -> [Self] {
+        let bound = NiuKqiCredentialVault.shared.boundPeerDigest()
+        return all.filter { $0.associatedModel == model }.sorted { lhs, rhs in
+            let left = lhs.digest == bound ? 0 : 1
+            let right = rhs.digest == bound ? 0 : 1
+            if left != right { return left < right }
+            return lhs.name < rhs.name
+        }
+    }
     private static let listKey = "niu.ble.presets.v1"
     private static let activeKey = "niu.ble.selected.v1"
     static var all: [Self] {
@@ -1187,6 +1200,11 @@ struct NiuBLEPreset: Codable {
         if Self.selected?.digest == digest { Self.select(nil) }
         let items = Self.all.filter { $0.digest != digest }
         UserDefaults.standard.set(try? JSONEncoder().encode(items), forKey: Self.listKey)
+        NiuBLEPresetMetadata.clear(for: digest)
+        let key = "niu.ble.vehicleSelections.v1"
+        if let selections = UserDefaults.standard.dictionary(forKey: key) as? [String: String] {
+            UserDefaults.standard.set(selections.filter { $0.value != digest }, forKey: key)
+        }
     }
 }
 
@@ -1287,10 +1305,14 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         case projectionExperiment
         case singleImageTest
         case presets
+        case bluetoothManagement
         case networkProvisioning
         case wheelAuxiliary
     }
     var presentationMode: PresentationMode = .diagnostics
+    private var managesBluetoothPresets: Bool {
+        presentationMode == .presets || presentationMode == .bluetoothManagement
+    }
     var onProjectionChange: (() -> Void)?
     var canContinueProjectionInBackground: (() -> Bool)?
     var onConfirmedJPEG: ((Data?) -> Void)?
@@ -1411,6 +1433,8 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         onProjectionChange?()
     }
     var onPresetChange: (() -> Void)?
+    var onOpenBluetoothManagement: (() -> Void)?
+    var onRestorePhotoModel: ((NiuPhotoModel) -> Void)?
     var currentLinkModeProvider: (() -> NiuWifiLinkMode?)?
     private let presetList = UIStackView()
     private var savedPresetSection: UIStackView?
@@ -1517,6 +1541,214 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     }
 
     private func refreshPresets() {
+        switch presentationMode {
+        case .presets:
+            refreshSavedBluetoothPresets()
+        case .bluetoothManagement:
+            refreshPresetManagementList()
+        default:
+            break
+        }
+    }
+
+    private func refreshSavedBluetoothPresets() {
+        clear(presetList)
+        let selected = NiuBLEPreset.selected
+        let items = NiuBLEPreset.all
+        if items.isEmpty {
+            savedPresetSection?.isHidden = false
+            presetList.addArrangedSubview(makePlaceholder(CWL("暂无已保存的蓝牙设备。")))
+            let open = UIButton(type: .system)
+            open.setTitle(CWL("前往蓝牙管理"), for: .normal)
+            open.setTitleColor(.systemBlue, for: .normal)
+            open.titleLabel?.font = .preferredFont(forTextStyle: .body)
+            open.titleLabel?.numberOfLines = 0
+            open.contentHorizontalAlignment = .leading
+            open.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+            open.addAction(UIAction { [weak self] _ in
+                self?.onOpenBluetoothManagement?()
+            }, for: .touchUpInside)
+            presetList.addArrangedSubview(open)
+            return
+        }
+        let group = presetGroup()
+        let vehicle = presetVehicleIdentity()
+        let summaries = NiuPresetTargetPolicy.sortedSaved(
+            items.map { NiuPresetSummary(name: $0.name, digest: $0.digest) },
+            vehicle: vehicle?.identity)
+        for summary in summaries {
+            guard let item = items.first(where: { $0.digest == summary.digest }) else { continue }
+            let active = selected?.digest == item.digest
+            let kind = NiuPresetTargetPolicy.match(presetName: item.name, digest: item.digest,
+                                                   vehicle: vehicle?.identity)
+            let boundConflict = NiuPresetTargetPolicy.isBoundConflict(
+                digest: item.digest, vehicle: vehicle?.identity)
+            let protocolLabel = NiuBLEPresetMetadata.displayProtocolLabel(for: item.digest)
+            var detailParts: [String] = [protocolLabel]
+            switch kind {
+            case .currentVehicleBound:
+                detailParts.append(CWL("当前车辆 · 已验证"))
+                detailParts.append(active ? CWL("已选 · 自动连接") : CWL("未选"))
+            case .sameNameUnverified:
+                detailParts.append(CWL("同名待验证"))
+                detailParts.append(active ? CWL("已选 · 自动连接") : CWL("未选"))
+            case .saved:
+                detailParts.append(active ? CWL("已选 · 自动连接") : CWL("已保存"))
+            }
+            if boundConflict {
+                detailParts.append(CWL("与当前车辆绑定不一致"))
+            }
+            var detail = detailParts.joined(separator: " · ") + " · …\(item.digest.suffix(6))"
+            if let model = item.associatedModel {
+                detail += "\n" + CWL("关联机型：{1}", [model.title])
+            }
+            if let note = NiuBLEPresetMetadata.note(for: item.digest) {
+                detail += "\n" + CWL("备注：{1}", [note])
+            }
+            if kind == .currentVehicleBound, let vehicle {
+                detail += "\n" + presetCapabilityTags(vehicle.identity, summary: vehicle.summary)
+            }
+            let row = presetRow(item.name, detail: detail, active: active, in: group)
+            row.addAction(UIAction { [weak self] _ in
+                self?.toggleSavedBluetoothPreset(item, active: active, boundConflict: boundConflict)
+            }, for: .touchUpInside)
+
+            let actions = UIStackView()
+            actions.axis = .horizontal
+            actions.spacing = 12
+            actions.alignment = .center
+            actions.isLayoutMarginsRelativeArrangement = true
+            actions.directionalLayoutMargins = .init(top: 0, leading: 16, bottom: 10, trailing: 16)
+            let edit = UIButton(type: .system)
+            edit.setTitle(CWL("编辑蓝牙"), for: .normal)
+            edit.titleLabel?.font = .preferredFont(forTextStyle: .footnote)
+            edit.heightAnchor.constraint(greaterThanOrEqualToConstant: 40).isActive = true
+            edit.addAction(UIAction { [weak self] _ in
+                self?.editBluetoothNote(item)
+            }, for: .touchUpInside)
+            let forget = UIButton(type: .system)
+            forget.setTitle(CWL("忘记此设备"), for: .normal)
+            forget.setTitleColor(.systemRed, for: .normal)
+            forget.titleLabel?.font = .preferredFont(forTextStyle: .footnote)
+            forget.heightAnchor.constraint(greaterThanOrEqualToConstant: 40).isActive = true
+            forget.addAction(UIAction { [weak self] _ in
+                item.forget()
+                self?.presetsChanged()
+            }, for: .touchUpInside)
+            actions.addArrangedSubview(edit)
+            actions.addArrangedSubview(forget)
+            actions.addArrangedSubview(UIView())
+            group.addArrangedSubview(actions)
+        }
+        savedPresetSection?.isHidden = false
+        presetList.addArrangedSubview(group)
+    }
+
+    private func toggleSavedBluetoothPreset(_ item: NiuBLEPreset, active: Bool, boundConflict: Bool) {
+        if boundConflict {
+            let alert = UIAlertController(
+                title: item.name,
+                message: CWL("此预设与当前车辆已绑定的设备摘要不一致。不会切换车辆或使用当前车辆凭据；仅在你手动确认后设为自动连接。"),
+                preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: active ? CWL("关闭自动连接") : CWL("设为自动连接"),
+                                          style: .default) { [weak self] _ in
+                self?.selectBluetoothPreset(item, active: active)
+            })
+            alert.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
+            present(alert, animated: true)
+            return
+        }
+        selectBluetoothPreset(item, active: active)
+    }
+
+    private func selectBluetoothPreset(_ item: NiuBLEPreset, active: Bool) {
+        NiuBLEPreset.select(active ? nil : item)
+        if !active { restoreAssociatedPhotoModelIfNeeded(for: item) }
+        presetsChanged()
+    }
+
+    private func restoreAssociatedPhotoModelIfNeeded(for item: NiuBLEPreset) {
+        guard NiuBLEPreset.selected?.digest == item.digest,
+              let model = item.associatedModel else { return }
+        onRestorePhotoModel?(model)
+    }
+
+    private func photoModelIconName(_ model: NiuPhotoModel) -> String {
+        switch model {
+        case .wind: return "niu_nx_wind"
+        case .fxWind: return "niu_fx_wind"
+        case .play: return "niu_nxt_play"
+        case .mtSport2026: return "niu_mt_sport"
+        case .nltCiti2025: return "niu_nlt_citi"
+        case .fxtSport: return "niu_fxt_sport"
+        case .nxtSport: return "niu_nxt_sport"
+        case .nxt2Citi2026, .nxt2Sport2026: return "niu_nxt2"
+        }
+    }
+
+    private func editBluetoothNote(_ item: NiuBLEPreset) {
+        let noteField = UITextField()
+        noteField.text = NiuBLEPresetMetadata.note(for: item.digest)
+        noteField.placeholder = CWL("可留空")
+        noteField.clearButtonMode = .whileEditing
+        noteField.autocorrectionType = .no
+        noteField.autocapitalizationType = .none
+        var selectedRaw = NiuBLEPresetMetadata.associatedModel(for: item.digest)
+        let controller = SettingsPageController(title: CWL("编辑蓝牙")) { [weak self] in
+            var sections: [SettingsSection] = []
+            sections.append(SettingsSection(CWL("设备"), [
+                .info(item.name,
+                      NiuBLEPresetMetadata.displayProtocolLabel(for: item.digest),
+                      icon: ("antenna.radiowaves.left.and.right", .systemBlue)),
+                .info(CWL("设备标识摘要"), "…\(item.digest.suffix(6))",
+                      icon: ("number", .systemGray)),
+            ]))
+            sections.append(SettingsSection(
+                CWL("本机备注"),
+                footer: CWL("仅在本机保存备注和关联机型，不改变设备名称、摘要或自动连接选择。"),
+                [
+                    .field(CWL("本机备注"), noteField, placeholder: CWL("可留空")),
+                    .action(CWL("清除备注"), icon: ("trash", .systemRed), destructive: true) {
+                        noteField.text = ""
+                    },
+                ]))
+            var modelRows: [SettingsRow] = []
+            var clear = SettingsRow.action(CWL("不关联机型"), icon: ("xmark.circle", .systemGray)) {
+                selectedRaw = nil
+            }
+            clear.checked = { selectedRaw == nil }
+            modelRows.append(clear)
+            for model in NiuPhotoModel.allCases {
+                let icon = self?.photoModelIconName(model) ?? "antenna.radiowaves.left.and.right"
+                var row = SettingsRow.action(model.title, icon: (icon, .label), detail: {
+                    NiuBLEPresetMetadata.referenceProtocol(forModelRawValue: model.rawValue)?.label
+                }) {
+                    selectedRaw = model.rawValue
+                }
+                row.checked = { selectedRaw == model.rawValue }
+                modelRows.append(row)
+            }
+            sections.append(SettingsSection(
+                CWL("关联机型"),
+                footer: CWL("按已保存设备摘要保存稳定机型标识，仅用于本机界面提示和切换，不影响车辆授权或设备身份。"),
+                modelRows))
+            sections.append(SettingsSection([
+                .action(CWL("保存修改"), icon: ("checkmark.circle.fill", .systemGreen)) { [weak self] in
+                    NiuBLEPresetMetadata.setNote(noteField.text, for: item.digest)
+                    NiuBLEPresetMetadata.setAssociatedModel(selectedRaw, for: item.digest)
+                    if NiuBLEPreset.selected?.digest == item.digest, selectedRaw != nil {
+                        self?.restoreAssociatedPhotoModelIfNeeded(for: item)
+                    }
+                    self?.presetsChanged()
+                    self?.navigationController?.popViewController(animated: true)
+                },
+            ]))
+            return sections
+        }
+        navigationController?.pushViewController(controller, animated: true)
+    }
+
+    private func refreshPresetManagementList() {
         clear(presetList)
         let selected = NiuBLEPreset.selected
         let group = presetGroup()
@@ -1549,7 +1781,9 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             let active = selected?.digest == item.digest
             let kind = NiuPresetTargetPolicy.match(presetName: item.name, digest: item.digest,
                                                    vehicle: vehicle?.identity)
-            var detailParts: [String] = []
+            var detailParts: [String] = [
+                NiuBLEPresetMetadata.displayProtocolLabel(for: item.digest),
+            ]
             switch kind {
             case .currentVehicleBound:
                 detailParts.append(CWL("当前车辆 · 已验证"))
@@ -1566,19 +1800,22 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                 detailParts.append(CWL("与当前车辆绑定不一致"))
             }
             detailParts.append("…\(item.digest.suffix(6))")
-            if kind == .currentVehicleBound, let vehicle {
-                detailParts.append("\n" + presetCapabilityTags(vehicle.identity, summary: vehicle.summary))
+            var detail = detailParts.joined(separator: " · ")
+            if let model = item.associatedModel {
+                detail += "\n" + CWL("关联机型：{1}", [model.title])
             }
-            let row = presetRow(item.name, detail: detailParts.joined(separator: " · "),
+            if kind == .currentVehicleBound, let vehicle {
+                detail += "\n" + presetCapabilityTags(vehicle.identity, summary: vehicle.summary)
+            }
+            let row = presetRow(item.name, detail: detail,
                                 active: active, in: group)
             row.addAction(UIAction { [weak self] _ in
                 let message = boundConflict
                     ? CWL("此预设与当前车辆已绑定的设备摘要不一致。不会切换车辆或使用当前车辆凭据；仅在你手动确认后设为自动连接。")
                     : nil
                 let alert = UIAlertController(title: item.name, message: message, preferredStyle: .alert)
-                alert.addAction(UIAlertAction(title: active ? CWL("关闭自动连接") : CWL("设为自动连接"), style: .default) { _ in
-                    NiuBLEPreset.select(active ? nil : item)
-                    self?.presetsChanged()
+                alert.addAction(UIAlertAction(title: active ? CWL("关闭自动连接") : CWL("设为自动连接"), style: .default) { [weak self] _ in
+                    self?.selectBluetoothPreset(item, active: active)
                 })
                 alert.addAction(UIAlertAction(title: CWL("忘记此设备"), style: .destructive) { _ in
                     item.forget()
@@ -2802,6 +3039,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         switch presentationMode {
         case .diagnostics: title = CWL("蓝牙连接与调试")
         case .presets: title = CWL("蓝牙预设")
+        case .bluetoothManagement: title = CWL("蓝牙管理")
         case .projectionExperiment: title = CWL("连接设置")
         case .singleImageTest: title = CWL("测试发送一张图片")
         case .networkProvisioning: title = dashboardRepair ? CWL("仪表重启授权") : CWL("配网自动授权")
@@ -2827,12 +3065,12 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         if presentationMode == .networkProvisioning {
             setStatus(provisioningGate?.state.message ?? NiuProvisioningHelpState.noBluetoothSelected.message)
         } else {
-            setStatus(presentationMode == .presets ? CWL("打开仪表蓝牙，将手机靠近仪表。") :
+            setStatus(managesBluetoothPresets ? CWL("打开仪表蓝牙，将手机靠近仪表。") :
                 CWL("尚未开始扫描。点击“扫描附近蓝牙设备”后才会创建蓝牙管理器。"))
         }
         reloadAuthorizedIntegrationSettings()
         refreshDiagnosticLogUI()
-        if presentationMode != .presets {
+        if !managesBluetoothPresets {
             installLiveVehicleAdapterFactory(NiuKqiLiveAdapterFactory(controller: self))
         }
         updateWheelCaptureLiveStatus()
@@ -2844,6 +3082,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         reloadSettingsAfterSettingsPage()
         reloadAuthorizedIntegrationSettings()
         updateWheelCaptureLiveStatus()
+        if managesBluetoothPresets { refreshPresets() }
         if presentationMode == .diagnostics { refreshDiagnosticLogUI() }
     }
 
@@ -3110,7 +3349,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         stack.addArrangedSubview(noticeLabel)
         let vehicleAuthorizationSection = vehicleAuthorizationTestSection()
         let liveSessionSection = liveVehicleSessionSection()
-        if presentationMode == .presets {
+        if presentationMode == .bluetoothManagement {
             view.backgroundColor = .systemGroupedBackground
             let card = presetGroup()
             card.isLayoutMarginsRelativeArrangement = true
@@ -3157,6 +3396,24 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             devicesStack.spacing = 10
             statusLabel.adjustsFontForContentSizeCategory = true
             stack.addArrangedSubview(makeSection(title: CWL("附近设备"), views: [statusLabel, devicesStack]))
+            return
+        }
+        if presentationMode == .presets {
+            view.backgroundColor = .systemGroupedBackground
+            stack.removeArrangedSubview(noticeLabel)
+            noticeLabel.removeFromSuperview()
+            presetList.axis = .vertical
+            let saved = makeSection(title: CWL("已保存"), views: [presetList])
+            savedPresetSection = saved
+            stack.addArrangedSubview(saved)
+            refreshPresets()
+            let footer = UILabel()
+            footer.font = .preferredFont(forTextStyle: .footnote)
+            footer.textColor = .secondaryLabel
+            footer.numberOfLines = 0
+            footer.adjustsFontForContentSizeCategory = true
+            footer.text = CWL("点按设备设为自动连接或关闭自动连接；点“编辑蓝牙”修改或清除本机备注和关联机型。忘记会清理该设备的备注、关联机型和上次协议记录。")
+            stack.addArrangedSubview(footer)
             return
         }
         if presentationMode == .singleImageTest {
@@ -4838,7 +5095,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     }
 
     private func setScanButtonTitle(_ text: String) {
-        guard presentationMode == .presets else {
+        guard presentationMode == .bluetoothManagement else {
             scanButton.setTitle(text, for: .normal)
             return
         }
@@ -4964,7 +5221,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         pendingScanRequest = false
         guard connectedPeripheral == nil, connectingPeripheral == nil else { return }
         clearDevices()
-        if presentationMode != .presets {
+        if !managesBluetoothPresets {
             devicesStack.addArrangedSubview(makePlaceholder(CWL("正在扫描附近设备…")))
         }
         activeScanDeviceLimit = settings.maximumDevices
@@ -4972,7 +5229,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         isScanning = true
         scanButton.isEnabled = false
         setScanButtonTitle(CWL("正在扫描…"))
-        setStatus(presentationMode == .presets ? CWL("正在查找附近蓝牙设备（名称不用于识别车辆）…") :
+        setStatus(managesBluetoothPresets ? CWL("正在查找附近蓝牙设备（名称不用于识别车辆）…") :
             CWL("正在扫描附近全部蓝牙设备（不限名称），最多显示 {1} 个，约 {2} 秒后自动停止。", [String(describing: (activeScanDeviceLimit)), String(describing: (Int(duration)))]))
         if let target = scanTarget {
             setStatus(CWL("正在查找预设仪表：") + target.name)
@@ -5002,7 +5259,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                 self.recordConnection("蓝牙投屏：未找到预设仪表")
                 return
             }
-            self.setStatus(self.presentationMode == .presets ? CWL("扫描结束，点按设备即可保存。") :
+            self.setStatus(self.managesBluetoothPresets ? CWL("扫描结束，点按设备即可保存。") :
                 CWL("扫描已结束（约 {1} 秒）。可重新扫描或选择设备。", [String(describing: (Int(duration)))]))
         }
         scanWorkItem = work
@@ -5097,7 +5354,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                 let incomingProtected = incomingDigest == selectedDigest || incomingDigest == boundDigest
                 // Exact current-vehicle or explicit-selection identity reserves a
                 // slot regardless of advertised name; never identify by name or RSSI.
-                guard incomingProtected || presentationMode == .presets else { return }
+                guard incomingProtected || managesBluetoothPresets else { return }
                 let candidates = discoveredOrder.filter { candidate in
                     let digest = NiuLocalDashboardProfile.hashIdentifier(candidate.uuidString)
                     return digest != selectedDigest && digest != boundDigest
@@ -5137,10 +5394,10 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         let order = Dictionary(uniqueKeysWithValues: discoveredOrder.enumerated().map { ($1, $0) })
         let priority = presetGroup()
         let others = presetGroup()
-        let selected = presentationMode == .presets ? NiuBLEPreset.selected?.digest : nil
+        let selected = managesBluetoothPresets ? NiuBLEPreset.selected?.digest : nil
         let vehicle = presetVehicleIdentity()
         let sorted = discoveredOrder.sorted { lhs, rhs in
-            if presentationMode == .presets {
+            if managesBluetoothPresets {
                 let leftDigest = NiuLocalDashboardProfile.hashIdentifier(lhs.uuidString)
                 let rightDigest = NiuLocalDashboardProfile.hashIdentifier(rhs.uuidString)
                 let leftKind = NiuPresetTargetPolicy.match(presetName: discoveredNames[lhs] ?? "",
@@ -5177,7 +5434,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                 title += CWL("\n已记住 · 点按重连")
             }
             let button: UIButton
-            if presentationMode == .presets {
+            if managesBluetoothPresets {
                 let active = selected == digest
                 let signal = rssi.flatMap { $0 == 127 ? nil : " · \($0) dBm" } ?? ""
                 var detailParts: [String] = ["…\(shortID.suffix(4))" + signal]
@@ -5202,7 +5459,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             }
             button.addAction(UIAction { [weak self] _ in
                 guard let self else { return }
-                if self.presentationMode == .presets {
+                if self.managesBluetoothPresets {
                     let preset = NiuBLEPreset(name: name, digest: digest)
                     let boundConflict = NiuPresetTargetPolicy.isBoundConflict(digest: digest,
                                                                               vehicle: vehicle?.identity)
@@ -5218,6 +5475,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                     alert.addAction(UIAlertAction(title: CWL("保存并自动连接"), style: .default) { [weak self] _ in
                         self?.stopScan()
                         preset.save()
+                        self?.restoreAssociatedPhotoModelIfNeeded(for: preset)
                         self?.presetsChanged()
                         self?.setStatus(CWL("已保存蓝牙预设。"))
                     })
@@ -5228,7 +5486,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                     self.connect(peripheral)
                 }
             }, for: .touchUpInside)
-            if presentationMode != .presets { devicesStack.addArrangedSubview(button) }
+            if !managesBluetoothPresets { devicesStack.addArrangedSubview(button) }
         }
         if !priority.arrangedSubviews.isEmpty {
             devicesStack.addArrangedSubview(makeSection(title: CWL("当前车辆 / 已选"), views: [priority]))
@@ -5286,6 +5544,12 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
 
     private func updateNIUDetection(_ match: NiuBluetoothServiceMatch?) {
         let versionChanged = inferredProtocolVersion != match?.protocolVersion
+        if let match, let peripheral = connectedPeripheral, peripheral.state == .connected {
+            let digest = NiuLocalDashboardProfile.hashIdentifier(peripheral.identifier.uuidString)
+            if NiuBLEPreset.all.contains(where: { $0.digest == digest }) {
+                NiuBLEPresetMetadata.recordGattProtocol(match.protocolVersion, for: digest)
+            }
+        }
         resetNotificationState(disable: true)
         niuMatch = match
         inferredProtocolVersion = match?.protocolVersion

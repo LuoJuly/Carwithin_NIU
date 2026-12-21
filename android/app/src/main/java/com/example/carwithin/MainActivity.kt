@@ -740,10 +740,13 @@ class MainActivity : ComponentActivity() {
             onDismiss = { wifiManager = false }, onUsed = { wifiManager = false })
     }
     var presetPicker by remember { mutableStateOf(false) }
+    var bluetoothManager by remember { mutableStateOf(false) }
         var bleConnection by remember { mutableStateOf(false) }
         var attemptedBle by rememberSaveable { mutableStateOf(false) }
         val bleModel = state.model == InstrumentModel.NIU_BLE
-        val selectedPreset = remember(service, presetPicker, page) { service?.let { NiuBlePresets.selected(it) } }
+        val selectedPreset = remember(service, presetPicker, bluetoothManager, page, blePresetRevision) {
+            service?.let { NiuBlePresets.selected(it) }
+        }
         val presetCapabilityMode = if (state.model.usesNiu) {
             service?.let { runCatching { it.niuSettings(state.model).connectionMode }.getOrNull() }
         } else null
@@ -758,11 +761,11 @@ class MainActivity : ComponentActivity() {
             if (wasBleMap && !bleMap) bleConnection = false
             wasBleMap = bleMap
         }
-        LaunchedEffect(bleModel, bleRunning, bleReady, resumed, page, presetPicker) {
+        LaunchedEffect(bleModel, bleRunning, bleReady, resumed, page, presetPicker, bluetoothManager) {
             if (!bleModel || !bleRunning) attemptedBle = false
             if (!bleModel) bleConnection = false
             if (service != null && bleModel && bleRunning && bleReady &&
-                resumed && page == Page.HOME && !attemptedBle && !presetPicker) {
+                resumed && page == Page.HOME && !attemptedBle && !presetPicker && !bluetoothManager) {
                 attemptedBle = true
                 if (selectedPreset != null && warnIfWifiOnly()) {
                     if (bleMap) service.stopIndependentNiuSource()
@@ -776,13 +779,25 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        if (service != null && presetPicker) {
+        if (service != null && (presetPicker || bluetoothManager)) {
             NiuBleSection(diagnostics = service.niuBleLog, onLog = service::record,
                 currentPreviewFrame = service::currentPreviewFrame, requestFrames = service::requestNiuFrames,
                 capabilityMode = presetCapabilityMode,
+                presetManagement = bluetoothManager,
+                onOpenManagement = {
+                    presetPicker = false
+                    bluetoothManager = true
+                },
+                onRestorePhotoModel = { model ->
+                    if (!bleRunning && !state.outputRunning && !state.connected &&
+                        !state.connecting && !independentRunning) {
+                        restorePhotoModelFromBluetoothPreset(service, model)
+                    }
+                },
                 homeDismiss = {
                     bleConnection = false
                     presetPicker = false
+                    bluetoothManager = false
                 },
                 onManualConnect = if (page == Page.HOME && bleModel) {
                     { if (!warnIfWifiOnly()) { attemptedBle = true; bleConnection = true } }
@@ -884,7 +899,7 @@ class MainActivity : ComponentActivity() {
             if (service == null || !resumed || !niuColdStart.pending) return@LaunchedEffect
             val current = service.state.value
             val ready = canAutoCheck && !isInPictureInPictureMode && !current.needsNiuModelSelection &&
-                !presetPicker && !wifiManager && !editingArea && niuPhotoWarning == null &&
+                !presetPicker && !bluetoothManager && !wifiManager && !editingArea && niuPhotoWarning == null &&
                 service.niuAutoProvisionRequest.value == null && service.canEditNiuPresets()
             val enabled = hostPreferences.getBoolean(NIU_AUTO_START, false)
             val source = niuColdStart.consume(enabled, current.model, niuControl.selected, ready)
@@ -982,7 +997,7 @@ class MainActivity : ComponentActivity() {
             (page == Page.HOME && service != null && state.carLifeRunning && state.pictureReady)
         val hasModal = result != null || releaseDetails != null || downloadingUpdate != null
         val otherDialogOpen = wifiManager || hasModal || editingArea || contactAuthor || presetPicker ||
-            bleConnection || autoProvisionRequest != null || showBackgroundKeepAliveRationale
+            bluetoothManager || bleConnection || autoProvisionRequest != null || showBackgroundKeepAliveRationale
         val projecting = state.carLifeRunning || state.outputRunning || state.browserUrl != null || independentRunning
         val canExplainKeepAlive = service != null && projecting && state.backgroundLocationKeepAlive &&
             resumed && !otherDialogOpen
@@ -1382,6 +1397,11 @@ class MainActivity : ComponentActivity() {
                                             if (service != null && state.model.usesNiu) wifiManager = true
                                             else open("", android.provider.Settings.ACTION_WIFI_SETTINGS)
                                         }
+                                        Rule()
+                                        Setting(SettingsSymbols.Antenna, Blue, "蓝牙管理",
+                                            selectedPreset?.name ?: "未选择",
+                                            enabled = service != null,
+                                            rawDetail = selectedPreset != null) { bluetoothManager = true }
                                         Rule()
                                         Setting(SettingsSymbols.Antenna, Blue, "蓝牙预设",
                                             selectedPreset?.name ?: "未选择",
@@ -2476,6 +2496,7 @@ class MainActivity : ComponentActivity() {
     private val niuWifiPresetModels = instrumentBrands.first { it.first == "小牛" }.second.filter { it.usesNiu }
 
     private var photoSelection by mutableStateOf<NiuPhotoModel?>(null)
+    private var blePresetRevision by mutableStateOf(0)
 
     private fun niuPresetPreferences(service: ProjectionService) =
         service.getSharedPreferences("niu_presets", MODE_PRIVATE)
@@ -2502,6 +2523,13 @@ class MainActivity : ComponentActivity() {
         photoSelection = model
     }
 
+    /** Restores only the per-model photo preference; WiFi choice and output mode stay untouched. */
+    private fun restorePhotoModelFromBluetoothPreset(service: ProjectionService, model: NiuPhotoModel) {
+        service.getSharedPreferences("niu_photo", MODE_PRIVATE).edit()
+            .putString("model", model.name).apply()
+        photoSelection = model
+    }
+
     @Composable
     private fun rememberNiuModelConfirmation(): (String, String, () -> Unit) -> Unit {
         var pending by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
@@ -2515,6 +2543,95 @@ class MainActivity : ComponentActivity() {
             )
         }
         return { name, detail, action -> pending = "$name\n$detail" to action }
+    }
+
+    @Composable
+    private fun rememberBluetoothPhotoModelConfirmation(
+        service: ProjectionService,
+        confirmModel: (String, String, () -> Unit) -> Unit,
+    ): (NiuPhotoModel, String, () -> Unit) -> Unit {
+        fun busy(): Boolean {
+            val current = service.state.value
+            return current.carLifeRunning || current.outputRunning || current.connected ||
+                current.connecting || service.niuIndependentState.value.running
+        }
+        var pending by remember { mutableStateOf<Pair<NiuPhotoModel, () -> Unit>?>(null) }
+        var conflict by remember { mutableStateOf<Triple<NiuBlePreset, String, () -> Unit>?>(null) }
+        pending?.let { choice ->
+            val model = choice.first
+            val applyModel = choice.second
+            val blePrefs = remember(service) { service.getSharedPreferences("niu_ble_presets", MODE_PRIVATE) }
+            val devices = NiuBlePresets.associatedPresets(blePrefs, model)
+            AlertDialog(
+                onDismissRequest = { pending = null },
+                title = { Text("选择关联蓝牙设备") },
+                text = {
+                    Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("该机型已关联已保存的蓝牙设备。选择设备会同时切换蓝牙预设，不会自动连接或更改车辆绑定或授权。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        devices.forEach { device ->
+                            TextButton(onClick = {
+                                pending = null
+                                if (!busy()) {
+                                    val warning = niuBlePresetConflictMessage(
+                                        device.digest, niuCurrentVehicleDigest(NiuKqiCredentialVault.current()))
+                                    if (warning == null) {
+                                        blePresetRevision++
+                                        NiuBlePresets.select(service, device)
+                                        applyModel()
+                                    } else {
+                                        conflict = Triple(device, warning, applyModel)
+                                    }
+                                }
+                            }, modifier = Modifier.fillMaxWidth()) {
+                                Column(Modifier.fillMaxWidth()) {
+                                    RawText(device.name + " · " + niuBleMaskedDigest(device.digest))
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        pending = null
+                        if (!busy()) applyModel()
+                    }) { Text("仅选机型") }
+                },
+                dismissButton = { TextButton(onClick = { pending = null }) { Text("取消") } },
+            )
+        }
+        conflict?.let { pendingConflict ->
+            val device = pendingConflict.first
+            val warning = pendingConflict.second
+            val applyModel = pendingConflict.third
+            AlertDialog(
+                onDismissRequest = { conflict = null },
+                title = { Text("确认蓝牙设备") },
+                text = { Text(warning) },
+                confirmButton = {
+                    TextButton(onClick = {
+                        conflict = null
+                        if (!busy()) {
+                            blePresetRevision++
+                            NiuBlePresets.select(service, device)
+                            applyModel()
+                        }
+                    }) { Text("设为自动连接") }
+                },
+                dismissButton = { TextButton(onClick = { conflict = null }) { Text("取消") } },
+            )
+        }
+        return { model, detail, applyModel ->
+            confirmModel(model.title, detail) {
+                if (!busy()) {
+                    val blePrefs = service.getSharedPreferences("niu_ble_presets", MODE_PRIVATE)
+                    if (NiuBlePresets.associatedPresets(blePrefs, model).isEmpty()) applyModel()
+                    else pending = model to applyModel
+                }
+            }
+        }
     }
 
     @Composable
@@ -2685,8 +2802,10 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun NiuPresetPage(service: ProjectionService, state: ProjectionState, onDone: () -> Unit) {
         val confirmModel = rememberNiuModelConfirmation()
+        val chooseBluetoothModel = rememberBluetoothPhotoModelConfirmation(service, confirmModel)
         val enabled = !state.carLifeRunning && !state.outputRunning && !state.connected && !state.connecting
         val photoPrefs = remember(service) { service.getSharedPreferences("niu_photo", MODE_PRIVATE) }
+        val blePrefs = remember(service) { service.getSharedPreferences("niu_ble_presets", MODE_PRIVATE) }
         val selectedPhoto = selectedPhotoModel(photoPrefs)
         NiuCustomPresetSection(service, state, enabled, onDone)
         Group("小牛 Wi-Fi 投屏", headerIcon = R.drawable.niu_nxt_hyper) {
@@ -2725,6 +2844,10 @@ class MainActivity : ComponentActivity() {
             NiuPhotoModel.entries.forEachIndexed { index, photo ->
                 if (index > 0) Rule()
                 val options = loadPhotoOptions(photoPrefs, photo)
+                val protocolLabel = NiuBlePresets.modelProtocolLabel(blePrefs, photo)
+                val associated = NiuBlePresets.associatedPresets(blePrefs, photo)
+                val linkedText = if (associated.isEmpty()) "" else " · " +
+                    NiuLoc.template("关联设备：{1}", associated.joinToString(", ") { it.name })
                 NiuPresetRow(
                     icon = when (photo) {
                         NiuPhotoModel.WIND -> R.drawable.niu_nx_wind
@@ -2738,12 +2861,15 @@ class MainActivity : ComponentActivity() {
                         NiuPhotoModel.NXT2_SPORT_2026 -> R.drawable.niu_nxt2
                     },
                     label = photo.title,
-                    subtitle = NiuLoc.tr("蓝牙 · JPEG ${options[NiuPhotoField.WIDTH]}×${options[NiuPhotoField.HEIGHT]} · ") +
-                        "${options[NiuPhotoField.INTERVAL]} ms" + if (photo.showsVerificationBadge) " · 待验证" else "",
+                    subtitle = protocolLabel + " · JPEG ${options[NiuPhotoField.WIDTH]}×${options[NiuPhotoField.HEIGHT]} · " +
+                        "${options[NiuPhotoField.INTERVAL]} ms" +
+                        (if (photo.showsVerificationBadge) NiuLoc.tr(" · 待验证") else "") + linkedText,
+                    rawSubtitle = true,
                     selected = state.model == InstrumentModel.NIU_BLE && selectedPhoto == photo,
                     enabled = enabled,
                     onClick = {
-                        confirmModel(photo.title, "蓝牙 · JPEG ${options[NiuPhotoField.WIDTH]}×${options[NiuPhotoField.HEIGHT]}") {
+                        val detail = protocolLabel + " · JPEG ${options[NiuPhotoField.WIDTH]}×${options[NiuPhotoField.HEIGHT]}"
+                        chooseBluetoothModel(photo, detail) {
                             if (state.model.usesNiu && !state.needsNiuModelSelection) saveNiuWifiModel(service, state.model)
                             selectPhotoModel(photoPrefs, photo)
                             if (state.model != InstrumentModel.NIU_BLE) service.selectModel(InstrumentModel.NIU_BLE)
@@ -2856,9 +2982,12 @@ class MainActivity : ComponentActivity() {
     ) {
         if (state.model == InstrumentModel.NIU_BLE) {
             val prefs = remember(service) { service.getSharedPreferences("niu_photo", MODE_PRIVATE) }
+            val blePrefs = remember(service) { service.getSharedPreferences("niu_ble_presets", MODE_PRIVATE) }
             val model = selectedPhotoModel(prefs)
+            val modelProtocol = NiuBlePresets.modelProtocolLabel(blePrefs, model)
             var modelOpen by remember { mutableStateOf(false) }
             val confirmModel = rememberNiuModelConfirmation()
+            val chooseBluetoothModel = rememberBluetoothPhotoModelConfirmation(service, confirmModel)
             val prefix = model.name + "."
             var options by remember(prefs, model) {
                 mutableStateOf(loadPhotoOptions(prefs, model))
@@ -2872,16 +3001,23 @@ class MainActivity : ComponentActivity() {
             }
             val snapshotLocked = state.outputRunning || state.carLifeRunning || state.connecting
             if (modelOpen) AlertDialog(onDismissRequest = { modelOpen = false }, title = { Text("蓝牙车型预设") },
-                text = { Column {
+                text = { Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
                     NiuPhotoModel.entries.forEach { item ->
+                        val choice = loadPhotoOptions(prefs, item)
+                        val protocolLabel = NiuBlePresets.modelProtocolLabel(blePrefs, item)
+                        val associated = NiuBlePresets.associatedPresets(blePrefs, item)
+                        val label = NiuLoc.tr(item.title) + " · " + protocolLabel +
+                            (if (item.showsVerificationBadge) NiuLoc.tr(" · 待验证") else "") +
+                            (if (associated.isEmpty()) "" else " · " +
+                                NiuLoc.template("关联设备：{1}", associated.joinToString(", ") { it.name }))
                         TextButton(onClick = {
                             modelOpen = false
-                            val choice = loadPhotoOptions(prefs, item)
-                            confirmModel(item.title, "蓝牙 · JPEG ${choice[NiuPhotoField.WIDTH]}×${choice[NiuPhotoField.HEIGHT]}") {
+                            val detail = protocolLabel + " · JPEG ${choice[NiuPhotoField.WIDTH]}×${choice[NiuPhotoField.HEIGHT]}"
+                            chooseBluetoothModel(item, detail) {
                                 selectPhotoModel(prefs, item)
                                 warnIfWifiOnly()
                             }
-                        }) { Text(item.title + if (item.showsVerificationBadge) " · 待验证" else "") }
+                        }) { RawText(label) }
                     }
                 } }, confirmButton = { TextButton(onClick = { modelOpen = false }) { Text("取消") } })
             var editor by remember { mutableStateOf<NiuPhotoField?>(null) }
@@ -2904,14 +3040,18 @@ class MainActivity : ComponentActivity() {
             }
             Group("蓝牙输出设置") { ModelSelector(service, state) }
             Group("小牛蓝牙投屏", headerIcon = R.drawable.niu_nx_wind_pro) {
+                val modelCapability = NiuLoc.tr(when {
+                    model.showsVerificationBadge -> "蓝牙图片导航 · 待实车验证"
+                    model.isWind -> "蓝牙图片导航 · 非 Pro 版"
+                    model == NiuPhotoModel.MT_SPORT_2026 -> "蓝牙图片导航 · 已验证"
+                    model == NiuPhotoModel.NLT_CITI_2025 -> "蓝牙图片导航"
+                    else -> "蓝牙图片导航"
+                })
                 Setting(SettingsSymbols.Cube, Blue, "车型预设", model.title,
-                    subtitle = when {
-                        model.showsVerificationBadge -> "蓝牙图片导航 · 待实车验证"
-                        model.isWind -> "蓝牙图片导航 · 非 Pro 版"
-                        model == NiuPhotoModel.MT_SPORT_2026 -> "蓝牙图片导航 · 已验证"
-                        model == NiuPhotoModel.NLT_CITI_2025 -> "蓝牙图片导航"
-                        else -> "蓝牙图片导航"
-                    }) { modelOpen = true }
+                    subtitle = modelProtocol + " · " + modelCapability,
+                    rawSubtitle = true,
+                    enabled = !state.carLifeRunning && !state.outputRunning &&
+                        !state.connected && !state.connecting) { modelOpen = true }
                 Rule()
                 val aspect = options.compensation
                 Setting(SettingsSymbols.Photo, Blue, "画面比例补偿", chevron = false,
