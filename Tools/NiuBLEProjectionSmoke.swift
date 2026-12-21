@@ -7254,6 +7254,7 @@ struct NiuBLEProjectionSmoke {
             var virtualNow: TimeInterval = 0
             var sent: [(TimeInterval, Data)] = []
             var outcome: NiuBLEPlayCompatOutcome?
+            var outcomeAt: TimeInterval?
             let codec = NiuBLEPlayCompatCodec(
                 isReady: { true },
                 protectedFrame: { header, plaintext in
@@ -7293,8 +7294,13 @@ struct NiuBLEProjectionSmoke {
                                             chunkFrames: chunkFrames,
                                             userIntervalMilliseconds: 300,
                                             persistent: true)
-            try! session.submit(plan: plan) { outcome = $0 }
-            while virtualNow <= 1.4 && outcome == nil {
+            try! session.submit(plan: plan) { outcome = $0; outcomeAt = virtualNow }
+            let firstCompletionDeadline = TimeInterval(
+                NiuBLEPlayCompatSchedule.firstImageDelayMilliseconds
+                    + NiuBLEPlayCompatSchedule.firstChunkOffsetMilliseconds
+                    + NiuBLEPlayCompatSchedule.chunkSpacingMilliseconds * max(0, chunkFrames.count - 1)
+            ) / 1000 + 0.05
+            while virtualNow <= firstCompletionDeadline && outcome == nil {
                 session.pump()
                 if outcome == nil { virtualNow += 0.001 }
             }
@@ -7313,6 +7319,8 @@ struct NiuBLEProjectionSmoke {
                     && outcome?.ackGroups == 0
                     && outcome?.writtenChunks == 2,
                   "Play compatibility completes all written chunks without fabricating a business ACK")
+            check(outcomeAt != nil && chunkSends.count == 2 && outcomeAt! >= chunkSends[1].0,
+                  "Play compatibility outcome is available only after the final chunk write")
             check(firstInit != nil && abs(firstInit!.0 - 0.337) < 0.004
                     && overlayBatch.count == 4
                     && photoStart != nil && photoStart!.0 >= 1.299
@@ -7321,10 +7329,19 @@ struct NiuBLEProjectionSmoke {
                     && abs((chunkSends[0].0 - photoStart!.0) - 0.240) < 0.004
                     && chunkSends[1].0 - chunkSends[0].0 >= 0.0155,
                   "Play compatibility schedules init/overlay/photo offsets and chunk spacing")
-            outcome = nil
-            try! session.submit(plan: plan) { outcome = $0 }
+            var stopOutcome: NiuBLEPlayCompatOutcome?
+            var stopSubmitError: Error?
+            do {
+                try session.submit(plan: plan) { stopOutcome = $0 }
+            } catch {
+                stopSubmitError = error
+            }
+            let queuedForStop = session.hasActivePhoto && session.isTimelineActive
             session.stop(reason: "测试停止")
-            check(outcome?.cancelled == true && !session.hasPendingWork && !session.isTimelineActive,
+            check(stopSubmitError == nil && queuedForStop
+                    && stopOutcome?.completed == false
+                    && stopOutcome?.cancelled == true
+                    && !session.hasPendingWork && !session.isTimelineActive,
                   "Play compatibility stop cancels queued work and clears timers")
 
             var rejected: NiuBLEPlayCompatOutcome?
@@ -7337,12 +7354,18 @@ struct NiuBLEProjectionSmoke {
                 schedule: { _, _ in return {} },
                 log: { _ in }
             )
-            try! rejectSession.submit(plan: plan) { rejected = $0 }
-            check(rejectSession.receiveNotification(Data([0xCD]))
+            var rejectSubmitError: Error?
+            do {
+                try rejectSession.submit(plan: plan) { rejected = $0 }
+            } catch {
+                rejectSubmitError = error
+            }
+            check(rejectSubmitError == nil && rejectSession.receiveNotification(Data([0xCD]))
                     && rejected?.completed == false
                     && rejected?.cancelled == false
                     && rejected?.stage == "开始传输"
-                    && !rejectSession.hasPendingWork,
+                    && !rejectSession.hasPendingWork
+                    && !rejectSession.isTimelineActive,
                   "Play compatibility explicit rejection stops at the failed stage without inventing success")
         }
 
