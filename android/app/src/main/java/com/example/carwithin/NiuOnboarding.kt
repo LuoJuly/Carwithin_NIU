@@ -1,5 +1,7 @@
 package com.example.carwithin
 
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Email
 import androidx.compose.runtime.Composable
 
 internal const val niuUsageNotes = "请停车操作。按年款和屏幕尺寸选择车型，改装车以实际安装的仪表为准。"
@@ -107,6 +109,7 @@ internal fun FeedbackGuide(
     openWifi: () -> Unit,
     openIssues: () -> Unit,
     newIssue: () -> Unit,
+    contactAuthor: () -> Unit,
 ) {
     Group("无法连接、断连、黑屏或卡顿") {
         Setting(SettingsSymbols.Stethoscope, IconOrange, "1. 开启调试模式",
@@ -138,6 +141,9 @@ internal fun FeedbackGuide(
         Setting(SettingsSymbols.Book, IconGray, "查看已有 Issue", external = true, onClick = openIssues)
         Rule()
         Setting(SettingsSymbols.ShareTriangle, IconBlue, "新建 Issue", external = true, onClick = newIssue)
+    }
+    Group {
+        Setting(Icons.Outlined.Email, IconBlue, "联系作者", subtitle = SUPPORT_EMAIL, onClick = contactAuthor)
     }
 }
 

@@ -17003,6 +17003,20 @@ extension ReceiverViewController {
                 .externalLink(CWL("新建 Issue"), icon: ("paperplane.fill", .systemBlue)) {
                     UIApplication.shared.open(Self.projectURL.appendingPathComponent("issues").appendingPathComponent("new"))
                 }
+            ]),
+            SettingsSection([
+                SettingsRow(title: CWL("联系作者"), icon: ("envelope.fill", .systemBlue),
+                    kind: .action({ [weak self] in
+                        guard let self else { return }
+                        var presenter: UIViewController = self.settingsNavigation?.topViewController ?? self
+                        while let presented = presenter.presentedViewController, !presented.isBeingDismissed {
+                            presenter = presented
+                        }
+                        guard presenter.viewIfLoaded?.window != nil, !presenter.isBeingDismissed,
+                              presenter.presentedViewController == nil, !(presenter is UIAlertController) else { return }
+                        DeveloperSupport.contact(from: presenter)
+                    }),
+                    subtitle: { DeveloperSupport.email })
             ])]
         }
     }

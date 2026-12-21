@@ -1685,6 +1685,7 @@ class MainActivity : ComponentActivity() {
                                     openWifi = { page = Page.WIFI_GUIDE },
                                     openIssues = { open("${AndroidUpdates.REPO}/issues") },
                                     newIssue = { open("${AndroidUpdates.REPO}/issues/new") },
+                                    contactAuthor = { contactAuthor = true },
                                 )
                                 Page.HCI_GUIDE -> BluetoothCaptureGuide()
                                 Page.WIFI_GUIDE -> WifiCaptureGuide {
