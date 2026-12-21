@@ -32061,6 +32061,28 @@
         }
       }
     },
+    "小牛 NXT2 Citi 2026 5 寸": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "NIU NXT2 Citi 2026 5-inch"
+          }
+        }
+      }
+    },
+    "小牛 NXT2 Sport 2026 5 寸": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "NIU NXT2 Sport 2026 5-inch"
+          }
+        }
+      }
+    },
     "小牛 Wi-Fi 投屏": {
       "extractionState": "manual",
       "localizations": {

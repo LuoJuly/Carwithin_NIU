@@ -68,7 +68,7 @@ internal class NiuBleController(
 
     override fun photoConfirmationRecorder(binding: NiuLiveConnectionContext): (() -> Unit)? {
         val credentials = NiuKqiCredentialVault.current() ?: return null
-        if (NiuBlePhotoPolicy.blocked(credentials, binding) != null) return null
+        if (!NiuBlePhotoPolicy.evidenceAllowed(credentials, binding)) return null
         val key = NiuBlePhotoPolicy.key(binding, niuCurrentVehicleDigest(credentials) ?: return null)
         val prefs = context.getSharedPreferences("niu_photo_receipts", Context.MODE_PRIVATE)
         if (NiuBlePhotoPolicy.recent(prefs.getLong(key, 0L), System.currentTimeMillis())) {
@@ -76,7 +76,7 @@ internal class NiuBleController(
         }
         return {
             if (NiuKqiCredentialVault.current() === credentials &&
-                NiuBlePhotoPolicy.blocked(credentials, binding) == null) {
+                NiuBlePhotoPolicy.evidenceAllowed(credentials, binding)) {
                 prefs.edit().putLong(key, System.currentTimeMillis()).apply()
                 diagnostics.record(NiuBlePhotoPolicy.CONFIRMED)
             }

@@ -56,7 +56,7 @@ internal class NiuBleMixedWriteSession(
     private val provider: NiuBleMixedWriteProvider,
     private val queueCapacity: Int = 32,
     private val writeCompletionTimeoutMillis: Long = 4_000L,
-    private val ackTimeoutMillis: Long = 1_000L,
+    ackTimeoutMillis: Long? = null,
     private val clockMillis: () -> Long = { System.nanoTime() / 1_000_000L },
     private val unixSeconds: () -> Long = { System.currentTimeMillis() / 1_000L },
     private val localHourMinute: () -> Pair<Int, Int> = {
@@ -138,6 +138,9 @@ internal class NiuBleMixedWriteSession(
     private val boundMtu = provider.mtu
     private val boundTarget = provider.target
     private val boundVersion = provider.protocolVersion
+    private val v21Photo = boundVersion == 21 && module?.supportsV21 == true
+    private val ackTimeoutMillis = ackTimeoutMillis ?: if (v21Photo)
+        NiuBleFileTransfer.V21_ACK_TIMEOUT_MILLIS else NiuBleFileTransfer.ACK_TIMEOUT_MILLIS
     override val checksumCapability = module?.checksum
     override val navigationTaskMtu = module?.taskMtu
     override val supportsGroupTailBusinessAcks get() = protocolVersion == 21 && module?.supportsV21 == true
@@ -209,6 +212,13 @@ internal class NiuBleMixedWriteSession(
     private var photoReserved = false
     private var photoTimedOut = false
     private var photoStartedAt: Long? = null
+    // Reserve one extra reply window per v21 image, never per chunk/group.
+    private var photoBudgetMillis = 4_000L
+
+    // Explicit NXT2 Citi/Sport 2026 v21 only: phone-side pacing handed in by the worker.
+    private var nxt2Pacing: NiuBleNxt2PhotoPacing? = null
+    private var nxt2Cancelled: () -> Boolean = { false }
+    private var nxt2FirstPhotoPending = true
 
     // Session-scoped NXT Play BLE20 compatibility state. Only explicit selected model
     // PLAY + authorized protocol 20 enters this path; the normal state machine above is
@@ -291,6 +301,7 @@ internal class NiuBleMixedWriteSession(
 
     internal fun endPlayCompatSession(reason: String = "投屏会话结束") {
         synchronized(lock) {
+            nxt2FirstPhotoPending = true
             if (compatActive || compatPhoto != null || compatInFlight != null || compatOverlayActive != null ||
                 compatOverlayQueue.isNotEmpty()
             ) {
@@ -984,7 +995,31 @@ internal class NiuBleMixedWriteSession(
         true
     }
 
-    internal fun finishPhoto(success: Boolean, businessConfirmed: Boolean = success) {
+    internal fun resetNxt2PhotoStream() {
+        synchronized(lock) { nxt2FirstPhotoPending = true }
+    }
+
+    internal fun nxt2FirstPhotoPending(): Boolean = synchronized(lock) { nxt2FirstPhotoPending }
+
+    internal fun markNxt2FirstPhotoStarted() {
+        synchronized(lock) { nxt2FirstPhotoPending = false }
+    }
+
+    internal fun configureNxt2Pacing(
+        pacing: NiuBleNxt2PhotoPacing?,
+        isCancelled: () -> Boolean = { false },
+    ) {
+        synchronized(lock) {
+            nxt2Pacing = pacing
+            nxt2Cancelled = isCancelled
+        }
+    }
+
+    internal fun finishPhoto(
+        success: Boolean,
+        businessConfirmed: Boolean = success,
+        failureReason: String? = null,
+    ) {
         var record: (() -> Unit)? = null
         val abort = synchronized(lock) {
             if (success && businessConfirmed && photoReserved && ready) {
@@ -992,10 +1027,12 @@ internal class NiuBleMixedWriteSession(
                 onFirstPhotoConfirmed = null
             }
             val cancel = !success && photoStartedAt != null && state == State.ACTIVE
-            if (cancel) failLocked("图片任务未完成")
+            if (cancel) failLocked(failureReason ?: "图片任务未完成")
             photoStartedAt = null
             photoReserved = false
             photoLog = null
+            nxt2Pacing = null
+            nxt2Cancelled = { false }
             cancel || photoTimedOut
         }
         if (abort) abortOnce(lastAckError ?: "图片任务未完成")
@@ -1005,7 +1042,7 @@ internal class NiuBleMixedWriteSession(
 
     // One monotonic budget covers both controls, the payload and all retries.
     private fun remainingPhotoMillis(): Long =
-        photoStartedAt?.let { 4_000L - (clockMillis() - it) } ?: Long.MAX_VALUE
+        photoStartedAt?.let { photoBudgetMillis - (clockMillis() - it) } ?: Long.MAX_VALUE
 
     private fun expiredLocked(): Boolean {
         if (remainingPhotoMillis() > 0L) return false
@@ -1026,7 +1063,7 @@ internal class NiuBleMixedWriteSession(
                 unmatchedReply -> controlLabel(control) + " · 收到回包但未通过校验"
                 else -> controlLabel(control) + " · 系统写入完成，未收到仪表业务确认"
             }
-            failLocked("$stage（图片任务超过 4 秒）· 响应超时")
+            failLocked("$stage（图片任务超过 ${photoBudgetMillis / 1000} 秒）· 响应超时")
         }
         return true
     }
@@ -1043,6 +1080,9 @@ internal class NiuBleMixedWriteSession(
     /** Last local reject reason; kept for focused tests only. */
     val lastAckError: String?
         get() = synchronized(lock) { lastError }
+
+    val terminalPhotoReason: String?
+        get() = synchronized(lock) { lastError.takeIf { state == State.CANCELLED || state == State.FAILED } }
 
     /** Bounded queue depth used to prove backpressure without exposing frames. */
     val queuedWrites: Int
@@ -1092,6 +1132,7 @@ internal class NiuBleMixedWriteSession(
             if (starting || !ready || synchronizingBaudRate || inFlight != null || queue.isNotEmpty()) return false
             starting = true
             abortNotified = false
+            photoBudgetMillis = 4_000L
             if (photoReserved) photoStartedAt = clockMillis()
             state = State.ACTIVE
             totalChunks = start.chunkCount
@@ -1122,7 +1163,8 @@ internal class NiuBleMixedWriteSession(
         }
         val accepted = try {
             if (module == null) provider.beginTransfer(start)
-            else prepareNavigation(module) && exchange(start, module, 1) && exchange(start, module, 2)
+            else prepareNavigation(module) && exchange(start, module, 1) &&
+                awaitNxt2InfoWindow(module) && exchange(start, module, 2)
         } catch (_: RuntimeException) {
             false
         }
@@ -1135,6 +1177,26 @@ internal class NiuBleMixedWriteSession(
         val failure = lastAckError ?: (controlLabel(control) + "未确认或已断线")
         fail(failure)
         abortOnce(failure)
+        return false
+    }
+
+    private fun awaitNxt2InfoWindow(codec: NiuBleNavigationModule): Boolean {
+        val pacing = synchronized(lock) { nxt2Pacing } ?: return true
+        if (boundVersion != 21 || !codec.supportsV21) return true
+        val cancelled = synchronized(lock) { nxt2Cancelled }
+        val completed = pacing.awaitImageInfo(
+            isCancelled = { cancelled() || Thread.currentThread().isInterrupted },
+            valid = { synchronized(lock) { state == State.ACTIVE && providerReadyLocked() } },
+        )
+        if (completed) return true
+        val reason = when {
+            cancelled() || Thread.currentThread().isInterrupted -> "传输已取消"
+            else -> synchronized(lock) { lastError } ?: "文件会话已断开或身份变化"
+        }
+        synchronized(lock) {
+            if (state == State.ACTIVE) failLocked(reason)
+            else if (lastError == null) lastError = reason
+        }
         return false
     }
 
@@ -1484,6 +1546,7 @@ internal class NiuBleMixedWriteSession(
             } else if (current.isTail) {
                 tailInFlight = false
                 tailCompleted = true
+                if (v21Photo) photoBudgetMillis = 4_000L + NiuBleFileTransfer.V21_ACK_TIMEOUT_MILLIS
                 ackDeadline = clockMillis() + ackTimeoutMillis
                 earlyAck?.let {
                     earlyAck = null
@@ -1565,7 +1628,7 @@ internal class NiuBleMixedWriteSession(
             val expected = expectedTailIndex
             if (expected < 0 || groupSize <= 0) return false
             if (!tailInFlight && !tailCompleted) return false
-            if (tailCompleted && ackDeadline >= 0L && clockMillis() > ackDeadline) return false
+            if (tailCompleted && ackDeadline >= 0L && replyExpired(clockMillis(), ackDeadline)) return false
             if (tailCompleted && deliveredAck != null) return false
             val groupStart = (expected / groupSize) * groupSize
             val ack = if (protocolVersion == 21) {
@@ -1585,6 +1648,7 @@ internal class NiuBleMixedWriteSession(
                 }
                 is NiuBleInnerAckResult.Accepted -> {
                     if (tailCompleted) {
+                        recordDelayedAck("组尾", expected, ackDeadline)
                         deliveredAck = decoded.ack
                     } else if (earlyAck == null) {
                         earlyAck = decoded.ack
@@ -1605,7 +1669,7 @@ internal class NiuBleMixedWriteSession(
             return false
         }
         val now = clockMillis()
-        if (retryDeadline < 0L || now > retryDeadline) {
+        if (retryDeadline < 0L || replyExpired(now, retryDeadline)) {
             lastError = "重传确认超时"
             return false
         }
@@ -1627,6 +1691,7 @@ internal class NiuBleMixedWriteSession(
             }
             is NiuBleInnerAckResult.Accepted -> {
                 if (retryCompleted) {
+                    recordDelayedAck("补发", expected, retryDeadline)
                     retryDeliveredAck = decoded.ack
                 } else {
                     retryEarlyAck = decoded.ack
@@ -1634,6 +1699,17 @@ internal class NiuBleMixedWriteSession(
                 lock.notifyAll()
                 true
             }
+        }
+    }
+
+    private fun replyExpired(now: Long, deadline: Long) =
+        now > deadline || (v21Photo && now == deadline)
+
+    private fun recordDelayedAck(stage: String, index: Int, deadline: Long) {
+        if (boundVersion != 21) return
+        val wait = clockMillis() - (deadline - ackTimeoutMillis)
+        if (wait >= NiuBleFileTransfer.ACK_TIMEOUT_MILLIS) {
+            photoLog?.record("协议 21 · $stage $index 延迟回执已匹配 · 等待 $wait ms")
         }
     }
 

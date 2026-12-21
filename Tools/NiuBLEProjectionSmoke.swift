@@ -453,6 +453,41 @@ struct NiuBLEProjectionSmoke {
                 bleAes: nil, bleSign: nil, bleName: nil, protocolVersion: version)
             let current = NiuSavedVehicle(credential: ticket, peer: peer)
             precondition(NiuPhotoCapability.refusal(vehicle: current, authorized: ticket, binding: binding) == nil)
+            for live in [10, 20, 21] {
+                let link = NiuLiveVehicleConnectionContext(peerIdentifier: peer, connectionGeneration: 1,
+                                                           protocolVersion: live)
+                for support in [true, false, nil] as [Bool?] {
+                    for hasKey in [true, false] {
+                        var candidate = ticket
+                        candidate.projectionFeatures = support.map { ["bluetooth_pic_navigation": $0] }
+                        let saved = NiuSavedVehicle(credential: candidate, peer: peer)
+                        let reason = NiuPhotoCapability.refusal(vehicle: saved, authorized: candidate,
+                                                               binding: link, hasV20SessionKey: hasKey)
+                        let allowed: Bool
+                        if version == live {
+                            allowed = support != false
+                        } else if support == true {
+                            allowed = (version == 20 && live == 21)
+                                || (version == 21 && live == 20 && hasKey)
+                        } else {
+                            allowed = false
+                        }
+                        precondition((reason == nil) == allowed)
+                        if version == 21 && live == 20 && support == true && !hasKey {
+                            precondition(reason == NiuPhotoCapability.missingSessionKey)
+                        }
+                        if support == nil && version != live {
+                            precondition(reason == NiuPhotoCapability.unconfirmed)
+                        }
+                        if support == false {
+                            precondition(reason == NiuPhotoCapability.unsupported)
+                        }
+                        let message = NiuPhotoCapability.diagnostic(ticket: candidate, binding: link, refusal: reason)
+                        precondition(message.contains("票据 v\(version) · GATT v\(live)"))
+                        precondition(!message.contains(peer.uuidString) && !message.contains(candidate.bleMac))
+                    }
+                }
+            }
             var denied = ticket
             denied.projectionFeatures = ["wifi_navigation": true, "bluetooth_navigation": true,
                                          "bluetooth_pic_navigation": false]
@@ -476,10 +511,246 @@ struct NiuBLEProjectionSmoke {
         precondition(!NiuPhotoCapability.recent(10, now: 9))
         precondition(NiuPhotoCapability.failure(.busy) == NiuPhotoCapability.busy)
         precondition(NiuPhotoCapability.failure(.acknowledgementTimeout(attempts: 2)).contains("超时"))
+        let ticket20 = NiuKqiCredentials(bleMac: "00:11:22:33:44:55", blePassword: "test",
+            bleAes: nil, bleSign: nil, bleName: nil, protocolVersion: 20)
+        let binding21 = NiuLiveVehicleConnectionContext(peerIdentifier: peer, connectionGeneration: 1,
+                                                        protocolVersion: 21)
+        var granted = ticket20
+        granted.projectionFeatures = ["bluetooth_pic_navigation": true]
+        let saved = NiuSavedVehicle(credential: granted, peer: peer)
+        precondition(NiuPhotoCapability.refusal(vehicle: saved, authorized: granted, binding: binding21) == nil)
+        precondition(NiuPhotoCapability.refusal(vehicle: saved, authorized: ticket20, binding: binding21)
+            == NiuPhotoCapability.replaced)
+        let stale = NiuLiveVehicleConnectionContext(peerIdentifier: peer, connectionGeneration: 0,
+                                                    protocolVersion: 21)
+        precondition(NiuPhotoCapability.refusal(vehicle: saved, authorized: granted, binding: stale)
+            == NiuPhotoCapability.changed)
+        precondition(NiuPhotoCapability.refusal(vehicle: NiuSavedVehicle(credential: granted, peer: UUID()),
+            authorized: granted, binding: binding21) == NiuPhotoCapability.changed)
+        precondition(NiuPhotoCapability.refusal(vehicle: saved, authorized: granted,
+            binding: NiuLiveVehicleConnectionContext(peerIdentifier: peer, connectionGeneration: 1,
+                protocolVersion: 10)) == NiuPhotoCapability.protocolMismatch)
+        precondition(NiuWindPhotoChannel.isValidSessionKey("0123456789abcdef0123456789abcdef"))
+        precondition(NiuWindPhotoChannel.isValidSessionKey("0123456789abcdef"))
+        precondition(!NiuWindPhotoChannel.isValidSessionKey(nil) && !NiuWindPhotoChannel.isValidSessionKey(""))
+        precondition(!NiuWindPhotoChannel.isValidSessionKey("too-short"))
+    }
+
+    static func v21SlowTimingChecks() {
+        func check(_ condition: Bool, _ name: String) {
+            precondition(condition, name)
+        }
+        check(NiuBLEV21SlowSchedule.supports(model: .nxt2Citi2026, protocolVersion: 21)
+                && NiuBLEV21SlowSchedule.supports(model: .nxt2Sport2026, protocolVersion: 21),
+              "NXT2 Citi/Sport 2026 v21 select slow pacing")
+        for model in NiuPhotoModel.allCases
+            where model != .nxt2Citi2026 && model != .nxt2Sport2026 {
+            check(!NiuBLEV21SlowSchedule.supports(model: model, protocolVersion: 21),
+                  "other models keep existing v21 timing")
+        }
+        check(!NiuBLEV21SlowSchedule.supports(model: .nxt2Citi2026, protocolVersion: 20)
+                && !NiuBLEV21SlowSchedule.supports(model: .nxt2Citi2026, protocolVersion: 10)
+                && !NiuBLEV21SlowSchedule.supports(model: .nxt2Sport2026, protocolVersion: 20)
+                && !NiuBLEV21SlowSchedule.supports(model: .nxt2Sport2026, protocolVersion: 10)
+                && !NiuBLEV21SlowSchedule.supports(model: nil, protocolVersion: 21),
+              "NXT2 Citi/Sport 2026 slow pacing is v21-only")
+        check(abs(NiuBLEV21SlowSchedule.remaining(0.160, startedAt: 1, now: 1.020) - 0.140) < 0.0001
+                && NiuBLEV21SlowSchedule.remaining(0.160, startedAt: 1, now: 1.500) == 0,
+              "slow pacing deducts elapsed wait time")
+        var session = NiuBLEV21SlowPhotoSession()
+        session.begin(at: 10)
+        check(abs(session.initialDelayRemaining(at: 10.4) - 0.6) < 0.0001
+                && !session.consumeInitialDelayIfDue(at: 10.999)
+                && session.consumeInitialDelayIfDue(at: 11.001)
+                && !session.consumeInitialDelayIfDue(at: 12)
+                && session.initialDelayRemaining(at: 99) == 0,
+              "initial session delay applies once and is consumed when due")
+        session.begin(at: 20)
+        session.reset()
+        check(!session.initialDelayPending && session.initialDelayRemaining(at: 99) == 0,
+              "stopped slow session cannot delay a later session")
+
+        let peer = UUID()
+        let context = NiuLiveVehicleConnectionContext(peerIdentifier: peer,
+                                                      connectionGeneration: 11,
+                                                      protocolVersion: 21)
+        guard let wind = NiuWindPhotoChannel(context: context, mtu: 512, key: "") else {
+            preconditionFailure("real v21 wind module for slow pacing")
+        }
+        let handoff = NiuBLEAuthorizedNavigationHandoff()
+        check(handoff.resolve(context: context, moduleFactory: { _ in wind }) != nil,
+              "real v21 provider binds for slow pacing")
+        guard let provider = handoff.provider else {
+            preconditionFailure("real v21 provider for slow pacing")
+        }
+        let channel = MockGatedNavigationChannel()
+        channel.connectionGeneration = UInt32(context.connectionGeneration)
+        channel.protocolVersion = 21
+        channel.mtu = 512
+        channel.maximumWriteLength = 509
+        channel.navigationControlGate = provider
+        channel.provider = provider
+        var clock: TimeInterval = 0
+        var scheduled: [(delay: TimeInterval, action: () -> Void)] = []
+        var canceled = Set<Int>()
+        let transport = NiuBLEProjectionNavigationTransport(
+            channel: channel, timeout: 2, now: { clock },
+            slowPacingScheduler: { delay, action in
+                scheduled.append((delay, action))
+                let index = scheduled.count - 1
+                return { _ = canceled.insert(index) }
+            })
+        let integration = NiuBLEAuthorizedIntegration(transportProvider: { transport })
+        let jpeg = Data([0xFF, 0xD8]) + Data(repeating: 0x22, count: 1200) + Data([0xFF, 0xD9])
+        let image = NiuBLEPreparedNavigationImage(jpegData: jpeg, width: 345, height: 255)
+        let profile = NiuAdaptiveNavigationImageProfile(width: 345, height: 255, chunkGroupSize: 30,
+                                                        maximumFileBytes: 9216, userPayloadLimit: 494)
+        let policy = NiuBLEFileChecksumPolicy(versionTableV3: true, versionTableV4: false)
+        let chunkCount = NiuBLEProjectionFraming.chunkCount(
+            byteLength: image.byteCount, payloadBudget: NiuAdaptiveNavigationImageProfile.v21MaximumPayload)
+        check(chunkCount == 3, "slow pacing fixture has three chunks")
+        func v21ControlReply(_ subtype: Int) -> Data {
+            var frame = Data([0x5A, 0xA5, 0x00, 0x05, 0x8D, 0x12, UInt8(subtype)])
+            let sum = frame.reduce(0) { ($0 + Int($1)) & 0xFF }
+            frame.append(UInt8(sum))
+            frame.append(0x96)
+            return frame
+        }
+        func v21ChunkAck(_ index: UInt16) -> Data {
+            let encoded = try! NiuBLEProjectionInnerAckCodec.encode(
+                echoedIndex: UInt32(index), status: .success)
+            var frame = Data([0x5A, 0xA5, 0x00, 23, 0x8D, 0x12, 0x03])
+            let value = UInt32(index)
+            frame.append(UInt8(truncatingIfNeeded: value >> 24))
+            frame.append(UInt8(truncatingIfNeeded: value >> 16))
+            frame.append(UInt8(truncatingIfNeeded: value >> 8))
+            frame.append(UInt8(truncatingIfNeeded: value))
+            frame.append(contentsOf: encoded.dropFirst(4))
+            let sum = frame.reduce(0) { ($0 + Int($1)) & 0xFF }
+            frame.append(UInt8(sum))
+            frame.append(0x96)
+            return frame
+        }
+        try! integration.sendImage(image, profile: profile, acknowledgementTimeout: 0.5,
+                                   requireCompatibleHeader: false, fileChecksumPolicy: policy, now: clock,
+                                   photoModel: .nxt2Citi2026, persistentCompatibilitySession: false,
+                                   compatibilityIntervalProvider: nil)
+        check(channel.writtenFrames.count == 1 && transport.pendingWriteCount == chunkCount + 1
+                && scheduled.isEmpty,
+              "real v21 writes start only and queues info/chunks before ACK")
+        clock = 0.050
+        check(channel.writtenFrames.count == 1 && scheduled.isEmpty,
+              "start write completion alone never releases image info")
+        provider.receiveNavigationNotification(v21ControlReply(1))
+        check(channel.writtenFrames.count == 1 && scheduled.count == 1
+                && abs(scheduled[0].delay - 0.110) < 0.0005,
+              "start business ACK releases info only after remaining 160ms")
+        clock = 0.1605
+        scheduled[0].action()
+        check(channel.writtenFrames.count == 2 && scheduled.count == 1,
+              "info writes after 160ms and stays gated for its own ACK")
+        clock = 0.170
+        provider.receiveNavigationNotification(v21ControlReply(2))
+        check(channel.writtenFrames.count == 2 && scheduled.count == 2
+                && abs(scheduled[1].delay - 0.090) < 0.0005,
+              "info business ACK releases first chunk only after remaining 260ms")
+        clock = 0.2605
+        scheduled[1].action()
+        check(channel.writtenFrames.count == 3 && scheduled.count == 3
+                && abs(scheduled[2].delay - 0.018) < 0.0005,
+              "first chunk starts at 260ms and next chunk waits 18ms")
+        clock = 0.279
+        scheduled[2].action()
+        check(channel.writtenFrames.count == 4 && scheduled.count == 4
+                && abs(scheduled[3].delay - 0.018) < 0.0005,
+              "subsequent slow v21 chunks keep 18ms spacing")
+        clock = 0.298
+        scheduled[3].action()
+        check(channel.writtenFrames.count == 5 && scheduled.count == 4,
+              "all queued v21 chunks write once with spacing")
+        let tailAck = v21ChunkAck(UInt16(chunkCount - 1))
+        let parsedTail = provider.parseNavigationAcknowledgement(
+            tailAck, sessionToken: transport.sessionToken)
+        check(parsedTail != nil, "slow v21 parses strict group-tail business ACK")
+        clock = 0.310
+        try! integration.receive(parsedTail!, now: clock)
+        check(integration.lastResult?.completed == true && !integration.isTransferActive,
+              "slow v21 completes only after group-tail business ACK")
+
+        let writesBeforeSecond = channel.writtenFrames.count
+        clock = 1.000
+        try! integration.sendImage(image, profile: profile, acknowledgementTimeout: 0.5,
+                                   requireCompatibleHeader: false, fileChecksumPolicy: policy, now: clock,
+                                   photoModel: .nxt2Sport2026, persistentCompatibilitySession: false,
+                                   compatibilityIntervalProvider: nil)
+        check(channel.writtenFrames.count == writesBeforeSecond + 1
+                && transport.pendingWriteCount == chunkCount + 1 && scheduled.count == 4,
+              "second Sport slow photo starts with queued info/chunks behind start")
+        clock = 1.100
+        provider.receiveNavigationNotification(v21ControlReply(1))
+        check(channel.writtenFrames.count == writesBeforeSecond + 1 && scheduled.count == 5
+                && abs(scheduled[4].delay - 0.060) < 0.0005,
+              "second Sport photo info waits only remaining time to 160ms")
+        clock = 1.1605
+        scheduled[4].action()
+        check(channel.writtenFrames.count == writesBeforeSecond + 2 && scheduled.count == 5,
+              "second Sport photo info still waits for info ACK before chunks")
+        clock = 1.400
+        provider.receiveNavigationNotification(v21ControlReply(2))
+        check(channel.writtenFrames.count == writesBeforeSecond + 3 && scheduled.count == 6
+                && abs(scheduled[5].delay - 0.018) < 0.0005,
+              "late Sport info ACK starts first chunk immediately without extra sleep")
+        let staleAction = scheduled[5].action
+        let writesBeforeStop = channel.writtenFrames.count
+        integration.stop()
+        check(!integration.isTransferActive && channel.writtenFrames.count == writesBeforeStop
+                && !canceled.isEmpty && transport.pendingWriteCount == 0,
+              "stop cancels slow pacing and clears queued writes")
+        clock = 5
+        staleAction()
+        check(channel.writtenFrames.count == writesBeforeStop && transport.pendingWriteCount == 0
+                && transport.state == .idle,
+              "stale slow pacing callback cannot write after stop")
+
+        func probe(_ version: Int, _ model: NiuPhotoModel) -> (writes: Int, scheduled: Int) {
+            let probeChannel = MockMixedChannel()
+            probeChannel.protocolVersion = version
+            probeChannel.mtu = 512
+            probeChannel.maximumWriteLength = 509
+            var probeScheduled = 0
+            let probeTransport = NiuBLEProjectionNavigationTransport(
+                channel: probeChannel, timeout: 5, now: { 0 },
+                slowPacingScheduler: { _, _ in
+                    probeScheduled += 1
+                    return {}
+                })
+            let probeIntegration = NiuBLEAuthorizedIntegration(transportProvider: { probeTransport })
+            do {
+                try probeIntegration.sendImage(image, profile: profile, acknowledgementTimeout: 0.5,
+                                               requireCompatibleHeader: false, fileChecksumPolicy: policy,
+                                               now: 0, photoModel: model,
+                                               persistentCompatibilitySession: false,
+                                               compatibilityIntervalProvider: nil)
+            } catch {
+                return (-1, probeScheduled)
+            }
+            return (probeChannel.writes.count, probeScheduled)
+        }
+        let otherModel = probe(21, .wind)
+        check(otherModel.writes > 0 && otherModel.scheduled == 0,
+              "other models do not arm slow pacing")
+        let otherProtocol = probe(20, .nxt2Citi2026)
+        check(otherProtocol.writes > 0 && otherProtocol.scheduled == 0,
+              "NXT2 Citi 2026 over v20 does not arm slow pacing")
+        let sportProtocol = probe(20, .nxt2Sport2026)
+        check(sportProtocol.writes > 0 && sportProtocol.scheduled == 0,
+              "NXT2 Sport 2026 over v20 does not arm slow pacing")
+        handoff.invalidate()
     }
 
     static func main() {
         photoPolicyChecks()
+        v21SlowTimingChecks()
         var autoPhotos = NiuBLEPhotoAutoStart()
         autoPhotos.arm(epoch: 1, projection: false, busy: false)
         precondition(!autoPhotos.claim(epoch: 1, authorized: true, busy: false, ready: true))
@@ -1585,8 +1856,8 @@ struct NiuBLEProjectionSmoke {
                       "photo canvas keeps 320 floor on tall custom dimensions")
             } else { check(false, "local pacing store") }
             let mtSport = NiuPhotoModel.mtSport2026
-            check(NiuPhotoModel.allCases == [.wind, .fxWind, .mtSport2026, .nltCiti2025, .fxtSport, .nxtSport, .play] &&
-                  NiuPhotoModel.allCases.filter { $0.needsVerification } == [.nxtSport, .play], "BLE preset order and verification")
+            check(NiuPhotoModel.allCases == [.wind, .fxWind, .mtSport2026, .nltCiti2025, .fxtSport, .nxtSport, .play, .nxt2Citi2026, .nxt2Sport2026] &&
+                  NiuPhotoModel.allCases.filter { $0.needsVerification } == [.nxtSport, .play, .nxt2Citi2026, .nxt2Sport2026], "BLE preset order and verification")
             check(NiuPhotoModel.wind.title == "小牛 NX 风速 2026 4.3 寸", "NX Wind preset title")
             let fxWind = NiuPhotoModel.fxWind
             check(fxWind.title == "小牛 FX 风速 2026 4.3 寸" &&
@@ -1602,7 +1873,9 @@ struct NiuBLEProjectionSmoke {
                   NiuPhotoField.allCases.allSatisfy { nxtSport.initial($0) == NiuPhotoModel.fxtSport.initial($0) },
                   "NXT Sport shares FXT Sport BLE photo defaults")
             check(NiuPhotoModel.allCases.allSatisfy {
-                $0.initial(.width) == 345 && $0.initial(.height) == 255 && $0.initial(.interval) == 300
+                $0.initial(.width) == 345 && $0.initial(.height) == 255
+            } && NiuPhotoModel.allCases.filter { $0 != .nxt2Citi2026 && $0 != .nxt2Sport2026 }.allSatisfy {
+                $0.initial(.interval) == 300
             }, "common BLE image size and interval")
             check(mtSport.title == "小牛 MT Sport 2026 4.3 寸" &&
                   mtSport.initial(.width) == 345 && mtSport.initial(.height) == 255 &&
@@ -1636,6 +1909,55 @@ struct NiuBLEProjectionSmoke {
                       NiuPhotoField.interval.read(for: .mtSport2026, defaults: store) == 1200,
                       "NLT Citi 2025 falls back to MT Sport 2026 defaults, not stored MT Sport values")
             } else { check(false, "local NLT Citi store") }
+            let nxt2Citi = NiuPhotoModel.nxt2Citi2026
+            check(nxt2Citi.title == "小牛 NXT2 Citi 2026 5 寸" &&
+                  nxt2Citi.rawValue != nxtSport.rawValue &&
+                  nxt2Citi.repeatsByDefault && nxt2Citi.needsVerification && nxt2Citi.showsVerificationBadge &&
+                  nxt2Citi.initial(.width) == 345 && nxt2Citi.initial(.height) == 255 &&
+                  nxt2Citi.initial(.first) == 50 && nxt2Citi.initial(.next) == 70 &&
+                  nxt2Citi.initial(.interval) == 2000 && nxt2Citi.initial(.payload) == 494 &&
+                  nxt2Citi.initial(.group) == 30 && nxt2Citi.initial(.limit) == 9216 &&
+                  !NiuBLEPlayCompatSchedule.supports(model: nxt2Citi, protocolVersion: 20),
+                  "NXT2 Citi 2026 5-inch defaults and verification badge")
+            let nxt2CitiSuite = "local.photo.nxt2citi." + UUID().uuidString
+            if let store = UserDefaults(suiteName: nxt2CitiSuite) {
+                defer { store.removePersistentDomain(forName: nxt2CitiSuite) }
+                store.set(60, forKey: "niu.photo.nxtSport.next")
+                store.set(1200, forKey: "niu.photo.nxtSport.interval")
+                store.set(90, forKey: "niu.photo.nxt2Citi2026.next")
+                check(NiuPhotoField.next.read(for: .nxt2Citi2026, defaults: store) == 90 &&
+                      NiuPhotoField.interval.read(for: .nxt2Citi2026, defaults: store) == 2000,
+                      "NXT2 Citi 2026 reads its own stored values without sharing NXT Sport settings")
+                store.removeObject(forKey: "niu.photo.nxt2Citi2026.next")
+                check(NiuPhotoField.next.read(for: .nxt2Citi2026, defaults: store) == 70 &&
+                      NiuPhotoField.next.read(for: .nxtSport, defaults: store) == 60 &&
+                      NiuPhotoField.interval.read(for: .nxtSport, defaults: store) == 1200,
+                      "NXT2 Citi 2026 falls back to its own defaults, not stored NXT Sport values")
+            } else { check(false, "local NXT2 Citi store") }
+            let nxt2Sport = NiuPhotoModel.nxt2Sport2026
+            check(nxt2Sport.title == "小牛 NXT2 Sport 2026 5 寸" &&
+                  nxt2Sport.rawValue != nxt2Citi.rawValue && nxt2Sport.rawValue != nxtSport.rawValue &&
+                  nxt2Sport.repeatsByDefault && nxt2Sport.needsVerification && nxt2Sport.showsVerificationBadge &&
+                  NiuPhotoField.allCases.allSatisfy { nxt2Sport.initial($0) == nxt2Citi.initial($0) } &&
+                  !NiuBLEPlayCompatSchedule.supports(model: nxt2Sport, protocolVersion: 20),
+                  "NXT2 Sport 2026 5-inch reuses Citi defaults with verification badge")
+            let nxt2SportSuite = "local.photo.nxt2sport." + UUID().uuidString
+            if let store = UserDefaults(suiteName: nxt2SportSuite) {
+                defer { store.removePersistentDomain(forName: nxt2SportSuite) }
+                store.set(90, forKey: "niu.photo.nxt2Citi2026.next")
+                store.set(1500, forKey: "niu.photo.nxt2Citi2026.interval")
+                store.set(80, forKey: "niu.photo.nxt2Sport2026.next")
+                check(NiuPhotoField.next.read(for: .nxt2Sport2026, defaults: store) == 80 &&
+                      NiuPhotoField.interval.read(for: .nxt2Sport2026, defaults: store) == 2000 &&
+                      NiuPhotoField.next.read(for: .nxt2Citi2026, defaults: store) == 90 &&
+                      NiuPhotoField.interval.read(for: .nxt2Citi2026, defaults: store) == 1500,
+                      "NXT2 Sport 2026 reads its own stored values without sharing Citi settings")
+                store.removeObject(forKey: "niu.photo.nxt2Sport2026.next")
+                check(NiuPhotoField.next.read(for: .nxt2Sport2026, defaults: store) == 70 &&
+                      NiuPhotoField.next.read(for: .nxt2Citi2026, defaults: store) == 90 &&
+                      NiuPhotoField.interval.read(for: .nxt2Citi2026, defaults: store) == 1500,
+                      "NXT2 Sport 2026 falls back to its own defaults, not stored Citi settings")
+            } else { check(false, "local NXT2 Sport store") }
             check(NiuPhotoModel.wind.initial(.limit) == 9216 &&
                   NiuPhotoModel.wind.initial(.first) == 40 &&
                   NiuPhotoModel.wind.initial(.next) == 30 &&
@@ -7058,7 +7380,9 @@ struct NiuBLEProjectionSmoke {
             v21Gated.mtu = 512
             v21Gated.navigationControlGate = v21Provider
             v21Gated.provider = v21Provider
-            let v21RealTransport = NiuBLEProjectionNavigationTransport(channel: v21Gated, timeout: 2)
+            var photoClock: TimeInterval = 0
+            let v21RealTransport = NiuBLEProjectionNavigationTransport(channel: v21Gated, timeout: 2,
+                                                                       now: { photoClock })
             let v21RealSender = try! NiuBLEProjectionSender(
                 transport: v21RealTransport,
                 configuration: NiuBLEProjectionConfiguration(minimumFileBytes: 1,
@@ -7109,6 +7433,7 @@ struct NiuBLEProjectionSmoke {
                         version: 21, target: 0x12, width: 345, height: 255,
                         jpegLength: 1200)!,
                   "v21 start reply releases only the plain image-info frame")
+            photoClock = 2.7
             v21Provider.receiveNavigationNotification(v21ControlReply(subtype: 2))
             let v21ChunkFrames = Array(v21Gated.writtenFrames.dropFirst(2))
             check(v21Provider.controlState == NiuBLEAuthorizedNavigationModuleProvider.ControlState.ready
@@ -7123,11 +7448,27 @@ struct NiuBLEProjectionSmoke {
                     sessionToken: v21RealTransport.sessionToken,
                     confirmedThroughIndex: v21Tail),
                   "real v21 provider parses strict chunk group ACK")
+            photoClock = 2.7 + 1.439
+            _ = v21RealSender.tick(now: photoClock)
+            check(v21RealSender.isActive && v21Gated.writtenFrames.count == 5,
+                  "delayed v21 ACK does not replay the group after a short busy timeout")
             if let v21Ack {
-                try! v21RealSender.receive(v21Ack, now: 0.1)
+                photoClock = 2.7 + 1.502
+                try! v21RealSender.receive(v21Ack, now: photoClock)
             }
             check(v21RealSender.state == .completed,
                   "real v21 wind group tail business ACK completes the transfer")
+            photoClock = 8
+            try! v21RealSender.begin(fileData: v21Payload, width: 345, height: 255,
+                                     speedKmh: nil, now: photoClock)
+            v21Provider.receiveNavigationNotification(v21ControlReply(subtype: 1))
+            v21Provider.receiveNavigationNotification(v21ControlReply(subtype: 2))
+            let beforeTimeout = v21Gated.writtenFrames.count
+            photoClock = 11.01
+            _ = v21RealSender.tick(now: photoClock)
+            check(v21RealSender.state == .failed(.acknowledgementTimeout(attempts: 1))
+                    && v21Gated.writtenFrames.count == beforeTimeout,
+                  "missing v21 ACK expires without blindly resending an unconfirmed group")
             }
             v21Handoff.invalidate()
             check(v21Wind.isReady == false,
@@ -7211,9 +7552,13 @@ struct NiuBLEProjectionSmoke {
               "cancel diagnostic reports the stage and does not claim display")
 
         do {
-            check(NiuPhotoModel.allCases.filter { $0.showsVerificationBadge } == [.nxtSport]
+            check(NiuPhotoModel.allCases.filter { $0.showsVerificationBadge } == [.nxtSport, .nxt2Citi2026, .nxt2Sport2026]
                     && NiuPhotoModel.play.needsVerification
                     && NiuPhotoModel.nxtSport.needsVerification
+                    && NiuPhotoModel.nxt2Citi2026.needsVerification
+                    && NiuPhotoModel.nxt2Citi2026.showsVerificationBadge
+                    && NiuPhotoModel.nxt2Sport2026.needsVerification
+                    && NiuPhotoModel.nxt2Sport2026.showsVerificationBadge
                     && !NiuPhotoModel.play.showsVerificationBadge,
                   "Play hides the pending badge while preserving original verification state")
             check(NiuBLEPlayCompatSchedule.supports(model: .play, protocolVersion: 20)

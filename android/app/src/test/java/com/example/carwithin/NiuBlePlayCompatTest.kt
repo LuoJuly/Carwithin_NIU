@@ -500,16 +500,20 @@ class NiuBlePlayCompatTest {
 
     @Test fun verificationStateKeepsOriginalSemanticsAndHidesOnlyPlayBadge() {
         assertEquals(
-            listOf(NiuPhotoModel.NXT_SPORT, NiuPhotoModel.PLAY),
+            listOf(NiuPhotoModel.NXT_SPORT, NiuPhotoModel.PLAY, NiuPhotoModel.NXT2_CITI_2026, NiuPhotoModel.NXT2_SPORT_2026),
             NiuPhotoModel.entries.filter { it.needsVerification },
         )
         assertEquals(
-            listOf(NiuPhotoModel.NXT_SPORT),
+            listOf(NiuPhotoModel.NXT_SPORT, NiuPhotoModel.NXT2_CITI_2026, NiuPhotoModel.NXT2_SPORT_2026),
             NiuPhotoModel.entries.filter { it.showsVerificationBadge },
         )
         assertTrue(NiuPhotoModel.PLAY.needsVerification)
         assertFalse(NiuPhotoModel.PLAY.showsVerificationBadge)
         assertTrue(NiuPhotoModel.NXT_SPORT.showsVerificationBadge)
+        assertTrue(NiuPhotoModel.NXT2_CITI_2026.needsVerification)
+        assertTrue(NiuPhotoModel.NXT2_CITI_2026.showsVerificationBadge)
+        assertTrue(NiuPhotoModel.NXT2_SPORT_2026.needsVerification)
+        assertTrue(NiuPhotoModel.NXT2_SPORT_2026.showsVerificationBadge)
     }
 
     @Test fun previousPhotoChunkCountControlsNextStartInterval() {

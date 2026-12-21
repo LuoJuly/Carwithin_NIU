@@ -839,7 +839,16 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
     private var pendingFrames: [PendingFrame] = []
     // A gated navigation photo owns one deadline, including both control replies.
     // Per-write timeouts remain independent and never extend this window.
-    private var photo: (id: UUID, deadline: TimeInterval)?
+    private var photo: (id: UUID, deadline: TimeInterval, extended: Bool)?
+    private struct SlowPhotoPacing {
+        let startedAt: TimeInterval
+        var lastChunkStartedAt: TimeInterval? = nil
+        var startedChunk = false
+    }
+    private var slowPhotoPacing: SlowPhotoPacing?
+    private var cancelSlowPacingWake: (() -> Void)?
+    private var slowPacingWakeToken: UInt64 = 0
+    private let slowPacingScheduler: (TimeInterval, @escaping () -> Void) -> (() -> Void)
 
     fileprivate func reservePhoto() throws -> UUID? {
         guard let controlGate else { return nil }
@@ -852,19 +861,42 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
             throw NiuBLEProjectionError.busy
         }
         let id = UUID()
-        photo = (id, clock() + 4)
-        timeoutQueue.asyncAfter(deadline: .now() + 4) { [weak self] in
-            self?.closePhoto(id, success: false, timeout: true)
-        }
+        photo = (id, clock() + 4, false)
+        schedulePhotoTimeout(id, after: 4, extended: false)
         return id
     }
 
-    fileprivate func closePhoto(_ id: UUID, success: Bool, timeout: Bool = false) {
+    private func schedulePhotoTimeout(_ id: UUID, after delay: TimeInterval, extended: Bool) {
+        timeoutQueue.asyncAfter(deadline: .now() + delay) { [weak self] in
+            self?.closePhoto(id, success: false, timeoutPhase: extended)
+        }
+    }
+
+    fileprivate func closePhoto(_ id: UUID, success: Bool, timeoutPhase: Bool? = nil) {
         lock.lock()
-        guard photo?.id == id else { lock.unlock(); return }
-        if success { photo = nil } else { failLocked(timeout ? .timedOut : .closed) }
+        guard photo?.id == id, timeoutPhase == nil || photo?.extended == timeoutPhase else {
+            lock.unlock()
+            return
+        }
+        slowPhotoPacing = nil
+        cancelSlowPacingWakeLocked()
+        if success { photo = nil } else { failLocked(timeoutPhase != nil ? .timedOut : .closed) }
         lock.unlock()
         if !success { cancelPendingChannelWrite() }
+    }
+
+    fileprivate func beginSlowV21Photo(at now: TimeInterval) {
+        lock.lock()
+        cancelSlowPacingWakeLocked()
+        slowPhotoPacing = protocolVersion == 21 ? SlowPhotoPacing(startedAt: now) : nil
+        lock.unlock()
+    }
+
+    private func cancelSlowPacingWakeLocked() {
+        slowPacingWakeToken &+= 1
+        let cancel = cancelSlowPacingWake
+        cancelSlowPacingWake = nil
+        cancel?()
     }
 
     private var photoExpiredLocked: Bool {
@@ -886,7 +918,12 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
     init(channel: NiuBLEProjectionNavigationChannel,
          timeout: TimeInterval = 5,
          maximumQueuedFrames: Int = 256,
-         now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
+         now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+         slowPacingScheduler: @escaping (TimeInterval, @escaping () -> Void) -> (() -> Void) = { delay, action in
+             let item = DispatchWorkItem(block: action)
+             DispatchQueue.main.asyncAfter(deadline: .now() + max(0, delay), execute: item)
+             return { item.cancel() }
+         }) {
         precondition(timeout > 0 && timeout.isFinite)
         precondition(maximumQueuedFrames > 0)
         self.channel = channel
@@ -896,6 +933,7 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
         self.timeout = timeout
         self.maximumQueuedFrames = maximumQueuedFrames
         self.clock = now
+        self.slowPacingScheduler = slowPacingScheduler
         self.controlGate = channel.navigationControlGate
         self.controlGate?.setNavigationControlGateChangeHandler { [weak self] in
             self?.navigationControlGateChanged()
@@ -903,6 +941,9 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
     }
 
     var sessionToken: UInt32 { boundGeneration }
+    fileprivate func reportPhotoReply(_ message: String) {
+        (controlGate as? NiuBLEAuthorizedNavigationModuleProvider)?.onPhotoEvent?("蓝牙图片 · " + message)
+    }
     var mtu: Int { channel.mtu }
     var protocolVersion: Int { channel.protocolVersion }
     var observedMaximumWriteLength: Int { boundMaximumWriteLength }
@@ -1314,6 +1355,8 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
     func invalidate() {
         lock.lock()
         photo = nil
+        slowPhotoPacing = nil
+        cancelSlowPacingWakeLocked()
         currentState = .closed
         writeInFlight = false
         writeToken &+= 1
@@ -1346,6 +1389,8 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
         let pendingCompatibility = pendingFrames.compactMap { $0.compatibilityCompletion }
         let inFlightCompatibility = inFlightCompatibilityCompletion
         photo = nil
+        slowPhotoPacing = nil
+        cancelSlowPacingWakeLocked()
         pendingFrames.removeAll()
         writeInFlight = false
         writeToken &+= 1
@@ -1427,6 +1472,8 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
             timeoutQueue.async { report(stage + " · " + reason + NiuBLECL("，图片任务超时，请重新连接并授权")) }
         }
         photo = nil
+        slowPhotoPacing = nil
+        cancelSlowPacingWakeLocked()
         currentState = .failed(error)
         writeInFlight = false
         inFlightMessage = nil
@@ -1513,6 +1560,36 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
             cancelPendingChannelWrite()
             return
         }
+        let writeNow = clock()
+        if let delay = slowPacingDelayLocked(for: next, now: writeNow), delay > 0 {
+            if cancelSlowPacingWake != nil {
+                lock.unlock()
+                return
+            }
+            slowPacingWakeToken &+= 1
+            let wakeToken = slowPacingWakeToken
+            let oldCancel = cancelSlowPacingWake
+            cancelSlowPacingWake = nil
+            lock.unlock()
+            oldCancel?()
+            let cancel = slowPacingScheduler(delay) { [weak self] in
+                self?.slowPacingWakeFired(token: wakeToken)
+            }
+            lock.lock()
+            guard slowPacingWakeToken == wakeToken, slowPhotoPacing != nil,
+                  isHealthyLocked(), !writeInFlight else {
+                lock.unlock()
+                cancel()
+                return
+            }
+            cancelSlowPacingWake = cancel
+            lock.unlock()
+            return
+        }
+        if slowPhotoPacing != nil, !next.bypassControlGate, case .dataChunk = next.message {
+            slowPhotoPacing?.startedChunk = true
+            slowPhotoPacing?.lastChunkStartedAt = writeNow
+        }
         pending = pendingFrames.removeFirst()
         writeInFlight = true
         writeToken &+= 1
@@ -1534,6 +1611,36 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
         channel.writeNavigationFrame(pending.frame, mode: pending.mode) { [weak self] result in
             self?.complete(token: token, result: result)
         }
+    }
+
+    private func slowPacingDelayLocked(for pending: PendingFrame, now: TimeInterval) -> TimeInterval? {
+        guard let pacing = slowPhotoPacing, !pending.bypassControlGate else { return nil }
+        switch pending.message {
+        case .metadata:
+            return NiuBLEV21SlowSchedule.remaining(NiuBLEV21SlowSchedule.infoOffset,
+                                                    startedAt: pacing.startedAt, now: now)
+        case .dataChunk:
+            if pacing.startedChunk, let last = pacing.lastChunkStartedAt {
+                return NiuBLEV21SlowSchedule.remaining(NiuBLEV21SlowSchedule.chunkSpacing,
+                                                        startedAt: last, now: now)
+            }
+            return NiuBLEV21SlowSchedule.remaining(NiuBLEV21SlowSchedule.firstChunkOffset,
+                                                    startedAt: pacing.startedAt, now: now)
+        default:
+            return nil
+        }
+    }
+
+    private func slowPacingWakeFired(token: UInt64) {
+        lock.lock()
+        guard slowPacingWakeToken == token, slowPhotoPacing != nil,
+              isHealthyLocked(), !writeInFlight else {
+            lock.unlock()
+            return
+        }
+        cancelSlowPacingWake = nil
+        lock.unlock()
+        startNextWrite()
     }
 
     private func complete(token: UInt64, result: Result<Void, Error>) {
@@ -1567,6 +1674,13 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
                 observers = Array(writeObservers.values)
             }
             tailCompletion = inFlightTailCompletion
+            // Preserve the 4s control/write deadline. Only a successful v21 tail
+            // earns extra time, once per image, measured from the original start.
+            if tailCompletion != nil, protocolVersion == 21, let current = photo, !current.extended {
+                let end = current.deadline + NiuBLEProjectionSender.v21ReplyWindow
+                photo = (current.id, end, true)
+                schedulePhotoTimeout(current.id, after: max(0, end - completedAt), extended: true)
+            }
             if let callback = inFlightRetransmitCompletion {
                 retransmitCompletion = callback
                 retransmitResult = .success(completedAt)
@@ -1687,6 +1801,31 @@ public enum NiuBLEProjectionSenderState: Equatable {
 }
 
 public final class NiuBLEProjectionSender {
+    fileprivate static let v21ReplyWindow: TimeInterval = 3
+    private var v21Photo: Bool { transport.protocolVersion == 21 && groupTailTransport != nil }
+    private var replyWindow: TimeInterval {
+        v21Photo ? max(Self.v21ReplyWindow, configuration.acknowledgementTimeout)
+                 : configuration.acknowledgementTimeout
+    }
+
+    // A delayed tick must not let an expired reply confirm this image. Never
+    // replay a whole v21 group on silence: the next ACK has no attempt ID.
+    private func checkV21Reply(_ index: UInt16, since: TimeInterval, now: TimeInterval,
+                               retry: Bool, attempt: Int) throws {
+        guard v21Photo else { return }
+        let elapsed = now - since
+        let stage = retry ? "补发" : "组尾"
+        if elapsed >= replyWindow {
+            let error = NiuBLEProjectionError.acknowledgementTimeout(attempts: attempt + 1)
+            fail(error)
+            throw error
+        }
+        if elapsed >= 1 {
+            (transport as? NiuBLEProjectionNavigationTransport)?.reportPhotoReply(
+                "协议 21 · \(stage) \(index) 延迟回执到达 · 等待 \(Int(elapsed * 1000)) ms")
+        }
+    }
+
     public let configuration: NiuBLEProjectionConfiguration
     public private(set) var state: NiuBLEProjectionSenderState = .idle
     public private(set) var jpegQuality: Double = 0.50
@@ -1718,6 +1857,7 @@ public final class NiuBLEProjectionSender {
     private let selectiveRetransmitTransport: NiuBLEProjectionSelectiveRetransmitTransport?
     private var boundSessionToken: UInt32?
     private var photoID: UUID?
+    fileprivate var v21SlowPacing = false
 
     private func endPhoto(success: Bool) {
         guard let id = photoID else { return }
@@ -1889,6 +2029,9 @@ public final class NiuBLEProjectionSender {
         )
 
         photoID = try (transport as? NiuBLEProjectionNavigationTransport)?.reservePhoto()
+        if v21SlowPacing {
+            (transport as? NiuBLEProjectionNavigationTransport)?.beginSlowV21Photo(at: now)
+        }
         self.boundSessionToken = transport.sessionToken
         self.fileData = normalizedData
         self.payloadBudget = effectiveBudget
@@ -1926,7 +2069,7 @@ public final class NiuBLEProjectionSender {
         }
         if let retry = selectiveRetry {
             let windowStart = retry.writeCompleted ? retry.sentAt : retry.submittedAt
-            if now - windowStart >= configuration.acknowledgementTimeout {
+            if now - windowStart >= (retry.writeCompleted ? replyWindow : configuration.acknowledgementTimeout) {
                 fail(.acknowledgementTimeout(attempts: retry.attempt + 1))
             }
             return state
@@ -1940,10 +2083,10 @@ public final class NiuBLEProjectionSender {
             }
             return state
         }
-        guard now - groupSentAt >= configuration.acknowledgementTimeout else {
+        guard now - groupSentAt >= replyWindow else {
             return state
         }
-        guard currentAttempt < configuration.maxRetriesPerGroup else {
+        guard !v21Photo, currentAttempt < configuration.maxRetriesPerGroup else {
             fail(.acknowledgementTimeout(attempts: currentAttempt + 1))
             return state
         }
@@ -2036,6 +2179,7 @@ public final class NiuBLEProjectionSender {
             }
             return
         }
+        try checkV21Reply(expected, since: groupSentAt, now: now, retry: false, attempt: currentAttempt)
         try applyAcknowledgement(acknowledgement, now: now)
     }
 
@@ -2074,6 +2218,8 @@ public final class NiuBLEProjectionSender {
             }
             return
         }
+        try checkV21Reply(acknowledgement.index, since: retry.sentAt, now: now,
+                          retry: true, attempt: retry.attempt)
         let token = retry.token
         retry.bufferedAcknowledgement = nil
         selectiveRetry = retry
@@ -2629,6 +2775,16 @@ public final class NiuBLEProjectionSender {
     }
 
     private func fail(_ error: NiuBLEProjectionError) {
+        if case .acknowledgementTimeout = error, v21Photo {
+            let stage: String
+            if let retry = selectiveRetry {
+                stage = "补发 \(retry.awaitingIndex) " + (retry.writeCompleted ? "回执" : "写入")
+            } else {
+                stage = "组尾 \(expectedIndex) " + (tailWriteCompleted ? "回执" : "控制或写入")
+            }
+            (transport as? NiuBLEProjectionNavigationTransport)?.reportPhotoReply(
+                "协议 21 · \(stage)超时，已停止本次传图")
+        }
         endPhoto(success: false)
         state = .failed(error)
         boundSessionToken = nil
@@ -4594,6 +4750,8 @@ public final class NiuBLEAuthorizedIntegration {
         let sender: NiuBLEProjectionSender
         do {
             sender = try NiuBLEProjectionSender(transport: transport, configuration: configuration)
+            sender.v21SlowPacing = NiuBLEV21SlowSchedule.supports(model: photoModel,
+                                                                   protocolVersion: transport.protocolVersion)
             try sender.begin(fileData: image.jpegData,
                              width: UInt16(image.width),
                              height: UInt16(image.height),
@@ -4842,6 +5000,14 @@ public final class NiuBLEAuthorizedIntegration {
             sessionToken: transport.sessionToken,
             chunkCount: sender.lastTransferDescriptor?.chunkCount ?? 0
         ) else {
+            appendTrace(.staleReplyRejected, at: now, index: acknowledgement.confirmedThroughIndex)
+            throw NiuBLEIntegrationError.rejectedAcknowledgement
+        }
+        // A v21 reply may be well-formed but belong to an earlier group.
+        // Drop it before the sender clock or the confirmation trace advances.
+        if transport.protocolVersion == 21,
+           case .awaitingAcknowledgement(let expected, _) = sender.state,
+           acknowledgement.confirmedThroughIndex != expected || sender.isSelectiveRetryActive {
             appendTrace(.staleReplyRejected, at: now, index: acknowledgement.confirmedThroughIndex)
             throw NiuBLEIntegrationError.rejectedAcknowledgement
         }
@@ -11548,16 +11714,45 @@ enum NiuInstructionResult: Equatable {
 enum NiuPhotoCapability {
     static let unsupported = NiuBLECL("当前车辆明确不支持蓝牙图片导航，未开启图片通道。")
     static let changed = NiuBLECL("车辆授权失效或绑定已变化，未发送图片。")
+    static let replaced = NiuBLECL("车辆票据已更换，请重新连接并授权。")
+    static let protocolMismatch = NiuBLECL("车辆票据与仪表协议不匹配，未发送图片。")
+    static let unconfirmed = NiuBLECL("车辆票据与仪表协议不同，蓝牙图片导航能力未知，未发送图片。")
+    static let missingSessionKey = NiuBLECL("车辆票据为 v21、仪表为 v20，缺少可用的蓝牙会话密钥，未发送图片。")
     static let busy = NiuBLECL("蓝牙图片通道已占用，请等待上一张图片结束。")
 
     static func refusal(vehicle: NiuSavedVehicle?, authorized: NiuKqiCredentials,
-                        binding: NiuLiveVehicleConnectionContext) -> String? {
+                        binding: NiuLiveVehicleConnectionContext,
+                        hasV20SessionKey: Bool = false) -> String? {
         guard let vehicle, vehicle.peer == binding.peerIdentifier,
               binding.connectionGeneration > 0, [10, 20, 21].contains(binding.protocolVersion),
-              vehicle.credential.normalizedMac == authorized.normalizedMac,
-              vehicle.credential.protocolVersion == binding.protocolVersion else { return changed }
-        if vehicle.credential.projectionFeatures?["bluetooth_pic_navigation"] == false { return unsupported }
-        return vehicle.credential == authorized ? nil : changed
+              vehicle.credential.normalizedMac == authorized.normalizedMac else { return changed }
+        let supported = vehicle.credential.projectionFeatures?["bluetooth_pic_navigation"]
+        if supported == false { return unsupported }
+        guard vehicle.credential == authorized else { return replaced }
+        if authorized.protocolVersion == binding.protocolVersion { return nil }
+        // Keep the original grant and ticket. Only the photo transport follows GATT.
+        guard supported == true else { return unconfirmed }
+        if authorized.protocolVersion == 20, binding.protocolVersion == 21 { return nil }
+        if authorized.protocolVersion == 21, binding.protocolVersion == 20 {
+            return hasV20SessionKey ? nil : missingSessionKey
+        }
+        return protocolMismatch
+    }
+
+    static func diagnostic(ticket: NiuKqiCredentials, binding: NiuLiveVehicleConnectionContext,
+                           refusal: String?) -> String {
+        let support = ticket.projectionFeatures?["bluetooth_pic_navigation"].map { $0 ? "支持" : "不支持" } ?? "未知"
+        let decision: String
+        if let refusal {
+            decision = refusal
+        } else if ticket.protocolVersion == binding.protocolVersion {
+            decision = "协议一致"
+        } else {
+            decision = ticket.protocolVersion == 21 && binding.protocolVersion == 20
+                ? "按实连 v20 兼容传图"
+                : "按实连 v21 兼容传图"
+        }
+        return "蓝牙图片 · 票据 v\(ticket.protocolVersion) · GATT v\(binding.protocolVersion) · 图片导航 \(support) · \(decision)"
     }
 
     static func receiptKey(vehicle: String, binding: NiuLiveVehicleConnectionContext) -> String {
@@ -11609,6 +11804,12 @@ final class NiuWindPhotoChannel: NiuBLEAuthorizedNavigationModule,
         return min(budget, observedBudget, userLimit > 0 ? userLimit : budget)
     }
 
+    static func isValidSessionKey(_ key: String?) -> Bool {
+        guard let key else { return false }
+        return (key.utf8.count == 16 || (key.count == 32 && key.allSatisfy { $0.isASCII && $0.isHexDigit }))
+            && (try? NiuKqiCrypto.keyData(key).count) == 16
+    }
+
     init?(context: NiuLiveVehicleConnectionContext, mtu: Int, key: String) {
         guard [10, 20, 21].contains(context.protocolVersion), context.connectionGeneration > 0,
               (23...517).contains(mtu) else { return nil }
@@ -11618,8 +11819,7 @@ final class NiuWindPhotoChannel: NiuBLEAuthorizedNavigationModule,
             // an empty or legacy key is deliberately ignored.
             storedKey = nil
         } else {
-            guard (key.utf8.count == 16 || (key.count == 32 && key.allSatisfy { $0.isASCII && $0.isHexDigit })),
-                  (try? NiuKqiCrypto.keyData(key).count) == 16 else { return nil }
+            guard Self.isValidSessionKey(key) else { return nil }
             storedKey = key
         }
         peerUUID = context.peerIdentifier
@@ -11729,8 +11929,10 @@ final class NiuWindPhotoChannel: NiuBLEAuthorizedNavigationModule,
 }
 
 enum NiuPhotoModel: String, CaseIterable {
-    case wind, fxWind, mtSport2026, nltCiti2025, fxtSport, nxtSport, play
-    var needsVerification: Bool { self == .nxtSport || self == .play }
+    case wind, fxWind, mtSport2026, nltCiti2025, fxtSport, nxtSport, play, nxt2Citi2026, nxt2Sport2026
+    var needsVerification: Bool {
+        self == .nxtSport || self == .play || self == .nxt2Citi2026 || self == .nxt2Sport2026
+    }
     /// User-facing pending badge: Play has its own BLE20 compatibility path and must not display it.
     var showsVerificationBadge: Bool { needsVerification && self != .play }
     static var current: Self {
@@ -11746,11 +11948,22 @@ enum NiuPhotoModel: String, CaseIterable {
         case .nltCiti2025: return NiuBLECL("小牛 NLT Citi 2025 4.3 寸")
         case .fxtSport: return NiuBLECL("小牛 FXT Sport 2025 5 寸")
         case .nxtSport: return NiuBLECL("小牛 NXT Sport 2025 5 寸")
+        case .nxt2Citi2026: return NiuBLECL("小牛 NXT2 Citi 2026 5 寸")
+        case .nxt2Sport2026: return NiuBLECL("小牛 NXT2 Sport 2026 5 寸")
         }
     }
     var repeatsByDefault: Bool { self != .wind && self != .fxWind }
     func initial(_ field: NiuPhotoField) -> Int {
         if self == .nltCiti2025 { return NiuPhotoModel.mtSport2026.initial(field) }
+        if self == .nxt2Citi2026 || self == .nxt2Sport2026 {
+            switch field {
+            case .first: return 50
+            case .next: return 70
+            case .interval: return 2000
+            case .payload: return 494
+            default: return field.spec.initial
+            }
+        }
         switch (self, field) {
         case (.play, .limit): return 3500
         case (.play, .first), (.mtSport2026, .first), (.fxtSport, .first), (.nxtSport, .first): return 50
@@ -12288,6 +12501,55 @@ struct NiuBLEAutoReconnect: Equatable, Sendable {
         lastFailure = reason
         nextAttemptAtMilliseconds = 0
         phase = .cancelled
+    }
+}
+
+// MARK: - NXT2 Citi/Sport 2026 GATT21 slow photo pacing
+
+/// Pure constants and session gate for the selected NXT2 Citi/Sport 2026 models
+/// only when the live GATT is v21. Other models and protocols keep existing timing.
+enum NiuBLEV21SlowSchedule {
+    static let infoOffset: TimeInterval = 0.160
+    static let firstChunkOffset: TimeInterval = 0.260
+    static let chunkSpacing: TimeInterval = 0.018
+    static let firstImageDelay: TimeInterval = 1.0
+
+    static func supports(model: NiuPhotoModel?, protocolVersion: Int) -> Bool {
+        guard let model else { return false }
+        return (model == .nxt2Citi2026 || model == .nxt2Sport2026) && protocolVersion == 21
+    }
+
+    static func remaining(_ offset: TimeInterval, startedAt: TimeInterval, now: TimeInterval) -> TimeInterval {
+        max(0, startedAt + offset - now)
+    }
+}
+
+struct NiuBLEV21SlowPhotoSession {
+    private(set) var startedAt: TimeInterval? = nil
+    private(set) var initialDelayPending = false
+
+    init() {}
+
+    mutating func begin(at now: TimeInterval) {
+        startedAt = now
+        initialDelayPending = true
+    }
+
+    mutating func reset() {
+        startedAt = nil
+        initialDelayPending = false
+    }
+
+    func initialDelayRemaining(at now: TimeInterval) -> TimeInterval {
+        guard initialDelayPending, let startedAt else { return 0 }
+        return NiuBLEV21SlowSchedule.remaining(NiuBLEV21SlowSchedule.firstImageDelay,
+                                               startedAt: startedAt, now: now)
+    }
+
+    mutating func consumeInitialDelayIfDue(at now: TimeInterval) -> Bool {
+        guard initialDelayPending, initialDelayRemaining(at: now) <= 0 else { return false }
+        initialDelayPending = false
+        return true
     }
 }
 

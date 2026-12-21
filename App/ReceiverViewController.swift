@@ -13245,6 +13245,7 @@ extension ReceiverViewController {
             case .nltCiti2025: icon = "niu_nlt_citi"
             case .fxtSport: icon = "niu_fxt_sport"
             case .nxtSport: icon = "niu_nxt_sport"
+            case .nxt2Citi2026, .nxt2Sport2026: icon = "niu_nxt2"
             }
             var row = SettingsRow.action(model.title, icon: (icon, .label)) { [weak self] in
                 guard let self, !self.running, !self.waitingForNetwork else { return }
@@ -16123,6 +16124,7 @@ extension ReceiverViewController {
             case .fxtSport: modelNote = ""
             case .nxtSport: modelNote = CWL("参数待实车验证。")
             case .play: modelNote = CWL("BLE 2.0 兼容模式。")
+            case .nxt2Citi2026, .nxt2Sport2026: modelNote = CWL("参数待实车验证。")
             }
             return [
                 SettingsSection(outputMode.title, headerImage: "niu_nxt_hyper",

@@ -65,6 +65,8 @@ internal object NiuLocTable019 {
         "小牛 NXT Play 2024 5 寸" to "NIU NXT Play 2024 5-inch",
         "小牛 NXT Sport 2025 5 寸" to "NIU NXT Sport 2025 5-inch",
         "小牛 NXT Ultra 2025 5 寸（实验）" to "NIU NXT Ultra 2025 5-inch (Experimental)",
+        "小牛 NXT2 Citi 2026 5 寸" to "NIU NXT2 Citi 2026 5-inch",
+        "小牛 NXT2 Sport 2026 5 寸" to "NIU NXT2 Sport 2026 5-inch",
         "小牛 P2P 已连接 · {1}:11119" to "NIU P2P connected · {1}:11119",
         "小牛 TCP 已发送 " to "NIU TCP sent ",
         "小牛 TCP 模式需要 H.264" to "NIU TCP mode requires H.264",

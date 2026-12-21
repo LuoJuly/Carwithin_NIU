@@ -108,6 +108,7 @@ internal fun NiuLivePhotos(
             var missingSince = SystemClock.elapsedRealtime()
             var activeSession = session
             var reconnectAttempted = false
+            NiuBleFileTransfer.resetNxt2PhotoStream(activeSession)
             status = "等待首张画面…"
 
             suspend fun recoverAfterUnexpectedDisconnect(): Boolean {
@@ -161,6 +162,7 @@ internal fun NiuLivePhotos(
                                 return false
                             }
                             activeSession = readySession
+                            NiuBleFileTransfer.resetNxt2PhotoStream(activeSession)
                             previous = null
                             count = 0
                             serial = null
@@ -285,7 +287,11 @@ internal fun NiuLivePhotos(
                     }
                     // Keep the last receipt visible until the next one arrives. Replacing
                     // it with a shorter progress message moves the preview on every frame.
-                    if (count == 0) status = "正在发送首图，等待仪表确认…"
+                    val v21Photo = activeSession.protocolVersion == 21 &&
+                        activeSession.supportsGroupTailBusinessAcks
+                    if (count == 0) status = if (v21Photo) {
+                        "协议 21 · 正在发送首图，请确认仪表已进入图片导航"
+                    } else "正在发送首图，等待仪表确认…"
                     transferringSession = activeSession
                     val result = try {
                         withContext(Dispatchers.IO) {
@@ -370,6 +376,9 @@ internal fun NiuLivePhotos(
                     } else {
                         formatNiuBlePhotoReceipt(count, jpeg.size, elapsed, result.chunks, result.retransmits)
                     }
+                    if (v21Photo && count == 1) {
+                        status += "\n首图回执完整，若未出图请检查仪表图片导航模式"
+                    }
                     val baseInterval = options.intervalMs(result.chunks)
                     val effectiveInterval = if (options.adaptiveTransfer) {
                         adaptive.intervalMs(baseInterval, forceFull = refreshPending)
@@ -405,6 +414,7 @@ internal fun NiuLivePhotos(
             } catch (_: Exception) {
                 status = "画面获取或传输异常，已停止"
             } finally {
+                NiuBleFileTransfer.resetNxt2PhotoStream(activeSession)
                 (activeSession as? NiuBleMixedWriteSession)?.endPlayCompatSession("连续投屏结束")
                 streamToken?.let { NiuKqiCredentialVault.endPhotoStream(it) }
                 if (!once) NiuBleTransferStatsStore.reset()

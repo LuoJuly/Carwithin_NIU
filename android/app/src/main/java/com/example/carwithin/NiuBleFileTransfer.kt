@@ -352,6 +352,82 @@ internal data class NiuBleTransferResult(
 )
 
 /**
+ * Phone-side, cancellable pacing for the explicitly selected NXT2 Citi/Sport 2026 on a
+ * live v21 transfer. It only waits on the file-transfer worker thread outside every BLE lock
+ * and never emits vehicle commands; existing start/info/chunk frames keep their 494 B
+ * and MTU limits. Other models and protocols never construct or consult it.
+ */
+internal class NiuBleNxt2PhotoPacing(
+    private val clockNanos: () -> Long = { System.nanoTime() },
+    private val sleeper: (Long) -> Unit = ::defaultSleep,
+) {
+    companion object {
+        const val FIRST_IMAGE_DELAY_MS = 1_000L
+        const val INFO_OFFSET_MS = 160L
+        const val FIRST_CHUNK_OFFSET_MS = 260L
+        const val CHUNK_SPACING_MS = 18L
+        private const val SLICE_NANOS = 5_000_000L
+
+        fun supports(model: NiuPhotoModel?, protocolVersion: Int): Boolean =
+            (model == NiuPhotoModel.NXT2_CITI_2026 || model == NiuPhotoModel.NXT2_SPORT_2026) &&
+                protocolVersion == 21
+
+        private fun defaultSleep(nanos: Long) {
+            if (nanos <= 0L) return
+            try {
+                Thread.sleep(nanos / 1_000_000L, (nanos % 1_000_000L).toInt())
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+        }
+    }
+
+    private var imageStartedAtNanos = -1L
+    private var lastChunkSentAtNanos = -1L
+
+    fun startImage() {
+        imageStartedAtNanos = clockNanos()
+        lastChunkSentAtNanos = -1L
+    }
+
+    fun awaitFirstImageDelay(isCancelled: () -> Boolean, valid: () -> Boolean): Boolean =
+        awaitUntil(clockNanos() + FIRST_IMAGE_DELAY_MS * 1_000_000L, isCancelled, valid)
+
+    fun awaitImageInfo(isCancelled: () -> Boolean, valid: () -> Boolean): Boolean {
+        val started = imageStartedAtNanos
+        if (started < 0L) return false
+        return awaitUntil(started + INFO_OFFSET_MS * 1_000_000L, isCancelled, valid)
+    }
+
+    fun awaitNextChunk(isCancelled: () -> Boolean, valid: () -> Boolean): Boolean {
+        val started = imageStartedAtNanos
+        if (started < 0L) return false
+        val first = started + FIRST_CHUNK_OFFSET_MS * 1_000_000L
+        val due = if (lastChunkSentAtNanos < 0L) first
+            else maxOf(first, lastChunkSentAtNanos + CHUNK_SPACING_MS * 1_000_000L)
+        return awaitUntil(due, isCancelled, valid)
+    }
+
+    fun noteChunkSent() {
+        lastChunkSentAtNanos = clockNanos()
+    }
+
+    private fun awaitUntil(
+        deadlineNanos: Long,
+        isCancelled: () -> Boolean,
+        valid: () -> Boolean,
+    ): Boolean {
+        while (true) {
+            if (isCancelled() || Thread.currentThread().isInterrupted) return false
+            if (!valid()) return false
+            val remaining = deadlineNanos - clockNanos()
+            if (remaining <= 0L) return true
+            sleeper(minOf(remaining, SLICE_NANOS))
+        }
+    }
+}
+
+/**
  * Bounded semantic sender. It checks readiness/identity before every step, validates
  * every ACK, resends only the receiver-reported missing list (up to six indices), and
  * requires an independent reassembly check before success.
@@ -362,6 +438,28 @@ internal object NiuBleFileTransfer {
     const val MAX_RETRANSMIT_ROUNDS = 3
     const val ACK_ATTEMPTS = 3
     const val ACK_TIMEOUT_MILLIS = 1_000L
+    const val V21_ACK_TIMEOUT_MILLIS = 3_000L
+
+    private val nxt2FallbackPending = java.util.Collections.synchronizedMap(
+        java.util.WeakHashMap<NiuBleFileSession, Boolean>(),
+    )
+
+    internal fun resetNxt2PhotoStream(session: NiuBleFileSession) {
+        if (session is NiuBleMixedWriteSession) session.resetNxt2PhotoStream()
+        else synchronized(nxt2FallbackPending) { nxt2FallbackPending.remove(session) }
+    }
+
+    private fun nxt2FirstPhotoPending(session: NiuBleFileSession): Boolean = when (session) {
+        is NiuBleMixedWriteSession -> session.nxt2FirstPhotoPending()
+        else -> synchronized(nxt2FallbackPending) { nxt2FallbackPending[session] ?: true }
+    }
+
+    private fun markNxt2FirstPhotoStarted(session: NiuBleFileSession) {
+        when (session) {
+            is NiuBleMixedWriteSession -> session.markNxt2FirstPhotoStarted()
+            else -> synchronized(nxt2FallbackPending) { nxt2FallbackPending[session] = false }
+        }
+    }
 
     fun transfer(
         file: ByteArray,
@@ -370,10 +468,11 @@ internal object NiuBleFileTransfer {
         isCancelled: () -> Boolean = { false },
         diagnostics: NiuBleDiagnosticLog? = null,
         persistentCompatibilitySession: Boolean = false,
+        photoPacing: NiuBleNxt2PhotoPacing? = null,
         verifyReassembled: (() -> Boolean)? = null,
     ): NiuBleTransferResult {
         if (session !is NiuBleMixedWriteSession) {
-            return runTransfer(file, settings, session, isCancelled, verifyReassembled, diagnostics)
+            return runTransfer(file, settings, session, isCancelled, verifyReassembled, diagnostics, photoPacing)
         }
         val explicitModel = settings.photoOptions?.model
         session.configurePlayCompatModel(explicitModel)
@@ -391,7 +490,7 @@ internal object NiuBleFileTransfer {
             )
         }
         if (!session.hasControlModule) {
-            return runTransfer(file, settings, session, isCancelled, verifyReassembled, diagnostics)
+            return runTransfer(file, settings, session, isCancelled, verifyReassembled, diagnostics, photoPacing)
         }
         val snapshot = if (session.usesWindChannel) file.copyOf() else file
         if (session.usesWindChannel && !niuWindPhotoValid(snapshot, settings)) {
@@ -403,12 +502,14 @@ internal object NiuBleFileTransfer {
             return failure(refusal)
         }
         var success = false
+        var failureReason: String? = null
         return try {
-            val result = runTransfer(snapshot, settings, session, isCancelled, verifyReassembled, diagnostics)
+            val result = runTransfer(snapshot, settings, session, isCancelled, verifyReassembled, diagnostics, photoPacing)
             success = result.success
+            if (session.supportsGroupTailBusinessAcks) failureReason = result.reason
             result
         } finally {
-            session.finishPhoto(success)
+            session.finishPhoto(success, failureReason = failureReason)
         }
     }
 
@@ -502,6 +603,7 @@ internal object NiuBleFileTransfer {
         isCancelled: () -> Boolean,
         verifyReassembled: (() -> Boolean)?,
         diagnostics: NiuBleDiagnosticLog?,
+        photoPacing: NiuBleNxt2PhotoPacing? = null,
     ): NiuBleTransferResult {
         val startedAt = System.nanoTime()
         fun elapsedMillis(): Long = (System.nanoTime() - startedAt) / 1_000_000L
@@ -531,6 +633,8 @@ internal object NiuBleFileTransfer {
         val connectionId = session.connectionId
         val mtu = sessionMtu
         val version = sessionVersion
+        val nxt2Pacing = if (NiuBleNxt2PhotoPacing.supports(settings.photoOptions?.model, version))
+            photoPacing ?: NiuBleNxt2PhotoPacing() else null
         // Built-in/mixed sessions always report the observed Android ATT MTU. An external
         // session carrying an explicit navigationTaskMtu also reports ATT MTU as its write
         // limit, so never apply the task-size 16/20 formula to that ATT value. Only sessions
@@ -579,6 +683,23 @@ internal object NiuBleFileTransfer {
             return file.copyOfRange(start, end)
         }
 
+        fun nxt2PacingFailure(): String =
+            if (isCancelled() || Thread.currentThread().isInterrupted) "传输已取消"
+            else "文件会话已断开或身份变化"
+
+        fun awaitNxt2ChunkSlot(): String? {
+            val pacing = nxt2Pacing ?: return null
+            val allowed = pacing.awaitNextChunk(
+                isCancelled = { isCancelled() || Thread.currentThread().isInterrupted },
+                valid = { valid() },
+            )
+            if (!allowed) return nxt2PacingFailure()
+            if (isCancelled() || Thread.currentThread().isInterrupted) return "传输已取消"
+            if (!valid()) return "文件会话已断开或身份变化"
+            pacing.noteChunkSent()
+            return null
+        }
+
         fun requestAck(through: Int): NiuBleFileAck? {
             repeat(ACK_ATTEMPTS) {
                 if (isCancelled()) return null
@@ -618,10 +739,25 @@ internal object NiuBleFileTransfer {
                 NiuBleWriteMode.ACKNOWLEDGED
             }
 
-        fun awaitBusinessAck(through: Int): NiuBleFileAck? {
+        fun awaitBusinessAck(): NiuBleFileAck? {
             if (isCancelled()) return null
             if (!valid()) return null
-            return session.receiveAck(ACK_TIMEOUT_MILLIS)
+            return session.receiveAck(if (v21Tails) V21_ACK_TIMEOUT_MILLIS else ACK_TIMEOUT_MILLIS)
+        }
+
+        fun writeFailure(default: String): String {
+            if (!v21Tails) return default
+            if (isCancelled()) return "传输已取消"
+            return (session as? NiuBleMixedWriteSession)?.terminalPhotoReason ?: default
+        }
+
+        fun ackFailure(index: Int, retry: Boolean): String {
+            if (!v21Tails) return if (retry) "重传确认超时" else "等待确认超时"
+            if (isCancelled()) return "传输已取消"
+            if (!valid()) return (session as? NiuBleMixedWriteSession)?.terminalPhotoReason
+                ?: "文件会话已断开或身份变化"
+            val stage = if (retry) "补发" else "组尾"
+            return "协议 21 · $stage $index 回执超时（$V21_ACK_TIMEOUT_MILLIS ms），请确认仪表已进入图片导航"
         }
 
         val metadata = niuBleMetadata(
@@ -645,6 +781,21 @@ internal object NiuBleFileTransfer {
             diagnostics?.record(
                 "v2.1 图片说明 · 仅发送无旧版 AES 的图片帧与严格回执，不发送旧版进入/状态指令；请先确认仪表已进入图片导航",
             )
+        }
+        if (nxt2Pacing != null) {
+            if (nxt2FirstPhotoPending(session)) {
+                diagnosticStage = "首图节奏等待"
+                val allowed = nxt2Pacing.awaitFirstImageDelay(
+                    isCancelled = { isCancelled() || Thread.currentThread().isInterrupted },
+                    valid = { valid() },
+                )
+                if (!allowed) return failure(nxt2PacingFailure())
+                if (isCancelled() || Thread.currentThread().isInterrupted) return failure("传输已取消")
+                if (!valid()) return failure("文件会话已断开或身份变化")
+                markNxt2FirstPhotoStarted(session)
+            }
+            nxt2Pacing.startImage()
+            (session as? NiuBleMixedWriteSession)?.configureNxt2Pacing(nxt2Pacing, isCancelled)
         }
         diagnosticStage = "开始传输与图片信息"
         val controlStarted = System.nanoTime()
@@ -676,6 +827,7 @@ internal object NiuBleFileTransfer {
             for (part in groupStart..groupEnd) {
                 if (isCancelled()) return failure("传输已取消")
                 if (!valid()) return failure("文件会话已断开或身份变化")
+                awaitNxt2ChunkSlot()?.let { return failure(it) }
                 if (!session.send(
                         NiuBleFileEvent.DataChunk(
                             index = part,
@@ -684,7 +836,7 @@ internal object NiuBleFileTransfer {
                         ),
                     )
                 ) {
-                    return failure("发送分片失败")
+                    return failure(writeFailure("发送分片失败"))
                 }
             }
             chunksNanos += System.nanoTime() - chunksStarted
@@ -694,12 +846,13 @@ internal object NiuBleFileTransfer {
             diagnosticStage = "业务确认"
             val ackStarted = System.nanoTime()
             val ackResult = if (mixedLegacy || v21Tails) {
-                awaitBusinessAck(groupEnd)
+                awaitBusinessAck()
             } else {
                 requestAck(groupEnd)
             }
             ackNanos += System.nanoTime() - ackStarted
-            var ack = ackResult ?: return failure("等待确认超时")
+            var ack = ackResult ?: return failure(ackFailure(groupEnd, retry = false))
+            if (v21Tails && isCancelled()) return failure("传输已取消")
             if (!valid()) return failure("文件会话已断开或身份变化")
             ackGroups++
             ackError(ack, connectionId, groupEnd, groupStart, groupEnd)?.let { return failure(it) }
@@ -716,6 +869,7 @@ internal object NiuBleFileTransfer {
                     val retryStarted = System.nanoTime()
                     if (isCancelled()) return failure("传输已取消")
                     if (!valid()) return failure("文件会话已断开或身份变化")
+                    awaitNxt2ChunkSlot()?.let { return failure(it) }
                     if (!session.send(
                             NiuBleFileEvent.DataChunk(
                                 index = part,
@@ -724,13 +878,13 @@ internal object NiuBleFileTransfer {
                             ),
                         )
                     ) {
-                        return failure("重传分片失败")
+                        return failure(writeFailure("重传分片失败"))
                     }
                     retransmits++
                     diagnostics?.record("已提交补发 · 片号 $part · 定向确认")
                     if (isCancelled()) return failure("传输已取消")
                     if (!valid()) return failure("文件会话已断开或身份变化")
-                    val retryAck = awaitBusinessAck(part) ?: return failure("重传确认超时")
+                    val retryAck = awaitBusinessAck() ?: return failure(ackFailure(part, retry = true))
                     if (isCancelled()) return failure("传输已取消")
                     if (!valid()) return failure("文件会话已断开或身份变化")
                     ackError(retryAck, connectionId, part, part, part)
@@ -749,6 +903,7 @@ internal object NiuBleFileTransfer {
                 for (part in missing) {
                     if (isCancelled()) return failure("传输已取消")
                     if (!valid()) return failure("文件会话已断开或身份变化")
+                    awaitNxt2ChunkSlot()?.let { return failure(it) }
                     if (!session.send(
                             NiuBleFileEvent.DataChunk(
                                 index = part,
@@ -779,7 +934,7 @@ internal object NiuBleFileTransfer {
                             return failure("重传确认失败")
                         }
                     }
-                    awaitBusinessAck(groupEnd)
+                    awaitBusinessAck()
                 } else {
                     requestAck(groupEnd)
                 }

@@ -2734,6 +2734,8 @@ class MainActivity : ComponentActivity() {
                         NiuPhotoModel.NLT_CITI_2025 -> R.drawable.niu_nlt_citi
                         NiuPhotoModel.FXT_SPORT -> R.drawable.niu_fxt_sport
                         NiuPhotoModel.NXT_SPORT -> R.drawable.niu_nxt_sport
+                        NiuPhotoModel.NXT2_CITI_2026 -> R.drawable.niu_nxt2
+                        NiuPhotoModel.NXT2_SPORT_2026 -> R.drawable.niu_nxt2
                     },
                     label = photo.title,
                     subtitle = NiuLoc.tr("蓝牙 · JPEG ${options[NiuPhotoField.WIDTH]}×${options[NiuPhotoField.HEIGHT]} · ") +

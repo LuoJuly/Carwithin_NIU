@@ -1323,6 +1323,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         livePhotoID = id
         photoSource = provider
         lastPhoto = nil
+        armV21SlowPhotoSessionIfNeeded()
         updateImageTransferControls()
         capturePhoto(id)
     }
@@ -1781,6 +1782,10 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private var imagePreparationID: UUID?
     private var imageTransferTimer: DispatchWorkItem?
     private var imageTransferGeneration = 0
+    private var v21SlowSession = NiuBLEV21SlowPhotoSession()
+    private var v21SlowFirstPhotoWork: DispatchWorkItem?
+    private var v21SlowFirstPhotoPending = false
+    private var v21SlowFirstPhotoToken = 0
     private var isLocalLoopbackRunning = false
     private var preparedImageCount = 0
     private var liveAdaptive = NiuBLEAdaptiveTransfer(upperQuality: NiuPhotoField.next.read(),
@@ -1796,6 +1801,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private func checkCompatibilityModelStillSelected() {
         guard let bound = liveCompatibilityModel else { return }
         guard bound != NiuPhotoModel.current else { return }
+        resetV21SlowPhotoSession()
         liveCompatibilityModel = nil
         authorizedIntegration.endCompatibilitySession(reason: CWL("车型配置已变化"))
         if livePhotoID != nil {
@@ -6378,7 +6384,8 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             fileChecksumPolicy: authorizedFileChecksumPolicy)
         let hasImage = preparedImage != nil
         let formatCompatible = preparedImage?.inspection.isCompatible ?? false
-        let idle = !authorizedIntegration.isTransferActive && livePhotoID == nil && imagePreparationID == nil
+        let idle = !authorizedIntegration.isTransferActive && livePhotoID == nil
+            && imagePreparationID == nil && !v21SlowFirstPhotoPending
         livePhotoButton.setTitle(usesIndependentProjectionSource ? CWL("连续发送独立来源画面") : CWL("连续发送 CarPlay 画面"), for: .normal)
         livePhotoButton.isEnabled = idle && readiness.usableBytes != nil && !isLocalLoopbackRunning
             && currentProjectionFrameProvider != nil
@@ -6540,6 +6547,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             guard let self, let confirmed, self.connectionEpoch == epoch,
                   self.singleTestConnectionValid,
                   self.navigationProvider === confirmed, self.isNavigationProviderLive(confirmed) else { return }
+            self.armV21SlowPhotoSessionIfNeeded()
             self.sendPreparedImageOnce()
         })
         present(alert, animated: true)
@@ -6547,7 +6555,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
 
     private var photoSenderBusy: Bool {
         liveReconnectActive || livePhotoID != nil || imagePreparationID != nil ||
-            authorizedIntegration.isTransferActive || isLocalLoopbackRunning
+            v21SlowFirstPhotoPending || authorizedIntegration.isTransferActive || isLocalLoopbackRunning
     }
 
     /// Called at grant and on the existing live-session tick. Authorization and
@@ -6586,6 +6594,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         singleFrame = false
         forceNextFrame = false
         prepareLiveAdaptiveForNewSession()
+        armV21SlowPhotoSessionIfNeeded()
         armLiveReconnectForLivePhotos()
         updateImageTransferControls()
         capturePhoto(id, firstFrame: firstFrame)
@@ -6610,6 +6619,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     }
 
     private func endLivePhotos(_ message: String? = nil) {
+        resetV21SlowPhotoSession()
         cancelLiveReconnect(cleanupConnection: true)
         imageTransferTimer?.cancel()
         imageTransferTimer = nil
@@ -6675,6 +6685,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         // Rotate the continuous-session id so any old nextPhoto timer or in-flight
         // JPEG callback fails its id guard instead of touching the resumed session.
         // Keep it non-nil while waiting so the continuous-send intent stays armed.
+        resetV21SlowPhotoSession()
         if livePhotoID != nil { livePhotoID = UUID() }
         imageTransferTimer?.cancel()
         imageTransferTimer = nil
@@ -7400,6 +7411,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         singleFrame = false
         forceNextFrame = false
         pendingOutputJPEG = nil
+        armV21SlowPhotoSessionIfNeeded()
         imageStatusLabel.text = CWL("蓝牙已恢复并重新授权，从首图继续连续投屏。")
         appendDiagnosticLog(.photoStage("自动重连恢复 · 已重新授权，从首图继续"))
         updateImageTransferControls(preserveStatus: true)
@@ -7587,9 +7599,10 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         photoAuthorizationNotice = nil
         guard let binding = liveSessionController.context,
               let auth = liveSessionController.session?.authorizationProvider as? NiuKqiAuthorizationProvider else { return }
-        if let reason = auth.photoRefusal(binding) {
+        let refusal = auth.photoRefusal(binding)
+        appendDiagnosticLog(.photoStage(auth.photoDiagnostic(binding, refusal: refusal)))
+        if let reason = refusal {
             photoAuthorizationNotice = reason
-            appendDiagnosticLog(.photoStage(reason))
             return
         }
         let key = auth.photoReceiptKey(binding)
@@ -7626,7 +7639,8 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     }
 
     private func sendPreparedImageOnce() {
-        guard imagePreparationID == nil, !authorizedIntegration.isTransferActive else {
+        guard imagePreparationID == nil, !authorizedIntegration.isTransferActive,
+              !v21SlowFirstPhotoPending else {
             appendDiagnosticLog(.photoStage(NiuPhotoCapability.busy))
             imageStatusLabel.text = CWL(NiuPhotoCapability.busy)
             return
@@ -7713,6 +7727,88 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         navigationProvider?.protocolVersion ?? 0
     }
 
+    private func isV21SlowPhotoPath() -> Bool {
+        guard windPhotoEnabled,
+              let provider = navigationProvider as? NiuBLEAuthorizedNavigationModuleProvider else { return false }
+        return provider.usesWindChannel
+            && NiuBLEV21SlowSchedule.supports(model: NiuPhotoModel.current,
+                                              protocolVersion: provider.protocolVersion)
+    }
+
+    private func armV21SlowPhotoSessionIfNeeded() {
+        resetV21SlowPhotoSession()
+        guard isV21SlowPhotoPath() else { return }
+        v21SlowSession.begin(at: ProcessInfo.processInfo.systemUptime)
+    }
+
+    private func resetV21SlowPhotoSession() {
+        v21SlowFirstPhotoToken &+= 1
+        v21SlowFirstPhotoWork?.cancel()
+        v21SlowFirstPhotoWork = nil
+        v21SlowFirstPhotoPending = false
+        v21SlowSession.reset()
+    }
+
+    @discardableResult
+    private func deferV21SlowFirstPhotoIfNeeded(_ image: NiuBLEPreparedNavigationImage) -> Bool {
+        guard v21SlowSession.initialDelayPending else { return false }
+        guard isV21SlowPhotoPath() else {
+            v21SlowSession.reset()
+            return false
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        let remaining = v21SlowSession.initialDelayRemaining(at: now)
+        if remaining <= 0 {
+            _ = v21SlowSession.consumeInitialDelayIfDue(at: now)
+            return false
+        }
+        guard v21SlowFirstPhotoWork == nil,
+              let provider = navigationProvider as? NiuBLEAuthorizedNavigationModuleProvider else {
+            _ = v21SlowSession.consumeInitialDelayIfDue(at: now)
+            return false
+        }
+        v21SlowFirstPhotoPending = true
+        v21SlowFirstPhotoToken &+= 1
+        let token = v21SlowFirstPhotoToken
+        let epoch = connectionEpoch
+        let binding = liveSessionController.context
+        let liveID = livePhotoID
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.v21SlowFirstPhotoWork = nil
+            guard self.v21SlowFirstPhotoToken == token, self.v21SlowFirstPhotoPending,
+                  !self.isDisposed, self.connectionEpoch == epoch,
+                  self.liveSessionController.state.isAuthorized,
+                  self.liveSessionBindingMatches(),
+                  self.liveSessionController.context == binding,
+                  self.livePhotoID == liveID,
+                  self.imagePreparationID == nil,
+                  !self.authorizedIntegration.isTransferActive,
+                  let current = self.navigationProvider as? NiuBLEAuthorizedNavigationModuleProvider,
+                  current === provider, self.isNavigationProviderLive(current),
+                  self.isV21SlowPhotoPath() else {
+                if self.v21SlowFirstPhotoToken == token {
+                    self.v21SlowFirstPhotoPending = false
+                    self.v21SlowSession.reset()
+                    self.updateImageTransferControls(preserveStatus: true)
+                }
+                return
+            }
+            let currentNow = ProcessInfo.processInfo.systemUptime
+            self.v21SlowFirstPhotoPending = false
+            if self.v21SlowSession.initialDelayRemaining(at: currentNow) > 0 {
+                _ = self.deferV21SlowFirstPhotoIfNeeded(image)
+                return
+            }
+            _ = self.v21SlowSession.consumeInitialDelayIfDue(at: currentNow)
+            self.transmitPreparedImage(image)
+        }
+        v21SlowFirstPhotoWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + remaining, execute: work)
+        updateImageTransferControls(preserveStatus: true)
+        return true
+    }
+
     private func transmitPreparedImage(_ image: NiuBLEPreparedNavigationImage) {
         // Navigation preparation is asynchronous. A vehicle change while waiting invalidates the grant.
         if let refusal = imageSendRefusal() {
@@ -7720,6 +7816,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             endLivePhotos(CWL(refusal))
             return
         }
+        if deferV21SlowFirstPhotoIfNeeded(image) { return }
         liveTransferStartedAt = ProcessInfo.processInfo.systemUptime
         if case .ready(let usable) = authorizedIntegration.imageReadiness(
             imageProfile, fileChecksumPolicy: authorizedFileChecksumPolicy) {
@@ -7925,6 +8022,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     }
 
     private func stopImageTransfer() {
+        resetV21SlowPhotoSession()
         photoAutoStart.cancel()
         imageTransferGeneration += 1
         imageTransferTimer?.cancel()
@@ -9366,6 +9464,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     }
 
     private func finishConnectionState(reason: Int = 0) {
+        resetV21SlowPhotoSession()
         cancelDirectStartupProbe(CWL("蓝牙连接已断开，本次预检已中止；请重新点击启动。"))
         if pendingNetwork != nil || pendingFXChallengeWrite || networkWriteInFlight {
             abandonPendingNetwork()
@@ -12291,7 +12390,12 @@ final class NiuKqiAuthorizationProvider: NiuVehicleAuthorizationProvider {
         guard binding.peerIdentifier == peer,
               binding.connectionGeneration == authorizedConnectionGeneration else { return NiuPhotoCapability.changed }
         return NiuPhotoCapability.refusal(vehicle: NiuKqiCredentialVault.shared.boundPhotoVehicle(),
-                                          authorized: credentials, binding: binding)
+                                          authorized: credentials, binding: binding,
+                                          hasV20SessionKey: NiuWindPhotoChannel.isValidSessionKey(photoKey))
+    }
+
+    func photoDiagnostic(_ binding: NiuLiveVehicleConnectionContext, refusal: String?) -> String {
+        NiuPhotoCapability.diagnostic(ticket: credentials, binding: binding, refusal: refusal)
     }
 
     func photoChannel(_ binding: NiuLiveVehicleConnectionContext, mtu: Int) -> NiuWindPhotoChannel? {

@@ -398,13 +398,20 @@ internal class NiuKqiAuthorizedSdkSession(
             // provider on a denial, even for the legacy protocols.
             if (windEnabled) {
                 val current = NiuKqiCredentialVault.current()
-                val reason = if (current !== credentials) NiuBlePhotoPolicy.AUTH_CHANGED
-                    else NiuBlePhotoPolicy.blocked(credentials, context)
+                val credentialsChanged = current !== credentials
+                val sessionKey = synchronized(lock) { photoKey }
+                val reason = NiuBlePhotoPolicy.blocked(
+                    credentials,
+                    context,
+                    sessionKey = sessionKey,
+                    credentialsChanged = credentialsChanged,
+                )
                 if (reason != null) {
                     val detail = NiuBlePhotoPolicy.diagnostic(
                         current,
                         context,
-                        credentialsChanged = current != null && current !== credentials,
+                        credentialsChanged = current != null && credentialsChanged,
+                        sessionKey = sessionKey,
                     ) ?: reason
                     NiuBleDiagnosticLog.shared().record(detail)
                     return NiuAuthorizedSdkCapabilities(imageUnavailableReason = reason)
@@ -415,11 +422,17 @@ internal class NiuKqiAuthorizedSdkSession(
                     NiuWindPhotoChannel(binding, mtu) {
                         // isReady also runs before sending queued writes. Never honor a
                         // previous authorization after a ticket change or capability update.
-                        if (NiuKqiCredentialVault.current() !== credentials ||
-                            credentials.projectionFeatures["bluetooth_pic_navigation"] == false) null
-                        else synchronized(lock) {
+                        val current = NiuKqiCredentialVault.current()
+                        val sessionKey = synchronized(lock) {
                             if (authorized && !closed && binding.sameAs(context)) photoKey else null
                         }
+                        if (NiuBlePhotoPolicy.blocked(
+                                credentials,
+                                binding,
+                                sessionKey = sessionKey,
+                                credentialsChanged = current !== credentials,
+                            ) != null
+                        ) null else sessionKey
                     }
                 }
             } else capabilityProvider.capabilitiesFor(context)

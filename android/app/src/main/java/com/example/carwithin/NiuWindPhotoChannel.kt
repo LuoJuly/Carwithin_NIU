@@ -103,18 +103,27 @@ internal enum class NiuPhotoModel(val title: String) {
     NLT_CITI_2025("小牛 NLT Citi 2025 4.3 寸"),
     FXT_SPORT("小牛 FXT Sport 2025 5 寸"),
     NXT_SPORT("小牛 NXT Sport 2025 5 寸"),
-    PLAY("小牛 NXT Play 2024 5 寸");
+    PLAY("小牛 NXT Play 2024 5 寸"),
+    NXT2_CITI_2026("小牛 NXT2 Citi 2026 5 寸"),
+    NXT2_SPORT_2026("小牛 NXT2 Sport 2026 5 寸");
 
     companion object { val sizePresets = listOf(4096, 6144, 9216) }
 
     val isWind get() = this == WIND || this == FX_WIND
     val skipSameByDefault get() = isWind
-    val needsVerification get() = this == NXT_SPORT || this == PLAY
+    val needsVerification get() = this == NXT_SPORT || this == PLAY || this == NXT2_CITI_2026 || this == NXT2_SPORT_2026
     /** User-facing pending badge: Play has its own BLE20 compatibility path and must not display it. */
     val showsVerificationBadge get() = needsVerification && this != PLAY
 
     fun initial(field: NiuPhotoField): Int {
         if (this == NLT_CITI_2025) return MT_SPORT_2026.initial(field)
+        if (this == NXT2_CITI_2026 || this == NXT2_SPORT_2026) return when (field) {
+            NiuPhotoField.FIRST -> 50
+            NiuPhotoField.NEXT -> 70
+            NiuPhotoField.INTERVAL -> 2000
+            NiuPhotoField.PAYLOAD -> 494
+            else -> field.initial
+        }
         return when {
             this == PLAY && field == NiuPhotoField.LIMIT -> 3500
             !isWind && field == NiuPhotoField.FIRST -> 50
