@@ -4452,7 +4452,11 @@ public final class NiuBLEAuthorizedIntegration {
         return handled
     }
 
-    public func endCompatibilitySession(reason: String = NiuBLECL("投屏会话结束")) {
+    public func endCompatibilitySession() {
+        endCompatibilitySession(reason: NiuBLECL("投屏会话结束"))
+    }
+
+    public func endCompatibilitySession(reason: String) {
         guard compatibilitySession != nil || compatibilityPhotoRunning else { return }
         compatibilitySession?.endTimeline(reason: reason)
         compatibilitySession = nil

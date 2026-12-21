@@ -1585,7 +1585,7 @@ struct NiuBLEProjectionSmoke {
                       "photo canvas keeps 320 floor on tall custom dimensions")
             } else { check(false, "local pacing store") }
             let mtSport = NiuPhotoModel.mtSport2026
-            check(NiuPhotoModel.allCases == [.wind, .fxWind, .mtSport2026, .fxtSport, .nxtSport, .play] &&
+            check(NiuPhotoModel.allCases == [.wind, .fxWind, .mtSport2026, .nltCiti2025, .fxtSport, .nxtSport, .play] &&
                   NiuPhotoModel.allCases.filter { $0.needsVerification } == [.nxtSport, .play], "BLE preset order and verification")
             check(NiuPhotoModel.wind.title == "小牛 NX 风速 2026 4.3 寸", "NX Wind preset title")
             let fxWind = NiuPhotoModel.fxWind
