@@ -523,6 +523,164 @@ internal fun niuSetupReadyStillValid(
     projectionBound: Boolean,
 ): Boolean = guardValid && liveContextMatches && authorized && projectionBound
 
+/**
+ * Optional auxiliary link for plain instrument Wi-Fi projection: connects the selected preset,
+ * subscribes notifications and completes the existing authorization handshake only. It never
+ * sends Wi-Fi config, AP commands, restart or any other business write. Failures are local and
+ * never touch the Wi-Fi projection.
+ */
+internal class NiuWheelAuxiliaryLink(
+    context: Context,
+    private val diagnostics: NiuBleDiagnosticLog,
+    private val address: String,
+    private val digest: String,
+    private val stillValid: () -> Boolean,
+    private val onWheel: (NiuWheelDirection, NiuAuthorizedWheelSession) -> Unit,
+) {
+    private val main = Handler(Looper.getMainLooper())
+    private val appContext = context.applicationContext
+    private val controller = NiuBleController(appContext, diagnostics)
+    private val liveHost = NiuLiveAuthorizationHost(dispatch = { block -> main.post(block) })
+    private val factory = NiuKqiAuthorizedSdkFactory(
+        host = object : NiuKqiAuthHost {
+            override fun authenticate(
+                credentials: NiuKqiCredentials,
+                generation: Long,
+                callback: (NiuKqiAuthResult) -> Unit,
+            ): Boolean = controller.authenticateWithKqi(credentials, generation, callback)
+        },
+        capabilityProvider = NiuKqiCapabilityProvider { NiuAuthorizedSdkCapabilities() },
+        windEnabled = false,
+    )
+    private var released = false
+    private var startedAt = 0L
+    private var notifyRequested = false
+    private var authRequested = false
+    private var sawConnecting = false
+    private var boundCredentials: NiuKqiCredentials? = null
+    private var boundPresetDigest: String? = null
+    private val ticker = object : Runnable {
+        override fun run() = tick()
+    }
+
+    val isReleased: Boolean get() = released
+
+    fun ownsFactory(candidate: NiuAuthorizedSdkFactory?): Boolean =
+        candidate != null && candidate === factory
+
+    fun begin(): Boolean {
+        if (released) return false
+        val credentials = NiuKqiCredentialVault.current() ?: return false
+        val selectedDigest = NiuBlePresets.selected(appContext)?.digest
+        if (selectedDigest != digest || niuSetupBleAddress(credentials) != address ||
+            !credentials.matchesPeer(address)) return false
+        boundCredentials = credentials
+        boundPresetDigest = selectedDigest
+        if (!NiuAuthorizedSdkRegistry.install(factory)) {
+            diagnostics.record("魔术轮蓝牙：已有其他蓝牙会话，未启动辅助连接；Wi-Fi 投屏继续")
+            return false
+        }
+        controller.onWheelNotification = { owner, direction ->
+            onWheel(direction, NiuLiveWheelSession {
+                !released && stillValid() && liveHost.state.authorized &&
+                    liveHost.state.context?.sameAs(owner) == true &&
+                    controller.liveConnectionContext()?.sameAs(owner) == true &&
+                    NiuKqiCredentialVault.current() === boundCredentials &&
+                    NiuBlePresets.selected(appContext)?.digest == boundPresetDigest
+            })
+        }
+        liveHost.onStateChanged = onState@{ state ->
+            if (released) return@onState
+            val context = state.context
+            val live = controller.liveConnectionContext()
+            if (state.authorized && context != null && live != null && live.sameAs(context) &&
+                stillValid() && NiuKqiCredentialVault.current() === boundCredentials &&
+                NiuBlePresets.selected(appContext)?.digest == boundPresetDigest) {
+                controller.publishLiveAuthorizationBinding(
+                    NiuBleLiveAuthorizationBinding(
+                        generation = context.generation,
+                        projection = state.projection == NiuLiveCapabilityState.BOUND,
+                        image = false,
+                        navigation = state.navigation == NiuLiveCapabilityState.BOUND,
+                        wheel = true,
+                    ),
+                )
+            } else {
+                controller.clearLiveAuthorizationBinding()
+            }
+        }
+        liveHost.refreshSdkAvailability()
+        startedAt = SystemClock.elapsedRealtime()
+        diagnostics.record("魔术轮蓝牙：后台辅助连接已选预设（仅连接、通知与授权，不写入配置）")
+        main.post { if (!released) controller.connect(address) }
+        main.postDelayed(ticker, 150L)
+        return true
+    }
+
+    fun cancel(reason: String) {
+        if (released) return
+        released = true
+        main.removeCallbacks(ticker)
+        controller.onWheelNotification = null
+        liveHost.onStateChanged = null
+        controller.clearLiveAuthorizationBinding()
+        liveHost.dispose()
+        controller.release()
+        NiuAuthorizedSdkRegistry.uninstall(factory)
+        boundCredentials = null
+        boundPresetDigest = null
+        diagnostics.record("魔术轮蓝牙：$reason")
+    }
+
+    private fun tick() {
+        if (released) return
+        if (!stillValid()) {
+            cancel("投屏或魔术轮条件已结束，已释放辅助连接")
+            return
+        }
+        val current = controller.state.value
+        val liveContext = controller.liveConnectionContext()
+        liveHost.onObservedConnection(liveContext)
+        liveHost.tick(250L)
+        val auth = liveHost.state
+        if (current.connectingAddress != null) sawConnecting = true
+        val connected = current.connectedAddress?.equals(address, ignoreCase = true) == true
+        if (!notifyRequested && connected && current.gattRoles != null) {
+            notifyRequested = true
+            controller.startNotifications()
+        }
+        if (!authRequested && current.notify.listening) {
+            if (liveContext == null || !liveContext.peer.equals(address, ignoreCase = true)) {
+                cancel("辅助连接上下文不匹配，已释放；Wi-Fi 投屏继续")
+                return
+            }
+            authRequested = true
+            liveHost.start(liveContext)
+        }
+        val now = SystemClock.elapsedRealtime()
+        val fatal = setOf(
+            NiuLiveAuthorizationStatus.NO_SDK,
+            NiuLiveAuthorizationStatus.BLOCKED,
+            NiuLiveAuthorizationStatus.DENIED,
+            NiuLiveAuthorizationStatus.TIMED_OUT,
+            NiuLiveAuthorizationStatus.RETRY_EXHAUSTED,
+            NiuLiveAuthorizationStatus.CANCELLED,
+            NiuLiveAuthorizationStatus.EXPIRED,
+            NiuLiveAuthorizationStatus.DISCONNECTED,
+            NiuLiveAuthorizationStatus.UNAVAILABLE,
+        )
+        val connectionFailed = !connected && current.connectingAddress == null &&
+            (current.phase == NiuBleConnectionPhase.ERROR || current.phase == NiuBleConnectionPhase.DISCONNECTED) &&
+            (sawConnecting || now - startedAt > 1500L)
+        if (connectionFailed || auth.status in fatal ||
+            (now - startedAt > 45_000L && auth.status != NiuLiveAuthorizationStatus.AUTHORIZED)) {
+            cancel("辅助连接未完成，已释放；Wi-Fi 投屏继续")
+            return
+        }
+        main.postDelayed(ticker, if (auth.status == NiuLiveAuthorizationStatus.AUTHORIZED) 500L else 200L)
+    }
+}
+
 /** Real Android connector that reuses the existing controller, authorization host and Kqi adapter. */
 internal class NiuSetupBleLink(
     context: Context,

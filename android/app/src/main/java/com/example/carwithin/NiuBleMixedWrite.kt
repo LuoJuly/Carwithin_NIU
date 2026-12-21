@@ -1,6 +1,10 @@
 package com.example.carwithin
 
 import java.util.ArrayDeque
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 
 /**
  * Provider boundary for one already-authorized legacy navigation transfer. The provider
@@ -54,6 +58,12 @@ internal class NiuBleMixedWriteSession(
     private val writeCompletionTimeoutMillis: Long = 4_000L,
     private val ackTimeoutMillis: Long = 1_000L,
     private val clockMillis: () -> Long = { System.nanoTime() / 1_000_000L },
+    private val unixSeconds: () -> Long = { System.currentTimeMillis() / 1_000L },
+    private val localHourMinute: () -> Pair<Int, Int> = {
+        val calendar = java.util.Calendar.getInstance()
+        calendar.get(java.util.Calendar.HOUR_OF_DAY) to calendar.get(java.util.Calendar.MINUTE)
+    },
+    private val compatClockEnabled: Boolean = true,
 ) : NiuBleAuthorizedFileSession {
     private enum class State { IDLE, ACTIVE, FAILED, CANCELLED }
 
@@ -66,6 +76,35 @@ internal class NiuBleMixedWriteSession(
     ) {
         fun navigationWrite() = NiuBleNavigationWrite(frame.copyOf(), mode)
     }
+
+    private enum class CompatKind { INIT, OVERLAY, PHOTO_START, PHOTO_INFO, PHOTO_CHUNK }
+
+    private data class CompatInFlight(
+        val kind: CompatKind,
+        val requestedMode: NiuBleWriteMode,
+        val stage: String,
+        val initIndex: Int = -1,
+        val overlayFrame: Int = -1,
+        val chunkIndex: Int = -1,
+        val startedAt: Long = 0L,
+    )
+
+    private data class CompatPhotoJob(
+        val id: Long,
+        val file: ByteArray,
+        val settings: NiuBleSettings,
+        val startEvent: NiuBleFileEvent.TransferStart,
+        val startFrame: ByteArray,
+        val infoFrame: ByteArray,
+        val chunkFrames: List<ByteArray>,
+        val chunkCount: Int,
+        val payloadBudget: Int,
+        val persistent: Boolean,
+        val userIntervalMs: Long,
+        val submittedAt: Long,
+    )
+
+    private data class CompatOverlayBatch(val hour: Int, val minute: Int, val dueAt: Long)
 
     private val lock = java.lang.Object()
     private val queue = ArrayDeque<PendingWrite>()
@@ -166,6 +205,772 @@ internal class NiuBleMixedWriteSession(
     private var photoTimedOut = false
     private var photoStartedAt: Long? = null
 
+    // Session-scoped NXT Play BLE20 compatibility state. Only explicit selected model
+    // PLAY + authorized protocol 20 enters this path; the normal state machine above is
+    // left untouched for every other model and protocol.
+    private var compatModel: NiuPhotoModel? = null
+    private var compatActive = false
+    private var compatStartedAt = -1L
+    private var compatInitSpecs: List<NiuBlePlayCompat.FrameSpec>? = null
+    private var compatInitNext = 0
+    private var compatNextOverlayAt = -1L
+    private val compatOverlayQueue = ArrayDeque<CompatOverlayBatch>()
+    private var compatOverlayActive: CompatOverlayBatch? = null
+    private var compatOverlayFrame = 0
+    private var compatPhoto: CompatPhotoJob? = null
+    private var compatPhotoStartedAt = -1L
+    private var compatPhotoFrame = 0
+    private var compatLastChunkAt = -1L
+    private var compatLastPhotoStartedAt = -1L
+    private var compatLastPhotoChunkCount = 0
+    private var compatLastPhotoUserIntervalMs = 0L
+    private var compatSentChunks = 0
+    private var compatLastConfirmedThrough = -1
+    private var compatAckGroups = 0
+    private var compatInFlight: CompatInFlight? = null
+    private var compatWriteDeadline = -1L
+    private var compatFailed = false
+    private var compatResultId = -1L
+    private var compatResult: NiuPlayCompatResult? = null
+    private var compatJobSequence = 0L
+    private var compatWakeFuture: ScheduledFuture<*>? = null
+
+    private fun compatShouldUse(model: NiuPhotoModel?): Boolean =
+        NiuBlePlayCompat.supports(model, protocolVersion) && usesWindChannel && module != null
+
+    internal fun configurePlayCompatModel(model: NiuPhotoModel?) {
+        var wake = false
+        synchronized(lock) {
+            if (compatModel != null && compatModel != model) {
+                val job = compatPhoto
+                if (job != null) {
+                    compatResultId = job.id
+                    compatResult = NiuPlayCompatResult(
+                        success = false,
+                        cancelled = true,
+                        byteCount = job.file.size,
+                        chunks = job.chunkCount,
+                        writtenChunks = compatSentChunks,
+                        ackGroups = compatAckGroups,
+                        businessConfirmed = false,
+                        stage = "车型切换",
+                        reason = "车型配置已变化，已取消兼容发送",
+                    )
+                }
+                endCompatTimelineLocked()
+                wake = true
+            }
+            compatModel = model
+            if (!compatShouldUse(model) && (compatActive || compatPhoto != null || compatInFlight != null)) {
+                val job = compatPhoto
+                if (job != null) {
+                    compatResultId = job.id
+                    compatResult = NiuPlayCompatResult(
+                        success = false,
+                        cancelled = true,
+                        byteCount = job.file.size,
+                        chunks = job.chunkCount,
+                        writtenChunks = compatSentChunks,
+                        ackGroups = compatAckGroups,
+                        businessConfirmed = false,
+                        stage = "车型切换",
+                        reason = "车型配置已变化，已取消兼容发送",
+                    )
+                }
+                endCompatTimelineLocked()
+                wake = true
+            }
+        }
+        if (wake) runCatching { provider.wake() }
+    }
+
+    internal fun endPlayCompatSession(reason: String = "投屏会话结束") {
+        synchronized(lock) {
+            if (compatActive || compatPhoto != null || compatInFlight != null || compatOverlayActive != null ||
+                compatOverlayQueue.isNotEmpty()
+            ) {
+                val job = compatPhoto
+                if (job != null) {
+                    compatResultId = job.id
+                    compatResult = NiuPlayCompatResult(
+                        success = false,
+                        cancelled = true,
+                        byteCount = job.file.size,
+                        chunks = job.chunkCount,
+                        writtenChunks = compatSentChunks,
+                        ackGroups = compatAckGroups,
+                        businessConfirmed = false,
+                        stage = "停止",
+                        reason = reason,
+                    )
+                }
+                endCompatTimelineLocked()
+                lock.notifyAll()
+            }
+        }
+    }
+
+    private fun endCompatTimelineLocked() {
+        compatActive = false
+        compatInitSpecs = null
+        compatInitNext = 0
+        compatNextOverlayAt = -1L
+        compatOverlayQueue.clear()
+        compatOverlayActive = null
+        compatOverlayFrame = 0
+        compatPhoto = null
+        compatPhotoStartedAt = -1L
+        compatPhotoFrame = 0
+        compatLastChunkAt = -1L
+        compatLastPhotoStartedAt = -1L
+        compatLastPhotoChunkCount = 0
+        compatLastPhotoUserIntervalMs = 0L
+        compatSentChunks = 0
+        compatLastConfirmedThrough = -1
+        compatAckGroups = 0
+        compatInFlight = null
+        compatWriteDeadline = -1L
+        compatWakeFuture?.cancel(false)
+        compatWakeFuture = null
+        if (state == State.ACTIVE) state = State.IDLE
+        lock.notifyAll()
+    }
+
+    private fun rescheduleCompatWakeLocked() {
+        if (!compatClockEnabled) return
+        compatWakeFuture?.cancel(false)
+        compatWakeFuture = null
+        if (!compatActive || compatFailed) return
+        val now = clockMillis()
+        var next = Long.MAX_VALUE
+        val flight = compatInFlight
+        if (flight != null) {
+            if (compatWriteDeadline >= 0L) next = minOf(next, compatWriteDeadline)
+        } else {
+            if (compatNextOverlayAt >= 0L && compatOverlayQueue.isEmpty() && compatOverlayActive == null) {
+                next = minOf(next, compatNextOverlayAt)
+            }
+            val photoActive = compatPhoto != null && compatPhotoStartedAt >= 0L
+            if (photoActive) {
+                val due = compatPhotoNextDueLocked(now)
+                if (due != null) next = minOf(next, due)
+            } else if (compatOverlayActive == null && compatOverlayQueue.isEmpty()) {
+                val specs = compatInitSpecs
+                if (specs != null && compatInitNext < specs.size && compatStartedAt >= 0L) {
+                    next = minOf(next, compatStartedAt + specs[compatInitNext].offsetMs)
+                }
+                val photo = compatPhoto
+                if (photo != null && compatPhotoAllowedAtLocked(photo) != Long.MAX_VALUE) {
+                    val due = compatPhotoNextDueLocked(now)
+                    if (due != null) next = minOf(next, due)
+                }
+            }
+        }
+        if (next == Long.MAX_VALUE) return
+        val delay = (next - now).coerceAtLeast(1L)
+        compatWakeFuture = NiuPlayCompatScheduler.schedule(delay) { onPlayCompatTimer() }
+    }
+
+    private fun onPlayCompatTimer() {
+        var wake = false
+        var abort: String? = null
+        synchronized(lock) {
+            if (!compatActive || compatFailed) return
+            val now = clockMillis()
+            val flight = compatInFlight
+            if (flight != null && compatWriteDeadline >= 0L && now >= compatWriteDeadline) {
+                abort = "系统写入超时"
+                failPlayCompatLocked("系统写入超时", "系统写入超时（$writeCompletionTimeoutMillis ms）")
+            } else if (flight == null) {
+                prepareCompatOverlaysLocked(now)
+                wake = true
+            }
+            rescheduleCompatWakeLocked()
+        }
+        if (wake) runCatching { provider.wake() }
+        if (abort != null) abortOnce(abort)
+    }
+
+    private fun prepareCompatOverlaysLocked(now: Long) {
+        if (!compatActive || compatNextOverlayAt < 0L) return
+        if (now >= compatNextOverlayAt) {
+            val due = compatNextOverlayAt
+            val (hour, minute) = localHourMinute()
+            compatOverlayQueue.addLast(
+                CompatOverlayBatch(hour.coerceIn(0, 23), minute.coerceIn(0, 59), due),
+            )
+            do { compatNextOverlayAt += NiuBlePlayCompat.OVERLAY_INTERVAL_MS } while (compatNextOverlayAt <= now)
+            photoLog?.record("兼容调度 · 导航覆盖层清理排队 · 4 帧")
+        }
+    }
+
+    private fun moduleProtect(plaintext: ByteArray): ByteArray? =
+        try {
+            module?.protect(plaintext.copyOf())
+        } catch (_: RuntimeException) {
+            null
+        }
+
+    private fun compatProtectedFrame(header: ByteArray, plaintext: ByteArray): ByteArray? =
+        NiuBlePlayCompat.encodeProtected(header, plaintext, ::moduleProtect)
+
+    private fun compatPhotoAllowedAtLocked(job: CompatPhotoJob): Long {
+        if (!compatActive || compatStartedAt < 0L) return Long.MAX_VALUE
+        val specs = compatInitSpecs
+        if (specs != null && compatInitNext < specs.size) return Long.MAX_VALUE
+        val first = maxOf(job.submittedAt, compatStartedAt + NiuBlePlayCompat.FIRST_IMAGE_DELAY_MS)
+        if (compatLastPhotoStartedAt < 0L) return first
+        val previousChunks = compatLastPhotoChunkCount.coerceAtLeast(1)
+        val userInterval = maxOf(compatLastPhotoUserIntervalMs, job.userIntervalMs)
+        val interval = NiuBlePlayCompat.startIntervalMs(previousChunks, userInterval, 0)
+        return maxOf(job.submittedAt, compatLastPhotoStartedAt + interval)
+    }
+
+    private fun compatPhotoNextDueLocked(now: Long): Long? {
+        val job = compatPhoto ?: return null
+        if (compatPhotoStartedAt < 0L) return compatPhotoAllowedAtLocked(job)
+        return when (compatPhotoFrame) {
+            0 -> compatPhotoAllowedAtLocked(job)
+            1 -> compatPhotoStartedAt + NiuBlePlayCompat.INFO_OFFSET_MS
+            2 -> compatPhotoStartedAt + NiuBlePlayCompat.FIRST_CHUNK_OFFSET_MS
+            else -> compatLastChunkAt + NiuBlePlayCompat.CHUNK_SPACING_MS
+        }
+    }
+
+    internal fun supportsPlayCompatTransfer(): Boolean =
+        protocolVersion == NiuBlePlayCompat.PROTOCOL_VERSION && usesWindChannel && module != null
+
+    internal fun playCompatAllowsNoResponse(requested: NiuBleWriteMode): Boolean =
+        synchronized(lock) {
+            requested == NiuBleWriteMode.NO_RESPONSE && compatActive && !compatFailed &&
+                boundVersion == NiuBlePlayCompat.PROTOCOL_VERSION && compatInFlight != null
+        }
+
+    internal fun submitPlayCompatTransfer(
+        file: ByteArray,
+        settings: NiuBleSettings,
+        persistent: Boolean,
+    ): NiuPlayCompatStartResult {
+        val model = settings.photoOptions?.model
+        if (!compatShouldUse(model) || !supportsPlayCompatTransfer()) {
+            return NiuPlayCompatStartResult.Rejected("当前车型或协议不适用兼容调度")
+        }
+        val module = module ?: return NiuPlayCompatStartResult.Rejected("缺少已授权导航模块")
+        if (!provider.hasNavigationProfile()) return NiuPlayCompatStartResult.Rejected("导航能力未就绪")
+        if (provider.target !in 0..0xFF || provider.mtu !in 23..517) {
+            return NiuPlayCompatStartResult.Rejected("蓝牙会话目标或 MTU 无效")
+        }
+        if (file.size > 9 * 1024) return NiuPlayCompatStartResult.Rejected("图片超过 9 KiB 上限")
+        val checksum = module.checksum.resolve(boundVersion, file)
+            ?: return NiuPlayCompatStartResult.Rejected("缺少明确校验能力")
+        if (checksum.target != module.checksum.target || checksum.kind != module.checksum.kind) {
+            return NiuPlayCompatStartResult.Rejected("校验目标或算法不一致")
+        }
+        val calculated = niuBlePayloadBudget(provider.mtu, boundVersion)
+        val taskMtu = module.taskMtu
+        val budget = if (taskMtu != null) {
+            when (val limits = niuBleNavigationBudget(taskMtu, boundVersion, provider.mtu - 3, settings.payloadLimit)) {
+                is NiuBleNavigationBudgetResult.Usable -> minOf(calculated, limits.budget)
+                is NiuBleNavigationBudgetResult.Rejected -> return NiuPlayCompatStartResult.Rejected(limits.reason)
+            }
+        } else if (settings.payloadLimit > 0) {
+            minOf(settings.payloadLimit, calculated)
+        } else calculated
+        if (budget <= 0 || budget > NiuBleLegacyMaxPayload) {
+            return NiuPlayCompatStartResult.Rejected("有效载荷预算无效")
+        }
+        if (settings.ackGroupSize <= 0 || settings.ackGroupSize > NiuBleImageFrame.MAX_CHUNKS_PER_GROUP) {
+            return NiuPlayCompatStartResult.Rejected("分组大小无效")
+        }
+        val chunks = niuBleChunkCount(file.size, budget)
+        if (chunks <= 0 || chunks > 0xFFFF) return NiuPlayCompatStartResult.Rejected("分片数无效")
+        val metadata = niuBleMetadata(settings.imageWidth, settings.imageHeight, file.size)
+        if (metadata.size != 12 || niuBleNavigationFileInfo(metadata, file.size) == null) {
+            return NiuPlayCompatStartResult.Rejected("图片元数据无效")
+        }
+        val startEvent = NiuBleFileEvent.TransferStart(
+            metadata = metadata,
+            totalBytes = file.size,
+            chunkCount = chunks,
+            payloadBudget = budget,
+            groupSize = settings.ackGroupSize,
+            fileChecksum = checksum,
+            writeMode = NiuBleWriteMode.ACKNOWLEDGED,
+        )
+        val startFrame = try { module.controlFrame(startEvent, 1) } catch (_: RuntimeException) { null }
+            ?: return NiuPlayCompatStartResult.Rejected("开始传输帧编码失败")
+        val infoFrame = try { module.controlFrame(startEvent, 2) } catch (_: RuntimeException) { null }
+            ?: return NiuPlayCompatStartResult.Rejected("图片信息帧编码失败")
+        if (startFrame.size > provider.mtu - 3 || infoFrame.size > provider.mtu - 3) {
+            return NiuPlayCompatStartResult.Rejected("控制帧超过当前 MTU")
+        }
+        val chunkFrames = ArrayList<ByteArray>(chunks)
+        for (index in 0 until chunks) {
+            val from = index * budget
+            val to = minOf(from + budget, file.size)
+            val payload = file.copyOfRange(from, to)
+            val frame = NiuBleImageFrame.chunk(boundVersion, provider.target, index, false, payload)
+                ?: return NiuPlayCompatStartResult.Rejected("分片帧编码失败")
+            if (!niuBleIsValidatedLegacyJpegChunk(frame) || frame.size > provider.mtu - 3) {
+                return NiuPlayCompatStartResult.Rejected("分片校验失败")
+            }
+            chunkFrames += frame
+        }
+        val userInterval = settings.photoOptions?.intervalMs(chunks) ?: 300L
+        var wake = false
+        var abort: String? = null
+        val rejected = synchronized(lock) {
+            if (!compatShouldUse(model) || compatFailed && state == State.FAILED) return@synchronized "当前会话已停止，请重新连接"
+            if (compatPhoto != null || compatResultId >= 0L && compatResult != null) return@synchronized "已有兼容图片发送在进行"
+            if (!ready) return@synchronized (lastError ?: "会话未就绪")
+            val now = clockMillis()
+            if (!compatActive) {
+                val seconds = unixSeconds()
+                val specs = NiuBlePlayCompat.initializationSpecs(seconds)
+                    ?: return@synchronized "当前时间戳无效"
+                compatStartedAt = now
+                compatInitSpecs = specs
+                compatInitNext = 0
+                compatNextOverlayAt = now + NiuBlePlayCompat.OVERLAY_FIRST_MS
+                compatLastPhotoStartedAt = -1L
+                compatLastPhotoChunkCount = 0
+                compatLastPhotoUserIntervalMs = 0L
+                compatOverlayQueue.clear()
+                compatOverlayActive = null
+                compatOverlayFrame = 0
+                compatFailed = false
+                compatAckGroups = 0
+                compatLastConfirmedThrough = -1
+                compatActive = true
+                playCompatModel = model
+            } else if (compatModel != model) {
+                endCompatTimelineLocked()
+                return@synchronized "车型配置已变化，已取消旧兼容任务"
+            }
+            compatModel = model
+            compatJobSequence += 1L
+            val id = compatJobSequence
+            compatPhoto = CompatPhotoJob(
+                id = id,
+                file = file.copyOf(),
+                settings = settings,
+                startEvent = startEvent,
+                startFrame = startFrame,
+                infoFrame = infoFrame,
+                chunkFrames = chunkFrames,
+                chunkCount = chunks,
+                payloadBudget = budget,
+                persistent = persistent,
+                userIntervalMs = userInterval,
+                submittedAt = now,
+            )
+            compatPhotoStartedAt = -1L
+            compatPhotoFrame = 0
+            compatLastChunkAt = -1L
+            compatSentChunks = 0
+            compatLastConfirmedThrough = -1
+            compatAckGroups = 0
+            compatResult = null
+            compatResultId = id
+            photoTimedOut = false
+            photoStartedAt = now
+            state = State.ACTIVE
+            lastError = null
+            wake = true
+            rescheduleCompatWakeLocked()
+            null
+        }
+        if (rejected != null) return NiuPlayCompatStartResult.Rejected(rejected)
+        if (wake) runCatching { provider.wake() }
+        val id = synchronized(lock) { compatPhoto?.id ?: -1L }
+        if (id < 0L) return NiuPlayCompatStartResult.Rejected(lastAckError ?: "兼容发送未启动")
+        return NiuPlayCompatStartResult.Started(id)
+    }
+
+    private var playCompatModel: NiuPhotoModel? = null
+
+    private fun compatPhotoPayloadFrameLocked(job: CompatPhotoJob, index: Int): ByteArray? =
+        when (index) {
+            0 -> job.startFrame
+            1 -> job.infoFrame
+            else -> job.chunkFrames.getOrNull(index - 2)
+        }
+
+    private fun nextPlayCompatWriteLocked(): NiuBleNavigationWrite? {
+        if (!compatActive || compatFailed) return null
+        if (compatInFlight != null) return null
+        val now = clockMillis()
+        prepareCompatOverlaysLocked(now)
+        if (!providerReadyLocked()) {
+            if (compatPhoto != null) {
+                failPlayCompatLocked("会话失效", lastError ?: "车辆授权会话已变化")
+            } else {
+                endCompatTimelineLocked()
+            }
+            return null
+        }
+        // An active photo owns the link as one atomic batch; periodic overlay work is
+        // queued and runs only between photo batches.
+        val activePhoto = compatPhoto
+        if (activePhoto != null && compatPhotoStartedAt >= 0L) {
+            return nextPlayCompatPhotoFrameLocked(activePhoto, now)
+        }
+        // Overlay cleanup is queued as a whole batch and never interleaves with photo frames.
+        val specs = compatInitSpecs
+        val nextInitDue = if (specs != null && compatInitNext < specs.size) {
+            compatStartedAt + specs[compatInitNext].offsetMs
+        } else Long.MAX_VALUE
+        val overlayHeadDue = compatOverlayQueue.peekFirst()?.dueAt ?: Long.MAX_VALUE
+        val initReadyNow = nextInitDue <= now
+        val overlayReadyNow = compatOverlayActive != null || overlayHeadDue <= now
+        if (compatOverlayActive == null && compatOverlayQueue.isNotEmpty() &&
+            (!initReadyNow || overlayHeadDue <= nextInitDue)
+        ) {
+            compatOverlayActive = compatOverlayQueue.removeFirst()
+            compatOverlayFrame = 0
+        }
+        compatOverlayActive?.let { batch ->
+            val batchSpecs = NiuBlePlayCompat.overlaySpecs(batch.hour, batch.minute)
+            val spec = batchSpecs.getOrNull(compatOverlayFrame) ?: run {
+                compatOverlayActive = null
+                compatOverlayFrame = 0
+                null
+            }
+            if (spec != null) {
+                val frame = compatProtectedFrame(spec.first, spec.second) ?: run {
+                    failPlayCompatLocked("覆盖层清理", "导航覆盖层清理保护失败")
+                    return null
+                }
+                val flight = CompatInFlight(
+                    kind = CompatKind.OVERLAY,
+                    requestedMode = NiuBleWriteMode.NO_RESPONSE,
+                    stage = "导航覆盖层清理",
+                    overlayFrame = compatOverlayFrame,
+                    startedAt = now,
+                )
+                compatInFlight = flight
+                compatWriteDeadline = now + writeCompletionTimeoutMillis
+                rescheduleCompatWakeLocked()
+                return NiuBleNavigationWrite(frame, flight.requestedMode)
+            }
+        }
+        if (!initReadyNow && overlayReadyNow) {
+            rescheduleCompatWakeLocked()
+            return null
+        }
+        if (specs != null && compatInitNext < specs.size) {
+            if (now >= nextInitDue) {
+                val spec = specs[compatInitNext]
+                val frame = compatProtectedFrame(spec.header, spec.plaintext) ?: run {
+                    failPlayCompatLocked("初始化", "初始化帧保护失败 · ${spec.label}")
+                    return null
+                }
+                val flight = CompatInFlight(
+                    kind = CompatKind.INIT,
+                    requestedMode = NiuBleWriteMode.NO_RESPONSE,
+                    stage = "初始化 · ${spec.label}",
+                    initIndex = compatInitNext,
+                    startedAt = now,
+                )
+                compatInFlight = flight
+                compatWriteDeadline = now + writeCompletionTimeoutMillis
+                rescheduleCompatWakeLocked()
+                return NiuBleNavigationWrite(frame, flight.requestedMode)
+            }
+            rescheduleCompatWakeLocked()
+            return null
+        }
+        val photo = compatPhoto ?: run {
+            rescheduleCompatWakeLocked()
+            return null
+        }
+        if (compatPhotoStartedAt < 0L) {
+            val allowed = compatPhotoAllowedAtLocked(photo)
+            if (now < allowed) {
+                rescheduleCompatWakeLocked()
+                return null
+            }
+            compatPhotoStartedAt = now
+            compatLastPhotoStartedAt = now
+            compatPhotoFrame = 1 // frame 0 is being handed off now; next frame is info
+            val frame = compatPhotoPayloadFrameLocked(photo, 0) ?: run {
+                failPlayCompatLocked("开始传输", "开始传输帧缺失")
+                return null
+            }
+            val flight = CompatInFlight(
+                kind = CompatKind.PHOTO_START,
+                requestedMode = NiuBleWriteMode.NO_RESPONSE,
+                stage = "开始传输",
+                startedAt = now,
+            )
+            compatInFlight = flight
+            compatWriteDeadline = now + writeCompletionTimeoutMillis
+            rescheduleCompatWakeLocked()
+            return NiuBleNavigationWrite(frame, flight.requestedMode)
+        }
+        return nextPlayCompatPhotoFrameLocked(photo, now)
+    }
+
+    private fun nextPlayCompatPhotoFrameLocked(photo: CompatPhotoJob, now: Long): NiuBleNavigationWrite? {
+        val due = when (compatPhotoFrame) {
+            1 -> compatPhotoStartedAt + NiuBlePlayCompat.INFO_OFFSET_MS
+            2 -> compatPhotoStartedAt + NiuBlePlayCompat.FIRST_CHUNK_OFFSET_MS
+            else -> compatLastChunkAt + NiuBlePlayCompat.CHUNK_SPACING_MS
+        }
+        if (now < due) {
+            rescheduleCompatWakeLocked()
+            return null
+        }
+        val frame = compatPhotoPayloadFrameLocked(photo, compatPhotoFrame) ?: run {
+            failPlayCompatLocked("分片发送", "图片帧缺失 · 索引 ${compatPhotoFrame}")
+            return null
+        }
+        val kind = when (compatPhotoFrame) {
+            1 -> CompatKind.PHOTO_INFO
+            else -> CompatKind.PHOTO_CHUNK
+        }
+        val stage = when (kind) {
+            CompatKind.PHOTO_INFO -> "图片信息"
+            else -> "分片 ${compatPhotoFrame - 2}/${photo.chunkCount}"
+        }
+        val flight = CompatInFlight(
+            kind = kind,
+            requestedMode = NiuBleWriteMode.NO_RESPONSE,
+            stage = stage,
+            chunkIndex = if (kind == CompatKind.PHOTO_CHUNK) compatPhotoFrame - 2 else -1,
+            startedAt = now,
+        )
+        compatInFlight = flight
+        compatWriteDeadline = now + writeCompletionTimeoutMillis
+        rescheduleCompatWakeLocked()
+        return NiuBleNavigationWrite(frame, flight.requestedMode)
+    }
+
+    private fun completeCompatPhotoLocked(success: Boolean, cancelled: Boolean, stage: String?, reason: String?) {
+        val job = compatPhoto ?: return
+        val previousChunks = compatSentChunks
+        val result = NiuPlayCompatResult(
+            success = success,
+            cancelled = cancelled,
+            byteCount = job.file.size,
+            chunks = job.chunkCount,
+            writtenChunks = compatSentChunks,
+            ackGroups = compatAckGroups,
+            businessConfirmed = success && compatLastConfirmedThrough >= job.chunkCount - 1,
+            stage = stage,
+            reason = reason,
+        )
+        compatResultId = job.id
+        compatResult = result
+        compatPhoto = null
+        compatPhotoStartedAt = -1L
+        compatPhotoFrame = 0
+        compatLastChunkAt = -1L
+        compatInFlight = null
+        compatWriteDeadline = -1L
+        if (!job.persistent) {
+            endCompatTimelineLocked()
+            compatResultId = job.id
+            compatResult = result
+        } else {
+            compatLastPhotoChunkCount = previousChunks.coerceAtLeast(1)
+            compatLastPhotoUserIntervalMs = job.userIntervalMs
+            rescheduleCompatWakeLocked()
+        }
+        lock.notifyAll()
+    }
+
+    private fun failPlayCompatLocked(stage: String, reason: String) {
+        val job = compatPhoto
+        if (job != null) {
+            compatResultId = job.id
+            compatResult = NiuPlayCompatResult(
+                success = false,
+                cancelled = false,
+                byteCount = job.file.size,
+                chunks = job.chunkCount,
+                writtenChunks = compatSentChunks,
+                ackGroups = compatAckGroups,
+                businessConfirmed = false,
+                stage = stage,
+                reason = reason,
+            )
+        }
+        lastError = reason
+        compatFailed = true
+        state = State.FAILED
+        compatActive = false
+        compatInitSpecs = null
+        compatOverlayQueue.clear()
+        compatOverlayActive = null
+        compatPhoto = null
+        compatInFlight = null
+        compatWriteDeadline = -1L
+        compatLastPhotoChunkCount = 0
+        compatLastPhotoUserIntervalMs = 0L
+        compatWakeFuture?.cancel(false)
+        compatWakeFuture = null
+        photoLog?.record("兼容调度失败 · 阶段：$stage · 原因：$reason · 已写 $compatSentChunks 片")
+        abortOnce(reason)
+        lock.notifyAll()
+    }
+
+    private fun handlePlayCompatNotificationLocked(payload: ByteArray, generation: Long): Boolean {
+        if (generation != connectionId || !compatActive && compatPhoto == null) return false
+        if (compatFailed) return false
+        val module = module ?: return false
+        val bytes = payload
+        // Explicit refusal on the init/status family: 01 C1/E1/C2/E2 00 ... checksum.
+        if (bytes.size == 20 && bytes[0].toInt() == 1 && bytes[2].toInt() == 0 &&
+            (bytes[19].toInt() and 0xFF) == (NiuBlePlayCompat.checksum(bytes, 19).toInt() and 0xFF)
+        ) {
+            val command = bytes[1].toInt() and 0xFF
+            if (command in setOf(0xC1, 0xE1, 0xC2, 0xE2)) {
+                failPlayCompatLocked("初始化", "仪表明确拒绝或异常（0x%02X）".format(command))
+                return true
+            }
+        }
+        if (bytes.size == 20 && bytes[0].toInt() == 1 && bytes[2].toInt() == 0) {
+            val command = bytes[1].toInt() and 0xFF
+            if (command == 0xCD || command == 0x8D) {
+                for (child in 1..2) {
+                    val body = NiuBleImageFrame.legacyControlBody(
+                        boundVersion, boundTarget, child, bytes, command, module::unprotect,
+                    ) ?: continue
+                    val stage = if (child == 1) "开始传输" else "图片信息"
+                    val status = if (command == 0x8D) module.controlStatus(child, body) else null
+                    if (command == 0xCD || (status != null && status != 0)) {
+                        failPlayCompatLocked(
+                            stage,
+                            if (command == 0xCD) "仪表异常回执 CD" else "仪表返回异常（状态 $status）",
+                        )
+                        return true
+                    }
+                    return true
+                }
+            }
+        }
+        // Chunk ACK is optional and recorded independently from write completion.
+        // Only a verified .success status may confirm; missing is incomplete and an
+        // explicit error status fails closed. Early/stale/duplicate replies never confirm.
+        if (bytes.size == 20 && bytes[0].toInt() == 0x04 &&
+            (bytes[19].toInt() and 0xFF) == (NiuBlePlayCompat.checksum(bytes, 19).toInt() and 0xFF)
+        ) {
+            val echoed = ((bytes[1].toLong() and 0xFF) shl 24) or
+                ((bytes[2].toLong() and 0xFF) shl 16) or
+                ((bytes[3].toLong() and 0xFF) shl 8) or
+                (bytes[4].toLong() and 0xFF)
+            val job = compatPhoto
+            if (job != null && echoed in 0L until job.chunkCount.toLong()) {
+                val inFlightChunk = compatInFlight
+                    ?.takeIf { it.kind == CompatKind.PHOTO_CHUNK }
+                    ?.chunkIndex ?: -1
+                val writtenOrInFlight = compatSentChunks.toLong() > echoed ||
+                    echoed.toInt() == inFlightChunk
+                if (!writtenOrInFlight) return false
+                val groupStart = (echoed / job.settings.ackGroupSize * job.settings.ackGroupSize).toInt()
+                when (val decoded = niuBleDecodeLegacyChunkAck(
+                    frame = bytes,
+                    connectionId = connectionId,
+                    expectedThroughIndex = echoed.toInt(),
+                    groupStart = groupStart,
+                )) {
+                    is NiuBleInnerAckResult.Accepted -> {
+                        if (decoded.status == NiuBleAckStatusSuccess &&
+                            decoded.ack.throughIndex > compatLastConfirmedThrough
+                        ) {
+                            compatLastConfirmedThrough = decoded.ack.throughIndex
+                            compatAckGroups++
+                        }
+                        return true
+                    }
+                    is NiuBleInnerAckResult.Rejected -> {
+                        failPlayCompatLocked("业务回执", decoded.reason)
+                        return true
+                    }
+                }
+            }
+        }
+        return false
+    }
+
+    internal fun playCompatResultReady(id: Long): Boolean = synchronized(lock) {
+        (compatResultId == id && compatResult != null) || (compatFailed && compatPhoto == null)
+    }
+
+    internal fun playCompatHasPendingWork(): Boolean = synchronized(lock) {
+        compatActive || compatPhoto != null || compatInFlight != null ||
+            compatOverlayActive != null || compatOverlayQueue.isNotEmpty() ||
+            compatWakeFuture?.isCancelled == false
+    }
+
+    internal fun awaitPlayCompatResult(
+        id: Long,
+        cancelled: () -> Boolean,
+    ): NiuPlayCompatResult? {
+        synchronized(lock) {
+            while (true) {
+                if (compatResultId == id && compatResult != null) {
+                    val result = compatResult
+                    compatResult = null
+                    compatResultId = -1L
+                    return result
+                }
+                if (compatFailed && compatPhoto == null) {
+                    return NiuPlayCompatResult(
+                        success = false,
+                        cancelled = false,
+                        byteCount = 0,
+                        chunks = 0,
+                        writtenChunks = 0,
+                        ackGroups = 0,
+                        businessConfirmed = false,
+                        stage = "兼容调度",
+                        reason = lastError ?: "兼容调度失败",
+                    )
+                }
+                if (cancelled()) {
+                    endCompatTimelineLocked()
+                    if (state != State.FAILED) state = State.CANCELLED
+                    lastError = "传输已取消"
+                    lock.notifyAll()
+                    return NiuPlayCompatResult(
+                        success = false,
+                        cancelled = true,
+                        byteCount = 0,
+                        chunks = 0,
+                        writtenChunks = 0,
+                        ackGroups = 0,
+                        businessConfirmed = false,
+                        stage = "已取消",
+                        reason = "传输已取消",
+                    )
+                }
+                if (!providerReadyLocked()) {
+                    failPlayCompatLocked("会话失效", lastError ?: "车辆授权会话已断开")
+                    continue
+                }
+                try {
+                    lock.wait(50)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    lastError = "等待被中断"
+                    return NiuPlayCompatResult(
+                        success = false,
+                        cancelled = false,
+                        byteCount = 0,
+                        chunks = 0,
+                        writtenChunks = 0,
+                        ackGroups = 0,
+                        businessConfirmed = false,
+                        stage = "等待",
+                        reason = lastError,
+                    )
+                }
+            }
+        }
+    }
+
     internal fun reservePhoto(log: NiuBleDiagnosticLog? = null): Boolean = synchronized(lock) {
         if (photoReserved || starting || !ready) return false
         photoReserved = true
@@ -174,10 +979,10 @@ internal class NiuBleMixedWriteSession(
         true
     }
 
-    internal fun finishPhoto(success: Boolean) {
+    internal fun finishPhoto(success: Boolean, businessConfirmed: Boolean = success) {
         var record: (() -> Unit)? = null
         val abort = synchronized(lock) {
-            if (success && photoReserved && ready) {
+            if (success && businessConfirmed && photoReserved && ready) {
                 record = onFirstPhotoConfirmed
                 onFirstPhotoConfirmed = null
             }
@@ -199,6 +1004,15 @@ internal class NiuBleMixedWriteSession(
 
     private fun expiredLocked(): Boolean {
         if (remainingPhotoMillis() > 0L) return false
+        if (compatActive || compatPhoto != null || compatInFlight != null) {
+            photoTimedOut = true
+            if (compatPhoto != null) {
+                failPlayCompatLocked("图片任务超过 4 秒", "兼容调度图片任务超过 4 秒 · 响应超时")
+            } else {
+                endCompatTimelineLocked()
+            }
+            return true
+        }
         if (state == State.ACTIVE) {
             photoTimedOut = true
             val stage = when {
@@ -547,6 +1361,7 @@ internal class NiuBleMixedWriteSession(
     }
 
     override fun nextWrite(): NiuBleNavigationWrite? = synchronized(lock) {
+        if (compatActive || compatFailed && compatResultId >= 0L) return nextPlayCompatWriteLocked()
         if (state != State.ACTIVE || !providerReadyLocked() || inFlight != null) return null
         if (queue.isEmpty()) return null
         val blocker = try { module?.let { startup.blocked(it, request = false) } }
@@ -577,7 +1392,60 @@ internal class NiuBleMixedWriteSession(
 
     override fun nextEncodedFrame(): ByteArray? = nextWrite()?.frame
 
+    private fun handlePlayCompatWriteCompleted(mode: NiuBleWriteMode, success: Boolean) {
+        var wake = false
+        synchronized(lock) {
+            val flight = compatInFlight ?: return
+            if (!compatActive || compatFailed) return
+            val sameWrite = flight.requestedMode == mode ||
+                (flight.requestedMode == NiuBleWriteMode.NO_RESPONSE && mode == NiuBleWriteMode.ACKNOWLEDGED)
+            if (!sameWrite) return
+            compatInFlight = null
+            compatWriteDeadline = -1L
+            val now = clockMillis()
+            if (!success) {
+                failPlayCompatLocked(flight.stage, "系统写入失败 · ${flight.stage}")
+                return
+            }
+            when (flight.kind) {
+                CompatKind.INIT -> {
+                    compatInitNext = flight.initIndex + 1
+                    photoLog?.record("兼容调度初始化 · ${flight.stage} · 系统写入完成")
+                }
+                CompatKind.OVERLAY -> {
+                    compatOverlayFrame++
+                    if (compatOverlayFrame >= NiuBlePlayCompat.overlayHeaders.size) {
+                        compatOverlayActive = null
+                        compatOverlayFrame = 0
+                        photoLog?.record("兼容调度 · 导航覆盖层清理完成 · 4 帧")
+                    }
+                }
+                CompatKind.PHOTO_START -> Unit
+                CompatKind.PHOTO_INFO -> compatPhotoFrame = 2
+                CompatKind.PHOTO_CHUNK -> {
+                    compatSentChunks++
+                    compatLastChunkAt = now
+                    compatPhotoFrame++
+                    val job = compatPhoto
+                    if (job != null && compatPhotoFrame >= job.chunkCount + 2) {
+                        completeCompatPhotoLocked(true, false, null, null)
+                    }
+                }
+            }
+            if (compatActive && !compatFailed) {
+                rescheduleCompatWakeLocked()
+                wake = true
+            }
+            lock.notifyAll()
+        }
+        if (wake) runCatching { provider.wake() }
+    }
+
     override fun onWriteCompleted(mode: NiuBleWriteMode, success: Boolean) {
+        if (compatActive) {
+            handlePlayCompatWriteCompleted(mode, success)
+            return
+        }
         var failure: String? = null
         synchronized(lock) {
             if (expiredLocked()) return
@@ -638,7 +1506,9 @@ internal class NiuBleMixedWriteSession(
      */
     internal fun onNotificationForGeneration(payload: ByteArray, generation: Long): Boolean {
         synchronized(lock) {
-            if (generation != connectionId || state != State.ACTIVE) return false
+            if (generation != connectionId) return false
+            if (compatActive || compatPhoto != null) return handlePlayCompatNotificationLocked(payload, generation)
+            if (state != State.ACTIVE) return false
             if (!providerReadyLocked()) return false
             if (starting) {
                 if (control == 0 || controlAccepted || (!controlWritten && inFlight?.index != -control)) return false
@@ -863,26 +1733,51 @@ internal class NiuBleMixedWriteSession(
     /** Explicit local cancellation from the host or a disconnected provider. */
     fun cancel(reason: String = "已取消") {
         synchronized(lock) {
-            if (state == State.CANCELLED || state == State.FAILED) return
-            state = State.CANCELLED
-            starting = false
-            queue.clear()
-            inFlight = null
-            control = 0
-            controlWritten = false
-            controlAccepted = false
-            unmatchedReply = false
-            preparation = null
-            expectedTailIndex = -1
-            tailInFlight = false
-            tailCompleted = false
-            ackDeadline = -1L
-            earlyAck = null
-            deliveredAck = null
-            clearRetryLocked()
-            lastError = reason
-            photoLog?.record("图片任务取消 · $reason")
-            lock.notifyAll()
+            val compatWork = compatActive || compatPhoto != null || compatInFlight != null ||
+                compatOverlayActive != null || compatOverlayQueue.isNotEmpty()
+            if (compatWork) {
+                val job = compatPhoto
+                if (job != null && !(compatResultId == job.id && compatResult != null)) {
+                    compatResultId = job.id
+                    compatResult = NiuPlayCompatResult(
+                        success = false,
+                        cancelled = true,
+                        byteCount = job.file.size,
+                        chunks = job.chunkCount,
+                        writtenChunks = compatSentChunks,
+                        ackGroups = compatAckGroups,
+                        businessConfirmed = false,
+                        stage = "已取消",
+                        reason = reason,
+                    )
+                }
+                endCompatTimelineLocked()
+                state = State.CANCELLED
+                lastError = reason
+                photoLog?.record("兼容调度取消 · $reason")
+                lock.notifyAll()
+            } else {
+                if (state == State.CANCELLED || state == State.FAILED) return
+                state = State.CANCELLED
+                starting = false
+                queue.clear()
+                inFlight = null
+                control = 0
+                controlWritten = false
+                controlAccepted = false
+                unmatchedReply = false
+                preparation = null
+                expectedTailIndex = -1
+                tailInFlight = false
+                tailCompleted = false
+                ackDeadline = -1L
+                earlyAck = null
+                deliveredAck = null
+                clearRetryLocked()
+                lastError = reason
+                photoLog?.record("图片任务取消 · $reason")
+                lock.notifyAll()
+            }
         }
         abortOnce(reason)
     }

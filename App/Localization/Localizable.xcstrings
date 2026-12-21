@@ -1,6 +1,1645 @@
 {
   "sourceLanguage": "zh-Hans",
   "strings": {
+    "Wi-Fi": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wi-Fi"
+          }
+        }
+      }
+    },
+    "Wi-Fi：": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wi-Fi: "
+          }
+        }
+      }
+    },
+    "iOS 16": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "iOS 16"
+          }
+        }
+      }
+    },
+    "iOS 17 或更高版本": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "iOS 17 or later"
+          }
+        }
+      }
+    },
+    "iOS 27 或更高版本": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "iOS 27 or later"
+          }
+        }
+      }
+    },
+    "。请在设置中切换回保存时的车辆、车型、蓝牙预设、Wi-Fi、连接方式与画面来源后重试，或回到 设置 › 自动启动 更新此配置。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": ". Switch back to the saved vehicle, model, Bluetooth preset, Wi-Fi, connection mode, and source in Settings and try again, or update this profile in Settings › Auto Start."
+          }
+        }
+      }
+    },
+    "「按车辆启动投屏」必须选择下面保存的一个配置；配置删除或绑定变化时会拒绝启动，不会回退到其他车辆。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“Start Projection by Vehicle” must select one saved profile below; if it is deleted or the binding changes, startup is refused instead of falling back to another vehicle."
+          }
+        }
+      }
+    },
+    "」。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "”."
+          }
+        }
+      }
+    },
+    "」当前不可用：": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "” is currently unavailable: "
+          }
+        }
+      }
+    },
+    "」触发。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "” as the trigger."
+          }
+        }
+      }
+    },
+    "」；现有快捷指令继续引用此配置并按新绑定校验，系统自动化触发条件需在快捷指令中另行调整。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "”; existing shortcuts keep referencing this profile and verify the new binding. Update system automation triggers separately in Shortcuts."
+          }
+        }
+      }
+    },
+    "」？引用它的快捷指令将拒绝启动并提示重新选择，不会自动改用其他车辆或配置。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "”? Shortcuts referencing it will refuse to start and ask you to choose again; they will not fall back to another vehicle or profile."
+          }
+        }
+      }
+    },
+    "不支持": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not supported"
+          }
+        }
+      }
+    },
+    "仅用于区分配置；实际启动使用固定身份。重名自动加序号。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Only distinguishes profiles; startup uses the fixed identity. Duplicate names get a number."
+          }
+        }
+      }
+    },
+    "仪表 Wi-Fi": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dashboard Wi-Fi"
+          }
+        }
+      }
+    },
+    "仪表 Wi-Fi（直接连接）": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dashboard Wi-Fi (direct)"
+          }
+        }
+      }
+    },
+    "任一连接": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Either connection"
+          }
+        }
+      }
+    },
+    "使用当前绑定": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use current binding"
+          }
+        }
+      }
+    },
+    "使用真实定位的地图投屏，不依赖 CarPlay。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GPS map projection independent of CarPlay."
+          }
+        }
+      }
+    },
+    "保存": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save"
+          }
+        }
+      }
+    },
+    "保存会用当前绑定替换「": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saving replaces “"
+          }
+        }
+      }
+    },
+    "保存前再次确认车辆、车型、连接、Wi-Fi、来源和触发方式；不保存密码、凭据或蓝牙摘要。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reconfirm the vehicle, model, connection, Wi-Fi, source, and trigger before saving; passwords, credentials, and Bluetooth digests are not stored."
+          }
+        }
+      }
+    },
+    "保存前绑定发生变化，请确认新的绑定后重新保存。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The binding changed before saving. Confirm the new binding and save again."
+          }
+        }
+      }
+    },
+    "保存启动配置": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save launch profile"
+          }
+        }
+      }
+    },
+    "保存时会再次核对当前车辆、车型、蓝牙、Wi-Fi、连接方式和来源。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saving re-checks the current vehicle, model, Bluetooth, Wi-Fi, connection mode, and source."
+          }
+        }
+      }
+    },
+    "先解锁 iPhone 再查看设备列表；仍找不到时可改用已绑定的仪表 Wi-Fi 触发。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unlock iPhone before viewing the device list; if it is still missing, use the bound dashboard Wi-Fi trigger instead."
+          }
+        }
+      }
+    },
+    "兼容 Wi-Fi": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compatible Wi-Fi"
+          }
+        }
+      }
+    },
+    "兼容 Wi-Fi 通过蓝牙开启仪表热点，建议用「蓝牙」连接到车辆触发。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compatible Wi-Fi uses Bluetooth to turn on the dashboard hotspot; Bluetooth connection to the vehicle is recommended as the trigger."
+          }
+        }
+      }
+    },
+    "兼容 Wi-Fi（蓝牙开启仪表热点）": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compatible Wi-Fi (Bluetooth activates dashboard hotspot)"
+          }
+        }
+      }
+    },
+    "删除后引用此配置的快捷指令会拒绝启动并提示重新选择，不会回退到其他车辆或配置。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "After deletion, Shortcuts using this profile will refuse to start and ask you to choose again; they will not fall back to another vehicle or profile."
+          }
+        }
+      }
+    },
+    "删除启动配置？": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete launch profile?"
+          }
+        }
+      }
+    },
+    "删除此配置": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete this profile"
+          }
+        }
+      }
+    },
+    "原配置": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Previous profile"
+          }
+        }
+      }
+    },
+    "去自动启动": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Auto Start"
+          }
+        }
+      }
+    },
+    "同一自动化可添加多个触发；也可建两条自动化，都选同一个启动配置。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "One automation can add multiple triggers, or create two automations that both choose the same launch profile."
+          }
+        }
+      }
+    },
+    "名称": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Name"
+          }
+        }
+      }
+    },
+    "名称需为 1–64 个字符，且不能包含控制字符。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The name must be 1–64 characters without control characters."
+          }
+        }
+      }
+    },
+    "名称：": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Name: "
+          }
+        }
+      }
+    },
+    "启动前会校验以上绑定；任何一项变化都会拒绝启动，不会改用其他车辆。系统自动化触发条件需另行设置。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Startup verifies these bindings; any change refuses to start and never switches to another vehicle. System automation triggers must be set separately."
+          }
+        }
+      }
+    },
+    "启动配置已删除": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Launch profile deleted"
+          }
+        }
+      }
+    },
+    "在「快捷指令 › 自动化」选择蓝牙或无线局域网；运行前需确认，收到通知后轻点运行。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "In Shortcuts › Automation choose Bluetooth or Wi-Fi; it asks before running, so tap the notification to run."
+          }
+        }
+      }
+    },
+    "在快捷指令中选择「无线局域网」并选中「": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose Wi-Fi in Shortcuts and select “"
+          }
+        }
+      }
+    },
+    "在快捷指令中选择「无线局域网」并选中仪表网络。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose Wi-Fi in Shortcuts and select the dashboard network."
+          }
+        }
+      }
+    },
+    "在快捷指令中选择「蓝牙」触发并选中本车蓝牙。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose Bluetooth in Shortcuts and select this vehicle's Bluetooth."
+          }
+        }
+      }
+    },
+    "在快捷指令中选择配置": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose a profile in Shortcuts"
+          }
+        }
+      }
+    },
+    "外部 Wi-Fi · ": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "External Wi-Fi · "
+          }
+        }
+      }
+    },
+    "外部 Wi-Fi · 未设置": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "External Wi-Fi · Not set"
+          }
+        }
+      }
+    },
+    "外部 Wi-Fi 由另一部手机或路由器提供；不要把手机自身热点设为触发条件。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The external Wi-Fi comes from another phone or router; do not use this phone's own hotspot as the trigger."
+          }
+        }
+      }
+    },
+    "外部 Wi-Fi 需蓝牙配网，建议用「蓝牙」连接到车辆触发；不要用手机自身热点。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "External Wi-Fi is provisioned over Bluetooth; use Bluetooth connection to the vehicle as the trigger, not this phone's own hotspot."
+          }
+        }
+      }
+    },
+    "外部 Wi-Fi（通过蓝牙配网）": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "External Wi-Fi (provisioned over Bluetooth)"
+          }
+        }
+      }
+    },
+    "将用当前绑定替换此配置（同一身份）。现有快捷指令会按新绑定校验；系统自动化触发条件不会自动修改，请在快捷指令中同步调整。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The current binding will replace this profile (same identity). Existing shortcuts verify the new binding; system automation triggers are not changed automatically and must be updated in Shortcuts."
+          }
+        }
+      }
+    },
+    "小牛": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "NIU"
+          }
+        }
+      }
+    },
+    "小牛 Wi-Fi 输出": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "NIU Wi-Fi output"
+          }
+        }
+      }
+    },
+    "小牛蓝牙输出": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "NIU Bluetooth output"
+          }
+        }
+      }
+    },
+    "小牛账号": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "NIU Account"
+          }
+        }
+      }
+    },
+    "小牛账号车辆或车辆绑定已变化": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The NIU account vehicle or vehicle binding changed"
+          }
+        }
+      }
+    },
+    "尚未填写外部 Wi-Fi 热点，请在「Wi-Fi 预设」设置热点名称和密码。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "External Wi-Fi hotspot is not set. Set its name and password in Wi-Fi Presets."
+          }
+        }
+      }
+    },
+    "尚未导入有效的 MFi 身份。请先在 设置 › MFi 身份 导入后重试；也可以把画面来源改为独立地图或骑行仪表。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No valid MFi identity is imported. Import one in Settings › MFi Identity and try again, or change the source to Independent Map or Ride Dashboard."
+          }
+        }
+      }
+    },
+    "尚未登录小牛账号或未选择当前车辆，请先在「小牛账号」选择。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sign in to your NIU account or select the current vehicle in NIU Account first."
+          }
+        }
+      }
+    },
+    "尚未绑定当前车型的仪表 Wi-Fi，请在「Wi-Fi 预设」绑定仪表网络。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dashboard Wi-Fi is not bound for this model. Bind the dashboard network in Wi-Fi Presets."
+          }
+        }
+      }
+    },
+    "尚未选择蓝牙预设，请在「蓝牙预设」选择本车仪表。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Bluetooth preset is selected. Choose this vehicle's dashboard in Bluetooth Presets."
+          }
+        }
+      }
+    },
+    "尚未选择车型预设，请先在「车型预设」选择当前车辆。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No model preset is selected. Choose the current vehicle in Model Presets first."
+          }
+        }
+      }
+    },
+    "已保存小牛快捷指令启动配置": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved NIU Shortcuts launch profile"
+          }
+        }
+      }
+    },
+    "已保存的启动配置": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved launch profiles"
+          }
+        }
+      }
+    },
+    "已删除小牛快捷指令启动配置": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Deleted NIU Shortcuts launch profile"
+          }
+        }
+      }
+    },
+    "已登录小牛账号": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "NIU account signed in"
+          }
+        }
+      }
+    },
+    "已绑定的仪表 Wi-Fi 缺少可用预设，请在「Wi-Fi 预设」重新保存。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The bound dashboard Wi-Fi has no usable preset. Save it again in Wi-Fi Presets."
+          }
+        }
+      }
+    },
+    "应用启动、快捷指令与首页共用此来源；停止投屏后可切换。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "App launch, Shortcuts, and Home share this source; switch after stopping projection."
+          }
+        }
+      }
+    },
+    "建议用「蓝牙」连接到车辆触发。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use Bluetooth connection to the vehicle as the trigger."
+          }
+        }
+      }
+    },
+    "当前 Wi-Fi 连接方式已变化": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The current Wi-Fi connection mode changed"
+          }
+        }
+      }
+    },
+    "当前画面来源已变化": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The current projection source changed"
+          }
+        }
+      }
+    },
+    "当前绑定": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Current binding"
+          }
+        }
+      }
+    },
+    "当前输出不是小牛输出。请先切换回保存配置时的小牛输出并核对绑定后重试。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The current output is not a NIU output. Switch back to the saved NIU output, verify the binding, and try again."
+          }
+        }
+      }
+    },
+    "当前输出方式已变化": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The current output mode changed"
+          }
+        }
+      }
+    },
+    "当前连接不需要": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not needed for this connection"
+          }
+        }
+      }
+    },
+    "当前连接方式不支持所选触发方式，请重新选择。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The current connection mode does not support the selected trigger. Choose again."
+          }
+        }
+      }
+    },
+    "当前连接方式只需要蓝牙触发。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This connection mode only needs a Bluetooth trigger."
+          }
+        }
+      }
+    },
+    "快捷指令自动化": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Shortcuts Automation"
+          }
+        }
+      }
+    },
+    "打开应用时自动投屏": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Project automatically when opening the app"
+          }
+        }
+      }
+    },
+    "找不到车辆蓝牙": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vehicle Bluetooth not found"
+          }
+        }
+      }
+    },
+    "找不到这个启动配置，可能已被删除。请打开 设置 › 自动启动 › 快捷指令自动化 新建或重新选择配置。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This launch profile was not found and may have been deleted. Open Settings › Auto Start › Shortcuts Automation to create or choose another profile."
+          }
+        }
+      }
+    },
+    "投屏运行或等待连接时不可切换。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cannot switch while projecting or waiting to connect."
+          }
+        }
+      }
+    },
+    "投屏运行或等待连接时不可切换，请先停止。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cannot switch while projecting or waiting to connect; stop first."
+          }
+        }
+      }
+    },
+    "新建启动配置": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "New launch profile"
+          }
+        }
+      }
+    },
+    "无法按此配置启动": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cannot start with this profile"
+          }
+        }
+      }
+    },
+    "显示真实 GPS 骑行仪表，不依赖 CarPlay。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show a real GPS ride dashboard independent of CarPlay."
+          }
+        }
+      }
+    },
+    "替换": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Replace"
+          }
+        }
+      }
+    },
+    "替换此配置": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Replace this profile"
+          }
+        }
+      }
+    },
+    "未登录 / 未选择": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not signed in / Not selected"
+          }
+        }
+      }
+    },
+    "未绑定": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not bound"
+          }
+        }
+      }
+    },
+    "未绑定仪表 Wi-Fi": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dashboard Wi-Fi not bound"
+          }
+        }
+      }
+    },
+    "未设置外部热点": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "External hotspot not set"
+          }
+        }
+      }
+    },
+    "本机模式（未登录小牛账号）": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local mode (not signed in to NIU account)"
+          }
+        }
+      }
+    },
+    "每个配置固定对应一辆车。换车时先切换绑定再新建；编辑会替换同一配置身份，系统触发条件需另行调整。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Each profile belongs to one vehicle. Switch binding and create another to change vehicles; editing replaces the same identity, and system triggers must be updated separately."
+          }
+        }
+      }
+    },
+    "沿用现有 CarPlay 画面与连接流程。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keep the existing CarPlay video and connection flow."
+          }
+        }
+      }
+    },
+    "沿用现有账号、车型、蓝牙和 Wi-Fi 编辑页，显示当前绑定，不自动选择第一项。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uses existing account, model, Bluetooth, and Wi-Fi editor pages, showing the current binding without auto-selecting the first item."
+          }
+        }
+      }
+    },
+    "添加「按车辆启动投屏」并选中配置，可设为立即运行；锁定时可能仍需解锁。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add “Start Projection by Vehicle” and choose the profile; Run Immediately is allowed, though unlocking may still be needed when locked."
+          }
+        }
+      }
+    },
+    "独立地图": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Independent Map"
+          }
+        }
+      }
+    },
+    "画面来源": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Source"
+          }
+        }
+      }
+    },
+    "画面来源：": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Source: "
+          }
+        }
+      }
+    },
+    "直接连接仪表 Wi-Fi 需先绑定可用仪表网络；绑定后用「无线局域网」加入该网络触发。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Direct dashboard Wi-Fi needs a usable bound dashboard network first; after binding, trigger with Wi-Fi joining that network."
+          }
+        }
+      }
+    },
+    "直接连接仪表 Wi-Fi，建议用「无线局域网」加入「": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Direct dashboard Wi-Fi: choose Wi-Fi joining “"
+          }
+        }
+      }
+    },
+    "知道了": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OK"
+          }
+        }
+      }
+    },
+    "确认保存启动配置？": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save launch profile?"
+          }
+        }
+      }
+    },
+    "确认删除「": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete “"
+          }
+        }
+      }
+    },
+    "确认替换启动配置？": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Replace launch profile?"
+          }
+        }
+      }
+    },
+    "系统触发由你设置，CarWithin 不会自动创建或开启自动化，也不会导出模板。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You set the system trigger. CarWithin does not create or enable automations or export templates."
+          }
+        }
+      }
+    },
+    "绑定已变化": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Binding changed"
+          }
+        }
+      }
+    },
+    "绑定的 Wi-Fi 名称已变化": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The bound Wi-Fi name changed"
+          }
+        }
+      }
+    },
+    "编辑启动配置": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Edit launch profile"
+          }
+        }
+      }
+    },
+    "自动化配置教程": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automation Setup Guide"
+          }
+        }
+      }
+    },
+    "自动启动": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auto Start"
+          }
+        }
+      }
+    },
+    "蓝牙": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bluetooth"
+          }
+        }
+      }
+    },
+    "蓝牙输出 · 启动时检查当前 Wi-Fi": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bluetooth output · checks current Wi-Fi on launch"
+          }
+        }
+      }
+    },
+    "蓝牙输出，不通过 Wi-Fi 投屏": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bluetooth output; projection does not use Wi-Fi"
+          }
+        }
+      }
+    },
+    "蓝牙输出，建议用「蓝牙」连接到车辆触发。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bluetooth output: use Bluetooth connection to the vehicle as the trigger."
+          }
+        }
+      }
+    },
+    "蓝牙预设": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bluetooth Presets"
+          }
+        }
+      }
+    },
+    "蓝牙预设已变化": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The Bluetooth preset changed"
+          }
+        }
+      }
+    },
+    "蓝牙预设：": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bluetooth preset: "
+          }
+        }
+      }
+    },
+    "表示蓝牙或仪表 Wi-Fi 任一连接即可触发：需在快捷指令中创建两条自动化（或 iOS 27+ 添加多个触发），都选同一个配置。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Means either Bluetooth or dashboard Wi-Fi can trigger: create two automations in Shortcuts (or add multiple triggers on iOS 27+), both choosing the same profile."
+          }
+        }
+      }
+    },
+    "触发建议": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Trigger suggestion"
+          }
+        }
+      }
+    },
+    "触发建议：": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Trigger suggestion: "
+          }
+        }
+      }
+    },
+    "触发方式不可用": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Trigger unavailable"
+          }
+        }
+      }
+    },
+    "触发条件由你在快捷指令中设置；动作独立于应用启动开关。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Set triggers in Shortcuts; the action is independent of the app launch switch."
+          }
+        }
+      }
+    },
+    "请先补全绑定": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Complete the binding first"
+          }
+        }
+      }
+    },
+    "请先补全绑定：": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Complete these bindings first: "
+          }
+        }
+      }
+    },
+    "请在「快捷指令」中搜索 CarWithin 动作。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search for the CarWithin action in Shortcuts."
+          }
+        }
+      }
+    },
+    "车型": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Model"
+          }
+        }
+      }
+    },
+    "车型或自定义预设已变化": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The model or custom preset changed"
+          }
+        }
+      }
+    },
+    "车型：": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Model: "
+          }
+        }
+      }
+    },
+    "车辆：": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vehicle: "
+          }
+        }
+      }
+    },
+    "输出": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Output"
+          }
+        }
+      }
+    },
+    "输出与连接方式：": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Output and connection: "
+          }
+        }
+      }
+    },
+    "还没有启动配置。确认当前绑定后新建一个。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No launch profiles yet. Confirm the current binding and create one."
+          }
+        }
+      }
+    },
+    "连接方式": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connection"
+          }
+        }
+      }
+    },
+    "连接方式或输出变化后自动更新。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Updates when the connection or output changes."
+          }
+        }
+      }
+    },
+    "选择一个已保存配置；在快捷指令中添加「按车辆启动投屏」并选中它。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose a saved profile; add “Start Projection by Vehicle” in Shortcuts and select it."
+          }
+        }
+      }
+    },
+    "避免手机自身热点": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Avoid this phone's own hotspot"
+          }
+        }
+      }
+    },
+    "配置「": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Profile “"
+          }
+        }
+      }
+    },
+    "配置名称": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Profile name"
+          }
+        }
+      }
+    },
+    "配置名称无效": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invalid profile name"
+          }
+        }
+      }
+    },
+    "需先补全绑定": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Binding incomplete"
+          }
+        }
+      }
+    },
+    "需先补全：": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Complete first: "
+          }
+        }
+      }
+    },
+    "需创建两条自动化（蓝牙 + 仪表 Wi-Fi；iOS 27+ 也可添加多个触发），都选择同一个启动配置。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Create two automations (Bluetooth + Dashboard Wi-Fi; iOS 27+ can also add multiple triggers), both choosing the same launch profile."
+          }
+        }
+      }
+    },
+    "需重新确认：": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Needs reconfirmation: "
+          }
+        }
+      }
+    },
+    "骑行仪表": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ride Dashboard"
+          }
+        }
+      }
+    },
+    "默认按当前连接方式建议；可改为蓝牙、仪表 Wi-Fi 或任一连接。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Suggested for the current connection mode; change to Bluetooth, Dashboard Wi-Fi, or Either connection."
+          }
+        }
+      }
+    },
+    "默认触发建议": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Suggested trigger"
+          }
+        }
+      }
+    },
+    "（当前连接不需要）": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": " (not needed for this connection)"
+          }
+        }
+      }
+    },
     "收到九号仪表应答": {
       "extractionState": "manual",
       "localizations": {
@@ -13683,6 +15322,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "当前图标 · 自选图片"
+          }
+        }
+      }
+    },
+    "当前图标 · 经典蓝色": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Current Icon · Classic Blue"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前图标 · 经典蓝色"
+          }
+        }
+      }
+    },
+    "使用经典蓝色图标": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use Classic Blue Icon"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用经典蓝色图标"
           }
         }
       }

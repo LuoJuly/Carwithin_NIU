@@ -28,7 +28,7 @@ This fork targets Android 1.2.2 (build 13). Stop projection and open Settings �
 
 - Choose Wi-Fi 投屏 or 蓝牙投屏 under 当前输出 → 小牛, then open 设置 → 车型预设 to select a [NIU profile](../README.en.md#supported-devices). Selecting a model switches to its output mode. Review the recommendation after sign-in or choose manually.
 - Wi-Fi uses H.264 over TCP 11119. Choose the dashboard AP, phone hotspot, configured network or Wi-Fi Direct. Authorized protocols 20 and 21 offer experimental AP activation and network provisioning. See [setup and verification limits](../README.en.md#ble-provisioning-and-wi-fi-transport).
-- Bluetooth projection works without joining Wi-Fi or starting a hotspot. Save a device under 蓝牙预设 and test a single JPEG under 蓝牙输出设置 before starting continuous CarLife projection. NX Wind has a reported vehicle result. MT Sport 2026 (4.3-inch display) is verified on Android. FXT Sport 2025 and NXT Sport 2025 (5-inch displays) use 345×255 images, 50% first-frame quality, 30% subsequent quality, a 300 ms minimum interval and a 9216-byte cap. NXT Sport and NXT Play still need vehicle testing. MT Sport defaults to 345×255, 50% first-frame quality, 70% subsequent quality and a 300 ms minimum interval with repeated frames enabled.
+- Bluetooth projection works without joining Wi-Fi or starting a hotspot. Save a device under 蓝牙预设 and test a single JPEG under 蓝牙输出设置 before starting continuous CarLife projection. NX Wind has a reported vehicle result. MT Sport 2026 (4.3-inch display) is verified on Android. FXT Sport 2025 and NXT Sport 2025 (5-inch displays) use 345×255 images, 50% first-frame quality, 30% subsequent quality, a 300 ms minimum interval and a 9216-byte cap. NXT Sport still needs vehicle testing. NXT Play 2024 uses BLE 2.0 compatibility mode. Other Bluetooth models still require the complete business receipt before the next image. MT Sport defaults to 345×255, 50% first-frame quality, 70% subsequent quality and a 300 ms minimum interval with repeated frames enabled.
 - The widget opens the app and shows a recent frame. Open 诊断与实验 to inspect Bluetooth and export combined logs.
 
 The test APK uses a fresh signing key for each build. For upgrades, sign the unsigned APK with your own consistent key.
@@ -144,6 +144,8 @@ In Settings → Battery & BMS, scan for a device, configure the battery card, or
 | Ninebot 4.3-inch | Pairing, automatic navigation startup, and projection verified on a Redmi K30 5G (Android 13) and one dashboard |
 | Ninebot 7-inch | Experimental profile, hardware verification pending |
 | Tailing 4.3-inch and ZEEHO 6.2-inch | Protocol presets included, CarWithin hardware verification pending |
+
+NXT Play 2024 uses BLE 2.0 compatibility mode when that model and an authorized BLE20 Bluetooth image session are explicitly selected; other Bluetooth image models still require the complete business receipt before the next image.
 
 ## Build from source
 

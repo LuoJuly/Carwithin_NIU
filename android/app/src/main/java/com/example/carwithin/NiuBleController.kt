@@ -112,6 +112,40 @@ internal class NiuBleController(
     private var txWriteInFlight = false
     private var txWriteMode = NiuBleWriteMode.ACKNOWLEDGED
     private var txWriteSession: NiuBleAuthorizedNavigationSession? = null
+    private val captureStatusSourceId = System.identityHashCode(this)
+    private var captureBusToken = -1L
+    private var captureBusLoaded = false
+    private var captureBusValue: Boolean? = null
+
+    private fun captureCanBusForCurrentConnection(): Boolean? {
+        if (captureBusLoaded && captureBusToken == connectionToken) return captureBusValue
+        captureBusToken = connectionToken
+        captureBusLoaded = true
+        captureBusValue = NiuKqiCredentialVault.current()?.projectionFeatures?.get(NiuKqiCloud.CAN_BUS)
+        return captureBusValue
+    }
+
+    private fun updateCaptureStatusOnMain() {
+        val current = mutableState.value
+        val connected = current.connectedAddress != null
+        val phase = current.notify.phase
+        val notification = when {
+            !connected && current.phase == NiuBleConnectionPhase.CONNECTING -> "未知"
+            !connected -> "未连接"
+            phase == NiuBleNotifyPhase.LISTENING -> "监听中"
+            phase == NiuBleNotifyPhase.OFF -> "未开启"
+            phase == NiuBleNotifyPhase.ENABLING -> "订阅中"
+            phase == NiuBleNotifyPhase.STOPPING -> "停止中"
+            phase == NiuBleNotifyPhase.ERROR -> "错误"
+            phase == NiuBleNotifyPhase.TIMEOUT -> "超时"
+            else -> "未知"
+        }
+        val protocol = liveConnectionContext()?.protocolVersion
+            ?: current.detectedProtocolVersion?.takeIf { it in setOf(10, 20, 21) }
+        val bus = if (connected) captureCanBusForCurrentConnection() else null
+        val connectionLabel = if (!connected && current.phase == NiuBleConnectionPhase.CONNECTING) "连接中" else null
+        NiuWheelCapture.updateStatus(connected, notification, protocol, bus, captureStatusSourceId, connectionLabel)
+    }
 
     private class HotspotExchange(
         val op: NiuHotspot20,
@@ -1005,12 +1039,20 @@ internal class NiuBleController(
                 runCatching { session.onWriteCompleted(write.mode, false) }
                 return@post
             }
-            val mode = niuBleAuthorizedWriteMode(
-                requested = write.mode,
-                protocolVersion = roles.protocolVersion,
-                supportsNoResponse = roles.txWriteNoResponse,
-                frame = write.frame,
-            )
+            val mode = if (write.mode == NiuBleWriteMode.NO_RESPONSE &&
+                session is NiuBleMixedWriteSession &&
+                session.playCompatAllowsNoResponse(write.mode) &&
+                roles.txWriteNoResponse
+            ) {
+                NiuBleWriteMode.NO_RESPONSE
+            } else {
+                niuBleAuthorizedWriteMode(
+                    requested = write.mode,
+                    protocolVersion = roles.protocolVersion,
+                    supportsNoResponse = roles.txWriteNoResponse,
+                    frame = write.frame,
+                )
+            }
             val noResponse = mode == NiuBleWriteMode.NO_RESPONSE
             if (txGate.tryBegin(connectionToken, true, write.frame.size) != NiuBleTxDecision.ALLOWED) {
                 runCatching { session.onWriteCompleted(mode, false) }
@@ -1183,6 +1225,7 @@ internal class NiuBleController(
             status = "正在连接 $displayName…",
             liveAuthorization = null,
         )
+        updateCaptureStatusOnMain()
         val callback = object : BluetoothGattCallback() {
             override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
                 main.post {
@@ -1218,6 +1261,7 @@ internal class NiuBleController(
                             status = "仅 GATT 已连接，正在发现服务…",
                             liveAuthorization = null,
                         )
+                        updateCaptureStatusOnMain()
                         val started = try { gatt.discoverServices() } catch (_: SecurityException) { false }
                         if (!started) {
                             closeGattOnMain()
@@ -1321,6 +1365,7 @@ internal class NiuBleController(
                             (if (truncated) "（列表已截断）" else ""),
                         liveAuthorization = null,
                     )
+                    updateCaptureStatusOnMain()
                 }
             }
 
@@ -1555,15 +1600,28 @@ internal class NiuBleController(
             if (!notifyTracker.notification(connectionToken, value.size)) return@post
             publishNotifyOnMain()
             diagnostics.received(value.size)
-            niuWheelNotification(value)?.let { direction ->
-                val owner = liveConnectionContext()
-                if (owner?.protocolVersion == 21) {
+            val wheelFrame = niuWheelFrame(value)
+            val wheelOwner = liveConnectionContext()
+            val wheelProtocol = wheelOwner?.protocolVersion
+                ?: mutableState.value.detectedProtocolVersion?.takeIf { it in setOf(10, 20, 21) }
+            // Capture before any authorization/business gate; unknown packets keep only length/type/time.
+            if (NiuWheelCapture.isCapturing) {
+                NiuWheelCapture.record(
+                    value = value,
+                    protocolVersion = wheelProtocol,
+                    canBus = captureCanBusForCurrentConnection(),
+                    notificationState = notifyTracker.state.phase.text,
+                )
+            }
+            if (wheelFrame != null) {
+                if (wheelOwner != null && wheelOwner.protocolVersion in setOf(20, 21)) {
                     val grant = mutableState.value.liveAuthorization
-                    if (grant != null && grant.generation == owner.generation && grant.projection) {
-                        onWheelNotification?.invoke(owner, direction)
+                    if (grant != null && grant.generation == wheelOwner.generation &&
+                        (grant.projection || grant.wheel)) {
+                        onWheelNotification?.invoke(wheelOwner, wheelFrame.direction)
                     }
-                    return@post
                 }
+                return@post
             }
             fxHotspotPending?.let { task ->
                 if (task.valid()) {
@@ -2053,6 +2111,7 @@ internal class NiuBleController(
             observedMtu = observedMtu,
             liveAuthorization = if (notifyTracker.state.listening) current.liveAuthorization else null,
         )
+        updateCaptureStatusOnMain()
     }
 
     private fun bindRolesOnMain(result: NiuBleGattRoleResult) {
@@ -2160,6 +2219,7 @@ internal class NiuBleController(
                 liveAuthorization = null,
             )
         }
+        updateCaptureStatusOnMain()
     }
 
     private fun resetNotificationOnMain() {
@@ -2211,6 +2271,7 @@ internal class NiuBleController(
             phase = phase,
             status = message,
         )
+        updateCaptureStatusOnMain()
     }
 
     private fun bluetoothAdapter(): BluetoothAdapter? =

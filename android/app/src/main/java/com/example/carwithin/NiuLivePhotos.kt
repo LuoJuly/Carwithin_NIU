@@ -291,7 +291,8 @@ internal fun NiuLivePhotos(
                         withContext(Dispatchers.IO) {
                             val transfer = coroutineContext.job
                             NiuBleFileTransfer.transfer(jpeg, settings, activeSession, diagnostics = diagnostics,
-                                isCancelled = { !transfer.isActive || screen?.active == false })
+                                isCancelled = { !transfer.isActive || screen?.active == false },
+                                persistentCompatibilitySession = !once)
                         }
                     } finally {
                         if (transferringSession === activeSession) transferringSession = null
@@ -314,7 +315,9 @@ internal fun NiuLivePhotos(
                         status = "车辆会话已变化，已停止"
                         break
                     }
-                    if (!result.success || result.skipped || result.ackGroups < 1) {
+                    if (!result.success || result.skipped ||
+                        (!result.compatibility && result.ackGroups < 1)
+                    ) {
                         val liveNow = NiuAuthorizedIntegration.imageAvailability()
                         val sessionLost = !liveNow.available || liveNow.session !== activeSession
                         // Non-skipped failures already fail/abort this exact mixed session in
@@ -327,20 +330,22 @@ internal fun NiuLivePhotos(
                             "蓝牙连接已断开，无法自动恢复，请手动重试"
                         } else if (sessionLost && options.autoReconnect && screen != null) {
                             "蓝牙或屏幕共享已断开，不会自动续开屏幕录制，请手动重试"
+                        } else if (result.compatibility) {
+                            "第 ${count + 1} 张兼容调度失败 · ${result.failureStage ?: "发送"} · ${result.reason ?: "未确认"}"
                         } else {
                             "第 ${count + 1} 张未获完整确认，已停止 · ${result.reason ?: "未确认"}"
                         }
                         break
                     }
-                    onConfirmed(jpeg)
+                    if (!result.compatibility || result.businessConfirmed) onConfirmed(jpeg)
                     previous = jpeg
                     count++
                     val elapsed = SystemClock.elapsedRealtime() - start
                     val confirmDuration = result.durationMillis.takeIf { it > 0L } ?: elapsed
-                    if (options.adaptiveTransfer && !once) {
+                    if ((!result.compatibility || result.businessConfirmed) && options.adaptiveTransfer && !once) {
                         adaptive.record(confirmDuration, result.retransmits, jpeg.size)
                     }
-                    if (!once) {
+                    if (!once && (!result.compatibility || result.businessConfirmed)) {
                         val nextTarget = if (options.adaptiveTransfer) {
                             adaptive.byteTargetForNextFrame()
                         } else {
@@ -355,7 +360,16 @@ internal fun NiuLivePhotos(
                             targetBytes = nextTarget,
                         )
                     }
-                    status = formatNiuBlePhotoReceipt(count, jpeg.size, elapsed, result.chunks, result.retransmits)
+                    status = if (result.compatibility) {
+                        val receipt = if (result.businessConfirmed) {
+                            "已收到完整业务回执"
+                        } else {
+                            "未收到完整业务回执（仅兼容写入完成，不代表仪表已显示）"
+                        }
+                        "兼容写入 $count 张 · $elapsed ms\n${jpeg.size} 字节 · ${result.chunks} 片 · $receipt"
+                    } else {
+                        formatNiuBlePhotoReceipt(count, jpeg.size, elapsed, result.chunks, result.retransmits)
+                    }
                     val baseInterval = options.intervalMs(result.chunks)
                     val effectiveInterval = if (options.adaptiveTransfer) {
                         adaptive.intervalMs(baseInterval, forceFull = refreshPending)
@@ -391,6 +405,7 @@ internal fun NiuLivePhotos(
             } catch (_: Exception) {
                 status = "画面获取或传输异常，已停止"
             } finally {
+                (activeSession as? NiuBleMixedWriteSession)?.endPlayCompatSession("连续投屏结束")
                 streamToken?.let { NiuKqiCredentialVault.endPhotoStream(it) }
                 if (!once) NiuBleTransferStatsStore.reset()
                 reconnect?.cancel("连续发送结束")

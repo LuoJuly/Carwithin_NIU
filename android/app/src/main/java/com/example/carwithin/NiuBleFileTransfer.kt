@@ -344,6 +344,11 @@ internal data class NiuBleTransferResult(
     val checksumKind: NiuNavigationChecksumKind? = null,
     val checksumValue: Long? = null,
     val checksumTarget: Int? = null,
+    /** True only for the NXT Play BLE20 scheduled compatibility path. */
+    val compatibility: Boolean = false,
+    /** True only when a real matching business confirmation was accepted. */
+    val businessConfirmed: Boolean = false,
+    val failureStage: String? = null,
 )
 
 /**
@@ -364,9 +369,28 @@ internal object NiuBleFileTransfer {
         session: NiuBleFileSession,
         isCancelled: () -> Boolean = { false },
         diagnostics: NiuBleDiagnosticLog? = null,
+        persistentCompatibilitySession: Boolean = false,
         verifyReassembled: (() -> Boolean)? = null,
     ): NiuBleTransferResult {
-        if (session !is NiuBleMixedWriteSession || !session.hasControlModule) {
+        if (session !is NiuBleMixedWriteSession) {
+            return runTransfer(file, settings, session, isCancelled, verifyReassembled, diagnostics)
+        }
+        val explicitModel = settings.photoOptions?.model
+        session.configurePlayCompatModel(explicitModel)
+        if (NiuBlePlayCompat.supports(explicitModel, session.protocolVersion) &&
+            session.supportsPlayCompatTransfer()
+        ) {
+            return transferPlayCompat(
+                file = file,
+                settings = settings,
+                session = session,
+                isCancelled = isCancelled,
+                diagnostics = diagnostics,
+                verifyReassembled = verifyReassembled,
+                persistent = persistentCompatibilitySession,
+            )
+        }
+        if (!session.hasControlModule) {
             return runTransfer(file, settings, session, isCancelled, verifyReassembled, diagnostics)
         }
         val snapshot = if (session.usesWindChannel) file.copyOf() else file
@@ -385,6 +409,89 @@ internal object NiuBleFileTransfer {
             result
         } finally {
             session.finishPhoto(success)
+        }
+    }
+
+    private fun transferPlayCompat(
+        file: ByteArray,
+        settings: NiuBleSettings,
+        session: NiuBleMixedWriteSession,
+        isCancelled: () -> Boolean,
+        diagnostics: NiuBleDiagnosticLog?,
+        verifyReassembled: (() -> Boolean)?,
+        persistent: Boolean,
+    ): NiuBleTransferResult {
+        val startedAt = System.nanoTime()
+        fun elapsed(): Long = (System.nanoTime() - startedAt) / 1_000_000L
+        val snapshot = file.copyOf()
+        if (!niuWindPhotoValid(snapshot, settings)) {
+            return failure("图片与蓝牙预设不一致或 JPEG 不完整，未发送")
+        }
+        if (!session.reservePhoto(diagnostics)) {
+            val refusal = session.photoRefusal()
+            diagnostics?.record(refusal)
+            return failure(refusal)
+        }
+        var success = false
+        var confirmed = false
+        try {
+            if (isCancelled()) return failure("传输已取消")
+            val start = session.submitPlayCompatTransfer(snapshot, settings, persistent)
+            if (start is NiuPlayCompatStartResult.Rejected) {
+                diagnostics?.record("兼容调度未开始 · ${start.reason}")
+                return failure(start.reason)
+            }
+            val id = (start as NiuPlayCompatStartResult.Started).id
+            diagnostics?.record(
+                "兼容调度发送 · 小牛 NXT Play 2024 · 协议 v20 · JPEG ${snapshot.size} 字节 · " +
+                    "持续会话=$persistent",
+            )
+            val result = session.awaitPlayCompatResult(id) { isCancelled() }
+            val outcome = result ?: NiuPlayCompatResult(
+                success = false,
+                cancelled = isCancelled(),
+                byteCount = snapshot.size,
+                chunks = 0,
+                writtenChunks = 0,
+                ackGroups = 0,
+                businessConfirmed = false,
+                stage = "等待结果",
+                reason = "兼容调度未返回结果",
+            )
+            val duration = elapsed()
+            success = outcome.success && !outcome.cancelled
+            confirmed = success && outcome.businessConfirmed
+            val integrity = verifyReassembled?.invoke() ?: false
+            if (success) {
+                diagnostics?.record(
+                    "兼容调度写入完成 · ${outcome.chunks} 片 · ${outcome.writtenChunks} 片已写 · ${duration} ms · " +
+                        if (confirmed) "已收到完整业务回执" else
+                            "未收到完整业务回执（仅表示系统写入完成，不代表仪表已显示）",
+                )
+            } else {
+                diagnostics?.record(
+                    "兼容调度失败 · 阶段：${outcome.stage ?: "未知"} · 原因：${outcome.reason ?: "未知"} · " +
+                        "已写 ${outcome.writtenChunks}/${outcome.chunks} 片 · ${duration} ms",
+                )
+            }
+            return NiuBleTransferResult(
+                success = success,
+                bytes = snapshot.size,
+                chunks = outcome.chunks,
+                ackGroups = outcome.ackGroups,
+                retransmits = 0,
+                integrity = integrity,
+                reason = outcome.reason,
+                skipped = false,
+                durationMillis = duration,
+                stage = if (success) "兼容调度写入完成" else "兼容调度失败",
+                lastAckThrough = if (confirmed) outcome.chunks - 1 else null,
+                compatibility = true,
+                businessConfirmed = confirmed,
+                failureStage = outcome.stage,
+            )
+        } finally {
+            session.finishPhoto(success, businessConfirmed = confirmed)
         }
     }
 

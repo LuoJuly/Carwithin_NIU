@@ -272,6 +272,15 @@ internal class NiuKqiImageHandoff(
         if (removed) current.transport.stop()
     }
 
+    /**
+     * Explicitly propagates the selected photo model to the bound compatibility session so a
+     * model switch cancels any pending Play-only scheduler work without touching other paths.
+     */
+    fun onPhotoModelChanged(model: NiuPhotoModel?) {
+        val current = synchronized(lock) { active } ?: return
+        runCatching { current.mixedSession.configurePlayCompatModel(model) }
+    }
+
     fun currentPhotoSession(binding: NiuLiveConnectionContext): NiuBleFileSession? {
         val current = synchronized(lock) { active } ?: return null
         val live = host.liveConnectionContext() ?: return null

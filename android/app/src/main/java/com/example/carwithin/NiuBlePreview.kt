@@ -882,19 +882,38 @@ internal fun NiuBleImagePreviewDialog(
                                 )
                             }
                             if (result.success && !result.skipped && result.ackGroups > 0 &&
+                                (!result.compatibility || result.businessConfirmed) &&
                                 session === NiuAuthorizedIntegration.imageAvailability().session) onConfirmed(jpeg)
                             transferStatus = when {
                                 result.skipped -> "已授权图片传输：已跳过（${result.reason}）"
+                                result.compatibility && result.success ->
+                                    "兼容调度写入完成：${result.bytes} 字节 · ${result.chunks} 片 · ${result.durationMillis} ms\n" +
+                                        if (result.businessConfirmed) "已收到完整业务回执"
+                                        else "未收到完整业务回执（仅表示系统写入完成，不代表仪表已显示）"
+                                result.compatibility ->
+                                    "兼容调度失败（${result.failureStage ?: "发送"}）：${result.reason}\n" +
+                                        "已写 ${result.chunks} 片 · 完整性：${if (result.integrity) "一致" else "未验证"}"
                                 result.success -> "已授权图片传输：分组已确认，出图需实车核对 · " + result.durationMillis + " ms\n" +
                                     "JPEG ${result.bytes} 字节 · ${result.chunks} 片 · ${result.ackGroups} 组 ACK · " +
                                     "重传 ${result.retransmits} 片 · 完整性：${if (result.integrity) "一致" else "未验证"}"
                                 else -> "已授权图片传输：失败（${result.reason}）"
                             }
                             onLiveLog(if (result.success) {
-                                "蓝牙图片授权传输：分组已确认 · ${result.bytes} 字节 · ${result.chunks} 片 · " +
-                                    "${result.ackGroups} 组 ACK · 重传 ${result.retransmits} 片 · ${result.durationMillis} ms"
+                                if (result.compatibility) {
+                                    "蓝牙图片兼容调度写入完成 · ${result.bytes} 字节 · ${result.chunks} 片 · " +
+                                        (if (result.businessConfirmed) "已收到完整业务回执" else "未收到完整业务回执") +
+                                        " · ${result.durationMillis} ms"
+                                } else {
+                                    "蓝牙图片授权传输：分组已确认 · ${result.bytes} 字节 · ${result.chunks} 片 · " +
+                                        "${result.ackGroups} 组 ACK · 重传 ${result.retransmits} 片 · ${result.durationMillis} ms"
+                                }
                             } else {
-                                "蓝牙图片授权传输：${if (result.skipped) "跳过" else "失败"} · ${result.reason ?: "原因未知"}"
+                                if (result.compatibility) {
+                                    "蓝牙图片兼容调度：失败 · 阶段 ${result.failureStage ?: "发送"} · " +
+                                        "${result.reason ?: "原因未知"}"
+                                } else {
+                                    "蓝牙图片授权传输：${if (result.skipped) "跳过" else "失败"} · ${result.reason ?: "原因未知"}"
+                                }
                             })
                             transferBusy = false
                         }

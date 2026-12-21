@@ -75,11 +75,11 @@ Bluetooth image projection requests the dashboard aspect ratio from CarLife or C
 | 小牛 MT Sport 2026 4.3 寸 | 345×255 | 300 ms | 9216 bytes | 50% / 70% | Verified on Android |
 | 小牛 FXT Sport 2025 5 寸 | 345×255 | 300 ms | 9216 bytes | 50% / 30% | Maps and ride dashboard verified on iOS |
 | 小牛 NXT Sport 2025 5 寸 | 345×255 | 300 ms | 9216 bytes | 50% / 30% | Pending vehicle verification |
-| 小牛 NXT Play 2024 5 寸 | 345×255 | 300 ms | 3500 bytes | 50% / 30% | Pending verification |
+| 小牛 NXT Play 2024 5 寸 | 345×255 | 300 ms | 3500 bytes | 50% / 30% | BLE 2.0 compatibility mode |
 
 While parked, select the Bluetooth preset and start projection. All Bluetooth profiles start streaming automatically once vehicle authorization succeeds, the image channel is bound and a frame is available. Stopping the stream keeps it stopped for that session. The single-image test in 蓝牙输出设置 still sends only one image.
 
-NX Wind and FX Wind skip duplicate frames by default. MT Sport, FXT Sport, NXT Sport and NXT Play allow repeated frames by default. Each image must be acknowledged before the next one can be sent.
+NX Wind and FX Wind skip duplicate frames by default. MT Sport, FXT Sport, NXT Sport and NXT Play allow repeated frames by default. Other Bluetooth models still require the complete business acknowledgement before the next image; NXT Play 2024 uses BLE 2.0 compatibility mode (initialization, overlay cleanup and image timing) when that model and an authorized BLE20 Bluetooth image session are explicitly selected. Missing business ACKs do not stop scheduled writes, confirmations are never invented, and explicit rejection or write failure still stops.
 
 **MT Sport 2026 (4.3-inch display)** is available under 设置 → 车型预设 → 小牛蓝牙投屏 on iOS and Android. It uses automatic protocol detection and needs no dashboard Wi-Fi setup. A capture from the official NIU app 5.14.0 showed BLE v20, up to 501 JPEG bytes per chunk and approximately 2.17 seconds between stationary frames. CarWithin uses a 300 ms minimum interval and a 9 KiB image cap. Actual refresh times depend on image size and dashboard acknowledgments.
 

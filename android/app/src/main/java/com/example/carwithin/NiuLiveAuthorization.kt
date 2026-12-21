@@ -132,6 +132,8 @@ internal data class NiuBleLiveAuthorizationBinding(
     val projection: Boolean,
     val image: Boolean,
     val navigation: Boolean,
+    /** Live authorized session current owner for the auxiliary wheel link (no config writes). */
+    val wheel: Boolean = false,
 )
 
 private const val NIU_LIVE_NO_SDK_REASON =

@@ -20,15 +20,216 @@ internal enum class NiuWheelDirection(val dbAppCmd: Int, val label: String) {
     }
 }
 
-private val wheelHeader = byteArrayOf(0x5a, 0xa5.toByte(), 0, 8, 2, 0x43, 0x33, 0xb2.toByte(), 0x33)
+internal enum class NiuWheelField(val title: String, val bytes: String) {
+    ORDINARY("普通 U16 10 00 7F", "10 00 7F"),
+    CAN("CAN U16 05 00 38", "05 00 38"),
+}
 
-/** Complete v2.1 ATT notification for field 10 00 7f. Leave other fields to the active transaction. */
-internal fun niuWheelNotification(value: ByteArray): NiuWheelDirection? {
+internal data class NiuWheelFrame(
+    val field: NiuWheelField,
+    val direction: NiuWheelDirection,
+)
+
+private val wheelHeader = byteArrayOf(0x5a, 0xa5.toByte(), 0, 8, 2)
+private val ordinaryPrefix = byteArrayOf(0x43, 0x33, 0xb2.toByte(), 0x33)
+private val canPrefix = byteArrayOf(0x38, 0x33, 0x6b, 0x33)
+
+/** Complete v2/v2.1 ATT notification for field 10 00 7F (ordinary) or 05 00 38 (CAN). */
+internal fun niuWheelFrame(value: ByteArray): NiuWheelFrame? {
     if (value.size != 12 || value[11] != 0x96.toByte()) return null
     if (wheelHeader.indices.any { value[it] != wheelHeader[it] }) return null
+    val field = when {
+        ordinaryPrefix.indices.all { value[5 + it] == ordinaryPrefix[it] } -> NiuWheelField.ORDINARY
+        canPrefix.indices.all { value[5 + it] == canPrefix[it] } -> NiuWheelField.CAN
+        else -> return null
+    }
     if ((0..9).sumOf { value[it].toInt() }.toByte() != value[10]) return null
-    return NiuWheelDirection.fromDbAppCmd(value[9].toInt() - 0x33)
+    val direction = NiuWheelDirection.fromDbAppCmd(value[9].toInt() - 0x33) ?: return null
+    return NiuWheelFrame(field, direction)
 }
+
+/** Leave other fields to the active transaction. */
+internal fun niuWheelNotification(value: ByteArray): NiuWheelDirection? = niuWheelFrame(value)?.direction
+
+/** Ephemeral, bounded, redacted capture of real notifications. Local tests never call this. */
+internal object NiuWheelCapture {
+    private const val CAPACITY = 200
+    @Volatile private var capturing = false
+    val isCapturing: Boolean get() = capturing
+    private var zoomIn = 0
+    private var zoomOut = 0
+    private var unknown = 0
+    private var connected: Boolean? = null
+    private var connectionLabel: String? = null
+    private var notificationState = "未知"
+    private var protocolVersion: Int? = null
+    private var canBus: Boolean? = null
+    private var statusSourceId = 0
+    private val entries = ArrayDeque<String>()
+    private val time = java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.ROOT)
+    @Volatile var version = 0L
+        private set
+
+    private fun liveStatusLocked(): String {
+        val connection = connectionLabel ?: when (connected) {
+            true -> "已连接"
+            false -> "未连接"
+            null -> "未知"
+        }
+        val gatt = protocolVersion?.let { "v$it" } ?: "未知"
+        val bus = canBus?.let { if (it) "CAN" else "普通" } ?: "未知"
+        return "$connection · 通知 $notificationState · GATT $gatt · 总线 $bus"
+    }
+
+    @Synchronized fun liveStatusText(): String = liveStatusLocked()
+
+    /** Live status updates even while capture is stopped; connected owner wins over idle pages. */
+    @Synchronized fun updateStatus(
+        connected: Boolean?,
+        notificationState: String,
+        protocolVersion: Int?,
+        canBus: Boolean?,
+        sourceId: Int = 0,
+        connectionLabel: String? = null,
+    ) {
+        if (sourceId != 0) {
+            if (statusSourceId != 0 && statusSourceId != sourceId && connected != true &&
+                this.connected == true) return
+            statusSourceId = sourceId
+        }
+        val previous = liveStatusLocked()
+        this.connected = connected
+        this.connectionLabel = connectionLabel
+        this.notificationState = notificationState
+        this.protocolVersion = protocolVersion
+        this.canBus = canBus
+        val updated = liveStatusLocked()
+        if (updated == previous) return
+        if (capturing) append("${time.format(java.util.Date())} 状态：$updated")
+        version++
+    }
+
+    @Synchronized fun start() {
+        capturing = true
+        zoomIn = 0
+        zoomOut = 0
+        unknown = 0
+        entries.clear()
+        append("${time.format(java.util.Date())} 开始抓取 · 当前状态：${liveStatusLocked()}")
+        version++
+    }
+
+    @Synchronized fun stop() {
+        if (!capturing) return
+        append("${time.format(java.util.Date())} 停止抓取 · 当前状态：${liveStatusLocked()}")
+        capturing = false
+        version++
+    }
+
+    @Synchronized fun record(
+        value: ByteArray,
+        protocolVersion: Int?,
+        canBus: Boolean?,
+        notificationState: String,
+        at: Long = System.currentTimeMillis(),
+    ) {
+        if (!capturing) return
+        val stamp = time.format(java.util.Date(at))
+        if (protocolVersion != null) this.protocolVersion = protocolVersion
+        if (canBus != null) this.canBus = canBus
+        val protocol = protocolVersion?.let { "v$it" } ?: "未知"
+        val bus = canBus?.let { if (it) "CAN" else "普通" } ?: "未知"
+        val frame = niuWheelFrame(value)
+        if (frame != null) {
+            when (frame.direction) {
+                NiuWheelDirection.ZOOM_IN -> zoomIn++
+                NiuWheelDirection.ZOOM_OUT -> zoomOut++
+            }
+            append("$stamp ${frame.direction.label} · 字段 ${frame.field.title} · 值 ${frame.direction.dbAppCmd} · 协议 GATT $protocol · 总线 $bus · 通知 $notificationState · ${value.size} 字节")
+        } else {
+            unknown++
+            val candidate = value.size >= 5 && wheelHeader.indices.all { value[it] == wheelHeader[it] }
+            val type = if (candidate) "魔术轮候选帧（校验失败或未知值）" else "未知通知"
+            append("$stamp 未知通知 · 类型 $type · 长度 ${value.size} 字节 · 协议 GATT $protocol · 总线 $bus · 通知 $notificationState")
+        }
+        version++
+    }
+
+    @Synchronized fun snapshot(): NiuWheelCaptureSnapshot = NiuWheelCaptureSnapshot(
+        capturing = capturing,
+        zoomIn = zoomIn,
+        zoomOut = zoomOut,
+        unknown = unknown,
+        entries = entries.toList(),
+        capacity = CAPACITY,
+        version = version,
+        liveStatus = liveStatusLocked(),
+    )
+
+    @Synchronized fun exportText(): String {
+        val lines = mutableListOf(
+            "CarWithin 魔术轮抓取",
+            "说明：仅记录真实蓝牙通知；本机测试按钮不计入。导出不含原始载荷、凭据或设备标识。",
+            "状态：${if (capturing) "抓取中" else "已停止"}",
+            "连接状态：${liveStatusLocked()}",
+            "计数：放大 $zoomIn · 缩小 $zoomOut · 未知通知 $unknown",
+            "条目（最多 $CAPACITY 条）：",
+        )
+        if (entries.isEmpty()) lines.add("（暂无）") else lines.addAll(entries)
+        return lines.joinToString("\n")
+    }
+
+    @Synchronized internal fun resetForTest() {
+        capturing = false
+        zoomIn = 0
+        zoomOut = 0
+        unknown = 0
+        connected = null
+        connectionLabel = null
+        notificationState = "未知"
+        protocolVersion = null
+        canBus = null
+        statusSourceId = 0
+        entries.clear()
+        version++
+    }
+
+    private fun append(line: String) {
+        if (entries.size >= CAPACITY) entries.removeFirst()
+        entries.addLast(line)
+    }
+}
+
+internal data class NiuWheelCaptureSnapshot(
+    val capturing: Boolean,
+    val zoomIn: Int,
+    val zoomOut: Int,
+    val unknown: Int,
+    val entries: List<String>,
+    val capacity: Int,
+    val version: Long,
+    val liveStatus: String = "未知 · 通知 未知 · GATT 未知 · 总线 未知",
+)
+
+/** Plain instrument Wi-Fi only: optional BLE wheel link must never conflict or write config. */
+internal fun niuWheelAuxiliaryEligible(
+    usesNiu: Boolean,
+    outputRunning: Boolean,
+    connectionMode: NiuConnectionMode?,
+    dashboardCompatibility: Boolean,
+    wheelEnabled: Boolean,
+    selectedPresetDigest: String?,
+    currentVehicleDigest: String?,
+    otherBleSessionActive: Boolean,
+    setupBleActive: Boolean,
+    independentNavigationActive: Boolean = false,
+    testPattern: Boolean = false,
+): Boolean = usesNiu && !testPattern && (outputRunning || independentNavigationActive) &&
+    connectionMode == NiuConnectionMode.DASHBOARD_WIFI &&
+    !dashboardCompatibility && wheelEnabled &&
+    selectedPresetDigest != null && currentVehicleDigest != null &&
+    selectedPresetDigest == currentVehicleDigest &&
+    !otherBleSessionActive && !setupBleActive
 
 /** The dashboard resolves the double click itself. One HID key press is one action. */
 internal enum class NiuWheelMediaKey(val title: String, val code: Int) {

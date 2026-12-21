@@ -780,6 +780,24 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
         let mode: NiuBLEProjectionWriteMode
         let tailCompletion: ((TimeInterval) -> Void)?
         let retransmitCompletion: ((Result<TimeInterval, Error>) -> Void)?
+        let compatibilityCompletion: ((Result<Void, Error>) -> Void)?
+        let bypassControlGate: Bool
+
+        init(message: NiuBLEProjectionMessage,
+             frame: Data,
+             mode: NiuBLEProjectionWriteMode,
+             tailCompletion: ((TimeInterval) -> Void)?,
+             retransmitCompletion: ((Result<TimeInterval, Error>) -> Void)?,
+             compatibilityCompletion: ((Result<Void, Error>) -> Void)? = nil,
+             bypassControlGate: Bool = false) {
+            self.message = message
+            self.frame = frame
+            self.mode = mode
+            self.tailCompletion = tailCompletion
+            self.retransmitCompletion = retransmitCompletion
+            self.compatibilityCompletion = compatibilityCompletion
+            self.bypassControlGate = bypassControlGate
+        }
     }
 
     private let channel: NiuBLEProjectionNavigationChannel
@@ -832,6 +850,7 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
     private var inFlightMessage: NiuBLEProjectionMessage?
     private var inFlightTailCompletion: ((TimeInterval) -> Void)?
     private var inFlightRetransmitCompletion: ((Result<TimeInterval, Error>) -> Void)?
+    private var inFlightCompatibilityCompletion: ((Result<Void, Error>) -> Void)?
     private var currentState: State = .idle
     private var notificationObserver: ((Data) -> Void)?
     private var writeObservers: [ObjectIdentifier: (NiuBLEProjectionMessage, TimeInterval) -> Void] = [:]
@@ -888,6 +907,98 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
         lock.lock()
         defer { lock.unlock() }
         return isHealthyLocked()
+    }
+
+    var compatibilityProvider: NiuBLEAuthorizedNavigationModuleProvider? {
+        controlGate as? NiuBLEAuthorizedNavigationModuleProvider
+    }
+
+    /// Sends one already-encoded frame from the explicit Play-only compatibility
+    /// strategy. It bypasses the normal control handshake gate, prefers an
+    /// unacknowledged write when the channel supports it and fits, and reports
+    /// only link-write completion (never a fabricated business ACK).
+    func sendCompatibilityFrame(_ frame: Data,
+                                completion: @escaping (Result<Void, Error>) -> Void) throws {
+        guard !frame.isEmpty, frame.count <= NiuBLEImageFrame.maximumFrameBytes else {
+            throw NiuBLEProjectionNavigationTransportError.invalidFrame
+        }
+        lock.lock()
+        switch currentState {
+        case .closed:
+            lock.unlock()
+            throw NiuBLEProjectionNavigationTransportError.closed
+        case .failed(let error):
+            lock.unlock()
+            throw error
+        case .idle, .writing:
+            break
+        }
+        guard channel.isReady, channel.connectionGeneration == boundGeneration else {
+            let error = NiuBLEProjectionNavigationTransportError.staleConnection
+            failLocked(error)
+            lock.unlock()
+            cancelPendingChannelWrite()
+            throw error
+        }
+        var mode = NiuBLEProjectionWriteMode.acknowledged
+        if channel.supportsWriteWithoutResponse {
+            let unacknowledgedLimit = min(boundMaximumWriteLengthWithoutResponse,
+                                          channel.maximumWriteLengthWithoutResponse)
+            if unacknowledgedLimit > 0, frame.count <= unacknowledgedLimit {
+                mode = .unacknowledged
+            }
+        }
+        let writeLimit = writeLimitLocked(for: mode)
+        guard writeLimit > 0, frame.count <= writeLimit else {
+            let error = NiuBLEProjectionNavigationTransportError.writeLimitExceeded(
+                limit: max(0, writeLimit)
+            )
+            failLocked(error)
+            lock.unlock()
+            cancelPendingChannelWrite()
+            throw error
+        }
+        guard pendingFrames.count < maximumQueuedFrames else {
+            let error = NiuBLEProjectionNavigationTransportError.queueFull
+            failLocked(error)
+            lock.unlock()
+            cancelPendingChannelWrite()
+            throw error
+        }
+        pendingFrames.append(PendingFrame(
+            message: .dataChunk(index: 0, payload: Data()),
+            frame: frame,
+            mode: mode,
+            tailCompletion: nil,
+            retransmitCompletion: nil,
+            compatibilityCompletion: completion,
+            bypassControlGate: true
+        ))
+        let startWrite = !writeInFlight
+        lock.unlock()
+        if startWrite { startNextWrite() }
+    }
+
+    /// Drops queued/in-flight compatibility work on stop without implying success.
+    func cancelCompatibilityFrames() {
+        var completions: [(Result<Void, Error>) -> Void] = []
+        lock.lock()
+        for pending in pendingFrames {
+            if let completion = pending.compatibilityCompletion { completions.append(completion) }
+        }
+        pendingFrames.removeAll { $0.bypassControlGate }
+        if let completion = inFlightCompatibilityCompletion {
+            completions.append(completion)
+            inFlightCompatibilityCompletion = nil
+        }
+        if writeInFlight, pendingFrames.isEmpty, inFlightMessage != nil {
+            // The in-flight frame may belong to normal navigation; only cancel the
+            // channel when no compatibility ownership remains uncertain.
+        }
+        lock.unlock()
+        for completion in completions {
+            completion(.failure(NiuBLEProjectionNavigationTransportError.closed))
+        }
     }
 
     var state: State {
@@ -1180,14 +1291,21 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
         currentState = .closed
         writeInFlight = false
         writeToken &+= 1
+        let pendingCompatibility = pendingFrames.compactMap { $0.compatibilityCompletion }
+        let inFlightCompatibility = inFlightCompatibilityCompletion
         pendingFrames.removeAll()
         inFlightMessage = nil
         inFlightTailCompletion = nil
         inFlightRetransmitCompletion = nil
+        inFlightCompatibilityCompletion = nil
         notificationObserver = nil
         writeObservers.removeAll()
         lock.unlock()
         cancelPendingChannelWrite()
+        for completion in pendingCompatibility {
+            completion(.failure(NiuBLEProjectionNavigationTransportError.closed))
+        }
+        inFlightCompatibility?(.failure(NiuBLEProjectionNavigationTransportError.closed))
     }
 
     /// Explicit stop/cancel while the connection may remain valid: drop all
@@ -1199,6 +1317,8 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
     func cancelActivePhoto() {
         lock.lock()
         let hadWork = photo != nil || writeInFlight || !pendingFrames.isEmpty
+        let pendingCompatibility = pendingFrames.compactMap { $0.compatibilityCompletion }
+        let inFlightCompatibility = inFlightCompatibilityCompletion
         photo = nil
         pendingFrames.removeAll()
         writeInFlight = false
@@ -1206,9 +1326,14 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
         inFlightMessage = nil
         inFlightTailCompletion = nil
         inFlightRetransmitCompletion = nil
+        inFlightCompatibilityCompletion = nil
         if case .writing = currentState { currentState = .idle }
         lock.unlock()
         if hadWork { cancelPendingChannelWrite() }
+        for completion in pendingCompatibility {
+            completion(.failure(NiuBLEProjectionNavigationTransportError.closed))
+        }
+        inFlightCompatibility?(.failure(NiuBLEProjectionNavigationTransportError.closed))
         (controlGate as? NiuBLEAuthorizedNavigationModuleProvider)?.cancelActivePhotoControl()
     }
 
@@ -1342,7 +1467,8 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
                 cancelPendingChannelWrite()
                 return
             }
-            if !controlGate.allowsNavigationMessage(pendingFrames[0].message) {
+            if !pendingFrames[0].bypassControlGate,
+               !controlGate.allowsNavigationMessage(pendingFrames[0].message) {
                 lock.unlock()
                 return
             }
@@ -1368,6 +1494,7 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
         inFlightMessage = pending?.message
         inFlightTailCompletion = pending?.tailCompletion
         inFlightRetransmitCompletion = pending?.retransmitCompletion
+        inFlightCompatibilityCompletion = pending?.compatibilityCompletion
         currentState = .writing
         lock.unlock()
 
@@ -1375,7 +1502,9 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
         timeoutQueue.asyncAfter(deadline: .now() + timeout) { [weak self] in
             self?.timedOut(token: token)
         }
-        controlGate?.navigationWriteStarting(pending.message)
+        if !pending.bypassControlGate {
+            controlGate?.navigationWriteStarting(pending.message)
+        }
         channel.writeNavigationFrame(pending.frame, mode: pending.mode) { [weak self] result in
             self?.complete(token: token, result: result)
         }
@@ -1384,6 +1513,8 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
     private func complete(token: UInt64, result: Result<Void, Error>) {
         var continueWriting = false
         var completed: (message: NiuBLEProjectionMessage, at: TimeInterval)?
+        var compatibilityCompleted: ((Result<Void, Error>) -> Void)?
+        var compatibilityResult: Result<Void, Error> = .success(())
         var observers: [(NiuBLEProjectionMessage, TimeInterval) -> Void] = []
         var tailCompletion: ((TimeInterval) -> Void)?
         var retransmitCompletion: ((Result<TimeInterval, Error>) -> Void)?
@@ -1414,14 +1545,20 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
                 retransmitCompletion = callback
                 retransmitResult = .success(completedAt)
             }
+            compatibilityCompleted = inFlightCompatibilityCompletion
+            compatibilityResult = .success(())
             inFlightMessage = nil
             inFlightTailCompletion = nil
             inFlightRetransmitCompletion = nil
+            inFlightCompatibilityCompletion = nil
         case .failure:
             if let callback = inFlightRetransmitCompletion {
                 retransmitCompletion = callback
                 retransmitResult = .failure(NiuBLEProjectionNavigationTransportError.writeFailed)
             }
+            compatibilityCompleted = inFlightCompatibilityCompletion
+            compatibilityResult = .failure(NiuBLEProjectionNavigationTransportError.writeFailed)
+            inFlightCompatibilityCompletion = nil
             failLocked(.writeFailed)
         }
         lock.unlock()
@@ -1434,6 +1571,9 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
         if let retransmitCompletion, let retransmitResult {
             retransmitCompletion(retransmitResult)
         }
+        if let compatibilityCompleted {
+            compatibilityCompleted(compatibilityResult)
+        }
         if continueWriting {
             startNextWrite()
         }
@@ -1441,16 +1581,20 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
 
     private func timedOut(token: UInt64) {
         var retransmitCompletion: ((Result<TimeInterval, Error>) -> Void)?
+        var compatibilityCompletion: ((Result<Void, Error>) -> Void)?
         lock.lock()
         guard writeInFlight, writeToken == token else {
             lock.unlock()
             return
         }
         retransmitCompletion = inFlightRetransmitCompletion
+        compatibilityCompletion = inFlightCompatibilityCompletion
+        inFlightCompatibilityCompletion = nil
         failLocked(.timedOut)
         lock.unlock()
         cancelPendingChannelWrite()
         retransmitCompletion?(.failure(NiuBLEProjectionNavigationTransportError.timedOut))
+        compatibilityCompletion?(.failure(NiuBLEProjectionNavigationTransportError.timedOut))
     }
 }
 
@@ -3576,10 +3720,16 @@ public enum NiuAdaptiveNavigationJPEG {
 /// The authorized dashboard and image providers share rotation semantics.
 public enum NiuWheelProtocol: String, Equatable, Sendable {
     case dashboardV21 = "DB_APP_CMD_V21"
+    case dashboardCAN = "DB_APP_CMD_CAN"
     case dbPngV3 = "DB_PNG_V3"
     case dbPngV4 = "DB_PNG_V4"
 
     public var title: String { rawValue }
+
+    /// Dashboard GATT field frames (ordinary U16 or CAN U16), independent of GATT v20/v21.
+    public var isDashboardField: Bool {
+        self == .dashboardV21 || self == .dashboardCAN
+    }
 }
 
 public struct NiuWheelDecodedCommand: Equatable, Sendable {
@@ -3705,15 +3855,26 @@ public enum NiuWheelDecoder {
 
     /// One complete ATT notification (12 bytes, fits the minimum ATT MTU).
     /// Match the full field before consuming anything from a provisioning transaction.
+    /// Official ordinary U16 field `10 00 7F` and CAN U16 field `05 00 38` are both
+    /// recognized with the same 5A A5 frame/checksum rules; GATT v20/v21 is independent.
     static func dashboardNotification(_ value: Data) -> NiuWheelDecodedCommand? {
-        guard value.count == 12,
-              value.starts(with: [0x5a, 0xa5, 0, 8, 2, 0x43, 0x33, 0xb2, 0x33]),
-              value.last == 0x96 else { return nil }
-        let start = value.startIndex
-        guard value.dropLast(2).reduce(UInt8(0), &+) == value[start + 10] else { return nil }
-        let raw = Int(value[start + 9] &- 0x33)
+        let bytes = [UInt8](value)
+        guard bytes.count == 12,
+              bytes[0] == 0x5a, bytes[1] == 0xa5, bytes[2] == 0, bytes[3] == 8, bytes[4] == 2,
+              bytes[11] == 0x96 else { return nil }
+        let source: NiuWheelProtocol
+        if Array(bytes[5...8]) == [0x43, 0x33, 0xb2, 0x33] {
+            source = .dashboardV21 // 10 00 7F 00 (ordinary U16)
+        } else if Array(bytes[5...8]) == [0x38, 0x33, 0x6b, 0x33] {
+            source = .dashboardCAN // 05 00 38 00 (CAN U16)
+        } else {
+            return nil
+        }
+        let checksum = bytes[0..<10].reduce(UInt8(0), &+)
+        guard bytes[10] == checksum else { return nil }
+        let raw = Int(bytes[9] &- 0x33)
         guard NiuWheelRotation(rawValue: raw) != nil else { return nil }
-        return NiuWheelDecodedCommand(source: .dashboardV21, appCommand: raw)
+        return NiuWheelDecodedCommand(source: source, appCommand: raw)
     }
 
     /// Rotation only: 1 shrinks, 2 enlarges; press/hold/anything else is ignored.
@@ -3724,6 +3885,135 @@ public enum NiuWheelDecoder {
         default: return nil
         }
     }
+}
+
+/// Ephemeral, bounded, redacted capture of real Bluetooth notifications for the magic wheel.
+/// Local test buttons never call this recorder, and unknown packets store only length/type/time.
+public final class NiuWheelCaptureRecorder {
+    public static let didChangeNotification = Notification.Name("CarWithin.NiuWheelCaptureDidChange")
+
+    public private(set) var isCapturing = false
+    public private(set) var zoomInCount = 0
+    public private(set) var zoomOutCount = 0
+    public private(set) var unknownCount = 0
+    public private(set) var entries: [String] = []
+    public private(set) var connected: Bool?
+    private var connectionLabel: String?
+    public private(set) var notificationState = "未知"
+    public private(set) var protocolVersion: Int?
+    public private(set) var canBus: Bool?
+    private var statusSourceId: ObjectIdentifier?
+    public let capacity: Int
+    private let clock: () -> Date
+    private let formatter: DateFormatter
+
+    public init(capacity: Int = 200, clock: @escaping () -> Date = { Date() }) {
+        self.capacity = max(1, capacity)
+        self.clock = clock
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "HH:mm:ss.SSS"
+        self.formatter = formatter
+    }
+
+    public var liveStatusText: String {
+        let connection = connectionLabel ?? connected.map { $0 ? "已连接" : "未连接" } ?? "未知"
+        let protocolLabel = protocolVersion.map { "v\($0)" } ?? "未知"
+        let busLabel = canBus.map { $0 ? "CAN" : "普通" } ?? "未知"
+        return "\(connection) · 通知 \(notificationState) · GATT \(protocolLabel) · 总线 \(busLabel)"
+    }
+
+    /// Updates live BLE/subscription metadata even while capture is stopped. A connected
+    /// controller takes ownership; an unconnected second controller cannot clobber it.
+    public func updateLiveStatus(connected: Bool?,
+                                 notificationState: String,
+                                 protocolVersion: Int?, canBus: Bool?,
+                                 sourceId: ObjectIdentifier? = nil,
+                                 connectionLabel: String? = nil) {
+        if let sourceId {
+            if let current = statusSourceId, current != sourceId, connected != true, self.connected == true { return }
+            statusSourceId = sourceId
+        }
+        let previous = liveStatusText
+        self.connected = connected
+        self.connectionLabel = connectionLabel
+        self.notificationState = notificationState
+        self.protocolVersion = protocolVersion
+        self.canBus = canBus
+        let updated = liveStatusText
+        guard updated != previous else { return }
+        if isCapturing { append("\(formatter.string(from: clock())) 状态：\(updated)") }
+        postChange()
+    }
+
+    public func start() {
+        isCapturing = true
+        zoomInCount = 0
+        zoomOutCount = 0
+        unknownCount = 0
+        entries.removeAll()
+        append("\(formatter.string(from: clock())) 开始抓取 · 当前状态：\(liveStatusText)")
+        postChange()
+    }
+
+    public func stop() {
+        guard isCapturing else { return }
+        append("\(formatter.string(from: clock())) 停止抓取 · 当前状态：\(liveStatusText)")
+        isCapturing = false
+        postChange()
+    }
+
+    public func record(value: Data, protocolVersion: Int?, canBus: Bool?, notificationState: String) {
+        guard isCapturing else { return }
+        let timestamp = formatter.string(from: clock())
+        if let protocolVersion { self.protocolVersion = protocolVersion }
+        if let canBus { self.canBus = canBus }
+        let protocolLabel = protocolVersion.map { "v\($0)" } ?? "未知"
+        let busLabel = canBus.map { $0 ? "CAN" : "普通" } ?? "未知"
+        if let command = NiuWheelDecoder.dashboardNotification(value),
+           let rotation = NiuWheelDecoder.decode(command) {
+            switch rotation {
+            case .zoomIn: zoomInCount += 1
+            case .zoomOut: zoomOutCount += 1
+            }
+            let field = command.source == .dashboardCAN ? "CAN U16 05 00 38" : "普通 U16 10 00 7F"
+            append("\(timestamp) \(rotation.title) · 字段 \(field) · 值 \(command.appCommand) · 协议 GATT \(protocolLabel) · 总线 \(busLabel) · 通知 \(notificationState) · \(value.count) 字节")
+        } else {
+            unknownCount += 1
+            let bytes = [UInt8](value)
+            let type = bytes.starts(with: [0x5a, 0xa5, 0, 8, 2])
+                ? "魔术轮候选帧（校验失败或未知值）" : "未知通知"
+            append("\(timestamp) 未知通知 · 类型 \(type) · 长度 \(value.count) 字节 · 协议 GATT \(protocolLabel) · 总线 \(busLabel) · 通知 \(notificationState)")
+        }
+        postChange()
+    }
+
+    public func exportText() -> String {
+        var lines = [
+            "CarWithin 魔术轮抓取",
+            "说明：仅记录真实蓝牙通知；本机测试按钮不计入。导出不含原始载荷、凭据或设备标识。",
+            "状态：\(isCapturing ? "抓取中" : "已停止")",
+            "连接状态：\(liveStatusText)",
+            "计数：放大 \(zoomInCount) · 缩小 \(zoomOutCount) · 未知通知 \(unknownCount)",
+            "条目（最多 \(capacity) 条）：",
+        ]
+        lines.append(contentsOf: entries.isEmpty ? ["（暂无）"] : entries)
+        return lines.joined(separator: "\n")
+    }
+
+    private func append(_ line: String) {
+        if entries.count >= capacity { entries.removeFirst() }
+        entries.append(line)
+    }
+
+    private func postChange() {
+        NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+    }
+}
+
+/// Process-wide capture shared by manual BLE, diagnostics and Wi-Fi auxiliary sessions.
+public enum NiuWheelCapture {
+    public static let shared = NiuWheelCaptureRecorder()
 }
 
 public struct NiuWheelCounters: Equatable, Sendable {
@@ -3908,19 +4198,33 @@ public struct NiuBLETransferResult: Equatable, Sendable {
     public let chunkCount: Int
     public let payloadBudget: Int
     public let error: NiuBLEProjectionError?
+    /// True only for the explicit NXT Play BLE20 compatibility scheduler.
+    public let compatibility: Bool
+    /// True only when a real matching business confirmation was accepted.
+    public let businessConfirmed: Bool
+    public let failureStage: String?
+    public let compatibilityReason: String?
 
     public init(completed: Bool,
                 cancelled: Bool = false,
                 byteCount: Int,
                 chunkCount: Int,
                 payloadBudget: Int,
-                error: NiuBLEProjectionError?) {
+                error: NiuBLEProjectionError?,
+                compatibility: Bool = false,
+                businessConfirmed: Bool = false,
+                failureStage: String? = nil,
+                compatibilityReason: String? = nil) {
         self.completed = completed
         self.cancelled = cancelled
         self.byteCount = byteCount
         self.chunkCount = chunkCount
         self.payloadBudget = payloadBudget
         self.error = error
+        self.compatibility = compatibility
+        self.businessConfirmed = businessConfirmed
+        self.failureStage = failureStage
+        self.compatibilityReason = compatibilityReason
     }
 }
 
@@ -4079,6 +4383,13 @@ public final class NiuBLEAuthorizedIntegration {
     private var activeTransport: NiuBLEProjectionTransport?
     private var activeByteCount = 0
     private var begunAt: TimeInterval?
+    private var compatibilitySession: NiuBLEPlayCompatSession?
+    private var compatibilityTransportID: ObjectIdentifier?
+    private var compatibilityProviderID: ObjectIdentifier?
+    private var compatibilityPhotoRunning = false
+    private var compatibilityModel: NiuPhotoModel?
+    public private(set) var compatibilityTransferChunkCount = 0
+    public private(set) var compatibilityTransferPayloadBudget = 0
     public private(set) var lastControlStage: NiuBLEProjectionControlStage = .idle
     private static let maximumTraceEvents = 256
 
@@ -4094,9 +4405,36 @@ public final class NiuBLEAuthorizedIntegration {
         self.directionSink = directionSink
     }
 
-    public var isTransferActive: Bool { activeSender?.isActive ?? false }
+    public var isTransferActive: Bool {
+        compatibilityPhotoRunning || (activeSender?.isActive ?? false)
+    }
+
+    public var isCompatibilityTransferActive: Bool { compatibilityPhotoRunning }
+    public var compatibilityStage: String { compatibilitySession?.currentStage ?? "空闲" }
 
     public var activeSenderState: NiuBLEProjectionSenderState? { activeSender?.state }
+
+    public func receiveCompatibilityNotification(_ data: Data) -> Bool {
+        guard let session = compatibilitySession else { return false }
+        let handled = session.receiveNotification(data)
+        if !session.isTimelineActive && !session.hasActivePhoto && !compatibilityPhotoRunning {
+            compatibilitySession = nil
+            compatibilityTransportID = nil
+            compatibilityProviderID = nil
+            compatibilityModel = nil
+        }
+        return handled
+    }
+
+    public func endCompatibilitySession(reason: String = "投屏会话结束") {
+        guard compatibilitySession != nil || compatibilityPhotoRunning else { return }
+        compatibilitySession?.endTimeline(reason: reason)
+        compatibilitySession = nil
+        compatibilityTransportID = nil
+        compatibilityProviderID = nil
+        compatibilityModel = nil
+        compatibilityPhotoRunning = false
+    }
 
     public func setBusinessSessionBound(_ bound: Bool) {
         if bound {
@@ -4157,7 +4495,27 @@ public final class NiuBLEAuthorizedIntegration {
                           requireCompatibleHeader: Bool = false,
                           fileChecksumPolicy: NiuBLEFileChecksumPolicy? = nil,
                           now: TimeInterval) throws {
-        guard activeSender == nil else { throw NiuBLEIntegrationError.busy }
+        try sendImage(image,
+                      profile: profile,
+                      acknowledgementTimeout: acknowledgementTimeout,
+                      requireCompatibleHeader: requireCompatibleHeader,
+                      fileChecksumPolicy: fileChecksumPolicy,
+                      now: now,
+                      photoModel: nil,
+                      persistentCompatibilitySession: false,
+                      compatibilityIntervalProvider: nil)
+    }
+
+    func sendImage(_ image: NiuBLEPreparedNavigationImage,
+                   profile: NiuAdaptiveNavigationImageProfile,
+                   acknowledgementTimeout: TimeInterval,
+                   requireCompatibleHeader: Bool,
+                   fileChecksumPolicy: NiuBLEFileChecksumPolicy?,
+                   now: TimeInterval,
+                   photoModel: NiuPhotoModel?,
+                   persistentCompatibilitySession: Bool,
+                   compatibilityIntervalProvider: ((Int) -> Int)?) throws {
+        guard activeSender == nil, !compatibilityPhotoRunning else { throw NiuBLEIntegrationError.busy }
         trace.removeAll(keepingCapacity: true)
         begunAt = now
         lastControlStage = .idle
@@ -4183,6 +4541,24 @@ public final class NiuBLEAuthorizedIntegration {
             recordBlocked(at: now)
             throw NiuBLEIntegrationError.notReady(readiness)
         }
+        if !NiuBLEPlayCompatSchedule.supports(model: photoModel,
+                                              protocolVersion: transport.protocolVersion),
+           compatibilitySession != nil {
+            endCompatibilitySession(reason: "车型或协议切换")
+        }
+        if try beginCompatibilityImageIfEligible(
+            image: image,
+            profile: profile,
+            usable: usable,
+            transport: transport,
+            fileChecksumPolicy: fileChecksumPolicy,
+            photoModel: photoModel,
+            persistent: persistentCompatibilitySession,
+            intervalProvider: compatibilityIntervalProvider,
+            now: now
+        ) {
+            return
+        }
         let configuration = profile.configuration(usable: usable, acknowledgementTimeout: acknowledgementTimeout,
                                                   fileChecksumPolicy: fileChecksumPolicy)
         let sender: NiuBLEProjectionSender
@@ -4203,6 +4579,225 @@ public final class NiuBLEAuthorizedIntegration {
         lastResult = nil
         appendTrace(.startQueued, at: now)
         refreshControlStage(at: now)
+    }
+
+    /// Builds and submits one Play-only BLE20 compatibility photo. Returns false so
+    /// all other models/protocols keep the existing sender path unchanged.
+    private func beginCompatibilityImageIfEligible(
+        image: NiuBLEPreparedNavigationImage,
+        profile: NiuAdaptiveNavigationImageProfile,
+        usable: Int,
+        transport: NiuBLEProjectionTransport,
+        fileChecksumPolicy: NiuBLEFileChecksumPolicy?,
+        photoModel: NiuPhotoModel?,
+        persistent: Bool,
+        intervalProvider: ((Int) -> Int)?,
+        now: TimeInterval
+    ) throws -> Bool {
+        guard NiuBLEPlayCompatSchedule.supports(model: photoModel,
+                                                protocolVersion: transport.protocolVersion),
+              let navTransport = transport as? NiuBLEProjectionNavigationTransport,
+              navTransport.usesWindChannel,
+              let provider = navTransport.compatibilityProvider,
+              provider.isReady,
+              let policy = fileChecksumPolicy,
+              let checksum = policy.value(for: image.jpegData, protocolVersion: 20),
+              usable > 0, usable <= NiuBLEProjectionFraming.legacyJPEGPayloadCap,
+              image.byteCount > 0 else {
+            return false
+        }
+        let chunkCount = NiuBLEProjectionFraming.chunkCount(byteLength: image.byteCount,
+                                                            payloadBudget: usable)
+        guard chunkCount > 0, chunkCount <= Int(UInt16.max) else {
+            recordBlocked(at: now)
+            throw NiuBLEIntegrationError.projection(.tooManyChunks(chunkCount))
+        }
+        let startFrame: Data
+        let infoFrame: Data
+        var chunkFrames: [Data] = []
+        chunkFrames.reserveCapacity(chunkCount)
+        do {
+            guard let start = try provider.compatibilityStartFrame(chunkCount: chunkCount,
+                                                                   checksumValue: checksum),
+                  let info = try provider.compatibilityInfoFrame(width: image.width,
+                                                                 height: image.height,
+                                                                 byteLength: image.byteCount),
+                  start.count == 20, info.count == 20 else {
+                recordBlocked(at: now)
+                throw NiuBLEIntegrationError.projection(.invalidMetadata)
+            }
+            startFrame = start
+            infoFrame = info
+        } catch let error as NiuBLEProjectionError {
+            recordBlocked(at: now)
+            throw NiuBLEIntegrationError.projection(error)
+        } catch {
+            recordBlocked(at: now)
+            throw NiuBLEIntegrationError.projection(.invalidMetadata)
+        }
+        let bytes = [UInt8](image.jpegData)
+        for index in 0..<chunkCount {
+            let lower = index * usable
+            let upper = min(lower + usable, bytes.count)
+            guard lower < upper else {
+                recordBlocked(at: now)
+                throw NiuBLEIntegrationError.projection(.invalidMetadata)
+            }
+            let payload = Data(bytes[lower..<upper])
+            guard let frame = provider.compatibilityChunkFrame(index: index, payload: payload),
+                  frame.count <= NiuBLEImageFrame.maximumFrameBytes,
+                  frame.first == 0x04 else {
+                recordBlocked(at: now)
+                throw NiuBLEIntegrationError.projection(.invalidMetadata)
+            }
+            chunkFrames.append(frame)
+        }
+        let userInterval = intervalProvider?(chunkCount)
+            ?? NiuPhotoField.delayMilliseconds(chunks: chunkCount,
+                                               minimum: NiuPhotoField.interval.read(for: .play),
+                                               adaptive: false)
+        let transportID = ObjectIdentifier(navTransport)
+        let providerID = ObjectIdentifier(provider)
+        let session: NiuBLEPlayCompatSession
+        if let existing = compatibilitySession,
+           existing.isTimelineActive,
+           compatibilityTransportID == transportID,
+           compatibilityProviderID == providerID {
+            session = existing
+        } else {
+            compatibilitySession?.endTimeline(reason: "兼容会话替换")
+            let codec = NiuBLEPlayCompatCodec(
+                isReady: { [weak provider, weak navTransport] in
+                    guard let provider, let navTransport else { return false }
+                    return provider.isReady && navTransport.isConnected &&
+                        navTransport.protocolVersion == 20 && navTransport.usesWindChannel
+                },
+                protectedFrame: { [weak provider] header, plaintext in
+                    guard let provider else { return nil }
+                    return try provider.compatibilityProtectedFrame(header: header,
+                                                                    plaintext: plaintext)
+                },
+                startFrame: { [weak provider] chunks, checksumValue in
+                    guard let provider else { return nil }
+                    return try provider.compatibilityStartFrame(chunkCount: chunks,
+                                                                checksumValue: checksumValue)
+                },
+                infoFrame: { [weak provider] width, height, length in
+                    guard let provider else { return nil }
+                    return try provider.compatibilityInfoFrame(width: width,
+                                                               height: height,
+                                                               byteLength: length)
+                },
+                chunkFrame: { [weak provider] index, payload in
+                    provider?.compatibilityChunkFrame(index: index, payload: payload)
+                },
+                rejectionReason: { [weak provider] data in
+                    provider?.compatibilityRejectionReason(data)
+                },
+                chunkAcknowledgement: { [weak provider] data, groupSize, chunks in
+                    provider?.compatibilityChunkAcknowledgement(data,
+                                                               groupSize: groupSize,
+                                                               chunkCount: chunks)
+                }
+            )
+            let created = NiuBLEPlayCompatSession(
+                codec: codec,
+                sendFrame: { [weak navTransport] frame, completion in
+                    guard let navTransport else {
+                        completion(.failure(NiuBLEProjectionNavigationTransportError.closed))
+                        return
+                    }
+                    do {
+                        try navTransport.sendCompatibilityFrame(frame, completion: completion)
+                    } catch {
+                        completion(.failure(error))
+                    }
+                },
+                cancelWrites: { [weak navTransport] in
+                    navTransport?.cancelCompatibilityFrames()
+                }
+            )
+            compatibilitySession = created
+            compatibilityTransportID = transportID
+            compatibilityProviderID = providerID
+            session = created
+        }
+        let plan = NiuBLEPlayCompatPlan(
+            byteCount: image.byteCount,
+            chunkCount: chunkCount,
+            payloadBudget: usable,
+            ackGroupSize: profile.chunkGroupSize,
+            startFrame: startFrame,
+            infoFrame: infoFrame,
+            chunkFrames: chunkFrames,
+            userIntervalMilliseconds: userInterval,
+            persistent: persistent
+        )
+        compatibilityModel = photoModel
+        compatibilityPhotoRunning = true
+        compatibilityTransferChunkCount = chunkCount
+        compatibilityTransferPayloadBudget = usable
+        activeTransport = transport
+        activeByteCount = image.byteCount
+        lastResult = nil
+        appendTrace(.startQueued, at: now)
+        do {
+            try session.submit(plan: plan) { [weak self] outcome in
+                self?.finishCompatibilityPhoto(outcome)
+            }
+        } catch let error as NiuBLEProjectionError {
+            compatibilityPhotoRunning = false
+            recordBlocked(at: now)
+            if compatibilitySession === session { compatibilitySession = nil }
+            compatibilityTransportID = nil
+            compatibilityProviderID = nil
+            compatibilityModel = nil
+            throw NiuBLEIntegrationError.projection(error)
+        } catch {
+            compatibilityPhotoRunning = false
+            recordBlocked(at: now)
+            throw NiuBLEIntegrationError.projection(.invalidMetadata)
+        }
+        return true
+    }
+
+    private func finishCompatibilityPhoto(_ outcome: NiuBLEPlayCompatOutcome) {
+        compatibilityPhotoRunning = false
+        let now = ProcessInfo.processInfo.systemUptime
+        let error: NiuBLEProjectionError?
+        if outcome.completed || outcome.cancelled {
+            error = nil
+        } else if outcome.reason?.contains("超时") == true {
+            error = .acknowledgementTimeout(attempts: 1)
+        } else {
+            error = .transportFailure
+        }
+        lastResult = NiuBLETransferResult(
+            completed: outcome.completed,
+            cancelled: outcome.cancelled,
+            byteCount: outcome.byteCount,
+            chunkCount: outcome.chunkCount,
+            payloadBudget: outcome.payloadBudget,
+            error: error,
+            compatibility: true,
+            businessConfirmed: outcome.businessConfirmed,
+            failureStage: outcome.stage,
+            compatibilityReason: outcome.reason
+        )
+        if outcome.completed {
+            appendTrace(.completed, at: now)
+        } else if outcome.cancelled {
+            appendTrace(.cancelled, at: now)
+        } else {
+            appendTrace(.failed, at: now)
+        }
+        if compatibilitySession?.isTimelineActive != true {
+            compatibilitySession = nil
+            compatibilityTransportID = nil
+            compatibilityProviderID = nil
+            compatibilityModel = nil
+        }
+        begunAt = nil
     }
 
     public func receive(_ acknowledgement: NiuBLEProjectionAcknowledgement,
@@ -4275,6 +4870,10 @@ public final class NiuBLEAuthorizedIntegration {
     }
 
     public func tick(now: TimeInterval) -> NiuBLEProjectionSenderState? {
+        if compatibilityPhotoRunning {
+            compatibilitySession?.pump()
+            return nil
+        }
         guard let sender = activeSender else { return nil }
         refreshControlStage(at: now)
         let before: (expected: UInt16, attempt: Int)?
@@ -4301,6 +4900,15 @@ public final class NiuBLEAuthorizedIntegration {
     }
 
     public func stop() {
+        if compatibilitySession != nil || compatibilityPhotoRunning {
+            compatibilitySession?.stop(reason: "已取消")
+            compatibilitySession = nil
+            compatibilityTransportID = nil
+            compatibilityProviderID = nil
+            compatibilityModel = nil
+            compatibilityPhotoRunning = false
+            if activeSender == nil { return }
+        }
         guard let sender = activeSender else { return }
         let now = ProcessInfo.processInfo.systemUptime
         let descriptor = sender.lastTransferDescriptor
@@ -7072,6 +7680,120 @@ final class NiuBLEAuthorizedNavigationModuleProvider:
         guard !moduleCleanedUp else { return }
         moduleCleanedUp = true
         (module as? NiuBLEAuthorizedNavigationModuleCleanup)?.endAuthorizedNavigationModule()
+    }
+
+    /// Builds one Play-only BLE20 compatibility frame through the same authorized
+    /// session protection and additive frame checksum used by legacy controls.
+    func compatibilityProtectedFrame(header: [UInt8], plaintext: Data) throws -> Data? {
+        guard isReady, module.protocolVersion == 20 else { return nil }
+        return try NiuBLEPlayCompatSchedule.protectedFrame(header: header, plaintext: plaintext) { block in
+            try module.protectNavigationControlPayload(block)
+        }
+    }
+
+    func compatibilityStartFrame(chunkCount: Int, checksumValue: UInt32) throws -> Data? {
+        guard isReady, module.protocolVersion == 20,
+              let checksum = UInt16(exactly: checksumValue & 0xFFFF) else { return nil }
+        return NiuBLEImageFrame.legacyStart(version: 20,
+                                            target: module.targetID,
+                                            chunkCount: chunkCount,
+                                            checksum: checksum) { block in
+            try module.protectNavigationControlPayload(block)
+        }
+    }
+
+    func compatibilityInfoFrame(width: Int, height: Int, byteLength: Int) throws -> Data? {
+        guard isReady, module.protocolVersion == 20 else { return nil }
+        return NiuBLEImageFrame.legacyInfo(version: 20,
+                                           target: module.targetID,
+                                           width: width,
+                                           height: height,
+                                           jpegLength: byteLength) { block in
+            try module.protectNavigationControlPayload(block)
+        }
+    }
+
+    func compatibilityChunkFrame(index: Int, payload: Data) -> Data? {
+        guard isReady, module.protocolVersion == 20 else { return nil }
+        return NiuBLEImageFrame.chunk(version: 20,
+                                      target: module.targetID,
+                                      index: index,
+                                      retransmit: false,
+                                      payload: payload)
+    }
+
+    /// Recognizes only explicit refusal frames from the current authorized module.
+    /// Missing ACKs and unrelated notifications are ignored.
+    func compatibilityRejectionReason(_ data: Data) -> String? {
+        let bytes = [UInt8](data)
+        guard isReady, bytes.count == 20, bytes[0] == 1, bytes[2] == 0,
+              NiuBLEPlayCompatSchedule.checksum(bytes, count: 19) == bytes[19] else {
+            return nil
+        }
+        let command = bytes[1]
+        if command == 0xC1 || command == 0xE1 || command == 0xC2 || command == 0xE2 {
+            return "初始化 · 仪表明确拒绝或异常（0x" + String(format: "%02X", Int(command)) + "）"
+        }
+        guard command == 0xCD || command == 0x8D else { return nil }
+        for child in 1...2 {
+            let frame = Data(bytes)
+            guard let body = NiuBLEImageFrame.legacyControlBody(
+                version: module.protocolVersion,
+                target: module.targetID,
+                expectedChild: child,
+                frame: frame,
+                command: command,
+                unprotect: { try module.unprotectNavigationControlReplyPayload($0) }
+            ) else { continue }
+            let stage = child == 1 ? "开始传输" : "图片信息"
+            if command == 0xCD { return stage + " · 仪表异常回执 CD" }
+            if let status = module.controlStatus(child: child, decoded: body), status != 0 {
+                return stage + " · 仪表返回异常（状态 \(status)）"
+            }
+            return nil
+        }
+        return nil
+    }
+
+    /// Returns a typed chunk ACK only for an outer-checksummed legacy command-04
+    /// frame matching the active window. Only `.confirmed` (status success) may
+    /// confirm; `.missing` is incomplete and explicit errors are reported as rejected.
+    func compatibilityChunkAcknowledgement(_ data: Data,
+                                             groupSize: Int,
+                                             chunkCount: Int) -> NiuBLEPlayCompatChunkAck? {
+        let bytes = [UInt8](data)
+        guard isReady, bytes.count == 20, bytes[0] == 0x04,
+              groupSize > 0, chunkCount > 0,
+              NiuBLEPlayCompatSchedule.checksum(bytes, count: 19) == bytes[19] else { return nil }
+        let echoed = (UInt32(bytes[1]) << 24) | (UInt32(bytes[2]) << 16) |
+            (UInt32(bytes[3]) << 8) | UInt32(bytes[4])
+        guard echoed < UInt32(chunkCount) else { return nil }
+        let groupStart = Int(echoed) / groupSize * groupSize
+        do {
+            let acknowledged = try NiuBLEProjectionInnerAckCodec.decode(
+                Data(bytes[1..<19]),
+                expectedEchoedIndex: echoed,
+                group: UInt16(groupStart)...UInt16(echoed)
+            )
+            switch acknowledged.status {
+            case .success:
+                return .confirmed(through: Int(echoed))
+            case .missing:
+                return .missing(through: Int(echoed))
+            default:
+                return .rejected(through: Int(echoed),
+                                 reason: "仪表返回显式业务错误状态 \(acknowledged.status.rawValue)")
+            }
+        } catch let error as NiuBLEProjectionInnerAckError {
+            switch error {
+            case .checksumFailure, .unstable, .wrongSequence:
+                return .rejected(through: Int(echoed), reason: error.description)
+            default:
+                return nil
+            }
+        } catch {
+            return nil
+        }
     }
 
     private static func bindingMatches(context: NiuLiveVehicleConnectionContext,
@@ -10815,6 +11537,8 @@ final class NiuWindPhotoChannel: NiuBLEAuthorizedNavigationModule,
 enum NiuPhotoModel: String, CaseIterable {
     case wind, fxWind, mtSport2026, fxtSport, nxtSport, play
     var needsVerification: Bool { self == .nxtSport || self == .play }
+    /// User-facing pending badge: Play has its own BLE20 compatibility path and must not display it.
+    var showsVerificationBadge: Bool { needsVerification && self != .play }
     static var current: Self {
         get { Self(rawValue: UserDefaults.standard.string(forKey: "niu.photo.model") ?? "") ?? .wind }
         set { UserDefaults.standard.set(newValue.rawValue, forKey: "niu.photo.model") }
@@ -11368,5 +12092,835 @@ struct NiuBLEAutoReconnect: Equatable, Sendable {
         lastFailure = reason
         nextAttemptAtMilliseconds = 0
         phase = .cancelled
+    }
+}
+
+// MARK: - NXT Play BLE20 compatibility scheduling
+
+/// Pure schedule/frame builder for the explicitly selected NXT Play 2024 BLE20
+/// Bluetooth-image compatibility path. It never opens a radio or derives keys;
+/// every protected frame still goes through the bound module's session block and
+/// additive frame checksum.
+enum NiuBLEPlayCompatSchedule {
+    static let protocolVersion = 20
+    static let firstImageDelayMilliseconds = 1_300
+    static let infoOffsetMilliseconds = 150
+    static let firstChunkOffsetMilliseconds = 240
+    static let chunkSpacingMilliseconds = 16
+    static let overlayFirstMilliseconds = 900
+    static let overlayIntervalMilliseconds = 5_000
+    static let backlogThreshold = 8
+    static let backlogExtraMilliseconds = 250
+
+    struct FrameSpec {
+        let header: [UInt8]
+        let plaintext: Data
+        let label: String
+    }
+
+    static func supports(model: NiuPhotoModel?, protocolVersion: Int) -> Bool {
+        guard let model else { return false }
+        return model == .play && protocolVersion == Self.protocolVersion
+    }
+
+    static func targetStartIntervalMilliseconds(chunks: Int) -> Int {
+        if chunks <= 6 { return 450 }
+        if chunks <= 8 { return 550 }
+        return 650
+    }
+
+    static func startIntervalMilliseconds(chunks: Int,
+                                          userIntervalMilliseconds: Int,
+                                          backlog: Int = 0) -> Int {
+        let base = max(max(0, userIntervalMilliseconds), targetStartIntervalMilliseconds(chunks: chunks))
+        return base + (backlog > backlogThreshold ? backlogExtraMilliseconds : 0)
+    }
+
+    static func bigEndian32(_ value: UInt32) -> Data {
+        Data([
+            UInt8((value >> 24) & 0xFF),
+            UInt8((value >> 16) & 0xFF),
+            UInt8((value >> 8) & 0xFF),
+            UInt8(value & 0xFF)
+        ])
+    }
+
+    static func checksum(_ bytes: [UInt8], count: Int) -> UInt8 {
+        var sum: UInt8 = 0
+        for index in 0..<min(count, bytes.count) {
+            sum = sum &+ bytes[index]
+        }
+        return sum
+    }
+
+    private static func hex(_ value: String) -> [UInt8] {
+        NiuKqiCrypto.hexToBytes(value)
+    }
+
+    private static func plain(_ parts: [[UInt8]]) -> Data {
+        var out = Data(repeating: 0, count: 16)
+        var offset = 0
+        for part in parts where offset < out.count {
+            let take = min(part.count, out.count - offset)
+            out.replaceSubrange(offset..<(offset + take), with: part.prefix(take))
+            offset += take
+        }
+        return out
+    }
+
+    private static func plainHex(_ parts: [String]) -> Data {
+        plain(parts.map(hex))
+    }
+
+    static func protectedFrame(header: [UInt8],
+                               plaintext: Data,
+                               protect: (Data) throws -> Data?) throws -> Data? {
+        guard header.count == 3, plaintext.count == 16 else { return nil }
+        guard let protected = try protect(Data(plaintext)), protected.count == 16 else { return nil }
+        var bytes = header
+        bytes.append(contentsOf: [UInt8](protected))
+        bytes.append(checksum(bytes, count: 19))
+        return Data(bytes)
+    }
+
+    static func initializationSpecs(nowUnix: UInt32) -> [(offsetMilliseconds: Int, spec: FrameSpec)]? {
+        guard nowUnix <= UInt32.max - 60 else { return nil }
+        let now = bigEndian32(nowUnix)
+        let later = bigEndian32(nowUnix + 60)
+        let repeat664 = plainHex(["40004d40010941000810000010000610"])
+        let repeat711 = plainHex(["000710000c"] + [String(repeating: "00", count: 11)])
+        let repeat825 = plainHex(["440005"] + [String(repeating: "00", count: 13)])
+        func spec(_ header: String, _ plaintext: Data, _ label: String) -> FrameSpec {
+            FrameSpec(header: hex(header), plaintext: plaintext, label: label)
+        }
+        return [
+            (offsetMilliseconds: 337, spec: spec("012200", plainHex(["4400040000000c"] + [String(repeating: "00", count: 9)]), "进入图片导航")),
+            (offsetMilliseconds: 394, spec: FrameSpec(header: hex("010500"),
+                            plaintext: plain([hex("0000000f"), Array(now), Array(later), hex("0000000f")]),
+                            label: "状态查询")),
+            (offsetMilliseconds: 459, spec: FrameSpec(header: hex("012200"),
+                            plaintext: plain([hex("40004f"), Array(now), [UInt8](repeating: 0, count: 9)]),
+                            label: "时间戳同步")),
+            (offsetMilliseconds: 509, spec: spec("012100", plainHex(["44000541001d"] + [String(repeating: "00", count: 10)]), "导航状态读取")),
+            (offsetMilliseconds: 664, spec: spec("012101", repeat664, "导航初始化 1")),
+            (offsetMilliseconds: 711, spec: spec("010100", repeat711, "导航初始化 2")),
+            (offsetMilliseconds: 825, spec: spec("012100", repeat825, "导航初始化 3")),
+            (offsetMilliseconds: 962, spec: spec("012101", repeat664, "导航初始化 4")),
+            (offsetMilliseconds: 1039, spec: spec("010100", repeat711, "导航初始化 5")),
+            (offsetMilliseconds: 1210, spec: spec("012100", repeat825, "导航初始化 6"))
+        ]
+    }
+
+    static let overlayHeaders: [[UInt8]] = [
+        NiuKqiCrypto.hexToBytes("012203"),
+        NiuKqiCrypto.hexToBytes("010202"),
+        NiuKqiCrypto.hexToBytes("010201"),
+        NiuKqiCrypto.hexToBytes("010200")
+    ]
+
+    static func overlayPlaintext(hour: Int, minute: Int) -> Data? {
+        guard (0...23).contains(hour), (0...59).contains(minute) else { return nil }
+        var bytes = [UInt8](repeating: 0, count: 64)
+        var offset = 0
+        func put(_ value: String) {
+            let part = hex(value)
+            guard offset + part.count <= bytes.count else { return }
+            for byte in part {
+                bytes[offset] = byte
+                offset += 1
+            }
+        }
+        put("1000260001")
+        put("1000290000")
+        put("10002500")
+        put("1000270000")
+        put("100028")
+        guard offset + 2 <= bytes.count else { return nil }
+        bytes[offset] = UInt8(hour); offset += 1
+        bytes[offset] = UInt8(minute); offset += 1
+        put("10002a")
+        return Data(bytes)
+    }
+
+    static func overlaySpecs(hour: Int, minute: Int) -> [FrameSpec]? {
+        guard let payload = overlayPlaintext(hour: hour, minute: minute) else { return nil }
+        let bytes = [UInt8](payload)
+        return (0..<4).map { index in
+            FrameSpec(header: overlayHeaders[index],
+                      plaintext: Data(bytes[(index * 16)..<(index * 16 + 16)]),
+                      label: "导航覆盖层清理 \(index + 1)/4")
+        }
+    }
+}
+
+enum NiuBLEPlayCompatChunkAck {
+    case confirmed(through: Int)
+    case missing(through: Int)
+    case rejected(through: Int, reason: String)
+}
+
+struct NiuBLEPlayCompatCodec {
+    let isReady: () -> Bool
+    let protectedFrame: ([UInt8], Data) throws -> Data?
+    let startFrame: (Int, UInt32) throws -> Data?
+    let infoFrame: (Int, Int, Int) throws -> Data?
+    let chunkFrame: (Int, Data) -> Data?
+    let rejectionReason: (Data) -> String?
+    let chunkAcknowledgement: (Data, Int, Int) -> NiuBLEPlayCompatChunkAck?
+}
+
+struct NiuBLEPlayCompatPlan {
+    let byteCount: Int
+    let chunkCount: Int
+    let payloadBudget: Int
+    let ackGroupSize: Int
+    let startFrame: Data
+    let infoFrame: Data
+    let chunkFrames: [Data]
+    let userIntervalMilliseconds: Int
+    let persistent: Bool
+}
+
+struct NiuBLEPlayCompatOutcome {
+    let completed: Bool
+    let cancelled: Bool
+    let byteCount: Int
+    let chunkCount: Int
+    let payloadBudget: Int
+    let businessConfirmed: Bool
+    let ackGroups: Int
+    let writtenChunks: Int
+    let stage: String?
+    let reason: String?
+}
+
+/// Main-confined, ordered session strategy for the explicit NXT Play 2024 BLE20
+/// compatibility path. It schedules init/overlay/photo batches as whole units,
+/// prefers unacknowledged transport writes via the injected sender, tolerates
+/// missing business ACKs, fails closed on an explicit rejection or link failure,
+/// and clears every timer/pending frame on stop, disconnect or model switch.
+final class NiuBLEPlayCompatSession {
+    typealias Scheduler = (TimeInterval, @escaping () -> Void) -> (() -> Void)
+
+    private struct PhotoJob {
+        let plan: NiuBLEPlayCompatPlan
+        let submittedAt: TimeInterval
+        let completion: (NiuBLEPlayCompatOutcome) -> Void
+    }
+
+    private struct OverlayBatch {
+        let dueAt: TimeInterval
+        let specs: [NiuBLEPlayCompatSchedule.FrameSpec]
+    }
+
+    private enum FlightKind: Equatable {
+        case initFrame
+        case overlayFrame
+        case photoStart
+        case photoInfo
+        case photoChunk
+    }
+
+    private struct Flight {
+        let token: Int
+        let kind: FlightKind
+        let stage: String
+        let initIndex: Int
+        let chunkIndex: Int
+        let startedAt: TimeInterval
+    }
+
+    private let codec: NiuBLEPlayCompatCodec
+    private let sendFrame: (Data, @escaping (Result<Void, Error>) -> Void) -> Void
+    private let cancelWrites: () -> Void
+    private let clock: () -> TimeInterval
+    private let unixNow: () -> UInt32
+    private let localHourMinute: () -> (Int, Int)
+    private let schedule: Scheduler
+    private let writeTimeout: TimeInterval
+    private let log: (String) -> Void
+
+    private var startedAt: TimeInterval = 0
+    private var timelineActive = false
+    private var failed = false
+    private var initSpecs: [(offsetMilliseconds: Int, spec: NiuBLEPlayCompatSchedule.FrameSpec)] = []
+    private var nextInitIndex = 0
+    private var nextOverlayAt: TimeInterval = -1
+    private var overlayQueue: [OverlayBatch] = []
+    private var overlayActive: OverlayBatch?
+    private var overlayFrameIndex = 0
+
+    private var job: PhotoJob?
+    private var photoStartedAt: TimeInterval?
+    private var photoNextIndex = 0
+    private var lastChunkCompletionAt: TimeInterval?
+    private var lastPhotoStartedAt: TimeInterval?
+    private var lastPhotoChunkCount = 0
+    private var lastPhotoUserIntervalMilliseconds = 0
+    private var writtenChunks = 0
+    private var ackGroups = 0
+    private var lastConfirmedThrough = -1
+
+    private var inFlight: Flight?
+    private var nextFlightToken = 0
+    private var timerGeneration = 0
+    private var timerCancel: (() -> Void)?
+    private var pumping = false
+    private var needsPump = false
+
+    init(codec: NiuBLEPlayCompatCodec,
+         sendFrame: @escaping (Data, @escaping (Result<Void, Error>) -> Void) -> Void,
+         cancelWrites: @escaping () -> Void = {},
+         clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+         unixNow: @escaping () -> UInt32 = { UInt32(Date().timeIntervalSince1970) },
+         localHourMinute: @escaping () -> (Int, Int) = {
+             let calendar = Calendar.current
+             let parts = calendar.dateComponents([.hour, .minute], from: Date())
+             return (parts.hour ?? 0, parts.minute ?? 0)
+         },
+         schedule: @escaping Scheduler = { delay, action in
+             let item = DispatchWorkItem(block: action)
+             DispatchQueue.main.asyncAfter(deadline: .now() + max(0, delay), execute: item)
+             return { item.cancel() }
+         },
+         writeTimeout: TimeInterval = 4,
+         log: @escaping (String) -> Void = { _ in }) {
+        self.codec = codec
+        self.sendFrame = sendFrame
+        self.cancelWrites = cancelWrites
+        self.clock = clock
+        self.unixNow = unixNow
+        self.localHourMinute = localHourMinute
+        self.schedule = schedule
+        self.writeTimeout = max(0.1, writeTimeout)
+        self.log = log
+    }
+
+    var isTimelineActive: Bool { timelineActive }
+    var hasActivePhoto: Bool { job != nil }
+    var currentStage: String {
+        if let inFlight { return inFlight.stage }
+        if job != nil {
+            if photoStartedAt == nil { return "兼容调度 · 等待初始化与首图时序" }
+            return "兼容调度 · 分片发送"
+        }
+        if timelineActive { return "兼容调度 · 维护任务" }
+        return "空闲"
+    }
+    var hasPendingWork: Bool {
+        timelineActive || job != nil || inFlight != nil || !overlayQueue.isEmpty ||
+            overlayActive != nil || timerCancel != nil
+    }
+    var lastBusinessConfirmedThrough: Int { lastConfirmedThrough }
+    var lastAckGroupCount: Int { ackGroups }
+
+    func submit(plan: NiuBLEPlayCompatPlan,
+                completion: @escaping (NiuBLEPlayCompatOutcome) -> Void) throws {
+        guard job == nil else { throw NiuBLEProjectionError.busy }
+        if let flight = inFlight, flight.kind != .overlayFrame {
+            throw NiuBLEProjectionError.busy
+        }
+        guard codec.isReady() else { throw NiuBLEProjectionError.notConnected }
+        guard plan.chunkCount > 0, plan.chunkFrames.count == plan.chunkCount,
+              plan.startFrame.count == 20, plan.infoFrame.count == 20 else {
+            throw NiuBLEProjectionError.invalidMetadata
+        }
+        let now = clock()
+        if !timelineActive {
+            guard let specs = NiuBLEPlayCompatSchedule.initializationSpecs(nowUnix: unixNow()) else {
+                throw NiuBLEProjectionError.invalidTime
+            }
+            startedAt = now
+            timelineActive = true
+            failed = false
+            initSpecs = specs
+            nextInitIndex = 0
+            nextOverlayAt = now + TimeInterval(NiuBLEPlayCompatSchedule.overlayFirstMilliseconds) / 1000
+            overlayQueue.removeAll()
+            overlayActive = nil
+            overlayFrameIndex = 0
+            lastPhotoStartedAt = nil
+            lastPhotoChunkCount = 0
+            lastPhotoUserIntervalMilliseconds = 0
+        }
+        job = PhotoJob(plan: plan, submittedAt: now, completion: completion)
+        photoStartedAt = nil
+        photoNextIndex = 0
+        lastChunkCompletionAt = nil
+        writtenChunks = 0
+        ackGroups = 0
+        lastConfirmedThrough = -1
+        scheduleWake()
+        pump()
+    }
+
+    /// Main-confined timer/test pump. Production timers invoke this; deterministic
+    /// tests can call it directly after advancing their injected clock.
+    func pump() {
+        if pumping {
+            needsPump = true
+            return
+        }
+        pumping = true
+        repeat {
+            needsPump = false
+            pumpOnce()
+        } while needsPump
+        pumping = false
+    }
+
+    func receiveNotification(_ data: Data) -> Bool {
+        guard timelineActive || job != nil else { return false }
+        guard !failed else { return false }
+        if let reason = codec.rejectionReason(data) {
+            let stage = reason.components(separatedBy: " · ").first ?? "兼容调度"
+            fail(stage: stage, reason: reason)
+            return true
+        }
+        guard let job else { return false }
+        guard let acknowledgement = codec.chunkAcknowledgement(
+            data, job.plan.ackGroupSize, job.plan.chunkCount
+        ) else { return false }
+        func acceptedSource(_ through: Int) -> Bool {
+            guard through >= 0, through < job.plan.chunkCount else { return false }
+            let inFlightChunk: Int? = inFlight?.kind == .photoChunk ? inFlight?.chunkIndex : nil
+            return writtenChunks > through || inFlightChunk == through
+        }
+        switch acknowledgement {
+        case .confirmed(through: let through):
+            guard acceptedSource(through) else { return false }
+            if through > lastConfirmedThrough {
+                lastConfirmedThrough = through
+                ackGroups += 1
+            }
+            return true
+        case .missing(through: let through):
+            // Incomplete selective ACK must never count as full confirmation.
+            return acceptedSource(through)
+        case .rejected(through: let through, reason: let reason):
+            guard acceptedSource(through) else { return false }
+            fail(stage: "业务回执", reason: reason)
+            return true
+        }
+    }
+
+    /// Explicit stop/cancel: completes an active photo as cancelled, clears all
+    /// timers/queued batches and drops late write completions by clearing state.
+    func stop(reason: String = "已取消") {
+        let activeJob = job
+        let hadWork = timelineActive || activeJob != nil || inFlight != nil ||
+            overlayActive != nil || !overlayQueue.isEmpty || timerCancel != nil
+        guard hadWork else { return }
+        failed = false
+        timelineActive = false
+        job = nil
+        inFlight = nil
+        photoStartedAt = nil
+        photoNextIndex = 0
+        lastChunkCompletionAt = nil
+        lastPhotoStartedAt = nil
+        lastPhotoChunkCount = 0
+        lastPhotoUserIntervalMilliseconds = 0
+        overlayQueue.removeAll()
+        overlayActive = nil
+        overlayFrameIndex = 0
+        initSpecs = []
+        nextInitIndex = 0
+        nextOverlayAt = -1
+        cancelTimer()
+        cancelWrites()
+        if let activeJob {
+            activeJob.completion(NiuBLEPlayCompatOutcome(
+                completed: false,
+                cancelled: true,
+                byteCount: activeJob.plan.byteCount,
+                chunkCount: activeJob.plan.chunkCount,
+                payloadBudget: activeJob.plan.payloadBudget,
+                businessConfirmed: false,
+                ackGroups: ackGroups,
+                writtenChunks: writtenChunks,
+                stage: "已取消",
+                reason: reason
+            ))
+        }
+        resetPhotoAccounting()
+    }
+
+    /// Clears an idle persistent timeline when the projection page/session ends.
+    func endTimeline(reason: String = "投屏会话结束") {
+        if job != nil {
+            stop(reason: reason)
+            return
+        }
+        if timelineActive || inFlight != nil || overlayActive != nil || !overlayQueue.isEmpty {
+            timelineActive = false
+            inFlight = nil
+            overlayQueue.removeAll()
+            overlayActive = nil
+            overlayFrameIndex = 0
+            initSpecs = []
+            nextInitIndex = 0
+            nextOverlayAt = -1
+            cancelTimer()
+            cancelWrites()
+        }
+        lastPhotoStartedAt = nil
+        lastPhotoChunkCount = 0
+        lastPhotoUserIntervalMilliseconds = 0
+        resetPhotoAccounting()
+    }
+
+    private func resetPhotoAccounting() {
+        writtenChunks = 0
+        ackGroups = 0
+        lastConfirmedThrough = -1
+    }
+
+    private func cancelTimer() {
+        timerGeneration &+= 1
+        timerCancel?()
+        timerCancel = nil
+    }
+
+    private func pumpOnce() {
+        guard timelineActive, !failed else { return }
+        guard codec.isReady() else {
+            if job != nil {
+                fail(stage: "会话失效", reason: "车辆授权会话或蓝牙连接已变化")
+            } else {
+                endTimeline(reason: "车辆授权会话或蓝牙连接已变化")
+            }
+            return
+        }
+        let now = clock()
+        prepareOverlays(now: now)
+        if let flight = inFlight {
+            if now >= flight.startedAt + writeTimeout {
+                fail(stage: flight.stage, reason: "系统写入超时 · \(flight.stage)")
+            }
+            return
+        }
+        if let activeJob = job, photoStartedAt != nil {
+            dispatchPhotoNext(activeJob, now: now)
+            return
+        }
+        let nextInitDue: TimeInterval? = nextInitIndex < initSpecs.count
+            ? startedAt + TimeInterval(initSpecs[nextInitIndex].offsetMilliseconds) / 1000
+            : nil
+        let overlayHeadDue = overlayQueue.first?.dueAt
+        if overlayActive == nil,
+           let headDue = overlayHeadDue, headDue <= now,
+           nextInitDue == nil || nextInitDue! > now || headDue <= nextInitDue! {
+            overlayActive = overlayQueue.removeFirst()
+            overlayFrameIndex = 0
+        }
+        if let active = overlayActive {
+            dispatchOverlayNext(active, now: now)
+            return
+        }
+        if let initDue = nextInitDue, now >= initDue {
+            dispatchInitFrame(index: nextInitIndex, now: now)
+            return
+        }
+        if let activeJob = job, photoStartedAt == nil, nextInitDue == nil {
+            if let allowed = photoAllowedAt(activeJob), now >= allowed {
+                dispatchPhotoStart(activeJob, now: now)
+                return
+            }
+        }
+        scheduleWake()
+    }
+
+    private func prepareOverlays(now: TimeInterval) {
+        guard timelineActive, nextOverlayAt >= 0, now >= nextOverlayAt else { return }
+        let due = nextOverlayAt
+        let (hour, minute) = localHourMinute()
+        if let specs = NiuBLEPlayCompatSchedule.overlaySpecs(hour: max(0, min(23, hour)),
+                                                             minute: max(0, min(59, minute))) {
+            overlayQueue.append(OverlayBatch(dueAt: due, specs: specs))
+            log("兼容调度 · 导航覆盖层清理排队 · 4 帧")
+        }
+        repeat {
+            nextOverlayAt += TimeInterval(NiuBLEPlayCompatSchedule.overlayIntervalMilliseconds) / 1000
+        } while nextOverlayAt <= now
+    }
+
+    private func nextInitDue() -> TimeInterval? {
+        guard nextInitIndex < initSpecs.count else { return nil }
+        return startedAt + TimeInterval(initSpecs[nextInitIndex].offsetMilliseconds) / 1000
+    }
+
+    private func photoAllowedAt(_ activeJob: PhotoJob) -> TimeInterval? {
+        guard timelineActive, startedAt >= 0, nextInitIndex >= initSpecs.count else { return nil }
+        let first = max(activeJob.submittedAt,
+                        startedAt + TimeInterval(NiuBLEPlayCompatSchedule.firstImageDelayMilliseconds) / 1000)
+        guard let last = lastPhotoStartedAt else { return first }
+        let previousChunks = max(1, lastPhotoChunkCount)
+        let userInterval = max(lastPhotoUserIntervalMilliseconds,
+                               activeJob.plan.userIntervalMilliseconds)
+        let interval = NiuBLEPlayCompatSchedule.startIntervalMilliseconds(
+            chunks: previousChunks,
+            userIntervalMilliseconds: userInterval,
+            backlog: 0
+        )
+        return max(activeJob.submittedAt, last + TimeInterval(interval) / 1000)
+    }
+
+    private func photoNextDue(_ activeJob: PhotoJob) -> TimeInterval? {
+        guard let started = photoStartedAt else { return photoAllowedAt(activeJob) }
+        switch photoNextIndex {
+        case 0: return photoAllowedAt(activeJob)
+        case 1: return started + TimeInterval(NiuBLEPlayCompatSchedule.infoOffsetMilliseconds) / 1000
+        case 2: return started + TimeInterval(NiuBLEPlayCompatSchedule.firstChunkOffsetMilliseconds) / 1000
+        default:
+            guard let last = lastChunkCompletionAt else { return started }
+            return last + TimeInterval(NiuBLEPlayCompatSchedule.chunkSpacingMilliseconds) / 1000
+        }
+    }
+
+    private func scheduleWake() {
+        cancelTimer()
+        guard timelineActive, !failed else { return }
+        let now = clock()
+        var next = Double.infinity
+        if let flight = inFlight {
+            next = flight.startedAt + writeTimeout
+        } else if let activeJob = job, photoStartedAt != nil {
+            if let due = photoNextDue(activeJob) { next = min(next, due) }
+        } else if overlayActive != nil || !overlayQueue.isEmpty {
+            // Idle with queued/incomplete cleanup: wake immediately, but still
+            // advance only through serial write callbacks (no busy polling).
+            next = now
+        } else {
+            if nextOverlayAt >= 0 {
+                next = min(next, nextOverlayAt)
+            }
+            if let due = nextInitDue() {
+                next = min(next, due)
+            }
+            if let activeJob = job, let allowed = photoAllowedAt(activeJob) {
+                next = min(next, allowed)
+            }
+        }
+        guard next.isFinite else { return }
+        let generation = timerGeneration
+        let delay = max(0, next - now)
+        timerCancel = schedule(delay) { [weak self] in
+            guard let self, self.timelineActive, !self.failed,
+                  self.timerGeneration == generation else { return }
+            self.timerCancel = nil
+            self.pump()
+        }
+    }
+
+    private func startFlight(kind: FlightKind,
+                             stage: String,
+                             frame: Data,
+                             initIndex: Int = -1,
+                             chunkIndex: Int = -1,
+                             now: TimeInterval) {
+        nextFlightToken &+= 1
+        let token = nextFlightToken
+        inFlight = Flight(token: token, kind: kind, stage: stage,
+                          initIndex: initIndex, chunkIndex: chunkIndex, startedAt: now)
+        scheduleWake()
+        sendFrame(frame) { [weak self] result in
+            self?.handleWriteCompletion(token: token, result: result)
+        }
+    }
+
+    private func dispatchInitFrame(index: Int, now: TimeInterval) {
+        let spec = initSpecs[index].spec
+        do {
+            guard let frame = try codec.protectedFrame(spec.header, spec.plaintext) else {
+                fail(stage: "初始化", reason: "初始化帧保护失败 · \(spec.label)")
+                return
+            }
+            startFlight(kind: .initFrame, stage: "初始化 · \(spec.label)", frame: frame,
+                        initIndex: index, now: now)
+        } catch {
+            fail(stage: "初始化", reason: "初始化帧保护失败 · \(spec.label)")
+        }
+    }
+
+    private func dispatchOverlayNext(_ active: OverlayBatch, now: TimeInterval) {
+        guard overlayFrameIndex < active.specs.count else {
+            overlayActive = nil
+            overlayFrameIndex = 0
+            needsPump = true
+            return
+        }
+        let spec = active.specs[overlayFrameIndex]
+        do {
+            guard let frame = try codec.protectedFrame(spec.header, spec.plaintext) else {
+                fail(stage: "覆盖层清理", reason: "导航覆盖层清理保护失败")
+                return
+            }
+            startFlight(kind: .overlayFrame, stage: "导航覆盖层清理", frame: frame, now: now)
+        } catch {
+            fail(stage: "覆盖层清理", reason: "导航覆盖层清理保护失败")
+        }
+    }
+
+    private func dispatchPhotoStart(_ activeJob: PhotoJob, now: TimeInterval) {
+        photoStartedAt = now
+        lastPhotoStartedAt = now
+        photoNextIndex = 1
+        startFlight(kind: .photoStart, stage: "开始传输", frame: activeJob.plan.startFrame, now: now)
+    }
+
+    private func dispatchPhotoNext(_ activeJob: PhotoJob, now: TimeInterval) {
+        guard let due = photoNextDue(activeJob) else {
+            scheduleWake()
+            return
+        }
+        guard now >= due else {
+            scheduleWake()
+            return
+        }
+        if photoNextIndex == 1 {
+            startFlight(kind: .photoInfo, stage: "图片信息", frame: activeJob.plan.infoFrame, now: now)
+            return
+        }
+        let chunkIndex = photoNextIndex - 2
+        guard chunkIndex >= 0, chunkIndex < activeJob.plan.chunkCount,
+              chunkIndex < activeJob.plan.chunkFrames.count else {
+            fail(stage: "分片发送", reason: "分片帧缺失 · 索引 \(chunkIndex)")
+            return
+        }
+        startFlight(kind: .photoChunk,
+                    stage: "分片 \(chunkIndex + 1)/\(activeJob.plan.chunkCount)",
+                    frame: activeJob.plan.chunkFrames[chunkIndex],
+                    chunkIndex: chunkIndex,
+                    now: now)
+    }
+
+    private func handleWriteCompletion(token: Int, result: Result<Void, Error>) {
+        guard let flight = inFlight, flight.token == token else { return }
+        guard timelineActive, !failed else { return }
+        inFlight = nil
+        let now = clock()
+        switch result {
+        case .failure:
+            fail(stage: flight.stage, reason: "系统写入失败 · \(flight.stage)")
+            return
+        case .success:
+            break
+        }
+        switch flight.kind {
+        case .initFrame:
+            nextInitIndex = flight.initIndex + 1
+            log("兼容调度初始化 · \(flight.stage) · 系统写入完成")
+        case .overlayFrame:
+            overlayFrameIndex += 1
+            if let active = overlayActive, overlayFrameIndex >= active.specs.count {
+                overlayActive = nil
+                overlayFrameIndex = 0
+                log("兼容调度 · 导航覆盖层清理完成 · 4 帧")
+            }
+        case .photoStart:
+            break
+        case .photoInfo:
+            photoNextIndex = 2
+        case .photoChunk:
+            writtenChunks += 1
+            lastChunkCompletionAt = now
+            photoNextIndex += 1
+            if let activeJob = job, photoNextIndex >= activeJob.plan.chunkCount + 2 {
+                completePhoto(activeJob, completed: true, cancelled: false, stage: nil, reason: nil)
+                return
+            }
+        }
+        needsPump = true
+        scheduleWake()
+        pump()
+    }
+
+    private func completePhoto(_ activeJob: PhotoJob,
+                               completed: Bool,
+                               cancelled: Bool,
+                               stage: String?,
+                               reason: String?) {
+        let confirmed = completed && lastConfirmedThrough >= activeJob.plan.chunkCount - 1
+        let outcome = NiuBLEPlayCompatOutcome(
+            completed: completed,
+            cancelled: cancelled,
+            byteCount: activeJob.plan.byteCount,
+            chunkCount: activeJob.plan.chunkCount,
+            payloadBudget: activeJob.plan.payloadBudget,
+            businessConfirmed: confirmed,
+            ackGroups: ackGroups,
+            writtenChunks: writtenChunks,
+            stage: stage,
+            reason: reason
+        )
+        let shouldKeepTimeline = completed && !cancelled && activeJob.plan.persistent
+        let previousChunks = max(1, writtenChunks)
+        job = nil
+        inFlight = nil
+        photoStartedAt = nil
+        photoNextIndex = 0
+        lastChunkCompletionAt = nil
+        if !shouldKeepTimeline {
+            timelineActive = false
+            overlayQueue.removeAll()
+            overlayActive = nil
+            overlayFrameIndex = 0
+            initSpecs = []
+            nextInitIndex = 0
+            nextOverlayAt = -1
+            lastPhotoStartedAt = nil
+            lastPhotoChunkCount = 0
+            lastPhotoUserIntervalMilliseconds = 0
+            cancelTimer()
+        } else {
+            lastPhotoChunkCount = previousChunks
+            lastPhotoUserIntervalMilliseconds = activeJob.plan.userIntervalMilliseconds
+            scheduleWake()
+        }
+        resetPhotoAccounting()
+        activeJob.completion(outcome)
+    }
+
+    private func fail(stage: String, reason: String) {
+        guard timelineActive || job != nil || inFlight != nil else { return }
+        failed = true
+        timelineActive = false
+        let activeJob = job
+        job = nil
+        inFlight = nil
+        photoStartedAt = nil
+        photoNextIndex = 0
+        lastChunkCompletionAt = nil
+        lastPhotoStartedAt = nil
+        lastPhotoChunkCount = 0
+        lastPhotoUserIntervalMilliseconds = 0
+        overlayQueue.removeAll()
+        overlayActive = nil
+        overlayFrameIndex = 0
+        initSpecs = []
+        nextInitIndex = 0
+        nextOverlayAt = -1
+        cancelTimer()
+        cancelWrites()
+        log("兼容调度失败 · 阶段：\(stage) · 原因：\(reason) · 已写 \(writtenChunks) 片")
+        if let activeJob {
+            let outcome = NiuBLEPlayCompatOutcome(
+                completed: false,
+                cancelled: false,
+                byteCount: activeJob.plan.byteCount,
+                chunkCount: activeJob.plan.chunkCount,
+                payloadBudget: activeJob.plan.payloadBudget,
+                businessConfirmed: false,
+                ackGroups: ackGroups,
+                writtenChunks: writtenChunks,
+                stage: stage,
+                reason: reason
+            )
+            resetPhotoAccounting()
+            activeJob.completion(outcome)
+        } else {
+            resetPhotoAccounting()
+        }
     }
 }

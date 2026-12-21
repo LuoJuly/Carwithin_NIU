@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -56,6 +57,62 @@ import android.os.Looper
 import android.os.SystemClock
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+
+/** Shared capture controls: Bluetooth page, diagnostics and 车把按键 during Wi-Fi projection. */
+@Composable
+internal fun NiuWheelCapturePanel(onLog: (String) -> Unit = {}, showTitle: Boolean = true) {
+    val context = LocalContext.current
+    var version by remember { mutableStateOf(0L) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            version = NiuWheelCapture.version
+            kotlinx.coroutines.delay(300L)
+        }
+    }
+    val snap = remember(version) { NiuWheelCapture.snapshot() }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (showTitle) {
+            Text("魔术轮抓取", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+        }
+        Text("仅记录真实蓝牙通知；本地测试不计入。最多 ${snap.capacity} 条，不保存原始载荷、凭据或设备标识。",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("状态：" + (if (snap.capturing) "抓取中" else "已停止") +
+            " · 放大 ${snap.zoomIn} · 缩小 ${snap.zoomOut} · 未知通知 ${snap.unknown}",
+            style = MaterialTheme.typography.bodySmall)
+        Text("蓝牙：${snap.liveStatus}", style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = { NiuWheelCapture.start() }, enabled = !snap.capturing) { Text("开始抓取") }
+            OutlinedButton(onClick = { NiuWheelCapture.stop() }, enabled = snap.capturing) { Text("停止抓取") }
+            OutlinedButton(onClick = {
+                val text = NiuWheelCapture.exportText()
+                onLog("魔术轮抓取：导出 ${snap.entries.size} 条（仅真实蓝牙通知）")
+                val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(android.content.Intent.EXTRA_SUBJECT, "CarWithin 魔术轮抓取")
+                    putExtra(android.content.Intent.EXTRA_TEXT, text)
+                }
+                runCatching {
+                    val chooser = android.content.Intent.createChooser(send, "导出魔术轮抓取文本")
+                    if (context !is android.app.Activity) {
+                        chooser.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    context.startActivity(chooser)
+                }
+            }) { Text("导出文本") }
+        }
+        if (snap.entries.isNotEmpty()) {
+            Column(Modifier.fillMaxWidth().heightIn(max = 180.dp).verticalScroll(rememberScrollState())) {
+                snap.entries.takeLast(60).forEach { line ->
+                    Text(line, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+                }
+            }
+        } else {
+            Text("计数为零，尚未抓取真实通知。", style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
 
 private const val NIU_BLE_WARNING =
     "可扫描、连接和查看通知。默认不订阅通知、不写入特征。使用图片投屏时，请先将当前输出切换到小牛蓝牙投屏。"
@@ -232,6 +289,7 @@ internal fun NiuBleSection(
     }
     val selectedBlePresetDigest = NiuBlePresets.selected(context)?.digest
     LaunchedEffect(settings.photoOptions?.model, settings.photoOptions?.autoReconnect, selectedBlePresetDigest) {
+        imageHandoff.onPhotoModelChanged(settings.photoOptions?.model)
         NiuBleTransferStatsStore.reset()
         liveReconnect.onContextChanged(
             settings.photoOptions?.model,
@@ -452,6 +510,9 @@ internal fun NiuBleSection(
                     extra()
                 }
             }
+            Group("魔术轮抓取") {
+                NiuWheelCapturePanel(onLog = onLog, showTitle = false)
+            }
         } else {
             Column(
                 modifier = Modifier
@@ -501,6 +562,7 @@ internal fun NiuBleSection(
                 ) {
                     Text("蓝牙参数")
                 }
+                NiuWheelCapturePanel(onLog = onLog)
             }
         }
     }
