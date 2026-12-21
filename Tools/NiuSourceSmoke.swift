@@ -1006,6 +1006,67 @@ struct NiuSourceSmoke {
                                                            now: etaStart) == nil,
            "missing route option never invents a planned ETA anchor")
 
+    // Navigation progress anchor: display-only fraction stays continuous across automatic reroutes.
+    var navProgress = NiuNavigationProgressState()
+    expect(abs(navProgress.accept(rawFraction: 0.4, onRoute: true) - 0.4) < 0.000001,
+           "initial route progress starts at 40%")
+    navProgress.installAutoReplanAnchor(replacementStartFraction: 0.0)
+    expect(abs(navProgress.displayedFraction(rawFraction: 0.0, onRoute: true) - 0.4) < 0.000001,
+           "successful reroute pins displayed progress at 40%")
+    expect(abs(navProgress.accept(rawFraction: 0.5, onRoute: true) - 0.7) < 0.000001,
+           "halfway along the first replacement leg maps to 70%")
+    navProgress.installAutoReplanAnchor(replacementStartFraction: 0.0)
+    expect(abs(navProgress.displayedFraction(rawFraction: 0.0, onRoute: true) - 0.7) < 0.000001,
+           "second automatic reroute keeps 70%")
+    expect(abs(navProgress.accept(rawFraction: 0.5, onRoute: true) - 0.85) < 0.000001,
+           "halfway along the second replacement leg maps to 85%")
+    expect(abs(navProgress.accept(rawFraction: 1.0, onRoute: true) - 1.0) < 0.000001,
+           "replacement route arrival reaches 100%")
+
+    var offsetProgress = NiuNavigationProgressState()
+    _ = offsetProgress.accept(rawFraction: 0.4, onRoute: true)
+    offsetProgress.installAutoReplanAnchor(replacementStartFraction: 0.1)
+    expect(abs(offsetProgress.displayedFraction(rawFraction: 0.1, onRoute: true) - 0.4) < 0.000001,
+           "already advanced replacement start does not jump")
+    expect(abs(offsetProgress.accept(rawFraction: 0.55, onRoute: true) - 0.7) < 0.000001,
+           "normalized remaining span maps halfway to 70%")
+    expect(abs(offsetProgress.displayedFraction(rawFraction: 0.55, onRoute: true) - 0.7) < 0.000001 &&
+           abs(offsetProgress.displayedFraction(rawFraction: 0.55, onRoute: true) - 0.7) < 0.000001,
+           "repeated renders do not accumulate progress")
+
+    var retainedProgress = NiuNavigationProgressState()
+    _ = retainedProgress.accept(rawFraction: 0.4, onRoute: true)
+    retainedProgress.installAutoReplanAnchor(replacementStartFraction: 0.0)
+    _ = retainedProgress.accept(rawFraction: 0.5, onRoute: true)
+    expect(abs(retainedProgress.accept(rawFraction: 0.35, onRoute: true) - 0.7) < 0.000001,
+           "GPS noise regression keeps last displayed progress")
+    expect(abs(retainedProgress.accept(rawFraction: nil, onRoute: true) - 0.7) < 0.000001 &&
+           abs(retainedProgress.accept(rawFraction: .nan, onRoute: true) - 0.7) < 0.000001 &&
+           abs(retainedProgress.accept(rawFraction: .infinity, onRoute: true) - 0.7) < 0.000001 &&
+           abs(retainedProgress.accept(rawFraction: 0.9, onRoute: false) - 0.7) < 0.000001,
+           "missing invalid off-route samples preserve displayed progress")
+
+    retainedProgress.reset()
+    expect(retainedProgress.anchor == nil &&
+           abs(retainedProgress.accept(rawFraction: 0.2, onRoute: true) - 0.2) < 0.000001,
+           "reset clears anchor for a new navigation")
+    let clampedProgress = retainedProgress.installAutoReplanAnchor(
+        previousDisplayedFraction: .nan, replacementStartFraction: .infinity)
+    expect(abs(clampedProgress - 0.2) < 0.000001 &&
+           abs((retainedProgress.anchor?.baseFraction ?? -1) - 0.2) < 0.000001 &&
+           abs((retainedProgress.anchor?.startFraction ?? -1) - 0.0) < 0.000001,
+           "invalid replacement anchor data clamps safely")
+    var highProgress = NiuNavigationProgressState()
+    var lowProgress = NiuNavigationProgressState()
+    expect(abs(highProgress.accept(rawFraction: 5, onRoute: true) - 1.0) < 0.000001 &&
+           abs(lowProgress.accept(rawFraction: -2, onRoute: true) - 0.0) < 0.000001,
+           "finite fractions clamp to 0...1")
+    let badProgress = NiuNavigationProgressState(
+        anchor: NiuNavigationProgressAnchor(baseFraction: .nan, startFraction: .infinity),
+        lastDisplayedFraction: .nan)
+    expect(abs(badProgress.displayedFraction(rawFraction: 0.5, onRoute: true) - 0.5) < 0.000001,
+           "invalid anchor falls back to safe finite mapping")
+
     let rawDurationJSON = """
     {"status":"1","route":{"paths":[
       {"cost":{"duration":"bad"},"duration":321,"steps":[{"instruction":"raw fallback","polyline":"116.390000,39.908000;116.400000,39.908000"}]},

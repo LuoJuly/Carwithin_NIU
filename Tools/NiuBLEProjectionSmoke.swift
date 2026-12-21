@@ -1610,6 +1610,32 @@ struct NiuBLEProjectionSmoke {
                   mtSport.initial(.interval) == 300 && mtSport.repeatsByDefault &&
                   mtSport.initial(.payload) == 501 && mtSport.initial(.limit) == 9216,
                   "MT Sport 2026 BLE photo defaults")
+            let nltCiti = NiuPhotoModel.nltCiti2025
+            check(nltCiti.title == "小牛 NLT Citi 2025 4.3 寸" &&
+                  nltCiti.rawValue != mtSport.rawValue &&
+                  nltCiti.repeatsByDefault && !nltCiti.needsVerification && !nltCiti.showsVerificationBadge &&
+                  NiuPhotoField.allCases.allSatisfy { nltCiti.initial($0) == mtSport.initial($0) } &&
+                  nltCiti.initial(.width) == 345 && nltCiti.initial(.height) == 255 &&
+                  nltCiti.initial(.first) == 50 && nltCiti.initial(.next) == 70 &&
+                  nltCiti.initial(.interval) == 300 && nltCiti.initial(.payload) == 501 &&
+                  nltCiti.initial(.limit) == 9216 &&
+                  !NiuBLEPlayCompatSchedule.supports(model: nltCiti, protocolVersion: 20),
+                  "NLT Citi 2025 shares MT Sport 2026 defaults with independent storage")
+            let nltSuite = "local.photo.nltciti." + UUID().uuidString
+            if let store = UserDefaults(suiteName: nltSuite) {
+                defer { store.removePersistentDomain(forName: nltSuite) }
+                store.set(60, forKey: "niu.photo.mtSport2026.next")
+                store.set(1200, forKey: "niu.photo.mtSport2026.interval")
+                store.set(90, forKey: "niu.photo.nltCiti2025.next")
+                check(NiuPhotoField.next.read(for: .nltCiti2025, defaults: store) == 90 &&
+                      NiuPhotoField.interval.read(for: .nltCiti2025, defaults: store) == 300,
+                      "NLT Citi 2025 reads its own stored values without sharing MT Sport settings")
+                store.removeObject(forKey: "niu.photo.nltCiti2025.next")
+                check(NiuPhotoField.next.read(for: .nltCiti2025, defaults: store) == 70 &&
+                      NiuPhotoField.next.read(for: .mtSport2026, defaults: store) == 60 &&
+                      NiuPhotoField.interval.read(for: .mtSport2026, defaults: store) == 1200,
+                      "NLT Citi 2025 falls back to MT Sport 2026 defaults, not stored MT Sport values")
+            } else { check(false, "local NLT Citi store") }
             check(NiuPhotoModel.wind.initial(.limit) == 9216 &&
                   NiuPhotoModel.wind.initial(.first) == 40 &&
                   NiuPhotoModel.wind.initial(.next) == 30 &&
@@ -3046,6 +3072,56 @@ struct NiuBLEProjectionSmoke {
         unknownWheel[10] = 0x9a
         check(NiuWheelDecoder.dashboardNotification(unknownWheel) == nil, "unknown rotation code")
         check(NiuWheelDecoder.dashboardNotification(wheelIn.dropLast()) == nil, "truncated rotation")
+        let canOut = Data([0x5a, 0xa5, 0, 8, 2, 0x38, 0x33, 0x6b, 0x33, 0x34, 0x46, 0x96])
+        let canIn = Data([0x5a, 0xa5, 0, 8, 2, 0x38, 0x33, 0x6b, 0x33, 0x35, 0x47, 0x96])
+        check(NiuWheelDecoder.dashboardNotification(canOut) ==
+              NiuWheelDecodedCommand(source: .dashboardCAN, appCommand: 1), "CAN zoom out")
+        check(NiuWheelDecoder.dashboardNotification(canIn) ==
+              NiuWheelDecodedCommand(source: .dashboardCAN, appCommand: 2), "CAN zoom in")
+        for i in canIn.indices {
+            var damaged = canIn
+            damaged[i] = damaged[i] &+ 1
+            check(NiuWheelDecoder.dashboardNotification(damaged) == nil, "reject corrupted CAN wheel notification")
+        }
+        var mismatched = canOut
+        mismatched[5] = 0x43; mismatched[6] = 0x33; mismatched[7] = 0xb2; mismatched[8] = 0x33
+        check(NiuWheelDecoder.dashboardNotification(mismatched) == nil, "reject mismatched wheel field")
+        let capture = NiuWheelCaptureRecorder(capacity: 16, clock: { Date(timeIntervalSince1970: 0) })
+        capture.record(value: wheelIn, protocolVersion: 20, canBus: false, notificationState: "监听中")
+        check(capture.entries.isEmpty, "capture ignores notifications before manual start")
+        capture.updateLiveStatus(connected: false, notificationState: "未连接", protocolVersion: nil, canBus: nil)
+        check(capture.liveStatusText.contains("未连接"), "live status distinguishes not connected")
+        capture.start()
+        check(capture.entries.count == 1 && capture.entries[0].contains("开始抓取"), "capture records start status")
+        capture.record(value: wheelIn, protocolVersion: 20, canBus: false, notificationState: "监听中")
+        capture.record(value: canOut, protocolVersion: 21, canBus: true, notificationState: "监听中")
+        capture.record(value: Data("SECRET-TOKEN-123".utf8), protocolVersion: 20, canBus: nil, notificationState: "监听中")
+        capture.updateLiveStatus(connected: true, notificationState: "监听中", protocolVersion: 21, canBus: true)
+        check(capture.liveStatusText.contains("监听中") && capture.liveStatusText.contains("v21") &&
+              capture.liveStatusText.contains("CAN"), "live status shows listening/GATT/bus")
+        check(capture.zoomInCount == 1 && capture.zoomOutCount == 1 && capture.unknownCount == 1,
+              "capture counts real ordinary/CAN/unknown notifications")
+        check(capture.entries.contains { $0.contains("普通 U16 10 00 7F") && $0.contains("值 2") },
+              "capture records safe ordinary field/value")
+        check(capture.entries.contains { $0.contains("CAN U16 05 00 38") && $0.contains("值 1") },
+              "capture records safe CAN field/value")
+        check(!capture.entries.joined().contains("SECRET-TOKEN-123"), "capture redacts unknown payload")
+        capture.stop()
+        capture.record(value: wheelIn, protocolVersion: 20, canBus: false, notificationState: "监听中")
+        check(capture.entries.last?.contains("停止抓取") == true, "capture records stop status")
+        let exported = capture.exportText()
+        check(exported.contains("本机测试按钮不计入") && exported.contains("开始抓取") &&
+              exported.contains("停止抓取") && exported.contains("连接状态：已连接") &&
+              exported.contains("放大 1") && exported.contains("缩小 1") &&
+              exported.contains("未知通知 1") && !exported.contains("SECRET-TOKEN-123"),
+              "capture export is explicit and redacted")
+        let zero = NiuWheelCaptureRecorder(capacity: 4)
+        zero.start()
+        zero.stop()
+        let zeroExport = zero.exportText()
+        check(zeroExport.contains("放大 0") && zeroExport.contains("缩小 0") &&
+              zeroExport.contains("未知通知 0") && zeroExport.contains("开始抓取") &&
+              zeroExport.contains("停止抓取"), "stopped zero capture still exports")
 
         let wheelSuite = "CarWithin.NiuWheelSmoke"
         if let wheelDefaults = UserDefaults(suiteName: wheelSuite) {
@@ -3971,6 +4047,41 @@ struct NiuBLEProjectionSmoke {
         rejectionEngine.tick(now: 100)
         check(rejectionEngine.phase == .denied(attempt: 1),
               "denial never retries")
+        check(rejectionEngine.trace.last?.state == .denied &&
+              rejectionEngine.trace.last?.reason == .responseDenied,
+              "a genuine rejected reply records the vehicle rejection reason")
+
+        let localAuthorizationFailures: [NiuVehicleAuthorizationLocalFailure] = [
+            .savedCredentialUnavailable, .credentialMismatch, .peerMismatch, .bindingSaveFailed
+        ]
+        for failure in localAuthorizationFailures {
+            let localProvider = MockAuthorizationProvider(authorizedConnectionGeneration: 1)
+            let localEngine = makeAuthorizationEngine(localProvider)
+            localEngine.begin(generation: 1, now: 0)
+            guard let localRequest = localProvider.lastRequest else {
+                fatalError("local authorization failure provider did not receive a request")
+            }
+            localProvider.respond(to: localRequest.identity, reply: .deniedLocally(failure))
+            check(localEngine.phase == .denied(attempt: 1),
+                  "local failure \(failure) reaches the same denied terminal state")
+            check(localEngine.attemptCount == 1 && localEngine.outcome == nil,
+                  "local failure \(failure) uses one attempt and produces no grant")
+            check(localEngine.trace.last?.state == .denied &&
+                  localEngine.trace.last?.reason == failure.logReason,
+                  "local failure \(failure) records its exact fixed log reason")
+            check(!localEngine.trace.contains { $0.reason == .responseDenied },
+                  "local failure \(failure) does not log vehicle rejection")
+            localEngine.tick(now: 100)
+            check(localEngine.phase == .denied(attempt: 1) &&
+                  localProvider.requests.count == 1,
+                  "local failure \(failure) never retries")
+        }
+        check(NiuVehicleAuthorizationLogReason.responseDenied.rawValue == 4 &&
+              NiuVehicleAuthorizationLogReason.savedCredentialUnavailable.rawValue == 15 &&
+              NiuVehicleAuthorizationLogReason.credentialMismatch.rawValue == 16 &&
+              NiuVehicleAuthorizationLogReason.peerMismatch.rawValue == 17 &&
+              NiuVehicleAuthorizationLogReason.bindingSaveFailed.rawValue == 18,
+              "authorization log reasons keep existing raw values and add local failures")
 
         let retryProvider = MockAuthorizationProvider(authorizedConnectionGeneration: 1)
         let retryEngine = makeAuthorizationEngine(retryProvider)
@@ -4238,6 +4349,8 @@ struct NiuBLEProjectionSmoke {
               "simulated rejection terminates")
         check(simulationRejection.outcome == nil,
               "simulated rejection has no outcome")
+        check(simulationRejection.trace.last?.reason == .responseDenied,
+              "simulated rejection keeps the genuine vehicle rejection reason")
 
         let simulationRetry = NiuVehicleAuthorizationSimulation.run(.transientThenSuccess)
         check(simulationRetry.outcome == .offlineSimulationSucceeded(attempts: 2),
@@ -5136,6 +5249,50 @@ struct NiuBLEProjectionSmoke {
         denialController.tick(now: liveNow + 100)
         check(denialController.state == .denied(attempt: 1),
               "denial never retries on tick")
+
+        // Local credential-vault bind failures share the terminal denied
+        // cleanup and route, but keep their own fixed log reasons and never
+        // claim the vehicle rejected the authorization.
+        liveNow = 0
+        for failure in [NiuVehicleAuthorizationLocalFailure.savedCredentialUnavailable,
+                        .credentialMismatch,
+                        .peerMismatch,
+                        .bindingSaveFailed] {
+            let localDenialProvider = MockAuthorizationProvider(authorizedConnectionGeneration: 7)
+            let localDenialFactory = MockLiveAdapterFactory()
+            let localDenialSession = MockLiveAdapterSession(
+                authorizationProvider: localDenialProvider,
+                capabilities: .all,
+                projectionStatusSource: projectionMarker,
+                bluetoothNavigationSource: navigationMarker)
+            localDenialFactory.session = localDenialSession
+            let localDenialController = NiuLiveVehicleSessionController(
+                factory: localDenialFactory,
+                policy: livePolicy,
+                timeSource: { liveNow })
+            localDenialController.connectionValidator = { true }
+            _ = localDenialController.start(context: liveContext, gate: .ready)
+            localDenialProvider.respondToLast(.deniedLocally(failure))
+            check(localDenialController.state == .denied(attempt: 1),
+                  "local bind failure \(failure) is denied on the first attempt")
+            check(localDenialController.capabilities.isEmpty &&
+                  localDenialController.projectionStatusSource == nil &&
+                  localDenialController.bluetoothNavigationSource == nil,
+                  "local bind failure \(failure) publishes no granted capability")
+            check(localDenialController.session == nil &&
+                  localDenialSession.cleanupCount == 1,
+                  "local bind failure \(failure) cleans up the session once")
+            check(localDenialController.trace.last?.reason == failure.logReason &&
+                  !localDenialController.trace.contains { $0.reason == .responseDenied },
+                  "local bind failure \(failure) exports only its fixed reason")
+            check(NiuLiveRouteSession.live(localDenialController.state) == .denied,
+                  "local bind failure \(failure) maps to the same denied route")
+            liveNow += 100
+            localDenialController.tick(now: liveNow)
+            check(localDenialController.state == .denied(attempt: 1) &&
+                  localDenialProvider.requests.count == 1,
+                  "local bind failure \(failure) never retries")
+        }
 
         // Transient failure retries through the engine's bounded backoff.
         liveNow = 0
@@ -7052,6 +7209,142 @@ struct NiuBLEProjectionSmoke {
         check(cancelledLine.contains("已取消 50ms")
                 && cancelledLine.contains("仪表画面未确认为已显示"),
               "cancel diagnostic reports the stage and does not claim display")
+
+        do {
+            check(NiuPhotoModel.allCases.filter { $0.showsVerificationBadge } == [.nxtSport]
+                    && NiuPhotoModel.play.needsVerification
+                    && NiuPhotoModel.nxtSport.needsVerification
+                    && !NiuPhotoModel.play.showsVerificationBadge,
+                  "Play hides the pending badge while preserving original verification state")
+            check(NiuBLEPlayCompatSchedule.supports(model: .play, protocolVersion: 20)
+                    && !NiuBLEPlayCompatSchedule.supports(model: .play, protocolVersion: 21)
+                    && !NiuBLEPlayCompatSchedule.supports(model: .nxtSport, protocolVersion: 20)
+                    && !NiuBLEPlayCompatSchedule.supports(model: nil, protocolVersion: 20),
+                  "Play compatibility is isolated to explicit Play + BLE20")
+            check(NiuBLEPlayCompatSchedule.targetStartIntervalMilliseconds(chunks: 6) == 450
+                    && NiuBLEPlayCompatSchedule.targetStartIntervalMilliseconds(chunks: 7) == 550
+                    && NiuBLEPlayCompatSchedule.targetStartIntervalMilliseconds(chunks: 9) == 650
+                    && NiuBLEPlayCompatSchedule.startIntervalMilliseconds(chunks: 9,
+                                                                          userIntervalMilliseconds: 2_000) == 2_000
+                    && NiuBLEPlayCompatSchedule.startIntervalMilliseconds(chunks: 9,
+                                                                          userIntervalMilliseconds: 300,
+                                                                          backlog: 9) == 900,
+                  "Play compatibility start intervals preserve slower user pacing and backlog delay")
+            let nowUnix: UInt32 = 1_700_000_000
+            let specs = NiuBLEPlayCompatSchedule.initializationSpecs(nowUnix: nowUnix)!
+            check(specs.map { $0.offsetMilliseconds } == [337, 394, 459, 509, 664, 711, 825, 962, 1039, 1210],
+                  "Play initialization offsets match verified schedule")
+            check(Data(specs[0].spec.header) == Data([0x01, 0x22, 0x00])
+                    && specs[0].spec.plaintext == Data(NiuKqiCrypto.hexToBytes("4400040000000c000000000000000000"))
+                    && specs[1].spec.plaintext == Data(NiuKqiCrypto.hexToBytes("0000000f"))
+                        + NiuBLEPlayCompatSchedule.bigEndian32(nowUnix)
+                        + NiuBLEPlayCompatSchedule.bigEndian32(nowUnix + 60)
+                        + Data(NiuKqiCrypto.hexToBytes("0000000f")),
+                  "Play initialization uses the checked plaintext layout and fresh timestamp")
+            let overlay = NiuBLEPlayCompatSchedule.overlayPlaintext(hour: 14, minute: 7)!
+            let overlaySpecs = NiuBLEPlayCompatSchedule.overlaySpecs(hour: 14, minute: 7)!
+            check(overlay.count == 64
+                    && Array(overlay.prefix(22)) == NiuKqiCrypto.hexToBytes("10002600011000290000100025001000270000100028")
+                    && Array(overlay[22..<24]) == [14, 7]
+                    && overlaySpecs.count == 4
+                    && overlaySpecs.map { NiuKqiCrypto.bytesToHex($0.header) } == ["012203", "010202", "010201", "010200"]
+                    && Data(overlaySpecs.flatMap { Array($0.plaintext) }) == overlay,
+                  "Play overlay cleanup uses 64-byte zero-padded block and four headers")
+
+            var virtualNow: TimeInterval = 0
+            var sent: [(TimeInterval, Data)] = []
+            var outcome: NiuBLEPlayCompatOutcome?
+            let codec = NiuBLEPlayCompatCodec(
+                isReady: { true },
+                protectedFrame: { header, plaintext in
+                    var frame = Data(header)
+                    frame.append(plaintext)
+                    frame.append(0)
+                    return frame
+                },
+                startFrame: { _, _ in Data(repeating: 0x0D, count: 20) },
+                infoFrame: { _, _, _ in Data(repeating: 0x0E, count: 20) },
+                chunkFrame: { index, _ in
+                    Data([0x04, UInt8(truncatingIfNeeded: index)]) + Data(repeating: 0xAA, count: 18)
+                },
+                rejectionReason: { data in data == Data([0xCD]) ? "开始传输 · 仪表异常回执 CD" : nil },
+                chunkAcknowledgement: { _, _, _ in nil }
+            )
+            let session = NiuBLEPlayCompatSession(
+                codec: codec,
+                sendFrame: { frame, completion in
+                    sent.append((virtualNow, frame))
+                    completion(.success(()))
+                },
+                clock: { virtualNow },
+                unixNow: { nowUnix },
+                localHourMinute: { (14, 7) },
+                schedule: { _, _ in return {} },
+                log: { _ in }
+            )
+            let chunkFrames = [
+                Data([0x04, 0x00]) + Data(repeating: 0xAA, count: 18),
+                Data([0x04, 0x01]) + Data(repeating: 0xAA, count: 18)
+            ]
+            let plan = NiuBLEPlayCompatPlan(byteCount: 1_000, chunkCount: 2, payloadBudget: 501,
+                                            ackGroupSize: 30,
+                                            startFrame: Data(repeating: 0x0D, count: 20),
+                                            infoFrame: Data(repeating: 0x0E, count: 20),
+                                            chunkFrames: chunkFrames,
+                                            userIntervalMilliseconds: 300,
+                                            persistent: true)
+            try! session.submit(plan: plan) { outcome = $0 }
+            while virtualNow <= 1.4 && outcome == nil {
+                session.pump()
+                if outcome == nil { virtualNow += 0.001 }
+            }
+            let firstInit = sent.first
+            let overlayHeaders: Set<Data> = [
+                Data([0x01, 0x22, 0x03]), Data([0x01, 0x02, 0x02]),
+                Data([0x01, 0x02, 0x01]), Data([0x01, 0x02, 0x00])
+            ]
+            let overlayBatch = sent.filter { overlayHeaders.contains(Data($0.1.prefix(3))) }
+            let photoStart = sent.first { $0.1 == plan.startFrame }
+            let photoInfo = sent.first { $0.1 == plan.infoFrame }
+            let chunkSends = sent.filter { ($0.1.first ?? 0) == 0x04 }
+            check(outcome?.completed == true
+                    && outcome?.cancelled == false
+                    && outcome?.businessConfirmed == false
+                    && outcome?.ackGroups == 0
+                    && outcome?.writtenChunks == 2,
+                  "Play compatibility completes all written chunks without fabricating a business ACK")
+            check(firstInit != nil && abs(firstInit!.0 - 0.337) < 0.004
+                    && overlayBatch.count == 4
+                    && photoStart != nil && photoStart!.0 >= 1.299
+                    && photoInfo != nil && abs((photoInfo!.0 - photoStart!.0) - 0.150) < 0.004
+                    && chunkSends.count == 2
+                    && abs((chunkSends[0].0 - photoStart!.0) - 0.240) < 0.004
+                    && chunkSends[1].0 - chunkSends[0].0 >= 0.0155,
+                  "Play compatibility schedules init/overlay/photo offsets and chunk spacing")
+            outcome = nil
+            try! session.submit(plan: plan) { outcome = $0 }
+            session.stop(reason: "测试停止")
+            check(outcome?.cancelled == true && !session.hasPendingWork && !session.isTimelineActive,
+                  "Play compatibility stop cancels queued work and clears timers")
+
+            var rejected: NiuBLEPlayCompatOutcome?
+            let rejectSession = NiuBLEPlayCompatSession(
+                codec: codec,
+                sendFrame: { _, completion in completion(.success(())) },
+                clock: { virtualNow },
+                unixNow: { nowUnix },
+                localHourMinute: { (14, 7) },
+                schedule: { _, _ in return {} },
+                log: { _ in }
+            )
+            try! rejectSession.submit(plan: plan) { rejected = $0 }
+            check(rejectSession.receiveNotification(Data([0xCD]))
+                    && rejected?.completed == false
+                    && rejected?.cancelled == false
+                    && rejected?.stage == "开始传输"
+                    && !rejectSession.hasPendingWork,
+                  "Play compatibility explicit rejection stops at the failed stage without inventing success")
+        }
 
         if failures == 0 {
             print("NiuBLEProjectionSmoke: PASS")

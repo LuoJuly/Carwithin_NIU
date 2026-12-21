@@ -350,6 +350,61 @@ internal data class NiuRouteFollow(
     }
 }
 
+/** Display-only progress anchor retained across successful automatic route changes. */
+internal data class NiuNavigationProgressAnchor(
+    val baseFraction: Double,
+    val startFraction: Double,
+)
+
+internal data class NiuNavigationProgressState(
+    val anchor: NiuNavigationProgressAnchor? = null,
+    val lastDisplayedFraction: Double? = null,
+) {
+    private val previous: Double
+        get() = lastDisplayedFraction?.takeIf { it.isFinite() }?.coerceIn(0.0, 1.0) ?: 0.0
+
+    /** Invalid, off-route or regressing samples keep the last displayed fraction. */
+    fun displayedFraction(rawFraction: Double?, onRoute: Boolean): Double {
+        val previous = previous
+        if (!onRoute || rawFraction == null || !rawFraction.isFinite()) return previous
+        return maxOf(previous, map(rawFraction, anchor))
+    }
+
+    fun accept(rawFraction: Double?, onRoute: Boolean): NiuNavigationProgressState =
+        copy(lastDisplayedFraction = displayedFraction(rawFraction, onRoute))
+
+    /** Installs a new leg anchor on a successful automatic reroute without a displayed jump. */
+    fun installAutoReplanAnchor(
+        previousDisplayedFraction: Double? = null,
+        replacementStartFraction: Double? = null,
+    ): NiuNavigationProgressState {
+        val requested = previousDisplayedFraction?.takeIf { it.isFinite() }?.coerceIn(0.0, 1.0)
+        val base = maxOf(previous, requested ?: previous)
+        val start = replacementStartFraction?.takeIf { it.isFinite() }?.coerceIn(0.0, 1.0) ?: 0.0
+        return NiuNavigationProgressState(
+            anchor = NiuNavigationProgressAnchor(base, start),
+            lastDisplayedFraction = base,
+        )
+    }
+
+    companion object {
+        private const val EPSILON = 1e-9
+
+        private fun clamp(value: Double): Double = value.coerceIn(0.0, 1.0)
+
+        private fun map(rawFraction: Double, anchor: NiuNavigationProgressAnchor?): Double {
+            val raw = clamp(rawFraction)
+            if (anchor == null) return raw
+            val base = if (anchor.baseFraction.isFinite()) clamp(anchor.baseFraction) else 0.0
+            val start = if (anchor.startFraction.isFinite()) clamp(anchor.startFraction) else 0.0
+            val span = 1.0 - start
+            if (span <= EPSILON) return if (raw >= 1.0) 1.0 else base
+            val normalized = ((raw - start) / span).coerceIn(0.0, 1.0)
+            return (base + normalized * (1.0 - base)).coerceIn(0.0, 1.0)
+        }
+    }
+}
+
 /** Trim only the visible polyline, keeping the matched point inside its current segment. */
 internal fun NiuRoute.remainingPolyline(follow: NiuRouteFollow?): List<NiuGeoPoint> {
     if (follow == null || follow.offRoute || follow.progressMeters <= 0.0) return points

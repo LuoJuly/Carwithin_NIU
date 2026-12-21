@@ -523,4 +523,80 @@ class NiuNavigationParityTest {
         val now = 0L
         assertEquals("00:10", niuEtaClock(now, 600, zone))
     }
+
+    @Test fun autoReplanProgressPreservesDisplayedFractionAcrossRepeatedReroutes() {
+        var progress = NiuNavigationProgressState()
+        progress = progress.accept(0.4, onRoute = true)
+        assertEquals(0.4, progress.lastDisplayedFraction!!, 1e-6)
+        progress = progress.installAutoReplanAnchor(replacementStartFraction = 0.0)
+        assertEquals(0.4, progress.displayedFraction(0.0, onRoute = true), 1e-6)
+        progress = progress.accept(0.5, onRoute = true)
+        assertEquals(0.7, progress.lastDisplayedFraction!!, 1e-6)
+        progress = progress.installAutoReplanAnchor(replacementStartFraction = 0.0)
+        assertEquals(0.7, progress.displayedFraction(0.0, onRoute = true), 1e-6)
+        progress = progress.accept(0.5, onRoute = true)
+        assertEquals(0.85, progress.lastDisplayedFraction!!, 1e-6)
+        progress = progress.accept(1.0, onRoute = true)
+        assertEquals(1.0, progress.lastDisplayedFraction!!, 1e-6)
+    }
+
+    @Test fun autoReplanProgressNormalizesAdvancedReplacementStartWithoutJump() {
+        var progress = NiuNavigationProgressState()
+        progress = progress.accept(0.4, onRoute = true)
+        progress = progress.installAutoReplanAnchor(replacementStartFraction = 0.1)
+        assertEquals(0.4, progress.displayedFraction(0.1, onRoute = true), 1e-6)
+        progress = progress.accept(0.55, onRoute = true)
+        assertEquals(0.7, progress.lastDisplayedFraction!!, 1e-6)
+    }
+
+    @Test fun progressDisplayRetainsValueOnInvalidOffRouteNoiseAndRepeatedRenders() {
+        var progress = NiuNavigationProgressState()
+        progress = progress.accept(0.4, onRoute = true)
+        progress = progress.installAutoReplanAnchor(replacementStartFraction = 0.0)
+        progress = progress.accept(0.5, onRoute = true)
+        assertEquals(0.7, progress.lastDisplayedFraction!!, 1e-6)
+        assertEquals(0.7, progress.displayedFraction(0.5, onRoute = true), 1e-6)
+        assertEquals(0.7, progress.displayedFraction(0.5, onRoute = true), 1e-6)
+        progress = progress.accept(0.35, onRoute = true)
+        assertEquals(0.7, progress.lastDisplayedFraction!!, 1e-6)
+        progress = progress.accept(null, onRoute = true)
+        assertEquals(0.7, progress.lastDisplayedFraction!!, 1e-6)
+        progress = progress.accept(Double.NaN, onRoute = true)
+        assertEquals(0.7, progress.lastDisplayedFraction!!, 1e-6)
+        progress = progress.accept(0.9, onRoute = false)
+        assertEquals(0.7, progress.lastDisplayedFraction!!, 1e-6)
+        assertEquals(0.7, progress.displayedFraction(Double.POSITIVE_INFINITY, onRoute = true), 1e-6)
+    }
+
+    @Test fun progressAnchorResetInvalidDataAndNavigationLifecycleClampSafely() {
+        var progress = NiuNavigationProgressState()
+        progress = progress.accept(0.6, onRoute = true)
+        progress = NiuNavigationProgressState()
+        progress = progress.accept(0.2, onRoute = true)
+        assertEquals(0.2, progress.lastDisplayedFraction!!, 1e-6)
+        assertNull(progress.anchor)
+        progress = progress.installAutoReplanAnchor(
+            previousDisplayedFraction = Double.NaN,
+            replacementStartFraction = Double.POSITIVE_INFINITY,
+        )
+        assertEquals(0.2, progress.lastDisplayedFraction!!, 1e-6)
+        assertEquals(0.2, progress.anchor!!.baseFraction, 1e-6)
+        assertEquals(0.0, progress.anchor!!.startFraction, 1e-6)
+        assertEquals(1.0, NiuNavigationProgressState().accept(5.0, onRoute = true).lastDisplayedFraction!!, 1e-6)
+        assertEquals(0.0, NiuNavigationProgressState().accept(-2.0, onRoute = true).lastDisplayedFraction!!, 1e-6)
+        val badAnchor = NiuNavigationProgressState(
+            anchor = NiuNavigationProgressAnchor(Double.NaN, Double.POSITIVE_INFINITY),
+            lastDisplayedFraction = Double.NaN,
+        )
+        assertEquals(0.5, badAnchor.displayedFraction(0.5, onRoute = true), 1e-6)
+
+        val active = NiuNavigationState(
+            navigationActive = true,
+            navigationProgress = NiuNavigationProgressState(
+                NiuNavigationProgressAnchor(0.4, 0.0), 0.4,
+            ),
+        )
+        assertNull(niuNavigationStateAfterStopNavigation(active).navigationProgress.anchor)
+        assertNull(niuNavigationStateAfterModeChange(active, NiuRideVehicleMode.MOTORCYCLE).navigationProgress.anchor)
+    }
 }

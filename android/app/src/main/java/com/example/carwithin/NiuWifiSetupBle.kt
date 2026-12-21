@@ -523,6 +523,22 @@ internal fun niuSetupReadyStillValid(
     projectionBound: Boolean,
 ): Boolean = guardValid && liveContextMatches && authorized && projectionBound
 
+internal fun niuWheelAuxiliaryTerminalReason(
+    status: NiuLiveAuthorizationStatus,
+    connectionFailed: Boolean,
+    timedOut: Boolean,
+): String = when {
+    status == NiuLiveAuthorizationStatus.DENIED ->
+        "车辆拒绝授权，辅助连接未完成；Wi-Fi 投屏继续"
+    status == NiuLiveAuthorizationStatus.TIMED_OUT ->
+        "车辆授权超时，辅助连接未完成；Wi-Fi 投屏继续"
+    connectionFailed ->
+        "蓝牙连接失败或断开，辅助连接未完成；Wi-Fi 投屏继续"
+    timedOut ->
+        "辅助连接超时，未完成；Wi-Fi 投屏继续"
+    else -> "辅助连接未完成，已释放；Wi-Fi 投屏继续"
+}
+
 /**
  * Optional auxiliary link for plain instrument Wi-Fi projection: connects the selected preset,
  * subscribes notifications and completes the existing authorization handshake only. It never
@@ -672,9 +688,14 @@ internal class NiuWheelAuxiliaryLink(
         val connectionFailed = !connected && current.connectingAddress == null &&
             (current.phase == NiuBleConnectionPhase.ERROR || current.phase == NiuBleConnectionPhase.DISCONNECTED) &&
             (sawConnecting || now - startedAt > 1500L)
-        if (connectionFailed || auth.status in fatal ||
-            (now - startedAt > 45_000L && auth.status != NiuLiveAuthorizationStatus.AUTHORIZED)) {
-            cancel("辅助连接未完成，已释放；Wi-Fi 投屏继续")
+        val timedOut = now - startedAt > 45_000L && auth.status != NiuLiveAuthorizationStatus.AUTHORIZED
+        if (connectionFailed || auth.status in fatal || timedOut) {
+            val reason = niuWheelAuxiliaryTerminalReason(
+                status = auth.status,
+                connectionFailed = connectionFailed,
+                timedOut = timedOut && auth.status !in fatal,
+            )
+            cancel(reason)
             return
         }
         main.postDelayed(ticker, if (auth.status == NiuLiveAuthorizationStatus.AUTHORIZED) 500L else 200L)

@@ -63,6 +63,8 @@ internal data class NiuNavigationState(
     val navigationAverageSpeedKmh: Double? = null,
     /** Session-scoped navigation ETA deadline/distance anchor; reset on start/stop/route replacement. */
     val navigationEtaAnchor: NiuNavigationEtaAnchor? = null,
+    /** Display-only progress anchor kept across successful automatic reroutes; never persisted. */
+    val navigationProgress: NiuNavigationProgressState = NiuNavigationProgressState(),
     /** Redacted persistence feedback for the AMap key field only. */
     val keyStorageNotice: String? = null,
     val keyStorageFailed: Boolean = false,
@@ -520,6 +522,7 @@ internal fun niuNavigationStateAfterModeChange(
         basemapStatus = null,
         navigationAverageSpeedKmh = null,
         navigationEtaAnchor = null,
+        navigationProgress = NiuNavigationProgressState(),
     )
 }
 
@@ -532,6 +535,7 @@ internal fun niuNavigationStateAfterStopNavigation(current: NiuNavigationState):
         message = "已结束导航：返回路线总览并保留路线",
         navigationAverageSpeedKmh = null,
         navigationEtaAnchor = null,
+        navigationProgress = NiuNavigationProgressState(),
     )
 
 /** Background UI lifecycle must not cancel active or pending independent projection state. */
@@ -611,11 +615,14 @@ internal object NiuNavigationStore {
     /** Identity of the last accepted fix that derived the ETA anchor; repeated observations skip. */
     private val etaAnchorLock = Any()
     private var lastEtaFixTrackedCount: Int = -1
+    /** Identity of the last accepted fix sampled for display progress; repeated observations skip. */
+    private var lastProgressFixTrackedCount: Int = -1
 
     private fun resetEtaTracking() {
         synchronized(etaAnchorLock) {
             etaTracker.reset()
             lastEtaFixTrackedCount = -1
+            lastProgressFixTrackedCount = -1
         }
     }
 
@@ -827,6 +834,7 @@ internal object NiuNavigationStore {
                     motorcyclePlateConsent = false,
                     navigationAverageSpeedKmh = if (motorRoute) null else state.navigationAverageSpeedKmh,
                     navigationEtaAnchor = if (motorRoute) null else state.navigationEtaAnchor,
+                    navigationProgress = if (motorRoute) NiuNavigationProgressState() else state.navigationProgress,
                 )
             } else state
         }
@@ -969,6 +977,7 @@ internal object NiuNavigationStore {
                     error = null,
                     message = "号牌信息已更改，已取消待处理请求并清除旧摩托车路线；请重新规划",
                     navigationEtaAnchor = if (motorRoute) null else state.navigationEtaAnchor,
+                    navigationProgress = if (motorRoute) NiuNavigationProgressState() else state.navigationProgress,
                 )
             } else state
         }
@@ -1070,6 +1079,7 @@ internal object NiuNavigationStore {
                 message = "正在规划${mode.title}路线…",
                 navigationAverageSpeedKmh = null,
                 navigationEtaAnchor = null,
+                navigationProgress = NiuNavigationProgressState(),
             )
         }
         try {
@@ -1142,6 +1152,7 @@ internal object NiuNavigationStore {
                 message = "正在读取 GPX 路线…",
                 navigationAverageSpeedKmh = null,
                 navigationEtaAnchor = null,
+                navigationProgress = NiuNavigationProgressState(),
             )
         }
         try {
@@ -1209,6 +1220,7 @@ internal object NiuNavigationStore {
                 motorcyclePlateConsent = false,
                 navigationAverageSpeedKmh = null,
                 navigationEtaAnchor = null,
+                navigationProgress = NiuNavigationProgressState(),
             )
         }
     }
@@ -1226,6 +1238,7 @@ internal object NiuNavigationStore {
                 message = "已开始导航：跟随真实定位，航向朝上",
                 navigationAverageSpeedKmh = null,
                 navigationEtaAnchor = niuPlannedNavigationEtaAnchor(route, nowMs),
+                navigationProgress = NiuNavigationProgressState(),
             )
         }
         if (_state.value.navigationActive) markCurrentEtaFixObserved()
@@ -1256,6 +1269,7 @@ internal object NiuNavigationStore {
                 message = "已切换为路线 ${index + 1}",
                 navigationAverageSpeedKmh = null,
                 navigationEtaAnchor = null,
+                navigationProgress = NiuNavigationProgressState(),
             )
         }
     }
@@ -1499,13 +1513,22 @@ internal object NiuNavigationStore {
             position = position,
             accuracyMeters = stats.accuracyMeters,
         )
+        var sampleFollowReady = false
+        var sampleFollowValue: NiuRouteFollow? = null
+        fun followForSample(): NiuRouteFollow? {
+            if (!sampleFollowReady) {
+                sampleFollowValue = if (route != null && position != null) niuFollowRoute(route, position) else null
+                sampleFollowReady = true
+            }
+            return sampleFollowValue
+        }
         if (snapshot.navigationActive && route != null) {
             val average = etaTracker.offer(etaSample)
             // Derive the ETA anchor once per newly accepted fix; repeated observations keep it fixed.
             val nextAnchor = synchronized(etaAnchorLock) {
                 if (stats.hasRecentFix && position != null && stats.pointsTracked != lastEtaFixTrackedCount) {
                     lastEtaFixTrackedCount = stats.pointsTracked
-                    val follow = niuFollowRoute(route, position)
+                    val follow = followForSample()
                     niuProgressedNavigationEtaAnchor(
                         route = route,
                         follow = follow,
@@ -1514,18 +1537,38 @@ internal object NiuNavigationStore {
                     )
                 } else null
             }
+            var hasProgressUpdate = false
+            var progressFollow: NiuRouteFollow? = null
+            if (stats.hasRecentFix && position != null) {
+                synchronized(etaAnchorLock) {
+                    if (stats.pointsTracked != lastProgressFixTrackedCount) {
+                        lastProgressFixTrackedCount = stats.pointsTracked
+                        progressFollow = followForSample()
+                        hasProgressUpdate = true
+                    }
+                }
+            }
             val hasAnchorUpdate = nextAnchor != null
-            if (snapshot.navigationAverageSpeedKmh != average || hasAnchorUpdate) {
+            if (snapshot.navigationAverageSpeedKmh != average || hasAnchorUpdate || hasProgressUpdate) {
                 _state.update { current ->
                     if (!current.navigationActive) return@update current
                     val anchor = if (hasAnchorUpdate && current.route === route) {
                         nextAnchor
                     } else current.navigationEtaAnchor
+                    val follow = progressFollow
+                    val nextProgress = if (hasProgressUpdate && current.route === route && follow != null) {
+                        current.navigationProgress.accept(
+                            rawFraction = follow.progressFraction.toDouble(),
+                            onRoute = !follow.offRoute,
+                        )
+                    } else current.navigationProgress
                     if (current.navigationAverageSpeedKmh == average &&
-                        current.navigationEtaAnchor == anchor
+                        current.navigationEtaAnchor == anchor &&
+                        current.navigationProgress == nextProgress
                     ) current else current.copy(
                         navigationAverageSpeedKmh = average,
                         navigationEtaAnchor = anchor,
+                        navigationProgress = nextProgress,
                     )
                 }
             }
@@ -1542,7 +1585,7 @@ internal object NiuNavigationStore {
         if (!eligible) {
             replanTracker.resetProgress()
         } else {
-            val follow = if (position != null) niuFollowRoute(route, position) else null
+            val follow = followForSample()
             val distance = follow?.distanceFromRouteMeters ?: Double.MAX_VALUE
             val accuracy = stats.accuracyMeters ?: Float.NaN
             val trigger = replanTracker.onSample(NiuReplanSample(
@@ -1861,6 +1904,7 @@ internal object NiuNavigationStore {
             replanTracker.complete(elapsedMs, success = false)
             return
         }
+        val requestRoute = snapshot.route
         val mode = snapshot.vehicleMode
         val plate = snapshot.motorcyclePlate
         val plateConsent = snapshot.motorcyclePlateConsent
@@ -1873,7 +1917,8 @@ internal object NiuNavigationStore {
                 }
                 val now = SystemClock.elapsedRealtime()
                 val current = _state.value
-                if (token != replanGeneration || !current.navigationActive || current.route?.vehicleMode != mode ||
+                if (token != replanGeneration || !current.navigationActive || !current.autoReplanInFlight ||
+                    current.route !== requestRoute || current.route?.vehicleMode != mode ||
                     current.routeDestination != destination || !current.onlineConsent || sessionKey() != key ||
                     routes.isEmpty()
                 ) {
@@ -1883,8 +1928,32 @@ internal object NiuNavigationStore {
                 replanTracker.complete(now, success = true)
                 cancelBasemap(clear = true)
                 val anchorNowMs = System.currentTimeMillis()
-                _state.update {
-                    it.copy(
+                val latestStats = NiuRideTracker.stats.value
+                _state.update { state ->
+                    val stillCurrent = token == replanGeneration &&
+                        state.navigationActive &&
+                        state.autoReplanInFlight &&
+                        state.route === requestRoute &&
+                        state.route?.vehicleMode == mode &&
+                        state.routeDestination == destination &&
+                        state.onlineConsent &&
+                        sessionKey() == key
+                    if (!stillCurrent) return@update state
+                    val fixPosition = latestStats.takeIf { it.hasRecentFix }?.position?.takeIf { it.isValid }
+                    val previousFollow = if (fixPosition != null) niuFollowRoute(state.route, fixPosition) else null
+                    val carriedDisplayed = state.navigationProgress.displayedFraction(
+                        rawFraction = previousFollow?.progressFraction?.toDouble(),
+                        onRoute = previousFollow != null && !previousFollow.offRoute,
+                    )
+                    val replacementFollow = if (fixPosition != null) niuFollowRoute(routes.first(), fixPosition) else null
+                    val replacementStart = replacementFollow?.takeIf {
+                        !it.offRoute && it.totalMeters.isFinite() && it.totalMeters > 0.0
+                    }?.progressFraction?.toDouble()
+                    val nextProgress = state.navigationProgress.installAutoReplanAnchor(
+                        previousDisplayedFraction = carriedDisplayed,
+                        replacementStartFraction = replacementStart,
+                    )
+                    state.copy(
                         route = routes.first(),
                         alternatives = routes,
                         selectedRouteIndex = 0,
@@ -1892,9 +1961,8 @@ internal object NiuNavigationStore {
                         autoReplanNotice = "已自动重新规划路线",
                         error = null,
                         message = "已自动重新规划到目的地的${mode.title}路线",
-                        navigationEtaAnchor = if (it.navigationActive) {
-                            niuPlannedNavigationEtaAnchor(routes.first(), anchorNowMs)
-                        } else null,
+                        navigationEtaAnchor = niuPlannedNavigationEtaAnchor(routes.first(), anchorNowMs),
+                        navigationProgress = nextProgress,
                     )
                 }
                 maybeRefreshMapWeather(app, force = true, nowMs = now)

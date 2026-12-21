@@ -16992,7 +16992,7 @@ extension ReceiverViewController {
                     kind: .page({ [unowned self] in self.wifiCapturePage() }),
                     subtitle: { CWL("安卓步骤 · 仪表入网后的投屏通信") })
             ]),
-            SettingsSection(CWL("通过 GitHub Issues 反馈"), [
+            SettingsSection(CWL("问题/建议通过 GitHub Issues 反馈"), [
                 .guide(CWL("描述问题或建议"), icon: ("iphone", .systemBlue),
                        CWL("附上手机型号、系统版本、App 版本和提交号、投屏方式、预期和实际表现。功能建议可直接提交。")),
                 .guide(CWL("公开前检查隐私"), icon: ("lock.shield.fill", .systemOrange),
@@ -17004,7 +17004,7 @@ extension ReceiverViewController {
                     UIApplication.shared.open(Self.projectURL.appendingPathComponent("issues").appendingPathComponent("new"))
                 }
             ]),
-            SettingsSection([
+            SettingsSection(CWL("仅适配新车型/抓包文件反馈"), [
                 SettingsRow(title: CWL("联系作者"), icon: ("envelope.fill", .systemBlue),
                     kind: .action({ [weak self] in
                         guard let self else { return }

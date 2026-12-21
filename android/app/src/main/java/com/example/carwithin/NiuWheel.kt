@@ -297,6 +297,21 @@ internal data class NiuWheelCaptureSnapshot(
     val liveStatusDisplay: NiuWheelLiveStatusDisplay = NiuWheelLiveStatusDisplay(),
 )
 
+private fun niuWheelAuxiliaryBaseEligible(
+    usesNiu: Boolean,
+    outputRunning: Boolean,
+    connectionMode: NiuConnectionMode?,
+    dashboardCompatibility: Boolean,
+    wheelEnabled: Boolean,
+    otherBleSessionActive: Boolean,
+    setupBleActive: Boolean,
+    independentNavigationActive: Boolean = false,
+    testPattern: Boolean = false,
+): Boolean = usesNiu && !testPattern && (outputRunning || independentNavigationActive) &&
+    connectionMode == NiuConnectionMode.DASHBOARD_WIFI &&
+    !dashboardCompatibility && wheelEnabled &&
+    !otherBleSessionActive && !setupBleActive
+
 /** Plain instrument Wi-Fi only: optional BLE wheel link must never conflict or write config. */
 internal fun niuWheelAuxiliaryEligible(
     usesNiu: Boolean,
@@ -310,12 +325,74 @@ internal fun niuWheelAuxiliaryEligible(
     setupBleActive: Boolean,
     independentNavigationActive: Boolean = false,
     testPattern: Boolean = false,
-): Boolean = usesNiu && !testPattern && (outputRunning || independentNavigationActive) &&
-    connectionMode == NiuConnectionMode.DASHBOARD_WIFI &&
-    !dashboardCompatibility && wheelEnabled &&
-    selectedPresetDigest != null && currentVehicleDigest != null &&
-    selectedPresetDigest == currentVehicleDigest &&
-    !otherBleSessionActive && !setupBleActive
+): Boolean = niuWheelAuxiliaryBaseEligible(
+    usesNiu = usesNiu,
+    outputRunning = outputRunning,
+    connectionMode = connectionMode,
+    dashboardCompatibility = dashboardCompatibility,
+    wheelEnabled = wheelEnabled,
+    otherBleSessionActive = otherBleSessionActive,
+    setupBleActive = setupBleActive,
+    independentNavigationActive = independentNavigationActive,
+    testPattern = testPattern,
+) && selectedPresetDigest != null && currentVehicleDigest != null &&
+    selectedPresetDigest == currentVehicleDigest
+
+internal enum class NiuWheelAuxiliaryBlocker(val message: String) {
+    NO_CREDENTIALS("魔术轮蓝牙：缺少已保存的车辆凭据，跳过辅助连接；Wi-Fi 投屏继续"),
+    NO_PRESET("魔术轮蓝牙：未选择蓝牙预设，跳过辅助连接；Wi-Fi 投屏继续"),
+    PRESET_MISMATCH("魔术轮蓝牙：所选蓝牙预设与当前车辆不匹配，跳过辅助连接；Wi-Fi 投屏继续"),
+}
+
+/** Explains why an otherwise eligible wheel link cannot auto-connect. */
+internal fun niuWheelAuxiliaryBlockReason(
+    usesNiu: Boolean,
+    outputRunning: Boolean,
+    connectionMode: NiuConnectionMode?,
+    dashboardCompatibility: Boolean,
+    wheelEnabled: Boolean,
+    selectedPresetDigest: String?,
+    currentVehicleDigest: String?,
+    otherBleSessionActive: Boolean,
+    setupBleActive: Boolean,
+    independentNavigationActive: Boolean = false,
+    testPattern: Boolean = false,
+): NiuWheelAuxiliaryBlocker? {
+    if (!niuWheelAuxiliaryBaseEligible(
+            usesNiu = usesNiu,
+            outputRunning = outputRunning,
+            connectionMode = connectionMode,
+            dashboardCompatibility = dashboardCompatibility,
+            wheelEnabled = wheelEnabled,
+            otherBleSessionActive = otherBleSessionActive,
+            setupBleActive = setupBleActive,
+            independentNavigationActive = independentNavigationActive,
+            testPattern = testPattern,
+        )
+    ) return null
+    return when {
+        currentVehicleDigest == null -> NiuWheelAuxiliaryBlocker.NO_CREDENTIALS
+        selectedPresetDigest == null -> NiuWheelAuxiliaryBlocker.NO_PRESET
+        selectedPresetDigest != currentVehicleDigest -> NiuWheelAuxiliaryBlocker.PRESET_MISMATCH
+        else -> null
+    }
+}
+
+/** Emits one message per changed cause; null means ineligible for other reasons or ready. */
+internal class NiuWheelAuxiliaryDiagnosticGate {
+    private var last: NiuWheelAuxiliaryBlocker? = null
+
+    @Synchronized
+    fun update(blocker: NiuWheelAuxiliaryBlocker?): String? {
+        if (blocker == null) {
+            last = null
+            return null
+        }
+        if (last == blocker) return null
+        last = blocker
+        return blocker.message
+    }
+}
 
 /** The dashboard resolves the double click itself. One HID key press is one action. */
 internal enum class NiuWheelMediaKey(val title: String, val code: Int) {

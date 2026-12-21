@@ -131,6 +131,7 @@ internal fun NiuSourcePreview(
             view.navigationActive = nav.navigationActive
             view.etaAverageSpeedKmh = nav.navigationAverageSpeedKmh
             view.navigationEtaAnchor = nav.navigationEtaAnchor
+            view.navigationProgress = nav.navigationProgress
             view.darkTheme = darkTheme
             view.mapDarkTheme = nav.mapAppearanceMode.isNight(darkTheme)
             view.mapInfoBoxTransparencyPercent = nav.mapInfoBoxTransparencyPercent
@@ -270,6 +271,7 @@ internal class NiuPreviewView(context: Context) : View(context) {
     var navigationActive: Boolean = false
     var etaAverageSpeedKmh: Double? = null
     var navigationEtaAnchor: NiuNavigationEtaAnchor? = null
+    var navigationProgress: NiuNavigationProgressState = NiuNavigationProgressState()
     var darkTheme: Boolean = true
     var mapDarkTheme: Boolean = true
     var mapInfoBoxTransparencyPercent: Int = NIU_INFO_BOX_TRANSPARENCY_DEFAULT_PERCENT
@@ -299,6 +301,7 @@ internal class NiuPreviewView(context: Context) : View(context) {
                 navigationActive, mapDarkTheme, routeAlternatives = routeAlternatives, weather = weather,
                 basemap = basemap, etaAverageSpeedKmh = etaAverageSpeedKmh,
                 navigationEtaAnchor = navigationEtaAnchor,
+                navigationProgress = navigationProgress,
                 infoBoxTransparencyPercent = mapInfoBoxTransparencyPercent,
                 weatherDownPx = weatherDownPx,
                 weatherLeftPx = weatherLeftPx, mapZoomStep = mapZoomStep,

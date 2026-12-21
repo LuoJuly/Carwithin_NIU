@@ -2633,6 +2633,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     private var routingConfigGeneration = 0
     private var etaEstimator = NiuRouteEtaEstimator()
     private var navigationEtaAnchor: NiuNavigationEtaAnchor?
+    private var navigationProgress = NiuNavigationProgressState()
     private var projectionBackgroundRequested = false
     private var previewSuspended = false
     private var destinationArea: String?
@@ -3157,6 +3158,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         locationManager.stopUpdatingLocation()
         etaEstimator.reset()
         navigationEtaAnchor = nil
+        navigationProgress.reset()
         snapshotInFlight = false
         activeSnapshotter?.cancel(); activeSnapshotter = nil
         mapRequestGeneration += 1
@@ -3380,16 +3382,18 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         if mode == .liveMap, isNavigationFollowing, !after.signalLost {
             etaEstimator.record(fix)
             if let geometry = routeNavigationGeometry,
-               let progress = currentRouteProgress(for: location),
-               !progress.isDegenerate,
-               progress.distanceFromRouteMeters <= offRouteDistanceLimit,
-               let anchor = NiuRouteEtaPresentation.navigationAnchor(
+               let progress = currentRouteProgress(for: location) {
+                let onRoute = !progress.isDegenerate && progress.distanceFromRouteMeters <= offRouteDistanceLimit
+                navigationProgress.accept(rawFraction: progress.fraction, onRoute: onRoute)
+                if onRoute,
+                   let anchor = NiuRouteEtaPresentation.navigationAnchor(
                     option: selectedRouteOption,
                     geometry: geometry,
                     remainingMeters: progress.remainingMeters,
                     speedKmh: etaEstimator.effectiveSpeedKmh,
                     now: clock()) {
-                navigationEtaAnchor = anchor
+                    navigationEtaAnchor = anchor
+                }
             }
         }
         if mode == .rideDashboard {
@@ -3534,6 +3538,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         replanStatusMessage = nil
         stopVoiceGuidance(clearMarker: true)
         etaEstimator.reset()
+        navigationProgress.reset()
         isNavigationFollowing = true
         seedPlannedNavigationEtaAnchor()
         lastNavigationHeadingDegrees = nil
@@ -3550,6 +3555,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         stopVoiceGuidance(clearMarker: true)
         etaEstimator.reset()
         navigationEtaAnchor = nil
+        navigationProgress.reset()
         isNavigationFollowing = false
         lastNavigationHeadingDegrees = nil
         invalidateMapSnapshotForExplicitRefresh()
@@ -3616,6 +3622,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         NiuOffRouteReplanPolicy.reset(&offRouteReplanState)
         replanStatusMessage = nil
         stopVoiceGuidance(clearMarker: true)
+        navigationProgress.reset()
         recordRouteGeometry(first.geometry)
         routeFailureMessage = nil
         isNavigationFollowing = false
@@ -3638,6 +3645,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         NiuOffRouteReplanPolicy.reset(&offRouteReplanState)
         replanStatusMessage = nil
         stopVoiceGuidance(clearMarker: true)
+        navigationProgress.reset()
         selectedRouteIndex = index
         recordRouteGeometry(routeOptions[index].geometry)
         invalidateMapSnapshotForExplicitRefresh()
@@ -4002,6 +4010,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         lastRouteStatus = nil
         isNavigationFollowing = false
         etaEstimator.reset()
+        navigationProgress.reset()
         recordRouteGeometry(nil)
         invalidateMapSnapshotForExplicitRefresh()
         if provider == .amap {
@@ -5753,7 +5762,10 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         let progress = currentRouteProgress(for: location)
         let stale = !snapshot.hasFix || snapshot.signalLost
         let offRoute = progress.map { !$0.isDegenerate && $0.distanceFromRouteMeters > offRouteDistanceLimit } ?? false
-        let fraction = progress?.fraction ?? 0
+        let fraction = navigationProgress.displayedFraction(
+            rawFraction: progress?.fraction,
+            onRoute: !stale && !offRoute && !(progress?.isDegenerate ?? true)
+        )
         let speedText = snapshot.displaySpeed
         let isDark = mapInterfaceStyle == .dark
         let mapWeather = mapWeatherSlot.report?.display
@@ -6630,6 +6642,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         cachedNavigationProgressKey = nil
         cachedNavigationProgress = nil
         stopVoiceGuidance(clearMarker: true)
+        navigationProgress.reset()
         recordRouteGeometry(nil)
         invalidateMapSnapshotForExplicitRefresh()
         completion?()
@@ -6807,6 +6820,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         cachedNavigationProgressKey = nil
         cachedNavigationProgress = nil
         stopVoiceGuidance(clearMarker: true)
+        navigationProgress.reset()
         recordRouteGeometry(nil)
         invalidateMapSnapshotForExplicitRefresh()
         if latestLocation != nil && locationAuthorized {
@@ -6833,6 +6847,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         NiuOffRouteReplanPolicy.reset(&offRouteReplanState)
         replanStatusMessage = nil
         stopVoiceGuidance(clearMarker: true)
+        navigationProgress.reset()
         recordRouteGeometry(nil)
         routeFailureMessage = message
         publishStatus(message)
@@ -7047,11 +7062,37 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         cancelAutomaticReroute()
         rerouteInFlight = false
         NiuOffRouteReplanPolicy.finishRequest(success: true, state: &offRouteReplanState)
+        let handoffPoint: NiuGeoPoint? = {
+            guard let location = latestLocation else { return nil }
+            let snapshot = currentSnapshot
+            let latitude = location.coordinate.latitude
+            let longitude = location.coordinate.longitude
+            guard snapshot.hasFix, !snapshot.signalLost,
+                  latitude.isFinite, longitude.isFinite,
+                  abs(latitude) <= 90, abs(longitude) <= 180 else { return nil }
+            return NiuGeoPoint(latitude: latitude, longitude: longitude)
+        }()
+        let previousProgress = handoffPoint.flatMap { routeNavigationGeometry?.progress(at: $0) }
+        let previousOnRoute = previousProgress.map {
+            !$0.isDegenerate && $0.distanceFromRouteMeters <= offRouteDistanceLimit
+        } ?? false
+        let carriedDisplayed = navigationProgress.displayedFraction(
+            rawFraction: previousProgress?.fraction, onRoute: previousOnRoute)
+        let replacementStart = handoffPoint.flatMap { point -> Double? in
+            guard let progress = first.geometry.progress(at: point),
+                  !progress.isDegenerate,
+                  progress.distanceFromRouteMeters <= offRouteDistanceLimit,
+                  progress.fraction.isFinite else { return nil }
+            return progress.fraction
+        }
         routeOptions = unique
         selectedRouteIndex = 0
         replanStatusMessage = nil
         stopVoiceGuidance(clearMarker: true)
         recordRouteGeometry(first.geometry)
+        navigationProgress.installAutoReplanAnchor(
+            previousDisplayedFraction: carriedDisplayed,
+            replacementStartFraction: replacementStart)
         seedPlannedNavigationEtaAnchor()
         routeFailureMessage = nil
         invalidateMapSnapshotForExplicitRefresh()

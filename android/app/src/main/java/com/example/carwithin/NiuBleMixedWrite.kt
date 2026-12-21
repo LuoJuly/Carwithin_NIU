@@ -195,9 +195,14 @@ internal class NiuBleMixedWriteSession(
         when {
             photoReserved || starting -> NiuBlePhotoPolicy.BUSY
             lastError != null -> lastError!!
-            module is NiuWindPhotoChannel ->
-                NiuBlePhotoPolicy.blocked(NiuKqiCredentialVault.current(), module.boundContext)
+            module is NiuWindPhotoChannel -> {
+                val current = NiuKqiCredentialVault.current()
+                val detail = NiuBlePhotoPolicy.diagnostic(current, module.boundContext)
+                    ?: NiuBlePhotoPolicy.DIAGNOSTIC_CHANNEL_NOT_READY
+                NiuBleDiagnosticLog.shared().record(detail)
+                NiuBlePhotoPolicy.blocked(current, module.boundContext)
                     ?: NiuBlePhotoPolicy.AUTH_CHANGED
+            }
             else -> "图片通道未就绪，请检查连接和授权。"
         }
     }

@@ -194,6 +194,7 @@ internal object NiuNavRenderer {
         basemap: NiuBasemapTile? = null,
         etaAverageSpeedKmh: Double? = null,
         navigationEtaAnchor: NiuNavigationEtaAnchor? = null,
+        navigationProgress: NiuNavigationProgressState = NiuNavigationProgressState(),
         infoBoxTransparencyPercent: Int = NIU_INFO_BOX_TRANSPARENCY_DEFAULT_PERCENT,
         weatherLeftPx: Int = 0,
         weatherDownPx: Int = 0,
@@ -235,7 +236,13 @@ internal object NiuNavRenderer {
         val lowerWeather = weatherRect != null && weatherRect.left <= 12f * s
         drawWarning(canvas, w, h, s, route, stats, follow, navigationActive, infoPalette, palette,
             infoCardAlpha, if (lowerWeather) 0f else weatherRect?.bottom ?: 0f)
-        drawProgressTrack(canvas, hud.trackEnd(lowerWeather), s, route, follow)
+        val progressFraction = if (navigationActive) {
+            val onRoute = follow != null && !follow.offRoute
+            navigationProgress.displayedFraction(follow?.progressFraction?.toDouble(), onRoute)
+        } else {
+            follow?.progressFraction?.toDouble()?.takeIf { it.isFinite() }?.coerceIn(0.0, 1.0) ?: 0.0
+        }
+        drawProgressTrack(canvas, hud.trackEnd(lowerWeather), s, route, progressFraction)
         val etaReserve = min(w * 0.56f, 200f * s)
         drawAttribution(canvas, w, h, s, route, etaReserve, palette, basemapDrawn, lowerWeather)
         drawEtaPill(canvas, hud, hud.bottomEdge(lowerWeather), route, follow, navigationActive, infoPalette, nowMs,
@@ -930,13 +937,13 @@ internal object NiuNavRenderer {
         bottomY: Float,
         s: Float,
         route: NiuRoute?,
-        follow: NiuRouteFollow?,
+        progressFraction: Double,
     ) {
         if (route == null) return
         val x = SPEED_CENTER * s
         val topY = (12f + TOP_CARD_HEIGHT + 22f) * s
         if (bottomY <= topY + 4f * s) return
-        val progress = follow?.progressFraction?.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f
+        val progress = progressFraction.takeIf { it.isFinite() }?.coerceIn(0.0, 1.0)?.toFloat() ?: 0f
         val currentY = bottomY - (bottomY - topY) * progress
         // Night mode can still have a light static map. Keep both edges opaque.
         val rail = 0xFF14212C.toInt()

@@ -2531,6 +2531,75 @@ struct NiuRouteEtaEstimator: Equatable, Sendable {
     }
 }
 
+/// Display-only navigation progress anchor retained across successful automatic reroutes.
+/// Pure mapping keeps the displayed fraction continuous while remapping the remaining leg.
+struct NiuNavigationProgressAnchor: Equatable, Sendable {
+    let baseFraction: Double
+    let startFraction: Double
+}
+
+struct NiuNavigationProgressState: Equatable, Sendable {
+    private(set) var anchor: NiuNavigationProgressAnchor?
+    private(set) var lastDisplayedFraction: Double?
+
+    init(anchor: NiuNavigationProgressAnchor? = nil, lastDisplayedFraction: Double? = nil) {
+        self.anchor = anchor
+        self.lastDisplayedFraction = lastDisplayedFraction
+    }
+
+    private static func clamp(_ value: Double) -> Double {
+        value.isFinite ? min(1, max(0, value)) : 0
+    }
+
+    private var previous: Double {
+        guard let lastDisplayedFraction else { return 0 }
+        return Self.clamp(lastDisplayedFraction)
+    }
+
+    private static func mapped(_ rawFraction: Double, anchor: NiuNavigationProgressAnchor?) -> Double {
+        let raw = clamp(rawFraction)
+        guard let anchor else { return raw }
+        let base = clamp(anchor.baseFraction)
+        let start = clamp(anchor.startFraction)
+        let span = 1 - start
+        guard span > 0.000_000_1 else { return raw >= 1 ? 1 : base }
+        let normalized = min(1, max(0, (raw - start) / span))
+        return clamp(base + normalized * (1 - base))
+    }
+
+    /// Pure display lookup: invalid, off-route or regressing samples keep the last displayed value.
+    func displayedFraction(rawFraction: Double?, onRoute: Bool) -> Double {
+        let previous = previous
+        guard onRoute, let rawFraction, rawFraction.isFinite else { return previous }
+        return max(previous, Self.mapped(rawFraction, anchor: anchor))
+    }
+
+    @discardableResult
+    mutating func accept(rawFraction: Double?, onRoute: Bool) -> Double {
+        let next = displayedFraction(rawFraction: rawFraction, onRoute: onRoute)
+        lastDisplayedFraction = next
+        return next
+    }
+
+    /// Installs a new leg anchor at a successful automatic reroute, pinning the displayed
+    /// fraction and normalizing any advance already made along the replacement route.
+    @discardableResult
+    mutating func installAutoReplanAnchor(previousDisplayedFraction: Double? = nil,
+                                          replacementStartFraction: Double? = nil) -> Double {
+        let requested = previousDisplayedFraction.flatMap { $0.isFinite ? $0 : nil }
+        let base = max(previous, requested.map(Self.clamp) ?? previous)
+        let start = replacementStartFraction.flatMap { $0.isFinite ? $0 : nil } ?? 0
+        anchor = NiuNavigationProgressAnchor(baseFraction: base, startFraction: Self.clamp(start))
+        lastDisplayedFraction = base
+        return base
+    }
+
+    mutating func reset() {
+        anchor = nil
+        lastDisplayedFraction = nil
+    }
+}
+
 /// Session-scoped navigation ETA anchor: a fixed absolute arrival deadline and the last valid
 /// remaining distance. It advances only when fresh on-route progress is accepted, never on redraws.
 struct NiuNavigationEtaAnchor: Equatable, Sendable {

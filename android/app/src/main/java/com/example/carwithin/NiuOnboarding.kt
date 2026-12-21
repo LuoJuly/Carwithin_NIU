@@ -131,7 +131,7 @@ internal fun FeedbackGuide(
         Setting(SettingsSymbols.Wifi, IconGreen, "Wi-Fi 抓包",
             subtitle = "安卓步骤 · 仪表入网后的投屏通信", onClick = openWifi)
     }
-    Group("通过 GitHub Issues 反馈") {
+    Group("问题/建议通过 GitHub Issues 反馈") {
         Setting(SettingsSymbols.Phone, IconBlue, "描述问题或建议",
             subtitle = "附上手机型号、系统版本、App 版本和提交号、投屏方式、预期和实际表现。功能建议可直接提交。")
         Rule()
@@ -142,7 +142,7 @@ internal fun FeedbackGuide(
         Rule()
         Setting(SettingsSymbols.ShareTriangle, IconBlue, "新建 Issue", external = true, onClick = newIssue)
     }
-    Group {
+    Group("仅适配新车型/抓包文件反馈") {
         Setting(Icons.Outlined.Email, IconBlue, "联系作者", subtitle = SUPPORT_EMAIL, onClick = contactAuthor)
     }
 }

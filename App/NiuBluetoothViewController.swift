@@ -4807,6 +4807,10 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         case .staleResponse: return CWL("已丢弃过期回复")
         case .duplicateResponse: return CWL("已丢弃重复回复")
         case .providerUnavailable: return CWL("无匹配的已授权适配器")
+        case .savedCredentialUnavailable: return CWL("本机车辆凭据缺失或无法读取")
+        case .credentialMismatch: return CWL("本机已保存车辆凭据与本次不符")
+        case .peerMismatch: return CWL("本机车辆凭据已绑定其他设备")
+        case .bindingSaveFailed: return CWL("本机保存车辆绑定失败")
         }
     }
 
@@ -12332,13 +12336,14 @@ final class NiuKqiAuthorizationProvider: NiuVehicleAuthorizationProvider {
             let reply: NiuVehicleAuthorizationReply
             switch result {
             case .authorized(let sessionKey):
-                if NiuKqiCredentialVault.shared.bind(self.peer, matching: self.credentials) {
+                switch NiuKqiCredentialVault.shared.bind(self.peer, matching: self.credentials) {
+                case .bound, .alreadyBound:
                     self.photoKey = self.credentials.protocolVersion == 10 ? self.credentials.bleAes : sessionKey
                     self.authorizedConnectionGeneration = self.generation
                     reply = .granted
-                } else {
+                case .failed(let failure):
                     self.authorizedConnectionGeneration = nil
-                    reply = .denied
+                    reply = .deniedLocally(failure)
                 }
             case .rejected:
                 self.authorizedConnectionGeneration = nil

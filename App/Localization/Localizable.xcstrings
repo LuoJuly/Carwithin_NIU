@@ -36736,13 +36736,24 @@
         }
       }
     },
-    "通过 GitHub Issues 反馈": {
+    "问题/建议通过 GitHub Issues 反馈": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Give Feedback via GitHub Issues"
+            "value": "Report issues or share suggestions via GitHub Issues"
+          }
+        }
+      }
+    },
+    "仅适配新车型/抓包文件反馈": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "New model support / packet capture files only"
           }
         }
       }
@@ -72793,6 +72804,50 @@
           "stringUnit": {
             "state": "translated",
             "value": "可先运行「获取小牛上电状态」，仅在「如果」判断结果为「已上电」时运行「按车辆启动投屏」；其他结果不启动。"
+          }
+        }
+      }
+    },
+    "本机车辆凭据缺失或无法读取": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local vehicle credential missing or unreadable"
+          }
+        }
+      }
+    },
+    "本机已保存车辆凭据与本次不符": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved vehicle credential does not match this session"
+          }
+        }
+      }
+    },
+    "本机车辆凭据已绑定其他设备": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved vehicle credential is bound to another device"
+          }
+        }
+      }
+    },
+    "本机保存车辆绑定失败": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed to save vehicle binding locally"
           }
         }
       }

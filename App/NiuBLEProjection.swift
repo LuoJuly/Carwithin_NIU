@@ -5493,6 +5493,28 @@ public enum NiuVehicleAuthorizationLogReason: Int, Equatable, Sendable {
     case staleResponse = 12
     case duplicateResponse = 13
     case providerUnavailable = 14
+    case savedCredentialUnavailable = 15
+    case credentialMismatch = 16
+    case peerMismatch = 17
+    case bindingSaveFailed = 18
+}
+
+/// Fixed, safe causes for a local post-authorization failure. These never
+/// carry credentials, peer identifiers or OS errors.
+public enum NiuVehicleAuthorizationLocalFailure: Int, Equatable, Sendable {
+    case savedCredentialUnavailable = 1
+    case credentialMismatch = 2
+    case peerMismatch = 3
+    case bindingSaveFailed = 4
+
+    public var logReason: NiuVehicleAuthorizationLogReason {
+        switch self {
+        case .savedCredentialUnavailable: return .savedCredentialUnavailable
+        case .credentialMismatch: return .credentialMismatch
+        case .peerMismatch: return .peerMismatch
+        case .bindingSaveFailed: return .bindingSaveFailed
+        }
+    }
 }
 
 public struct NiuVehicleAuthorizationIdentity: Hashable, Sendable {
@@ -5521,6 +5543,7 @@ public struct NiuVehicleAuthorizationRequest: Equatable, Sendable {
 public enum NiuVehicleAuthorizationReply: Equatable, Sendable {
     case granted
     case denied
+    case deniedLocally(NiuVehicleAuthorizationLocalFailure)
     case transientFailure
 }
 
@@ -5932,14 +5955,21 @@ public final class NiuVehicleAuthorizationEngine {
             phase = .completed(result)
             record(state: .completed, reason: .responseAccepted, attempt: identity.attempt)
         case .denied:
-            wantsFlow = false
-            activeRunID = nil
-            phase = .denied(attempt: identity.attempt)
-            record(state: .denied, reason: .responseDenied, attempt: identity.attempt)
+            finishDenied(identity, reason: .responseDenied)
+        case .deniedLocally(let failure):
+            finishDenied(identity, reason: failure.logReason)
         case .transientFailure:
             record(state: .requesting, reason: .responseTransient, attempt: identity.attempt)
             scheduleRetryOrExhaust(after: identity.attempt)
         }
+    }
+
+    private func finishDenied(_ identity: NiuVehicleAuthorizationIdentity,
+                              reason: NiuVehicleAuthorizationLogReason) {
+        wantsFlow = false
+        activeRunID = nil
+        phase = .denied(attempt: identity.attempt)
+        record(state: .denied, reason: reason, attempt: identity.attempt)
     }
 
     private func scheduleRetryOrExhaust(after attempt: Int) {
@@ -11058,6 +11088,12 @@ enum NiuKqiCredentialUpdateOutcome: Equatable, Sendable {
     case writeFailed
 }
 
+enum NiuKqiCredentialBindOutcome: Equatable, Sendable {
+    case bound
+    case alreadyBound
+    case failed(NiuVehicleAuthorizationLocalFailure)
+}
+
 /// A single credential, isolated from account passwords, cloud tokens and session keys.
 final class NiuKqiCredentialVault: @unchecked Sendable {
     static let shared = NiuKqiCredentialVault()
@@ -11116,13 +11152,15 @@ final class NiuKqiCredentialVault: @unchecked Sendable {
         return saved
     }
 
-    func bind(_ id: UUID, matching value: NiuKqiCredentials) -> Bool {
+    func bind(_ id: UUID, matching value: NiuKqiCredentials) -> NiuKqiCredentialBindOutcome {
         lock.lock(); defer { lock.unlock() }
-        guard let saved = read().0, saved.credential == value, saved.permits(id) else { return false }
-        if saved.peer != nil { return true }
+        guard let saved = read().0 else { return .failed(.savedCredentialUnavailable) }
+        guard saved.credential == value else { return .failed(.credentialMismatch) }
+        guard saved.permits(id) else { return .failed(.peerMismatch) }
+        if saved.peer != nil { return .alreadyBound }
         let savedBinding = write(NiuSavedVehicle(credential: value, peer: id))
         if savedBinding { revision &+= 1 }
-        return savedBinding
+        return savedBinding ? .bound : .failed(.bindingSaveFailed)
     }
 
     /// Replaces only the currently saved vehicle, preserving its peer binding.

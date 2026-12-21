@@ -328,6 +328,7 @@ class ProjectionService : Service() {
     private var wheelAuxiliaryLink: NiuWheelAuxiliaryLink? = null
     private var wheelAuxiliaryOwner: Any? = null
     private var wheelAuxiliaryDigest: String? = null
+    private val wheelAuxiliaryDiagnosticGate = NiuWheelAuxiliaryDiagnosticGate()
     private var setupBleLink: NiuSetupBleLink? = null
     private var setupBleUntil = 0L
     private enum class NiuBleGatePurpose { OUTPUT, INDEPENDENT }
@@ -636,6 +637,7 @@ class ProjectionService : Service() {
         val preset = NiuBlePresets.selected(applicationContext)
         val credentials = NiuKqiCredentialVault.current()
         val address = niuSetupBleAddress(credentials)
+        val currentDigest = niuCurrentVehicleDigest(credentials)
         val digest = preset?.digest
         val independentState = niuIndependentStateFlow.value
         val independentSession = niuIndependent?.takeIf {
@@ -658,12 +660,28 @@ class ProjectionService : Service() {
             dashboardCompatibility = niu?.dashboardCompatibility == true,
             wheelEnabled = niu?.wheelZoomEnabled == true,
             selectedPresetDigest = digest,
-            currentVehicleDigest = niuCurrentVehicleDigest(credentials),
+            currentVehicleDigest = currentDigest,
             otherBleSessionActive = otherBleSessionActive,
             setupBleActive = setupBleLink != null,
             independentNavigationActive = independentSession != null,
             testPattern = live.testPattern,
         )
+        val blocker = if (owner != null) {
+            niuWheelAuxiliaryBlockReason(
+                usesNiu = model.usesNiu,
+                outputRunning = live.outputRunning,
+                connectionMode = niu?.connectionMode,
+                dashboardCompatibility = niu?.dashboardCompatibility == true,
+                wheelEnabled = niu?.wheelZoomEnabled == true,
+                selectedPresetDigest = digest,
+                currentVehicleDigest = currentDigest,
+                otherBleSessionActive = otherBleSessionActive,
+                setupBleActive = setupBleLink != null,
+                independentNavigationActive = independentSession != null,
+                testPattern = live.testPattern,
+            )
+        } else null
+        wheelAuxiliaryDiagnosticGate.update(blocker)?.let { record(it) }
         if (!eligible || owner == null) {
             stopNiuWheelAuxiliaryLink("投屏、魔术轮或预设条件已结束")
             return
@@ -672,26 +690,24 @@ class ProjectionService : Service() {
             if (!existing.isReleased && wheelAuxiliaryOwner === owner && wheelAuxiliaryDigest == digest) return
             stopNiuWheelAuxiliaryLink("投屏会话或预设已变化")
         }
-        if (address == null || digest == null) {
-            record("魔术轮蓝牙：缺少匹配地址，跳过辅助连接；Wi-Fi 投屏继续")
-            return
-        }
+        val linkAddress = address ?: return
+        val linkDigest = digest ?: return
         if (!NiuBleController.hasPermissions(applicationContext, NiuBleController.connectPermissions()) ||
             !niuSetupBleBluetoothEnabled(applicationContext)) {
             record("魔术轮蓝牙：缺少权限或蓝牙未开启，跳过辅助连接；Wi-Fi 投屏继续")
             return
         }
         val link = NiuWheelAuxiliaryLink(
-            applicationContext, niuBleLog, address, digest,
+            applicationContext, niuBleLog, linkAddress, linkDigest,
             stillValid = {
-                niuWheelAuxiliaryStillValid(digest, address, owner) &&
+                niuWheelAuxiliaryStillValid(linkDigest, linkAddress, owner) &&
                     wheelAuxiliaryLink != null && wheelAuxiliaryOwner === owner
             },
             onWheel = ::onNiuWheel,
         )
         wheelAuxiliaryLink = link
         wheelAuxiliaryOwner = owner
-        wheelAuxiliaryDigest = digest
+        wheelAuxiliaryDigest = linkDigest
         if (!link.begin()) {
             stopNiuWheelAuxiliaryLink("辅助连接未启动；Wi-Fi 投屏继续")
         }

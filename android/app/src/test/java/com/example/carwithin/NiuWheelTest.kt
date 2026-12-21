@@ -78,6 +78,117 @@ class NiuWheelTest {
         assertNull(niuWheelNotification(out.copyOf().apply { this[9] = 54; this[10] = -102 }))
     }
 
+    @Test fun ordinaryAndCanWheelFramesValidateStrictly() {
+        val out = byteArrayOf(90, -91, 0, 8, 2, 67, 51, -78, 51, 52, -104, -106)
+        val inside = out.copyOf().apply { this[9] = 53; this[10] = -103 }
+        assertEquals(NiuWheelField.ORDINARY, niuWheelFrame(out)?.field)
+        assertEquals(NiuWheelDirection.ZOOM_OUT, niuWheelNotification(out))
+        assertEquals(NiuWheelDirection.ZOOM_IN, niuWheelNotification(inside))
+        val canOut = byteArrayOf(90, -91, 0, 8, 2, 56, 51, 107, 51, 52, 70, -106)
+        val canIn = canOut.copyOf().apply { this[9] = 53; this[10] = 71 }
+        assertEquals(NiuWheelFrame(NiuWheelField.CAN, NiuWheelDirection.ZOOM_OUT), niuWheelFrame(canOut))
+        assertEquals(NiuWheelFrame(NiuWheelField.CAN, NiuWheelDirection.ZOOM_IN), niuWheelFrame(canIn))
+        assertEquals(-1, niuWheelNotification(canOut)!!.zoomDelta(false))
+        assertEquals(1, niuWheelNotification(canIn)!!.zoomDelta(false))
+        assertEquals(-1, niuWheelNotification(canIn)!!.zoomDelta(true))
+        for (frame in listOf(out, inside, canOut, canIn)) {
+            for (i in frame.indices) assertNull(niuWheelFrame(frame.copyOf().apply { this[i]++ }))
+            assertNull(niuWheelFrame(frame.copyOf(frame.size - 1)))
+            assertNull(niuWheelFrame(frame + 0))
+            assertNull(niuWheelFrame(frame.copyOf().apply { this[9] = 54; this[10] = (this[10] + 1).toByte() }))
+        }
+        // Mismatched field prefix with another field's checksum must never decode.
+        val mismatched = canOut.copyOf().apply { this[5] = 67; this[6] = 51; this[7] = -78; this[8] = 51 }
+        assertNull(niuWheelFrame(mismatched))
+    }
+
+    @Test fun captureCountsRealFramesAndRedactsUnknownPackets() {
+        NiuWheelCapture.resetForTest()
+        val ordinaryIn = byteArrayOf(90, -91, 0, 8, 2, 67, 51, -78, 51, 53, -103, -106)
+        val canOut = byteArrayOf(90, -91, 0, 8, 2, 56, 51, 107, 51, 52, 70, -106)
+        val secret = "SECRET-TOKEN-123".toByteArray()
+        NiuWheelCapture.record(ordinaryIn, 20, false, "LISTENING", at = 1000L)
+        assertEquals(0, NiuWheelCapture.snapshot().zoomIn)
+        NiuWheelCapture.updateStatus(false, "未连接", null, null)
+        assertTrue(NiuWheelCapture.liveStatusText().contains("未连接"))
+        NiuWheelCapture.start()
+        assertEquals(0, NiuWheelCapture.snapshot().zoomIn + NiuWheelCapture.snapshot().zoomOut + NiuWheelCapture.snapshot().unknown)
+        assertEquals(1, NiuWheelCapture.snapshot().entries.size)
+        NiuWheelCapture.record(ordinaryIn, 20, false, "LISTENING", at = 1000L)
+        NiuWheelCapture.record(canOut, 21, true, "LISTENING", at = 1100L)
+        NiuWheelCapture.record(secret, 20, null, "LISTENING", at = 1200L)
+        NiuWheelCapture.updateStatus(true, "监听中", 21, true, sourceId = 1)
+        NiuWheelCapture.updateStatus(false, "未连接", null, null, sourceId = 2)
+        assertTrue(NiuWheelCapture.liveStatusText().contains("已连接"))
+        assertTrue(NiuWheelCapture.liveStatusText().contains("监听中"))
+        val snap = NiuWheelCapture.snapshot()
+        assertTrue(snap.capturing)
+        assertEquals(1, snap.zoomIn)
+        assertEquals(1, snap.zoomOut)
+        assertEquals(1, snap.unknown)
+        assertTrue(snap.entries.any { it.contains("开始抓取") })
+        assertTrue(snap.entries.any { it.contains("普通 U16 10 00 7F") && it.contains("值 2") })
+        assertTrue(snap.entries.any { it.contains("CAN U16 05 00 38") && it.contains("值 1") })
+        assertTrue(snap.entries.any { it.contains("未知通知") })
+        assertTrue(snap.entries.any { it.contains("监听中") && it.contains("v21") && it.contains("CAN") })
+        assertFalse(snap.entries.any { it.contains("SECRET-TOKEN-123") })
+        NiuWheelCapture.updateStatus(false, "未连接", null, null, sourceId = 1)
+        NiuWheelCapture.stop()
+        NiuWheelCapture.record(ordinaryIn, 20, false, "LISTENING", at = 1300L)
+        assertFalse(NiuWheelCapture.snapshot().capturing)
+        val exported = NiuWheelCapture.exportText()
+        assertTrue(exported.contains("本机测试按钮不计入"))
+        assertTrue(exported.contains("开始抓取"))
+        assertTrue(exported.contains("停止抓取"))
+        assertTrue(exported.contains("连接状态：未连接"))
+        assertTrue(exported.contains("放大 1"))
+        assertTrue(exported.contains("缩小 1"))
+        assertTrue(exported.contains("未知通知 1"))
+        assertFalse(exported.contains("SECRET-TOKEN-123"))
+        NiuWheelCapture.resetForTest()
+        NiuWheelCapture.start()
+        NiuWheelCapture.stop()
+        val zero = NiuWheelCapture.exportText()
+        assertTrue(zero.contains("放大 0") && zero.contains("缩小 0") && zero.contains("未知通知 0"))
+        NiuWheelCapture.resetForTest()
+    }
+
+    @Test fun auxiliaryLinkOnlyForPlainInstrumentWifiWithoutConflict() {
+        fun eligible(
+            mode: NiuConnectionMode? = NiuConnectionMode.DASHBOARD_WIFI,
+            compat: Boolean = false,
+            wheel: Boolean = true,
+            preset: String? = "aa",
+            vehicle: String? = "aa",
+            other: Boolean = false,
+            setup: Boolean = false,
+            running: Boolean = true,
+            independent: Boolean = false,
+            test: Boolean = false,
+        ) = niuWheelAuxiliaryEligible(
+            usesNiu = true, outputRunning = running, connectionMode = mode,
+            dashboardCompatibility = compat, wheelEnabled = wheel,
+            selectedPresetDigest = preset, currentVehicleDigest = vehicle,
+            otherBleSessionActive = other, setupBleActive = setup,
+            independentNavigationActive = independent, testPattern = test,
+        )
+        assertTrue(eligible())
+        assertTrue(eligible(running = false, independent = true))
+        assertFalse(eligible(running = false))
+        assertFalse(eligible(running = false, independent = true, test = true))
+        assertFalse(eligible(mode = NiuConnectionMode.PHONE_HOTSPOT))
+        assertFalse(eligible(mode = NiuConnectionMode.WIFI_DIRECT_P2P))
+        assertFalse(eligible(mode = NiuConnectionMode.CONFIGURED_NETWORK))
+        assertFalse(eligible(compat = true))
+        assertFalse(eligible(wheel = false))
+        assertFalse(eligible(preset = null))
+        assertFalse(eligible(vehicle = null))
+        assertFalse(eligible(preset = "aa", vehicle = "bb"))
+        assertFalse(eligible(other = true))
+        assertFalse(eligible(setup = true))
+        assertFalse(eligible(running = false))
+    }
+
     @Test fun liveRotationRequiresCurrentGrantAndDoesNotReplaceAdapter() {
         val sent = mutableListOf<BarGesture>()
         val integration = NiuWheelIntegration(true, false, sent::add)

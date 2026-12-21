@@ -6,6 +6,44 @@ import org.junit.Test
 class NiuBlePhotoPolicyTest {
     private val binding = NiuLiveConnectionContext("01:02:03:04:05:06", 1L, 20)
 
+    private class SyntheticAuthHost : NiuKqiAuthHost {
+        private var pending: ((NiuKqiAuthResult) -> Unit)? = null
+
+        override fun authenticate(
+            credentials: NiuKqiCredentials,
+            generation: Long,
+            callback: (NiuKqiAuthResult) -> Unit,
+        ): Boolean {
+            pending = callback
+            return true
+        }
+
+        fun authorize() {
+            pending?.invoke(NiuKqiAuthResult.Authorized("synthetic-session-key"))
+        }
+    }
+
+    private fun authorizedSdkSession(
+        credentials: NiuKqiCredentials,
+        context: NiuLiveConnectionContext,
+    ): NiuKqiAuthorizedSdkSession {
+        val host = SyntheticAuthHost()
+        val session = NiuKqiAuthorizedSdkSession(context, credentials, host, windEnabled = true)
+        val request = NiuVehicleAuthRequest(
+            runId = 1L,
+            attemptId = 1L,
+            generation = context.generation,
+            attempt = 1,
+            maxAttempts = NIU_VEHICLE_AUTH_MAX_ATTEMPTS,
+            timeoutMillis = NIU_VEHICLE_AUTH_TIMEOUT_MILLIS,
+            origin = NiuVehicleAuthOrigin.AUTHORIZED_ADAPTER,
+        )
+        assertTrue(session.submit(request) {})
+        host.authorize()
+        assertTrue(session.isAuthorized())
+        return session
+    }
+
     @Test fun explicitFlagsAndPeerMatch() {
         val vehicle = NiuKqiCredentials(binding.peer, "test")
         assertNull(NiuBlePhotoPolicy.blocked(vehicle, binding))
@@ -51,5 +89,247 @@ class NiuBlePhotoPolicyTest {
             assertTrue(text.contains(family.serviceUuid.takeLast(4).uppercase()))
             assertFalse(text.contains(binding.peer))
         }
+    }
+
+    @Test fun photoPolicyDiagnosticsKeepLegacyStringsAndSeparatePreconditions() {
+        val saved20 = NiuKqiCredentials(binding.peer, "synthetic-secret", protocolVersion = 20)
+        assertEquals(NiuBlePhotoPolicy.AUTH_CHANGED, NiuBlePhotoPolicy.blocked(null, binding))
+        assertEquals(NiuBlePhotoPolicy.DIAGNOSTIC_CREDENTIALS_UNAVAILABLE,
+            NiuBlePhotoPolicy.diagnostic(null, binding))
+        assertEquals(NiuBlePhotoPolicy.DIAGNOSTIC_CREDENTIALS_CHANGED,
+            NiuBlePhotoPolicy.diagnostic(saved20, binding, credentialsChanged = true))
+        assertEquals(NiuBlePhotoPolicy.DIAGNOSTIC_SESSION_CHANGED,
+            NiuBlePhotoPolicy.diagnostic(saved20, binding.copy(generation = 0L)))
+        val protocolMismatch = NiuBlePhotoPolicy.diagnostic(saved20, binding.copy(protocolVersion = 21))
+        assertEquals("图片通道未开启：已保存协议 v20 与当前 GATT v21 不一致。", protocolMismatch)
+        assertEquals(NiuBlePhotoPolicy.DIAGNOSTIC_PEER_MISMATCH,
+            NiuBlePhotoPolicy.diagnostic(saved20, binding.copy(peer = "12:23:34:45:56:67")))
+        val unsupported = saved20.copy(projectionFeatures = mapOf("bluetooth_pic_navigation" to false))
+        assertEquals(NiuBlePhotoPolicy.UNSUPPORTED, NiuBlePhotoPolicy.blocked(unsupported, binding))
+        assertEquals(NiuBlePhotoPolicy.UNSUPPORTED, NiuBlePhotoPolicy.diagnostic(unsupported, binding))
+        assertNull(NiuBlePhotoPolicy.diagnostic(saved20, binding))
+        val invalidProtocol = NiuBlePhotoPolicy.diagnostic(saved20.copy(protocolVersion = 30), binding)
+        assertEquals("图片通道未开启：已保存协议 无效版本 与当前 GATT v20 不一致。", invalidProtocol)
+        assertFalse(invalidProtocol!!.contains("30"))
+        assertFalse(protocolMismatch!!.contains(binding.peer))
+        assertFalse(protocolMismatch.contains("synthetic-secret"))
+    }
+
+    @Test fun kqiFactoryDiagnosticsDistinguishMissingAndMismatchedCredentials() {
+        val valid = NiuKqiCredentials(
+            bleMac = binding.peer,
+            blePassword = "synthetic-secret",
+            bleName = "PRIVATE-NAME",
+            protocolVersion = 20,
+        )
+        val diagnostics = listOf(
+            niuKqiFactoryDiagnostic(null, binding),
+            niuKqiFactoryDiagnostic(valid, binding.copy(generation = 0L)),
+            niuKqiFactoryDiagnostic(valid.copy(protocolVersion = 30), binding),
+            niuKqiFactoryDiagnostic(valid, binding.copy(peer = "12:23:34:45:56:67")),
+        )
+        assertEquals(NIU_KQI_FACTORY_CREDENTIALS_UNAVAILABLE, diagnostics[0])
+        assertEquals(NIU_KQI_FACTORY_GENERATION_INVALID, diagnostics[1])
+        assertEquals(NIU_KQI_FACTORY_CREDENTIALS_INVALID, diagnostics[2])
+        assertEquals(NIU_KQI_FACTORY_PEER_MISMATCH, diagnostics[3])
+        assertNull(niuKqiFactoryDiagnostic(valid, binding))
+        for (line in diagnostics.filterNotNull()) {
+            assertFalse(line.contains("synthetic-secret"))
+            assertFalse(line.contains("PRIVATE-NAME"))
+            assertFalse(line.contains(binding.peer))
+            assertFalse(line.contains("12:23:34:45:56:67"))
+        }
+    }
+
+    @Test fun sdkImageDecisionLogsExactSafeReasonsWithoutChangingLegacyReason() {
+        val log = NiuBleDiagnosticLog.shared()
+        val context = NiuLiveConnectionContext(binding.peer, 7L, 21)
+        val saved = NiuKqiCredentials(
+            bleMac = binding.peer,
+            blePassword = "synthetic-secret",
+            bleAes = "synthetic-aes",
+            bleName = "PRIVATE-NAME",
+            protocolVersion = 20,
+            vehicleLabel = "PRIVATE-LABEL",
+        )
+        try {
+            NiuKqiCredentialVault.clear()
+            val session = authorizedSdkSession(saved, context)
+
+            log.clear()
+            var capabilities = session.capabilities()
+            assertEquals(NiuBlePhotoPolicy.AUTH_CHANGED, capabilities.imageUnavailableReason)
+            assertTrue(log.snapshot().vehicle.single().endsWith(
+                NiuBlePhotoPolicy.DIAGNOSTIC_CREDENTIALS_UNAVAILABLE))
+
+            NiuKqiCredentialVault.store(saved)
+            log.clear()
+            capabilities = session.capabilities()
+            assertEquals(NiuBlePhotoPolicy.AUTH_CHANGED, capabilities.imageUnavailableReason)
+            assertTrue(log.snapshot().vehicle.single().endsWith(
+                "图片通道未开启：已保存协议 v20 与当前 GATT v21 不一致。"))
+
+            NiuKqiCredentialVault.store(saved.copy(vehicleLabel = "PRIVATE-CHANGED"))
+            log.clear()
+            capabilities = session.capabilities()
+            assertEquals(NiuBlePhotoPolicy.AUTH_CHANGED, capabilities.imageUnavailableReason)
+            assertTrue(log.snapshot().vehicle.single().endsWith(
+                NiuBlePhotoPolicy.DIAGNOSTIC_CREDENTIALS_CHANGED))
+
+            val safeText = log.snapshot().vehicle.joinToString()
+            for (private in listOf("synthetic-secret", "synthetic-aes", "synthetic-session-key",
+                "PRIVATE-NAME", "PRIVATE-LABEL", "PRIVATE-CHANGED", binding.peer)) {
+                assertFalse(private, safeText.contains(private))
+            }
+        } finally {
+            NiuKqiCredentialVault.clear()
+            log.clear()
+        }
+    }
+
+    @Test fun windPhotoRefusalLogsExactReasonAndKeepsLegacyFailureString() {
+        val log = NiuBleDiagnosticLog.shared()
+        val context = NiuLiveConnectionContext(binding.peer, 7L, 21)
+        val channel = NiuWindPhotoChannel(context, 247) { null }
+        val session = NiuBleMixedWriteSession(channel)
+        try {
+            NiuKqiCredentialVault.clear()
+            log.clear()
+            assertEquals(NiuBlePhotoPolicy.AUTH_CHANGED, session.photoRefusal())
+            assertTrue(log.snapshot().vehicle.single().endsWith(
+                NiuBlePhotoPolicy.DIAGNOSTIC_CREDENTIALS_UNAVAILABLE))
+
+            NiuKqiCredentialVault.store(NiuKqiCredentials(
+                bleMac = binding.peer, blePassword = "synthetic-secret", protocolVersion = 20))
+            log.clear()
+            assertEquals(NiuBlePhotoPolicy.AUTH_CHANGED, session.photoRefusal())
+            assertTrue(log.snapshot().vehicle.single().endsWith(
+                "图片通道未开启：已保存协议 v20 与当前 GATT v21 不一致。"))
+
+            NiuKqiCredentialVault.store(NiuKqiCredentials(
+                bleMac = binding.peer, blePassword = "synthetic-secret", protocolVersion = 21))
+            log.clear()
+            assertEquals(NiuBlePhotoPolicy.AUTH_CHANGED, session.photoRefusal())
+            assertTrue(log.snapshot().vehicle.single().endsWith(
+                NiuBlePhotoPolicy.DIAGNOSTIC_CHANNEL_NOT_READY))
+            assertNotEquals(NiuBlePhotoPolicy.DIAGNOSTIC_CREDENTIALS_CHANGED,
+                NiuBlePhotoPolicy.DIAGNOSTIC_CHANNEL_NOT_READY)
+
+            NiuKqiCredentialVault.store(NiuKqiCredentials(
+                bleMac = binding.peer, blePassword = "synthetic-secret", protocolVersion = 21,
+                projectionFeatures = mapOf("bluetooth_pic_navigation" to false)))
+            log.clear()
+            assertEquals(NiuBlePhotoPolicy.UNSUPPORTED, session.photoRefusal())
+            assertTrue(log.snapshot().vehicle.single().endsWith(NiuBlePhotoPolicy.UNSUPPORTED))
+        } finally {
+            NiuKqiCredentialVault.clear()
+            log.clear()
+        }
+    }
+
+    @Test fun credentialStoreFailureLogsFixedSafeReasonWithoutChangingResult() {
+        val log = NiuBleDiagnosticLog.shared()
+        try {
+            NiuKqiCredentialVault.clear()
+            log.clear()
+            val invalid = NiuKqiCredentials(
+                bleMac = binding.peer,
+                blePassword = "synthetic-secret",
+                bleName = "PRIVATE-NAME",
+                protocolVersion = 30,
+            )
+            assertFalse(NiuKqiCredentialVault.store(invalid))
+            assertNull(NiuKqiCredentialVault.current())
+            val line = log.snapshot().vehicle.single()
+            assertTrue(line.endsWith(NIU_KQI_CREDENTIAL_STORE_INVALID_LOG))
+            assertFalse(line.contains("synthetic-secret"))
+            assertFalse(line.contains("PRIVATE-NAME"))
+            assertFalse(line.contains(binding.peer))
+            assertFalse(line.contains("30"))
+        } finally {
+            NiuKqiCredentialVault.clear()
+            log.clear()
+        }
+    }
+
+    @Test fun wheelAuxiliaryDiagnosticsExplainCredentialAndPresetBlockersOncePerCause() {
+        fun blocker(
+            preset: String? = "aa",
+            vehicle: String? = "aa",
+            wheel: Boolean = true,
+            mode: NiuConnectionMode? = NiuConnectionMode.DASHBOARD_WIFI,
+            compatibility: Boolean = false,
+            running: Boolean = true,
+        ) = niuWheelAuxiliaryBlockReason(
+            usesNiu = true,
+            outputRunning = running,
+            connectionMode = mode,
+            dashboardCompatibility = compatibility,
+            wheelEnabled = wheel,
+            selectedPresetDigest = preset,
+            currentVehicleDigest = vehicle,
+            otherBleSessionActive = false,
+            setupBleActive = false,
+        )
+        assertEquals(NiuWheelAuxiliaryBlocker.NO_CREDENTIALS, blocker(vehicle = null))
+        assertEquals(NiuWheelAuxiliaryBlocker.NO_PRESET, blocker(preset = null))
+        assertEquals(NiuWheelAuxiliaryBlocker.PRESET_MISMATCH, blocker(preset = "bb", vehicle = "aa"))
+        assertNull(blocker(preset = "aa", vehicle = "aa"))
+        assertNull(blocker(vehicle = null, wheel = false))
+        assertNull(blocker(preset = null, compatibility = true))
+        assertNull(blocker(preset = null, mode = NiuConnectionMode.PHONE_HOTSPOT))
+        assertNull(blocker(preset = null, running = false))
+        assertEquals(
+            "魔术轮蓝牙：缺少已保存的车辆凭据，跳过辅助连接；Wi-Fi 投屏继续",
+            NiuWheelAuxiliaryBlocker.NO_CREDENTIALS.message,
+        )
+        assertEquals(
+            "魔术轮蓝牙：未选择蓝牙预设，跳过辅助连接；Wi-Fi 投屏继续",
+            NiuWheelAuxiliaryBlocker.NO_PRESET.message,
+        )
+        assertEquals(
+            "魔术轮蓝牙：所选蓝牙预设与当前车辆不匹配，跳过辅助连接；Wi-Fi 投屏继续",
+            NiuWheelAuxiliaryBlocker.PRESET_MISMATCH.message,
+        )
+        val gate = NiuWheelAuxiliaryDiagnosticGate()
+        assertEquals(NiuWheelAuxiliaryBlocker.NO_CREDENTIALS.message,
+            gate.update(NiuWheelAuxiliaryBlocker.NO_CREDENTIALS))
+        assertNull(gate.update(NiuWheelAuxiliaryBlocker.NO_CREDENTIALS))
+        assertEquals(NiuWheelAuxiliaryBlocker.NO_PRESET.message,
+            gate.update(NiuWheelAuxiliaryBlocker.NO_PRESET))
+        assertNull(gate.update(null))
+        assertEquals(NiuWheelAuxiliaryBlocker.NO_PRESET.message,
+            gate.update(NiuWheelAuxiliaryBlocker.NO_PRESET))
+        for (reason in NiuWheelAuxiliaryBlocker.entries) {
+            assertTrue(reason.message.startsWith("魔术轮蓝牙："))
+            assertFalse(reason.message.contains(binding.peer))
+        }
+    }
+
+    @Test fun wheelTerminalDiagnosticsSeparateVehicleDenialAndTimeout() {
+        assertEquals("车辆拒绝授权，辅助连接未完成；Wi-Fi 投屏继续",
+            niuWheelAuxiliaryTerminalReason(
+                status = NiuLiveAuthorizationStatus.DENIED,
+                connectionFailed = false,
+                timedOut = false,
+            ))
+        assertEquals("车辆授权超时，辅助连接未完成；Wi-Fi 投屏继续",
+            niuWheelAuxiliaryTerminalReason(
+                status = NiuLiveAuthorizationStatus.TIMED_OUT,
+                connectionFailed = false,
+                timedOut = false,
+            ))
+        assertEquals("蓝牙连接失败或断开，辅助连接未完成；Wi-Fi 投屏继续",
+            niuWheelAuxiliaryTerminalReason(
+                status = NiuLiveAuthorizationStatus.PENDING,
+                connectionFailed = true,
+                timedOut = false,
+            ))
+        assertEquals("辅助连接超时，未完成；Wi-Fi 投屏继续",
+            niuWheelAuxiliaryTerminalReason(
+                status = NiuLiveAuthorizationStatus.PENDING,
+                connectionFailed = false,
+                timedOut = true,
+            ))
     }
 }
