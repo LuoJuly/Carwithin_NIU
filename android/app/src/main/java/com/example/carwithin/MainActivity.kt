@@ -1551,7 +1551,7 @@ class MainActivity : ComponentActivity() {
                                         }
                                     }
                                     Group("支持") {
-                                        Setting(Icons.Outlined.FavoriteBorder, Red, "关注作者", "GitHub", external = true) { open("https://github.com/LuoJuly") }
+                                        Setting(Icons.Outlined.FavoriteBorder, Red, "关注作者", "抖音", external = true) { open("https://v.douyin.com/4rIBSVAOK9o/") }
                                         Rule()
                                         Setting(ImageVector.vectorResource(R.drawable.ic_support_coffee), Orange, "请我喝杯咖啡") {
                                             supportRoot = Page.COFFEE
@@ -1595,7 +1595,7 @@ class MainActivity : ComponentActivity() {
                                             Rule()
                                             Setting(Icons.Outlined.Email, Blue, "联系作者", SUPPORT_EMAIL) { contactAuthor = true }
                                             Rule()
-                                            Setting(Icons.Outlined.FavoriteBorder, Red, "关注作者", "GitHub", external = true) { open("https://github.com/LuoJuly") }
+                                            Setting(Icons.Outlined.FavoriteBorder, Red, "关注作者", "抖音", external = true) { open("https://v.douyin.com/4rIBSVAOK9o/") }
                                             Rule()
                                             Setting(ImageVector.vectorResource(R.drawable.ic_support_coffee), Orange, "请我喝杯咖啡") {
                                                 supportRoot = Page.COFFEE

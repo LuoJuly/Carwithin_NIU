@@ -57,6 +57,8 @@ internal data class NiuNavigationState(
     val dashboardWeatherStatus: String? = null,
     val basemap: NiuBasemapTile? = null,
     val basemapStatus: String? = null,
+    /** Persisted enhanced basemap continuity/preload switch; defaults on. */
+    val basemapCacheEnabled: Boolean = NIU_BASEMAP_CACHE_DEFAULT_ENABLED,
     /** This navigation's time-weighted moving speed; null until ~10s valid movement. */
     val navigationAverageSpeedKmh: Double? = null,
     /** Session-scoped navigation ETA deadline/distance anchor; reset on start/stop/route replacement. */
@@ -233,8 +235,18 @@ internal object NiuMapAppearancePrefs {
     private const val PREFS = "niu_map_appearance"
     private const val KEY_MODE = "mode"
     private const val KEY_SHOW_SPEED = "show_speed"
+    private const val KEY_BASEMAP_CACHE = "basemap_cache_preload"
 
     private const val KEY_BLE_WHITE_DOT = "ble_white_dot"
+
+    fun basemapCacheEnabled(context: Context): Boolean =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_BASEMAP_CACHE, NIU_BASEMAP_CACHE_DEFAULT_ENABLED)
+
+    fun setBasemapCacheEnabled(context: Context, enabled: Boolean) {
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_BASEMAP_CACHE, enabled).apply()
+    }
 
     fun useBleWhiteDot(context: Context): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_BLE_WHITE_DOT, true)
@@ -581,10 +593,15 @@ internal object NiuNavigationStore {
     private val keyEditGeneration = java.util.concurrent.atomic.AtomicLong(0L)
     private val basemapLock = Any()
     private var basemapGeneration = 0L
+    /** Physical single-request guard; cleared only by the request's own finally block. */
     @Volatile private var basemapInFlight = false
     private var lastBasemapRequestAtMs = 0L
     private var basemapStandardUntilMs = 0L
     private var basemapErrorBackoffUntilMs = 0L
+    private var basemapFailures = 0
+    private var basemapLastRequestHeadingDeg: Double? = null
+    private var basemapLastRequestReason: String = ""
+    @Volatile private var basemapLastDiagnostic: String = ""
     private var basemapRetryJob: Job? = null
     private var overviewCameraCache: NiuBasemapCamera? = null
     private var overviewCameraKey: Any? = null
@@ -617,11 +634,38 @@ internal object NiuNavigationStore {
     fun cancelBasemapRequests() {
         synchronized(basemapLock) {
             basemapGeneration++
-            basemapInFlight = false
             basemapRetryJob?.cancel()
             basemapRetryJob = null
+            basemapLastRequestHeadingDeg = null
         }
     }
+
+    /** Location permission was revoked: drop the shown tile and invalidate any late result. */
+    fun onLocationAccessLost() {
+        synchronized(basemapLock) {
+            basemapGeneration++
+            basemapErrorBackoffUntilMs = 0L
+            basemapFailures = 0
+            basemapLastRequestHeadingDeg = null
+            basemapRetryJob?.cancel()
+            basemapRetryJob = null
+            overviewCameraCache = null
+            overviewCameraKey = null
+            val current = _state.value
+            if (current.basemap != null || current.basemapStatus != null) {
+                _state.update { it.copy(basemap = null, basemapStatus = null) }
+                recordBasemapDiagnostic("已清理（定位权限不可用）")
+            }
+        }
+    }
+
+    private fun recordBasemapDiagnostic(state: String) {
+        if (basemapLastDiagnostic == state) return
+        basemapLastDiagnostic = state
+        NiuDiagnosticArchive.record("独立地图底图：$state")
+    }
+
+    private fun basemapConsumerActive(): Boolean = navigationUiVisible || mapProjectionWeatherActive
 
     /** Called from the independent projection worker when it stops; keep requesting only if a screen is visible. */
     fun onIndependentProjectionStopped() {
@@ -635,13 +679,21 @@ internal object NiuNavigationStore {
     private fun cancelBasemap(clear: Boolean) {
         synchronized(basemapLock) {
             basemapGeneration++
-            basemapInFlight = false
+            // A blocking HTTP call cannot be aborted; keep the single-request guard until its
+            // finally block, and reject its result via the generation token.
             basemapErrorBackoffUntilMs = 0L
+            basemapFailures = 0
+            basemapLastRequestHeadingDeg = null
+            basemapLastRequestReason = ""
             basemapRetryJob?.cancel()
             basemapRetryJob = null
             overviewCameraCache = null
             overviewCameraKey = null
-            if (clear) _state.update { it.copy(basemap = null, basemapStatus = null) }
+            if (clear) {
+                val had = _state.value.basemap != null || _state.value.basemapStatus != null
+                _state.update { it.copy(basemap = null, basemapStatus = null) }
+                if (had) recordBasemapDiagnostic("已清理（条件或路线变化）")
+            }
         }
     }
 
@@ -1247,6 +1299,39 @@ internal object NiuNavigationStore {
         _state.update { it.copy(useBleWhiteDot = enabled) }
     }
 
+    /** Persisted switch; toggling invalidates old-strategy requests and applies immediately. */
+    fun setBasemapCacheEnabled(context: Context, enabled: Boolean) {
+        val app = context.applicationContext
+        NiuMapAppearancePrefs.setBasemapCacheEnabled(app, enabled)
+        val changed: Boolean
+        synchronized(basemapLock) {
+            val previous = _state.value.basemapCacheEnabled
+            if (previous != enabled) {
+                _state.update { it.copy(basemapCacheEnabled = enabled) }
+            }
+            changed = previous != enabled
+            if (changed) {
+                // Invalidate in-flight results from either strategy and reset enhanced state.
+                basemapGeneration++
+                basemapErrorBackoffUntilMs = 0L
+                basemapFailures = 0
+                basemapLastRequestHeadingDeg = null
+                basemapLastRequestReason = ""
+                basemapRetryJob?.cancel()
+                basemapRetryJob = null
+            }
+        }
+        if (!changed) return
+        if (enabled) {
+            recordBasemapDiagnostic("已开启预加载")
+            refreshBasemap(app)
+        } else {
+            recordBasemapDiagnostic("已关闭预加载，恢复原有刷新")
+            // Keep a still-covering tile on screen; subsequent refreshes follow legacy rules.
+            refreshBasemap(app)
+        }
+    }
+
     fun setMapZoom(context: Context, step: Int) {
         _state.update { it.copy(mapZoomStep = step.coerceIn(-2, 2)) }
         refreshBasemap(context)
@@ -1311,6 +1396,7 @@ internal object NiuNavigationStore {
         val transparency = NiuMapAppearancePrefs.infoBoxTransparencyPercent(app)
         val leftPx = NiuMapAppearancePrefs.weatherLeftPx(app, model)
         val downPx = NiuMapAppearancePrefs.weatherDownPx(app, model)
+        val basemapCache = NiuMapAppearancePrefs.basemapCacheEnabled(app)
         _state.update {
             it.copy(
                 weatherLeftPx = it.weatherLeftPx + (model to leftPx),
@@ -1319,6 +1405,7 @@ internal object NiuNavigationStore {
                 mapInfoBoxTransparencyPercent = transparency,
                 showMapSpeed = showSpeed,
                 useBleWhiteDot = bleDot,
+                basemapCacheEnabled = basemapCache,
             )
         }
     }
@@ -1474,19 +1561,24 @@ internal object NiuNavigationStore {
     }
 
     private fun scheduleBasemapRetryLocked(app: Context, waitMs: Long) {
-        val token = basemapGeneration
-        basemapRetryJob?.cancel()
-        basemapRetryJob = replanScope.launch {
-            delay(waitMs.coerceAtLeast(100L))
-            var proceed = false
-            synchronized(basemapLock) {
-                if (token == basemapGeneration) {
-                    basemapRetryJob = null
-                    proceed = true
+        synchronized(basemapLock) {
+            // A pending retry already targets the current generation; avoid cancelling and
+            // recreating it on every preview/projection frame while throttled or backing off.
+            if (basemapRetryJob?.isActive == true) return
+            if (!basemapConsumerActive()) return
+            val token = basemapGeneration
+            basemapRetryJob = replanScope.launch {
+                delay(waitMs.coerceAtLeast(100L))
+                var proceed = false
+                synchronized(basemapLock) {
+                    if (token == basemapGeneration) {
+                        basemapRetryJob = null
+                        if (basemapConsumerActive()) proceed = true
+                    }
                 }
-            }
-            if (proceed) {
-                requestBasemapIfNeeded(app, NiuRideTracker.stats.value, SystemClock.elapsedRealtime(), token)
+                if (proceed) {
+                    requestBasemapIfNeeded(app, NiuRideTracker.stats.value, SystemClock.elapsedRealtime(), token)
+                }
             }
         }
     }
@@ -1499,52 +1591,77 @@ internal object NiuNavigationStore {
     ) {
         val app = context.applicationContext
         synchronized(basemapLock) {
-            if (expectedGeneration != null && expectedGeneration != basemapGeneration) return
+            if (expectedGeneration != null &&
+                (expectedGeneration != basemapGeneration || !basemapConsumerActive())
+            ) return
             val snapshot = _state.value
             val route = snapshot.route
             val key = sessionKey()
-            val position = stats.mapPosition?.takeIf { NiuRideTracker.hasPermission(app) }
-            val routeEligible = niuBasemapEligible(route, key, snapshot.onlineConsent, snapshot.planning, snapshot.planningGpx)
-            val preRouteEligible = route == null &&
+            val hasPermission = NiuRideTracker.hasPermission(app)
+            val position = stats.mapPosition?.takeIf { hasPermission }
+            val routeEligible = hasPermission &&
+                niuBasemapEligible(route, key, snapshot.onlineConsent, snapshot.planning, snapshot.planningGpx)
+            val preRouteEligible = route == null && hasPermission &&
                 niuBasemapPreRouteEligible(position != null, key, snapshot.onlineConsent, snapshot.planning, snapshot.planningGpx)
             if (!routeEligible && !preRouteEligible) {
-                if (snapshot.basemap != null || snapshot.basemapStatus != null || basemapRetryJob != null) {
+                if (snapshot.basemap != null || snapshot.basemapStatus != null ||
+                    basemapRetryJob != null || basemapLastRequestHeadingDeg != null
+                ) {
                     basemapGeneration++
-                    basemapInFlight = false
                     basemapErrorBackoffUntilMs = 0L
+                    basemapFailures = 0
+                    basemapLastRequestHeadingDeg = null
                     basemapRetryJob?.cancel()
                     basemapRetryJob = null
                     overviewCameraCache = null
                     overviewCameraKey = null
                     if (snapshot.basemap != null || snapshot.basemapStatus != null) {
                         _state.update { it.copy(basemap = null, basemapStatus = null) }
+                        recordBasemapDiagnostic("已清理（当前不满足联网条件）")
                     }
                 }
+                return
+            }
+            if (basemapInFlight) {
+                // The single physical request in progress will return here in its finally block
+                // if it belongs to an invalidated generation.
                 return
             }
             val activeRoute = route
             val active = snapshot.navigationActive
             val tile = snapshot.basemap
+            val preload = snapshot.basemapCacheEnabled
             // Request wider map coverage for zoom-out. Zoom-in uses the cached imagery.
             fun wider(camera: NiuBasemapCamera) = camera.copy(
                 zoom = (camera.zoom + minOf(0, snapshot.mapZoomStep)).coerceAtLeast(1))
             val camera: NiuBasemapCamera
-            if (activeRoute == null) {
+            val followHeading: Double?
+            val requestReason: String
+            if (activeRoute == null || active) {
                 val followPosition = position ?: return
                 val followCamera = niuBasemapFollowCamera(followPosition, stats.speedKmh)
                 camera = wider(followCamera)
-                if (tile != null && tile.isFollowing && tile.zoom == camera.zoom &&
-                    tile.widthPx == camera.widthPx && tile.heightPx == camera.heightPx &&
-                    niuBasemapCovers(tile, followPosition, 0.28)
-                ) return
-            } else if (active) {
-                val followPosition = position ?: return
-                val followCamera = niuBasemapFollowCamera(followPosition, stats.speedKmh)
-                camera = wider(followCamera)
-                if (tile != null && tile.isFollowing && tile.zoom == camera.zoom &&
-                    tile.widthPx == camera.widthPx && tile.heightPx == camera.heightPx &&
-                    niuBasemapCovers(tile, followPosition, 0.28)
-                ) return
+                val follow = if (activeRoute != null) niuFollowRoute(activeRoute, followPosition) else null
+                followHeading = niuNavigationHeadingDeg(stats, NiuRideTracker.heading.value, follow)
+                val reason = niuBasemapFollowRefreshReason(
+                    tile = tile?.geometry(),
+                    camera = camera,
+                    positionWgs84 = followPosition,
+                    speedKmh = stats.speedKmh,
+                    headingDeg = followHeading,
+                    lastRequestHeadingDeg = basemapLastRequestHeadingDeg,
+                    preloadEnabled = preload,
+                    expectedFollowing = true,
+                )
+                if (reason == NiuBasemapRefreshReason.NONE) return
+                requestReason = when (reason) {
+                    NiuBasemapRefreshReason.EDGE_MARGIN -> "接近覆盖边缘，提前刷新"
+                    NiuBasemapRefreshReason.HEADING_TURN -> "方向变化，提前刷新"
+                    NiuBasemapRefreshReason.OUT_OF_COVERAGE -> "已离开当前覆盖范围，刷新"
+                    NiuBasemapRefreshReason.NO_TILE -> "首次加载"
+                    NiuBasemapRefreshReason.TILE_MISMATCH -> "缩放或模式变化，刷新"
+                    NiuBasemapRefreshReason.NONE -> "刷新"
+                }
             } else {
                 val routes = if (snapshot.alternatives.isNotEmpty()) snapshot.alternatives else listOf(activeRoute)
                 val cacheKey: Any = if (snapshot.alternatives.isNotEmpty()) snapshot.alternatives else activeRoute
@@ -1558,29 +1675,41 @@ internal object NiuNavigationStore {
                     tile.widthPx == camera.widthPx && tile.heightPx == camera.heightPx &&
                     niuBasemapTileMatchesOverview(tile, camera)
                 ) return
+                followHeading = null
+                requestReason = if (tile == null) "首次加载总览" else "路线总览刷新"
             }
-            if (basemapInFlight) return
             val errorWait = basemapErrorBackoffUntilMs - elapsedMs
             if (errorWait > 0L) {
-                // Honor cooldown on the next genuine visible sample instead of self-scheduling retries.
+                if (preload && basemapConsumerActive() && basemapRetryJob == null) {
+                    scheduleBasemapRetryLocked(app, errorWait + 100L)
+                }
                 return
             }
-            val throttleWait = lastBasemapRequestAtMs + NIU_BASEMAP_MIN_INTERVAL_MS - elapsedMs
+            val throttleWait = niuBasemapThrottleWaitMs(lastBasemapRequestAtMs, elapsedMs)
             if (throttleWait > 0L) {
-                scheduleBasemapRetryLocked(app, throttleWait)
+                scheduleBasemapRetryLocked(app, throttleWait + 20L)
                 return
             }
             val token = ++basemapGeneration
             basemapInFlight = true
             lastBasemapRequestAtMs = elapsedMs
+            basemapLastRequestHeadingDeg = followHeading
             basemapRetryJob?.cancel()
             basemapRetryJob = null
             val preRouteRequest = activeRoute == null
+            val requestedFollowing = preRouteRequest || active
             val mode = activeRoute?.vehicleMode
             val destination = snapshot.routeDestination
             val activeAtRequest = active
+            val preloadAtRequest = preload
             val highDensity = camera.zoom < 17 && elapsedMs >= basemapStandardUntilMs
+            val requestState = "$requestReason（${if (preloadAtRequest) "预加载开" else "原有联网"}）"
+            if (basemapLastRequestReason != requestState) {
+                basemapLastRequestReason = requestState
+                recordBasemapDiagnostic(requestState)
+            }
             replanScope.launch {
+                var rejectedNeedsRetry = false
                 try {
                     val bytes = NiuAmap.fetchStaticMap(app, key, camera.centerGcj, camera.zoom,
                         camera.widthPx, camera.heightPx, highDensity = highDensity)
@@ -1599,27 +1728,64 @@ internal object NiuNavigationStore {
                         ?: throw NiuAmapException("高德底图解码失败")
                     synchronized(basemapLock) {
                         if (token != basemapGeneration) return@launch
-                        basemapInFlight = false
                         val current = _state.value
-                        val matches = if (preRouteRequest) {
-                            current.route == null && current.onlineConsent
-                        } else {
-                            current.route?.vehicleMode == mode && current.route?.vehicleMode != null &&
-                                current.navigationActive == activeAtRequest &&
-                                (activeAtRequest || current.routeDestination == destination)
-                        }
+                        val latestStats = NiuRideTracker.stats.value
+                        val hasPermissionNow = NiuRideTracker.hasPermission(app)
+                        val latestPosition = latestStats.mapPosition?.takeIf { hasPermissionNow }
+                        val matches = hasPermissionNow && current.basemapCacheEnabled == preloadAtRequest &&
+                            if (preRouteRequest) {
+                                current.route == null && current.onlineConsent
+                            } else {
+                                current.route?.vehicleMode == mode && current.route?.vehicleMode != null &&
+                                    current.navigationActive == activeAtRequest &&
+                                    (activeAtRequest || current.routeDestination == destination)
+                            }
                         if (sessionKey() == key && current.onlineConsent && matches) {
-                            _state.update {
-                                it.copy(
-                                    basemap = NiuBasemapTile(
-                                        bitmap = bitmap,
-                                        centerGcj = camera.centerGcj,
-                                        zoom = camera.zoom,
-                                        widthPx = camera.widthPx,
-                                        heightPx = camera.heightPx,
-                                        isFollowing = if (preRouteRequest) true else activeAtRequest,
-                                    ),
-                                    basemapStatus = null,
+                            val followHeadingNow = if (requestedFollowing) {
+                                val latestFollow = if (current.route != null && latestPosition != null) {
+                                    niuFollowRoute(current.route, latestPosition)
+                                } else null
+                                niuNavigationHeadingDeg(latestStats, NiuRideTracker.heading.value, latestFollow)
+                            } else null
+                            val candidateGeometry = NiuBasemapGeometry(
+                                centerGcj = camera.centerGcj,
+                                zoom = camera.zoom,
+                                widthPx = camera.widthPx,
+                                heightPx = camera.heightPx,
+                                isFollowing = requestedFollowing,
+                            )
+                            val decision = niuBasemapResultDecision(
+                                result = candidateGeometry,
+                                current = current.basemap?.geometry(),
+                                positionWgs84 = if (requestedFollowing) latestPosition else null,
+                                expectedFollowing = requestedFollowing,
+                            )
+                            if (decision == NiuBasemapResultDecision.ACCEPT) {
+                                val candidate = NiuBasemapTile(
+                                    bitmap = bitmap,
+                                    centerGcj = camera.centerGcj,
+                                    zoom = camera.zoom,
+                                    widthPx = camera.widthPx,
+                                    heightPx = camera.heightPx,
+                                    isFollowing = requestedFollowing,
+                                )
+                                _state.update {
+                                    it.copy(basemap = candidate, basemapStatus = null)
+                                }
+                                basemapFailures = 0
+                                basemapErrorBackoffUntilMs = 0L
+                                basemapLastRequestHeadingDeg = followHeadingNow
+                                recordBasemapDiagnostic("已更新并显示")
+                            } else {
+                                rejectedNeedsRetry = true
+                                basemapLastRequestHeadingDeg = followHeadingNow
+                                recordBasemapDiagnostic(
+                                    when (decision) {
+                                        NiuBasemapResultDecision.REJECT_OUT_OF_COVERAGE -> "已丢弃结果（覆盖范围已变化）"
+                                        NiuBasemapResultDecision.REJECT_TOO_FAR -> "已丢弃结果（偏离当前位置过远）"
+                                        NiuBasemapResultDecision.REJECT_FARTHER_THAN_CURRENT -> "已保留旧图（新结果偏离更远）"
+                                        else -> "已丢弃结果（类型不匹配）"
+                                    }
                                 )
                             }
                         }
@@ -1627,26 +1793,56 @@ internal object NiuNavigationStore {
                 } catch (_: Exception) {
                     synchronized(basemapLock) {
                         if (token == basemapGeneration) {
-                            basemapInFlight = false
-                            if (highDensity) basemapStandardUntilMs = SystemClock.elapsedRealtime() + 300_000L
-                            basemapErrorBackoffUntilMs = SystemClock.elapsedRealtime() + NIU_BASEMAP_ERROR_BACKOFF_MS
+                            val now = SystemClock.elapsedRealtime()
+                            if (highDensity) basemapStandardUntilMs = now + 300_000L
+                            val enhanced = _state.value.basemapCacheEnabled
+                            basemapFailures = if (enhanced) {
+                                (basemapFailures + 1).coerceAtMost(10)
+                            } else 0
+                            val waitMs = if (enhanced) {
+                                niuBasemapFailureBackoffMs(basemapFailures)
+                            } else {
+                                NIU_BASEMAP_ERROR_BACKOFF_MS
+                            }
+                            basemapErrorBackoffUntilMs = now + waitMs
+                            val latestStats = NiuRideTracker.stats.value
+                            val hasPermissionNow = NiuRideTracker.hasPermission(app)
+                            val latestPosition = latestStats.mapPosition?.takeIf { hasPermissionNow }
                             _state.update { current ->
                                 val preRouteError = current.route == null && current.onlineConsent &&
                                     sessionKey() == key
                                 if ((current.route == null && !preRouteError) ||
                                     (current.route != null && current.route?.vehicleMode == null)
                                 ) current
-                                else current.copy(
-                                    basemapStatus = if (preRouteError) {
-                                        "高德底图暂不可用：请检查网络、Key 或配额"
-                                    } else "高德底图暂不可用，已显示路线示意",
-                                )
+                                else {
+                                    val existing = current.basemap
+                                    val routeNow = current.route
+                                    val existingUsable = hasPermissionNow && existing != null && when {
+                                        routeNow == null -> latestPosition != null && existing.isFollowing &&
+                                            niuBasemapCovers(existing, latestPosition, NIU_BASEMAP_FOLLOW_MARGIN)
+                                        else -> existing.isFollowing == current.navigationActive &&
+                                            (!current.navigationActive || (latestPosition != null &&
+                                                niuBasemapCovers(existing, latestPosition, NIU_BASEMAP_FOLLOW_MARGIN)))
+                                    }
+                                    current.copy(
+                                        basemapStatus = niuBasemapFailureStatus(existingUsable, preRouteError),
+                                    )
+                                }
+                            }
+                            recordBasemapDiagnostic("刷新失败（连续 ${basemapFailures.coerceAtLeast(1)} 次，退避 ${waitMs / 1000}s）")
+                            if (enhanced && basemapConsumerActive()) {
+                                scheduleBasemapRetryLocked(app, waitMs + 100L)
                             }
                         }
                     }
                 } finally {
                     synchronized(basemapLock) {
-                        if (token == basemapGeneration) basemapInFlight = false
+                        basemapInFlight = false
+                        if (basemapConsumerActive() &&
+                            (token != basemapGeneration || rejectedNeedsRetry)
+                        ) {
+                            scheduleBasemapRetryLocked(app, 250L)
+                        }
                     }
                 }
             }

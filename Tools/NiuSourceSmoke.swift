@@ -542,6 +542,99 @@ struct NiuSourceSmoke {
         configMatches: true, locationAuthorized: true, isForeground: true,
         ageSeconds: 30, distanceMeters: NiuAppleSnapshotCachePolicy.maximumReuseDistanceMeters + 0.1)),
         "过旧、负值、非法或漂移过远的缓存必须失效")
+    let backgroundReusableCache = NiuAppleSnapshotCacheInput(
+        configMatches: true, locationAuthorized: true, isForeground: false,
+        allowsBackgroundReuse: true, ageSeconds: 30, distanceMeters: 20)
+    expect(NiuAppleSnapshotCachePolicy.canReuse(backgroundReusableCache),
+           "开启有限复用的后台允许复用已授权且未过期的同配置底图")
+    expect(!NiuAppleSnapshotCachePolicy.canReuse(NiuAppleSnapshotCacheInput(
+        configMatches: true, locationAuthorized: false, isForeground: false,
+        allowsBackgroundReuse: true, ageSeconds: 30, distanceMeters: 20)) &&
+           !NiuAppleSnapshotCachePolicy.canReuse(NiuAppleSnapshotCacheInput(
+        configMatches: false, locationAuthorized: true, isForeground: false,
+        allowsBackgroundReuse: true, ageSeconds: 30, distanceMeters: 20)) &&
+           !NiuAppleSnapshotCachePolicy.canReuse(NiuAppleSnapshotCacheInput(
+        configMatches: true, locationAuthorized: true, isForeground: false,
+        allowsBackgroundReuse: true,
+        ageSeconds: NiuAppleSnapshotCachePolicy.maximumAgeSeconds + 0.1, distanceMeters: 20)) &&
+           !NiuAppleSnapshotCachePolicy.canReuse(NiuAppleSnapshotCacheInput(
+        configMatches: true, locationAuthorized: true, isForeground: false,
+        allowsBackgroundReuse: true, ageSeconds: 30,
+        distanceMeters: NiuAppleSnapshotCachePolicy.maximumReuseDistanceMeters + 0.1)),
+           "后台复用同样受授权、配置、180 秒与 150 米硬上限约束")
+    let geometryOutput = CGSize(width: 345, height: 255)
+    let geometryAnchorRaw = NiuAmapStaticMapProjection.followingAnchor(width: 345, height: 255)
+    let geometryAnchor = CGPoint(x: CGFloat(geometryAnchorRaw.x), y: CGFloat(geometryAnchorRaw.y))
+    let expandedSize = CGSize(
+        width: (geometryOutput.width * NiuAppleSnapshotGeometry.followingOverscan).rounded(),
+        height: (geometryOutput.height * NiuAppleSnapshotGeometry.followingOverscan).rounded())
+    let centeredRider = CGPoint(x: expandedSize.width / 2, y: expandedSize.height / 2)
+    guard let centeredCrop = NiuAppleSnapshotGeometry.cropOrigin(
+        rider: centeredRider, imageSize: expandedSize, outputSize: geometryOutput, anchor: geometryAnchor),
+          let centeredMargin = NiuAppleSnapshotGeometry.coverageMargin(
+        rider: centeredRider, imageSize: expandedSize, outputSize: geometryOutput, anchor: geometryAnchor)
+    else {
+        expect(false, "扩大快照应可裁剪到跟随视口并具备四边余量")
+        return
+    }
+    expect(abs(centeredRider.x + centeredCrop.x - geometryAnchor.x) < 0.001 &&
+           abs(centeredRider.y + centeredCrop.y - geometryAnchor.y) < 0.001,
+           "底图、路线和车标共用裁切偏移后骑行者应落在跟随锚点")
+    let bleRiderPoint = CGPoint(x: 276, y: 204)
+    let bleImageSize = CGSize(width: 552, height: 408)
+    expect(NiuAmapStaticMapProjection.bleSnapshotOrigin(
+        rider: bleRiderPoint, image: bleImageSize, output: geometryOutput) ==
+           NiuAppleSnapshotGeometry.cropOrigin(
+        rider: bleRiderPoint, imageSize: bleImageSize, outputSize: geometryOutput, anchor: geometryAnchor),
+        "统一裁切偏移应兼容仪表定位点与普通跟随模式")
+    expect(centeredMargin > NiuAppleSnapshotGeometry.prefetchMarginPixels(outputSize: geometryOutput),
+           "新快照余量应高于预取阈值，避免刚到达就重复请求")
+    for step in 0..<8 {
+        let radians = Double(step) * .pi / 4
+        let movedRider = CGPoint(x: centeredRider.x + CGFloat(cos(radians)) * 24,
+                                 y: centeredRider.y + CGFloat(sin(radians)) * 24)
+        guard let movedOrigin = NiuAppleSnapshotGeometry.cropOrigin(
+            rider: movedRider, imageSize: expandedSize, outputSize: geometryOutput, anchor: geometryAnchor)
+        else {
+            expect(false, "安全覆盖范围内八方向移动应可重绘")
+            return
+        }
+        expect(abs(movedRider.x + movedOrigin.x - geometryAnchor.x) < 0.001 &&
+               abs(movedRider.y + movedOrigin.y - geometryAnchor.y) < 0.001,
+               "八方向移动重绘仍保持同一裁切映射")
+    }
+    expect(NiuAppleSnapshotGeometry.cropOrigin(
+        rider: CGPoint(x: centeredRider.x, y: centeredRider.y - 100),
+        imageSize: expandedSize, outputSize: geometryOutput, anchor: geometryAnchor) == nil,
+        "超出扩大快照边缘时不得错误裁切")
+    expect(NiuAppleSnapshotGeometry.needsPrefetch(cacheReusable: false, coverageMarginPixels: 80,
+                                                  outputSize: geometryOutput) &&
+           !NiuAppleSnapshotGeometry.needsPrefetch(cacheReusable: true, coverageMarginPixels: 80,
+                                                   outputSize: geometryOutput) &&
+           NiuAppleSnapshotGeometry.needsPrefetch(
+               cacheReusable: true,
+               coverageMarginPixels: NiuAppleSnapshotGeometry.prefetchMarginPixels(outputSize: geometryOutput) - 0.1,
+               outputSize: geometryOutput) &&
+           NiuAppleSnapshotGeometry.needsPrefetch(cacheReusable: true, coverageMarginPixels: nil,
+                                                  outputSize: geometryOutput),
+           "缓存安全覆盖内只重绘，接近边缘才预取，无效覆盖必须请求")
+    expect(NiuAppleSnapshotPrefetchPolicy.refreshAgeSeconds == 165 &&
+           NiuAppleSnapshotPrefetchPolicy.refreshDistanceMeters == 120,
+           "Apple 预取应留出 15 秒与 30 米硬上限余量")
+    let ampleSnapshotMargin = NiuAppleSnapshotGeometry.prefetchMarginPixels(outputSize: geometryOutput) + 20
+    expect(!NiuAppleSnapshotPrefetchPolicy.needsPrefetch(
+        cacheReusable: true, coverageMarginPixels: ampleSnapshotMargin, outputSize: geometryOutput,
+        ageSeconds: 164.9, distanceMeters: 119.9) &&
+           NiuAppleSnapshotPrefetchPolicy.needsPrefetch(
+        cacheReusable: true, coverageMarginPixels: ampleSnapshotMargin, outputSize: geometryOutput,
+        ageSeconds: 165, distanceMeters: 20) &&
+           NiuAppleSnapshotPrefetchPolicy.needsPrefetch(
+        cacheReusable: true, coverageMarginPixels: ampleSnapshotMargin, outputSize: geometryOutput,
+        ageSeconds: 30, distanceMeters: 120) &&
+           NiuAppleSnapshotPrefetchPolicy.needsPrefetch(
+        cacheReusable: false, coverageMarginPixels: ampleSnapshotMargin, outputSize: geometryOutput,
+        ageSeconds: 30, distanceMeters: 20),
+           "接近 180 秒/150 米上限前应提前按原节流预取，仍可裁剪时不直接回退示意")
     expect(NiuAppleMapPolicy.nextBackoff(current: 0) == 2 &&
            NiuAppleMapPolicy.nextBackoff(current: 2) == 4 &&
            NiuAppleMapPolicy.nextBackoff(current: 8) == 15 &&
@@ -1187,6 +1280,80 @@ struct NiuSourceSmoke {
     expect(abs(scaledInverse.x - eastWorld.x) < 0.001 && abs(scaledInverse.y - eastWorld.y) < 0.001,
            "缩放投影反算应保持可逆")
 
+    // 3i-5. 高德静态底图真实视口边距、局部连续显示与动态预取阈值。
+    let followMetrics = NiuAmapStaticMapProjection.followingBasemapMetrics(
+        riderWGS84: searchOrigin, headingDegrees: 45, targetWidth: 1024, targetHeight: 600,
+        basemapZoom: 17, basemapOriginX: coverRiderWorld.x - 512, basemapOriginY: coverRiderWorld.y - 512,
+        basemapWidth: 1024, basemapHeight: 1024, scale: followScale)!
+    expect(followMetrics.minimumCornerMarginPixels > 0 &&
+           followMetrics.riderMarginPixels > followMetrics.minimumCornerMarginPixels,
+           "旋转四角最小边距应基于真实静态图视口且车标余量更大")
+    expect(NiuAmapStaticMapProjection.followingBasemapCovers(
+        riderWGS84: searchOrigin, headingDegrees: 45, targetWidth: 1024, targetHeight: 600,
+        basemapZoom: 17, basemapOriginX: coverRiderWorld.x - 512, basemapOriginY: coverRiderWorld.y - 512,
+        basemapWidth: 1024, basemapHeight: 1024, scale: followScale,
+        margin: followMetrics.minimumCornerMarginPixels - 0.5) &&
+           !NiuAmapStaticMapProjection.followingBasemapCovers(
+        riderWGS84: searchOrigin, headingDegrees: 45, targetWidth: 1024, targetHeight: 600,
+        basemapZoom: 17, basemapOriginX: coverRiderWorld.x - 512, basemapOriginY: coverRiderWorld.y - 512,
+        basemapWidth: 1024, basemapHeight: 1024, scale: followScale,
+        margin: followMetrics.minimumCornerMarginPixels + 0.5),
+           "最小角边距应与覆盖判定边界一致")
+    let partialMetrics = NiuAmapStaticMapProjection.followingBasemapMetrics(
+        riderWGS84: searchOrigin, headingDegrees: 0, targetWidth: 1024, targetHeight: 600,
+        basemapZoom: 17, basemapOriginX: coverRiderWorld.x - 512 + 400,
+        basemapOriginY: coverRiderWorld.y - 512,
+        basemapWidth: 1024, basemapHeight: 1024, scale: followScale)!
+    expect(partialMetrics.minimumCornerMarginPixels < 0 && partialMetrics.riderMarginPixels > 0,
+           "平移后的旧底图应全视口出界但车标安全可见")
+    expect(!NiuAmapBasemapContinuityPolicy.fullyCovers(partialMetrics) &&
+           NiuAmapBasemapContinuityPolicy.canRender(
+               partialMetrics, preloadEnabled: true, targetWidth: 1024, targetHeight: 600) &&
+           NiuAmapBasemapContinuityPolicy.usesPartial(
+               partialMetrics, preloadEnabled: true, targetWidth: 1024, targetHeight: 600) &&
+           !NiuAmapBasemapContinuityPolicy.canRender(
+               partialMetrics, preloadEnabled: false, targetWidth: 1024, targetHeight: 600),
+           "车标仍安全可见时仅在开启缓存预加载后继续局部显示底图，关闭恢复原判定")
+    let riderLostMetrics = NiuAmapStaticMapProjection.followingBasemapMetrics(
+        riderWGS84: searchOrigin, headingDegrees: 0, targetWidth: 1024, targetHeight: 600,
+        basemapZoom: 17, basemapOriginX: coverRiderWorld.x + 100,
+        basemapOriginY: coverRiderWorld.y - 512,
+        basemapWidth: 1024, basemapHeight: 1024, scale: followScale)!
+    expect(riderLostMetrics.riderMarginPixels < 0 &&
+           !NiuAmapBasemapContinuityPolicy.canRender(
+               riderLostMetrics, preloadEnabled: true, targetWidth: 1024, targetHeight: 600),
+           "超出车标安全区域时必须回退到路线与定位信息而非错位贴图")
+    let lowSpeedMargin = NiuAmapBasemapPrefetchPolicy.requiredMarginPixels(
+        speedKmh: 0, latitude: searchOrigin.latitude, zoom: 17, scale: followScale,
+        targetWidth: 1024, targetHeight: 600)
+    let highSpeedMargin = NiuAmapBasemapPrefetchPolicy.requiredMarginPixels(
+        speedKmh: 60, latitude: searchOrigin.latitude, zoom: 17, scale: followScale,
+        targetWidth: 1024, targetHeight: 600)
+    let prefetchCap = hypot(0.5 * 1024, 0.68 * 600) * 0.18
+    expect(abs(lowSpeedMargin - NiuAmapBasemapPrefetchPolicy.baseMarginPixels) < 0.001 &&
+           highSpeedMargin > lowSpeedMargin && highSpeedMargin <= prefetchCap + 0.001,
+           "预取边距应按速度动态提前并受无请求风暴上限约束")
+    expect(!NiuAmapBasemapPrefetchPolicy.needsPrefetch(
+        metrics: followMetrics, preloadEnabled: true, speedKmh: 60,
+        latitude: searchOrigin.latitude, zoom: 17, scale: followScale,
+        targetWidth: 1024, targetHeight: 600),
+           "新静态底图的真实余量应高于高速预取阈值，避免节流周期内重复请求")
+    let nearEdgeMetrics = NiuAmapBasemapViewportMetrics(
+        minimumCornerMarginPixels: highSpeedMargin - 0.1, riderMarginPixels: 200)
+    expect(NiuAmapBasemapPrefetchPolicy.needsPrefetch(
+        metrics: nearEdgeMetrics, preloadEnabled: true, speedKmh: 60,
+        latitude: searchOrigin.latitude, zoom: 17, scale: followScale,
+        targetWidth: 1024, targetHeight: 600) &&
+           !NiuAmapBasemapPrefetchPolicy.needsPrefetch(
+        metrics: nearEdgeMetrics, preloadEnabled: false, speedKmh: 60,
+        latitude: searchOrigin.latitude, zoom: 17, scale: followScale,
+        targetWidth: 1024, targetHeight: 600) &&
+           NiuAmapBasemapPrefetchPolicy.needsPrefetch(
+        metrics: partialMetrics, preloadEnabled: false, speedKmh: 0,
+        latitude: searchOrigin.latitude, zoom: 17, scale: followScale,
+        targetWidth: 1024, targetHeight: 600),
+           "接近真实边缘时才按速度预取，关闭开关仅在底图不可用时普通刷新")
+
     // 3j. 偏航自动重算策略：连续 5 秒、精度≤25m、在途单飞、30 秒冷却、失败保留冷却、重置条件。
     var replanState = NiuOffRouteReplanState()
     expect(!NiuOffRouteReplanPolicy.evaluate(offRouteInput(now: 100, fix: 99.5, distance: 60), state: &replanState),
@@ -1538,6 +1705,24 @@ struct NiuSourceSmoke {
            "地图日间模式应持久化且与仪表外观键分开")
     expect(NiuDashWeatherSettings.isEnabled(defaults: mapModeDefaults),
            "地图显示模式不得改写仪表天气开关（默认开启）")
+
+    // Independent basemap cache/preload setting: default on, explicit false persists, separate key.
+    let basemapCacheDefaults = UserDefaults(suiteName: "NiuBasemapCacheSmoke-\(UUID().uuidString)")!
+    expect(NiuMapBasemapCacheSettings.isEnabled(defaults: basemapCacheDefaults),
+           "底图缓存与预加载默认开启")
+    expect(NiuMapBasemapCacheSettings.key != NiuRouteProviderSettings.openMeteoWeatherKey &&
+           NiuMapBasemapCacheSettings.key != NiuMapAppearanceSettings.key,
+           "底图缓存与预加载设置键应与天气和显示模式隔离")
+    NiuMapBasemapCacheSettings.setEnabled(false, defaults: basemapCacheDefaults)
+    expect(!NiuMapBasemapCacheSettings.isEnabled(defaults: basemapCacheDefaults) &&
+           basemapCacheDefaults.object(forKey: NiuMapBasemapCacheSettings.key) as? Bool == false,
+           "底图缓存与预加载关闭后可持久化")
+    NiuMapBasemapCacheSettings.setEnabled(true, defaults: basemapCacheDefaults)
+    expect(NiuMapBasemapCacheSettings.isEnabled(defaults: basemapCacheDefaults),
+           "底图缓存与预加载可重新开启")
+    basemapCacheDefaults.set("corrupt", forKey: NiuMapBasemapCacheSettings.key)
+    expect(NiuMapBasemapCacheSettings.isEnabled(defaults: basemapCacheDefaults),
+           "损坏的持久化值应安全回落默认开启")
 
     for width in [480.0, 568.0, 800.0, 1024.0] {
         let route = NiuRouteLineStyle(night: false, viewportWidth: width)

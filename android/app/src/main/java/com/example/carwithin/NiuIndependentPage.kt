@@ -570,11 +570,15 @@ internal fun NiuIndependentPage(
     // Local foreground preview starts automatically for map/dashboard while this page is visible.
     // It never starts instrument connection or transport; granting permission retries automatically.
     LaunchedEffect(selected, permissionTick, lifecycleVisible) {
+        val hasLocation = niuHasLocationPermission(context)
         val active = (selected == NiuWifiSourceMode.NAVIGATION || selected == NiuWifiSourceMode.DASHBOARD) &&
-            lifecycleVisible && niuHasLocationPermission(context)
+            lifecycleVisible && hasLocation
         NiuRideTracker.setLocalPreview(context, active)
+        if (selected == NiuWifiSourceMode.NAVIGATION && !hasLocation) {
+            NiuNavigationStore.onLocationAccessLost()
+        }
         NiuNavigationStore.setDashboardPreviewWeatherActive(
-            selected == NiuWifiSourceMode.DASHBOARD && lifecycleVisible && niuHasLocationPermission(context),
+            selected == NiuWifiSourceMode.DASHBOARD && lifecycleVisible && hasLocation,
         )
     }
     val livePosition = stats.position.takeIf { stats.hasRecentFix && selected == NiuWifiSourceMode.NAVIGATION }
@@ -1817,6 +1821,36 @@ private fun NiuNavigationSections(
     NiuCard {
         Column(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    NIU_BASEMAP_CACHE_TITLE,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
+                Switch(
+                    checked = nav.basemapCacheEnabled,
+                    onCheckedChange = { NiuNavigationStore.setBasemapCacheEnabled(context, it) },
+                )
+            }
+            Text(
+                NIU_BASEMAP_CACHE_DESCRIPTION,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
+            )
+        }
+    }
+
+    NiuCard {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text("高德出行方式", style = MaterialTheme.typography.labelLarge,
@@ -2044,7 +2078,7 @@ private fun NiuNavigationSections(
     val basemapReady = route != null && basemap != null && route.vehicleMode != null &&
         basemap.isFollowing == nav.navigationActive &&
         (!nav.navigationActive || (basemapPosition != null &&
-            niuBasemapCovers(basemap, basemapPosition, 0.02)))
+            niuBasemapCovers(basemap, basemapPosition, NIU_BASEMAP_FOLLOW_MARGIN)))
     NiuCard {
         Row(
             modifier = Modifier.fillMaxWidth().clickable { showRouteInfo = !showRouteInfo }

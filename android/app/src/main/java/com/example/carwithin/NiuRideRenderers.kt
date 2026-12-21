@@ -209,10 +209,12 @@ internal object NiuNavRenderer {
         val alternatives = if (routeAlternatives.size > 1) routeAlternatives else emptyList()
         val basemapUsable = basemap != null && (
             if (route == null) {
-                position != null && basemap.isFollowing && niuBasemapCovers(basemap, position, 0.02)
+                position != null && basemap.isFollowing &&
+                    niuBasemapCovers(basemap, position, NIU_BASEMAP_FOLLOW_MARGIN)
             } else {
                 route.vehicleMode != null && basemap.isFollowing == navigationActive &&
-                    (!navigationActive || (position != null && niuBasemapCovers(basemap, position, 0.02)))
+                    (!navigationActive || (position != null &&
+                        niuBasemapCovers(basemap, position, NIU_BASEMAP_FOLLOW_MARGIN)))
             }
         )
 

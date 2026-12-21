@@ -580,14 +580,17 @@ struct NiuAppleSnapshotCacheInput: Equatable, Sendable {
     let configMatches: Bool
     let locationAuthorized: Bool
     let isForeground: Bool
+    let allowsBackgroundReuse: Bool
     let ageSeconds: TimeInterval
     let distanceMeters: Double
 
     init(configMatches: Bool, locationAuthorized: Bool, isForeground: Bool,
+         allowsBackgroundReuse: Bool = false,
          ageSeconds: TimeInterval, distanceMeters: Double) {
         self.configMatches = configMatches
         self.locationAuthorized = locationAuthorized
         self.isForeground = isForeground
+        self.allowsBackgroundReuse = allowsBackgroundReuse
         self.ageSeconds = ageSeconds
         self.distanceMeters = distanceMeters
     }
@@ -598,12 +601,88 @@ enum NiuAppleSnapshotCachePolicy {
     static let maximumReuseDistanceMeters: Double = 150.0
 
     static func canReuse(_ input: NiuAppleSnapshotCacheInput) -> Bool {
-        guard input.configMatches, input.locationAuthorized, input.isForeground else { return false }
+        guard input.configMatches, input.locationAuthorized,
+              input.isForeground || input.allowsBackgroundReuse else { return false }
         guard input.ageSeconds.isFinite, input.ageSeconds >= 0,
               input.ageSeconds <= maximumAgeSeconds else { return false }
         guard input.distanceMeters.isFinite, input.distanceMeters >= 0,
               input.distanceMeters <= maximumReuseDistanceMeters else { return false }
         return true
+    }
+}
+
+/// One foreground MapKit snapshot reused as a cropped basemap. The basemap, routes
+/// and marker all share the snapshot's own `point(for:)` coordinates plus one
+/// crop offset, so moving or turning cannot desynchronize the layers.
+enum NiuAppleSnapshotGeometry {
+    static let followingOverscan: CGFloat = 1.8
+    static let overviewAlignedOverscan: CGFloat = 1.6
+
+    static func cropOrigin(rider: CGPoint, imageSize: CGSize, outputSize: CGSize,
+                           anchor: CGPoint) -> CGPoint? {
+        guard rider.x.isFinite, rider.y.isFinite,
+              anchor.x.isFinite, anchor.y.isFinite,
+              imageSize.width.isFinite, imageSize.height.isFinite,
+              outputSize.width.isFinite, outputSize.height.isFinite,
+              imageSize.width > 0, imageSize.height > 0,
+              outputSize.width > 0, outputSize.height > 0 else { return nil }
+        let origin = CGPoint(x: anchor.x - rider.x, y: anchor.y - rider.y)
+        guard origin.x <= 0, origin.y <= 0,
+              origin.x + imageSize.width >= outputSize.width,
+              origin.y + imageSize.height >= outputSize.height else { return nil }
+        return origin
+    }
+
+    static func coverageMargin(rider: CGPoint, imageSize: CGSize, outputSize: CGSize,
+                               anchor: CGPoint) -> CGFloat? {
+        guard rider.x.isFinite, rider.y.isFinite,
+              anchor.x.isFinite, anchor.y.isFinite,
+              imageSize.width.isFinite, imageSize.height.isFinite,
+              outputSize.width.isFinite, outputSize.height.isFinite,
+              imageSize.width > 0, imageSize.height > 0,
+              outputSize.width > 0, outputSize.height > 0 else { return nil }
+        let origin = CGPoint(x: anchor.x - rider.x, y: anchor.y - rider.y)
+        let left = -origin.x
+        let top = -origin.y
+        let right = origin.x + imageSize.width - outputSize.width
+        let bottom = origin.y + imageSize.height - outputSize.height
+        return min(left, top, right, bottom)
+    }
+
+    static func prefetchMarginPixels(outputSize: CGSize) -> CGFloat {
+        let width = outputSize.width.isFinite && outputSize.width > 0 ? outputSize.width : 345
+        let height = outputSize.height.isFinite && outputSize.height > 0 ? outputSize.height : 255
+        return max(8, min(44, min(width, height) * 0.16))
+    }
+
+    static func needsPrefetch(cacheReusable: Bool, coverageMarginPixels: CGFloat?,
+                              outputSize: CGSize) -> Bool {
+        guard cacheReusable, let margin = coverageMarginPixels, margin.isFinite else { return true }
+        return margin <= prefetchMarginPixels(outputSize: outputSize)
+    }
+}
+
+/// Refresh ahead of the hard 180s/150m cache limits with the existing throttle,
+/// so a geometrically valid snapshot never drops straight to schematic at the cap.
+enum NiuAppleSnapshotPrefetchPolicy {
+    static let ageHeadroomSeconds: TimeInterval = 15.0
+    static let distanceHeadroomMeters: Double = 30.0
+    static var refreshAgeSeconds: TimeInterval {
+        NiuAppleSnapshotCachePolicy.maximumAgeSeconds - ageHeadroomSeconds
+    }
+    static var refreshDistanceMeters: Double {
+        NiuAppleSnapshotCachePolicy.maximumReuseDistanceMeters - distanceHeadroomMeters
+    }
+
+    static func needsPrefetch(cacheReusable: Bool, coverageMarginPixels: CGFloat?, outputSize: CGSize,
+                              ageSeconds: TimeInterval, distanceMeters: Double) -> Bool {
+        if NiuAppleSnapshotGeometry.needsPrefetch(
+            cacheReusable: cacheReusable, coverageMarginPixels: coverageMarginPixels, outputSize: outputSize) {
+            return true
+        }
+        if ageSeconds.isFinite, ageSeconds >= refreshAgeSeconds { return true }
+        if distanceMeters.isFinite, distanceMeters >= refreshDistanceMeters { return true }
+        return false
     }
 }
 
@@ -1275,6 +1354,21 @@ enum NiuMapAppearanceSettings {
     }
 }
 
+/// Independent map temporary basemap reuse/preload switch. Default on; an explicit
+/// stored false persists. Reuse is bounded to the current trip's in-memory snapshots
+/// and never promises offline map storage.
+enum NiuMapBasemapCacheSettings {
+    static let key = "niu.map.basemapCachePreload.v1"
+
+    static func isEnabled(defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: key) as? Bool ?? true
+    }
+
+    static func setEnabled(_ enabled: Bool, defaults: UserDefaults = .standard) {
+        defaults.set(enabled, forKey: key)
+    }
+}
+
 struct NiuRouteLineStyle {
     let core: String
     let edge: String
@@ -1818,10 +1912,9 @@ enum NiuAmapStaticMapProjection {
     // Move map pixels and route geometry together, never the GPS coordinate.
     static func bleSnapshotOrigin(rider: CGPoint, image: CGSize, output: CGSize) -> CGPoint? {
         let anchor = followingAnchor(width: Double(output.width), height: Double(output.height))
-        let origin = CGPoint(x: CGFloat(anchor.x) - rider.x, y: CGFloat(anchor.y) - rider.y)
-        guard origin.x <= 0, origin.y <= 0,
-              origin.x + image.width >= output.width, origin.y + image.height >= output.height else { return nil }
-        return origin
+        return NiuAppleSnapshotGeometry.cropOrigin(
+            rider: rider, imageSize: image, outputSize: output,
+            anchor: CGPoint(x: CGFloat(anchor.x), y: CGFloat(anchor.y)))
     }
 
     static func followingPixelsPerWorldPixel(latitude: Double, zoom: Int,
@@ -1870,32 +1963,135 @@ enum NiuAmapStaticMapProjection {
         )
     }
 
-    static func followingBasemapCovers(riderWGS84: NiuGeoPoint, headingDegrees: Double,
-                                       targetWidth: Double, targetHeight: Double,
-                                       basemapZoom: Int, basemapOriginX: Double, basemapOriginY: Double,
-                                       basemapWidth: Double, basemapHeight: Double,
-                                       scale: Double = 1.0, margin: Double = 8) -> Bool {
-        guard targetWidth > 0, targetHeight > 0, basemapWidth > 0, basemapHeight > 0,
-              let riderWorld = worldPoint(forWGS84: riderWGS84, zoom: basemapZoom) else { return false }
+    static func followingBasemapMetrics(riderWGS84: NiuGeoPoint, headingDegrees: Double,
+                                        targetWidth: Double, targetHeight: Double,
+                                        basemapZoom: Int, basemapOriginX: Double, basemapOriginY: Double,
+                                        basemapWidth: Double, basemapHeight: Double,
+                                        scale: Double = 1.0) -> NiuAmapBasemapViewportMetrics? {
+        guard targetWidth.isFinite, targetHeight.isFinite, targetWidth > 0, targetHeight > 0,
+              basemapWidth.isFinite, basemapHeight.isFinite, basemapWidth > 0, basemapHeight > 0,
+              basemapOriginX.isFinite, basemapOriginY.isFinite,
+              let riderWorld = worldPoint(forWGS84: riderWGS84, zoom: basemapZoom) else { return nil }
         let safeScale = scale.isFinite && scale > 0 ? scale : 1.0
-        let worldMargin = max(0, margin) / safeScale
         let anchor = followingAnchor(width: targetWidth, height: targetHeight)
+        func margin(for world: NiuMapProjectedPoint) -> Double? {
+            let x = (world.x - basemapOriginX) * safeScale
+            let y = (world.y - basemapOriginY) * safeScale
+            let width = basemapWidth * safeScale
+            let height = basemapHeight * safeScale
+            let values = [x, width - x, y, height - y]
+            guard values.allSatisfy({ $0.isFinite }) else { return nil }
+            return values.min() ?? 0
+        }
         let corners = [
             NiuMapProjectedPoint(x: 0, y: 0),
             NiuMapProjectedPoint(x: targetWidth, y: 0),
             NiuMapProjectedPoint(x: 0, y: targetHeight),
             NiuMapProjectedPoint(x: targetWidth, y: targetHeight)
         ]
+        var margins: [Double] = []
         for corner in corners {
             let world = followingWorldPoint(forScreen: corner, riderWorld: riderWorld,
                                             headingDegrees: headingDegrees, anchor: anchor,
                                             scale: safeScale)
-            guard world.x >= basemapOriginX + worldMargin,
-                  world.x <= basemapOriginX + basemapWidth - worldMargin,
-                  world.y >= basemapOriginY + worldMargin,
-                  world.y <= basemapOriginY + basemapHeight - worldMargin else { return false }
+            guard let value = margin(for: world) else { return nil }
+            margins.append(value)
         }
-        return true
+        guard let riderMargin = margin(for: riderWorld) else { return nil }
+        return NiuAmapBasemapViewportMetrics(
+            minimumCornerMarginPixels: margins.min() ?? 0,
+            riderMarginPixels: riderMargin
+        )
+    }
+
+    static func followingBasemapCovers(riderWGS84: NiuGeoPoint, headingDegrees: Double,
+                                       targetWidth: Double, targetHeight: Double,
+                                       basemapZoom: Int, basemapOriginX: Double, basemapOriginY: Double,
+                                       basemapWidth: Double, basemapHeight: Double,
+                                       scale: Double = 1.0, margin: Double = 8) -> Bool {
+        guard let metrics = followingBasemapMetrics(
+            riderWGS84: riderWGS84, headingDegrees: headingDegrees,
+            targetWidth: targetWidth, targetHeight: targetHeight,
+            basemapZoom: basemapZoom, basemapOriginX: basemapOriginX, basemapOriginY: basemapOriginY,
+            basemapWidth: basemapWidth, basemapHeight: basemapHeight, scale: scale
+        ) else { return false }
+        return metrics.minimumCornerMarginPixels >= max(0, margin)
+    }
+}
+
+/// Signed target-pixel margins of the basemap rectangle for the current viewport.
+/// `minimumCornerMarginPixels` covers all four rotated screen corners; the rider
+/// margin keeps the marker safely inside a partially rendered basemap.
+struct NiuAmapBasemapViewportMetrics: Equatable, Sendable {
+    let minimumCornerMarginPixels: Double
+    let riderMarginPixels: Double
+}
+
+enum NiuAmapBasemapContinuityPolicy {
+    static let fullCoverageMarginPixels: Double = 2.0
+
+    static func riderSafetyMarginPixels(targetWidth: Double, targetHeight: Double) -> Double {
+        let width = targetWidth.isFinite && targetWidth > 0 ? targetWidth : 345
+        let height = targetHeight.isFinite && targetHeight > 0 ? targetHeight : 255
+        return max(6, min(24, min(width, height) * 0.08))
+    }
+
+    static func fullyCovers(_ metrics: NiuAmapBasemapViewportMetrics) -> Bool {
+        metrics.minimumCornerMarginPixels >= fullCoverageMarginPixels
+    }
+
+    static func canRender(_ metrics: NiuAmapBasemapViewportMetrics?, preloadEnabled: Bool,
+                          targetWidth: Double, targetHeight: Double) -> Bool {
+        guard let metrics else { return false }
+        if fullyCovers(metrics) { return true }
+        guard preloadEnabled else { return false }
+        return metrics.riderMarginPixels >= riderSafetyMarginPixels(
+            targetWidth: targetWidth, targetHeight: targetHeight)
+    }
+
+    static func usesPartial(_ metrics: NiuAmapBasemapViewportMetrics?, preloadEnabled: Bool,
+                            targetWidth: Double, targetHeight: Double) -> Bool {
+        guard canRender(metrics, preloadEnabled: preloadEnabled,
+                        targetWidth: targetWidth, targetHeight: targetHeight),
+              let metrics else { return false }
+        return !fullyCovers(metrics)
+    }
+}
+
+/// Speed-aware prefetch threshold for one existing static basemap. It is capped
+/// below the worst-case fresh-snapshot margin so a static heading cannot create
+/// a request loop under the existing minimum request interval.
+enum NiuAmapBasemapPrefetchPolicy {
+    static let minimumRequestIntervalSeconds: TimeInterval = 5.0
+    static let baseMarginPixels: Double = 10.0
+    static let leadSeconds: Double = 6.0
+    static let maximumMarginFraction: Double = 0.18
+
+    static func requiredMarginPixels(speedKmh: Double?, latitude: Double, zoom: Int,
+                                     scale: Double, targetWidth: Double, targetHeight: Double) -> Double {
+        let width = targetWidth.isFinite && targetWidth > 0 ? targetWidth : 345
+        let height = targetHeight.isFinite && targetHeight > 0 ? targetHeight : 255
+        let viewportRadius = hypot(0.5 * width, 0.68 * height)
+        let maxMargin = max(6, viewportRadius * maximumMarginFraction)
+        let safeScale = scale.isFinite && scale > 0 ? scale : 1
+        let metersPerPixel = NiuAmapStaticMapProjection.metersPerPixel(latitude: latitude, zoom: zoom)
+        let pixelsPerMeter = metersPerPixel.isFinite && metersPerPixel > 0
+            ? safeScale / metersPerPixel : 0
+        let speed = max(0, min(80, speedKmh?.isFinite == true ? (speedKmh ?? 0) : 0)) / 3.6
+        let motionMargin = speed * leadSeconds * pixelsPerMeter
+        let required = baseMarginPixels + (motionMargin.isFinite ? motionMargin : 0)
+        return min(maxMargin, max(6, required))
+    }
+
+    static func needsPrefetch(metrics: NiuAmapBasemapViewportMetrics?, preloadEnabled: Bool,
+                              speedKmh: Double?, latitude: Double, zoom: Int, scale: Double,
+                              targetWidth: Double, targetHeight: Double) -> Bool {
+        guard let metrics else { return true }
+        guard preloadEnabled else { return !NiuAmapBasemapContinuityPolicy.fullyCovers(metrics) }
+        let required = requiredMarginPixels(
+            speedKmh: speedKmh, latitude: latitude, zoom: zoom, scale: scale,
+            targetWidth: targetWidth, targetHeight: targetHeight)
+        return metrics.minimumCornerMarginPixels <= required
     }
 }
 
