@@ -1,3 +1,4 @@
+import CoreFoundation
 import CoreGraphics
 import Foundation
 
@@ -1785,10 +1786,10 @@ struct NiuSourceSmoke {
     expect(NiuMapBasemapCacheSettings.isEnabled(defaults: basemapCacheDefaults),
            "损坏的持久化值应安全回落默认开启")
 
-    // 3e-4. OpenStreetMap street basemap: Apple-only setting, WGS84 XYZ tiles, viewport limits and backoff.
+    // 3e-4. Legacy OSM basemap switch retained for preference migration; WGS84 XYZ tiles, viewport limits and backoff.
     let osmDefaults = UserDefaults(suiteName: "NiuOSMBasemapSmoke-\(UUID().uuidString)")!
     expect(NiuMapOSMBasemapSettings.isEnabled(defaults: osmDefaults),
-           "OpenStreetMap 街道底图默认开启")
+           "旧 OpenStreetMap 街道底图开关默认开启，供迁移读取")
     expect(NiuMapOSMBasemapSettings.key != NiuMapBasemapCacheSettings.key &&
            NiuMapOSMBasemapSettings.key != NiuMapAppearanceSettings.key &&
            NiuMapOSMBasemapSettings.key != NiuRouteProviderSettings.providerKey &&
@@ -1803,12 +1804,7 @@ struct NiuSourceSmoke {
            "OpenStreetMap 街道底图可重新开启")
     osmDefaults.set("corrupt", forKey: NiuMapOSMBasemapSettings.key)
     expect(NiuMapOSMBasemapSettings.isEnabled(defaults: osmDefaults),
-           "损坏的 OpenStreetMap 开关值应安全回落默认开启")
-    expect(NiuMapOSMBasemapSettings.isActive(provider: .apple, enabled: true) &&
-           !NiuMapOSMBasemapSettings.isActive(provider: .amap, enabled: true) &&
-           !NiuMapOSMBasemapSettings.isActive(provider: .apple, enabled: false) &&
-           !NiuMapOSMBasemapSettings.isActive(provider: .amap, enabled: false),
-           "OpenStreetMap 只在 Apple 路线服务且开关开启时生效，高德必须隔离")
+           "损坏的旧 OpenStreetMap 开关值应安全回落默认开启，供迁移读取")
     expect(NiuOSMTilePolicy.attribution == "© OpenStreetMap contributors" &&
            NiuOSMTilePolicy.copyrightURLString == "https://www.openstreetmap.org/copyright",
            "OpenStreetMap 署名与版权入口必须固定为官方文本和 URL")
@@ -1861,12 +1857,18 @@ struct NiuSourceSmoke {
            NiuOSMProjection.tileCoordinate(forWGS84: NiuGeoPoint(latitude: 10, longitude: 179.9), zoom: 2)?.x == 3 &&
            NiuOSMProjection.tileCoordinate(forWGS84: NiuGeoPoint(latitude: 10, longitude: -179.9), zoom: 2)?.x == 0,
            "OSM 瓦片编号应处理极点钳制与经度环绕")
-    let validTileURL = NiuOSMProjection.tileURL(for: NiuOSMTileCoordinate(z: 17, x: 109763, y: 53556))
-    expect(validTileURL?.absoluteString == "https://tile.openstreetmap.org/17/109763/53556.png" &&
-           NiuOSMProjection.tileURL(for: NiuOSMTileCoordinate(z: 20, x: 0, y: 0)) == nil &&
-           NiuOSMProjection.tileURL(for: NiuOSMTileCoordinate(z: 2, x: 4, y: 0)) == nil &&
-           NiuOSMProjection.tileURL(for: NiuOSMTileCoordinate(z: 2, x: 0, y: -1)) == nil,
-           "OSM 只使用标准 HTTPS XYZ 瓦片 URL 并拒绝越界编号")
+    let ofmTemplate = "https://tiles.openfreemap.org/planet/20260101_001001_pt/{z}/{x}/{y}.pbf"
+    let ofmTile = NiuOSMTileCoordinate(z: 17, x: 109763, y: 53556)
+    let ofmTileURL = NiuOpenFreeMap.tileURL(template: ofmTemplate, tile: ofmTile)
+    expect(ofmTileURL?.absoluteString ==
+           "https://tiles.openfreemap.org/planet/20260101_001001_pt/14/13720/6694.pbf" &&
+           NiuOpenFreeMap.tileURL(template: ofmTemplate,
+                                  tile: NiuOSMTileCoordinate(z: 12, x: 3400, y: 1666))?.absoluteString ==
+           "https://tiles.openfreemap.org/planet/20260101_001001_pt/12/3400/1666.pbf" &&
+           NiuOpenFreeMap.tileURL(template: ofmTemplate, tile: NiuOSMTileCoordinate(z: 20, x: 0, y: 0)) == nil &&
+           NiuOpenFreeMap.tileURL(template: ofmTemplate, tile: NiuOSMTileCoordinate(z: 2, x: 4, y: 0)) == nil &&
+           NiuOpenFreeMap.tileURL(template: ofmTemplate, tile: NiuOSMTileCoordinate(z: 2, x: 0, y: -1)) == nil,
+           "OpenFreeMap 只接受 TileJSON 模板，14 级以上请求 z14 父瓦片并拒绝越界编号")
     let osmFollow = NiuOSMViewportPlanner.following(
         location: shanghai, headingDegrees: 0, speedKmh: 20,
         targetWidth: 345, targetHeight: 255, zoomStep: 0)!
@@ -2018,6 +2020,196 @@ struct NiuSourceSmoke {
                                          inFlight: 0, blocked: false, hasFailed: false) == .ready,
            "OSM 状态应正确区分未启用、加载中、部分可用、就绪与不可用")
 
+    // 3e-6. OpenFreeMap vector basemap: preference migration, TileJSON template, parent tile reuse,
+    // bounded MVT decoding/CPU rendering and route warning policy.
+    expect(NiuStreetBasemap.allCases == [.openFreeMap, .amap, .apple],
+           "底图选项顺序必须为 OpenFreeMap、高德、Apple")
+    expect(NiuRouteProvider.apple.detail.contains("OpenFreeMap") &&
+           NiuRouteProvider.apple.detail.contains("高德地图") &&
+           NiuRouteProvider.apple.detail.contains("底图独立于路线") &&
+           NiuRouteProvider.amap.detail.contains("搜索与路线") &&
+           !NiuRouteProvider.amap.detail.contains("静态底图"),
+           "路线服务说明应反映全局独立三选一底图")
+    let ofmStreetDefaults = UserDefaults(suiteName: "NiuStreetBasemapSmoke-\(UUID().uuidString)")!
+    expect(NiuStreetBasemapSettings.load(defaults: ofmStreetDefaults) == .openFreeMap,
+           "新装默认选择 OpenFreeMap")
+    NiuRouteProviderSettings.setProvider(.amap, defaults: ofmStreetDefaults)
+    expect(NiuStreetBasemapSettings.load(defaults: ofmStreetDefaults) == .openFreeMap,
+           "底图偏好不得读取旧路线服务设置")
+    ofmStreetDefaults.set(false, forKey: NiuMapOSMBasemapSettings.key)
+    expect(NiuStreetBasemapSettings.load(defaults: ofmStreetDefaults) == .apple,
+           "旧 OSM 明确关闭时迁移为 Apple 底图")
+    ofmStreetDefaults.set(true, forKey: NiuMapOSMBasemapSettings.key)
+    expect(NiuStreetBasemapSettings.load(defaults: ofmStreetDefaults) == .openFreeMap,
+           "旧 OSM 开启时迁移为 OpenFreeMap 底图")
+    NiuStreetBasemapSettings.save(.amap, defaults: ofmStreetDefaults)
+    ofmStreetDefaults.set(false, forKey: NiuMapOSMBasemapSettings.key)
+    expect(NiuStreetBasemapSettings.load(defaults: ofmStreetDefaults) == .amap &&
+           ofmStreetDefaults.string(forKey: NiuStreetBasemapSettings.key) == "amap",
+           "新底图偏好持久化优先于旧 OSM 迁移")
+    ofmStreetDefaults.set("corrupt", forKey: NiuStreetBasemapSettings.key)
+    expect(NiuStreetBasemapSettings.load(defaults: ofmStreetDefaults) == .apple,
+           "损坏的新底图偏好回落到旧 OSM 迁移")
+    expect(NiuStreetBasemapSettings.key != NiuMapOSMBasemapSettings.key &&
+           NiuStreetBasemapSettings.key != NiuRouteProviderSettings.providerKey &&
+           NiuStreetBasemapSettings.key != NiuMapBasemapCacheSettings.key &&
+           NiuStreetBasemapSettings.key != NiuMapAppearanceSettings.key,
+           "新底图偏好使用独立设置键")
+    NiuStreetBasemapSettings.save(.apple, defaults: ofmStreetDefaults)
+    expect(NiuStreetBasemapSettings.load(defaults: ofmStreetDefaults) == .apple,
+           "底图偏好持久化可保存")
+    expect(NiuOpenFreeMap.catalogURL.absoluteString == "https://tiles.openfreemap.org/planet",
+           "TileJSON 目录固定为 OpenFreeMap /planet")
+
+    let ofmTileJSON = Data(#"{"tilejson":"3.0.0","tiles":["https://tiles.openfreemap.org/planet/20260101_001001_pt/{z}/{x}/{y}.pbf"]}"#.utf8)
+    expect(NiuOpenFreeMap.template(from: ofmTileJSON) == ofmTemplate,
+           "TileJSON 应解析 tiles 数组中的模板")
+    expect(NiuOpenFreeMap.template(from: Data(#"{"tiles":["https://tiles.openfreemap.org/planet/2030-01-02_v2/{z}/{x}/{y}.pbf"]}"#.utf8)) ==
+           "https://tiles.openfreemap.org/planet/2030-01-02_v2/{z}/{x}/{y}.pbf",
+           "OpenFreeMap 模板不得写死日期目录")
+    let ofmInvalidTemplates = [
+        "http://tiles.openfreemap.org/planet/20260101/{z}/{x}/{y}.pbf",
+        "https://evil.example/planet/20260101/{z}/{x}/{y}.pbf",
+        "https://tiles.openfreemap.org/planet/{z}/{x}/{y}.pbf",
+        "https://tiles.openfreemap.org/planet/../{z}/{x}/{y}.pbf",
+        "https://tiles.openfreemap.org/planet/20260101/extra/{z}/{x}/{y}.pbf",
+        "https://tiles.openfreemap.org/planet/20260101/{z}/{x}/{y}.png",
+        "https://tiles.openfreemap.org/planet/20260101/{z}/{x}/{y}.pbf?key=1",
+        "https://tiles.openfreemap.org/planet/20260101/{z}/{x}/{y}.pbf#frag",
+        "https://tiles.openfreemap.org:443/planet/20260101/{z}/{x}/{y}.pbf",
+        "https://user@tiles.openfreemap.org/planet/20260101/{z}/{x}/{y}.pbf",
+        "https://tiles.openfreemap.org/planet/20260101/%7Bz%7D/%7Bx%7D/%7By%7D.pbf",
+        "https://tiles.openfreemap.org/planet//{z}/{x}/{y}.pbf",
+        "https://tiles.openfreemap.org/planet/20260101/{y}/{x}/{z}.pbf"
+    ]
+    for invalidTemplate in ofmInvalidTemplates {
+        expect(NiuOpenFreeMap.template(from: Data("{\"tiles\":[\"\(invalidTemplate)\"]}".utf8)) == nil &&
+               NiuOpenFreeMap.tileURL(template: invalidTemplate, tile: ofmTile) == nil,
+               "非法 OpenFreeMap 模板必须拒绝：\(invalidTemplate)")
+    }
+    expect(NiuOpenFreeMap.template(from: Data("{".utf8)) == nil &&
+           NiuOpenFreeMap.template(from: Data(#"{"tiles":[]}"#.utf8)) == nil &&
+           NiuOpenFreeMap.template(from: Data(
+               #"{"tiles":["https://tiles.openfreemap.org/planet/20260101/{z}/{x}/{y}.pbf","https://tiles.openfreemap.org/planet/20260102/{z}/{x}/{y}.pbf"]}"#.utf8)) ==
+               "https://tiles.openfreemap.org/planet/20260101/{z}/{x}/{y}.pbf",
+           "TileJSON 解析应拒绝畸形 JSON 并取第一个合法模板")
+
+    let ofmZ14Tile = NiuOSMTileCoordinate(z: 14, x: 13720, y: 6694)
+    let ofmZ15TopLeft = NiuOSMTileCoordinate(z: 15, x: ofmZ14Tile.x * 2, y: ofmZ14Tile.y * 2)
+    let ofmZ15BottomRight = NiuOSMTileCoordinate(z: 15, x: ofmZ14Tile.x * 2 + 1, y: ofmZ14Tile.y * 2 + 1)
+    let ofmZ17TopLeft = NiuOSMTileCoordinate(z: 17, x: ofmZ14Tile.x * 8, y: ofmZ14Tile.y * 8)
+    let ofmZ17Inner = NiuOSMTileCoordinate(z: 17, x: ofmZ14Tile.x * 8 + 1, y: ofmZ14Tile.y * 8 + 1)
+    let ofmZ17BottomRight = NiuOSMTileCoordinate(z: 17, x: ofmZ14Tile.x * 8 + 7, y: ofmZ14Tile.y * 8 + 7)
+    expect(NiuOpenFreeMap.sourceTile(for: NiuOSMTileCoordinate(z: 10, x: 511, y: 340)) ==
+           NiuOSMTileCoordinate(z: 10, x: 511, y: 340) &&
+           NiuOpenFreeMap.sourceTile(for: ofmZ14Tile) == ofmZ14Tile &&
+           NiuOpenFreeMap.sourceTile(for: ofmTile) == ofmZ14Tile &&
+           NiuOpenFreeMap.sourceTile(for: ofmZ15TopLeft) == ofmZ14Tile &&
+           NiuOpenFreeMap.sourceTile(for: ofmZ17TopLeft) == ofmZ14Tile &&
+           NiuOpenFreeMap.sourceTile(for: ofmZ17BottomRight) == ofmZ14Tile &&
+           NiuOpenFreeMap.sourceTile(for: NiuOSMTileCoordinate(z: 19, x: 524287, y: 524287)) ==
+           NiuOSMTileCoordinate(z: 14, x: 16383, y: 16383),
+           "OpenFreeMap z14 以上统一回落到包含它的父瓦片用于去重")
+    expect(NiuOpenFreeMap.tileURL(template: ofmTemplate, tile: ofmZ17BottomRight)?.absoluteString ==
+           "https://tiles.openfreemap.org/planet/20260101_001001_pt/14/13720/6694.pbf" &&
+           NiuOpenFreeMap.tileURL(template: ofmTemplate, tile: ofmZ14Tile)?.absoluteString ==
+           "https://tiles.openfreemap.org/planet/20260101_001001_pt/14/13720/6694.pbf",
+           "OpenFreeMap 请求 URL 应按父瓦片编号替换模板")
+
+    let ofmSynthetic = NiuOpenFreeMap.render(smokeOFMSyntheticTile(), tile: ofmZ14Tile)
+    expect(ofmSynthetic != nil, "合法合成 MVT 应渲染成功")
+    if let image = ofmSynthetic {
+        expect(image.width == 256 && image.height == 256, "OpenFreeMap 渲染输出固定 256×256")
+        let waterPixel = smokeOFMPixel(image, x: 20, y: 20)
+        let landPixel = smokeOFMPixel(image, x: 20, y: 236)
+        let parkPixel = smokeOFMPixel(image, x: 236, y: 30)
+        let buildingPixel = smokeOFMPixel(image, x: 112, y: 180)
+        let roadPixel = smokeOFMPixel(image, x: 64, y: 128)
+        expect(smokeOFMIsWater(waterPixel) && smokeOFMIsLand(landPixel),
+               "OpenFreeMap 渲染应保持上北下南且水体/陆地颜色分层")
+        expect(smokeOFMIsGreen(parkPixel) && smokeOFMIsBuilding(buildingPixel) &&
+               smokeOFMIsRoad(roadPixel),
+               "OpenFreeMap 应按 OpenMapTiles 图层绘制绿地、建筑和道路")
+        var sampledColors = Set<Int>()
+        for y in stride(from: 4, to: 256, by: 8) {
+            for x in stride(from: 4, to: 256, by: 8) {
+                let pixel = smokeOFMPixel(image, x: x, y: y)
+                sampledColors.insert((pixel.r << 16) | (pixel.g << 8) | pixel.b)
+            }
+        }
+        expect(sampledColors.count >= 5, "OpenFreeMap 矢量渲染不能退化为纯色占位图")
+    }
+
+    let ofmCropData = smokeOFMCropTile()
+    let ofmParentImage = NiuOpenFreeMap.render(ofmCropData, tile: ofmZ14Tile)
+    expect(ofmParentImage != nil, "z14 父瓦片合成 MVT 应渲染成功")
+    if let image = ofmParentImage {
+        expect(smokeOFMIsWater(smokeOFMPixel(image, x: 40, y: 40)) &&
+               smokeOFMIsLand(smokeOFMPixel(image, x: 220, y: 220)),
+               "z14 父瓦片右上方向与地理坐标一致")
+    }
+    if let childWater = NiuOpenFreeMap.render(ofmCropData, tile: ofmZ15TopLeft),
+       let childLand = NiuOpenFreeMap.render(ofmCropData, tile: ofmZ15BottomRight),
+       let zoomedWater = NiuOpenFreeMap.render(ofmCropData, tile: ofmZ17Inner),
+       let zoomedLand = NiuOpenFreeMap.render(ofmCropData, tile: ofmZ17BottomRight) {
+        expect(smokeOFMIsWater(smokeOFMPixel(childWater, x: 40, y: 40)) &&
+               smokeOFMIsWater(smokeOFMPixel(childWater, x: 220, y: 220)) &&
+               smokeOFMIsLand(smokeOFMPixel(childLand, x: 40, y: 40)) &&
+               smokeOFMIsLand(smokeOFMPixel(childLand, x: 220, y: 220)),
+               "z15 子瓦片应从 z14 父瓦片对应象限裁剪放大")
+        expect(smokeOFMIsWater(smokeOFMPixel(zoomedWater, x: 40, y: 40)) &&
+               smokeOFMIsWater(smokeOFMPixel(zoomedWater, x: 220, y: 220)) &&
+               smokeOFMIsLand(smokeOFMPixel(zoomedLand, x: 40, y: 40)) &&
+               smokeOFMIsLand(smokeOFMPixel(zoomedLand, x: 220, y: 220)),
+               "z17 子瓦片应保持坐标比例与父子裁剪")
+    } else {
+        expect(false, "z14 以上子瓦片必须由父瓦片 PBF 成功渲染")
+    }
+
+    var ofmTruncatedLength = Data([0x1A])
+    ofmTruncatedLength.append(smokeOFMVarint(0xFFFF_FFFF))
+    let ofmUnknownLayerTile = smokeOFMTile([
+        smokeOFMLayer(smokeOFMLayerSpec(
+            name: "not_a_map_layer", extent: 4096, keys: [], values: [],
+            features: [smokeOFMFeature(type: 1, tags: [], geometry: [9, 0, 0])]))
+    ])
+    let ofmEmptyKnownLayerTile = smokeOFMTile([
+        smokeOFMLayer(smokeOFMLayerSpec(name: "water", extent: 4096, keys: [], values: [], features: []))
+    ])
+    var ofmBadGeometry = SmokeOFMGeometry()
+    ofmBadGeometry.moveTo([(0, 0)])
+    ofmBadGeometry.values.append(UInt32(2) | (UInt32(100_000) << 3))
+    let ofmBadGeometryTile = smokeOFMTile([
+        smokeOFMLayer(smokeOFMLayerSpec(
+            name: "transportation", extent: 4096, keys: [], values: [],
+            features: [smokeOFMFeature(type: 2, tags: [], geometry: ofmBadGeometry.values)]))
+    ])
+    expect(NiuOpenFreeMap.render(Data(), tile: ofmZ14Tile) == nil &&
+           NiuOpenFreeMap.render(Data([0x00]), tile: ofmZ14Tile) == nil &&
+           NiuOpenFreeMap.render(Data([0x1A, 0x80, 0x80]), tile: ofmZ14Tile) == nil &&
+           NiuOpenFreeMap.render(ofmTruncatedLength, tile: ofmZ14Tile) == nil &&
+           NiuOpenFreeMap.render(ofmUnknownLayerTile, tile: ofmZ14Tile) == nil &&
+           NiuOpenFreeMap.render(ofmEmptyKnownLayerTile, tile: ofmZ14Tile) == nil &&
+           NiuOpenFreeMap.render(ofmBadGeometryTile, tile: ofmZ14Tile) == nil &&
+           NiuOpenFreeMap.render(smokeOFMSyntheticTile(), tile: NiuOSMTileCoordinate(z: 20, x: 0, y: 0)) == nil &&
+           NiuOpenFreeMap.render(smokeOFMSyntheticTile(), tile: NiuOSMTileCoordinate(z: 2, x: 4, y: 0)) == nil,
+           "畸形、截断、无可用图层 PBF 和越界瓦片必须安全返回 nil")
+
+    let ofmFarProgress = NiuRouteProgress(traveledMeters: 10, totalMeters: 100, remainingMeters: 90,
+                                          fraction: 0.1, distanceFromRouteMeters: 35,
+                                          segmentBearingDegrees: 0, isDegenerate: false)
+    let ofmEdgeProgress = NiuRouteProgress(traveledMeters: 10, totalMeters: 100, remainingMeters: 90,
+                                           fraction: 0.1, distanceFromRouteMeters: 20,
+                                           segmentBearingDegrees: 0, isDegenerate: false)
+    let ofmDegenerateProgress = NiuRouteProgress(traveledMeters: 0, totalMeters: 0, remainingMeters: 0,
+                                                 fraction: 0, distanceFromRouteMeters: 35,
+                                                 segmentBearingDegrees: nil, isDegenerate: true)
+    expect(NiuRouteWarningPolicy.isOffRoute(following: true, progress: ofmFarProgress, threshold: 20) &&
+           !NiuRouteWarningPolicy.isOffRoute(following: false, progress: ofmFarProgress, threshold: 20) &&
+           !NiuRouteWarningPolicy.isOffRoute(following: true, progress: ofmEdgeProgress, threshold: 20) &&
+           !NiuRouteWarningPolicy.isOffRoute(following: true, progress: ofmDegenerateProgress, threshold: 20),
+           "偏航提示仅在导航跟随、非退化路线且距离超过阈值时触发")
+
     for width in [480.0, 568.0, 800.0, 1024.0] {
         let route = NiuRouteLineStyle(night: false, viewportWidth: width)
         expect(route.mainOuterWidth > route.outerWidth && route.mainWidth > route.width && route.width >= 2.5 &&
@@ -2091,7 +2283,7 @@ struct NiuSourceSmoke {
     NiuDashWeatherSettings.setEnabled(false, defaults: dashWeatherDefaults)
     expect(!NiuDashWeatherSettings.isEnabled(defaults: dashWeatherDefaults), "仪表天气开关可关闭")
 
-        print("NiuSourceSmoke passed: source order, ride stats, map bounds/refresh policy, OpenStreetMap projection/viewport/backoff policy, navigation geometry, recents, voice policy, AMap URL/parser/staticmap projection, Open-Meteo weather policy/parser, map appearance, cloud effective mask, replan policy, AES-GCM IPC, loopback, shared store, preview geometry and dashboard logic")
+        print("NiuSourceSmoke passed: source order, ride stats, map bounds/refresh policy, OpenStreetMap projection/viewport/backoff policy, OpenFreeMap MVT/template/parent tile/off-route policy, navigation geometry, recents, voice policy, AMap URL/parser/staticmap projection, Open-Meteo weather policy/parser, map appearance, cloud effective mask, replan policy, AES-GCM IPC, loopback, shared store, preview geometry and dashboard logic")
     }
 }
 
@@ -2167,4 +2359,276 @@ private extension Array where Element == UInt8 {
         }
         return false
     }
+}
+
+private struct SmokeOFMRGB {
+    let r: Int
+    let g: Int
+    let b: Int
+}
+
+private func smokeOFMPixel(_ image: CGImage, x: Int, y: Int) -> SmokeOFMRGB {
+    guard x >= 0, y >= 0, x < image.width, y < image.height,
+          image.bitsPerPixel == 32,
+          let provider = image.dataProvider,
+          let data = provider.data,
+          let bytes = CFDataGetBytePtr(data) else { return SmokeOFMRGB(r: -1, g: -1, b: -1) }
+    let offset = y * image.bytesPerRow + x * 4
+    return SmokeOFMRGB(r: Int(bytes[offset]), g: Int(bytes[offset + 1]), b: Int(bytes[offset + 2]))
+}
+
+private func smokeOFMIsWater(_ pixel: SmokeOFMRGB) -> Bool {
+    pixel.b > pixel.r + 20 && pixel.b > pixel.g
+}
+
+private func smokeOFMIsLand(_ pixel: SmokeOFMRGB) -> Bool {
+    pixel.r >= 235 && pixel.g >= 230 && pixel.b >= 220 && pixel.r > pixel.b
+}
+
+private func smokeOFMIsGreen(_ pixel: SmokeOFMRGB) -> Bool {
+    pixel.g > pixel.r && pixel.r > pixel.b && pixel.g > 180
+}
+
+private func smokeOFMIsBuilding(_ pixel: SmokeOFMRGB) -> Bool {
+    pixel.r >= 216 && pixel.r <= 234 && pixel.g >= 208 && pixel.g <= 226 &&
+        pixel.b >= 198 && pixel.b <= 216 && pixel.r > pixel.b
+}
+
+private func smokeOFMIsRoad(_ pixel: SmokeOFMRGB) -> Bool {
+    pixel.r > 235 && pixel.g > 185 && pixel.b < 180
+}
+
+private enum SmokeOFMValue {
+    case string(String)
+    case int(Int64)
+}
+
+private func smokeOFMVarint(_ value: UInt64) -> Data {
+    var value = value
+    var data = Data()
+    while true {
+        var byte = UInt8(value & 0x7F)
+        value >>= 7
+        if value != 0 { byte |= 0x80 }
+        data.append(byte)
+        if value == 0 { break }
+    }
+    return data
+}
+
+private func smokeOFMKey(_ field: Int, _ wire: Int) -> Data {
+    smokeOFMVarint(UInt64((field << 3) | wire))
+}
+
+private func smokeOFMBytes(_ field: Int, _ bytes: Data) -> Data {
+    var data = smokeOFMKey(field, 2)
+    data.append(smokeOFMVarint(UInt64(bytes.count)))
+    data.append(bytes)
+    return data
+}
+
+private func smokeOFMString(_ field: Int, _ value: String) -> Data {
+    smokeOFMBytes(field, Data(value.utf8))
+}
+
+private func smokeOFMVarintField(_ field: Int, _ value: UInt64) -> Data {
+    var data = smokeOFMKey(field, 0)
+    data.append(smokeOFMVarint(value))
+    return data
+}
+
+private func smokeOFMPacked(_ field: Int, _ values: [UInt32]) -> Data {
+    var packed = Data()
+    for value in values {
+        packed.append(smokeOFMVarint(UInt64(value)))
+    }
+    return smokeOFMBytes(field, packed)
+}
+
+private func smokeOFMValueMessage(_ value: SmokeOFMValue) -> Data {
+    switch value {
+    case .string(let text):
+        return smokeOFMString(1, text)
+    case .int(let number):
+        if number >= 0 { return smokeOFMVarintField(5, UInt64(number)) }
+        return smokeOFMVarintField(4, UInt64(bitPattern: number))
+    }
+}
+
+private func smokeOFMZigzag(_ value: Int32) -> UInt32 {
+    let wide = Int64(value)
+    return UInt32(truncatingIfNeeded: (wide << 1) ^ (wide >> 63))
+}
+
+private struct SmokeOFMGeometry {
+    var values: [UInt32] = []
+    var cursorX: Int32 = 0
+    var cursorY: Int32 = 0
+
+    mutating func moveTo(_ points: [(Int32, Int32)]) {
+        guard !points.isEmpty else { return }
+        values.append(UInt32(1) | (UInt32(points.count) << 3))
+        appendDeltas(points)
+    }
+
+    mutating func lineTo(_ points: [(Int32, Int32)]) {
+        guard !points.isEmpty else { return }
+        values.append(UInt32(2) | (UInt32(points.count) << 3))
+        appendDeltas(points)
+    }
+
+    mutating func closePath() {
+        values.append(UInt32(7) | (UInt32(1) << 3))
+    }
+
+    private mutating func appendDeltas(_ points: [(Int32, Int32)]) {
+        for point in points {
+            let dx = point.0 &- cursorX
+            let dy = point.1 &- cursorY
+            values.append(smokeOFMZigzag(dx))
+            values.append(smokeOFMZigzag(dy))
+            cursorX = point.0
+            cursorY = point.1
+        }
+    }
+}
+
+private func smokeOFMFeature(type: UInt32, tags: [UInt32], geometry: [UInt32]) -> Data {
+    var data = Data()
+    if !tags.isEmpty { data.append(smokeOFMPacked(2, tags)) }
+    data.append(smokeOFMVarintField(3, UInt64(type)))
+    data.append(smokeOFMPacked(4, geometry))
+    return data
+}
+
+private struct SmokeOFMLayerSpec {
+    let name: String
+    let extent: UInt32
+    let keys: [String]
+    let values: [SmokeOFMValue]
+    let features: [Data]
+    var unusualOrder: Bool = false
+}
+
+private func smokeOFMLayer(_ spec: SmokeOFMLayerSpec) -> Data {
+    var data = Data()
+    let nameField = smokeOFMString(1, spec.name)
+    let extentField = smokeOFMVarintField(5, UInt64(spec.extent))
+    let versionField = smokeOFMVarintField(15, 2)
+    var featureFields: [Data] = []
+    for feature in spec.features {
+        featureFields.append(smokeOFMBytes(2, feature))
+    }
+    var valueFields: [Data] = []
+    for value in spec.values {
+        valueFields.append(smokeOFMBytes(4, smokeOFMValueMessage(value)))
+    }
+    var keyFields: [Data] = []
+    for key in spec.keys {
+        keyFields.append(smokeOFMString(3, key))
+    }
+    if spec.unusualOrder {
+        for field in featureFields { data.append(field) }
+        data.append(versionField)
+        for field in valueFields { data.append(field) }
+        for field in keyFields { data.append(field) }
+        data.append(extentField)
+        data.append(nameField)
+    } else {
+        data.append(versionField)
+        data.append(nameField)
+        for field in featureFields { data.append(field) }
+        for field in keyFields { data.append(field) }
+        for field in valueFields { data.append(field) }
+        data.append(extentField)
+    }
+    return data
+}
+
+private func smokeOFMTile(_ layers: [Data]) -> Data {
+    var data = Data()
+    for layer in layers {
+        data.append(smokeOFMBytes(3, layer))
+    }
+    return data
+}
+
+private func smokeOFMPolygon(_ points: [(Int32, Int32)]) -> [UInt32] {
+    guard let first = points.first else { return [] }
+    var geometry = SmokeOFMGeometry()
+    geometry.moveTo([first])
+    if points.count > 1 { geometry.lineTo(Array(points.dropFirst())) }
+    geometry.closePath()
+    return geometry.values
+}
+
+private func smokeOFMLine(_ points: [(Int32, Int32)]) -> [UInt32] {
+    guard let first = points.first else { return [] }
+    var geometry = SmokeOFMGeometry()
+    geometry.moveTo([first])
+    if points.count > 1 { geometry.lineTo(Array(points.dropFirst())) }
+    return geometry.values
+}
+
+private func smokeOFMPoint(_ point: (Int32, Int32)) -> [UInt32] {
+    var geometry = SmokeOFMGeometry()
+    geometry.moveTo([point])
+    return geometry.values
+}
+
+private func smokeOFMSyntheticTile() -> Data {
+    let waterLayer = smokeOFMLayer(SmokeOFMLayerSpec(
+        name: "water", extent: 4096, keys: [], values: [],
+        features: [smokeOFMFeature(type: 3, tags: [],
+                                   geometry: smokeOFMPolygon([(0, 0), (1800, 0), (1800, 1600), (0, 1600)]))],
+        unusualOrder: true))
+    let parkLayer = smokeOFMLayer(SmokeOFMLayerSpec(
+        name: "park", extent: 4096, keys: ["class"], values: [.string("park")],
+        features: [smokeOFMFeature(type: 3, tags: [0, 0],
+                                   geometry: smokeOFMPolygon([(2300, 200), (3900, 200), (3900, 1800), (2300, 1800)]))],
+        unusualOrder: true))
+    let buildingLayer = smokeOFMLayer(SmokeOFMLayerSpec(
+        name: "building", extent: 4096, keys: ["class"], values: [.string("yes")],
+        features: [smokeOFMFeature(type: 3, tags: [0, 0],
+                                   geometry: smokeOFMPolygon([(1500, 2400), (2500, 2400), (2500, 3300), (1500, 3300)]))],
+        unusualOrder: true))
+    let roadKeys = ["class", "brunnel", "name:zh", "name", "bridge"]
+    let roadValues: [SmokeOFMValue] = [
+        .string("primary"), .string("minor"), .string("path"), .string("secondary"),
+        .string("bridge"), .string("主路"), .string("Main Road"), .string("滨江步道"),
+        .string("江城路"), .string("测试桥"), .string("Test Bridge"), .string("yes")
+    ]
+    let transportationLayer = smokeOFMLayer(SmokeOFMLayerSpec(
+        name: "transportation", extent: 4096, keys: roadKeys, values: roadValues,
+        features: [
+            smokeOFMFeature(type: 2, tags: [0, 0, 2, 5, 3, 6],
+                            geometry: smokeOFMLine([(0, 2048), (4096, 2048)])),
+            smokeOFMFeature(type: 2, tags: [0, 1, 2, 8],
+                            geometry: smokeOFMLine([(2048, 0), (2048, 4096)])),
+            smokeOFMFeature(type: 2, tags: [0, 2, 2, 7],
+                            geometry: smokeOFMLine([(1200, 3600), (3800, 3600)])),
+            smokeOFMFeature(type: 2, tags: [0, 3, 1, 4, 2, 9, 3, 10],
+                            geometry: smokeOFMLine([(500, 600), (3500, 3300)]))
+        ],
+        unusualOrder: true))
+    let nameLayer = smokeOFMLayer(SmokeOFMLayerSpec(
+        name: "transportation_name", extent: 4096, keys: ["class", "name", "name:zh"],
+        values: [.string("primary"), .string("Main Road"), .string("主路")],
+        features: [smokeOFMFeature(type: 2, tags: [0, 0, 1, 1, 2, 2],
+                                   geometry: smokeOFMLine([(0, 2048), (4096, 2048)]))]))
+    let placeLayer = smokeOFMLayer(SmokeOFMLayerSpec(
+        name: "place", extent: 4096, keys: ["name", "name:zh", "class"],
+        values: [.string("People Square"), .string("人民广场"), .string("suburb")],
+        features: [smokeOFMFeature(type: 1, tags: [0, 0, 1, 1, 2, 2],
+                                   geometry: smokeOFMPoint((2900, 1000)))]))
+    return smokeOFMTile([transportationLayer, placeLayer, waterLayer, buildingLayer, nameLayer, parkLayer])
+}
+
+private func smokeOFMCropTile() -> Data {
+    let waterLayer = smokeOFMLayer(SmokeOFMLayerSpec(
+        name: "water", extent: 4096, keys: [], values: [],
+        features: [smokeOFMFeature(type: 3, tags: [],
+                                   geometry: smokeOFMPolygon([(0, 0), (2048, 0), (2048, 2048), (0, 2048)]))],
+        unusualOrder: true))
+    return smokeOFMTile([waterLayer])
 }

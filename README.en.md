@@ -223,12 +223,13 @@ All NIU Wi-Fi model presets request a **60 FPS source** by default. The 2025 NX 
 
 ### Standalone navigation
 
-**Apple Maps on iOS (device testing)** offers an OpenStreetMap street layer, enabled by default. Apple still handles search, directions and rerouting. Switching the layer preserves the current route. AMap and Android are unchanged.
+**Standalone maps on iOS** let you choose OpenFreeMap, AMap or Apple Maps for the street layer. Search, directions and rerouting use the separately selected route service. Changing the street layer preserves your route and progress. Preview shows trip totals. Off-route warnings start when you start navigation.
 
 Displaying Apple directions on another provider’s map is subject to [Attachment 6, section 2.4 of the Apple Developer Program License Agreement](https://developer.apple.com/support/terms/apple-developer-program-license-agreement/). This combination is experimental. No separate authorization has been confirmed. Pair Apple directions with an Apple map for distribution.
 
-- With this option on, CarWithin requests tiles for the visible area from OpenStreetMap. No API key is required. Requests reveal the viewed area to the provider. Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright). The app caches tiles according to the [public tile usage policy](https://operations.osmfoundation.org/policies/tiles/) and does not download the route in advance. With the screen locked, updates depend on background location, execution time and network access. If tiles are missing, the display may show a partial map or route diagram.
-- Turn the option off for the native Apple map. A recent matching preview may be shown while navigation loads. [MapKit delivers new snapshots in the foreground](https://developer.apple.com/documentation/mapkit/mkmapsnapshotter/start%28with%3Acompletionhandler%3A%29). Once the cached area is exhausted in the background, a route diagram takes over until the app returns to the foreground.
+- **OpenFreeMap (default)** requires no key. If you previously turned off OSM, the app keeps the Apple map. The app requests vector tiles for the current view and draws streets locally. These requests disclose the viewed area to the provider. Lock-screen refresh depends on background location, execution time and connectivity. Map credits go to [OpenFreeMap](https://openfreemap.org/), © [OpenMapTiles](https://openmaptiles.org/) and © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright).
+- **AMap** uses [AMap static maps](https://lbs.amap.com/api/webservice/guide/api/staticmaps/). Selecting AMap for the street layer or routing reveals a shared Web Service key field and consent switch. The key is stored in the local Keychain. Both a key and consent are required for online AMap requests.
+- **Apple Maps** needs no additional key. [MapKit delivers snapshots only in the foreground](https://developer.apple.com/documentation/mapkit/mkmapsnapshotter/start%28with%3Acompletionhandler%3A%29). When the app runs out of cached coverage in the background, it may display a route diagram until you return to the foreground.
 
 Speed, turn and arrival panels follow the map theme, with dark text on white by day and white text on navy at night. Alternate routes use outlined sky-blue dashes. Compare addresses and straight-line distances before choosing a destination. The optional motorcycle plate is stored encrypted on this device and can be cleared. Sending it to AMap for motorcycle routing and rerouting requires separate consent, which resets on edits. The slider above Map weather adjusts preview and navigation panel transparency. It defaults to 34% and is saved locally.
 
@@ -339,3 +340,27 @@ Thanks to [riczs2022](https://github.com/riczs2022) for sharing the [CarWithNIU-
 Thanks to [BaesTheorem/niu-kqi](https://github.com/BaesTheorem/niu-kqi) (MIT) for the NIU KQi/Link BLE credential retrieval and two-step AES-128-ECB + MD5 handshake that this fork ports. Only the protocol and read-only credential retrieval are reused; no vehicle control commands are included.
 
 This unofficial community fork is distributed under [AGPL-3.0](LICENSE). See the [third-party notices](THIRD_PARTY_NOTICES.txt) and [disclaimer](DISCLAIMER.md). Test while parked. Incompatible settings may cause corruption, a blank screen, overheating or a dashboard restart. Use only devices and software you are authorized to use.
+
+## Support the maintainer
+
+### ☕ Buy me a coffee
+
+I’m [LuoJuly](https://github.com/LuoJuly), the maintainer of CarWithin for NIU. Your test reports help me track down connection and projection issues across dashboard models. If this fork has helped you, you can support testing and development with a coffee.
+
+| WeChat Pay | Alipay | Douyin |
+| :---: | :---: | :---: |
+| [<img src="docs/support/wechat.png" alt="LuoJuly’s WeChat Pay QR code" width="200">](docs/support/wechat.png) | [<img src="docs/support/alipay.png" alt="LuoJuly’s Alipay QR code" width="200">](docs/support/alipay.png) | [<img src="docs/support/douyin.png" alt="LuoJuly’s Douyin QR code" width="200">](docs/support/douyin.png) |
+| [View full-size code](docs/support/wechat.png) | [Open Alipay](https://qr.alipay.com/2m610324rhm8pk2xfrsbmee) | [Follow me on Douyin](https://v.douyin.com/4rIBSVAOK9o/) |
+
+Donations are optional and never affect downloads, features or updates. Starring the project, sharing your experience and [reporting issues](https://github.com/LuoJuly/Carwithin_NIU/issues) also help.
+
+## Star history
+
+Thanks to every rider and developer who has starred this fork!
+
+<a href="https://www.star-history.com/?repos=LuoJuly%2FCarwithin_NIU&amp;type=date&amp;legend=top-left">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=LuoJuly/Carwithin_NIU&amp;type=Date&amp;theme=dark&amp;legend=top-left">
+    <img alt="LuoJuly/Carwithin_NIU Star History" src="https://api.star-history.com/svg?repos=LuoJuly/Carwithin_NIU&amp;type=Date&amp;legend=top-left" width="100%">
+  </picture>
+</a>

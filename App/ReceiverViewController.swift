@@ -15411,7 +15411,7 @@ extension ReceiverViewController {
         }
         independentCoordinator.producer.onOsmMapDiagnostic = { [weak self] event in
             guard let self else { return }
-            self.log("OpenStreetMap 底图 · \(event) · \(self.independentCoordinator.producer.mapDiagnosticSummary)")
+            self.log("OpenFreeMap 底图 · \(event) · \(self.independentCoordinator.producer.mapDiagnosticSummary)")
         }
         bindIndependentPanelPreviewCallback()
         independentPanel.onModeChange = { [weak self] mode in

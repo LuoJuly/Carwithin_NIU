@@ -315,12 +315,13 @@ iOS 和安卓选择小牛 Wi-Fi 投屏后，所有 Wi-Fi 车型都可以看到�
 
 ### 独立地图导航
 
-**iOS Apple 地图 · 真机测试**　「使用 OpenStreetMap 街道底图」默认开启，可随时关闭。Apple 继续提供地点搜索、路线规划和偏航重算。切换底图会保留当前路线，不影响高德或 Android。
+**iOS 独立地图**　「地图底图」提供 OpenFreeMap、高德地图和 Apple 地图三个选项。底图决定街道如何显示，「路线服务」负责搜索、规划和偏航重算。切换底图会保留路线和导航进度。预览时显示全程信息，点「开始导航」后才判断偏航。
 
 在非 Apple 底图上显示 Apple 返回的路线涉及[苹果开发者协议附件 6 第 2.4 条](https://developer.apple.com/support/terms/apple-developer-program-license-agreement/)。此组合仅供技术验证，未确认另有授权。发布前应将 Apple 路线与 Apple 底图配套使用。
 
-- 开启时，CarWithin 根据当前视野向 OpenStreetMap 请求地图瓦片，无需填写 Key。请求会向服务方透露所查看的地图区域。地图数据 © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright)。按[公共瓦片服务规则](https://operations.osmfoundation.org/policies/tiles/)使用缓存，不预下载整条路线。锁屏后仍需后台定位、系统允许运行及可用网络，缺图时可能只显示部分街道或路线示意。
-- 关闭时，使用 Apple 原生底图。导航启动时可临时复用符合条件的近期底图，标明「上次底图」。[MapKit 快照](https://developer.apple.com/documentation/mapkit/mkmapsnapshotter/start%28with%3Acompletionhandler%3A%29)只在前台交付，退到后台后超出缓存范围会显示路线示意。回到前台可恢复加载。
+- **OpenFreeMap（默认）** 无需 Key。旧版明确关闭过 OSM 的用户保留 Apple 底图。车辆移动时，应用按当前视野请求矢量瓦片，在本机绘制街道。请求会向服务方透露所查看的地图区域。锁屏后刷新仍取决于后台定位、系统允许运行和网络状况。数据来源为 [OpenFreeMap](https://openfreemap.org/)、© [OpenMapTiles](https://openmaptiles.org/) 和 © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright)。
+- **高德地图** 使用[高德静态地图](https://lbs.amap.com/api/webservice/guide/api/staticmaps/)。选用高德底图或高德路线时会显示同一个 Web 服务 Key 输入框和授权开关。Key 保存在本机钥匙串。填写 Key 并开启授权后才能联网获取高德底图。
+- **Apple 地图** 无需另填 Key。[MapKit 快照](https://developer.apple.com/documentation/mapkit/mkmapsnapshotter/start%28with%3Acompletionhandler%3A%29)只在前台交付。后台超出可用缓存范围时可能仅显示路线示意，回到前台可恢复加载。
 
 高德地图在「夜间」和「自动」进入夜间时对静态底图做本地反色，路线、定位和天气单独绘制。导航进度条为白边深色轨道，亮青色表示已行驶路段。速度、转向和到达信息框跟随地图显示模式。白天用白底深字，夜间用深蓝底白字。主路线用蓝色描边、绿色内线和白色方向箭头，备选路线用带蓝色描边的浅蓝实线。规划时显示耗时，首条方案标「建议」，「最快」和「最短」按耗时和距离比较。跟随导航时隐藏已行驶路段，偏航时显示完整路线。「显示速度」默认开启，关闭后转向卡左移到速度圆的位置。点预览下方的 − / ＋ 缩放地图，点中间倍率恢复自动。打开地图天气后可按车型调整左移和上下偏移。NX 风速 Pro 2026 默认向下移 96 px，其他车型不偏移。地图天气上方的「信息框透明度」可调节预览与导航信息框的底色透明度，默认透明度 34%，仅保存在本机。
 
@@ -613,3 +614,27 @@ SHA-256: cd8bc5d8ccae077a3e8dceeb6d4192ea4ba02de0ee7f556be07e2969068346f7
 本项目是非官方社区修改版，与 **小牛（NIU）**、**Apple** 及 CarWithin 原作者无隶属、授权或背书关系。向仪表推送自定义 H.264、修改显示区域、长时间投屏可能导致仪表发热、花屏、黑屏、重启或保修受影响；请在合法持有的设备与软件范围内使用，并自行承担全部风险。MFi 身份文件请勿公开传播。
 
 **完整条款（使用即表示同意）：[DISCLAIMER.md](DISCLAIMER.md)**
+
+## 作者与支持
+
+### ☕ 请我喝杯咖啡
+
+我是 [LuoJuly](https://github.com/LuoJuly)，负责维护 CarWithin 小牛版。感谢大家提供实车测试记录，帮我逐款排查仪表连接和投屏问题。如果这个版本对你有帮助，欢迎请我喝杯咖啡，支持后续车型适配和测试。
+
+| 微信收款码 | 支付宝收款码 | 抖音关注码 |
+| :---: | :---: | :---: |
+| [<img src="docs/support/wechat.png" alt="小牛版维护者微信收款码" width="200">](docs/support/wechat.png) | [<img src="docs/support/alipay.png" alt="小牛版维护者支付宝收款码" width="200">](docs/support/alipay.png) | [<img src="docs/support/douyin.png" alt="小牛版维护者抖音二维码" width="200">](docs/support/douyin.png) |
+| [查看微信收款码大图](docs/support/wechat.png) | [打开支付宝](https://qr.alipay.com/2m610324rhm8pk2xfrsbmee) | [在抖音关注我](https://v.douyin.com/4rIBSVAOK9o/) |
+
+赞助完全自愿，不影响下载、使用或更新。给项目点个 Star、分享使用经验或[反馈问题](https://github.com/LuoJuly/Carwithin_NIU/issues)，也都是支持。
+
+## Star 趋势
+
+感谢每一位给小牛版点亮 ⭐ Star 的车友和开发者！
+
+<a href="https://www.star-history.com/?repos=LuoJuly%2FCarwithin_NIU&amp;type=date&amp;legend=top-left">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=LuoJuly/Carwithin_NIU&amp;type=Date&amp;theme=dark&amp;legend=top-left">
+    <img alt="LuoJuly/Carwithin_NIU Star History" src="https://api.star-history.com/svg?repos=LuoJuly/Carwithin_NIU&amp;type=Date&amp;legend=top-left" width="100%">
+  </picture>
+</a>

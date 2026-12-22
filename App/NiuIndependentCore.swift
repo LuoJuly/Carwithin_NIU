@@ -1,5 +1,6 @@
 import CoreFoundation
 import CoreGraphics
+import CoreText
 import CoreVideo
 import CryptoKit
 import Darwin
@@ -31,7 +32,7 @@ func NiuCL(_ key: String, _ arguments: [String] = []) -> String {
     return result
 }
 
-/// Static raster pixels (AMap and standard OSM tiles). Invert neutral tones, keeping near-white streets
+/// Static raster pixels (AMap and day street basemap tiles). Invert neutral tones, keeping near-white streets
 /// brighter than the warm land fill. Preserve hue cues for water, parks and roads.
 enum NiuAmapNightPalette {
     static func rgb(_ r: Int, _ g: Int, _ b: Int) -> Int {
@@ -779,7 +780,7 @@ enum NiuAppleRouteSchematic {
     }
 }
 
-// MARK: - OpenStreetMap 街道底图（WGS84 WebMercator XYZ，纯逻辑）
+// MARK: - 街道底图投影与视口（WGS84 WebMercator XYZ，纯逻辑）
 
 enum NiuOSMTilePolicy {
     static let tileSize = 256.0
@@ -787,14 +788,14 @@ enum NiuOSMTilePolicy {
     static let maximumZoom = 19
     static let maximumLatitude = 85.05112878
     static let maximumOverviewFitZoom = 17
-    static let host = "tile.openstreetmap.org"
+    static let host = "tiles.openfreemap.org"
     static let attribution = "© OpenStreetMap contributors"
     static let copyrightURLString = "https://www.openstreetmap.org/copyright"
     static let maximumTilesPerViewport = 25
     static let maximumConcurrentRequests = 2
     static let minimumRequestIntervalSeconds: TimeInterval = 0.25
     static let maximumDecodedTiles = 64
-    static let maximumTileBytes = 1_500_000
+    static let maximumTileBytes = 8_000_000
     static let requestTimeoutSeconds: TimeInterval = 12.0
     static let failureBackoffSeconds: TimeInterval = 2.0
     static let throttleBackoffSeconds: TimeInterval = 30.0
@@ -882,12 +883,6 @@ enum NiuOSMProjection {
         let x = min(count - 1, max(0, Int(floor(world.x / NiuOSMTilePolicy.tileSize))))
         let y = min(count - 1, max(0, Int(floor(world.y / NiuOSMTilePolicy.tileSize))))
         return NiuOSMTileCoordinate(z: zoom, x: x, y: y)
-    }
-
-    static func tileURL(for tile: NiuOSMTileCoordinate) -> URL? {
-        guard let count = tileCount(zoom: tile.z),
-              (0..<count).contains(tile.x), (0..<count).contains(tile.y) else { return nil }
-        return URL(string: "https://\(NiuOSMTilePolicy.host)/\(tile.z)/\(tile.x)/\(tile.y).png")
     }
 }
 
@@ -1173,6 +1168,1293 @@ enum NiuOSMBasemapStatePolicy {
     }
 }
 
+// MARK: - OpenFreeMap 矢量街道底图（TileJSON 模板、z14 父瓦片复用与纯 CPU MVT 渲染）
+
+/// OpenFreeMap Planet 矢量街道底图。
+/// 调用方传入的是 viewport display tile（保留 0…19 级）；请求和渲染统一使用
+/// `min(displayZ, 14)` 父瓦片，z14 以上按子块裁剪放大，输出 256×256 正向日间图。
+/// `render` 不依赖 UIKit/MapKit/GPU，可在后台串行队列中调用；夜间反色由 UI 复用。
+enum NiuOpenFreeMap {
+    static let catalogURL = URL(string: "https://tiles.openfreemap.org/planet")!
+
+    private static let maximumSourceZoom = 14
+    private static let maximumInputBytes = 16 * 1024 * 1024
+    private static let maximumTemplateBytes = 1_048_576
+
+    static func sourceTile(for tile: NiuOSMTileCoordinate) -> NiuOSMTileCoordinate {
+        guard tile.z > maximumSourceZoom else { return tile }
+        let shift = min(30, tile.z - maximumSourceZoom)
+        let limit = (1 << maximumSourceZoom) - 1
+        let x = min(limit, max(0, tile.x >> shift))
+        let y = min(limit, max(0, tile.y >> shift))
+        return NiuOSMTileCoordinate(z: maximumSourceZoom, x: x, y: y)
+    }
+
+    static func template(from data: Data) -> String? {
+        guard !data.isEmpty, data.count <= maximumTemplateBytes,
+              let object = try? JSONSerialization.jsonObject(with: data, options: []),
+              let root = object as? [String: Any],
+              let tiles = root["tiles"] as? [String] else { return nil }
+        for raw in tiles {
+            if let template = validatedTemplate(raw) { return template }
+        }
+        return nil
+    }
+
+    static func tileURL(template: String, tile: NiuOSMTileCoordinate) -> URL? {
+        guard let template = validatedTemplate(template), isValidDisplayTile(tile) else { return nil }
+        let source = sourceTile(for: tile)
+        let urlString = template
+            .replacingOccurrences(of: "{z}", with: String(source.z))
+            .replacingOccurrences(of: "{x}", with: String(source.x))
+            .replacingOccurrences(of: "{y}", with: String(source.y))
+        guard let url = URL(string: urlString),
+              url.scheme?.lowercased() == "https",
+              url.host?.lowercased() == NiuOSMTilePolicy.host,
+              url.port == nil,
+              url.query == nil,
+              url.fragment == nil else { return nil }
+        return url
+    }
+
+    static func render(_ data: Data, tile: NiuOSMTileCoordinate) -> CGImage? {
+        guard isValidDisplayTile(tile), !data.isEmpty, data.count <= maximumInputBytes else { return nil }
+        guard let layers = NiuMVTParser.parse(data), hasUsableFeature(in: layers) else { return nil }
+        let source = sourceTile(for: tile)
+        return NiuMVTRenderer.render(layers: layers, displayTile: tile, sourceTile: source)
+    }
+
+    private static func hasUsableFeature(in layers: [NiuMVTLayer]) -> Bool {
+        for layer in layers {
+            for feature in layer.features {
+                switch layer.name {
+                case "water":
+                    switch feature.geometry.kind {
+                    case .polygons, .lines:
+                        return true
+                    case .points:
+                        continue
+                    }
+                case "waterway", "transportation":
+                    if case .lines = feature.geometry.kind { return true }
+                case "landcover", "landuse", "park", "building":
+                    if case .polygons = feature.geometry.kind { return true }
+                case "transportation_name":
+                    if case .lines = feature.geometry.kind,
+                       feature.props.nameZh != nil || feature.props.name != nil {
+                        return true
+                    }
+                case "place":
+                    if case .points = feature.geometry.kind,
+                       feature.props.nameZh != nil || feature.props.name != nil {
+                        return true
+                    }
+                default:
+                    continue
+                }
+            }
+        }
+        return false
+    }
+
+    private static func isValidDisplayTile(_ tile: NiuOSMTileCoordinate) -> Bool {
+        guard let count = NiuOSMProjection.tileCount(zoom: tile.z) else { return false }
+        return tile.x >= 0 && tile.y >= 0 && tile.x < count && tile.y < count
+    }
+
+    /// 只接受 https://tiles.openfreemap.org/planet/<安全版本目录>/{z}/{x}/{y}.pbf。
+    private static func validatedTemplate(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.utf8.count <= 256,
+              !trimmed.unicodeScalars.contains(where: { $0.value <= 32 || $0.value == 127 }),
+              !trimmed.contains("%"), !trimmed.contains("\\") else { return nil }
+        let prefix = "https://\(NiuOSMTilePolicy.host)/planet/"
+        let suffix = "/{z}/{x}/{y}.pbf"
+        guard trimmed.hasPrefix(prefix), trimmed.hasSuffix(suffix) else { return nil }
+        let versionStart = trimmed.index(trimmed.startIndex, offsetBy: prefix.count)
+        let versionEnd = trimmed.index(trimmed.endIndex, offsetBy: -suffix.count)
+        guard versionStart < versionEnd else { return nil }
+        let version = String(trimmed[versionStart..<versionEnd])
+        guard isSafeVersionDirectory(version) else { return nil }
+        let concrete = trimmed
+            .replacingOccurrences(of: "{z}", with: "0")
+            .replacingOccurrences(of: "{x}", with: "0")
+            .replacingOccurrences(of: "{y}", with: "0")
+        guard let components = URLComponents(string: concrete),
+              components.url != nil,
+              components.scheme?.lowercased() == "https",
+              components.user == nil, components.password == nil,
+              components.host?.lowercased() == NiuOSMTilePolicy.host,
+              components.port == nil,
+              components.query == nil, components.fragment == nil else { return nil }
+        return trimmed
+    }
+
+    private static func isSafeVersionDirectory(_ value: String) -> Bool {
+        guard !value.isEmpty, value.count <= 64, value != ".", value != "..",
+              !value.contains(".."), let first = value.unicodeScalars.first else { return false }
+        guard isASCIIAlphaNumeric(first) else { return false }
+        for scalar in value.unicodeScalars {
+            let v = scalar.value
+            let allowed = isASCIIAlphaNumeric(scalar) || v == 95 || v == 45 || v == 46
+            guard allowed else { return false }
+        }
+        return true
+    }
+
+    private static func isASCIIAlphaNumeric(_ scalar: Unicode.Scalar) -> Bool {
+        let v = scalar.value
+        return (v >= 48 && v <= 57) || (v >= 65 && v <= 90) || (v >= 97 && v <= 122)
+    }
+}
+
+private struct NiuMVTPoint {
+    let x: Int64
+    let y: Int64
+}
+
+private enum NiuMVTGeometryKind {
+    case points
+    case lines
+    case polygons
+}
+
+private struct NiuMVTGeometry {
+    let kind: NiuMVTGeometryKind
+    let paths: [[NiuMVTPoint]]
+}
+
+private enum NiuMVTValue {
+    case string(String)
+    case number(Double)
+    case bool(Bool)
+    case none
+}
+
+private struct NiuMVTProperties {
+    var name: String? = nil
+    var nameZh: String? = nil
+    var klass: String? = nil
+    var subclass: String? = nil
+    var brunnel: String? = nil
+    var bridge = false
+    var tunnel = false
+}
+
+private struct NiuMVTFeature {
+    let geometry: NiuMVTGeometry
+    let props: NiuMVTProperties
+}
+
+private struct NiuMVTLayer {
+    let name: String
+    let extent: Int
+    let features: [NiuMVTFeature]
+}
+
+private struct NiuMVTRawFeature {
+    var type: UInt64 = 0
+    var tags: [UInt32] = []
+    var geometry: [UInt32] = []
+}
+
+private struct NiuMVTRawLayer {
+    var name: String? = nil
+    var extent: UInt64 = 4096
+    var keys: [String] = []
+    var values: [NiuMVTValue] = []
+    var features: [NiuMVTRawFeature] = []
+}
+
+/// 有界 protobuf 读取器：严格校验 wire type、长度和截断，避免恶意长度造成越界或死循环。
+private struct NiuMVTReader {
+    let bytes: [UInt8]
+    var index: Int
+    let end: Int
+
+    init(bytes: [UInt8], range: Range<Int>? = nil) {
+        self.bytes = bytes
+        if let range = range {
+            self.index = range.lowerBound
+            self.end = range.upperBound
+        } else {
+            self.index = 0
+            self.end = bytes.count
+        }
+    }
+
+    var isAtEnd: Bool { index >= end }
+    var remaining: Int { end - index }
+
+    mutating func readVarint() -> UInt64? {
+        var result: UInt64 = 0
+        var shift: UInt64 = 0
+        var count = 0
+        while index < end && count < 10 {
+            let byte = bytes[index]
+            index += 1
+            if shift == 63, byte > 1 { return nil }
+            result |= UInt64(byte & 0x7F) << shift
+            if byte & 0x80 == 0 { return result }
+            shift += 7
+            count += 1
+        }
+        return nil
+    }
+
+    mutating func readKey() -> (field: Int, wire: Int)? {
+        guard let key = readVarint(), key != 0 else { return nil }
+        let field = key >> 3
+        let wire = key & 7
+        guard field >= 1, field <= 0x1FFF_FFFF else { return nil }
+        return (Int(field), Int(wire))
+    }
+
+    mutating func readLengthDelimited(maxLength: Int = Int.max) -> Range<Int>? {
+        guard let raw = readVarint(), raw <= UInt64(remaining) else { return nil }
+        let length = Int(raw)
+        guard length >= 0, length <= maxLength else { return nil }
+        let start = index
+        index += length
+        return start..<index
+    }
+
+    mutating func skipField(wire: Int) -> Bool {
+        switch wire {
+        case 0:
+            return readVarint() != nil
+        case 1:
+            guard remaining >= 8 else { return false }
+            index += 8
+            return true
+        case 2:
+            return readLengthDelimited() != nil
+        case 5:
+            guard remaining >= 4 else { return false }
+            index += 4
+            return true
+        default:
+            return false
+        }
+    }
+
+    mutating func readFixed32() -> UInt32? {
+        guard remaining >= 4 else { return nil }
+        let b0 = UInt32(bytes[index])
+        let b1 = UInt32(bytes[index + 1])
+        let b2 = UInt32(bytes[index + 2])
+        let b3 = UInt32(bytes[index + 3])
+        index += 4
+        return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+    }
+
+    mutating func readFixed64() -> UInt64? {
+        guard remaining >= 8 else { return nil }
+        var value: UInt64 = 0
+        for offset in 0..<8 {
+            value |= UInt64(bytes[index + offset]) << UInt64(offset * 8)
+        }
+        index += 8
+        return value
+    }
+}
+
+private enum NiuMVTParser {
+    static let maxLayers = 128
+    static let maxFeaturesPerLayer = 32768
+    static let maxTotalFeatures = 65536
+    static let maxKeysPerLayer = 4096
+    static let maxValuesPerLayer = 65536
+    static let maxTagsPerFeature = 4096
+    static let maxGeometryPerFeature = 131_072
+    static let maxGeometryPerTile = 1_500_000
+    static let maxTotalTags = 262_144
+    static let maxPointsPerFeature = 131_072
+    static let maxStringBytes = 1024
+    static let maxLayerNameBytes = 128
+    static let maxKeyBytes = 512
+    static let maxValueMessageBytes = 2048
+    static let maxLayerBytes = 8 * 1024 * 1024
+    static let maxFeatureBytes = 4 * 1024 * 1024
+    static let usableLayers: Set<String> = [
+        "water", "waterway", "landcover", "landuse", "park", "building",
+        "transportation", "transportation_name", "place"
+    ]
+
+    static func parse(_ data: Data) -> [NiuMVTLayer]? {
+        let bytes = [UInt8](data)
+        var reader = NiuMVTReader(bytes: bytes)
+        var layers: [NiuMVTLayer] = []
+        var layerMessages = 0
+        var totalFeatures = 0
+        var totalGeometry = 0
+        var totalTags = 0
+        while !reader.isAtEnd {
+            guard let key = reader.readKey() else { return nil }
+            guard key.field == 3 else {
+                guard reader.skipField(wire: key.wire) else { return nil }
+                continue
+            }
+            guard key.wire == 2 else { return nil }
+            layerMessages += 1
+            guard layerMessages <= maxLayers else { return nil }
+            guard let range = reader.readLengthDelimited(maxLength: maxLayerBytes),
+                  let raw = parseRawLayer(bytes: bytes, range: range) else { return nil }
+            totalFeatures += raw.features.count
+            guard totalFeatures <= maxTotalFeatures else { return nil }
+            for feature in raw.features {
+                totalGeometry += feature.geometry.count
+                totalTags += feature.tags.count
+                guard totalGeometry <= maxGeometryPerTile, totalTags <= maxTotalTags else { return nil }
+            }
+            guard let name = raw.name, usableLayers.contains(name) else { continue }
+            let extent = Int(raw.extent)
+            var features: [NiuMVTFeature] = []
+            features.reserveCapacity(min(raw.features.count, 256))
+            for rawFeature in raw.features {
+                if let feature = decodeFeature(rawFeature, keys: raw.keys, values: raw.values, extent: extent) {
+                    features.append(feature)
+                }
+            }
+            layers.append(NiuMVTLayer(name: name, extent: extent, features: features))
+        }
+        if layers.isEmpty { return nil }
+        return layers
+    }
+
+    private static func parseRawLayer(bytes: [UInt8], range: Range<Int>) -> NiuMVTRawLayer? {
+        var reader = NiuMVTReader(bytes: bytes, range: range)
+        var raw = NiuMVTRawLayer()
+        var rawGeometryCount = 0
+        var rawTagCount = 0
+        while !reader.isAtEnd {
+            guard let key = reader.readKey() else { return nil }
+            switch key.field {
+            case 1:
+                guard key.wire == 2,
+                      let textRange = reader.readLengthDelimited(maxLength: maxLayerNameBytes) else { return nil }
+                raw.name = String(decoding: bytes[textRange], as: UTF8.self)
+            case 2:
+                guard key.wire == 2, raw.features.count < maxFeaturesPerLayer,
+                      let featureRange = reader.readLengthDelimited(maxLength: maxFeatureBytes),
+                      let feature = parseRawFeature(bytes: bytes, range: featureRange) else { return nil }
+                rawGeometryCount += feature.geometry.count
+                rawTagCount += feature.tags.count
+                guard rawGeometryCount <= maxGeometryPerTile, rawTagCount <= maxTotalTags else { return nil }
+                raw.features.append(feature)
+            case 3:
+                guard key.wire == 2, raw.keys.count < maxKeysPerLayer,
+                      let textRange = reader.readLengthDelimited(maxLength: maxKeyBytes) else { return nil }
+                raw.keys.append(String(decoding: bytes[textRange], as: UTF8.self))
+            case 4:
+                guard key.wire == 2, raw.values.count < maxValuesPerLayer,
+                      let valueRange = reader.readLengthDelimited(maxLength: maxValueMessageBytes),
+                      let value = parseValue(bytes: bytes, range: valueRange) else { return nil }
+                raw.values.append(value)
+            case 5:
+                guard key.wire == 0, let value = reader.readVarint(), value <= UInt64(UInt32.max) else { return nil }
+                raw.extent = value
+            case 15:
+                guard key.wire == 0, reader.readVarint() != nil else { return nil }
+            default:
+                guard reader.skipField(wire: key.wire) else { return nil }
+            }
+        }
+        guard let name = raw.name, !name.isEmpty,
+              raw.extent >= 1, raw.extent <= 65_536 else { return nil }
+        return raw
+    }
+
+    private static func parseRawFeature(bytes: [UInt8], range: Range<Int>) -> NiuMVTRawFeature? {
+        var reader = NiuMVTReader(bytes: bytes, range: range)
+        var feature = NiuMVTRawFeature()
+        while !reader.isAtEnd {
+            guard let key = reader.readKey() else { return nil }
+            switch key.field {
+            case 1:
+                guard key.wire == 0, reader.readVarint() != nil else { return nil }
+            case 2:
+                guard readPackedUInt32(reader: &reader, wire: key.wire, into: &feature.tags,
+                                       limit: maxTagsPerFeature) else { return nil }
+            case 3:
+                guard key.wire == 0, let value = reader.readVarint(), value <= UInt64(UInt32.max) else { return nil }
+                feature.type = value
+            case 4:
+                guard readPackedUInt32(reader: &reader, wire: key.wire, into: &feature.geometry,
+                                       limit: maxGeometryPerFeature) else { return nil }
+            default:
+                guard reader.skipField(wire: key.wire) else { return nil }
+            }
+        }
+        return feature
+    }
+
+    private static func readPackedUInt32(reader: inout NiuMVTReader, wire: Int,
+                                         into values: inout [UInt32], limit: Int) -> Bool {
+        switch wire {
+        case 0:
+            guard values.count < limit, let raw = reader.readVarint(), raw <= UInt64(UInt32.max) else { return false }
+            values.append(UInt32(raw))
+            return true
+        case 2:
+            guard let packedRange = reader.readLengthDelimited(maxLength: limit * 10) else { return false }
+            var packed = NiuMVTReader(bytes: reader.bytes, range: packedRange)
+            while !packed.isAtEnd {
+                guard values.count < limit, let raw = packed.readVarint(), raw <= UInt64(UInt32.max) else { return false }
+                values.append(UInt32(raw))
+            }
+            return true
+        default:
+            return false
+        }
+    }
+
+    private static func parseValue(bytes: [UInt8], range: Range<Int>) -> NiuMVTValue? {
+        var reader = NiuMVTReader(bytes: bytes, range: range)
+        var result = NiuMVTValue.none
+        while !reader.isAtEnd {
+            guard let key = reader.readKey() else { return nil }
+            switch (key.field, key.wire) {
+            case (1, 2):
+                guard let textRange = reader.readLengthDelimited(maxLength: maxStringBytes) else { return nil }
+                result = .string(String(decoding: bytes[textRange], as: UTF8.self))
+            case (2, 5):
+                guard let bits = reader.readFixed32() else { return nil }
+                result = .number(Double(Float(bitPattern: bits)))
+            case (3, 1):
+                guard let bits = reader.readFixed64() else { return nil }
+                result = .number(Double(bitPattern: bits))
+            case (4, 0):
+                guard let raw = reader.readVarint() else { return nil }
+                result = .number(Double(Int64(bitPattern: raw)))
+            case (5, 0):
+                guard let raw = reader.readVarint() else { return nil }
+                result = .number(Double(raw))
+            case (6, 0):
+                guard let raw = reader.readVarint() else { return nil }
+                let signed = Int64(bitPattern: raw >> 1) ^ -Int64(bitPattern: raw & 1)
+                result = .number(Double(signed))
+            case (7, 0):
+                guard let raw = reader.readVarint() else { return nil }
+                result = .bool(raw != 0)
+            default:
+                if key.field >= 1 && key.field <= 7 { return nil }
+                guard reader.skipField(wire: key.wire) else { return nil }
+            }
+        }
+        return result
+    }
+
+    private static func decodeFeature(_ raw: NiuMVTRawFeature, keys: [String],
+                                      values: [NiuMVTValue], extent: Int) -> NiuMVTFeature? {
+        guard raw.tags.count % 2 == 0 else { return nil }
+        var props = NiuMVTProperties()
+        var index = 0
+        while index + 1 < raw.tags.count {
+            let keyIndex = Int(raw.tags[index])
+            let valueIndex = Int(raw.tags[index + 1])
+            if keyIndex < keys.count, valueIndex < values.count {
+                apply(key: keys[keyIndex], value: values[valueIndex], to: &props)
+            }
+            index += 2
+        }
+        guard let geometry = decodeGeometry(type: raw.type, values: raw.geometry, extent: extent) else { return nil }
+        return NiuMVTFeature(geometry: geometry, props: props)
+    }
+
+    private static func apply(key: String, value: NiuMVTValue, to props: inout NiuMVTProperties) {
+        switch key {
+        case "name":
+            if case .string(let text) = value, let cleaned = cleanedLabel(text) { props.name = cleaned }
+        case "name:zh":
+            if case .string(let text) = value, let cleaned = cleanedLabel(text) { props.nameZh = cleaned }
+        case "class":
+            if case .string(let text) = value { props.klass = text.lowercased() }
+        case "subclass":
+            if case .string(let text) = value { props.subclass = text.lowercased() }
+        case "brunnel":
+            if case .string(let text) = value { props.brunnel = text.lowercased() }
+        case "bridge":
+            props.bridge = flagValue(value)
+        case "tunnel":
+            props.tunnel = flagValue(value)
+        default:
+            if key.hasPrefix("name:zh"), props.nameZh == nil,
+               case .string(let text) = value, let cleaned = cleanedLabel(text) {
+                props.nameZh = cleaned
+            }
+        }
+    }
+
+    private static func cleanedLabel(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return String(trimmed.prefix(24))
+    }
+
+    private static func flagValue(_ value: NiuMVTValue) -> Bool {
+        switch value {
+        case .bool(let flag):
+            return flag
+        case .number(let number):
+            return number.isFinite && number != 0
+        case .string(let text):
+            let lower = text.lowercased()
+            return lower == "yes" || lower == "true" || lower == "1"
+        case .none:
+            return false
+        }
+    }
+
+    private static func decodeGeometry(type: UInt64, values: [UInt32], extent: Int) -> NiuMVTGeometry? {
+        guard !values.isEmpty, extent >= 1, extent <= 65_536 else { return nil }
+        let limit = max(Int64(65_536), Int64(extent) * 16)
+        var index = 0
+        var cursorX: Int64 = 0
+        var cursorY: Int64 = 0
+        var pointCount = 0
+
+        if type == 1 {
+            var paths: [[NiuMVTPoint]] = []
+            while index < values.count {
+                let command = values[index]
+                index += 1
+                let id = command & 0x7
+                let count = Int(command >> 3)
+                guard id == 1, count > 0, count <= (values.count - index) / 2,
+                      pointCount + count <= maxPointsPerFeature else { return nil }
+                var group: [NiuMVTPoint] = []
+                group.reserveCapacity(count)
+                for _ in 0..<count {
+                    guard let point = readGeometryPoint(values: values, index: &index, cursorX: &cursorX,
+                                                        cursorY: &cursorY, limit: limit) else { return nil }
+                    group.append(point)
+                }
+                pointCount += count
+                paths.append(group)
+            }
+            guard !paths.isEmpty else { return nil }
+            return NiuMVTGeometry(kind: .points, paths: paths)
+        }
+
+        if type == 2 {
+            var paths: [[NiuMVTPoint]] = []
+            var current: [NiuMVTPoint] = []
+            while index < values.count {
+                let command = values[index]
+                index += 1
+                let id = command & 0x7
+                let count = Int(command >> 3)
+                switch id {
+                case 1:
+                    guard count == 1, count <= (values.count - index) / 2 else { return nil }
+                    guard let point = readGeometryPoint(values: values, index: &index, cursorX: &cursorX,
+                                                        cursorY: &cursorY, limit: limit) else { return nil }
+                    pointCount += 1
+                    guard pointCount <= maxPointsPerFeature else { return nil }
+                    if current.count >= 2 { paths.append(current) }
+                    current = [point]
+                case 2:
+                    guard !current.isEmpty, count > 0, count <= (values.count - index) / 2,
+                          pointCount + count <= maxPointsPerFeature else { return nil }
+                    for _ in 0..<count {
+                        guard let point = readGeometryPoint(values: values, index: &index, cursorX: &cursorX,
+                                                            cursorY: &cursorY, limit: limit) else { return nil }
+                        current.append(point)
+                    }
+                    pointCount += count
+                default:
+                    return nil
+                }
+            }
+            if current.count >= 2 { paths.append(current) }
+            guard !paths.isEmpty else { return nil }
+            return NiuMVTGeometry(kind: .lines, paths: paths)
+        }
+
+        if type == 3 {
+            var paths: [[NiuMVTPoint]] = []
+            var current: [NiuMVTPoint] = []
+            while index < values.count {
+                let command = values[index]
+                index += 1
+                let id = command & 0x7
+                let count = Int(command >> 3)
+                switch id {
+                case 1:
+                    guard count == 1, count <= (values.count - index) / 2 else { return nil }
+                    guard let point = readGeometryPoint(values: values, index: &index, cursorX: &cursorX,
+                                                        cursorY: &cursorY, limit: limit) else { return nil }
+                    pointCount += 1
+                    guard pointCount <= maxPointsPerFeature else { return nil }
+                    if current.count >= 3 { paths.append(current) }
+                    current = [point]
+                case 2:
+                    guard !current.isEmpty, count > 0, count <= (values.count - index) / 2,
+                          pointCount + count <= maxPointsPerFeature else { return nil }
+                    for _ in 0..<count {
+                        guard let point = readGeometryPoint(values: values, index: &index, cursorX: &cursorX,
+                                                            cursorY: &cursorY, limit: limit) else { return nil }
+                        current.append(point)
+                    }
+                    pointCount += count
+                case 7:
+                    guard count == 1, !current.isEmpty else { return nil }
+                    if current.count >= 3 { paths.append(current) }
+                    current = []
+                default:
+                    return nil
+                }
+            }
+            if current.count >= 3 { paths.append(current) }
+            guard !paths.isEmpty else { return nil }
+            return NiuMVTGeometry(kind: .polygons, paths: paths)
+        }
+        return nil
+    }
+
+    private static func readGeometryPoint(values: [UInt32], index: inout Int,
+                                          cursorX: inout Int64, cursorY: inout Int64,
+                                          limit: Int64) -> NiuMVTPoint? {
+        guard index + 1 < values.count else { return nil }
+        let dx = decodeZigzag32(values[index])
+        let dy = decodeZigzag32(values[index + 1])
+        index += 2
+        let nextX = cursorX + dx
+        let nextY = cursorY + dy
+        guard nextX >= -limit, nextX <= limit, nextY >= -limit, nextY <= limit else { return nil }
+        cursorX = nextX
+        cursorY = nextY
+        return NiuMVTPoint(x: nextX, y: nextY)
+    }
+
+    private static func decodeZigzag32(_ value: UInt32) -> Int64 {
+        Int64(value >> 1) ^ -Int64(value & 1)
+    }
+}
+
+private struct NiuMVTRenderLayout {
+    let subdiv: Int
+    let childX: Int
+    let childY: Int
+    let outputSize: CGFloat
+
+    func transform(extent: Int) -> NiuMVTRenderTransform {
+        NiuMVTRenderTransform(extent: extent, subdiv: subdiv, childX: childX,
+                              childY: childY, outputSize: outputSize)
+    }
+}
+
+/// MVT 坐标（地理 Y 向下）到 CoreGraphics 位图坐标（Y 向上、图像顶部在北）的精确映射。
+private struct NiuMVTRenderTransform {
+    let scale: CGFloat
+    let offsetX: CGFloat
+    let offsetY: CGFloat
+    let outputSize: CGFloat
+
+    init(extent: Int, subdiv: Int, childX: Int, childY: Int, outputSize: CGFloat) {
+        let safeExtent = CGFloat(max(1, extent))
+        let safeSubdiv = CGFloat(max(1, subdiv))
+        self.outputSize = outputSize
+        self.scale = outputSize * safeSubdiv / safeExtent
+        self.offsetX = safeExtent * CGFloat(childX) / safeSubdiv
+        self.offsetY = safeExtent * CGFloat(childY) / safeSubdiv
+    }
+
+    func point(_ value: NiuMVTPoint) -> CGPoint {
+        let x = (CGFloat(value.x) - offsetX) * scale
+        let y = outputSize - (CGFloat(value.y) - offsetY) * scale
+        return CGPoint(x: x, y: y)
+    }
+
+    func path(for geometry: NiuMVTGeometry, closed: Bool) -> CGMutablePath {
+        let path = CGMutablePath()
+        for points in geometry.paths where !points.isEmpty {
+            path.move(to: point(points[0]))
+            if points.count > 1 {
+                for index in 1..<points.count {
+                    path.addLine(to: point(points[index]))
+                }
+            }
+            if closed { path.closeSubpath() }
+        }
+        return path
+    }
+}
+
+private enum NiuRoadGroup: Equatable {
+    case runway
+    case ferry
+    case path
+    case track
+    case rail
+    case service
+    case minor
+    case tertiary
+    case secondary
+    case primary
+    case trunk
+    case motorway
+}
+
+private struct NiuRoadStyle {
+    let casing: CGColor?
+    let core: CGColor
+    let casingWidth: CGFloat
+    let coreWidth: CGFloat
+    let coreDashed: Bool
+}
+
+private struct NiuRoadItem {
+    let geometry: NiuMVTGeometry
+    let transform: NiuMVTRenderTransform
+    let group: NiuRoadGroup
+    let isBridge: Bool
+    let isTunnel: Bool
+}
+
+private struct NiuLabelCandidate {
+    let text: String
+    let fontName: String
+    let fontSize: CGFloat
+    let color: CGColor
+    let anchor: CGPoint
+    let priority: Int
+    let order: Int
+}
+
+private enum NiuMVTRenderer {
+    static func render(layers: [NiuMVTLayer], displayTile: NiuOSMTileCoordinate,
+                       sourceTile: NiuOSMTileCoordinate) -> CGImage? {
+        let delta = displayTile.z - sourceTile.z
+        guard delta >= 0, delta <= 5 else { return nil }
+        let subdiv = 1 << delta
+        let childX = displayTile.x - sourceTile.x * subdiv
+        let childY = displayTile.y - sourceTile.y * subdiv
+        guard childX >= 0, childX < subdiv, childY >= 0, childY < subdiv else { return nil }
+
+        let dimension = 256
+        let outputSize = CGFloat(dimension)
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGImageAlphaInfo.noneSkipLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        guard let context = CGContext(data: nil, width: dimension, height: dimension,
+                                      bitsPerComponent: 8, bytesPerRow: dimension * 4,
+                                      space: colorSpace, bitmapInfo: bitmapInfo) else { return nil }
+        context.setShouldAntialias(true)
+        context.setAllowsAntialiasing(true)
+        context.setFillColor(color(0xF3F0EA))
+        context.fill(CGRect(x: 0, y: 0, width: outputSize, height: outputSize))
+
+        let layout = NiuMVTRenderLayout(subdiv: subdiv, childX: childX, childY: childY, outputSize: outputSize)
+        drawLandcover(layers: layers, context: context, layout: layout)
+        drawLanduse(layers: layers, context: context, layout: layout)
+        drawParks(layers: layers, context: context, layout: layout)
+        drawWater(layers: layers, context: context, layout: layout)
+        drawBuildings(layers: layers, context: context, layout: layout)
+        drawRoads(layers: layers, context: context, layout: layout, displayZoom: displayTile.z)
+        drawLabels(layers: layers, context: context, layout: layout, displayZoom: displayTile.z)
+        return context.makeImage()
+    }
+
+    private static func color(_ hex: UInt32, alpha: CGFloat = 1) -> CGColor {
+        let red = CGFloat((hex >> 16) & 0xFF) / 255
+        let green = CGFloat((hex >> 8) & 0xFF) / 255
+        let blue = CGFloat(hex & 0xFF) / 255
+        return CGColor(red: red, green: green, blue: blue, alpha: alpha)
+    }
+
+    private static func landcoverColor(_ raw: String?) -> CGColor {
+        switch (raw ?? "").lowercased() {
+        case "wood", "forest":
+            return color(0xC9E5BD)
+        case "grass", "meadow", "village_green", "recreation_ground":
+            return color(0xD9EDCF)
+        case "farmland", "farmyard", "orchard", "vineyard", "allotments":
+            return color(0xE6EED3)
+        case "sand", "beach":
+            return color(0xF1E4C2)
+        case "wetland", "marsh":
+            return color(0xCFE5DD)
+        case "ice", "snow", "glacier":
+            return color(0xF7F9FA)
+        case "rock", "bare_rock", "scree":
+            return color(0xE8E5DF)
+        default:
+            return color(0xD9EDCF)
+        }
+    }
+
+    private static func landuseColor(_ raw: String?) -> CGColor? {
+        switch (raw ?? "").lowercased() {
+        case "park", "garden", "grass", "recreation_ground", "pitch", "playground", "stadium", "golf_course":
+            return color(0xD2EBC8)
+        case "forest", "wood":
+            return color(0xC9E5BD)
+        case "cemetery":
+            return color(0xD5E6D0)
+        case "hospital":
+            return color(0xF3E6DD)
+        case "school", "university", "college", "kindergarten":
+            return color(0xF0E9D8)
+        case "industrial", "railway", "port", "quarry", "military":
+            return color(0xE8E4DF)
+        case "commercial", "retail":
+            return color(0xF0E7E1)
+        case "residential", "neighbourhood":
+            return color(0xEFEBE4)
+        default:
+            return nil
+        }
+    }
+
+    private static func drawLandcover(layers: [NiuMVTLayer], context: CGContext, layout: NiuMVTRenderLayout) {
+        for layer in layers where layer.name == "landcover" {
+            let transform = layout.transform(extent: layer.extent)
+            for feature in layer.features {
+                guard case .polygons = feature.geometry.kind else { continue }
+                let path = transform.path(for: feature.geometry, closed: true)
+                context.addPath(path)
+                context.setFillColor(landcoverColor(feature.props.klass ?? feature.props.subclass))
+                context.fillPath(using: .evenOdd)
+            }
+        }
+    }
+
+    private static func drawLanduse(layers: [NiuMVTLayer], context: CGContext, layout: NiuMVTRenderLayout) {
+        for layer in layers where layer.name == "landuse" {
+            let transform = layout.transform(extent: layer.extent)
+            for feature in layer.features {
+                guard case .polygons = feature.geometry.kind else { continue }
+                guard let fill = landuseColor(feature.props.klass ?? feature.props.subclass) else { continue }
+                let path = transform.path(for: feature.geometry, closed: true)
+                context.addPath(path)
+                context.setFillColor(fill)
+                context.fillPath(using: .evenOdd)
+            }
+        }
+    }
+
+    private static func drawParks(layers: [NiuMVTLayer], context: CGContext, layout: NiuMVTRenderLayout) {
+        for layer in layers where layer.name == "park" {
+            let transform = layout.transform(extent: layer.extent)
+            for feature in layer.features {
+                guard case .polygons = feature.geometry.kind else { continue }
+                let path = transform.path(for: feature.geometry, closed: true)
+                context.addPath(path)
+                let klass = (feature.props.klass ?? "").lowercased()
+                let fill = (klass == "national_park" || klass == "nature_reserve")
+                    ? color(0xC4E2B7) : color(0xCDE9C1)
+                context.setFillColor(fill)
+                context.fillPath(using: .evenOdd)
+            }
+        }
+    }
+
+    private static func drawWater(layers: [NiuMVTLayer], context: CGContext, layout: NiuMVTRenderLayout) {
+        let waterFill = color(0xA9D4EF)
+        for layer in layers where layer.name == "water" {
+            let transform = layout.transform(extent: layer.extent)
+            for feature in layer.features {
+                switch feature.geometry.kind {
+                case .polygons:
+                    let path = transform.path(for: feature.geometry, closed: true)
+                    context.addPath(path)
+                    context.setFillColor(waterFill)
+                    context.fillPath(using: .evenOdd)
+                case .lines:
+                    let path = transform.path(for: feature.geometry, closed: false)
+                    context.addPath(path)
+                    context.setStrokeColor(color(0x9AC8E8))
+                    context.setLineWidth(2)
+                    context.setLineJoin(.round)
+                    context.setLineCap(.round)
+                    context.setLineDash(phase: 0, lengths: [])
+                    context.strokePath()
+                case .points:
+                    break
+                }
+            }
+        }
+        for layer in layers where layer.name == "waterway" {
+            let transform = layout.transform(extent: layer.extent)
+            for feature in layer.features {
+                guard case .lines = feature.geometry.kind else { continue }
+                let width: CGFloat
+                switch (feature.props.klass ?? "").lowercased() {
+                case "river":
+                    width = 3.0
+                case "canal":
+                    width = 2.6
+                case "stream":
+                    width = 1.5
+                case "drain", "ditch":
+                    width = 1.2
+                default:
+                    width = 1.5
+                }
+                let path = transform.path(for: feature.geometry, closed: false)
+                context.addPath(path)
+                context.setStrokeColor(color(0x94C5E7))
+                context.setLineWidth(width)
+                context.setLineJoin(.round)
+                context.setLineCap(.round)
+                context.setLineDash(phase: 0, lengths: [])
+                context.strokePath()
+            }
+        }
+    }
+
+    private static func drawBuildings(layers: [NiuMVTLayer], context: CGContext, layout: NiuMVTRenderLayout) {
+        let fill = color(0xE2DAD0)
+        let stroke = color(0xD2C7BB)
+        for layer in layers where layer.name == "building" {
+            let transform = layout.transform(extent: layer.extent)
+            for feature in layer.features {
+                guard case .polygons = feature.geometry.kind else { continue }
+                let path = transform.path(for: feature.geometry, closed: true)
+                context.addPath(path)
+                context.setFillColor(fill)
+                context.fillPath(using: .evenOdd)
+                context.addPath(path)
+                context.setStrokeColor(stroke)
+                context.setLineWidth(0.5)
+                context.setLineJoin(.round)
+                context.setLineDash(phase: 0, lengths: [])
+                context.strokePath()
+            }
+        }
+    }
+
+    private static func roadGroup(for rawClass: String) -> NiuRoadGroup {
+        switch rawClass.lowercased() {
+        case "motorway":
+            return .motorway
+        case "trunk":
+            return .trunk
+        case "primary":
+            return .primary
+        case "secondary":
+            return .secondary
+        case "tertiary":
+            return .tertiary
+        case "minor", "residential", "unclassified", "living_street", "road":
+            return .minor
+        case "service", "busway":
+            return .service
+        case "track":
+            return .track
+        case "path", "footway", "cycleway", "pedestrian", "steps", "bridleway", "corridor":
+            return .path
+        case "rail", "transit", "railway":
+            return .rail
+        case "ferry":
+            return .ferry
+        case "runway", "taxiway", "apron":
+            return .runway
+        default:
+            return .minor
+        }
+    }
+
+    private static func roadStyle(for group: NiuRoadGroup, scale: CGFloat) -> NiuRoadStyle {
+        switch group {
+        case .motorway:
+            return NiuRoadStyle(casing: color(0xC38A40), core: color(0xF2B25E),
+                                casingWidth: 8.0 * scale, coreWidth: 5.0 * scale, coreDashed: false)
+        case .trunk:
+            return NiuRoadStyle(casing: color(0xC99A4E), core: color(0xF6C36B),
+                                casingWidth: 7.4 * scale, coreWidth: 4.6 * scale, coreDashed: false)
+        case .primary:
+            return NiuRoadStyle(casing: color(0xC69A50), core: color(0xFAD98C),
+                                casingWidth: 6.8 * scale, coreWidth: 4.0 * scale, coreDashed: false)
+        case .secondary:
+            return NiuRoadStyle(casing: color(0xC7AD70), core: color(0xFFEFB5),
+                                casingWidth: 6.0 * scale, coreWidth: 3.4 * scale, coreDashed: false)
+        case .tertiary:
+            return NiuRoadStyle(casing: color(0xB8AE9D), core: color(0xFFFFFF),
+                                casingWidth: 5.2 * scale, coreWidth: 2.8 * scale, coreDashed: false)
+        case .minor:
+            return NiuRoadStyle(casing: color(0xC5BDB0), core: color(0xFFFFFF),
+                                casingWidth: 4.2 * scale, coreWidth: 2.2 * scale, coreDashed: false)
+        case .service:
+            return NiuRoadStyle(casing: color(0xCDC6BA), core: color(0xFFFFFF),
+                                casingWidth: 3.2 * scale, coreWidth: 1.6 * scale, coreDashed: false)
+        case .track:
+            return NiuRoadStyle(casing: color(0xBDA37B), core: color(0xEAD9BC),
+                                casingWidth: 2.8 * scale, coreWidth: 1.4 * scale, coreDashed: false)
+        case .path:
+            return NiuRoadStyle(casing: nil, core: color(0xAD8C61),
+                                casingWidth: 0, coreWidth: 1.35 * scale, coreDashed: true)
+        case .rail:
+            return NiuRoadStyle(casing: color(0xFFFFFF), core: color(0x999999),
+                                casingWidth: 2.8 * scale, coreWidth: 1.3 * scale, coreDashed: true)
+        case .ferry:
+            return NiuRoadStyle(casing: nil, core: color(0x7FAED2),
+                                casingWidth: 0, coreWidth: 1.2 * scale, coreDashed: true)
+        case .runway:
+            return NiuRoadStyle(casing: color(0xBEB8AE), core: color(0xE8E4DD),
+                                casingWidth: 5.6 * scale, coreWidth: 3.4 * scale, coreDashed: false)
+        }
+    }
+
+    private static func drawRoads(layers: [NiuMVTLayer], context: CGContext, layout: NiuMVTRenderLayout,
+                                  displayZoom: Int) {
+        var items: [NiuRoadItem] = []
+        for layer in layers where layer.name == "transportation" {
+            let transform = layout.transform(extent: layer.extent)
+            for feature in layer.features {
+                guard case .lines = feature.geometry.kind else { continue }
+                let klass = feature.props.klass ?? feature.props.subclass ?? "minor"
+                let group = roadGroup(for: klass)
+                let brunnel = feature.props.brunnel
+                let bridge = brunnel == "bridge" || feature.props.bridge
+                let tunnel = !bridge && (brunnel == "tunnel" || feature.props.tunnel)
+                items.append(NiuRoadItem(geometry: feature.geometry, transform: transform,
+                                         group: group, isBridge: bridge, isTunnel: tunnel))
+            }
+        }
+        guard !items.isEmpty else { return }
+        let scale: CGFloat = displayZoom >= 14 ? 1.0 : (displayZoom >= 11 ? 0.85 : 0.7)
+
+        for item in items where item.isTunnel {
+            let style = roadStyle(for: item.group, scale: scale)
+            let path = item.transform.path(for: item.geometry, closed: false)
+            context.addPath(path)
+            context.setStrokeColor(color(0xC7BEB0))
+            context.setLineWidth(max(1.1, style.coreWidth * 0.8))
+            context.setLineJoin(.round)
+            context.setLineCap(.round)
+            context.setLineDash(phase: 0, lengths: [2.4, 2.4])
+            context.strokePath()
+        }
+        context.setLineDash(phase: 0, lengths: [])
+
+        let groups: [NiuRoadGroup] = [.runway, .ferry, .path, .track, .rail, .service,
+                                      .minor, .tertiary, .secondary, .primary, .trunk, .motorway]
+        for group in groups {
+            let normal = items.filter { $0.group == group && !$0.isBridge && !$0.isTunnel }
+            if normal.isEmpty { continue }
+            drawRoadPass(normal, group: group, casing: true, scale: scale, shadow: false, context: context)
+            drawRoadPass(normal, group: group, casing: false, scale: scale, shadow: false, context: context)
+        }
+        for group in groups {
+            let bridges = items.filter { $0.group == group && $0.isBridge }
+            if bridges.isEmpty { continue }
+            drawRoadPass(bridges, group: group, casing: true, scale: scale, shadow: true, context: context)
+            drawRoadPass(bridges, group: group, casing: false, scale: scale, shadow: false, context: context)
+        }
+    }
+
+    private static func drawRoadPass(_ items: [NiuRoadItem], group: NiuRoadGroup, casing: Bool,
+                                     scale: CGFloat, shadow: Bool, context: CGContext) {
+        guard !items.isEmpty else { return }
+        let style = roadStyle(for: group, scale: scale)
+        let strokeColor: CGColor
+        let lineWidth: CGFloat
+        let dashed: Bool
+        if casing {
+            guard let casingColor = style.casing, style.casingWidth > 0 else { return }
+            strokeColor = casingColor
+            lineWidth = style.casingWidth
+            dashed = false
+        } else {
+            guard style.coreWidth > 0 else { return }
+            strokeColor = style.core
+            lineWidth = style.coreWidth
+            dashed = style.coreDashed
+        }
+        context.saveGState()
+        if shadow {
+            context.setShadow(offset: CGSize(width: 0, height: -1.2), blur: 1.4,
+                              color: color(0x000000, alpha: 0.28))
+        }
+        context.setStrokeColor(strokeColor)
+        context.setLineWidth(lineWidth)
+        context.setLineJoin(.round)
+        context.setLineCap(.round)
+        let dashPattern: [CGFloat] = dashed ? [3.2, 2.4] : []
+        context.setLineDash(phase: 0, lengths: dashPattern)
+        for item in items {
+            let path = item.transform.path(for: item.geometry, closed: false)
+            context.addPath(path)
+        }
+        context.strokePath()
+        context.restoreGState()
+    }
+
+    private static func preferredName(_ props: NiuMVTProperties) -> String? {
+        if let zh = props.nameZh, !zh.isEmpty { return zh }
+        if let name = props.name, !name.isEmpty { return name }
+        return nil
+    }
+
+    private static func placeLabelStyle(_ klass: String) -> (fontName: String, fontSize: CGFloat, priority: Int) {
+        switch klass {
+        case "continent":
+            return ("PingFangSC-Semibold", 14, 0)
+        case "country":
+            return ("PingFangSC-Semibold", 13, 1)
+        case "state", "province":
+            return ("PingFangSC-Medium", 12.5, 2)
+        case "city":
+            return ("PingFangSC-Semibold", 13, 3)
+        case "town":
+            return ("PingFangSC-Semibold", 12, 4)
+        case "village":
+            return ("PingFangSC-Medium", 11, 5)
+        case "suburb", "quarter", "borough":
+            return ("PingFangSC-Medium", 10.5, 6)
+        case "neighbourhood", "hamlet", "isolated_dwelling", "locality":
+            return ("PingFangSC-Regular", 9.5, 7)
+        default:
+            return ("PingFangSC-Regular", 10, 8)
+        }
+    }
+
+    private static func roadLabelPriority(_ klass: String, displayZoom: Int) -> Int? {
+        switch klass {
+        case "motorway":
+            return 0
+        case "trunk":
+            return 1
+        case "primary":
+            return 2
+        case "secondary":
+            return 3
+        case "tertiary":
+            return 4
+        case "minor", "residential", "unclassified", "living_street":
+            return displayZoom >= 16 ? 5 : nil
+        default:
+            return nil
+        }
+    }
+
+    private static func lineLabelAnchor(_ geometry: NiuMVTGeometry,
+                                        transform: NiuMVTRenderTransform) -> CGPoint? {
+        guard case .lines = geometry.kind else { return nil }
+        var best: [CGPoint] = []
+        var bestLength: CGFloat = 0
+        for points in geometry.paths where points.count >= 2 {
+            var pixelPoints: [CGPoint] = []
+            pixelPoints.reserveCapacity(points.count)
+            for point in points { pixelPoints.append(transform.point(point)) }
+            var length: CGFloat = 0
+            for index in 1..<pixelPoints.count {
+                let a = pixelPoints[index - 1]
+                let b = pixelPoints[index]
+                length += hypot(b.x - a.x, b.y - a.y)
+            }
+            if length > bestLength {
+                bestLength = length
+                best = pixelPoints
+            }
+        }
+        guard bestLength >= 32, best.count >= 2 else { return nil }
+        let target = bestLength / 2
+        var traveled: CGFloat = 0
+        for index in 1..<best.count {
+            let a = best[index - 1]
+            let b = best[index]
+            let segment = hypot(b.x - a.x, b.y - a.y)
+            if segment > 0, traveled + segment >= target {
+                let t = (target - traveled) / segment
+                return CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t)
+            }
+            traveled += segment
+        }
+        return best[best.count / 2]
+    }
+
+    private static func drawLabels(layers: [NiuMVTLayer], context: CGContext, layout: NiuMVTRenderLayout,
+                                   displayZoom: Int) {
+        var candidates: [NiuLabelCandidate] = []
+        var order = 0
+        let placeColor = color(0x453F38)
+        for layer in layers where layer.name == "place" {
+            let transform = layout.transform(extent: layer.extent)
+            for feature in layer.features {
+                guard case .points = feature.geometry.kind else { continue }
+                guard let name = preferredName(feature.props) else { continue }
+                let klass = (feature.props.klass ?? "").lowercased()
+                let style = placeLabelStyle(klass)
+                for path in feature.geometry.paths {
+                    for point in path {
+                        let anchor = transform.point(point)
+                        candidates.append(NiuLabelCandidate(text: name, fontName: style.fontName,
+                                                            fontSize: style.fontSize, color: placeColor,
+                                                            anchor: anchor, priority: style.priority, order: order))
+                        order += 1
+                    }
+                }
+            }
+        }
+        for layer in layers where layer.name == "transportation_name" {
+            let transform = layout.transform(extent: layer.extent)
+            for feature in layer.features {
+                guard case .lines = feature.geometry.kind else { continue }
+                let klass = (feature.props.klass ?? feature.props.subclass ?? "").lowercased()
+                guard let roadPriority = roadLabelPriority(klass, displayZoom: displayZoom) else { continue }
+                guard let name = preferredName(feature.props) else { continue }
+                guard let anchor = lineLabelAnchor(feature.geometry, transform: transform) else { continue }
+                let fontSize: CGFloat
+                switch roadPriority {
+                case 0, 1:
+                    fontSize = 10.5
+                case 2, 3:
+                    fontSize = 10.0
+                case 4:
+                    fontSize = 9.0
+                default:
+                    fontSize = 8.5
+                }
+                candidates.append(NiuLabelCandidate(text: name, fontName: "PingFangSC-Medium",
+                                                    fontSize: fontSize, color: color(0x5A5148),
+                                                    anchor: anchor, priority: 10 + roadPriority, order: order))
+                order += 1
+            }
+        }
+        guard !candidates.isEmpty else { return }
+        candidates.sort {
+            if $0.priority != $1.priority { return $0.priority < $1.priority }
+            return $0.order < $1.order
+        }
+        let safeBounds = CGRect(x: 2, y: 2, width: layout.outputSize - 4, height: layout.outputSize - 4)
+        var occupied: [CGRect] = []
+        var drawn = 0
+        for candidate in candidates {
+            if drawn >= 18 { break }
+            let font = CTFontCreateWithName(candidate.fontName as CFString, candidate.fontSize, nil)
+            let attributes: [NSAttributedString.Key: Any] = [
+                NSAttributedString.Key(rawValue: kCTFontAttributeName as String): font,
+                NSAttributedString.Key(rawValue: kCTForegroundColorAttributeName as String): candidate.color
+            ]
+            let attributed = NSAttributedString(string: candidate.text, attributes: attributes)
+            let line = CTLineCreateWithAttributedString(attributed as CFAttributedString)
+            var ascent: CGFloat = 0
+            var descent: CGFloat = 0
+            var leading: CGFloat = 0
+            let width = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, &leading))
+            guard width.isFinite, width > 0, width <= layout.outputSize - 10 else { continue }
+            let baseline = CGPoint(x: candidate.anchor.x - width / 2,
+                                   y: candidate.anchor.y - (ascent - descent) / 2)
+            let rect = CGRect(x: baseline.x - 3, y: baseline.y - descent - 2,
+                              width: width + 6, height: ascent + descent + 4)
+            guard safeBounds.contains(rect) else { continue }
+            if occupied.contains(where: { $0.intersects(rect) }) { continue }
+            occupied.append(rect)
+            context.saveGState()
+            context.setTextMatrix(.identity)
+            context.textPosition = baseline
+            context.setShadow(offset: CGSize(width: 0, height: 0), blur: 1.6,
+                              color: color(0xFFFFFF, alpha: 0.95))
+            CTLineDraw(line, context)
+            context.restoreGState()
+            drawn += 1
+        }
+    }
+}
+
 // MARK: - 独立地图导航几何与 HUD 布局（纯逻辑）
 
 struct NiuRouteStepInput: Equatable, Sendable {
@@ -1388,6 +2670,12 @@ struct NiuRouteProgress: Equatable, Sendable {
     let distanceFromRouteMeters: Double
     let segmentBearingDegrees: Double?
     let isDegenerate: Bool
+}
+
+enum NiuRouteWarningPolicy {
+    static func isOffRoute(following: Bool, progress: NiuRouteProgress, threshold: Double) -> Bool {
+        following && !progress.isDegenerate && progress.distanceFromRouteMeters > threshold
+    }
 }
 
 struct NiuRouteGeometry: Equatable, Sendable {
@@ -1727,8 +3015,8 @@ enum NiuRouteProvider: String, CaseIterable, Sendable {
     var title: String { self == .apple ? NiuCL("Apple 地图") : NiuCL("高德地图") }
     var detail: String {
         switch self {
-        case .apple: return NiuCL("使用 Apple 地图搜索与路线；底图可在 OpenStreetMap 街道图块（默认）与 MapKit 快照之间切换。")
-        case .amap: return NiuCL("使用高德静态底图、搜索与路线（Web 服务）；Key 保存在本机钥匙串（仅本设备、不同步），清空即可删除，不写日志。失败时显示路线示意。")
+        case .apple: return NiuCL("使用 Apple 地图搜索与路线；底图独立于路线，可在 OpenFreeMap（默认）、高德地图与 Apple 地图之间切换。")
+        case .amap: return NiuCL("使用高德地图搜索与路线（Web 服务）；Key 保存在本机钥匙串（仅本设备、不同步），清空即可删除，不写日志。失败时显示路线示意。")
         }
     }
 }
@@ -1790,8 +3078,8 @@ enum NiuMapBasemapCacheSettings {
     }
 }
 
-/// Apple 路线服务专属的 OpenStreetMap 街道底图开关。默认开启且显式关闭会持久化；
-/// 高德与 CarPlay 永远不读取此底图。只影响当前独立地图底图，不改变搜索或路线服务。
+/// 旧的 OpenStreetMap 街道底图开关，仅保留用于读取旧偏好并迁移到 NiuStreetBasemapSettings。
+/// 默认开启且显式关闭会持久化；新底图选择与路线服务无关。
 enum NiuMapOSMBasemapSettings {
     static let key = "niu.map.osmBasemap.v1"
 
@@ -1802,9 +3090,28 @@ enum NiuMapOSMBasemapSettings {
     static func setEnabled(_ enabled: Bool, defaults: UserDefaults = .standard) {
         defaults.set(enabled, forKey: key)
     }
+}
 
-    static func isActive(provider: NiuRouteProvider, enabled: Bool) -> Bool {
-        provider == .apple && enabled
+/// 独立地图街道底图偏好，与 Apple/高德路线服务选择完全隔离。
+enum NiuStreetBasemap: String, CaseIterable {
+    case openFreeMap
+    case amap
+    case apple
+}
+
+enum NiuStreetBasemapSettings {
+    static let key = "niu.map.streetBasemap.v1"
+
+    /// 新偏好持久化优先；否则按旧 OSM 开关迁移：开启或未设置 -> OpenFreeMap，明确关闭 -> Apple。
+    static func load(defaults: UserDefaults = .standard) -> NiuStreetBasemap {
+        if let raw = defaults.string(forKey: key), let saved = NiuStreetBasemap(rawValue: raw) {
+            return saved
+        }
+        return NiuMapOSMBasemapSettings.isEnabled(defaults: defaults) ? .openFreeMap : .apple
+    }
+
+    static func save(_ value: NiuStreetBasemap, defaults: UserDefaults = .standard) {
+        defaults.set(value.rawValue, forKey: key)
     }
 }
 
