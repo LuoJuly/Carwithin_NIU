@@ -148,8 +148,33 @@ class NiuWifiJoinTest {
     }
 
     @Test fun mtSportPhotoDefaults() {
-        assertEquals(listOf(NiuPhotoModel.WIND, NiuPhotoModel.FX_WIND, NiuPhotoModel.MT_SPORT_2026, NiuPhotoModel.NLT_CITI_2025, NiuPhotoModel.FXT_SPORT, NiuPhotoModel.NXT_SPORT, NiuPhotoModel.PLAY, NiuPhotoModel.NXT2_CITI_2026, NiuPhotoModel.NXT2_SPORT_2026), NiuPhotoModel.entries)
-        assertEquals(listOf(NiuPhotoModel.NXT_SPORT, NiuPhotoModel.PLAY, NiuPhotoModel.NXT2_CITI_2026, NiuPhotoModel.NXT2_SPORT_2026), NiuPhotoModel.entries.filter { it.needsVerification })
+        assertEquals(
+            listOf(
+                NiuPhotoModel.WIND,
+                NiuPhotoModel.FX_WIND,
+                NiuPhotoModel.NX_WIND_PLUS,
+                NiuPhotoModel.FX_WIND_PLUS,
+                NiuPhotoModel.MT_SPORT_2026,
+                NiuPhotoModel.NLT_CITI_2025,
+                NiuPhotoModel.FXT_SPORT,
+                NiuPhotoModel.NXT_SPORT,
+                NiuPhotoModel.PLAY,
+                NiuPhotoModel.NXT2_CITI_2026,
+                NiuPhotoModel.NXT2_SPORT_2026,
+            ),
+            NiuPhotoModel.entries,
+        )
+        assertEquals(
+            listOf(
+                NiuPhotoModel.NX_WIND_PLUS,
+                NiuPhotoModel.FX_WIND_PLUS,
+                NiuPhotoModel.NXT_SPORT,
+                NiuPhotoModel.PLAY,
+                NiuPhotoModel.NXT2_CITI_2026,
+                NiuPhotoModel.NXT2_SPORT_2026,
+            ),
+            NiuPhotoModel.entries.filter { it.needsVerification },
+        )
         assertEquals("小牛 FXT Sport 2025 5 寸", NiuPhotoModel.FXT_SPORT.title)
         val options = NiuPhotoOptions(NiuPhotoModel.MT_SPORT_2026)
         assertEquals("小牛 MT Sport 2026 4.3 寸", options.model.title)

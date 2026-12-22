@@ -314,6 +314,12 @@ internal interface NiuBleFileSession {
      */
     val supportsGroupTailBusinessAcks: Boolean get() = false
 
+    /** True only when protocol 21 interior normal chunks may prefer no-response writes. */
+    val supportsV21InteriorNoResponse: Boolean get() = false
+
+    /** True only while a normal exit field write is pending on the exact live session. */
+    val isExitingNavigation: Boolean get() = false
+
     /** Explicit V3/V4 checksum capability; null keeps an adapter on its existing path. */
     val navigationTaskMtu: Int? get() = null
     val checksumCapability: NiuNavigationChecksumCapability? get() = null
@@ -349,6 +355,11 @@ internal data class NiuBleTransferResult(
     /** True only when a real matching business confirmation was accepted. */
     val businessConfirmed: Boolean = false,
     val failureStage: String? = null,
+    /** True when this transfer switched from standard to compatibility on receipt timeout. */
+    val autoSwitched: Boolean = false,
+    val autoSwitchReason: String? = null,
+    /** Clear explanation when an auto-switch condition was not met. */
+    val autoSwitchSkipReason: String? = null,
 )
 
 /**
@@ -469,16 +480,24 @@ internal object NiuBleFileTransfer {
         diagnostics: NiuBleDiagnosticLog? = null,
         persistentCompatibilitySession: Boolean = false,
         photoPacing: NiuBleNxt2PhotoPacing? = null,
+        reencodeForCompat: ((Int) -> ByteArray?)? = null,
         verifyReassembled: (() -> Boolean)? = null,
     ): NiuBleTransferResult {
         if (session !is NiuBleMixedWriteSession) {
             return runTransfer(file, settings, session, isCancelled, verifyReassembled, diagnostics, photoPacing)
         }
         val explicitModel = settings.photoOptions?.model
-        session.configurePlayCompatModel(explicitModel)
-        if (NiuBlePlayCompat.supports(explicitModel, session.protocolVersion) &&
-            session.supportsPlayCompatTransfer()
-        ) {
+        val policy = settings.transferPolicy?.sanitized(session.protocolVersion)
+            ?: niuBleDefaultTransferConfig(explicitModel, session.protocolVersion)
+        session.configureTransferPolicy(explicitModel, policy)
+        session.armAutoFallback(persistentCompatibilitySession)
+        val decision = session.currentTransferDecision()
+        val digestHint = session.deviceDigestHint() ?: "未识别"
+        diagnostics?.record(
+            "投屏策略 · 设备 $digestHint · 机型 ${explicitModel?.title ?: "未关联"} · 实连协议 v${session.protocolVersion} · " +
+                "策略 ${decision.strategy.title} · 原因 ${decision.reason}",
+        )
+        if (decision.strategy == NiuBleTransferStrategy.COMPATIBLE && session.supportsCompatTransfer()) {
             return transferPlayCompat(
                 file = file,
                 settings = settings,
@@ -487,6 +506,8 @@ internal object NiuBleFileTransfer {
                 diagnostics = diagnostics,
                 verifyReassembled = verifyReassembled,
                 persistent = persistentCompatibilitySession,
+                autoSwitched = false,
+                switchReason = null,
             )
         }
         if (!session.hasControlModule) {
@@ -503,13 +524,83 @@ internal object NiuBleFileTransfer {
         }
         var success = false
         var failureReason: String? = null
-        return try {
+        var photoFinished = false
+        try {
             val result = runTransfer(snapshot, settings, session, isCancelled, verifyReassembled, diagnostics, photoPacing)
             success = result.success
             if (session.supportsGroupTailBusinessAcks) failureReason = result.reason
-            result
+            if (!result.success) {
+                val eligible = session.autoSwitchEligibleFailure()
+                if (eligible != null) {
+                    // Standard images keep the normal user image limit. If the downgrade
+                    // compatibility limit is smaller, re-encode from the effective frame
+                    // before touching the live session.
+                    val compatLimit = niuBleTransferCompatibleLimit(settings, policy)
+                    var compatFile = snapshot
+                    if (snapshot.size > compatLimit) {
+                        val reencoded = try {
+                            reencodeForCompat?.invoke(compatLimit)
+                        } catch (_: RuntimeException) {
+                            null
+                        }
+                        if (reencoded == null || reencoded.isEmpty() || reencoded.size > compatLimit) {
+                            val skip = "兼容 JPEG 上限 $compatLimit 字节，需从有效画面重新编码但未成功，未自动切换"
+                            session.markAutoFallbackSkipped(skip)
+                            diagnostics?.record(
+                                "自动切换未执行 · 设备 $digestHint · 协议 v${session.protocolVersion} · " +
+                                    "阶段 ${eligible.stage} · 原因 $skip · 回执状态 业务回执超时未确认",
+                            )
+                            return result.copy(autoSwitchSkipReason = skip, failureStage = eligible.stage)
+                        }
+                        compatFile = reencoded
+                    }
+                    // Preserve the live session before finishing the failed standard photo:
+                    // old standard state is already drained by the deferred failure path.
+                    session.finishPhoto(false, preserveForAutoFallback = true)
+                    photoFinished = true
+                    val activated = session.autoFallbackCanActivateNow() && session.activateAutoCompatFallback()
+                    if (activated) {
+                        val switchReason = session.autoSwitchReason() ?: eligible.reason
+                        diagnostics?.record(
+                            "自动切换兼容 · 设备 $digestHint · 协议 v${session.protocolVersion} · 阶段 ${eligible.stage} · " +
+                                "计数 1/1 · 切换原因 ${eligible.reason} · 旧写入已排空隔离 · 回执状态 业务回执超时未确认",
+                        )
+                        return transferPlayCompat(
+                            file = compatFile,
+                            settings = settings,
+                            session = session,
+                            isCancelled = isCancelled,
+                            diagnostics = diagnostics,
+                            verifyReassembled = verifyReassembled,
+                            persistent = persistentCompatibilitySession,
+                            autoSwitched = true,
+                            switchReason = switchReason,
+                        )
+                    }
+                    val skip = session.autoSwitchSkipReason() ?: "当前授权连接或自动切换条件已变化"
+                    session.markAutoFallbackSkipped(skip)
+                    session.finishPhoto(false, failureReason = result.reason ?: eligible.reason)
+                    diagnostics?.record(
+                        "自动切换未执行 · 设备 $digestHint · 协议 v${session.protocolVersion} · 阶段 ${eligible.stage} · " +
+                            "原因 $skip · 回执状态 业务回执超时未确认",
+                    )
+                    return result.copy(autoSwitchSkipReason = skip, failureStage = eligible.stage)
+                }
+                val skip = session.autoSwitchIneligibilityReason(persistentCompatibilitySession)
+                if (skip != null) {
+                    session.markAutoFallbackSkipped(skip)
+                    diagnostics?.record(
+                        "自动切换未执行 · 设备 $digestHint · 协议 v${session.protocolVersion} · " +
+                            "原因 $skip · 回执状态 ${if (result.businessConfirmed) "已确认" else "未确认"}",
+                    )
+                }
+                return result.copy(autoSwitchSkipReason = skip)
+            }
+            return result
         } finally {
-            session.finishPhoto(success, failureReason = failureReason)
+            if (!photoFinished) {
+                session.finishPhoto(success, failureReason = failureReason)
+            }
         }
     }
 
@@ -521,11 +612,21 @@ internal object NiuBleFileTransfer {
         diagnostics: NiuBleDiagnosticLog?,
         verifyReassembled: (() -> Boolean)?,
         persistent: Boolean,
+        autoSwitched: Boolean = false,
+        switchReason: String? = null,
     ): NiuBleTransferResult {
         val startedAt = System.nanoTime()
         fun elapsed(): Long = (System.nanoTime() - startedAt) / 1_000_000L
         val snapshot = file.copyOf()
-        if (!niuWindPhotoValid(snapshot, settings)) {
+        val policy = session.currentTransferPolicy()
+        val compatLimit = niuBleTransferCompatibleLimit(settings, policy)
+        if (snapshot.size > compatLimit) {
+            return failure("图片 ${snapshot.size} 字节超过兼容 JPEG 上限 $compatLimit 字节，未发送")
+        }
+        val effectiveSettings = if (settings.photoOptions != null) {
+            settings.withPhotoLimit(compatLimit)
+        } else settings
+        if (!niuWindPhotoValid(snapshot, effectiveSettings)) {
             return failure("图片与蓝牙预设不一致或 JPEG 不完整，未发送")
         }
         if (!session.reservePhoto(diagnostics)) {
@@ -544,8 +645,9 @@ internal object NiuBleFileTransfer {
             }
             val id = (start as NiuPlayCompatStartResult.Started).id
             diagnostics?.record(
-                "兼容调度发送 · 小牛 NXT Play 2024 · 协议 v20 · JPEG ${snapshot.size} 字节 · " +
-                    "持续会话=$persistent",
+                "兼容调度发送 · ${settings.photoOptions?.model?.title ?: "未关联车型"} · 协议 v${session.protocolVersion} · " +
+                    "JPEG ${snapshot.size} 字节 · 持续会话=$persistent" +
+                    if (autoSwitched) " · 自动切换=${switchReason ?: "业务回执超时"}" else "",
             )
             val result = session.awaitPlayCompatResult(id) { isCancelled() }
             val outcome = result ?: NiuPlayCompatResult(
@@ -590,6 +692,8 @@ internal object NiuBleFileTransfer {
                 compatibility = true,
                 businessConfirmed = confirmed,
                 failureStage = outcome.stage,
+                autoSwitched = autoSwitched,
+                autoSwitchReason = if (autoSwitched) switchReason else null,
             )
         } finally {
             session.finishPhoto(success, businessConfirmed = confirmed)
@@ -731,9 +835,16 @@ internal object NiuBleFileTransfer {
             budget + 8 <= mtu - 3
         val v21Tails = version == 21 && session.supportsGroupTailBusinessAcks
         val targetedRetransmit = v21Tails || (mixedLegacy && session.supportsMixedLegacyRetransmitAcks)
+        val businessAckTimeout = if (session is NiuBleMixedWriteSession) {
+            session.effectiveAckTimeoutMillis()
+        } else if (v21Tails) {
+            V21_ACK_TIMEOUT_MILLIS
+        } else {
+            ACK_TIMEOUT_MILLIS
+        }
 
         fun chunkMode(part: Int, groupEnd: Int): NiuBleWriteMode =
-            if (mixedLegacy && part != groupEnd) {
+            if ((mixedLegacy || (v21Tails && session.supportsV21InteriorNoResponse)) && part != groupEnd) {
                 NiuBleWriteMode.NO_RESPONSE
             } else {
                 NiuBleWriteMode.ACKNOWLEDGED
@@ -742,7 +853,7 @@ internal object NiuBleFileTransfer {
         fun awaitBusinessAck(): NiuBleFileAck? {
             if (isCancelled()) return null
             if (!valid()) return null
-            return session.receiveAck(if (v21Tails) V21_ACK_TIMEOUT_MILLIS else ACK_TIMEOUT_MILLIS)
+            return session.receiveAck(businessAckTimeout)
         }
 
         fun writeFailure(default: String): String {
@@ -757,7 +868,11 @@ internal object NiuBleFileTransfer {
             if (!valid()) return (session as? NiuBleMixedWriteSession)?.terminalPhotoReason
                 ?: "文件会话已断开或身份变化"
             val stage = if (retry) "补发" else "组尾"
-            return "协议 21 · $stage $index 回执超时（$V21_ACK_TIMEOUT_MILLIS ms），请确认仪表已进入图片导航"
+            val explicit = (session as? NiuBleMixedWriteSession)?.lastAckError
+            if (explicit != null && explicit != "确认超时") {
+                return "协议 21 · $stage $index 业务回执无效 · $explicit"
+            }
+            return "协议 21 · $stage $index 回执超时（$businessAckTimeout ms），请检查仪表图片导航状态与蓝牙连接"
         }
 
         val metadata = niuBleMetadata(
@@ -779,7 +894,7 @@ internal object NiuBleFileTransfer {
         diagnostics?.record("首图控制 · 协议 $version · MTU $mtu · JPEG ${file.size} 字节 · $chunks 片 · 载荷上限 $budget 字节 · 每组 ${settings.ackGroupSize} 片")
         if (version == 21) {
             diagnostics?.record(
-                "v2.1 图片说明 · 仅发送无旧版 AES 的图片帧与严格回执，不发送旧版进入/状态指令；请先确认仪表已进入图片导航",
+                "v2.1 图片说明 · 仅发送无旧版 AES 的图片帧与严格回执；组内普通片优先无响应，开始/信息/组尾/补发保持有响应",
             )
         }
         if (nxt2Pacing != null) {

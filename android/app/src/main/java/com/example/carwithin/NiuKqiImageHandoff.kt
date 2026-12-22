@@ -398,7 +398,7 @@ private class NiuKqiHandoffTransport(
         val mtu = runCatching { host.liveObservedMtu() }.getOrNull() ?: return false
         if (mtu != observedMtu) return false
         if (!provider.isReady()) return false
-        if (!mixedSession.ready) return false
+        if (!mixedSession.ready && !mixedSession.isExitingNavigation) return false
         return mixedSession.connectionId == context.generation &&
             mixedSession.mtu == observedMtu &&
             mixedSession.protocolVersion == context.protocolVersion

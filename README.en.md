@@ -76,13 +76,17 @@ Bluetooth image projection requests the dashboard aspect ratio from CarLife or C
 | 小牛 NLT Citi 2025 4.3 寸 | 345×255 | 300 ms | 9216 bytes | 50% / 70% | Bluetooth image navigation; not vehicle-verified |
 | 小牛 FXT Sport 2025 5 寸 | 345×255 | 300 ms | 9216 bytes | 50% / 30% | Maps and ride dashboard verified on iOS |
 | 小牛 NXT Sport 2025 5 寸 | 345×255 | 300 ms | 9216 bytes | 50% / 30% | Pending vehicle verification |
+| 小牛 NX 风速 Plus | 345×255 | 300 ms | 3500 bytes | 50% / 30% | BLE 20 compatibility, unverified |
+| 小牛 FX 风速 Plus | 345×255 | 300 ms | 3500 bytes | 50% / 30% | BLE 20 compatibility, unverified |
 | 小牛 NXT Play 2024 5 寸 | 345×255 | 300 ms | 3500 bytes | 50% / 30% | BLE 2.0 compatibility mode |
 | 小牛 NXT2 Citi 2026 5 寸 | 345×255 | 2000 ms | 9216 bytes | 50% / 70% | Bluetooth image navigation; pending vehicle verification |
 | 小牛 NXT2 Sport 2026 5 寸 | 345×255 | 2000 ms | 9216 bytes | 50% / 70% | Bluetooth image navigation; pending vehicle verification |
 
 While parked, select the Bluetooth preset and start projection. All Bluetooth profiles start streaming automatically once vehicle authorization succeeds, the image channel is bound and a frame is available. Stopping the stream keeps it stopped for that session. The single-image test in 蓝牙输出设置 still sends only one image.
 
-NX Wind and FX Wind skip duplicate frames by default. MT Sport, NLT Citi, FXT Sport, NXT Sport, NXT Play, NXT2 Citi and NXT2 Sport allow repeated frames by default. Other Bluetooth models still require the complete business acknowledgement before the next image; NXT Play 2024 uses BLE 2.0 compatibility mode (initialization, overlay cleanup and image timing) when that model and an authorized BLE20 Bluetooth image session are explicitly selected. Missing business ACKs do not stop scheduled writes, confirmations are never invented, and explicit rejection or write failure still stops.
+Use 蓝牙预设 → 编辑蓝牙 to associate a model and choose Auto, Standard or Compatibility. The next session uses settings saved for that device, model and live protocol. Auto prefers a strategy you marked as working. On BLE 20, NXT Play 2024, NX Wind Plus and FX Wind Plus default to Compatibility. Both Plus presets are unverified. The original NX Wind and FX Wind still skip identical frames by default.
+
+Standard waits for dashboard receipts and can resend missing chunks. Compatibility schedules frames without requiring a receipt, so a successful write does not prove the display updated. The BLE 20 compatibility interval starts at 450, 550 or 650 ms depending on chunk count. BLE 21 compatibility defaults to 2000 ms. Advanced settings include timing, byte limits and static frame keepalive. Optional timeout fallback applies at most once during continuous Auto projection when an authorized write succeeded and the image receipt timed out. BLE 21 automatic navigation entry and exit, overlay cleanup and timeout fallback are off by default.
 
 **MT Sport 2026 (4.3-inch display)** is available under 设置 → 车型预设 → 小牛蓝牙投屏 on iOS and Android. It uses automatic protocol detection and needs no dashboard Wi-Fi setup. A capture from the official NIU app 5.14.0 showed BLE v20, up to 501 JPEG bytes per chunk and approximately 2.17 seconds between stationary frames. CarWithin uses a 300 ms minimum interval and a 9 KiB image cap. Actual refresh times depend on image size and dashboard acknowledgments.
 

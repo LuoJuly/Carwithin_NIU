@@ -419,7 +419,11 @@ internal class NiuKqiAuthorizedSdkSession(
             }
             if (windEnabled && capabilityProvider is NiuKqiImageHandoff) {
                 capabilityProvider.capabilitiesFor(context) { binding, mtu ->
-                    NiuWindPhotoChannel(binding, mtu) {
+                    NiuWindPhotoChannel(
+                        binding,
+                        mtu,
+                        credentials.projectionFeatures[NiuKqiCloud.CAN_BUS],
+                    ) {
                         // isReady also runs before sending queued writes. Never honor a
                         // previous authorization after a ticket change or capability update.
                         val current = NiuKqiCredentialVault.current()

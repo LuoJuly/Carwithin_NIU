@@ -148,6 +148,7 @@ class NiuBlePresetMetadataTest {
         for (model in listOf(
             NiuPhotoModel.PLAY, NiuPhotoModel.NLT_CITI_2025,
             NiuPhotoModel.WIND, NiuPhotoModel.FX_WIND,
+            NiuPhotoModel.NX_WIND_PLUS, NiuPhotoModel.FX_WIND_PLUS,
         )) assertEquals("20", niuPhotoModelReferenceProtocol(model))
         for (model in listOf(
             NiuPhotoModel.MT_SPORT_2026, NiuPhotoModel.NXT2_CITI_2026,

@@ -5,6 +5,7 @@ import java.util.concurrent.atomic.AtomicLong
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -500,13 +501,33 @@ class NiuBlePlayCompatTest {
 
     @Test fun verificationStateKeepsOriginalSemanticsAndHidesOnlyPlayBadge() {
         assertEquals(
-            listOf(NiuPhotoModel.NXT_SPORT, NiuPhotoModel.PLAY, NiuPhotoModel.NXT2_CITI_2026, NiuPhotoModel.NXT2_SPORT_2026),
+            listOf(
+                NiuPhotoModel.NX_WIND_PLUS,
+                NiuPhotoModel.FX_WIND_PLUS,
+                NiuPhotoModel.NXT_SPORT,
+                NiuPhotoModel.PLAY,
+                NiuPhotoModel.NXT2_CITI_2026,
+                NiuPhotoModel.NXT2_SPORT_2026,
+            ),
             NiuPhotoModel.entries.filter { it.needsVerification },
         )
         assertEquals(
-            listOf(NiuPhotoModel.NXT_SPORT, NiuPhotoModel.NXT2_CITI_2026, NiuPhotoModel.NXT2_SPORT_2026),
+            listOf(
+                NiuPhotoModel.NX_WIND_PLUS,
+                NiuPhotoModel.FX_WIND_PLUS,
+                NiuPhotoModel.NXT_SPORT,
+                NiuPhotoModel.NXT2_CITI_2026,
+                NiuPhotoModel.NXT2_SPORT_2026,
+            ),
             NiuPhotoModel.entries.filter { it.showsVerificationBadge },
         )
+        assertEquals("未验证", NiuPhotoModel.NX_WIND_PLUS.listVerificationText)
+        assertEquals("未验证", NiuPhotoModel.FX_WIND_PLUS.listVerificationText)
+        assertEquals("未验证", NiuPhotoModel.NX_WIND_PLUS.detailVerificationText)
+        assertEquals("未验证", NiuPhotoModel.FX_WIND_PLUS.detailVerificationText)
+        assertEquals("待验证", NiuPhotoModel.NXT_SPORT.listVerificationText)
+        assertNull(NiuPhotoModel.PLAY.listVerificationText)
+        assertNull(NiuPhotoModel.WIND.listVerificationText)
         assertTrue(NiuPhotoModel.PLAY.needsVerification)
         assertFalse(NiuPhotoModel.PLAY.showsVerificationBadge)
         assertTrue(NiuPhotoModel.NXT_SPORT.showsVerificationBadge)

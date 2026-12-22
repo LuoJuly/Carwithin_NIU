@@ -6,6 +6,7 @@ package com.example.carwithin
 internal class NiuWindPhotoChannel(
     override val boundContext: NiuLiveConnectionContext,
     override val mtu: Int,
+    private val canBus: Boolean? = null,
     private val currentKey: () -> String?,
 ) : NiuKqiBoundMixedWriteProvider, NiuBleNavigationModule {
     override val connectionId = boundContext.generation
@@ -15,6 +16,15 @@ internal class NiuWindPhotoChannel(
     override val navigationModule get() = this
     override val supportsV21: Boolean get() = protocolVersion == 21
     @Volatile private var stopped = false
+
+    internal val navigationCanBus: Boolean? get() = canBus
+
+    /** Protocol 2.1 entry/exit field write only while this exact grant is still live. */
+    internal fun navigationEntryFrame(action: NiuPhotoEntryAction): ByteArray? {
+        if (protocolVersion != 21 || stopped || !isReady()) return null
+        val bus = canBus ?: return null
+        return NiuPhotoEntryFrame.frame(bus, action)
+    }
 
     private fun authorizedSession(): String? {
         if (stopped || protocolVersion !in setOf(10, 20, 21) ||
@@ -99,6 +109,8 @@ internal enum class NiuPhotoField(val title: String, val unit: String, val range
 internal enum class NiuPhotoModel(val title: String) {
     WIND("小牛 NX 风速 2026 4.3 寸"),
     FX_WIND("小牛 FX 风速 2026 4.3 寸"),
+    NX_WIND_PLUS("小牛 NX 风速 Plus"),
+    FX_WIND_PLUS("小牛 FX 风速 Plus"),
     MT_SPORT_2026("小牛 MT Sport 2026 4.3 寸"),
     NLT_CITI_2025("小牛 NLT Citi 2025 4.3 寸"),
     FXT_SPORT("小牛 FXT Sport 2025 5 寸"),
@@ -110,10 +122,24 @@ internal enum class NiuPhotoModel(val title: String) {
     companion object { val sizePresets = listOf(4096, 6144, 9216) }
 
     val isWind get() = this == WIND || this == FX_WIND
+    val isUnverifiedNew get() = this == NX_WIND_PLUS || this == FX_WIND_PLUS
     val skipSameByDefault get() = isWind
-    val needsVerification get() = this == NXT_SPORT || this == PLAY || this == NXT2_CITI_2026 || this == NXT2_SPORT_2026
+    val needsVerification get() = this == NXT_SPORT || this == PLAY ||
+        this == NXT2_CITI_2026 || this == NXT2_SPORT_2026 || isUnverifiedNew
     /** User-facing pending badge: Play has its own BLE20 compatibility path and must not display it. */
     val showsVerificationBadge get() = needsVerification && this != PLAY
+    val listVerificationText: String?
+        get() = when {
+            isUnverifiedNew -> "未验证"
+            showsVerificationBadge -> "待验证"
+            else -> null
+        }
+    val detailVerificationText: String?
+        get() = when {
+            isUnverifiedNew -> "未验证"
+            showsVerificationBadge -> "待实车验证"
+            else -> null
+        }
 
     fun initial(field: NiuPhotoField): Int {
         if (this == NLT_CITI_2025) return MT_SPORT_2026.initial(field)
@@ -125,7 +151,7 @@ internal enum class NiuPhotoModel(val title: String) {
             else -> field.initial
         }
         return when {
-            this == PLAY && field == NiuPhotoField.LIMIT -> 3500
+            (this == PLAY || isUnverifiedNew) && field == NiuPhotoField.LIMIT -> 3500
             !isWind && field == NiuPhotoField.FIRST -> 50
             this == MT_SPORT_2026 && field == NiuPhotoField.NEXT -> 70
             else -> field.initial

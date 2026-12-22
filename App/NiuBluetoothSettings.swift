@@ -855,7 +855,7 @@ enum NiuBLEPresetMetadata {
     static let photoModelsKey = "niu.ble.preset.photoModels.v1"
     static let supportedPhotoModelRawValues = [
         "wind", "fxWind", "mtSport2026", "nltCiti2025", "fxtSport",
-        "nxtSport", "play", "nxt2Citi2026", "nxt2Sport2026",
+        "nxtSport", "play", "nxWindPlus", "fxWindPlus", "nxt2Citi2026", "nxt2Sport2026",
     ]
     static let maximumNoteLength = 60
 
@@ -936,7 +936,7 @@ enum NiuBLEPresetMetadata {
     /// UI-only reference hint; never consulted by authorization or sending.
     static func referenceProtocol(forModelRawValue rawValue: String) -> NiuBLEPresetProtocolReference? {
         switch rawValue {
-        case "play", "nltCiti2025", "wind", "fxWind":
+        case "play", "nxWindPlus", "fxWindPlus", "nltCiti2025", "wind", "fxWind":
             return .v20
         case "mtSport2026", "nxt2Citi2026", "nxt2Sport2026":
             return .v21

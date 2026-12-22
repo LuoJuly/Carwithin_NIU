@@ -172,6 +172,8 @@ internal object NiuBlePresets {
             .remove(NOTE_PREFIX + item.digest)
             .remove(PROTOCOL_PREFIX + item.digest)
             .remove(PHOTO_MODEL_PREFIX + item.digest)
+        val transferPrefix = NiuBleTransferConfigStore.PREFIX + item.digest + "."
+        prefs.all.keys.filter { it.startsWith(transferPrefix) }.forEach(edit::remove)
         if (selectedNow) edit.remove("active")
         edit.apply()
     }
@@ -288,7 +290,8 @@ internal object NiuBlePresets {
 /** UI-only reference protocol hint; never used by the sender or authorization. */
 internal fun niuPhotoModelReferenceProtocol(model: NiuPhotoModel): String = when (model) {
     NiuPhotoModel.PLAY, NiuPhotoModel.NLT_CITI_2025,
-    NiuPhotoModel.WIND, NiuPhotoModel.FX_WIND -> "20"
+    NiuPhotoModel.WIND, NiuPhotoModel.FX_WIND,
+    NiuPhotoModel.NX_WIND_PLUS, NiuPhotoModel.FX_WIND_PLUS -> "20"
     NiuPhotoModel.MT_SPORT_2026, NiuPhotoModel.NXT2_CITI_2026,
     NiuPhotoModel.NXT2_SPORT_2026 -> "21"
     else -> "20/21"
@@ -422,7 +425,27 @@ internal fun NiuBleSection(
     var liveAuthOpen by remember { mutableStateOf(false) }
     var settingsOpen by remember { mutableStateOf(false) }
     var baseSettings by remember { mutableStateOf(NiuBleSettingsStore.load(context)) }
-    val settings = photoOptions?.applyTo(baseSettings) ?: baseSettings
+    var policyRevision by remember { mutableStateOf(0) }
+    val policyModel = photoOptions?.model
+    val policyDigest = liveAuthState.context?.peer?.let(::niuBleDeviceDigest)
+        ?: state.connectedAddress?.let(::niuBleDeviceDigest)
+        ?: target?.digest
+        ?: NiuBlePresets.selected(context)?.digest
+    val policyProtocol = liveAuthState.context?.protocolVersion?.takeIf { it in 20..21 }
+        ?: state.detectedProtocolVersion?.takeIf { it in 20..21 }
+        ?: policyDigest?.let { NiuBlePresets.lastProtocol(context, it) }?.takeIf { it in 20..21 }
+        ?: when (niuPhotoModelReferenceProtocol(policyModel ?: NiuPhotoModel.WIND)) {
+            "21" -> 21
+            else -> 20
+        }
+    val resolvedTransferPolicy = if (policyModel != null && policyDigest != null) {
+        policyRevision.let {
+            NiuBleTransferConfigStore.load(context, policyDigest, policyModel, policyProtocol)
+        }
+    } else null
+    val settings = (photoOptions?.applyTo(baseSettings) ?: baseSettings).let {
+        if (resolvedTransferPolicy != null) it.copy(transferPolicy = resolvedTransferPolicy) else it
+    }
     val liveReconnect = remember(controller, liveHost, diagnostics) {
         NiuBleLiveReconnectController(context, controller, liveHost, diagnostics)
     }
@@ -553,7 +576,7 @@ internal fun NiuBleSection(
             if (next.status != previous.status || next.image != previous.image) {
                 val detail = if (next.authorized) " · " + next.imageChannelSummary(controller.liveObservedMtu()) else ""
                 val v21Note = if (next.authorized && next.context?.protocolVersion == 21) {
-                    " · v2.1 图片不发送旧版进入/状态指令，需仪表已进入图片导航"
+                    " · v2.1 图片按投屏策略发送；可选自动进出图片导航（默认关闭，未知总线需手动进入）"
                 } else ""
                 latestOnLog("车辆授权会话：state=${next.status.text} · reason=${next.reason}$detail$v21Note")
             }
@@ -756,6 +779,10 @@ internal fun NiuBleSection(
         var editingPreset by remember { mutableStateOf<NiuBlePreset?>(null) }
         var noteDraft by remember { mutableStateOf("") }
         var modelDraft by remember { mutableStateOf<NiuPhotoModel?>(null) }
+        var editorProtocol by remember { mutableStateOf(20) }
+        var editorConfig by remember { mutableStateOf(NiuBleTransferConfig()) }
+        var configDrafts by remember { mutableStateOf(emptyMap<Int, NiuBleTransferConfig>()) }
+        var advancedOpen by remember { mutableStateOf(false) }
         var sawScan by remember { mutableStateOf(false) }
         val close = {
             pendingPermission = null
@@ -1016,7 +1043,8 @@ internal fun NiuBleSection(
                             fontWeight = FontWeight.SemiBold)
                         RawText(NiuBlePresets.displayProtocolLabel(context, item.digest) +
                             if (associated == null) "" else " · " +
-                                NiuLoc.template("关联机型：{1}", NiuLoc.tr(associated.title)),
+                                NiuLoc.template("关联机型：{1}", NiuLoc.tr(associated.title)) +
+                                if (associated.isUnverifiedNew) NiuLoc.tr("（未验证）") else "",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Row {
@@ -1025,6 +1053,7 @@ internal fun NiuBleSection(
                             }) { Text(if (active) "关闭自动连接" else "设为自动连接") }
                             TextButton(onClick = {
                                 NiuBlePresets.forget(context, item)
+                                policyRevision++
                                 presets = NiuBlePresets.all(context)
                                 selected = NiuBlePresets.selected(context)
                             }) { Text("忘记") }
@@ -1072,7 +1101,8 @@ internal fun NiuBleSection(
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     if (associated != null) {
-                                        RawText(NiuLoc.template("关联机型：{1}", NiuLoc.tr(associated.title)),
+                                        RawText(NiuLoc.template("关联机型：{1}", NiuLoc.tr(associated.title)) +
+                                            if (associated.isUnverifiedNew) NiuLoc.tr("（未验证）") else "",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
@@ -1092,10 +1122,32 @@ internal fun NiuBleSection(
                                         TextButton(onClick = {
                                             editingPreset = item
                                             noteDraft = NiuBlePresets.note(context, item.digest).orEmpty()
-                                            modelDraft = NiuBlePresets.associatedModel(context, item.digest)
+                                            val associated = NiuBlePresets.associatedModel(context, item.digest)
+                                            modelDraft = associated
+                                            val sameConnected = state.connectedAddress?.let(::niuBleDeviceDigest) == item.digest
+                                            val liveProtocol = if (sameConnected) {
+                                                liveAuthState.context?.protocolVersion?.takeIf { it in 20..21 }
+                                                    ?: state.detectedProtocolVersion?.takeIf { it in 20..21 }
+                                            } else null
+                                            val initialProtocol = liveProtocol
+                                                ?: NiuBlePresets.lastProtocol(context, item.digest)?.takeIf { it in 20..21 }
+                                                ?: when (niuPhotoModelReferenceProtocol(associated ?: NiuPhotoModel.WIND)) {
+                                                    "21" -> 21
+                                                    else -> 20
+                                                }
+                                            editorProtocol = initialProtocol
+                                            configDrafts = emptyMap()
+                                            editorConfig = NiuBleTransferConfigStore.load(
+                                                context,
+                                                item.digest,
+                                                associated,
+                                                initialProtocol,
+                                            )
+                                            advancedOpen = false
                                         }) { Text("编辑蓝牙") }
                                         TextButton(onClick = {
                                             NiuBlePresets.forget(context, item)
+                                            policyRevision++
                                             presets = NiuBlePresets.all(context)
                                             selected = NiuBlePresets.selected(context)
                                         }) { Text("忘记") }
@@ -1103,7 +1155,7 @@ internal fun NiuBleSection(
                                 }
                             }
                         }
-                        Text("点按设备设为自动连接或关闭自动连接；点“编辑蓝牙”修改或清除本机备注和关联机型。忘记会清理该设备的备注、关联机型和上次协议记录。",
+                        Text("点按设备设为自动连接或关闭自动连接；点“编辑蓝牙”修改或清除本机备注、关联机型和投屏方式。忘记会清理该设备的备注、关联机型、上次协议记录和投屏配置。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
@@ -1224,66 +1276,151 @@ internal fun NiuBleSection(
             )
         }
         editingPreset?.let { item ->
-            AlertDialog(
-                onDismissRequest = { editingPreset = null },
-                title = { Text("编辑蓝牙") },
-                text = {
-                    Column(
-                        Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        RawText(item.name, fontWeight = FontWeight.SemiBold)
-                        Text("仅在本机保存备注和关联机型，不改变设备名称、摘要或自动连接选择。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        OutlinedTextField(
-                            value = noteDraft,
-                            onValueChange = { noteDraft = it.take(60) },
-                            label = { Text("本机备注（可留空）") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Text("关联机型（仅保存于本机）", style = MaterialTheme.typography.titleSmall)
-                        Row(
-                            Modifier.fillMaxWidth().clickable { modelDraft = null }.padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+            val sameConnected = state.connectedAddress?.let(::niuBleDeviceDigest) == item.digest
+            val liveProtocolForEdit = if (sameConnected) {
+                liveAuthState.context?.protocolVersion?.takeIf { it in 20..21 }
+                    ?: state.detectedProtocolVersion?.takeIf { it in 20..21 }
+            } else null
+            if (!advancedOpen) {
+                AlertDialog(
+                    onDismissRequest = { editingPreset = null; advancedOpen = false },
+                    title = { Text("编辑蓝牙") },
+                    text = {
+                        Column(
+                            Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            RadioButton(selected = modelDraft == null, onClick = null)
-                            Text("不关联机型")
-                        }
-                        NiuPhotoModel.entries.forEach { model ->
+                            RawText(item.name, fontWeight = FontWeight.SemiBold)
+                            Text("仅在本机保存备注、关联机型和按设备/机型/协议区分的投屏方式，不改变设备名称、摘要或自动连接选择。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            OutlinedTextField(
+                                value = noteDraft,
+                                onValueChange = { noteDraft = it.take(60) },
+                                label = { Text("本机备注（可留空）") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Text("关联机型（仅保存于本机）", style = MaterialTheme.typography.titleSmall)
                             Row(
                                 Modifier.fillMaxWidth().clickable {
-                                    modelDraft = if (modelDraft == model) null else model
+                                    modelDraft = null
+                                    configDrafts = emptyMap()
+                                    editorConfig = NiuBleTransferConfigStore.load(
+                                        context, item.digest, null, editorProtocol,
+                                    )
                                 }.padding(vertical = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                RadioButton(selected = modelDraft == model, onClick = null)
-                                RawText(NiuLoc.tr(model.title) +
-                                    " · " + NiuLoc.template("蓝牙 {1}", niuPhotoModelReferenceProtocol(model)))
+                                RadioButton(selected = modelDraft == null, onClick = null)
+                                Text("不关联机型")
+                            }
+                            NiuPhotoModel.entries.forEach { model ->
+                                Row(
+                                    Modifier.fillMaxWidth().clickable {
+                                        val next = if (modelDraft == model) null else model
+                                        modelDraft = next
+                                        configDrafts = emptyMap()
+                                        editorConfig = NiuBleTransferConfigStore.load(
+                                            context, item.digest, next, editorProtocol,
+                                        )
+                                    }.padding(vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    RadioButton(selected = modelDraft == model, onClick = null)
+                                    RawText(NiuLoc.tr(model.title) +
+                                        " · " + NiuLoc.template("蓝牙 {1}", niuPhotoModelReferenceProtocol(model)) +
+                                        if (model.isUnverifiedNew) NiuLoc.tr(" · 未验证") else "")
+                                }
+                            }
+                            if (modelDraft != null) {
+                                Text("编辑协议配置", style = MaterialTheme.typography.titleSmall)
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    listOf(20, 21).forEach { candidate ->
+                                        FilterChip(
+                                            selected = editorProtocol == candidate,
+                                            onClick = {
+                                                if (candidate != editorProtocol) {
+                                                    val saved = configDrafts[candidate]
+                                                    configDrafts = configDrafts + (editorProtocol to editorConfig)
+                                                    editorProtocol = candidate
+                                                    editorConfig = saved ?: NiuBleTransferConfigStore.load(
+                                                        context,
+                                                        item.digest,
+                                                        modelDraft,
+                                                        candidate,
+                                                    )
+                                                }
+                                            },
+                                            label = { Text("协议 $candidate") },
+                                        )
+                                    }
+                                }
+                                NiuBleTransferPolicyModeEditor(
+                                    digest = item.digest,
+                                    model = modelDraft,
+                                    protocol = editorProtocol,
+                                    config = editorConfig,
+                                    liveProtocol = liveProtocolForEdit,
+                                    connected = sameConnected,
+                                    onConfigChange = {
+                                        editorConfig = it
+                                        configDrafts = configDrafts + (editorProtocol to it)
+                                    },
+                                    onOpenAdvanced = { advancedOpen = true },
+                                )
                             }
                         }
-                    }
-                },
-                dismissButton = {
-                    Row {
-                        if (noteDraft.isNotEmpty() || NiuBlePresets.note(context, item.digest) != null) {
-                            TextButton(onClick = { noteDraft = "" }) { Text("清除备注") }
+                    },
+                    dismissButton = {
+                        Row {
+                            if (noteDraft.isNotEmpty() || NiuBlePresets.note(context, item.digest) != null) {
+                                TextButton(onClick = { noteDraft = "" }) { Text("清除备注") }
+                            }
+                            TextButton(onClick = { editingPreset = null; advancedOpen = false }) { Text("取消") }
                         }
-                        TextButton(onClick = { editingPreset = null }) { Text("取消") }
-                    }
-                },
-                confirmButton = {
-                    TextButton(onClick = {
-                        NiuBlePresets.setNote(context, item.digest, noteDraft)
-                        NiuBlePresets.setAssociatedModel(context, item.digest, modelDraft)
-                        if (NiuBlePresets.selected(context)?.digest == item.digest) {
-                            modelDraft?.let { onRestorePhotoModel?.invoke(it) }
-                        }
-                        editingPreset = null
-                    }) { Text("保存") }
-                },
-            )
+                    },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            NiuBlePresets.setNote(context, item.digest, noteDraft)
+                            NiuBlePresets.setAssociatedModel(context, item.digest, modelDraft)
+                            if (modelDraft != null) {
+                                val all = configDrafts + (editorProtocol to editorConfig)
+                                all.forEach { (protocol, config) ->
+                                    NiuBleTransferConfigStore.save(
+                                        context,
+                                        item.digest,
+                                        modelDraft,
+                                        protocol,
+                                        config,
+                                    )
+                                }
+                                policyRevision++
+                            }
+                            if (NiuBlePresets.selected(context)?.digest == item.digest) {
+                                modelDraft?.let { onRestorePhotoModel?.invoke(it) }
+                            }
+                            editingPreset = null
+                            advancedOpen = false
+                        }) { Text("保存") }
+                    },
+                )
+            } else if (modelDraft != null) {
+                NiuBleAdvancedTransferDialog(
+                    digest = item.digest,
+                    model = modelDraft,
+                    protocol = editorProtocol,
+                    initial = editorConfig,
+                    liveProtocol = liveProtocolForEdit,
+                    connected = sameConnected,
+                    onDismiss = { advancedOpen = false },
+                    onSave = { saved ->
+                        editorConfig = saved
+                        configDrafts = configDrafts + (editorProtocol to saved)
+                        advancedOpen = false
+                    },
+                )
+            }
         }
     }
     if (open && homeDismiss == null) {
@@ -1687,7 +1824,7 @@ internal fun NiuBleSection(
                                 )
                                 if (liveAuthState.context?.protocolVersion == 21) {
                                     Text(
-                                        "协议 v2.1 图片：仅使用无旧版 AES 的图片帧与严格回执，不发送旧版进入/状态指令；请先确认仪表已进入图片导航，停止沿用现有安全退出。",
+                                        "协议 v2.1 图片：按投屏策略使用无旧版 AES 的图片帧与严格回执；标准模式组内普通片优先无响应，开始/信息/组尾/补发保持有响应。可选自动进出图片导航默认关闭：未知总线或入场 1500 ms 未确认回执会回退提示手动，仪表拒绝则停止；仅本会话确认进入后正常停止时允许退出。",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )

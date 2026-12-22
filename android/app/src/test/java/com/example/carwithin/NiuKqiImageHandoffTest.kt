@@ -906,12 +906,19 @@ class NiuKqiImageHandoffTest {
                     val write = session.nextWrite()
                     if (write == null) { Thread.sleep(1L); continue }
                     val frame = write.frame
-                    assertEquals(NiuBleWriteMode.ACKNOWLEDGED, write.mode)
+                    val subtype = frame[6].toInt() and 0xFF
+                    val chunkIndex = if (subtype == 3 || subtype == 4) niuBleBeU32(frame, 7).toInt() else -1
+                    val isGroupTail = subtype == 3 && chunkCount > 0 &&
+                        (chunkIndex == chunkCount - 1 || (chunkIndex + 1) % settings.ackGroupSize == 0)
+                    assertEquals(
+                        if (subtype == 3 && !isGroupTail) NiuBleWriteMode.NO_RESPONSE
+                        else NiuBleWriteMode.ACKNOWLEDGED,
+                        write.mode,
+                    )
                     assertEquals(0x5A, frame[0].toInt() and 0xFF)
                     assertEquals(0xA5, frame[1].toInt() and 0xFF)
                     assertEquals(0x0D, frame[4].toInt() and 0xFF)
                     assertEquals(0x12, frame[5].toInt() and 0xFF)
-                    val subtype = frame[6].toInt() and 0xFF
                     subtypes += subtype
                     frameSizes += frame.size
                     when (subtype) {

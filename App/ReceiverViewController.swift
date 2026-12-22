@@ -970,6 +970,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private lazy var pictureInPicture = CarPlayPictureInPicture(surface: videoSurface)
     private let keepAlive = BackgroundKeepAlive()
     private let keepAliveSwitch = UISwitch()
+    private func photoModelVerificationSuffix(_ model: NiuPhotoModel) -> String {
+        if model.isExplicitlyUnverified { return CWL(" · 未验证") }
+        return model.showsVerificationBadge ? CWL(" · 待验证") : ""
+    }
+
+    private func photoModelDisplayTitle(_ model: NiuPhotoModel) -> String {
+        model.title + (model.isExplicitlyUnverified ? CWL("（未验证）") : "")
+    }
+
     private func choosePhotoModel() {
         let alert = UIAlertController(title: CWL("蓝牙车型预设"), message: nil, preferredStyle: .alert)
         for model in NiuPhotoModel.allCases {
@@ -979,7 +988,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             let linkedText = associated.isEmpty ? "" : " · " +
                 CWL("关联设备：{1}", [associated.map(\.name).joined(separator: ", ")])
             let name = model.title + " · " + protocolLabel +
-                (model.showsVerificationBadge ? CWL(" · 待验证") : "") + linkedText
+                photoModelVerificationSuffix(model) + linkedText
             // Keep the existing confirmation, including running guards.
             alert.addAction(UIAlertAction(title: name, style: .default) { [weak self] _ in
                 self?.confirmNiuPhotoModel(model) { [weak self] in
@@ -3824,7 +3833,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             source = !running ? CWL("等待启动 CarPlay") : displayedVideo ? CWL("CarPlay 画面已就绪") : CWL("等待 CarPlay 首帧")
         }
         let size = "\(NiuPhotoField.width.read())×\(NiuPhotoField.height.read())"
-        niuBLECardStatus.text = [NiuPhotoModel.current.title,
+        niuBLECardStatus.text = [photoModelDisplayTitle(NiuPhotoModel.current),
             CWL("{1} · JPEG ≤ {2} 字节 · 最短间隔 {3} ms", [String(describing: (size)), String(describing: (NiuPhotoField.limit.read())), String(describing: (NiuPhotoField.interval.read()))]),
             source + " · " + (projectionBluetooth?.projectionStatus ?? CWL("蓝牙未连接"))].joined(separator: "\n")
     }
@@ -13183,7 +13192,7 @@ extension ReceiverViewController {
         let size = "\(NiuPhotoField.width.read(for: model))×\(NiuPhotoField.height.read(for: model))"
         let protocolLabel = NiuBLEPresetMetadata.modelProtocolLabel(
             forModelRawValue: model.rawValue, selectedDigest: NiuBLEPreset.selected?.digest)
-        let detail = protocolLabel + " · " + CWL("外部 Wi-Fi") + " · JPEG " + size
+        let detail = protocolLabel + " · " + CWL("外部 Wi-Fi") + " · JPEG " + size + photoModelVerificationSuffix(model)
         confirmNiuModel(model.title, detail: detail) { [weak self] in
             guard let self, !self.running, !self.waitingForNetwork,
                   !self.independentCoordinator.isCastingIndependent else { return }
@@ -13202,7 +13211,7 @@ extension ReceiverViewController {
     private func presentAssociatedBluetoothDevicePicker(for model: NiuPhotoModel,
                                                         presets: [NiuBLEPreset],
                                                         applyModel: @escaping () -> Void) {
-        let message = model.title + "\n" + CWL("该机型已关联已保存的蓝牙设备。选择设备会同时切换蓝牙预设，不会自动连接或更改车辆绑定或授权。")
+        let message = photoModelDisplayTitle(model) + "\n" + CWL("该机型已关联已保存的蓝牙设备。选择设备会同时切换蓝牙预设，不会自动连接或更改车辆绑定或授权。")
         let picker = UIAlertController(title: CWL("选择关联蓝牙设备"), message: message, preferredStyle: .alert)
         for preset in presets {
             let title = preset.name + " · …" + String(preset.digest.suffix(6))
@@ -13320,6 +13329,8 @@ extension ReceiverViewController {
             switch model {
             case .wind: icon = "niu_nx_wind"
             case .fxWind: icon = "niu_fx_wind"
+            case .nxWindPlus: icon = "niu_nx_wind_plus"
+            case .fxWindPlus: icon = "niu_fx_wind_plus"
             case .play: icon = "niu_nxt_play"
             case .mtSport2026: icon = "niu_mt_sport"
             case .nltCiti2025: icon = "niu_nlt_citi"
@@ -13348,7 +13359,8 @@ extension ReceiverViewController {
                     CWL("关联设备：{1}", [associated.map(\.name).joined(separator: ", ")])
                 return protocolLabel + " · " + CWL("外部 Wi-Fi") +
                     " · JPEG \(width)×\(height) · \(interval) ms" +
-                    (model.showsVerificationBadge ? CWL(" · 待验证") : "") + linkedText
+                    (model.isExplicitlyUnverified ? CWL(" · 未验证") :
+                        (model.showsVerificationBadge ? CWL(" · 待验证") : "")) + linkedText
             }
             row.checked = { [weak self] in
                 self?.outputMode == .niuBLE && NiuPhotoModel.current == model
@@ -16227,13 +16239,16 @@ extension ReceiverViewController {
             case .fxtSport: modelNote = ""
             case .nxtSport: modelNote = CWL("参数待实车验证。")
             case .play: modelNote = CWL("BLE 2.0 兼容模式。")
+            case .nxWindPlus, .fxWindPlus:
+                modelNote = CWL("未验证。参考 NXT Play 2024 BLE 2.0 兼容参数。")
             case .nxt2Citi2026, .nxt2Sport2026: modelNote = CWL("参数待实车验证。")
             }
             return [
                 SettingsSection(outputMode.title, headerImage: "niu_nxt_hyper",
                     footer: modelNote + CWL("连接并授权仪表后可测试单张图片，无需启动 CarPlay。仅限停车测试。") + CWL("CarPlay 按实际视频比例自动校正，保留四角并模糊填边。微调 100% 表示保持自动校正结果。关闭补偿后可选择拉伸铺满。"), [
                     .action(CWL("车型预设"), icon: ("scooter", .systemBlue), detail: {
-                        model.title + " · " + NiuBLEPresetMetadata.modelProtocolLabel(
+                        model.title + (model.isExplicitlyUnverified ? CWL(" · 未验证") : "") +
+                            " · " + NiuBLEPresetMetadata.modelProtocolLabel(
                             forModelRawValue: model.rawValue, selectedDigest: NiuBLEPreset.selected?.digest)
                     }) { [weak self] in
                         self?.choosePhotoModel()

@@ -112,6 +112,7 @@ internal class NiuBleController(
     private var txWriteInFlight = false
     private var txWriteMode = NiuBleWriteMode.ACKNOWLEDGED
     private var txWriteSession: NiuBleAuthorizedNavigationSession? = null
+    private var exitTimeoutSession: NiuBleMixedWriteSession? = null
     private val captureStatusSourceId = System.identityHashCode(this)
     private var captureBusToken = -1L
     private var captureBusLoaded = false
@@ -719,6 +720,19 @@ internal class NiuBleController(
         diagnostics.writeFailed("导航写入超时")
         setStatus("授权导航写入超时，已停止发送")
     }
+    private val exitTimeout = Runnable {
+        val session = exitTimeoutSession
+        exitTimeoutSession = null
+        runCatching { session?.expireNavigationExitIfNeeded() }
+    }
+
+    private fun armNavigationExitTimeout(session: NiuBleAuthorizedNavigationSession?) {
+        val mixed = session as? NiuBleMixedWriteSession ?: return
+        val delay = mixed.navigationExitReplyDelayMillis() ?: return
+        exitTimeoutSession = mixed
+        main.removeCallbacks(exitTimeout)
+        main.postDelayed(exitTimeout, delay.coerceAtLeast(1L))
+    }
 
     fun startScan(preferred: String? = null) = main.post { startScanOnMain(preferred) }
 
@@ -1040,7 +1054,8 @@ internal class NiuBleController(
             } catch (_: RuntimeException) {
                 false
             }
-            if (!ready) return@post
+            val exitWrite = (session as? NiuBleMixedWriteSession)?.hasQueuedNavigationExit() == true
+            if (!ready && !exitWrite) return@post
             val write = try {
                 session.nextWrite()
             } catch (_: RuntimeException) {
@@ -1063,6 +1078,12 @@ internal class NiuBleController(
                     supportsNoResponse = roles.txWriteNoResponse,
                     frame = write.frame,
                 )
+            }
+            if (write.mode == NiuBleWriteMode.NO_RESPONSE &&
+                mode == NiuBleWriteMode.ACKNOWLEDGED &&
+                roles.protocolVersion == 21
+            ) {
+                diagnostics.record("协议 21 · 分片回退 · TX 特征不支持无响应写入，组内普通片改用有响应")
             }
             val noResponse = mode == NiuBleWriteMode.NO_RESPONSE
             if (txGate.tryBegin(connectionToken, true, write.frame.size) != NiuBleTxDecision.ALLOWED) {
@@ -1570,6 +1591,7 @@ internal class NiuBleController(
                     } else {
                         if (mode == NiuBleWriteMode.ACKNOWLEDGED) diagnostics.record("TX 导航 · 系统写入完成")
                         runCatching { session?.onWriteCompleted(mode, true) }
+                        armNavigationExitTimeout(session)
                         session?.let(::scheduleNextAuthorizedNavigationWrite)
                     }
                 }
@@ -1895,6 +1917,8 @@ internal class NiuBleController(
 
     private fun invalidateTxOnMain() {
         main.removeCallbacks(txTimeout)
+        main.removeCallbacks(exitTimeout)
+        exitTimeoutSession = null
         val active = txWriteInFlight
         val mode = txWriteMode
         val session = txWriteSession
@@ -2266,6 +2290,8 @@ internal class NiuBleController(
         main.removeCallbacks(notifyTimeout)
         main.removeCallbacks(mtuTimeout)
         main.removeCallbacks(txTimeout)
+        main.removeCallbacks(exitTimeout)
+        exitTimeoutSession = null
         notifyTracker.reset()
         observedMtu = null
         txGate.unbind()

@@ -40,6 +40,8 @@ internal data class NiuBleSettings(
     val ackGroupSize: Int = NiuBleImageFrame.MAX_CHUNKS_PER_GROUP,
     val imageProfile: NiuBleImageProfile = NiuBleImageProfile.LEGACY,
     val photoOptions: NiuPhotoOptions? = null,
+    /** Resolved per-device/model/live-protocol policy; null keeps legacy defaults. */
+    val transferPolicy: NiuBleTransferConfig? = null,
 ) {
     fun validationMessage(): String? =
         NiuBleField.entries.firstNotNullOfOrNull { field ->

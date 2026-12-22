@@ -645,7 +645,7 @@ internal class NiuLiveAuthorizationHost(
     ): Boolean {
         if (!runCatching { image.isReady() }.getOrDefault(false)) return false
         val fileSession = runCatching { image.session() }.getOrNull() ?: return false
-        return fileSession.ready &&
+        return (fileSession.ready || fileSession.isExitingNavigation) &&
             fileSession.connectionId == bound.generation &&
             fileSession.protocolVersion == bound.protocolVersion
     }
@@ -659,7 +659,7 @@ internal class NiuLiveAuthorizationHost(
         val availability = NiuAuthorizedIntegration.imageAvailability()
         val availableSession = availability.session ?: return false
         return availability.available &&
-            availableSession.ready &&
+            (availableSession.ready || availableSession.isExitingNavigation) &&
             availableSession.connectionId == bound.generation &&
             availableSession.protocolVersion == bound.protocolVersion
     }

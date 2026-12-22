@@ -2852,6 +2852,8 @@ class MainActivity : ComponentActivity() {
                     icon = when (photo) {
                         NiuPhotoModel.WIND -> R.drawable.niu_nx_wind
                         NiuPhotoModel.FX_WIND -> R.drawable.niu_fx_wind
+                        NiuPhotoModel.NX_WIND_PLUS -> R.drawable.niu_nx_wind_plus
+                        NiuPhotoModel.FX_WIND_PLUS -> R.drawable.niu_fx_wind_plus
                         NiuPhotoModel.PLAY -> R.drawable.niu_nxt_play
                         NiuPhotoModel.MT_SPORT_2026 -> R.drawable.niu_mt_sport
                         NiuPhotoModel.NLT_CITI_2025 -> R.drawable.niu_nlt_citi
@@ -2863,12 +2865,13 @@ class MainActivity : ComponentActivity() {
                     label = photo.title,
                     subtitle = protocolLabel + " · JPEG ${options[NiuPhotoField.WIDTH]}×${options[NiuPhotoField.HEIGHT]} · " +
                         "${options[NiuPhotoField.INTERVAL]} ms" +
-                        (if (photo.showsVerificationBadge) NiuLoc.tr(" · 待验证") else "") + linkedText,
+                        (photo.listVerificationText?.let { NiuLoc.tr(" · $it") } ?: "") + linkedText,
                     rawSubtitle = true,
                     selected = state.model == InstrumentModel.NIU_BLE && selectedPhoto == photo,
                     enabled = enabled,
                     onClick = {
-                        val detail = protocolLabel + " · JPEG ${options[NiuPhotoField.WIDTH]}×${options[NiuPhotoField.HEIGHT]}"
+                        val detail = protocolLabel + " · JPEG ${options[NiuPhotoField.WIDTH]}×${options[NiuPhotoField.HEIGHT]}" +
+                            (photo.listVerificationText?.let { " · $it" } ?: "")
                         chooseBluetoothModel(photo, detail) {
                             if (state.model.usesNiu && !state.needsNiuModelSelection) saveNiuWifiModel(service, state.model)
                             selectPhotoModel(photoPrefs, photo)
@@ -3007,12 +3010,13 @@ class MainActivity : ComponentActivity() {
                         val protocolLabel = NiuBlePresets.modelProtocolLabel(blePrefs, item)
                         val associated = NiuBlePresets.associatedPresets(blePrefs, item)
                         val label = NiuLoc.tr(item.title) + " · " + protocolLabel +
-                            (if (item.showsVerificationBadge) NiuLoc.tr(" · 待验证") else "") +
+                            (item.listVerificationText?.let { NiuLoc.tr(" · $it") } ?: "") +
                             (if (associated.isEmpty()) "" else " · " +
                                 NiuLoc.template("关联设备：{1}", associated.joinToString(", ") { it.name }))
                         TextButton(onClick = {
                             modelOpen = false
-                            val detail = protocolLabel + " · JPEG ${choice[NiuPhotoField.WIDTH]}×${choice[NiuPhotoField.HEIGHT]}"
+                            val detail = protocolLabel + " · JPEG ${choice[NiuPhotoField.WIDTH]}×${choice[NiuPhotoField.HEIGHT]}" +
+                                (item.listVerificationText?.let { " · $it" } ?: "")
                             chooseBluetoothModel(item, detail) {
                                 selectPhotoModel(prefs, item)
                                 warnIfWifiOnly()
@@ -3041,6 +3045,7 @@ class MainActivity : ComponentActivity() {
             Group("蓝牙输出设置") { ModelSelector(service, state) }
             Group("小牛蓝牙投屏", headerIcon = R.drawable.niu_nx_wind_pro) {
                 val modelCapability = NiuLoc.tr(when {
+                    model.isUnverifiedNew -> "蓝牙图片导航 · 未验证"
                     model.showsVerificationBadge -> "蓝牙图片导航 · 待实车验证"
                     model.isWind -> "蓝牙图片导航 · 非 Pro 版"
                     model == NiuPhotoModel.MT_SPORT_2026 -> "蓝牙图片导航 · 已验证"

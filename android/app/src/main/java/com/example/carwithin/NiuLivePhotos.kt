@@ -58,24 +58,32 @@ internal fun NiuLivePhotos(
     var sending by remember { mutableStateOf<Job?>(null) }
     var pending by remember { mutableStateOf<NiuBleFileSession?>(null) }
     var transferringSession by remember { mutableStateOf<NiuBleFileSession?>(null) }
+    var runningSession by remember { mutableStateOf<NiuBleFileSession?>(null) }
 
     var refreshPending by remember { mutableStateOf(false) }
     var single by remember { mutableStateOf(false) }
     var stopping by remember { mutableStateOf(false) }
-    fun cancelTransferSession(reason: String) {
+    fun cancelTransferSession(reason: String, normalExit: Boolean = false) {
         val active = transferringSession
         transferringSession = null
         if (active == null) return
         // Cancel this exact transfer session only: never perform a global registry lookup then
         // stop another (possibly replacement-generation) session. Mixed sessions clear queued
         // frames, timers, in-flight callbacks and run the existing provider abort path.
-        (active as? NiuBleMixedWriteSession)?.cancel(reason)
+        val mixed = active as? NiuBleMixedWriteSession
+        if (normalExit) mixed?.cancelForNormalExit(reason) else mixed?.cancel(reason)
     }
 
-    fun stop(reason: String) {
+    fun stop(reason: String, allowNavigationExit: Boolean = false) {
         pending = null
         reconnect?.cancel(reason)
-        cancelTransferSession(reason)
+        if (transferringSession != null) {
+            cancelTransferSession(reason, normalExit = allowNavigationExit)
+        } else if (allowNavigationExit) {
+            (runningSession as? NiuBleMixedWriteSession)?.let {
+                runCatching { it.requestPhotoNavigationExit() }
+            }
+        }
         if (sending == null) return
         diagnostics.record("停止图片发送 · $reason · 已取消当前在途发送与计时器")
         capture.value?.stop(context)
@@ -92,6 +100,8 @@ internal fun NiuLivePhotos(
         }
         single = once
         stopping = false
+        runningSession = session
+        (session as? NiuBleMixedWriteSession)?.resetAutoFallbackForNewStart()
         carLifeStream?.value = !once && screen == null
         refreshPending = false
         capture.value = screen
@@ -101,11 +111,15 @@ internal fun NiuLivePhotos(
                 settings.subsequentQuality.coerceIn(1, 100),
                 upperBytes = settings.photoMaxBytes,
             )
+            val keepAlivePolicy = settings.transferPolicy
+            val keepAliveEnabled = keepAlivePolicy?.staticKeepAlive == true
             if (!once) NiuBleTransferStatsStore.reset()
             var previous: ByteArray? = null
             var count = 0
             var serial: Long? = null
             var missingSince = SystemClock.elapsedRealtime()
+            val keepAliveTracker = NiuBleKeepAliveTracker { SystemClock.elapsedRealtime() }
+            keepAliveTracker.reset()
             var activeSession = session
             var reconnectAttempted = false
             NiuBleFileTransfer.resetNxt2PhotoStream(activeSession)
@@ -162,11 +176,14 @@ internal fun NiuLivePhotos(
                                 return false
                             }
                             activeSession = readySession
+                            runningSession = readySession
+                            (readySession as? NiuBleMixedWriteSession)?.resetAutoFallbackForNewStart()
                             NiuBleFileTransfer.resetNxt2PhotoStream(activeSession)
                             previous = null
                             count = 0
                             serial = null
                             missingSince = SystemClock.elapsedRealtime()
+                            keepAliveTracker.reset()
                             refreshPending = false
                             adaptive.reset(settings.subsequentQuality, settings.photoMaxBytes)
                             if (!once) NiuBleTransferStatsStore.reset()
@@ -226,60 +243,100 @@ internal fun NiuLivePhotos(
                     missingSince = start
                     val force = refreshPending
                     refreshPending = false
-                    if (!force && serial == frame.first) {
-                        delay(200)
-                        continue
-                    }
-                    serial = frame.first
-                    adaptive.updateUpperQuality(settings.subsequentQuality)
-                    adaptive.updateUpperBytes(settings.photoMaxBytes)
-                    val adaptiveFrame = options.adaptiveTransfer && count > 0 && !force && !once
-                    val qualityOverride = if (adaptiveFrame) {
-                        adaptive.qualityForNextFrame()
-                    } else {
-                        null
-                    }
-                    var usedAdaptiveLimit = false
-                    var prepareSettings = settings
-                    if (adaptiveFrame) {
-                        val target = adaptive.byteTargetForNextFrame()
-                        if (target < settings.photoMaxBytes) {
-                            prepareSettings = settings.withPhotoLimit(target)
-                            usedAdaptiveLimit = true
+                    val sessionPolicy = settings.transferPolicy
+                    val sessionDecision = niuBleResolveTransferStrategy(
+                        sessionPolicy ?: niuBleDefaultTransferConfig(options.model, activeSession.protocolVersion),
+                        options.model,
+                        activeSession.protocolVersion,
+                        (activeSession as? NiuBleMixedWriteSession)?.autoFallbackActive() == true,
+                    )
+                    val compatLimit = niuBleTransferCompatibleLimit(settings, sessionPolicy)
+                    val useCompatLimit = sessionDecision.strategy == NiuBleTransferStrategy.COMPATIBLE
+                    val activeSettings = if (useCompatLimit) {
+                        settings.withPhotoLimit(compatLimit)
+                    } else settings
+                    val sameSerial = !force && serial == frame.first
+                    var keepAliveSend = false
+                    if (sameSerial) {
+                        if (!once && keepAliveTracker.shouldRepeat(
+                                keepAliveEnabled,
+                                previous != null,
+                                frame != null,
+                                keepAlivePolicy?.staticKeepAliveIntervalMs ?: 2_000,
+                            )
+                        ) {
+                            keepAliveSend = true
+                        } else {
+                            delay(200)
+                            continue
                         }
                     }
-                    var prepared = withContext(Dispatchers.Default) {
-                        niuBlePrepareNavigationImage(
-                            frame.second,
-                            prepareSettings,
-                            subsequent = count > 0,
-                            qualityOverride = qualityOverride,
-                            fitEntireFrame = screen == null && !independentMap,
-                        )
-                    }
-                    if (prepared !is NiuBleImagePreparation.Ready && usedAdaptiveLimit) {
-                        adaptive.fallbackToUpperBytes()
-                        onLog("自适应单图目标过低，已回退用户上限 ${settings.photoMaxBytes} 字节")
-                        prepared = withContext(Dispatchers.Default) {
+                    var jpeg: ByteArray
+                    if (keepAliveSend) {
+                        jpeg = previous!!
+                    } else {
+                        serial = frame.first
+                        adaptive.updateUpperQuality(activeSettings.subsequentQuality)
+                        adaptive.updateUpperBytes(activeSettings.photoMaxBytes)
+                        val adaptiveFrame = options.adaptiveTransfer && count > 0 && !force && !once
+                        val qualityOverride = if (adaptiveFrame) {
+                            adaptive.qualityForNextFrame()
+                        } else {
+                            null
+                        }
+                        var usedAdaptiveLimit = false
+                        var prepareSettings = activeSettings
+                        if (adaptiveFrame) {
+                            val target = adaptive.byteTargetForNextFrame()
+                            if (target < activeSettings.photoMaxBytes) {
+                                prepareSettings = activeSettings.withPhotoLimit(target)
+                                usedAdaptiveLimit = true
+                            }
+                        }
+                        var prepared = withContext(Dispatchers.Default) {
                             niuBlePrepareNavigationImage(
                                 frame.second,
-                                settings,
+                                prepareSettings,
                                 subsequent = count > 0,
                                 qualityOverride = qualityOverride,
                                 fitEntireFrame = screen == null && !independentMap,
                             )
                         }
-                    }
-                    val image = prepared as? NiuBleImagePreparation.Ready
-                    if (image == null) {
-                        val reason = (prepared as? NiuBleImagePreparation.Failed)?.reason
-                        status = NiuLoc.tr("图片准备失败") + (reason?.let { "：$it" } ?: "") + NiuLoc.tr("，已停止")
-                        break
-                    }
-                    val jpeg = image.image.jpeg
-                    if (!force && options.skipSame && jpeg.contentEquals(previous)) {
-                        delay(250)
-                        continue
+                        if (prepared !is NiuBleImagePreparation.Ready && usedAdaptiveLimit) {
+                            adaptive.fallbackToUpperBytes()
+                            onLog("自适应单图目标过低，已回退用户上限 ${activeSettings.photoMaxBytes} 字节")
+                            prepared = withContext(Dispatchers.Default) {
+                                niuBlePrepareNavigationImage(
+                                    frame.second,
+                                    activeSettings,
+                                    subsequent = count > 0,
+                                    qualityOverride = qualityOverride,
+                                    fitEntireFrame = screen == null && !independentMap,
+                                )
+                            }
+                        }
+                        val image = prepared as? NiuBleImagePreparation.Ready
+                        if (image == null) {
+                            val reason = (prepared as? NiuBleImagePreparation.Failed)?.reason
+                            status = NiuLoc.tr("图片准备失败") + (reason?.let { "：$it" } ?: "") + NiuLoc.tr("，已停止")
+                            break
+                        }
+                        jpeg = image.image.jpeg
+                        if (!force && options.skipSame && jpeg.contentEquals(previous)) {
+                            if (!once && keepAliveTracker.shouldRepeat(
+                                    keepAliveEnabled,
+                                    previous != null,
+                                    frame != null,
+                                    keepAlivePolicy?.staticKeepAliveIntervalMs ?: 2_000,
+                                )
+                            ) {
+                                keepAliveSend = true
+                                jpeg = previous!!
+                            } else {
+                                delay(250)
+                                continue
+                            }
+                        }
                     }
                     if (screen?.active == false) {
                         status = "屏幕共享已结束"
@@ -296,9 +353,18 @@ internal fun NiuLivePhotos(
                     val result = try {
                         withContext(Dispatchers.IO) {
                             val transfer = coroutineContext.job
-                            NiuBleFileTransfer.transfer(jpeg, settings, activeSession, diagnostics = diagnostics,
+                            NiuBleFileTransfer.transfer(jpeg, activeSettings, activeSession, diagnostics = diagnostics,
                                 isCancelled = { !transfer.isActive || screen?.active == false },
-                                persistentCompatibilitySession = !once)
+                                persistentCompatibilitySession = !once,
+                                reencodeForCompat = { limit ->
+                                    val prepared = niuBlePrepareNavigationImage(
+                                        frame.second,
+                                        activeSettings.withPhotoLimit(limit),
+                                        subsequent = count > 0,
+                                        fitEntireFrame = screen == null && !independentMap,
+                                    )
+                                    (prepared as? NiuBleImagePreparation.Ready)?.image?.jpeg
+                                })
                         }
                     } finally {
                         if (transferringSession === activeSession) transferringSession = null
@@ -341,11 +407,15 @@ internal fun NiuLivePhotos(
                         } else {
                             "第 ${count + 1} 张未获完整确认，已停止 · ${result.reason ?: "未确认"}"
                         }
+                        result.autoSwitchSkipReason?.let {
+                            status += "\n未自动切换：$it"
+                        }
                         break
                     }
                     if (!result.compatibility || result.businessConfirmed) onConfirmed(jpeg)
                     previous = jpeg
                     count++
+                    keepAliveTracker.recordSent()
                     val elapsed = SystemClock.elapsedRealtime() - start
                     val confirmDuration = result.durationMillis.takeIf { it > 0L } ?: elapsed
                     if ((!result.compatibility || result.businessConfirmed) && options.adaptiveTransfer && !once) {
@@ -355,7 +425,7 @@ internal fun NiuLivePhotos(
                         val nextTarget = if (options.adaptiveTransfer) {
                             adaptive.byteTargetForNextFrame()
                         } else {
-                            settings.photoMaxBytes
+                            activeSettings.photoMaxBytes
                         }
                         NiuBleTransferStatsStore.record(
                             nowMs = SystemClock.elapsedRealtime(),
@@ -376,8 +446,15 @@ internal fun NiuLivePhotos(
                     } else {
                         formatNiuBlePhotoReceipt(count, jpeg.size, elapsed, result.chunks, result.retransmits)
                     }
+                    if (result.autoSwitched) {
+                        status += "\n已自动切换兼容 · ${result.autoSwitchReason ?: "业务回执超时"}"
+                    }
+                    if (keepAliveSend) {
+                        status = "静止画面保活 · $status"
+                    }
                     if (v21Photo && count == 1) {
-                        status += "\n首图回执完整，若未出图请检查仪表图片导航模式"
+                        val entryHint = (activeSession as? NiuBleMixedWriteSession)?.navigationEntryHint
+                        status += "\n" + (entryHint ?: "首图回执完整，若未出图请检查仪表图片导航模式")
                     }
                     val baseInterval = options.intervalMs(result.chunks)
                     val effectiveInterval = if (options.adaptiveTransfer) {
@@ -422,6 +499,7 @@ internal fun NiuLivePhotos(
                 screen?.stop(context)
                 capture.value = null
                 sending = null
+                runningSession = null
                 carLifeStream?.value = false
                 if (!once) mapStreamEnded?.invoke()
                 stopping = false
@@ -501,7 +579,9 @@ internal fun NiuLivePhotos(
         overflow = TextOverflow.Ellipsis,
     )
     if (sending != null) {
-        OutlinedButton(enabled = !stopping, onClick = { stop("用户停止") },
+        OutlinedButton(enabled = !stopping, onClick = {
+            stop("用户停止", allowNavigationExit = true)
+        },
             modifier = Modifier.fillMaxWidth()) { Text(if (single) "停止发送" else "停止连续发送") }
     } else {
         OutlinedButton(enabled = ready && pending == null && currentFrame != null && (preview == null || pictureReady),
