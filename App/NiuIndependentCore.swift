@@ -2444,7 +2444,7 @@ private enum NiuMVTRenderer {
             if occupied.contains(where: { $0.intersects(rect) }) { continue }
             occupied.append(rect)
             context.saveGState()
-            context.setTextMatrix(.identity)
+            context.textMatrix = .identity
             context.textPosition = baseline
             context.setShadow(offset: CGSize(width: 0, height: 0), blur: 1.6,
                               color: color(0xFFFFFF, alpha: 0.95))
