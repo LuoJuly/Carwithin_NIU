@@ -7,7 +7,7 @@ internal object NiuLocTable044 {
         "该连接方式不需要从车辆读取 IPv4。" to "This connection mode does not need to read IPv4 from the vehicle.",
         "语音助手" to "Voice assistant",
         "语音播报" to "Voice guidance",
-        "说明：仅记录真实蓝牙通知；本机测试按钮不计入。导出不含原始载荷、凭据或设备标识。" to "Note: records real Bluetooth notifications only; local test button is excluded. Export excludes raw payloads, credentials, or device identifiers.",
+        "说明：仅记录真实蓝牙通知，本机测试按钮不计入。导出包含本次手动抓取的全部通知及完整原始字节（HEX），可能含敏感信息，请仅在私密环境查看和分享。" to "Note: records real Bluetooth notifications only. The local test button is excluded. Export includes every notification in this manual capture and its complete raw bytes (HEX), which may include sensitive information. View and share only in private.",
         "说明：连接部分包含当前页面最近显示的日志，已遮蔽常见网络标识与凭据。分享前请自行检查。" to "Note: connection section contains logs recently shown on current page, with common network identifiers and credentials redacted. Review before sharing.",
         "请与原厂应用核对电量、电压和电流。确认前不会覆盖已保存的设备。" to "Verify battery level, voltage, and current with the official app. Saved devices are not overwritten before confirmation.",
         "请从系统设置手动打开 Wi-Fi" to "Turn on Wi-Fi manually in system settings",

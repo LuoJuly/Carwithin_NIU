@@ -631,7 +631,8 @@ final class NiuOutput: @unchecked Sendable {
                 ? DisplayViewArea.loadNIU(model: settings.model, resolution: settings.resolution)
                 : .full
             self.geometry = NiuAspectGeometry(resolution: adaptedSettings.resolution,
-                                              compensation: adaptedSettings.aspectCompensation)
+                                              compensation: adaptedSettings.aspectCompensation,
+                                              sourceCanvasScale: independent ? .automatic : adaptedSettings.sourceCanvasScale)
             self.onState = onState
             self.onLog = onLog
             self.onStatus = onStatus
@@ -3047,6 +3048,9 @@ struct NiuVideoSettings: Equatable {
     var checksum: NiuFragmentChecksum = .crc16
     /// 画面比例补偿按车型独立保存；全新安装默认对齐 NXT Hyper 800×260。
     var aspectCompensation = NiuAspectCompensation.nxtHyperDefault
+    /// CarPlay 源画布手动倍率：按车型（缺失身份时按预设）和发送分辨率独立保存，默认自动。
+    /// 仅用于小牛 Wi-Fi 的 CarPlay 源画布，不改变发送尺寸，也不进入自定义配置结构。
+    var sourceCanvasScale = NiuSourceCanvasScale.automatic
     /// 仪表互通开关统一存档；默认严格/心跳/超时/回包日志全部关闭，心跳间隔保存 3 秒。
     var transport = NiuTransportSettings()
     // A local route preference. Do not rewrite the shared NX/FX preset or imported profiles.
@@ -3124,7 +3128,8 @@ struct NiuVideoSettings: Equatable {
     }
 
     /// 应用本机自定义配置：保留本机私有权限/绑定选项（背景定位保活、按车自动 Wi-Fi 等）。
-    mutating func applyCustomPreset(_ record: NiuCustomPresetRecord) {
+    mutating func applyCustomPreset(_ record: NiuCustomPresetRecord,
+                                    defaults: UserDefaults = .standard) {
         let payload = record.payload
         guard NiuCustomPresetFileCodec.isValid(payload) else { return }
         advanced.frames = record.frameOptions?.bounded ?? NiuFrameOptions()
@@ -3170,6 +3175,9 @@ struct NiuVideoSettings: Equatable {
             isEnabled: record.aspectEnabled,
             horizontalPercent: record.aspectHorizontalPercent,
             verticalPercent: record.aspectVerticalPercent)
+        // 源画布倍率不进入自定义配置结构，按应用后的最终车型/预设与分辨率读取本机偏好。
+        sourceCanvasScale = NiuSourceCanvasScaleStore.load(
+            preset: preset, model: model, resolution: resolution, defaults: defaults)
     }
 
     mutating func updateInterop(for mode: NiuWifiLinkMode, _ change: (inout NiuVideoSettings) -> Void) {
@@ -3266,7 +3274,7 @@ struct NiuVideoSettings: Equatable {
     static func load(defaults: UserDefaults = .standard) -> NiuVideoSettings {
         var settings = loadBase(defaults: defaults)
         if let record = NiuCustomPresetStore.activeRecord(defaults: defaults) {
-            settings.applyCustomPreset(record)
+            settings.applyCustomPreset(record, defaults: defaults)
         }
         settings.fxDashboardStrict = defaults.bool(forKey: fxDashboardStrictKey)
         return settings
@@ -3308,6 +3316,9 @@ struct NiuVideoSettings: Equatable {
             model: settings.model, defaults: defaults)
         settings.phoneHotspotLowBitrateAdaptive = defaults.bool(forKey: Self.phoneLowBitrateKey)
         settings.aspectCompensation = NiuAspectCompensationStore.load(
+            preset: settings.preset, model: settings.model,
+            resolution: settings.resolution, defaults: defaults)
+        settings.sourceCanvasScale = NiuSourceCanvasScaleStore.load(
             preset: settings.preset, model: settings.model,
             resolution: settings.resolution, defaults: defaults)
         settings.p2pCompatibility = NiuP2PCompatibilityStore.load(
@@ -3551,7 +3562,8 @@ struct NiuVideoSettings: Equatable {
 
     /// 供 planDisplay、摘要、日志与 fittedImage 共用的源布局/缩放协议。
     var aspectGeometry: NiuAspectGeometry {
-        NiuAspectGeometry(resolution: resolution, compensation: aspectCompensation)
+        NiuAspectGeometry(resolution: resolution, compensation: aspectCompensation,
+                          sourceCanvasScale: sourceCanvasScale)
     }
 
     var bitrate: Int {

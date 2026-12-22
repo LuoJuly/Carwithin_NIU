@@ -1806,7 +1806,7 @@ internal class NiuBleController(
             val wheelOwner = liveConnectionContext()
             val wheelProtocol = wheelOwner?.protocolVersion
                 ?: mutableState.value.detectedProtocolVersion?.takeIf { it in setOf(10, 20, 21) }
-            // Capture before any authorization/business gate; unknown packets keep only length/type/time.
+            // Capture before any authorization/business gate; explicit export retains the full manual session.
             if (NiuWheelCapture.isCapturing) {
                 NiuWheelCapture.record(
                     value = value,

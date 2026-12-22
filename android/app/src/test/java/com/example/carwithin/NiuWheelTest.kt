@@ -7,6 +7,16 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NiuWheelTest {
+    private val originalLocale = java.util.Locale.getDefault()
+
+    @org.junit.After fun restoreWheelTestState() {
+        java.util.Locale.setDefault(originalLocale)
+        NiuWheelCapture.resetForTest()
+    }
+
+    private fun hexText(value: ByteArray): String =
+        value.joinToString(" ") { String.format(java.util.Locale.ROOT, "%02X", it.toInt() and 0xFF) }
+
     @Test fun classicAndLegacyCustomMappingsStaySeparate() {
         assertEquals(BarMapping.CLASSIC, BarMapping.resolve(null, false))
         assertEquals(BarMapping.CUSTOM, BarMapping.resolve(null, true))
@@ -33,10 +43,13 @@ class NiuWheelTest {
         val defaults = NiuBleWheelSettings()
         assertTrue(defaults.wheelZoomEnabled)
         assertFalse(defaults.wheelInvert)
-        assertEquals(HandlebarAction.NONE, defaults.wheelDoubleAction)
+        assertEquals(HandlebarAction.OK, defaults.wheelDoubleAction)
         assertEquals(NiuWheelMediaKey.NEXT, defaults.wheelDoubleKey)
 
         val prefs = MemoryPrefs()
+        val empty = NiuBleWheelSettingsStore.load(prefs)
+        assertEquals(HandlebarAction.OK, empty.wheelDoubleAction)
+        assertEquals(NiuWheelMediaKey.NEXT, empty.wheelDoubleKey)
         val saved = NiuBleWheelSettings(
             wheelZoomEnabled = true,
             wheelInvert = true,
@@ -45,6 +58,10 @@ class NiuWheelTest {
         )
         NiuBleWheelSettingsStore.save(prefs, saved)
         assertEquals(saved, NiuBleWheelSettingsStore.load(prefs))
+        NiuBleWheelSettingsStore.save(prefs, saved.copy(wheelDoubleAction = HandlebarAction.NONE))
+        val unmapped = NiuBleWheelSettingsStore.load(prefs)
+        assertEquals(HandlebarAction.NONE, unmapped.wheelDoubleAction)
+        assertEquals(NiuWheelMediaKey.PREVIOUS, unmapped.wheelDoubleKey)
         prefs.edit().putString("wheelDoubleAction", "UNKNOWN")
             .putString("wheelDoubleKey", "UNKNOWN").apply()
         val safe = NiuBleWheelSettingsStore.load(prefs)
@@ -179,13 +196,23 @@ class NiuWheelTest {
         assertNull(niuWheelFrame(mismatched))
     }
 
-    @Test fun captureCountsRealFramesAndRedactsUnknownPackets() {
+    @Test fun captureCountsRealFramesAndExportsFullHexWhileUiStaysRedacted() {
+        java.util.Locale.setDefault(java.util.Locale.SIMPLIFIED_CHINESE)
         NiuWheelCapture.resetForTest()
         val ordinaryIn = byteArrayOf(90, -91, 0, 8, 2, 67, 51, -78, 51, 53, -103, -106)
         val canOut = byteArrayOf(90, -91, 0, 8, 2, 56, 51, 107, 51, 52, 70, -106)
         val secret = "SECRET-TOKEN-123".toByteArray()
+        val candidate47 = byteArrayOf(0x5A, 0xA5.toByte(), 0, 8, 2) + ByteArray(40) + byteArrayOf(0x80.toByte(), 0xFF.toByte())
+        val unknown50 = byteArrayOf(0x00, 0x80.toByte(), 0xFF.toByte()) + ByteArray(46) { 0xAA.toByte() } + byteArrayOf(0)
+        assertEquals(47, candidate47.size)
+        assertEquals(50, unknown50.size)
+        val ordinaryHex = hexText(ordinaryIn)
+        val canOutHex = hexText(canOut)
+        val secretHex = hexText(secret)
         NiuWheelCapture.record(ordinaryIn, 20, false, "LISTENING", at = 1000L)
         assertEquals(0, NiuWheelCapture.snapshot().zoomIn)
+        assertEquals(0, NiuWheelCapture.snapshot().entries.size)
+        assertFalse(NiuWheelCapture.exportText().contains(" · HEX:"))
         NiuWheelCapture.updateStatus(false, "未连接", null, null)
         assertTrue(NiuWheelCapture.liveStatusText().contains("未连接"))
         NiuWheelCapture.start()
@@ -194,6 +221,8 @@ class NiuWheelTest {
         NiuWheelCapture.record(ordinaryIn, 20, false, "LISTENING", at = 1000L)
         NiuWheelCapture.record(canOut, 21, true, "LISTENING", at = 1100L)
         NiuWheelCapture.record(secret, 20, null, "LISTENING", at = 1200L)
+        NiuWheelCapture.record(candidate47, 20, false, "LISTENING", at = 1300L)
+        NiuWheelCapture.record(unknown50, 21, true, "LISTENING", at = 1400L)
         NiuWheelCapture.updateStatus(true, "监听中", 21, true, sourceId = 1)
         NiuWheelCapture.updateStatus(false, "未连接", null, null, sourceId = 2)
         assertTrue(NiuWheelCapture.liveStatusText().contains("已连接"))
@@ -202,32 +231,110 @@ class NiuWheelTest {
         assertTrue(snap.capturing)
         assertEquals(1, snap.zoomIn)
         assertEquals(1, snap.zoomOut)
-        assertEquals(1, snap.unknown)
+        assertEquals(3, snap.unknown)
         assertTrue(snap.entries.any { it.contains("开始抓取") })
         assertTrue(snap.entries.any { it.contains("普通 U16 10 00 7F") && it.contains("值 2") })
         assertTrue(snap.entries.any { it.contains("CAN U16 05 00 38") && it.contains("值 1") })
         assertTrue(snap.entries.any { it.contains("未知通知") })
         assertTrue(snap.entries.any { it.contains("监听中") && it.contains("v21") && it.contains("CAN") })
-        assertFalse(snap.entries.any { it.contains("SECRET-TOKEN-123") })
+        assertFalse(snap.entries.any {
+            it.contains("SECRET-TOKEN-123") || it.contains("HEX") || it.contains(secretHex) ||
+                it.contains(ordinaryHex) || it.contains(canOutHex)
+        })
+        val ordinaryEntry = snap.entries.first { it.contains("普通 U16 10 00 7F") }
         NiuWheelCapture.updateStatus(false, "未连接", null, null, sourceId = 1)
         NiuWheelCapture.stop()
-        NiuWheelCapture.record(ordinaryIn, 20, false, "LISTENING", at = 1300L)
+        val stoppedCount = NiuWheelCapture.snapshot().entries.size
+        NiuWheelCapture.record(ordinaryIn, 20, false, "LISTENING", at = 1500L)
         assertFalse(NiuWheelCapture.snapshot().capturing)
+        assertEquals(stoppedCount, NiuWheelCapture.snapshot().entries.size)
         val exported = NiuWheelCapture.exportText()
-        assertTrue(exported.contains("本机测试按钮不计入"))
+        assertTrue(exported.contains("导出包含本次手动抓取的全部通知及完整原始字节（HEX）"))
         assertTrue(exported.contains("开始抓取"))
         assertTrue(exported.contains("停止抓取"))
         assertTrue(exported.contains("连接状态：未连接"))
         assertTrue(exported.contains("放大 1"))
         assertTrue(exported.contains("缩小 1"))
-        assertTrue(exported.contains("未知通知 1"))
+        assertTrue(exported.contains("未知通知 3"))
         assertFalse(exported.contains("SECRET-TOKEN-123"))
+        val lines = exported.lines()
+        assertTrue(lines.any { it == "$ordinaryEntry · HEX: $ordinaryHex" })
+        assertTrue(lines.any { it.endsWith(" · HEX: $ordinaryHex") })
+        assertTrue(lines.any { it.endsWith(" · HEX: $canOutHex") })
+        assertTrue(lines.any { it.endsWith(" · HEX: $secretHex") })
+        assertTrue(lines.any { it.contains("长度 47 字节") && it.endsWith(" · HEX: ${hexText(candidate47)}") })
+        assertTrue(lines.any { it.contains("长度 50 字节") && it.endsWith(" · HEX: ${hexText(unknown50)}") })
+        assertTrue(exported.contains("00 80 FF") && exported.contains("AA AA"))
+        val expectedBytes = ordinaryIn.size + canOut.size + secret.size + candidate47.size + unknown50.size
+        assertEquals("EOF · 通知 5 条 · 原始字节 $expectedBytes 字节", lines.last())
+        assertTrue(exported.contains("条目（完整会话导出）："))
+        assertFalse(exported.contains("条目（最多"))
         NiuWheelCapture.resetForTest()
+        val empty = NiuWheelCapture.exportText()
+        assertTrue(empty.contains("已停止"))
+        assertEquals("EOF · 通知 0 条 · 原始字节 0 字节", empty.lines().last())
+        assertFalse(empty.contains(" · HEX:"))
         NiuWheelCapture.start()
         NiuWheelCapture.stop()
         val zero = NiuWheelCapture.exportText()
         assertTrue(zero.contains("放大 0") && zero.contains("缩小 0") && zero.contains("未知通知 0"))
+        assertFalse(zero.contains(" · HEX:"))
+        assertEquals("EOF · 通知 0 条 · 原始字节 0 字节", zero.lines().last())
         NiuWheelCapture.resetForTest()
+        NiuWheelCapture.start()
+        val mutable = byteArrayOf(0x11, 0x22)
+        NiuWheelCapture.record(mutable, 20, false, "LISTENING", at = 1600L)
+        mutable[0] = 0xFF.toByte()
+        NiuWheelCapture.record(byteArrayOf(0x33, 0x44), 20, false, "LISTENING", at = 1700L)
+        val live = NiuWheelCapture.exportText()
+        assertTrue(live.contains("抓取中（截至点击导出的快照）"))
+        assertTrue(live.contains(" · HEX: 11 22"))
+        assertFalse(live.contains("FF 22"))
+        assertEquals("EOF · 通知 2 条 · 原始字节 4 字节", live.lines().last())
+        NiuWheelCapture.record(byteArrayOf(0x55, 0x66), 20, false, "LISTENING", at = 1800L)
+        assertFalse(live.contains("55 66"))
+        assertEquals("EOF · 通知 2 条 · 原始字节 4 字节", live.lines().last())
+        NiuWheelCapture.stop()
+        val stopped = NiuWheelCapture.exportText()
+        assertTrue(stopped.contains("已停止"))
+        assertTrue(stopped.contains(" · HEX: 55 66"))
+        assertEquals("EOF · 通知 3 条 · 原始字节 6 字节", stopped.lines().last())
+        NiuWheelCapture.resetForTest()
+        NiuWheelCapture.start()
+        for (index in 0 until 205) {
+            NiuWheelCapture.record(byteArrayOf(index.toByte(), 0xA5.toByte()), 20, false, "LISTENING", at = 2000L + index)
+        }
+        NiuWheelCapture.stop()
+        val bounded = NiuWheelCapture.snapshot()
+        assertEquals(200, bounded.entries.size)
+        assertEquals(205, bounded.unknown)
+        assertEquals(0, bounded.zoomIn)
+        assertEquals(0, bounded.zoomOut)
+        assertFalse(bounded.entries.any { it.contains("HEX") })
+        val boundedExport = NiuWheelCapture.exportText()
+        val boundedLines = boundedExport.lines()
+        val hexLines = boundedLines.filter { it.contains(" · HEX: ") }
+        assertEquals(205, hexLines.size)
+        assertTrue(hexLines.first().endsWith(" · HEX: 00 A5"))
+        assertTrue(hexLines[102].endsWith(" · HEX: 66 A5"))
+        assertTrue(hexLines.last().endsWith(" · HEX: CC A5"))
+        for (index in 0 until 205) {
+            assertTrue(hexLines[index].endsWith(" · HEX: " + hexText(byteArrayOf(index.toByte(), 0xA5.toByte()))))
+        }
+        assertEquals("EOF · 通知 205 条 · 原始字节 410 字节", boundedLines.last())
+        assertTrue(boundedExport.contains("条目（完整会话导出）："))
+        assertFalse(boundedExport.contains("条目（最多"))
+        NiuWheelCapture.start()
+        val restarted = NiuWheelCapture.exportText()
+        assertFalse(restarted.contains("00 A5") || restarted.contains("CC A5"))
+        assertTrue(restarted.contains("放大 0"))
+        assertEquals("EOF · 通知 0 条 · 原始字节 0 字节", restarted.lines().last())
+        NiuWheelCapture.resetForTest()
+        val resetExport = NiuWheelCapture.exportText()
+        assertFalse(resetExport.contains(" · HEX:") || resetExport.contains("CC A5"))
+        assertEquals(0, NiuWheelCapture.snapshot().entries.size)
+        assertEquals(0, NiuWheelCapture.snapshot().unknown)
+        assertEquals("EOF · 通知 0 条 · 原始字节 0 字节", resetExport.lines().last())
     }
 
     @Test fun auxiliaryLinkOnlyForPlainInstrumentWifiWithoutConflict() {

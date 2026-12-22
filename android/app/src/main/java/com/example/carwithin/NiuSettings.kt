@@ -311,7 +311,7 @@ internal data class NiuSettings(
     val phoneHotspotLowBitrateAdaptive: Boolean = false,
     val wheelZoomEnabled: Boolean = true,
     val wheelInvert: Boolean = false,
-    val wheelDoubleAction: HandlebarAction = HandlebarAction.NONE,
+    val wheelDoubleAction: HandlebarAction = HandlebarAction.OK,
     val wheelDoubleKey: NiuWheelMediaKey = NiuWheelMediaKey.NEXT,
     val strictNavigation: Boolean = false,
     val fxDashboardStrict: Boolean = false,
@@ -1009,7 +1009,8 @@ internal object NiuSettingsCodec {
             phoneHotspotLowBitrateAdaptive = json.optBoolean("phoneLowBitrate", false),
             wheelZoomEnabled = json.optBoolean("wheel", fallback.wheelZoomEnabled),
             wheelInvert = json.optBoolean("wheelInvert", fallback.wheelInvert),
-            wheelDoubleAction = enumValue(json.optString("wheelDoubleAction"), HandlebarAction.NONE),
+            wheelDoubleAction = if (!json.has("wheelDoubleAction")) HandlebarAction.OK
+                else enumValue(json.optString("wheelDoubleAction"), HandlebarAction.NONE),
             wheelDoubleKey = enumValue(json.optString("wheelDoubleKey"), NiuWheelMediaKey.NEXT),
             dashboardInterop = decodeInterop(json.optJSONObject("dashboardInterop")),
             strictNavigation = json.optBoolean("strict", fallback.strictNavigation),

@@ -2980,6 +2980,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     private var selectedRouteIndex = 0
     private var routeNavigationGeometry: NiuRouteGeometry?
     private var routeGeometryRevision = 0
+    private var appleRouteUsesNormalizedEndpoint = false
     private var routeServiceProvider = NiuRouteProviderSettings.provider()
     private var authorizedMotorPlate: String?
     var hasAuthorizedMotorPlate: Bool { authorizedMotorPlate != nil }
@@ -3386,6 +3387,15 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     private var selectedRouteOption: NiuRouteOption? {
         NiuRouteOptionSelection.selected(in: routeOptions, index: selectedRouteIndex)
     }
+    /// Drawing/overview destination only; Apple routing keeps the original search MKMapItem.
+    private var displayDestinationWGS: NiuGeoPoint? {
+        if appleRouteUsesNormalizedEndpoint, let endpoint = selectedRouteOption?.geometry.points.last {
+            return endpoint
+        }
+        guard let destination else { return nil }
+        return NiuGeoPoint(latitude: destination.placemark.coordinate.latitude,
+                           longitude: destination.placemark.coordinate.longitude)
+    }
     private var offRouteDistanceLimit: Double {
         offRouteReplanThreshold.distanceMeters ?? 40.0
     }
@@ -3628,6 +3638,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         selectedRouteIndex = 0
         routeNavigationGeometry = nil
         routeGeometryRevision += 1
+        appleRouteUsesNormalizedEndpoint = false
         isNavigationFollowing = false
         lastNavigationHeadingDegrees = nil
         resetOSMViewportState(clearTileMemory: true)
@@ -4006,6 +4017,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
 
     private func recordRouteGeometry(_ geometry: NiuRouteGeometry?) {
         routeNavigationGeometry = geometry
+        if geometry == nil { appleRouteUsesNormalizedEndpoint = false }
         routeGeometryRevision += 1
         navigationEtaAnchor = nil
         cachedNavigationProgressKey = nil
@@ -4030,14 +4042,41 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             option: selectedRouteOption, geometry: geometry, now: clock())
     }
 
-    private func makeAppleRouteOptions(from routes: [MKRoute]) -> [NiuRouteOption] {
-        var options: [NiuRouteOption] = []
+    private struct AppleRouteIngestion {
+        let options: [NiuRouteOption]
+        let decision: NiuAppleRouteCoordinateDecision
+    }
+
+    private func emitAppleRouteCoordinateDiagnostic(_ evaluation: NiuAppleRouteCoordinateEvaluation) {
+        let message = evaluation.diagnosticText
+        switch streetBasemap {
+        case .amap:
+            onAmapMapDiagnostic?(message)
+        case .openFreeMap:
+            onOsmMapDiagnostic?(message)
+        }
+    }
+
+    private func makeAppleRouteOptions(from routes: [MKRoute],
+                                       requestFix: NiuAppleRouteCoordinateFix) -> AppleRouteIngestion {
+        var routePoints: [(route: MKRoute, points: [NiuGeoPoint])] = []
+        routePoints.reserveCapacity(routes.count)
         for route in routes {
             let count = route.polyline.pointCount
             guard count > 0 else { continue }
             var coords = [CLLocationCoordinate2D](repeating: kCLLocationCoordinate2DInvalid, count: count)
             route.polyline.getCoordinates(&coords, range: NSRange(location: 0, length: count))
-            let points = coords.map { NiuGeoPoint(latitude: $0.latitude, longitude: $0.longitude) }
+            routePoints.append((route: route, points: coords.map {
+                NiuGeoPoint(latitude: $0.latitude, longitude: $0.longitude)
+            }))
+        }
+        let evaluation = NiuAppleRouteCoordinatePolicy.evaluate(routes: routePoints.map { $0.points },
+                                                                 requestFix: requestFix)
+        emitAppleRouteCoordinateDiagnostic(evaluation)
+        var options: [NiuRouteOption] = []
+        for (index, entry) in routePoints.enumerated() {
+            let points = evaluation.routes.indices.contains(index) ? evaluation.routes[index] : entry.points
+            let route = entry.route
             let steps = route.steps.map {
                 NiuRouteStepInput(distanceMeters: $0.distance, instruction: $0.instructions)
             }
@@ -4052,13 +4091,15 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                                           durationSeconds: duration,
                                           notes: nil, provider: .apple))
         }
-        return NiuRouteOption.distinct(options)
+        return AppleRouteIngestion(options: NiuRouteOption.distinct(options), decision: evaluation.decision)
     }
 
-    private func applyPlannedRouteOptions(_ options: [NiuRouteOption], recordRecent: Bool) {
+    private func applyPlannedRouteOptions(_ options: [NiuRouteOption], recordRecent: Bool,
+                                          usesNormalizedAppleEndpoint: Bool = false) {
         let unique = NiuRouteOption.distinct(options)
         guard let first = unique.first else { return }
         routeOptions = unique
+        appleRouteUsesNormalizedEndpoint = usesNormalizedAppleEndpoint
         selectedRouteIndex = 0
         NiuOffRouteReplanPolicy.reset(&offRouteReplanState)
         replanStatusMessage = nil
@@ -4804,9 +4845,8 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     private func overviewWGS84Points(for location: CLLocation) -> [NiuGeoPoint] {
         var points: [NiuGeoPoint] = [NiuGeoPoint(latitude: location.coordinate.latitude,
                                                 longitude: location.coordinate.longitude)]
-        if let destination {
-            points.append(NiuGeoPoint(latitude: destination.placemark.coordinate.latitude,
-                                      longitude: destination.placemark.coordinate.longitude))
+        if let destinationPoint = displayDestinationWGS {
+            points.append(destinationPoint)
         }
         for option in routeOptions {
             points.append(contentsOf: option.geometry.points)
@@ -4991,10 +5031,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         let following = (isNavigationFollowing && hasSelectedRoute) || alignLiveLocation
         let currentWGS = NiuGeoPoint(latitude: location.coordinate.latitude,
                                      longitude: location.coordinate.longitude)
-        let destinationWGS = destination.map {
-            NiuGeoPoint(latitude: $0.placemark.coordinate.latitude,
-                        longitude: $0.placemark.coordinate.longitude)
-        }
+        let destinationWGS = displayDestinationWGS
         let routeActive = hasSelectedRoute
         let progress = following && routeActive ? currentRouteProgress(for: location) : nil
         let heading = following && routeActive ? navigationHeading(for: location, progress: progress) : 0
@@ -5636,10 +5673,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         let following = (isNavigationFollowing && routeActive) || alignLiveLocation
         let currentWGS = NiuGeoPoint(latitude: location.coordinate.latitude,
                                      longitude: location.coordinate.longitude)
-        let destinationWGS = destination.map {
-            NiuGeoPoint(latitude: $0.placemark.coordinate.latitude,
-                        longitude: $0.placemark.coordinate.longitude)
-        }
+        let destinationWGS = displayDestinationWGS
         let progress = following && routeActive ? currentRouteProgress(for: location) : nil
         let heading = following && routeActive ? navigationHeading(for: location, progress: progress) : 0
         let width = Double(max(1, targetSize.width))
@@ -7140,8 +7174,14 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         publishStatus(CWL("正在使用{1}计算路线…", [String(describing: (provider.title))]))
         switch provider {
         case .apple:
+            let appleRequestFix = NiuAppleRouteCoordinateFix(
+                latitude: location.coordinate.latitude,
+                longitude: location.coordinate.longitude,
+                fixTimestamp: location.timestamp.timeIntervalSince1970,
+                requestTimestamp: clock(),
+                horizontalAccuracy: location.horizontalAccuracy)
             let request = MKDirections.Request()
-            request.source = MKMapItem(placemark: MKPlacemark(coordinate: location.coordinate))
+            request.source = MKMapItem.forCurrentLocation()
             request.destination = destination
             // 电动两轮优先请求骑行路线；旧编译器仅在 SDK 没有 .cycling 时使用已文档化的兼容值。
             #if compiler(>=6.4)
@@ -7163,11 +7203,9 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                         self.failInitialRoutePlanning(CWL("Apple 骑行路线计算失败（可能离线、缺少骑行道路或地区不支持）：{1}。可更换终点后重试。", [String(describing: (error.localizedDescription))]))
                         return
                     }
-                    guard let routes = response?.routes, !routes.isEmpty else {
-                        self.failInitialRoutePlanning(CWL("未找到可用的 Apple 骑行路线，请更换终点后重试。"))
-                        return
-                    }
-                    let options = self.makeAppleRouteOptions(from: routes)
+                    let routes = response?.routes ?? []
+                    let ingestion = self.makeAppleRouteOptions(from: routes, requestFix: appleRequestFix)
+                    let options = ingestion.options
                     guard !options.isEmpty else {
                         self.failInitialRoutePlanning(CWL("未找到可用的 Apple 骑行路线，请更换终点后重试。"))
                         return
@@ -7175,7 +7213,8 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                     self.routeSummaryText = CWL("Apple 地图路线 · {1} 条备选", [String(describing: (options.count))])
                     self.lastRouteStatus = self.routeSummaryText
                     self.routeFailureMessage = nil
-                    self.applyPlannedRouteOptions(options, recordRecent: true)
+                    self.applyPlannedRouteOptions(options, recordRecent: true,
+                        usesNormalizedAppleEndpoint: ingestion.decision == .convertGcj02ToWgs84)
                 }
             }
         case .amap:
@@ -7247,8 +7286,14 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         publishStatus(replanStatusMessage ?? CWL("已偏离路线，正在重新规划路线…"))
         switch provider {
         case .apple:
+            let appleRequestFix = NiuAppleRouteCoordinateFix(
+                latitude: location.coordinate.latitude,
+                longitude: location.coordinate.longitude,
+                fixTimestamp: location.timestamp.timeIntervalSince1970,
+                requestTimestamp: clock(),
+                horizontalAccuracy: location.horizontalAccuracy)
             let request = MKDirections.Request()
-            request.source = MKMapItem(placemark: MKPlacemark(coordinate: location.coordinate))
+            request.source = MKMapItem.forCurrentLocation()
             request.destination = destination
             #if compiler(>=6.4)
             request.transportType = .cycling
@@ -7274,12 +7319,14 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                         return
                     }
                     let routes = response?.routes ?? []
-                    let options = self.makeAppleRouteOptions(from: routes)
+                    let ingestion = self.makeAppleRouteOptions(from: routes, requestFix: appleRequestFix)
+                    let options = ingestion.options
                     guard !options.isEmpty else {
                         self.handleRerouteFailure(CWL("未找到可用路线"))
                         return
                     }
-                    self.applyRerouteSuccess(options)
+                    self.applyRerouteSuccess(options,
+                        usesNormalizedAppleEndpoint: ingestion.decision == .convertGcj02ToWgs84)
                 }
             }
         case .amap:
@@ -7325,7 +7372,8 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         }
     }
 
-    private func applyRerouteSuccess(_ options: [NiuRouteOption]) {
+    private func applyRerouteSuccess(_ options: [NiuRouteOption],
+                                     usesNormalizedAppleEndpoint: Bool = false) {
         let unique = NiuRouteOption.distinct(options)
         guard let first = unique.first else {
             handleRerouteFailure(CWL("未找到可用路线"))
@@ -7358,6 +7406,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             return progress.fraction
         }
         routeOptions = unique
+        appleRouteUsesNormalizedEndpoint = usesNormalizedAppleEndpoint
         selectedRouteIndex = 0
         replanStatusMessage = nil
         stopVoiceGuidance(clearMarker: true)

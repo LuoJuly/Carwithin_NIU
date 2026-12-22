@@ -24,7 +24,7 @@ class NiuLocWheelStatusTest {
     }
 
     @Test
-    fun englishWheelStatusUsesStructuredFieldsAndKeepsRawExportChinese() {
+    fun englishWheelStatusLocalizesExportHeaderWhileEntryTextStaysStable() {
         Locale.setDefault(Locale.US)
         NiuWheelCapture.updateStatus(true, "监听中", 21, false, sourceId = 1)
         val snapshot = NiuWheelCapture.snapshot()
@@ -33,9 +33,22 @@ class NiuLocWheelStatusTest {
         NiuWheelCapture.start()
         NiuWheelCapture.stop()
         val exported = NiuWheelCapture.exportText()
-        assertTrue(exported.contains("连接状态：已连接 · 通知 监听中 · GATT v21 · 总线 普通"))
+        assertTrue(exported.startsWith("CarWithin Magic Wheel Capture"))
+        assertTrue(exported.contains("Note: records real Bluetooth notifications only. The local test button is excluded. Export includes every notification in this manual capture and its complete raw bytes (HEX), which may include sensitive information. View and share only in private."))
+        assertTrue(exported.contains("Status: Stopped"))
+        assertTrue(exported.contains("Connection state: 已连接 · 通知 监听中 · GATT v21 · 总线 普通"))
+        assertTrue(exported.contains("Counts: zoom in 0"))
+        assertTrue(exported.contains("Entries (complete session export):"))
+        assertFalse(exported.contains("Entries (up to"))
+        assertTrue(exported.contains("停止抓取"))
+        assertTrue(exported.lines().last() == "EOF · 0 notifications · 0 raw bytes")
+        assertFalse(exported.contains("连接状态："))
         assertFalse(exported.contains("Connected · Notification"))
         assertFalse(exported.contains("exported"))
+        NiuWheelCapture.start()
+        val liveExport = NiuWheelCapture.exportText()
+        assertTrue(liveExport.contains("Status: Capturing (snapshot at export tap)"))
+        assertTrue(liveExport.lines().last() == "EOF · 0 notifications · 0 raw bytes")
     }
 
     @Test
@@ -43,6 +56,25 @@ class NiuLocWheelStatusTest {
         Locale.setDefault(Locale.UK)
         assertEquals("Magic Wheel capture", NiuLoc.tr("魔术轮抓取"))
         assertEquals("Export Magic Wheel capture text", NiuLoc.tr("导出魔术轮抓取文本"))
+        assertEquals(
+            "Warning: the exported file contains complete raw bytes (HEX) and may include sensitive information. View and share only in private.",
+            NiuLoc.tr("注意：导出文件包含完整原始字节（HEX），可能含敏感信息，请仅在私密环境查看和分享。"),
+        )
+        assertEquals("Export failed. Check the save location and try again.", NiuLoc.tr("导出失败，请检查保存位置后重试。"))
+        assertEquals("Export cancelled.", NiuLoc.tr("已取消导出。"))
+        assertEquals("Export file saved.", NiuLoc.tr("已保存导出文件。"))
+        assertEquals("Export snapshot expired. Export again.", NiuLoc.tr("导出快照已失效，请重新导出。"))
+        assertEquals("Capturing (snapshot at export tap)", NiuLoc.tr("抓取中（截至点击导出的快照）"))
+        assertEquals("Entries (complete session export):", NiuLoc.tr("条目（完整会话导出）："))
+        assertEquals("EOF · 12 notifications · 345 raw bytes", NiuLoc.template("EOF · 通知 {1} 条 · 原始字节 {2} 字节", 12, 345))
+        assertEquals(
+            "Records real Bluetooth notifications only. Local tests are excluded. The UI previews only the latest 200 entries. Manual export includes every notification in this session up to the tap and its complete raw bytes (HEX).",
+            NiuLoc.template("仅记录真实蓝牙通知，本地测试不计入。界面仅预览最近 {1} 条，手动导出包含截至点击时本次会话的全部通知及完整原始字节（HEX）。", 200),
+        )
+        assertEquals(
+            "The UI previews only the latest 200 entries. Export includes every notification in this session up to the tap.",
+            NiuLoc.template("界面仅预览最近 {1} 条，导出包含截至点击时本次会话的全部通知。", 200),
+        )
         assertEquals(
             " · zoom in 2 · zoom out 1 · unknown notification 3",
             NiuLoc.template(" · 放大 {1} · 缩小 {2} · 未知通知 {3}", 2, 1, 3),

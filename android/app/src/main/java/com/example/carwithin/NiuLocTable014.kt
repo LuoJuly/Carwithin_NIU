@@ -94,7 +94,6 @@ internal object NiuLocTable014 {
         "参数有误" to "Invalid parameters",
         "参数校验" to "Parameter validation",
         "参数：{1}×{2} · {3} · 源 {4} FPS · {5} · {6} · GOP {7} 秒" to "Parameters: {1}×{2} · {3} · source {4} FPS · {5} · {6} · GOP {7} s",
-        "双击触发键" to "Double-click trigger button",
         "双击设为不映射时，对应的单击立即执行。" to "When double-press is unassigned, the corresponding single press runs immediately.",
         "双击音量＋" to "Double-press Volume Up",
         "双击音量－" to "Double-press Volume Down",

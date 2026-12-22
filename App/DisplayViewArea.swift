@@ -287,6 +287,34 @@ struct NiuAspectCompensation: Equatable, Sendable {
     }
 }
 
+/// 小牛 Wi-Fi CarPlay 源画布的手动缩放倍率。只放大自动源画布，不改变发送尺寸、
+/// 输出比例或独立地图/骑行仪表与蓝牙输出；缺失或无效的存档值一律回落到自动。
+enum NiuSourceCanvasScale: Int, CaseIterable, Equatable, Sendable {
+    case automatic = 0
+    case x125 = 125
+    case x150 = 150
+    case x200 = 200
+
+    var title: String {
+        switch self {
+        case .automatic: return CWL("自动")
+        case .x125: return "1.25×"
+        case .x150: return "1.5×"
+        case .x200: return "2×"
+        }
+    }
+
+    /// 自动档返回 nil，几何计算保持原有自动路径不变。
+    var factor: Double? {
+        switch self {
+        case .automatic: return nil
+        case .x125: return 1.25
+        case .x150: return 1.5
+        case .x200: return 2
+        }
+    }
+}
+
 /// 小牛 Wi-Fi 源布局与输出 FIT 的纯几何。`planDisplay`、摘要、日志和 `fittedImage`
 /// 共用同一份计算结果，避免源画布与缩放规则不一致。
 struct NiuAspectGeometry: Equatable, Sendable {
@@ -317,29 +345,34 @@ struct NiuAspectGeometry: Equatable, Sendable {
     /// 实际请求的 CarPlay 源画布尺寸（偶数，按现有最短边 320 规则放大，并受上限约束）。
     let sourceSize: Size
 
-    init(resolution: NiuResolution, compensation: NiuAspectCompensation) {
+    init(resolution: NiuResolution, compensation: NiuAspectCompensation,
+         sourceCanvasScale: NiuSourceCanvasScale = .automatic) {
         let width = max(0, resolution.width)
         let height = max(0, resolution.height)
         self.outputWidth = width
         self.outputHeight = height
         self.compensation = compensation
-        guard width > 0, height > 0 else {
+        let automaticSource: Size
+        if width <= 0 || height <= 0 {
             self.layoutSize = Size(width: width, height: height)
-            self.sourceSize = Size(width: width, height: height)
-            return
-        }
-        guard compensation.isEffective else {
+            automaticSource = Size(width: width, height: height)
+        } else if !compensation.isEffective {
             self.layoutSize = Size(width: width, height: height)
             let canvas = resolution.sourceCanvas
-            self.sourceSize = Size(width: canvas.width, height: canvas.height)
-            return
+            automaticSource = Size(width: canvas.width, height: canvas.height)
+        } else {
+            let x = Double(compensation.horizontalPercent)
+            let y = Double(compensation.verticalPercent)
+            let baseWidth = Self.evenRounded(Double(width) * y / x)
+            let baseHeight = Self.evenRounded(Double(height))
+            self.layoutSize = Size(width: baseWidth, height: baseHeight)
+            automaticSource = Self.boundedSourceSize(baseWidth: baseWidth, baseHeight: baseHeight)
         }
-        let x = Double(compensation.horizontalPercent)
-        let y = Double(compensation.verticalPercent)
-        let baseWidth = Self.evenRounded(Double(width) * y / x)
-        let baseHeight = Self.evenRounded(Double(height))
-        self.layoutSize = Size(width: baseWidth, height: baseHeight)
-        self.sourceSize = Self.boundedSourceSize(baseWidth: baseWidth, baseHeight: baseHeight)
+        if let factor = sourceCanvasScale.factor {
+            self.sourceSize = Self.scaledSourceSize(automaticSource, factor: factor)
+        } else {
+            self.sourceSize = automaticSource
+        }
     }
 
     var usesCompensation: Bool { compensation.isEffective }
@@ -426,8 +459,16 @@ struct NiuAspectGeometry: Equatable, Sendable {
         let minimumSide = DisplayViewArea.minimumSide
         let shortest = max(1, min(baseWidth, baseHeight))
         let minimumScale = max(1, (minimumSide + shortest - 1) / shortest)
-        var width = baseWidth * minimumScale
-        var height = baseHeight * minimumScale
+        let clamped = clampedToMaximum(width: baseWidth * minimumScale,
+                                       height: baseHeight * minimumScale)
+        return Size(width: max(minimumSide, clamped.width),
+                    height: max(minimumSide, clamped.height))
+    }
+
+    /// 复用单边/面积上限裁剪；缩放前后保持偶数，结果不越过既有限制。
+    private static func clampedToMaximum(width initialWidth: Int, height initialHeight: Int) -> Size {
+        var width = initialWidth
+        var height = initialHeight
         var scale = 1.0
         if width > maximumSourceSide { scale = min(scale, Double(maximumSourceSide) / Double(width)) }
         if height > maximumSourceSide { scale = min(scale, Double(maximumSourceSide) / Double(height)) }
@@ -445,9 +486,19 @@ struct NiuAspectGeometry: Equatable, Sendable {
                 else { break }
             }
         }
-        width = max(minimumSide, width)
-        height = max(minimumSide, height)
         return Size(width: width, height: height)
+    }
+
+    /// 在已经完成比例补偿和最小边放大的自动源画布上按倍率放大；
+    /// 同比例裁剪到既有单边/面积上限，回退结果不会小于或改变自动源画布。
+    private static func scaledSourceSize(_ automatic: Size, factor: Double) -> Size {
+        guard factor > 1, automatic.width > 0, automatic.height > 0 else { return automatic }
+        let clamped = clampedToMaximum(width: evenRounded(Double(automatic.width) * factor),
+                                       height: evenRounded(Double(automatic.height) * factor))
+        guard clamped.width >= automatic.width, clamped.height >= automatic.height,
+              clamped.width <= maximumSourceSide, clamped.height <= maximumSourceSide,
+              clamped.width * clamped.height <= maximumSourceArea else { return automatic }
+        return clamped
     }
 }
 
@@ -5231,6 +5282,44 @@ enum NiuPresetTargetPolicy {
     }
 }
 
+/// Display-only scan grouping and naming hints. Names and RSSI never identify
+/// the current vehicle, bind credentials or start automatic connections.
+enum NiuBLEDiscoveryPolicy {
+    static func isNIULinkName(_ name: String?) -> Bool {
+        guard let name else { return false }
+        let normalized = name.lowercased().filter {
+            !$0.isWhitespace && $0 != "-" && $0 != "_"
+        }
+        guard normalized.hasPrefix("niulink") else { return false }
+        let suffix = normalized.dropFirst("niulink".count)
+        return suffix.isEmpty || suffix.hasPrefix("+") || suffix.first?.isNumber == true
+    }
+
+    static func preferredName(peripheralName: String?, advertisedName: String?,
+                              learnedName: String?, preferNIULink: Bool) -> String? {
+        let names = [peripheralName, advertisedName, learnedName].compactMap {
+            $0?.trimmingCharacters(in: .whitespacesAndNewlines)
+        }.filter { !$0.isEmpty }
+        if preferNIULink, let link = names.first(where: { isNIULinkName($0) }) { return link }
+        return names.first
+    }
+
+    static func sectionRank(isPriority: Bool, isNIULink: Bool) -> Int {
+        if isPriority { return 0 }
+        return isNIULink ? 1 : 2
+    }
+
+    static func evictionVictimIndex(candidateNames: [String?],
+                                    incomingProtected: Bool,
+                                    incomingIsNIULink: Bool) -> Int? {
+        guard incomingProtected || incomingIsNIULink else { return nil }
+        if let ordinary = candidateNames.lastIndex(where: { !isNIULinkName($0) }) {
+            return ordinary
+        }
+        return incomingProtected ? candidateNames.lastIndex(where: { isNIULinkName($0) }) : nil
+    }
+}
+
 /// Declared vehicle capabilities stay separate from verified session capability.
 enum NiuProvisioningCapabilityPolicy {
     static func protocolMatches(mode: NiuWifiLinkMode, model: NiuModelIdentity?,
@@ -9126,6 +9215,33 @@ enum NiuAspectCompensationStore {
         defaults.set(normalized.isEnabled, forKey: enabledKey(preset: preset, model: model))
         defaults.set(normalized.horizontalPercent, forKey: horizontalKey(preset: preset, model: model))
         defaults.set(normalized.verticalPercent, forKey: verticalKey(preset: preset, model: model))
+    }
+}
+
+/// 小牛 Wi-Fi CarPlay 源画布倍率的本机偏好，按车型（无车型身份时回落到预设）与
+/// 发送分辨率隔离。不写入自定义配置结构；缺失或非法值读取为自动。
+enum NiuSourceCanvasScaleStore {
+    static let keyPrefix = "niuVideo.sourceCanvasScale."
+
+    static func scopeKey(preset: NiuPreset, model: NiuModelIdentity? = nil) -> String {
+        model?.rawValue ?? preset.rawValue
+    }
+
+    static func key(preset: NiuPreset, model: NiuModelIdentity? = nil,
+                    resolution: NiuResolution) -> String {
+        keyPrefix + scopeKey(preset: preset, model: model) + ".\(resolution.width)x\(resolution.height)"
+    }
+
+    static func load(preset: NiuPreset, model: NiuModelIdentity? = nil,
+                     resolution: NiuResolution, defaults: UserDefaults = .standard) -> NiuSourceCanvasScale {
+        guard let raw = defaults.object(forKey: key(preset: preset, model: model, resolution: resolution)) as? Int,
+              let scale = NiuSourceCanvasScale(rawValue: raw) else { return .automatic }
+        return scale
+    }
+
+    static func save(_ scale: NiuSourceCanvasScale, preset: NiuPreset, model: NiuModelIdentity? = nil,
+                     resolution: NiuResolution, defaults: UserDefaults = .standard) {
+        defaults.set(scale.rawValue, forKey: key(preset: preset, model: model, resolution: resolution))
     }
 }
 

@@ -1,6 +1,28 @@
 {
   "sourceLanguage": "zh-Hans",
   "strings": {
+    "CarPlay 源画布缩放": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CarPlay Source Canvas Scale"
+          }
+        }
+      }
+    },
+    "有效源画布 {1}×{2}，输出保持 {3}×{4} 不变。下次启动 CarPlay 生效，倍率越高负载越大。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Effective source canvas {1}×{2}. Output stays {3}×{4}. Takes effect on the next CarPlay start. Higher scales increase load."
+          }
+        }
+      }
+    },
     "Wi-Fi": {
       "extractionState": "manual",
       "localizations": {
@@ -52622,17 +52644,6 @@
         }
       }
     },
-    "双击触发键": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Double-click trigger button"
-          }
-        }
-      }
-    },
     "反弹速度": {
       "extractionState": "manual",
       "localizations": {
@@ -57674,13 +57685,90 @@
         }
       }
     },
-    "说明：仅记录真实蓝牙通知；本机测试按钮不计入。导出不含原始载荷、凭据或设备标识。": {
+    "说明：仅记录真实蓝牙通知，本机测试按钮不计入。导出包含本次手动抓取的全部通知及完整原始字节（HEX），可能含敏感信息，请仅在私密环境查看和分享。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Note: records real Bluetooth notifications only; local test button is excluded. Export excludes raw payloads, credentials, or device identifiers."
+            "value": "Note: records real Bluetooth notifications only. The local test button is excluded. Export includes every notification in this manual capture and its complete raw bytes (HEX), which may include sensitive information. View and share only in private."
+          }
+        }
+      }
+    },
+    "界面仅预览最近 {1} 条，导出包含截至点击时本次会话的全部通知。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The UI previews only the latest {1} entries. Export includes every notification in this session up to the tap."
+          }
+        }
+      }
+    },
+    "抓取中（截至点击导出的快照）": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Capturing (snapshot at export tap)"
+          }
+        }
+      }
+    },
+    "条目（完整会话导出）：": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Entries (complete session export):"
+          }
+        }
+      }
+    },
+    "EOF · 通知 {1} 条 · 原始字节 {2} 字节": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "EOF · {1} notifications · {2} raw bytes"
+          }
+        }
+      }
+    },
+    "注意：导出文件包含完整原始字节（HEX），可能含敏感信息，请仅在私密环境查看和分享。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Warning: the exported file contains complete raw bytes (HEX) and may include sensitive information. View and share only in private."
+          }
+        }
+      }
+    },
+    "导出失败：无法生成临时文件（错误码 {1}）。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Export failed: could not create temporary file (error code {1})."
+          }
+        }
+      }
+    },
+    "（暂无）": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "(None yet)"
           }
         }
       }
@@ -65198,13 +65286,13 @@
         }
       }
     },
-    "仅记录真实蓝牙通知；本地测试不计入。投屏期间也可直接使用，不会断开现有连接。导出不含原始载荷、凭据或设备标识。": {
+    "仅记录真实蓝牙通知，本地测试不计入。投屏期间也可直接使用，不会断开现有连接。界面仅预览最近 200 条，手动导出包含本次会话全部通知及完整原始字节（HEX）。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Records real Bluetooth notifications only; local tests are excluded. Also usable during projection without disconnecting. Export contains no raw payloads, credentials, or device identifiers."
+            "value": "Records real Bluetooth notifications only. Local tests are excluded. Also usable during projection without disconnecting. The UI previews only the latest 200 entries. Manual export includes every notification in this session and its complete raw bytes (HEX)."
           }
         }
       }
@@ -67398,13 +67486,13 @@
         }
       }
     },
-    "关闭独立地图缩放控制后，仍可用屏幕按钮缩放地图。旋钮双击默认不映射，仅在 CarPlay 运行且系统将媒体键交给本应用时生效。耳机、锁屏等相同媒体键也会触发所选动作。": {
+    "关闭独立地图缩放控制后，仍可用屏幕按钮缩放地图。旋钮双击默认为「选择」，仅在 CarPlay 运行且系统将媒体键交给本应用时生效。耳机、锁屏等相同媒体键也会触发所选动作。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "When independent map zoom control is off, on-screen buttons still zoom the map. Knob double-click is unmapped by default and works only when CarPlay is running and the system routes media keys to this app. The same media keys on headphones or the lock screen also trigger the selected action."
+            "value": "When independent map zoom control is off, on-screen buttons still zoom the map. Knob double-click defaults to Select and works only when CarPlay is running and the system routes media keys to this app. The same media keys on headphones or the lock screen also trigger the selected action."
           }
         }
       }
@@ -77892,13 +77980,13 @@
         }
       }
     },
-    "旋转和双击动作可在「车把按键」中分别设置。两个按钮是本机测试，不写入车辆，也不计入抓取。抓取仅记录真实蓝牙通知，最多 200 条，不保存原始载荷、凭据或设备标识。": {
+    "旋转和双击动作可在「车把按键」中分别设置。两个按钮是本机测试，不写入车辆，也不计入抓取。抓取仅记录真实蓝牙通知，界面仅预览最近 200 条，手动导出包含本次会话全部通知及完整原始字节（HEX）。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Rotation and double-click actions can each be set in Handlebar Keys. The two buttons are local tests that do not write to the vehicle or count as captures. Capture records real Bluetooth notifications only, up to 200 entries, without raw payloads, credentials, or device identifiers."
+            "value": "Rotation and double-click actions can each be set in Handlebar Keys. The two buttons are local tests that do not write to the vehicle or count as captures. Capture records real Bluetooth notifications only. The UI previews only the latest 200 entries. Manual export includes every notification in this session and its complete raw bytes (HEX)."
           }
         }
       }

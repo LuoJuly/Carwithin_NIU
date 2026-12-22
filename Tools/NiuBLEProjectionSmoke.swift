@@ -5301,6 +5301,16 @@ struct NiuBLEProjectionSmoke {
         var mismatched = canOut
         mismatched[5] = 0x43; mismatched[6] = 0x33; mismatched[7] = 0xb2; mismatched[8] = 0x33
         check(NiuWheelDecoder.dashboardNotification(mismatched) == nil, "reject mismatched wheel field")
+        let hex: (Data) -> String = { data in
+            data.map { String(format: "%02X", Int($0)) }.joined(separator: " ")
+        }
+        let wheelInHex = hex(wheelIn)
+        let canOutHex = hex(canOut)
+        let secret = Data("SECRET-TOKEN-123".utf8)
+        let secretHex = hex(secret)
+        let candidate47 = Data([UInt8]([0x5a, 0xa5, 0, 8, 2]) + [UInt8](repeating: 0, count: 40) + [0x80, 0xFF])
+        let unknown50 = Data([UInt8]([0x00, 0x80, 0xFF]) + [UInt8](repeating: 0xAA, count: 46) + [0x00])
+        check(candidate47.count == 47 && unknown50.count == 50, "raw capture fixtures cover 47/50 byte notifications")
         let capture = NiuWheelCaptureRecorder(capacity: 16, clock: { Date(timeIntervalSince1970: 0) })
         capture.record(value: wheelIn, protocolVersion: 20, canBus: false, notificationState: "监听中")
         check(capture.entries.isEmpty, "capture ignores notifications before manual start")
@@ -5310,33 +5320,117 @@ struct NiuBLEProjectionSmoke {
         check(capture.entries.count == 1 && capture.entries[0].contains("开始抓取"), "capture records start status")
         capture.record(value: wheelIn, protocolVersion: 20, canBus: false, notificationState: "监听中")
         capture.record(value: canOut, protocolVersion: 21, canBus: true, notificationState: "监听中")
-        capture.record(value: Data("SECRET-TOKEN-123".utf8), protocolVersion: 20, canBus: nil, notificationState: "监听中")
+        capture.record(value: secret, protocolVersion: 20, canBus: nil, notificationState: "监听中")
+        capture.record(value: candidate47, protocolVersion: 20, canBus: false, notificationState: "监听中")
+        capture.record(value: unknown50, protocolVersion: 21, canBus: true, notificationState: "监听中")
         capture.updateLiveStatus(connected: true, notificationState: "监听中", protocolVersion: 21, canBus: true)
         check(capture.liveStatusText.contains("监听中") && capture.liveStatusText.contains("v21") &&
               capture.liveStatusText.contains("CAN"), "live status shows listening/GATT/bus")
-        check(capture.zoomInCount == 1 && capture.zoomOutCount == 1 && capture.unknownCount == 1,
+        check(capture.zoomInCount == 1 && capture.zoomOutCount == 1 && capture.unknownCount == 3,
               "capture counts real ordinary/CAN/unknown notifications")
         check(capture.entries.contains { $0.contains("普通 U16 10 00 7F") && $0.contains("值 2") },
               "capture records safe ordinary field/value")
         check(capture.entries.contains { $0.contains("CAN U16 05 00 38") && $0.contains("值 1") },
               "capture records safe CAN field/value")
-        check(!capture.entries.joined().contains("SECRET-TOKEN-123"), "capture redacts unknown payload")
+        let uiEntries = capture.entries.joined(separator: "\n")
+        check(!uiEntries.contains("SECRET-TOKEN-123") && !uiEntries.contains(secretHex) &&
+              !uiEntries.contains(" · HEX:") && !uiEntries.contains(wheelInHex) &&
+              !uiEntries.contains(canOutHex), "capture entries remain redacted without raw bytes")
         capture.stop()
+        let countAfterStop = capture.entries.count
         capture.record(value: wheelIn, protocolVersion: 20, canBus: false, notificationState: "监听中")
-        check(capture.entries.last?.contains("停止抓取") == true, "capture records stop status")
+        check(capture.entries.last?.contains("停止抓取") == true && capture.entries.count == countAfterStop,
+              "capture records stop status and ignores notifications after stop")
         let exported = capture.exportText()
-        check(exported.contains("本机测试按钮不计入") && exported.contains("开始抓取") &&
+        check(exported.contains("完整原始字节（HEX）") && exported.contains("开始抓取") &&
               exported.contains("停止抓取") && exported.contains("连接状态：已连接") &&
               exported.contains("放大 1") && exported.contains("缩小 1") &&
-              exported.contains("未知通知 1") && !exported.contains("SECRET-TOKEN-123"),
-              "capture export is explicit and redacted")
+              exported.contains("未知通知 3") && !exported.contains("SECRET-TOKEN-123"),
+              "capture export includes warning, state, counters and no literal payload text")
+        let exportedLines = exported.components(separatedBy: "\n")
+        check(exportedLines.last == "EOF · 通知 5 条 · 原始字节 137 字节",
+              "complete export ends with EOF notification count and total RX bytes")
+        check(exported.contains("条目（完整会话导出）：") && !exported.contains("条目（最多"),
+              "complete export header omits preview cap")
+        check(exportedLines.contains { $0.hasPrefix(capture.entries[1]) && $0.hasSuffix(" · HEX: " + wheelInHex) },
+              "known ordinary packet export appends full uppercase HEX to same timestamped line")
+        check(exportedLines.contains { $0.hasSuffix(" · HEX: " + canOutHex) },
+              "known CAN packet export appends full HEX")
+        check(exportedLines.contains { $0.hasSuffix(" · HEX: " + secretHex) },
+              "unknown short packet export includes full HEX without truncation")
+        check(exportedLines.contains { $0.contains("长度 47 字节") && $0.contains("魔术轮候选帧") && $0.hasSuffix(" · HEX: " + hex(candidate47)) },
+              "unknown 47-byte candidate export preserves length/type/timestamp and full HEX")
+        check(exportedLines.contains { $0.contains("长度 50 字节") && $0.hasSuffix(" · HEX: " + hex(unknown50)) },
+              "unknown 50-byte export preserves zeros/high bytes and full HEX")
+        check(exported.contains("00 80 FF") && exported.contains("FF") && exported.contains("AA AA"),
+              "raw HEX keeps zero and high bytes uppercase space-separated")
+        let emptyExport = NiuWheelCaptureRecorder(capacity: 4).exportText()
+        check(emptyExport.contains("已停止") && emptyExport.contains("（暂无）") &&
+              emptyExport.components(separatedBy: "\n").last == "EOF · 通知 0 条 · 原始字节 0 字节",
+              "empty capture exports stopped state with zero EOF counters")
         let zero = NiuWheelCaptureRecorder(capacity: 4)
         zero.start()
         zero.stop()
         let zeroExport = zero.exportText()
         check(zeroExport.contains("放大 0") && zeroExport.contains("缩小 0") &&
               zeroExport.contains("未知通知 0") && zeroExport.contains("开始抓取") &&
-              zeroExport.contains("停止抓取"), "stopped zero capture still exports")
+              zeroExport.contains("停止抓取") && !zeroExport.contains(" · HEX:") &&
+              zeroExport.hasSuffix("EOF · 通知 0 条 · 原始字节 0 字节"), "stopped zero capture still exports")
+        let live = NiuWheelCaptureRecorder(capacity: 4, clock: { Date(timeIntervalSince1970: 0) })
+        live.start()
+        var mutablePayload = Data([0x11, 0x22])
+        live.record(value: mutablePayload, protocolVersion: 20, canBus: false, notificationState: "监听中")
+        mutablePayload[0] = 0xFF
+        live.record(value: Data([0x33, 0x44]), protocolVersion: 20, canBus: false, notificationState: "监听中")
+        let wheelCaptureLiveSnapshot = live.exportText()
+        check(wheelCaptureLiveSnapshot.contains("抓取中（截至点击导出的快照）") &&
+              wheelCaptureLiveSnapshot.contains(" · HEX: 11 22") && !wheelCaptureLiveSnapshot.contains("FF 22") &&
+              wheelCaptureLiveSnapshot.hasSuffix("EOF · 通知 2 条 · 原始字节 4 字节"),
+              "live export snapshot marks in-progress state and copies mutable payload")
+        live.record(value: Data([0x55, 0x66]), protocolVersion: 20, canBus: false, notificationState: "监听中")
+        check(wheelCaptureLiveSnapshot.hasSuffix("EOF · 通知 2 条 · 原始字节 4 字节") &&
+              !wheelCaptureLiveSnapshot.contains("55 66"), "live export string stays fixed at tap time")
+        live.stop()
+        let liveStopped = live.exportText()
+        check(liveStopped.contains("已停止") && liveStopped.contains(" · HEX: 55 66") &&
+              liveStopped.hasSuffix("EOF · 通知 3 条 · 原始字节 6 字节"),
+              "stopped export reports stopped state and complete later payloads")
+        let bounded = NiuWheelCaptureRecorder(capacity: 16, clock: { Date(timeIntervalSince1970: 0) })
+        bounded.start()
+        for index in 0..<205 {
+            bounded.record(value: Data([UInt8(index), 0xA5]), protocolVersion: 20,
+                          canBus: false, notificationState: "监听中")
+        }
+        bounded.stop()
+        let boundedExport = bounded.exportText()
+        let boundedLines = boundedExport.components(separatedBy: "\n")
+        let hexLines = boundedLines.filter { $0.contains(" · HEX: ") }
+        check(bounded.entries.count == 16 && !bounded.entries.joined().contains(" · HEX:"),
+              "UI preview keeps only bounded redacted history")
+        check(hexLines.count == 205 &&
+              hexLines[0].hasSuffix(" · HEX: 00 A5") &&
+              hexLines[102].hasSuffix(" · HEX: 66 A5") &&
+              hexLines[204].hasSuffix(" · HEX: CC A5"),
+              "full session export keeps first/middle/last after UI eviction")
+        var orderedFullSession = true
+        for index in 0..<205 {
+            let expected = String(format: "%02X A5", index)
+            if !hexLines[index].hasSuffix(" · HEX: " + expected) {
+                orderedFullSession = false
+                break
+            }
+        }
+        check(orderedFullSession, "full session export preserves all 205 notifications in order")
+        check(bounded.unknownCount == 205 && bounded.zoomInCount == 0 && bounded.zoomOutCount == 0,
+              "full session counters match exported notification count")
+        check(boundedLines.last == "EOF · 通知 205 条 · 原始字节 410 字节",
+              "full session EOF counts notifications and raw bytes only")
+        bounded.start()
+        let restartedExport = bounded.exportText()
+        check(!restartedExport.contains("00 A5") && !restartedExport.contains("CC A5") &&
+              restartedExport.contains("放大 0") &&
+              restartedExport.hasSuffix("EOF · 通知 0 条 · 原始字节 0 字节"),
+              "new manual start clears previous full session without leftovers")
 
         let wheelSuite = "CarWithin.NiuWheelSmoke"
         if let wheelDefaults = UserDefaults(suiteName: wheelSuite) {

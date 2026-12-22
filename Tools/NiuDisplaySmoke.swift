@@ -750,7 +750,8 @@ struct NiuDisplaySmoke {
         dashboardWiFiRepair()
         margins(defaults)
         aspectCompensation(defaults)
-        print("NIU display smoke passed: standard presets/migrations, 800×260 iOS preset + 1280×520 compensated / 1600×520 disabled canvas, 60/6 defaults, independent keyframe/format/checksum/SPS settings, third timestamp＋countdown format (default on missing/invalid key), encoder High 3.0/3.1 budgets, P2P 192.168.1.1 fallback + subnet checks, NX model identity migration, 4 model presets (trial sizes), transport persistence, strict ACK/refusal/timeout/cancel state incl. late ACK rejection, heartbeat schedule/timeout, response decoder incl. echo liveness and 14-byte heartbeat shape, NIU BLE service mapping, notify/TX roles, navigation binding, 16 BLE settings/local dashboard, auto-refresh seconds, dynamic frame-rate pacing (10–60: idle/change/burst/decay/source cap), automatic source-frame-rate resolution, all three wire formats, margins and aspect compensation")
+        sourceCanvasScale(defaults)
+        print("NIU display smoke passed: standard presets/migrations, 800×260 iOS preset + 1280×520 compensated / 1600×520 disabled canvas, 60/6 defaults, independent keyframe/format/checksum/SPS settings, third timestamp＋countdown format (default on missing/invalid key), encoder High 3.0/3.1 budgets, P2P 192.168.1.1 fallback + subnet checks, NX model identity migration, 4 model presets (trial sizes), transport persistence, strict ACK/refusal/timeout/cancel state incl. late ACK rejection, heartbeat schedule/timeout, response decoder incl. echo liveness and 14-byte heartbeat shape, NIU BLE service mapping, notify/TX roles, navigation binding, 16 BLE settings/local dashboard, auto-refresh seconds, dynamic frame-rate pacing (10–60: idle/change/burst/decay/source cap), automatic source-frame-rate resolution, all three wire formats, margins, aspect compensation and manual CarPlay source canvas scaling")
     }
 
     /// Old versions wrote only `niuVideo.width`; the three old widths must survive, anything else falls back.
@@ -5056,6 +5057,46 @@ struct NiuDisplaySmoke {
                                                   vehicle: vehicleA) == .currentVehicleBound)
         precondition(NiuPresetTargetPolicy.match(presetName: "NIU Link+ SAME", digest: digestB,
                                                   vehicle: vehicleA) == .sameNameUnverified)
+        // Display-only NIU Link scan hints: normalization, late names, order and eviction.
+        precondition(NiuBLEDiscoveryPolicy.isNIULinkName("NIU Link+ SAME"))
+        precondition(NiuBLEDiscoveryPolicy.isNIULinkName(" niu-link_9913 "))
+        precondition(NiuBLEDiscoveryPolicy.isNIULinkName("NIU Link 9913"))
+        precondition(NiuBLEDiscoveryPolicy.isNIULinkName("NIU Link"))
+        precondition(!NiuBLEDiscoveryPolicy.isNIULinkName("NIU Linker"))
+        precondition(!NiuBLEDiscoveryPolicy.isNIULinkName(nil))
+        precondition(NiuBLEDiscoveryPolicy.preferredName(
+            peripheralName: "BLE Device", advertisedName: "NIU Link 9913",
+            learnedName: "未命名设备", preferNIULink: true) == "NIU Link 9913")
+        precondition(NiuBLEDiscoveryPolicy.preferredName(
+            peripheralName: "BLE Device", advertisedName: nil,
+            learnedName: "NIU Link 9913", preferNIULink: true) == "NIU Link 9913")
+        precondition(NiuBLEDiscoveryPolicy.preferredName(
+            peripheralName: "BLE Device", advertisedName: "NIU Link 9913",
+            learnedName: nil, preferNIULink: false) == "BLE Device")
+        precondition(NiuBLEDiscoveryPolicy.sectionRank(isPriority: true, isNIULink: true) == 0)
+        precondition(NiuBLEDiscoveryPolicy.sectionRank(isPriority: false, isNIULink: true) == 1)
+        precondition(NiuBLEDiscoveryPolicy.sectionRank(isPriority: false, isNIULink: false) == 2)
+        precondition(NiuBLEDiscoveryPolicy.evictionVictimIndex(
+            candidateNames: ["NIU Link 1", "Other", "Other 2"],
+            incomingProtected: false, incomingIsNIULink: true) == 2)
+        precondition(NiuBLEDiscoveryPolicy.evictionVictimIndex(
+            candidateNames: ["Other", "Other 2", "NIU Link 1"],
+            incomingProtected: false, incomingIsNIULink: false) == nil)
+        precondition(NiuBLEDiscoveryPolicy.evictionVictimIndex(
+            candidateNames: ["NIU Link 1"], incomingProtected: false,
+            incomingIsNIULink: false) == nil)
+        precondition(NiuBLEDiscoveryPolicy.evictionVictimIndex(
+            candidateNames: ["NIU Link 1", "NIU Link 2"],
+            incomingProtected: false, incomingIsNIULink: true) == nil)
+        precondition(NiuBLEDiscoveryPolicy.evictionVictimIndex(
+            candidateNames: ["NIU Link 1", "Other"], incomingProtected: true,
+            incomingIsNIULink: false) == 1)
+        precondition(NiuBLEDiscoveryPolicy.evictionVictimIndex(
+            candidateNames: ["NIU Link 1", "NIU Link 2"],
+            incomingProtected: true, incomingIsNIULink: false) == 1)
+        precondition(NiuBLEDiscoveryPolicy.evictionVictimIndex(
+            candidateNames: [], incomingProtected: true,
+            incomingIsNIULink: false) == nil)
         precondition(NiuPresetTargetPolicy.isBoundConflict(digest: digestB, vehicle: vehicleA))
         precondition(!NiuPresetTargetPolicy.isBoundConflict(digest: digestA, vehicle: vehicleA))
         precondition(!NiuPresetTargetPolicy.isBoundConflict(digest: digestB, vehicle: vehicleUnbound))
@@ -7016,6 +7057,137 @@ struct NiuDisplaySmoke {
         let area = DisplayViewArea.load(output: 63, instrument: "800x260", defaults: defaults)
             .rect(width: defaultGeometry.sourceWidth, height: defaultGeometry.sourceHeight)
         precondition(area == DisplayViewArea.Rect(x: 0, y: 8, width: 1280, height: 508))
+        defaults.removePersistentDomain(forName: "CarWithin.NiuDisplaySmoke")
+    }
+
+    /// Manual CarPlay source canvas scale: auto remains byte-identical, ratios stay even and
+    /// bounded, and local preferences stay isolated per model/preset and resolution.
+    private static func sourceCanvasScale(_ defaults: UserDefaults) {
+        defaults.removePersistentDomain(forName: "CarWithin.NiuDisplaySmoke")
+        precondition(NiuSourceCanvasScale.allCases == [.automatic, .x125, .x150, .x200])
+        precondition(NiuSourceCanvasScale.automatic.rawValue == 0 && NiuSourceCanvasScale.x125.rawValue == 125 &&
+                     NiuSourceCanvasScale.x150.rawValue == 150 && NiuSourceCanvasScale.x200.rawValue == 200)
+        precondition(NiuSourceCanvasScale(rawValue: 999) == nil)
+        precondition(NiuSourceCanvasScale.automatic.factor == nil && NiuSourceCanvasScale.x125.factor == 1.25 &&
+                     NiuSourceCanvasScale.x150.factor == 1.5 && NiuSourceCanvasScale.x200.factor == 2)
+
+        // 800×336 without compensation: auto stays 800×336; manual options only enlarge source pixels.
+        let scaleGeometryCases: [(NiuSourceCanvasScale, Int, Int)] = [
+            (.automatic, 800, 336), (.x125, 1000, 420), (.x150, 1200, 504), (.x200, 1600, 672)
+        ]
+        for (scale, width, height) in scaleGeometryCases {
+            let geometry = NiuAspectGeometry(resolution: .w336, compensation: .disabled, sourceCanvasScale: scale)
+            precondition(geometry.outputWidth == 800 && geometry.outputHeight == 336)
+            precondition(geometry.sourceWidth == width && geometry.sourceHeight == height,
+                         "800×336 \(scale) must be \(width)×\(height)")
+            precondition(!geometry.usesCompensation)
+            precondition(geometry.layoutSize == NiuAspectGeometry.Size(width: 800, height: 336))
+            let rect = geometry.renderRect(actualWidth: geometry.sourceWidth, actualHeight: geometry.sourceHeight)
+            precondition(abs(rect.x) < 0.0001 && abs(rect.y) < 0.0001)
+            precondition(abs(rect.width - 800) < 0.0001 && abs(rect.height - 336) < 0.0001)
+        }
+
+        // Auto paths (default, small canvas, compensation) stay intact.
+        let autoDefault = NiuAspectGeometry(resolution: .w260, compensation: .nxtHyperDefault)
+        let explicitAuto = NiuAspectGeometry(resolution: .w260, compensation: .nxtHyperDefault, sourceCanvasScale: .automatic)
+        precondition(autoDefault == explicitAuto)
+        precondition(explicitAuto.sourceSize == NiuAspectGeometry.Size(width: 1280, height: 520))
+        let smallCanvas = NiuAspectGeometry(resolution: .w192, compensation: .disabled)
+        precondition(smallCanvas.sourceSize == NiuAspectGeometry.Size(width: 960, height: 384))
+        let smallScaled = NiuAspectGeometry(resolution: .w192, compensation: .disabled, sourceCanvasScale: .x150)
+        precondition(smallScaled.sourceSize == NiuAspectGeometry.Size(width: 1440, height: 576))
+        let compensatedScaled = NiuAspectGeometry(resolution: .w260, compensation: .nxtHyperDefault,
+                                                  sourceCanvasScale: .x125)
+        precondition(compensatedScaled.usesCompensation &&
+                     compensatedScaled.sourceSize == NiuAspectGeometry.Size(width: 1600, height: 650))
+        let compensatedFit = NiuAspectGeometry(resolution: .w260, compensation: .nxtHyperDefault,
+                                               sourceCanvasScale: .x150)
+        precondition(compensatedFit.sourceSize == NiuAspectGeometry.Size(width: 1920, height: 780))
+        precondition(compensatedFit.renderRect(actualWidth: 1920, actualHeight: 780).width <= 800.001)
+
+        // Maximum side/area clamp stays even and proportional, and never shrinks the automatic canvas.
+        let standardResolutions: [NiuResolution] = [.w260, .w336, .w192, .w800, .w1024, .w360, .w320, .w480]
+        let compensations: [NiuAspectCompensation] = [
+            .disabled,
+            .nxtHyperDefault,
+            NiuAspectCompensation(isEnabled: true, horizontalPercent: 50, verticalPercent: 150),
+            NiuAspectCompensation(isEnabled: true, horizontalPercent: 150, verticalPercent: 50)
+        ]
+        for resolution in standardResolutions {
+            for compensation in compensations {
+                let automatic = NiuAspectGeometry(resolution: resolution, compensation: compensation)
+                for scale in NiuSourceCanvasScale.allCases {
+                    let geometry = NiuAspectGeometry(resolution: resolution, compensation: compensation,
+                                                     sourceCanvasScale: scale)
+                    let source = geometry.sourceSize
+                    precondition(source.width % 2 == 0 && source.height % 2 == 0)
+                    precondition(source.width >= automatic.sourceWidth && source.height >= automatic.sourceHeight)
+                    precondition(source.width <= NiuAspectGeometry.maximumSourceSide &&
+                                 source.height <= NiuAspectGeometry.maximumSourceSide)
+                    precondition(source.width * source.height <= NiuAspectGeometry.maximumSourceArea)
+                    precondition(geometry.outputWidth == resolution.width && geometry.outputHeight == resolution.height)
+                }
+            }
+        }
+        let clampedScaled = NiuAspectGeometry(resolution: .w260, compensation: .nxtHyperDefault,
+                                              sourceCanvasScale: .x200)
+        let clampedSource = clampedScaled.sourceSize
+        let automaticClamped = NiuAspectGeometry(resolution: .w260, compensation: .nxtHyperDefault).sourceSize
+        precondition(clampedSource.width > automaticClamped.width && clampedSource.height > automaticClamped.height)
+        precondition(clampedSource.width % 2 == 0 && clampedSource.height % 2 == 0)
+        precondition(clampedSource.width <= NiuAspectGeometry.maximumSourceSide &&
+                     clampedSource.height <= NiuAspectGeometry.maximumSourceSide &&
+                     clampedSource.width * clampedSource.height <= NiuAspectGeometry.maximumSourceArea)
+        precondition(abs(Double(clampedSource.width) / Double(clampedSource.height)
+                         - Double(automaticClamped.width) / Double(automaticClamped.height)) < 0.02)
+        let wideScaled = NiuAspectGeometry(
+            resolution: NiuResolution(width: 1920, height: 240),
+            compensation: NiuAspectCompensation(isEnabled: true, horizontalPercent: 50, verticalPercent: 150),
+            sourceCanvasScale: .x200)
+        let wideSource = wideScaled.sourceSize
+        precondition(wideSource.width % 2 == 0 && wideSource.height % 2 == 0)
+        precondition(wideSource.width <= NiuAspectGeometry.maximumSourceSide &&
+                     wideSource.height <= NiuAspectGeometry.maximumSourceSide &&
+                     wideSource.width * wideSource.height <= NiuAspectGeometry.maximumSourceArea)
+        precondition(wideSource.width >= 320 && wideSource.height >= 320)
+
+        // Persistence: missing/invalid values are automatic; scopes are isolated by model/preset and resolution.
+        precondition(NiuSourceCanvasScaleStore.load(preset: .nxtHyper260, resolution: .w336, defaults: defaults) == .automatic)
+        NiuSourceCanvasScaleStore.save(.x150, preset: .nxtHyper260, resolution: .w336, defaults: defaults)
+        precondition(NiuSourceCanvasScaleStore.load(preset: .nxtHyper260, resolution: .w336, defaults: defaults) == .x150)
+        precondition(NiuSourceCanvasScaleStore.load(preset: .nxtHyper260, resolution: .w260, defaults: defaults) == .automatic,
+                     "different resolution must stay isolated")
+        precondition(NiuSourceCanvasScaleStore.load(preset: .fxPro2025, model: .fxPro2025,
+                                                     resolution: .w336, defaults: defaults) == .automatic,
+                     "different model must stay isolated")
+        NiuSourceCanvasScaleStore.save(.x200, preset: .fxPro2025, model: .fxPro2025,
+                                       resolution: .w336, defaults: defaults)
+        precondition(NiuSourceCanvasScaleStore.load(preset: .fxPro2025, model: .fxPro2025,
+                                                     resolution: .w336, defaults: defaults) == .x200)
+        precondition(NiuSourceCanvasScaleStore.load(preset: .fxPro2025, model: .fxPro2025,
+                                                     resolution: .w800, defaults: defaults) == .automatic,
+                     "model scope resolution must stay isolated")
+        precondition(NiuSourceCanvasScaleStore.load(preset: .nxtHyper260, resolution: .w336, defaults: defaults) == .x150,
+                     "editing another model must not leak")
+        precondition(NiuSourceCanvasScaleStore.load(preset: .fxPro2025, resolution: .w336, defaults: defaults) == .automatic,
+                     "preset fallback must not inherit explicit model scope")
+        NiuSourceCanvasScaleStore.save(.x125, preset: .niuOS800x480, resolution: .w800, defaults: defaults)
+        precondition(NiuSourceCanvasScaleStore.load(preset: .niuOS800x480, resolution: .w800, defaults: defaults) == .x125)
+        precondition(NiuSourceCanvasScaleStore.load(preset: .niuOS800x480, model: .nxWindPro2026,
+                                                     resolution: .w800, defaults: defaults) == .automatic,
+                     "explicit model scope must not inherit preset-only scale")
+        let key = NiuSourceCanvasScaleStore.key(preset: .nxtHyper260, resolution: .w336)
+        defaults.set(999, forKey: key)
+        precondition(NiuSourceCanvasScaleStore.load(preset: .nxtHyper260, resolution: .w336, defaults: defaults) == .automatic)
+        defaults.set("1.25x", forKey: key)
+        precondition(NiuSourceCanvasScaleStore.load(preset: .nxtHyper260, resolution: .w336, defaults: defaults) == .automatic)
+        defaults.removeObject(forKey: key)
+        precondition(NiuSourceCanvasScaleStore.load(preset: .nxtHyper260, resolution: .w336, defaults: defaults) == .automatic)
+        NiuSourceCanvasScaleStore.save(.x200, preset: .nxtHyper260, resolution: .w336, defaults: defaults)
+        precondition(NiuSourceCanvasScaleStore.load(preset: .nxtHyper260, resolution: .w336, defaults: defaults) == .x200)
+        NiuSourceCanvasScaleStore.save(.automatic, preset: .nxtHyper260, resolution: .w336, defaults: defaults)
+        precondition(NiuSourceCanvasScaleStore.load(preset: .nxtHyper260, resolution: .w336, defaults: defaults) == .automatic,
+                     "clearing scale must return to automatic")
         defaults.removePersistentDomain(forName: "CarWithin.NiuDisplaySmoke")
     }
 

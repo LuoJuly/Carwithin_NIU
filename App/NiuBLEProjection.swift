@@ -4173,16 +4173,23 @@ public enum NiuWheelDecoder {
     }
 }
 
-/// Ephemeral, bounded, redacted capture of real Bluetooth notifications for the magic wheel.
-/// Local test buttons never call this recorder, and unknown packets store only length/type/time.
+/// Ephemeral capture of real Bluetooth notifications for the magic wheel.
+/// The UI keeps only a bounded redacted preview; explicit manual export includes the complete session.
+/// Local test buttons never call this recorder.
 public final class NiuWheelCaptureRecorder {
     public static let didChangeNotification = Notification.Name("CarWithin.NiuWheelCaptureDidChange")
+    private struct SessionRecord {
+        let line: String
+        let payload: Data?
+    }
+    private static let hexTable: [String] = (0..<256).map { String(format: "%02X", $0) }
 
     public private(set) var isCapturing = false
     public private(set) var zoomInCount = 0
     public private(set) var zoomOutCount = 0
     public private(set) var unknownCount = 0
     public private(set) var entries: [String] = []
+    private var sessionRecords: [SessionRecord] = []
     public private(set) var connected: Bool?
     private var connectionLabel: String?
     public private(set) var notificationState = NiuBLECL("未知")
@@ -4238,6 +4245,7 @@ public final class NiuWheelCaptureRecorder {
         zoomOutCount = 0
         unknownCount = 0
         entries.removeAll()
+        sessionRecords.removeAll()
         append("\(formatter.string(from: clock())) 开始抓取 · 当前状态：\(liveStatusText)")
         postChange()
     }
@@ -4263,33 +4271,64 @@ public final class NiuWheelCaptureRecorder {
             case .zoomOut: zoomOutCount += 1
             }
             let field = command.source == .dashboardCAN ? "CAN U16 05 00 38" : NiuBLECL("普通 U16 10 00 7F")
-            append("\(timestamp) \(rotation.title) · 字段 \(field) · 值 \(command.appCommand) · 协议 GATT \(protocolLabel) · 总线 \(busLabel) · 通知 \(notificationState) · \(value.count) 字节")
+            append("\(timestamp) \(rotation.title) · 字段 \(field) · 值 \(command.appCommand) · 协议 GATT \(protocolLabel) · 总线 \(busLabel) · 通知 \(notificationState) · \(value.count) 字节", payload: value)
         } else {
             unknownCount += 1
             let bytes = [UInt8](value)
             let type = bytes.starts(with: [0x5a, 0xa5, 0, 8, 2])
                 ? NiuBLECL("魔术轮候选帧（校验失败或未知值）") : NiuBLECL("未知通知")
-            append("\(timestamp) 未知通知 · 类型 \(type) · 长度 \(value.count) 字节 · 协议 GATT \(protocolLabel) · 总线 \(busLabel) · 通知 \(notificationState)")
+            append("\(timestamp) 未知通知 · 类型 \(type) · 长度 \(value.count) 字节 · 协议 GATT \(protocolLabel) · 总线 \(busLabel) · 通知 \(notificationState)", payload: value)
         }
         postChange()
     }
 
     public func exportText() -> String {
+        let snapshotCapturing = isCapturing
+        let status = snapshotCapturing
+            ? NiuBLECL("抓取中（截至点击导出的快照）")
+            : NiuBLECL("已停止")
         var lines = [
             NiuBLECL("CarWithin 魔术轮抓取"),
-            NiuBLECL("说明：仅记录真实蓝牙通知；本机测试按钮不计入。导出不含原始载荷、凭据或设备标识。"),
-            NiuBLECL("状态：{1}", [String(describing: (isCapturing ? NiuBLECL("抓取中") : NiuBLECL("已停止")))]),
+            NiuBLECL("说明：仅记录真实蓝牙通知，本机测试按钮不计入。导出包含本次手动抓取的全部通知及完整原始字节（HEX），可能含敏感信息，请仅在私密环境查看和分享。"),
+            NiuBLECL("状态：{1}", [String(describing: (status))]),
             NiuBLECL("连接状态：{1}", [String(describing: (liveStatusText))]),
             NiuBLECL("计数：放大 {1} · 缩小 {2} · 未知通知 {3}", [String(describing: (zoomInCount)), String(describing: (zoomOutCount)), String(describing: (unknownCount))]),
-            NiuBLECL("条目（最多 {1} 条）：", [String(describing: (capacity))]),
+            NiuBLECL("条目（完整会话导出）："),
         ]
-        lines.append(contentsOf: entries.isEmpty ? ["（暂无）"] : entries)
+        var notificationCount = 0
+        var totalBytes = 0
+        if sessionRecords.isEmpty {
+            lines.append(NiuBLECL("（暂无）"))
+        } else {
+            for record in sessionRecords {
+                if let payload = record.payload {
+                    notificationCount += 1
+                    totalBytes += payload.count
+                    lines.append(record.line + " · HEX: " + Self.hexText(payload))
+                } else {
+                    lines.append(record.line)
+                }
+            }
+        }
+        lines.append(NiuBLECL("EOF · 通知 {1} 条 · 原始字节 {2} 字节",
+                              [String(notificationCount), String(totalBytes)]))
         return lines.joined(separator: "\n")
     }
 
-    private func append(_ line: String) {
+    private static func hexText(_ data: Data) -> String {
+        var result = ""
+        result.reserveCapacity(max(0, data.count * 3 - 1))
+        for (index, byte) in data.enumerated() {
+            if index > 0 { result.append(" ") }
+            result += hexTable[Int(byte)]
+        }
+        return result
+    }
+
+    private func append(_ line: String, payload: Data? = nil) {
         if entries.count >= capacity { entries.removeFirst() }
         entries.append(line)
+        sessionRecords.append(SessionRecord(line: line, payload: payload.map { Data($0) }))
     }
 
     private func postChange() {

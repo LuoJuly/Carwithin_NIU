@@ -4327,10 +4327,8 @@ class MainActivity : ComponentActivity() {
         val wheelAvailable = config != null || bleConfig != null
         val wheelEnabled = if (ble) bleConfig?.wheelZoomEnabled == true else config?.wheelZoomEnabled == true
         val wheelInvert = if (ble) bleConfig?.wheelInvert == true else config?.wheelInvert == true
-        val doubleAction = if (ble) bleConfig?.wheelDoubleAction ?: HandlebarAction.NONE
-            else config?.wheelDoubleAction ?: HandlebarAction.NONE
-        val doubleKey = if (ble) bleConfig?.wheelDoubleKey ?: NiuWheelMediaKey.NEXT
-            else config?.wheelDoubleKey ?: NiuWheelMediaKey.NEXT
+        val doubleAction = if (ble) bleConfig?.wheelDoubleAction ?: HandlebarAction.OK
+            else config?.wheelDoubleAction ?: HandlebarAction.OK
         fun setWheelEnabled(enabled: Boolean) {
             if (ble) saveBle((bleConfig ?: NiuBleWheelSettings()).copy(wheelZoomEnabled = enabled))
             else config?.let { save(it.copy(wheelZoomEnabled = enabled)) }
@@ -4342,10 +4340,6 @@ class MainActivity : ComponentActivity() {
         fun setDoubleAction(action: HandlebarAction) {
             if (ble) saveBle((bleConfig ?: NiuBleWheelSettings()).copy(wheelDoubleAction = action))
             else config?.let { save(it.copy(wheelDoubleAction = action)) }
-        }
-        fun setDoubleKey(key: NiuWheelMediaKey) {
-            if (ble) saveBle((bleConfig ?: NiuBleWheelSettings()).copy(wheelDoubleKey = key))
-            else config?.let { save(it.copy(wheelDoubleKey = key)) }
         }
         val active = wheelEnabled
         val custom = mapping == BarMapping.CUSTOM
@@ -4366,7 +4360,7 @@ class MainActivity : ComponentActivity() {
                 })
                 Rule()
                 if (active && !custom) {
-                    WheelDoubleRows(doubleAction, doubleKey, ::setDoubleAction, ::setDoubleKey)
+                    WheelDoubleRows(doubleAction, ::setDoubleAction)
                     Rule()
                 }
             }
@@ -4389,9 +4383,9 @@ class MainActivity : ComponentActivity() {
         }
         if (active) {
             Hint(if (ble) {
-                NiuLoc.tr("魔术轮只复用当前蓝牙图片连接的真实通知，不新建蓝牙连接、不写入车辆。独立地图按方向缩放；CarLife 画面按下方映射发送。旋钮双击默认不映射，不伪造双击事件。")
+                NiuLoc.tr("魔术轮只复用当前蓝牙图片连接的真实通知，不新建蓝牙连接、不写入车辆。独立地图按方向缩放；CarLife 画面按下方映射发送。旋钮双击默认为「选择」，不伪造双击事件。")
             } else {
-                "旋钮双击默认不映射，仅在前台 CarLife 投屏时响应仪表媒体键。关闭独立地图缩放控制后，仍可用屏幕按钮缩放。"
+                "旋钮双击默认为「选择」，仅在前台 CarLife 投屏时响应仪表媒体键。关闭独立地图缩放控制后，仍可用屏幕按钮缩放。"
             })
         }
         if (wheelAvailable) {
@@ -4403,7 +4397,7 @@ class MainActivity : ComponentActivity() {
                 Rule()
                 HandlebarActionRow(service, state, BarGesture.MINUS, rotary = true, inverted = wheelInvert)
                 Rule()
-                WheelDoubleRows(doubleAction, doubleKey, ::setDoubleAction, ::setDoubleKey)
+                WheelDoubleRows(doubleAction, ::setDoubleAction)
             }
             Hint("旋钮方向反转只交换旋转动作，不影响双击。")
         }
@@ -4422,20 +4416,16 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun WheelDoubleRows(
         wheelDoubleAction: HandlebarAction,
-        wheelDoubleKey: NiuWheelMediaKey,
         onAction: (HandlebarAction) -> Unit,
-        onKey: (NiuWheelMediaKey) -> Unit,
     ) {
         val actions = HandlebarAction.entries
-        BarChoice(SettingsSymbols.DoublePlus, IconPurple, "旋钮双击", wheelDoubleAction.title,
-            actions.map { it.title }) { onAction(actions[it]) }
-        if (wheelDoubleAction != HandlebarAction.NONE) {
-            Rule()
-            val keys = NiuWheelMediaKey.entries
-            BarChoice(SettingsSymbols.Wave, IconPurple, "双击触发键", wheelDoubleKey.title,
-                keys.map { it.title }) { onKey(keys[it]) }
-        }
+        BarChoice(SettingsSymbols.DoublePlus, IconPurple, "旋钮双击",
+            wheelDoubleActionTitle(wheelDoubleAction),
+            actions.map { wheelDoubleActionTitle(it) }) { onAction(actions[it]) }
     }
+
+    private fun wheelDoubleActionTitle(action: HandlebarAction): String =
+        if (action == HandlebarAction.OK) "选择" else action.title
 
     @Composable
     private fun BarChoice(icon: ImageVector, color: UiColor, label: String, detail: String,

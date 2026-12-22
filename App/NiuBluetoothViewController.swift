@@ -41,17 +41,25 @@ private final class SavedBluetoothPresetRowView: UIView, UIGestureRecognizerDele
         self.onDelete = onDelete
         self.onLongPress = onLongPress
         let actionCount = (onEdit == nil ? 0 : 1) + (onDelete == nil ? 0 : 1)
-        self.actionWidth = CGFloat(actionCount) * 76
+        let buttonSize: CGFloat = 50
+        let actionSpacing: CGFloat = 10
+        let actionMargin: CGFloat = 10
+        let actionStackWidth = CGFloat(actionCount) * buttonSize
+            + CGFloat(max(0, actionCount - 1)) * actionSpacing
+        self.actionWidth = actionCount > 0 ? actionStackWidth + actionMargin * 2 : 0
         super.init(frame: .zero)
         Self.rows.add(self)
         translatesAutoresizingMaskIntoConstraints = false
-        backgroundColor = .secondarySystemGroupedBackground
+        backgroundColor = .clear
         layer.cornerRadius = 14
         layer.cornerCurve = .continuous
         clipsToBounds = true
 
         contentContainer.translatesAutoresizingMaskIntoConstraints = false
         contentContainer.backgroundColor = .secondarySystemGroupedBackground
+        contentContainer.layer.cornerRadius = 14
+        contentContainer.layer.cornerCurve = .continuous
+        contentContainer.clipsToBounds = true
         addSubview(contentContainer)
         content.translatesAutoresizingMaskIntoConstraints = false
         contentContainer.addSubview(content)
@@ -70,15 +78,15 @@ private final class SavedBluetoothPresetRowView: UIView, UIGestureRecognizerDele
             actionsStack.axis = .horizontal
             actionsStack.distribution = .fillEqually
             actionsStack.alignment = .fill
-            actionsStack.spacing = 0
+            actionsStack.spacing = actionSpacing
             actionsStack.translatesAutoresizingMaskIntoConstraints = false
             addSubview(actionsStack)
-            sendSubviewToBack(actionsStack)
             NSLayoutConstraint.activate([
-                actionsStack.trailingAnchor.constraint(equalTo: trailingAnchor),
-                actionsStack.topAnchor.constraint(equalTo: topAnchor),
-                actionsStack.bottomAnchor.constraint(equalTo: bottomAnchor),
-                actionsStack.widthAnchor.constraint(equalToConstant: actionWidth),
+                actionsStack.leadingAnchor.constraint(equalTo: trailingAnchor, constant: actionMargin),
+                actionsStack.centerYAnchor.constraint(equalTo: centerYAnchor),
+                actionsStack.widthAnchor.constraint(equalToConstant: actionStackWidth),
+                actionsStack.heightAnchor.constraint(equalToConstant: buttonSize),
+                heightAnchor.constraint(greaterThanOrEqualToConstant: buttonSize),
             ])
             if onDelete != nil {
                 let delete = actionButton(title: CWL("删除"), color: .systemRed)
@@ -137,11 +145,15 @@ private final class SavedBluetoothPresetRowView: UIView, UIGestureRecognizerDele
         let button = UIButton(type: .system)
         button.setTitle(title, for: .normal)
         button.setTitleColor(.white, for: .normal)
-        button.titleLabel?.font = .preferredFont(forTextStyle: .subheadline)
+        button.titleLabel?.font = UIFontMetrics(forTextStyle: .footnote).scaledFont(
+            for: UIFont.systemFont(ofSize: 13), maximumPointSize: 16)
         button.titleLabel?.adjustsFontForContentSizeCategory = true
         button.titleLabel?.adjustsFontSizeToFitWidth = true
         button.titleLabel?.minimumScaleFactor = 0.75
         button.backgroundColor = color
+        button.layer.cornerRadius = 15
+        button.layer.cornerCurve = .continuous
+        button.clipsToBounds = true
         button.accessibilityLabel = title
         return button
     }
@@ -151,10 +163,15 @@ private final class SavedBluetoothPresetRowView: UIView, UIGestureRecognizerDele
     }
 
     private func setOpen(_ open: Bool, animated: Bool) {
-        let target: CGFloat = open ? actionWidth : 0
-        offset = target
+        updateOffset(open ? actionWidth : 0, animated: animated)
+    }
+
+    private func updateOffset(_ newOffset: CGFloat, animated: Bool = false) {
+        offset = newOffset
         let apply = {
-            self.contentContainer.transform = CGAffineTransform(translationX: -target, y: 0)
+            let shift = CGAffineTransform(translationX: -newOffset, y: 0)
+            self.contentContainer.transform = shift
+            self.actionsStack.transform = shift
         }
         guard animated else {
             apply()
@@ -189,8 +206,7 @@ private final class SavedBluetoothPresetRowView: UIView, UIGestureRecognizerDele
         case .changed:
             let translation = gesture.translation(in: self).x
             let raw = panStartOffset - translation
-            offset = min(max(raw, 0), actionWidth)
-            contentContainer.transform = CGAffineTransform(translationX: -offset, y: 0)
+            updateOffset(min(max(raw, 0), actionWidth))
         case .ended, .cancelled, .failed:
             let velocity = gesture.velocity(in: self).x
             let shouldOpen: Bool
@@ -1460,6 +1476,8 @@ final class NiuWheelCaptureControlsView: UIView {
     private let startButton = UIButton(type: .system)
     private let stopButton = UIButton(type: .system)
     private let exportButton = UIButton(type: .system)
+    private let warningLabel = UILabel()
+    private let exportMessageLabel = UILabel()
     var presentShare: ((UIViewController) -> Void)?
 
     override init(frame: CGRect) {
@@ -1467,6 +1485,14 @@ final class NiuWheelCaptureControlsView: UIView {
         statusLabel.font = .preferredFont(forTextStyle: .footnote)
         statusLabel.textColor = .secondaryLabel
         statusLabel.numberOfLines = 0
+        warningLabel.font = .preferredFont(forTextStyle: .footnote)
+        warningLabel.textColor = .systemOrange
+        warningLabel.numberOfLines = 0
+        warningLabel.text = CWL("注意：导出文件包含完整原始字节（HEX），可能含敏感信息，请仅在私密环境查看和分享。")
+        exportMessageLabel.font = .preferredFont(forTextStyle: .footnote)
+        exportMessageLabel.textColor = .systemRed
+        exportMessageLabel.numberOfLines = 0
+        exportMessageLabel.isHidden = true
         for (button, title) in [(startButton, CWL("开始抓取")),
                                 (stopButton, CWL("停止抓取")),
                                 (exportButton, CWL("导出抓取文本"))] {
@@ -1493,7 +1519,7 @@ final class NiuWheelCaptureControlsView: UIView {
         buttons.axis = .horizontal
         buttons.spacing = 8
         buttons.distribution = .fillEqually
-        let stack = UIStackView(arrangedSubviews: [statusLabel, buttons])
+        let stack = UIStackView(arrangedSubviews: [statusLabel, buttons, warningLabel, exportMessageLabel])
         stack.axis = .vertical
         stack.spacing = 8
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -1524,6 +1550,7 @@ final class NiuWheelCaptureControlsView: UIView {
             String(capture.zoomInCount), String(capture.zoomOutCount), String(capture.unknownCount)
         ])
         text += "\n" + CWL("蓝牙：") + capture.liveStatusText
+        text += "\n" + CWL("界面仅预览最近 {1} 条，导出包含截至点击时本次会话的全部通知。", [String(capture.capacity)])
         if let last = capture.entries.last {
             text += "\n" + CWL("最近：") + last
         }
@@ -1534,11 +1561,26 @@ final class NiuWheelCaptureControlsView: UIView {
     }
 
     private func export() {
+        exportMessageLabel.isHidden = true
         let text = NiuWheelCapture.shared.exportText()
-        let activity = UIActivityViewController(activityItems: [text], applicationActivities: nil)
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CarWithin-Magic-Wheel-capture-\(UUID().uuidString).txt")
+        do {
+            try Data(text.utf8).write(to: url, options: [.atomic, .completeFileProtection])
+        } catch {
+            exportMessageLabel.text = CWL("导出失败：无法生成临时文件（错误码 {1}）。",
+                                          [String((error as NSError).code)])
+            exportMessageLabel.isHidden = false
+            return
+        }
+        let activity = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        activity.completionWithItemsHandler = { _, _, _, _ in
+            try? FileManager.default.removeItem(at: url)
+        }
         if let popover = activity.popoverPresentationController {
             popover.sourceView = exportButton
             popover.sourceRect = exportButton.bounds
+            popover.permittedArrowDirections = .any
         }
         presentShare?(activity)
     }
@@ -4918,7 +4960,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             (self?.navigationController ?? self)?.present(controller, animated: true)
         }
         wheelCaptureView.update()
-        let note = makePlaceholder(CWL("旋转和双击动作可在「车把按键」中分别设置。两个按钮是本机测试，不写入车辆，也不计入抓取。抓取仅记录真实蓝牙通知，最多 200 条，不保存原始载荷、凭据或设备标识。"))
+        let note = makePlaceholder(CWL("旋转和双击动作可在「车把按键」中分别设置。两个按钮是本机测试，不写入车辆，也不计入抓取。抓取仅记录真实蓝牙通知，界面仅预览最近 200 条，手动导出包含本次会话全部通知及完整原始字节（HEX）。"))
         return makeSection(title: CWL("魔术轮（实验）"),
                            views: [wheelStatusLabel, wheelPreviousButton, wheelNextButton,
                                    wheelCaptureView, note])
@@ -6718,7 +6760,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             recordConnection("蓝牙投屏：开始查找预设仪表")
         } else { recordConnection("蓝牙投屏：开始扫描") }
         central.scanForPeripherals(withServices: nil,
-                                   options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
+                                   options: [CBCentralManagerScanOptionAllowDuplicatesKey: managesBluetoothPresets])
         scanWorkItem?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self, self.isScanning else { return }
@@ -6821,10 +6863,10 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         }
         if presentationMode == .singleImageTest { return }
         let advertised = advertisementData[CBAdvertisementDataLocalNameKey] as? String
-        let names = [peripheral.name, advertised, discoveredNames[id]].compactMap {
-            $0?.trimmingCharacters(in: .whitespacesAndNewlines)
-        }.filter { !$0.isEmpty }
-        let name = names.first ?? CWL("未命名设备")
+        let preferredName = NiuBLEDiscoveryPolicy.preferredName(
+            peripheralName: peripheral.name, advertisedName: advertised,
+            learnedName: discoveredNames[id], preferNIULink: managesBluetoothPresets)
+        let name = preferredName ?? CWL("未命名设备")
         var shouldRebuild = false
         if discoveredPeripherals[id] == nil {
             if discoveredOrder.count >= maximumDevices {
@@ -6841,7 +6883,16 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                     let digest = NiuLocalDashboardProfile.hashIdentifier(candidate.uuidString)
                     return digest != selectedDigest && digest != boundDigest
                 }
-                let victim: UUID? = candidates.last
+                let victim: UUID?
+                if managesBluetoothPresets {
+                    let index = NiuBLEDiscoveryPolicy.evictionVictimIndex(
+                        candidateNames: candidates.map { discoveredNames[$0] },
+                        incomingProtected: incomingProtected,
+                        incomingIsNIULink: NiuBLEDiscoveryPolicy.isNIULinkName(name))
+                    victim = index.map { candidates[$0] }
+                } else {
+                    victim = candidates.last
+                }
                 guard let old = victim, let index = discoveredOrder.firstIndex(of: old) else { return }
                 discoveredOrder.remove(at: index)
                 discoveredPeripherals[old] = nil
@@ -6860,7 +6911,9 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             if RSSI.intValue != 127 {
                 discoveredRSSI[id] = RSSI.intValue
             }
-            shouldRebuild = discoveredNames[id] != oldName || discoveredRSSI[id] != oldRSSI
+            let nameChanged = discoveredNames[id] != oldName
+            let rssiChanged = discoveredRSSI[id] != oldRSSI
+            shouldRebuild = nameChanged || (!managesBluetoothPresets && rssiChanged)
         }
         if shouldRebuild {
             rebuildDevices()
@@ -6875,6 +6928,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         }
         let order = Dictionary(uniqueKeysWithValues: discoveredOrder.enumerated().map { ($1, $0) })
         let priority = presetGroup()
+        let link = presetGroup()
         let others = presetGroup()
         let selected = managesBluetoothPresets ? NiuBLEPreset.selected?.digest : nil
         let vehicle = presetVehicleIdentity()
@@ -6886,8 +6940,13 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                                                            digest: leftDigest, vehicle: vehicle?.identity)
                 let rightKind = NiuPresetTargetPolicy.match(presetName: discoveredNames[rhs] ?? "",
                                                             digest: rightDigest, vehicle: vehicle?.identity)
-                if leftKind == .currentVehicleBound && rightKind != .currentVehicleBound { return true }
-                if rightKind == .currentVehicleBound && leftKind != .currentVehicleBound { return false }
+                let leftRank = NiuBLEDiscoveryPolicy.sectionRank(
+                    isPriority: leftKind == .currentVehicleBound || leftDigest == selected,
+                    isNIULink: NiuBLEDiscoveryPolicy.isNIULinkName(discoveredNames[lhs]))
+                let rightRank = NiuBLEDiscoveryPolicy.sectionRank(
+                    isPriority: rightKind == .currentVehicleBound || rightDigest == selected,
+                    isNIULink: NiuBLEDiscoveryPolicy.isNIULinkName(discoveredNames[rhs]))
+                if leftRank != rightRank { return leftRank < rightRank }
                 return (order[lhs] ?? 0) < (order[rhs] ?? 0)
             }
             let leftRemembered = localProfile?.matches(identifier: lhs.uuidString) ?? false
@@ -6933,7 +6992,14 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                 } else if active {
                     detailParts.append(CWL("已选"))
                 }
-                let targetGroup = (kind == .currentVehicleBound || active) ? priority : others
+                let targetGroup: UIStackView
+                if kind == .currentVehicleBound || active {
+                    targetGroup = priority
+                } else if NiuBLEDiscoveryPolicy.isNIULinkName(name) {
+                    targetGroup = link
+                } else {
+                    targetGroup = others
+                }
                 button = presetRow(name, detail: detailParts.joined(separator: " · "), active: active,
                                    in: targetGroup)
             } else {
@@ -6972,6 +7038,9 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         }
         if !priority.arrangedSubviews.isEmpty {
             devicesStack.addArrangedSubview(makeSection(title: CWL("当前车辆 / 已选"), views: [priority]))
+        }
+        if !link.arrangedSubviews.isEmpty {
+            devicesStack.addArrangedSubview(makeSection(title: "NIU Link", views: [link]))
         }
         if !others.arrangedSubviews.isEmpty {
             devicesStack.addArrangedSubview(makeSection(title: CWL("其他设备（名称与 RSSI 不用于识别车辆）"), views: [others]))
@@ -12059,7 +12128,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         updateNotificationUI()
         // Capture every real notification before any authorization/business gate.
         // Guard first so capture OFF performs no vault/Keychain read per RX.
-        // V20 observations are recorded here; unknown packets store only length/type/time.
+        // V20 observations are recorded here; UI entries stay redacted while export includes raw bytes.
         if NiuWheelCapture.shared.isCapturing {
             NiuWheelCapture.shared.record(
                 value: characteristic.value ?? Data(),

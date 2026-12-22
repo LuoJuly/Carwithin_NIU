@@ -48,6 +48,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -64,14 +65,44 @@ import androidx.lifecycle.LifecycleEventObserver
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** Shared capture controls: Bluetooth page, diagnostics and 车把按键 during Wi-Fi projection. */
 @Composable
 internal fun NiuWheelCapturePanel(onLog: (String) -> Unit = {}, showTitle: Boolean = true) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var version by remember { mutableStateOf(0L) }
+    var exportSnapshot by remember { mutableStateOf<String?>(null) }
+    var exportNote by remember { mutableStateOf("") }
+    val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        val text = exportSnapshot
+        exportSnapshot = null
+        if (uri == null) {
+            exportNote = if (text != null) NiuLoc.tr("已取消导出。") else ""
+            return@rememberLauncherForActivityResult
+        }
+        if (text == null) {
+            exportNote = NiuLoc.tr("导出快照已失效，请重新导出。")
+            return@rememberLauncherForActivityResult
+        }
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    requireNotNull(context.contentResolver.openOutputStream(uri, "wt"))
+                        .bufferedWriter(Charsets.UTF_8).use { it.write(text) }
+                }
+                exportNote = NiuLoc.tr("已保存导出文件。")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                exportNote = NiuLoc.tr("导出失败，请检查保存位置后重试。")
+            }
+        }
+    }
     LaunchedEffect(Unit) {
         while (true) {
             version = NiuWheelCapture.version
@@ -83,7 +114,7 @@ internal fun NiuWheelCapturePanel(onLog: (String) -> Unit = {}, showTitle: Boole
         if (showTitle) {
             Text("魔术轮抓取", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
         }
-        Text("仅记录真实蓝牙通知；本地测试不计入。最多 ${snap.capacity} 条，不保存原始载荷、凭据或设备标识。",
+        Text(NiuLoc.template("仅记录真实蓝牙通知，本地测试不计入。界面仅预览最近 {1} 条，手动导出包含截至点击时本次会话的全部通知及完整原始字节（HEX）。", snap.capacity),
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text(NiuLoc.tr("状态：") + (if (snap.capturing) NiuLoc.tr("抓取中") else NiuLoc.tr("已停止")) +
             NiuLoc.template(" · 放大 {1} · 缩小 {2} · 未知通知 {3}", snap.zoomIn, snap.zoomOut, snap.unknown),
@@ -95,21 +126,22 @@ internal fun NiuWheelCapturePanel(onLog: (String) -> Unit = {}, showTitle: Boole
             Button(onClick = { NiuWheelCapture.start() }, enabled = !snap.capturing) { Text("开始抓取") }
             OutlinedButton(onClick = { NiuWheelCapture.stop() }, enabled = snap.capturing) { Text("停止抓取") }
             OutlinedButton(onClick = {
-                val text = NiuWheelCapture.exportText()
+                exportSnapshot = NiuWheelCapture.exportText()
+                exportNote = ""
                 onLog("魔术轮抓取：导出 ${snap.entries.size} 条（仅真实蓝牙通知）")
-                val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-                    type = "text/plain"
-                    putExtra(android.content.Intent.EXTRA_SUBJECT, "CarWithin 魔术轮抓取")
-                    putExtra(android.content.Intent.EXTRA_TEXT, text)
-                }
                 runCatching {
-                    val chooser = android.content.Intent.createChooser(send, NiuLoc.tr("导出魔术轮抓取文本"))
-                    if (context !is android.app.Activity) {
-                        chooser.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                    context.startActivity(chooser)
+                    exportLauncher.launch("CarWithin-Magic-Wheel-capture-" + System.currentTimeMillis() + ".txt")
+                }.onFailure {
+                    exportSnapshot = null
+                    exportNote = NiuLoc.tr("无法打开文件选择器")
                 }
             }) { Text("导出文本") }
+        }
+        Text("注意：导出文件包含完整原始字节（HEX），可能含敏感信息，请仅在私密环境查看和分享。",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        if (exportNote.isNotBlank()) {
+            RawText(exportNote, style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (snap.entries.isNotEmpty()) {
             Column(Modifier.fillMaxWidth().heightIn(max = 180.dp).verticalScroll(rememberScrollState())) {

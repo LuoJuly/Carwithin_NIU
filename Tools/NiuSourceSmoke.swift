@@ -688,6 +688,8 @@ struct NiuSourceSmoke {
            abs(schematicEastScreen.y - (schematicAnchor.y - 100 * schematicPxPerMeter)) < 0.001,
            "Apple 路线示意朝向 90° 时正东应映射到屏幕上方")
 
+    smokeAppleRouteCoordinatePolicy()
+
     // 3f. 方向解析：目的地措辞优先，道路名中 left/right 不误判，直行/直走可见。
     expect(NiuNavigationGeometry.direction(for: "Your destination is on your left") == .destination,
            "目的地在左侧应视为到达提示而非左转")
@@ -2505,7 +2507,125 @@ struct NiuSourceSmoke {
     NiuDashWeatherSettings.setEnabled(false, defaults: dashWeatherDefaults)
     expect(!NiuDashWeatherSettings.isEnabled(defaults: dashWeatherDefaults), "仪表天气开关可关闭")
 
-        print("NiuSourceSmoke passed: source order, ride stats, map bounds/refresh policy, OpenStreetMap projection/viewport/backoff policy, OpenFreeMap MVT/template/parent tile/route-lookahead prefetch/off-route policy, navigation geometry, recents, voice policy, AMap URL/parser/staticmap projection, Open-Meteo weather policy/parser, map appearance, cloud effective mask, replan policy, AES-GCM IPC, loopback, shared store, preview geometry and dashboard logic")
+        print("NiuSourceSmoke passed: source order, ride stats, map bounds/refresh policy, Apple route coordinate policy, OpenStreetMap projection/viewport/backoff policy, OpenFreeMap MVT/template/parent tile/route-lookahead prefetch/off-route policy, navigation geometry, recents, voice policy, AMap URL/parser/staticmap projection, Open-Meteo weather policy/parser, map appearance, cloud effective mask, replan policy, AES-GCM IPC, loopback, shared store, preview geometry and dashboard logic")
+    }
+}
+
+private func smokeAppleRouteCoordinatePolicy() {
+    let gps = NiuGeoPoint(latitude: 39.908, longitude: 116.397)
+    let destination = NiuGeoPoint(latitude: 39.918, longitude: 116.407)
+    let rawStart = NiuAmapCoordinate.wgs84ToGcj02(gps)
+    let rawEnd = NiuAmapCoordinate.wgs84ToGcj02(destination)
+    let fix = NiuAppleRouteCoordinateFix(latitude: gps.latitude, longitude: gps.longitude,
+                                          fixTimestamp: 100, requestTimestamp: 104,
+                                          horizontalAccuracy: 8)
+    let shiftedRoute = [
+        rawStart,
+        NiuAmapCoordinate.wgs84ToGcj02(NiuGeoPoint(latitude: 39.913, longitude: 116.402)),
+        rawEnd
+    ]
+    let shiftedAlternative = [
+        NiuAmapCoordinate.wgs84ToGcj02(NiuGeoPoint(latitude: gps.latitude + 0.0001,
+                                                   longitude: gps.longitude - 0.0001)),
+        rawEnd
+    ]
+    let shifted = NiuAppleRouteCoordinatePolicy.evaluate(
+        routes: [shiftedRoute, shiftedAlternative], requestFix: fix)
+    expect(shifted.decision == .convertGcj02ToWgs84 && shifted.routes.count == 2 &&
+           NiuNavigationGeometry.distanceMeters(from: gps, to: shifted.routes[0][0]) <= 45 &&
+           NiuNavigationGeometry.distanceMeters(from: destination, to: shifted.routes[0].last!) < 5 &&
+           NiuNavigationGeometry.distanceMeters(from: gps, to: shifted.routes[1][0]) <= 45,
+           "Apple 偏移路线及全部备选应统一反算为 WGS84 并归一化终点")
+    expect(shifted.diagnosticText.contains("decision=corrected") &&
+           shifted.diagnosticText.contains("accuracyM=8.0") &&
+           !shifted.diagnosticText.contains("39.9") &&
+           !shifted.diagnosticText.contains("116.4"),
+           "Apple 路线坐标诊断应仅包含技术字段、取整距离与决定，不含坐标")
+    let secondPass = NiuAppleRouteCoordinatePolicy.evaluate(routes: shifted.routes, requestFix: fix)
+    expect(secondPass.decision == .preserveRaw && secondPass.routes == shifted.routes,
+           "已归一化的 Apple 路线不得二次反算")
+
+    let startPointOnlyRoute = [rawStart, gps]
+    let startPointOnly = NiuAppleRouteCoordinatePolicy.evaluate(
+        routes: [startPointOnlyRoute], requestFix: fix)
+    expect(startPointOnly.decision == .convertGcj02ToWgs84,
+           "Apple 坐标判定应比较路线起点而不是后续最近点")
+
+    let rawRoute = [gps, NiuGeoPoint(latitude: 39.913, longitude: 116.402), destination]
+    let unshifted = NiuAppleRouteCoordinatePolicy.evaluate(routes: [rawRoute], requestFix: fix)
+    expect(unshifted.decision == .preserveRaw && unshifted.routes == [rawRoute],
+           "未偏移 Apple 路线应原样保留")
+
+    let staleFix = NiuAppleRouteCoordinateFix(latitude: gps.latitude, longitude: gps.longitude,
+                                               fixTimestamp: 100, requestTimestamp: 108.1,
+                                               horizontalAccuracy: 8)
+    let stale = NiuAppleRouteCoordinatePolicy.evaluate(routes: [shiftedRoute], requestFix: staleFix)
+    expect(stale.decision == .preserveRaw && stale.routes == [shiftedRoute],
+           "请求时定位超过 8 秒应保留原始 Apple 路线")
+    for accuracy in [30.0, -1.0, Double.nan, Double.infinity] {
+        let poorFix = NiuAppleRouteCoordinateFix(latitude: gps.latitude, longitude: gps.longitude,
+                                                  fixTimestamp: 100, requestTimestamp: 104,
+                                                  horizontalAccuracy: accuracy)
+        let poor = NiuAppleRouteCoordinatePolicy.evaluate(routes: [shiftedRoute], requestFix: poorFix)
+        expect(poor.decision == .preserveRaw && poor.routes == [shiftedRoute],
+               "定位精度超出 0...25m 应保留原始 Apple 路线")
+    }
+    for badFix in [
+        NiuAppleRouteCoordinateFix(latitude: .nan, longitude: gps.longitude,
+                                   fixTimestamp: 100, requestTimestamp: 104, horizontalAccuracy: 8),
+        NiuAppleRouteCoordinateFix(latitude: gps.latitude, longitude: gps.longitude,
+                                   fixTimestamp: 100, requestTimestamp: 96, horizontalAccuracy: 8),
+        NiuAppleRouteCoordinateFix(latitude: gps.latitude, longitude: gps.longitude,
+                                   fixTimestamp: .nan, requestTimestamp: 104, horizontalAccuracy: 8)
+    ] {
+        let invalid = NiuAppleRouteCoordinatePolicy.evaluate(routes: [shiftedRoute], requestFix: badFix)
+        expect(invalid.decision == .preserveRaw && invalid.routes == [shiftedRoute],
+               "无效或未来定位时间应保留原始 Apple 路线且不崩溃")
+    }
+
+    let paris = NiuGeoPoint(latitude: 48.8566, longitude: 2.3522)
+    let parisFix = NiuAppleRouteCoordinateFix(latitude: paris.latitude, longitude: paris.longitude,
+                                               fixTimestamp: 100, requestTimestamp: 104,
+                                               horizontalAccuracy: 8)
+    let outsideRoute = [paris, NiuGeoPoint(latitude: 48.857, longitude: 2.353)]
+    let outside = NiuAppleRouteCoordinatePolicy.evaluate(routes: [outsideRoute], requestFix: parisFix)
+    expect(outside.decision == .preserveRaw && outside.routes == [outsideRoute],
+           "中国大陆以外 Apple 路线不得反算")
+    let tooCloseStart = NiuNavigationGeometry.offsetCoordinate(from: gps, headingDegrees: 0,
+                                                               distanceMeters: 80)
+    let tooClose = NiuAppleRouteCoordinatePolicy.evaluate(routes: [[tooCloseStart, rawEnd]], requestFix: fix)
+    expect(tooClose.decision == .preserveRaw,
+           "原始起点距定位不足 120m 时应保留原始 Apple 路线")
+    let correctedTooFarStart = NiuAmapCoordinate.wgs84ToGcj02(
+        NiuNavigationGeometry.offsetCoordinate(from: gps, headingDegrees: 0, distanceMeters: 50))
+    let correctedTooFar = NiuAppleRouteCoordinatePolicy.evaluate(
+        routes: [[correctedTooFarStart, rawEnd]], requestFix: fix)
+    expect(correctedTooFar.decision == .preserveRaw,
+           "反算后起点仍超过 45m 时应保留原始 Apple 路线")
+
+    let contraryAlternative = [gps, destination]
+    let mixed = NiuAppleRouteCoordinatePolicy.evaluate(
+        routes: [shiftedRoute, contraryAlternative], requestFix: fix)
+    expect(mixed.decision == .preserveRaw &&
+           mixed.routes == [shiftedRoute, contraryAlternative],
+           "任一备选与偏移证据矛盾时应整体保留原始 Apple 路线")
+
+    let emptyTracks = NiuAppleRouteCoordinatePolicy.evaluate(routes: [], requestFix: fix)
+    expect(emptyTracks.decision == .preserveRaw && emptyTracks.routes.isEmpty,
+           "无 Apple 路线点时应安全保留空结果")
+    let invalidTracks = [
+        [NiuGeoPoint](),
+        [NiuGeoPoint(latitude: .nan, longitude: 116.397)],
+        [NiuGeoPoint(latitude: 91, longitude: 116.397)]
+    ]
+    for tracks in invalidTracks {
+        let invalid = NiuAppleRouteCoordinatePolicy.evaluate(routes: [tracks], requestFix: fix)
+        expect(invalid.decision == .preserveRaw &&
+               invalid.reason == .invalidStart &&
+               invalid.routeCount == 1 &&
+               invalid.routes.count == 1 &&
+               invalid.routes.first?.count == tracks.count,
+               "无效或空 Apple 路线点不得崩溃或触发反算")
     }
 }
 

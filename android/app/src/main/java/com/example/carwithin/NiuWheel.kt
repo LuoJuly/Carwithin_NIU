@@ -132,9 +132,10 @@ internal fun niuBleDispatchWheel(
 /** Leave other fields to the active transaction. */
 internal fun niuWheelNotification(value: ByteArray): NiuWheelDirection? = niuWheelFrame(value)?.direction
 
-/** Ephemeral, bounded, redacted capture of real notifications. Local tests never call this. */
+/** Ephemeral capture of real notifications. UI preview is bounded; manual export keeps the full session. Local tests never call this. */
 internal object NiuWheelCapture {
-    private const val CAPACITY = 200
+    private const val PREVIEW_CAPACITY = 200
+    private data class SessionRecord(val line: String, val payload: ByteArray?)
     @Volatile private var capturing = false
     val isCapturing: Boolean get() = capturing
     private var zoomIn = 0
@@ -147,6 +148,8 @@ internal object NiuWheelCapture {
     private var canBus: Boolean? = null
     private var statusSourceId = 0
     private val entries = ArrayDeque<String>()
+    private val sessionRecords = ArrayList<SessionRecord>()
+    private val hexTable = Array(256) { String.format(java.util.Locale.ROOT, "%02X", it) }
     private val time = java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.ROOT)
     @Volatile var version = 0L
         private set
@@ -228,6 +231,7 @@ internal object NiuWheelCapture {
         zoomOut = 0
         unknown = 0
         entries.clear()
+        sessionRecords.clear()
         append("${time.format(java.util.Date())} 开始抓取 · 当前状态：${liveStatusLocked()}")
         version++
     }
@@ -258,12 +262,12 @@ internal object NiuWheelCapture {
                 NiuWheelDirection.ZOOM_IN -> zoomIn++
                 NiuWheelDirection.ZOOM_OUT -> zoomOut++
             }
-            append("$stamp ${frame.direction.label} · 字段 ${frame.field.title} · 值 ${frame.direction.dbAppCmd} · 协议 GATT $protocol · 总线 $bus · 通知 $notificationState · ${value.size} 字节")
+            append("$stamp ${frame.direction.label} · 字段 ${frame.field.title} · 值 ${frame.direction.dbAppCmd} · 协议 GATT $protocol · 总线 $bus · 通知 $notificationState · ${value.size} 字节", value)
         } else {
             unknown++
             val candidate = value.size >= 5 && wheelHeader.indices.all { value[it] == wheelHeader[it] }
             val type = if (candidate) "魔术轮候选帧（校验失败或未知值）" else "未知通知"
-            append("$stamp 未知通知 · 类型 $type · 长度 ${value.size} 字节 · 协议 GATT $protocol · 总线 $bus · 通知 $notificationState")
+            append("$stamp 未知通知 · 类型 $type · 长度 ${value.size} 字节 · 协议 GATT $protocol · 总线 $bus · 通知 $notificationState", value)
         }
         version++
     }
@@ -274,23 +278,50 @@ internal object NiuWheelCapture {
         zoomOut = zoomOut,
         unknown = unknown,
         entries = entries.toList(),
-        capacity = CAPACITY,
+        capacity = PREVIEW_CAPACITY,
         version = version,
         liveStatus = liveStatusLocked(),
         liveStatusDisplay = liveStatusDisplayLocked(),
     )
 
     @Synchronized fun exportText(): String {
+        val snapshotCapturing = capturing
         val lines = mutableListOf(
-            "CarWithin 魔术轮抓取",
-            "说明：仅记录真实蓝牙通知；本机测试按钮不计入。导出不含原始载荷、凭据或设备标识。",
-            "状态：${if (capturing) "抓取中" else "已停止"}",
-            "连接状态：${liveStatusLocked()}",
-            "计数：放大 $zoomIn · 缩小 $zoomOut · 未知通知 $unknown",
-            "条目（最多 $CAPACITY 条）：",
+            NiuLoc.tr("CarWithin 魔术轮抓取"),
+            NiuLoc.tr("说明：仅记录真实蓝牙通知，本机测试按钮不计入。导出包含本次手动抓取的全部通知及完整原始字节（HEX），可能含敏感信息，请仅在私密环境查看和分享。"),
+            NiuLoc.tr("状态：") + NiuLoc.tr(if (snapshotCapturing) "抓取中（截至点击导出的快照）" else "已停止"),
+            NiuLoc.template("连接状态：{1}", liveStatusLocked()),
+            NiuLoc.template("计数：放大 {1} · 缩小 {2} · 未知通知 {3}", zoomIn, zoomOut, unknown),
+            NiuLoc.tr("条目（完整会话导出）："),
         )
-        if (entries.isEmpty()) lines.add("（暂无）") else lines.addAll(entries)
+        var notificationCount = 0
+        var totalBytes = 0
+        if (sessionRecords.isEmpty()) {
+            lines.add(NiuLoc.tr("（暂无）"))
+        } else {
+            for (record in sessionRecords) {
+                val payload = record.payload
+                if (payload != null) {
+                    notificationCount++
+                    totalBytes += payload.size
+                    lines.add(record.line + " · HEX: " + hexText(payload))
+                } else {
+                    lines.add(record.line)
+                }
+            }
+        }
+        lines.add(NiuLoc.template("EOF · 通知 {1} 条 · 原始字节 {2} 字节", notificationCount, totalBytes))
         return lines.joinToString("\n")
+    }
+
+    private fun hexText(value: ByteArray): String {
+        if (value.isEmpty()) return ""
+        val out = StringBuilder(value.size * 3 - 1)
+        for (index in value.indices) {
+            if (index > 0) out.append(' ')
+            out.append(hexTable[value[index].toInt() and 0xFF])
+        }
+        return out.toString()
     }
 
     @Synchronized internal fun resetForTest() {
@@ -305,12 +336,14 @@ internal object NiuWheelCapture {
         canBus = null
         statusSourceId = 0
         entries.clear()
+        sessionRecords.clear()
         version++
     }
 
-    private fun append(line: String) {
-        if (entries.size >= CAPACITY) entries.removeFirst()
+    private fun append(line: String, payload: ByteArray? = null) {
+        if (entries.size >= PREVIEW_CAPACITY) entries.removeFirst()
         entries.addLast(line)
+        sessionRecords.add(SessionRecord(line, payload?.copyOf()))
     }
 }
 

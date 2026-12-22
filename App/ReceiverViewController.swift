@@ -527,6 +527,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let sizeModeControl = ChoiceMenu(items: [CWL("跟随车机"), CWL("固定尺寸")])
     private let koveIconSizeControl = ChoiceMenu(items: ReceiverConfiguration.iconSizes.map { "\($0.title)（\($0.widthMM) mm）" })
     private let iconSizeControl = ChoiceMenu(items: ReceiverConfiguration.iconSizes.map { "\($0.title)（\($0.widthMM) mm）" })
+    private let sourceCanvasScaleControl = ChoiceMenu(items: NiuSourceCanvasScale.allCases.map(\.title))
     private let autoRestartSwitch = UISwitch()
     private let performanceControl = ChoiceMenu(items: BrowserPerformance.allCases.map(\.title))
     private let showTouchesSwitch = UISwitch()
@@ -1457,6 +1458,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         next.resolution = restoredResolution
         next.aspectCompensation = NiuAspectCompensationStore.load(
+            preset: next.preset, model: next.model, resolution: next.resolution)
+        next.sourceCanvasScale = NiuSourceCanvasScaleStore.load(
             preset: next.preset, model: next.model, resolution: next.resolution)
         next.frameRate = frameRate
         next.quality = quality
@@ -10401,7 +10404,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         aspectRatioControl.isEnabled = value
         frameRateControl.isEnabled = value
         codecControl.isEnabled = value
-        [sizeModeControl, iconSizeControl, koveIconSizeControl, performanceControl].forEach { $0.isEnabled = value }
+        [sizeModeControl, iconSizeControl, koveIconSizeControl, sourceCanvasScaleControl, performanceControl].forEach { $0.isEnabled = value }
         [autoRestartSwitch, showTouchesSwitch, instrumentTouchSwitch, carButtonSwitch].forEach { $0.isEnabled = value }
         driveControl.isEnabled = value
         bluetoothSetupSwitch.isEnabled = value
@@ -11025,6 +11028,7 @@ extension ReceiverViewController {
         updateNiuLinkGuidance()
         niuMotionRefreshSwitch.isOn = NiuVideoSettings.load().refreshAfterMotion
         niuMotionRefreshSwitch.addTarget(self, action: #selector(niuMotionRefreshChanged), for: .valueChanged)
+        sourceCanvasScaleControl.addTarget(self, action: #selector(niuSourceCanvasScaleChanged), for: .valueChanged)
         defaults.register(defaults: [Self.ninebotVehicleAutoWakeKey: true])
         ninebotVehicleAutoWakeSwitch.isOn = defaults.bool(forKey: Self.ninebotVehicleAutoWakeKey)
         ninebotVehicleAutoWakeSwitch.addTarget(self, action: #selector(ninebotVehicleAutoWakeChanged), for: .valueChanged)
@@ -12677,10 +12681,15 @@ extension ReceiverViewController {
             }
             if outputMode == .niu {
                 let settings = NiuVideoSettings.load()
+                sourceCanvasScaleControl.selectedSegmentIndex =
+                    NiuSourceCanvasScale.allCases.firstIndex(of: settings.sourceCanvasScale) ?? 0
                 return [
                     SettingsSection(outputMode.title, [.info(CWL("发送规格"), CWL("{1} · H.264 · {2} · {3} kbps · 源 {4}", [String(describing: (niuSendSummary(settings))), String(describing: (settings.frameRate.summary)), String(describing: (settings.bitrate / 1000)), String(describing: (settings.sourceFrameRateSummary))]))]),
                     viewAreaSection(),
-                    SettingsSection(CWL("图标"), [.control(CWL("CarPlay 图标大小"), icon: ("square.grid.2x2.fill", .systemPurple), iconSizeControl)])
+                    SettingsSection(CWL("图标"), footer: niuSourceCanvasScaleFooter(settings), [
+                        .control(CWL("CarPlay 图标大小"), icon: ("square.grid.2x2.fill", .systemPurple), iconSizeControl),
+                        .control(CWL("CarPlay 源画布缩放"), icon: ("arrow.up.left.and.arrow.down.right", .systemGreen), sourceCanvasScaleControl)
+                    ])
                 ]
             }
             var size: [SettingsRow] = [.control(CWL("画面尺寸"), icon: ("aspectratio.fill", .systemGreen), sizeModeControl)]
@@ -13357,8 +13366,10 @@ extension ReceiverViewController {
             settings.advanced = NiuAdvancedProjectionStore.load(
                 model: settings.model, preset: settings.preset)
         }
-        // 车型/尺寸切换后读取目标车型自己的画面比例补偿，避免旧车型设置泄漏或覆盖目标设置。
+        // 车型/尺寸切换后读取目标车型自己的画面比例补偿和源画布倍率，避免旧车型设置泄漏或覆盖目标设置。
         settings.aspectCompensation = NiuAspectCompensationStore.load(
+            preset: settings.preset, model: settings.model, resolution: settings.resolution)
+        settings.sourceCanvasScale = NiuSourceCanvasScaleStore.load(
             preset: settings.preset, model: settings.model, resolution: settings.resolution)
         if modelSelection, preset.modelIdentity == .fxPro2025 {
             // Re-selecting the FX Pro preset restores its experimental defaults (merge off).
@@ -14160,6 +14171,35 @@ extension ReceiverViewController {
         refreshNiuIdleStatus()
     }
 
+    /// 小牛 Wi-Fi CarPlay 源画布倍率：按车型（无身份时按预设）与分辨率独立保存，
+    /// 修改后只影响下次启动的 CarPlay 源画布，不修改发送尺寸、输出规则或断开当前会话。
+    private func niuSourceCanvasScaleFooter(_ settings: NiuVideoSettings) -> String {
+        let geometry = settings.aspectGeometry
+        return CWL("有效源画布 {1}×{2}，输出保持 {3}×{4} 不变。下次启动 CarPlay 生效，倍率越高负载越大。", [
+            String(geometry.sourceWidth), String(geometry.sourceHeight),
+            String(settings.resolution.width), String(settings.resolution.height)
+        ])
+    }
+
+    @objc private func niuSourceCanvasScaleChanged() {
+        let scales = NiuSourceCanvasScale.allCases
+        guard scales.indices.contains(sourceCanvasScaleControl.selectedSegmentIndex) else { return }
+        saveNiuSourceCanvasScale(scales[sourceCanvasScaleControl.selectedSegmentIndex])
+    }
+
+    private func saveNiuSourceCanvasScale(_ scale: NiuSourceCanvasScale) {
+        guard !running else {
+            reloadVisibleSettings()
+            return
+        }
+        let settings = NiuVideoSettings.load()
+        guard settings.sourceCanvasScale != scale else { return }
+        NiuSourceCanvasScaleStore.save(scale, preset: settings.preset,
+                                       model: settings.model, resolution: settings.resolution)
+        refreshNiuIdleStatus()
+        reloadVisibleSettings()
+    }
+
     fileprivate func niuAspectPercentPage(horizontal: Bool, bluetooth: Bool = false) -> SettingsPageController {
         let title = horizontal ? CWL("水平比例") : CWL("垂直比例")
         return page(title) { [unowned self] in
@@ -14242,6 +14282,8 @@ extension ReceiverViewController {
         var settings = NiuVideoSettings.load()
         guard settings.preset.isExperimentalModel else { return }
         settings.resolution = resolution
+        settings.sourceCanvasScale = NiuSourceCanvasScaleStore.load(
+            preset: settings.preset, model: settings.model, resolution: settings.resolution)
         _ = commitNiuManualSettings(&settings)
         refreshNiuIdleStatus()
         reloadVisibleSettings()
@@ -14736,11 +14778,15 @@ extension ReceiverViewController {
         }
     }
 
+    private func wheelDoubleActionPreference() -> CarPlayControl? {
+        guard let raw = UserDefaults.standard.string(forKey: handlebarPreference("wheelDoubleAction")) else { return .select }
+        return CarPlayControl(rawValue: raw)
+    }
+
     private var wheelDoubleAction: CarPlayControl? {
         guard outputMode == .niu || outputMode == .niuBLE,
-              NiuWheelSettings.load(output: outputMode.rawValue).enabled,
-              let raw = UserDefaults.standard.string(forKey: handlebarPreference("wheelDoubleAction")) else { return nil }
-        return CarPlayControl(rawValue: raw)
+              NiuWheelSettings.load(output: outputMode.rawValue).enabled else { return nil }
+        return wheelDoubleActionPreference()
     }
 
     private func stopWheelMediaCommand() {
@@ -14848,8 +14894,7 @@ extension ReceiverViewController {
                 if wheelSupportedOutput {
                     let available: [CarPlayControl?] = [nil] + CarPlayControl.allCases.map(Optional.some)
                     let actionKey = handlebarPreference("wheelDoubleAction")
-                    let signalKey = handlebarPreference("wheelDoublePrevious")
-                    let saved = UserDefaults.standard.string(forKey: actionKey).flatMap { CarPlayControl(rawValue: $0) }
+                    let saved = wheelDoubleActionPreference()
                     let action = ChoiceMenu(items: available.map { $0?.title ?? CWL("不映射") }, wrapsTitle: true)
                     action.selectedSegmentIndex = available.firstIndex(of: saved) ?? 0
                     action.isEnabled = wheel.isOn
@@ -14861,17 +14906,6 @@ extension ReceiverViewController {
                     }, for: .valueChanged)
                     if wheelEnabled {
                         wheelDoubleRows.append(.control(CWL("旋钮双击"), icon: ("hand.tap", .systemPurple), action))
-                    }
-                    if wheelEnabled && saved != nil {
-                        let signal = ChoiceMenu(items: [CWL("下一曲"), CWL("上一曲")], wrapsTitle: true)
-                        signal.selectedSegmentIndex = UserDefaults.standard.bool(forKey: signalKey) ? 1 : 0
-                        signal.isEnabled = wheel.isOn
-                        signal.addAction(UIAction { [weak self, weak signal] _ in
-                            guard let signal else { return }
-                            UserDefaults.standard.set(signal.selectedSegmentIndex == 1, forKey: signalKey)
-                            self?.refreshWheelMediaCommand()
-                        }, for: .valueChanged)
-                        wheelDoubleRows.append(.control(CWL("双击触发键"), icon: ("music.note", .systemPurple), signal))
                     }
                     if handlebarMapping != .custom { wheelRows += wheelDoubleRows }
                 }
@@ -14889,7 +14923,7 @@ extension ReceiverViewController {
             let wheelFooter: String
             if wheelSupportedOutput {
                 if wheelEnabled {
-                    wheelFooter = CWL("关闭独立地图缩放控制后，仍可用屏幕按钮缩放地图。旋钮双击默认不映射，仅在 CarPlay 运行且系统将媒体键交给本应用时生效。耳机、锁屏等相同媒体键也会触发所选动作。")
+                    wheelFooter = CWL("关闭独立地图缩放控制后，仍可用屏幕按钮缩放地图。旋钮双击默认为「选择」，仅在 CarPlay 运行且系统将媒体键交给本应用时生效。耳机、锁屏等相同媒体键也会触发所选动作。")
                 } else {
                     wheelFooter = CWL("开启小牛魔术轮后，可设置旋转、双击和独立地图缩放。")
                 }
@@ -14950,7 +14984,7 @@ extension ReceiverViewController {
             sections.append(SettingsSection(CWL("系统音量"), footer: CWL("启用自动拨回时沿用当前音量。若已到 0% 或 100%，向内调约两档，按键后回到该音量。需要手动调音量时，先关闭自动拨回。"), [.view(slider)]))
             if outputMode == .niu || outputMode == .niuBLE {
                 sections.append(SettingsSection(CWL("魔术轮抓取"),
-                    footer: CWL("仅记录真实蓝牙通知；本地测试不计入。投屏期间也可直接使用，不会断开现有连接。导出不含原始载荷、凭据或设备标识。"),
+                    footer: CWL("仅记录真实蓝牙通知，本地测试不计入。投屏期间也可直接使用，不会断开现有连接。界面仅预览最近 200 条，手动导出包含本次会话全部通知及完整原始字节（HEX）。"),
                     [.view(wheelCaptureView)]))
             }
             wheelCaptureView.update()
