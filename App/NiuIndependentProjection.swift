@@ -22,13 +22,18 @@ struct NiuDashOptions: Equatable, Sendable {
     var cloudSoc: Bool = true
     var cloudRange: Bool = true
     var mask: Int = 63
+    var wheelPressure: Bool = false
+    var wheelTemperature: Bool = false
 
-    init(mode: Int = 0, scene: Int = 0, cloudSoc: Bool = true, cloudRange: Bool = true, mask: Int = 63) {
+    init(mode: Int = 0, scene: Int = 0, cloudSoc: Bool = true, cloudRange: Bool = true, mask: Int = 63,
+         wheelPressure: Bool = false, wheelTemperature: Bool = false) {
         self.mode = max(0, min(2, mode))
         self.scene = NiuDashAppearance.clampedScene(scene)
         self.cloudSoc = cloudSoc
         self.cloudRange = cloudRange
         self.mask = max(0, min(Self.allVisibleMask, mask))
+        self.wheelPressure = wheelPressure
+        self.wheelTemperature = wheelTemperature
     }
 
     var isMasterOn: Bool { mask != 0 }
@@ -54,6 +59,8 @@ enum NiuDashPreferences {
     static let cloudRangeKey = "niu.dash.cloudRange.v1"
     static let bitsKey = "niu.dash.bits.v1"
     static let masterKey = "niu.dash.master.v1"
+    static let wheelPressureKey = NiuDashWheelPreferences.pressureKey
+    static let wheelTemperatureKey = NiuDashWheelPreferences.temperatureKey
 
     struct State: Equatable {
         var options: NiuDashOptions
@@ -69,8 +76,11 @@ enum NiuDashPreferences {
         let cloudRange = NiuDashAppearance.cloudSource(defaults.object(forKey: cloudRangeKey) as? Bool)
         let storedBits = max(0, min(63, defaults.object(forKey: bitsKey) as? Int ?? 63))
         let masterOn = defaults.object(forKey: masterKey) as? Bool ?? true
+        let wheels = NiuDashWheelPreferences.load(defaults: defaults)
         let options = NiuDashOptions(mode: mode, scene: scene, cloudSoc: cloudSoc,
-                                     cloudRange: cloudRange, mask: masterOn ? storedBits : 0)
+                                     cloudRange: cloudRange, mask: masterOn ? storedBits : 0,
+                                     wheelPressure: wheels.pressure,
+                                     wheelTemperature: wheels.temperature)
         return State(options: options, storedBits: storedBits)
     }
 
@@ -83,6 +93,8 @@ enum NiuDashPreferences {
         defaults.set(options.cloudRange, forKey: cloudRangeKey)
         defaults.set(bits, forKey: bitsKey)
         defaults.set(masterOn, forKey: masterKey)
+        NiuDashWheelPreferences.save(pressure: options.wheelPressure,
+                                     temperature: options.wheelTemperature, defaults: defaults)
     }
 }
 
@@ -1753,10 +1765,12 @@ private final class NiuDashCanvas {
                  color: ink, maxWidth: max(30, end - right))
     }
 
-    private func drawFooterAtBottom(W: CGFloat, H: CGFloat, px: CGFloat, small: Bool, standard: Bool) {
-        let y = H - (small ? 14 : (standard ? 24 : 15))
-        let lineY = H - (small ? 39 : (standard ? 65 : 47))
-        let centerY = (lineY + H) / 2
+    private func drawFooterAtBottom(W: CGFloat, H: CGFloat, px: CGFloat, small: Bool, standard: Bool,
+                                    bottomInset: CGFloat = 0) {
+        let bottom = H - bottomInset
+        let y = bottom - (small ? 14 : (standard ? 24 : 15))
+        let lineY = bottom - (small ? 39 : (standard ? 65 : 47))
+        let centerY = (lineY + bottom) / 2
         ctx.setStrokeColor(ink.withAlphaComponent(0.22).cgColor)
         ctx.setLineWidth(1)
         ctx.move(to: CGPoint(x: px, y: lineY))
@@ -1797,6 +1811,183 @@ private final class NiuDashCanvas {
                  weight: .medium, color: dim, centerY: centerY)
     }
 
+    private func drawWheelStrip(_ strip: NiuDashWheelStripLayout) {
+        let rect = strip.rect
+        let radius = min(9, rect.height / 2)
+        let path = UIBezierPath(roundedRect: rect, cornerRadius: radius)
+        if scene != 2 {
+            ctx.addPath(path.cgPath)
+            ctx.setFillColor(paper.withAlphaComponent(0.63).cgColor)
+            ctx.fillPath()
+        }
+        ctx.addPath(path.cgPath)
+        ctx.setStrokeColor(ink.withAlphaComponent(0.18).cgColor)
+        ctx.setLineWidth(1)
+        ctx.strokePath()
+        let dividerX = rect.midX
+        ctx.setStrokeColor(ink.withAlphaComponent(0.18).cgColor)
+        ctx.setLineWidth(1)
+        ctx.move(to: CGPoint(x: dividerX, y: rect.minY + 6))
+        ctx.addLine(to: CGPoint(x: dividerX, y: rect.maxY - 6))
+        ctx.strokePath()
+        let padding: CGFloat = rect.height < 30 ? 7 : 9
+        let half = rect.width / 2
+        for index in 0..<2 {
+            let column = CGRect(x: rect.minX + CGFloat(index) * half, y: rect.minY,
+                                width: half, height: rect.height)
+            let label = index == 0 ? CWL("前") : CWL("后")
+            let pressure = index == 0 ? values.frontPressureBar : values.backPressureBar
+            let temperature = index == 0 ? values.frontTemperatureC : values.backTemperatureC
+            drawWheelStripColumn(column: column, label: label, pressure: pressure, temperature: temperature,
+                                 pressureOn: strip.pressureVisible, temperatureOn: strip.temperatureVisible,
+                                 padding: padding)
+        }
+    }
+
+    private func drawWheelStripColumn(column: CGRect, label: String, pressure: Double?, temperature: Double?,
+                                      pressureOn: Bool, temperatureOn: Bool, padding: CGFloat) {
+        let compact = column.height < 30
+        let labelSize: CGFloat = compact ? 10.5 : 12
+        let labelFont = font(size: labelSize, weight: .semibold)
+        let labelWidth = measure(label, font: labelFont).width
+        let labelX = column.minX + padding
+        let centerY = column.midY
+        drawText(label, x: labelX, baseline: 0, size: labelSize, weight: .semibold,
+                 color: dim, maxWidth: max(10, labelWidth + 1), centerY: centerY)
+        let metricLeft = labelX + max(10, labelWidth) + 5
+        let metricRight = column.maxX - padding
+        let available = max(16, metricRight - metricLeft)
+        let count = (pressureOn ? 1 : 0) + (temperatureOn ? 1 : 0)
+        guard count > 0 else { return }
+        let gap: CGFloat = count > 1 ? 5 : 0
+        let cellWidth = max(12, (available - gap * CGFloat(count - 1)) / CGFloat(count))
+        let valueSize: CGFloat = compact ? 14 : 16
+        let unitSize: CGFloat = compact ? 9.5 : 10.5
+        let baseline = centerY + valueSize * 0.34
+        var x = metricLeft
+        if pressureOn {
+            drawValueUnitCentered(value: NiuDashFormatting.pressureBar(pressure), unit: "bar",
+                                  centerX: x + cellWidth / 2, baseline: baseline,
+                                  valueSize: valueSize, unitSize: unitSize,
+                                  valueColor: ink, unitColor: dim, maxWidth: cellWidth, spacing: 2)
+            x += cellWidth + gap
+        }
+        if temperatureOn {
+            drawValueUnitCentered(value: NiuDashFormatting.wheelTemperatureC(temperature), unit: "°C",
+                                  centerX: x + cellWidth / 2, baseline: baseline,
+                                  valueSize: valueSize, unitSize: unitSize,
+                                  valueColor: ink, unitColor: dim, maxWidth: cellWidth, spacing: 2)
+        }
+    }
+
+    private func drawWideWheelSideColumn(W: CGFloat, px: CGFloat, compact: Bool,
+                                         pressure pressureOn: Bool, temperature temperatureOn: Bool) {
+        guard pressureOn || temperatureOn else { return }
+        let center = W * 0.84
+        let dialHalf = min(127, W * 0.18)
+        let minLeft = W / 2 + dialHalf + 8
+        let maxRight = W - px
+        let halfWidth = max(24, min(center - minLeft, maxRight - center))
+        let maxWidth = halfWidth * 2
+        let separatorY: CGFloat = (106 + 163) / 2
+        ctx.setStrokeColor(ink.withAlphaComponent(0.18).cgColor)
+        ctx.setLineWidth(1)
+        ctx.move(to: CGPoint(x: center - halfWidth + 4, y: separatorY))
+        ctx.addLine(to: CGPoint(x: center + halfWidth - 4, y: separatorY))
+        ctx.strokePath()
+        drawWideWheelRow(centerX: center, maxWidth: maxWidth, baseline: 106, compact: compact,
+                         label: CWL("前"), pressure: values.frontPressureBar,
+                         temperature: values.frontTemperatureC,
+                         pressureOn: pressureOn, temperatureOn: temperatureOn)
+        drawWideWheelRow(centerX: center, maxWidth: maxWidth, baseline: 163, compact: compact,
+                         label: CWL("后"), pressure: values.backPressureBar,
+                         temperature: values.backTemperatureC,
+                         pressureOn: pressureOn, temperatureOn: temperatureOn)
+    }
+
+    private func drawWideWheelRow(centerX: CGFloat, maxWidth: CGFloat, baseline: CGFloat, compact: Bool,
+                                  label: String, pressure: Double?, temperature: Double?,
+                                  pressureOn: Bool, temperatureOn: Bool) {
+        guard pressureOn || temperatureOn else { return }
+        var labelSize: CGFloat = compact ? 14 : 16
+        var valueSize: CGFloat = compact ? 20 : 23
+        var unitSize: CGFloat = compact ? 11 : 13
+        let iconSize: CGFloat = 16
+        let pressureText = NiuDashFormatting.pressureBar(pressure)
+        let temperatureText = NiuDashFormatting.wheelTemperatureC(temperature)
+        func metricWidth(_ value: String, _ unit: String) -> CGFloat {
+            measure(value, font: font(size: valueSize, weight: .bold)).width + 2 +
+                measure(unit, font: font(size: unitSize, weight: .medium)).width
+        }
+        func totalWidth(_ labelSize: CGFloat) -> CGFloat {
+            let labelWidth = measure(label, font: font(size: labelSize, weight: .semibold)).width
+            let pWidth = pressureOn ? metricWidth(pressureText, "bar") : 0
+            let tWidth = temperatureOn ? metricWidth(temperatureText, "°C") : 0
+            let gap: CGFloat = pressureOn && temperatureOn ? 7 : 0
+            return iconSize + 4 + labelWidth + 6 + pWidth + gap + tWidth
+        }
+        var total = totalWidth(labelSize)
+        if total > maxWidth, total > 0 {
+            let factor = maxWidth / total
+            valueSize = max(13, valueSize * factor)
+            unitSize = max(8, unitSize * factor)
+            labelSize = max(10, labelSize * factor)
+            total = totalWidth(labelSize)
+        }
+        let labelFont = font(size: labelSize, weight: .semibold)
+        let labelWidth = measure(label, font: labelFont).width
+        let startX = centerX - total / 2
+        let centerY = baseline - valueSize * 0.32
+        drawTirePressureIcon(in: CGRect(x: startX, y: centerY - iconSize / 2,
+                                        width: iconSize, height: iconSize), color: accent)
+        let labelX = startX + iconSize + 4
+        drawText(label, x: labelX, baseline: 0, size: labelSize, weight: .semibold,
+                 color: dim, maxWidth: max(9, labelWidth + 1), centerY: centerY)
+        var x = labelX + labelWidth + 6
+        if pressureOn {
+            x += drawWheelMetricInline(value: pressureText, unit: "bar", x: x, centerY: centerY,
+                                       valueSize: valueSize, unitSize: unitSize)
+            if temperatureOn { x += 7 }
+        }
+        if temperatureOn {
+            _ = drawWheelMetricInline(value: temperatureText, unit: "°C", x: x, centerY: centerY,
+                                      valueSize: valueSize, unitSize: unitSize)
+        }
+    }
+
+    private func drawWheelMetricInline(value: String, unit: String, x: CGFloat, centerY: CGFloat,
+                                       valueSize: CGFloat, unitSize: CGFloat) -> CGFloat {
+        let valueWidth = drawText(value, x: x, baseline: 0, size: valueSize, weight: .bold,
+                                  color: ink, centerY: centerY).width
+        let unitX = x + valueWidth + 2
+        let unitWidth = drawText(unit, x: unitX, baseline: 0, size: unitSize, weight: .medium,
+                                 color: dim, centerY: centerY).width
+        return valueWidth + 2 + unitWidth
+    }
+
+    private func drawTirePressureIcon(in rect: CGRect, color: UIColor) {
+        let side = min(rect.width, rect.height)
+        guard side > 0 else { return }
+        let path = UIBezierPath()
+        path.move(to: CGPoint(x: rect.minX + side * 0.20, y: rect.maxY - side * 0.12))
+        path.addLine(to: CGPoint(x: rect.minX + side * 0.20, y: rect.minY + side * 0.50))
+        path.addCurve(to: CGPoint(x: rect.midX, y: rect.minY + side * 0.18),
+                      controlPoint1: CGPoint(x: rect.minX + side * 0.20, y: rect.minY + side * 0.30),
+                      controlPoint2: CGPoint(x: rect.minX + side * 0.35, y: rect.minY + side * 0.18))
+        path.addCurve(to: CGPoint(x: rect.maxX - side * 0.20, y: rect.minY + side * 0.50),
+                      controlPoint1: CGPoint(x: rect.maxX - side * 0.35, y: rect.minY + side * 0.18),
+                      controlPoint2: CGPoint(x: rect.maxX - side * 0.20, y: rect.minY + side * 0.30))
+        path.addLine(to: CGPoint(x: rect.maxX - side * 0.20, y: rect.maxY - side * 0.12))
+        ctx.addPath(path.cgPath)
+        ctx.setStrokeColor(color.cgColor)
+        ctx.setLineWidth(max(1.4, side * 0.12))
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+        ctx.strokePath()
+        ctx.setLineCap(.butt)
+        ctx.setLineJoin(.miter)
+    }
+
     private func drawDimOverlay(W: CGFloat, H: CGFloat, wide: Bool) {
         guard scene != 2 else { return }
         let topAlpha: CGFloat = pale ? (wide ? 0.24 : 0.5) : (wide ? 0.14 : 0.37)
@@ -1823,8 +2014,58 @@ private final class NiuDashCanvas {
         let top: CGFloat = small ? 24 : 37
         let rows = [2, 3, 4, 5].filter { shows($0) }
         let hasLeft = (mask & 3) != 0
+        let wheelPressure = options.wheelPressure
+        let wheelTemperature = options.wheelTemperature
+        let wheelActive = wheelPressure || wheelTemperature
+        let specialWideTire = wide && wheelActive && (options.cloudSoc || rows.isEmpty)
+        let wheelStrip = wheelActive && !specialWideTire
+            ? NiuDashWheelStripLayout.make(layout: layout, pressure: wheelPressure,
+                                            temperature: wheelTemperature, compact: compact)
+            : nil
         let needBMS = shows(0) && !options.cloudSoc && values.bmsFresh
         drawHeader(W: W, px: px, top: top, small: small, needBMS: needBMS)
+
+        // Wide cloud mode (or wide with no BMS diagnostic rows) uses the left column for
+        // stacked SOC/range, the central dial, the right column for tire pressure/temperature
+        // rows and the bottom footer for trip/elapsed time.
+        if specialWideTire {
+            drawDial(cx: W / 2, cy: 149, radius: min(127, W * 0.18))
+            let left = px
+            let barWidth: CGFloat = compact ? 161 : 184
+            if shows(0) {
+                let y: CGFloat = shows(1) ? 110 : 128
+                drawSymbol(iconName(0), in: CGRect(x: left, y: y - 35, width: 38, height: 38), color: green)
+                let socX = left + 49
+                let valueMax = max(36, barWidth - 49 - 26)
+                let socSize: CGFloat = 57
+                let socFont = fittedFont(socText, size: socSize, weight: .heavy, maxWidth: valueMax)
+                let socWidth = measure(socText, font: socFont).width
+                drawText(socText, x: socX, baseline: y, size: socSize, weight: .heavy,
+                         color: green, maxWidth: valueMax)
+                drawText("%", x: socX + socWidth + 2, baseline: y - 1, size: 29, weight: .bold, color: green)
+                drawChargeBar(x: left, y: y + 12, width: barWidth, height: 9)
+            }
+            if shows(1) {
+                let y: CGFloat = shows(0) ? 188 : 147
+                let valueX = left + (compact ? 133 : 152)
+                let unitX = valueX + (compact ? 6 : 7)
+                let valueSize: CGFloat = compact ? 32 : 37
+                let valueMaxWidth = max(24, valueX - left - 5)
+                let digitsWidth = min(valueMaxWidth, measure("999", font: font(size: valueSize, weight: .bold)).width)
+                let labelMax = max(24, valueMaxWidth - digitsWidth - 6)
+                let labelDrawn = drawText(CWL("预计续航"), x: left, baseline: y - 4, size: 18,
+                                          weight: .medium, color: dim, maxWidth: labelMax)
+                let maxWidth = max(digitsWidth, valueX - (left + labelDrawn.width + 5))
+                drawText(rangeText, x: valueX, baseline: y, size: valueSize,
+                         weight: .bold, color: ink, anchor: .end, maxWidth: maxWidth)
+                drawText("km", x: unitX, baseline: y, size: 18,
+                         weight: .semibold, color: dim, maxWidth: max(16, W / 2 - min(127, W * 0.18) - unitX - 8))
+            }
+            drawWideWheelSideColumn(W: W, px: px, compact: compact,
+                                    pressure: wheelPressure, temperature: wheelTemperature)
+            drawFooterAtBottom(W: W, H: H, px: px, small: false, standard: false)
+            return
+        }
 
         // On wide instruments the two cloud readings flank the dial. Keep trip
         // and elapsed time in the footer instead of filling the range column.
@@ -1849,12 +2090,17 @@ private final class NiuDashCanvas {
         }
 
         if wide {
-            let radius = mask != 0 ? min(127, W * 0.18) : min(145, W * 0.19)
-            drawDial(cx: W / 2, cy: mask != 0 ? 149 : 162, radius: radius)
+            let strip = wheelStrip
+            let footerMoves = strip != nil && mask != 0 && !rows.isEmpty && hasLeft
+            let dialRadius = footerMoves ? min(104, W * 0.16) : (mask != 0 ? min(127, W * 0.18) : min(145, W * 0.19))
+            let dialCY: CGFloat = footerMoves ? 130 : (mask != 0 ? 149 : 162)
+            drawDial(cx: W / 2, cy: dialCY, radius: dialRadius)
             let left = px
             let barWidth: CGFloat = compact ? 161 : 184
+            let leftShift: CGFloat = footerMoves ? 14 : 0
+            let leftRangeShift: CGFloat = footerMoves ? 24 : 0
             if shows(0) {
-                let y: CGFloat = shows(1) ? 110 : 128
+                let y: CGFloat = (shows(1) ? 110 : 128) - leftShift
                 drawSymbol(iconName(0), in: CGRect(x: left, y: y - 35, width: 38, height: 38), color: green)
                 let socX = left + 49
                 let valueMax = max(36, barWidth - 49 - 26)
@@ -1867,20 +2113,26 @@ private final class NiuDashCanvas {
                 drawChargeBar(x: left, y: y + 12, width: barWidth, height: 9)
             }
             if shows(1) {
-                let y: CGFloat = shows(0) ? 188 : 147
-                drawText(CWL("预计续航"), x: left, baseline: y - 4, size: 18, weight: .medium, color: dim)
+                let y: CGFloat = (shows(0) ? 188 : 147) - leftRangeShift
                 let valueX = left + (compact ? 133 : 152)
-                let labelWidth = measure(CWL("预计续航"), font: font(size: 18, weight: .medium)).width
-                let maxWidth = max(30, valueX - (left + labelWidth + 5))
-                drawText(rangeText, x: valueX, baseline: y, size: compact ? 32 : 37,
+                let unitX = valueX + (compact ? 6 : 7)
+                let valueSize: CGFloat = compact ? 32 : 37
+                let valueMaxWidth = max(24, valueX - left - 5)
+                let digitsWidth = min(valueMaxWidth, measure("999", font: font(size: valueSize, weight: .bold)).width)
+                let labelMax = max(24, valueMaxWidth - digitsWidth - 6)
+                let labelDrawn = drawText(CWL("预计续航"), x: left, baseline: y - 4, size: 18,
+                                          weight: .medium, color: dim, maxWidth: labelMax)
+                let maxWidth = max(digitsWidth, valueX - (left + labelDrawn.width + 5))
+                drawText(rangeText, x: valueX, baseline: y, size: valueSize,
                          weight: .bold, color: ink, anchor: .end, maxWidth: maxWidth)
-                drawText("km", x: valueX + (compact ? 6 : 7), baseline: y, size: 18,
-                         weight: .semibold, color: dim, maxWidth: max(16, W / 2 - radius - valueX - 8))
+                drawText("km", x: unitX, baseline: y, size: 18,
+                         weight: .semibold, color: dim, maxWidth: max(16, W / 2 - dialRadius - unitX - 8))
             }
             if !rows.isEmpty {
                 let count = rows.count
+                let rowShift = strip?.rowShift ?? 0
                 for (position, bit) in rows.enumerated() {
-                    let y = 137 + (CGFloat(position) - CGFloat(count - 1) / 2) * (count == 4 ? 39 : 47)
+                    let y = 137 + (CGFloat(position) - CGFloat(count - 1) / 2) * (count == 4 ? 39 : 47) - rowShift
                     if !compact {
                         drawSymbol(iconName(bit), in: CGRect(x: W - 252, y: y - 17, width: 21, height: 21),
                                    color: accent)
@@ -1905,16 +2157,19 @@ private final class NiuDashCanvas {
             } else if mask == 0 {
                 drawWideHiddenFooter(W: W, px: px, compact: compact)
             } else {
-                drawFooterAtBottom(W: W, H: H, px: px, small: false, standard: false)
+                drawFooterAtBottom(W: W, H: H, px: px, small: false, standard: false,
+                                   bottomInset: footerMoves ? (strip?.footerInset ?? 0) : 0)
             }
+            if let strip { drawWheelStrip(strip) }
             return
         }
 
         if standard || square {
+            let strip = wheelStrip
             let count = rows.count
             let split = shows(0) && shows(1)
             let mid = W / 2
-            let radius: CGFloat
+            var radius: CGFloat
             if square {
                 radius = count > 0 ? (hasLeft ? 89 : 119) : (hasLeft ? 116 : 145)
             } else if options.cloudSoc {
@@ -1922,37 +2177,83 @@ private final class NiuDashCanvas {
             } else {
                 radius = count > 0 ? (hasLeft ? W * 0.203 : 154) : (hasLeft ? W * 0.22 : 202)
             }
-            let cy: CGFloat
+            var cy: CGFloat
             if square {
                 cy = hasLeft ? (count > 0 ? 134 : 164) : (count > 0 ? 161 : 186)
             } else {
                 cy = count > 0 ? 178 : 220
             }
+            var squareSideY: CGFloat = (count > 0 ? 215 : 267) - (strip?.sideShift ?? 0)
+            if let strip {
+                let footerBottom = H - strip.footerInset
+                if square {
+                    let footerLineY = footerBottom - 39
+                    if count > 0 {
+                        let bandTop = H - 87 - 18 - strip.rowShift
+                        squareSideY = bandTop - 17
+                        let topLimit: CGFloat = 34
+                        let plateLimit = bandTop - 4
+                        let arcLimit = hasLeft ? squareSideY - 15 : plateLimit
+                        let rPlate = (plateLimit - topLimit) / 1.579
+                        let rArc = (arcLimit - topLimit) / 1.246
+                        radius = max(34, min(radius, min(rPlate, rArc)))
+                        cy = max(topLimit + radius,
+                                 min(cy, min(plateLimit - 0.579 * radius,
+                                             arcLimit - 0.246 * radius)))
+                    } else {
+                        squareSideY = min(squareSideY, footerLineY - 17)
+                        let topLimit: CGFloat = 34
+                        let plateLimit = footerLineY - 4
+                        radius = max(34, min(radius, (plateLimit - topLimit) / 1.579))
+                        cy = max(topLimit + radius,
+                                 min(cy, plateLimit - 0.579 * radius))
+                    }
+                } else {
+                    let footerLineY = footerBottom - 65
+                    let bandTop = 288 - 25 - strip.rowShift
+                    let plateLimit = count > 0 ? bandTop - 6 : footerLineY - 4
+                    let topLimit: CGFloat = 34
+                    radius = max(34, min(radius, (plateLimit - topLimit) / 1.579))
+                    cy = max(topLimit + radius,
+                             min(cy, plateLimit - 0.579 * radius))
+                }
+            }
             drawDial(cx: mid, cy: cy, radius: radius)
             if square {
-                let y: CGFloat = count > 0 ? 215 : 267
+                let y: CGFloat = squareSideY
+                let compactRow = strip != nil && H < 320
                 if shows(0) {
                     let x: CGFloat = split ? 20 : mid - 64
-                    drawSymbol(iconName(0), in: CGRect(x: x, y: y - 24, width: 27, height: 27), color: green)
-                    let socX = x + 35
-                    let valueMax: CGFloat = split ? 44 : 62
-                    let socSize: CGFloat = 35
+                    let iconSide: CGFloat = compactRow ? 22 : 27
+                    drawSymbol(iconName(0), in: CGRect(x: x, y: y - iconSide + 3, width: iconSide, height: iconSide), color: green)
+                    let socX = x + (compactRow ? 29 : 35)
+                    let valueMax: CGFloat = split ? (compactRow ? 52 : 44) : 62
+                    let socSize: CGFloat = compactRow ? 30 : 35
                     let socFont = fittedFont(socText, size: socSize, weight: .heavy, maxWidth: valueMax)
                     let socWidth = measure(socText, font: socFont).width
                     drawText(socText, x: socX, baseline: y, size: socSize, weight: .heavy,
                              color: green, maxWidth: valueMax)
-                    drawText("%", x: socX + socWidth + 2, baseline: y, size: 20, weight: .bold, color: green)
-                    drawChargeBar(x: x, y: y + 7, width: 125, height: 6)
+                    drawText("%", x: socX + socWidth + 2, baseline: y, size: compactRow ? 18 : 20,
+                             weight: .bold, color: green)
+                    drawChargeBar(x: x, y: y + (compactRow ? 5 : 7), width: 125, height: compactRow ? 5 : 6)
                 }
                 if shows(1) {
                     let x: CGFloat = split ? 190 : mid - 69
-                    drawText(CWL("预计续航"), x: x, baseline: y, size: 13, weight: .medium, color: dim)
-                    let labelWidth = measure(CWL("预计续航"), font: font(size: 13, weight: .medium)).width
+                    let labelSize: CGFloat = compactRow ? 12 : 13
+                    let valueSize: CGFloat = compactRow ? 24 : 28
+                    let unitSize: CGFloat = compactRow ? 14 : 15
                     let valueRight = x + 112
-                    drawText(rangeText, x: valueRight, baseline: y + 2, size: 28, weight: .bold,
-                             color: ink, anchor: .end, maxWidth: max(20, valueRight - (x + labelWidth + 4)))
-                    drawText("km", x: x + 117, baseline: y + 1, size: 15, weight: .medium, color: dim,
-                             maxWidth: max(16, W - px - (x + 117)))
+                    let unitX = x + 117
+                    let valueMaxWidth: CGFloat = max(20, valueRight - x - 4)
+                    let digitsWidth = min(valueMaxWidth, measure("999", font: font(size: valueSize, weight: .bold)).width)
+                    let labelMax = max(22, valueMaxWidth - digitsWidth - 4)
+                    let labelDrawn = drawText(CWL("预计续航"), x: x, baseline: y, size: labelSize,
+                                              weight: .medium, color: dim, maxWidth: labelMax)
+                    let valueMax = max(digitsWidth, valueRight - (x + labelDrawn.width + 5))
+                    drawText(rangeText, x: valueRight, baseline: y + 2, size: valueSize, weight: .bold,
+                             color: ink, anchor: .end, maxWidth: valueMax)
+                    drawText("km", x: unitX, baseline: y + 1, size: unitSize, weight: .medium, color: dim,
+                             maxWidth: max(16, W - px - unitX))
                 }
             } else {
                 let side = W * 0.15
@@ -1970,7 +2271,7 @@ private final class NiuDashCanvas {
                     drawSymbol(iconName(1), in: CGRect(x: x - 53, y: cySide - 71, width: 25, height: 25),
                                color: accent)
                     drawText(CWL("预计续航"), x: x - 23, baseline: cySide - 52, size: 20,
-                             weight: .medium, color: dim)
+                             weight: .medium, color: dim, maxWidth: max(20, end - (x - 23)))
                     drawText(rangeText, x: x, baseline: cySide + 33, size: 58, weight: .bold,
                              color: ink, anchor: .middle, maxWidth: max(40, side * 1.5))
                     drawText("km", x: x, baseline: cySide + 78, size: 21, weight: .semibold,
@@ -1982,7 +2283,7 @@ private final class NiuDashCanvas {
                 let area = W - 2 * padding
                 let extra: CGFloat = (count > 1 && rows[0] == 2) ? (square ? 15 : 23) : 0
                 let step = (area - extra) / CGFloat(count)
-                let y: CGFloat = square ? H - 87 : 288
+                let y: CGFloat = (square ? H - 87 : 288) - (strip?.rowShift ?? 0)
                 let bandTop = y - (square ? 18 : 25)
                 let bandHeight: CGFloat = square ? 64 : 92
                 if scene != 2 {
@@ -2009,21 +2310,45 @@ private final class NiuDashCanvas {
                                           valueColor: ink, unitColor: dim, maxWidth: max(24, step - 8))
                 }
             }
-            drawFooterAtBottom(W: W, H: H, px: px, small: small, standard: standard)
+            drawFooterAtBottom(W: W, H: H, px: px, small: small, standard: standard,
+                               bottomInset: strip?.footerInset ?? 0)
+            if let strip { drawWheelStrip(strip) }
             return
         }
 
         // 小屏非方形（如蓝牙 345×255）：左侧速度表，右侧电量/续航，下方横向诊断
+        let strip = wheelStrip
         let count = rows.count
         let tight = small && count > 0
         let dialCX: CGFloat = hasLeft ? 86 : 172.5
-        let dialCY: CGFloat = tight ? 120 : 146
-        let dialRadius: CGFloat = tight ? 76 : (hasLeft ? 81 : 103)
+        var dialCY: CGFloat = tight ? 120 : 146
+        var dialRadius: CGFloat = tight ? 76 : (hasLeft ? 81 : 103)
+        let smallRowShift: CGFloat = (strip != nil && tight)
+            ? max(strip?.rowShift ?? 0, 278 - H) : 0
+        if let strip {
+            let footerLineY = H - strip.footerInset - 39
+            let topLimit: CGFloat = 34
+            if tight {
+                let contentBottom = (181 - smallRowShift) - 16
+                dialRadius = max(34, min(dialRadius, (contentBottom - topLimit) / 1.579))
+                dialCY = max(topLimit + dialRadius,
+                             min(dialCY, contentBottom - 0.579 * dialRadius))
+            } else {
+                let plateLimit = footerLineY - 2
+                dialRadius = max(34, min(dialRadius, (plateLimit - topLimit) / 1.579))
+                dialCY = max(topLimit + dialRadius,
+                             min(dialCY, plateLimit - 0.579 * dialRadius))
+            }
+        }
         drawDial(cx: dialCX, cy: dialCY, radius: dialRadius)
         let left: CGFloat = 180
         let barWidth: CGFloat = 147
+        let tightTire = strip != nil && tight
         if shows(0) {
-            let y: CGFloat = shows(1) ? (tight ? 82 : 102) : (tight ? 109 : 130)
+            let baseY: CGFloat = shows(1) ? (tight ? 82 : 102) : (tight ? 109 : 130)
+            let y: CGFloat = tightTire
+                ? ((181 - smallRowShift - 16) - (shows(1) ? 44 : 24))
+                : baseY
             drawSymbol(iconName(0), in: CGRect(x: left, y: y - 27, width: 29, height: 29), color: green)
             let socX = left + 37
             let socSize: CGFloat = 40
@@ -2036,16 +2361,29 @@ private final class NiuDashCanvas {
             drawChargeBar(x: left, y: y + 9, width: barWidth, height: 7)
         }
         if shows(1) {
-            let y: CGFloat = shows(0) ? (tight ? 146 : 176) : (tight ? 112 : 142)
-            drawText(CWL("预计续航"), x: left, baseline: y - 3, size: 13, weight: .medium, color: dim)
-            let labelWidth = measure(CWL("预计续航"), font: font(size: 13, weight: .medium)).width
+            let baseY: CGFloat = shows(0) ? (tight ? 146 : 176) : (tight ? 112 : 142)
+            var y = baseY
+            if let strip {
+                if tight {
+                    y = (181 - smallRowShift) - 16
+                } else {
+                    y = min(y, H - strip.footerInset - 39 - 4)
+                }
+            }
             let valueRight = left + 114
+            let valueMaxWidth = max(20, valueRight - left - 4)
+            let digitsWidth = min(valueMaxWidth, measure("999", font: font(size: 27, weight: .bold)).width)
+            let labelMax = max(22, valueMaxWidth - digitsWidth - 4)
+            let labelDrawn = drawText(CWL("预计续航"), x: left, baseline: y - 3, size: 13,
+                                      weight: .medium, color: dim, maxWidth: labelMax)
+            let valueMax = max(digitsWidth, valueRight - (left + labelDrawn.width + 4))
             drawText(rangeText, x: valueRight, baseline: y, size: 27, weight: .bold,
-                     color: ink, anchor: .end, maxWidth: max(20, valueRight - (left + labelWidth + 4)))
+                     color: ink, anchor: .end, maxWidth: valueMax)
             drawText("km", x: left + 119, baseline: y, size: 14, weight: .semibold, color: dim,
                      maxWidth: max(16, W - px - (left + 119)))
         }
         if count > 0 {
+            let rowShift = smallRowShift
             let spread: [CGFloat]? = count == 4 ? [54, 142, 220, 297] : nil
             var centers: [CGFloat] = []
             for index in 0..<count {
@@ -2053,7 +2391,7 @@ private final class NiuDashCanvas {
             }
             for (position, bit) in rows.enumerated() {
                 let x = centers[position]
-                drawText(NiuDashFormatting.projectedMetricLabels[bit], x: x, baseline: 181, size: 12,
+                drawText(NiuDashFormatting.projectedMetricLabels[bit], x: x, baseline: 181 - rowShift, size: 12,
                          weight: .medium, color: dim, anchor: .middle, maxWidth: 76)
                 var cellWidth: CGFloat = 327 / CGFloat(count) - 6
                 if spread != nil {
@@ -2062,7 +2400,7 @@ private final class NiuDashCanvas {
                     else { cellWidth = 68 }
                 }
                 drawValueUnitCentered(value: valueTexts[bit], unit: NiuDashFormatting.metricUnits[bit],
-                                      centerX: x, baseline: 205, valueSize: 19, unitSize: 11.5,
+                                      centerX: x, baseline: 205 - rowShift, valueSize: 19, unitSize: 11.5,
                                       valueColor: ink, unitColor: dim, maxWidth: cellWidth)
                 if position > 0 {
                     let dividerX: CGFloat
@@ -2073,13 +2411,15 @@ private final class NiuDashCanvas {
                     }
                     ctx.setStrokeColor(ink.withAlphaComponent(0.22).cgColor)
                     ctx.setLineWidth(1)
-                    ctx.move(to: CGPoint(x: dividerX, y: 174))
-                    ctx.addLine(to: CGPoint(x: dividerX, y: 205))
+                    ctx.move(to: CGPoint(x: dividerX, y: 174 - rowShift))
+                    ctx.addLine(to: CGPoint(x: dividerX, y: 205 - rowShift))
                     ctx.strokePath()
                 }
             }
         }
-        drawFooterAtBottom(W: W, H: H, px: px, small: true, standard: false)
+        drawFooterAtBottom(W: W, H: H, px: px, small: true, standard: false,
+                           bottomInset: strip?.footerInset ?? 0)
+        if let strip { drawWheelStrip(strip) }
     }
 }
 
@@ -7797,6 +8137,9 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
     private let dashBMSControls = UIStackView()
     private let dashMasterSwitch = UISwitch()
     private let dashFieldSwitches: [UISwitch] = (0..<6).map { _ in UISwitch() }
+    private let dashWheelPressureSwitch = UISwitch()
+    private let dashWheelTemperatureSwitch = UISwitch()
+    private let dashWheelHelpLabel = UILabel()
     private let dashNoteLabel = UILabel()
     private let dashWeatherSwitch = UISwitch()
     private let dashWeatherStatusLabel = UILabel()
@@ -8232,6 +8575,41 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         dashBMSControls.addArrangedSubview(dashNoteLabel)
         dashboardStack.addArrangedSubview(dashBMSControls)
 
+        // 胎压/胎温独立于云端电量与 BMS 总开关，默认关闭。
+        let wheelTitle = makeDashboardTitleLabel(CWL("胎压与胎温"))
+        let wheelRow = UIStackView()
+        wheelRow.axis = .horizontal
+        wheelRow.spacing = 8
+        wheelRow.distribution = .fillEqually
+        wheelRow.alignment = .center
+        let wheelItems: [(String, UISwitch)] = [
+            (CWL("胎压"), dashWheelPressureSwitch),
+            (CWL("胎温"), dashWheelTemperatureSwitch)
+        ]
+        for (title, toggle) in wheelItems {
+            let label = UILabel()
+            label.text = title
+            label.font = .preferredFont(forTextStyle: .footnote)
+            label.textColor = .label
+            label.adjustsFontForContentSizeCategory = true
+            label.numberOfLines = 0
+            toggle.accessibilityLabel = title
+            toggle.addAction(UIAction { [weak self] _ in self?.dashboardWheelChanged() }, for: .valueChanged)
+            let cell = UIStackView(arrangedSubviews: [label, makeSpacer(), toggle])
+            cell.axis = .horizontal
+            cell.spacing = 4
+            cell.alignment = .center
+            wheelRow.addArrangedSubview(cell)
+        }
+        dashWheelHelpLabel.text = CWL("胎压和胎温来自小牛云端，需要登录小牛账号并绑定车辆，且车辆传感器支持并由云端提供数据。")
+        dashWheelHelpLabel.font = .preferredFont(forTextStyle: .caption1)
+        dashWheelHelpLabel.textColor = .secondaryLabel
+        dashWheelHelpLabel.adjustsFontForContentSizeCategory = true
+        dashWheelHelpLabel.numberOfLines = 0
+        dashboardStack.addArrangedSubview(wheelTitle)
+        dashboardStack.addArrangedSubview(wheelRow)
+        dashboardStack.addArrangedSubview(dashWheelHelpLabel)
+
         let separator = makeHairline()
         dashboardStack.addArrangedSubview(separator)
 
@@ -8535,6 +8913,15 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         }
     }
 
+    private func dashboardWheelChanged() {
+        dashOptions.wheelPressure = dashWheelPressureSwitch.isOn
+        dashOptions.wheelTemperature = dashWheelTemperatureSwitch.isOn
+        saveAndApplyDashboardOptions()
+        if dashOptions.wheelPressure || dashOptions.wheelTemperature {
+            refreshCloudFromSelector()
+        }
+    }
+
     private func dashboardWeatherChanged() {
         let enabled = dashWeatherSwitch.isOn
         coordinator.producer.setDashboardWeatherEnabled(enabled)
@@ -8622,21 +9009,47 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
 
         let note = dashboardNoteText()
         if dashNoteLabel.text != note { dashNoteLabel.text = note }
+        if dashWheelPressureSwitch.isOn != dashOptions.wheelPressure {
+            dashWheelPressureSwitch.setOn(dashOptions.wheelPressure, animated: false)
+        }
+        if dashWheelTemperatureSwitch.isOn != dashOptions.wheelTemperature {
+            dashWheelTemperatureSwitch.setOn(dashOptions.wheelTemperature, animated: false)
+        }
 
-        let cloudVisible = ((dashOptions.effectiveMask & 1) != 0 && dashOptions.cloudSoc) ||
+        let batteryCloudVisible = ((dashOptions.effectiveMask & 1) != 0 && dashOptions.cloudSoc) ||
             ((dashOptions.effectiveMask & 2) != 0 && dashOptions.cloudRange)
+        let wheelVisible = dashOptions.wheelPressure || dashOptions.wheelTemperature
+        let cloudVisible = batteryCloudVisible || wheelVisible
         if dashCloudRow.isHidden == cloudVisible { dashCloudRow.isHidden = !cloudVisible }
         if cloudVisible {
-            let latestNote = coordinator.producer.latestDashValues?.cloudNote
-                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let cloudStatus: String
-            if !latestNote.isEmpty {
-                cloudStatus = latestNote
-            } else if NiuKqiCloudMemorySession.current() == nil {
-                cloudStatus = NiuDashCloudLoginNote
-            } else {
-                cloudStatus = CWL("正在获取云端数据…")
+            var notes: [String] = []
+            if batteryCloudVisible {
+                let latestNote = coordinator.producer.latestDashValues?.cloudNote
+                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if !latestNote.isEmpty {
+                    notes.append(latestNote)
+                } else if NiuKqiCloudMemorySession.current() == nil {
+                    notes.append(NiuDashCloudLoginNote)
+                } else {
+                    notes.append(CWL("正在获取云端数据…"))
+                }
             }
+            if wheelVisible {
+                let wheelNote = coordinator.producer.latestDashValues?.wheelNote
+                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if !wheelNote.isEmpty {
+                    notes.append(wheelNote)
+                } else if NiuKqiCloudMemorySession.current() == nil {
+                    notes.append(NiuDashCloudLoginNote)
+                } else {
+                    notes.append(CWL("正在获取胎压胎温数据…"))
+                }
+            }
+            var uniqueNotes: [String] = []
+            for note in notes where !note.isEmpty && !uniqueNotes.contains(note) {
+                uniqueNotes.append(note)
+            }
+            let cloudStatus = uniqueNotes.joined(separator: "\n")
             if dashCloudStatusLabel.text != cloudStatus { dashCloudStatusLabel.text = cloudStatus }
         }
 

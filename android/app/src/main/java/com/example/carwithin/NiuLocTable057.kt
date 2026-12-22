@@ -27,5 +27,19 @@ internal object NiuLocTable057 {
         "（未验证）" to " (unverified)",
         "仪表协议" to "Dashboard protocol",
         "设备标识摘要" to "Device digest suffix",
+        "胎压" to "Tire pressure",
+        "胎温" to "Tire temperature",
+        "胎压与胎温" to "Tire pressure and temperature",
+        "前" to "F",
+        "后" to "R",
+        "胎压和胎温来自小牛云端，需要登录小牛账号并绑定车辆，且车辆传感器支持并由云端提供数据。" to
+            "Tire pressure and temperature come from NIU cloud. Sign in to your NIU account, bind the vehicle, and make sure the vehicle sensor supports the data and provides it in the cloud.",
+        "正在获取胎压胎温数据…" to "Fetching tire pressure and temperature data…",
+        "胎压胎温云端数据暂不可用" to "Tire pressure and temperature cloud data temporarily unavailable",
+        "胎压胎温云端数据已过期" to "Tire pressure and temperature cloud data expired",
+        "胎压胎温云端数据已过期，正在刷新" to "Tire pressure and temperature cloud data expired; refreshing",
+        "云端缺少所选胎压胎温数据" to "Cloud data is missing selected tire pressure or temperature",
+        "云端胎压胎温更新于 {1} 秒前" to "Tire pressure and temperature cloud data updated {1} s ago",
+        "云端胎压胎温更新于 {1} 分钟前" to "Tire pressure and temperature cloud data updated {1} min ago",
     )
 }

@@ -1741,6 +1741,7 @@ struct NiuSourceSmoke {
            !NiuDashSourceMask.cloudRequested(storedMask: 0, cloudSoc: false, cloudRange: true) &&
            !NiuDashSourceMask.cloudRequested(storedMask: 63, cloudSoc: false, cloudRange: false),
            "云端刷新在 BMS 总开关关闭时仍可触发，续航单独选云端保留本地位")
+    smokeWheelDashboardChecks()
 
     // Independent map display mode: auto/day/night, invalid fallback, separate persisted setting.
     let mapModeDefaults = UserDefaults(suiteName: "NiuMapModeSmoke-\(UUID().uuidString)")!
@@ -2509,6 +2510,88 @@ struct NiuSourceSmoke {
 
         print("NiuSourceSmoke passed: source order, ride stats, map bounds/refresh policy, Apple route coordinate policy, OpenStreetMap projection/viewport/backoff policy, OpenFreeMap MVT/template/parent tile/route-lookahead prefetch/off-route policy, navigation geometry, recents, voice policy, AMap URL/parser/staticmap projection, Open-Meteo weather policy/parser, map appearance, cloud effective mask, replan policy, AES-GCM IPC, loopback, shared store, preview geometry and dashboard logic")
     }
+}
+
+private func smokeWheelDashboardChecks() {
+    let suite = "NiuWheelDashboardSmoke-\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let initial = NiuDashWheelPreferences.load(defaults: defaults)
+    expect(!initial.pressure && !initial.temperature, "胎压胎温默认关闭")
+    NiuDashWheelPreferences.save(pressure: true, temperature: false, defaults: defaults)
+    let pressureOnly = NiuDashWheelPreferences.load(defaults: defaults)
+    expect(pressureOnly.pressure && !pressureOnly.temperature, "胎压可独立持久化")
+    NiuDashWheelPreferences.save(pressure: false, temperature: true, defaults: defaults)
+    let temperatureOnly = NiuDashWheelPreferences.load(defaults: defaults)
+    expect(!temperatureOnly.pressure && temperatureOnly.temperature, "胎温可独立持久化")
+    NiuDashWheelPreferences.save(pressure: true, temperature: true, defaults: defaults)
+    let both = NiuDashWheelPreferences.load(defaults: defaults)
+    expect(both.pressure && both.temperature, "胎压胎温可同时持久化")
+
+    expect(NiuDashFormatting.pressureBar(2.24) == "2.2" &&
+           NiuDashFormatting.pressureBar(nil) == "—" &&
+           NiuDashFormatting.wheelTemperatureC(15.2) == "15" &&
+           NiuDashFormatting.wheelTemperatureC(0) == "0" &&
+           NiuDashFormatting.wheelTemperatureC(-5.4) == "-5" &&
+           NiuDashFormatting.wheelTemperatureC(.nan) == "—", "胎压一位小数、胎温整数及占位符")
+
+    expect(!NiuDashSourceMask.wheelRequested(wheelPressure: false, wheelTemperature: false) &&
+           NiuDashSourceMask.wheelRequested(wheelPressure: true, wheelTemperature: false) &&
+           NiuDashSourceMask.wheelRequested(wheelPressure: false, wheelTemperature: true) &&
+           NiuDashSourceMask.cloudRequested(storedMask: 0, cloudSoc: false, cloudRange: false) == false,
+           "胎压胎温独立门控且不改变云端电量续航门控")
+
+    let sizes: [(Int, Int)] = [(800, 260), (800, 336), (480, 192), (480, 272), (300, 200),
+                               (320, 240), (360, 360), (1024, 600)]
+    for (width, height) in sizes {
+        guard let layout = NiuDashLayout.make(width: width, height: height) else {
+            expect(false, "有效尺寸应生成布局")
+            continue
+        }
+        let compact = layout.isWide && (height < 220 || layout.virtualWidth < 715)
+        expect(NiuDashWheelStripLayout.make(layout: layout, pressure: false, temperature: false,
+                                            compact: compact) == nil, "关闭时无胎压胎温条带")
+        for (pressure, temperature) in [(true, false), (false, true), (true, true)] {
+            guard let strip = NiuDashWheelStripLayout.make(layout: layout, pressure: pressure,
+                                                            temperature: temperature, compact: compact) else {
+                expect(false, "开启时应有胎压胎温布局")
+                continue
+            }
+            expect(strip.rect.minX >= 0 && strip.rect.maxX <= layout.virtualWidth &&
+                   strip.rect.minY >= 0 && strip.rect.maxY <= layout.virtualHeight &&
+                   strip.pressureVisible == pressure && strip.temperatureVisible == temperature,
+                   "胎压胎温条带在虚拟画布内且开关独立")
+        }
+    }
+    guard let squareBoundary = NiuDashLayout.make(width: 345, height: 288),
+          let smallBoundary = NiuDashLayout.make(width: 345, height: 230),
+          let standardBoundary = NiuDashLayout.make(width: 630, height: 420) else {
+        expect(false, "边界尺寸应生成布局")
+        return
+    }
+    let squareStrip = NiuDashWheelStripLayout.make(layout: squareBoundary, pressure: true,
+                                                    temperature: true, compact: false)
+    expect(squareStrip?.rect.maxY == 288 - 5, "方屏 345×288 条带贴底且不越界")
+    let smallStrip = NiuDashWheelStripLayout.make(layout: smallBoundary, pressure: true,
+                                                   temperature: true, compact: false)
+    expect(smallStrip?.rect.maxY == 230 - 4, "小屏 345×230 条带贴底且不越界")
+    let standardStrip = NiuDashWheelStripLayout.make(layout: standardBoundary, pressure: true,
+                                                      temperature: true, compact: false)
+    expect(standardStrip?.footerInset == 42 && standardStrip?.rowShift == 42,
+           "标准屏 630..945 为底部条带预留下边界")
+
+    let squareBandTop: CGFloat = 288 - 87 - 18 - 36
+    let squareSideY = squareBandTop - 17
+    let plateLimit = squareBandTop - 4
+    let arcLimit = squareSideY - 15
+    let squareRadius = max(34, min(116, min((plateLimit - 34) / 1.579, (arcLimit - 34) / 1.246)))
+    let squareCY = max(34 + squareRadius,
+                       min(164, min(plateLimit - 0.579 * squareRadius, arcLimit - 0.246 * squareRadius)))
+    expect(squareCY - squareRadius >= 34 - 0.01 && squareCY + 0.579 * squareRadius <= plateLimit + 0.01 &&
+           squareCY + 0.246 * squareRadius <= arcLimit + 0.01 && squareRadius >= 45,
+           "方屏短高度时速度表与侧栏/仪表带分离")
+    let smallShift = max(30, 278 - 230)
+    expect(205 - smallShift <= 230 - 30 - 39 - 4, "小屏短高度时 BMS 数值不低于底部条带")
 }
 
 private func smokeAppleRouteCoordinatePolicy() {

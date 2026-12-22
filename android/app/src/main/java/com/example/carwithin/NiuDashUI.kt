@@ -97,6 +97,9 @@ internal data class NiuDashOptions(
     val cloudRange: Boolean = true,
     /** Bits 1 SOC, 2 range, 4 energy, 8 current, 16 resistance, 32 voltage delta. */
     val mask: Int = NIU_DASH_MASK_ALL,
+    /** Independent cloud tire options, default off. */
+    val wheelPressure: Boolean = false,
+    val wheelTemperature: Boolean = false,
 ) {
     /**
      * Effective data mask: cloud battery source shows only SOC and selected range (3 bits)
@@ -230,6 +233,75 @@ internal fun niuDashFormatMv(value: Double?): String {
     else String.format(Locale.ROOT, "%.1f", value)
 }
 
+internal fun niuDashFormatPressureBar(value: Double?): String = niuDashFormatDecimal(value, 1)
+
+internal fun niuDashFormatWheelTemperatureC(value: Double?): String {
+    if (value == null || !value.isFinite()) return "—"
+    return String.format(Locale.ROOT, "%.0f", value)
+}
+
+internal fun niuDashWheelRequested(options: NiuDashOptions): Boolean =
+    options.wheelPressure || options.wheelTemperature
+
+internal data class NiuDashWheelStripLayout(
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float,
+    val footerInset: Float,
+    val rowShift: Float,
+    val sideShift: Float,
+    val pressureVisible: Boolean,
+    val temperatureVisible: Boolean,
+) {
+    val width: Float get() = right - left
+    val height: Float get() = bottom - top
+}
+
+internal fun niuDashWheelStripLayout(
+    width: Float,
+    height: Float,
+    layout: NiuDashLayout,
+    pressure: Boolean,
+    temperature: Boolean,
+    compact: Boolean,
+): NiuDashWheelStripLayout? {
+    if (!pressure && !temperature) return null
+    val px = if (layout == NiuDashLayout.SMALL || layout == NiuDashLayout.SQUARE) 14f
+    else if (compact) 18f else 30f
+    val stripHeight: Float
+    val bottomGap: Float
+    val footerInset: Float
+    val rowShift: Float
+    val sideShift: Float
+    when (layout) {
+        NiuDashLayout.WIDE -> {
+            stripHeight = 30f; bottomGap = 6f; footerInset = 32f; rowShift = 24f; sideShift = 0f
+        }
+        NiuDashLayout.STANDARD -> {
+            stripHeight = 34f; bottomGap = 6f; footerInset = 42f; rowShift = 42f; sideShift = 0f
+        }
+        NiuDashLayout.SQUARE -> {
+            stripHeight = 30f; bottomGap = 5f; footerInset = 36f; rowShift = 36f; sideShift = 36f
+        }
+        NiuDashLayout.SMALL -> {
+            stripHeight = 28f; bottomGap = 4f; footerInset = 30f; rowShift = 30f; sideShift = 0f
+        }
+    }
+    val bottom = height - bottomGap
+    return NiuDashWheelStripLayout(
+        left = px,
+        top = bottom - stripHeight,
+        right = (width - px).coerceAtLeast(px + 1f),
+        bottom = bottom,
+        footerInset = footerInset,
+        rowShift = rowShift,
+        sideShift = sideShift,
+        pressureVisible = pressure,
+        temperatureVisible = temperature,
+    )
+}
+
 internal fun niuDashFormatTripKm(meters: Double): String {
     val safe = if (meters.isFinite()) meters.coerceAtLeast(0.0) else 0.0
     return String.format(Locale.ROOT, "%.1f", safe / 1000.0)
@@ -286,6 +358,8 @@ internal object NiuDashPrefs {
     private const val KEY_CLOUD_RANGE = "cloud_range"
     private const val KEY_MASK = "mask"
     private const val KEY_SAVED_BITS = "saved_bits"
+    private const val KEY_WHEEL_PRESSURE = "wheel_pressure"
+    private const val KEY_WHEEL_TEMPERATURE = "wheel_temperature"
 
     private val _options = MutableStateFlow(NiuDashOptions())
     val options: StateFlow<NiuDashOptions> = _options.asStateFlow()
@@ -312,6 +386,8 @@ internal object NiuDashPrefs {
                     cloudSoc = prefs.getBoolean(KEY_CLOUD_SOC, true),
                     cloudRange = prefs.getBoolean(KEY_CLOUD_RANGE, true),
                     mask = rawMask,
+                    wheelPressure = prefs.getBoolean(KEY_WHEEL_PRESSURE, false),
+                    wheelTemperature = prefs.getBoolean(KEY_WHEEL_TEMPERATURE, false),
                 ),
             )
             if (options.scene in NIU_DASH_CUSTOM_SCENES) NiuDashPhotos.load(context)
@@ -334,6 +410,8 @@ internal object NiuDashPrefs {
             .putBoolean(KEY_CLOUD_RANGE, options.cloudRange)
             .putInt(KEY_MASK, options.mask)
             .putInt(KEY_SAVED_BITS, saved)
+            .putBoolean(KEY_WHEEL_PRESSURE, options.wheelPressure)
+            .putBoolean(KEY_WHEEL_TEMPERATURE, options.wheelTemperature)
             .apply()
     }
 

@@ -147,7 +147,8 @@ struct NiuLaunchProfileEntity: AppEntity {
     }
 
     var displayRepresentation: DisplayRepresentation {
-        DisplayRepresentation(title: "\(name)", subtitle: "\(vehicleLabel) · \(modelLabel)")
+        DisplayRepresentation(title: "\(name)", subtitle: "\(vehicleLabel) · \(modelLabel)",
+                              image: .init(named: "niu_nxt_hyper", isTemplate: true))
     }
 }
 

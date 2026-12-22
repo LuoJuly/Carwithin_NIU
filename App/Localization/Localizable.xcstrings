@@ -100596,6 +100596,138 @@
         }
       }
     },
+    "胎压与胎温": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tire pressure and temperature"
+          }
+        }
+      }
+    },
+    "胎压": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tire pressure"
+          }
+        }
+      }
+    },
+    "胎温": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tire temperature"
+          }
+        }
+      }
+    },
+    "前": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "F"
+          }
+        }
+      }
+    },
+    "后": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "R"
+          }
+        }
+      }
+    },
+    "胎压和胎温来自小牛云端，需要登录小牛账号并绑定车辆，且车辆传感器支持并由云端提供数据。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tire pressure and temperature come from NIU cloud. Sign in to your NIU account, bind the vehicle, and make sure the vehicle sensor supports the data and provides it in the cloud."
+          }
+        }
+      }
+    },
+    "胎压胎温云端数据暂不可用": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tire pressure and temperature cloud data temporarily unavailable"
+          }
+        }
+      }
+    },
+    "云端缺少所选胎压胎温数据": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cloud data is missing selected tire pressure or temperature"
+          }
+        }
+      }
+    },
+    "云端胎压胎温更新于 ": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tire pressure and temperature cloud data updated "
+          }
+        }
+      }
+    },
+    "正在获取胎压胎温数据…": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fetching tire pressure and temperature data…"
+          }
+        }
+      }
+    },
+    "胎压胎温云端数据已过期，正在刷新": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tire pressure and temperature cloud data expired; refreshing"
+          }
+        }
+      }
+    },
+    "胎压胎温云端数据已过期": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tire pressure and temperature cloud data expired"
+          }
+        }
+      }
+    },
     "蓝牙图片导航 · 未验证": {
       "extractionState": "manual",
       "localizations": {

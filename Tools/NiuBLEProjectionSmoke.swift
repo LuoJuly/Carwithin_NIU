@@ -2644,6 +2644,7 @@ struct NiuBLEProjectionSmoke {
         ]
         let partialInvalidSOC = NiuKqiCloud.parseBatteryInfo(response: batteryResponse(partialInvalidSOCData))
         precondition(partialInvalidSOC?.socPercent == nil && partialInvalidSOC?.estimatedMileageKm == 0)
+        smokeWheelParsingChecks()
         let carA = NiuKqiBoundVehicle(sn: "TEST0001", name: "A", model: "NXT")
         let carB = NiuKqiBoundVehicle(sn: "TEST0002", name: "B", model: "NX")
         precondition(NiuKqiBoundVehicle.unique([carA, carB, carA]) == [carA, carB])
@@ -9727,6 +9728,91 @@ struct NiuBLEProjectionSmoke {
             fflush(stdout)
             fatalError("NiuBLEProjectionSmoke failed")
         }
+    }
+
+    private static func smokeWheelParsingChecks() {
+        let now: Int64 = 1_700_000_000_000
+        func envelope(_ data: [String: Any], status: Any = 0, sn: String? = nil) -> [String: Any] {
+            var body = data
+            if let sn { body["sn"] = sn }
+            return ["status": status, "data": body]
+        }
+        let representative = envelope([
+            "front_wheel_pressure": "2.2",
+            "back_wheel_pressure": 2.4,
+            "front_wheel_temperature": 15,
+            "back_wheel_temperature": 0,
+            "front_wheel_update_timestamp": now / 1000,
+            "back_wheel_update_timestamp": String(now - 1000)
+        ], sn: "TEST1234")
+        let info = NiuKqiCloud.parseWheelInfo(response: representative, sn: "TEST1234", nowMilliseconds: now)
+        precondition(info?.frontPressureBar?.value == 2.2 &&
+                     info?.frontPressureBar?.updatedAtMilliseconds == now &&
+                     info?.backPressureBar?.value == 2.4 &&
+                     info?.backPressureBar?.updatedAtMilliseconds == now - 1000 &&
+                     info?.frontTemperatureC?.value == 15 &&
+                     info?.backTemperatureC?.value == 0)
+
+        let partial = NiuKqiCloud.parseWheelInfo(
+            response: envelope([
+                "front_wheel_pressure": true,
+                "back_wheel_pressure": "2.3",
+                "front_wheel_temperature": "NaN",
+                "back_wheel_temperature": -12,
+                "front_wheel_update_timestamp": now,
+                "back_wheel_update_timestamp": now
+            ]), sn: "TEST1234", nowMilliseconds: now)
+        precondition(partial?.frontPressureBar == nil &&
+                     partial?.backPressureBar?.value == 2.3 &&
+                     partial?.frontTemperatureC == nil &&
+                     partial?.backTemperatureC?.value == -12)
+
+        let invalid = envelope([
+            "front_wheel_pressure": 0,
+            "back_wheel_pressure": -1,
+            "front_wheel_temperature": 999,
+            "back_wheel_temperature": "null",
+            "front_wheel_update_timestamp": now,
+            "back_wheel_update_timestamp": now
+        ])
+        precondition(NiuKqiCloud.parseWheelInfo(response: invalid, sn: "TEST1234", nowMilliseconds: now) == nil)
+        precondition(NiuKqiCloud.parseWheelInfo(response: envelope(["front_wheel_pressure": 2.2,
+            "front_wheel_update_timestamp": now], status: 1), sn: "TEST1234", nowMilliseconds: now) == nil)
+        precondition(NiuKqiCloud.parseWheelInfo(response: envelope(["front_wheel_pressure": 2.2,
+            "front_wheel_update_timestamp": now], sn: "OTHER123"), sn: "TEST1234", nowMilliseconds: now) == nil)
+        var offlineBody: [String: Any] = [
+            "front_wheel_pressure": 2.2,
+            "front_wheel_update_timestamp": now,
+            "ss_online_sta": 0
+        ]
+        precondition(NiuKqiCloud.parseWheelInfo(response: envelope(offlineBody), sn: "TEST1234",
+                                                nowMilliseconds: now) == nil)
+        offlineBody["ss_online_sta"] = 1
+        precondition(NiuKqiCloud.parseWheelInfo(response: envelope(offlineBody), sn: "TEST1234",
+                                                nowMilliseconds: now)?.frontPressureBar?.value == 2.2)
+
+        let maxAge = NiuKqiCloud.wheelFreshnessMaximumAgeMilliseconds
+        let future = NiuKqiCloud.wheelFreshnessFutureToleranceMilliseconds
+        precondition(NiuKqiCloud.parseWheelInfo(response: envelope([
+            "front_wheel_pressure": 2.2,
+            "front_wheel_update_timestamp": now - maxAge
+        ]), sn: "TEST1234", nowMilliseconds: now) != nil)
+        precondition(NiuKqiCloud.parseWheelInfo(response: envelope([
+            "front_wheel_pressure": 2.2,
+            "front_wheel_update_timestamp": now - maxAge - 1
+        ]), sn: "TEST1234", nowMilliseconds: now) == nil)
+        precondition(NiuKqiCloud.parseWheelInfo(response: envelope([
+            "front_wheel_pressure": 2.2,
+            "front_wheel_update_timestamp": now + future
+        ]), sn: "TEST1234", nowMilliseconds: now) != nil)
+        precondition(NiuKqiCloud.parseWheelInfo(response: envelope([
+            "front_wheel_pressure": 2.2,
+            "front_wheel_update_timestamp": now + future + 1
+        ]), sn: "TEST1234", nowMilliseconds: now) == nil)
+        precondition(NiuKqiCloud.parseWheelInfo(response: envelope([
+            "front_wheel_pressure": 2.2,
+            "front_wheel_update_timestamp": true
+        ]), sn: "TEST1234", nowMilliseconds: now) == nil)
     }
 
     private static func makeSyntheticJPEG(

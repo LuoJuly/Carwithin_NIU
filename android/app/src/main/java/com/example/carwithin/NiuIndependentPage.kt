@@ -1064,7 +1064,7 @@ private fun NiuDashboardSections(
                             modifier = Modifier.fillMaxWidth(),
                         ) { index ->
                             NiuDashPrefs.setOptions(context, options.copy(cloudSoc = index == 1))
-                            if (index == 1) NiuDashData.requestCloudRefresh()
+                            if (index == 1) NiuDashData.requestCloudRefresh(context)
                         }
                         NiuDashSourceControl(
                             title = "预计续航",
@@ -1073,7 +1073,7 @@ private fun NiuDashboardSections(
                             modifier = Modifier.fillMaxWidth(),
                         ) { index ->
                             NiuDashPrefs.setOptions(context, options.copy(cloudRange = index == 1))
-                            if (index == 1) NiuDashData.requestCloudRefresh()
+                            if (index == 1) NiuDashData.requestCloudRefresh(context)
                         }
                     }
                 } else {
@@ -1088,7 +1088,7 @@ private fun NiuDashboardSections(
                             modifier = Modifier.weight(1f),
                         ) { index ->
                             NiuDashPrefs.setOptions(context, options.copy(cloudSoc = index == 1))
-                            if (index == 1) NiuDashData.requestCloudRefresh()
+                            if (index == 1) NiuDashData.requestCloudRefresh(context)
                         }
                         NiuDashSourceControl(
                             title = "预计续航",
@@ -1097,26 +1097,36 @@ private fun NiuDashboardSections(
                             modifier = Modifier.weight(1f),
                         ) { index ->
                             NiuDashPrefs.setOptions(context, options.copy(cloudRange = index == 1))
-                            if (index == 1) NiuDashData.requestCloudRefresh()
+                            if (index == 1) NiuDashData.requestCloudRefresh(context)
                         }
                     }
                 }
             }
             val cloudSocVisible = options.cloudSoc
             val cloudRangeVisible = options.cloudRange && niuDashBitVisible(options, NIU_DASH_BIT_RANGE)
-            if (cloudSocVisible || cloudRangeVisible) {
+            val batteryCloudVisible = cloudSocVisible || cloudRangeVisible
+            val wheelVisible = options.wheelPressure || options.wheelTemperature
+            if (batteryCloudVisible || wheelVisible) {
+                val cloudNotes = buildList {
+                    if (batteryCloudVisible) {
+                        add(values.cloudNote.trim().ifEmpty { NIU_CLOUD_LOADING_NOTE })
+                    }
+                    if (wheelVisible) {
+                        add(values.wheelNote.trim().ifEmpty { NIU_WHEEL_LOADING_NOTE })
+                    }
+                }
                 Row(
                     Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        values.cloudNote.trim().ifEmpty { NIU_CLOUD_LOADING_NOTE },
+                        cloudNotes.distinct().joinToString("\n"),
                         modifier = Modifier.weight(1f),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant,
                     )
-                    TextButton(onClick = { NiuDashData.requestCloudRefresh() }) { Text("刷新云端数据") }
+                    TextButton(onClick = { NiuDashData.requestCloudRefresh(context) }) { Text("刷新云端数据") }
                 }
             }
             if (!options.cloudSoc) {
@@ -1199,6 +1209,48 @@ private fun NiuDashboardSections(
                     }
                 }
             }
+            Text(
+                "胎压与胎温",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.onSurface,
+            )
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                listOf<Triple<String, Boolean, (Boolean) -> Unit>>(
+                    Triple("胎压", options.wheelPressure, { checked: Boolean ->
+                        NiuDashPrefs.setOptions(context, options.copy(wheelPressure = checked))
+                        if (checked || options.wheelTemperature) NiuDashData.requestCloudRefresh(context)
+                    }),
+                    Triple("胎温", options.wheelTemperature, { checked: Boolean ->
+                        NiuDashPrefs.setOptions(context, options.copy(wheelTemperature = checked))
+                        if (checked || options.wheelPressure) NiuDashData.requestCloudRefresh(context)
+                    }),
+                ).forEach { (label, checked, onChange) ->
+                    Row(
+                        Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            label,
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurface,
+                            maxLines = 2,
+                        )
+                        Switch(checked = checked, onCheckedChange = onChange)
+                    }
+                }
+            }
+            Text(
+                "胎压和胎温来自小牛云端，需要登录小牛账号并绑定车辆，且车辆传感器支持并由云端提供数据。",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
+            )
             HorizontalDivider(thickness = 0.5.dp, color = colors.outlineVariant)
             Row(
                 Modifier.fillMaxWidth(),

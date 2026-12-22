@@ -9950,7 +9950,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             profileRows.append(.note(CWL("还没有启动配置。确认当前绑定后新建一个。")))
         }
         for profile in profiles {
-            var row = SettingsRow.page(profile.name, icon: ("bolt.circle.fill", .systemBlue),
+            var row = SettingsRow.page(profile.name, icon: ("niu_nxt_hyper", .label),
                                        detail: { [weak self] in
                                            self?.niuLaunchProfileDetail(profile, binding: binding) ?? ""
                                        }) { [unowned self] in

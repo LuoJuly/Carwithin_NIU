@@ -11166,6 +11166,35 @@ struct NiuKqiCloudBatteryInfo: Equatable, Sendable {
     }
 }
 
+/// One freshly timestamped wheel metric from `v5/scooter/motor_data/index_info`.
+struct NiuKqiCloudWheelReading: Equatable, Sendable {
+    let value: Double
+    let updatedAtMilliseconds: Int64
+}
+
+/// Verified wheel values. Each front/back pressure/temperature field is independently nullable.
+struct NiuKqiCloudWheelInfo: Equatable, Sendable {
+    let frontPressureBar: NiuKqiCloudWheelReading?
+    let backPressureBar: NiuKqiCloudWheelReading?
+    let frontTemperatureC: NiuKqiCloudWheelReading?
+    let backTemperatureC: NiuKqiCloudWheelReading?
+
+    init(frontPressureBar: NiuKqiCloudWheelReading? = nil,
+         backPressureBar: NiuKqiCloudWheelReading? = nil,
+         frontTemperatureC: NiuKqiCloudWheelReading? = nil,
+         backTemperatureC: NiuKqiCloudWheelReading? = nil) {
+        self.frontPressureBar = frontPressureBar
+        self.backPressureBar = backPressureBar
+        self.frontTemperatureC = frontTemperatureC
+        self.backTemperatureC = backTemperatureC
+    }
+
+    var isEmpty: Bool {
+        frontPressureBar == nil && backPressureBar == nil &&
+            frontTemperatureC == nil && backTemperatureC == nil
+    }
+}
+
 /// Login persistence is separate from the vehicle ticket and never contains a password.
 enum NiuKqiCloudKeepLogin {
     private static let option = "niu.cloud.keepLogin.v1"
@@ -11781,7 +11810,106 @@ enum NiuKqiCloud {
         return acc == 1 ? .poweredOn : .poweredOff
     }
 
-    private static func currentMilliseconds(_ date: Date = Date()) -> Int64 {
+    /// Read-only wheel pressure/temperature for the currently bound vehicle using the same
+    /// `v5/scooter/motor_data/index_info` endpoint as power state. Never retries or logs payloads.
+    static let wheelFreshnessMaximumAgeMilliseconds: Int64 = powerFreshnessMaximumAgeMilliseconds
+    static let wheelFreshnessFutureToleranceMilliseconds: Int64 = powerFreshnessFutureToleranceMilliseconds
+    private static let minimumWheelMilliseconds: Int64 = 100_000_000_000
+
+    static func fetchWheelInfo(_ session: NiuKqiCloudSession, sn: String) async -> NiuKqiCloudWheelInfo? {
+        let normalized = sn.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !session.token.isEmpty, !session.isExpired(),
+              normalized.range(of: "^[a-zA-Z0-9_-]{4,64}$", options: .regularExpression) != nil else {
+            return nil
+        }
+        do {
+            let response = try await request(
+                method: "GET",
+                url: session.region.apiHost + "v5/scooter/motor_data/index_info?sn=" + encode(normalized),
+                token: session.token,
+                keepEnvelope: true,
+                timeout: 4.5,
+                strictStatus: true
+            )
+            return parseWheelInfo(response: response, sn: normalized, nowMilliseconds: currentMilliseconds())
+        } catch {
+            return nil
+        }
+    }
+
+    /// Pure parser for `index_info` wheel fields. A response with no fresh valid wheel metric fails.
+    /// Pressure/temperature and front/back remain independent; zero temperature is valid.
+    static func parseWheelInfo(response: [String: Any], sn: String,
+                               nowMilliseconds: Int64) -> NiuKqiCloudWheelInfo? {
+        guard !sn.isEmpty,
+              let status = cloudNumber(response["status"]), status == 0,
+              let data = response["data"] as? [String: Any] else { return nil }
+        if let rawSN = data["sn"] {
+            guard let value = rawSN as? String, value == sn else { return nil }
+        }
+        if let rawOnline = data["ss_online_sta"] {
+            guard strictPowerBit(rawOnline) == 1 else { return nil }
+        }
+        guard nowMilliseconds > 0 else { return nil }
+        let frontTimestamp = freshWheelTimestamp(data["front_wheel_update_timestamp"], nowMilliseconds: nowMilliseconds)
+        let backTimestamp = freshWheelTimestamp(data["back_wheel_update_timestamp"], nowMilliseconds: nowMilliseconds)
+        func reading(_ key: String, timestamp: Int64?, pressure: Bool) -> NiuKqiCloudWheelReading? {
+            guard let timestamp, let raw = data[key], let value = cloudNumber(raw), value.isFinite else { return nil }
+            if pressure {
+                guard value > 0, value <= 20 else { return nil }
+            } else {
+                guard value >= -100, value <= 200 else { return nil }
+            }
+            return NiuKqiCloudWheelReading(value: value, updatedAtMilliseconds: timestamp)
+        }
+        let info = NiuKqiCloudWheelInfo(
+            frontPressureBar: reading("front_wheel_pressure", timestamp: frontTimestamp, pressure: true),
+            backPressureBar: reading("back_wheel_pressure", timestamp: backTimestamp, pressure: true),
+            frontTemperatureC: reading("front_wheel_temperature", timestamp: frontTimestamp, pressure: false),
+            backTemperatureC: reading("back_wheel_temperature", timestamp: backTimestamp, pressure: false)
+        )
+        return info.isEmpty ? nil : info
+    }
+
+    static func isFreshWheelTimestamp(_ timestamp: Int64, nowMilliseconds: Int64) -> Bool {
+        guard timestamp >= minimumWheelMilliseconds, nowMilliseconds > 0 else { return false }
+        let (age, overflow) = nowMilliseconds.subtractingReportingOverflow(timestamp)
+        guard !overflow else { return false }
+        return age >= -wheelFreshnessFutureToleranceMilliseconds &&
+            age <= wheelFreshnessMaximumAgeMilliseconds
+    }
+
+    private static func freshWheelTimestamp(_ raw: Any?, nowMilliseconds: Int64) -> Int64? {
+        guard let timestamp = strictWheelTimestamp(raw),
+              isFreshWheelTimestamp(timestamp, nowMilliseconds: nowMilliseconds) else { return nil }
+        return timestamp
+    }
+
+    private static func strictWheelTimestamp(_ raw: Any?) -> Int64? {
+        guard let raw else { return nil }
+        let integer: Int64
+        if let number = raw as? NSNumber {
+            if CFGetTypeID(number) == CFBooleanGetTypeID() { return nil }
+            guard strictIntegerType(number) else { return nil }
+            integer = number.int64Value
+        } else if let value = raw as? Int {
+            integer = Int64(value)
+        } else if let text = raw as? String {
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let bytes = Array(trimmed.utf8)
+            guard !bytes.isEmpty, bytes.allSatisfy({ (48...57).contains($0) }),
+                  let value = Int64(trimmed) else { return nil }
+            integer = value
+        } else {
+            return nil
+        }
+        guard integer > 0 else { return nil }
+        if integer >= minimumWheelMilliseconds { return integer }
+        let (milliseconds, overflow) = integer.multipliedReportingOverflow(by: 1000)
+        return overflow ? nil : milliseconds
+    }
+
+    static func currentMilliseconds(_ date: Date = Date()) -> Int64 {
         let value = (date.timeIntervalSince1970 * 1000).rounded(.down)
         guard value.isFinite, value >= Double(Int64.min), value <= Double(Int64.max) else { return 0 }
         return Int64(value)

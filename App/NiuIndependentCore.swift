@@ -5783,6 +5783,13 @@ enum NiuDashFormatting {
         return rounded
     }
 
+    /// 胎压统一显示一位小数（bar），胎温显示整数摄氏度；缺失使用占位符。
+    static func pressureBar(_ value: Double?) -> String { decimal(value, digits: 1) }
+    static func wheelTemperatureC(_ value: Double?) -> String {
+        guard let value, value.isFinite else { return missing }
+        return decimal(value.rounded(), digits: 0)
+    }
+
     static func deltaMV(_ value: Double?) -> String {
         guard let value, value.isFinite else { return missing }
         let digits = abs(value - value.rounded()) < 0.05 ? 0 : 1
@@ -5849,6 +5856,80 @@ enum NiuDashSourceMask {
     static func cloudRequested(storedMask: Int, cloudSoc: Bool, cloudRange: Bool) -> Bool {
         let mask = effective(storedMask: storedMask, cloudSoc: cloudSoc)
         return (cloudSoc && (mask & 1) != 0) || (cloudRange && (mask & 2) != 0)
+    }
+
+    /// Tire pressure and temperature share one read-only cloud request, independent of BMS/cloud battery switches.
+    static func wheelRequested(wheelPressure: Bool, wheelTemperature: Bool) -> Bool {
+        wheelPressure || wheelTemperature
+    }
+}
+
+/// 骑行仪表胎压/胎温选项的本地持久化，默认均关闭且互不影响。
+enum NiuDashWheelPreferences {
+    static let pressureKey = "niu.dash.wheelPressure.v1"
+    static let temperatureKey = "niu.dash.wheelTemperature.v1"
+
+    static func load(defaults: UserDefaults = .standard) -> (pressure: Bool, temperature: Bool) {
+        let pressure = defaults.object(forKey: pressureKey) as? Bool ?? false
+        let temperature = defaults.object(forKey: temperatureKey) as? Bool ?? false
+        return (pressure, temperature)
+    }
+
+    static func save(pressure: Bool, temperature: Bool, defaults: UserDefaults = .standard) {
+        defaults.set(pressure, forKey: pressureKey)
+        defaults.set(temperature, forKey: temperatureKey)
+    }
+}
+
+/// 非宽屏侧栏模式下为胎压/胎温保留的底部条带；关闭时返回 nil，不产生额外留白。
+struct NiuDashWheelStripLayout: Equatable, Sendable {
+    let rect: CGRect
+    let footerInset: CGFloat
+    let rowShift: CGFloat
+    let sideShift: CGFloat
+    let pressureVisible: Bool
+    let temperatureVisible: Bool
+
+    static func make(layout: NiuDashLayout, pressure: Bool, temperature: Bool, compact: Bool) -> NiuDashWheelStripLayout? {
+        guard pressure || temperature else { return nil }
+        let W = layout.virtualWidth
+        let H = layout.virtualHeight
+        let px: CGFloat = layout.isSmall ? 14 : (compact ? 18 : 30)
+        let height: CGFloat
+        let bottomGap: CGFloat
+        let footerInset: CGFloat
+        let rowShift: CGFloat
+        let sideShift: CGFloat
+        switch layout.mode {
+        case .wide:
+            height = 30
+            bottomGap = 6
+            footerInset = 32
+            rowShift = 24
+            sideShift = 0
+        case .standard:
+            height = 34
+            bottomGap = 6
+            footerInset = 42
+            rowShift = 42
+            sideShift = 0
+        case .square:
+            height = 30
+            bottomGap = 5
+            footerInset = 36
+            rowShift = 36
+            sideShift = 36
+        case .small:
+            height = 28
+            bottomGap = 4
+            footerInset = 30
+            rowShift = 30
+            sideShift = 0
+        }
+        let rect = CGRect(x: px, y: H - bottomGap - height, width: max(1, W - 2 * px), height: height)
+        return NiuDashWheelStripLayout(rect: rect, footerInset: footerInset, rowShift: rowShift,
+                                       sideShift: sideShift, pressureVisible: pressure,
+                                       temperatureVisible: temperature)
     }
 }
 

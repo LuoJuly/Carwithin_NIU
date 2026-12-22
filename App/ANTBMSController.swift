@@ -851,8 +851,13 @@ struct NiuDashValues {
     var amps: Double?
     var resistanceMOhm: Double?
     var deltaMV: Double?
+    var frontPressureBar: Double?
+    var backPressureBar: Double?
+    var frontTemperatureC: Double?
+    var backTemperatureC: Double?
     var bmsFresh: Bool
     var cloudNote: String
+    var wheelNote: String
 
     init(soc: Int? = nil,
          rangeKm: Int? = nil,
@@ -862,7 +867,12 @@ struct NiuDashValues {
          deltaMV: Double? = nil,
          bmsFresh: Bool = false,
          cloudNote: String = "",
-         socIsLastKnown: Bool = false) {
+         socIsLastKnown: Bool = false,
+         frontPressureBar: Double? = nil,
+         backPressureBar: Double? = nil,
+         frontTemperatureC: Double? = nil,
+         backTemperatureC: Double? = nil,
+         wheelNote: String = "") {
         self.soc = soc
         self.socIsLastKnown = socIsLastKnown
         self.rangeKm = rangeKm
@@ -870,8 +880,13 @@ struct NiuDashValues {
         self.amps = amps
         self.resistanceMOhm = resistanceMOhm
         self.deltaMV = deltaMV
+        self.frontPressureBar = frontPressureBar
+        self.backPressureBar = backPressureBar
+        self.frontTemperatureC = frontTemperatureC
+        self.backTemperatureC = backTemperatureC
         self.bmsFresh = bmsFresh
         self.cloudNote = cloudNote
+        self.wheelNote = wheelNote
     }
 }
 
@@ -1003,10 +1018,17 @@ private final class NiuDashRuntime: @unchecked Sendable {
         let updatedAt: TimeInterval
     }
 
+    private struct WheelCloudCache {
+        let info: NiuKqiCloudWheelInfo
+        let updatedAt: TimeInterval
+    }
+
     private struct CloudFetchPlan: Sendable {
         let generation: UInt64
         let session: NiuKqiCloudSession
         let sn: String
+        let batteryRequested: Bool
+        let wheelRequested: Bool
     }
 
     private let lock = NSLock()
@@ -1042,6 +1064,9 @@ private final class NiuDashRuntime: @unchecked Sendable {
     private var cloudLastFailure = false
     private var cloudLastFailureAt: TimeInterval?
     private var cloudInFlightGeneration: UInt64?
+    private var wheelCloudCache: WheelCloudCache?
+    private var wheelCloudLastFailure = false
+    private var wheelCloudLastFailureAt: TimeInterval?
 
     // MARK: BMS feed
 
@@ -1242,21 +1267,33 @@ private final class NiuDashRuntime: @unchecked Sendable {
 
     private func updateCloudLocked(_ values: inout NiuDashValues, options: NiuDashOptions,
                                    now: TimeInterval) -> CloudFetchPlan? {
-        guard NiuDashSourceMask.cloudRequested(storedMask: options.mask, cloudSoc: options.cloudSoc,
-                                                cloudRange: options.cloudRange) else {
+        let batteryRequested = NiuDashSourceMask.cloudRequested(storedMask: options.mask,
+                                                                 cloudSoc: options.cloudSoc,
+                                                                 cloudRange: options.cloudRange)
+        let pressureVisible = options.wheelPressure
+        let temperatureVisible = options.wheelTemperature
+        let wheelRequested = NiuDashSourceMask.wheelRequested(wheelPressure: pressureVisible,
+                                                               wheelTemperature: temperatureVisible)
+        guard batteryRequested || wheelRequested else {
             values.cloudNote = ""
+            values.wheelNote = ""
             return nil
         }
         let mask = options.effectiveMask
-        let socVisible = options.cloudSoc && (mask & 1) != 0
-        let rangeVisible = options.cloudRange && (mask & 2) != 0
+        let socVisible = batteryRequested && options.cloudSoc && (mask & 1) != 0
+        let rangeVisible = batteryRequested && options.cloudRange && (mask & 2) != 0
         guard let memory = NiuKqiCloudMemorySession.current() else {
             resetCloudLocked(generation: nil)
-            if socVisible, let last = NiuKqiCloudMemorySession.savedVehicleLastValidSOC() {
-                values.soc = last
-                values.socIsLastKnown = true
+            if batteryRequested {
+                if socVisible, let last = NiuKqiCloudMemorySession.savedVehicleLastValidSOC() {
+                    values.soc = last
+                    values.socIsLastKnown = true
+                }
+                values.cloudNote = NiuDashCloudLoginNote
             }
-            values.cloudNote = NiuDashCloudLoginNote
+            if wheelRequested {
+                values.wheelNote = NiuDashCloudLoginNote
+            }
             return nil
         }
         if cloudGenerationSeen != memory.generation {
@@ -1266,22 +1303,57 @@ private final class NiuDashRuntime: @unchecked Sendable {
             let age = now - cache.updatedAt
             return age.isFinite && age >= 0 && age <= cloudMaximumAge ? cache : nil
         }
-        if socVisible {
-            let freshSOC = freshCache.flatMap { $0.info.socPercent }.flatMap { Self.roundedSOCPercent($0) }
-            if let freshSOC, !cloudLastFailure {
-                values.soc = freshSOC
-            } else if let last = NiuKqiCloudMemorySession.lastValidSOC(for: memory.generation) {
-                values.soc = last
-                values.socIsLastKnown = true
-            } else if let freshSOC {
-                // A prior successful fetch proves this value existed even if its slot write was unavailable.
-                values.soc = freshSOC
-                values.socIsLastKnown = true
-            }
+        let freshWheelCache: WheelCloudCache? = wheelCloudCache.flatMap { cache in
+            let age = now - cache.updatedAt
+            return age.isFinite && age >= 0 && age <= cloudMaximumAge ? cache : nil
         }
-        if rangeVisible, let freshCache, let mileage = freshCache.info.estimatedMileageKm,
-           let range = Self.roundedRangeKm(mileage) {
-            values.rangeKm = range
+        if batteryRequested {
+            if socVisible {
+                let freshSOC = freshCache.flatMap { $0.info.socPercent }.flatMap { Self.roundedSOCPercent($0) }
+                if let freshSOC, !cloudLastFailure {
+                    values.soc = freshSOC
+                } else if let last = NiuKqiCloudMemorySession.lastValidSOC(for: memory.generation) {
+                    values.soc = last
+                    values.socIsLastKnown = true
+                } else if let freshSOC {
+                    // A prior successful fetch proves this value existed even if its slot write was unavailable.
+                    values.soc = freshSOC
+                    values.socIsLastKnown = true
+                }
+            }
+            if rangeVisible, let freshCache, let mileage = freshCache.info.estimatedMileageKm,
+               let range = Self.roundedRangeKm(mileage) {
+                values.rangeKm = range
+            }
+        } else {
+            values.cloudNote = ""
+        }
+        if wheelRequested {
+            let nowMs = NiuKqiCloud.currentMilliseconds()
+            if let info = freshWheelCache?.info, !wheelCloudLastFailure {
+                if pressureVisible {
+                    if let reading = info.frontPressureBar,
+                       NiuKqiCloud.isFreshWheelTimestamp(reading.updatedAtMilliseconds, nowMilliseconds: nowMs) {
+                        values.frontPressureBar = reading.value
+                    }
+                    if let reading = info.backPressureBar,
+                       NiuKqiCloud.isFreshWheelTimestamp(reading.updatedAtMilliseconds, nowMilliseconds: nowMs) {
+                        values.backPressureBar = reading.value
+                    }
+                }
+                if temperatureVisible {
+                    if let reading = info.frontTemperatureC,
+                       NiuKqiCloud.isFreshWheelTimestamp(reading.updatedAtMilliseconds, nowMilliseconds: nowMs) {
+                        values.frontTemperatureC = reading.value
+                    }
+                    if let reading = info.backTemperatureC,
+                       NiuKqiCloud.isFreshWheelTimestamp(reading.updatedAtMilliseconds, nowMilliseconds: nowMs) {
+                        values.backTemperatureC = reading.value
+                    }
+                }
+            }
+        } else {
+            values.wheelNote = ""
         }
         var plan: CloudFetchPlan?
         let ready = cloudInFlightGeneration == nil &&
@@ -1289,34 +1361,85 @@ private final class NiuDashRuntime: @unchecked Sendable {
         if ready {
             cloudLastAttempt = now
             cloudInFlightGeneration = memory.generation
-            plan = CloudFetchPlan(generation: memory.generation, session: memory.session, sn: memory.sn)
+            plan = CloudFetchPlan(generation: memory.generation, session: memory.session, sn: memory.sn,
+                                  batteryRequested: batteryRequested, wheelRequested: wheelRequested)
         }
-        if let freshCache {
-            let age = max(0, now - freshCache.updatedAt)
-            if cloudLastFailure, let failedAt = cloudLastFailureAt, failedAt >= freshCache.updatedAt {
+        if batteryRequested {
+            if let freshCache {
+                let age = max(0, now - freshCache.updatedAt)
+                if cloudLastFailure, let failedAt = cloudLastFailureAt, failedAt >= freshCache.updatedAt {
+                    values.cloudNote = CWL("云端暂不可用")
+                } else if let missingNote = Self.missingCloudNote(socVisible: socVisible,
+                                                                   rangeVisible: rangeVisible,
+                                                                   info: freshCache.info) {
+                    values.cloudNote = missingNote
+                } else {
+                    values.cloudNote = CWL("云端更新于 ") + Self.cloudAgeText(age)
+                }
+            } else if cloudLastFailure {
                 values.cloudNote = CWL("云端暂不可用")
-            } else if let missingNote = Self.missingCloudNote(socVisible: socVisible,
-                                                               rangeVisible: rangeVisible,
-                                                               info: freshCache.info) {
-                values.cloudNote = missingNote
+            } else if cloudInFlightGeneration == memory.generation {
+                values.cloudNote = cloudCache == nil ? CWL("正在获取云端数据") : CWL("云端数据已过期，正在刷新")
+            } else if cloudCache != nil {
+                values.cloudNote = CWL("云端数据已过期")
             } else {
-                values.cloudNote = CWL("云端更新于 ") + Self.cloudAgeText(age)
+                values.cloudNote = CWL("正在获取云端数据")
             }
-        } else if cloudLastFailure {
-            values.cloudNote = CWL("云端暂不可用")
-        } else if cloudInFlightGeneration == memory.generation {
-            values.cloudNote = cloudCache == nil ? CWL("正在获取云端数据") : CWL("云端数据已过期，正在刷新")
-        } else if cloudCache != nil {
-            values.cloudNote = CWL("云端数据已过期")
-        } else {
-            values.cloudNote = CWL("正在获取云端数据")
+        }
+        if wheelRequested {
+            let nowMs = NiuKqiCloud.currentMilliseconds()
+            if let freshWheelCache {
+                let age = max(0, now - freshWheelCache.updatedAt)
+                if wheelCloudLastFailure, let failedAt = wheelCloudLastFailureAt, failedAt >= freshWheelCache.updatedAt {
+                    values.wheelNote = CWL("胎压胎温云端数据暂不可用")
+                } else if Self.missingWheelNote(pressureVisible: pressureVisible,
+                                                temperatureVisible: temperatureVisible,
+                                                info: freshWheelCache.info, nowMilliseconds: nowMs) {
+                    values.wheelNote = CWL("云端缺少所选胎压胎温数据")
+                } else {
+                    values.wheelNote = CWL("云端胎压胎温更新于 ") + Self.cloudAgeText(age)
+                }
+            } else if wheelCloudLastFailure {
+                values.wheelNote = CWL("胎压胎温云端数据暂不可用")
+            } else if cloudInFlightGeneration == memory.generation {
+                values.wheelNote = wheelCloudCache == nil ? CWL("正在获取胎压胎温数据…")
+                    : CWL("胎压胎温云端数据已过期，正在刷新")
+            } else if wheelCloudCache != nil {
+                values.wheelNote = CWL("胎压胎温云端数据已过期")
+            } else {
+                values.wheelNote = CWL("正在获取胎压胎温数据…")
+            }
         }
         return plan
+    }
+
+    private static func missingWheelNote(pressureVisible: Bool, temperatureVisible: Bool,
+                                         info: NiuKqiCloudWheelInfo, nowMilliseconds: Int64) -> Bool {
+        func selected(_ reading: NiuKqiCloudWheelReading?) -> Bool {
+            guard let reading else { return false }
+            return NiuKqiCloud.isFreshWheelTimestamp(reading.updatedAtMilliseconds, nowMilliseconds: nowMilliseconds)
+        }
+        if pressureVisible,
+           !selected(info.frontPressureBar) || !selected(info.backPressureBar) {
+            return true
+        }
+        if temperatureVisible,
+           !selected(info.frontTemperatureC) || !selected(info.backTemperatureC) {
+            return true
+        }
+        return false
     }
 
     /// Explicit refresh: no GPS/BMS/TCP/preview/cache-interval dependency; coalesces in-flight
     /// and bounds rapid repeat taps. A different vehicle/session generation invalidates late replies.
     func requestCloudRefresh() {
+        let options = NiuDashOptions.load()
+        let batteryRequested = NiuDashSourceMask.cloudRequested(storedMask: options.mask,
+                                                                 cloudSoc: options.cloudSoc,
+                                                                 cloudRange: options.cloudRange)
+        let wheelRequested = NiuDashSourceMask.wheelRequested(wheelPressure: options.wheelPressure,
+                                                               wheelTemperature: options.wheelTemperature)
+        guard batteryRequested || wheelRequested else { return }
         let now = ProcessInfo.processInfo.systemUptime
         lock.lock()
         guard let memory = NiuKqiCloudMemorySession.current() else {
@@ -1338,27 +1461,35 @@ private final class NiuDashRuntime: @unchecked Sendable {
         cloudLastExplicitAttempt = now
         cloudLastAttempt = now
         cloudInFlightGeneration = memory.generation
-        let plan = CloudFetchPlan(generation: memory.generation, session: memory.session, sn: memory.sn)
+        let plan = CloudFetchPlan(generation: memory.generation, session: memory.session, sn: memory.sn,
+                                  batteryRequested: batteryRequested, wheelRequested: wheelRequested)
         lock.unlock()
         launchCloudFetch(plan)
     }
 
     private func launchCloudFetch(_ plan: CloudFetchPlan) {
-        let session = plan.session
-        let sn = plan.sn
-        let generation = plan.generation
         Task.detached(priority: .utility) {
-            let info: NiuKqiCloudBatteryInfo?
-            do {
-                info = try await NiuKqiCloud.fetchBatteryInfo(session, sn: sn)
-            } catch {
-                info = nil
-            }
-            NiuDashRuntime.shared.completeCloudFetch(generation: generation, info: info)
+            async let fetchedBattery: NiuKqiCloudBatteryInfo? = {
+                guard plan.batteryRequested else { return nil }
+                return try? await NiuKqiCloud.fetchBatteryInfo(plan.session, sn: plan.sn)
+            }()
+            async let fetchedWheels: NiuKqiCloudWheelInfo? = {
+                guard plan.wheelRequested else { return nil }
+                return await NiuKqiCloud.fetchWheelInfo(plan.session, sn: plan.sn)
+            }()
+            let result = await (fetchedBattery, fetchedWheels)
+            NiuDashRuntime.shared.completeCloudFetch(generation: plan.generation,
+                                                     batteryRequested: plan.batteryRequested,
+                                                     info: result.0,
+                                                     wheelRequested: plan.wheelRequested,
+                                                     wheels: result.1)
         }
     }
 
-    private func completeCloudFetch(generation: UInt64, info: NiuKqiCloudBatteryInfo?) {
+    private func completeCloudFetch(generation: UInt64, batteryRequested: Bool,
+                                    info: NiuKqiCloudBatteryInfo?,
+                                    wheelRequested: Bool,
+                                    wheels: NiuKqiCloudWheelInfo?) {
         let now = ProcessInfo.processInfo.systemUptime
         lock.lock(); defer { lock.unlock() }
         guard cloudInFlightGeneration == generation, cloudGenerationSeen == generation else { return }
@@ -1367,16 +1498,28 @@ private final class NiuDashRuntime: @unchecked Sendable {
             return
         }
         cloudInFlightGeneration = nil
-        if let info {
-            cloudCache = CloudCache(info: info, updatedAt: now)
-            cloudLastFailure = false
-            cloudLastFailureAt = nil
-            if let soc = info.socPercent, let rounded = Self.roundedSOCPercent(soc) {
-                _ = NiuKqiCloudMemorySession.recordValidSOC(rounded, generation: generation)
+        if batteryRequested {
+            if let info {
+                cloudCache = CloudCache(info: info, updatedAt: now)
+                cloudLastFailure = false
+                cloudLastFailureAt = nil
+                if let soc = info.socPercent, let rounded = Self.roundedSOCPercent(soc) {
+                    _ = NiuKqiCloudMemorySession.recordValidSOC(rounded, generation: generation)
+                }
+            } else {
+                cloudLastFailure = true
+                cloudLastFailureAt = now
             }
-        } else {
-            cloudLastFailure = true
-            cloudLastFailureAt = now
+        }
+        if wheelRequested {
+            if let wheels {
+                wheelCloudCache = WheelCloudCache(info: wheels, updatedAt: now)
+                wheelCloudLastFailure = false
+                wheelCloudLastFailureAt = nil
+            } else {
+                wheelCloudLastFailure = true
+                wheelCloudLastFailureAt = now
+            }
         }
     }
 
@@ -1388,6 +1531,9 @@ private final class NiuDashRuntime: @unchecked Sendable {
         cloudLastFailure = false
         cloudLastFailureAt = nil
         cloudInFlightGeneration = nil
+        wheelCloudCache = nil
+        wheelCloudLastFailure = false
+        wheelCloudLastFailureAt = nil
     }
 
     // MARK: Integration and persistence helpers
