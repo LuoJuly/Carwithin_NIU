@@ -351,8 +351,8 @@ class NiuBleStrategyDispatchTest {
             assertTrue(model.showsVerificationBadge)
             assertEquals("未验证", model.listVerificationText)
         }
-        assertEquals("小牛 NX 风速 Plus", NiuPhotoModel.NX_WIND_PLUS.title)
-        assertEquals("小牛 FX 风速 Plus", NiuPhotoModel.FX_WIND_PLUS.title)
+        assertEquals("小牛 NX 风速 Plus 2026 4.3 寸", NiuPhotoModel.NX_WIND_PLUS.title)
+        assertEquals("小牛 FX 风速 Plus 2026 4.3 寸", NiuPhotoModel.FX_WIND_PLUS.title)
         assertFalse(NiuBlePlayCompat.supports(NiuPhotoModel.NX_WIND_PLUS, 20))
         assertFalse(NiuBlePlayCompat.supports(NiuPhotoModel.FX_WIND_PLUS, 20))
     }

@@ -47,12 +47,14 @@ Choose NIU Wi-Fi under Current Output, then open Settings → 车型预设 and s
 | --- | --- | --- | --- | --- |
 | 小牛 NXT Hyper 2024 5 寸 | Dashboard Wi-Fi | 800×260 | 60 FPS · 6 Mbps | iOS verified |
 | 小牛 NX Hyper 2024 5 寸 | Dashboard Wi-Fi | 800×480 | 60 FPS · 6 Mbps | iOS verified |
-| 小牛 NX 风速 Pro 2026 5 寸 | iOS dashboard Wi-Fi / Android Wi-Fi Direct | 800×480 | 60 FPS · 6 Mbps | iOS and Android verified |
+| 小牛 NX 风速 Pro 2026 5 寸 | iOS dashboard Wi-Fi / Android Wi-Fi Direct | 800×480 | 60 FPS · 6 Mbps | iOS verified / Android verified |
 | 小牛 U3 Pro 2026 4.3 寸 | Dashboard Wi-Fi | 480×192 | 60 FPS · 6 Mbps | iOS verified |
-| 小牛 NX Pro 2025 5 寸 | iOS compatible Wi-Fi / Android phone hotspot | 800×336 | 60 FPS · 6 Mbps | Verified on iOS and on Android with both phone hotspot and compatible Wi-Fi |
-| 小牛 FX Pro 2025 5 寸 | iOS compatible Wi-Fi / Android phone hotspot | 800×336 | 60 FPS · 6 Mbps | Verified on iOS and Android |
-| 小牛 NXT Ultra 2025 5 寸 | iOS compatible Wi-Fi / Android phone hotspot | 800×336 | 60 FPS · 6 Mbps | Android phone hotspot verified, compatible Wi-Fi pending |
-| 小牛 FXT Ultra 2025 5 寸 | iOS compatible Wi-Fi / Android phone hotspot | 800×336 | 60 FPS · 6 Mbps | Pending |
+| 小牛 NX Pro 2025 5 寸 | iOS compatible Wi-Fi / Android phone hotspot | 800×336 | 60 FPS · 6 Mbps | iOS verified / Android verified |
+| 小牛 FX Pro 2025 5 寸 | iOS compatible Wi-Fi / Android phone hotspot | 800×336 | 60 FPS · 6 Mbps | iOS verified / Android verified |
+| 小牛 NXT Ultra 2025 5 寸 | iOS compatible Wi-Fi / Android phone hotspot | 800×336 | 60 FPS · 6 Mbps | Android verified |
+| 小牛 FXT Ultra 2025 5 寸 | iOS compatible Wi-Fi / Android phone hotspot | 800×336 | 60 FPS · 6 Mbps | Unverified |
+
+> On Android, NX Pro was verified with both phone hotspot and compatible Wi-Fi. NXT Ultra was verified with phone hotspot only. Compatible Wi-Fi remains unverified on NXT Ultra.
 
 > NXT Hyper, NX Hyper and U3 Pro use dashboard Wi-Fi. NX Wind Pro 2026 uses dashboard Wi-Fi on iOS and native Wi-Fi Direct on Android.
 
@@ -68,19 +70,21 @@ On Android, Bluetooth projection works without joining Wi-Fi or starting a hotsp
 
 Bluetooth image projection requests the dashboard aspect ratio from CarLife or CarPlay. A 345×255 display requests 736×544, both 23∶17. Bluetooth output automatically corrects the aspect ratio for all Bluetooth models. The full frame remains visible, with blurred padding when needed. Horizontal and vertical trim each default to 100% and range from 50% to 150%. Turn correction off to access Stretch to fill. These settings are saved per model and included in parameter snapshots. The phone preview and dashboard use the same JPEG. If Bluetooth audio stutters, try a minimum send interval of 2000 ms. This slows map updates.
 
-| Dashboard profile | Image size | Minimum interval | Image size limit | First / subsequent JPEG quality | Verification status |
-| --- | --- | --- | --- | --- | --- |
-| 小牛 NX 风速 2026 4.3 寸 | 345×255 | 300 ms | 9216 bytes | 40% / 30% | Verified on Android |
-| 小牛 FX 风速 2026 4.3 寸 | 345×255 | 300 ms | 9216 bytes | 40% / 30% | Pending |
-| 小牛 MT Sport 2026 4.3 寸 | 345×255 | 300 ms | 9216 bytes | 50% / 70% | Verified on Android |
-| 小牛 NLT Citi 2025 4.3 寸 | 345×255 | 300 ms | 9216 bytes | 50% / 70% | Bluetooth image navigation; not vehicle-verified |
-| 小牛 FXT Sport 2025 5 寸 | 345×255 | 300 ms | 9216 bytes | 50% / 30% | Maps and ride dashboard verified on iOS |
-| 小牛 NXT Sport 2025 5 寸 | 345×255 | 300 ms | 9216 bytes | 50% / 30% | Pending vehicle verification |
-| 小牛 NX 风速 Plus | 345×255 | 300 ms | 3500 bytes | 50% / 30% | BLE 20 compatibility, unverified |
-| 小牛 FX 风速 Plus | 345×255 | 300 ms | 3500 bytes | 50% / 30% | BLE 20 compatibility, unverified |
-| 小牛 NXT Play 2024 5 寸 | 345×255 | 300 ms | 3500 bytes | 50% / 30% | BLE 2.0 compatibility mode |
-| 小牛 NXT2 Citi 2026 5 寸 | 345×255 | 2000 ms | 9216 bytes | 50% / 70% | Bluetooth image navigation; pending vehicle verification |
-| 小牛 NXT2 Sport 2026 5 寸 | 345×255 | 2000 ms | 9216 bytes | 50% / 70% | Bluetooth image navigation; pending vehicle verification |
+| Dashboard profile | Connection | Default strategy | Image size | Minimum interval | Image limit | First / subsequent JPEG quality | Verification |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 小牛 NX 风速 2026 4.3 寸 | Bluetooth 20 | Standard | 345×255 | 300 ms | 9216 bytes | 40% / 30% | Android verified |
+| 小牛 FX 风速 2026 4.3 寸 | Bluetooth 20 | Standard | 345×255 | 300 ms | 9216 bytes | 40% / 30% | Unverified |
+| 小牛 MT Sport 2026 4.3 寸 | Bluetooth 21 | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 70% | Android verified |
+| 小牛 NLT Citi 2025 4.3 寸 | Bluetooth 20 | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 70% | Android verified |
+| 小牛 FXT Sport 2025 5 寸 | Bluetooth 20/21 | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 30% | iOS verified |
+| 小牛 NXT Sport 2025 5 寸 | Bluetooth 20/21 | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 30% | Unverified |
+| 小牛 NX 风速 Plus 2026 4.3 寸 | Bluetooth 20 | Compatibility | 345×255 | 300 ms | 3500 bytes | 50% / 30% | Unverified |
+| 小牛 FX 风速 Plus 2026 4.3 寸 | Bluetooth 20 | Compatibility | 345×255 | 300 ms | 3500 bytes | 50% / 30% | Unverified |
+| 小牛 NXT Play 2024 5 寸 | Bluetooth 20 | Compatibility | 345×255 | 300 ms | 3500 bytes | 50% / 30% | Unverified |
+| 小牛 NXT2 Citi 2026 5 寸 | Bluetooth 21 | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 70% | Unverified |
+| 小牛 NXT2 Sport 2026 5 寸 | Bluetooth 21 | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 70% | Unverified |
+
+> Connection shows the preset protocol hint. The dashboard determines the actual protocol. The MT Sport preset suggests 21, but a capture also shows 20. For FXT Sport and NXT Sport, check the connected dashboard. Default strategy shows the first choice in Auto with no saved preference. FXT Sport verification on iOS covers maps and the ride dashboard.
 
 While parked, select the Bluetooth preset and start projection. All Bluetooth profiles start streaming automatically once vehicle authorization succeeds, the image channel is bound and a frame is available. Stopping the stream keeps it stopped for that session. The single-image test in 蓝牙输出设置 still sends only one image.
 
@@ -90,9 +94,9 @@ Standard waits for dashboard receipts and can resend missing chunks. Compatibili
 
 **MT Sport 2026 (4.3-inch display)** is available under 设置 → 车型预设 → 小牛蓝牙投屏 on iOS and Android. It uses automatic protocol detection and needs no dashboard Wi-Fi setup. A capture from the official NIU app 5.14.0 showed BLE v20, up to 501 JPEG bytes per chunk and approximately 2.17 seconds between stationary frames. CarWithin uses a 300 ms minimum interval and a 9 KiB image cap. Actual refresh times depend on image size and dashboard acknowledgments.
 
-**NLT Citi 2025 (4.3-inch display)** is available under 设置 → 车型预设 → 小牛蓝牙投屏 on iOS and Android. It uses automatic protocol detection and needs no dashboard Wi-Fi setup. Its defaults match MT Sport 2026 (345×255, 50% first-frame quality, 70% subsequent quality, 300 ms minimum interval, 501-byte chunks, 9216-byte image cap and repeated frames enabled), with settings stored separately per model. It has not been vehicle-verified.
+**NLT Citi 2025 (4.3-inch display)** is available under 设置 → 车型预设 → 小牛蓝牙投屏 on iOS and Android. It uses automatic protocol detection and needs no dashboard Wi-Fi setup. Its defaults match MT Sport 2026 (345×255, 50% first-frame quality, 70% subsequent quality, 300 ms minimum interval, 501-byte chunks, 9216-byte image cap and repeated frames enabled), with settings stored separately per model. Verified on Android.
 
-**NXT2 Citi 2026 (5-inch display)** and **NXT2 Sport 2026 (5-inch display)** are available under 设置 → 车型预设 → 小牛蓝牙投屏 on iOS and Android. They use automatic protocol detection and need no dashboard Wi-Fi setup. Their defaults use 345×255 images, 50% first-frame quality, 70% subsequent quality, a 2000 ms minimum interval, 494-byte chunks, a 9216-byte image cap and repeated frames enabled, with settings stored separately per model. They have not been vehicle-verified.
+**NXT2 Citi 2026 (5-inch display)** and **NXT2 Sport 2026 (5-inch display)** are available under 设置 → 车型预设 → 小牛蓝牙投屏 on iOS and Android. They use automatic protocol detection and need no dashboard Wi-Fi setup. Their defaults use 345×255 images, 50% first-frame quality, 70% subsequent quality, a 300 ms minimum interval, 494-byte chunks, a 9216-byte image cap and repeated frames enabled, with settings stored separately per model. They have not been vehicle-verified.
 
 ### Other displays
 

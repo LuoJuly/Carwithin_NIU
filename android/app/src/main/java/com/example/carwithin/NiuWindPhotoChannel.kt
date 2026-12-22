@@ -109,8 +109,8 @@ internal enum class NiuPhotoField(val title: String, val unit: String, val range
 internal enum class NiuPhotoModel(val title: String) {
     WIND("小牛 NX 风速 2026 4.3 寸"),
     FX_WIND("小牛 FX 风速 2026 4.3 寸"),
-    NX_WIND_PLUS("小牛 NX 风速 Plus"),
-    FX_WIND_PLUS("小牛 FX 风速 Plus"),
+    NX_WIND_PLUS("小牛 NX 风速 Plus 2026 4.3 寸"),
+    FX_WIND_PLUS("小牛 FX 风速 Plus 2026 4.3 寸"),
     MT_SPORT_2026("小牛 MT Sport 2026 4.3 寸"),
     NLT_CITI_2025("小牛 NLT Citi 2025 4.3 寸"),
     FXT_SPORT("小牛 FXT Sport 2025 5 寸"),
@@ -146,7 +146,7 @@ internal enum class NiuPhotoModel(val title: String) {
         if (this == NXT2_CITI_2026 || this == NXT2_SPORT_2026) return when (field) {
             NiuPhotoField.FIRST -> 50
             NiuPhotoField.NEXT -> 70
-            NiuPhotoField.INTERVAL -> 2000
+            NiuPhotoField.INTERVAL -> 300
             NiuPhotoField.PAYLOAD -> 494
             else -> field.initial
         }

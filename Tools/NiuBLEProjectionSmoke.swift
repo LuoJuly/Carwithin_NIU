@@ -2769,8 +2769,8 @@ struct NiuBLEProjectionSmoke {
                   NiuPhotoField.allCases.allSatisfy { fxWind.initial($0) == NiuPhotoModel.wind.initial($0) },
                   "FX Wind uses NX Wind defaults with separate storage")
             let plusModels: [(NiuPhotoModel, String)] = [
-                (.nxWindPlus, "小牛 NX 风速 Plus"),
-                (.fxWindPlus, "小牛 FX 风速 Plus"),
+                (.nxWindPlus, "小牛 NX 风速 Plus 2026 4.3 寸"),
+                (.fxWindPlus, "小牛 FX 风速 Plus 2026 4.3 寸"),
             ]
             for (model, title) in plusModels {
                 check(model.title == title &&
@@ -2821,9 +2821,8 @@ struct NiuBLEProjectionSmoke {
                   NiuPhotoField.allCases.allSatisfy { nxtSport.initial($0) == NiuPhotoModel.fxtSport.initial($0) },
                   "NXT Sport shares FXT Sport BLE photo defaults")
             check(NiuPhotoModel.allCases.allSatisfy {
-                $0.initial(.width) == 345 && $0.initial(.height) == 255
-            } && NiuPhotoModel.allCases.filter { $0 != .nxt2Citi2026 && $0 != .nxt2Sport2026 }.allSatisfy {
-                $0.initial(.interval) == 300
+                $0.initial(.width) == 345 && $0.initial(.height) == 255 &&
+                    $0.initial(.interval) == 300
             }, "common BLE image size and interval")
             check(mtSport.title == "小牛 MT Sport 2026 4.3 寸" &&
                   mtSport.initial(.width) == 345 && mtSport.initial(.height) == 255 &&
@@ -2863,7 +2862,7 @@ struct NiuBLEProjectionSmoke {
                   nxt2Citi.repeatsByDefault && nxt2Citi.needsVerification && nxt2Citi.showsVerificationBadge &&
                   nxt2Citi.initial(.width) == 345 && nxt2Citi.initial(.height) == 255 &&
                   nxt2Citi.initial(.first) == 50 && nxt2Citi.initial(.next) == 70 &&
-                  nxt2Citi.initial(.interval) == 2000 && nxt2Citi.initial(.payload) == 494 &&
+                  nxt2Citi.initial(.interval) == 300 && nxt2Citi.initial(.payload) == 494 &&
                   nxt2Citi.initial(.group) == 30 && nxt2Citi.initial(.limit) == 9216 &&
                   !NiuBLEPlayCompatSchedule.supports(model: nxt2Citi, protocolVersion: 20),
                   "NXT2 Citi 2026 5-inch defaults and verification badge")
@@ -2873,11 +2872,15 @@ struct NiuBLEProjectionSmoke {
                 store.set(60, forKey: "niu.photo.nxtSport.next")
                 store.set(1200, forKey: "niu.photo.nxtSport.interval")
                 store.set(90, forKey: "niu.photo.nxt2Citi2026.next")
+                store.set(1600, forKey: "niu.photo.nxt2Citi2026.interval")
                 check(NiuPhotoField.next.read(for: .nxt2Citi2026, defaults: store) == 90 &&
-                      NiuPhotoField.interval.read(for: .nxt2Citi2026, defaults: store) == 2000,
+                      NiuPhotoField.interval.read(for: .nxt2Citi2026, defaults: store) == 1600 &&
+                      NiuPhotoField.interval.read(for: .nxtSport, defaults: store) == 1200,
                       "NXT2 Citi 2026 reads its own stored values without sharing NXT Sport settings")
                 store.removeObject(forKey: "niu.photo.nxt2Citi2026.next")
+                store.removeObject(forKey: "niu.photo.nxt2Citi2026.interval")
                 check(NiuPhotoField.next.read(for: .nxt2Citi2026, defaults: store) == 70 &&
+                      NiuPhotoField.interval.read(for: .nxt2Citi2026, defaults: store) == 300 &&
                       NiuPhotoField.next.read(for: .nxtSport, defaults: store) == 60 &&
                       NiuPhotoField.interval.read(for: .nxtSport, defaults: store) == 1200,
                       "NXT2 Citi 2026 falls back to its own defaults, not stored NXT Sport values")
@@ -2895,13 +2898,16 @@ struct NiuBLEProjectionSmoke {
                 store.set(90, forKey: "niu.photo.nxt2Citi2026.next")
                 store.set(1500, forKey: "niu.photo.nxt2Citi2026.interval")
                 store.set(80, forKey: "niu.photo.nxt2Sport2026.next")
+                store.set(1800, forKey: "niu.photo.nxt2Sport2026.interval")
                 check(NiuPhotoField.next.read(for: .nxt2Sport2026, defaults: store) == 80 &&
-                      NiuPhotoField.interval.read(for: .nxt2Sport2026, defaults: store) == 2000 &&
+                      NiuPhotoField.interval.read(for: .nxt2Sport2026, defaults: store) == 1800 &&
                       NiuPhotoField.next.read(for: .nxt2Citi2026, defaults: store) == 90 &&
                       NiuPhotoField.interval.read(for: .nxt2Citi2026, defaults: store) == 1500,
                       "NXT2 Sport 2026 reads its own stored values without sharing Citi settings")
                 store.removeObject(forKey: "niu.photo.nxt2Sport2026.next")
+                store.removeObject(forKey: "niu.photo.nxt2Sport2026.interval")
                 check(NiuPhotoField.next.read(for: .nxt2Sport2026, defaults: store) == 70 &&
+                      NiuPhotoField.interval.read(for: .nxt2Sport2026, defaults: store) == 300 &&
                       NiuPhotoField.next.read(for: .nxt2Citi2026, defaults: store) == 90 &&
                       NiuPhotoField.interval.read(for: .nxt2Citi2026, defaults: store) == 1500,
                       "NXT2 Sport 2026 falls back to its own defaults, not stored Citi settings")

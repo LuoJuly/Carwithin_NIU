@@ -12888,8 +12888,8 @@ enum NiuPhotoModel: String, CaseIterable {
         switch self {
         case .wind: return NiuBLECL("小牛 NX 风速 2026 4.3 寸")
         case .fxWind: return NiuBLECL("小牛 FX 风速 2026 4.3 寸")
-        case .nxWindPlus: return NiuBLECL("小牛 NX 风速 Plus")
-        case .fxWindPlus: return NiuBLECL("小牛 FX 风速 Plus")
+        case .nxWindPlus: return NiuBLECL("小牛 NX 风速 Plus 2026 4.3 寸")
+        case .fxWindPlus: return NiuBLECL("小牛 FX 风速 Plus 2026 4.3 寸")
         case .play: return NiuBLECL("小牛 NXT Play 2024 5 寸")
         case .mtSport2026: return NiuBLECL("小牛 MT Sport 2026 4.3 寸")
         case .nltCiti2025: return NiuBLECL("小牛 NLT Citi 2025 4.3 寸")
@@ -12906,7 +12906,7 @@ enum NiuPhotoModel: String, CaseIterable {
             switch field {
             case .first: return 50
             case .next: return 70
-            case .interval: return 2000
+            case .interval: return 300
             case .payload: return 494
             default: return field.spec.initial
             }
