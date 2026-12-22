@@ -2169,18 +2169,18 @@ struct NiuSourceSmoke {
     var ofmTruncatedLength = Data([0x1A])
     ofmTruncatedLength.append(smokeOFMVarint(0xFFFF_FFFF))
     let ofmUnknownLayerTile = smokeOFMTile([
-        smokeOFMLayer(smokeOFMLayerSpec(
+        smokeOFMLayer(SmokeOFMLayerSpec(
             name: "not_a_map_layer", extent: 4096, keys: [], values: [],
             features: [smokeOFMFeature(type: 1, tags: [], geometry: [9, 0, 0])]))
     ])
     let ofmEmptyKnownLayerTile = smokeOFMTile([
-        smokeOFMLayer(smokeOFMLayerSpec(name: "water", extent: 4096, keys: [], values: [], features: []))
+        smokeOFMLayer(SmokeOFMLayerSpec(name: "water", extent: 4096, keys: [], values: [], features: []))
     ])
     var ofmBadGeometry = SmokeOFMGeometry()
     ofmBadGeometry.moveTo([(0, 0)])
     ofmBadGeometry.values.append(UInt32(2) | (UInt32(100_000) << 3))
     let ofmBadGeometryTile = smokeOFMTile([
-        smokeOFMLayer(smokeOFMLayerSpec(
+        smokeOFMLayer(SmokeOFMLayerSpec(
             name: "transportation", extent: 4096, keys: [], values: [],
             features: [smokeOFMFeature(type: 2, tags: [], geometry: ofmBadGeometry.values)]))
     ])
