@@ -1,11 +1,6 @@
 name: Build release APK
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - .github/workflows/build-apk.yml
-      - android/**
   workflow_dispatch:
 
 permissions:

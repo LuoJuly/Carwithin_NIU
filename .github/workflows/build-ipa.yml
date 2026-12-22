@@ -1,16 +1,6 @@
 name: Build unsigned IPA
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - .github/workflows/build-ipa.yml
-      - App/**
-      - ProjectionWidget/**
-      - Sources/**
-      - TDSCarKit.xcodeproj/**
-      - Tools/Niu*Smoke.swift
-      - Tools/UpdateSmoke.swift
   workflow_dispatch:
 
 permissions:

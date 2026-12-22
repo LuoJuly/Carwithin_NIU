@@ -478,7 +478,7 @@ iOS 和安卓选择小牛 Wi-Fi 投屏后，所有 Wi-Fi 车型都可以看到�
 | Android | [Build release APK](.github/workflows/build-apk.yml) | JDK 21，运行 Debug 单元测试并构建优化的 Release。产物包含临时签名 APK、未签名 APK 和 SHA-256 校验文件 |
 | iOS | [Build unsigned IPA](.github/workflows/build-ipa.yml) | 运行显示、更新、蓝牙图片分帧和投屏测试，再用 Xcode 生成未签名安装包 |
 
-两个工作流按变更路径触发，也可以在 Actions 中单独运行。构建成功后可从该次运行的 Artifacts 下载文件。正式发布的安装包见[下载与安装](#下载与安装)。
+三个工作流仅支持手动触发：在 GitHub Actions 中选择工作流和分支，再点击 **Run workflow**。构建成功后可从该次运行的 Artifacts 下载文件。正式发布的安装包见[下载与安装](#下载与安装)。
 
 ### Android 本地构建
 

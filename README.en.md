@@ -357,6 +357,8 @@ Both platforms offer per-fragment writes, an adjustable delay of 0–100 ms, sch
 
 For a local build, open `TDSCarKit.xcodeproj` on macOS with Xcode or open `android/` in Android Studio with JDK 21 and Android SDK 37. See the [iOS build and signing guide in Chinese](README.md#从源码构建), [Android guide](android/README.en.md), [upstream guide](README.upstream.en.md) and [NIU changelog](CHANGELOG-NIU.md).
 
+All three workflows run only on manual trigger: in GitHub Actions, select the workflow and branch, then click **Run workflow**. After a successful build, download the files from that run's Artifacts. Official release packages are available under [Download and install](#download-and-install).
+
 ## Credits and license
 
 Thanks to [xmz28](https://github.com/xmz28/CarWithin) for CarWithin, [DestroyerNo18](https://github.com/DestroyerNo18/Carwithin-NX2026pro5inch) for the NX Wind Pro 5-inch implementation (commit `8a24d92` referenced for the new compatibility flow; this repository does not claim vehicle verification from it), and [SakanaToT](https://github.com/SakanaToT/Carwithin-NX2025pro5inch) for the timestamp and offset format.
