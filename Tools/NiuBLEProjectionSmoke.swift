@@ -1135,9 +1135,14 @@ struct NiuBLEProjectionSmoke {
             precondition(condition, name)
         }
         let defaults21 = NiuBLETransportProfile(protocolVersion: 21)
+        var overlay21 = defaults21
+        overlay21.overlayCleanupEnabled = true
         guard let timing21 = NiuBLECompatibilityTiming.make(profile: defaults21,
                                                             model: .nxt2Citi2026,
                                                             liveProtocolVersion: 21),
+              let timing21Overlay = NiuBLECompatibilityTiming.make(profile: overlay21,
+                                                                   model: .nxt2Citi2026,
+                                                                   liveProtocolVersion: 21),
               let frames21 = NiuBLECompatOverlay21.frames(hour: 14, minute: 7) else {
             preconditionFailure("v21 compatibility timing fixture")
         }
