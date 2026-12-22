@@ -997,6 +997,126 @@ extension NiuPreset {
         heartbeatIntervalSeconds: 3, heartbeatTimeoutSeconds: 0, responseLogging: false)
 }
 
+/// Pure factory defaults for a built-in Wi-Fi model source. Independent from the
+/// live settings and persisted per-model overrides; used when creating a custom preset.
+struct NiuWiFiFactoryPreset: Equatable, Sendable {
+    let preset: NiuPreset
+    let model: NiuModelIdentity?
+    let linkMode: NiuWifiLinkMode
+    let dashboardAP: Bool
+    let resolution: NiuResolution
+    let frameRate: Int
+    let sourceFrameRate: Int
+    let bitrateMbps: Int
+    let keyframeIntervalSeconds: Int
+    let quality: Int
+    let spsLevel: Int
+    let fragmentedWrite: Bool
+    let fragmentDelayMs: Int
+    let autoRefreshMs: Int
+    let refreshAfterMotion: Bool
+    let format: NiuFragmentFormat
+    let checksum: NiuFragmentChecksum
+    let strictStart: Bool
+    let periodicHeartbeat: Bool
+    let heartbeatIntervalSeconds: Int
+    let heartbeatTimeoutSeconds: Int
+    let responseLogging: Bool
+    let idleHeartbeat: Bool
+    let mergeKeyframe: Bool
+    let aspectCompensation: NiuAspectCompensation
+
+    static func make(for preset: NiuPreset) -> NiuWiFiFactoryPreset? {
+        guard NiuPreset.niuModelCases.contains(preset),
+              let resolution = preset.resolution else { return nil }
+        let model = preset.modelIdentity
+        let linkMode = preset.defaultLinkMode ?? .instrumentWiFi
+        let dashboardAP = linkMode == .instrumentWiFi && model?.usesPhoneHotspotCompatibility == true
+        var frameRate = 60
+        var sourceFrameRate = 60
+        var bitrateMbps = 6
+        var keyframeIntervalSeconds = 1
+        var quality = 4
+        var spsLevel = 0
+        var fragmentedWrite = true
+        var fragmentDelayMs = 1
+        var autoRefreshMs = 3000
+        var refreshAfterMotion = false
+        var format: NiuFragmentFormat = .countdown
+        var checksum: NiuFragmentChecksum = .crc16
+        var strictStart = false
+        var periodicHeartbeat = false
+        var heartbeatIntervalSeconds = 3
+        var heartbeatTimeoutSeconds = 0
+        var responseLogging = false
+        var idleHeartbeat = false
+        var mergeKeyframe = false
+        if let modelDefaults = model?.modelTransportDefaults ?? preset.modelTransportDefaults {
+            frameRate = modelDefaults.frameRate
+            sourceFrameRate = modelDefaults.sourceFrameRate
+            bitrateMbps = modelDefaults.bitrateMbps
+            keyframeIntervalSeconds = modelDefaults.keyframeIntervalSeconds
+            format = modelDefaults.format
+            strictStart = modelDefaults.strictStart
+            periodicHeartbeat = modelDefaults.periodicHeartbeat
+            heartbeatIntervalSeconds = modelDefaults.heartbeatIntervalSeconds
+            heartbeatTimeoutSeconds = modelDefaults.heartbeatTimeoutSeconds
+            responseLogging = modelDefaults.responseLogging
+        } else if preset.videoDefaults(selecting: preset) != nil {
+            frameRate = 60
+            bitrateMbps = 6
+            format = .countdown
+        }
+        if model?.usesCompatibilityVideoDefaults == true {
+            quality = 4
+            frameRate = 60
+            bitrateMbps = 6
+            sourceFrameRate = 60
+            keyframeIntervalSeconds = model == .nxWindPro2026 ? 1 : 2
+            fragmentedWrite = true
+            fragmentDelayMs = 1
+            autoRefreshMs = 3000
+            format = .countdown
+            checksum = .crc16
+            spsLevel = 0
+            mergeKeyframe = false
+            strictStart = false
+            periodicHeartbeat = false
+            heartbeatIntervalSeconds = 3
+            heartbeatTimeoutSeconds = 0
+            responseLogging = false
+            idleHeartbeat = false
+        }
+        return NiuWiFiFactoryPreset(
+            preset: preset,
+            model: model,
+            linkMode: linkMode,
+            dashboardAP: dashboardAP,
+            resolution: resolution,
+            frameRate: frameRate,
+            sourceFrameRate: sourceFrameRate,
+            bitrateMbps: bitrateMbps,
+            keyframeIntervalSeconds: keyframeIntervalSeconds,
+            quality: quality,
+            spsLevel: spsLevel,
+            fragmentedWrite: fragmentedWrite,
+            fragmentDelayMs: fragmentDelayMs,
+            autoRefreshMs: autoRefreshMs,
+            refreshAfterMotion: refreshAfterMotion,
+            format: format,
+            checksum: checksum,
+            strictStart: strictStart,
+            periodicHeartbeat: periodicHeartbeat,
+            heartbeatIntervalSeconds: heartbeatIntervalSeconds,
+            heartbeatTimeoutSeconds: heartbeatTimeoutSeconds,
+            responseLogging: responseLogging,
+            idleHeartbeat: idleHeartbeat,
+            mergeKeyframe: mergeKeyframe,
+            aspectCompensation: NiuAspectCompensationStore.defaultCompensation(
+                preset: preset, resolution: resolution))
+    }
+}
+
 /// 关键帧（IDR）与静止画面补帧间隔。NX Hyper 和 U3 Pro 默认 2 秒，其他车型默认 1 秒。
 enum NiuKeyframeInterval: Int, CaseIterable, Sendable {
     case second1 = 1

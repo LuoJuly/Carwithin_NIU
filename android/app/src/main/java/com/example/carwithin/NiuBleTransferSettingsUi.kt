@@ -74,14 +74,23 @@ internal fun NiuBleTransferPolicyModeEditor(
             )
         }
     }
+    val connectionScope = if (connected) {
+        NiuLoc.tr("当前实连")
+    } else {
+        NiuLoc.tr("未连接实车，按当前/上次协议预览，实连以 GATT 为准")
+    }
     Text(
-        "实际策略：${displayDecision.strategy.title} · 原因：${displayDecision.reason} · 协议 v$displayProtocol" +
-            if (connected) "（当前实连）" else "（未连接实车，按当前/上次协议预览，实连以 GATT 为准）",
+        NiuLoc.template(
+            "实际策略：{1} · 协议 v{2}（{3}）",
+            NiuLoc.tr(displayDecision.strategy.title),
+            displayProtocol,
+            connectionScope,
+        ),
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
     Text(
-        "自动模式始终按车型与版本表优先，不采用旧版记忆策略；手动选择标准或兼容会覆盖自动表。",
+        "自动按车型与版本表优先；手动选择标准或兼容会覆盖自动表。",
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
@@ -148,13 +157,11 @@ internal fun NiuBleAdvancedTransferDialog(
         return result.sanitized(protocol)
     }
 
-    val decision = niuBleResolveTransferStrategy(draft, model, protocol)
     val compatFieldsApplicable = draft.mode != NiuBleTransferMode.STANDARD
-    val displayProtocol = if (connected && liveProtocol != null) liveProtocol else protocol
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("高级设置 · 投屏方式") },
+        title = { Text(NiuLoc.template("高级设置 · 蓝牙 {1}", protocol)) },
         text = {
             Column(
                 Modifier.heightIn(max = 560.dp).verticalScroll(rememberScrollState()),
@@ -166,12 +173,7 @@ internal fun NiuBleAdvancedTransferDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Text(
-                    "实际策略：${decision.strategy.title} · 原因：${decision.reason} · 预览协议 v$displayProtocol",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                Text(
-                    "宽高、JPEG 质量、分片上限、每组片数、自适应与自动重连继续沿用现有车型图片与发送参数。",
+                    "宽高、JPEG 质量、图片上限、分片载荷、每组片数、最短间隔、自适应、自动重连、跳过相同画面和车型默认值请在「蓝牙输出设置」中修改；此处仅保存当前设备、机型和协议的高级参数。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

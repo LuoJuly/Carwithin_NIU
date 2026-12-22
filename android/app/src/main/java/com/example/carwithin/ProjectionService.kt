@@ -4145,6 +4145,23 @@ class ProjectionService : Service() {
         return selectNiuCustom(item.id)
     }
 
+    /** Creates and selects a Wi-Fi custom preset from the chosen built-in model's factory defaults. */
+    internal fun createNiuFactoryCustom(name: String, model: InstrumentModel): Boolean {
+        if (!canEditNiuPresets() || !model.usesNiu || model == InstrumentModel.NIU_BLE ||
+            model.profile == null) return false
+        val unique = niuUniqueCustomPresetName(name, niuCustomPresetList) ?: return false
+        val before = niuCustomPresetList
+        val item = NiuCustomPreset(
+            NiuCustomPresetStore.newId(), unique, model, niuFactoryCustomSettings(model),
+        )
+        saveNiuCustomList(before + item)
+        if (!selectNiuCustom(item.id)) {
+            saveNiuCustomList(before)
+            return false
+        }
+        return true
+    }
+
     /** One-tap setup: appends a new Wi-Fi custom preset and applies it without overwriting other vehicles. */
     internal fun createNiuQuickWifiCustom(model: InstrumentModel, settings: NiuSettings): String? {
         if (!canEditNiuPresets() || !model.usesNiu || model == InstrumentModel.NIU_BLE) return null

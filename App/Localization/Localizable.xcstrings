@@ -99913,6 +99913,545 @@
           }
         }
       }
+    },
+    "可选快速方式": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Optional shortcut"
+          }
+        }
+      }
+    },
+    "在「设置 → 一键配置」完成首次配置，不影响下方手动步骤。请停车操作：登录小牛账号并选车，多车时确认本次投屏的车辆；若找到本车唯一且有效的关联配置，可直接复用。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Finish setup in Settings → One-Tap Setup; this optional shortcut does not affect the manual steps below. Park first, sign in to your NIU account, and select a vehicle. With multiple vehicles, confirm the one to project; if a single valid linked profile is found for this vehicle, it can be reused directly."
+          }
+        }
+      }
+    },
+    "按提示连接并保存": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connect and save as prompted"
+          }
+        }
+      }
+    },
+    "首次配置按推荐和实际网络确认方式，再按提示连接仪表，保存并应用。可点已完成步骤返回修改，保存后回首页手动开始投屏。下方为手动配置，完成一键配置后无需再做一遍。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "For a first-time setup, confirm the mode from the recommendation and your actual network, then connect the dashboard as prompted and save and apply. Tap a completed step to go back and change it; after saving, return to Home and start projection manually. The steps below cover manual setup; there is no need to repeat them after One-Tap Setup."
+          }
+        }
+      }
+    },
+    "自动连接": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auto-connect"
+          }
+        }
+      }
+    },
+    "删除已保存的蓝牙设备？": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete saved Bluetooth device?"
+          }
+        }
+      }
+    },
+    "确认删除「{1}」？仅删除该设备的备注、关联机型、上次协议记录和投屏配置，不影响当前车型或车辆绑定。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete “{1}”? Only this device's note, associated model, last protocol record, and projection settings will be removed. The current model and vehicle binding are unaffected."
+          }
+        }
+      }
+    },
+    "仪表协议": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dashboard protocol"
+          }
+        }
+      }
+    },
+    "保存后返回上一页；取消不写入当前协议配置草稿。恢复默认仅重置当前协议配置。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Return to the previous page after saving; cancel does not write the current protocol configuration draft. Restore defaults resets only the current protocol configuration."
+          }
+        }
+      }
+    },
+    "投屏配置": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Projection Configuration"
+          }
+        }
+      }
+    },
+    "实际投屏以仪表识别到的协议为准。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Actual projection follows the protocol identified by the dashboard."
+          }
+        }
+      }
+    },
+    "自动 → {1}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auto → {1}"
+          }
+        }
+      }
+    },
+    "配置协议": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Configuration protocol"
+          }
+        }
+      }
+    },
+    "实际策略": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Actual strategy"
+          }
+        }
+      }
+    },
+    "宽高、质量、图片上限、分片、间隔、自适应、自动重连、跳过相同画面和车型默认值在「蓝牙输出设置」中修改。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Edit width/height, quality, image limit, chunking, interval, adaptive options, auto-reconnect, skip same frame, and model defaults in Bluetooth Output Settings."
+          }
+        }
+      }
+    },
+    "自动按车型默认策略优先；手动选择标准或兼容会覆盖自动。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auto follows the model's default strategy first; manually choosing Standard or Compatible overrides Auto."
+          }
+        }
+      }
+    },
+    "投屏方式": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Projection mode"
+          }
+        }
+      }
+    },
+    "按当前设备摘要、当前车型和协议分别保存在本机；下一次启动生效。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved separately on this device for the current device digest, current model, and protocol; takes effect at the next start."
+          }
+        }
+      }
+    },
+    "未验证": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unverified"
+          }
+        }
+      }
+    },
+    " · 未验证": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": " · Unverified"
+          }
+        }
+      }
+    },
+    "（未验证）": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": " (Unverified)"
+          }
+        }
+      }
+    },
+    "选择内置车型，复制其出厂默认参数": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose a built-in model and copy its factory defaults"
+          }
+        }
+      }
+    },
+    "选择要复制的内置车型出厂默认参数；不会复制当前设置、网络绑定或凭据。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose a built-in model to copy its factory defaults; current settings, network bindings, and credentials are not copied."
+          }
+        }
+      }
+    },
+    "Wi-Fi 车型": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wi-Fi models"
+          }
+        }
+      }
+    },
+    "蓝牙车型": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bluetooth models"
+          }
+        }
+      }
+    },
+    "选择 Wi-Fi 车型": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose Wi-Fi model"
+          }
+        }
+      }
+    },
+    "将复制所选车型的出厂默认参数并命名；不会覆盖已有自定义配置。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copies the selected model's factory defaults and asks for a name; existing custom presets are not overwritten."
+          }
+        }
+      }
+    },
+    "基于{1}的出厂默认参数；创建后立即选中，后续修改会写回这条自定义，不影响内置配置。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Based on {1} factory defaults; created and selected immediately. Later edits write back to this custom preset without changing the built-in preset."
+          }
+        }
+      }
+    },
+    "选择蓝牙车型": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose Bluetooth model"
+          }
+        }
+      }
+    },
+    "将复制所选车型的出厂默认参数（默认蓝牙版本、自动投屏协议、图片与发送参数）；不会复制绑定或凭据。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copies the selected model's factory defaults (default Bluetooth version, Auto transport strategy, image and send settings); bindings and credentials are not copied."
+          }
+        }
+      }
+    },
+    "（已有自定义）": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": " (custom exists)"
+          }
+        }
+      }
+    },
+    "新建蓝牙自定义车型": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "New Bluetooth custom model"
+          }
+        }
+      }
+    },
+    "替换蓝牙自定义车型": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Replace Bluetooth custom model"
+          }
+        }
+      }
+    },
+    "车型：{1}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Model: {1}"
+          }
+        }
+      }
+    },
+    "出厂默认：蓝牙 {1} · 自动 · JPEG {2}×{3} · {4}%/{5}% · {6} ms": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Factory defaults: Bluetooth {1} · Auto · JPEG {2}×{3} · {4}%/{5}% · {6} ms"
+          }
+        }
+      }
+    },
+    "该基础车型已有自定义蓝牙配置，确认后将替换为出厂默认。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This base model already has a custom Bluetooth preset; confirming replaces it with factory defaults."
+          }
+        }
+      }
+    },
+    "该基础车型的共享图片与发送参数已修改，确认后将恢复为出厂默认；内置与自定义共用这些参数，不会改动其他车型、设备绑定或凭据。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This base model's shared image and send settings were modified and will be reset to factory defaults; built-in and custom presets share these settings. Other models, device bindings, and credentials are not changed."
+          }
+        }
+      }
+    },
+    "确认后仅创建并选中该车型的蓝牙自定义预设；不会改动设备绑定、凭据或其他车型。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Confirming only creates and selects this model's custom Bluetooth preset; device bindings, credentials, and other models are not changed."
+          }
+        }
+      }
+    },
+    "创建并选中": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Create and select"
+          }
+        }
+      }
+    },
+    "替换并选中": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Replace and select"
+          }
+        }
+      }
+    },
+    "未创建自定义车型": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Custom model not created"
+          }
+        }
+      }
+    },
+    "配置已变化，请重新选择。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The configuration changed; choose again."
+          }
+        }
+      }
+    },
+    "当前配置参数无效，未创建自定义配置。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Current configuration parameters are invalid; no custom preset was created."
+          }
+        }
+      }
+    },
+    "小牛投屏：已按内置车型出厂默认新建并选中自定义投屏配置": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "NIU projection: created and selected a Wi-Fi custom preset from the built-in model factory defaults"
+          }
+        }
+      }
+    },
+    "小牛投屏：已按内置车型出厂默认新建并选中蓝牙自定义车型": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "NIU projection: created and selected a Bluetooth custom model from the built-in model factory defaults"
+          }
+        }
+      }
+    },
+    "左滑或长按 Wi-Fi 自定义行可分享、编辑名称、删除；蓝牙自定义行由内置车型出厂默认创建，可在「蓝牙预设」调整版本或投屏协议。分享导出 .cwprofile 文件，不包含 Wi-Fi/密码/IP/蓝牙/车辆/账户/定位或私有权限；导入不会覆盖同名配置，也不会改动本机网络绑定或私有权限。切换配置不会自动启动或发起连接。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Swipe left or long-press a Wi-Fi custom row to share, rename, or delete it; Bluetooth custom rows are created from built-in model factory defaults and their version or transport strategy can be adjusted in Bluetooth Presets. Sharing exports a .cwprofile file without Wi-Fi/password/IP/Bluetooth/vehicle/account/location or private permissions; importing never overwrites a same-name preset or changes local network bindings or private permissions. Switching presets never starts projection or connects automatically."
+          }
+        }
+      }
+    },
+    "基于{1}的出厂默认参数；后续调整将自动保存到此配置。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Based on {1} factory defaults; later adjustments are saved to this preset automatically."
+          }
+        }
+      }
+    },
+    "出厂默认：{1} · {2}×{3} · {4}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Factory defaults: {1} · {2}×{3} · {4}"
+          }
+        }
+      }
+    },
+    "蓝牙图片导航 · 未验证": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bluetooth image navigation · Unverified"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

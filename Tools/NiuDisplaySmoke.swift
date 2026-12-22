@@ -519,6 +519,7 @@ struct NiuDisplaySmoke {
         compatibilityPolicies()
         advancedProjectionOptions()
         customPresetFilesAndStore()
+        niuFactoryPresetDefaults()
         bleDirectOccupancy()
         dashboardWiFiRepair()
         margins(defaults)
@@ -2411,6 +2412,59 @@ struct NiuDisplaySmoke {
                                                 pendingOutputBytes: nil, timeoutAllowance: 0.6) == nil)
         precondition(allowanceWatchdog.evaluate(at: 20.61, sessionCurrent: true, refused: false,
                                                 pendingOutputBytes: nil, timeoutAllowance: 0.6) == .noResponse)
+    }
+
+    private static func niuFactoryPresetDefaults() {
+        for preset in NiuPreset.niuModelCases {
+            let factory = NiuWiFiFactoryPreset.make(for: preset)
+            precondition(factory != nil, "every built-in Wi-Fi model has factory defaults")
+        }
+        let hyper = NiuWiFiFactoryPreset.make(for: .nxtHyper260)!
+        precondition(hyper.model == nil && hyper.linkMode == .instrumentWiFi &&
+                     !hyper.dashboardAP && hyper.resolution == .w260 &&
+                     hyper.frameRate == 60 && hyper.sourceFrameRate == 60 &&
+                     hyper.bitrateMbps == 6 && hyper.quality == 4 &&
+                     hyper.keyframeIntervalSeconds == 1 && hyper.format == .countdown &&
+                     hyper.checksum == .crc16 && hyper.aspectCompensation == .nxtHyperDefault,
+                     "NXT Hyper factory preset")
+        let nxPro2025 = NiuWiFiFactoryPreset.make(for: .nxPro2025)!
+        precondition(nxPro2025.model == .nxPro2025 &&
+                     nxPro2025.linkMode == .instrumentWiFi && nxPro2025.dashboardAP &&
+                     nxPro2025.resolution == .w336 && nxPro2025.frameRate == 60 &&
+                     nxPro2025.sourceFrameRate == 60 && nxPro2025.bitrateMbps == 6 &&
+                     nxPro2025.keyframeIntervalSeconds == 1 &&
+                     nxPro2025.format == .timestampCountdown &&
+                     nxPro2025.strictStart && !nxPro2025.periodicHeartbeat &&
+                     nxPro2025.heartbeatIntervalSeconds == 3 &&
+                     nxPro2025.heartbeatTimeoutSeconds == 15 &&
+                     nxPro2025.aspectCompensation == .disabled,
+                     "NX Pro 2025 factory preset uses compatible Wi-Fi defaults")
+        let nxHyper = NiuWiFiFactoryPreset.make(for: .nxHyper2026)!
+        precondition(nxHyper.model == .nxHyper2026 && nxHyper.linkMode == .instrumentWiFi &&
+                     !nxHyper.dashboardAP && nxHyper.resolution == .w800 &&
+                     nxHyper.keyframeIntervalSeconds == 2 &&
+                     nxHyper.format == .countdown && nxHyper.checksum == .crc16 &&
+                     !nxHyper.strictStart && nxHyper.heartbeatTimeoutSeconds == 0,
+                     "NX Hyper factory preset uses dashboard Wi-Fi defaults")
+        let windPro = NiuWiFiFactoryPreset.make(for: .niuOS800x480)!
+        precondition(windPro.model == .nxWindPro2026 && windPro.linkMode == .instrumentWiFi &&
+                     !windPro.dashboardAP && windPro.resolution == .w800 &&
+                     windPro.keyframeIntervalSeconds == 1 && windPro.format == .countdown &&
+                     windPro.checksum == .crc16,
+                     "NX Wind Pro 2026 factory preset")
+        let u3 = NiuWiFiFactoryPreset.make(for: .u3All2026)!
+        precondition(u3.model == .u3Pro2026 && u3.linkMode == .instrumentWiFi &&
+                     !u3.dashboardAP && u3.resolution == .w192 &&
+                     u3.keyframeIntervalSeconds == 2,
+                     "U3 Pro 2026 factory preset")
+        let ultra = NiuWiFiFactoryPreset.make(for: .nxtMaster2025)!
+        precondition(ultra.model == .nxtMaster2025 && ultra.linkMode == .instrumentWiFi &&
+                     ultra.dashboardAP && ultra.resolution == .w336 &&
+                     ultra.format == .timestampCountdown && ultra.strictStart &&
+                     ultra.heartbeatTimeoutSeconds == 10,
+                     "NXT Ultra factory preset")
+        precondition(NiuWiFiFactoryPreset.make(for: .custom) == nil,
+                     "custom size is not a built-in factory source")
     }
 
     private static func customPresetFilesAndStore() {

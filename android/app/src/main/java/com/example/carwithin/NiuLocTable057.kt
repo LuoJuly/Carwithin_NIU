@@ -18,5 +18,14 @@ internal object NiuLocTable057 {
         "车辆凭据已变化，认证已取消" to "Vehicle credentials changed; authentication cancelled",
         "车辆认证诊断 · 阶段 {1} · 账号版 {2} · 仪表实测 {3} · 实际认证 {4} · 版本{5} · 车辆/蓝牙{6} · 订阅→首帧 {7}ms · 发送→回复 {8}ms · 回复→次帧 {9}ms · 回复类型 {10} · 结果 {11}" to
             "Vehicle auth diagnostic · Phase {1} · Account {2} · Dashboard {3} · Auth {4} · Version {5} · Vehicle/BLE {6} · Subscribe→first frame {7} ms · Send→reply {8} ms · Reply→second frame {9} ms · Reply type {10} · Result {11}",
+        "自动连接" to "Auto-connect",
+        "与当前车辆绑定不一致" to "Does not match current vehicle binding",
+        "无法核实车辆身份" to "Cannot verify vehicle identity",
+        "轻点选中，长按编辑，左滑可编辑或删除。" to "Tap to select, long-press to edit, swipe left to edit or delete.",
+        "删除已保存的蓝牙设备？" to "Delete saved Bluetooth device?",
+        "确认删除「{1}」？仅删除该设备的备注、关联机型、上次协议记录和投屏配置，不影响当前车型或车辆绑定。" to "Delete “{1}”? Only this device's note, associated model, last protocol record, and projection settings will be removed. The current model and vehicle binding are unaffected.",
+        "（未验证）" to " (unverified)",
+        "仪表协议" to "Dashboard protocol",
+        "设备标识摘要" to "Device digest suffix",
     )
 }

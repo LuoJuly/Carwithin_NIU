@@ -57,6 +57,7 @@ struct SupporterDirectory: Codable {
         Supporter(id: "niu-glowing-star", name: "HANG", color: .blue),
         Supporter(id: "niu-xue", name: "小明同学", color: .blue),
         Supporter(id: "niu-qing", name: "*清", color: .blue),
+        Supporter(id: "niu-orangutan", name: "orangutan", color: .blue),
     ]
 
     static let niuContributors = [

@@ -1914,6 +1914,48 @@ struct NiuBLEProjectionSmoke {
         }
         defer { defaults.removePersistentDomain(forName: suite) }
 
+        let playFactory = NiuBLECustomPreset.factoryDefaults(for: .play)
+        check(playFactory?.protocolVersion == 20 &&
+              playFactory?.strategy(for: 20) == .automatic &&
+              playFactory?.strategy(for: 21) == nil &&
+              playFactory?.baseModel == .play,
+              "Play factory custom uses Bluetooth 20 and automatic strategy")
+        let marathonFactory = NiuBLECustomPreset.factoryDefaults(for: .nxMarathon2026)
+        check(marathonFactory?.protocolVersion == 21 &&
+              marathonFactory?.strategy(for: 21) == .automatic &&
+              marathonFactory?.strategy(for: 20) == nil,
+              "Marathon factory custom uses Bluetooth 21 and automatic strategy")
+        check(NiuBLECustomPreset.factoryDefaults(for: .fxtSport)?.protocolVersion == 20 &&
+              NiuBLECustomPreset.factoryDefaults(for: .nxt2Citi2026)?.protocolVersion == 21,
+              "factory custom keeps model default generation")
+        let replacedFactory = NiuBLECustomPresetStore.replaceWithFactoryDefaults(
+            for: .nxt2Citi2026, defaults: defaults)
+        check(replacedFactory == NiuBLECustomPreset.factoryDefaults(for: .nxt2Citi2026) &&
+              NiuBLECustomPresetStore.active(for: .nxt2Citi2026, defaults: defaults) == replacedFactory &&
+              NiuBLECustomPresetStore.load(defaults: defaults).count == 1,
+              "factory custom creates one active record per model")
+        _ = NiuBLECustomPresetStore.replaceWithFactoryDefaults(for: .nxt2Citi2026, defaults: defaults)
+        check(NiuBLECustomPresetStore.load(defaults: defaults).count == 1,
+              "factory replacement keeps one record per model")
+        NiuBLECustomPresetStore.remove(for: .nxt2Citi2026, defaults: defaults)
+
+        let photoSuite = "CarWithin.NiuBLEPhotoFactorySmoke." + UUID().uuidString
+        if let photoDefaults = UserDefaults(suiteName: photoSuite) {
+            defer { photoDefaults.removePersistentDomain(forName: photoSuite) }
+            check(!NiuPhotoField.hasStoredOverrides(for: .play, defaults: photoDefaults),
+                  "fresh photo settings have no overrides")
+            photoDefaults.set(640, forKey: NiuPhotoField.key(for: .play, field: .width))
+            photoDefaults.set(900, forKey: NiuPhotoField.key(for: .wind, field: .width))
+            check(NiuPhotoField.hasStoredOverrides(for: .play, defaults: photoDefaults) &&
+                  NiuPhotoField.hasStoredOverrides(for: .wind, defaults: photoDefaults),
+                  "stored per-model overrides are detected")
+            NiuPhotoField.reset(for: .play, defaults: photoDefaults)
+            check(!NiuPhotoField.hasStoredOverrides(for: .play, defaults: photoDefaults) &&
+                  NiuPhotoField.width.read(for: .play, defaults: photoDefaults) == NiuPhotoModel.play.initial(.width) &&
+                  NiuPhotoField.width.read(for: .wind, defaults: photoDefaults) == 900,
+                  "factory reset restores only the chosen model's shared photo defaults")
+        } else { check(false, "local photo factory store") }
+
         let model = NiuPhotoModel.play
         check(NiuBLECustomPresetStore.active(for: model, defaults: defaults) == nil &&
               NiuBLECustomPresetStore.load(defaults: defaults).isEmpty,
@@ -3589,8 +3631,9 @@ struct NiuBLEProjectionSmoke {
                   !NiuPhotoModel.fxWind.showsVerificationBadge &&
                   NiuPhotoModel.play.needsVerification &&
                   !NiuPhotoModel.play.showsVerificationBadge &&
-                  NiuPhotoModel.nxt2Citi2026.verificationBadgeLabel == "待验证",
-                  "existing ordinary NX/FX and Play badges keep original behavior")
+                  NiuPhotoModel.nxt2Citi2026.verificationBadgeLabel == "未验证" &&
+                  NiuPhotoModel.nxtSport.verificationBadgeLabel == "未验证",
+                  "existing ordinary NX/FX and Play badges keep original behavior with unified unverified wording")
             let plusSuite = "local.photo.plus." + UUID().uuidString
             if let plusStore = UserDefaults(suiteName: plusSuite) {
                 defer { plusStore.removePersistentDomain(forName: plusSuite) }

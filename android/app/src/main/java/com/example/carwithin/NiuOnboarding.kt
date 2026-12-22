@@ -25,6 +25,13 @@ internal fun NiuUsageGuide(
         mode == null -> ""
         else -> " · " + mode.title
     }
+    Group("一键配置") {
+        Setting(NiuQuickSetupWand, IconBlue, "可选快速方式",
+            subtitle = "在「设置 → 一键配置」完成首次配置，不影响下方手动步骤。请停车操作：登录小牛账号并选车，多车时确认本次投屏的车辆；若找到本车唯一且有效的关联配置，可直接复用。")
+        Rule()
+        Setting(SettingsSymbols.ShieldCheck, IconTeal, "按提示连接并保存",
+            subtitle = "首次配置按推荐和实际网络确认方式，再按提示连接仪表，保存并应用。可点已完成步骤返回修改，保存后回首页手动开始投屏。下方为手动配置，完成一键配置后无需再做一遍。")
+    }
     Group("1. 确认车型") {
         Setting(SettingsSymbols.Cube, IconBlue, "车型预设", model, enabled = editable,
             rawDetail = rawModel, subtitle = niuUsageNotes, onClick = openModels)

@@ -13107,14 +13107,12 @@ enum NiuPhotoModel: String, CaseIterable {
         self == .nxWindPlus || self == .fxWindPlus || self == .nxtSport || self == .play ||
             self == .nxt2Citi2026 || self == .nxt2Sport2026 || self == .nxMarathon2026
     }
-    /// The three newly added models must explicitly read "未验证" while existing
-    /// pending models keep their original "待验证" labels and Play stays hidden.
+    /// Pending vehicle models display the unified "未验证" badge; Play stays hidden.
     var isExplicitlyUnverified: Bool {
         self == .nxWindPlus || self == .fxWindPlus || self == .nxMarathon2026
     }
     var verificationBadgeLabel: String? {
-        if isExplicitlyUnverified { return NiuBLECL("未验证") }
-        return showsVerificationBadge ? NiuBLECL("待验证") : nil
+        showsVerificationBadge ? NiuBLECL("未验证") : nil
     }
     /// User-facing pending badge: Play has its own BLE20 compatibility path and must not display it.
     var showsVerificationBadge: Bool { needsVerification && self != .play }
@@ -15042,6 +15040,17 @@ struct NiuBLECustomPreset: Codable, Equatable, Sendable {
         NiuBLECL("{1} 自定义", [baseModel?.title ?? baseModelRaw])
     }
 
+    /// Factory custom source: the model's default Bluetooth generation with the
+    /// automatic strategy for that version, so the model preference table stays active.
+    static func factoryDefaults(for model: NiuPhotoModel) -> NiuBLECustomPreset? {
+        let version = model.defaultBLEProtocolVersion()
+        return NiuBLECustomPreset(
+            baseModel: model,
+            protocolVersion: version,
+            strategy20: version == 20 ? .automatic : nil,
+            strategy21: version == 21 ? .automatic : nil)
+    }
+
     func strategy(for protocolVersion: Int) -> NiuBLETransportStrategy? {
         switch protocolVersion {
         case 20: return strategy20
@@ -15102,6 +15111,17 @@ enum NiuBLECustomPresetStore {
         if let data = try? JSONEncoder().encode(records) {
             defaults.set(data, forKey: listKey)
         }
+    }
+
+    /// Replaces the single custom record for a model with its factory defaults and selects it.
+    /// Callers must confirm before invoking this when a record already exists.
+    @discardableResult
+    static func replaceWithFactoryDefaults(for model: NiuPhotoModel,
+                                           defaults: UserDefaults = .standard) -> NiuBLECustomPreset? {
+        guard let record = NiuBLECustomPreset.factoryDefaults(for: model) else { return nil }
+        upsert(record, defaults: defaults)
+        selectCustom(for: model, defaults: defaults)
+        return record
     }
 
     static func remove(for model: NiuPhotoModel, defaults: UserDefaults = .standard) {
@@ -16026,6 +16046,16 @@ extension NiuPhotoField {
 
     static func modelAspectEnabled(for model: NiuPhotoModel, defaults: UserDefaults = .standard) -> Bool {
         (defaults.object(forKey: modelPrefix(model) + "aspectEnabled") as? Bool) ?? true
+    }
+
+    static func hasStoredOverrides(for model: NiuPhotoModel, defaults: UserDefaults = .standard) -> Bool {
+        let prefix = modelPrefix(model)
+        if allCases.contains(where: { defaults.object(forKey: prefix + $0.rawValue) != nil }) { return true }
+        if model == .wind, defaults.object(forKey: "niu.photo.pace") != nil { return true }
+        return ["adaptive", "adaptiveTransfer", "stretchVideo", "aspectEnabled", "aspectX",
+                "aspectY", "autoReconnect", "repeat"].contains {
+            defaults.object(forKey: prefix + $0) != nil
+        }
     }
 
     static func reset(for model: NiuPhotoModel, defaults: UserDefaults = .standard) {

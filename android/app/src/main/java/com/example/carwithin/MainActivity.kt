@@ -1499,18 +1499,18 @@ class MainActivity : ComponentActivity() {
                                 )
                                 Page.SETTINGS -> {
                                     Group("连接与输出") {
+                                        Setting(SettingsSymbols.Book, Orange, "使用说明") {
+                                            if (state.model.usesNiu || state.model == InstrumentModel.NIU_BLE) {
+                                                page = Page.NIU_GUIDE
+                                            } else document = UpdateResult("使用说明", state.model.usage)
+                                        }
+                                        Rule()
                                         Setting(NiuQuickSetupWand, Blue, "一键配置",
                                             subtitle = "四步完成首次配置，自动匹配本车已有配置",
                                             enabled = service != null) {
                                             quickSetupStep = 1
                                             quickSetupSession++
                                             page = Page.NIU_QUICK_SETUP
-                                        }
-                                        Rule()
-                                        Setting(SettingsSymbols.Book, Orange, "使用说明") {
-                                            if (state.model.usesNiu || state.model == InstrumentModel.NIU_BLE) {
-                                                page = Page.NIU_GUIDE
-                                            } else document = UpdateResult("使用说明", state.model.usage)
                                         }
                                         Rule()
                                         NiuAccountSetting { niuAccountParent = Page.SETTINGS; page = Page.NIU_ACCOUNT }
@@ -2888,12 +2888,29 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private data class NiuBleFactoryChoice(
+        val model: NiuPhotoModel,
+        val existing: NiuBleCustomPreset?,
+        val overrides: Boolean,
+    )
+
     @Composable
     private fun NiuCustomPresetSection(
         service: ProjectionService, state: ProjectionState, enabled: Boolean, onDone: () -> Unit,
     ) {
         val items = service.niuCustomPresets()
         val confirmModel = rememberNiuModelConfirmation()
+        val chooseBluetoothModel = rememberBluetoothPhotoModelConfirmation(service, confirmModel)
+        val context = LocalContext.current
+        val photoPrefs = remember(service) { service.getSharedPreferences("niu_photo", MODE_PRIVATE) }
+        val blePrefs = remember(service) { service.getSharedPreferences("niu_ble_presets", MODE_PRIVATE) }
+        val bleCustomPrefs = remember(service) { NiuBleCustomPresetStore.prefs(service) }
+        val selectedPhoto = selectedPhotoModel(photoPrefs)
+        val selectedBleDigest = remember(blePresetRevision) { NiuBlePresets.selected(blePrefs)?.digest }
+        val activeBleCustom = remember(blePresetRevision, selectedPhoto) {
+            NiuBleCustomPresetStore.activeForModel(bleCustomPrefs, selectedPhoto)
+        }
+        val bleCustomPresets = remember(blePresetRevision) { NiuBleCustomPresetStore.load(bleCustomPrefs) }
         val scope = androidx.compose.runtime.rememberCoroutineScope()
         var menu by remember { mutableStateOf<NiuCustomPreset?>(null) }
         var deleting by remember { mutableStateOf<NiuCustomPreset?>(null) }
@@ -2901,6 +2918,9 @@ class MainActivity : ComponentActivity() {
         var imported by remember { mutableStateOf<NiuPresetShare?>(null) }
         var name by remember { mutableStateOf<String?>(null) }
         var loading by remember { mutableStateOf(false) }
+        var pickerOpen by remember { mutableStateOf(false) }
+        var factoryWifi by remember { mutableStateOf<InstrumentModel?>(null) }
+        var bleFactory by remember { mutableStateOf<NiuBleFactoryChoice?>(null) }
         val canEdit = enabled && !loading && service.canEditNiuPresets()
 
         fun message(text: String) {
@@ -2916,6 +2936,7 @@ class MainActivity : ComponentActivity() {
             editing = null
             imported = null
             name = null
+            factoryWifi = null
         }
         val picker = androidx.activity.compose.rememberLauncherForActivityResult(
             ActivityResultContracts.OpenDocument(),
@@ -2948,14 +2969,199 @@ class MainActivity : ComponentActivity() {
                 startActivity(Intent.createChooser(send, NiuLoc.tr("分享配置")))
             }.onFailure { message(if (it is NiuPresetFormatException) it.message ?: "参数有误" else "无法分享配置文件") }
         }
+        if (pickerOpen) {
+            AlertDialog(
+                onDismissRequest = { pickerOpen = false },
+                title = { Text("新建自定义投屏") },
+                text = {
+                    Column(
+                        Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            "选择要复制的内置车型出厂默认参数；不会复制当前设置、网络绑定或凭据。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            "小牛 Wi-Fi 投屏",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        niuWifiPresetModels.forEach { model ->
+                            val factory = niuFactoryCustomSettings(model)
+                            TextButton(
+                                enabled = canEdit,
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = {
+                                    if (!canEdit) return@TextButton
+                                    pickerOpen = false
+                                    editing = null
+                                    imported = null
+                                    factoryWifi = model
+                                    name = ""
+                                },
+                            ) {
+                                Column(Modifier.fillMaxWidth()) {
+                                    Text(
+                                        niuPresetLabel(model),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                    RawText(
+                                        NiuLoc.template(
+                                            "出厂默认：{1} · {2}×{3} · {4}",
+                                            NiuLoc.tr(factory.connectionTitle),
+                                            factory.width,
+                                            factory.height,
+                                            factory.fpsLabel,
+                                        ),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            "小牛蓝牙投屏",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        NiuPhotoModel.entries.forEach { photo ->
+                            val options = NiuPhotoOptions(photo)
+                            TextButton(
+                                enabled = canEdit,
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = {
+                                    if (!canEdit) return@TextButton
+                                    pickerOpen = false
+                                    bleFactory = NiuBleFactoryChoice(
+                                        model = photo,
+                                        existing = NiuBleCustomPresetStore.load(bleCustomPrefs)[photo],
+                                        overrides = niuPhotoOptionsHaveFactoryOverrides(photoPrefs, photo),
+                                    )
+                                },
+                            ) {
+                                Column(Modifier.fillMaxWidth()) {
+                                    Text(
+                                        photo.title,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                    RawText(
+                                        NiuLoc.template(
+                                            "出厂默认：蓝牙 {1} · 自动 · JPEG {2}×{3} · {4}%/{5}% · {6} ms",
+                                            niuPhotoModelDefaultBleVersion(photo),
+                                            options[NiuPhotoField.WIDTH],
+                                            options[NiuPhotoField.HEIGHT],
+                                            options[NiuPhotoField.FIRST],
+                                            options[NiuPhotoField.NEXT],
+                                            options[NiuPhotoField.INTERVAL],
+                                        ),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { pickerOpen = false }) { Text("取消") }
+                },
+            )
+        }
+        bleFactory?.let { choice ->
+            val model = choice.model
+            val options = NiuPhotoOptions(model)
+            val version = niuPhotoModelDefaultBleVersion(model)
+            AlertDialog(
+                onDismissRequest = { bleFactory = null },
+                title = { Text(if (choice.existing != null) "替换蓝牙自定义车型" else "新建蓝牙自定义车型") },
+                text = {
+                    Column(
+                        Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        RawText(NiuLoc.tr(model.title), fontWeight = FontWeight.Medium)
+                        RawText(
+                            NiuLoc.template(
+                                "出厂默认：蓝牙 {1} · 自动 · JPEG {2}×{3} · {4}%/{5}% · {6} ms",
+                                version,
+                                options[NiuPhotoField.WIDTH],
+                                options[NiuPhotoField.HEIGHT],
+                                options[NiuPhotoField.FIRST],
+                                options[NiuPhotoField.NEXT],
+                                options[NiuPhotoField.INTERVAL],
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        if (choice.existing != null) {
+                            Text(
+                                "该基础车型已有自定义蓝牙配置，确认后将替换为出厂默认。",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                        if (choice.overrides) {
+                            Text(
+                                "该基础车型的共享图片与发送参数已修改，确认后将恢复为出厂默认；内置与自定义共用这些参数，不会改动其他车型、设备绑定或凭据。",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        } else {
+                            Text(
+                                "确认后仅创建并选中该车型的蓝牙自定义预设；不会改动设备绑定、凭据或其他车型。",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                    }
+                },
+                dismissButton = { TextButton(onClick = { bleFactory = null }) { Text("取消") } },
+                confirmButton = {
+                    TextButton(enabled = canEdit, onClick = {
+                        if (!canEdit || NiuBleCustomPresetStore.load(bleCustomPrefs)[model] != choice.existing) {
+                            bleFactory = null
+                            message(NiuLoc.tr("配置已变化，请重新选择。"))
+                        } else {
+                            bleFactory = null
+                            val detail = NiuLoc.template(
+                                "蓝牙 {1} · 自动 · JPEG {2}×{3}",
+                                version,
+                                options[NiuPhotoField.WIDTH],
+                                options[NiuPhotoField.HEIGHT],
+                            )
+                            chooseBluetoothModel(model, detail) {
+                                if (state.model.usesNiu && !state.needsNiuModelSelection) {
+                                    saveNiuWifiModel(service, state.model)
+                                }
+                                val preset = niuFactoryBleCustomPreset(model)
+                                val saved = preset != null &&
+                                    NiuBleCustomPresetStore.saveActive(bleCustomPrefs, preset) != null
+                                if (!saved) {
+                                    message(NiuLoc.tr("无法保存蓝牙配置，请重试。"))
+                                } else {
+                                    niuResetPhotoOptionsToFactory(photoPrefs, model)
+                                    blePresetRevision++
+                                    selectPhotoModel(photoPrefs, model)
+                                    if (state.model != InstrumentModel.NIU_BLE) {
+                                        service.selectModel(InstrumentModel.NIU_BLE)
+                                    }
+                                    promptNiuSelectionVersionIfNeeded(service, model) { onDone() }
+                                    warnIfWifiOnly()
+                                }
+                            }
+                        }
+                    }) { Text(if (choice.existing != null) "替换并选中" else "创建并选中") }
+                },
+            )
+        }
         Group {
             Setting(SettingsSymbols.Document, Blue, "从文件导入", enabled = canEdit) {
                 picker.launch(arrayOf("*/*"))
             }
         }
         Group("小牛投屏", headerIcon = R.drawable.niu_nxt_hyper) {
-            NiuPresetRow(R.drawable.niu_nxt_hyper, "自定义", "复制当前小牛 Wi-Fi 参数并命名",
-                false, canEdit, onClick = { name = "" })
+            NiuPresetRow(R.drawable.niu_nxt_hyper, "自定义", "选择内置车型，复制其出厂默认参数",
+                false, canEdit, onClick = { pickerOpen = true })
             items.forEach { item ->
                 androidx.compose.runtime.key(item.id) {
                     Rule()
@@ -2973,6 +3179,49 @@ class MainActivity : ComponentActivity() {
                             },
                             onLongClick = { close(); menu = item }, modifier = modifier, rawLabel = true)
                     }
+                }
+            }
+            bleCustomPresets.forEach { (photo, custom) ->
+                androidx.compose.runtime.key(photo.name) {
+                    Rule()
+                    val options = loadPhotoOptions(photoPrefs, photo)
+                    val customModeTitle = NiuLoc.tr(
+                        niuBleEffectivePresetMode(context, selectedBleDigest, photo, custom, custom.version).title,
+                    )
+                    val customDisplayName = niuBleCustomPresetDisplayName(custom)
+                    val associated = NiuBlePresets.associatedPresets(blePrefs, photo)
+                    val linkedText = if (associated.isEmpty()) "" else " · " +
+                        NiuLoc.template("关联设备：{1}", associated.joinToString(", ") { it.name })
+                    NiuPresetRow(
+                        icon = niuPhotoModelIcon(photo),
+                        label = customDisplayName,
+                        subtitle = NiuLoc.template(
+                            "蓝牙 {1} · {2} · JPEG {3}×{4} · {5} ms{6}",
+                            custom.version, customModeTitle,
+                            options[NiuPhotoField.WIDTH], options[NiuPhotoField.HEIGHT],
+                            options[NiuPhotoField.INTERVAL], linkedText,
+                        ),
+                        selected = state.model == InstrumentModel.NIU_BLE && selectedPhoto == photo && activeBleCustom != null,
+                        enabled = enabled,
+                        rawLabel = true,
+                        rawSubtitle = true,
+                        onClick = {
+                            val detail = NiuLoc.template(
+                                "蓝牙 {1} · {2} · JPEG {3}×{4}",
+                                custom.version, customModeTitle,
+                                options[NiuPhotoField.WIDTH], options[NiuPhotoField.HEIGHT],
+                            )
+                            chooseBluetoothModel(photo, detail) {
+                                if (state.model.usesNiu && !state.needsNiuModelSelection) saveNiuWifiModel(service, state.model)
+                                NiuBleCustomPresetStore.activate(bleCustomPrefs, photo)
+                                blePresetRevision++
+                                selectPhotoModel(photoPrefs, photo)
+                                if (state.model != InstrumentModel.NIU_BLE) service.selectModel(InstrumentModel.NIU_BLE)
+                                promptNiuSelectionVersionIfNeeded(service, photo) { onDone() }
+                                warnIfWifiOnly()
+                            }
+                        },
+                    )
                 }
             }
         }
@@ -3011,8 +3260,9 @@ class MainActivity : ComponentActivity() {
         name?.let { input ->
             val edit = editing
             val payload = imported
+            val factoryModel = if (edit == null && payload == null) factoryWifi else null
             val model = payload?.let { niuShareModelFor(it.model) } ?: edit?.model
-                ?: state.model.takeIf { it.usesNiu } ?: savedNiuWifiModel(service)
+                ?: factoryModel ?: state.model.takeIf { it.usesNiu } ?: savedNiuWifiModel(service)
             val unique = niuUniqueCustomPresetName(input, items, edit?.id)
             AlertDialog(onDismissRequest = ::closeEditor,
                 title = { Text(when {
@@ -3031,7 +3281,14 @@ class MainActivity : ComponentActivity() {
                             RawText(niuPresetShareSummary(payload).lineSequence().joinToString("\n") { NiuLoc.tr(it) })
                             niuShareCompatibilityNotice(payload)?.let { Text(it) }
                             Text("导入后选中新配置，保留本机网络绑定。")
-                        } else if (edit == null) Text("基于${niuPresetLabel(model)}，后续调整将自动保存到此配置。")
+                        } else if (edit == null && factoryModel != null) {
+                            RawText(NiuLoc.template(
+                                "基于{1}的出厂默认参数；后续调整将自动保存到此配置。",
+                                NiuLoc.tr(niuPresetLabel(factoryModel)),
+                            ))
+                        } else if (edit == null) {
+                            Text("基于${niuPresetLabel(model)}，后续调整将自动保存到此配置。")
+                        }
                     }
                 },
                 dismissButton = { TextButton(onClick = ::closeEditor) { Text("取消") } },
@@ -3041,7 +3298,11 @@ class MainActivity : ComponentActivity() {
                             if (service.renameNiuCustom(edit.id, input)) closeEditor()
                         } else {
                             try {
-                                val ok = service.createNiuCustom(input, model, payload)
+                                val ok = if (payload == null && factoryModel != null) {
+                                    service.createNiuFactoryCustom(input, factoryModel)
+                                } else {
+                                    service.createNiuCustom(input, model, payload)
+                                }
                                 if (ok) closeEditor()
                                 selected(ok)
                             } catch (e: NiuPresetFormatException) {
@@ -3057,17 +3318,14 @@ class MainActivity : ComponentActivity() {
     private fun NiuPresetPage(service: ProjectionService, state: ProjectionState, onDone: () -> Unit) {
         val confirmModel = rememberNiuModelConfirmation()
         val chooseBluetoothModel = rememberBluetoothPhotoModelConfirmation(service, confirmModel)
-        val context = LocalContext.current
         val enabled = !state.carLifeRunning && !state.outputRunning && !state.connected && !state.connecting
         val photoPrefs = remember(service) { service.getSharedPreferences("niu_photo", MODE_PRIVATE) }
         val blePrefs = remember(service) { service.getSharedPreferences("niu_ble_presets", MODE_PRIVATE) }
         val bleCustomPrefs = remember(service) { NiuBleCustomPresetStore.prefs(service) }
         val selectedPhoto = selectedPhotoModel(photoPrefs)
-        val selectedBleDigest = remember(blePresetRevision) { NiuBlePresets.selected(blePrefs)?.digest }
         val activeBleCustom = remember(blePresetRevision, selectedPhoto) {
             NiuBleCustomPresetStore.activeForModel(bleCustomPrefs, selectedPhoto)
         }
-        val bleCustomPresets = remember(blePresetRevision) { NiuBleCustomPresetStore.load(bleCustomPrefs) }
         NiuCustomPresetSection(service, state, enabled, onDone)
         Group("小牛 Wi-Fi 投屏", headerIcon = R.drawable.niu_nxt_hyper) {
             niuWifiPresetModels.forEachIndexed { index, model ->
@@ -3109,22 +3367,8 @@ class MainActivity : ComponentActivity() {
                 val associated = NiuBlePresets.associatedPresets(blePrefs, photo)
                 val linkedText = if (associated.isEmpty()) "" else " · " +
                     NiuLoc.template("关联设备：{1}", associated.joinToString(", ") { it.name })
-                val custom = bleCustomPresets[photo]
                 NiuPresetRow(
-                    icon = when (photo) {
-                        NiuPhotoModel.WIND -> R.drawable.niu_nx_wind
-                        NiuPhotoModel.FX_WIND -> R.drawable.niu_fx_wind
-                        NiuPhotoModel.NX_WIND_PLUS -> R.drawable.niu_nx_wind_plus
-                        NiuPhotoModel.FX_WIND_PLUS -> R.drawable.niu_fx_wind_plus
-                        NiuPhotoModel.PLAY -> R.drawable.niu_nxt_play
-                        NiuPhotoModel.MT_SPORT_2026 -> R.drawable.niu_mt_sport
-                        NiuPhotoModel.NLT_CITI_2025 -> R.drawable.niu_nlt_citi
-                        NiuPhotoModel.FXT_SPORT -> R.drawable.niu_fxt_sport
-                        NiuPhotoModel.NXT_SPORT -> R.drawable.niu_nxt_sport
-                        NiuPhotoModel.NXT2_CITI_2026 -> R.drawable.niu_nxt2
-                        NiuPhotoModel.NXT2_SPORT_2026 -> R.drawable.niu_nxt2
-                        NiuPhotoModel.NX_MARATHON_2026 -> R.drawable.niu_nxt2
-                    },
+                    icon = niuPhotoModelIcon(photo),
                     label = photo.title,
                     subtitle = protocolLabel + " · JPEG ${options[NiuPhotoField.WIDTH]}×${options[NiuPhotoField.HEIGHT]} · " +
                         "${options[NiuPhotoField.INTERVAL]} ms" +
@@ -3146,43 +3390,6 @@ class MainActivity : ComponentActivity() {
                         }
                     },
                 )
-                if (custom != null) {
-                    Rule()
-                    val customModeTitle = NiuLoc.tr(
-                        niuBleEffectivePresetMode(context, selectedBleDigest, photo, custom, custom.version).title,
-                    )
-                    val customDisplayName = niuBleCustomPresetDisplayName(custom)
-                    NiuPresetRow(
-                        icon = R.drawable.niu_nx_wind,
-                        label = customDisplayName,
-                        subtitle = NiuLoc.template(
-                            "蓝牙 {1} · {2} · JPEG {3}×{4} · {5} ms{6}",
-                            custom.version, customModeTitle,
-                            options[NiuPhotoField.WIDTH], options[NiuPhotoField.HEIGHT],
-                            options[NiuPhotoField.INTERVAL], linkedText,
-                        ),
-                        selected = state.model == InstrumentModel.NIU_BLE && selectedPhoto == photo && activeBleCustom != null,
-                        enabled = enabled,
-                        rawLabel = true,
-                        rawSubtitle = true,
-                        onClick = {
-                            val detail = NiuLoc.template(
-                                "蓝牙 {1} · {2} · JPEG {3}×{4}",
-                                custom.version, customModeTitle,
-                                options[NiuPhotoField.WIDTH], options[NiuPhotoField.HEIGHT],
-                            )
-                            chooseBluetoothModel(photo, detail) {
-                                if (state.model.usesNiu && !state.needsNiuModelSelection) saveNiuWifiModel(service, state.model)
-                                NiuBleCustomPresetStore.activate(bleCustomPrefs, photo)
-                                blePresetRevision++
-                                selectPhotoModel(photoPrefs, photo)
-                                if (state.model != InstrumentModel.NIU_BLE) service.selectModel(InstrumentModel.NIU_BLE)
-                                promptNiuSelectionVersionIfNeeded(service, photo) { onDone() }
-                                warnIfWifiOnly()
-                            }
-                        },
-                    )
-                }
             }
         }
     }
@@ -3311,6 +3518,21 @@ class MainActivity : ComponentActivity() {
         InstrumentModel.NIU_FXT_ULTRA_2025 -> R.drawable.niu_fxt_ultra
         InstrumentModel.NIU_U3_2026 -> R.drawable.niu_u3_pro
         else -> R.drawable.niu_nxt_hyper
+    }
+
+    private fun niuPhotoModelIcon(photo: NiuPhotoModel): Int = when (photo) {
+        NiuPhotoModel.WIND -> R.drawable.niu_nx_wind
+        NiuPhotoModel.FX_WIND -> R.drawable.niu_fx_wind
+        NiuPhotoModel.NX_WIND_PLUS -> R.drawable.niu_nx_wind_plus
+        NiuPhotoModel.FX_WIND_PLUS -> R.drawable.niu_fx_wind_plus
+        NiuPhotoModel.PLAY -> R.drawable.niu_nxt_play
+        NiuPhotoModel.MT_SPORT_2026 -> R.drawable.niu_mt_sport
+        NiuPhotoModel.NLT_CITI_2025 -> R.drawable.niu_nlt_citi
+        NiuPhotoModel.FXT_SPORT -> R.drawable.niu_fxt_sport
+        NiuPhotoModel.NXT_SPORT -> R.drawable.niu_nxt_sport
+        NiuPhotoModel.NXT2_CITI_2026 -> R.drawable.niu_nxt2
+        NiuPhotoModel.NXT2_SPORT_2026 -> R.drawable.niu_nxt2
+        NiuPhotoModel.NX_MARATHON_2026 -> R.drawable.niu_nxt2
     }
 
     private fun niuPresetLabel(model: InstrumentModel) =
@@ -3502,8 +3724,7 @@ class MainActivity : ComponentActivity() {
             Group("蓝牙输出设置") { ModelSelector(service, state) }
             Group("小牛蓝牙投屏", headerIcon = R.drawable.niu_nx_wind_pro) {
                 val modelCapability = NiuLoc.tr(when {
-                    model.isExplicitlyUnverified -> "蓝牙图片导航 · 未验证"
-                    model.showsVerificationBadge -> "蓝牙图片导航 · 待实车验证"
+                    model.isExplicitlyUnverified || model.showsVerificationBadge -> "蓝牙图片导航 · 未验证"
                     model.isWind -> "蓝牙图片导航 · 非 Pro 版"
                     model == NiuPhotoModel.MT_SPORT_2026 -> "蓝牙图片导航 · 已验证"
                     model == NiuPhotoModel.NLT_CITI_2025 -> "蓝牙图片导航"

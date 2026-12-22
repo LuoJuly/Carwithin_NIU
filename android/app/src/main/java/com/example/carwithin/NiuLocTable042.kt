@@ -2,7 +2,7 @@ package com.example.carwithin
 
 internal object NiuLocTable042 {
     val entries: Map<String, String> = hashMapOf(
-        "蓝牙图片导航 · 待实车验证" to "Bluetooth image navigation · pending vehicle verification",
+        "蓝牙图片导航 · 未验证" to "Bluetooth image navigation · Unverified",
         "蓝牙图片导航 · 非 Pro 版" to "Bluetooth image navigation · non-Pro version",
         "蓝牙图片投屏" to "Bluetooth image projection",
         "蓝牙图片投屏协议参考" to "Bluetooth Image Projection Protocol Reference",

@@ -2,12 +2,15 @@ package com.example.carwithin
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -17,7 +20,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.draw.clip
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
@@ -40,6 +45,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -373,6 +379,161 @@ internal class NiuWifiBleOwner(
         main.postDelayed(check, 500)
     }
     fun stop() { take()?.release() }
+}
+
+@Composable
+private fun NiuBleProtocolBadge(protocolVersion: Int?) {
+    val colors = MaterialTheme.colorScheme
+    val identified = protocolVersion != null
+    val protocolLabel = if (protocolVersion != null) {
+        NiuLoc.template("蓝牙 {1}", protocolVersion)
+    } else {
+        NiuLoc.tr("待识别")
+    }
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(
+                if (identified) colors.primary.copy(alpha = 0.14f)
+                else colors.onSurface.copy(alpha = 0.10f),
+            )
+            .padding(horizontal = 8.dp, vertical = 3.dp),
+    ) {
+        RawText(
+            protocolLabel,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = if (identified) colors.primary else colors.onSurfaceVariant,
+            maxLines = 1,
+        )
+    }
+}
+
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+private fun NiuSavedBluetoothPresetRow(
+    item: NiuBlePreset,
+    active: Boolean,
+    protocolVersion: Int?,
+    conflictLabel: String?,
+    associated: NiuPhotoModel?,
+    note: String?,
+    onSelect: () -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.large,
+        color = colors.surface,
+    ) {
+        NiuSwipeActions(enabled = true, edit = onEdit, delete = onDelete) { swipeModifier, close ->
+            Column(
+                swipeModifier
+                    .combinedClickable(
+                        enabled = true,
+                        onClickLabel = if (active) null else NiuLoc.tr("设为自动连接"),
+                        onLongClickLabel = NiuLoc.tr("编辑蓝牙"),
+                        onLongClick = { close(); onEdit() },
+                        onClick = { if (!close() && !active) onSelect() },
+                    )
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    RawText(
+                        item.name,
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (active) {
+                        Text("自动连接", style = MaterialTheme.typography.labelSmall,
+                            color = colors.onSurfaceVariant, maxLines = 1)
+                        RawText("✓", style = MaterialTheme.typography.titleMedium,
+                            color = colors.primary, fontWeight = FontWeight.Bold)
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text("仪表协议", style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant)
+                    NiuBleProtocolBadge(protocolVersion)
+                }
+                conflictLabel?.let { label ->
+                    Text(label, style = MaterialTheme.typography.bodySmall, color = colors.error)
+                }
+                associated?.let { model ->
+                    RawText(
+                        NiuLoc.template("关联机型：{1}", NiuLoc.tr(model.title)) +
+                            if (model.isExplicitlyUnverified) NiuLoc.tr("（未验证）") else "",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                    )
+                }
+                note?.takeIf { it.isNotBlank() }?.let { text ->
+                    RawText(
+                        NiuLoc.template("备注：{1}", text),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NiuSavedBluetoothPresetList(
+    presets: List<NiuBlePreset>,
+    selectedDigest: String?,
+    currentVehicle: NiuKqiCredentials?,
+    currentDigest: String?,
+    connectedDigest: String?,
+    connectedObservedProtocol: Int?,
+    onSelect: (NiuBlePreset, String?) -> Unit,
+    onEdit: (NiuBlePreset) -> Unit,
+    onDelete: (NiuBlePreset) -> Unit,
+) {
+    val context = LocalContext.current
+    niuOrderPresetsForCurrentVehicle(presets, currentVehicle).forEach { item ->
+        val active = selectedDigest == item.digest
+        val conflict = niuBlePresetConflictMessage(item.digest, currentDigest)
+        val associated = NiuBlePresets.associatedModel(context, item.digest)
+        val note = NiuBlePresets.note(context, item.digest)
+        val protocolVersion = if (connectedDigest != null && connectedDigest == item.digest &&
+            connectedObservedProtocol != null) {
+            connectedObservedProtocol
+        } else {
+            NiuBlePresets.lastProtocol(context, item.digest)
+        }
+        val conflictLabel = conflict?.let {
+            if (currentDigest.isNullOrBlank()) "无法核实车辆身份" else "与当前车辆绑定不一致"
+        }
+        key(item.digest) {
+            NiuSavedBluetoothPresetRow(
+                item = item,
+                active = active,
+                protocolVersion = protocolVersion,
+                conflictLabel = conflictLabel,
+                associated = associated,
+                note = note,
+                onSelect = { onSelect(item, conflict) },
+                onEdit = { onEdit(item) },
+                onDelete = { onDelete(item) },
+            )
+        }
+    }
 }
 
 @Composable
@@ -739,6 +900,13 @@ internal fun NiuBleSection(
         state.protocolMatches,
         state.detectedProtocolVersion,
     )
+    val connectedObservedProtocol: Int? = if (connectedDigest != null) {
+        candidateMatch?.protocolVersion?.takeIf { it in setOf(10, 20, 21) }
+            ?: liveAuthState.context?.takeIf {
+                liveAuthState.authorized && it.protocolVersion in setOf(10, 20, 21) &&
+                    niuBleDeviceDigest(it.peer) == connectedDigest
+            }?.protocolVersion
+    } else null
     val rememberDigest = state.connectedAddress
         ?.takeIf { candidateMatch != null }
         ?.let(::niuBleDeviceDigest)
@@ -841,8 +1009,18 @@ internal fun NiuBleSection(
         val selectPreset: (NiuBlePreset?) -> Unit = { choice ->
             selected = choice
             NiuBlePresets.select(context, choice)
+            if (choice != null && connectedDigest == choice.digest && connectedObservedProtocol != null) {
+                NiuBlePresets.recordProtocol(context, choice.digest, connectedObservedProtocol)
+            }
             onPresetChanged?.invoke()
         }
+        LaunchedEffect(presetRevision) {
+            presets = NiuBlePresets.all(context)
+            selected = NiuBlePresets.selected(context)
+        }
+        fun observedProtocolForItem(digest: String): Int? =
+            (if (connectedDigest == digest) connectedObservedProtocol else null)
+                ?: NiuBlePresets.lastProtocol(context, digest)
         val currentDigest = currentVehicleDigest
         val verifiedDigest = liveAuthState.context?.peer
             ?.takeIf { liveAuthState.authorized && currentVehicle?.matchesPeer(it) == true }
@@ -876,6 +1054,8 @@ internal fun NiuBleSection(
         )
         var candidate by remember { mutableStateOf<NiuBlePreset?>(null) }
         var editingPreset by remember { mutableStateOf<NiuBlePreset?>(null) }
+        var deletePreset by remember { mutableStateOf<NiuBlePreset?>(null) }
+        var selectConflict by remember { mutableStateOf<Pair<NiuBlePreset, String>?>(null) }
         var noteDraft by remember { mutableStateOf("") }
         var modelDraft by remember { mutableStateOf<NiuPhotoModel?>(null) }
         var editorProtocol by remember { mutableStateOf(20) }
@@ -883,6 +1063,43 @@ internal fun NiuBleSection(
         var configDrafts by remember { mutableStateOf(emptyMap<Int, NiuBleTransferConfig>()) }
         var advancedOpen by remember { mutableStateOf(false) }
         var sawScan by remember { mutableStateOf(false) }
+        fun startEditingPreset(item: NiuBlePreset) {
+            editingPreset = item
+            noteDraft = NiuBlePresets.note(context, item.digest).orEmpty()
+            val associated = NiuBlePresets.associatedModel(context, item.digest)
+            modelDraft = associated
+            val sameConnected = state.connectedAddress?.let(::niuBleDeviceDigest) == item.digest
+            val liveProtocol = if (sameConnected) {
+                liveAuthState.context?.protocolVersion?.takeIf { it in 20..21 }
+                    ?: state.detectedProtocolVersion?.takeIf { it in 20..21 }
+            } else null
+            val initialProtocol = liveProtocol
+                ?: NiuBlePresets.lastProtocol(context, item.digest)?.takeIf { it in 20..21 }
+                ?: associated?.let {
+                    niuBlePreferredPresetVersion(context, it, item.digest)
+                }
+                ?: preferredPresetVersion
+            editorProtocol = initialProtocol
+            configDrafts = emptyMap()
+            editorConfig = NiuBleTransferConfigStore.load(
+                context,
+                item.digest,
+                associated,
+                initialProtocol,
+            )
+            advancedOpen = false
+        }
+        fun forgetPreset(item: NiuBlePreset) {
+            if (editingPreset?.digest == item.digest) {
+                editingPreset = null
+                advancedOpen = false
+            }
+            NiuBlePresets.forget(context, item)
+            policyRevision++
+            onPresetChanged?.invoke()
+            presets = NiuBlePresets.all(context)
+            selected = NiuBlePresets.selected(context)
+        }
         val close = {
             pendingPermission = null
             target = null
@@ -1111,7 +1328,8 @@ internal fun NiuBleSection(
                         shape = MaterialTheme.shapes.large,
                         color = MaterialTheme.colorScheme.surfaceContainer,
                     ) {
-                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             NiuInstrumentHeader("添加仪表", "选中仪表后，投屏时会自动连接。")
                             androidx.compose.material3.Button(
                                 onClick = { if (state.scanning) controller.stopScan() else requestScan() },
@@ -1156,38 +1374,28 @@ internal fun NiuBleSection(
                             }
                         }
                     }
-                    if (presets.isNotEmpty()) Text("已保存", style = MaterialTheme.typography.titleSmall)
-                    niuOrderPresetsForCurrentVehicle(presets, currentVehicle).forEach { item ->
-                        val active = selected?.digest == item.digest
-                        val current = niuPresetIsCurrentVehicle(item, currentVehicle)
-                        val verified = verifiedDigest != null && verifiedDigest == item.digest
-                        val associated = NiuBlePresets.associatedModel(context, item.digest)
-                        val tags = buildList {
-                            if (current) add("当前车辆")
-                            if (active) add("已选中 · 自动连接")
-                            if (verified) add("已验证")
-                        }
-                        RawText(item.name + " · " + niuBleMaskedDigest(item.digest) +
-                            if (tags.isEmpty()) "" else " · " + tags.joinToString(" · ") { NiuLoc.tr(it) },
-                            fontWeight = FontWeight.SemiBold)
-                        RawText(NiuBlePresets.displayProtocolLabel(context, item.digest) +
-                            if (associated == null) "" else " · " +
-                                NiuLoc.template("关联机型：{1}", NiuLoc.tr(associated.title)) +
-                                if (associated.isExplicitlyUnverified) NiuLoc.tr("（未验证）") else "",
+                    if (presets.isNotEmpty()) {
+                        Text("已保存", style = MaterialTheme.typography.titleSmall)
+                        NiuSavedBluetoothPresetList(
+                            presets = presets,
+                            selectedDigest = selected?.digest,
+                            currentVehicle = currentVehicle,
+                            currentDigest = currentDigest,
+                            connectedDigest = connectedDigest,
+                            connectedObservedProtocol = connectedObservedProtocol,
+                            onSelect = { item, conflict ->
+                                if (conflict != null) {
+                                    selectConflict = item to conflict
+                                } else {
+                                    selectPreset(item)
+                                }
+                            },
+                            onEdit = { startEditingPreset(it) },
+                            onDelete = { deletePreset = it },
+                        )
+                        Text("轻点选中，长按编辑，左滑可编辑或删除。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Row {
-                            TextButton(onClick = {
-                                selectPreset(if (active) null else item)
-                            }) { Text(if (active) "关闭自动连接" else "设为自动连接") }
-                            TextButton(onClick = {
-                                NiuBlePresets.forget(context, item)
-                                policyRevision++
-                                onPresetChanged?.invoke()
-                                presets = NiuBlePresets.all(context)
-                                selected = NiuBlePresets.selected(context)
-                            }) { Text("忘记") }
-                        }
                     }
                 } else if (presetPicker) {
                     Text("已保存的蓝牙设备", style = MaterialTheme.typography.titleSmall)
@@ -1200,93 +1408,24 @@ internal fun NiuBleSection(
                             modifier = Modifier.fillMaxWidth(),
                         ) { Text("前往蓝牙管理") }
                     } else {
-                        niuOrderPresetsForCurrentVehicle(presets, currentVehicle).forEach { item ->
-                            val active = selected?.digest == item.digest
-                            val current = niuPresetIsCurrentVehicle(item, currentVehicle)
-                            val verified = verifiedDigest != null && verifiedDigest == item.digest
-                            val itemConflict = niuBlePresetConflictMessage(item.digest, currentDigest)
-                            val note = NiuBlePresets.note(context, item.digest)
-                            val associated = NiuBlePresets.associatedModel(context, item.digest)
-                            val protocolLabel = NiuBlePresets.displayProtocolLabel(context, item.digest)
-                            val tags = buildList {
-                                if (current) add("当前车辆")
-                                if (active) add("已选 · 自动连接")
-                                if (verified) add("已验证")
-                            }
-                            androidx.compose.material3.Surface(
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = MaterialTheme.shapes.large,
-                                color = MaterialTheme.colorScheme.surface,
-                            ) {
-                                Column(
-                                    Modifier.fillMaxWidth().clickable {
-                                        selectPreset(if (active) null else item)
-                                    }.padding(horizontal = 16.dp, vertical = 12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    RawText(item.name, style = MaterialTheme.typography.bodyLarge,
-                                        fontWeight = FontWeight.SemiBold)
-                                    RawText(protocolLabel + " · " + niuBleMaskedDigest(item.digest) +
-                                        if (tags.isEmpty()) "" else " · " + tags.joinToString(" · ") { NiuLoc.tr(it) },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    if (associated != null) {
-                                        RawText(NiuLoc.template("关联机型：{1}", NiuLoc.tr(associated.title)) +
-                                            if (associated.isExplicitlyUnverified) NiuLoc.tr("（未验证）") else "",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
-                                    if (note != null) {
-                                        RawText(NiuLoc.template("备注：{1}", note),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
-                                    if (itemConflict != null) {
-                                        Text(itemConflict, color = MaterialTheme.colorScheme.error,
-                                            style = MaterialTheme.typography.bodySmall)
-                                    }
-                                    Row {
-                                        TextButton(onClick = {
-                                            selectPreset(if (active) null else item)
-                                        }) { Text(if (active) "关闭自动连接" else "设为自动连接") }
-                                        TextButton(onClick = {
-                                            editingPreset = item
-                                            noteDraft = NiuBlePresets.note(context, item.digest).orEmpty()
-                                            val associated = NiuBlePresets.associatedModel(context, item.digest)
-                                            modelDraft = associated
-                                            val sameConnected = state.connectedAddress?.let(::niuBleDeviceDigest) == item.digest
-                                            val liveProtocol = if (sameConnected) {
-                                                liveAuthState.context?.protocolVersion?.takeIf { it in 20..21 }
-                                                    ?: state.detectedProtocolVersion?.takeIf { it in 20..21 }
-                                            } else null
-                                            val initialProtocol = liveProtocol
-                                                ?: NiuBlePresets.lastProtocol(context, item.digest)?.takeIf { it in 20..21 }
-                                                ?: associated?.let {
-                                                    niuBlePreferredPresetVersion(context, it, item.digest)
-                                                }
-                                                ?: preferredPresetVersion
-                                            editorProtocol = initialProtocol
-                                            configDrafts = emptyMap()
-                                            editorConfig = NiuBleTransferConfigStore.load(
-                                                context,
-                                                item.digest,
-                                                associated,
-                                                initialProtocol,
-                                            )
-                                            advancedOpen = false
-                                        }) { Text("编辑蓝牙") }
-                                        TextButton(onClick = {
-                                            NiuBlePresets.forget(context, item)
-                                            policyRevision++
-                                            onPresetChanged?.invoke()
-                                            presets = NiuBlePresets.all(context)
-                                            selected = NiuBlePresets.selected(context)
-                                        }) { Text("忘记") }
-                                    }
+                        NiuSavedBluetoothPresetList(
+                            presets = presets,
+                            selectedDigest = selected?.digest,
+                            currentVehicle = currentVehicle,
+                            currentDigest = currentDigest,
+                            connectedDigest = connectedDigest,
+                            connectedObservedProtocol = connectedObservedProtocol,
+                            onSelect = { item, conflict ->
+                                if (conflict != null) {
+                                    selectConflict = item to conflict
+                                } else {
+                                    selectPreset(item)
                                 }
-                            }
-                        }
-                        Text("点按设备设为自动连接或关闭自动连接；点“编辑蓝牙”修改或清除本机备注、关联机型和投屏方式。忘记会清理该设备的备注、关联机型、上次协议记录和投屏配置。",
+                            },
+                            onEdit = { startEditingPreset(it) },
+                            onDelete = { deletePreset = it },
+                        )
+                        Text("轻点选中，长按编辑，左滑可编辑或删除。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
@@ -1422,9 +1561,49 @@ internal fun NiuBleSection(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             RawText(item.name, fontWeight = FontWeight.SemiBold)
+                            val editProtocolVersion = observedProtocolForItem(item.digest)
+                            val editVerificationParts = buildList {
+                                if (niuPresetIsCurrentVehicle(item, currentVehicle)) add(NiuLoc.tr("当前车辆"))
+                                if (verifiedDigest == item.digest) add(NiuLoc.tr("已验证"))
+                                if (isEmpty()) add(NiuLoc.tr("已保存"))
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text("仪表协议", style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                NiuBleProtocolBadge(editProtocolVersion)
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text("设备标识摘要", style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                RawText("…" + item.digest.takeLast(6),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text("状态：", style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                RawText(editVerificationParts.joinToString(" · "),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                             Text("仅在本机保存备注、关联机型和按设备/机型/协议区分的投屏方式；不会改变当前车型预设、自动连接选择或车辆绑定。",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (selected?.digest == item.digest) {
+                                TextButton(
+                                    onClick = { selectPreset(null) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) { Text("关闭自动连接") }
+                            }
                             OutlinedTextField(
                                 value = noteDraft,
                                 onValueChange = { noteDraft = it.take(60) },
@@ -1574,6 +1753,43 @@ internal fun NiuBleSection(
                     },
                 )
             }
+        }
+        deletePreset?.let { target ->
+            AlertDialog(
+                onDismissRequest = { deletePreset = null },
+                title = { Text("删除已保存的蓝牙设备？") },
+                text = {
+                    RawText(NiuLoc.template(
+                        "确认删除「{1}」？仅删除该设备的备注、关联机型、上次协议记录和投屏配置，不影响当前车型或车辆绑定。",
+                        target.name,
+                    ))
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        deletePreset = null
+                        forgetPreset(target)
+                    }) { Text("删除") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { deletePreset = null }) { Text("取消") }
+                },
+            )
+        }
+        selectConflict?.let { (target, conflict) ->
+            AlertDialog(
+                onDismissRequest = { selectConflict = null },
+                title = { RawText(target.name) },
+                text = { Text(conflict) },
+                confirmButton = {
+                    TextButton(onClick = {
+                        selectConflict = null
+                        selectPreset(target)
+                    }) { Text("设为自动连接") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { selectConflict = null }) { Text("取消") }
+                },
+            )
         }
     }
     if (open && homeDismiss == null) {

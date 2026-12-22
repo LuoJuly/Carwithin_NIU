@@ -37,6 +37,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
@@ -44,6 +46,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -647,22 +650,26 @@ private fun QuickSetupProgress(
 ) {
     val titles = listOf("账号与车辆", "确认方式", "连接仪表", "保存")
     val currentIndex = current.coerceIn(1, titles.size)
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+    val colors = MaterialTheme.colorScheme
+    val passedLineColor = colors.primary.copy(alpha = 0.35f)
+    val pendingLineColor = colors.onSurfaceVariant.copy(alpha = 0.25f)
+    Row(Modifier.fillMaxWidth()) {
         titles.forEachIndexed { offset, title ->
             val index = offset + 1
             val done = completed || currentIndex > index
             val active = !completed && currentIndex == index
-            val color = when {
-                done -> IconGreen
-                active -> IconBlue
-                else -> IconGray.copy(alpha = 0.45f)
-            }
-            val labelColor = when {
-                done -> IconGreen
-                active -> IconBlue
-                else -> MaterialTheme.colorScheme.onSurfaceVariant
-            }
             val clickable = !completed && index < currentIndex
+            val nodeColor = when {
+                done -> colors.primaryContainer
+                active -> colors.primary
+                else -> colors.surfaceVariant
+            }
+            val nodeContentColor = when {
+                done -> colors.primary
+                active -> colors.onPrimary
+                else -> colors.onSurfaceVariant
+            }
+            val labelColor = if (active) colors.primary else colors.onSurfaceVariant
             Surface(
                 onClick = { onStepClick(index) },
                 enabled = clickable,
@@ -670,21 +677,70 @@ private fun QuickSetupProgress(
                 modifier = Modifier.weight(1f),
             ) {
                 Column(
-                    Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    Modifier.fillMaxWidth().padding(vertical = 8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     Box(
-                        Modifier.fillMaxWidth().height(3.dp)
-                            .background(color, RoundedCornerShape(1.5.dp)),
-                    )
+                        Modifier.fillMaxWidth().height(24.dp).drawBehind {
+                            val centerX = size.width / 2f
+                            val centerY = size.height / 2f
+                            val stroke = 1.5.dp.toPx()
+                            val edge = 12.dp.toPx() + 4.dp.toPx() + stroke / 2f
+                            if (offset > 0) {
+                                val passed = completed || currentIndex > offset
+                                drawLine(
+                                    color = if (passed) passedLineColor else pendingLineColor,
+                                    start = Offset(0f, centerY),
+                                    end = Offset((centerX - edge).coerceAtLeast(0f), centerY),
+                                    strokeWidth = stroke,
+                                    cap = StrokeCap.Round,
+                                )
+                            }
+                            if (offset < titles.lastIndex) {
+                                val passed = completed || currentIndex > offset + 1
+                                drawLine(
+                                    color = if (passed) passedLineColor else pendingLineColor,
+                                    start = Offset((centerX + edge).coerceAtMost(size.width), centerY),
+                                    end = Offset(size.width, centerY),
+                                    strokeWidth = stroke,
+                                    cap = StrokeCap.Round,
+                                )
+                            }
+                        },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            Modifier.size(24.dp)
+                                .background(nodeColor, CircleShape)
+                                .clearAndSetSemantics {},
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (done) {
+                                Icon(
+                                    Icons.Outlined.Check,
+                                    contentDescription = null,
+                                    tint = nodeContentColor,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                            } else {
+                                Text(
+                                    index.toString(),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = nodeContentColor,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
                     Text(
                         title,
                         style = MaterialTheme.typography.labelSmall,
                         color = labelColor,
                         textAlign = TextAlign.Center,
                         maxLines = 2,
-                        fontWeight = if (done || active) FontWeight.SemiBold else FontWeight.Normal,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                     )
                 }
             }

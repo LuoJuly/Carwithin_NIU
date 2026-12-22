@@ -1,5 +1,7 @@
 package com.example.carwithin
 
+import android.content.SharedPreferences
+
 // Only the authorized session owns the control key. Never log or save it.
 // v2.1 reuses the same authorized image channel but sends plain v21 start/info/chunk frames
 // (no legacy AES transform and no v20-only preparation/write commands).
@@ -133,13 +135,13 @@ internal enum class NiuPhotoModel(val title: String) {
     val listVerificationText: String?
         get() = when {
             isExplicitlyUnverified -> "未验证"
-            showsVerificationBadge -> "待验证"
+            showsVerificationBadge -> "未验证"
             else -> null
         }
     val detailVerificationText: String?
         get() = when {
             isExplicitlyUnverified -> "未验证"
-            showsVerificationBadge -> "待实车验证"
+            showsVerificationBadge -> "未验证"
             else -> null
         }
 
@@ -204,4 +206,27 @@ internal fun NiuBleSettings.withPhotoLimit(limit: Int): NiuBleSettings {
     val options = photoOptions ?: return this
     val clamped = limit.coerceIn(NiuPhotoField.LIMIT.range.first, NiuPhotoField.LIMIT.range.last)
     return copy(photoOptions = options.copy(values = options.values + (NiuPhotoField.LIMIT to clamped)))
+}
+
+internal fun niuPhotoOptionsHaveFactoryOverrides(prefs: SharedPreferences, model: NiuPhotoModel): Boolean {
+    val prefix = model.name + "."
+    if (NiuPhotoField.entries.any { prefs.contains(prefix + it.name) }) return true
+    if (model == NiuPhotoModel.WIND && prefs.contains("fast")) return true
+    return listOf(
+        "skipSame", "adaptive", "adaptiveTransfer", "autoReconnect", "stretchVideo",
+        "aspectEnabled", "aspectX", "aspectY",
+    ).any { prefs.contains(prefix + it) }
+}
+
+/** Restores the base model's shared factory image/send settings; other models stay untouched. */
+internal fun niuResetPhotoOptionsToFactory(prefs: SharedPreferences, model: NiuPhotoModel) {
+    val prefix = model.name + "."
+    val edit = prefs.edit()
+    NiuPhotoField.entries.forEach { edit.remove(prefix + it.name) }
+    listOf(
+        "skipSame", "adaptive", "adaptiveTransfer", "autoReconnect", "stretchVideo",
+        "aspectEnabled", "aspectX", "aspectY",
+    ).forEach { edit.remove(prefix + it) }
+    if (model == NiuPhotoModel.WIND) edit.remove("fast")
+    edit.apply()
 }

@@ -519,6 +519,17 @@ internal data class NiuBleCustomPreset(
         if (valid) copy(version = version.coerceIn(20, 21)) else null
 }
 
+/**
+ * Factory custom source: the model's default Bluetooth generation with Auto mode for that
+ * generation, preserving the model preference table in automatic strategy resolution.
+ */
+internal fun niuFactoryBleCustomPreset(model: NiuPhotoModel): NiuBleCustomPreset? {
+    val version = niuPhotoModelDefaultBleVersion(model)
+    return NiuBleCustomPreset(model, version)
+        .withMode(version, NiuBleTransferMode.AUTO)
+        .sanitized()
+}
+
 internal fun niuBleEditedCustomPreset(
     existing: NiuBleCustomPreset?,
     baseModel: NiuPhotoModel,

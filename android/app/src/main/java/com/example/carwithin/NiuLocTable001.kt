@@ -57,7 +57,7 @@ internal object NiuLocTable001 {
         " · 序号异常 " to " · sequence error ",
         " · 当前使用示例图" to " · using sample image",
         " · 当前使用自定义图片" to " · using custom image",
-        " · 待验证" to " · Unverified",
+        " · 未验证" to " · Unverified",
         " · 投屏运行或等待连接时不可切换" to " · cannot switch while projecting or waiting to connect",
         " · 收到回包但未通过校验" to " · reply received but failed validation",
         " · 放大 {1} · 缩小 {2} · 未知通知 {3}" to " · zoom in {1} · zoom out {2} · unknown notification {3}",

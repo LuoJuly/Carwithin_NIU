@@ -973,8 +973,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let keepAlive = BackgroundKeepAlive()
     private let keepAliveSwitch = UISwitch()
     private func photoModelVerificationSuffix(_ model: NiuPhotoModel) -> String {
-        if model.isExplicitlyUnverified { return CWL(" · 未验证") }
-        return model.showsVerificationBadge ? CWL(" · 待验证") : ""
+        model.showsVerificationBadge ? CWL(" · 未验证") : ""
     }
 
     private func photoModelDisplayTitle(_ model: NiuPhotoModel) -> String {
@@ -12150,6 +12149,12 @@ extension ReceiverViewController {
         let hotspot = !ble && NiuWifiLinkSettings.load().mode.currentMode == .phoneHotspot
         let dashboardAP = !ble && NiuDashboardAP.selected()
         let mode = dashboardAP ? NiuDashboardAP.title : (ble ? CWL("蓝牙投屏") : (hotspot ? CWL("外部 Wi-Fi") : CWL("仪表 Wi-Fi")))
+        let quick = SettingsSection(CWL("一键配置"), [
+            .guide(CWL("可选快速方式"), icon: ("wand.and.stars", .systemBlue),
+                   CWL("在「设置 → 一键配置」完成首次配置，不影响下方手动步骤。请停车操作：登录小牛账号并选车，多车时确认本次投屏的车辆；若找到本车唯一且有效的关联配置，可直接复用。")),
+            .guide(CWL("按提示连接并保存"), icon: ("checkmark.shield.fill", .systemTeal),
+                   CWL("首次配置按推荐和实际网络确认方式，再按提示连接仪表，保存并应用。可点已完成步骤返回修改，保存后回首页手动开始投屏。下方为手动配置，完成一键配置后无需再做一遍。"))
+        ])
         let model = SettingsSection(CWL("1. 确认车型"),
             footer: CWL("请停车操作。按年款和屏幕尺寸选择车型，改装车以实际安装的仪表为准。"), [
                 .page(CWL("车型预设"), icon: ("shippingbox", .systemBlue),
@@ -12207,7 +12212,7 @@ extension ReceiverViewController {
             .guide(CWL("导出日志"), icon: ("doc.text", .systemGray),
                    CWL("在「设置 → 诊断与实验」打开调试模式。重现问题后，进入「日志」点「导出完整日志」。"))
         ])
-        var sections = [model, connection, sources]
+        var sections = [quick, model, connection, sources]
         if !showPairing { sections.append(SettingsSection(CWL("账号与蓝牙（可选）"), pairing)) }
         return sections + [issues]
     }
@@ -12325,12 +12330,12 @@ extension ReceiverViewController {
     fileprivate func rootSettingsPage() -> SettingsPageController {
         page(CWL("设置")) { [unowned self] in
             var connection: [SettingsRow] = []
+            connection.append(.page(CWL("使用说明"), icon: ("book.fill", .systemOrange)) { [unowned self] in self.usagePage() })
             connection.append(.action(CWL("一键配置"), icon: ("wand.and.stars", .systemBlue), detail: { [unowned self] in
                 self.niuQuickSetupEntryDetail()
             }) { [unowned self] in
                 self.openNiuQuickSetup()
             })
-            connection.append(.page(CWL("使用说明"), icon: ("book.fill", .systemOrange)) { [unowned self] in self.usagePage() })
             connection.append(.page(CWL("小牛账号"), icon: ("person.crop.circle.fill", .systemIndigo), detail: {
                 NiuKqiCredentialVault.shared.selectedVehicle()
             }) { [unowned self] in self.niuAccountPage() })
@@ -12886,36 +12891,80 @@ extension ReceiverViewController {
         log(CWL("小牛投屏：已切换到选中的自定义投屏配置"))
     }
 
-    private func addNiuCustomPresetFromCurrent(name: String) {
+    private func addNiuCustomPreset(fromFactory preset: NiuPreset, name: String) {
         guard niuCustomPresetsEditable else { return }
+        guard let settings = NiuVideoSettings.factoryDefaults(for: preset),
+              let factory = NiuWiFiFactoryPreset.make(for: preset) else {
+            alert(CWL("无法新建自定义配置"), CWL("当前配置参数无效，未创建自定义配置。"))
+            return
+        }
         let records = NiuCustomPresetStore.load()
         guard let uniqueName = NiuCustomPresetStore.uniqueName(baseName: name, existingNames: records.map(\.name)) else {
             alert(CWL("无法新建自定义配置"), CWL("配置名称需为 1–64 个字符，不能包含控制字符。"))
             return
         }
-        let settings = NiuVideoSettings.load()
         let id = UUID().uuidString
-        let record = settings.customPresetRecord(id: id, name: uniqueName,
-                                                 mode: NiuWifiLinkSettings.load().mode)
+        var record = settings.customPresetRecord(id: id, name: uniqueName, mode: factory.linkMode)
+        record.dashboardAP = factory.dashboardAP
+        guard NiuCustomPresetFileCodec.isValid(record.payload) else {
+            alert(CWL("无法新建自定义配置"), CWL("当前配置参数无效，未创建自定义配置。"))
+            return
+        }
         NiuCustomPresetStore.upsert(record)
         selectNiuCustomPreset(id: id)
-        refreshNiuIdleStatus()
-        refreshNetworkSummary()
-        reloadVisibleSettings()
-        log(CWL("小牛投屏：已新建并选中自定义投屏配置"))
+        log(CWL("小牛投屏：已按内置车型出厂默认新建并选中自定义投屏配置"))
     }
 
     private func promptAddNiuCustomPreset() {
         guard niuCustomPresetsEditable else { return }
-        let settings = NiuVideoSettings.load()
+        let host = settingsNavigation?.topViewController ?? self
+        guard host.presentedViewController == nil else { return }
+        let picker = UIAlertController(
+            title: CWL("新建自定义投屏"),
+            message: CWL("选择要复制的内置车型出厂默认参数；不会复制当前设置、网络绑定或凭据。"),
+            preferredStyle: .alert)
+        picker.addAction(UIAlertAction(title: CWL("Wi-Fi 车型"), style: .default) { [weak self] _ in
+            DispatchQueue.main.async { self?.promptSelectNiuWiFiFactoryModel() }
+        })
+        picker.addAction(UIAlertAction(title: CWL("蓝牙车型"), style: .default) { [weak self] _ in
+            DispatchQueue.main.async { self?.promptSelectNiuBLEFactoryModel() }
+        })
+        picker.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
+        host.present(picker, animated: true)
+    }
+
+    private func promptSelectNiuWiFiFactoryModel() {
+        guard niuCustomPresetsEditable else { return }
+        let host = settingsNavigation?.topViewController ?? self
+        guard host.presentedViewController == nil else { return }
+        let list = UIAlertController(
+            title: CWL("选择 Wi-Fi 车型"),
+            message: CWL("将复制所选车型的出厂默认参数并命名；不会覆盖已有自定义配置。"),
+            preferredStyle: .alert)
+        for preset in NiuPreset.niuModelCases {
+            list.addAction(UIAlertAction(title: preset.modelName ?? preset.title, style: .default) { [weak self] _ in
+                DispatchQueue.main.async { self?.promptNameNiuCustomPreset(fromFactory: preset) }
+            })
+        }
+        list.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
+        host.present(list, animated: true)
+    }
+
+    private func promptNameNiuCustomPreset(fromFactory preset: NiuPreset) {
+        guard niuCustomPresetsEditable,
+              let factorySettings = NiuVideoSettings.factoryDefaults(for: preset) else {
+            alert(CWL("无法新建自定义配置"), CWL("当前配置参数无效，未创建自定义配置。"))
+            return
+        }
         let existing = NiuCustomPresetStore.load().map(\.name)
-        let suggested = NiuCustomPresetStore.uniqueName(baseName: niuCustomBaseName(for: settings),
+        let suggested = NiuCustomPresetStore.uniqueName(baseName: niuCustomBaseName(for: factorySettings),
                                                         existingNames: existing) ?? CWL("自定义")
         let host = settingsNavigation?.topViewController ?? self
         guard host.presentedViewController == nil else { return }
         let prompt = UIAlertController(
             title: CWL("新建自定义投屏"),
-            message: CWL("复制当前有效的小牛 Wi-Fi 投屏设置并命名；创建后立即选中，后续修改会写回这条自定义，不影响原车型内置配置。"),
+            message: CWL("基于{1}的出厂默认参数；创建后立即选中，后续修改会写回这条自定义，不影响内置配置。",
+                         [preset.modelName ?? preset.title]),
             preferredStyle: .alert)
         prompt.addTextField { field in
             field.placeholder = CWL("配置名称")
@@ -12931,7 +12980,7 @@ extension ReceiverViewController {
                 self.alert(CWL("无法新建自定义配置"), CWL("配置名称需为 1–64 个字符，不能包含控制字符。"))
                 return
             }
-            self.addNiuCustomPresetFromCurrent(name: name)
+            self.addNiuCustomPreset(fromFactory: preset, name: name)
         }
         create.isEnabled = !suggested.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         prompt.textFields?.first?.addAction(UIAction { [weak prompt, weak create] _ in
@@ -12941,6 +12990,87 @@ extension ReceiverViewController {
         prompt.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
         prompt.addAction(create)
         host.present(prompt, animated: true)
+    }
+
+    private func promptSelectNiuBLEFactoryModel() {
+        guard niuCustomPresetsEditable else { return }
+        let host = settingsNavigation?.topViewController ?? self
+        guard host.presentedViewController == nil else { return }
+        let list = UIAlertController(
+            title: CWL("选择蓝牙车型"),
+            message: CWL("将复制所选车型的出厂默认参数（默认蓝牙版本、自动投屏协议、图片与发送参数）；不会复制绑定或凭据。"),
+            preferredStyle: .alert)
+        for model in NiuPhotoModel.allCases {
+            let existing = NiuBLECustomPresetStore.record(for: model) != nil
+            let title = model.title + (existing ? CWL("（已有自定义）") : "")
+            list.addAction(UIAlertAction(title: title, style: .default) { [weak self] _ in
+                DispatchQueue.main.async { self?.confirmAddNiuBLEFactoryPreset(model) }
+            })
+        }
+        list.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
+        host.present(list, animated: true)
+    }
+
+    private func confirmAddNiuBLEFactoryPreset(_ model: NiuPhotoModel) {
+        guard niuCustomPresetsEditable else { return }
+        let host = settingsNavigation?.topViewController ?? self
+        guard host.presentedViewController == nil else { return }
+        let existing = NiuBLECustomPresetStore.record(for: model)
+        let overrides = NiuPhotoField.hasStoredOverrides(for: model)
+        let version = model.defaultBLEProtocolVersion()
+        let width = model.initial(.width)
+        let height = model.initial(.height)
+        let first = model.initial(.first)
+        let next = model.initial(.next)
+        let interval = model.initial(.interval)
+        var lines: [String] = [
+            CWL("车型：{1}", [model.title]),
+            CWL("出厂默认：蓝牙 {1} · 自动 · JPEG {2}×{3} · {4}%/{5}% · {6} ms",
+                [String(describing: (version)), String(describing: (width)), String(describing: (height)),
+                 String(describing: (first)), String(describing: (next)), String(describing: (interval))]),
+        ]
+        if existing != nil {
+            lines.append(CWL("该基础车型已有自定义蓝牙配置，确认后将替换为出厂默认。"))
+        }
+        if overrides {
+            lines.append(CWL("该基础车型的共享图片与发送参数已修改，确认后将恢复为出厂默认；内置与自定义共用这些参数，不会改动其他车型、设备绑定或凭据。"))
+        } else {
+            lines.append(CWL("确认后仅创建并选中该车型的蓝牙自定义预设；不会改动设备绑定、凭据或其他车型。"))
+        }
+        let alert = UIAlertController(
+            title: existing == nil ? CWL("新建蓝牙自定义车型") : CWL("替换蓝牙自定义车型"),
+            message: lines.joined(separator: "\n\n"),
+            preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
+        alert.addAction(UIAlertAction(
+            title: existing == nil ? CWL("创建并选中") : CWL("替换并选中"),
+            style: .default) { [weak self] _ in
+            self?.commitAddNiuBLEFactoryPreset(model, expectedExisting: existing)
+        })
+        host.present(alert, animated: true)
+    }
+
+    private func commitAddNiuBLEFactoryPreset(_ model: NiuPhotoModel, expectedExisting: NiuBLECustomPreset?) {
+        guard niuCustomPresetsEditable, !running, !waitingForNetwork,
+              !independentCoordinator.isCastingIndependent else { return }
+        guard NiuBLECustomPresetStore.record(for: model) == expectedExisting else {
+            alert(CWL("未创建自定义车型"), CWL("配置已变化，请重新选择。"))
+            reloadVisibleSettings()
+            return
+        }
+        NiuPhotoField.reset(for: model)
+        guard NiuBLECustomPresetStore.replaceWithFactoryDefaults(for: model) != nil else {
+            alert(CWL("未创建自定义车型"), CWL("当前配置参数无效，未创建自定义配置。"))
+            return
+        }
+        NiuPhotoModel.current = model
+        NiuProjectionRecommendation.selectedWiFiPreset = false
+        headUnitOutput.selectedSegmentIndex = HeadUnitOutput.niuBLE.menuIndex
+        headUnitOutputChanged()
+        refreshNiuBLECard()
+        reloadVisibleSettings()
+        presentNiuBLEModelSelectionVersionConfirmation()
+        log(CWL("小牛投屏：已按内置车型出厂默认新建并选中蓝牙自定义车型"))
     }
 
     private func renameNiuCustomPreset(id: String) {
@@ -13353,7 +13483,7 @@ extension ReceiverViewController {
         let activeCustomID = NiuCustomPresetStore.activeRecord()?.id
         var customRows: [SettingsRow] = [
             SettingsRow.action(CWL("自定义"), icon: ("niu_nxt_hyper", .label),
-                               detail: { CWL("新建并命名，复制当前有效设置") }) { [weak self] in
+                               detail: { CWL("选择内置车型，复制其出厂默认参数") }) { [weak self] in
                 self?.promptAddNiuCustomPreset()
             },
         ]
@@ -13376,39 +13506,6 @@ extension ReceiverViewController {
             }
             return row
         })
-        let customSection = SettingsSection(
-            CWL("小牛投屏"),
-            headerImage: "niu_nxt_hyper",
-            footer: CWL("左滑或长按可分享、编辑名称、删除；分享导出 .cwprofile 文件，不包含 Wi-Fi/密码/IP/蓝牙/车辆/账户/定位或私有权限；导入不会覆盖同名配置，也不会改动本机网络绑定或私有权限。切换配置不会自动启动或发起连接。"),
-            customRows)
-        let wifiRows: [SettingsRow] = NiuPreset.niuModelCases.map { preset in
-            let selectionMode = preset.defaultLinkMode ?? .instrumentWiFi
-            let defaultTitle = preset.modelIdentity?.usesPhoneHotspotCompatibility == true
-                ? NiuDashboardAP.title : selectionMode.shortTitle
-            var row = SettingsRow.action(preset.modelName ?? preset.title,
-                                         icon: Self.niuModelIcon(preset)) { [weak self] in
-                self?.confirmNiuModel(preset.modelName ?? preset.title,
-                                      detail: defaultTitle + " · " + Self.niuModelSubtitle(preset, current: nil)) { [weak self] in
-                    self?.applyNiuPreset(preset, selectingOutput: true, modelSelection: true)
-                }
-            }
-            row.subtitle = {
-                let settings = NiuVideoSettings.load()
-                let builtInSelected = NiuCustomPresetStore.activeRecord() == nil &&
-                    (preset.modelIdentity.map { settings.model == $0 }
-                        ?? (settings.model == nil && settings.preset == preset))
-                let currentTitle = NiuDashboardAP.selected() ? NiuDashboardAP.title : NiuWifiLinkSettings.load().mode.currentMode.shortTitle
-                return (builtInSelected ? currentTitle : defaultTitle) + " · " + Self.niuModelSubtitle(preset, current: builtInSelected ? settings : nil)
-            }
-            row.checked = { [weak self] in
-                guard let self, self.outputMode == .niu,
-                      NiuCustomPresetStore.activeRecord() == nil else { return false }
-                let settings = NiuVideoSettings.load()
-                return preset.modelIdentity.map { settings.model == $0 }
-                    ?? (settings.model == nil && settings.preset == preset)
-            }
-            return row
-        }
         let bleCustomRows: [SettingsRow] = NiuBLECustomPresetStore.load().compactMap { record in
             guard let base = record.baseModel else { return nil }
             var row = SettingsRow.action(record.displayName,
@@ -13444,6 +13541,40 @@ extension ReceiverViewController {
             }
             return row
         }
+        customRows.append(contentsOf: bleCustomRows)
+        let customSection = SettingsSection(
+            CWL("小牛投屏"),
+            headerImage: "niu_nxt_hyper",
+            footer: CWL("左滑或长按 Wi-Fi 自定义行可分享、编辑名称、删除；蓝牙自定义行由内置车型出厂默认创建，可在「蓝牙预设」调整版本或投屏协议。分享导出 .cwprofile 文件，不包含 Wi-Fi/密码/IP/蓝牙/车辆/账户/定位或私有权限；导入不会覆盖同名配置，也不会改动本机网络绑定或私有权限。切换配置不会自动启动或发起连接。"),
+            customRows)
+        let wifiRows: [SettingsRow] = NiuPreset.niuModelCases.map { preset in
+            let selectionMode = preset.defaultLinkMode ?? .instrumentWiFi
+            let defaultTitle = preset.modelIdentity?.usesPhoneHotspotCompatibility == true
+                ? NiuDashboardAP.title : selectionMode.shortTitle
+            var row = SettingsRow.action(preset.modelName ?? preset.title,
+                                         icon: Self.niuModelIcon(preset)) { [weak self] in
+                self?.confirmNiuModel(preset.modelName ?? preset.title,
+                                      detail: defaultTitle + " · " + Self.niuModelSubtitle(preset, current: nil)) { [weak self] in
+                    self?.applyNiuPreset(preset, selectingOutput: true, modelSelection: true)
+                }
+            }
+            row.subtitle = {
+                let settings = NiuVideoSettings.load()
+                let builtInSelected = NiuCustomPresetStore.activeRecord() == nil &&
+                    (preset.modelIdentity.map { settings.model == $0 }
+                        ?? (settings.model == nil && settings.preset == preset))
+                let currentTitle = NiuDashboardAP.selected() ? NiuDashboardAP.title : NiuWifiLinkSettings.load().mode.currentMode.shortTitle
+                return (builtInSelected ? currentTitle : defaultTitle) + " · " + Self.niuModelSubtitle(preset, current: builtInSelected ? settings : nil)
+            }
+            row.checked = { [weak self] in
+                guard let self, self.outputMode == .niu,
+                      NiuCustomPresetStore.activeRecord() == nil else { return false }
+                let settings = NiuVideoSettings.load()
+                return preset.modelIdentity.map { settings.model == $0 }
+                    ?? (settings.model == nil && settings.preset == preset)
+            }
+            return row
+        }
         let bluetoothRows: [SettingsRow] = NiuPhotoModel.allCases.map { model in
             let icon = Self.niuBLEModelIcon(model)
             var row = SettingsRow.action(model.title, icon: (icon, .label)) { [weak self] in
@@ -13476,8 +13607,7 @@ extension ReceiverViewController {
                     CWL("关联设备：{1}", [associated.map(\.name).joined(separator: ", ")])
                 return protocolLabel + " · " + CWL("外部 Wi-Fi") +
                     " · JPEG \(width)×\(height) · \(interval) ms" +
-                    (model.isExplicitlyUnverified ? CWL(" · 未验证") :
-                        (model.showsVerificationBadge ? CWL(" · 待验证") : "")) + linkedText
+                    (model.showsVerificationBadge ? CWL(" · 未验证") : "") + linkedText
             }
             row.checked = { [weak self] in
                 self?.outputMode == .niuBLE && NiuPhotoModel.current == model &&
@@ -13488,7 +13618,7 @@ extension ReceiverViewController {
         return [
             customSection,
             SettingsSection(CWL("小牛 Wi-Fi 投屏"), headerImage: "niu_nxt_hyper", wifiRows),
-            SettingsSection(CWL("小牛蓝牙投屏"), headerImage: "niu_nx_wind", bleCustomRows + bluetoothRows)
+            SettingsSection(CWL("小牛蓝牙投屏"), headerImage: "niu_nx_wind", bluetoothRows)
         ]
     }
 
@@ -16546,11 +16676,11 @@ extension ReceiverViewController {
             case .mtSport2026: modelNote = CWL("已验证。")
             case .nltCiti2025: modelNote = CWL("蓝牙图片导航。")
             case .fxtSport: modelNote = ""
-            case .nxtSport: modelNote = CWL("参数待实车验证。")
+            case .nxtSport: modelNote = CWL("参数未验证。")
             case .play: modelNote = CWL("BLE 2.0 兼容模式。")
             case .nxWindPlus, .fxWindPlus:
                 modelNote = CWL("未验证。参考 NXT Play 2024 BLE 2.0 兼容参数。")
-            case .nxt2Citi2026, .nxt2Sport2026: modelNote = CWL("参数待实车验证。")
+            case .nxt2Citi2026, .nxt2Sport2026: modelNote = CWL("参数未验证。")
             case .nxMarathon2026: modelNote = CWL("参数未验证。")
             }
             return [
@@ -18250,90 +18380,199 @@ private enum NiuQuickSetupLookupResult {
 }
 
 private final class NiuQuickSetupProgressView: UIView {
+    private static let nodeSize: CGFloat = 24
+    private static let labelSpacing: CGFloat = 5
+    private static let connectorGap: CGFloat = 4
+    private static let horizontalInset: CGFloat = 20
+    private static let verticalInset: CGFloat = 8
+    private static let doneBackgroundColor = UIColor { traits in
+        UIColor.systemBlue.resolvedColor(with: traits)
+            .withAlphaComponent(traits.userInterfaceStyle == .dark ? 0.24 : 0.14)
+    }
+    private static let passedLineColor = UIColor { traits in
+        UIColor.systemBlue.resolvedColor(with: traits)
+            .withAlphaComponent(traits.userInterfaceStyle == .dark ? 0.42 : 0.34)
+    }
+
     private let step: Int
-    private var lineViews: [UIView] = []
+    private var completed = false
+    private var connectorViews: [UIView] = []
+    private var nodeViews: [UIView] = []
+    private var numberLabels: [UILabel] = []
+    private var checkViews: [UIImageView] = []
     private var titleLabels: [UILabel] = []
     private var controls: [UIControl] = []
 
     init(step: Int, completed: Bool, titles: [String], onSelect: @escaping (Int) -> Void) {
         self.step = step
-        var lines: [UIView] = []
-        var labels: [UILabel] = []
-        var buttons: [UIControl] = []
         super.init(frame: .zero)
         backgroundColor = .clear
-        let stack = UIStackView()
-        stack.axis = .horizontal
-        stack.alignment = .fill
-        stack.distribution = .fillEqually
-        stack.spacing = 4
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: layoutMarginsGuide.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: layoutMarginsGuide.trailingAnchor),
-            stack.topAnchor.constraint(equalTo: topAnchor, constant: 4),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4)
-        ])
+        for _ in 0..<max(0, titles.count - 1) {
+            let connector = UIView()
+            connector.layer.cornerRadius = 0.75
+            connector.isUserInteractionEnabled = false
+            addSubview(connector)
+            connectorViews.append(connector)
+        }
         for (offset, title) in titles.enumerated() {
             let index = offset + 1
             let control = UIControl()
-            control.translatesAutoresizingMaskIntoConstraints = false
             control.isAccessibilityElement = true
             control.accessibilityIdentifier = "niuQuickSetup.progress.\(index)"
             control.accessibilityLabel = title
-            let cell = UIStackView()
-            cell.axis = .vertical
-            cell.alignment = .fill
-            cell.spacing = 5
-            cell.isUserInteractionEnabled = false
-            cell.translatesAutoresizingMaskIntoConstraints = false
-            let line = UIView()
-            line.translatesAutoresizingMaskIntoConstraints = false
-            line.layer.cornerRadius = 1.5
-            line.heightAnchor.constraint(equalToConstant: 3).isActive = true
-            let label = UILabel()
-            label.text = title
-            label.font = UIFont.preferredFont(forTextStyle: .footnote)
-            label.adjustsFontForContentSizeCategory = true
-            label.numberOfLines = 2
-            label.textAlignment = .center
-            label.adjustsFontSizeToFitWidth = true
-            label.minimumScaleFactor = 0.7
-            cell.addArrangedSubview(line)
-            cell.addArrangedSubview(label)
-            control.addSubview(cell)
-            NSLayoutConstraint.activate([
-                cell.leadingAnchor.constraint(equalTo: control.leadingAnchor),
-                cell.trailingAnchor.constraint(equalTo: control.trailingAnchor),
-                cell.topAnchor.constraint(equalTo: control.topAnchor),
-                cell.bottomAnchor.constraint(equalTo: control.bottomAnchor)
-            ])
+            addSubview(control)
+
+            let node = UIView()
+            node.layer.cornerRadius = Self.nodeSize / 2
+            node.isUserInteractionEnabled = false
+            node.isAccessibilityElement = false
+            control.addSubview(node)
+
+            let numberLabel = UILabel()
+            numberLabel.text = "\(index)"
+            numberLabel.textAlignment = .center
+            numberLabel.font = .systemFont(ofSize: 13, weight: .semibold)
+            numberLabel.isAccessibilityElement = false
+            node.addSubview(numberLabel)
+
+            let checkView = UIImageView(image: UIImage(
+                systemName: "checkmark",
+                withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
+            ))
+            checkView.contentMode = .center
+            checkView.tintColor = .systemBlue
+            checkView.isHidden = true
+            checkView.isAccessibilityElement = false
+            node.addSubview(checkView)
+
+            let titleLabel = UILabel()
+            titleLabel.text = title
+            titleLabel.numberOfLines = 2
+            titleLabel.textAlignment = .center
+            titleLabel.adjustsFontForContentSizeCategory = true
+            titleLabel.adjustsFontSizeToFitWidth = true
+            titleLabel.minimumScaleFactor = 0.7
+            titleLabel.isAccessibilityElement = false
+            control.addSubview(titleLabel)
+
             control.addAction(UIAction { [weak control] _ in
                 guard control?.isEnabled == true else { return }
                 onSelect(index)
             }, for: .touchUpInside)
-            stack.addArrangedSubview(control)
-            lines.append(line)
-            labels.append(label)
-            buttons.append(control)
+
+            controls.append(control)
+            nodeViews.append(node)
+            numberLabels.append(numberLabel)
+            checkViews.append(checkView)
+            titleLabels.append(titleLabel)
         }
-        lineViews = lines
-        titleLabels = labels
-        controls = buttons
         update(completed: completed)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
+    private func updateFonts() {
+        let regular = UIFont.preferredFont(forTextStyle: .footnote)
+        let semiboldDescriptor = regular.fontDescriptor.addingAttributes([
+            .traits: [UIFontDescriptor.TraitKey.weight: UIFont.Weight.semibold.rawValue]
+        ])
+        let semibold = UIFont(descriptor: semiboldDescriptor, size: regular.pointSize)
+        for (offset, label) in titleLabels.enumerated() {
+            let current = !completed && step == offset + 1
+            label.font = current ? semibold : regular
+        }
+    }
+
+    func preferredHeight(for width: CGFloat) -> CGFloat {
+        let contentWidth = max(0, width - Self.horizontalInset * 2)
+        guard contentWidth > 0, !titleLabels.isEmpty else {
+            return Self.verticalInset * 2 + Self.nodeSize + Self.labelSpacing
+        }
+        let columnWidth = contentWidth / CGFloat(titleLabels.count)
+        var labelHeight: CGFloat = 0
+        for label in titleLabels {
+            let size = label.sizeThatFits(CGSize(width: columnWidth, height: .greatestFiniteMagnitude))
+            labelHeight = max(labelHeight, ceil(size.height))
+        }
+        return Self.verticalInset * 2 + Self.nodeSize + Self.labelSpacing + labelHeight
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let width = bounds.width
+        guard width > 0, !controls.isEmpty else { return }
+        let contentWidth = max(0, width - Self.horizontalInset * 2)
+        let columnWidth = contentWidth / CGFloat(controls.count)
+        let height = preferredHeight(for: width)
+        if abs(frame.height - height) > 0.5 {
+            frame.size.height = height
+            superview?.setNeedsLayout()
+        }
+        let nodeTop = Self.verticalInset
+        let labelTop = nodeTop + Self.nodeSize + Self.labelSpacing
+        let lineCenterY = nodeTop + Self.nodeSize / 2
+        var labelHeights: [CGFloat] = []
+        for label in titleLabels {
+            let size = label.sizeThatFits(CGSize(width: columnWidth, height: .greatestFiniteMagnitude))
+            labelHeights.append(ceil(size.height))
+        }
+        for (offset, control) in controls.enumerated() {
+            let columnX = Self.horizontalInset + CGFloat(offset) * columnWidth
+            control.frame = CGRect(x: columnX, y: 0, width: columnWidth, height: height)
+            let node = nodeViews[offset]
+            node.frame = CGRect(
+                x: (columnWidth - Self.nodeSize) / 2,
+                y: nodeTop,
+                width: Self.nodeSize,
+                height: Self.nodeSize
+            )
+            numberLabels[offset].frame = node.bounds
+            checkViews[offset].frame = node.bounds
+            titleLabels[offset].frame = CGRect(
+                x: 0,
+                y: labelTop,
+                width: columnWidth,
+                height: labelHeights[offset]
+            )
+        }
+        for (offset, connector) in connectorViews.enumerated() {
+            let leftCenterX = Self.horizontalInset + (CGFloat(offset) + 0.5) * columnWidth
+            let rightCenterX = Self.horizontalInset + (CGFloat(offset) + 1.5) * columnWidth
+            let startX = leftCenterX + Self.nodeSize / 2 + Self.connectorGap
+            let endX = rightCenterX - Self.nodeSize / 2 - Self.connectorGap
+            connector.frame = CGRect(
+                x: startX,
+                y: lineCenterY - 0.75,
+                width: max(0, endX - startX),
+                height: 1.5
+            )
+        }
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if previousTraitCollection?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory {
+            updateFonts()
+            setNeedsLayout()
+            superview?.setNeedsLayout()
+        }
+    }
+
     func update(completed: Bool) {
+        self.completed = completed
+        updateFonts()
         for (offset, control) in controls.enumerated() {
             let index = offset + 1
             let done = completed || step > index
             let current = !completed && step == index
-            let color: UIColor = done ? .systemGreen : (current ? .systemBlue : .systemGray3)
-            lineViews[offset].backgroundColor = color
-            titleLabels[offset].textColor = done ? .systemGreen : (current ? .systemBlue : .secondaryLabel)
+            nodeViews[offset].backgroundColor = done
+                ? Self.doneBackgroundColor
+                : (current ? .systemBlue : .systemGray5)
+            numberLabels[offset].isHidden = done
+            numberLabels[offset].textColor = current ? .white : .secondaryLabel
+            checkViews[offset].isHidden = !done
+            checkViews[offset].tintColor = .systemBlue
+            titleLabels[offset].textColor = current ? .systemBlue : .secondaryLabel
             let clickable = !completed && index < step
             control.isEnabled = clickable
             if clickable {
@@ -18345,6 +18584,11 @@ private final class NiuQuickSetupProgressView: UIView {
             }
             control.accessibilityValue = done ? CWL("已完成") : (current ? CWL("当前步骤") : nil)
         }
+        for (offset, connector) in connectorViews.enumerated() {
+            let passed = completed || step > offset + 1
+            connector.backgroundColor = passed ? Self.passedLineColor : .systemGray4
+        }
+        setNeedsLayout()
     }
 }
 
@@ -18389,7 +18633,7 @@ fileprivate extension ReceiverViewController {
             self?.niuQuickSetupPopToStep(target, from: step, state: state)
         }
         let width = controller.tableView.bounds.width > 0 ? controller.tableView.bounds.width : UIScreen.main.bounds.width
-        progress.frame = CGRect(x: 0, y: 0, width: width, height: 64)
+        progress.frame = CGRect(x: 0, y: 0, width: width, height: progress.preferredHeight(for: width))
         progress.autoresizingMask = [.flexibleWidth]
         controller.tableView.tableHeaderView = progress
         let counter = UIBarButtonItem(title: "\(step) / 4", style: .plain, target: nil, action: nil)
@@ -19840,5 +20084,39 @@ fileprivate extension ReceiverViewController {
                               wifiNetwork: nil)
         log(CWL("一键配置：已保存并应用蓝牙自定义车型，自动策略，未自动启动投屏"))
         niuQuickSetupPushCompletion(state: state, from: settingsNavigation?.topViewController)
+    }
+}
+
+private extension NiuVideoSettings {
+    /// Factory defaults for a built-in Wi-Fi model source; never reads live settings.
+    static func factoryDefaults(for preset: NiuPreset) -> NiuVideoSettings? {
+        guard let factory = NiuWiFiFactoryPreset.make(for: preset) else { return nil }
+        var settings = NiuVideoSettings()
+        settings.preset = factory.preset
+        settings.model = factory.model
+        settings.resolution = factory.resolution
+        settings.frameRate = NiuFrameRate(rawValue: factory.frameRate) ?? .fps60
+        settings.sourceFrameRate = NiuSourceFrameRate(rawValue: factory.sourceFrameRate) ?? .fps60
+        settings.bitrateLimit = NiuBitrate(rawValue: factory.bitrateMbps) ?? .mbps6
+        settings.keyframeInterval = NiuKeyframeInterval(rawValue: factory.keyframeIntervalSeconds) ?? .second1
+        settings.quality = NiuQuality(rawValue: factory.quality) ?? .extreme
+        settings.spsLevel = NiuSPSLevel(rawValue: factory.spsLevel) ?? .auto
+        settings.fragmentedWrite = factory.fragmentedWrite
+        settings.fragmentDelayMs = factory.fragmentDelayMs
+        settings.autoRefresh = NiuAutoRefresh(rawValue: factory.autoRefreshMs) ?? .ms3000
+        settings.refreshAfterMotion = factory.refreshAfterMotion
+        settings.format = factory.format
+        settings.checksum = factory.checksum
+        settings.strictStart = factory.strictStart
+        settings.periodicHeartbeat = factory.periodicHeartbeat
+        settings.heartbeatInterval = NiuHeartbeatInterval(rawValue: factory.heartbeatIntervalSeconds) ?? .second3
+        settings.heartbeatTimeout = NiuHeartbeatTimeout(rawValue: factory.heartbeatTimeoutSeconds) ?? .off
+        settings.responseLogging = factory.responseLogging
+        settings.idleHeartbeatCompat = factory.idleHeartbeat
+        settings.mergeKeyframeParameterSets = factory.mergeKeyframe
+        settings.p2pCompatibility = false
+        settings.advanced = NiuAdvancedProjectionSettings()
+        settings.aspectCompensation = factory.aspectCompensation
+        return settings
     }
 }
