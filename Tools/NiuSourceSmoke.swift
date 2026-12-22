@@ -2125,11 +2125,16 @@ struct NiuSourceSmoke {
         let parkPixel = smokeOFMPixel(image, x: 236, y: 30)
         let buildingPixel = smokeOFMPixel(image, x: 112, y: 180)
         let roadPixel = smokeOFMPixel(image, x: 64, y: 128)
-        expect(smokeOFMIsWater(waterPixel) && smokeOFMIsLand(landPixel),
-               "OpenFreeMap 渲染应保持上北下南且水体/陆地颜色分层")
-        expect(smokeOFMIsGreen(parkPixel) && smokeOFMIsBuilding(buildingPixel) &&
-               smokeOFMIsRoad(roadPixel),
-               "OpenFreeMap 应按 OpenMapTiles 图层绘制绿地、建筑和道路")
+        expect(smokeOFMMatches(waterPixel, red: 169, green: 212, blue: 239),
+               "OpenFreeMap 水体填充应为 #A9D4EF，实际 RGB \(smokeOFMDescribe(waterPixel))")
+        expect(smokeOFMMatches(landPixel, red: 243, green: 240, blue: 234),
+               "OpenFreeMap 陆地底色应为 #F3F0EA，实际 RGB \(smokeOFMDescribe(landPixel))")
+        expect(smokeOFMMatches(parkPixel, red: 205, green: 233, blue: 193),
+               "OpenFreeMap 绿地填充应为 #CDE9C1，实际 RGB \(smokeOFMDescribe(parkPixel))")
+        expect(smokeOFMMatches(buildingPixel, red: 226, green: 218, blue: 208),
+               "OpenFreeMap 建筑填充应为 #E2DAD0，实际 RGB \(smokeOFMDescribe(buildingPixel))")
+        expect(smokeOFMMatches(roadPixel, red: 250, green: 217, blue: 140),
+               "OpenFreeMap 主干道核心应为 #FAD98C，实际 RGB \(smokeOFMDescribe(roadPixel))")
         var sampledColors = Set<Int>()
         for y in stride(from: 4, to: 256, by: 8) {
             for x in stride(from: 4, to: 256, by: 8) {
@@ -2144,24 +2149,37 @@ struct NiuSourceSmoke {
     let ofmParentImage = NiuOpenFreeMap.render(ofmCropData, tile: ofmZ14Tile)
     expect(ofmParentImage != nil, "z14 父瓦片合成 MVT 应渲染成功")
     if let image = ofmParentImage {
-        expect(smokeOFMIsWater(smokeOFMPixel(image, x: 40, y: 40)) &&
-               smokeOFMIsLand(smokeOFMPixel(image, x: 220, y: 220)),
-               "z14 父瓦片右上方向与地理坐标一致")
+        let parentWaterPixel = smokeOFMPixel(image, x: 40, y: 40)
+        let parentLandPixel = smokeOFMPixel(image, x: 220, y: 220)
+        expect(smokeOFMMatches(parentWaterPixel, red: 169, green: 212, blue: 239),
+               "z14 父瓦片左上应为水体 #A9D4EF，实际 RGB \(smokeOFMDescribe(parentWaterPixel))")
+        expect(smokeOFMMatches(parentLandPixel, red: 243, green: 240, blue: 234),
+               "z14 父瓦片右下应为陆地 #F3F0EA，实际 RGB \(smokeOFMDescribe(parentLandPixel))")
     }
     if let childWater = NiuOpenFreeMap.render(ofmCropData, tile: ofmZ15TopLeft),
        let childLand = NiuOpenFreeMap.render(ofmCropData, tile: ofmZ15BottomRight),
        let zoomedWater = NiuOpenFreeMap.render(ofmCropData, tile: ofmZ17Inner),
        let zoomedLand = NiuOpenFreeMap.render(ofmCropData, tile: ofmZ17BottomRight) {
-        expect(smokeOFMIsWater(smokeOFMPixel(childWater, x: 40, y: 40)) &&
-               smokeOFMIsWater(smokeOFMPixel(childWater, x: 220, y: 220)) &&
-               smokeOFMIsLand(smokeOFMPixel(childLand, x: 40, y: 40)) &&
-               smokeOFMIsLand(smokeOFMPixel(childLand, x: 220, y: 220)),
-               "z15 子瓦片应从 z14 父瓦片对应象限裁剪放大")
-        expect(smokeOFMIsWater(smokeOFMPixel(zoomedWater, x: 40, y: 40)) &&
-               smokeOFMIsWater(smokeOFMPixel(zoomedWater, x: 220, y: 220)) &&
-               smokeOFMIsLand(smokeOFMPixel(zoomedLand, x: 40, y: 40)) &&
-               smokeOFMIsLand(smokeOFMPixel(zoomedLand, x: 220, y: 220)),
-               "z17 子瓦片应保持坐标比例与父子裁剪")
+        let childWaterA = smokeOFMPixel(childWater, x: 40, y: 40)
+        let childWaterB = smokeOFMPixel(childWater, x: 220, y: 220)
+        let childLandA = smokeOFMPixel(childLand, x: 40, y: 40)
+        let childLandB = smokeOFMPixel(childLand, x: 220, y: 220)
+        expect(smokeOFMMatches(childWaterA, red: 169, green: 212, blue: 239) &&
+               smokeOFMMatches(childWaterB, red: 169, green: 212, blue: 239),
+               "z15 左上子瓦片应全为水体 #A9D4EF，实际 RGB \(smokeOFMDescribe(childWaterA)) / \(smokeOFMDescribe(childWaterB))")
+        expect(smokeOFMMatches(childLandA, red: 243, green: 240, blue: 234) &&
+               smokeOFMMatches(childLandB, red: 243, green: 240, blue: 234),
+               "z15 右下子瓦片应全为陆地 #F3F0EA，实际 RGB \(smokeOFMDescribe(childLandA)) / \(smokeOFMDescribe(childLandB))")
+        let zoomedWaterA = smokeOFMPixel(zoomedWater, x: 40, y: 40)
+        let zoomedWaterB = smokeOFMPixel(zoomedWater, x: 220, y: 220)
+        let zoomedLandA = smokeOFMPixel(zoomedLand, x: 40, y: 40)
+        let zoomedLandB = smokeOFMPixel(zoomedLand, x: 220, y: 220)
+        expect(smokeOFMMatches(zoomedWaterA, red: 169, green: 212, blue: 239) &&
+               smokeOFMMatches(zoomedWaterB, red: 169, green: 212, blue: 239),
+               "z17 水体子瓦片应保持坐标比例与裁剪，实际 RGB \(smokeOFMDescribe(zoomedWaterA)) / \(smokeOFMDescribe(zoomedWaterB))")
+        expect(smokeOFMMatches(zoomedLandA, red: 243, green: 240, blue: 234) &&
+               smokeOFMMatches(zoomedLandB, red: 243, green: 240, blue: 234),
+               "z17 陆子瓦片应保持坐标比例与裁剪，实际 RGB \(smokeOFMDescribe(zoomedLandA)) / \(smokeOFMDescribe(zoomedLandB))")
     } else {
         expect(false, "z14 以上子瓦片必须由父瓦片 PBF 成功渲染")
     }
@@ -2377,25 +2395,15 @@ private func smokeOFMPixel(_ image: CGImage, x: Int, y: Int) -> SmokeOFMRGB {
     return SmokeOFMRGB(r: Int(bytes[offset]), g: Int(bytes[offset + 1]), b: Int(bytes[offset + 2]))
 }
 
-private func smokeOFMIsWater(_ pixel: SmokeOFMRGB) -> Bool {
-    pixel.b > pixel.r + 20 && pixel.b > pixel.g
+private func smokeOFMDescribe(_ pixel: SmokeOFMRGB) -> String {
+    "R=\(pixel.r) G=\(pixel.g) B=\(pixel.b)"
 }
 
-private func smokeOFMIsLand(_ pixel: SmokeOFMRGB) -> Bool {
-    pixel.r >= 235 && pixel.g >= 230 && pixel.b >= 220 && pixel.r > pixel.b
-}
-
-private func smokeOFMIsGreen(_ pixel: SmokeOFMRGB) -> Bool {
-    pixel.g > pixel.r && pixel.r > pixel.b && pixel.g > 180
-}
-
-private func smokeOFMIsBuilding(_ pixel: SmokeOFMRGB) -> Bool {
-    pixel.r >= 216 && pixel.r <= 234 && pixel.g >= 208 && pixel.g <= 226 &&
-        pixel.b >= 198 && pixel.b <= 216 && pixel.r > pixel.b
-}
-
-private func smokeOFMIsRoad(_ pixel: SmokeOFMRGB) -> Bool {
-    pixel.r > 235 && pixel.g > 185 && pixel.b < 180
+private func smokeOFMMatches(_ pixel: SmokeOFMRGB, red: Int, green: Int, blue: Int,
+                             tolerance: Int = 2) -> Bool {
+    abs(pixel.r - red) <= tolerance &&
+        abs(pixel.g - green) <= tolerance &&
+        abs(pixel.b - blue) <= tolerance
 }
 
 private enum SmokeOFMValue {

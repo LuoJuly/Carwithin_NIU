@@ -1924,6 +1924,10 @@ private struct NiuLabelCandidate {
 }
 
 private enum NiuMVTRenderer {
+    /// Bitmap and stroke/fill colors share one explicit sRGB space so rendered bytes match
+    /// the fixed daytime palette without implicit GenericRGB/DeviceRGB conversion.
+    private static let sRGBColorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+
     static func render(layers: [NiuMVTLayer], displayTile: NiuOSMTileCoordinate,
                        sourceTile: NiuOSMTileCoordinate) -> CGImage? {
         let delta = displayTile.z - sourceTile.z
@@ -1935,11 +1939,10 @@ private enum NiuMVTRenderer {
 
         let dimension = 256
         let outputSize = CGFloat(dimension)
-        let colorSpace = CGColorSpaceCreateDeviceRGB()
         let bitmapInfo = CGImageAlphaInfo.noneSkipLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
         guard let context = CGContext(data: nil, width: dimension, height: dimension,
                                       bitsPerComponent: 8, bytesPerRow: dimension * 4,
-                                      space: colorSpace, bitmapInfo: bitmapInfo) else { return nil }
+                                      space: sRGBColorSpace, bitmapInfo: bitmapInfo) else { return nil }
         context.setShouldAntialias(true)
         context.setAllowsAntialiasing(true)
         context.setFillColor(color(0xF3F0EA))
@@ -1960,6 +1963,9 @@ private enum NiuMVTRenderer {
         let red = CGFloat((hex >> 16) & 0xFF) / 255
         let green = CGFloat((hex >> 8) & 0xFF) / 255
         let blue = CGFloat(hex & 0xFF) / 255
+        if let color = CGColor(colorSpace: sRGBColorSpace, components: [red, green, blue, alpha]) {
+            return color
+        }
         return CGColor(red: red, green: green, blue: blue, alpha: alpha)
     }
 
