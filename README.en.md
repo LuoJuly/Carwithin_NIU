@@ -6,6 +6,8 @@
 
 CarWithin runs CarPlay on an iPhone and receives local CarLife on Android. Use navigation or music on your phone and send the picture to a compatible head unit or dashboard. This community fork of [CarWithin](https://github.com/xmz28/CarWithin/commit/9804af09a3f9492aaf2f56a34fdd76389f7b07d7) adds NIU Wi-Fi video, Bluetooth connection checks and Bluetooth image projection. Use the phone for touch input when projecting to a NIU dashboard.
 
+iOS 1.2.3 includes [upstream iOS updates](https://github.com/xmz28/CarWithin/compare/21d408c...f48e9c4) for first-frame recovery after Wi-Fi changes, PXC lock-screen connections, browser playback and localization. Experimental CarLink support for factory head units requires a separate [native build](docs/carlink-direct.md).
+
 Android 1.2.2 incorporates [upstream Android 1.2.1](https://github.com/xmz28/CarWithin/compare/015601d...9804af0), including vehicle profile imports, QR scanning, hotspot pairing, handlebar controls, a vertical battery card and experimental Voge 250RR and Tailing 7-inch profiles. NIU models retain this fork’s connection and streaming settings.
 
 ## Projection previews
@@ -70,33 +72,40 @@ On Android, Bluetooth projection works without joining Wi-Fi or starting a hotsp
 
 Bluetooth image projection requests the dashboard aspect ratio from CarLife or CarPlay. A 345×255 display requests 736×544, both 23∶17. Bluetooth output automatically corrects the aspect ratio for all Bluetooth models. The full frame remains visible, with blurred padding when needed. Horizontal and vertical trim each default to 100% and range from 50% to 150%. Turn correction off to access Stretch to fill. These settings are saved per model and included in parameter snapshots. The phone preview and dashboard use the same JPEG. If Bluetooth audio stutters, try a minimum send interval of 2000 ms. This slows map updates.
 
-| Dashboard profile | Connection | Default strategy | Image size | Minimum interval | Image limit | First / subsequent JPEG quality | Verification |
+| Dashboard profile | Connection | First strategy | Image size | Minimum interval | Image limit | First / subsequent JPEG quality | Verification |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 小牛 NX 风速 2026 4.3 寸 | Bluetooth 20 | Standard | 345×255 | 300 ms | 9216 bytes | 40% / 30% | Android verified |
-| 小牛 FX 风速 2026 4.3 寸 | Bluetooth 20 | Standard | 345×255 | 300 ms | 9216 bytes | 40% / 30% | Unverified |
-| 小牛 MT Sport 2026 4.3 寸 | Bluetooth 21 | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 70% | Android verified |
-| 小牛 NLT Citi 2025 4.3 寸 | Bluetooth 20 | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 70% | Android verified |
-| 小牛 FXT Sport 2025 5 寸 | Bluetooth 20/21 | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 30% | iOS verified |
-| 小牛 NXT Sport 2025 5 寸 | Bluetooth 20/21 | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 30% | Unverified |
-| 小牛 NX 风速 Plus 2026 4.3 寸 | Bluetooth 20 | Compatibility | 345×255 | 300 ms | 3500 bytes | 50% / 30% | Unverified |
-| 小牛 FX 风速 Plus 2026 4.3 寸 | Bluetooth 20 | Compatibility | 345×255 | 300 ms | 3500 bytes | 50% / 30% | Unverified |
-| 小牛 NXT Play 2024 5 寸 | Bluetooth 20 | Compatibility | 345×255 | 300 ms | 3500 bytes | 50% / 30% | Unverified |
-| 小牛 NXT2 Citi 2026 5 寸 | Bluetooth 21 | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 70% | Unverified |
-| 小牛 NXT2 Sport 2026 5 寸 | Bluetooth 21 | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 70% | Unverified |
+| 小牛 NX 风速 2026 4.3 寸 | Auto (Bluetooth 20) | Standard | 345×255 | 300 ms | 9216 bytes | 40% / 30% | Android verified |
+| 小牛 FX 风速 2026 4.3 寸 | Auto (Bluetooth 20) | Standard | 345×255 | 300 ms | 9216 bytes | 40% / 30% | Unverified |
+| 小牛 MT Sport 2026 4.3 寸 | Auto (Bluetooth 21) | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 70% | Android verified |
+| 小牛 NLT Citi 2025 4.3 寸 | Auto (Bluetooth 20) | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 70% | Android verified |
+| 小牛 FXT Sport 2025 5 寸 | Auto (Bluetooth 20/21) | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 30% | iOS verified |
+| 小牛 NXT Sport 2025 5 寸 | Auto (Bluetooth 20/21) | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 30% | Unverified |
+| 小牛 NX 风速 Plus 2026 4.3 寸 | Auto (Bluetooth 20) | Compatibility | 345×255 | 300 ms | 3500 bytes | 50% / 30% | Unverified |
+| 小牛 FX 风速 Plus 2026 4.3 寸 | Auto (Bluetooth 20) | Compatibility | 345×255 | 300 ms | 3500 bytes | 50% / 30% | Unverified |
+| 小牛 NXT Play 2024 5 寸 | Auto (Bluetooth 20) | Compatibility | 345×255 | 300 ms | 3500 bytes | 50% / 30% | Unverified |
+| 小牛 NXT2 Citi 2026 5 寸 | Auto (Bluetooth 21) | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 70% | Unverified |
+| 小牛 NXT2 Sport 2026 5 寸 | Auto (Bluetooth 21) | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 70% | Unverified |
+| NIU NX Marathon 2026 5-inch | Auto (Bluetooth 21) | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 70% | Unverified |
 
-> Connection shows the preset protocol hint. The dashboard determines the actual protocol. The MT Sport preset suggests 21, but a capture also shows 20. For FXT Sport and NXT Sport, check the connected dashboard. Default strategy shows the first choice in Auto with no saved preference. FXT Sport verification on iOS covers maps and the ride dashboard.
+> The version in parentheses is the expected version. FXT Sport and NXT Sport accept either version. FXT Sport verification on iOS covers maps and the ride dashboard.
+
+When you select a vehicle profile with its dashboard already connected, the app prompts you immediately if the detected Bluetooth version differs from your selection. Confirm to save a custom profile with the detected version and Auto, or choose **Keep current selection** to keep the profile you just selected. The app also checks before sending images. Declining at that point stops the current attempt.
 
 While parked, select the Bluetooth preset and start projection. All Bluetooth profiles start streaming automatically once vehicle authorization succeeds, the image channel is bound and a frame is available. Stopping the stream keeps it stopped for that session. The single-image test in 蓝牙输出设置 still sends only one image.
 
-Use 蓝牙预设 → 编辑蓝牙 to associate a model and choose Auto, Standard or Compatibility. The next session uses settings saved for that device, model and live protocol. Auto prefers a strategy you marked as working. On BLE 20, NXT Play 2024, NX Wind Plus and FX Wind Plus default to Compatibility. Both Plus presets are unverified. The original NX Wind and FX Wind still skip identical frames by default.
+Select your vehicle in Vehicle Presets and open Bluetooth Presets. The matching Bluetooth 20 or 21 group expands automatically. Tap Edit Bluetooth to manage dashboard devices. Changing the Bluetooth version or projection protocol switches to a custom vehicle profile and keeps the original preset intact.
 
-Standard waits for dashboard receipts and can resend missing chunks. Compatibility schedules frames without requiring a receipt, so a successful write does not prove the display updated. The BLE 20 compatibility interval starts at 450, 550 or 650 ms depending on chunk count. BLE 21 compatibility defaults to 2000 ms. Advanced settings include timing, byte limits and static frame keepalive. Optional timeout fallback applies at most once during continuous Auto projection when an authorized write succeeded and the image receipt timed out. BLE 21 automatic navigation entry and exit, overlay cleanup and timeout fallback are off by default.
+Built-in profiles use Auto and try the first strategy listed above. On Bluetooth 20, NXT Play 2024, NX Wind Plus and FX Wind Plus try Compatibility first. The others try Standard first. Selecting Standard or Compatibility manually locks the strategy. NX Wind and FX Wind skip identical frames by default.
+
+**Magic Wheel** settings under Handlebar Controls include rotation direction and map zoom for Bluetooth dashboards that send wheel notifications. Support depends on the dashboard and firmware. The ride dashboard displays 0 km/h when speed is unavailable. Distance and average speed still use valid location data.
+
+Standard waits for dashboard receipts and can resend missing chunks. Compatibility schedules frames without requiring a receipt, so a successful write does not prove the display updated. The BLE 20 compatibility interval starts at 450, 550 or 650 ms depending on chunk count. BLE 21 compatibility defaults to 2000 ms. Advanced settings include timing, byte limits and static frame keepalive. During continuous Auto projection, if an image write succeeds but Standard times out waiting for its receipt, the app tries Compatibility on the same Bluetooth version. For profiles that start in Compatibility, a confirmed transfer failure can trigger a switch to Standard on the same Bluetooth version. It can switch once per start while the device remains connected and authorized. Disconnection, authorization failure, manual stop and single-image tests never trigger a switch. BLE 21 automatic navigation entry and exit and overlay cleanup are off by default.
 
 **MT Sport 2026 (4.3-inch display)** is available under 设置 → 车型预设 → 小牛蓝牙投屏 on iOS and Android. It uses automatic protocol detection and needs no dashboard Wi-Fi setup. A capture from the official NIU app 5.14.0 showed BLE v20, up to 501 JPEG bytes per chunk and approximately 2.17 seconds between stationary frames. CarWithin uses a 300 ms minimum interval and a 9 KiB image cap. Actual refresh times depend on image size and dashboard acknowledgments.
 
 **NLT Citi 2025 (4.3-inch display)** is available under 设置 → 车型预设 → 小牛蓝牙投屏 on iOS and Android. It uses automatic protocol detection and needs no dashboard Wi-Fi setup. Its defaults match MT Sport 2026 (345×255, 50% first-frame quality, 70% subsequent quality, 300 ms minimum interval, 501-byte chunks, 9216-byte image cap and repeated frames enabled), with settings stored separately per model. Verified on Android.
 
-**NXT2 Citi 2026 (5-inch display)** and **NXT2 Sport 2026 (5-inch display)** are available under 设置 → 车型预设 → 小牛蓝牙投屏 on iOS and Android. They use automatic protocol detection and need no dashboard Wi-Fi setup. Their defaults use 345×255 images, 50% first-frame quality, 70% subsequent quality, a 300 ms minimum interval, 494-byte chunks, a 9216-byte image cap and repeated frames enabled, with settings stored separately per model. They have not been vehicle-verified.
+**NXT2 Citi 2026 (5-inch display)**, **NXT2 Sport 2026 (5-inch display)** and **NX Marathon 2026 (5-inch display)** are available under 设置 → 车型预设 → 小牛蓝牙投屏 on iOS and Android. They use automatic protocol detection and need no dashboard Wi-Fi setup. Their defaults use 345×255 images, 50% first-frame quality, 70% subsequent quality, a 300 ms minimum interval, 494-byte chunks, a 9216-byte image cap and repeated frames enabled, with settings stored separately per model. They have not been vehicle-verified.
 
 ### Other displays
 
@@ -139,6 +148,22 @@ To request a network when projection starts, select **启动时加入 Wi-Fi** in
 
 ## NIU features
 
+### Quick Setup
+
+Open **Quick Setup** above the user guide in Settings. Sign in to your NIU account and confirm the vehicle, especially if you have more than one. If the vehicle has a single valid linked profile, Quick Setup selects it and finishes.
+
+For a new vehicle, check the network name, when it appears, and which device joins the network. Two modes can use the same `NIU Link+ XXXXXX` name.
+
+| What you see | iOS | Android |
+| --- | --- | --- |
+| The phone joins `DIRECT-NIU-XXXXXX`, visible as soon as the vehicle powers on | Select Wi-Fi Direct and confirm you can join manually to use Dashboard Wi-Fi | Wi-Fi Direct (P2P) |
+| The phone joins `NIU Link+ XXXXXX`, which appears only when projection starts | Compatible Wi-Fi | Compatible Wi-Fi |
+| The dashboard joins the phone hotspot. The NIU Android app offers Default and Phone Hotspot under Vehicle Wi-Fi | Confirm the dashboard can host a network before switching to Compatible Wi-Fi | Phone Hotspot |
+| The phone can join `NIU Link+ XXXXXX` as soon as the vehicle powers on, before projection | Dashboard Wi-Fi | Dashboard Wi-Fi |
+| The NIU app has no Wi-Fi projection option and the dashboard only offers Bluetooth | Bluetooth image projection | Bluetooth image projection |
+
+Select your dashboard and follow the connection prompts. Bluetooth image projection uses the version detected on that dashboard (20 or 21) with the projection protocol set to Auto. If the version is unknown, connect to the dashboard and retry. Check the vehicle and connection mode before saving. You can select the custom profile again in Vehicle Presets.
+
 ### Auto-start
 
 In Settings → CarPlay (CarLife on Android), enable **自动启动** below the display row. This switch is off by default and shared by NIU Wi-Fi and Bluetooth presets. Select the vehicle and confirm that a manual start works first.
@@ -163,7 +188,7 @@ These instructions describe the current source tree. Published builds may have f
 
 ### Independent projection and navigation
 
-**Bluetooth maps** — Save a Bluetooth preset and select your vehicle, then choose Map under independent projection. Android supports AMap and iOS supports AMap and Apple Maps. Live and follow views align with the instrument’s white dot and hide the rider marker by default. Turn this off below Show speed. The route overview retains its marker. This switch is available only for Bluetooth models.
+**Bluetooth maps** — Save a Bluetooth preset and select your vehicle, then choose Map under independent projection. Android uses the AMap street layer. On iOS you can choose OpenFreeMap or AMap. Live and follow views align with the instrument’s white dot and hide the rider marker by default. Turn this off below Show speed. The route overview retains its marker. This switch is available only for Bluetooth models.
 
 Select **小牛独立投屏来源** on the home screen. Open the controls to preview the map or ride dashboard locally with location permission. Start navigation to follow a route, then start projection when you want the instrument to display it. Maps and ride dashboards work independently of CarPlay and CarLife. Only Android offers whole-screen sharing. It requires system permission and can expose notifications.
 
@@ -227,13 +252,12 @@ All NIU Wi-Fi model presets request a **60 FPS source** by default. The 2025 NX 
 
 ### Standalone navigation
 
-**Standalone maps on iOS** let you choose OpenFreeMap, AMap or Apple Maps for the street layer. Search, directions and rerouting use the separately selected route service. Changing the street layer preserves your route and progress. Preview shows trip totals. Off-route warnings start when you start navigation.
+**Standalone maps on iOS** let you choose OpenFreeMap or AMap for the street layer. Upgrading switches the former Apple street layer to OpenFreeMap and preserves existing AMap selections. You can still choose Apple Maps or AMap for search, directions and rerouting. Changing the street layer preserves your route and progress. Preview shows trip totals. Off-route warnings start when you start navigation.
 
 Displaying Apple directions on another provider’s map is subject to [Attachment 6, section 2.4 of the Apple Developer Program License Agreement](https://developer.apple.com/support/terms/apple-developer-program-license-agreement/). This combination is experimental. No separate authorization has been confirmed. Pair Apple directions with an Apple map for distribution.
 
-- **OpenFreeMap (default)** requires no key. If you previously turned off OSM, the app keeps the Apple map. The app requests vector tiles for the current view and draws streets locally. These requests disclose the viewed area to the provider. Lock-screen refresh depends on background location, execution time and connectivity. Map credits go to [OpenFreeMap](https://openfreemap.org/), © [OpenMapTiles](https://openmaptiles.org/) and © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright).
+- **OpenFreeMap (default)** requires no key. The current view loads first. With basemap caching and preloading enabled, the app also requests tiles along the next 2 km of your route during navigation. Preloading follows the new route after rerouting and stops when you end navigation or turn off the switch. Requests disclose the approximate areas you view and preload to the provider. Lock-screen refresh depends on background location, execution time and connectivity. Map credits go to [OpenFreeMap](https://openfreemap.org/), © [OpenMapTiles](https://openmaptiles.org/) and © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright).
 - **AMap** uses [AMap static maps](https://lbs.amap.com/api/webservice/guide/api/staticmaps/). Selecting AMap for the street layer or routing reveals a shared Web Service key field and consent switch. The key is stored in the local Keychain. Both a key and consent are required for online AMap requests.
-- **Apple Maps** needs no additional key. [MapKit delivers snapshots only in the foreground](https://developer.apple.com/documentation/mapkit/mkmapsnapshotter/start%28with%3Acompletionhandler%3A%29). When the app runs out of cached coverage in the background, it may display a route diagram until you return to the foreground.
 
 Speed, turn and arrival panels follow the map theme, with dark text on white by day and white text on navy at night. Alternate routes use outlined sky-blue dashes. Compare addresses and straight-line distances before choosing a destination. The optional motorcycle plate is stored encrypted on this device and can be cleared. Sending it to AMap for motorcycle routing and rerouting requires separate consent, which resets on edits. The slider above Map weather adjusts preview and navigation panel transparency. It defaults to 34% and is saved locally.
 

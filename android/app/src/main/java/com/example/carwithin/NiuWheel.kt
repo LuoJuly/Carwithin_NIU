@@ -14,6 +14,10 @@ internal enum class NiuWheelDirection(val dbAppCmd: Int, val label: String) {
     fun mapZoomStep(current: Int, inverted: Boolean, enabled: Boolean): Int =
         if (enabled) (current + zoomDelta(inverted)).coerceIn(-2, 2) else current
 
+    /** Existing CarLife mapping uses PLUS/MINUS with the same direction inversion. */
+    fun carLifeGesture(inverted: Boolean): BarGesture =
+        if (zoomDelta(inverted) > 0) BarGesture.PLUS else BarGesture.MINUS
+
     companion object {
         fun fromDbAppCmd(raw: Int): NiuWheelDirection? =
             entries.firstOrNull { it.dbAppCmd == raw }
@@ -98,6 +102,31 @@ internal fun niuWheelFrame(value: ByteArray): NiuWheelFrame? {
     if ((0..9).sumOf { value[it].toInt() }.toByte() != value[10]) return null
     val direction = NiuWheelDirection.fromDbAppCmd(value[9].toInt() - 0x33) ?: return null
     return NiuWheelFrame(field, direction)
+}
+
+/** Result of routing one already-decoded wheel rotation for NIU Bluetooth image projection. */
+internal sealed interface NiuBleWheelDispatch {
+    data object Ignored : NiuBleWheelDispatch
+    data class MapZoom(val nextStep: Int) : NiuBleWheelDispatch
+    data class CarLife(val gesture: BarGesture) : NiuBleWheelDispatch
+}
+
+internal fun niuBleDispatchWheel(
+    direction: NiuWheelDirection,
+    settings: NiuBleWheelSettings,
+    sessionReady: Boolean,
+    mapActive: Boolean,
+    mapZoomEnabled: Boolean,
+    mapStep: Int,
+    carLifeActive: Boolean,
+): NiuBleWheelDispatch {
+    if (!settings.wheelZoomEnabled || !sessionReady) return NiuBleWheelDispatch.Ignored
+    if (mapActive) {
+        val next = direction.mapZoomStep(mapStep, settings.wheelInvert, mapZoomEnabled)
+        return if (next == mapStep) NiuBleWheelDispatch.Ignored else NiuBleWheelDispatch.MapZoom(next)
+    }
+    if (carLifeActive) return NiuBleWheelDispatch.CarLife(direction.carLifeGesture(settings.wheelInvert))
+    return NiuBleWheelDispatch.Ignored
 }
 
 /** Leave other fields to the active transaction. */
@@ -499,7 +528,7 @@ internal class NiuWheelIntegration(
         if (!runCatching { active.isReady() }.getOrDefault(false)) {
             return NiuWheelResult(NiuWheelOutcome.NOT_READY, direction)
         }
-        val gesture = if (direction.zoomDelta(inverted) > 0) BarGesture.PLUS else BarGesture.MINUS
+        val gesture = direction.carLifeGesture(inverted)
         return NiuWheelResult(if (send(gesture)) NiuWheelOutcome.APPLIED else NiuWheelOutcome.NOT_READY, direction)
     }
 

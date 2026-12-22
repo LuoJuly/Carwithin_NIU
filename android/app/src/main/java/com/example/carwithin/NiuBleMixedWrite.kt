@@ -185,6 +185,10 @@ internal class NiuBleMixedWriteSession(
     private var autoFallbackArmed = false
     private var autoFallbackDeferred = false
     private var autoFallbackActivated = false
+    private var autoFallbackToStrategy: NiuBleTransferStrategy? = null
+    private var compatFallbackDeferred = false
+    private var compatFallbackStage: String? = null
+    private var compatFallbackReason: String? = null
     private var autoSwitchCount = 0
     private var autoSwitchReason: String? = null
     private var autoSwitchSkipReason: String? = null
@@ -331,18 +335,28 @@ internal class NiuBleMixedWriteSession(
 
     internal fun effectiveAckTimeoutMillis(): Long = synchronized(lock) { ackTimeoutMillis }
 
+    private fun autoSwitchedStrategyLocked(): NiuBleTransferStrategy? =
+        if (autoFallbackActivated) autoFallbackToStrategy else null
+
+    internal fun autoSwitchedStrategy(): NiuBleTransferStrategy? = synchronized(lock) {
+        autoSwitchedStrategyLocked()
+    }
+
     private fun compatShouldUse(model: NiuPhotoModel?): Boolean {
         if (boundVersion !in setOf(20, 21)) return false
         if (!usesWindChannel || module == null) return false
         if (boundVersion == 21 && module?.supportsV21 != true) return false
         val decision = if (policyModel == model) {
-            niuBleResolveTransferStrategy(transferPolicy, model, boundVersion, autoFallbackActivated)
+            niuBleResolveTransferStrategy(
+                transferPolicy, model, boundVersion,
+                autoSwitchedStrategy = autoSwitchedStrategyLocked(),
+            )
         } else {
             niuBleResolveTransferStrategy(
                 niuBleDefaultTransferConfig(model, boundVersion),
                 model,
                 boundVersion,
-                autoFallbackActivated,
+                autoSwitchedStrategy = autoSwitchedStrategyLocked(),
             )
         }
         return decision.strategy == NiuBleTransferStrategy.COMPATIBLE
@@ -363,7 +377,7 @@ internal class NiuBleMixedWriteSession(
                 safe,
                 model,
                 boundVersion,
-                autoFallbackActivated,
+                autoSwitchedStrategy = autoSwitchedStrategyLocked(),
             )
             if (modelChanged && (compatActive || compatPhoto != null || compatInFlight != null)) {
                 cancelled = cancelCompatResultLocked("车型切换", "车型配置已变化，已取消兼容发送")
@@ -406,7 +420,10 @@ internal class NiuBleMixedWriteSession(
     }
 
     internal fun currentTransferDecision(): NiuBleTransferDecision = synchronized(lock) {
-        niuBleResolveTransferStrategy(transferPolicy, policyModel, boundVersion, autoFallbackActivated)
+        niuBleResolveTransferStrategy(
+            transferPolicy, policyModel, boundVersion,
+            autoSwitchedStrategy = autoSwitchedStrategyLocked(),
+        )
     }
 
     internal fun currentTransferPolicy(): NiuBleTransferConfig = synchronized(lock) { transferPolicy }
@@ -419,8 +436,11 @@ internal class NiuBleMixedWriteSession(
                 transferPolicy.mode == NiuBleTransferMode.AUTO &&
                 transferPolicy.autoFallbackOnAckTimeout &&
                 boundVersion in setOf(20, 21) &&
-                policyModel != NiuPhotoModel.PLAY
+                policyModel != null
             autoFallbackDeferred = false
+            compatFallbackDeferred = false
+            compatFallbackStage = null
+            compatFallbackReason = null
             autoSwitchSkipReason = null
             standardFailureKind = null
             standardFailureStage = null
@@ -433,11 +453,12 @@ internal class NiuBleMixedWriteSession(
         synchronized(lock) {
             if (autoFallbackActivated) {
                 autoFallbackActivated = false
+                autoFallbackToStrategy = null
                 transferDecision = niuBleResolveTransferStrategy(
                     transferPolicy,
                     policyModel,
                     boundVersion,
-                    false,
+                    autoSwitchedStrategy = null,
                 )
                 if (compatActive || compatPhoto != null || compatInFlight != null) {
                     endCompatTimelineLocked()
@@ -448,6 +469,9 @@ internal class NiuBleMixedWriteSession(
             autoSwitchReason = null
             autoSwitchSkipReason = null
             autoFallbackDeferred = false
+            compatFallbackDeferred = false
+            compatFallbackStage = null
+            compatFallbackReason = null
             autoFallbackArmed = false
             standardFailureKind = null
             standardFailureStage = null
@@ -475,7 +499,10 @@ internal class NiuBleMixedWriteSession(
 
     internal fun autoFallbackCanActivateNow(): Boolean = synchronized(lock) {
         if (!autoFallbackDeferred || autoFallbackActivated || autoSwitchCount >= 1) return@synchronized false
-        if (boundVersion !in setOf(20, 21) || policyModel == NiuPhotoModel.PLAY) return@synchronized false
+        if (boundVersion !in setOf(20, 21) || policyModel == null) return@synchronized false
+        if (niuBleDefaultAutoStrategy(policyModel, boundVersion) != NiuBleTransferStrategy.STANDARD) {
+            return@synchronized false
+        }
         if (transferPolicy.mode != NiuBleTransferMode.AUTO || !transferPolicy.autoFallbackOnAckTimeout) {
             return@synchronized false
         }
@@ -500,16 +527,20 @@ internal class NiuBleMixedWriteSession(
         val stage = standardFailureStage ?: "业务确认"
         val reason = standardFailureReason ?: "业务回执超时"
         autoFallbackActivated = true
+        autoFallbackToStrategy = NiuBleTransferStrategy.COMPATIBLE
         autoSwitchCount++
         autoSwitchReason = "标准 $stage 系统写入成功但业务回执超时（$reason）"
         compatIgnoreChunkAcks = true
         autoFallbackDeferred = false
+        compatFallbackDeferred = false
+        compatFallbackStage = null
+        compatFallbackReason = null
         standardFailureKind = null
         transferDecision = niuBleResolveTransferStrategy(
             transferPolicy,
             policyModel,
             boundVersion,
-            true,
+            autoSwitchedStrategy = NiuBleTransferStrategy.COMPATIBLE,
         )
         // Drain any residual standard bookkeeping and isolate late callbacks.
         state = State.IDLE
@@ -540,17 +571,96 @@ internal class NiuBleMixedWriteSession(
     internal fun autoSwitchIneligibilityReason(continuous: Boolean): String? = synchronized(lock) {
         when {
             autoSwitchCount >= 1 -> "本次启动已自动切换过一次，不再重复切换"
-            !continuous -> "仅连续投屏支持回执超时自动切换，单张测试不切换"
+            !continuous -> "仅连续投屏支持失败时自动切换，单张测试不切换"
             state == State.CANCELLED || state == State.EXITING ->
                 "已手动停止或取消，不自动切换"
-            policyModel == NiuPhotoModel.PLAY -> "NXT Play 保持兼容策略，不自动切换"
-            transferPolicy.mode != NiuBleTransferMode.AUTO -> "仅自动模式支持回执超时自动切换"
-            !transferPolicy.autoFallbackOnAckTimeout -> "未开启“回执超时自动切换”试验开关"
+            transferPolicy.mode != NiuBleTransferMode.AUTO -> "仅自动模式支持失败时自动切换"
+            !transferPolicy.autoFallbackOnAckTimeout -> "未开启失败时自动同版本切换"
             standardFailureKind != NiuBleStandardFailureKind.BUSINESS_RECEIPT_TIMEOUT ->
                 "失败不是明确的业务回执超时（拒绝、格式错误、系统写入失败、授权变化或停止），不自动切换"
             !providerOwnedLocked() -> "当前授权连接已变化，不自动切换"
             else -> null
         }
+    }
+
+    /** Base live-session conditions; deliberately independent of deferred failure evidence. */
+    private fun autoStandardFallbackBaseEligibleLocked(persistent: Boolean): Boolean =
+        persistent && autoFallbackArmed && !autoFallbackActivated && autoSwitchCount < 1 &&
+            boundVersion in setOf(20, 21) && policyModel != null &&
+            niuBleDefaultAutoStrategy(policyModel, boundVersion) == NiuBleTransferStrategy.COMPATIBLE &&
+            transferPolicy.mode == NiuBleTransferMode.AUTO &&
+            transferPolicy.autoFallbackOnAckTimeout &&
+            state != State.CANCELLED && state != State.EXITING && state != State.FAILED &&
+            providerOwnedLocked()
+
+    private fun autoStandardFallbackSkipReasonLocked(persistent: Boolean): String? = when {
+        autoSwitchCount >= 1 -> "本次启动已自动切换过一次，不再重复切换"
+        !persistent -> "单张测试不支持失败时自动切换策略"
+        state == State.CANCELLED || state == State.EXITING -> "已手动停止或取消，不自动切换"
+        !compatFallbackDeferred -> "未发生可回退的兼容传输失败"
+        policyModel == null -> "尚未关联车型，不自动切换"
+        niuBleDefaultAutoStrategy(policyModel, boundVersion) != NiuBleTransferStrategy.COMPATIBLE ->
+            "当前自动策略不是兼容优先，不执行常规回退"
+        transferPolicy.mode != NiuBleTransferMode.AUTO -> "手动模式不自动切换"
+        !transferPolicy.autoFallbackOnAckTimeout -> "未开启失败时自动同版本切换"
+        !autoFallbackArmed -> "当前连接未启用自动回退"
+        !providerOwnedLocked() -> "当前授权连接或设备已变化，不自动切换"
+        else -> null
+    }
+
+    internal fun autoStandardFallbackSkipReason(persistent: Boolean): String? = synchronized(lock) {
+        autoStandardFallbackSkipReasonLocked(persistent)
+    }
+
+    /** Compatibility-first models may retry standard once after a reliable transport failure. */
+    internal fun activateAutoStandardFallback(persistent: Boolean): Boolean = synchronized(lock) {
+        if (!compatFallbackDeferred || !autoStandardFallbackBaseEligibleLocked(persistent)) {
+            autoSwitchSkipReason = autoStandardFallbackSkipReasonLocked(persistent)
+                ?: "当前条件已变化，未切换标准模式"
+            compatFallbackDeferred = false
+            return@synchronized false
+        }
+        val stage = compatFallbackStage ?: "兼容传输"
+        val reason = compatFallbackReason ?: lastError ?: "兼容传输失败"
+        endCompatTimelineLocked()
+        autoFallbackActivated = true
+        autoFallbackToStrategy = NiuBleTransferStrategy.STANDARD
+        autoSwitchCount++
+        autoSwitchReason = "兼容 $stage 可靠传输失败（$reason）"
+        compatFallbackDeferred = false
+        compatFallbackStage = null
+        compatFallbackReason = null
+        compatFailed = false
+        compatIgnoreChunkAcks = false
+        state = State.IDLE
+        starting = false
+        queue.clear()
+        inFlight = null
+        control = 0
+        controlWritten = false
+        controlAccepted = false
+        unmatchedReply = false
+        preparation = null
+        sentIndexes.clear()
+        expectedTailIndex = -1
+        tailInFlight = false
+        tailCompleted = false
+        ackDeadline = -1L
+        earlyAck = null
+        deliveredAck = null
+        clearRetryLocked()
+        groupAckRejected = false
+        lastError = null
+        photoStartedAt = null
+        photoTimedOut = false
+        transferDecision = niuBleResolveTransferStrategy(
+            transferPolicy,
+            policyModel,
+            boundVersion,
+            autoSwitchedStrategy = NiuBleTransferStrategy.STANDARD,
+        )
+        lock.notifyAll()
+        true
     }
 
     internal fun markAutoFallbackSkipped(reason: String) {
@@ -580,7 +690,8 @@ internal class NiuBleMixedWriteSession(
         }
         val eligible = autoFallbackArmed && !autoFallbackActivated && autoSwitchCount < 1 &&
             kind == NiuBleStandardFailureKind.BUSINESS_RECEIPT_TIMEOUT &&
-            boundVersion in setOf(20, 21) && policyModel != NiuPhotoModel.PLAY &&
+            boundVersion in setOf(20, 21) && policyModel != null &&
+            niuBleDefaultAutoStrategy(policyModel, boundVersion) == NiuBleTransferStrategy.STANDARD &&
             transferPolicy.mode == NiuBleTransferMode.AUTO &&
             transferPolicy.autoFallbackOnAckTimeout &&
             !groupAckRejected && !unmatchedReply &&
@@ -717,8 +828,8 @@ internal class NiuBleMixedWriteSession(
             val now = clockMillis()
             val flight = compatInFlight
             if (flight != null && compatWriteDeadline >= 0L && now >= compatWriteDeadline) {
-                abort = "系统写入超时"
-                failPlayCompatLocked("系统写入超时", "系统写入超时（$writeCompletionTimeoutMillis ms）")
+                val deferred = failPlayCompatLocked("系统写入超时", "系统写入超时（$writeCompletionTimeoutMillis ms）")
+                if (!deferred) abort = "系统写入超时"
             } else if (flight == null) {
                 prepareCompatOverlaysLocked(now)
                 wake = true
@@ -1005,7 +1116,7 @@ internal class NiuBleMixedWriteSession(
         prepareCompatOverlaysLocked(now)
         if (!providerReadyLocked()) {
             if (compatPhoto != null) {
-                failPlayCompatLocked("会话失效", lastError ?: "车辆授权会话已变化")
+                failPlayCompatLocked("会话失效", lastError ?: "车辆授权会话已变化", reliableFailure = false)
             } else {
                 endCompatTimelineLocked()
             }
@@ -1041,7 +1152,7 @@ internal class NiuBleMixedWriteSession(
                 }
                 if (frame != null) {
                     if (frame.size > mtu - 3) {
-                        failPlayCompatLocked("覆盖层清理", "21 导航覆盖层清理帧超过当前 MTU")
+                        failPlayCompatLocked("覆盖层清理", "21 导航覆盖层清理帧超过当前 MTU", reliableFailure = false)
                         return null
                     }
                     val flight = CompatInFlight(
@@ -1065,7 +1176,7 @@ internal class NiuBleMixedWriteSession(
                 }
                 if (spec != null) {
                     val frame = compatProtectedFrame(spec.first, spec.second) ?: run {
-                        failPlayCompatLocked("覆盖层清理", "导航覆盖层清理保护失败")
+                        failPlayCompatLocked("覆盖层清理", "导航覆盖层清理保护失败", reliableFailure = false)
                         return null
                     }
                     val flight = CompatInFlight(
@@ -1090,7 +1201,7 @@ internal class NiuBleMixedWriteSession(
             if (now >= nextInitDue) {
                 val spec = specs[compatInitNext]
                 val frame = compatProtectedFrame(spec.header, spec.plaintext) ?: run {
-                    failPlayCompatLocked("初始化", "初始化帧保护失败 · ${spec.label}")
+                    failPlayCompatLocked("初始化", "初始化帧保护失败 · ${spec.label}", reliableFailure = false)
                     return null
                 }
                 val flight = CompatInFlight(
@@ -1122,7 +1233,7 @@ internal class NiuBleMixedWriteSession(
             compatLastPhotoStartedAt = now
             compatPhotoFrame = 1 // frame 0 is being handed off now; next frame is info
             val frame = compatPhotoPayloadFrameLocked(photo, 0) ?: run {
-                failPlayCompatLocked("开始传输", "开始传输帧缺失")
+                failPlayCompatLocked("开始传输", "开始传输帧缺失", reliableFailure = false)
                 return null
             }
             val flight = CompatInFlight(
@@ -1150,7 +1261,7 @@ internal class NiuBleMixedWriteSession(
             return null
         }
         val frame = compatPhotoPayloadFrameLocked(photo, compatPhotoFrame) ?: run {
-            failPlayCompatLocked("分片发送", "图片帧缺失 · 索引 ${compatPhotoFrame}")
+            failPlayCompatLocked("分片发送", "图片帧缺失 · 索引 ${compatPhotoFrame}", reliableFailure = false)
             return null
         }
         val kind = when (compatPhotoFrame) {
@@ -1209,7 +1320,7 @@ internal class NiuBleMixedWriteSession(
         lock.notifyAll()
     }
 
-    private fun failPlayCompatLocked(stage: String, reason: String) {
+    private fun failPlayCompatLocked(stage: String, reason: String, reliableFailure: Boolean = true): Boolean {
         val job = compatPhoto
         if (job != null) {
             compatResultId = job.id
@@ -1225,10 +1336,16 @@ internal class NiuBleMixedWriteSession(
                 reason = reason,
             )
         }
+        if (reliableFailure && job != null) {
+            compatFallbackStage = stage
+            compatFallbackReason = reason
+            compatFallbackDeferred = autoStandardFallbackBaseEligibleLocked(job.persistent)
+        } else {
+            compatFallbackDeferred = false
+        }
+        val deferred = compatFallbackDeferred
         lastError = reason
-        compatFailed = true
         compatIgnoreChunkAcks = false
-        state = State.FAILED
         compatActive = false
         compatInitSpecs = null
         compatOverlayQueue.clear()
@@ -1241,8 +1358,17 @@ internal class NiuBleMixedWriteSession(
         compatWakeFuture?.cancel(false)
         compatWakeFuture = null
         photoLog?.record("兼容调度失败 · 阶段：$stage · 原因：$reason · 已写 $compatSentChunks 片")
+        if (deferred) {
+            compatFailed = false
+            state = State.IDLE
+            lock.notifyAll()
+            return true
+        }
+        compatFailed = true
+        state = State.FAILED
         abortOnce(reason)
         lock.notifyAll()
+        return false
     }
 
     private fun handlePlayCompatNotificationLocked(payload: ByteArray, generation: Long): Boolean {
@@ -1307,7 +1433,7 @@ internal class NiuBleMixedWriteSession(
                             return true
                         }
                         is NiuBleInnerAckResult.Rejected -> {
-                            failPlayCompatLocked("业务回执", decoded.reason)
+                            failPlayCompatLocked("业务回执", decoded.reason, reliableFailure = false)
                             return true
                         }
                     }
@@ -1380,7 +1506,7 @@ internal class NiuBleMixedWriteSession(
                         return true
                     }
                     is NiuBleInnerAckResult.Rejected -> {
-                        failPlayCompatLocked("业务回执", decoded.reason)
+                        failPlayCompatLocked("业务回执", decoded.reason, reliableFailure = false)
                         return true
                     }
                 }
@@ -1467,7 +1593,7 @@ internal class NiuBleMixedWriteSession(
                     )
                 }
                 if (!providerReadyLocked()) {
-                    failPlayCompatLocked("会话失效", lastError ?: "车辆授权会话已断开")
+                    failPlayCompatLocked("会话失效", lastError ?: "车辆授权会话已断开", reliableFailure = false)
                     continue
                 }
                 try {

@@ -1628,20 +1628,20 @@ struct NiuSourceSmoke {
            abs((NiuDashFormatting.gaugeProgress(fixSnapshot) ?? 0) - 42.4 / 120.0) < 0.0001, "速度表进度按 0–120 km/h 映射")
     let staleSnapshot = NiuRideSnapshot(speedKmh: nil, elapsed: 10, distanceMeters: 50, accuracyMeters: nil,
                                         hasFix: true, signalLost: false, lastFixAge: 4)
-    expect(NiuDashFormatting.speedText(staleSnapshot) == "—" && NiuDashFormatting.gaugeProgress(staleSnapshot) == nil,
-           "速度过期显示破折号且无表针")
+    expect(NiuDashFormatting.speedText(staleSnapshot) == "0" && NiuDashFormatting.gaugeProgress(staleSnapshot) == nil,
+           "速度过期显示 0 且无表针")
     let freshFiveSnapshot = NiuRideSnapshot(speedKmh: 30, elapsed: 10, distanceMeters: 50, accuracyMeters: 5,
                                             hasFix: true, signalLost: false, lastFixAge: 5)
     expect(NiuDashFormatting.hasValidFix(freshFiveSnapshot) && NiuDashFormatting.speedText(freshFiveSnapshot) == "30" &&
            NiuDashFormatting.gaugeProgress(freshFiveSnapshot) != nil, "定位恰好 5 秒仍视为新鲜（箭头有效、速度保留）")
     let staleFiveSnapshot = NiuRideSnapshot(speedKmh: 30, elapsed: 10, distanceMeters: 50, accuracyMeters: 5,
                                             hasFix: true, signalLost: false, lastFixAge: 5.1)
-    expect(!NiuDashFormatting.hasValidFix(staleFiveSnapshot) && NiuDashFormatting.speedText(staleFiveSnapshot) == "—" &&
-           NiuDashFormatting.gaugeProgress(staleFiveSnapshot) == nil, "定位超过 5 秒过期（箭头变暗、速度缺失、无表针）")
+    expect(!NiuDashFormatting.hasValidFix(staleFiveSnapshot) && NiuDashFormatting.speedText(staleFiveSnapshot) == "0" &&
+           NiuDashFormatting.gaugeProgress(staleFiveSnapshot) == nil, "定位超过 5 秒过期（箭头变暗、速度显示 0、无表针）")
     let lostSnapshot = NiuRideSnapshot(speedKmh: 12, elapsed: 10, distanceMeters: 50, accuracyMeters: nil,
                                        hasFix: true, signalLost: true, lastFixAge: 9)
-    expect(NiuDashFormatting.speedText(lostSnapshot) == "—" && !NiuDashFormatting.hasValidFix(lostSnapshot),
-           "信号丢失不显示速度")
+    expect(NiuDashFormatting.speedText(lostSnapshot) == "0" && !NiuDashFormatting.hasValidFix(lostSnapshot),
+           "信号丢失时速度显示 0")
     let zeroSnapshot = NiuRideSnapshot(speedKmh: 0, elapsed: 0, distanceMeters: 0, accuracyMeters: 3,
                                        hasFix: true, signalLost: false, lastFixAge: 0)
     expect(NiuDashFormatting.speedText(zeroSnapshot) == "0" && NiuDashFormatting.gaugeProgress(zeroSnapshot) == 0,
@@ -2022,14 +2022,15 @@ struct NiuSourceSmoke {
 
     // 3e-6. OpenFreeMap vector basemap: preference migration, TileJSON template, parent tile reuse,
     // bounded MVT decoding/CPU rendering and route warning policy.
-    expect(NiuStreetBasemap.allCases == [.openFreeMap, .amap, .apple],
-           "底图选项顺序必须为 OpenFreeMap、高德、Apple")
+    expect(NiuStreetBasemap.allCases == [.openFreeMap, .amap],
+           "底图选项仅保留 OpenFreeMap 与高德地图")
     expect(NiuRouteProvider.apple.detail.contains("OpenFreeMap") &&
            NiuRouteProvider.apple.detail.contains("高德地图") &&
            NiuRouteProvider.apple.detail.contains("底图独立于路线") &&
+           !NiuRouteProvider.apple.detail.contains("与 Apple 地图之间") &&
            NiuRouteProvider.amap.detail.contains("搜索与路线") &&
            !NiuRouteProvider.amap.detail.contains("静态底图"),
-           "路线服务说明应反映全局独立三选一底图")
+           "路线服务说明应反映 OpenFreeMap / 高德二选一底图，Apple 仅保留路线服务")
     let ofmStreetDefaults = UserDefaults(suiteName: "NiuStreetBasemapSmoke-\(UUID().uuidString)")!
     expect(NiuStreetBasemapSettings.load(defaults: ofmStreetDefaults) == .openFreeMap,
            "新装默认选择 OpenFreeMap")
@@ -2037,8 +2038,8 @@ struct NiuSourceSmoke {
     expect(NiuStreetBasemapSettings.load(defaults: ofmStreetDefaults) == .openFreeMap,
            "底图偏好不得读取旧路线服务设置")
     ofmStreetDefaults.set(false, forKey: NiuMapOSMBasemapSettings.key)
-    expect(NiuStreetBasemapSettings.load(defaults: ofmStreetDefaults) == .apple,
-           "旧 OSM 明确关闭时迁移为 Apple 底图")
+    expect(NiuStreetBasemapSettings.load(defaults: ofmStreetDefaults) == .openFreeMap,
+           "旧 OSM 明确关闭时也迁移为 OpenFreeMap 底图，不回落到 Apple")
     ofmStreetDefaults.set(true, forKey: NiuMapOSMBasemapSettings.key)
     expect(NiuStreetBasemapSettings.load(defaults: ofmStreetDefaults) == .openFreeMap,
            "旧 OSM 开启时迁移为 OpenFreeMap 底图")
@@ -2047,17 +2048,22 @@ struct NiuSourceSmoke {
     expect(NiuStreetBasemapSettings.load(defaults: ofmStreetDefaults) == .amap &&
            ofmStreetDefaults.string(forKey: NiuStreetBasemapSettings.key) == "amap",
            "新底图偏好持久化优先于旧 OSM 迁移")
+    ofmStreetDefaults.set("apple", forKey: NiuStreetBasemapSettings.key)
+    expect(NiuStreetBasemapSettings.load(defaults: ofmStreetDefaults) == .openFreeMap &&
+           NiuStreetBasemap(rawValue: "apple") == nil,
+           "已持久化的 Apple 底图回落 OpenFreeMap 且不再可选")
     ofmStreetDefaults.set("corrupt", forKey: NiuStreetBasemapSettings.key)
-    expect(NiuStreetBasemapSettings.load(defaults: ofmStreetDefaults) == .apple,
-           "损坏的新底图偏好回落到旧 OSM 迁移")
+    expect(NiuStreetBasemapSettings.load(defaults: ofmStreetDefaults) == .openFreeMap,
+           "损坏的新底图偏好回落到 OpenFreeMap")
     expect(NiuStreetBasemapSettings.key != NiuMapOSMBasemapSettings.key &&
            NiuStreetBasemapSettings.key != NiuRouteProviderSettings.providerKey &&
            NiuStreetBasemapSettings.key != NiuMapBasemapCacheSettings.key &&
            NiuStreetBasemapSettings.key != NiuMapAppearanceSettings.key,
            "新底图偏好使用独立设置键")
-    NiuStreetBasemapSettings.save(.apple, defaults: ofmStreetDefaults)
-    expect(NiuStreetBasemapSettings.load(defaults: ofmStreetDefaults) == .apple,
-           "底图偏好持久化可保存")
+    NiuStreetBasemapSettings.save(.openFreeMap, defaults: ofmStreetDefaults)
+    expect(NiuStreetBasemapSettings.load(defaults: ofmStreetDefaults) == .openFreeMap &&
+           ofmStreetDefaults.string(forKey: NiuStreetBasemapSettings.key) == "openFreeMap",
+           "OpenFreeMap 底图偏好持久化")
     expect(NiuOpenFreeMap.catalogURL.absoluteString == "https://tiles.openfreemap.org/planet",
            "TileJSON 目录固定为 OpenFreeMap /planet")
 
@@ -2115,6 +2121,204 @@ struct NiuSourceSmoke {
            NiuOpenFreeMap.tileURL(template: ofmTemplate, tile: ofmZ14Tile)?.absoluteString ==
            "https://tiles.openfreemap.org/planet/20260101_001001_pt/14/13720/6694.pbf",
            "OpenFreeMap 请求 URL 应按父瓦片编号替换模板")
+
+    // 3e-6b. OpenFreeMap 导航前方 2 公里预取规划与可见优先/开关/结束门控。
+    let ofmNorth80 = 80.0
+    let ofmParentRow = 1839
+    let ofmStartPoint = NiuGeoPoint(latitude: ofmNorth80, longitude: 0)
+    let ofmEastEndPoint = NiuGeoPoint(latitude: ofmNorth80, longitude: 0.2)
+    let ofmSparseEast = NiuRouteGeometry(points: [ofmStartPoint, ofmEastEndPoint],
+                                         steps: [], expectedTravelTime: 0)!
+    let ofmZeroProgress = smokePrefetchProgress(ofmSparseEast, traveledMeters: 0)
+    let ofmEastTiles = NiuOSMPrefetchPlanner.tiles(
+        geometry: ofmSparseEast, progress: ofmZeroProgress, viewZoom: 14)
+    expect(ofmEastTiles == (8192...8196).map { NiuOSMTileCoordinate(z: 14, x: $0, y: ofmParentRow) },
+           "稀疏直线前方 2 公里应按距离插值得到有序父瓦片并在 2 公里处截断")
+    expect(NiuOSMPrefetchPlanner.sourceZoom(for: 17) == 14 &&
+           NiuOSMPrefetchPlanner.sourceZoom(for: 12) == 12 &&
+           NiuOSMPrefetchPlanner.sourceZoom(for: -1) == 0 &&
+           NiuOSMPrefetchPlanner.maximumSourceTiles == NiuOSMTilePolicy.maximumCachedParentTiles &&
+           NiuOSMPrefetchPlanner.tiles(geometry: ofmSparseEast, progress: ofmZeroProgress,
+                                       viewZoom: 17) == ofmEastTiles,
+           "前方预取统一使用 min(视野缩放,14) 父瓦片并限制计划数量")
+    let ofmMidProgress = smokePrefetchProgress(ofmSparseEast, traveledMeters: 1000)
+    let ofmMidTiles = NiuOSMPrefetchPlanner.tiles(
+        geometry: ofmSparseEast, progress: ofmMidProgress, viewZoom: 16)
+    expect(ofmMidTiles == (8194...8199).map { NiuOSMTileCoordinate(z: 14, x: $0, y: ofmParentRow) } &&
+           !ofmMidTiles.contains(ofmEastTiles[0]),
+           "预取应从投影进度 traveledMeters 起算并跳过已走过的父瓦片")
+    expect(NiuOSMPrefetchPlanner.tiles(
+        geometry: ofmSparseEast, progress: ofmZeroProgress, viewZoom: 14, maximumTiles: 2) ==
+           Array(ofmEastTiles.prefix(2)),
+           "预取计划受上限约束且保持最近优先顺序")
+    expect(NiuOSMPrefetchPlanner.tiles(
+        geometry: ofmSparseEast,
+        progress: smokePrefetchProgress(ofmSparseEast, traveledMeters: ofmSparseEast.totalMeters),
+        viewZoom: 14).isEmpty &&
+           NiuOSMPrefetchPlanner.tiles(geometry: ofmSparseEast, progress: nil, viewZoom: 14).isEmpty &&
+           NiuOSMPrefetchPlanner.tiles(
+            geometry: ofmSparseEast,
+            progress: smokePrefetchProgress(ofmSparseEast, traveledMeters: 0, isDegenerate: true),
+            viewZoom: 14).isEmpty,
+           "终点、缺失或退化路线进度不得产生前方预取")
+
+    let ofmSparseTurn = NiuRouteGeometry(
+        points: [NiuGeoPoint(latitude: ofmNorth80, longitude: 0),
+                 NiuGeoPoint(latitude: ofmNorth80, longitude: 0.06),
+                 NiuGeoPoint(latitude: ofmNorth80 + 0.01, longitude: 0.06)],
+        steps: [], expectedTravelTime: 0)!
+    let ofmTurnTiles = NiuOSMPrefetchPlanner.tiles(
+        geometry: ofmSparseTurn,
+        progress: smokePrefetchProgress(ofmSparseTurn, traveledMeters: 0),
+        viewZoom: 14)
+    expect(ofmTurnTiles == [
+        NiuOSMTileCoordinate(z: 14, x: 8192, y: ofmParentRow),
+        NiuOSMTileCoordinate(z: 14, x: 8193, y: ofmParentRow),
+        NiuOSMTileCoordinate(z: 14, x: 8194, y: ofmParentRow),
+        NiuOSMTileCoordinate(z: 14, x: 8194, y: 1838),
+        NiuOSMTileCoordinate(z: 14, x: 8194, y: 1837)
+    ], "稀疏路段转折应在顶点继续采样并保留转向后的新父瓦片顺序")
+
+    let ofmDedupRoute = NiuRouteGeometry(
+        points: [NiuGeoPoint(latitude: ofmNorth80, longitude: 0),
+                 NiuGeoPoint(latitude: ofmNorth80, longitude: 0),
+                 NiuGeoPoint(latitude: ofmNorth80, longitude: 0.03),
+                 NiuGeoPoint(latitude: ofmNorth80, longitude: 0.03),
+                 NiuGeoPoint(latitude: ofmNorth80, longitude: 0)],
+        steps: [], expectedTravelTime: 0)!
+    let ofmDedupTiles = NiuOSMPrefetchPlanner.tiles(
+        geometry: ofmDedupRoute,
+        progress: smokePrefetchProgress(ofmDedupRoute, traveledMeters: 0),
+        viewZoom: 17)
+    expect(ofmDedupTiles == [
+        NiuOSMTileCoordinate(z: 14, x: 8192, y: ofmParentRow),
+        NiuOSMTileCoordinate(z: 14, x: 8193, y: ofmParentRow)
+    ] && Set(ofmDedupTiles).count == ofmDedupTiles.count,
+           "重复点与折返重复经过同一父瓦片时只保留首次出现且不重复")
+
+    let ofmEastToWest = NiuRouteGeometry(
+        points: [ofmStartPoint, NiuGeoPoint(latitude: ofmNorth80, longitude: -0.2)],
+        steps: [], expectedTravelTime: 0)!
+    let ofmReplannedTiles = NiuOSMPrefetchPlanner.tiles(
+        geometry: ofmEastToWest,
+        progress: smokePrefetchProgress(ofmEastToWest, traveledMeters: 0),
+        viewZoom: 14)
+    expect(ofmReplannedTiles == [
+        NiuOSMTileCoordinate(z: 14, x: 8192, y: ofmParentRow),
+        NiuOSMTileCoordinate(z: 14, x: 8191, y: ofmParentRow),
+        NiuOSMTileCoordinate(z: 14, x: 8190, y: ofmParentRow),
+        NiuOSMTileCoordinate(z: 14, x: 8189, y: ofmParentRow),
+        NiuOSMTileCoordinate(z: 14, x: 8188, y: ofmParentRow),
+        NiuOSMTileCoordinate(z: 14, x: 8187, y: ofmParentRow)
+    ] && ofmReplannedTiles != ofmEastTiles &&
+           !ofmReplannedTiles.contains(NiuOSMTileCoordinate(z: 14, x: 8194, y: ofmParentRow)),
+           "重算/替换路线后应按新几何重建前方父瓦片且不复用旧路线前瞻")
+
+    let ofmAntimeridian = NiuRouteGeometry(
+        points: [NiuGeoPoint(latitude: ofmNorth80, longitude: 179.99),
+                 NiuGeoPoint(latitude: ofmNorth80, longitude: -179.99)],
+        steps: [], expectedTravelTime: 0)!
+    let ofmAntimeridianTiles = NiuOSMPrefetchPlanner.tiles(
+        geometry: ofmAntimeridian,
+        progress: smokePrefetchProgress(ofmAntimeridian, traveledMeters: 0),
+        viewZoom: 14)
+    expect(ofmAntimeridianTiles == [
+        NiuOSMTileCoordinate(z: 14, x: 16383, y: ofmParentRow),
+        NiuOSMTileCoordinate(z: 14, x: 0, y: ofmParentRow)
+    ], "跨日期变更线应按最短经度插值并同时覆盖两侧边缘父瓦片")
+
+    expect(NiuOSMPrefetchPlanner.isEligible(
+        openFreeMapSelected: true, preloadEnabled: true, running: true, previewSuspended: false,
+        mode: .liveMap, navigationFollowing: true, hasSelectedRoute: true,
+        locationAuthorized: true, locationValid: true),
+        "真实导航且选中 OpenFreeMap 并开启开关时才允许前方预取")
+    for disabled in [
+        NiuOSMPrefetchPlanner.isEligible(
+            openFreeMapSelected: false, preloadEnabled: true, running: true, previewSuspended: false,
+            mode: .liveMap, navigationFollowing: true, hasSelectedRoute: true,
+            locationAuthorized: true, locationValid: true),
+        NiuOSMPrefetchPlanner.isEligible(
+            openFreeMapSelected: true, preloadEnabled: false, running: true, previewSuspended: false,
+            mode: .liveMap, navigationFollowing: true, hasSelectedRoute: true,
+            locationAuthorized: true, locationValid: true),
+        NiuOSMPrefetchPlanner.isEligible(
+            openFreeMapSelected: true, preloadEnabled: true, running: true, previewSuspended: false,
+            mode: .rideDashboard, navigationFollowing: true, hasSelectedRoute: true,
+            locationAuthorized: true, locationValid: true),
+        NiuOSMPrefetchPlanner.isEligible(
+            openFreeMapSelected: true, preloadEnabled: true, running: true, previewSuspended: true,
+            mode: .liveMap, navigationFollowing: true, hasSelectedRoute: true,
+            locationAuthorized: true, locationValid: true),
+        NiuOSMPrefetchPlanner.isEligible(
+            openFreeMapSelected: true, preloadEnabled: true, running: true, previewSuspended: false,
+            mode: .liveMap, navigationFollowing: false, hasSelectedRoute: true,
+            locationAuthorized: true, locationValid: true),
+        NiuOSMPrefetchPlanner.isEligible(
+            openFreeMapSelected: true, preloadEnabled: true, running: true, previewSuspended: false,
+            mode: .liveMap, navigationFollowing: true, hasSelectedRoute: false,
+            locationAuthorized: true, locationValid: true),
+        NiuOSMPrefetchPlanner.isEligible(
+            openFreeMapSelected: true, preloadEnabled: true, running: true, previewSuspended: false,
+            mode: .liveMap, navigationFollowing: true, hasSelectedRoute: true,
+            locationAuthorized: true, locationValid: false)
+    ] {
+        expect(!disabled, "关闭开关、预览/对齐、其他模式、定位无效或非活动导航不得预取")
+    }
+    let ofmPriorityA = NiuOSMTileCoordinate(z: 14, x: 100, y: 100)
+    let ofmPriorityB = NiuOSMTileCoordinate(z: 14, x: 101, y: 100)
+    expect(!NiuOSMPrefetchPlanner.canWarmVisibleFirst(
+        plannedVisibleTiles: [ofmPriorityA, ofmPriorityB], decodedVisibleTiles: [ofmPriorityA],
+        visibleInFlight: 0, prefetchInFlight: false, now: 10,
+        nextRequestAt: 0, blockedUntil: 0, prefetchBlockedUntil: 0),
+        "可见瓦片未全部就绪时不得预取")
+    expect(!NiuOSMPrefetchPlanner.canWarmVisibleFirst(
+        plannedVisibleTiles: [ofmPriorityA, ofmPriorityB], decodedVisibleTiles: [ofmPriorityA, ofmPriorityB],
+        visibleInFlight: 1, prefetchInFlight: false, now: 10,
+        nextRequestAt: 0, blockedUntil: 0, prefetchBlockedUntil: 0) &&
+           !NiuOSMPrefetchPlanner.canWarmVisibleFirst(
+            plannedVisibleTiles: [ofmPriorityA, ofmPriorityB],
+            decodedVisibleTiles: [ofmPriorityA, ofmPriorityB],
+            visibleInFlight: 0, prefetchInFlight: true, now: 10,
+            nextRequestAt: 0, blockedUntil: 0, prefetchBlockedUntil: 0),
+           "可见请求在途或已有预取在途时不再发起预取")
+    expect(!NiuOSMPrefetchPlanner.canWarmVisibleFirst(
+        plannedVisibleTiles: [ofmPriorityA], decodedVisibleTiles: [ofmPriorityA],
+        visibleInFlight: 0, prefetchInFlight: false, now: 9,
+        nextRequestAt: 10, blockedUntil: 0, prefetchBlockedUntil: 0) &&
+           !NiuOSMPrefetchPlanner.canWarmVisibleFirst(
+            plannedVisibleTiles: [ofmPriorityA], decodedVisibleTiles: [ofmPriorityA],
+            visibleInFlight: 0, prefetchInFlight: false, now: 10,
+            nextRequestAt: 0, blockedUntil: 11, prefetchBlockedUntil: 0) &&
+           !NiuOSMPrefetchPlanner.canWarmVisibleFirst(
+            plannedVisibleTiles: [ofmPriorityA], decodedVisibleTiles: [ofmPriorityA],
+            visibleInFlight: 0, prefetchInFlight: false, now: 10,
+            nextRequestAt: 0, blockedUntil: 0, prefetchBlockedUntil: 11),
+           "预取遵守最小请求间隔、主机退避与预取冷却")
+    expect(NiuOSMPrefetchPlanner.canWarmVisibleFirst(
+        plannedVisibleTiles: [ofmPriorityA, ofmPriorityB],
+        decodedVisibleTiles: [ofmPriorityA, ofmPriorityB],
+        visibleInFlight: 0, prefetchInFlight: false, now: 10,
+        nextRequestAt: 10, blockedUntil: 10, prefetchBlockedUntil: 10),
+        "可见需求已满足、无在途且节流就绪时才允许单个预取")
+    expect(NiuOSMPrefetchPlanner.nextMissingSourceTile(
+        in: [ofmPriorityA, ofmPriorityB], isCachedOrDecoded: { $0 == ofmPriorityA },
+        isPending: { _ in false }, retryAt: { _ in nil }, now: 10) == ofmPriorityB &&
+           NiuOSMPrefetchPlanner.nextMissingSourceTile(
+            in: [ofmPriorityA, ofmPriorityB], isCachedOrDecoded: { _ in false },
+            isPending: { $0 == ofmPriorityA }, retryAt: { _ in nil }, now: 10) == ofmPriorityB &&
+           NiuOSMPrefetchPlanner.nextMissingSourceTile(
+            in: [ofmPriorityA, ofmPriorityB], isCachedOrDecoded: { _ in false },
+            isPending: { _ in false }, retryAt: { $0 == ofmPriorityA ? 20 : nil }, now: 10) == ofmPriorityB &&
+           NiuOSMPrefetchPlanner.nextMissingSourceTile(
+            in: [ofmPriorityA], isCachedOrDecoded: { _ in false },
+            isPending: { _ in false }, retryAt: { _ in 20 }, now: 19) == nil &&
+           NiuOSMPrefetchPlanner.nextMissingSourceTile(
+            in: [ofmPriorityA], isCachedOrDecoded: { _ in false },
+            isPending: { _ in false }, retryAt: { _ in 20 }, now: 20) == ofmPriorityA &&
+           NiuOSMPrefetchPlanner.nextMissingSourceTile(
+            in: [ofmPriorityA], isCachedOrDecoded: { _ in false },
+            isPending: { _ in false }, retryAt: { _ in Double.infinity }, now: 100) == nil,
+           "预取选择首个未缓存/未在途且不在失败冷却中的父瓦片，无法保留时永久跳过该次预取以避免循环")
 
     let ofmSynthetic = NiuOpenFreeMap.render(smokeOFMSyntheticTile(), tile: ofmZ14Tile)
     expect(ofmSynthetic != nil, "合法合成 MVT 应渲染成功")
@@ -2301,7 +2505,7 @@ struct NiuSourceSmoke {
     NiuDashWeatherSettings.setEnabled(false, defaults: dashWeatherDefaults)
     expect(!NiuDashWeatherSettings.isEnabled(defaults: dashWeatherDefaults), "仪表天气开关可关闭")
 
-        print("NiuSourceSmoke passed: source order, ride stats, map bounds/refresh policy, OpenStreetMap projection/viewport/backoff policy, OpenFreeMap MVT/template/parent tile/off-route policy, navigation geometry, recents, voice policy, AMap URL/parser/staticmap projection, Open-Meteo weather policy/parser, map appearance, cloud effective mask, replan policy, AES-GCM IPC, loopback, shared store, preview geometry and dashboard logic")
+        print("NiuSourceSmoke passed: source order, ride stats, map bounds/refresh policy, OpenStreetMap projection/viewport/backoff policy, OpenFreeMap MVT/template/parent tile/route-lookahead prefetch/off-route policy, navigation geometry, recents, voice policy, AMap URL/parser/staticmap projection, Open-Meteo weather policy/parser, map appearance, cloud effective mask, replan policy, AES-GCM IPC, loopback, shared store, preview geometry and dashboard logic")
     }
 }
 
@@ -2329,6 +2533,17 @@ private func mapRefreshInput(
         throttleReady: throttleReady,
         backoffReady: backoffReady
     )
+}
+
+private func smokePrefetchProgress(_ geometry: NiuRouteGeometry, traveledMeters: Double,
+                                   isDegenerate: Bool = false) -> NiuRouteProgress {
+    let total = max(0, geometry.totalMeters)
+    let traveled = min(max(0, traveledMeters), total)
+    let fraction = total > 0 ? traveled / total : 0
+    return NiuRouteProgress(traveledMeters: traveled, totalMeters: total,
+                            remainingMeters: max(0, total - traveled), fraction: fraction,
+                            distanceFromRouteMeters: 0, segmentBearingDegrees: 0,
+                            isDegenerate: isDegenerate)
 }
 
 private func appleFollowingInput(

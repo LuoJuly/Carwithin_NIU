@@ -4070,6 +4070,8 @@ public struct NiuWheelSettings: Equatable, Sendable {
     /// NIU head-unit output menu id; the wheel switch is stored per output and
     /// shared with the existing handlebar key page.
     public static let niuOutputIdentifier = 63
+    /// NIU Bluetooth image projection output menu id (HeadUnitOutput.niuBLE).
+    public static let niuBLEOutputIdentifier = 203
 
     /// Keys used by the existing 车把按键 page for the same NIU output.
     public static func enabledKey(output: Int = niuOutputIdentifier) -> String {
@@ -4375,6 +4377,28 @@ public final class NiuWheelRouter {
     }
 }
 
+/// Pure policy shared by the live BLE notification decoder and the receiver
+/// sink. A real rotation is dispatched only to the active owner/mode; stop,
+/// background or a different owner immediately drops it.
+public enum NiuBLEWheelSessionPolicy {
+    public static func isNotificationBound(sourceIsDashboardField: Bool,
+                                           dashboardSessionCurrent: Bool,
+                                           navigationProviderLive: Bool,
+                                           bluetoothImageSessionLive: Bool) -> Bool {
+        if sourceIsDashboardField {
+            return dashboardSessionCurrent || bluetoothImageSessionLive
+        }
+        return navigationProviderLive
+    }
+
+    public static func allowsDirectionDispatch(ownerMatches: Bool,
+                                               running: Bool,
+                                               waitingForNetwork: Bool,
+                                               outputIsNIUOrBLE: Bool) -> Bool {
+        ownerMatches && running && !waitingForNetwork && outputIsNIUOrBLE
+    }
+}
+
 /// A JPEG prepared with the saved profile: bounded decode, center-crop fill and
 /// adaptive quality. The bytes are exactly what the existing file sender transmits.
 public struct NiuBLEPreparedNavigationImage: Equatable, Sendable {
@@ -4477,6 +4501,17 @@ public enum NiuBLEIntegrationError: Error, Equatable, CustomStringConvertible {
     }
 }
 
+/// Structured reason a compatibility transfer failed. Only system-write
+/// failures and explicit business rejections count as reliable transport
+/// failures for the same-protocol automatic fallback; a completed transfer
+/// without a business receipt is not a failure.
+public enum NiuBLECompatibilityFailureKind: Equatable, Sendable {
+    case systemWrite
+    case explicitRejection
+    case sessionEnded
+    case frameOrProtocol
+}
+
 public struct NiuBLETransferResult: Equatable, Sendable {
     public let completed: Bool
     public let cancelled: Bool
@@ -4490,6 +4525,7 @@ public struct NiuBLETransferResult: Equatable, Sendable {
     public let businessConfirmed: Bool
     public let failureStage: String?
     public let compatibilityReason: String?
+    public let compatibilityFailureKind: NiuBLECompatibilityFailureKind?
 
     public init(completed: Bool,
                 cancelled: Bool = false,
@@ -4500,7 +4536,8 @@ public struct NiuBLETransferResult: Equatable, Sendable {
                 compatibility: Bool = false,
                 businessConfirmed: Bool = false,
                 failureStage: String? = nil,
-                compatibilityReason: String? = nil) {
+                compatibilityReason: String? = nil,
+                compatibilityFailureKind: NiuBLECompatibilityFailureKind? = nil) {
         self.completed = completed
         self.cancelled = cancelled
         self.byteCount = byteCount
@@ -4511,6 +4548,7 @@ public struct NiuBLETransferResult: Equatable, Sendable {
         self.businessConfirmed = businessConfirmed
         self.failureStage = failureStage
         self.compatibilityReason = compatibilityReason
+        self.compatibilityFailureKind = compatibilityFailureKind
     }
 }
 
@@ -5225,7 +5263,8 @@ public final class NiuBLEAuthorizedIntegration {
             compatibility: true,
             businessConfirmed: outcome.businessConfirmed,
             failureStage: outcome.stage,
-            compatibilityReason: outcome.reason
+            compatibilityReason: outcome.reason,
+            compatibilityFailureKind: outcome.failureKind
         )
         if outcome.completed {
             appendTrace(.completed, at: now)
@@ -12864,15 +12903,15 @@ final class NiuWindPhotoChannel: NiuBLEAuthorizedNavigationModule,
 }
 
 enum NiuPhotoModel: String, CaseIterable {
-    case wind, fxWind, nxWindPlus, fxWindPlus, mtSport2026, nltCiti2025, fxtSport, nxtSport, play, nxt2Citi2026, nxt2Sport2026
+    case wind, fxWind, nxWindPlus, fxWindPlus, mtSport2026, nltCiti2025, fxtSport, nxtSport, play, nxt2Citi2026, nxt2Sport2026, nxMarathon2026
     var needsVerification: Bool {
         self == .nxWindPlus || self == .fxWindPlus || self == .nxtSport || self == .play ||
-            self == .nxt2Citi2026 || self == .nxt2Sport2026
+            self == .nxt2Citi2026 || self == .nxt2Sport2026 || self == .nxMarathon2026
     }
-    /// The two newly added models must explicitly read "未验证" while existing
+    /// The three newly added models must explicitly read "未验证" while existing
     /// pending models keep their original "待验证" labels and Play stays hidden.
     var isExplicitlyUnverified: Bool {
-        self == .nxWindPlus || self == .fxWindPlus
+        self == .nxWindPlus || self == .fxWindPlus || self == .nxMarathon2026
     }
     var verificationBadgeLabel: String? {
         if isExplicitlyUnverified { return NiuBLECL("未验证") }
@@ -12897,12 +12936,13 @@ enum NiuPhotoModel: String, CaseIterable {
         case .nxtSport: return NiuBLECL("小牛 NXT Sport 2025 5 寸")
         case .nxt2Citi2026: return NiuBLECL("小牛 NXT2 Citi 2026 5 寸")
         case .nxt2Sport2026: return NiuBLECL("小牛 NXT2 Sport 2026 5 寸")
+        case .nxMarathon2026: return NiuBLECL("小牛 NX 马拉松 2026 5 寸")
         }
     }
     var repeatsByDefault: Bool { self != .wind && self != .fxWind }
     func initial(_ field: NiuPhotoField) -> Int {
         if self == .nltCiti2025 { return NiuPhotoModel.mtSport2026.initial(field) }
-        if self == .nxt2Citi2026 || self == .nxt2Sport2026 {
+        if self == .nxt2Citi2026 || self == .nxt2Sport2026 || self == .nxMarathon2026 {
             switch field {
             case .first: return 50
             case .next: return 70
@@ -13464,7 +13504,7 @@ enum NiuBLEV21SlowSchedule {
 
     static func supports(model: NiuPhotoModel?, protocolVersion: Int) -> Bool {
         guard let model else { return false }
-        return (model == .nxt2Citi2026 || model == .nxt2Sport2026) && protocolVersion == 21
+        return (model == .nxt2Citi2026 || model == .nxt2Sport2026 || model == .nxMarathon2026) && protocolVersion == 21
     }
 
     static func remaining(_ offset: TimeInterval, startedAt: TimeInterval, now: TimeInterval) -> TimeInterval {
@@ -13725,6 +13765,7 @@ struct NiuBLEPlayCompatOutcome {
     let writtenChunks: Int
     let stage: String?
     let reason: String?
+    let failureKind: NiuBLECompatibilityFailureKind?
 }
 
 /// Main-confined, ordered session strategy for the explicit NXT Play 2024 BLE20
@@ -13925,7 +13966,7 @@ final class NiuBLEPlayCompatSession {
         guard !failed else { return false }
         if let reason = codec.rejectionReason(data) {
             let stage = reason.components(separatedBy: " · ").first ?? NiuBLECL("兼容调度")
-            fail(stage: stage, reason: reason)
+            fail(stage: stage, reason: reason, kind: .explicitRejection)
             return true
         }
         guard let job else { return false }
@@ -13950,7 +13991,7 @@ final class NiuBLEPlayCompatSession {
             return acceptedSource(through)
         case .rejected(through: let through, reason: let reason):
             guard acceptedSource(through) else { return false }
-            fail(stage: NiuBLECL("业务回执"), reason: reason)
+            fail(stage: NiuBLECL("业务回执"), reason: reason, kind: .explicitRejection)
             return true
         }
     }
@@ -13992,7 +14033,8 @@ final class NiuBLEPlayCompatSession {
                 ackGroups: ackGroups,
                 writtenChunks: writtenChunks,
                 stage: NiuBLECL("已取消"),
-                reason: reason
+                reason: reason,
+                failureKind: nil
             ))
         }
         resetPhotoAccounting()
@@ -14039,7 +14081,9 @@ final class NiuBLEPlayCompatSession {
         guard timelineActive, !failed else { return }
         guard codec.isReady() else {
             if job != nil {
-                fail(stage: NiuBLECL("会话失效"), reason: NiuBLECL("车辆授权会话或蓝牙连接已变化"))
+                fail(stage: NiuBLECL("会话失效"),
+                     reason: NiuBLECL("车辆授权会话或蓝牙连接已变化"),
+                     kind: .sessionEnded)
             } else {
                 endTimeline(reason: NiuBLECL("车辆授权会话或蓝牙连接已变化"))
             }
@@ -14049,7 +14093,9 @@ final class NiuBLEPlayCompatSession {
         prepareOverlays(now: now)
         if let flight = inFlight {
             if now >= flight.startedAt + writeTimeout {
-                fail(stage: flight.stage, reason: NiuBLECL("系统写入超时 · {1}", [String(describing: (flight.stage))]))
+                fail(stage: flight.stage,
+                     reason: NiuBLECL("系统写入超时 · {1}", [String(describing: (flight.stage))]),
+                     kind: .systemWrite)
             }
             return
         }
@@ -14288,7 +14334,9 @@ final class NiuBLEPlayCompatSession {
         let now = clock()
         switch result {
         case .failure:
-            fail(stage: flight.stage, reason: NiuBLECL("系统写入失败 · {1}", [String(describing: (flight.stage))]))
+            fail(stage: flight.stage,
+                 reason: NiuBLECL("系统写入失败 · {1}", [String(describing: (flight.stage))]),
+                 kind: .systemWrite)
             return
         case .success:
             break
@@ -14341,7 +14389,8 @@ final class NiuBLEPlayCompatSession {
             ackGroups: ackGroups,
             writtenChunks: writtenChunks,
             stage: stage,
-            reason: reason
+            reason: reason,
+            failureKind: nil
         )
         let shouldKeepTimeline = completed && !cancelled && activeJob.plan.persistent
         let previousChunks = max(1, writtenChunks)
@@ -14372,7 +14421,8 @@ final class NiuBLEPlayCompatSession {
         activeJob.completion(outcome)
     }
 
-    private func fail(stage: String, reason: String) {
+    private func fail(stage: String, reason: String,
+                      kind: NiuBLECompatibilityFailureKind = .frameOrProtocol) {
         guard timelineActive || job != nil || inFlight != nil else { return }
         failed = true
         timelineActive = false
@@ -14406,7 +14456,8 @@ final class NiuBLEPlayCompatSession {
                 ackGroups: ackGroups,
                 writtenChunks: writtenChunks,
                 stage: stage,
-                reason: reason
+                reason: reason,
+                failureKind: kind
             )
             resetPhotoAccounting()
             activeJob.completion(outcome)
@@ -14436,7 +14487,7 @@ enum NiuBLETransportStrategy: String, CaseIterable, Codable, Equatable, Sendable
     var explanation: String {
         switch self {
         case .automatic:
-            return NiuBLECL("优先使用手动记住的标准或兼容可用策略；NXT Play 2024、NX/FX 风速 Plus 实连20默认兼容，其余标准。")
+            return NiuBLECL("按车型默认策略优先：NXT Play 2024、NX/FX 风速 Plus 实连20默认兼容，其余标准；真实持续图片投屏失败时仅同版本自动切换一次。")
         case .standard:
             return NiuBLECL("严格确认、缺片补发，保持 MTU、限长与 21 组内无响应优先。")
         case .compatible:
@@ -14553,7 +14604,7 @@ struct NiuBLETransportProfile: Codable, Equatable, Sendable {
         self.strategy = .automatic
         self.rememberedStrategy = nil
         self.compatibilityConfirmedUsable = false
-        self.autoSwitchOnReceiptTimeout = false
+        self.autoSwitchOnReceiptTimeout = true
         self.v21AutoNavigationLifecycle = false
         self.staticFrameKeepAliveEnabled = false
         self.staticFrameKeepAliveIntervalMilliseconds = 2000
@@ -14749,10 +14800,566 @@ struct NiuBLETransportResolution: Equatable, Sendable {
     let compatibilitySupported: Bool
 }
 
+extension NiuPhotoModel {
+    /// Model-level BLE image protocol preference. It only supplies the default
+    /// UI group and the unknown-protocol preview fallback; the negotiated wire
+    /// protocol is always kept from the authorized GATT session.
+    func defaultBLEProtocolVersion(observed: Int? = nil) -> Int {
+        switch self {
+        case .play, .nxWindPlus, .fxWindPlus, .nltCiti2025, .wind, .fxWind:
+            return 20
+        case .mtSport2026, .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026:
+            return 21
+        case .fxtSport, .nxtSport:
+            if let observed, [20, 21].contains(observed) { return observed }
+            return 20
+        }
+    }
+}
+
+/// Dedicated Bluetooth-image custom vehicle preset. Kept separate from the
+/// Wi-Fi NiuCustomPresetStore so editing BLE protocol/strategy never pollutes
+/// Wi-Fi presets or changes the built-in model defaults. `protocolVersion` is a
+/// preference/default only; the real GATT protocol stays detected on wire.
+struct NiuBLECustomPreset: Codable, Equatable, Sendable {
+    let baseModelRaw: String
+    var protocolVersion: Int
+    var strategy20: NiuBLETransportStrategy?
+    var strategy21: NiuBLETransportStrategy?
+
+    init?(baseModel: NiuPhotoModel, protocolVersion: Int,
+          strategy20: NiuBLETransportStrategy? = nil,
+          strategy21: NiuBLETransportStrategy? = nil) {
+        guard [20, 21].contains(protocolVersion) else { return nil }
+        self.baseModelRaw = baseModel.rawValue
+        self.protocolVersion = protocolVersion
+        self.strategy20 = strategy20
+        self.strategy21 = strategy21
+    }
+
+    var baseModel: NiuPhotoModel? { NiuPhotoModel(rawValue: baseModelRaw) }
+    var isValid: Bool { baseModel != nil && [20, 21].contains(protocolVersion) }
+    var displayName: String {
+        NiuBLECL("{1} 自定义", [baseModel?.title ?? baseModelRaw])
+    }
+
+    func strategy(for protocolVersion: Int) -> NiuBLETransportStrategy? {
+        switch protocolVersion {
+        case 20: return strategy20
+        case 21: return strategy21
+        default: return nil
+        }
+    }
+
+    mutating func setStrategy(_ strategy: NiuBLETransportStrategy, for protocolVersion: Int) {
+        switch protocolVersion {
+        case 20: strategy20 = strategy
+        case 21: strategy21 = strategy
+        default: break
+        }
+    }
+}
+
+enum NiuBLECustomPresetStore {
+    static let listKey = "niu.ble.customPresets.v1"
+    static let selectedKey = "niu.ble.selectedCustomPreset.v1"
+
+    static func load(defaults: UserDefaults = .standard) -> [NiuBLECustomPreset] {
+        guard let data = defaults.data(forKey: listKey),
+              let decoded = try? JSONDecoder().decode([NiuBLECustomPreset].self, from: data) else {
+            return []
+        }
+        var byModel: [String: NiuBLECustomPreset] = [:]
+        for record in decoded where record.isValid {
+            byModel[record.baseModelRaw] = record
+        }
+        return NiuPhotoModel.allCases.compactMap { byModel[$0.rawValue] }
+    }
+
+    static func record(for model: NiuPhotoModel, defaults: UserDefaults = .standard) -> NiuBLECustomPreset? {
+        load(defaults: defaults).first { $0.baseModelRaw == model.rawValue }
+    }
+
+    static func active(for model: NiuPhotoModel, defaults: UserDefaults = .standard) -> NiuBLECustomPreset? {
+        guard defaults.string(forKey: selectedKey) == model.rawValue,
+              let saved = record(for: model, defaults: defaults) else { return nil }
+        return saved
+    }
+
+    static func selectCustom(for model: NiuPhotoModel, defaults: UserDefaults = .standard) {
+        defaults.set(model.rawValue, forKey: selectedKey)
+    }
+
+    /// Selecting a built-in model restores the model defaults and clears only
+    /// the active custom flag; any saved custom record stays reselectable.
+    static func selectBuiltIn(defaults: UserDefaults = .standard) {
+        defaults.removeObject(forKey: selectedKey)
+    }
+
+    static func upsert(_ record: NiuBLECustomPreset, defaults: UserDefaults = .standard) {
+        guard record.isValid else { return }
+        var records = load(defaults: defaults).filter { $0.baseModelRaw != record.baseModelRaw }
+        records.append(record)
+        if let data = try? JSONEncoder().encode(records) {
+            defaults.set(data, forKey: listKey)
+        }
+    }
+
+    static func remove(for model: NiuPhotoModel, defaults: UserDefaults = .standard) {
+        let records = load(defaults: defaults).filter { $0.baseModelRaw != model.rawValue }
+        if records.isEmpty {
+            defaults.removeObject(forKey: listKey)
+        } else if let data = try? JSONEncoder().encode(records) {
+            defaults.set(data, forKey: listKey)
+        }
+        if defaults.string(forKey: selectedKey) == model.rawValue {
+            defaults.removeObject(forKey: selectedKey)
+        }
+    }
+
+    /// A version edit on a built-in model creates/selects a custom preset based
+    /// on that model; the same tap or an already-equivalent value is a no-op.
+    @discardableResult
+    static func selectProtocolVersion(_ version: Int, for model: NiuPhotoModel,
+                                      defaultVersion: Int? = nil,
+                                      defaults: UserDefaults = .standard) -> NiuBLECustomPreset? {
+        guard [20, 21].contains(version) else { return nil }
+        if let active = active(for: model, defaults: defaults) {
+            guard active.protocolVersion != version else { return active }
+            var updated = active
+            updated.protocolVersion = version
+            upsert(updated, defaults: defaults)
+            return updated
+        }
+        let fallback = defaultVersion.flatMap { [20, 21].contains($0) ? $0 : nil }
+            ?? model.defaultBLEProtocolVersion()
+        guard fallback != version else { return nil }
+        guard let record = NiuBLECustomPreset(baseModel: model, protocolVersion: version) else { return nil }
+        upsert(record, defaults: defaults)
+        selectCustom(for: model, defaults: defaults)
+        return record
+    }
+
+    /// Confirmation for a real connected vehicle dashboard whose measured GATT
+    /// protocol differs from the explicitly selected Bluetooth 20/21 version.
+    @discardableResult
+    static func adoptMeasuredProtocolVersion(_ version: Int, for model: NiuPhotoModel,
+                                             defaults: UserDefaults = .standard) -> NiuBLECustomPreset? {
+        guard [20, 21].contains(version) else { return nil }
+        var record: NiuBLECustomPreset
+        if let active = active(for: model, defaults: defaults) {
+            record = active
+            record.protocolVersion = version
+        } else {
+            guard let created = NiuBLECustomPreset(baseModel: model, protocolVersion: version) else {
+                return nil
+            }
+            record = created
+        }
+        record.setStrategy(.automatic, for: version)
+        upsert(record, defaults: defaults)
+        selectCustom(for: model, defaults: defaults)
+        return record
+    }
+
+    /// A strategy edit on a built-in model creates/selects a custom preset;
+    /// selecting the already displayed strategy is a no-op and never creates a
+    /// custom vehicle. While a custom is active, edits update the same record.
+    @discardableResult
+    static func selectStrategy(_ strategy: NiuBLETransportStrategy,
+                               protocolVersion: Int,
+                               for model: NiuPhotoModel,
+                               currentStrategy: NiuBLETransportStrategy,
+                               defaultVersion: Int? = nil,
+                               defaults: UserDefaults = .standard) -> NiuBLECustomPreset? {
+        guard [20, 21].contains(protocolVersion), currentStrategy != strategy else { return nil }
+        if let active = active(for: model, defaults: defaults) {
+            guard active.strategy(for: protocolVersion) != strategy else { return active }
+            var updated = active
+            updated.setStrategy(strategy, for: protocolVersion)
+            upsert(updated, defaults: defaults)
+            return updated
+        }
+        let fallback = defaultVersion.flatMap { [20, 21].contains($0) ? $0 : nil }
+            ?? model.defaultBLEProtocolVersion()
+        guard protocolVersion == fallback,
+              var record = NiuBLECustomPreset(baseModel: model, protocolVersion: fallback) else { return nil }
+        record.setStrategy(strategy, for: protocolVersion)
+        upsert(record, defaults: defaults)
+        selectCustom(for: model, defaults: defaults)
+        return record
+    }
+}
+
+/// One-tap setup: platform-neutral choices and safety gates kept pure so the
+/// smoke target can verify vehicle/device/config matching without UI or radio.
+enum NiuQuickSetupMode: String, Codable, Equatable, Sendable {
+    case compatibleWiFi
+    case instrumentWiFi
+    case niuBLE
+
+    /// Compatible Wi-Fi requests the Bluetooth-assisted dashboard AP;
+    /// plain instrument Wi-Fi joins the dashboard hotspot directly.
+    var dashboardAP: Bool { self == .compatibleWiFi }
+}
+
+/// Four user-visible clues. Manual selection is authoritative; capability
+/// hints and model names never choose a mode on the user's behalf.
+enum NiuQuickSetupClue: String, CaseIterable, Codable, Equatable, Sendable {
+    case compatibleWiFi
+    case phoneHotspot
+    case instrumentWiFi
+    case wifiDirect
+    case bluetoothImage
+
+    /// iOS has no Android phone-hotspot mode; that clue maps to compatible
+    /// Wi-Fi only after explicit user confirmation in the UI. iOS also has no
+    /// native P2P: Wi-Fi Direct maps to manual-join dashboard Wi-Fi only after
+    /// explicit confirmation.
+    var mode: NiuQuickSetupMode {
+        switch self {
+        case .compatibleWiFi, .phoneHotspot: return .compatibleWiFi
+        case .instrumentWiFi, .wifiDirect: return .instrumentWiFi
+        case .bluetoothImage: return .niuBLE
+        }
+    }
+
+    var requiresCompatibleWiFiConfirmation: Bool { self == .phoneHotspot }
+    var requiresManualDirectJoinConfirmation: Bool { self == .wifiDirect }
+    var requiresIOSFallbackConfirmation: Bool {
+        self == .phoneHotspot || self == .wifiDirect
+    }
+}
+
+enum NiuQuickSetupIdentity {
+    static func isSHA256(_ value: String) -> Bool {
+        guard value.count == 64 else { return false }
+        let allowed = CharacterSet(charactersIn: "0123456789abcdef")
+        return value.unicodeScalars.allSatisfy { allowed.contains($0) }
+    }
+
+    /// Only a hash of the saved dashboard digest is persisted; raw digests stay
+    /// in the existing local preset store and are never copied into this link.
+    static func deviceFingerprint(for digest: String) -> String? {
+        let clean = digest.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, clean.utf16.count <= 512 else { return nil }
+        let hash = SHA256.hash(data: Data("carkit.niu.quick-setup.device.v1:\(clean)".utf8))
+        return hash.map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Plain instrument Wi-Fi links to the bound dashboard network by hash;
+    /// the raw SSID stays in the existing Wi-Fi preset/history store.
+    static func wifiNetworkFingerprint(for ssid: String) -> String? {
+        let clean = ssid.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, clean.utf16.count <= 512 else { return nil }
+        let hash = SHA256.hash(data: Data("carkit.niu.quick-setup.wifi.v1:\(clean)".utf8))
+        return hash.map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+struct NiuQuickSetupAssociation: Codable, Equatable, Sendable {
+    let vehicleFingerprint: String
+    let modelRawValue: String
+    let mode: NiuQuickSetupMode
+    let wifiCustomPresetID: String?
+    let bleBaseModelRaw: String?
+    let bleProtocolVersion: Int?
+    let deviceFingerprint: String?
+    let wifiNetworkFingerprint: String?
+
+    init?(vehicleFingerprint: String,
+          model: NiuPhotoModel,
+          mode: NiuQuickSetupMode,
+          wifiCustomPresetID: String? = nil,
+          bleBaseModelRaw: String? = nil,
+          bleProtocolVersion: Int? = nil,
+          deviceFingerprint: String? = nil,
+          wifiNetworkFingerprint: String? = nil) {
+        guard NiuQuickSetupIdentity.isSHA256(vehicleFingerprint) else { return nil }
+        switch mode {
+        case .compatibleWiFi:
+            guard let id = wifiCustomPresetID, UUID(uuidString: id) != nil,
+                  bleBaseModelRaw == nil, bleProtocolVersion == nil,
+                  let deviceFingerprint, NiuQuickSetupIdentity.isSHA256(deviceFingerprint),
+                  wifiNetworkFingerprint == nil else { return nil }
+        case .instrumentWiFi:
+            guard let id = wifiCustomPresetID, UUID(uuidString: id) != nil,
+                  bleBaseModelRaw == nil, bleProtocolVersion == nil,
+                  deviceFingerprint == nil,
+                  let wifiNetworkFingerprint,
+                  NiuQuickSetupIdentity.isSHA256(wifiNetworkFingerprint) else { return nil }
+        case .niuBLE:
+            guard let base = bleBaseModelRaw,
+                  NiuPhotoModel(rawValue: base) != nil,
+                  base == model.rawValue,
+                  wifiCustomPresetID == nil, wifiNetworkFingerprint == nil,
+                  let deviceFingerprint, NiuQuickSetupIdentity.isSHA256(deviceFingerprint),
+                  let version = bleProtocolVersion,
+                  [20, 21].contains(version) else { return nil }
+        }
+        self.vehicleFingerprint = vehicleFingerprint
+        self.modelRawValue = model.rawValue
+        self.mode = mode
+        self.wifiCustomPresetID = wifiCustomPresetID
+        self.bleBaseModelRaw = bleBaseModelRaw
+        self.bleProtocolVersion = bleProtocolVersion
+        self.deviceFingerprint = deviceFingerprint
+        self.wifiNetworkFingerprint = wifiNetworkFingerprint
+    }
+
+    var isValid: Bool {
+        guard NiuQuickSetupIdentity.isSHA256(vehicleFingerprint),
+              NiuPhotoModel(rawValue: modelRawValue) != nil else { return false }
+        switch mode {
+        case .compatibleWiFi:
+            guard let id = wifiCustomPresetID, UUID(uuidString: id) != nil,
+                  bleBaseModelRaw == nil, bleProtocolVersion == nil,
+                  let deviceFingerprint, NiuQuickSetupIdentity.isSHA256(deviceFingerprint),
+                  wifiNetworkFingerprint == nil else { return false }
+        case .instrumentWiFi:
+            guard let id = wifiCustomPresetID, UUID(uuidString: id) != nil,
+                  bleBaseModelRaw == nil, bleProtocolVersion == nil,
+                  deviceFingerprint == nil,
+                  let wifiNetworkFingerprint,
+                  NiuQuickSetupIdentity.isSHA256(wifiNetworkFingerprint) else { return false }
+        case .niuBLE:
+            guard let base = bleBaseModelRaw,
+                  NiuPhotoModel(rawValue: base) != nil,
+                  base == modelRawValue,
+                  wifiCustomPresetID == nil, wifiNetworkFingerprint == nil,
+                  let deviceFingerprint, NiuQuickSetupIdentity.isSHA256(deviceFingerprint),
+                  let version = bleProtocolVersion,
+                  [20, 21].contains(version) else { return false }
+        }
+        return true
+    }
+}
+
+enum NiuQuickSetupStore {
+    static let listKey = "niu.quickSetup.associations.v1"
+
+    static func load(defaults: UserDefaults = .standard) -> [NiuQuickSetupAssociation] {
+        guard let data = defaults.data(forKey: listKey),
+              let decoded = try? JSONDecoder().decode([NiuQuickSetupAssociation].self, from: data) else {
+            return []
+        }
+        var byVehicle: [String: NiuQuickSetupAssociation] = [:]
+        for item in decoded where item.isValid {
+            byVehicle[item.vehicleFingerprint] = item
+        }
+        return byVehicle.values.sorted { $0.vehicleFingerprint < $1.vehicleFingerprint }
+    }
+
+    static func record(for vehicleFingerprint: String,
+                       defaults: UserDefaults = .standard) -> NiuQuickSetupAssociation? {
+        guard NiuQuickSetupIdentity.isSHA256(vehicleFingerprint) else { return nil }
+        return load(defaults: defaults).first { $0.vehicleFingerprint == vehicleFingerprint }
+    }
+
+    @discardableResult
+    static func upsert(_ association: NiuQuickSetupAssociation,
+                       defaults: UserDefaults = .standard) -> Bool {
+        guard association.isValid else { return false }
+        var values = load(defaults: defaults)
+        values.removeAll { $0.vehicleFingerprint == association.vehicleFingerprint }
+        values.append(association)
+        guard let data = try? JSONEncoder().encode(values) else { return false }
+        defaults.set(data, forKey: listKey)
+        return true
+    }
+
+    static func remove(vehicleFingerprint: String, defaults: UserDefaults = .standard) {
+        guard NiuQuickSetupIdentity.isSHA256(vehicleFingerprint) else { return }
+        let values = load(defaults: defaults).filter { $0.vehicleFingerprint != vehicleFingerprint }
+        if values.isEmpty {
+            defaults.removeObject(forKey: listKey)
+        } else if let data = try? JSONEncoder().encode(values) {
+            defaults.set(data, forKey: listKey)
+        }
+    }
+}
+
+/// A Bluetooth device matches the current vehicle only through an exact peer
+/// binding. A shared photo model or a local association hint is not enough.
+enum NiuQuickSetupDevicePolicy {
+    static func isExactBinding(boundPeerDigest: String?, selectedDigest: String?) -> Bool {
+        guard let bound = boundPeerDigest?.trimmingCharacters(in: .whitespacesAndNewlines),
+              let selected = selectedDigest?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !bound.isEmpty, !selected.isEmpty else { return false }
+        return bound == selected
+    }
+
+    static func matchesVehicle(boundPeerDigest: String?, savedDigest: String) -> Bool {
+        isExactBinding(boundPeerDigest: boundPeerDigest, selectedDigest: savedDigest)
+    }
+
+    /// BLE setup only uses the selected device's own last measured GATT 20/21,
+    /// never the account credential protocol or the model's reference value.
+    static func measuredProtocol(lastProtocol: Int?, matchesVehicle: Bool) -> Int? {
+        guard matchesVehicle, let value = lastProtocol, [20, 21].contains(value) else { return nil }
+        return value
+    }
+}
+
+struct NiuQuickSetupReuseEvidence: Equatable, Sendable {
+    let configurationValid: Bool
+    let bindingMatchesVehicle: Bool
+    let bleProtocolMatches: Bool
+}
+
+enum NiuQuickSetupReuseDecision: Equatable, Sendable {
+    case none
+    case reuse(NiuQuickSetupAssociation)
+    case stale(NiuQuickSetupAssociation)
+    case conflict
+}
+
+enum NiuQuickSetupReusePolicy {
+    /// A BLE custom preset is reusable only when it explicitly stores the
+    /// automatic strategy for the measured protocol; nil must not inherit a
+    /// previously saved manual strategy.
+    static func bleCustomPresetIsReusable(strategy: NiuBLETransportStrategy?,
+                                          protocolVersion: Int,
+                                          expectedVersion: Int) -> Bool {
+        protocolVersion == expectedVersion && strategy == .automatic
+    }
+
+    /// Explicit confirmation is required when quick setup would replace an
+    /// existing custom preset of another version or the explicitly selected
+    /// single-version built-in model differs from the measured protocol.
+    static func requiresExplicitReplacement(existingRecord: NiuBLECustomPreset?,
+                                            selectedExplicitVersion: Int?,
+                                            measuredVersion: Int) -> Bool {
+        guard [20, 21].contains(measuredVersion) else { return false }
+        if let existingRecord {
+            return existingRecord.protocolVersion != measuredVersion
+        }
+        return selectedExplicitVersion.map { $0 != measuredVersion } ?? false
+    }
+
+    static func resolve(associations: [NiuQuickSetupAssociation],
+                        vehicleFingerprint: String,
+                        evidence: (NiuQuickSetupAssociation) -> NiuQuickSetupReuseEvidence) -> NiuQuickSetupReuseDecision {
+        let matching = associations.filter { $0.vehicleFingerprint == vehicleFingerprint }
+        guard !matching.isEmpty else { return .none }
+        var distinct: [NiuQuickSetupAssociation] = []
+        for item in matching where !distinct.contains(item) {
+            distinct.append(item)
+        }
+        guard distinct.count == 1, let association = distinct.first else { return .conflict }
+        let checked = evidence(association)
+        var valid = association.isValid && checked.configurationValid && checked.bindingMatchesVehicle
+        if association.mode == .niuBLE {
+            valid = valid && checked.bleProtocolMatches
+        }
+        return valid ? .reuse(association) : .stale(association)
+    }
+}
+
+enum NiuQuickSetupSaveBlocker: Equatable, Sendable {
+    case busy
+    case vehicleUnavailable
+    case vehicleChanged
+    case deviceMissing
+    case deviceMismatch
+    case protocolUnrecognized
+    case wifiNetworkMissing
+    case modeConfirmationRequired
+}
+
+struct NiuQuickSetupSaveContext: Equatable, Sendable {
+    let editable: Bool
+    let running: Bool
+    let waitingForNetwork: Bool
+    let independentCasting: Bool
+    let expectedVehicleFingerprint: String
+    let currentVehicleFingerprint: String?
+    let devicePresent: Bool
+    let deviceMatchesVehicle: Bool
+    let wifiNetworkPresent: Bool
+    let observedProtocol: Int?
+    let mode: NiuQuickSetupMode
+}
+
+enum NiuQuickSetupSavePolicy {
+    static func blocker(for context: NiuQuickSetupSaveContext) -> NiuQuickSetupSaveBlocker? {
+        if context.running || context.waitingForNetwork || context.independentCasting || !context.editable {
+            return .busy
+        }
+        guard let current = context.currentVehicleFingerprint,
+              NiuQuickSetupIdentity.isSHA256(current),
+              NiuQuickSetupIdentity.isSHA256(context.expectedVehicleFingerprint) else {
+            return .vehicleUnavailable
+        }
+        guard current == context.expectedVehicleFingerprint else { return .vehicleChanged }
+        switch context.mode {
+        case .instrumentWiFi:
+            guard context.wifiNetworkPresent else { return .wifiNetworkMissing }
+        case .compatibleWiFi:
+            guard context.devicePresent else { return .deviceMissing }
+            guard context.deviceMatchesVehicle else { return .deviceMismatch }
+        case .niuBLE:
+            guard context.devicePresent else { return .deviceMissing }
+            guard context.deviceMatchesVehicle else { return .deviceMismatch }
+            guard let observed = context.observedProtocol, [20, 21].contains(observed) else {
+                return .protocolUnrecognized
+            }
+        }
+        return nil
+    }
+}
+
+enum NiuQuickSetupRecommendationPolicy {
+    /// Recommendations are optional hints. Manual selection always wins;
+    /// an ambiguous generic Wi-Fi capability never picks one of the Wi-Fi clues.
+    static func recommend(localCapability: String?,
+                          hasActiveBLEPreset: Bool,
+                          hasActiveCompatibleWiFiPreset: Bool,
+                          hasActiveInstrumentWiFiPreset: Bool) -> NiuQuickSetupClue? {
+        let activeCount = [hasActiveBLEPreset, hasActiveCompatibleWiFiPreset,
+                           hasActiveInstrumentWiFiPreset].filter { $0 }.count
+        guard activeCount <= 1 else { return nil }
+        if hasActiveBLEPreset { return .bluetoothImage }
+        if hasActiveCompatibleWiFiPreset { return .compatibleWiFi }
+        if hasActiveInstrumentWiFiPreset { return .instrumentWiFi }
+        switch localCapability {
+        case "bleImage", "bleDirection": return .bluetoothImage
+        default: return nil
+        }
+    }
+}
+
+enum NiuQuickSetupClueResolution: Equatable, Sendable {
+    static func mode(for clue: NiuQuickSetupClue) -> NiuQuickSetupMode { clue.mode }
+
+    /// iOS never silently turns the Android phone-hotspot clue into compatible
+    /// Wi-Fi, nor the Wi-Fi Direct clue into manual-join dashboard Wi-Fi:
+    /// confirmation is required, otherwise the user can go back.
+    static func mode(for clue: NiuQuickSetupClue,
+                     confirmedIOSFallback: Bool) -> NiuQuickSetupMode? {
+        if clue.requiresIOSFallbackConfirmation {
+            return confirmedIOSFallback ? clue.mode : nil
+        }
+        return clue.mode
+    }
+}
+
 enum NiuBLETransportStrategyResolver {
+    /// Built-in/models' automatic starting preference by model and live GATT
+    /// version. Previously remembered values never change this priority.
+    static func defaultAutomaticStrategy(model: NiuPhotoModel,
+                                         liveProtocolVersion: Int) -> NiuBLETransportStrategy {
+        if liveProtocolVersion == 20,
+           model == .play || model == .nxWindPlus || model == .fxWindPlus {
+            return .compatible
+        }
+        return .standard
+    }
+
     static func resolve(profile savedProfile: NiuBLETransportProfile?,
                                model: NiuPhotoModel,
-                               liveProtocolVersion: Int) -> NiuBLETransportResolution {
+                               liveProtocolVersion: Int,
+                               customStrategy: NiuBLETransportStrategy? = nil) -> NiuBLETransportResolution {
         let supported = NiuBLETransportProfile.supportedProtocolVersions.contains(liveProtocolVersion)
         let stored: NiuBLETransportProfile? = {
             guard supported, let savedProfile,
@@ -14771,7 +15378,9 @@ enum NiuBLETransportStrategyResolver {
                 usesSavedProfile: false,
                 compatibilitySupported: false)
         }
-        let requested = stored?.strategy ?? .automatic
+        let requested = customStrategy ?? stored?.strategy ?? .automatic
+        var effectiveProfile = base
+        effectiveProfile.strategy = requested
         let effective: NiuBLETransportStrategy
         let reason: String
         switch requested {
@@ -14782,27 +15391,18 @@ enum NiuBLETransportStrategyResolver {
             effective = .compatible
             reason = NiuBLECL("手动选择兼容（试验）。")
         case .automatic:
-            let remembered = stored?.rememberedStrategy
-            if let remembered, remembered != .automatic {
-                effective = remembered
-                reason = remembered == .compatible
-                    ? NiuBLECL("自动 · 已手动记住兼容可用。")
-                    : NiuBLECL("自动 · 已手动记住标准可用。")
-            } else if stored?.compatibilityConfirmedUsable == true {
-                effective = .compatible
-                reason = NiuBLECL("自动 · 已手动记住兼容可用。")
-            } else if (model == .play || model == .nxWindPlus || model == .fxWindPlus)
-                        && liveProtocolVersion == 20 {
-                effective = .compatible
+            let preferred = defaultAutomaticStrategy(model: model, liveProtocolVersion: liveProtocolVersion)
+            effective = preferred
+            if preferred == .compatible {
                 reason = model == .play
                     ? NiuBLECL("自动 · NXT Play 2024 实连20默认兼容。")
                     : NiuBLECL("自动 · \(model.title) 实连20默认兼容（08 参数）。")
             } else if liveProtocolVersion == 21,
                       (model == .nxt2Citi2026 || model == .nxt2Sport2026) {
-                effective = .standard
                 reason = NiuBLECL("自动 · NXT2 2026 实连21主线慢节奏 + 标准。")
+            } else if liveProtocolVersion == 21, model == .nxMarathon2026 {
+                reason = NiuBLECL("自动 · NX 马拉松 2026 实连21主线慢节奏 + 标准。")
             } else {
-                effective = .standard
                 reason = NiuBLECL("自动 · 标准。")
             }
         }
@@ -14810,9 +15410,85 @@ enum NiuBLETransportStrategyResolver {
             requested: requested,
             effective: effective,
             reason: reason,
-            profile: base,
+            profile: effectiveProfile,
             usesSavedProfile: stored != nil,
             compatibilitySupported: true)
+    }
+}
+
+/// Pure confirmation policy for selected Bluetooth 20/21 version vs. the live
+/// measured GATT version of the currently connected vehicle dashboard.
+struct NiuBLEVersionMismatch: Equatable {
+    let model: NiuPhotoModel
+    let selectedVersion: Int
+    let measuredVersion: Int
+    let isCustomPreset: Bool
+}
+
+enum NiuBLEVersionSwitchPolicy {
+    static let promptTitle = NiuBLECL("仪表蓝牙版本不一致")
+    static let rejectButtonTitle = NiuBLECL("保持当前选项")
+
+    /// A built-in single-version model has an explicit version; the two
+    /// dual-version Sport models follow the measurement and never prompt.
+    /// An active custom preset explicitly stores its selected version.
+    static func explicitlySelectedProtocolVersion(model: NiuPhotoModel,
+                                                  custom: NiuBLECustomPreset?) -> Int? {
+        if let custom {
+            return [20, 21].contains(custom.protocolVersion) ? custom.protocolVersion : nil
+        }
+        switch model {
+        case .fxtSport, .nxtSport:
+            return nil
+        default:
+            let version = model.defaultBLEProtocolVersion()
+            return [20, 21].contains(version) ? version : nil
+        }
+    }
+
+    static func mismatch(model: NiuPhotoModel,
+                         custom: NiuBLECustomPreset?,
+                         measuredVersion: Int?,
+                         isCurrentVehicleSession: Bool) -> NiuBLEVersionMismatch? {
+        guard isCurrentVehicleSession,
+              let measuredVersion,
+              [20, 21].contains(measuredVersion),
+              let selectedVersion = explicitlySelectedProtocolVersion(model: model, custom: custom),
+              selectedVersion != measuredVersion else { return nil }
+        return NiuBLEVersionMismatch(model: model,
+                                     selectedVersion: selectedVersion,
+                                     measuredVersion: measuredVersion,
+                                     isCustomPreset: custom != nil)
+    }
+
+    static func targetTitle(measuredVersion: Int) -> String {
+        NiuBLECL("蓝牙 {1} · 自动", [String(measuredVersion)])
+    }
+
+    static func confirmationMessage(selectedVersion: Int, measuredVersion: Int) -> String {
+        NiuBLECL("当前所选版本为「蓝牙 {1}」，但本次连接的本车仪表实测为「蓝牙 {2}」。\n\n是否切换到「蓝牙 {3} · 自动」？确认后将保留原内置车型，按蓝牙自定义机制使用实测版本并将该版策略设为自动；选择「保持当前选项」将保留原配置并停止此次发送。",
+                 [String(selectedVersion), String(measuredVersion), String(measuredVersion)])
+    }
+
+    static func confirmButtonTitle(measuredVersion: Int) -> String {
+        NiuBLECL("切换到蓝牙 {1} · 自动", [String(measuredVersion)])
+    }
+
+    /// Revalidation after model selection: the same concrete model/custom
+    /// selection and the same live measured GATT version must still be present.
+    static func selectionStillMatches(expectedMismatch: NiuBLEVersionMismatch,
+                                      expectedCustom: NiuBLECustomPreset?,
+                                      currentModel: NiuPhotoModel,
+                                      currentCustom: NiuBLECustomPreset?,
+                                      currentMeasuredVersion: Int?) -> Bool {
+        guard currentModel == expectedMismatch.model,
+              currentCustom == expectedCustom,
+              let currentMeasuredVersion,
+              currentMeasuredVersion == expectedMismatch.measuredVersion else { return false }
+        return mismatch(model: currentModel,
+                        custom: currentCustom,
+                        measuredVersion: currentMeasuredVersion,
+                        isCurrentVehicleSession: true) == expectedMismatch
     }
 }
 
@@ -14952,16 +15628,25 @@ struct NiuBLEReceiptTimeoutEvidence: Equatable, Sendable {
 
 enum NiuBLEAutoSwitchDecision: Equatable, Sendable {
     case switchToCompatible(reason: String)
+    case switchToStandard(reason: String)
     case keep(reason: String)
 
     var shouldSwitch: Bool {
-        if case .switchToCompatible = self { return true }
-        return false
+        targetStrategy != nil
+    }
+
+    var targetStrategy: NiuBLETransportStrategy? {
+        switch self {
+        case .switchToCompatible: return .compatible
+        case .switchToStandard: return .standard
+        case .keep: return nil
+        }
     }
 
     var message: String {
         switch self {
         case .switchToCompatible(let reason): return reason
+        case .switchToStandard(let reason): return reason
         case .keep(let reason): return reason
         }
     }
@@ -14979,7 +15664,8 @@ enum NiuBLEAutoSwitchPolicy {
                               protocolAndDeviceUnchanged: Bool,
                               alreadySwitchedThisStart: Bool,
                               error: NiuBLEProjectionError?,
-                              evidence: NiuBLEReceiptTimeoutEvidence?) -> NiuBLEAutoSwitchDecision {
+                              evidence: NiuBLEReceiptTimeoutEvidence?,
+                              compatibleTransportFailure: Bool = false) -> NiuBLEAutoSwitchDecision {
         if singleImageTest {
             return .keep(reason: NiuBLECL("单张测试不会自动切换投屏方式。"))
         }
@@ -14990,16 +15676,13 @@ enum NiuBLEAutoSwitchPolicy {
             return .keep(reason: NiuBLECL("仅在连续投屏时可自动切换。"))
         }
         if requestedStrategy != .automatic {
-            return .keep(reason: NiuBLECL("仅自动策略允许回执超时自动切换。"))
-        }
-        if currentStrategy != .standard {
-            return .keep(reason: NiuBLECL("当前已是兼容模式，不会重复切换。"))
+            return .keep(reason: NiuBLECL("仅自动策略允许失败时同版本自动切换。"))
         }
         if !NiuBLETransportProfile.supportedProtocolVersions.contains(liveProtocolVersion) {
             return .keep(reason: NiuBLECL("实连协议不是 20/21，不受自动切换影响。"))
         }
         if !switchEnabled {
-            return .keep(reason: NiuBLECL("未开启「回执超时自动切换」。"))
+            return .keep(reason: NiuBLECL("未开启「自动失败同版本切换」。"))
         }
         if alreadySwitchedThisStart {
             return .keep(reason: NiuBLECL("本次启动已自动切换过一次。"))
@@ -15010,24 +15693,43 @@ enum NiuBLEAutoSwitchPolicy {
         if !authorizedAndConnected {
             return .keep(reason: NiuBLECL("当前授权连接不可用，禁止切换。"))
         }
-        guard let evidence else {
-            return .keep(reason: NiuBLECL("缺少标准模式系统写入证据，禁止切换。"))
+        switch currentStrategy {
+        case .standard:
+            guard let evidence else {
+                return .keep(reason: NiuBLECL("缺少标准模式系统写入证据，禁止切换。"))
+            }
+            let isTimeout: Bool = {
+                guard let error else { return false }
+                if case .acknowledgementTimeout = error { return true }
+                return false
+            }()
+            guard isTimeout, evidence.timedOut else {
+                return .keep(reason: NiuBLECL("不是明确的图片业务回执超时，禁止切换。"))
+            }
+            if evidence.retransmitObserved {
+                return .keep(reason: NiuBLECL("已发生补发或重传，禁止降级切换。"))
+            }
+            if !evidence.startWriteCompleted || !evidence.infoWriteCompleted || !evidence.tailWriteCompleted {
+                return .keep(reason: NiuBLECL("开始、图片信息或组尾系统写入未全部成功，禁止切换。"))
+            }
+            return .switchToCompatible(reason: NiuBLECL("图片业务回执超时，开始/信息/组尾系统写入成功，同协议同代切换兼容。"))
+        case .compatible:
+            guard compatibleTransportFailure else {
+                return .keep(reason: NiuBLECL("兼容模式没有可靠传输失败；未收到业务回执不算故障，不会自动切换。"))
+            }
+            guard let error else {
+                return .keep(reason: NiuBLECL("缺少兼容模式可靠失败结果，禁止切换。"))
+            }
+            switch error {
+            case .disconnected, .notConnected, .invalidTransport:
+                return .keep(reason: NiuBLECL("链路、授权或协议已变化，禁止切换。"))
+            default:
+                break
+            }
+            return .switchToStandard(reason: NiuBLECL("兼容模式系统写入失败或明确被拒绝，同协议同代切换标准。"))
+        case .automatic:
+            return .keep(reason: NiuBLECL("未解析出可切换的当前策略。"))
         }
-        let isTimeout: Bool = {
-            guard let error else { return false }
-            if case .acknowledgementTimeout = error { return true }
-            return false
-        }()
-        guard isTimeout, evidence.timedOut else {
-            return .keep(reason: NiuBLECL("不是明确的图片业务回执超时，禁止切换。"))
-        }
-        if evidence.retransmitObserved {
-            return .keep(reason: NiuBLECL("已发生补发或重传，禁止降级切换。"))
-        }
-        if !evidence.startWriteCompleted || !evidence.infoWriteCompleted || !evidence.tailWriteCompleted {
-            return .keep(reason: NiuBLECL("开始、图片信息或组尾系统写入未全部成功，禁止切换。"))
-        }
-        return .switchToCompatible(reason: NiuBLECL("图片业务回执超时，开始/信息/组尾系统写入成功，同协议同代切换兼容。"))
     }
 }
 

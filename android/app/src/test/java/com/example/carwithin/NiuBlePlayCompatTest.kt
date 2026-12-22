@@ -508,6 +508,7 @@ class NiuBlePlayCompatTest {
                 NiuPhotoModel.PLAY,
                 NiuPhotoModel.NXT2_CITI_2026,
                 NiuPhotoModel.NXT2_SPORT_2026,
+                NiuPhotoModel.NX_MARATHON_2026,
             ),
             NiuPhotoModel.entries.filter { it.needsVerification },
         )
@@ -518,6 +519,7 @@ class NiuBlePlayCompatTest {
                 NiuPhotoModel.NXT_SPORT,
                 NiuPhotoModel.NXT2_CITI_2026,
                 NiuPhotoModel.NXT2_SPORT_2026,
+                NiuPhotoModel.NX_MARATHON_2026,
             ),
             NiuPhotoModel.entries.filter { it.showsVerificationBadge },
         )
@@ -525,7 +527,10 @@ class NiuBlePlayCompatTest {
         assertEquals("未验证", NiuPhotoModel.FX_WIND_PLUS.listVerificationText)
         assertEquals("未验证", NiuPhotoModel.NX_WIND_PLUS.detailVerificationText)
         assertEquals("未验证", NiuPhotoModel.FX_WIND_PLUS.detailVerificationText)
+        assertEquals("未验证", NiuPhotoModel.NX_MARATHON_2026.listVerificationText)
+        assertEquals("未验证", NiuPhotoModel.NX_MARATHON_2026.detailVerificationText)
         assertEquals("待验证", NiuPhotoModel.NXT_SPORT.listVerificationText)
+        assertEquals("待验证", NiuPhotoModel.NXT2_SPORT_2026.listVerificationText)
         assertNull(NiuPhotoModel.PLAY.listVerificationText)
         assertNull(NiuPhotoModel.WIND.listVerificationText)
         assertTrue(NiuPhotoModel.PLAY.needsVerification)
@@ -535,6 +540,10 @@ class NiuBlePlayCompatTest {
         assertTrue(NiuPhotoModel.NXT2_CITI_2026.showsVerificationBadge)
         assertTrue(NiuPhotoModel.NXT2_SPORT_2026.needsVerification)
         assertTrue(NiuPhotoModel.NXT2_SPORT_2026.showsVerificationBadge)
+        assertTrue(NiuPhotoModel.NX_MARATHON_2026.needsVerification)
+        assertTrue(NiuPhotoModel.NX_MARATHON_2026.showsVerificationBadge)
+        assertTrue(NiuPhotoModel.NX_MARATHON_2026.isExplicitlyUnverified)
+        assertFalse(NiuPhotoModel.NXT2_SPORT_2026.isExplicitlyUnverified)
     }
 
     @Test fun previousPhotoChunkCountControlsNextStartInterval() {

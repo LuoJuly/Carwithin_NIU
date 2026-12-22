@@ -21,6 +21,10 @@ import kotlinx.coroutines.*
 internal class NiuPhotoAutoStart {
     private var consumed: NiuLiveConnectionContext? = null
 
+    fun reset() {
+        consumed = null
+    }
+
     fun claim(binding: NiuLiveConnectionContext?, pictureReady: Boolean, busy: Boolean): Boolean {
         if (binding == null || consumed?.sameAs(binding) == true) return false
         if (!pictureReady && !busy) return false
@@ -36,6 +40,8 @@ internal fun NiuLivePhotos(
     diagnostics: NiuBleDiagnosticLog,
     currentFrame: (() -> Pair<Long, ByteArray>?)?,
     ready: Boolean,
+    sendBlocked: Boolean = false,
+    blockedMessage: String? = null,
     capture: MutableState<NiuScreenCaptureService.Capture?>,
     onLog: (String) -> Unit,
     pictureReady: Boolean = false,
@@ -93,6 +99,11 @@ internal fun NiuLivePhotos(
     }
 
     fun start(session: NiuBleFileSession, screen: NiuScreenCaptureService.Capture?, once: Boolean = false) {
+        if (sendBlocked) {
+            screen?.stop(context)
+            status = blockedMessage ?: "请先确认蓝牙协议版本后再发送。"
+            return
+        }
         if (sending != null || session !== NiuAuthorizedIntegration.imageAvailability().session) {
             screen?.stop(context)
             status = "授权会话已变化，未发送"
@@ -248,7 +259,7 @@ internal fun NiuLivePhotos(
                         sessionPolicy ?: niuBleDefaultTransferConfig(options.model, activeSession.protocolVersion),
                         options.model,
                         activeSession.protocolVersion,
-                        (activeSession as? NiuBleMixedWriteSession)?.autoFallbackActive() == true,
+                        autoSwitchedStrategy = (activeSession as? NiuBleMixedWriteSession)?.autoSwitchedStrategy(),
                     )
                     val compatLimit = niuBleTransferCompatibleLimit(settings, sessionPolicy)
                     val useCompatLimit = sessionDecision.strategy == NiuBleTransferStrategy.COMPATIBLE
@@ -447,7 +458,12 @@ internal fun NiuLivePhotos(
                         formatNiuBlePhotoReceipt(count, jpeg.size, elapsed, result.chunks, result.retransmits)
                     }
                     if (result.autoSwitched) {
-                        status += "\n已自动切换兼容 · ${result.autoSwitchReason ?: "业务回执超时"}"
+                        val switched = NiuLoc.tr(result.autoSwitchStrategy?.title ?: if (result.compatibility) "兼容" else "标准")
+                        status += "\n" + NiuLoc.template(
+                            "已自动切换到{1} · {2}",
+                            switched,
+                            result.autoSwitchReason ?: "传输失败",
+                        )
                     }
                     if (keepAliveSend) {
                         status = "静止画面保活 · $status"
@@ -513,11 +529,29 @@ internal fun NiuLivePhotos(
     }
 
     val autoStart = remember { NiuPhotoAutoStart() }
-    LaunchedEffect(autoBinding, pictureReady, ready) {
+    var blockedStopPending by remember { mutableStateOf(false) }
+    LaunchedEffect(sendBlocked, blockedMessage) {
+        if (!sendBlocked) return@LaunchedEffect
+        autoStart.reset()
+        val message = blockedMessage ?: "请先确认蓝牙协议版本后再发送。"
+        if (sending != null) {
+            blockedStopPending = true
+            stop("蓝牙协议版本需要确认")
+        } else {
+            blockedStopPending = false
+            status = message
+        }
+    }
+    LaunchedEffect(autoBinding, pictureReady, ready, sendBlocked, sending, carLifeStream?.value) {
+        if (sendBlocked) return@LaunchedEffect
         val binding = autoBinding ?: return@LaunchedEffect
         if (!ready || currentFrame == null || carLifeStream == null) return@LaunchedEffect
         // Existing streams own their reconnects. Never request screen capture automatically.
         val busy = sending != null || pending != null || capture.value != null || carLifeStream.value
+        if (sending != null) {
+            if (!blockedStopPending) autoStart.claim(binding, pictureReady, busy)
+            return@LaunchedEffect
+        }
         if (!autoStart.claim(binding, pictureReady, busy)) return@LaunchedEffect
         val session = autoSession?.invoke(binding)
         if (session == null) {
@@ -525,6 +559,7 @@ internal fun NiuLivePhotos(
             onLog("蓝牙投屏：未自动发送 · $status")
             return@LaunchedEffect
         }
+        blockedStopPending = false
         onLog("蓝牙投屏：已授权且画面就绪，自动连续发送当前画面")
         start(session, null)
     }
@@ -559,9 +594,10 @@ internal fun NiuLivePhotos(
     }
     if (preview != null) {
         OutlinedButton(
-            enabled = ready && pending == null && !single && !refreshPending &&
+            enabled = !sendBlocked && ready && pending == null && !single && !refreshPending &&
                 (sending != null || (pictureReady && currentFrame != null)),
             modifier = Modifier.fillMaxWidth(), onClick = {
+                if (sendBlocked) return@OutlinedButton
                 if (sending != null) {
                     refreshPending = true
                 } else {
@@ -584,13 +620,15 @@ internal fun NiuLivePhotos(
         },
             modifier = Modifier.fillMaxWidth()) { Text(if (single) "停止发送" else "停止连续发送") }
     } else {
-        OutlinedButton(enabled = ready && pending == null && currentFrame != null && (preview == null || pictureReady),
+        OutlinedButton(enabled = !sendBlocked && ready && pending == null && currentFrame != null && (preview == null || pictureReady),
             modifier = Modifier.fillMaxWidth(), onClick = {
+                if (sendBlocked) return@OutlinedButton
                 val live = NiuAuthorizedIntegration.imageAvailability()
                 if (live.available && live.session != null) start(live.session, null) else status = live.reason
             }) { Text(if (independentMap) "已停车，连续发送地图" else "已停车，连续发送 CarLife 画面") }
         if (independentMap) return
-        OutlinedButton(enabled = ready && pending == null, modifier = Modifier.fillMaxWidth(), onClick = {
+        OutlinedButton(enabled = !sendBlocked && ready && pending == null, modifier = Modifier.fillMaxWidth(), onClick = {
+            if (sendBlocked) return@OutlinedButton
             val live = NiuAuthorizedIntegration.imageAvailability()
             if (live.available && live.session != null) {
                 pending = live.session

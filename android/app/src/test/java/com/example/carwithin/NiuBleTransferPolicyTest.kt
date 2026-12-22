@@ -15,7 +15,7 @@ class NiuBleTransferPolicyTest {
     @Test fun defaultsAreProtocolSpecificAndCompatibilityTimingIsEditable() {
         val p20 = niuBleDefaultTransferConfig(NiuPhotoModel.PLAY, 20)
         assertEquals(NiuBleTransferMode.AUTO, p20.mode)
-        assertFalse(p20.autoFallbackOnAckTimeout)
+        assertTrue(p20.autoFallbackOnAckTimeout)
         assertFalse(p20.autoNavigationEntryExit)
         assertFalse(p20.staticKeepAlive)
         assertEquals(2_000, p20.staticKeepAliveIntervalMs)
@@ -31,6 +31,7 @@ class NiuBleTransferPolicyTest {
         assertNull(p20.validationMessage())
 
         val p21 = niuBleDefaultTransferConfig(NiuPhotoModel.NXT2_CITI_2026, 21)
+        assertTrue(p21.autoFallbackOnAckTimeout)
         assertEquals(1_000, p21.firstImageWaitMs)
         assertEquals(160, p21.infoOffsetMs)
         assertEquals(260, p21.firstChunkOffsetMs)
@@ -42,73 +43,145 @@ class NiuBleTransferPolicyTest {
         assertNull(p21.validationMessage())
     }
 
-    @Test fun autoResolverHonorsConfirmedStrategyThenPlayAndNxt2Defaults() {
-        val play20 = niuBleResolveTransferStrategy(niuBleDefaultTransferConfig(NiuPhotoModel.PLAY, 20), NiuPhotoModel.PLAY, 20)
-        assertEquals(NiuBleTransferStrategy.COMPATIBLE, play20.strategy)
-        assertTrue(play20.reason.contains("NXT Play"))
-
+    @Test fun autoResolverDefaultsFollowAllElevenModelsAndIgnoreLegacyConfirmedStrategy() {
+        // All built-in models default to AUTO with same-version fallback enabled.
+        for (model in NiuPhotoModel.entries) {
+            for (protocol in listOf(20, 21)) {
+                val config = niuBleDefaultTransferConfig(model, protocol)
+                assertEquals(model.name, NiuBleTransferMode.AUTO, config.mode)
+                assertTrue(model.name, config.autoFallbackOnAckTimeout)
+            }
+        }
+        // Bluetooth 20 standard-first models.
+        for (model in listOf(NiuPhotoModel.WIND, NiuPhotoModel.FX_WIND, NiuPhotoModel.NLT_CITI_2025)) {
+            val decision = niuBleResolveTransferStrategy(niuBleDefaultTransferConfig(model, 20), model, 20)
+            assertEquals(model.name, NiuBleTransferStrategy.STANDARD, decision.strategy)
+            assertFalse(decision.manual)
+            assertFalse(decision.confirmed)
+            assertTrue(decision.autoFallbackAvailable)
+        }
+        // Bluetooth 21 standard-first models.
+        for (model in listOf(
+            NiuPhotoModel.MT_SPORT_2026,
+            NiuPhotoModel.NXT2_CITI_2026,
+            NiuPhotoModel.NXT2_SPORT_2026,
+            NiuPhotoModel.NX_MARATHON_2026,
+        )) {
+            val decision = niuBleResolveTransferStrategy(niuBleDefaultTransferConfig(model, 21), model, 21)
+            assertEquals(model.name, NiuBleTransferStrategy.STANDARD, decision.strategy)
+            assertFalse(decision.manual)
+            assertTrue(decision.autoFallbackAvailable)
+        }
+        val marathon = niuBleResolveTransferStrategy(
+            niuBleDefaultTransferConfig(NiuPhotoModel.NX_MARATHON_2026, 21),
+            NiuPhotoModel.NX_MARATHON_2026,
+            21,
+        )
+        assertTrue(marathon.reason.contains("NX 马拉松"))
+        assertTrue(marathon.reason.contains("标准优先"))
         val nxt2 = niuBleResolveTransferStrategy(
             niuBleDefaultTransferConfig(NiuPhotoModel.NXT2_CITI_2026, 21),
             NiuPhotoModel.NXT2_CITI_2026,
             21,
         )
-        assertEquals(NiuBleTransferStrategy.STANDARD, nxt2.strategy)
         assertTrue(nxt2.reason.contains("NXT2"))
-        val nxt2Sport = niuBleResolveTransferStrategy(
-            niuBleDefaultTransferConfig(NiuPhotoModel.NXT2_SPORT_2026, 21),
-            NiuPhotoModel.NXT2_SPORT_2026,
-            21,
+        // Dual-version models are standard-first on both live protocols.
+        for (model in listOf(NiuPhotoModel.FXT_SPORT, NiuPhotoModel.NXT_SPORT)) {
+            for (protocol in listOf(20, 21)) {
+                val decision = niuBleResolveTransferStrategy(
+                    niuBleDefaultTransferConfig(model, protocol), model, protocol,
+                )
+                assertEquals("${model.name} v$protocol", NiuBleTransferStrategy.STANDARD, decision.strategy)
+                assertTrue(decision.reason.contains("双版本"))
+            }
+        }
+        // Bluetooth 20 compatible-first models.
+        for (model in listOf(NiuPhotoModel.NX_WIND_PLUS, NiuPhotoModel.FX_WIND_PLUS, NiuPhotoModel.PLAY)) {
+            val decision = niuBleResolveTransferStrategy(niuBleDefaultTransferConfig(model, 20), model, 20)
+            assertEquals(model.name, NiuBleTransferStrategy.COMPATIBLE, decision.strategy)
+            assertFalse(decision.manual)
+            assertFalse(decision.confirmed)
+            assertTrue(decision.autoFallbackAvailable)
+            assertTrue(decision.reason.contains("兼容优先"))
+            if (model == NiuPhotoModel.PLAY) assertTrue(decision.reason.contains("NXT Play"))
+            if (model.isUnverifiedNew) assertTrue(decision.reason.contains("未验证"))
+        }
+        val wind20 = niuBleResolveTransferStrategy(
+            niuBleDefaultTransferConfig(NiuPhotoModel.WIND, 20), NiuPhotoModel.WIND, 20,
         )
-        assertEquals(NiuBleTransferStrategy.STANDARD, nxt2Sport.strategy)
-
-        val wind20 = niuBleResolveTransferStrategy(niuBleDefaultTransferConfig(NiuPhotoModel.WIND, 20), NiuPhotoModel.WIND, 20)
         assertEquals(NiuBleTransferStrategy.STANDARD, wind20.strategy)
 
-        for (model in listOf(NiuPhotoModel.NX_WIND_PLUS, NiuPhotoModel.FX_WIND_PLUS)) {
-            val auto20 = niuBleResolveTransferStrategy(
-                niuBleDefaultTransferConfig(model, 20),
-                model,
-                20,
-            )
-            assertEquals(NiuBleTransferStrategy.COMPATIBLE, auto20.strategy)
-            assertTrue(auto20.reason.contains("未验证"))
-            val live21 = niuBleResolveTransferStrategy(
-                niuBleDefaultTransferConfig(model, 21),
-                model,
-                21,
-            )
-            assertEquals(NiuBleTransferStrategy.STANDARD, live21.strategy)
-            val manual = niuBleResolveTransferStrategy(
-                niuBleDefaultTransferConfig(model, 20).copy(mode = NiuBleTransferMode.STANDARD),
-                model,
-                20,
-            )
-            assertEquals(NiuBleTransferStrategy.STANDARD, manual.strategy)
-            val confirmed = niuBleResolveTransferStrategy(
-                niuBleDefaultTransferConfig(model, 20).copy(
-                    confirmedStrategy = NiuBleTransferStrategy.STANDARD,
-                ),
-                model,
-                20,
-            )
-            assertEquals(NiuBleTransferStrategy.STANDARD, confirmed.strategy)
-            assertTrue(confirmed.confirmed)
-        }
-
-        val confirmed = niuBleDefaultTransferConfig(NiuPhotoModel.PLAY, 20).copy(
-            confirmedStrategy = NiuBleTransferStrategy.STANDARD,
+        // Legacy remembered strategy is never authoritative for AUTO.
+        val legacyConfirmedCompat = niuBleResolveTransferStrategy(
+            niuBleDefaultTransferConfig(NiuPhotoModel.WIND, 20).copy(
+                confirmedStrategy = NiuBleTransferStrategy.COMPATIBLE,
+            ),
+            NiuPhotoModel.WIND,
+            20,
         )
-        val confirmedDecision = niuBleResolveTransferStrategy(confirmed, NiuPhotoModel.PLAY, 20)
-        assertEquals(NiuBleTransferStrategy.STANDARD, confirmedDecision.strategy)
-        assertTrue(confirmedDecision.confirmed)
-        assertTrue(confirmedDecision.reason.contains("用户确认"))
+        assertEquals(NiuBleTransferStrategy.STANDARD, legacyConfirmedCompat.strategy)
+        assertFalse(legacyConfirmedCompat.confirmed)
+        val legacyConfirmedStandard = niuBleResolveTransferStrategy(
+            niuBleDefaultTransferConfig(NiuPhotoModel.PLAY, 20).copy(
+                confirmedStrategy = NiuBleTransferStrategy.STANDARD,
+            ),
+            NiuPhotoModel.PLAY,
+            20,
+        )
+        assertEquals(NiuBleTransferStrategy.COMPATIBLE, legacyConfirmedStandard.strategy)
+        assertFalse(legacyConfirmedStandard.confirmed)
 
-        val confirmedCompat = niuBleDefaultTransferConfig(NiuPhotoModel.WIND, 20).copy(
-            confirmedStrategy = NiuBleTransferStrategy.COMPATIBLE,
+        // Manual modes override the auto table and keep editable behavior.
+        val manualPlay = niuBleResolveTransferStrategy(
+            niuBleDefaultTransferConfig(NiuPhotoModel.PLAY, 20).copy(mode = NiuBleTransferMode.STANDARD),
+            NiuPhotoModel.PLAY,
+            20,
+        )
+        assertEquals(NiuBleTransferStrategy.STANDARD, manualPlay.strategy)
+        assertTrue(manualPlay.manual)
+        assertFalse(manualPlay.autoFallbackAvailable)
+        val manualWind = niuBleResolveTransferStrategy(
+            niuBleDefaultTransferConfig(NiuPhotoModel.WIND, 20).copy(mode = NiuBleTransferMode.COMPATIBLE),
+            NiuPhotoModel.WIND,
+            20,
+        )
+        assertEquals(NiuBleTransferStrategy.COMPATIBLE, manualWind.strategy)
+        assertTrue(manualWind.manual)
+
+        // A real same-version switch overrides the table in either direction and disables more fallback.
+        val switchedToStandard = niuBleResolveTransferStrategy(
+            niuBleDefaultTransferConfig(NiuPhotoModel.PLAY, 20).copy(mode = NiuBleTransferMode.AUTO),
+            NiuPhotoModel.PLAY,
+            20,
+            autoSwitchedStrategy = NiuBleTransferStrategy.STANDARD,
+        )
+        assertEquals(NiuBleTransferStrategy.STANDARD, switchedToStandard.strategy)
+        assertFalse(switchedToStandard.autoFallbackAvailable)
+        val switchedToCompat = niuBleResolveTransferStrategy(
+            niuBleDefaultTransferConfig(NiuPhotoModel.WIND, 20),
+            NiuPhotoModel.WIND,
+            20,
+            autoSwitchedStrategy = NiuBleTransferStrategy.COMPATIBLE,
+        )
+        assertEquals(NiuBleTransferStrategy.COMPATIBLE, switchedToCompat.strategy)
+        assertFalse(switchedToCompat.autoFallbackAvailable)
+        assertEquals(
+            NiuBleTransferStrategy.STANDARD,
+            niuBleResolveTransferStrategy(
+                niuBleDefaultTransferConfig(NiuPhotoModel.PLAY, 20),
+                NiuPhotoModel.PLAY,
+                20,
+                autoSwitchedToStandard = true,
+            ).strategy,
         )
         assertEquals(
             NiuBleTransferStrategy.COMPATIBLE,
-            niuBleResolveTransferStrategy(confirmedCompat, NiuPhotoModel.WIND, 20).strategy,
+            niuBleResolveTransferStrategy(
+                niuBleDefaultTransferConfig(NiuPhotoModel.WIND, 20),
+                NiuPhotoModel.WIND,
+                20,
+                autoSwitchedToCompat = true,
+            ).strategy,
         )
     }
 
@@ -137,37 +210,284 @@ class NiuBleTransferPolicyTest {
         assertFalse(legacy.autoFallbackAvailable)
     }
 
-    @Test fun autoFallbackIsOnlyOfferedInAutoStandardModeAndNeverForPlay() {
+    @Test fun autoFallbackIsOfferedOnlyForAutoModeWithFlagAndLiveVersion() {
         val base = niuBleDefaultTransferConfig(NiuPhotoModel.WIND, 20)
-        val enabled = base.copy(autoFallbackOnAckTimeout = true)
-        assertTrue(niuBleResolveTransferStrategy(enabled, NiuPhotoModel.WIND, 20).autoFallbackAvailable)
+        assertTrue(niuBleResolveTransferStrategy(base, NiuPhotoModel.WIND, 20).autoFallbackAvailable)
         assertTrue(
             niuBleResolveTransferStrategy(
-                enabled.copy(mode = NiuBleTransferMode.STANDARD),
+                base.copy(autoFallbackOnAckTimeout = false),
                 NiuPhotoModel.WIND,
                 20,
             ).autoFallbackAvailable == false,
         )
         assertTrue(
             niuBleResolveTransferStrategy(
-                enabled.copy(mode = NiuBleTransferMode.COMPATIBLE),
+                base.copy(mode = NiuBleTransferMode.STANDARD),
                 NiuPhotoModel.WIND,
                 20,
             ).autoFallbackAvailable == false,
         )
         assertTrue(
             niuBleResolveTransferStrategy(
-                enabled.copy(confirmedStrategy = NiuBleTransferStrategy.COMPATIBLE),
+                base.copy(mode = NiuBleTransferMode.COMPATIBLE),
                 NiuPhotoModel.WIND,
                 20,
             ).autoFallbackAvailable == false,
         )
+        // PLAY is compatible-first now and still supports same-version fallback in AUTO.
+        val play = niuBleResolveTransferStrategy(
+            niuBleDefaultTransferConfig(NiuPhotoModel.PLAY, 20),
+            NiuPhotoModel.PLAY,
+            20,
+        )
+        assertEquals(NiuBleTransferStrategy.COMPATIBLE, play.strategy)
+        assertTrue(play.autoFallbackAvailable)
         assertFalse(
             niuBleResolveTransferStrategy(
-                enabled,
+                niuBleDefaultTransferConfig(NiuPhotoModel.PLAY, 20).copy(autoFallbackOnAckTimeout = false),
                 NiuPhotoModel.PLAY,
                 20,
             ).autoFallbackAvailable,
+        )
+        assertFalse(
+            niuBleResolveTransferStrategy(
+                base.copy(autoFallbackOnAckTimeout = true),
+                NiuPhotoModel.WIND,
+                10,
+            ).autoFallbackAvailable,
+        )
+    }
+
+    @Test fun versionMismatchAndSwitchHelpersGuardBothDirections() {
+        val digest = firstDigest
+        // Explicit built-in versions mismatch either direction; matching or dual-version models do not.
+        assertEquals(
+            NiuBleVersionMismatch(NiuPhotoModel.WIND, 20, 21),
+            niuBleVersionMismatch(NiuPhotoModel.WIND, null, 21),
+        )
+        assertNull(niuBleVersionMismatch(NiuPhotoModel.WIND, null, 20))
+        assertNull(niuBleVersionMismatch(NiuPhotoModel.NXT2_CITI_2026, null, 21))
+        assertEquals(
+            NiuBleVersionMismatch(NiuPhotoModel.NX_MARATHON_2026, 21, 20),
+            niuBleVersionMismatch(NiuPhotoModel.NX_MARATHON_2026, null, 20),
+        )
+        assertNull(niuBleVersionMismatch(NiuPhotoModel.NX_MARATHON_2026, null, 21))
+        assertNull(niuBleVersionMismatch(NiuPhotoModel.FXT_SPORT, null, 21))
+        assertNull(niuBleVersionMismatch(NiuPhotoModel.NXT_SPORT, null, 20))
+        assertNull(niuBleVersionMismatch(null, null, 21))
+        assertNull(niuBleVersionMismatch(NiuPhotoModel.WIND, null, 10))
+
+        // A custom preset's selected version controls both mismatch directions.
+        val custom21 = NiuBleCustomPreset(
+            baseModel = NiuPhotoModel.WIND,
+            version = 21,
+            mode20 = NiuBleTransferMode.STANDARD,
+            mode21 = NiuBleTransferMode.AUTO,
+        )
+        assertEquals(
+            NiuBleVersionMismatch(NiuPhotoModel.WIND, 21, 20),
+            niuBleVersionMismatch(NiuPhotoModel.WIND, custom21, 20),
+        )
+        assertNull(niuBleVersionMismatch(NiuPhotoModel.WIND, custom21, 21))
+        assertEquals(
+            NiuBleVersionMismatch(NiuPhotoModel.FXT_SPORT, 21, 20),
+            niuBleVersionMismatch(NiuPhotoModel.FXT_SPORT, custom21.copy(baseModel = NiuPhotoModel.FXT_SPORT), 20),
+        )
+        // A custom for another model or invalid version falls back to explicit built-in evidence only.
+        assertNull(niuBleVersionMismatch(NiuPhotoModel.FXT_SPORT, custom21, 20))
+
+        // Confirmation is bound to same authorized vehicle/device/generation/version.
+        assertTrue(
+            niuBleVersionSwitchStillValid(
+                expectedPeerDigest = digest, currentPeerDigest = digest,
+                expectedGeneration = 7L, currentGeneration = 7L,
+                expectedLiveVersion = 21, currentLiveVersion = 21,
+                authorized = true, sameVehicle = true, sameLiveConnection = true,
+            ),
+        )
+        for (bad in listOf(
+            niuBleVersionSwitchStillValid(digest, secondDigest, 7L, 7L, 21, 21, true, true, true),
+            niuBleVersionSwitchStillValid(digest, digest, 7L, 8L, 21, 21, true, true, true),
+            niuBleVersionSwitchStillValid(digest, digest, 0L, 0L, 21, 20, true, true, true),
+            niuBleVersionSwitchStillValid(digest, digest, 7L, 7L, 21, 20, true, true, true),
+            niuBleVersionSwitchStillValid(digest, digest, 7L, 7L, 21, 21, false, true, true),
+            niuBleVersionSwitchStillValid(digest, digest, 7L, 7L, 21, 21, true, false, true),
+            niuBleVersionSwitchStillValid(digest, digest, 7L, 7L, 21, 21, true, true, false),
+            niuBleVersionSwitchStillValid("raw-mac", "raw-mac", 7L, 7L, 21, 21, true, true, true),
+        )) assertFalse(bad)
+
+        // Confirmed switch keeps the built-in base model but moves custom version + live version mode to AUTO.
+        val fresh = niuBleCustomPresetForLiveVersion(null, NiuPhotoModel.WIND, 21)!!
+        assertEquals(NiuPhotoModel.WIND, fresh.baseModel)
+        assertEquals(21, fresh.version)
+        assertEquals(NiuBleTransferMode.AUTO, fresh.modeFor(21))
+        val edited = niuBleCustomPresetForLiveVersion(
+            NiuBleCustomPreset(
+                baseModel = NiuPhotoModel.WIND,
+                version = 20,
+                mode20 = NiuBleTransferMode.COMPATIBLE,
+                mode21 = NiuBleTransferMode.STANDARD,
+            ),
+            NiuPhotoModel.WIND,
+            21,
+        )!!
+        assertEquals(21, edited.version)
+        assertEquals(NiuBleTransferMode.COMPATIBLE, edited.modeFor(20))
+        assertEquals(NiuBleTransferMode.AUTO, edited.modeFor(21))
+        assertNull(niuBleCustomPresetForLiveVersion(null, NiuPhotoModel.WIND, 10))
+    }
+
+    @Test fun selectionVersionConfirmationRequiresLiveGattAndUnchangedSelection() {
+        val digest = firstDigest
+        val mismatch = niuBleVersionMismatch(NiuPhotoModel.WIND, null, 21)!!
+        val custom = NiuBleCustomPreset(
+            baseModel = NiuPhotoModel.WIND,
+            version = 20,
+            mode20 = NiuBleTransferMode.STANDARD,
+        )
+        val customMismatch = niuBleVersionMismatch(NiuPhotoModel.WIND, custom, 21)!!
+        assertTrue(
+            niuBleSelectionVersionSwitchStillValid(
+                expectedPeerDigest = digest, currentPeerDigest = digest,
+                expectedGeneration = 7L, currentGeneration = 7L,
+                expectedLiveVersion = 21, currentLiveVersion = 21,
+                sameVehicle = true, sameLiveConnection = true,
+                currentModelMatches = true, currentSelectionMatches = true,
+            ),
+        )
+        assertFalse(
+            niuBleSelectionVersionSwitchStillValid(
+                digest, secondDigest, 7L, 7L, 21, 21, true, true, true, true,
+            ),
+        )
+        assertFalse(
+            niuBleSelectionVersionSwitchStillValid(
+                digest, digest, 7L, 8L, 21, 21, true, true, true, true,
+            ),
+        )
+        assertFalse(
+            niuBleSelectionVersionSwitchStillValid(
+                digest, digest, 0L, 0L, 21, 21, true, true, true, true,
+            ),
+        )
+        assertFalse(
+            niuBleSelectionVersionSwitchStillValid(
+                digest, digest, 7L, 7L, 21, 20, true, true, true, true,
+            ),
+        )
+        assertFalse(
+            niuBleSelectionVersionSwitchStillValid(
+                digest, digest, 7L, 7L, 21, 21, false, true, true, true,
+            ),
+        )
+        assertFalse(
+            niuBleSelectionVersionSwitchStillValid(
+                digest, digest, 7L, 7L, 21, 21, true, false, true, true,
+            ),
+        )
+        assertFalse(
+            niuBleSelectionVersionSwitchStillValid(
+                digest, digest, 7L, 7L, 21, 21, true, true, false, true,
+            ),
+        )
+        assertFalse(
+            niuBleSelectionVersionSwitchStillValid(
+                digest, digest, 7L, 7L, 21, 21, true, true, true, false,
+            ),
+        )
+        assertFalse(
+            niuBleSelectionVersionSwitchStillValid(
+                "raw-mac", "raw-mac", 7L, 7L, 21, 21, true, true, true, true,
+            ),
+        )
+
+        assertTrue(niuBleVersionSelectionStillMatches(mismatch, null, NiuPhotoModel.WIND, null))
+        assertFalse(niuBleVersionSelectionStillMatches(mismatch, null, NiuPhotoModel.MT_SPORT_2026, null))
+        assertFalse(niuBleVersionSelectionStillMatches(mismatch, null, NiuPhotoModel.WIND, custom))
+        assertTrue(niuBleVersionSelectionStillMatches(customMismatch, custom, NiuPhotoModel.WIND, custom))
+        assertFalse(
+            niuBleVersionSelectionStillMatches(
+                customMismatch,
+                custom,
+                NiuPhotoModel.WIND,
+                custom.copy(version = 21),
+            ),
+        )
+        assertFalse(
+            niuBleVersionSelectionStillMatches(
+                customMismatch,
+                custom,
+                NiuPhotoModel.WIND,
+                custom.copy(mode20 = NiuBleTransferMode.AUTO),
+            ),
+        )
+    }
+
+    @Test fun selectionPromptRequiresMatchingCurrentVehicleSelectedDeviceAndLiveGatt() {
+        val mac = "AA:BB:CC:DD:EE:FF"
+        val credentials = NiuKqiCredentials(mac, "synthetic-secret", protocolVersion = 20)
+        val vehicleDigest = niuCurrentVehicleDigest(credentials)!!
+        val live = NiuLiveConnectionContext(peer = mac, generation = 3L, protocolVersion = 21)
+        assertEquals(
+            live,
+            niuBleSelectionVersionMismatchContext(
+                NiuPhotoModel.WIND, null, vehicleDigest, credentials, listOf(live),
+            ),
+        )
+        assertEquals(
+            live,
+            niuBleSelectionVersionMismatchContext(
+                NiuPhotoModel.FXT_SPORT,
+                NiuBleCustomPreset(NiuPhotoModel.FXT_SPORT, 20),
+                vehicleDigest,
+                credentials,
+                listOf(live),
+            ),
+        )
+        assertNull(
+            niuBleSelectionVersionMismatchContext(
+                NiuPhotoModel.WIND, null, secondDigest, credentials, listOf(live),
+            ),
+        )
+        assertNull(
+            niuBleSelectionVersionMismatchContext(
+                NiuPhotoModel.WIND, null, vehicleDigest, credentials,
+                listOf(live.copy(protocolVersion = 20)),
+            ),
+        )
+        assertNull(
+            niuBleSelectionVersionMismatchContext(
+                NiuPhotoModel.WIND, null, vehicleDigest, credentials,
+                listOf(live.copy(protocolVersion = 10)),
+            ),
+        )
+        assertNull(
+            niuBleSelectionVersionMismatchContext(
+                NiuPhotoModel.FXT_SPORT, null, vehicleDigest, credentials, listOf(live),
+            ),
+        )
+        val otherVehicle = NiuKqiCredentials(
+            "11:22:33:44:55:66", "synthetic-secret", protocolVersion = 20,
+        )
+        assertNull(
+            niuBleSelectionVersionMismatchContext(
+                NiuPhotoModel.WIND, null, niuCurrentVehicleDigest(otherVehicle), otherVehicle, listOf(live),
+            ),
+        )
+        val mismatch = niuBleVersionMismatch(NiuPhotoModel.WIND, null, 21)!!
+        val identity = niuBleVersionGateIdentity(mismatch, vehicleDigest, null)
+        assertEquals(identity, niuBleVersionGateIdentity(mismatch, vehicleDigest, null))
+        assertTrue(
+            niuBleVersionGateKey(mismatch, live, vehicleDigest, null)
+                .contains("builtin"),
+        )
+        assertTrue(
+            niuBleVersionGateKey(
+                niuBleVersionMismatch(NiuPhotoModel.WIND, NiuBleCustomPreset(NiuPhotoModel.WIND, 20), 21)!!,
+                live,
+                vehicleDigest,
+                NiuBleCustomPreset(NiuPhotoModel.WIND, 20),
+            ).contains("custom"),
         )
     }
 
@@ -296,6 +616,62 @@ class NiuBleTransferPolicyTest {
     @Test fun entryAndExitReplyTimeoutsAre1500Millis() {
         assertEquals(1_500L, NiuPhotoEntryFrame.ENTRY_REPLY_TIMEOUT_MILLIS)
         assertEquals(1_500L, NiuPhotoEntryFrame.EXIT_REPLY_TIMEOUT_MILLIS)
+    }
+
+    @Test fun customVehiclePerProtocolStrategyDoesNotLeakAcrossNegotiatedVersions() {
+        val base20 = niuBleDefaultTransferConfig(NiuPhotoModel.PLAY, 20).copy(
+            staticKeepAlive = true,
+            firstImageWaitMs = 1_400,
+        )
+        val base21 = niuBleDefaultTransferConfig(NiuPhotoModel.PLAY, 21).copy(
+            staticKeepAlive = true,
+            firstImageWaitMs = 1_400,
+        )
+        val custom20 = NiuBleCustomPreset(
+            baseModel = NiuPhotoModel.PLAY,
+            version = 20,
+            mode20 = NiuBleTransferMode.STANDARD,
+        )
+        val applied20 = niuBleApplyCustomPresetStrategy(base20, NiuPhotoModel.PLAY, custom20, 20)
+        assertEquals(NiuBleTransferMode.STANDARD, applied20.mode)
+        assertTrue(applied20.staticKeepAlive)
+        assertEquals(1_400, applied20.firstImageWaitMs)
+        val manual20 = niuBleResolveTransferStrategy(applied20, NiuPhotoModel.PLAY, 20)
+        assertEquals(NiuBleTransferStrategy.STANDARD, manual20.strategy)
+        assertTrue(manual20.manual)
+
+        // Protocol 20 custom strategy is unset for protocol 21: keep original stored/default path.
+        assertEquals(base21, niuBleApplyCustomPresetStrategy(base21, NiuPhotoModel.PLAY, custom20, 21))
+        val default21 = niuBleResolveTransferStrategy(
+            niuBleApplyCustomPresetStrategy(base21, NiuPhotoModel.PLAY, custom20, 21),
+            NiuPhotoModel.PLAY,
+            21,
+        )
+        assertEquals(NiuBleTransferStrategy.STANDARD, default21.strategy)
+        assertFalse(default21.manual)
+
+        val both = custom20.withMode(21, NiuBleTransferMode.COMPATIBLE)
+        val applied21 = niuBleApplyCustomPresetStrategy(base21, NiuPhotoModel.PLAY, both, 21)
+        assertEquals(NiuBleTransferMode.COMPATIBLE, applied21.mode)
+        val manual21 = niuBleResolveTransferStrategy(applied21, NiuPhotoModel.PLAY, 21)
+        assertEquals(NiuBleTransferStrategy.COMPATIBLE, manual21.strategy)
+        assertTrue(manual21.manual)
+        assertEquals(
+            NiuBleTransferMode.STANDARD,
+            niuBleApplyCustomPresetStrategy(base20, NiuPhotoModel.PLAY, both, 20).mode,
+        )
+
+        // Existing manual strategy for a protocol remains authoritative when custom unset it.
+        val manualBase21 = base21.copy(mode = NiuBleTransferMode.STANDARD)
+        assertEquals(
+            manualBase21,
+            niuBleApplyCustomPresetStrategy(manualBase21, NiuPhotoModel.PLAY, custom20, 21),
+        )
+
+        // Other models, unsupported protocols and absent custom copies keep the existing path.
+        assertEquals(base21, niuBleApplyCustomPresetStrategy(base21, NiuPhotoModel.WIND, both, 21))
+        assertEquals(base21, niuBleApplyCustomPresetStrategy(base21, NiuPhotoModel.PLAY, both, 10))
+        assertEquals(base21, niuBleApplyCustomPresetStrategy(base21, NiuPhotoModel.PLAY, null, 21))
     }
 
     @Test fun keepAliveRequiresEnabledLatestFrameAndConfiguredInterval() {

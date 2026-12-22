@@ -117,33 +117,35 @@ internal enum class NiuPhotoModel(val title: String) {
     NXT_SPORT("小牛 NXT Sport 2025 5 寸"),
     PLAY("小牛 NXT Play 2024 5 寸"),
     NXT2_CITI_2026("小牛 NXT2 Citi 2026 5 寸"),
-    NXT2_SPORT_2026("小牛 NXT2 Sport 2026 5 寸");
+    NXT2_SPORT_2026("小牛 NXT2 Sport 2026 5 寸"),
+    NX_MARATHON_2026("小牛 NX 马拉松 2026 5 寸");
 
     companion object { val sizePresets = listOf(4096, 6144, 9216) }
 
     val isWind get() = this == WIND || this == FX_WIND
     val isUnverifiedNew get() = this == NX_WIND_PLUS || this == FX_WIND_PLUS
+    val isExplicitlyUnverified get() = isUnverifiedNew || this == NX_MARATHON_2026
     val skipSameByDefault get() = isWind
     val needsVerification get() = this == NXT_SPORT || this == PLAY ||
-        this == NXT2_CITI_2026 || this == NXT2_SPORT_2026 || isUnverifiedNew
+        this == NXT2_CITI_2026 || this == NXT2_SPORT_2026 || isExplicitlyUnverified
     /** User-facing pending badge: Play has its own BLE20 compatibility path and must not display it. */
     val showsVerificationBadge get() = needsVerification && this != PLAY
     val listVerificationText: String?
         get() = when {
-            isUnverifiedNew -> "未验证"
+            isExplicitlyUnverified -> "未验证"
             showsVerificationBadge -> "待验证"
             else -> null
         }
     val detailVerificationText: String?
         get() = when {
-            isUnverifiedNew -> "未验证"
+            isExplicitlyUnverified -> "未验证"
             showsVerificationBadge -> "待实车验证"
             else -> null
         }
 
     fun initial(field: NiuPhotoField): Int {
         if (this == NLT_CITI_2025) return MT_SPORT_2026.initial(field)
-        if (this == NXT2_CITI_2026 || this == NXT2_SPORT_2026) return when (field) {
+        if (this == NXT2_CITI_2026 || this == NXT2_SPORT_2026 || this == NX_MARATHON_2026) return when (field) {
             NiuPhotoField.FIRST -> 50
             NiuPhotoField.NEXT -> 70
             NiuPhotoField.INTERVAL -> 300

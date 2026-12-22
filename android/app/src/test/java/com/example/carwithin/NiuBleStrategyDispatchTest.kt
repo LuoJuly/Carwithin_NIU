@@ -86,6 +86,7 @@ class NiuBleStrategyDispatchTest {
         limitMs: Long = 30_000L,
         realTime: Boolean = false,
         reencode: ((Int) -> ByteArray?)? = null,
+        breakOnWriteFailure: Boolean = true,
         onWrite: (Int, NiuBleNavigationWrite, MutableList<Record>) -> Boolean = { _, _, _ -> true },
     ): Pair<NiuBleTransferResult, List<Record>> {
         val result = AtomicReference<NiuBleTransferResult?>()
@@ -121,7 +122,7 @@ class NiuBleStrategyDispatchTest {
             records += Record(clock.get(), write.frame.copyOf(), write.mode)
             val ok = onWrite(records.size - 1, write, records)
             session.onWriteCompleted(write.mode, ok)
-            if (!ok) break
+            if (!ok && breakOnWriteFailure) break
         }
         if (worker.isAlive) session.cancel("test timeout")
         worker.join(2_000L)
@@ -331,6 +332,35 @@ class NiuBleStrategyDispatchTest {
     private fun hex(bytes: ByteArray): String =
         bytes.joinToString("") { "%02x".format(it.toInt() and 0xFF) }
 
+    @Test fun customVehicleStrategyIsAppliedPerNegotiatedProtocolInLiveSession() {
+        val (provider, _) = provider(21)
+        val live = session(provider, AtomicLong())
+        val base = niuBleDefaultTransferConfig(NiuPhotoModel.NXT2_CITI_2026, 21)
+        val custom20Only = NiuBleCustomPreset(
+            baseModel = NiuPhotoModel.NXT2_CITI_2026,
+            version = 20,
+            mode20 = NiuBleTransferMode.STANDARD,
+        )
+        val policy20Only = niuBleApplyCustomPresetStrategy(
+            base, NiuPhotoModel.NXT2_CITI_2026, custom20Only, provider.protocolVersion,
+        )
+        assertEquals(base, policy20Only)
+        live.configureTransferPolicy(NiuPhotoModel.NXT2_CITI_2026, policy20Only)
+        assertEquals(NiuBleTransferStrategy.STANDARD, live.currentTransferDecision().strategy)
+        assertFalse(live.currentTransferDecision().manual)
+        assertEquals(21, live.protocolVersion)
+
+        val custom21 = custom20Only.withMode(21, NiuBleTransferMode.COMPATIBLE)
+        val policy21 = niuBleApplyCustomPresetStrategy(
+            base, NiuPhotoModel.NXT2_CITI_2026, custom21, provider.protocolVersion,
+        )
+        live.configureTransferPolicy(NiuPhotoModel.NXT2_CITI_2026, policy21)
+        val decision = live.currentTransferDecision()
+        assertEquals(NiuBleTransferStrategy.COMPATIBLE, decision.strategy)
+        assertTrue(decision.manual)
+        assertEquals(21, live.protocolVersion)
+    }
+
     @Test fun newPlusModelsUsePlay08DefaultsButOnlyPlayUsesDedicatedInit() {
         for (model in listOf(NiuPhotoModel.NX_WIND_PLUS, NiuPhotoModel.FX_WIND_PLUS)) {
             val options = NiuPhotoOptions(model)
@@ -370,6 +400,8 @@ class NiuBleStrategyDispatchTest {
             assertTrue(result.compatibility)
             assertFalse(result.businessConfirmed)
             assertNull(result.lastAckThrough)
+            assertFalse("missing receipts must not trigger fallback", result.autoSwitched)
+            assertEquals(0, s.autoSwitchCount())
             assertEquals(0, p.aborts)
             val chunks = chunkCount(file, 20)
             assertEquals(chunks, result.chunks)
@@ -1380,6 +1412,147 @@ class NiuBleStrategyDispatchTest {
                 (it.frame[4].toInt() and 0xFF) == 0x0D && (it.frame[6].toInt() and 0xFF) == 1
         }.at
         assertTrue("first=$firstStart second=$secondStart", secondStart - firstStart >= 2_000L)
+    }
+
+    @Test fun compatibleFirstSwitchesOnceToStandardAfterReliableWriteFailure() {
+        val file = jpeg(entropy = ByteArray(1_000) { 1 })
+        val clock = AtomicLong(0L)
+        val (p, module) = provider(20)
+        val s = session(p, clock)
+        val model = NiuPhotoModel.NX_WIND_PLUS
+        val config = niuBleDefaultTransferConfig(model, 20)
+        val settings = settings(model, 20, config = config)
+        val standardBase = standardHandler(s, module, 20, file)
+        val standardAcking = sendStandardTailAckAfterCallback(s, module, 20, file, 517, standardBase)
+        var failedCompat = false
+        val (result, records) = driveTransfer(
+            s,
+            clock,
+            settings,
+            file,
+            persistent = true,
+            realTime = true,
+            breakOnWriteFailure = false,
+        ) { index, write, records ->
+            if (!failedCompat && write.mode == NiuBleWriteMode.NO_RESPONSE) {
+                failedCompat = true
+                false
+            } else {
+                standardAcking(index, write, records)
+            }
+        }
+        assertTrue(failedCompat)
+        assertTrue(
+            "reason=${result.reason} switched=${result.autoSwitched} skip=${result.autoSwitchSkipReason} " +
+                "count=${s.autoSwitchCount()} aborts=${p.aborts}",
+            result.success,
+        )
+        assertTrue(result.autoSwitched)
+        assertEquals(NiuBleTransferStrategy.STANDARD, result.autoSwitchStrategy)
+        assertFalse(result.compatibility)
+        assertEquals(1, s.autoSwitchCount())
+        assertEquals(NiuBleTransferStrategy.STANDARD, s.autoSwitchedStrategy())
+        assertEquals(0, p.aborts)
+        assertTrue(records.any { it.mode == NiuBleWriteMode.NO_RESPONSE })
+
+        // Later frames in the same continuous start stay on standard and never switch again.
+        val (second, secondRecords) = driveTransfer(
+            s,
+            clock,
+            settings,
+            file,
+            persistent = true,
+            realTime = true,
+            onWrite = standardAcking,
+        )
+        assertTrue("second=${second.reason}", second.success)
+        assertFalse(second.compatibility)
+        assertFalse(second.autoSwitched)
+        assertEquals(1, s.autoSwitchCount())
+        assertEquals(NiuBleTransferStrategy.STANDARD, s.autoSwitchedStrategy())
+        assertTrue(secondRecords.any { it.mode == NiuBleWriteMode.ACKNOWLEDGED })
+    }
+
+    @Test fun compatibleFirstExplicitRejectionSwitchesToStandardButSingleAndDisconnectDoNot() {
+        val file = jpeg(entropy = ByteArray(1_000) { 1 })
+        // Explicit dashboard rejection during a real continuous compatibility send is reliable.
+        run {
+            val clock = AtomicLong(0L)
+            val (p, module) = provider(20)
+            val s = session(p, clock)
+            val model = NiuPhotoModel.FX_WIND_PLUS
+            val settings = settings(model, 20, config = niuBleDefaultTransferConfig(model, 20))
+            val standardBase = standardHandler(s, module, 20, file)
+            val standardAcking = sendStandardTailAckAfterCallback(s, module, 20, file, 517, standardBase)
+            var rejected = false
+            val (result, _) = driveTransfer(
+                s, clock, settings, file, persistent = true, realTime = true,
+            ) { index, write, records ->
+                if (!rejected && write.mode == NiuBleWriteMode.NO_RESPONSE) {
+                    rejected = true
+                    s.onNotificationForGeneration(
+                        legacyControlReply(module, 1, command = 0xCD),
+                        s.connectionId,
+                    )
+                    true
+                } else {
+                    standardAcking(index, write, records)
+                }
+            }
+            assertTrue(rejected)
+            assertTrue("reason=${result.reason}", result.success)
+            assertTrue(result.autoSwitched)
+            assertEquals(NiuBleTransferStrategy.STANDARD, result.autoSwitchStrategy)
+            assertEquals(1, s.autoSwitchCount())
+            assertEquals(0, p.aborts)
+        }
+        // Single-image tests never auto-fallback even on the same write failure.
+        run {
+            val clock = AtomicLong(0L)
+            val (p, _) = provider(20)
+            val s = session(p, clock)
+            val model = NiuPhotoModel.NX_WIND_PLUS
+            val settings = settings(model, 20, config = niuBleDefaultTransferConfig(model, 20))
+            var failed = false
+            val (result, _) = driveTransfer(
+                s, clock, settings, file, persistent = false, realTime = true,
+                breakOnWriteFailure = false,
+            ) { _, write, _ ->
+                if (!failed && write.mode == NiuBleWriteMode.NO_RESPONSE) {
+                    failed = true
+                    false
+                } else true
+            }
+            assertTrue(failed)
+            assertFalse(result.success)
+            assertFalse(result.autoSwitched)
+            assertEquals(0, s.autoSwitchCount())
+            assertTrue(result.autoSwitchSkipReason.orEmpty().contains("单张"))
+        }
+        // A disconnected/unauthorized provider must not switch or save a fallback.
+        run {
+            val clock = AtomicLong(0L)
+            val (p, _) = provider(20)
+            val s = session(p, clock)
+            val model = NiuPhotoModel.NX_WIND_PLUS
+            val settings = settings(model, 20, config = niuBleDefaultTransferConfig(model, 20))
+            var failed = false
+            val (result, _) = driveTransfer(
+                s, clock, settings, file, persistent = true, realTime = true,
+                breakOnWriteFailure = false,
+            ) { _, write, _ ->
+                if (!failed && write.mode == NiuBleWriteMode.NO_RESPONSE) {
+                    failed = true
+                    p.ready = false
+                    false
+                } else true
+            }
+            assertTrue(failed)
+            assertFalse(result.success)
+            assertFalse(result.autoSwitched)
+            assertEquals(0, s.autoSwitchCount())
+            assertTrue(p.aborts >= 1)
+        }
     }
 
     @Test fun keepAliveTrackerUsesActualRuntimeClockAndLatestFrameRequirement() {

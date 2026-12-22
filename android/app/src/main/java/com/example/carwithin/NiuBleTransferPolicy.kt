@@ -29,8 +29,8 @@ internal data class NiuBleTransferDecision(
 
 internal data class NiuBleTransferConfig(
     val mode: NiuBleTransferMode = NiuBleTransferMode.AUTO,
-    /** Experimental P2: standard receipt timeout may switch once to compatibility in auto mode. */
-    val autoFallbackOnAckTimeout: Boolean = false,
+    /** Default behavior: one reliable same-version fallback during continuous projection. */
+    val autoFallbackOnAckTimeout: Boolean = true,
     /** Protocol 21 standard: optional entry/exit field writes, default off. */
     val autoNavigationEntryExit: Boolean = false,
     /** Continuous projection: repeat the latest real frame while the picture is static. */
@@ -87,7 +87,7 @@ internal fun niuBleDefaultTransferConfig(
     }
     return NiuBleTransferConfig(
         mode = NiuBleTransferMode.AUTO,
-        autoFallbackOnAckTimeout = false,
+        autoFallbackOnAckTimeout = true,
         autoNavigationEntryExit = false,
         staticKeepAlive = false,
         staticKeepAliveIntervalMs = 2_000,
@@ -157,11 +157,56 @@ internal enum class NiuBleTransferNumericField(
 internal fun niuBleTransferNumericValues(config: NiuBleTransferConfig): Map<NiuBleTransferNumericField, String> =
     NiuBleTransferNumericField.entries.associateWith { it.read(config).toString() }
 
+/** Explicit single version for built-in models; dual-version models return null and follow the live GATT protocol. */
+internal fun niuPhotoModelExplicitBleVersion(model: NiuPhotoModel?): Int? =
+    when (model) {
+        null -> null
+        else -> when (niuPhotoModelReferenceProtocol(model)) {
+            "20" -> 20
+            "21" -> 21
+            else -> null
+        }
+    }
+
+/** Automatic table only chooses strategy; resolution, image size and transport parameters stay untouched. */
+internal fun niuBleDefaultAutoStrategy(
+    model: NiuPhotoModel?,
+    protocolVersion: Int,
+): NiuBleTransferStrategy {
+    if (protocolVersion == 20 &&
+        (model == NiuPhotoModel.NX_WIND_PLUS || model == NiuPhotoModel.FX_WIND_PLUS ||
+            model == NiuPhotoModel.PLAY)
+    ) return NiuBleTransferStrategy.COMPATIBLE
+    return NiuBleTransferStrategy.STANDARD
+}
+
+internal fun niuBleAutoStrategyReason(
+    model: NiuPhotoModel?,
+    protocolVersion: Int,
+    strategy: NiuBleTransferStrategy,
+): String = when {
+    strategy == NiuBleTransferStrategy.COMPATIBLE && model == NiuPhotoModel.PLAY ->
+        "自动 · NXT Play 蓝牙 20 兼容优先"
+    strategy == NiuBleTransferStrategy.COMPATIBLE && model != null ->
+        "自动 · ${model.title} + 蓝牙 20 兼容优先（未验证）"
+    protocolVersion == 21 && model == NiuPhotoModel.NX_MARATHON_2026 ->
+        "自动 · NX 马拉松 2026 + 蓝牙 21 标准优先"
+    protocolVersion == 21 &&
+        (model == NiuPhotoModel.NXT2_CITI_2026 || model == NiuPhotoModel.NXT2_SPORT_2026) ->
+        "自动 · NXT2 Citi/Sport 2026 + 蓝牙 21 标准优先"
+    model == null -> "自动 · 蓝牙 $protocolVersion 标准优先"
+    model == NiuPhotoModel.FXT_SPORT || model == NiuPhotoModel.NXT_SPORT ->
+        "自动 · ${model.title} + 蓝牙 $protocolVersion 标准优先（双版本）"
+    else -> "自动 · ${model.title} + 蓝牙 $protocolVersion 标准优先"
+}
+
 internal fun niuBleResolveTransferStrategy(
     config: NiuBleTransferConfig,
     model: NiuPhotoModel?,
     protocolVersion: Int,
     autoSwitchedToCompat: Boolean = false,
+    autoSwitchedToStandard: Boolean = false,
+    autoSwitchedStrategy: NiuBleTransferStrategy? = null,
 ): NiuBleTransferDecision {
     if (protocolVersion != 20 && protocolVersion != 21) {
         return NiuBleTransferDecision(
@@ -172,10 +217,15 @@ internal fun niuBleResolveTransferStrategy(
             autoFallbackAvailable = false,
         )
     }
-    if (autoSwitchedToCompat) {
+    val switched = autoSwitchedStrategy ?: when {
+        autoSwitchedToCompat -> NiuBleTransferStrategy.COMPATIBLE
+        autoSwitchedToStandard -> NiuBleTransferStrategy.STANDARD
+        else -> null
+    }
+    if (switched != null) {
         return NiuBleTransferDecision(
-            strategy = NiuBleTransferStrategy.COMPATIBLE,
-            reason = "自动切换 · 同协议同代业务回执超时后使用兼容模式",
+            strategy = switched,
+            reason = "自动切换 · 同协议同代已使用${switched.title}策略",
             manual = false,
             confirmed = false,
             autoFallbackAvailable = false,
@@ -184,7 +234,7 @@ internal fun niuBleResolveTransferStrategy(
     when (config.mode) {
         NiuBleTransferMode.STANDARD -> return NiuBleTransferDecision(
             strategy = NiuBleTransferStrategy.STANDARD,
-            reason = "手动选择标准模式（覆盖车型默认）",
+            reason = "手动选择标准模式（覆盖车型自动表）",
             manual = true,
             confirmed = false,
             autoFallbackAvailable = false,
@@ -198,49 +248,159 @@ internal fun niuBleResolveTransferStrategy(
         )
         NiuBleTransferMode.AUTO -> Unit
     }
-    val fallback = config.autoFallbackOnAckTimeout && model != NiuPhotoModel.PLAY
-    config.confirmedStrategy?.let { confirmed ->
-        return NiuBleTransferDecision(
-            strategy = confirmed,
-            reason = "自动 · 采用用户确认过的可用策略：${confirmed.title}",
-            manual = false,
-            confirmed = true,
-            autoFallbackAvailable = fallback && confirmed == NiuBleTransferStrategy.STANDARD,
-        )
-    }
-    if (protocolVersion == 20 &&
-        (model == NiuPhotoModel.PLAY || model == NiuPhotoModel.NX_WIND_PLUS || model == NiuPhotoModel.FX_WIND_PLUS)
-    ) {
-        return NiuBleTransferDecision(
-            strategy = NiuBleTransferStrategy.COMPATIBLE,
-            reason = if (model == NiuPhotoModel.PLAY) {
-                "自动 · NXT Play 2024 + 实连 GATT 20 沿用兼容模式"
-            } else {
-                "自动 · ${model.title} + 实连 GATT 20 沿用 08 兼容参数（未验证）"
-            },
-            manual = false,
-            confirmed = false,
-            autoFallbackAvailable = false,
-        )
-    }
-    if (protocolVersion == 21 &&
-        (model == NiuPhotoModel.NXT2_CITI_2026 || model == NiuPhotoModel.NXT2_SPORT_2026)
-    ) {
-        return NiuBleTransferDecision(
-            strategy = NiuBleTransferStrategy.STANDARD,
-            reason = "自动 · NXT2 Citi/Sport 2026 + 实连 GATT 21 使用标准慢节奏",
-            manual = false,
-            confirmed = false,
-            autoFallbackAvailable = fallback,
-        )
-    }
+    // Legacy remembered strategies are intentionally ignored: AUTO always starts from the model table.
+    val preferred = niuBleDefaultAutoStrategy(model, protocolVersion)
     return NiuBleTransferDecision(
-        strategy = NiuBleTransferStrategy.STANDARD,
-        reason = "自动 · 默认标准模式",
+        strategy = preferred,
+        reason = niuBleAutoStrategyReason(model, protocolVersion, preferred),
         manual = false,
         confirmed = false,
-        autoFallbackAvailable = fallback,
+        autoFallbackAvailable = config.autoFallbackOnAckTimeout,
     )
+}
+
+internal data class NiuBleVersionMismatch(
+    val model: NiuPhotoModel,
+    val selectedVersion: Int,
+    val liveVersion: Int,
+)
+
+internal fun niuBleVersionMismatch(
+    model: NiuPhotoModel?,
+    custom: NiuBleCustomPreset?,
+    liveProtocol: Int?,
+): NiuBleVersionMismatch? {
+    if (model == null) return null
+    val live = liveProtocol ?: return null
+    if (live !in setOf(20, 21)) return null
+    val selected = custom?.takeIf { it.baseModel == model && it.valid }?.version
+        ?: niuPhotoModelExplicitBleVersion(model)
+        ?: return null
+    if (selected == live) return null
+    return NiuBleVersionMismatch(model, selected, live)
+}
+
+/** Confirmation is accepted only while the exact same authorized live connection and vehicle remain. */
+internal fun niuBleVersionSwitchStillValid(
+    expectedPeerDigest: String?,
+    currentPeerDigest: String?,
+    expectedGeneration: Long,
+    currentGeneration: Long?,
+    expectedLiveVersion: Int,
+    currentLiveVersion: Int?,
+    authorized: Boolean,
+    sameVehicle: Boolean,
+    sameLiveConnection: Boolean,
+): Boolean = authorized && sameVehicle && sameLiveConnection &&
+    niuConfirmedVehicleDigestValid(expectedPeerDigest) &&
+    expectedPeerDigest == currentPeerDigest &&
+    expectedGeneration > 0L && expectedGeneration == currentGeneration &&
+    expectedLiveVersion in setOf(20, 21) && currentLiveVersion == expectedLiveVersion
+
+/**
+ * Selection-time confirmation writes only a local custom preset, so it needs the same live
+ * GATT connection, vehicle, device and unchanged selection but not an authorized send session.
+ */
+internal fun niuBleSelectionVersionSwitchStillValid(
+    expectedPeerDigest: String?,
+    currentPeerDigest: String?,
+    expectedGeneration: Long,
+    currentGeneration: Long?,
+    expectedLiveVersion: Int,
+    currentLiveVersion: Int?,
+    sameVehicle: Boolean,
+    sameLiveConnection: Boolean,
+    currentModelMatches: Boolean,
+    currentSelectionMatches: Boolean,
+): Boolean = sameVehicle && sameLiveConnection && currentModelMatches && currentSelectionMatches &&
+    niuConfirmedVehicleDigestValid(expectedPeerDigest) &&
+    expectedPeerDigest == currentPeerDigest &&
+    expectedGeneration > 0L && expectedGeneration == currentGeneration &&
+    expectedLiveVersion in setOf(20, 21) && currentLiveVersion == expectedLiveVersion
+
+internal fun niuBleVersionSelectionStillMatches(
+    expectedMismatch: NiuBleVersionMismatch,
+    expectedCustom: NiuBleCustomPreset?,
+    currentModel: NiuPhotoModel?,
+    currentCustom: NiuBleCustomPreset?,
+): Boolean = currentModel == expectedMismatch.model &&
+    currentCustom == expectedCustom &&
+    niuBleVersionMismatch(currentModel, currentCustom, expectedMismatch.liveVersion) == expectedMismatch
+
+internal data class NiuBleVersionGateIdentity(
+    val model: NiuPhotoModel,
+    val selectedVersion: Int,
+    val liveVersion: Int,
+    val isCustomPreset: Boolean,
+    val peerDigest: String,
+)
+
+internal fun niuBleVersionGateIdentity(
+    mismatch: NiuBleVersionMismatch,
+    peerDigest: String,
+    customPreset: NiuBleCustomPreset?,
+): NiuBleVersionGateIdentity = NiuBleVersionGateIdentity(
+    model = mismatch.model,
+    selectedVersion = mismatch.selectedVersion,
+    liveVersion = mismatch.liveVersion,
+    isCustomPreset = customPreset != null,
+    peerDigest = peerDigest,
+)
+
+internal fun niuBleVersionGateKey(
+    mismatch: NiuBleVersionMismatch,
+    context: NiuLiveConnectionContext,
+    peerDigest: String,
+    customPreset: NiuBleCustomPreset?,
+): String = listOf(
+    context.generation,
+    peerDigest,
+    mismatch.model.name,
+    mismatch.selectedVersion,
+    mismatch.liveVersion,
+    customPreset?.version ?: -1,
+    customPreset?.modeFor(mismatch.liveVersion)?.name ?: "NONE",
+    if (customPreset == null) "builtin" else "custom",
+).joinToString("|")
+
+/** Only the currently selected preset, current vehicle identity and a real live GATT match can trigger. */
+internal fun niuBleSelectionVersionMismatchContext(
+    model: NiuPhotoModel?,
+    custom: NiuBleCustomPreset?,
+    selectedPresetDigest: String?,
+    credentials: NiuKqiCredentials?,
+    contexts: List<NiuLiveConnectionContext>,
+): NiuLiveConnectionContext? {
+    if (model == null) return null
+    val vehicle = credentials ?: return null
+    val vehicleDigest = niuCurrentVehicleDigest(vehicle) ?: return null
+    val selectedDigest = selectedPresetDigest?.takeIf { it.isNotBlank() } ?: return null
+    if (selectedDigest != vehicleDigest) return null
+    return contexts.firstOrNull { context ->
+        context.protocolVersion in setOf(20, 21) &&
+            vehicle.matchesPeer(context.peer) &&
+            niuBleDeviceDigest(context.peer) == vehicleDigest &&
+            niuBleVersionMismatch(model, custom, context.protocolVersion) != null
+    }
+}
+
+/** Reads the actual applied Bluetooth photo model for confirmation revalidation. */
+internal fun niuBleSelectedPhotoModel(context: Context): NiuPhotoModel =
+    context.getSharedPreferences("niu_photo", Context.MODE_PRIVATE)
+        .getString("model", null)
+        ?.let { name -> NiuPhotoModel.entries.firstOrNull { it.name == name } }
+        ?: NiuPhotoModel.WIND
+
+internal fun niuBleCustomPresetForLiveVersion(
+    existing: NiuBleCustomPreset?,
+    model: NiuPhotoModel,
+    liveVersion: Int,
+): NiuBleCustomPreset? {
+    if (liveVersion !in setOf(20, 21)) return null
+    val base = existing?.takeIf { it.baseModel == model } ?: NiuBleCustomPreset(model, liveVersion)
+    return base.copy(version = liveVersion)
+        .withMode(liveVersion, NiuBleTransferMode.AUTO)
+        .sanitized()
 }
 
 internal object NiuBleTransferConfigCodec {
@@ -387,6 +547,63 @@ internal fun niuBleTransferCompatibleLimit(
 ): Int = (policy?.compatImageLimitBytes ?: 3_500).coerceIn(
     NiuBleTransferNumericField.COMPAT_IMAGE_LIMIT_BYTES.range,
 )
+
+/**
+ * Applies the active BLE custom vehicle strategy to the real transfer config for the matching
+ * negotiated protocol. Each custom vehicle remembers 20/21 separately; an unset protocol keeps
+ * the existing per-device/model/default config. Protocol detection, auth and all other advanced
+ * fields keep their existing rules.
+ */
+internal fun niuBleApplyCustomPresetStrategy(
+    config: NiuBleTransferConfig,
+    model: NiuPhotoModel?,
+    preset: NiuBleCustomPreset?,
+    protocolVersion: Int,
+): NiuBleTransferConfig {
+    if (preset == null || model == null || preset.baseModel != model || !preset.valid) return config
+    if (protocolVersion !in setOf(20, 21)) return config
+    val mode = preset.modeFor(protocolVersion) ?: return config
+    return config.copy(mode = mode).sanitized(protocolVersion)
+}
+
+internal fun niuBleEffectiveTransferConfig(
+    context: Context,
+    digest: String?,
+    model: NiuPhotoModel?,
+    protocolVersion: Int,
+    preset: NiuBleCustomPreset? = NiuBleCustomPresetStore.activeForModel(context, model),
+): NiuBleTransferConfig {
+    val base = if (digest.isNullOrBlank()) {
+        niuBleDefaultTransferConfig(model, protocolVersion)
+    } else {
+        NiuBleTransferConfigStore.load(context, digest, model, protocolVersion)
+    }
+    return niuBleApplyCustomPresetStrategy(base, model, preset, protocolVersion)
+}
+
+/** Read-side companion for the selected version group: custom override else existing storage. */
+internal fun niuBleEffectivePresetMode(
+    context: Context,
+    digest: String?,
+    model: NiuPhotoModel?,
+    preset: NiuBleCustomPreset?,
+    protocolVersion: Int,
+): NiuBleTransferMode {
+    val existing = NiuBleTransferConfigStore.load(context, digest.orEmpty(), model, protocolVersion).mode
+    if (model == null || preset == null || preset.baseModel != model || !preset.valid) return existing
+    return preset.modeFor(protocolVersion) ?: existing
+}
+
+/** Version preference only; real connections still use their detected GATT protocol. */
+internal fun niuBlePreferredPresetVersion(
+    context: Context,
+    model: NiuPhotoModel,
+    selectedDigest: String?,
+): Int {
+    NiuBleCustomPresetStore.activeForModel(context, model)?.let { return it.version }
+    val observed = selectedDigest?.takeIf { it.isNotBlank() }?.let { NiuBlePresets.lastProtocol(context, it) }
+    return niuPhotoModelDefaultBleVersion(model, observed)
+}
 
 internal fun niuBleKeepAliveDue(
     enabled: Boolean,

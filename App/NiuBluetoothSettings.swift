@@ -856,6 +856,7 @@ enum NiuBLEPresetMetadata {
     static let supportedPhotoModelRawValues = [
         "wind", "fxWind", "mtSport2026", "nltCiti2025", "fxtSport",
         "nxtSport", "play", "nxWindPlus", "fxWindPlus", "nxt2Citi2026", "nxt2Sport2026",
+        "nxMarathon2026",
     ]
     static let maximumNoteLength = 60
 
@@ -938,7 +939,7 @@ enum NiuBLEPresetMetadata {
         switch rawValue {
         case "play", "nxWindPlus", "fxWindPlus", "nltCiti2025", "wind", "fxWind":
             return .v20
-        case "mtSport2026", "nxt2Citi2026", "nxt2Sport2026":
+        case "mtSport2026", "nxt2Citi2026", "nxt2Sport2026", "nxMarathon2026":
             return .v21
         case "fxtSport", "nxtSport":
             return .uncertain

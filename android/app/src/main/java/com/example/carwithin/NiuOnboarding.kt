@@ -39,7 +39,7 @@ internal fun NiuUsageGuide(
             firstUse -> Setting(SettingsSymbols.Wifi, IconTeal, "按车型选择连接方式",
                 subtitle = "仪表 Wi-Fi 和 Wi-Fi 直连可跳过账号和蓝牙步骤。兼容 Wi-Fi 和手机 Wi-Fi 需要蓝牙配网。选好车型后，回这里查看对应步骤。")
             ble -> Setting(SettingsSymbols.ShieldCheck, IconTeal, "启动时自动授权",
-                subtitle = "回首页开始投屏，App 会连接并授权所选仪表。蓝牙传图无需开启手机热点。")
+                subtitle = "回首页开始投屏，App 会连接并授权所选仪表。蓝牙传图无需开启手机热点；魔术轮可在「设置 → 车把按键」开关、反转或抓取。")
             dashboardAP -> Setting(SettingsSymbols.Wifi, IconTeal, "设置兼容 Wi-Fi", enabled = editable,
                 subtitle = "在「Wi-Fi 预设」选择「兼容 Wi-Fi」并保存。回首页启动投屏时，应用会自动请求开启仪表热点。首次使用请按提示绑定网络。",
                 onClick = openWifi)
@@ -79,7 +79,7 @@ internal fun NiuUsageGuide(
     }
     Group("常见问题") {
         Setting(SettingsSymbols.Antenna, IconOrange, "找不到仪表",
-            subtitle = if (bluetooth || firstUse) "核对账号里的车辆和蓝牙预设，允许附近设备访问。断开其他手机与仪表的连接，再重新扫描。"
+            subtitle = if (bluetooth || firstUse) "核对账号里的车辆和蓝牙预设，允许附近设备访问。打开「蓝牙预设 → 编辑蓝牙」扫描并选择自己的仪表，断开其他手机连接后重试。"
                 else "确认仪表已开启投屏，检查 Wi-Fi 连接和附近设备权限，再重新连接。")
         Rule()
         Setting(SettingsSymbols.RotateCcw, IconOrange, "已连接但没有画面",
@@ -97,7 +97,7 @@ private fun NiuPairingGuide(editable: Boolean, openAccount: () -> Unit, openBle:
         onClick = openAccount)
     Rule()
     Setting(SettingsSymbols.Antenna, IconBlue, "连接蓝牙", enabled = editable,
-        subtitle = "打开仪表和手机蓝牙，在「蓝牙预设」点「扫描附近仪表」。选中自己的仪表，点「保存并自动连接」。",
+        subtitle = "打开仪表和手机蓝牙，在「蓝牙预设」点「编辑蓝牙」打开蓝牙管理，扫描、保存并选择自己的仪表。",
         onClick = openBle)
 }
 

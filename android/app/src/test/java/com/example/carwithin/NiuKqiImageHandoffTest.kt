@@ -1104,6 +1104,21 @@ class NiuKqiImageHandoffTest {
         assertEquals(beforeSport + 1_000_000_000L, at("start"))
         assertEquals(160_000_000L, at("info") - at("start"))
         assertEquals(260_000_000L, at("chunk0") - at("start"))
+
+        // NX Marathon 2026 shares the same live v21 schedule.
+        assertTrue(NiuBleNxt2PhotoPacing.supports(NiuPhotoModel.NX_MARATHON_2026, 21))
+        val marathonSettings = NiuPhotoOptions(model = NiuPhotoModel.NX_MARATHON_2026)
+            .applyTo(NiuBleSettings())
+        assertEquals(494, marathonSettings.payloadLimit)
+        NiuBleFileTransfer.resetNxt2PhotoStream(session)
+        events.clear()
+        val beforeMarathon = nowNanos
+        val marathon = NiuBleFileTransfer.transfer(
+            data, marathonSettings, session, photoPacing = pacing)
+        assertTrue(marathon.reason ?: "success", marathon.success)
+        assertEquals(beforeMarathon + 1_000_000_000L, at("start"))
+        assertEquals(160_000_000L, at("info") - at("start"))
+        assertEquals(260_000_000L, at("chunk0") - at("start"))
     }
 
     @Test fun nxt2PacingCancelsAndRejectsBindingLossDuringInfoWindow() {

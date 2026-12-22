@@ -781,10 +781,12 @@ class NiuBleFileTransferTest {
     @Test fun nxt2PacingScheduleDeductsWaitsAndSupportsOnlyNxt2OnActual21() {
         assertTrue(NiuBleNxt2PhotoPacing.supports(NiuPhotoModel.NXT2_CITI_2026, 21))
         assertTrue(NiuBleNxt2PhotoPacing.supports(NiuPhotoModel.NXT2_SPORT_2026, 21))
+        assertTrue(NiuBleNxt2PhotoPacing.supports(NiuPhotoModel.NX_MARATHON_2026, 21))
         assertFalse(NiuBleNxt2PhotoPacing.supports(NiuPhotoModel.WIND, 21))
         assertFalse(NiuBleNxt2PhotoPacing.supports(NiuPhotoModel.PLAY, 20))
         assertFalse(NiuBleNxt2PhotoPacing.supports(NiuPhotoModel.NXT2_CITI_2026, 20))
         assertFalse(NiuBleNxt2PhotoPacing.supports(NiuPhotoModel.NXT2_SPORT_2026, 20))
+        assertFalse(NiuBleNxt2PhotoPacing.supports(NiuPhotoModel.NX_MARATHON_2026, 20))
         assertFalse(NiuBleNxt2PhotoPacing.supports(null, 21))
 
         var now = 0L

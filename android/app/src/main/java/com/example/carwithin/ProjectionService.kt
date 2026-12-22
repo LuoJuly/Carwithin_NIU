@@ -2080,6 +2080,32 @@ class ProjectionService : Service() {
         inspectConnections()
     }
 
+    /** Quick setup Wi-Fi Direct uses the existing P2P scan without changing the active output preset. */
+    internal fun scanNiuQuickDirect() {
+        if (route != null || apRoute || state.value.connecting) return
+        p2p.scan()
+    }
+
+    internal fun niuQuickP2pTarget(model: InstrumentModel): Pair<String, String>? {
+        if (!model.usesNiu || model == InstrumentModel.NIU_BLE) return null
+        val name = settings.getString("niu_p2p_target_name_" + model.name, null)?.trim().orEmpty()
+        val mac = settings.getString("niu_p2p_target_mac_" + model.name, null)?.trim().orEmpty()
+        val target = runCatching { Target(name, mac) }.getOrNull() ?: return null
+        return target.name() to target.mac()
+    }
+
+    internal fun selectNiuQuickP2pTarget(model: InstrumentModel, device: WifiP2pDevice): Boolean {
+        if (!model.usesNiu || model == InstrumentModel.NIU_BLE) return false
+        val target = runCatching {
+            Target(device.deviceName.orEmpty(), device.deviceAddress.orEmpty())
+        }.getOrNull() ?: return false
+        settings.edit()
+            .putString("niu_p2p_target_name_" + model.name, target.name())
+            .putString("niu_p2p_target_mac_" + model.name, target.mac())
+            .apply()
+        return true
+    }
+
     internal fun setShowAllP2pDevices(enabled: Boolean) {
         settings.edit().putBoolean("show_all_p2p_devices", enabled).apply()
         mutableState.update { it.copy(showAllP2pDevices = enabled) }
@@ -4119,6 +4145,19 @@ class ProjectionService : Service() {
         return selectNiuCustom(item.id)
     }
 
+    /** One-tap setup: appends a new Wi-Fi custom preset and applies it without overwriting other vehicles. */
+    internal fun createNiuQuickWifiCustom(model: InstrumentModel, settings: NiuSettings): String? {
+        if (!canEditNiuPresets() || !model.usesNiu || model == InstrumentModel.NIU_BLE) return null
+        val before = niuCustomPresetList
+        val item = niuQuickSetupNewWifiCustom(before, model, settings) ?: return null
+        saveNiuCustomList(before + item)
+        if (!selectNiuCustom(item.id)) {
+            saveNiuCustomList(before)
+            return null
+        }
+        return item.id
+    }
+
     internal fun renameNiuCustom(id: String, name: String): Boolean {
         if (!canEditNiuPresets() || niuCustomPresetList.none { it.id == id }) return false
         val unique = niuUniqueCustomPresetName(name, niuCustomPresetList, id) ?: return false
@@ -4255,6 +4294,20 @@ class ProjectionService : Service() {
 
     internal fun onNiuWheelMediaKey(device: String, key: Int): Boolean {
         val live = state.value
+        if (live.model == InstrumentModel.NIU_BLE) {
+            if (!live.carLifeRunning || !live.pictureReady || live.testPattern || source == null ||
+                niuIndependent != null || niuIndependentStateFlow.value.running ||
+                niuIndependentStateFlow.value.pending || bleMapSource != null) return false
+            val config = NiuBleWheelSettingsStore.load(applicationContext)
+            val action = config.wheelDoubleAction
+            if (!config.wheelZoomEnabled || action == HandlebarAction.NONE) return false
+            if (!niuWheelDeviceMatches(device, NiuBlePresets.selected(applicationContext)?.name)) return false
+            record("魔术轮媒体键 $key · 设定触发键 " + config.wheelDoubleKey.title)
+            if (key != config.wheelDoubleKey.code) return false
+            val sent = source?.link?.dashboardKey(action.code) == true
+            if (sent) record("魔术轮双击 → " + action.title)
+            return sent
+        }
         if (!live.model.usesNiu || !live.outputRunning || !live.pictureReady || live.testPattern ||
             !live.carLifeRunning || output == null || niuIndependent != null ||
             niuIndependentStateFlow.value.running || niuWheelIntegration?.enabled != true) return false
@@ -4267,6 +4320,36 @@ class ProjectionService : Service() {
         val sent = source?.link?.dashboardKey(action.code) == true
         if (sent) record("魔术轮双击 → " + action.title)
         return sent
+    }
+
+    /**
+     * NIU Bluetooth image projection reuses the already-authorized image BLE controller's wheel
+     * notifications. No second BLE link or extra GATT write is created here.
+     */
+    internal fun onNiuBleWheel(direction: NiuWheelDirection, session: NiuAuthorizedWheelSession) {
+        val live = state.value
+        if (live.model != InstrumentModel.NIU_BLE) return
+        val settings = NiuBleWheelSettingsStore.load(applicationContext)
+        val dispatch = niuBleDispatchWheel(
+            direction = direction,
+            settings = settings,
+            sessionReady = runCatching { session.isReady() }.getOrDefault(false),
+            mapActive = bleMapSource != null,
+            mapZoomEnabled = wheelMapZoomEnabled,
+            mapStep = NiuNavigationStore.state.value.mapZoomStep,
+            carLifeActive = live.carLifeRunning && live.pictureReady && !live.testPattern &&
+                source != null && niuIndependent == null &&
+                !niuIndependentStateFlow.value.running && !niuIndependentStateFlow.value.pending,
+        )
+        when (dispatch) {
+            NiuBleWheelDispatch.Ignored -> Unit
+            is NiuBleWheelDispatch.MapZoom ->
+                NiuNavigationStore.setMapZoom(applicationContext, dispatch.nextStep)
+            is NiuBleWheelDispatch.CarLife -> {
+                val action = mapped(dispatch.gesture, rotary = true)
+                if (action != HandlebarAction.NONE) source?.link?.dashboardKey(action.code)
+            }
+        }
     }
 
     internal fun onNiuWheel(direction: NiuWheelDirection, session: NiuAuthorizedWheelSession) {

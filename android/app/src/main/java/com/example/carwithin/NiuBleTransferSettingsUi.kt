@@ -80,35 +80,8 @@ internal fun NiuBleTransferPolicyModeEditor(
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
-    val confirmed = config.confirmedStrategy
     Text(
-        if (confirmed == null) "已确认可用策略：未手动记住"
-        else "已确认可用策略：${confirmed.title}（自动模式优先使用，仅手动保存/清除）",
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        TextButton(
-            enabled = confirmed != NiuBleTransferStrategy.STANDARD,
-            onClick = { onConfigChange(config.copy(confirmedStrategy = NiuBleTransferStrategy.STANDARD)) },
-        ) {
-            Text("记住标准")
-        }
-        TextButton(
-            enabled = confirmed != NiuBleTransferStrategy.COMPATIBLE,
-            onClick = { onConfigChange(config.copy(confirmedStrategy = NiuBleTransferStrategy.COMPATIBLE)) },
-        ) {
-            Text("记住兼容")
-        }
-        TextButton(
-            enabled = confirmed != null,
-            onClick = { onConfigChange(config.copy(confirmedStrategy = null)) },
-        ) {
-            Text("清空已确认策略")
-        }
-    }
-    Text(
-        "保存后在下一次启动连续投屏时生效；手动选择标准模式会覆盖 NXT Play 的默认兼容。",
+        "自动模式始终按车型与版本表优先，不采用旧版记忆策略；手动选择标准或兼容会覆盖自动表。",
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
@@ -205,14 +178,10 @@ internal fun NiuBleAdvancedTransferDialog(
 
                 if (draft.mode == NiuBleTransferMode.AUTO) {
                     NiuBleSwitchRow(
-                        title = "回执超时自动切换（试验）",
-                        subtitle = if (model == NiuPhotoModel.PLAY) {
-                            "NXT Play 保持兼容策略；标准回执超时不会自动切换。"
-                        } else {
-                            "仅连续投屏：标准模式开始/信息/组尾系统写入成功且明确业务回执超时、当前授权连接仍有效时，同协议同代最多切换一次兼容；单张测试、拒绝、格式错误、写入失败、断链、换车或手动停止不切换。实车前默认关闭。"
-                        },
+                        title = "失败时自动同版本切换（默认开启）",
+                        subtitle = "仅连续投屏自动模式生效：标准优先遇真实业务回执超时切换一次兼容；兼容优先遇可靠系统写入失败或仪表明确拒绝切换一次标准。兼容不等待业务回执，不把未收到回执当作失败；单张测试、取消、断连、权限、格式错误、车辆/设备/协议变化不切换。",
                         checked = draft.autoFallbackOnAckTimeout,
-                        enabled = model != NiuPhotoModel.PLAY,
+                        enabled = true,
                         onChange = { draft = draft.copy(autoFallbackOnAckTimeout = it) },
                     )
                 }

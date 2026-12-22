@@ -66,6 +66,10 @@ internal class NiuBleController(
 ) : NiuKqiImageHandoffHost {
     private val context = context.applicationContext
 
+    init {
+        registerLiveController(this)
+    }
+
     override fun photoConfirmationRecorder(binding: NiuLiveConnectionContext): (() -> Unit)? {
         val credentials = NiuKqiCredentialVault.current() ?: return null
         if (!NiuBlePhotoPolicy.evidenceAllowed(credentials, binding)) return null
@@ -764,16 +768,12 @@ internal class NiuBleController(
         if (active) setStatus("应用进入后台，已停止蓝牙扫描并断开连接", NiuBleConnectionPhase.DISCONNECTED)
     }
 
-    /**
-     * The exact context a live SDK adapter may bind to. It stays null until GATT is connected,
-     * the primary NIU service pair is complete and the user has explicitly enabled notifications.
-     */
-    override fun liveConnectionContext(): NiuLiveConnectionContext? {
+    /** Real live GATT measurement for the current connection generation; never cached or guessed. */
+    internal fun liveGattConnectionContext(): NiuLiveConnectionContext? {
         val token = connectionToken
         if (token <= 0L || !generation.isCurrent(token)) return null
         val current = mutableState.value
         val address = current.connectedAddress ?: return null
-        if (current.gattRoles == null || !current.notify.listening) return null
         val match = niuBlePrimaryCompleteMatch(
             current.protocolMatches,
             current.detectedProtocolVersion,
@@ -783,6 +783,16 @@ internal class NiuBleController(
             generation = token,
             protocolVersion = match.protocolVersion,
         )
+    }
+
+    /**
+     * The exact context a live SDK adapter may bind to. It stays null until GATT is connected,
+     * the primary NIU service pair is complete and the user has explicitly enabled notifications.
+     */
+    override fun liveConnectionContext(): NiuLiveConnectionContext? {
+        val current = mutableState.value
+        if (current.gattRoles == null || !current.notify.listening) return null
+        return liveGattConnectionContext()
     }
 
     /** Real observed ATT MTU only; never an offline estimate. */
@@ -897,12 +907,15 @@ internal class NiuBleController(
 
     var onWheelNotification: ((NiuLiveConnectionContext, NiuWheelDirection) -> Unit)? = null
 
-    fun release() = main.post {
-        onWheelNotification = null
-        finishScanOnMain(null)
-        closeGattOnMain()
-        navigationSession = null
-        main.removeCallbacksAndMessages(null)
+    fun release() {
+        unregisterLiveController(this)
+        main.post {
+            onWheelNotification = null
+            finishScanOnMain(null)
+            closeGattOnMain()
+            navigationSession = null
+            main.removeCallbacksAndMessages(null)
+        }
     }
 
     fun permissionDenied(kind: String) = main.post {
@@ -2319,6 +2332,32 @@ internal class NiuBleController(
     companion object {
         private const val NiuKqiAuthTimeoutMillis = 5_000L
         private const val NiuInstructionTimeoutMillis = 5_000L
+        private val liveRegistryLock = Any()
+        private val liveControllers = mutableListOf<java.lang.ref.WeakReference<NiuBleController>>()
+
+        private fun registerLiveController(controller: NiuBleController) {
+            synchronized(liveRegistryLock) {
+                liveControllers.removeAll { it.get() == null }
+                liveControllers.add(java.lang.ref.WeakReference(controller))
+            }
+        }
+
+        private fun unregisterLiveController(controller: NiuBleController) {
+            synchronized(liveRegistryLock) {
+                liveControllers.removeAll { it.get() == null || it.get() === controller }
+            }
+        }
+
+        /** Weakly tracked controllers that currently have a real live GATT measurement. */
+        internal fun activeLiveGattSessions(): List<Pair<NiuBleController, NiuLiveConnectionContext>> {
+            val controllers = synchronized(liveRegistryLock) {
+                liveControllers.removeAll { it.get() == null }
+                liveControllers.mapNotNull { it.get() }
+            }
+            return controllers.mapNotNull { controller ->
+                controller.liveGattConnectionContext()?.let { controller to it }
+            }
+        }
 
         fun scanPermissions(): Array<String> = when {
             Build.VERSION.SDK_INT >= 31 -> arrayOf(

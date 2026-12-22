@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 
 /// Main-queue session for the direct accessory transport.
 final class SameDeviceProbe {
@@ -24,6 +25,7 @@ final class SameDeviceProbe {
     private var awaitingListener = false
     private var startupDeadline = DispatchTime.now()
     private var sawStartupTCP = false
+    private var restartedAfterHandoff = false
     var onControlTimeout: ((NiuCarPlayControlRoute) -> Void)?
     var startupDiagnostic: String? {
         guard active, expectsLocalControl else { return nil }
@@ -47,9 +49,11 @@ final class SameDeviceProbe {
     var onFinished: ((String) -> Void)?
     var onStage: ((String) -> Void)?
 
-    func start(configuration: ReceiverConfiguration, identity: AccessoryIdentity, expectsLocalControl: Bool = true) {
+    func start(configuration: ReceiverConfiguration, identity: AccessoryIdentity, expectsLocalControl: Bool = true,
+               restartedAfterHandoff: Bool = false) {
         startupDeadline = .now() + 45
         sawStartupTCP = false
+        self.restartedAfterHandoff = restartedAfterHandoff
         beginSession(configuration: configuration, identity: identity, expectsLocalControl: expectsLocalControl, restarting: false)
     }
 
@@ -203,10 +207,10 @@ final class SameDeviceProbe {
         }
     }
 
-    private func requestSession(_ configuration: ReceiverConfiguration) throws {
+    private func requestSession(_ configuration: ReceiverConfiguration, includeWiFi: Bool = true) throws {
         let wifi: AccessoryMessages.WiFi?
         let route = configuration.niuControlRoute
-        if !route.sendsWiFi(localBLE: expectsLocalControl && configuration.usesBLELocalSession) {
+        if !includeWiFi || !route.sendsWiFi(localBLE: expectsLocalControl && configuration.usesBLELocalSession) {
             wifi = nil
         } else {
             wifi = try AccessoryMessages.WiFi(ssid: configuration.ssid, password: configuration.password, channel: configuration.wifiChannel)
@@ -217,6 +221,27 @@ final class SameDeviceProbe {
         }
         try send(AccessoryMessages.startSession(address: configuration.controlAddress, port: configuration.port,
             deviceID: configuration.deviceID, wifi: wifi, airPlayPublicKey: configuration.controlPublicKey))
+    }
+    private func retryAfterNetworkHandoff(_ configuration: ReceiverConfiguration, includeWiFi: Bool) {
+        let run = generation
+        let alreadyRestarted = restartedAfterHandoff
+        for delay in (alreadyRestarted ? [2.0, 5.0, 9.0] : [2.0, 5.0]) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self, self.active, self.generation == run, self.milestone == nil,
+                      !self.controlVerified, !self.receivedVideo,
+                      ReceiverConfiguration.wifiIPv4Address() == configuration.address else { return }
+                do { try self.requestSession(configuration, includeWiFi: includeWiFi) }
+                catch { self.finish(CWL("会话重试失败：{1}", [String(describing: error.localizedDescription)])) }
+            }
+        }
+        guard !alreadyRestarted else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
+            guard let self, self.active, self.generation == run, self.milestone == nil,
+                  UIApplication.shared.applicationState == .active, !self.controlVerified, !self.receivedVideo, let identity = self.identity,
+                  ReceiverConfiguration.wifiIPv4Address() == configuration.address else { return }
+            self.onLog?(CWL("Wi-Fi 切换后仍未收到本机控制连接，保留接收端，重建本机 CarPlay 配件端点。"))
+            self.start(configuration: configuration, identity: identity, restartedAfterHandoff: true)
+        }
     }
     private func stage(_ message: String) { onLog?(message); onStage?(message) }
     private func finish(_ message: String) { onLog?(message); stop(); onFinished?(message) }
@@ -288,8 +313,22 @@ final class SameDeviceProbe {
                 }
             }
             if hasControlOrVideo || awaitingListener || (!expectsLocalControl && requested) { return }
+            if configuration.carLinkVehiclePort != nil {
+                // BLE handoff already joined this network. Keep the current association.
+                guard !requested, ReceiverConfiguration.wifiIPv4Address() == configuration.address else { return }
+                try requestSession(configuration, includeWiFi: false)
+                requested = true
+                stage(CWL("已沿用当前车机 Wi-Fi 请求启动本机 CarPlay，正在等待控制连接。"))
+                retryAfterNetworkHandoff(configuration, includeWiFi: false)
+                return
+            }
+            if configuration.retriesLocalSourceAfterWiFiChange, requested { return }
             try requestSession(configuration)
-            if !requested && expectsLocalControl { scheduleControlRetries(configuration) }
+            if !requested && expectsLocalControl && configuration.retriesLocalSourceAfterWiFiChange {
+                retryAfterNetworkHandoff(configuration, includeWiFi: true)
+            } else if !requested && expectsLocalControl {
+                scheduleControlRetries(configuration)
+            }
             requested = true
             stage(expectsLocalControl
                 ? CWL("已请求在 {1}:{2} 启动 CarPlay，会话正在等待 TCP 连接", [configuration.niuControlRoute == .network ? configuration.address : configuration.niuControlRoute.label, String(describing: configuration.port)])

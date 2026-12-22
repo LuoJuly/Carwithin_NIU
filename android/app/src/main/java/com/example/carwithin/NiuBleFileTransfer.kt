@@ -355,9 +355,10 @@ internal data class NiuBleTransferResult(
     /** True only when a real matching business confirmation was accepted. */
     val businessConfirmed: Boolean = false,
     val failureStage: String? = null,
-    /** True when this transfer switched from standard to compatibility on receipt timeout. */
+    /** True when this transfer switched to the same-version opposite strategy. */
     val autoSwitched: Boolean = false,
     val autoSwitchReason: String? = null,
+    val autoSwitchStrategy: NiuBleTransferStrategy? = null,
     /** Clear explanation when an auto-switch condition was not met. */
     val autoSwitchSkipReason: String? = null,
 )
@@ -380,7 +381,8 @@ internal class NiuBleNxt2PhotoPacing(
         private const val SLICE_NANOS = 5_000_000L
 
         fun supports(model: NiuPhotoModel?, protocolVersion: Int): Boolean =
-            (model == NiuPhotoModel.NXT2_CITI_2026 || model == NiuPhotoModel.NXT2_SPORT_2026) &&
+            (model == NiuPhotoModel.NXT2_CITI_2026 || model == NiuPhotoModel.NXT2_SPORT_2026 ||
+                model == NiuPhotoModel.NX_MARATHON_2026) &&
                 protocolVersion == 21
 
         private fun defaultSleep(nanos: Long) {
@@ -508,6 +510,7 @@ internal object NiuBleFileTransfer {
                 persistent = persistentCompatibilitySession,
                 autoSwitched = false,
                 switchReason = null,
+                photoPacing = photoPacing,
             )
         }
         if (!session.hasControlModule) {
@@ -575,6 +578,7 @@ internal object NiuBleFileTransfer {
                             persistent = persistentCompatibilitySession,
                             autoSwitched = true,
                             switchReason = switchReason,
+                            photoPacing = photoPacing,
                         )
                     }
                     val skip = session.autoSwitchSkipReason() ?: "当前授权连接或自动切换条件已变化"
@@ -614,6 +618,7 @@ internal object NiuBleFileTransfer {
         persistent: Boolean,
         autoSwitched: Boolean = false,
         switchReason: String? = null,
+        photoPacing: NiuBleNxt2PhotoPacing? = null,
     ): NiuBleTransferResult {
         val startedAt = System.nanoTime()
         fun elapsed(): Long = (System.nanoTime() - startedAt) / 1_000_000L
@@ -636,12 +641,33 @@ internal object NiuBleFileTransfer {
         }
         var success = false
         var confirmed = false
+        var finishHandled = false
         try {
             if (isCancelled()) return failure("传输已取消")
             val start = session.submitPlayCompatTransfer(snapshot, settings, persistent)
             if (start is NiuPlayCompatStartResult.Rejected) {
                 diagnostics?.record("兼容调度未开始 · ${start.reason}")
-                return failure(start.reason)
+                if (!isCancelled() && session.activateAutoStandardFallback(persistent)) {
+                    val reason = session.autoSwitchReason() ?: "兼容发送被拒绝"
+                    diagnostics?.record(
+                        "自动切换标准 · 设备 ${session.deviceDigestHint() ?: "未识别"} · 协议 v${session.protocolVersion} · " +
+                            "原因 $reason · 计数 1/1",
+                    )
+                    val standardResult = runTransfer(
+                        snapshot, settings, session, isCancelled, verifyReassembled, diagnostics, photoPacing,
+                    )
+                    val ok = standardResult.success
+                    session.finishPhoto(ok, businessConfirmed = ok && standardResult.businessConfirmed, failureReason = standardResult.reason)
+                    finishHandled = true
+                    return standardResult.copy(
+                        autoSwitched = true,
+                        autoSwitchReason = reason,
+                        autoSwitchStrategy = NiuBleTransferStrategy.STANDARD,
+                        autoSwitchSkipReason = null,
+                    )
+                }
+                session.autoStandardFallbackSkipReason(persistent)?.let(session::markAutoFallbackSkipped)
+                return failure(start.reason).copy(autoSwitchSkipReason = session.autoSwitchSkipReason())
             }
             val id = (start as NiuPlayCompatStartResult.Started).id
             diagnostics?.record(
@@ -663,6 +689,28 @@ internal object NiuBleFileTransfer {
             )
             val duration = elapsed()
             success = outcome.success && !outcome.cancelled
+            if (!success && !outcome.cancelled && session.activateAutoStandardFallback(persistent)) {
+                val reason = session.autoSwitchReason() ?: (outcome.reason ?: "兼容传输失败")
+                diagnostics?.record(
+                    "自动切换标准 · 设备 ${session.deviceDigestHint() ?: "未识别"} · 协议 v${session.protocolVersion} · " +
+                        "阶段 ${outcome.stage ?: "兼容传输"} · 原因 $reason · 计数 1/1",
+                )
+                val standardResult = runTransfer(
+                    snapshot, settings, session, isCancelled, verifyReassembled, diagnostics, photoPacing,
+                )
+                val ok = standardResult.success
+                session.finishPhoto(ok, businessConfirmed = ok && standardResult.businessConfirmed, failureReason = standardResult.reason)
+                finishHandled = true
+                return standardResult.copy(
+                    autoSwitched = true,
+                    autoSwitchReason = reason,
+                    autoSwitchStrategy = NiuBleTransferStrategy.STANDARD,
+                    autoSwitchSkipReason = null,
+                )
+            }
+            if (!success && !outcome.cancelled) {
+                session.autoStandardFallbackSkipReason(persistent)?.let(session::markAutoFallbackSkipped)
+            }
             confirmed = success && outcome.businessConfirmed
             val integrity = verifyReassembled?.invoke() ?: false
             if (success) {
@@ -694,9 +742,13 @@ internal object NiuBleFileTransfer {
                 failureStage = outcome.stage,
                 autoSwitched = autoSwitched,
                 autoSwitchReason = if (autoSwitched) switchReason else null,
+                autoSwitchStrategy = if (autoSwitched) NiuBleTransferStrategy.COMPATIBLE else null,
+                autoSwitchSkipReason = if (!success) session.autoSwitchSkipReason() else null,
             )
         } finally {
-            session.finishPhoto(success, businessConfirmed = confirmed)
+            if (!finishHandled) {
+                session.finishPhoto(success, businessConfirmed = confirmed)
+            }
         }
     }
 

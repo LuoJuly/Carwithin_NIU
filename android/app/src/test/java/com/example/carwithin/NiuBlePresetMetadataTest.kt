@@ -3,6 +3,7 @@ package com.example.carwithin
 import android.content.SharedPreferences
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -149,13 +150,119 @@ class NiuBlePresetMetadataTest {
             NiuPhotoModel.PLAY, NiuPhotoModel.NLT_CITI_2025,
             NiuPhotoModel.WIND, NiuPhotoModel.FX_WIND,
             NiuPhotoModel.NX_WIND_PLUS, NiuPhotoModel.FX_WIND_PLUS,
-        )) assertEquals("20", niuPhotoModelReferenceProtocol(model))
+        )) {
+            assertEquals("20", niuPhotoModelReferenceProtocol(model))
+            assertEquals(20, niuPhotoModelDefaultBleVersion(model))
+        }
         for (model in listOf(
             NiuPhotoModel.MT_SPORT_2026, NiuPhotoModel.NXT2_CITI_2026,
-            NiuPhotoModel.NXT2_SPORT_2026,
-        )) assertEquals("21", niuPhotoModelReferenceProtocol(model))
+            NiuPhotoModel.NXT2_SPORT_2026, NiuPhotoModel.NX_MARATHON_2026,
+        )) {
+            assertEquals("21", niuPhotoModelReferenceProtocol(model))
+            assertEquals(21, niuPhotoModelDefaultBleVersion(model))
+        }
+        assertEquals(20, niuPhotoModelDefaultBleVersion(NiuPhotoModel.FXT_SPORT))
+        assertEquals(21, niuPhotoModelDefaultBleVersion(NiuPhotoModel.FXT_SPORT, observedProtocol = 21))
+        assertEquals(20, niuPhotoModelDefaultBleVersion(NiuPhotoModel.NXT_SPORT, observedProtocol = 99))
         assertEquals("20/21", niuPhotoModelReferenceProtocol(NiuPhotoModel.FXT_SPORT))
         assertEquals("20/21", niuPhotoModelReferenceProtocol(NiuPhotoModel.NXT_SPORT))
+    }
+
+    @Test fun customBleVehicleRoundTripsSeparatelyAndOnlyRealEditsCreateOne() {
+        val prefs = MemoryPrefs()
+        val base = NiuPhotoModel.WIND
+        fun currentMode(protocol: Int): NiuBleTransferMode =
+            if (protocol == 20) NiuBleTransferMode.AUTO else NiuBleTransferMode.AUTO
+        assertNull(
+            niuBleEditedCustomPreset(
+                existing = null, baseModel = base,
+                currentVersion = 20, currentModeFor = ::currentMode,
+            ),
+        )
+        assertNull(
+            niuBleEditedCustomPreset(
+                existing = null, baseModel = base,
+                currentVersion = 20, currentModeFor = ::currentMode,
+                nextVersion = 20, nextMode = NiuBleTransferMode.AUTO, protocolVersion = 20,
+            ),
+        )
+        assertNull(
+            niuBleEditedCustomPreset(
+                existing = null, baseModel = base,
+                currentVersion = 20, currentModeFor = ::currentMode,
+                nextVersion = 10,
+            ),
+        )
+        val created = niuBleEditedCustomPreset(
+            existing = null, baseModel = base,
+            currentVersion = 20, currentModeFor = ::currentMode,
+            nextVersion = 21,
+        )!!
+        assertEquals(21, created.version)
+        assertNull(created.modeFor(20))
+        assertNull(created.modeFor(21))
+        assertEquals("${base.title} 自定义", created.name)
+
+        // Strategy edits are stored per protocol; protocol 20 never leaks into protocol 21.
+        val mode20 = niuBleEditedCustomPreset(
+            existing = created, baseModel = base,
+            currentVersion = created.version, currentModeFor = ::currentMode,
+            nextMode = NiuBleTransferMode.STANDARD, protocolVersion = 20,
+        )!!
+        assertEquals(21, mode20.version)
+        assertEquals(NiuBleTransferMode.STANDARD, mode20.modeFor(20))
+        assertNull(mode20.modeFor(21))
+        val mode21 = niuBleEditedCustomPreset(
+            existing = mode20, baseModel = base,
+            currentVersion = mode20.version, currentModeFor = ::currentMode,
+            nextMode = NiuBleTransferMode.COMPATIBLE, protocolVersion = 21,
+        )!!
+        assertEquals(mode20.baseModel, mode21.baseModel)
+        assertEquals(NiuBleTransferMode.STANDARD, mode21.modeFor(20))
+        assertEquals(NiuBleTransferMode.COMPATIBLE, mode21.modeFor(21))
+        val switched = niuBleEditedCustomPreset(
+            existing = mode21, baseModel = base,
+            currentVersion = mode21.version, currentModeFor = ::currentMode,
+            nextVersion = 20, protocolVersion = 21,
+        )!!
+        assertEquals(20, switched.version)
+        assertEquals(NiuBleTransferMode.STANDARD, switched.modeFor(20))
+        assertEquals(NiuBleTransferMode.COMPATIBLE, switched.modeFor(21))
+
+        assertNull(NiuBleCustomPresetStore.active(prefs))
+        assertNotNull(NiuBleCustomPresetStore.saveActive(prefs, switched))
+        assertEquals(switched, NiuBleCustomPresetStore.active(prefs))
+        assertEquals(switched, NiuBleCustomPresetStore.activeForModel(prefs, base))
+        assertNull(NiuBleCustomPresetStore.activeForModel(prefs, NiuPhotoModel.FX_WIND))
+        assertEquals(switched, NiuBleCustomPresetStore.load(prefs)[base])
+        assertTrue(NiuBleCustomPresetStore.saveActive(prefs, NiuBleCustomPreset(base, 99)) == null)
+        assertEquals(switched, NiuBleCustomPresetStore.active(prefs))
+
+        // Legacy v1 records apply their single mode only to their recorded version.
+        val legacyPrefs = MemoryPrefs()
+        legacyPrefs.edit()
+            .putString("preset.${NiuPhotoModel.WIND.name}", "21|COMPATIBLE")
+            .putString("preset.${NiuPhotoModel.FX_WIND.name}", "20|STANDARD")
+            .apply()
+        val legacy = NiuBleCustomPresetStore.load(legacyPrefs)
+        val legacyWind = legacy[NiuPhotoModel.WIND]!!
+        assertEquals(21, legacyWind.version)
+        assertNull(legacyWind.modeFor(20))
+        assertEquals(NiuBleTransferMode.COMPATIBLE, legacyWind.modeFor(21))
+        val legacyFx = legacy[NiuPhotoModel.FX_WIND]!!
+        assertEquals(20, legacyFx.version)
+        assertEquals(NiuBleTransferMode.STANDARD, legacyFx.modeFor(20))
+        assertNull(legacyFx.modeFor(21))
+
+        // Built-in selection clears only the active flag; the custom copy stays reselectable.
+        NiuBleCustomPresetStore.clearActive(prefs)
+        assertNull(NiuBleCustomPresetStore.active(prefs))
+        assertTrue(NiuBleCustomPresetStore.activate(prefs, base))
+        assertEquals(switched, NiuBleCustomPresetStore.active(prefs))
+        NiuBleCustomPresetStore.clearActive(prefs)
+        assertNull(NiuBleCustomPresetStore.active(prefs))
+        assertTrue(NiuBleCustomPresetStore.remove(prefs, base))
+        assertNull(NiuBleCustomPresetStore.load(prefs)[base])
     }
 
     @Test fun presetAndModelProtocolHintsPreferActualGattThenAssociationReference() {

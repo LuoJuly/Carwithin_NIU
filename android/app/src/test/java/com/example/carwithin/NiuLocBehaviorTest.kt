@@ -92,6 +92,68 @@ class NiuLocBehaviorTest {
     }
 
     @Test
+    fun bluetoothPresetPageDynamicNamesAndNoticesTranslateToEnglish() {
+        assertEquals("Current Model", NiuLoc.tr("当前车型"))
+        assertEquals(
+            "Changing the Bluetooth version or projection protocol saves a custom model.",
+            NiuLoc.tr("修改蓝牙版本或投屏协议将保存为自定义车型。"),
+        )
+        assertEquals("Bluetooth 20 (Older)", NiuLoc.tr("蓝牙 20（老款）"))
+        assertEquals("Bluetooth 21 (Newer)", NiuLoc.tr("蓝牙 21（新款）"))
+        assertEquals("Projection Protocol", NiuLoc.tr("投屏协议"))
+        assertEquals("Auto", NiuLoc.tr("自动"))
+        assertEquals("Standard", NiuLoc.tr("标准"))
+        assertEquals("Compatible", NiuLoc.tr("兼容"))
+        assertEquals("Bluetooth 20", NiuLoc.template("蓝牙 {1}", 20))
+        assertEquals(
+            "Current preset: 原始设备名",
+            NiuLoc.template("当前预设：{1}", "原始设备名"),
+        )
+        val custom = NiuBleCustomPreset(NiuPhotoModel.WIND, 20, mode20 = NiuBleTransferMode.STANDARD)
+        val customName = niuBleCustomPresetDisplayName(custom)
+        assertEquals("NIU NX Wind Speed 2026 4.3-inch custom", customName)
+        assertEquals(
+            "Bluetooth 20 · Standard · JPEG 345×255 · 300 ms",
+            NiuLoc.template(
+                "蓝牙 {1} · {2} · JPEG {3}×{4} · {5} ms{6}",
+                20, NiuLoc.tr("标准"), 345, 255, 300, "",
+            ),
+        )
+        assertEquals(
+            "Bluetooth 20 · Standard · JPEG 345×255",
+            NiuLoc.template("蓝牙 {1} · {2} · JPEG {3}×{4}", 20, NiuLoc.tr("标准"), 345, 255),
+        )
+        assertEquals(
+            "$customName · Bluetooth 20 · Standard",
+            NiuLoc.template("{1} · 蓝牙 {2} · {3}", customName, 20, NiuLoc.tr("标准")),
+        )
+        assertEquals(
+            "Saves only local notes, associated models, and per-device/model/protocol projection modes; does not change the current model preset, auto-connect selection, or vehicle binding.",
+            NiuLoc.tr("仅在本机保存备注、关联机型和按设备/机型/协议区分的投屏方式；不会改变当前车型预设、自动连接选择或车辆绑定。"),
+        )
+        assertEquals(
+            "Associated model (saved locally only; does not switch the current model preset)",
+            NiuLoc.tr("关联机型（仅保存于本机，不切换当前车型预设）"),
+        )
+        assertTrue(
+            NiuLoc.tr("魔术轮只复用当前蓝牙图片连接的真实通知，不新建蓝牙连接、不写入车辆。独立地图按方向缩放；CarLife 画面按下方映射发送。旋钮双击默认不映射，不伪造双击事件。")
+                .startsWith("Magic Wheel only reuses real notifications"),
+        )
+        assertTrue(
+            NiuLoc.tr("回首页开始投屏，App 会连接并授权所选仪表。蓝牙传图无需开启手机热点；魔术轮可在「设置 → 车把按键」开关、反转或抓取。")
+                .startsWith("Start projection from Home"),
+        )
+        assertTrue(
+            NiuLoc.tr("核对账号里的车辆和蓝牙预设，允许附近设备访问。打开「蓝牙预设 → 编辑蓝牙」扫描并选择自己的仪表，断开其他手机连接后重试。")
+                .startsWith("Verify the vehicle and Bluetooth preset"),
+        )
+        assertTrue(
+            NiuLoc.tr("打开仪表和手机蓝牙，在「蓝牙预设」点「编辑蓝牙」打开蓝牙管理，扫描、保存并选择自己的仪表。")
+                .startsWith("Turn on Bluetooth on the dashboard"),
+        )
+    }
+
+    @Test
     fun manyDynamicStatusChangesAndLongTextStayFast() {
         val start = System.nanoTime()
         for (i in 0 until 3000) {

@@ -80,6 +80,29 @@ class NiuCustomPresetTest {
         assertEquals(escaped, decodeNiuPresetShare(encodeNiuPresetShare(escaped)))
     }
 
+    @Test fun bleCustomStoreIsSeparateFromWifiCustomPresets() {
+        val wifiPrefs = NiuAspectCompensationTest.MemoryPrefs()
+        val blePrefs = NiuAspectCompensationTest.MemoryPrefs()
+        val bleCustom = NiuBleCustomPreset(
+            baseModel = NiuPhotoModel.NXT2_CITI_2026,
+            version = 20,
+            mode20 = NiuBleTransferMode.STANDARD,
+        )
+        assertNotNull(NiuBleCustomPresetStore.saveActive(blePrefs, bleCustom))
+        assertTrue(NiuCustomPresetStore.load(wifiPrefs).isEmpty())
+        val wifiCustom = NiuCustomPreset("00000000-0000-0000-0000-000000000001", "通勤", model, builtin)
+        NiuCustomPresetStore.save(wifiPrefs, listOf(wifiCustom))
+        NiuCustomPresetStore.setActiveId(wifiPrefs, wifiCustom.id)
+        assertTrue(NiuBleCustomPresetStore.load(wifiPrefs).isEmpty())
+        assertNull(NiuBleCustomPresetStore.active(wifiPrefs))
+        assertEquals(bleCustom, NiuBleCustomPresetStore.active(blePrefs))
+        val loadedWifi = NiuCustomPresetStore.load(wifiPrefs)
+        assertEquals(1, loadedWifi.size)
+        assertEquals(wifiCustom.id, loadedWifi.single().id)
+        assertEquals(wifiCustom.name, loadedWifi.single().name)
+        assertTrue(NiuCustomPresetStore.load(blePrefs).isEmpty())
+    }
+
     @Test fun everyBuiltInModelUsesAPortableIdentifier() {
         for (vehicle in InstrumentModel.entries.filter { it.usesNiu }) {
             val file = niuPresetShareFromLocal("通勤", vehicle, NiuSettings.defaultFor(vehicle)).getOrThrow()

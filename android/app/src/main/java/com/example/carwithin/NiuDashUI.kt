@@ -205,7 +205,7 @@ internal fun niuDashCompactWide(ratio: Float, logicalHeight: Float): Boolean {
     return normalizedW < 715f || logicalHeight < 220f
 }
 
-/** Actual fresh GPS speed only; stale/missing negative or non-finite values are not displayed. */
+/** Actual fresh GPS speed only; stale/missing negative or non-finite values are invalid for gauge/HUD. */
 internal fun niuDashSpeedValue(stats: NiuRideStats): Double? {
     if (!niuDashFixFresh(stats)) return null
     val speed = stats.speedKmh ?: return null
@@ -213,8 +213,9 @@ internal fun niuDashSpeedValue(stats: NiuRideStats): Double? {
     return speed
 }
 
+/** 骑行仪表盘速度读数：缺失、无效、过期或信号丢失时显示 "0"；有效性与表针仍由 niuDashSpeedValue 判断。 */
 internal fun niuDashFormatSpeed(stats: NiuRideStats): String =
-    niuDashSpeedValue(stats)?.let { String.format(Locale.ROOT, "%.0f", it) } ?: "—"
+    niuDashSpeedValue(stats)?.let { String.format(Locale.ROOT, "%.0f", it) } ?: "0"
 
 internal fun niuDashFormatInt(value: Int?): String = value?.toString() ?: "—"
 

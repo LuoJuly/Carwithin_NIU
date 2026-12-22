@@ -786,6 +786,8 @@ enum NiuOSMTilePolicy {
     static let tileSize = 256.0
     static let minimumZoom = 0
     static let maximumZoom = 19
+    static let maximumSourceZoom = 14
+    static let maximumCachedParentTiles = 6
     static let maximumLatitude = 85.05112878
     static let maximumOverviewFitZoom = 17
     static let host = "tiles.openfreemap.org"
@@ -1146,6 +1148,146 @@ enum NiuOSMRequestPolicy {
     }
 }
 
+/// OpenFreeMap 路线前瞻：沿当前导航所选路线，从已行进投影距离开始截取剩余不超过 2000 米，
+/// 规划有序、去重、有上限的父瓦片（min(当前视野缩放, 14)）。纯逻辑，可离线测试。
+enum NiuOSMPrefetchPlanner {
+    static let lookaheadMeters = 2000.0
+    static let maximumSourceTiles = NiuOSMTilePolicy.maximumCachedParentTiles
+    static let sampleSpacingMeters = 32.0
+
+    static func sourceZoom(for viewZoom: Int) -> Int {
+        min(max(viewZoom, NiuOSMTilePolicy.minimumZoom), NiuOSMTilePolicy.maximumSourceZoom)
+    }
+
+    /// 仅在真实导航跟随、所选路线、有效定位、OpenFreeMap 底图且开启现有缓存/预加载开关时启用。
+    /// 预览与仅定位对齐不算活动导航；后台沿用现有地图 ticks，不启动额外服务。
+    static func isEligible(openFreeMapSelected: Bool, preloadEnabled: Bool, running: Bool,
+                           previewSuspended: Bool, mode: NiuProjectionSourceMode,
+                           navigationFollowing: Bool, hasSelectedRoute: Bool,
+                           locationAuthorized: Bool, locationValid: Bool) -> Bool {
+        openFreeMapSelected && preloadEnabled && running && !previewSuspended &&
+            mode == .liveMap && navigationFollowing && hasSelectedRoute &&
+            locationAuthorized && locationValid
+    }
+
+    /// 先满足当前可见视野且在途请求空闲，才允许一次只预取一个前方父瓦片。
+    static func canWarmVisibleFirst(plannedVisibleTiles: [NiuOSMTileCoordinate],
+                                    decodedVisibleTiles: Set<NiuOSMTileCoordinate>,
+                                    visibleInFlight: Int,
+                                    prefetchInFlight: Bool,
+                                    now: TimeInterval,
+                                    nextRequestAt: TimeInterval,
+                                    blockedUntil: TimeInterval,
+                                    prefetchBlockedUntil: TimeInterval) -> Bool {
+        guard !plannedVisibleTiles.isEmpty, visibleInFlight == 0, !prefetchInFlight,
+              now.isFinite, nextRequestAt.isFinite, blockedUntil.isFinite, prefetchBlockedUntil.isFinite,
+              now >= nextRequestAt, now >= blockedUntil, now >= prefetchBlockedUntil else { return false }
+        return plannedVisibleTiles.allSatisfy { decodedVisibleTiles.contains($0) }
+    }
+
+    /// 从有序前瞻父瓦片中选择首个尚未缓存/解码、未在途且不在失败冷却中的瓦片。
+    static func nextMissingSourceTile(in orderedTiles: [NiuOSMTileCoordinate],
+                                      isCachedOrDecoded: (NiuOSMTileCoordinate) -> Bool,
+                                      isPending: (NiuOSMTileCoordinate) -> Bool,
+                                      retryAt: (NiuOSMTileCoordinate) -> TimeInterval?,
+                                      now: TimeInterval) -> NiuOSMTileCoordinate? {
+        guard now.isFinite else { return nil }
+        for tile in orderedTiles {
+            if isCachedOrDecoded(tile) || isPending(tile) { continue }
+            if let retry = retryAt(tile), !retry.isFinite || now < retry { continue }
+            return tile
+        }
+        return nil
+    }
+
+    /// 返回沿实际 WGS84 几何从 `progress.traveledMeters` 起、限制在剩余 2000 米内的有序唯一父瓦片。
+    /// 使用累计距离二分定位起点，仅遍历前方 2 公里内的路段；稀疏路段按距离插值，
+    /// 起点、转折顶点与终点均采样，并处理重复点、越界/无效坐标与跨日期变更线的最短经度插值。
+    static func tiles(geometry: NiuRouteGeometry,
+                      progress: NiuRouteProgress?,
+                      viewZoom: Int,
+                      distanceAhead: Double = NiuOSMPrefetchPlanner.lookaheadMeters,
+                      maximumTiles: Int = NiuOSMPrefetchPlanner.maximumSourceTiles) -> [NiuOSMTileCoordinate] {
+        guard let progress, !progress.isDegenerate,
+              distanceAhead.isFinite, distanceAhead > 0,
+              maximumTiles > 0, progress.traveledMeters.isFinite else { return [] }
+        let points = geometry.points
+        let cumulative = geometry.cumulativeMeters
+        guard points.count >= 2, cumulative.count == points.count else { return [] }
+        let total = max(0, cumulative.last ?? geometry.totalMeters)
+        guard total.isFinite, total > 0 else { return [] }
+        let start = min(max(0, progress.traveledMeters), total)
+        let end = min(total, start + distanceAhead)
+        guard end.isFinite, end > start + 1e-6 else { return [] }
+        let zoom = min(max(viewZoom, NiuOSMTilePolicy.minimumZoom), NiuOSMTilePolicy.maximumZoom)
+
+        var ordered: [NiuOSMTileCoordinate] = []
+        ordered.reserveCapacity(min(maximumTiles, 8))
+        var seen = Set<NiuOSMTileCoordinate>()
+
+        func appendTile(at distance: Double, segment index: Int) {
+            guard ordered.count < maximumTiles,
+                  points.indices.contains(index), points.indices.contains(index + 1) else { return }
+            let a = points[index], b = points[index + 1]
+            let span = cumulative[index + 1] - cumulative[index]
+            guard span.isFinite, span > 0 else { return }
+            let rawT = (distance - cumulative[index]) / span
+            guard rawT.isFinite else { return }
+            let t = min(1, max(0, rawT))
+            let latitude = a.latitude + (b.latitude - a.latitude) * t
+            let longitudeDelta = NiuOSMProjection.normalizedLongitude(b.longitude - a.longitude)
+            let longitude = NiuOSMProjection.normalizedLongitude(a.longitude + longitudeDelta * t)
+            guard latitude.isFinite, longitude.isFinite, abs(latitude) <= 90, abs(longitude) <= 180 else { return }
+            let point = NiuGeoPoint(latitude: latitude, longitude: longitude)
+            guard let displayTile = NiuOSMProjection.tileCoordinate(forWGS84: point, zoom: zoom) else { return }
+            let source = NiuOpenFreeMap.sourceTile(for: displayTile)
+            if seen.insert(source).inserted { ordered.append(source) }
+        }
+
+        var index = max(0, upperBound(cumulative, start) - 1)
+        if index >= points.count - 1 { return [] }
+        while index < points.count - 1 && cumulative[index + 1] <= start {
+            index += 1
+        }
+        while index < points.count - 1 {
+            let segmentStart = cumulative[index]
+            let segmentEnd = cumulative[index + 1]
+            if segmentEnd <= start { index += 1; continue }
+            if segmentStart >= end { break }
+            guard segmentStart.isFinite, segmentEnd.isFinite, segmentEnd > segmentStart else {
+                index += 1
+                continue
+            }
+            let low = max(segmentStart, start)
+            let high = min(segmentEnd, end)
+            guard high >= low else { index += 1; continue }
+            appendTile(at: low, segment: index)
+            if ordered.count >= maximumTiles { return ordered }
+            var distance = low + sampleSpacingMeters
+            while distance < high {
+                appendTile(at: distance, segment: index)
+                if ordered.count >= maximumTiles { return ordered }
+                distance += sampleSpacingMeters
+            }
+            if high >= end {
+                appendTile(at: high, segment: index)
+                break
+            }
+            index += 1
+        }
+        return ordered
+    }
+
+    private static func upperBound(_ values: [Double], _ target: Double) -> Int {
+        var low = 0, high = values.count
+        while low < high {
+            let mid = low + (high - low) / 2
+            if values[mid] <= target { low = mid + 1 } else { high = mid }
+        }
+        return low
+    }
+}
+
 enum NiuOSMBasemapDisplayPhase: String, Equatable, Sendable {
     case inactive
     case loading
@@ -1177,7 +1319,7 @@ enum NiuOSMBasemapStatePolicy {
 enum NiuOpenFreeMap {
     static let catalogURL = URL(string: "https://tiles.openfreemap.org/planet")!
 
-    private static let maximumSourceZoom = 14
+    private static let maximumSourceZoom = NiuOSMTilePolicy.maximumSourceZoom
     private static let maximumInputBytes = 16 * 1024 * 1024
     private static let maximumTemplateBytes = 1_048_576
 
@@ -3021,7 +3163,7 @@ enum NiuRouteProvider: String, CaseIterable, Sendable {
     var title: String { self == .apple ? NiuCL("Apple 地图") : NiuCL("高德地图") }
     var detail: String {
         switch self {
-        case .apple: return NiuCL("使用 Apple 地图搜索与路线；底图独立于路线，可在 OpenFreeMap（默认）、高德地图与 Apple 地图之间切换。")
+        case .apple: return NiuCL("使用 Apple 地图搜索与路线；底图独立于路线，可在 OpenFreeMap（默认）与高德地图之间切换。")
         case .amap: return NiuCL("使用高德地图搜索与路线（Web 服务）；Key 保存在本机钥匙串（仅本设备、不同步），清空即可删除，不写日志。失败时显示路线示意。")
         }
     }
@@ -3069,9 +3211,10 @@ enum NiuMapAppearanceSettings {
     }
 }
 
-/// Independent map temporary basemap reuse/preload switch. Default on; an explicit
-/// stored false persists. Reuse is bounded to the current trip's in-memory snapshots
-/// and never promises offline map storage.
+/// Independent map temporary basemap cache/preload switch. Default on; an explicit
+/// stored false persists. AMap keeps its existing bounded static basemap reuse;
+/// OpenFreeMap uses this switch for viewport-first visible tiles and bounded
+/// forward parent-tile prefetch during live navigation. Never promises offline maps.
 enum NiuMapBasemapCacheSettings {
     static let key = "niu.map.basemapCachePreload.v1"
 
@@ -3084,8 +3227,8 @@ enum NiuMapBasemapCacheSettings {
     }
 }
 
-/// 旧的 OpenStreetMap 街道底图开关，仅保留用于读取旧偏好并迁移到 NiuStreetBasemapSettings。
-/// 默认开启且显式关闭会持久化；新底图选择与路线服务无关。
+/// 旧的 OpenStreetMap 街道底图开关，仅保留用于读取旧偏好键；不再决定底图选择。
+/// 缺失、损坏或明确关闭均迁移为 OpenFreeMap，不再回落到 Apple 底图。
 enum NiuMapOSMBasemapSettings {
     static let key = "niu.map.osmBasemap.v1"
 
@@ -3099,21 +3242,21 @@ enum NiuMapOSMBasemapSettings {
 }
 
 /// 独立地图街道底图偏好，与 Apple/高德路线服务选择完全隔离。
+/// 仅保留 OpenFreeMap（默认）与高德地图两种底图；Apple 仅作为路线服务保留。
 enum NiuStreetBasemap: String, CaseIterable {
     case openFreeMap
     case amap
-    case apple
 }
 
 enum NiuStreetBasemapSettings {
     static let key = "niu.map.streetBasemap.v1"
 
-    /// 新偏好持久化优先；否则按旧 OSM 开关迁移：开启或未设置 -> OpenFreeMap，明确关闭 -> Apple。
+    /// 仅接受仍受支持的 OpenFreeMap / 高德；旧的 Apple、旧 OSM 关闭、缺失或损坏值均回落 OpenFreeMap。
     static func load(defaults: UserDefaults = .standard) -> NiuStreetBasemap {
         if let raw = defaults.string(forKey: key), let saved = NiuStreetBasemap(rawValue: raw) {
             return saved
         }
-        return NiuMapOSMBasemapSettings.isEnabled(defaults: defaults) ? .openFreeMap : .apple
+        return .openFreeMap
     }
 
     static func save(_ value: NiuStreetBasemap, defaults: UserDefaults = .standard) {
@@ -5440,8 +5583,10 @@ enum NiuDashFormatting {
         return speed
     }
 
+    /// 骑行仪表盘速度读数：缺失、无效、过期或信号丢失时显示 "0"；
+    /// 速度有效性与表针仍由 `speedValue` / `hasValidFix` / `gaugeProgress` 独立判断。
     static func speedText(_ snapshot: NiuRideSnapshot) -> String {
-        guard let speed = speedValue(snapshot) else { return missing }
+        guard let speed = speedValue(snapshot) else { return "0" }
         return String(format: "%.0f", speed)
     }
 

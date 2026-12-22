@@ -129,6 +129,40 @@ private data class NiuBlePermissionRequest(
 
 internal data class NiuBlePreset(val digest: String, val name: String)
 
+private data class NiuBleVersionGate(
+    val mismatch: NiuBleVersionMismatch,
+    val context: NiuLiveConnectionContext,
+    val peerDigest: String,
+    val key: String,
+    val customPreset: NiuBleCustomPreset?,
+    val identity: NiuBleVersionGateIdentity,
+)
+
+/** Keeps MainActivity selection prompts and the mounted NiuBleSection send guard to one dialog. */
+internal object NiuBleSelectionVersionGateCoordinator {
+    var activeIdentity by mutableStateOf<NiuBleVersionGateIdentity?>(null)
+    var dismissedIdentity by mutableStateOf<NiuBleVersionGateIdentity?>(null)
+
+    fun activate(identity: NiuBleVersionGateIdentity) {
+        activeIdentity = identity
+        dismissedIdentity = null
+    }
+
+    fun reject(identity: NiuBleVersionGateIdentity) {
+        activeIdentity = null
+        dismissedIdentity = identity
+    }
+
+    fun clear() {
+        activeIdentity = null
+        dismissedIdentity = null
+    }
+
+    fun clearDismissed() {
+        dismissedIdentity = null
+    }
+}
+
 internal fun niuPresetImageAuthorizationAllowed(
     matched: String?, selected: String?, connected: String?, vehicleMatches: Boolean,
 ): Boolean = !matched.isNullOrBlank() && matched == selected && matched == connected && vehicleMatches
@@ -293,7 +327,7 @@ internal fun niuPhotoModelReferenceProtocol(model: NiuPhotoModel): String = when
     NiuPhotoModel.WIND, NiuPhotoModel.FX_WIND,
     NiuPhotoModel.NX_WIND_PLUS, NiuPhotoModel.FX_WIND_PLUS -> "20"
     NiuPhotoModel.MT_SPORT_2026, NiuPhotoModel.NXT2_CITI_2026,
-    NiuPhotoModel.NXT2_SPORT_2026 -> "21"
+    NiuPhotoModel.NXT2_SPORT_2026, NiuPhotoModel.NX_MARATHON_2026 -> "21"
     else -> "20/21"
 }
 
@@ -363,9 +397,15 @@ internal fun NiuBleSection(
     presetManagement: Boolean = false,
     onOpenManagement: (() -> Unit)? = null,
     onRestorePhotoModel: ((NiuPhotoModel) -> Unit)? = null,
+    onWheel: ((NiuWheelDirection, NiuAuthorizedWheelSession) -> Unit)? = null,
+    presetRevision: Int = 0,
+    onPresetChanged: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    var lifecycleResumed by remember {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
     val retained = remember(wifiOwner) { wifiOwner?.take() }
     val selectingPreset = homeDismiss != null && photoOptions == null
     val presetPicker = selectingPreset && !presetManagement
@@ -426,25 +466,78 @@ internal fun NiuBleSection(
     var settingsOpen by remember { mutableStateOf(false) }
     var baseSettings by remember { mutableStateOf(NiuBleSettingsStore.load(context)) }
     var policyRevision by remember { mutableStateOf(0) }
+    var dismissedVersionGateKey by remember { mutableStateOf<String?>(null) }
+    var versionGateNotice by remember { mutableStateOf<String?>(null) }
     val policyModel = photoOptions?.model
     val policyDigest = liveAuthState.context?.peer?.let(::niuBleDeviceDigest)
         ?: state.connectedAddress?.let(::niuBleDeviceDigest)
         ?: target?.digest
         ?: NiuBlePresets.selected(context)?.digest
+    val customPreset = NiuBleCustomPresetStore.activeForModel(context, policyModel)
+    val preferredPresetVersion = policyModel?.let {
+        niuBlePreferredPresetVersion(context, it, policyDigest)
+    } ?: NiuBleCustomPresetVersion20
     val policyProtocol = liveAuthState.context?.protocolVersion?.takeIf { it in 20..21 }
         ?: state.detectedProtocolVersion?.takeIf { it in 20..21 }
         ?: policyDigest?.let { NiuBlePresets.lastProtocol(context, it) }?.takeIf { it in 20..21 }
-        ?: when (niuPhotoModelReferenceProtocol(policyModel ?: NiuPhotoModel.WIND)) {
-            "21" -> 21
-            else -> 20
+        ?: preferredPresetVersion
+    val resolvedTransferPolicy = if (policyModel != null) {
+        policyRevision // local refresh after a confirmed version switch
+        presetRevision // parent bumps this after custom-preset edits so policy recomputes
+        val basePolicy = when {
+            policyDigest != null -> NiuBleTransferConfigStore.load(context, policyDigest, policyModel, policyProtocol)
+            customPreset != null -> niuBleDefaultTransferConfig(policyModel, policyProtocol)
+            else -> null
         }
-    val resolvedTransferPolicy = if (policyModel != null && policyDigest != null) {
-        policyRevision.let {
-            NiuBleTransferConfigStore.load(context, policyDigest, policyModel, policyProtocol)
+        basePolicy?.let {
+            niuBleApplyCustomPresetStrategy(it, policyModel, customPreset, policyProtocol)
         }
     } else null
     val settings = (photoOptions?.applyTo(baseSettings) ?: baseSettings).let {
         if (resolvedTransferPolicy != null) it.copy(transferPolicy = resolvedTransferPolicy) else it
+    }
+    val liveVehicleCredentials = NiuKqiCredentialVault.current()
+    val liveGattContext = controller.liveGattConnectionContext()
+    val liveMismatchContext = liveGattContext?.takeIf { ctx ->
+        policyModel != null &&
+            ctx.protocolVersion in setOf(20, 21) &&
+            liveVehicleCredentials?.matchesPeer(ctx.peer) == true &&
+            niuCurrentVehicleDigest(liveVehicleCredentials) == niuBleDeviceDigest(ctx.peer)
+    }
+    val versionGate = liveMismatchContext?.let { ctx ->
+        val mismatch = niuBleVersionMismatch(policyModel, customPreset, ctx.protocolVersion)
+            ?: return@let null
+        val digest = niuBleDeviceDigest(ctx.peer)
+        val key = niuBleVersionGateKey(mismatch, ctx, digest, customPreset)
+        val identity = niuBleVersionGateIdentity(mismatch, digest, customPreset)
+        NiuBleVersionGate(mismatch, ctx, digest, key, customPreset, identity)
+    }
+    val versionGateBlocked = versionGate != null
+    val coordinatorPrompting = versionGate != null &&
+        NiuBleSelectionVersionGateCoordinator.activeIdentity == versionGate.identity
+    val coordinatorDismissed = versionGate != null &&
+        NiuBleSelectionVersionGateCoordinator.dismissedIdentity == versionGate.identity
+    val effectiveVersionGateDismissed = versionGate != null &&
+        (dismissedVersionGateKey == versionGate.key || coordinatorDismissed)
+    val versionGateMessage = when {
+        versionGate == null -> null
+        effectiveVersionGateDismissed -> "已保持当前选项，本次蓝牙图片投屏已停止。"
+        else -> versionGateNotice ?: NiuLoc.template(
+            "当前选择蓝牙 {1}，本车仪表实测蓝牙 {2}；请先确认版本切换。",
+            versionGate.mismatch.selectedVersion,
+            versionGate.mismatch.liveVersion,
+        )
+    }
+    LaunchedEffect(versionGateBlocked) {
+        if (versionGateBlocked) {
+            previewOpen = false
+            streamOpen = false
+        }
+    }
+    LaunchedEffect(versionGate?.key) {
+        if (versionGate != null && dismissedVersionGateKey != versionGate.key && !coordinatorDismissed) {
+            versionGateNotice = null
+        }
     }
     val liveReconnect = remember(controller, liveHost, diagnostics) {
         NiuBleLiveReconnectController(context, controller, liveHost, diagnostics)
@@ -542,6 +635,7 @@ internal fun NiuBleSection(
     }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
+            lifecycleResumed = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
             if (event == Lifecycle.Event.ON_STOP && carLifeStream.value) {
                 diagnostics.record("进入后台 · 保留已授权的蓝牙连续发送")
             } else if (event == Lifecycle.Event.ON_STOP && capture.value?.active != true) {
@@ -559,16 +653,25 @@ internal fun NiuBleSection(
     }
 
     val latestOnLog by rememberUpdatedState(logLive)
+    val latestOnWheel by rememberUpdatedState(onWheel)
     DisposableEffect(liveHost, controller, imageHandoff, kqiFactory, wifiOwner) {
         // A retained link keeps its own factory until release.
         NiuAuthorizedSdkRegistry.install(kqiFactory)
-        controller.onWheelNotification = { owner, direction ->
-            wifiOwner?.onWheel?.invoke(direction, NiuLiveWheelSession {
+        controller.onWheelNotification = wheel@{ owner, direction ->
+            val liveWheelSession = NiuLiveWheelSession {
                 val auth = liveHost.state
                 auth.authorized && auth.context?.sameAs(owner) == true &&
                     auth.projection == NiuLiveCapabilityState.BOUND &&
                     controller.liveConnectionContext()?.sameAs(owner) == true
-            })
+            }
+            if (!runCatching { liveWheelSession.isReady() }.getOrDefault(false)) {
+                return@wheel
+            }
+            // One notification feeds exactly one owner: either the BLE projection callback or
+            // the existing Wi-Fi auxiliary-wheel path, never both.
+            val callback = latestOnWheel
+            if (callback != null) callback(direction, liveWheelSession)
+            else wifiOwner?.onWheel?.invoke(direction, liveWheelSession)
         }
         liveHost.onStateChanged = { next ->
             val previous = liveAuthState
@@ -738,11 +841,7 @@ internal fun NiuBleSection(
         val selectPreset: (NiuBlePreset?) -> Unit = { choice ->
             selected = choice
             NiuBlePresets.select(context, choice)
-            if (choice != null) {
-                NiuBlePresets.associatedModel(context, choice.digest)?.let { model ->
-                    onRestorePhotoModel?.invoke(model)
-                }
-            }
+            onPresetChanged?.invoke()
         }
         val currentDigest = currentVehicleDigest
         val verifiedDigest = liveAuthState.context?.peer
@@ -904,7 +1003,37 @@ internal fun NiuBleSection(
                 Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, "连接详情",
                     tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            NiuLivePhotos(settings, diagnostics, currentPreviewFrame, ready, capture, logLive,
+            if (versionGateBlocked) {
+                Text(
+                    versionGateMessage.orEmpty(),
+                    Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                if (versionGate != null && effectiveVersionGateDismissed) {
+                    OutlinedButton(
+                        onClick = {
+                            if (lifecycleResumed) {
+                                dismissedVersionGateKey = null
+                                versionGateNotice = null
+                                NiuBleSelectionVersionGateCoordinator.clearDismissed()
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("重新确认蓝牙版本") }
+                }
+            } else if (versionGateNotice != null) {
+                Text(
+                    versionGateNotice.orEmpty(),
+                    Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+            NiuLivePhotos(settings, diagnostics, currentPreviewFrame, ready,
+                sendBlocked = versionGateBlocked,
+                blockedMessage = versionGateMessage,
+                capture = capture, onLog = logLive,
                 pictureReady = pictureReady, carLifeStream = carLifeStream, onConfirmed = { confirmed = it; onPhotoConfirmed() },
                 mapStreamEnded = mapStreamEnded,
                 autoBinding = liveAuthState.context?.takeIf { ready && homeStream != null },
@@ -1044,7 +1173,7 @@ internal fun NiuBleSection(
                         RawText(NiuBlePresets.displayProtocolLabel(context, item.digest) +
                             if (associated == null) "" else " · " +
                                 NiuLoc.template("关联机型：{1}", NiuLoc.tr(associated.title)) +
-                                if (associated.isUnverifiedNew) NiuLoc.tr("（未验证）") else "",
+                                if (associated.isExplicitlyUnverified) NiuLoc.tr("（未验证）") else "",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Row {
@@ -1054,6 +1183,7 @@ internal fun NiuBleSection(
                             TextButton(onClick = {
                                 NiuBlePresets.forget(context, item)
                                 policyRevision++
+                                onPresetChanged?.invoke()
                                 presets = NiuBlePresets.all(context)
                                 selected = NiuBlePresets.selected(context)
                             }) { Text("忘记") }
@@ -1102,7 +1232,7 @@ internal fun NiuBleSection(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     if (associated != null) {
                                         RawText(NiuLoc.template("关联机型：{1}", NiuLoc.tr(associated.title)) +
-                                            if (associated.isUnverifiedNew) NiuLoc.tr("（未验证）") else "",
+                                            if (associated.isExplicitlyUnverified) NiuLoc.tr("（未验证）") else "",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
@@ -1131,10 +1261,10 @@ internal fun NiuBleSection(
                                             } else null
                                             val initialProtocol = liveProtocol
                                                 ?: NiuBlePresets.lastProtocol(context, item.digest)?.takeIf { it in 20..21 }
-                                                ?: when (niuPhotoModelReferenceProtocol(associated ?: NiuPhotoModel.WIND)) {
-                                                    "21" -> 21
-                                                    else -> 20
+                                                ?: associated?.let {
+                                                    niuBlePreferredPresetVersion(context, it, item.digest)
                                                 }
+                                                ?: preferredPresetVersion
                                             editorProtocol = initialProtocol
                                             configDrafts = emptyMap()
                                             editorConfig = NiuBleTransferConfigStore.load(
@@ -1148,6 +1278,7 @@ internal fun NiuBleSection(
                                         TextButton(onClick = {
                                             NiuBlePresets.forget(context, item)
                                             policyRevision++
+                                            onPresetChanged?.invoke()
                                             presets = NiuBlePresets.all(context)
                                             selected = NiuBlePresets.selected(context)
                                         }) { Text("忘记") }
@@ -1291,7 +1422,7 @@ internal fun NiuBleSection(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             RawText(item.name, fontWeight = FontWeight.SemiBold)
-                            Text("仅在本机保存备注、关联机型和按设备/机型/协议区分的投屏方式，不改变设备名称、摘要或自动连接选择。",
+                            Text("仅在本机保存备注、关联机型和按设备/机型/协议区分的投屏方式；不会改变当前车型预设、自动连接选择或车辆绑定。",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                             OutlinedTextField(
@@ -1301,7 +1432,7 @@ internal fun NiuBleSection(
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth(),
                             )
-                            Text("关联机型（仅保存于本机）", style = MaterialTheme.typography.titleSmall)
+                            Text("关联机型（仅保存于本机，不切换当前车型预设）", style = MaterialTheme.typography.titleSmall)
                             Row(
                                 Modifier.fillMaxWidth().clickable {
                                     modelDraft = null
@@ -1330,7 +1461,7 @@ internal fun NiuBleSection(
                                     RadioButton(selected = modelDraft == model, onClick = null)
                                     RawText(NiuLoc.tr(model.title) +
                                         " · " + NiuLoc.template("蓝牙 {1}", niuPhotoModelReferenceProtocol(model)) +
-                                        if (model.isUnverifiedNew) NiuLoc.tr(" · 未验证") else "")
+                                        if (model.isExplicitlyUnverified) NiuLoc.tr(" · 未验证") else "")
                                 }
                             }
                             if (modelDraft != null) {
@@ -1385,6 +1516,9 @@ internal fun NiuBleSection(
                             NiuBlePresets.setNote(context, item.digest, noteDraft)
                             NiuBlePresets.setAssociatedModel(context, item.digest, modelDraft)
                             if (modelDraft != null) {
+                                val previousMode = NiuBleTransferConfigStore.load(
+                                    context, item.digest, modelDraft, editorProtocol,
+                                ).mode
                                 val all = configDrafts + (editorProtocol to editorConfig)
                                 all.forEach { (protocol, config) ->
                                     NiuBleTransferConfigStore.save(
@@ -1395,11 +1529,30 @@ internal fun NiuBleSection(
                                         config,
                                     )
                                 }
+                                // If this device owns the active custom BLE vehicle, keep that
+                                // protocol's custom strategy in sync with the explicit edit. A
+                                // device-only save with unchanged strategy leaves the custom intact.
+                                if (NiuBlePresets.selected(context)?.digest == item.digest) {
+                                    val active = NiuBleCustomPresetStore.activeForModel(context, modelDraft)
+                                    val activeMode = active?.modeFor(editorProtocol)
+                                    val strategyChanged = if (activeMode != null) {
+                                        activeMode != editorConfig.mode
+                                    } else {
+                                        editorConfig.mode != previousMode
+                                    }
+                                    if (active != null && strategyChanged) {
+                                        NiuBleCustomPresetStore.saveActive(
+                                            context,
+                                            active.withMode(editorProtocol, editorConfig.mode),
+                                        )
+                                    }
+                                }
                                 policyRevision++
                             }
                             if (NiuBlePresets.selected(context)?.digest == item.digest) {
-                                modelDraft?.let { onRestorePhotoModel?.invoke(it) }
+                                policyRevision++
                             }
+                            onPresetChanged?.invoke()
                             editingPreset = null
                             advancedOpen = false
                         }) { Text("保存") }
@@ -1849,13 +2002,40 @@ internal fun NiuBleSection(
                     }
                     if (photoOptions != null) {
                         NiuDiagnosticCard("图片投屏") {
+                            if (versionGateBlocked) {
+                                Text(
+                                    versionGateMessage.orEmpty(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                                if (versionGate != null && effectiveVersionGateDismissed) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            if (lifecycleResumed) {
+                                                dismissedVersionGateKey = null
+                                                versionGateNotice = null
+                                                NiuBleSelectionVersionGateCoordinator.clearDismissed()
+                                            }
+                                        },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) { Text("重新确认蓝牙版本") }
+                                }
+                            } else if (versionGateNotice != null) {
+                                Text(
+                                    versionGateNotice.orEmpty(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
                             RawText(NiuLoc.template("{1} · 连接仪表、开启通知并启动车辆授权会话。保持本页打开。", NiuLoc.tr(photoOptions.model.title)))
                             OutlinedButton(onClick = { previewOpen = true }, modifier = Modifier.fillMaxWidth()) {
                                 Text("单张图片测试")
                             }
                             NiuLivePhotos(settings, diagnostics, currentPreviewFrame,
                                 liveAuthState.authorized && liveAuthState.image == NiuLiveCapabilityState.BOUND,
-                                capture, logLive)
+                                sendBlocked = versionGateBlocked,
+                                blockedMessage = versionGateMessage,
+                                capture = capture, onLog = logLive)
                         }
                     }
                     NiuDiagnosticCard("蓝牙导航测试") {
@@ -1941,7 +2121,7 @@ internal fun NiuBleSection(
         NiuVehicleAuthDialog(onDismiss = { authTestOpen = false }, onLog = logLocal)
     }
 
-    if (previewOpen) {
+    if (previewOpen && !versionGateBlocked) {
         NiuBleImagePreviewDialog(
             settings,
             state.detectedProtocolVersion,
@@ -1955,7 +2135,7 @@ internal fun NiuBleSection(
         ) { previewOpen = false }
     }
 
-    if (streamOpen) {
+    if (streamOpen && !versionGateBlocked) {
         NiuBleStreamDialog(
             settings = settings,
             detectedProtocolVersion = state.detectedProtocolVersion,
@@ -1978,6 +2158,102 @@ internal fun NiuBleSection(
                 NiuBleSettingsStore.save(context, saved)
                 baseSettings = NiuBleSettingsStore.load(context)
                 settingsOpen = false
+            },
+        )
+    }
+
+    val gate = versionGate
+    if (gate != null && lifecycleResumed && !effectiveVersionGateDismissed && !coordinatorPrompting) {
+        val mismatch = gate.mismatch
+        fun rejectVersionSwitch() {
+            dismissedVersionGateKey = gate.key
+            versionGateNotice = "已保持当前选项，本次蓝牙图片投屏已停止。"
+        }
+        AlertDialog(
+            onDismissRequest = { rejectVersionSwitch() },
+            title = { Text("蓝牙版本与实测不一致") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        NiuLoc.template(
+                            "当前选择的是蓝牙 {1}，本车仪表实测为蓝牙 {2}。",
+                            mismatch.selectedVersion, mismatch.liveVersion,
+                        ),
+                    )
+                    Text(
+                        NiuLoc.template(
+                            "是否切换到“蓝牙 {1} · 自动”？确认前本次蓝牙图片投屏暂停；保持当前选项会保留原配置并停止本次发送。",
+                            mismatch.liveVersion,
+                        ),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val credentialsNow = NiuKqiCredentialVault.current()
+                    val digestNow = niuCurrentVehicleDigest(credentialsNow)
+                    val liveNow = controller.liveGattConnectionContext()
+                    val selectedNow = niuBleSelectedPhotoModel(context)
+                    val customNow = NiuBleCustomPresetStore.activeForModel(context, selectedNow)
+                    val stillValid = liveNow != null &&
+                        niuBleSelectionVersionSwitchStillValid(
+                            expectedPeerDigest = gate.peerDigest,
+                            currentPeerDigest = digestNow,
+                            expectedGeneration = gate.context.generation,
+                            currentGeneration = liveNow.generation,
+                            expectedLiveVersion = mismatch.liveVersion,
+                            currentLiveVersion = liveNow.protocolVersion,
+                            sameVehicle = credentialsNow?.matchesPeer(liveNow.peer) == true &&
+                                digestNow == niuBleDeviceDigest(liveNow.peer),
+                            sameLiveConnection = liveNow.sameAs(gate.context),
+                            currentModelMatches = selectedNow == mismatch.model,
+                            currentSelectionMatches = niuBleVersionSelectionStillMatches(
+                                mismatch, gate.customPreset, selectedNow, customNow,
+                            ),
+                        )
+                    if (!stillValid) {
+                        dismissedVersionGateKey = gate.key
+                        versionGateNotice = "连接、设备或车辆已变化，未写入配置；本次发送已停止。"
+                        return@TextButton
+                    }
+                    val existing = NiuBleCustomPresetStore.activeForModel(context, mismatch.model)
+                    val nextPreset = niuBleCustomPresetForLiveVersion(
+                        existing, mismatch.model, mismatch.liveVersion,
+                    )
+                    val savedPreset = nextPreset != null &&
+                        NiuBleCustomPresetStore.saveActive(context, nextPreset) != null
+                    val baseConfig = NiuBleTransferConfigStore.load(
+                        context, gate.peerDigest, mismatch.model, mismatch.liveVersion,
+                    )
+                    val nextConfig = baseConfig.copy(
+                        mode = NiuBleTransferMode.AUTO,
+                        autoFallbackOnAckTimeout = true,
+                    ).sanitized(mismatch.liveVersion)
+                    val savedConfig = NiuBleTransferConfigStore.save(
+                        context, gate.peerDigest, mismatch.model, mismatch.liveVersion, nextConfig,
+                    )
+                    if (!savedPreset || !savedConfig) {
+                        dismissedVersionGateKey = gate.key
+                        versionGateNotice = "无法保存蓝牙版本切换，本次发送已停止。"
+                        return@TextButton
+                    }
+                    dismissedVersionGateKey = null
+                    versionGateNotice = NiuLoc.template(
+                        "已切换到蓝牙 {1} · 自动，将继续本次投屏。", mismatch.liveVersion,
+                    )
+                    policyRevision++
+                    onPresetChanged?.invoke()
+                    liveReconnect.onContextChanged(
+                        mismatch.model,
+                        selectedBlePresetDigest,
+                        settings.photoOptions?.autoReconnect == true,
+                    )
+                }) {
+                    Text(NiuLoc.template("切换到蓝牙 {1} · 自动", mismatch.liveVersion))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { rejectVersionSwitch() }) { Text("保持当前选项") }
             },
         )
     }

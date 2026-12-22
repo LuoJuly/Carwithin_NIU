@@ -29,6 +29,83 @@ class NiuWheelTest {
         assertEquals(listOf(BarGesture.PLUS, BarGesture.MINUS), sent)
     }
 
+    @Test fun bleWheelSettingsAndGestureDirectionStayIndependentFromWifi() {
+        val defaults = NiuBleWheelSettings()
+        assertTrue(defaults.wheelZoomEnabled)
+        assertFalse(defaults.wheelInvert)
+        assertEquals(HandlebarAction.NONE, defaults.wheelDoubleAction)
+        assertEquals(NiuWheelMediaKey.NEXT, defaults.wheelDoubleKey)
+
+        val prefs = MemoryPrefs()
+        val saved = NiuBleWheelSettings(
+            wheelZoomEnabled = true,
+            wheelInvert = true,
+            wheelDoubleAction = HandlebarAction.BACK,
+            wheelDoubleKey = NiuWheelMediaKey.PREVIOUS,
+        )
+        NiuBleWheelSettingsStore.save(prefs, saved)
+        assertEquals(saved, NiuBleWheelSettingsStore.load(prefs))
+        prefs.edit().putString("wheelDoubleAction", "UNKNOWN")
+            .putString("wheelDoubleKey", "UNKNOWN").apply()
+        val safe = NiuBleWheelSettingsStore.load(prefs)
+        assertEquals(HandlebarAction.NONE, safe.wheelDoubleAction)
+        assertEquals(NiuWheelMediaKey.NEXT, safe.wheelDoubleKey)
+
+        assertEquals(BarGesture.PLUS, NiuWheelDirection.ZOOM_IN.carLifeGesture(inverted = false))
+        assertEquals(BarGesture.MINUS, NiuWheelDirection.ZOOM_IN.carLifeGesture(inverted = true))
+        assertEquals(BarGesture.MINUS, NiuWheelDirection.ZOOM_OUT.carLifeGesture(inverted = false))
+        assertEquals(BarGesture.PLUS, NiuWheelDirection.ZOOM_OUT.carLifeGesture(inverted = true))
+        assertEquals(2, NiuWheelDirection.ZOOM_IN.mapZoomStep(2, inverted = false, enabled = true))
+        assertEquals(-2, NiuWheelDirection.ZOOM_OUT.mapZoomStep(-2, inverted = false, enabled = true))
+        assertEquals(1, NiuWheelDirection.ZOOM_IN.mapZoomStep(1, inverted = true, enabled = false))
+    }
+
+    @Test fun bleWheelDispatchHonorsOwnerModeInvertMapToggleAndStop() {
+        val enabled = NiuBleWheelSettings()
+        assertEquals(
+            NiuBleWheelDispatch.Ignored,
+            niuBleDispatchWheel(NiuWheelDirection.ZOOM_IN, enabled, sessionReady = false,
+                mapActive = true, mapZoomEnabled = true, mapStep = 0, carLifeActive = true),
+        )
+        assertEquals(
+            NiuBleWheelDispatch.Ignored,
+            niuBleDispatchWheel(NiuWheelDirection.ZOOM_IN, enabled.copy(wheelZoomEnabled = false),
+                sessionReady = true, mapActive = true, mapZoomEnabled = true, mapStep = 0, carLifeActive = true),
+        )
+        assertEquals(
+            NiuBleWheelDispatch.MapZoom(1),
+            niuBleDispatchWheel(NiuWheelDirection.ZOOM_IN, enabled, sessionReady = true,
+                mapActive = true, mapZoomEnabled = true, mapStep = 0, carLifeActive = true),
+        )
+        assertEquals(
+            NiuBleWheelDispatch.MapZoom(-1),
+            niuBleDispatchWheel(NiuWheelDirection.ZOOM_IN, enabled.copy(wheelInvert = true), sessionReady = true,
+                mapActive = true, mapZoomEnabled = true, mapStep = 0, carLifeActive = false),
+        )
+        assertEquals(
+            NiuBleWheelDispatch.Ignored,
+            niuBleDispatchWheel(NiuWheelDirection.ZOOM_IN, enabled, sessionReady = true,
+                mapActive = true, mapZoomEnabled = false, mapStep = 0, carLifeActive = true),
+        )
+        // Map zoom bounds/off still return ignored without drifting.
+        assertEquals(
+            NiuBleWheelDispatch.Ignored,
+            niuBleDispatchWheel(NiuWheelDirection.ZOOM_IN, enabled, sessionReady = true,
+                mapActive = true, mapZoomEnabled = true, mapStep = 2, carLifeActive = false),
+        )
+        // Stopping map/CarLife owners falls back to ignored; no stale active owner.
+        assertEquals(
+            NiuBleWheelDispatch.Ignored,
+            niuBleDispatchWheel(NiuWheelDirection.ZOOM_OUT, enabled, sessionReady = true,
+                mapActive = false, mapZoomEnabled = true, mapStep = 0, carLifeActive = false),
+        )
+        assertEquals(
+            NiuBleWheelDispatch.CarLife(BarGesture.MINUS),
+            niuBleDispatchWheel(NiuWheelDirection.ZOOM_IN, enabled.copy(wheelInvert = true), sessionReady = true,
+                mapActive = false, mapZoomEnabled = true, mapStep = 0, carLifeActive = true),
+        )
+    }
+
     @Test fun mapZoomToggleRespectsDirectionAndBounds() {
         for (direction in NiuWheelDirection.entries) {
             for (inverted in listOf(false, true)) {
@@ -199,6 +276,54 @@ class NiuWheelTest {
         assertEquals(NiuWheelOutcome.NOT_READY, integration.submit(2, grant).outcome)
         assertEquals(NiuWheelOutcome.NOT_BOUND, integration.submit(2).outcome)
         assertEquals(listOf(BarGesture.PLUS, BarGesture.PLUS), sent)
+    }
+
+    private class MemoryPrefs : android.content.SharedPreferences {
+        private val values = mutableMapOf<String, Any?>()
+        override fun getAll(): MutableMap<String, *> = HashMap(values)
+        override fun getString(key: String?, defValue: String?): String? =
+            values[key] as? String ?: defValue
+        override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? =
+            defValues
+        override fun getInt(key: String?, defValue: Int): Int =
+            values[key] as? Int ?: defValue
+        override fun getLong(key: String?, defValue: Long): Long =
+            values[key] as? Long ?: defValue
+        override fun getFloat(key: String?, defValue: Float): Float =
+            values[key] as? Float ?: defValue
+        override fun getBoolean(key: String?, defValue: Boolean): Boolean =
+            values[key] as? Boolean ?: defValue
+        override fun contains(key: String?): Boolean = values.containsKey(key)
+        override fun edit(): android.content.SharedPreferences.Editor = object : android.content.SharedPreferences.Editor {
+            private val pending = mutableMapOf<String, Any?>()
+            private val removed = mutableSetOf<String>()
+            override fun putString(key: String?, value: String?) =
+                apply { key?.let { pending[it] = value; removed.remove(it) } }
+            override fun putStringSet(key: String?, values: MutableSet<String>?) =
+                apply { key?.let { pending[it] = values; removed.remove(it) } }
+            override fun putInt(key: String?, value: Int) =
+                apply { key?.let { pending[it] = value; removed.remove(it) } }
+            override fun putLong(key: String?, value: Long) =
+                apply { key?.let { pending[it] = value; removed.remove(it) } }
+            override fun putFloat(key: String?, value: Float) =
+                apply { key?.let { pending[it] = value; removed.remove(it) } }
+            override fun putBoolean(key: String?, value: Boolean) =
+                apply { key?.let { pending[it] = value; removed.remove(it) } }
+            override fun remove(key: String?) = apply { key?.let { removed.add(it) } }
+            override fun clear() = apply { values.clear() }
+            override fun commit(): Boolean {
+                removed.forEach { values.remove(it) }
+                values.putAll(pending)
+                return true
+            }
+            override fun apply() { commit() }
+        }
+        override fun registerOnSharedPreferenceChangeListener(
+            listener: android.content.SharedPreferences.OnSharedPreferenceChangeListener?,
+        ) = Unit
+        override fun unregisterOnSharedPreferenceChangeListener(
+            listener: android.content.SharedPreferences.OnSharedPreferenceChangeListener?,
+        ) = Unit
     }
 
     private class Session(private var ready: Boolean = true) : NiuAuthorizedWheelSession {

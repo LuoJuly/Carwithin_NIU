@@ -119,11 +119,11 @@ class NiuDashLayoutTest {
     }
 
     @Test fun speedRequiresFreshFixAndKeepsRealZero() {
-        assertEquals("—", niuDashFormatSpeed(NiuRideStats()))
-        assertEquals("—", niuDashFormatSpeed(NiuRideStats(speedKmh = 12.0, hasRecentFix = false)))
-        assertEquals("—", niuDashFormatSpeed(NiuRideStats(speedKmh = null, hasRecentFix = true)))
-        assertEquals("—", niuDashFormatSpeed(NiuRideStats(speedKmh = -1.0, hasRecentFix = true)))
-        assertEquals("—", niuDashFormatSpeed(NiuRideStats(speedKmh = Double.NaN, hasRecentFix = true)))
+        assertEquals("0", niuDashFormatSpeed(NiuRideStats()))
+        assertEquals("0", niuDashFormatSpeed(NiuRideStats(speedKmh = 12.0, hasRecentFix = false)))
+        assertEquals("0", niuDashFormatSpeed(NiuRideStats(speedKmh = null, hasRecentFix = true)))
+        assertEquals("0", niuDashFormatSpeed(NiuRideStats(speedKmh = -1.0, hasRecentFix = true)))
+        assertEquals("0", niuDashFormatSpeed(NiuRideStats(speedKmh = Double.NaN, hasRecentFix = true)))
         assertEquals("0", niuDashFormatSpeed(NiuRideStats(speedKmh = 0.0, hasRecentFix = true)))
         assertEquals("42", niuDashFormatSpeed(NiuRideStats(speedKmh = 42.4, hasRecentFix = true)))
         assertEquals("120", niuDashFormatSpeed(NiuRideStats(speedKmh = 120.0, hasRecentFix = true)))
@@ -165,7 +165,7 @@ class NiuDashLayoutTest {
         assertFalse(niuDashFixFresh(NiuRideStats(hasRecentFix = true, fixAgeMs = 5_001L)))
         assertFalse(niuDashFixFresh(NiuRideStats(hasRecentFix = true, fixAgeMs = -1L)))
         assertFalse(niuDashFixFresh(NiuRideStats(hasRecentFix = false, fixAgeMs = 0L)))
-        assertEquals("—", niuDashFormatSpeed(NiuRideStats(speedKmh = 25.0, hasRecentFix = true, fixAgeMs = 5_001L)))
+        assertEquals("0", niuDashFormatSpeed(NiuRideStats(speedKmh = 25.0, hasRecentFix = true, fixAgeMs = 5_001L)))
         assertEquals("25", niuDashFormatSpeed(NiuRideStats(speedKmh = 25.0, hasRecentFix = true, fixAgeMs = 5_000L)))
 
         assertEquals(NiuDashWeatherGlyph.CLEAR, niuDashWeatherGlyph("晴"))

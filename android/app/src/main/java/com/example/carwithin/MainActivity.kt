@@ -143,6 +143,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -210,6 +211,7 @@ class MainActivity : ComponentActivity() {
         return true
     }
     private var wifiPermissionDenied by mutableStateOf(false)
+    private var pendingQuickDirectScan by mutableStateOf(false)
     private var apRequest by mutableStateOf(0)
     private var bound = false
     private var resumed by mutableStateOf(false)
@@ -264,9 +266,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private val permissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        val quickDirect = pendingQuickDirectScan
+        pendingQuickDirectScan = false
         if (hasWifiPermission()) {
             wifiPermissionDenied = false
-            projection?.scan()
+            if (quickDirect) projection?.scanNiuQuickDirect() else projection?.scan()
         } else {
             projection?.record("请授予附近 Wi-Fi 设备或精确位置权限，然后重新扫描")
             wifiPermissionDenied = true
@@ -575,7 +579,7 @@ class MainActivity : ComponentActivity() {
         super.onPause()
     }
 
-    private enum class Page { HOME, SETTINGS, AUTO_START, NIU_GUIDE, NIU_ACCOUNT, OUTPUT, NIU_NETWORK, NIU_VIDEO, NIU_PRESETS, VEHICLES, VEHICLE_NAME, BATTERY, BATTERY_DEVICE, BATTERY_SUPPORT, BATTERY_CARD, BATTERY_FIELDS, BATTERY_RECORDS, BATTERY_DETAILS, HANDLEBAR, SOUND, ABOUT, HISTORY, FEEDBACK, HCI_GUIDE, WIFI_GUIDE, DIAGNOSTICS, LOGS, COFFEE, THANKS, SUPPORT_INFO, FULLSCREEN, NIU_INDEPENDENT }
+    private enum class Page { HOME, SETTINGS, AUTO_START, NIU_GUIDE, NIU_QUICK_SETUP, NIU_ACCOUNT, OUTPUT, NIU_NETWORK, NIU_BLE_PRESETS, NIU_VIDEO, NIU_PRESETS, VEHICLES, VEHICLE_NAME, BATTERY, BATTERY_DEVICE, BATTERY_SUPPORT, BATTERY_CARD, BATTERY_FIELDS, BATTERY_RECORDS, BATTERY_DETAILS, HANDLEBAR, SOUND, ABOUT, HISTORY, FEEDBACK, HCI_GUIDE, WIFI_GUIDE, DIAGNOSTICS, LOGS, COFFEE, THANKS, SUPPORT_INFO, FULLSCREEN, NIU_INDEPENDENT }
 
     @Composable
     private fun Interface() {
@@ -588,6 +592,7 @@ class MainActivity : ComponentActivity() {
         }
         var outputParent by rememberSaveable { mutableStateOf(Page.HOME) }
         var niuNetworkParent by rememberSaveable { mutableStateOf(Page.OUTPUT) }
+        var niuBlePresetParent by rememberSaveable { mutableStateOf(Page.SETTINGS) }
         var niuAccountParent by rememberSaveable { mutableStateOf(Page.SETTINGS) }
         var independentParent by rememberSaveable { mutableStateOf(Page.HOME) }
         var niuPresetParent by rememberSaveable { mutableStateOf(Page.SETTINGS) }
@@ -595,6 +600,9 @@ class MainActivity : ComponentActivity() {
         var supportParent by rememberSaveable { mutableStateOf(Page.SETTINGS) }
         var feedbackParent by rememberSaveable { mutableStateOf(Page.SETTINGS) }
         var feedbackShortcut by rememberSaveable { mutableStateOf<Page?>(null) }
+        var quickSetupStep by rememberSaveable { mutableStateOf(1) }
+        var quickSetupSession by rememberSaveable { mutableStateOf(0) }
+        var diagnosticsParent by rememberSaveable { mutableStateOf(Page.SETTINGS) }
         fun showFeedback() {
             feedbackParent = page
             feedbackShortcut = null
@@ -609,7 +617,8 @@ class MainActivity : ComponentActivity() {
         fun depth(destination: Page) = when (destination) {
             Page.HOME -> 0
             Page.OUTPUT -> if (outputParent == Page.SETTINGS) 2 else 1
-            Page.NIU_NETWORK -> if (niuNetworkParent == Page.HOME) 1 else if (niuNetworkParent == Page.NIU_GUIDE || outputParent == Page.SETTINGS) 3 else 2
+            Page.NIU_NETWORK -> if (niuNetworkParent == Page.HOME) 1 else if (niuNetworkParent == Page.NIU_GUIDE || niuNetworkParent == Page.NIU_QUICK_SETUP || outputParent == Page.SETTINGS) 3 else 2
+            Page.NIU_BLE_PRESETS -> if (niuBlePresetParent == Page.HOME) 1 else if (niuBlePresetParent == Page.NIU_GUIDE || outputParent == Page.SETTINGS) 3 else 2
             Page.NIU_VIDEO -> if (outputParent == Page.SETTINGS) 3 else 2
             Page.NIU_INDEPENDENT -> when (independentParent) {
                 Page.HOME -> 1
@@ -619,6 +628,7 @@ class MainActivity : ComponentActivity() {
                 else -> 1
             }
             Page.SETTINGS, Page.FULLSCREEN -> 1
+            Page.NIU_QUICK_SETUP -> 2
             Page.AUTO_START -> 2
             Page.FEEDBACK -> feedbackDepth()
             Page.HCI_GUIDE, Page.WIFI_GUIDE -> feedbackDepth() + 1
@@ -629,8 +639,8 @@ class MainActivity : ComponentActivity() {
                 else -> 3
             }
             Page.ABOUT, Page.VEHICLES, Page.VEHICLE_NAME, Page.BATTERY, Page.HANDLEBAR, Page.SOUND, Page.NIU_GUIDE -> 2
-            Page.NIU_ACCOUNT -> if (niuAccountParent == Page.NIU_GUIDE) 3 else 2
-            Page.NIU_PRESETS -> if (niuPresetParent == Page.NIU_GUIDE || (niuPresetParent == Page.OUTPUT && outputParent == Page.SETTINGS)) 3 else 2
+            Page.NIU_ACCOUNT -> if (niuAccountParent == Page.NIU_GUIDE || niuAccountParent == Page.NIU_QUICK_SETUP) 3 else 2
+            Page.NIU_PRESETS -> if (niuPresetParent == Page.NIU_GUIDE || niuPresetParent == Page.NIU_QUICK_SETUP || (niuPresetParent == Page.OUTPUT && outputParent == Page.SETTINGS)) 3 else 2
             Page.COFFEE, Page.THANKS -> (if (supportParent == Page.ABOUT) 3 else 2) + if (destination == supportRoot) 0 else 1
             Page.BATTERY_DEVICE, Page.BATTERY_SUPPORT, Page.BATTERY_CARD, Page.BATTERY_RECORDS, Page.BATTERY_DETAILS, Page.HISTORY -> 3
             Page.BATTERY_FIELDS -> 4
@@ -646,6 +656,41 @@ class MainActivity : ComponentActivity() {
         var showBackgroundKeepAliveRationale by remember { mutableStateOf(false) }
         val service = projection
         val state = service?.state?.collectAsState()?.value ?: ProjectionState()
+        niuSelectionVersionPrompt?.let { prompt ->
+            val mismatch = prompt.mismatch
+            AlertDialog(
+                onDismissRequest = { rejectNiuSelectionVersionPrompt(prompt) },
+                title = { Text("蓝牙版本与实测不一致") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            NiuLoc.template(
+                                "当前选择的是蓝牙 {1}，本车仪表实测为蓝牙 {2}。",
+                                mismatch.selectedVersion, mismatch.liveVersion,
+                            ),
+                        )
+                        Text(
+                            NiuLoc.template(
+                                "是否切换到“蓝牙 {1} · 自动”？确认前本次蓝牙图片投屏暂停；保持当前选项会保留原配置并停止本次发送。",
+                                mismatch.liveVersion,
+                            ),
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        val serviceNow = service
+                        if (serviceNow != null) confirmNiuSelectionVersionPrompt(serviceNow, prompt)
+                        else rejectNiuSelectionVersionPrompt(prompt)
+                    }) { Text(NiuLoc.template("切换到蓝牙 {1} · 自动", mismatch.liveVersion)) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { rejectNiuSelectionVersionPrompt(prompt) }) {
+                        Text("保持当前选项")
+                    }
+                },
+            )
+        }
         niuPhotoWarning?.let { message ->
             AlertDialog(
                 onDismissRequest = { niuPhotoWarning = null },
@@ -784,17 +829,14 @@ class MainActivity : ComponentActivity() {
                 currentPreviewFrame = service::currentPreviewFrame, requestFrames = service::requestNiuFrames,
                 capabilityMode = presetCapabilityMode,
                 presetManagement = bluetoothManager,
+                presetRevision = blePresetRevision,
+                onPresetChanged = { blePresetRevision++ },
                 onOpenManagement = {
                     presetPicker = false
                     bluetoothManager = true
                 },
-                onRestorePhotoModel = { model ->
-                    if (!bleRunning && !state.outputRunning && !state.connected &&
-                        !state.connecting && !independentRunning) {
-                        restorePhotoModelFromBluetoothPreset(service, model)
-                    }
-                },
                 homeDismiss = {
+                    if (bluetoothManager) blePresetRevision++
                     bleConnection = false
                     presetPicker = false
                     bluetoothManager = false
@@ -809,7 +851,7 @@ class MainActivity : ComponentActivity() {
         val homePanel = remember(service, bleMap) {
             androidx.compose.runtime.movableContentOf<Boolean> { ready ->
                 if (service != null) {
-                    val options = remember(page, activePhotos.value, photoSelection) { currentPhotoOptions(service) }
+                    val options = remember(page, activePhotos.value, photoSelection, blePresetRevision) { currentPhotoOptions(service) }
                     NiuBleSection(diagnostics = service.niuBleLog, onLog = service::record,
                         currentPreviewFrame = if (bleMap) service::currentBleMapFrame else service::currentPreviewFrame,
                         requestFrames = { if (!bleMap) service.requestNiuFrames(it) },
@@ -819,7 +861,9 @@ class MainActivity : ComponentActivity() {
                             bleConnection = false
                             if (bleMap) service.stopIndependentNiuSource()
                         }, pictureReady = ready,
-                        homeStream = activePhotos)
+                        homeStream = activePhotos,
+                        presetRevision = blePresetRevision,
+                        onWheel = { direction, session -> service.onNiuBleWheel(direction, session) })
                 }
             }
         }
@@ -965,6 +1009,10 @@ class MainActivity : ComponentActivity() {
         }
         fun back() {
             if (page == Page.NIU_ACCOUNT && accountBusy) return
+            if (page == Page.NIU_QUICK_SETUP && quickSetupStep > 1) {
+                quickSetupStep--
+                return
+            }
             if (page == Page.NIU_VIDEO && niuPageActions.advanced) {
                 niuPageActions.advanced = false
                 return
@@ -974,11 +1022,13 @@ class MainActivity : ComponentActivity() {
                 Page.VEHICLES -> pairingParent
                 Page.FEEDBACK -> feedbackParent
                 Page.HCI_GUIDE, Page.WIFI_GUIDE -> Page.FEEDBACK
-                Page.DIAGNOSTICS -> if (feedbackShortcut == Page.DIAGNOSTICS) Page.FEEDBACK else Page.SETTINGS
+                Page.DIAGNOSTICS -> if (feedbackShortcut == Page.DIAGNOSTICS) Page.FEEDBACK else diagnosticsParent
                 Page.ABOUT, Page.VEHICLE_NAME, Page.BATTERY, Page.HANDLEBAR, Page.SOUND, Page.NIU_GUIDE, Page.AUTO_START -> Page.SETTINGS
+                Page.NIU_QUICK_SETUP -> Page.SETTINGS
                 Page.NIU_ACCOUNT -> niuAccountParent
                 Page.LOGS -> if (feedbackShortcut == Page.LOGS) Page.FEEDBACK else Page.DIAGNOSTICS
                 Page.NIU_PRESETS -> niuPresetParent
+                Page.NIU_BLE_PRESETS -> niuBlePresetParent
                 Page.BATTERY_FIELDS -> Page.BATTERY_CARD
                 Page.BATTERY_DEVICE, Page.BATTERY_SUPPORT, Page.BATTERY_CARD, Page.BATTERY_RECORDS, Page.BATTERY_DETAILS -> Page.BATTERY
                 Page.HISTORY -> Page.ABOUT
@@ -1114,9 +1164,11 @@ class MainActivity : ComponentActivity() {
                             Page.SETTINGS -> "设置"
                             Page.AUTO_START -> "自动启动"
                             Page.NIU_GUIDE -> "使用说明"
+                            Page.NIU_QUICK_SETUP -> "一键配置"
                             Page.NIU_ACCOUNT -> "小牛账号"
                             Page.OUTPUT -> state.model.settingsTitle
                             Page.NIU_NETWORK -> "Wi-Fi 预设"
+                            Page.NIU_BLE_PRESETS -> "蓝牙预设"
                             Page.NIU_VIDEO -> if (niuPageActions.advanced) "高级投屏选项" else "Wi-Fi 输出设置"
                             Page.NIU_INDEPENDENT -> "小牛独立投屏"
                             Page.NIU_PRESETS -> "车型预设"
@@ -1160,6 +1212,8 @@ class MainActivity : ComponentActivity() {
                                 enabled = niuPageActions.canSave) { niuPageActions.save?.invoke() }
                             Page.NIU_INDEPENDENT -> NavigationButton(Icons.Outlined.Check, "完成",
                                 Modifier.align(Alignment.CenterEnd), primary = true, onClick = ::back)
+                            Page.NIU_BLE_PRESETS -> NavigationButton(Icons.Outlined.Check, "完成",
+                                Modifier.align(Alignment.CenterEnd), primary = true, onClick = ::back)
                             Page.COFFEE, Page.THANKS -> NavigationButton(Icons.Outlined.Info, "名单说明",
                                 Modifier.align(Alignment.CenterEnd)) { page = Page.SUPPORT_INFO }
                             else -> Unit
@@ -1198,7 +1252,11 @@ class MainActivity : ComponentActivity() {
                                 Page.HOME -> {
                                     if (service == null) Text("正在启动投屏服务…")
                                     else Home(service, state, { showOutput(Page.HOME) }, ::showPairing, { page = Page.FULLSCREEN }, visiblePage == page,
-                                        openPresets = { bleConnection = false; presetPicker = true },
+                                        openPresets = {
+                                            niuBlePresetParent = Page.HOME
+                                            bleConnection = false
+                                            page = Page.NIU_BLE_PRESETS
+                                        },
                                         openModels = { niuPresetParent = Page.HOME; page = Page.NIU_PRESETS },
                                         bleConnection = bleConnection, closeBle = { bleConnection = false },
                                         homePanel = { if (page == Page.HOME) homePanel(bleReady) },
@@ -1228,7 +1286,10 @@ class MainActivity : ComponentActivity() {
                                         page = Page.NIU_INDEPENDENT
                                     },
                                     openDisplayArea = { editingArea = true },
-                                    onOpenBle = { presetPicker = true })
+                                    onOpenBle = {
+                                        niuBlePresetParent = Page.OUTPUT
+                                        page = Page.NIU_BLE_PRESETS
+                                    })
                                 Page.NIU_NETWORK -> if (service != null) {
                                     NiuNetworkSettingsPage(
                                         service, state, niuPageActions,
@@ -1301,10 +1362,17 @@ class MainActivity : ComponentActivity() {
                                 Page.NIU_INDEPENDENT -> if (service != null) {
                                     NiuIndependentPage(service, state, niuControl)
                                 }
+                                Page.NIU_BLE_PRESETS -> if (service != null) {
+                                    NiuBlePresetPage(service, state, onOpenManagement = {
+                                        bleConnection = false
+                                        presetPicker = false
+                                        bluetoothManager = true
+                                    })
+                                }
                                 Page.NIU_PRESETS -> if (service != null) NiuPresetPage(service, state) { page = niuPresetParent }
                                 Page.VEHICLES -> if (service != null) VehiclePairing(service, state)
                                 Page.VEHICLE_NAME -> if (service != null) VehicleName(service, state)
-                                Page.HANDLEBAR -> if (service != null && state.model.isInstrument) {
+                                Page.HANDLEBAR -> if (service != null && (state.model.isInstrument || state.model == InstrumentModel.NIU_BLE)) {
                                     HandlebarOptions(service, state)
                                 }
                                 Page.BATTERY -> if (service != null) BatteryOverview(service,
@@ -1340,11 +1408,60 @@ class MainActivity : ComponentActivity() {
                                 }
                                 Page.BATTERY_DETAILS -> if (service != null) BatteryDetailSettings(service)
                                 Page.SOUND -> if (service != null) SoundSettings(service, state)
+                                Page.NIU_QUICK_SETUP -> if (service != null) {
+                                    NiuQuickSetupScreen(
+                                        service = service,
+                                        state = state,
+                                        step = quickSetupStep,
+                                        session = quickSetupSession,
+                                        onStepChange = { quickSetupStep = it },
+                                        refreshToken = blePresetRevision,
+                                        onOpenAccount = {
+                                            niuAccountParent = Page.NIU_QUICK_SETUP
+                                            page = Page.NIU_ACCOUNT
+                                        },
+                                        onOpenBluetoothManager = {
+                                            bleConnection = false
+                                            presetPicker = false
+                                            bluetoothManager = true
+                                        },
+                                        onOpenBluetoothConnection = {
+                                            diagnosticsParent = Page.NIU_QUICK_SETUP
+                                            page = Page.DIAGNOSTICS
+                                        },
+                                        onOpenWifiPreset = {
+                                            niuNetworkParent = Page.NIU_QUICK_SETUP
+                                            page = Page.NIU_NETWORK
+                                        },
+                                        onOpenPresets = {
+                                            niuPresetParent = Page.NIU_QUICK_SETUP
+                                            page = Page.NIU_PRESETS
+                                        },
+                                        onScanDirect = ::scanNiuQuickDirect,
+                                        wifiPermissionDenied = wifiPermissionDenied,
+                                        onSelectPhotoModel = { photo ->
+                                            selectPhotoModel(
+                                                service.getSharedPreferences("niu_photo", MODE_PRIVATE),
+                                                photo,
+                                            )
+                                        },
+                                        onBleRevisionBump = { blePresetRevision++ },
+                                        onDone = {
+                                            quickSetupStep = 1
+                                            page = Page.SETTINGS
+                                        },
+                                    )
+                                }
                                 Page.NIU_GUIDE -> {
                                     val ble = state.model == InstrumentModel.NIU_BLE
                                     val label = when {
                                         state.needsNiuModelSelection || service == null -> "未选择"
-                                        ble -> niuPresetSummaryLabel(selectedPhotoModel(service.getSharedPreferences("niu_photo", MODE_PRIVATE)).title)
+                                        ble -> {
+                                            val photoModel = selectedPhotoModel(service.getSharedPreferences("niu_photo", MODE_PRIVATE))
+                                            NiuBleCustomPresetStore.activeForModel(service, photoModel)
+                                                ?.let(::niuBleCustomPresetDisplayName)
+                                                ?: niuPresetSummaryLabel(photoModel.title)
+                                        }
                                         else -> state.niuActiveCustomPresetName ?: niuPresetSummaryLabel(niuPresetLabel(state.model))
                                     }
                                     NiuUsageGuide(
@@ -1357,7 +1474,11 @@ class MainActivity : ComponentActivity() {
                                             !state.connected && !state.connecting,
                                         openModels = { niuPresetParent = Page.NIU_GUIDE; page = Page.NIU_PRESETS },
                                         openAccount = { niuAccountParent = Page.NIU_GUIDE; page = Page.NIU_ACCOUNT },
-                                        openBle = { bleConnection = false; presetPicker = true },
+                                        openBle = {
+                                            niuBlePresetParent = Page.NIU_GUIDE
+                                            bleConnection = false
+                                            page = Page.NIU_BLE_PRESETS
+                                        },
                                         openWifi = { niuNetworkParent = Page.NIU_GUIDE; page = Page.NIU_NETWORK },
                                     )
                                 }
@@ -1378,6 +1499,14 @@ class MainActivity : ComponentActivity() {
                                 )
                                 Page.SETTINGS -> {
                                     Group("连接与输出") {
+                                        Setting(NiuQuickSetupWand, Blue, "一键配置",
+                                            subtitle = "四步完成首次配置，自动匹配本车已有配置",
+                                            enabled = service != null) {
+                                            quickSetupStep = 1
+                                            quickSetupSession++
+                                            page = Page.NIU_QUICK_SETUP
+                                        }
+                                        Rule()
                                         Setting(SettingsSymbols.Book, Orange, "使用说明") {
                                             if (state.model.usesNiu || state.model == InstrumentModel.NIU_BLE) {
                                                 page = Page.NIU_GUIDE
@@ -1406,21 +1535,30 @@ class MainActivity : ComponentActivity() {
                                         Setting(SettingsSymbols.Antenna, Blue, "蓝牙预设",
                                             selectedPreset?.name ?: "未选择",
                                             enabled = service != null,
-                                            rawDetail = selectedPreset != null) { presetPicker = true }
+                                            rawDetail = selectedPreset != null) {
+                                            niuBlePresetParent = Page.SETTINGS
+                                            page = Page.NIU_BLE_PRESETS
+                                        }
                                         Rule()
                                         if (service != null) ModelSelector(service, state)
                                         else Setting(SettingsSymbols.ShareTriangle, Indigo, "当前输出", state.imported?.name ?: state.model.title, enabled = false, rawDetail = state.imported != null)
                                         if (service != null && (state.model.usesNiu || state.model == InstrumentModel.NIU_BLE)) {
                                             val photoPrefs = remember(service) { service.getSharedPreferences("niu_photo", MODE_PRIVATE) }
+                                            val bleCustom = if (state.model == InstrumentModel.NIU_BLE) {
+                                                blePresetRevision
+                                                NiuBleCustomPresetStore.activeForModel(service, selectedPhotoModel(photoPrefs))
+                                            } else null
                                             val presetName = if (state.needsNiuModelSelection) "未选择" else if (state.model.usesNiu) {
                                                 state.niuActiveCustomPresetName ?: niuPresetSummaryLabel(niuPresetLabel(state.model))
+                                            } else if (bleCustom != null) {
+                                                niuBleCustomPresetDisplayName(bleCustom)
                                             } else {
                                                 niuPresetSummaryLabel(selectedPhotoModel(photoPrefs).title)
                                             }
                                             Rule()
                                             Setting(SettingsSymbols.Cube, Blue, "车型预设", presetName,
                                                 enabled = !state.carLifeRunning && !state.outputRunning && !state.connected && !state.connecting,
-                                                rawDetail = state.model.usesNiu && state.niuActiveCustomPresetName != null) {
+                                                rawDetail = (state.model.usesNiu && state.niuActiveCustomPresetName != null) || bleCustom != null) {
                                                 niuPresetParent = Page.SETTINGS
                                                 page = Page.NIU_PRESETS
                                             }
@@ -1508,7 +1646,7 @@ class MainActivity : ComponentActivity() {
                                             if (state.model == InstrumentModel.BROWSER && state.browserSound) "Wi-Fi 伴音" else "手机输出") { page = Page.SOUND }
                                         Rule()
                                         Setting(SettingsSymbols.Gamepad, Indigo, "车辆名称与按钮") { page = Page.VEHICLE_NAME }
-                                        if (state.model.isInstrument) {
+                                        if (state.model.isInstrument || state.model == InstrumentModel.NIU_BLE) {
                                             Rule()
                                             Setting(SettingsSymbols.Clockwise, IconPurple, "车把按键") { page = Page.HANDLEBAR }
                                         }
@@ -1629,6 +1767,7 @@ class MainActivity : ComponentActivity() {
                                         Rule()
                                         Setting(SettingsSymbols.Stethoscope, IconTeal, "诊断与实验") {
                                             feedbackShortcut = null
+                                            diagnosticsParent = Page.SETTINGS
                                             page = Page.DIAGNOSTICS
                                         }
                                         Rule()
@@ -2191,7 +2330,13 @@ class MainActivity : ComponentActivity() {
                         Icon(painterResource(R.drawable.niu_nxt_hyper), null, Modifier.size(30.dp, 20.dp))
                         Text("小牛蓝牙投屏", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     }
-                    Text(options.model.title, style = MaterialTheme.typography.bodyMedium)
+                    val bleCustomTitle = NiuBleCustomPresetStore.activeForModel(service, options.model)
+                        ?.let(::niuBleCustomPresetDisplayName)
+                    if (bleCustomTitle != null) {
+                        RawText(bleCustomTitle, style = MaterialTheme.typography.bodyMedium)
+                    } else {
+                        Text(options.model.title, style = MaterialTheme.typography.bodyMedium)
+                    }
                     Text("${options[NiuPhotoField.WIDTH]}×${options[NiuPhotoField.HEIGHT]} · JPEG ≤ ${options[NiuPhotoField.LIMIT]} 字节 · 最短间隔 ${options[NiuPhotoField.INTERVAL]} ms",
                         color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                     Text(formatNiuBleTransferStats(bleStats),
@@ -2530,6 +2675,115 @@ class MainActivity : ComponentActivity() {
         photoSelection = model
     }
 
+    private class NiuSelectionVersionPromptState(
+        val controller: NiuBleController,
+        val context: NiuLiveConnectionContext,
+        val mismatch: NiuBleVersionMismatch,
+        val customPreset: NiuBleCustomPreset?,
+        val peerDigest: String,
+        val identity: NiuBleVersionGateIdentity,
+        val after: (() -> Unit)?,
+    )
+
+    private var niuSelectionVersionPrompt by mutableStateOf<NiuSelectionVersionPromptState?>(null)
+
+    private fun finishNiuSelectionVersionPrompt(prompt: NiuSelectionVersionPromptState) {
+        if (niuSelectionVersionPrompt === prompt) niuSelectionVersionPrompt = null
+        prompt.after?.invoke()
+    }
+
+    private fun promptNiuSelectionVersionIfNeeded(
+        service: ProjectionService,
+        model: NiuPhotoModel,
+        after: (() -> Unit)? = null,
+    ) {
+        niuSelectionVersionPrompt = null
+        NiuBleSelectionVersionGateCoordinator.clear()
+        val custom = NiuBleCustomPresetStore.activeForModel(service, model)
+        val selectedPresetDigest = NiuBlePresets.selected(service)?.digest
+        val credentials = NiuKqiCredentialVault.current()
+        for ((controller, liveContext) in NiuBleController.activeLiveGattSessions().asReversed()) {
+            val matched = niuBleSelectionVersionMismatchContext(
+                model, custom, selectedPresetDigest, credentials, listOf(liveContext),
+            ) ?: continue
+            val mismatch = niuBleVersionMismatch(model, custom, matched.protocolVersion) ?: continue
+            val peerDigest = niuBleDeviceDigest(matched.peer)
+            val identity = niuBleVersionGateIdentity(mismatch, peerDigest, custom)
+            NiuBleSelectionVersionGateCoordinator.activate(identity)
+            niuSelectionVersionPrompt = NiuSelectionVersionPromptState(
+                controller = controller,
+                context = matched,
+                mismatch = mismatch,
+                customPreset = custom,
+                peerDigest = peerDigest,
+                identity = identity,
+                after = after,
+            )
+            return
+        }
+        after?.invoke()
+    }
+
+    private fun rejectNiuSelectionVersionPrompt(prompt: NiuSelectionVersionPromptState) {
+        NiuBleSelectionVersionGateCoordinator.reject(prompt.identity)
+        finishNiuSelectionVersionPrompt(prompt)
+    }
+
+    private fun confirmNiuSelectionVersionPrompt(
+        service: ProjectionService,
+        prompt: NiuSelectionVersionPromptState,
+    ) {
+        val mismatch = prompt.mismatch
+        val credentialsNow = NiuKqiCredentialVault.current()
+        val digestNow = niuCurrentVehicleDigest(credentialsNow)
+        val selectedNow = niuBleSelectedPhotoModel(service)
+        val customNow = NiuBleCustomPresetStore.activeForModel(service, selectedNow)
+        val selectedPresetDigest = NiuBlePresets.selected(service)?.digest
+        val liveNow = prompt.controller.liveGattConnectionContext()
+        val stillValid = liveNow != null &&
+            niuBleSelectionVersionSwitchStillValid(
+                expectedPeerDigest = prompt.peerDigest,
+                currentPeerDigest = digestNow,
+                expectedGeneration = prompt.context.generation,
+                currentGeneration = liveNow.generation,
+                expectedLiveVersion = mismatch.liveVersion,
+                currentLiveVersion = liveNow.protocolVersion,
+                sameVehicle = credentialsNow?.matchesPeer(liveNow.peer) == true &&
+                    digestNow == niuBleDeviceDigest(liveNow.peer) &&
+                    selectedPresetDigest == digestNow,
+                sameLiveConnection = liveNow.sameAs(prompt.context),
+                currentModelMatches = selectedNow == mismatch.model,
+                currentSelectionMatches = niuBleVersionSelectionStillMatches(
+                    mismatch, prompt.customPreset, selectedNow, customNow,
+                ),
+            )
+        if (!stillValid) {
+            rejectNiuSelectionVersionPrompt(prompt)
+            return
+        }
+        val existing = NiuBleCustomPresetStore.activeForModel(service, mismatch.model)
+        val nextPreset = niuBleCustomPresetForLiveVersion(existing, mismatch.model, mismatch.liveVersion)
+        val savedPreset = nextPreset != null &&
+            NiuBleCustomPresetStore.saveActive(service, nextPreset) != null
+        val baseConfig = NiuBleTransferConfigStore.load(
+            service, prompt.peerDigest, mismatch.model, mismatch.liveVersion,
+        )
+        val nextConfig = baseConfig.copy(
+            mode = NiuBleTransferMode.AUTO,
+            autoFallbackOnAckTimeout = true,
+        ).sanitized(mismatch.liveVersion)
+        val savedConfig = NiuBleTransferConfigStore.save(
+            service, prompt.peerDigest, mismatch.model, mismatch.liveVersion, nextConfig,
+        )
+        if (!savedPreset || !savedConfig) {
+            rejectNiuSelectionVersionPrompt(prompt)
+            return
+        }
+        NiuBleSelectionVersionGateCoordinator.clear()
+        blePresetRevision++
+        finishNiuSelectionVersionPrompt(prompt)
+    }
+
     @Composable
     private fun rememberNiuModelConfirmation(): (String, String, () -> Unit) -> Unit {
         var pending by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
@@ -2624,7 +2878,7 @@ class MainActivity : ComponentActivity() {
             )
         }
         return { model, detail, applyModel ->
-            confirmModel(model.title, detail) {
+            confirmModel(NiuLoc.tr(model.title), detail) {
                 if (!busy()) {
                     val blePrefs = service.getSharedPreferences("niu_ble_presets", MODE_PRIVATE)
                     if (NiuBlePresets.associatedPresets(blePrefs, model).isEmpty()) applyModel()
@@ -2803,10 +3057,17 @@ class MainActivity : ComponentActivity() {
     private fun NiuPresetPage(service: ProjectionService, state: ProjectionState, onDone: () -> Unit) {
         val confirmModel = rememberNiuModelConfirmation()
         val chooseBluetoothModel = rememberBluetoothPhotoModelConfirmation(service, confirmModel)
+        val context = LocalContext.current
         val enabled = !state.carLifeRunning && !state.outputRunning && !state.connected && !state.connecting
         val photoPrefs = remember(service) { service.getSharedPreferences("niu_photo", MODE_PRIVATE) }
         val blePrefs = remember(service) { service.getSharedPreferences("niu_ble_presets", MODE_PRIVATE) }
+        val bleCustomPrefs = remember(service) { NiuBleCustomPresetStore.prefs(service) }
         val selectedPhoto = selectedPhotoModel(photoPrefs)
+        val selectedBleDigest = remember(blePresetRevision) { NiuBlePresets.selected(blePrefs)?.digest }
+        val activeBleCustom = remember(blePresetRevision, selectedPhoto) {
+            NiuBleCustomPresetStore.activeForModel(bleCustomPrefs, selectedPhoto)
+        }
+        val bleCustomPresets = remember(blePresetRevision) { NiuBleCustomPresetStore.load(bleCustomPrefs) }
         NiuCustomPresetSection(service, state, enabled, onDone)
         Group("小牛 Wi-Fi 投屏", headerIcon = R.drawable.niu_nxt_hyper) {
             niuWifiPresetModels.forEachIndexed { index, model ->
@@ -2848,6 +3109,7 @@ class MainActivity : ComponentActivity() {
                 val associated = NiuBlePresets.associatedPresets(blePrefs, photo)
                 val linkedText = if (associated.isEmpty()) "" else " · " +
                     NiuLoc.template("关联设备：{1}", associated.joinToString(", ") { it.name })
+                val custom = bleCustomPresets[photo]
                 NiuPresetRow(
                     icon = when (photo) {
                         NiuPhotoModel.WIND -> R.drawable.niu_nx_wind
@@ -2861,26 +3123,180 @@ class MainActivity : ComponentActivity() {
                         NiuPhotoModel.NXT_SPORT -> R.drawable.niu_nxt_sport
                         NiuPhotoModel.NXT2_CITI_2026 -> R.drawable.niu_nxt2
                         NiuPhotoModel.NXT2_SPORT_2026 -> R.drawable.niu_nxt2
+                        NiuPhotoModel.NX_MARATHON_2026 -> R.drawable.niu_nxt2
                     },
                     label = photo.title,
                     subtitle = protocolLabel + " · JPEG ${options[NiuPhotoField.WIDTH]}×${options[NiuPhotoField.HEIGHT]} · " +
                         "${options[NiuPhotoField.INTERVAL]} ms" +
                         (photo.listVerificationText?.let { NiuLoc.tr(" · $it") } ?: "") + linkedText,
                     rawSubtitle = true,
-                    selected = state.model == InstrumentModel.NIU_BLE && selectedPhoto == photo,
+                    selected = state.model == InstrumentModel.NIU_BLE && selectedPhoto == photo && activeBleCustom == null,
                     enabled = enabled,
                     onClick = {
                         val detail = protocolLabel + " · JPEG ${options[NiuPhotoField.WIDTH]}×${options[NiuPhotoField.HEIGHT]}" +
                             (photo.listVerificationText?.let { " · $it" } ?: "")
                         chooseBluetoothModel(photo, detail) {
                             if (state.model.usesNiu && !state.needsNiuModelSelection) saveNiuWifiModel(service, state.model)
+                            NiuBleCustomPresetStore.clearActive(bleCustomPrefs)
+                            blePresetRevision++
                             selectPhotoModel(photoPrefs, photo)
                             if (state.model != InstrumentModel.NIU_BLE) service.selectModel(InstrumentModel.NIU_BLE)
-                            onDone()
+                            promptNiuSelectionVersionIfNeeded(service, photo) { onDone() }
                             warnIfWifiOnly()
                         }
                     },
                 )
+                if (custom != null) {
+                    Rule()
+                    val customModeTitle = NiuLoc.tr(
+                        niuBleEffectivePresetMode(context, selectedBleDigest, photo, custom, custom.version).title,
+                    )
+                    val customDisplayName = niuBleCustomPresetDisplayName(custom)
+                    NiuPresetRow(
+                        icon = R.drawable.niu_nx_wind,
+                        label = customDisplayName,
+                        subtitle = NiuLoc.template(
+                            "蓝牙 {1} · {2} · JPEG {3}×{4} · {5} ms{6}",
+                            custom.version, customModeTitle,
+                            options[NiuPhotoField.WIDTH], options[NiuPhotoField.HEIGHT],
+                            options[NiuPhotoField.INTERVAL], linkedText,
+                        ),
+                        selected = state.model == InstrumentModel.NIU_BLE && selectedPhoto == photo && activeBleCustom != null,
+                        enabled = enabled,
+                        rawLabel = true,
+                        rawSubtitle = true,
+                        onClick = {
+                            val detail = NiuLoc.template(
+                                "蓝牙 {1} · {2} · JPEG {3}×{4}",
+                                custom.version, customModeTitle,
+                                options[NiuPhotoField.WIDTH], options[NiuPhotoField.HEIGHT],
+                            )
+                            chooseBluetoothModel(photo, detail) {
+                                if (state.model.usesNiu && !state.needsNiuModelSelection) saveNiuWifiModel(service, state.model)
+                                NiuBleCustomPresetStore.activate(bleCustomPrefs, photo)
+                                blePresetRevision++
+                                selectPhotoModel(photoPrefs, photo)
+                                if (state.model != InstrumentModel.NIU_BLE) service.selectModel(InstrumentModel.NIU_BLE)
+                                promptNiuSelectionVersionIfNeeded(service, photo) { onDone() }
+                                warnIfWifiOnly()
+                            }
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun NiuBlePresetPage(service: ProjectionService, state: ProjectionState, onOpenManagement: () -> Unit) {
+        val context = LocalContext.current
+        val photoPrefs = remember(service) { service.getSharedPreferences("niu_photo", MODE_PRIVATE) }
+        val bleCustomPrefs = remember(service) { NiuBleCustomPresetStore.prefs(service) }
+        val selectedBase = selectedPhotoModel(photoPrefs)
+        val activeCustom = remember(blePresetRevision, selectedBase, photoSelection) {
+            NiuBleCustomPresetStore.activeForModel(bleCustomPrefs, selectedBase)
+        }
+        val selectedPreset = remember(service, blePresetRevision) { NiuBlePresets.selected(service) }
+        val independent by service.niuIndependentState.collectAsState()
+        val locked = state.carLifeRunning || state.outputRunning || state.connected || state.connecting ||
+            independent.running || independent.pending
+        val editable = !locked
+        val observedProtocol = selectedPreset?.digest?.let { NiuBlePresets.lastProtocol(service, it) }
+        val standardVersion = remember(blePresetRevision, selectedBase, selectedPreset?.digest) {
+            niuPhotoModelDefaultBleVersion(selectedBase, observedProtocol)
+        }
+        val version = activeCustom?.version ?: standardVersion
+        val mode = remember(context, blePresetRevision, selectedBase, selectedPreset?.digest, activeCustom, version) {
+            niuBleEffectivePresetMode(
+                context, selectedPreset?.digest, selectedBase, activeCustom, version,
+            )
+        }
+        val deviceName = selectedPreset?.name
+        val currentVehicleName = activeCustom?.let(::niuBleCustomPresetDisplayName)
+            ?: NiuLoc.tr(selectedBase.title)
+
+        fun update(nextVersion: Int? = null, nextMode: NiuBleTransferMode? = null) {
+            if (!editable) return
+            val next = niuBleEditedCustomPreset(
+                existing = activeCustom,
+                baseModel = selectedBase,
+                currentVersion = version,
+                currentModeFor = { protocol ->
+                    NiuBleTransferConfigStore.load(
+                        context, selectedPreset?.digest.orEmpty(), selectedBase, protocol,
+                    ).mode
+                },
+                nextVersion = nextVersion,
+                nextMode = nextMode,
+                protocolVersion = version,
+            ) ?: return
+            NiuBleCustomPresetStore.saveActive(bleCustomPrefs, next)
+            blePresetRevision++
+        }
+
+        Group {
+            Setting(SettingsSymbols.Cube, Blue, "当前车型", currentVehicleName,
+                rawDetail = true, chevron = false)
+            Rule()
+            Text("修改蓝牙版本或投屏协议将保存为自定义车型。",
+                Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        listOf(
+            20 to "蓝牙 20（老款）",
+            21 to "蓝牙 21（新款）",
+        ).forEach { (groupVersion, title) ->
+            Group(NiuLoc.tr(title), headerIcon = R.drawable.niu_nx_wind, headerTint = Blue) {
+                val selected = version == groupVersion
+                NiuPresetRow(
+                    icon = R.drawable.niu_nx_wind,
+                    iconTint = Blue,
+                    label = NiuLoc.template("蓝牙 {1}", groupVersion),
+                    subtitle = if (selected) {
+                        NiuLoc.template("当前预设：{1}", deviceName ?: NiuLoc.tr("未选择"))
+                    } else "",
+                    rawLabel = true,
+                    rawSubtitle = true,
+                    selected = selected,
+                    enabled = editable,
+                    onClick = {
+                        if (!selected) update(nextVersion = groupVersion)
+                    },
+                )
+                if (selected) {
+                    Rule()
+                    Column(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text("投屏协议", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        NiuSegmentedPillBar(
+                            labels = NiuBleTransferMode.entries.map {
+                                val title = NiuLoc.tr(it.title)
+                                title to title
+                            },
+                            selectedIndex = NiuBleTransferMode.entries.indexOf(mode),
+                            enabled = editable,
+                        ) { index ->
+                            val nextMode = NiuBleTransferMode.entries.getOrNull(index) ?: return@NiuSegmentedPillBar
+                            if (nextMode != mode) update(nextMode = nextMode)
+                        }
+                    }
+                    Rule()
+                    Setting(
+                        SettingsSymbols.Antenna,
+                        Blue,
+                        "设备名称",
+                        deviceName ?: NiuLoc.tr("未选择"),
+                        rawDetail = true,
+                        enabled = editable,
+                        trailing = {
+                            RawText(NiuLoc.tr("编辑蓝牙") + " ›", color = MaterialTheme.colorScheme.primary)
+                        },
+                        onClick = onOpenManagement,
+                    )
+                }
             }
         }
     }
@@ -2912,6 +3328,7 @@ class MainActivity : ComponentActivity() {
         icon: Int, label: String, subtitle: String, selected: Boolean, enabled: Boolean, onClick: () -> Unit,
         onLongClick: (() -> Unit)? = null, modifier: Modifier = Modifier,
         rawLabel: Boolean = false, rawSubtitle: Boolean = false,
+        iconTint: androidx.compose.ui.graphics.Color? = null,
     ) {
         val colors = MaterialTheme.colorScheme
         Row(
@@ -2922,14 +3339,16 @@ class MainActivity : ComponentActivity() {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(painterResource(icon), null, Modifier.size(32.dp, 22.dp),
-                tint = colors.onSurfaceVariant)
+                tint = iconTint ?: colors.onSurfaceVariant)
             Column(Modifier.weight(1f)) {
                 if (rawLabel) RawText(label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium,
                     color = if (enabled) colors.onSurface else colors.onSurfaceVariant)
                 else Text(label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium,
                     color = if (enabled) colors.onSurface else colors.onSurfaceVariant)
-                if (rawSubtitle) RawText(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                else Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                if (subtitle.isNotEmpty()) {
+                    if (rawSubtitle) RawText(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                    else Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                }
             }
             if (selected) Icon(Icons.Outlined.Check, "当前选中",
                 tint = if (enabled) colors.primary else colors.onSurfaceVariant)
@@ -3005,6 +3424,9 @@ class MainActivity : ComponentActivity() {
             val snapshotLocked = state.outputRunning || state.carLifeRunning || state.connecting
             if (modelOpen) AlertDialog(onDismissRequest = { modelOpen = false }, title = { Text("蓝牙车型预设") },
                 text = { Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                    val bleCustomPrefs = NiuBleCustomPresetStore.prefs(service)
+                    val bleCustom = NiuBleCustomPresetStore.load(bleCustomPrefs)
+                    val selectedCustomDigest = NiuBlePresets.selected(blePrefs)?.digest
                     NiuPhotoModel.entries.forEach { item ->
                         val choice = loadPhotoOptions(prefs, item)
                         val protocolLabel = NiuBlePresets.modelProtocolLabel(blePrefs, item)
@@ -3018,10 +3440,45 @@ class MainActivity : ComponentActivity() {
                             val detail = protocolLabel + " · JPEG ${choice[NiuPhotoField.WIDTH]}×${choice[NiuPhotoField.HEIGHT]}" +
                                 (item.listVerificationText?.let { " · $it" } ?: "")
                             chooseBluetoothModel(item, detail) {
+                                NiuBleCustomPresetStore.clearActive(bleCustomPrefs)
+                                blePresetRevision++
                                 selectPhotoModel(prefs, item)
+                                promptNiuSelectionVersionIfNeeded(service, item)
                                 warnIfWifiOnly()
                             }
                         }) { RawText(label) }
+                        bleCustom[item]?.let { custom ->
+                            TextButton(onClick = {
+                                modelOpen = false
+                                val customModeTitle = NiuLoc.tr(
+                                    niuBleEffectivePresetMode(
+                                        service, selectedCustomDigest, item, custom, custom.version,
+                                    ).title,
+                                )
+                                val detail = NiuLoc.template(
+                                    "蓝牙 {1} · {2} · JPEG {3}×{4}",
+                                    custom.version, customModeTitle,
+                                    choice[NiuPhotoField.WIDTH], choice[NiuPhotoField.HEIGHT],
+                                )
+                                chooseBluetoothModel(item, detail) {
+                                    NiuBleCustomPresetStore.activate(bleCustomPrefs, item)
+                                    blePresetRevision++
+                                    selectPhotoModel(prefs, item)
+                                    promptNiuSelectionVersionIfNeeded(service, item)
+                                    warnIfWifiOnly()
+                                }
+                            }) {
+                                val customModeTitle = NiuLoc.tr(
+                                    niuBleEffectivePresetMode(
+                                        service, selectedCustomDigest, item, custom, custom.version,
+                                    ).title,
+                                )
+                                RawText("  " + NiuLoc.template(
+                                    "{1} · 蓝牙 {2} · {3}",
+                                    niuBleCustomPresetDisplayName(custom), custom.version, customModeTitle,
+                                ))
+                            }
+                        }
                     }
                 } }, confirmButton = { TextButton(onClick = { modelOpen = false }) { Text("取消") } })
             var editor by remember { mutableStateOf<NiuPhotoField?>(null) }
@@ -3045,16 +3502,19 @@ class MainActivity : ComponentActivity() {
             Group("蓝牙输出设置") { ModelSelector(service, state) }
             Group("小牛蓝牙投屏", headerIcon = R.drawable.niu_nx_wind_pro) {
                 val modelCapability = NiuLoc.tr(when {
-                    model.isUnverifiedNew -> "蓝牙图片导航 · 未验证"
+                    model.isExplicitlyUnverified -> "蓝牙图片导航 · 未验证"
                     model.showsVerificationBadge -> "蓝牙图片导航 · 待实车验证"
                     model.isWind -> "蓝牙图片导航 · 非 Pro 版"
                     model == NiuPhotoModel.MT_SPORT_2026 -> "蓝牙图片导航 · 已验证"
                     model == NiuPhotoModel.NLT_CITI_2025 -> "蓝牙图片导航"
                     else -> "蓝牙图片导航"
                 })
-                Setting(SettingsSymbols.Cube, Blue, "车型预设", model.title,
+                Setting(SettingsSymbols.Cube, Blue, "车型预设",
+                    NiuBleCustomPresetStore.activeForModel(service, model)
+                        ?.let(::niuBleCustomPresetDisplayName) ?: model.title,
                     subtitle = modelProtocol + " · " + modelCapability,
                     rawSubtitle = true,
+                    rawDetail = NiuBleCustomPresetStore.activeForModel(service, model) != null,
                     enabled = !state.carLifeRunning && !state.outputRunning &&
                         !state.connected && !state.connecting) { modelOpen = true }
                 Rule()
@@ -3625,30 +4085,67 @@ class MainActivity : ComponentActivity() {
     private fun HandlebarOptions(service: ProjectionService, state: ProjectionState) {
         val model = state.model
         val preset = state.niuActiveCustomPresetId
+        val ble = model == InstrumentModel.NIU_BLE
         var volume by remember(model, state.imported) { mutableStateOf(service.inputEnabled("volume_keys")) }
         var mapping by remember(model, state.imported) { mutableStateOf(service.barMapping) }
         var wheel by remember(model, preset, state.niuPresetRevision) {
             mutableStateOf(if (model.usesNiu) service.niuSettings(model) else null)
         }
+        var bleWheel by remember(model, state.niuPresetRevision) {
+            mutableStateOf(if (ble) NiuBleWheelSettingsStore.load(service) else null)
+        }
         fun save(next: NiuSettings) {
             if (service.saveWheelControls(model, preset, next)) wheel = next
         }
+        fun saveBle(next: NiuBleWheelSettings) {
+            NiuBleWheelSettingsStore.save(service, next)
+            bleWheel = next
+        }
         val config = wheel
-        val active = config?.takeIf { it.wheelZoomEnabled }
+        val bleConfig = bleWheel
+        val wheelAvailable = config != null || bleConfig != null
+        val wheelEnabled = if (ble) bleConfig?.wheelZoomEnabled == true else config?.wheelZoomEnabled == true
+        val wheelInvert = if (ble) bleConfig?.wheelInvert == true else config?.wheelInvert == true
+        val doubleAction = if (ble) bleConfig?.wheelDoubleAction ?: HandlebarAction.NONE
+            else config?.wheelDoubleAction ?: HandlebarAction.NONE
+        val doubleKey = if (ble) bleConfig?.wheelDoubleKey ?: NiuWheelMediaKey.NEXT
+            else config?.wheelDoubleKey ?: NiuWheelMediaKey.NEXT
+        fun setWheelEnabled(enabled: Boolean) {
+            if (ble) saveBle((bleConfig ?: NiuBleWheelSettings()).copy(wheelZoomEnabled = enabled))
+            else config?.let { save(it.copy(wheelZoomEnabled = enabled)) }
+        }
+        fun setWheelInvert(inverted: Boolean) {
+            if (ble) saveBle((bleConfig ?: NiuBleWheelSettings()).copy(wheelInvert = inverted))
+            else config?.let { save(it.copy(wheelInvert = inverted)) }
+        }
+        fun setDoubleAction(action: HandlebarAction) {
+            if (ble) saveBle((bleConfig ?: NiuBleWheelSettings()).copy(wheelDoubleAction = action))
+            else config?.let { save(it.copy(wheelDoubleAction = action)) }
+        }
+        fun setDoubleKey(key: NiuWheelMediaKey) {
+            if (ble) saveBle((bleConfig ?: NiuBleWheelSettings()).copy(wheelDoubleKey = key))
+            else config?.let { save(it.copy(wheelDoubleKey = key)) }
+        }
+        val active = wheelEnabled
         val custom = mapping == BarMapping.CUSTOM
-        Group(state.niuActiveCustomPresetName ?: state.imported?.name ?: model.title,
-            rawTitle = state.niuActiveCustomPresetName != null || state.imported?.name != null) {
-            if (config != null) {
+        val blePhotoModel = selectedPhotoModel(service.getSharedPreferences("niu_photo", MODE_PRIVATE))
+        val bleCustom = if (ble) {
+            NiuBleCustomPresetStore.activeForModel(service.applicationContext, blePhotoModel)
+        } else null
+        val groupTitle = state.niuActiveCustomPresetName ?: bleCustom?.let(::niuBleCustomPresetDisplayName)
+            ?: state.imported?.name ?: model.title
+        Group(groupTitle, rawTitle = state.niuActiveCustomPresetName != null || bleCustom != null || state.imported != null) {
+            if (wheelAvailable) {
                 Setting(SettingsSymbols.Gamepad, IconPurple, "小牛魔术轮", trailing = {
-                    Switch(config.wheelZoomEnabled, { save(config.copy(wheelZoomEnabled = it)) })
+                    Switch(wheelEnabled, { setWheelEnabled(it) })
                 })
                 Rule()
-                Setting(SettingsSymbols.DoubleArrow, IconPurple, "旋钮方向反转", enabled = active != null, trailing = {
-                    Switch(config.wheelInvert, { save(config.copy(wheelInvert = it)) }, enabled = active != null)
+                Setting(SettingsSymbols.DoubleArrow, IconPurple, "旋钮方向反转", enabled = active, trailing = {
+                    Switch(wheelInvert, { setWheelInvert(it) }, enabled = active)
                 })
                 Rule()
-                if (active != null && !custom) {
-                    WheelDoubleRows(active, ::save)
+                if (active && !custom) {
+                    WheelDoubleRows(doubleAction, doubleKey, ::setDoubleAction, ::setDoubleKey)
                     Rule()
                 }
             }
@@ -3661,7 +4158,7 @@ class MainActivity : ComponentActivity() {
                 mapping = BarMapping.entries[it]
                 service.barMapping = mapping
             }
-            if (active != null) {
+            if (active) {
                 var zoom by remember(model, state.imported) { mutableStateOf(service.wheelMapZoomEnabled) }
                 Rule()
                 Setting(SettingsSymbols.Compass, IconPurple, "独立地图缩放控制", trailing = {
@@ -3669,19 +4166,23 @@ class MainActivity : ComponentActivity() {
                 })
             }
         }
-        if (active != null) {
-            Hint("旋钮双击默认不映射，仅在前台 CarLife 投屏时响应仪表媒体键。关闭独立地图缩放控制后，仍可用屏幕按钮缩放。")
+        if (active) {
+            Hint(if (ble) {
+                NiuLoc.tr("魔术轮只复用当前蓝牙图片连接的真实通知，不新建蓝牙连接、不写入车辆。独立地图按方向缩放；CarLife 画面按下方映射发送。旋钮双击默认不映射，不伪造双击事件。")
+            } else {
+                "旋钮双击默认不映射，仅在前台 CarLife 投屏时响应仪表媒体键。关闭独立地图缩放控制后，仍可用屏幕按钮缩放。"
+            })
         }
-        if (config != null) {
+        if (wheelAvailable) {
             NiuWheelCapturePanel(onLog = service::record)
         }
-        if (custom && active != null) {
+        if (custom && active) {
             Group("自定义旋钮") {
-                HandlebarActionRow(service, state, BarGesture.PLUS, rotary = true, inverted = active.wheelInvert)
+                HandlebarActionRow(service, state, BarGesture.PLUS, rotary = true, inverted = wheelInvert)
                 Rule()
-                HandlebarActionRow(service, state, BarGesture.MINUS, rotary = true, inverted = active.wheelInvert)
+                HandlebarActionRow(service, state, BarGesture.MINUS, rotary = true, inverted = wheelInvert)
                 Rule()
-                WheelDoubleRows(active, ::save)
+                WheelDoubleRows(doubleAction, doubleKey, ::setDoubleAction, ::setDoubleKey)
             }
             Hint("旋钮方向反转只交换旋转动作，不影响双击。")
         }
@@ -3698,15 +4199,20 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun WheelDoubleRows(config: NiuSettings, save: (NiuSettings) -> Unit) {
+    private fun WheelDoubleRows(
+        wheelDoubleAction: HandlebarAction,
+        wheelDoubleKey: NiuWheelMediaKey,
+        onAction: (HandlebarAction) -> Unit,
+        onKey: (NiuWheelMediaKey) -> Unit,
+    ) {
         val actions = HandlebarAction.entries
-        BarChoice(SettingsSymbols.DoublePlus, IconPurple, "旋钮双击", config.wheelDoubleAction.title,
-            actions.map { it.title }) { save(config.copy(wheelDoubleAction = actions[it])) }
-        if (config.wheelDoubleAction != HandlebarAction.NONE) {
+        BarChoice(SettingsSymbols.DoublePlus, IconPurple, "旋钮双击", wheelDoubleAction.title,
+            actions.map { it.title }) { onAction(actions[it]) }
+        if (wheelDoubleAction != HandlebarAction.NONE) {
             Rule()
             val keys = NiuWheelMediaKey.entries
-            BarChoice(SettingsSymbols.Wave, IconPurple, "双击触发键", config.wheelDoubleKey.title,
-                keys.map { it.title }) { save(config.copy(wheelDoubleKey = keys[it])) }
+            BarChoice(SettingsSymbols.Wave, IconPurple, "双击触发键", wheelDoubleKey.title,
+                keys.map { it.title }) { onKey(keys[it]) }
         }
     }
 
@@ -4223,6 +4729,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun scan() {
+        pendingQuickDirectScan = false
         if (hasWifiPermission()) {
             wifiPermissionDenied = false
             projection?.scan()
@@ -4230,6 +4737,19 @@ class MainActivity : ComponentActivity() {
             if (Build.VERSION.SDK_INT >= 33) arrayOf(Manifest.permission.NEARBY_WIFI_DEVICES)
             else arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
         )
+    }
+
+    private fun scanNiuQuickDirect() {
+        if (hasWifiPermission()) {
+            wifiPermissionDenied = false
+            projection?.scanNiuQuickDirect()
+        } else {
+            pendingQuickDirectScan = true
+            permissions.launch(
+                if (Build.VERSION.SDK_INT >= 33) arrayOf(Manifest.permission.NEARBY_WIFI_DEVICES)
+                else arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
+            )
+        }
     }
 
     private fun previewView(
@@ -4338,6 +4858,7 @@ internal fun Group(
     title: String? = null,
     titleStyle: androidx.compose.ui.text.TextStyle = MaterialTheme.typography.titleSmall,
     headerIcon: Int? = null,
+    headerTint: androidx.compose.ui.graphics.Color? = null,
     rawTitle: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -4345,7 +4866,7 @@ internal fun Group(
         if (title != null) Row(Modifier.padding(horizontal = 18.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (headerIcon != null) Icon(painterResource(headerIcon), null, Modifier.size(27.dp, 18.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                tint = headerTint ?: MaterialTheme.colorScheme.onSurfaceVariant)
             if (rawTitle) RawText(title, style = titleStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
             else Text(title, style = titleStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
