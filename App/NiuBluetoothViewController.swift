@@ -215,7 +215,7 @@ private final class SavedBluetoothPresetRowView: UIView, UIGestureRecognizerDele
         }
     }
 
-    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         guard let panGesture, gestureRecognizer === panGesture else { return true }
         let translation = panGesture.translation(in: self)
         let velocity = panGesture.velocity(in: self)
