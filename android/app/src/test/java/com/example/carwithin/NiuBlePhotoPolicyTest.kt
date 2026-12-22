@@ -334,11 +334,14 @@ class NiuBlePhotoPolicyTest {
             assertFalse(NiuKqiCredentialVault.store(invalid))
             assertNull(NiuKqiCredentialVault.current())
             val line = log.snapshot().vehicle.single()
-            assertTrue(line.endsWith(NIU_KQI_CREDENTIAL_STORE_INVALID_LOG))
+            val body = Regex(
+                """^\d{2}:\d{2}:\d{2}\.\d{3}  (${Regex.escape(NIU_KQI_CREDENTIAL_STORE_INVALID_LOG)})$""",
+            ).matchEntire(line)?.groupValues?.get(1)
+            assertNotNull(line, body)
             assertFalse(line.contains("synthetic-secret"))
             assertFalse(line.contains("PRIVATE-NAME"))
             assertFalse(line.contains(binding.peer))
-            assertFalse(line.contains("30"))
+            assertFalse(body!!.contains("30"))
         } finally {
             NiuKqiCredentialVault.clear()
             log.clear()
