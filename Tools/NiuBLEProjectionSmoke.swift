@@ -931,6 +931,70 @@ struct NiuBLEProjectionSmoke {
         var underTimeout = defaults21
         underTimeout.businessReceiptTimeoutMilliseconds = 199
         check(!underTimeout.isValid, "receipt timeout under 200ms is rejected")
+        var minTimeout = defaults21
+        minTimeout.businessReceiptTimeoutMilliseconds = 200
+        check(minTimeout.isValid, "receipt timeout 200ms is valid")
+        var keepAliveMin = defaults21
+        keepAliveMin.staticFrameKeepAliveIntervalMilliseconds = 500
+        var keepAliveLow = defaults21
+        keepAliveLow.staticFrameKeepAliveIntervalMilliseconds = 499
+        var keepAliveMax = defaults21
+        keepAliveMax.staticFrameKeepAliveIntervalMilliseconds = 60000
+        var keepAliveHigh = defaults21
+        keepAliveHigh.staticFrameKeepAliveIntervalMilliseconds = 60001
+        check(keepAliveMin.isValid && keepAliveMax.isValid &&
+                !keepAliveLow.isValid && !keepAliveHigh.isValid,
+              "static keepalive interval range is 500...60000ms")
+        var cleanupMin = defaults21
+        cleanupMin.overlayCleanupIntervalMilliseconds = 1000
+        var cleanupLow = defaults21
+        cleanupLow.overlayCleanupIntervalMilliseconds = 999
+        var cleanupMax = defaults21
+        cleanupMax.overlayCleanupIntervalMilliseconds = 60000
+        var cleanupHigh = defaults21
+        cleanupHigh.overlayCleanupIntervalMilliseconds = 60001
+        check(cleanupMin.isValid && cleanupMax.isValid &&
+                !cleanupLow.isValid && !cleanupHigh.isValid,
+              "overlay cleanup interval range is 1000...60000ms")
+        var firstWaitMin = defaults21
+        firstWaitMin.compatibilityFirstImageWaitMilliseconds = 0
+        var firstWaitMax = defaults21
+        firstWaitMax.compatibilityFirstImageWaitMilliseconds = 10000
+        var firstWaitHigh = defaults21
+        firstWaitHigh.compatibilityFirstImageWaitMilliseconds = 10001
+        check(firstWaitMin.isValid && firstWaitMax.isValid && !firstWaitHigh.isValid,
+              "first image wait range is 0...10000ms")
+        var infoMin = defaults21
+        infoMin.compatibilityInfoOffsetMilliseconds = 0
+        var infoZeroChunk = defaults21
+        infoZeroChunk.compatibilityInfoOffsetMilliseconds = 0
+        infoZeroChunk.compatibilityFirstChunkOffsetMilliseconds = 1
+        check(infoMin.isValid && infoZeroChunk.isValid, "info offset 0ms is valid with a later first chunk")
+        var chunkMin = defaults21
+        chunkMin.compatibilityFirstChunkOffsetMilliseconds = 1
+        chunkMin.compatibilityInfoOffsetMilliseconds = 0
+        var chunkZero = defaults21
+        chunkZero.compatibilityFirstChunkOffsetMilliseconds = 0
+        check(chunkMin.isValid && !chunkZero.isValid, "first chunk offset range starts at 1ms")
+        var refreshMin = defaults21
+        refreshMin.compatibilityRefreshIntervalMilliseconds = 100
+        var refreshLow = defaults21
+        refreshLow.compatibilityRefreshIntervalMilliseconds = 99
+        var refreshMax = defaults21
+        refreshMax.compatibilityRefreshIntervalMilliseconds = 60000
+        var refreshHigh = defaults21
+        refreshHigh.compatibilityRefreshIntervalMilliseconds = 60001
+        check(refreshMin.isValid && refreshMax.isValid &&
+                !refreshLow.isValid && !refreshHigh.isValid,
+              "compatibility refresh interval range is 100...60000ms")
+        var jpegMin = defaults21
+        jpegMin.compatibilityMaximumJPEGBytes = 1024
+        var jpegMax = defaults21
+        jpegMax.compatibilityMaximumJPEGBytes = 9216
+        var jpegHigh = defaults21
+        jpegHigh.compatibilityMaximumJPEGBytes = 9217
+        check(jpegMin.isValid && jpegMax.isValid && !jpegHigh.isValid,
+              "compatibility JPEG cap range is 1024...9216 bytes")
 
         guard let timing20 = NiuBLECompatibilityTiming.make(profile: defaults20,
                                                             model: .play,
@@ -951,8 +1015,20 @@ struct NiuBLEProjectionSmoke {
                 timing20.chunkSpacingMilliseconds == 16,
               "Play20 timing preserves verified initialization and overlay")
         check(!timing20Generic.playInitialization && !timing20Generic.overlayCleanupEnabled &&
-                timing20Generic.chunkTargetInterval,
-              "generic v20 compatibility skips Play-only initialization and overlay")
+                timing20Generic.chunkTargetInterval &&
+                timing20.writeTimeoutMilliseconds == 4000 &&
+                timing20Generic.writeTimeoutMilliseconds == 4000,
+              "generic v20 compatibility skips Play-only initialization/overlay and keeps 4000ms write timeout")
+        var timeoutProfile20 = defaults20
+        timeoutProfile20.businessReceiptTimeoutMilliseconds = 750
+        guard let timing20Configured = NiuBLECompatibilityTiming.make(profile: timeoutProfile20,
+                                                                      model: .nxWindPlus,
+                                                                      liveProtocolVersion: 20) else {
+            preconditionFailure("configured compatibility timing")
+        }
+        check(timing20Configured.writeTimeoutMilliseconds == 750 &&
+                timing20Configured != timing20Generic,
+              "editable business receipt timeout is carried into compatibility scheduling")
         guard let timingPlus20 = NiuBLECompatibilityTiming.make(profile: defaults20,
                                                                 model: .nxWindPlus,
                                                                 liveProtocolVersion: 20),

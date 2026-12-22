@@ -8372,7 +8372,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         let baseMs = NiuPhotoField.delayMilliseconds(chunks: chunks,
                                                      minimum: minimum,
                                                      adaptive: NiuPhotoField.adaptive)
-        let intervalMs: Int
+        var intervalMs: Int
         if NiuPhotoField.adaptiveTransfer {
             liveAdaptive.updateUpperQuality(NiuPhotoField.next.read())
             intervalMs = liveAdaptive.intervalMilliseconds(baseMilliseconds: baseMs,
