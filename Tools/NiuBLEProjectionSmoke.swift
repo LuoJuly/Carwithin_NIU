@@ -801,11 +801,16 @@ struct NiuBLEProjectionSmoke {
                   "NX/FX Wind Plus live21 follows standard without forcing 20")
             check(resolved(standardPlay, model, 20).effective == .standard,
                   "manual standard overrides NX/FX Wind Plus default compatibility")
-            var rememberedCompat = defaults20
+            var rememberedCompat = defaults21
             rememberedCompat.rememberedStrategy = .compatible
             rememberedCompat.compatibilityConfirmedUsable = false
             check(resolved(rememberedCompat, model, 21).effective == .compatible,
                   "manual remembered compatible strategy wins on live21 too")
+            var rememberedCompat20 = defaults20
+            rememberedCompat20.rememberedStrategy = .compatible
+            rememberedCompat20.compatibilityConfirmedUsable = false
+            check(resolved(rememberedCompat20, model, 21).effective == .standard,
+                  "live20 remembered compatibility is isolated from live21")
             var rememberedStandard = defaults20
             rememberedStandard.rememberedStrategy = .standard
             rememberedStandard.compatibilityConfirmedUsable = false
