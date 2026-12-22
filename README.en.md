@@ -223,7 +223,9 @@ All NIU Wi-Fi model presets request a **60 FPS source** by default. The 2025 NX 
 
 ### Standalone navigation
 
-**Apple Maps on iOS (device test branch only)** offers an OpenStreetMap street layer, enabled by default. Apple still handles search, directions and rerouting. Switching the layer preserves the current route. AMap and Android are unchanged.
+**Apple Maps on iOS (device testing)** offers an OpenStreetMap street layer, enabled by default. Apple still handles search, directions and rerouting. Switching the layer preserves the current route. AMap and Android are unchanged.
+
+Displaying Apple directions on another provider’s map is subject to [Attachment 6, section 2.4 of the Apple Developer Program License Agreement](https://developer.apple.com/support/terms/apple-developer-program-license-agreement/). This combination is experimental. No separate authorization has been confirmed. Pair Apple directions with an Apple map for distribution.
 
 - With this option on, CarWithin requests tiles for the visible area from OpenStreetMap. No API key is required. Requests reveal the viewed area to the provider. Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright). The app caches tiles according to the [public tile usage policy](https://operations.osmfoundation.org/policies/tiles/) and does not download the route in advance. With the screen locked, updates depend on background location, execution time and network access. If tiles are missing, the display may show a partial map or route diagram.
 - Turn the option off for the native Apple map. A recent matching preview may be shown while navigation loads. [MapKit delivers new snapshots in the foreground](https://developer.apple.com/documentation/mapkit/mkmapsnapshotter/start%28with%3Acompletionhandler%3A%29). Once the cached area is exhausted in the background, a route diagram takes over until the app returns to the foreground.

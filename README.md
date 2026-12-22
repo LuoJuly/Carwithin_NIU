@@ -315,7 +315,9 @@ iOS 和安卓选择小牛 Wi-Fi 投屏后，所有 Wi-Fi 车型都可以看到�
 
 ### 独立地图导航
 
-**仅供本分支真机测试 · iOS Apple 地图**　「使用 OpenStreetMap 街道底图」默认开启，可随时关闭。Apple 继续提供地点搜索、路线规划和偏航重算。切换底图会保留当前路线，不影响高德或 Android。
+**iOS Apple 地图 · 真机测试**　「使用 OpenStreetMap 街道底图」默认开启，可随时关闭。Apple 继续提供地点搜索、路线规划和偏航重算。切换底图会保留当前路线，不影响高德或 Android。
+
+在非 Apple 底图上显示 Apple 返回的路线涉及[苹果开发者协议附件 6 第 2.4 条](https://developer.apple.com/support/terms/apple-developer-program-license-agreement/)。此组合仅供技术验证，未确认另有授权。发布前应将 Apple 路线与 Apple 底图配套使用。
 
 - 开启时，CarWithin 根据当前视野向 OpenStreetMap 请求地图瓦片，无需填写 Key。请求会向服务方透露所查看的地图区域。地图数据 © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright)。按[公共瓦片服务规则](https://operations.osmfoundation.org/policies/tiles/)使用缓存，不预下载整条路线。锁屏后仍需后台定位、系统允许运行及可用网络，缺图时可能只显示部分街道或路线示意。
 - 关闭时，使用 Apple 原生底图。导航启动时可临时复用符合条件的近期底图，标明「上次底图」。[MapKit 快照](https://developer.apple.com/documentation/mapkit/mkmapsnapshotter/start%28with%3Acompletionhandler%3A%29)只在前台交付，退到后台后超出缓存范围会显示路线示意。回到前台可恢复加载。
