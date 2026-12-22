@@ -2535,6 +2535,160 @@ private final class NiuAmapHTTPClient: NSObject, URLSessionDataDelegate {
     }
 }
 
+private struct NiuOSMDayNightTile {
+    let day: CGImage
+    var night: CGImage?
+}
+
+private struct NiuOSMTileFetchFailure {
+    enum Kind: Equatable {
+        case cancelled
+        case timeout
+        case throttled
+        case forbidden
+        case http
+        case invalidData
+        case network
+    }
+
+    let kind: Kind
+    let statusCode: Int?
+    let retryAfterHeader: String?
+
+    var diagnosticMessage: String {
+        switch kind {
+        case .cancelled: return CWL("瓦片请求已取消")
+        case .timeout: return CWL("瓦片请求超时")
+        case .throttled: return CWL("瓦片服务限流（HTTP 429）")
+        case .forbidden: return CWL("瓦片服务拒绝请求（HTTP 403）")
+        case .http:
+            if let statusCode { return CWL("瓦片服务返回异常（HTTP {1}）", [String(describing: statusCode)]) }
+            return CWL("瓦片服务返回异常")
+        case .invalidData: return CWL("瓦片响应或解码无效")
+        case .network: return CWL("瓦片网络请求失败")
+        }
+    }
+}
+
+private enum NiuOSMTileFetchResult {
+    case success(CGImage)
+    case failure(NiuOSMTileFetchFailure)
+}
+
+/// Dedicated OSM raster tile HTTP client. Network callbacks and PNG decoding stay
+/// off the main thread; a bounded private URLCache keeps validators and expiry.
+private final class NiuOSMTileHTTPClient: NSObject, URLSessionDataDelegate {
+    private let decodeQueue = DispatchQueue(label: "CarWithin.niu.osm.decode", qos: .utility)
+    private let userAgent: String
+    private var session: URLSession? = nil
+
+    override init() {
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        userAgent = NiuOSMTilePolicy.userAgent(version: version)
+        super.init()
+        let configuration = URLSessionConfiguration.default
+        configuration.urlCache = URLCache(memoryCapacity: 8 * 1024 * 1024,
+                                          diskCapacity: 64 * 1024 * 1024,
+                                          diskPath: "CarWithin-OSM-Tiles")
+        configuration.requestCachePolicy = .useProtocolCachePolicy
+        configuration.timeoutIntervalForRequest = NiuOSMTilePolicy.requestTimeoutSeconds
+        configuration.timeoutIntervalForResource = NiuOSMTilePolicy.requestTimeoutSeconds + 4
+        configuration.httpMaximumConnectionsPerHost = NiuOSMTilePolicy.maximumConcurrentRequests
+        configuration.httpShouldSetCookies = false
+        configuration.httpCookieAcceptPolicy = .never
+        session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
+    }
+
+    deinit {
+        session?.invalidateAndCancel()
+    }
+
+    func invalidate() {
+        session?.invalidateAndCancel()
+        session = nil
+    }
+
+    func fetch(_ tile: NiuOSMTileCoordinate, timeout: TimeInterval = NiuOSMTilePolicy.requestTimeoutSeconds,
+               completion: @escaping (NiuOSMTileFetchResult) -> Void) -> URLSessionDataTask? {
+        guard let url = NiuOSMProjection.tileURL(for: tile), let session else {
+            DispatchQueue.main.async {
+                completion(.failure(NiuOSMTileFetchFailure(kind: .invalidData, statusCode: nil, retryAfterHeader: nil)))
+            }
+            return nil
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.timeoutInterval = timeout
+        request.cachePolicy = .useProtocolCachePolicy
+        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue("image/png,image/*;q=0.8", forHTTPHeaderField: "Accept")
+        let decodeQueue = self.decodeQueue
+        let task = session.dataTask(with: request) { data, response, error in
+            let finish: (NiuOSMTileFetchResult) -> Void = { result in
+                DispatchQueue.main.async { completion(result) }
+            }
+            if let error {
+                let ns = error as NSError
+                if ns.domain == NSURLErrorDomain, ns.code == NSURLErrorCancelled {
+                    finish(.failure(NiuOSMTileFetchFailure(kind: .cancelled, statusCode: nil, retryAfterHeader: nil)))
+                } else if ns.domain == NSURLErrorDomain, ns.code == NSURLErrorTimedOut {
+                    finish(.failure(NiuOSMTileFetchFailure(kind: .timeout, statusCode: nil, retryAfterHeader: nil)))
+                } else {
+                    finish(.failure(NiuOSMTileFetchFailure(kind: .network, statusCode: nil, retryAfterHeader: nil)))
+                }
+                return
+            }
+            guard let http = response as? HTTPURLResponse else {
+                finish(.failure(NiuOSMTileFetchFailure(kind: .invalidData, statusCode: nil, retryAfterHeader: nil)))
+                return
+            }
+            let retryAfter = http.value(forHTTPHeaderField: "Retry-After")
+            if http.statusCode == 429 {
+                finish(.failure(NiuOSMTileFetchFailure(kind: .throttled, statusCode: 429, retryAfterHeader: retryAfter)))
+                return
+            }
+            if http.statusCode == 403 {
+                finish(.failure(NiuOSMTileFetchFailure(kind: .forbidden, statusCode: 403, retryAfterHeader: retryAfter)))
+                return
+            }
+            guard (200..<300).contains(http.statusCode) else {
+                finish(.failure(NiuOSMTileFetchFailure(kind: .http, statusCode: http.statusCode, retryAfterHeader: retryAfter)))
+                return
+            }
+            guard let data, !data.isEmpty, data.count <= NiuOSMTilePolicy.maximumTileBytes else {
+                finish(.failure(NiuOSMTileFetchFailure(kind: .invalidData, statusCode: http.statusCode, retryAfterHeader: nil)))
+                return
+            }
+            decodeQueue.async {
+                guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+                      let image = CGImageSourceCreateImageAtIndex(source, 0, [
+                          kCGImageSourceShouldCacheImmediately: true
+                      ] as CFDictionary),
+                      image.width == Int(NiuOSMTilePolicy.tileSize),
+                      image.height == Int(NiuOSMTilePolicy.tileSize) else {
+                    finish(.failure(NiuOSMTileFetchFailure(kind: .invalidData, statusCode: http.statusCode, retryAfterHeader: nil)))
+                    return
+                }
+                finish(.success(image))
+            }
+        }
+        task.resume()
+        return task
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        guard let url = request.url, url.scheme?.lowercased() == "https",
+              url.host?.lowercased() == NiuOSMTilePolicy.host else {
+            completionHandler(nil)
+            return
+        }
+        completionHandler(request)
+    }
+}
+
 final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     private let lock = NSLock()
     private let renderQueue = DispatchQueue(label: "CarWithin.niu.independent.render", qos: .userInitiated)
@@ -2597,6 +2751,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     private var appleCachedRawSnapshot: NiuAppleRawSnapshotCache?
     var onAppleMapDiagnostic: ((String) -> Void)?
     var onAmapMapDiagnostic: ((String) -> Void)?
+    var onOsmMapDiagnostic: ((String) -> Void)?
     private var lastCachedBasemapRenderLocation: CLLocation?
     private var lastCachedBasemapRenderHeading: Double?
     private var appInBackground = false
@@ -2627,6 +2782,33 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     private var amapConsent = NiuRouteProviderSettings.amapConsent()
     private var mapWeatherEnabled = NiuRouteProviderSettings.mapWeatherEnabled()
     private var basemapCachePreloadEnabled = NiuMapBasemapCacheSettings.isEnabled()
+    private var osmBasemapEnabled = NiuMapOSMBasemapSettings.isEnabled()
+    private let osmTileClient = NiuOSMTileHTTPClient()
+    private var osmRequestsGeneration = 0
+    private var osmTileTasks: [NiuOSMTileCoordinate: URLSessionDataTask] = [:]
+    private var osmTileFailures: [NiuOSMTileCoordinate: TimeInterval] = [:]
+    private var osmDecodedTiles: [NiuOSMTileCoordinate: NiuOSMDayNightTile] = [:]
+    private var osmDecodedLRU: [NiuOSMTileCoordinate] = []
+    private var osmCurrentPlan: NiuOSMViewportPlan?
+    private var osmPlannedTiles: [NiuOSMTileCoordinate] = []
+    private var osmDisplayPhase: NiuOSMBasemapDisplayPhase = .inactive
+    private var osmLastPlannedTileCount = 0
+    private var osmLastDisplayedTileCount = 0
+    private var osmCacheHits = 0
+    private var osmCacheMisses = 0
+    private var osmFailures = 0
+    private var osmConsecutiveFailures = 0
+    private var osmBlockedUntil: TimeInterval = 0
+    private var osmBackoff: TimeInterval = 0
+    private var osmNextRequestAt: TimeInterval = 0
+    private var osmLastDiagnosticPhase: NiuOSMBasemapDisplayPhase?
+    private var osmNeedsRedraw = true
+    private var lastOSMRenderLocation: CLLocation?
+    private var lastOSMRenderHeading: Double?
+    private var lastOSMRenderZoom: Int?
+    private var lastOSMRenderRouteRevision: Int?
+    private var lastOSMRenderFollowing: Bool?
+    private var lastOSMRenderNight: Bool?
     private var dashboardWeatherEnabled = false
     private var mapAppearanceMode = NiuMapAppearanceSettings.mode()
     private var amapKey = ""
@@ -2786,6 +2968,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         amapKey = NiuAmapKeyStore.load() ?? ""
         mapWeatherEnabled = NiuRouteProviderSettings.mapWeatherEnabled()
         basemapCachePreloadEnabled = NiuMapBasemapCacheSettings.isEnabled()
+        osmBasemapEnabled = NiuMapOSMBasemapSettings.isEnabled()
         dashboardWeatherEnabled = NiuDashWeatherSettings.isEnabled()
         mapAppearanceMode = NiuMapAppearanceSettings.mode()
         locationManager.delegate = self
@@ -2803,6 +2986,8 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     deinit {
         NotificationCenter.default.removeObserver(self)
         activeSnapshotter?.cancel()
+        osmTileTasks.values.forEach { $0.cancel() }
+        osmTileClient.invalidate()
     }
 
     private var isBackgroundExecution: Bool {
@@ -2832,34 +3017,85 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         lastCachedBasemapRenderHeading = nil
     }
 
+    private func clearOSMTileMemory() {
+        osmDecodedTiles.removeAll()
+        osmDecodedLRU.removeAll()
+    }
+
+    /// Cancels in-flight OSM tile requests and invalidates their callbacks. The decoded
+    /// tile cache is kept only when a local redraw (route/zoom/appearance) needs it.
+    private func resetOSMViewportState(clearTileMemory: Bool) {
+        osmRequestsGeneration += 1
+        osmTileTasks.values.forEach { $0.cancel() }
+        osmTileTasks.removeAll()
+        osmTileFailures.removeAll()
+        osmCurrentPlan = nil
+        osmPlannedTiles = []
+        let active = isOSMBasemapActive && isRunning && !previewSuspended &&
+            locationAuthorized && mode == .liveMap
+        osmDisplayPhase = active ? .loading : .inactive
+        osmLastPlannedTileCount = 0
+        osmLastDisplayedTileCount = 0
+        osmLastDiagnosticPhase = nil
+        osmNeedsRedraw = true
+        lastOSMRenderLocation = nil
+        lastOSMRenderHeading = nil
+        lastOSMRenderZoom = nil
+        lastOSMRenderRouteRevision = nil
+        lastOSMRenderFollowing = nil
+        lastOSMRenderNight = nil
+        if clearTileMemory {
+            clearOSMTileMemory()
+            osmCacheHits = 0
+            osmCacheMisses = 0
+            osmFailures = 0
+            osmConsecutiveFailures = 0
+            osmBlockedUntil = 0
+            osmBackoff = 0
+            osmNextRequestAt = 0
+        }
+    }
+
     @objc private func handleApplicationDidEnterBackground(_ notification: Notification) {
         appInBackground = true
         appleForegroundFreshSnapshotPending = false
         cancelMapSnapshot()
+        let osmActive = isOSMBasemapActive
         // Keep the bounded local cache/frame during transitions. Background ticks
-        // may only redraw valid authorized local data; they never request new snapshots.
+        // may only redraw valid authorized local data; they never request new MapKit snapshots.
         if isRunning, !previewSuspended, mode == .liveMap {
-            if routeServiceProvider == .apple, isNavigationFollowing {
+            if osmActive {
+                onOsmMapDiagnostic?("进入后台：继续按当前视野按需刷新 OpenStreetMap 底图")
+            } else if routeServiceProvider == .apple, isNavigationFollowing {
                 onAppleMapDiagnostic?("进入后台：保留有限底图缓存且不发起新快照")
             } else if routeServiceProvider == .amap {
                 onAmapMapDiagnostic?("进入后台：高德底图继续按既有节流刷新")
             }
         }
         guard isRunning, !previewSuspended, mode == .liveMap,
-              routeServiceProvider == .apple, isNavigationFollowing, hasSelectedRoute else { return }
+              routeServiceProvider == .apple, !osmActive,
+              isNavigationFollowing, hasSelectedRoute else { return }
         DispatchQueue.main.async { [weak self] in self?.requestImmediateMapRefresh() }
     }
 
     @objc private func handleApplicationWillEnterForeground(_ notification: Notification) {
         appInBackground = false
         if routeServiceProvider == .apple {
-            cancelMapSnapshot()
-            appleForegroundFreshSnapshotPending = true
-            pendingExplicitMapRefresh = true
-            nextMapAttemptAt = 0
-            mapBackoff = 0
-            if isRunning, !previewSuspended, mode == .liveMap, isNavigationFollowing {
-                onAppleMapDiagnostic?("回到前台：优先保留有效底图并刷新")
+            if isOSMBasemapActive {
+                pendingExplicitMapRefresh = true
+                osmNeedsRedraw = true
+                if isRunning, !previewSuspended, mode == .liveMap {
+                    onOsmMapDiagnostic?("回到前台：继续按当前视野按需刷新 OpenStreetMap 底图")
+                }
+            } else {
+                cancelMapSnapshot()
+                appleForegroundFreshSnapshotPending = true
+                pendingExplicitMapRefresh = true
+                nextMapAttemptAt = 0
+                mapBackoff = 0
+                if isRunning, !previewSuspended, mode == .liveMap, isNavigationFollowing {
+                    onAppleMapDiagnostic?("回到前台：优先保留有效底图并刷新")
+                }
             }
         }
         DispatchQueue.main.async { [weak self] in self?.requestImmediateMapRefresh() }
@@ -2888,8 +3124,15 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         } else {
             fix = CWL("新鲜")
         }
+        let osmActive = isOSMBasemapActive
+        let basemapName: String
         let snapshotState: String
-        if routeServiceProvider == .apple {
+        if osmActive {
+            basemapName = "osm"
+            let blocked = clock() < osmBlockedUntil ? 1 : 0
+            snapshotState = "osm(\(osmDisplayPhase.rawValue)) tiles=\(osmLastDisplayedTileCount)/\(osmLastPlannedTileCount) hits=\(osmCacheHits) misses=\(osmCacheMisses) fail=\(osmFailures) inFlight=\(osmTileTasks.count) blocked=\(blocked)"
+        } else if routeServiceProvider == .apple {
+            basemapName = "apple"
             if snapshotInFlight, let startedAt = appleSnapshotStartedAt {
                 snapshotState = String(format: "inFlight(%.1fs)", max(0, clock() - startedAt))
             } else if let reason = appleSchematicReason {
@@ -2901,21 +3144,30 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             } else {
                 snapshotState = "idle"
             }
-        } else if amapBasemapInFlight {
-            snapshotState = "basemapInFlight"
-        } else if amapBasemapFallbackActive {
-            snapshotState = "fallback"
-        } else if lastAmapRenderPartialBasemap {
-            snapshotState = "partialBasemap"
-        } else if amapBasemap != nil {
-            snapshotState = "basemap"
         } else {
-            snapshotState = "idle"
+            basemapName = "amap"
+            if amapBasemapInFlight {
+                snapshotState = "basemapInFlight"
+            } else if amapBasemapFallbackActive {
+                snapshotState = "fallback"
+            } else if lastAmapRenderPartialBasemap {
+                snapshotState = "partialBasemap"
+            } else if amapBasemap != nil {
+                snapshotState = "basemap"
+            } else {
+                snapshotState = "idle"
+            }
         }
-        let cacheState = routeServiceProvider == .apple
-            ? (appleCachedRawSnapshot != nil ? 1 : 0)
-            : (amapBasemap != nil ? 1 : 0)
-        return "provider=\(routeServiceProvider.rawValue) mode=\(mode.rawValue) follow=\(isNavigationFollowing ? 1 : 0) fix=\(fix) cachedPosition=\(showingLastMapPosition ? 1 : 0) snapshot=\(snapshotState) preload=\(basemapCachePreloadEnabled ? 1 : 0) cache=\(cacheState) background=\(isBackgroundExecution ? 1 : 0)"
+        let cacheState: Int
+        if osmActive {
+            cacheState = osmDecodedTiles.count
+        } else if routeServiceProvider == .apple {
+            cacheState = appleCachedRawSnapshot != nil ? 1 : 0
+        } else {
+            cacheState = amapBasemap != nil ? 1 : 0
+        }
+        let effectivePreload = basemapCachePreloadEnabled && !osmActive
+        return "provider=\(routeServiceProvider.rawValue) basemap=\(basemapName) mode=\(mode.rawValue) follow=\(isNavigationFollowing ? 1 : 0) fix=\(fix) cachedPosition=\(showingLastMapPosition ? 1 : 0) snapshot=\(snapshotState) preload=\(effectivePreload ? 1 : 0) cache=\(cacheState) background=\(isBackgroundExecution ? 1 : 0)"
     }
 
     var isRunning: Bool { lock.withLock { running } }
@@ -2942,6 +3194,10 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     var isMapWeatherEnabled: Bool { mapWeatherEnabled }
     var currentMapWeather: NiuWeatherDisplay? { mapWeatherSlot.report?.display }
     var isBasemapCachePreloadEnabled: Bool { basemapCachePreloadEnabled }
+    var isOSMBasemapEnabled: Bool { osmBasemapEnabled }
+    var isOSMBasemapActive: Bool {
+        NiuMapOSMBasemapSettings.isActive(provider: routeServiceProvider, enabled: osmBasemapEnabled)
+    }
     var isDashboardWeatherEnabled: Bool { dashboardWeatherEnabled }
     var isMapWeatherError: Bool { mapWeatherSlot.status?.isEmpty == false && !mapWeatherSlot.inFlight }
     var mapWeatherStatusText: String {
@@ -3056,6 +3312,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         amapBasemapGeneration += 1
         amapBasemapTask?.cancel(); amapBasemapTask = nil
         amapBasemapInFlight = false
+        resetOSMViewportState(clearTileMemory: false)
         invalidateWeather(clearData: false)
         stopVoiceGuidance(clearMarker: false)
         latestLocation = nil
@@ -3085,7 +3342,10 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         if mode == .liveMap {
             startMapTimer(token: generation)
             pendingExplicitMapRefresh = true
-            if routeServiceProvider == .apple {
+            if routeServiceProvider == .apple, isOSMBasemapActive {
+                osmDisplayPhase = .loading
+                osmNeedsRedraw = true
+            } else if routeServiceProvider == .apple {
                 mapBackoff = 0
                 nextMapAttemptAt = 0
                 lastSnapshotLocation = nil
@@ -3121,6 +3381,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         switch mode {
         case .liveMap:
             mapInterfaceStyle = effectiveMapInterfaceStyle()
+            if isOSMBasemapActive { osmDisplayPhase = .loading }
             rideTracker.start(at: clock())
             startLocationUpdates()
             startMapTimer(token: token)
@@ -3183,6 +3444,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         isNavigationFollowing = false
         lastNavigationHeadingDegrees = nil
         clearAppleRawSnapshotCache()
+        resetOSMViewportState(clearTileMemory: true)
         resetAppleFollowingState()
         lastNavigationBaseImage = nil
         lastInfoBoxBaseImage = nil
@@ -3294,6 +3556,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         locationManager.pausesLocationUpdatesAutomatically = true
         cancelMapSnapshot()
         invalidateAmapBasemap()
+        resetOSMViewportState(clearTileMemory: true)
         cancelAutomaticReroute()
         weatherGPSFix = nil
         weatherNetworkFix = nil
@@ -3501,6 +3764,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     private func invalidateMapSnapshotForExplicitRefresh() {
         cancelMapSnapshot()
         invalidateAmapBasemap()
+        resetOSMViewportState(clearTileMemory: false)
         clearAppleRawSnapshotCache()
         lastSnapshotLocation = nil
         lastSnapshotWasRoute = false
@@ -3942,6 +4206,35 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         requestImmediateMapRefresh()
     }
 
+    /// Apple 路线专属 OpenStreetMap 街道底图开关（默认开启并持久化）。
+    /// 立即重绘，但不清理路线、导航进度、语音、投屏会话或高德路线服务。
+    func setOSMBasemapEnabled(_ enabled: Bool) {
+        guard enabled != osmBasemapEnabled else { return }
+        osmBasemapEnabled = enabled
+        NiuMapOSMBasemapSettings.setEnabled(enabled)
+        resetOSMViewportState(clearTileMemory: true)
+        guard routeServiceProvider == .apple else {
+            onOsmMapDiagnostic?("OpenStreetMap 开关已保存；仅 Apple 地图路线服务生效，高德仍使用原静态底图")
+            return
+        }
+        cancelMapSnapshot()
+        clearAppleRawSnapshotCache()
+        appleForegroundFreshSnapshotPending = false
+        if enabled {
+            appleDisplayedKind = .none
+            appleSchematicReason = nil
+            lastAppleSchematicSignature = nil
+            pendingExplicitMapRefresh = true
+            onOsmMapDiagnostic?("已开启：仅按当前视野获取 OpenStreetMap 街道图块，Apple 仍负责搜索与路线")
+        } else {
+            invalidateMapSnapshotForExplicitRefresh()
+            osmDisplayPhase = .inactive
+            onOsmMapDiagnostic?("已关闭：恢复 Apple 原有 MapKit 快照及后台限制")
+        }
+        guard isRunning, !previewSuspended, mode == .liveMap else { return }
+        requestImmediateMapRefresh()
+    }
+
     /// Info-box transparency only changes local drawing alpha (Apple/AMap preview + navigation);
     /// it never invalidates basemap caches, cancels snapshots, restarts routes or sends requests.
     func setMapInfoBoxTransparencyPercent(_ percent: Double) {
@@ -3974,6 +4267,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         guard providerChanged || vehicleChanged || consentChanged || keyChanged else { return }
         if vehicleChanged || consentChanged || providerChanged { authorizedMotorPlate = nil }
         routeServiceProvider = provider
+        if providerChanged { resetOSMViewportState(clearTileMemory: true) }
         NiuRouteProviderSettings.setProvider(provider)
         amapVehicleMode = vehicle
         NiuRouteProviderSettings.setAmapVehicle(vehicle)
@@ -4190,6 +4484,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
 
     private func invalidateMapAppearanceForExplicitRefresh() {
         cancelMapSnapshot()
+        resetOSMViewportState(clearTileMemory: false)
         clearAppleRawSnapshotCache()
         lastSnapshotLocation = nil
         lastSnapshotWasRoute = false
@@ -4733,6 +5028,314 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         return result
     }
 
+    private func storeOSMTile(_ image: CGImage, for tile: NiuOSMTileCoordinate) {
+        osmDecodedTiles[tile] = NiuOSMDayNightTile(day: image, night: nil)
+        osmDecodedLRU.removeAll { $0 == tile }
+        osmDecodedLRU.append(tile)
+        while osmDecodedLRU.count > NiuOSMTilePolicy.maximumDecodedTiles {
+            let evicted = osmDecodedLRU.removeFirst()
+            osmDecodedTiles.removeValue(forKey: evicted)
+        }
+    }
+
+    private func osmLiveTile(for tile: NiuOSMTileCoordinate) -> NiuOSMDayNightTile? {
+        guard let entry = osmDecodedTiles[tile] else { return nil }
+        if let index = osmDecodedLRU.firstIndex(of: tile) {
+            osmDecodedLRU.remove(at: index)
+            osmDecodedLRU.append(tile)
+        }
+        return entry
+    }
+
+    private func makeOSMNightImage(from source: CGImage) -> CGImage {
+        let width = source.width, height = source.height
+        guard width > 0, height > 0,
+              let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let ctx = CGContext(data: nil, width: width, height: height,
+                                  bitsPerComponent: 8, bytesPerRow: width * 4, space: space,
+                                  bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue |
+                                      CGImageAlphaInfo.noneSkipLast.rawValue),
+              let data = ctx.data else { return source }
+        ctx.draw(source, in: CGRect(x: 0, y: 0, width: width, height: height))
+        let bytes = data.assumingMemoryBound(to: UInt8.self)
+        for index in stride(from: 0, to: ctx.bytesPerRow * height, by: 4) {
+            let rgb = NiuAmapNightPalette.rgb(Int(bytes[index]), Int(bytes[index + 1]), Int(bytes[index + 2]))
+            bytes[index] = UInt8(truncatingIfNeeded: rgb >> 16)
+            bytes[index + 1] = UInt8(truncatingIfNeeded: rgb >> 8)
+            bytes[index + 2] = UInt8(truncatingIfNeeded: rgb)
+        }
+        return ctx.makeImage() ?? source
+    }
+
+    private func osmNightTile(for tile: NiuOSMTileCoordinate, entry: NiuOSMDayNightTile) -> CGImage {
+        if let night = entry.night { return night }
+        let night = makeOSMNightImage(from: entry.day)
+        if var current = osmDecodedTiles[tile] {
+            current.night = night
+            osmDecodedTiles[tile] = current
+        }
+        return night
+    }
+
+    private func requestOSMTilesIfNeeded(for plan: NiuOSMViewportPlan, now: TimeInterval) {
+        guard isRunning, !previewSuspended, mode == .liveMap, locationAuthorized,
+              isOSMBasemapActive,
+              osmTileTasks.count < NiuOSMTilePolicy.maximumConcurrentRequests,
+              now >= osmBlockedUntil, now >= osmNextRequestAt else { return }
+        let sessionToken = generation
+        for tile in plan.tiles {
+            if osmDecodedTiles[tile] != nil || osmTileTasks[tile] != nil { continue }
+            if let retryAt = osmTileFailures[tile], now < retryAt { continue }
+            guard NiuOSMRequestPolicy.canStart(
+                inFlight: osmTileTasks.count, now: now,
+                nextRequestAt: osmNextRequestAt, blockedUntil: osmBlockedUntil) else { break }
+            let requestGeneration = osmRequestsGeneration
+            let task = osmTileClient.fetch(tile, timeout: NiuOSMTilePolicy.requestTimeoutSeconds) { [weak self] result in
+                self?.finishOSMTileRequest(tile: tile, result: result,
+                                           requestGeneration: requestGeneration, sessionToken: sessionToken)
+            }
+            guard let task else { continue }
+            osmTileTasks[tile] = task
+            osmCacheMisses += 1
+            osmNextRequestAt = now + NiuOSMTilePolicy.minimumRequestIntervalSeconds
+        }
+    }
+
+    private func finishOSMTileRequest(tile: NiuOSMTileCoordinate, result: NiuOSMTileFetchResult,
+                                      requestGeneration: Int, sessionToken: UUID) {
+        guard requestGeneration == osmRequestsGeneration else { return }
+        osmTileTasks.removeValue(forKey: tile)
+        guard sessionToken == generation, isRunning, !previewSuspended, mode == .liveMap,
+              locationAuthorized, isOSMBasemapActive else { return }
+        let doneNow = clock()
+        switch result {
+        case .success(let image):
+            osmConsecutiveFailures = 0
+            osmBackoff = 0
+            osmTileFailures.removeValue(forKey: tile)
+            storeOSMTile(image, for: tile)
+            if osmCurrentPlan?.tiles.contains(tile) == true {
+                osmNeedsRedraw = true
+                requestImmediateMapRefresh()
+            }
+        case .failure(let failure):
+            if failure.kind == .cancelled { return }
+            osmFailures += 1
+            osmConsecutiveFailures += 1
+            let backoff = NiuOSMRequestPolicy.nextBackoff(current: osmBackoff, statusCode: failure.statusCode)
+            osmBackoff = backoff
+            let retryAfter = NiuOSMRequestPolicy.retryAfterDelay(
+                header: failure.retryAfterHeader, now: doneNow) ?? 0
+            let delay = max(backoff, retryAfter)
+            osmBlockedUntil = max(osmBlockedUntil, doneNow + delay)
+            osmTileFailures[tile] = doneNow + delay
+            onOsmMapDiagnostic?("\(failure.diagnosticMessage)，\(Int(ceil(delay))) 秒后重试并先保留路线/定位示意")
+            if osmCurrentPlan?.tiles.contains(tile) == true {
+                osmNeedsRedraw = true
+                requestImmediateMapRefresh()
+            }
+        }
+    }
+
+    private func handleOSMMapTick(token: UUID, location: CLLocation, now: TimeInterval) {
+        guard token == generation, isRunning, !previewSuspended, mode == .liveMap,
+              locationAuthorized, isOSMBasemapActive else { return }
+        let snapshot = currentSnapshot
+        let routeActive = hasSelectedRoute
+        let following = (isNavigationFollowing && routeActive) || alignLiveLocation
+        let currentWGS = NiuGeoPoint(latitude: location.coordinate.latitude,
+                                     longitude: location.coordinate.longitude)
+        let destinationWGS = destination.map {
+            NiuGeoPoint(latitude: $0.placemark.coordinate.latitude,
+                        longitude: $0.placemark.coordinate.longitude)
+        }
+        let progress = following && routeActive ? currentRouteProgress(for: location) : nil
+        let heading = following && routeActive ? navigationHeading(for: location, progress: progress) : 0
+        let width = Double(max(1, targetSize.width))
+        let height = Double(max(1, targetSize.height))
+        let plan: NiuOSMViewportPlan?
+        if following {
+            plan = NiuOSMViewportPlanner.following(
+                location: currentWGS, headingDegrees: heading, speedKmh: snapshot.speedKmh,
+                targetWidth: width, targetHeight: height, zoomStep: mapZoomStep)
+        } else {
+            plan = NiuOSMViewportPlanner.overview(
+                pointsWGS84: overviewWGS84Points(for: location),
+                targetWidth: width, targetHeight: height, zoomStep: mapZoomStep, padding: 24)
+        }
+        guard let plan else {
+            if following, routeActive { refreshNavigationHUDIfNeeded() }
+            return
+        }
+        let previousTiles = Set(osmPlannedTiles)
+        if plan.tiles != osmPlannedTiles {
+            let newTiles = plan.tiles.filter { !previousTiles.contains($0) }
+            osmPlannedTiles = plan.tiles
+            for tile in newTiles where osmDecodedTiles[tile] != nil { osmCacheHits += 1 }
+            osmNeedsRedraw = true
+        }
+        osmCurrentPlan = plan
+        if osmTileFailures.count > 128 {
+            osmTileFailures = osmTileFailures.filter { now < $0.value }
+        }
+        requestOSMTilesIfNeeded(for: plan, now: now)
+        let isNight = mapInterfaceStyle == .dark
+        let moved = lastOSMRenderLocation.map {
+            $0.distance(from: location) >= (following ? 0.35 : 1.0)
+        } ?? true
+        let headingChanged = following && routeActive &&
+            (lastOSMRenderHeading.map {
+                abs(NiuNavigationGeometry.angularDelta(from: $0, to: heading)) >= 0.75
+            } ?? true)
+        let stateChanged = osmNeedsRedraw || pendingExplicitMapRefresh ||
+            lastOSMRenderZoom != plan.zoom ||
+            lastOSMRenderRouteRevision != routeGeometryRevision ||
+            lastOSMRenderFollowing != following ||
+            lastOSMRenderNight != isNight
+        let localCadence = max(0.15, min(0.5, Double(NiuMapCadence.milliseconds(speedKmh: snapshot.speedKmh)) / 1000))
+        let cadence = following ? localCadence
+            : max(0.5, Double(NiuMapCadence.milliseconds(speedKmh: snapshot.speedKmh)) / 1000 * 2)
+        let canRender = stateChanged || now - lastMapRenderAt >= cadence
+        guard canRender else {
+            if following, routeActive { refreshNavigationHUDIfNeeded() }
+            return
+        }
+        guard stateChanged || moved || headingChanged || now - lastMapRenderAt >= max(cadence, 1.0) else {
+            if following, routeActive { refreshNavigationHUDIfNeeded() }
+            return
+        }
+        renderOSMMapFrame(token: token, location: location, snapshot: snapshot, now: now,
+                          plan: plan, following: following, heading: heading,
+                          routeActive: routeActive, currentWGS: currentWGS,
+                          destinationWGS: destinationWGS)
+    }
+
+    private func renderOSMMapFrame(token: UUID, location: CLLocation, snapshot: NiuRideSnapshot, now: TimeInterval,
+                                   plan: NiuOSMViewportPlan, following: Bool, heading: Double,
+                                   routeActive: Bool, currentWGS: NiuGeoPoint,
+                                   destinationWGS: NiuGeoPoint?) {
+        guard token == generation, isRunning, !previewSuspended, mode == .liveMap,
+              locationAuthorized, isOSMBasemapActive else { return }
+        let isNight = mapInterfaceStyle == .dark
+        var visible: [(NiuOSMTilePlacement, UIImage)] = []
+        visible.reserveCapacity(plan.placements.count)
+        for placement in plan.placements {
+            guard let entry = osmLiveTile(for: placement.tile) else { continue }
+            let cgImage = isNight ? osmNightTile(for: placement.tile, entry: entry) : entry.day
+            visible.append((placement, UIImage(cgImage: cgImage, scale: 1, orientation: .up)))
+        }
+        let displayed = visible.count
+        let planned = plan.placements.count
+        let phase = NiuOSMBasemapStatePolicy.phase(
+            active: true, displayedTiles: displayed, plannedTiles: planned,
+            inFlight: osmTileTasks.count, blocked: now < osmBlockedUntil,
+            hasFailed: osmConsecutiveFailures > 0)
+        osmDisplayPhase = phase
+        osmLastDisplayedTileCount = displayed
+        osmLastPlannedTileCount = planned
+        if osmLastDiagnosticPhase != phase {
+            osmLastDiagnosticPhase = phase
+            let message: String
+            switch phase {
+            case .loading:
+                message = CWL("底图加载中：先显示路线与定位示意")
+            case .ready:
+                message = CWL("底图已就绪（{1}/{2} 张瓦片）", [String(describing: displayed), String(describing: planned)])
+            case .partial:
+                message = CWL("底图部分可用（{1}/{2} 张瓦片），其余继续加载", [String(describing: displayed), String(describing: planned)])
+            case .unavailable:
+                message = CWL("底图暂不可用：保留路线、定位与引导")
+            case .inactive:
+                message = CWL("底图未启用")
+            }
+            onOsmMapDiagnostic?(message)
+        }
+        let outputSize = targetSize
+        let fallbackColor = mapFallbackBackgroundColor()
+        let tileSize = CGFloat(NiuOSMTilePolicy.tileSize)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let baseImage = UIGraphicsImageRenderer(size: outputSize, format: format).image { rendererContext in
+            let cg = rendererContext.cgContext
+            cg.setFillColor(fallbackColor.cgColor)
+            cg.fill(CGRect(origin: .zero, size: outputSize))
+            guard !visible.isEmpty else { return }
+            cg.interpolationQuality = .high
+            let t = plan.transform
+            let cgAffine = CGAffineTransform(a: CGFloat(t.a), b: CGFloat(t.b),
+                                             c: CGFloat(t.c), d: CGFloat(t.d),
+                                             tx: CGFloat(t.tx), ty: CGFloat(t.ty))
+            cg.saveGState()
+            cg.concatenate(cgAffine)
+            for (placement, image) in visible {
+                let worldX = CGFloat(placement.column) * tileSize
+                let worldY = CGFloat(placement.row) * tileSize
+                image.draw(in: CGRect(x: worldX, y: worldY, width: tileSize, height: tileSize))
+            }
+            cg.restoreGState()
+        }
+        let project: (NiuGeoPoint) -> CGPoint = { point in
+            guard let mapped = plan.screenPoint(forWGS84: point) else {
+                return CGPoint(x: -10000, y: -10000)
+            }
+            return CGPoint(x: mapped.x, y: mapped.y)
+        }
+        let mapImage = renderMapImage(
+            baseImage: baseImage,
+            drawBaseImage: { cg, image in
+                cg.interpolationQuality = .high
+                image.draw(in: CGRect(origin: .zero, size: outputSize))
+            },
+            backgroundFill: nil,
+            options: routeOptions, selectedIndex: selectedRouteIndex,
+            current: currentWGS, destination: destinationWGS,
+            following: following, provider: .apple, project: project
+        )
+        let hudModel: NiuNavigationHUDModel?
+        let hudSignature: NiuNavigationModelSignature?
+        let finalImage: UIImage
+        if following, let geometry = routeNavigationGeometry {
+            let model = makeNavigationHUDModel(snapshot: snapshot, location: location,
+                                                geometry: geometry, now: now)
+            hudModel = model
+            hudSignature = navigationModelSignature(snapshot: snapshot, location: location, now: now)
+            finalImage = model.map { drawNavigationHUD(on: mapImage, model: $0) } ?? drawOSMAttribution(on: mapImage)
+        } else {
+            hudModel = nil
+            hudSignature = nil
+            finalImage = drawOverviewInfoBoxes(on: mapImage, size: outputSize)
+        }
+        guard let cgImage = finalImage.cgImage,
+              let buffer = NiuPixelBufferRenderer.render(
+                image: cgImage, width: Int(targetSize.width), height: Int(targetSize.height)) else { return }
+        lastMapRenderAt = now
+        lastSnapshotLocation = location
+        lastSnapshotWasRoute = routeActive
+        lastSnapshotBuffer = buffer
+        lastNavigationBaseImage = following && routeActive ? mapImage : nil
+        lastInfoBoxBaseImage = following && routeActive ? nil : mapImage
+        lastNavigationHUDModel = hudModel
+        lastNavigationModelSignature = hudSignature
+        lastOSMRenderLocation = location
+        lastOSMRenderHeading = following ? heading : nil
+        lastOSMRenderZoom = plan.zoom
+        lastOSMRenderRouteRevision = routeGeometryRevision
+        lastOSMRenderFollowing = following
+        lastOSMRenderNight = isNight
+        osmNeedsRedraw = false
+        pendingExplicitMapRefresh = false
+        appleDisplayedKind = .none
+        appleSchematicReason = nil
+        lastReuseStatusKey = nil
+        let status = routeStatusText(at: location)
+        statusText = status
+        lock.withLock { latestBuffer = buffer; latestBufferAt = now }
+        onStatus?(status)
+        onFrame?(buffer)
+        if !isBackgroundExecution { onPreviewImage?(finalImage, status) }
+    }
+
     private func mapTick(token: UUID) {
         guard token == generation, isRunning, !previewSuspended, mode == .liveMap else { return }
         requestWeatherIfNeeded()
@@ -4757,6 +5360,10 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         if routeServiceProvider == .amap {
             guard !snapshotInFlight else { return }
             handleAmapMapTick(token: token, location: location, now: now)
+            return
+        }
+        if isOSMBasemapActive {
+            handleOSMMapTick(token: token, location: location, now: now)
             return
         }
         let snapshot = currentSnapshot
@@ -5986,6 +6593,18 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             return amapBasemapFallbackActive ? CWL("路线示意（高德底图不可用） · ") : ""
         }
         guard routeServiceProvider == .apple else { return "" }
+        if isOSMBasemapActive {
+            switch osmDisplayPhase {
+            case .inactive, .ready:
+                return ""
+            case .loading:
+                return CWL("路线示意（OpenStreetMap 底图加载中） · ")
+            case .unavailable:
+                return CWL("路线示意（OpenStreetMap 底图暂不可用） · ")
+            case .partial:
+                return CWL("OpenStreetMap 底图（部分加载） · ")
+            }
+        }
         if let reason = appleSchematicReason {
             switch reason {
             case .background:
@@ -6279,6 +6898,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                 UIBezierPath(roundedRect: rect, cornerRadius: 6).fill()
                 text.draw(at: CGPoint(x: rect.minX + 6, y: rect.minY + 3), withAttributes: attributes)
             }
+            self.drawOSMAttribution(in: cg, size: logical)
         }
     }
 
@@ -6378,6 +6998,48 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                                                   height: tempSize.height),
                                        withAttributes: [.font: font, .foregroundColor: niuDashColor(mapInfoBoxColors.text)])
         return frame
+    }
+
+    /// Always keep the required OSM attribution readable on both phone preview
+    /// and projected instrument frames, in overview and navigation HUD modes.
+    private func drawOSMAttribution(in cg: CGContext, size: CGSize) {
+        guard isOSMBasemapActive,
+              size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else { return }
+        let text = NiuOSMTilePolicy.attribution as NSString
+        let compact = size.width < 550 || size.height < 320
+        let font = UIFont.systemFont(ofSize: compact ? 10 : 11.5, weight: .semibold)
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: font, .foregroundColor: UIColor.white
+        ]
+        let textSize = text.size(withAttributes: attributes)
+        let margin: CGFloat = compact ? 8 : 10
+        let rect = CGRect(x: margin, y: max(0, size.height - textSize.height - 10),
+                          width: ceil(textSize.width) + 10, height: textSize.height + 4)
+        cg.saveGState()
+        UIColor.black.withAlphaComponent(0.68).setFill()
+        UIBezierPath(roundedRect: rect, cornerRadius: 4).fill()
+        text.draw(in: CGRect(x: rect.minX + 5, y: rect.minY + 2,
+                             width: max(0, rect.width - 10), height: max(0, rect.height - 4)),
+                  withAttributes: attributes)
+        cg.restoreGState()
+    }
+
+    private func drawOSMAttribution(on image: UIImage) -> UIImage {
+        guard isOSMBasemapActive else { return image }
+        let output = targetSize
+        let scale = NiuNavigationHUDLayout.renderScale(for: output)
+        let logical = CGSize(width: output.width / scale, height: output.height / scale)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: output, format: format).image { context in
+            image.draw(in: CGRect(origin: .zero, size: output))
+            let cg = context.cgContext
+            cg.saveGState()
+            cg.scaleBy(x: scale, y: scale)
+            self.drawOSMAttribution(in: cg, size: logical)
+            cg.restoreGState()
+        }
     }
 
     private func drawNavigationHUD(on baseImage: UIImage, model: NiuNavigationHUDModel) -> UIImage {
@@ -6575,6 +7237,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                                     height: pillFont.lineHeight),
                          font: pillFont, color: primaryText, alignment: .center, lineBreak: .byTruncatingTail)
             }
+            self.drawOSMAttribution(in: cg, size: size)
         }
     }
 
@@ -7415,6 +8078,10 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
     private let mapCachePreloadSwitch = UISwitch()
     private let mapCachePreloadRow = UIStackView()
     private let mapCachePreloadNote = UILabel()
+    private let osmBasemapStack = UIStackView()
+    private let osmBasemapSwitch = UISwitch()
+    private let osmBasemapNote = UILabel()
+    private let osmCopyrightButton = UIButton(type: .system)
     private let mapSpeedSwitch = UISwitch()
     private let isBLEOutput: Bool
     private let mapInfoBoxTransparencyRow = UIStackView()
@@ -7447,6 +8114,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
     private var lastAmapConsent: Bool?
     private var lastMapWeather: Bool?
     private var lastBasemapCachePreload: Bool?
+    private var lastOSMBasemap: Bool?
     private var lastMapAppearanceMode: NiuMapAppearanceMode?
     private var lastMapInfoBoxTransparency: Double?
     private var lastReplanThreshold: NiuOffRouteReplanThreshold?
@@ -8743,6 +9411,47 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         mapCachePreloadNote.adjustsFontForContentSizeCategory = true
         routingSettingsStack.addArrangedSubview(mapCachePreloadNote)
 
+        // OpenStreetMap 街道底图：仅 Apple 路线服务可见，原生 UISwitch，默认开启并持久化。
+        osmBasemapStack.axis = .vertical
+        osmBasemapStack.spacing = 4
+        let osmRow = UIStackView()
+        osmRow.axis = .horizontal
+        osmRow.spacing = 8
+        osmRow.alignment = .center
+        let osmTitleLabel = UILabel()
+        osmTitleLabel.text = CWL("使用 OpenStreetMap 街道底图")
+        osmTitleLabel.font = .preferredFont(forTextStyle: .footnote)
+        osmTitleLabel.textColor = .label
+        osmTitleLabel.numberOfLines = 0
+        osmTitleLabel.adjustsFontForContentSizeCategory = true
+        osmTitleLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        osmTitleLabel.setContentCompressionResistancePriority(.required, for: .vertical)
+        osmBasemapSwitch.isOn = coordinator.producer.isOSMBasemapEnabled
+        osmBasemapSwitch.accessibilityLabel = CWL("使用 OpenStreetMap 街道底图")
+        osmBasemapSwitch.accessibilityHint = CWL("仅 Apple 地图路线服务可见。开启后仅按当前地图视野联网获取 OpenStreetMap 街道图块；关闭后恢复 Apple 原有快照及后台限制。")
+        osmBasemapSwitch.addAction(UIAction { [weak self] _ in self?.osmBasemapChanged() }, for: .valueChanged)
+        osmBasemapSwitch.setContentHuggingPriority(.required, for: .horizontal)
+        osmBasemapSwitch.setContentCompressionResistancePriority(.required, for: .horizontal)
+        osmBasemapSwitch.setContentCompressionResistancePriority(.required, for: .vertical)
+        osmRow.addArrangedSubview(osmTitleLabel)
+        osmRow.addArrangedSubview(osmBasemapSwitch)
+        osmBasemapStack.addArrangedSubview(osmRow)
+        osmBasemapNote.text = CWL("仅 Apple 路线服务可用，默认开启并记住选择。搜索与路线规划仍由 Apple 提供；仅按当前地图视野按需联网获取街道图块（区域信息会发送给 OpenStreetMap，无需 Key）。关闭后恢复 Apple 原有快照及后台限制。")
+        osmBasemapNote.font = .preferredFont(forTextStyle: .caption1)
+        osmBasemapNote.textColor = .secondaryLabel
+        osmBasemapNote.numberOfLines = 0
+        osmBasemapNote.adjustsFontForContentSizeCategory = true
+        osmBasemapStack.addArrangedSubview(osmBasemapNote)
+        osmCopyrightButton.configuration = .plain()
+        osmCopyrightButton.configuration?.title = CWL("OpenStreetMap 版权与署名说明")
+        osmCopyrightButton.configuration?.baseForegroundColor = .systemBlue
+        osmCopyrightButton.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 2, leading: 0, bottom: 2, trailing: 0)
+        osmCopyrightButton.contentHorizontalAlignment = .leading
+        osmCopyrightButton.addAction(UIAction { [weak self] _ in self?.openOSMCopyright() }, for: .touchUpInside)
+        osmBasemapStack.addArrangedSubview(osmCopyrightButton)
+        osmBasemapStack.isHidden = coordinator.producer.currentRouteProvider != .apple
+        routingSettingsStack.addArrangedSubview(osmBasemapStack)
+
         amapSettingsStack.axis = .vertical
         amapSettingsStack.spacing = 8
         amapKeyField.placeholder = CWL("高德 Web 服务 Key（保存在本机钥匙串，清空即删除）")
@@ -8852,13 +9561,14 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         amapHowToButton.addAction(UIAction { [weak self] _ in self?.showAmapHelp() }, for: .touchUpInside)
         amapSettingsStack.addArrangedSubview(amapHowToButton)
         let note = UILabel()
-        note.text = CWL("高德模式使用高德 Web 服务提供静态底图、搜索与路线；Apple 模式使用 MapKit 底图与路线。Key 仅保存在本机钥匙串（仅本设备、不同步、不写日志），清空输入框即可删除；底图不可用时显示路线示意。号牌在本机加密保存，可点输入框的清除按钮删除。开启高德在线服务授权后可单独授权发送号牌，请自行核对限行规定。")
+        note.text = CWL("高德模式使用高德 Web 服务提供静态底图、搜索与路线；Apple 模式默认显示 OpenStreetMap 街道底图，可由上方开关关闭并恢复 MapKit 快照，搜索与路线仍由 Apple 提供。Key 仅保存在本机钥匙串（仅本设备、不同步、不写日志），清空输入框即可删除；底图不可用时显示路线示意。号牌在本机加密保存，可点输入框的清除按钮删除。开启高德在线服务授权后可单独授权发送号牌，请自行核对限行规定。")
         note.font = .preferredFont(forTextStyle: .caption1)
         note.textColor = .secondaryLabel
         note.numberOfLines = 0
         amapSettingsStack.addArrangedSubview(note)
         amapSettingsStack.isHidden = coordinator.producer.currentRouteProvider != .amap
         routingSettingsStack.addArrangedSubview(amapSettingsStack)
+        updateRoutingSettingsUI()
     }
 
     private func scheduleAmapKeyPersistence() {
@@ -8909,6 +9619,19 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         statusLabel.text = coordinator.currentStatus
         updateRoutingSettingsUI()
         refreshLiveMapSection()
+    }
+
+    private func osmBasemapChanged() {
+        let enabled = osmBasemapSwitch.isOn
+        coordinator.producer.setOSMBasemapEnabled(enabled)
+        statusLabel.text = coordinator.currentStatus
+        updateRoutingSettingsUI()
+        refreshLiveMapSection()
+    }
+
+    private func openOSMCopyright() {
+        guard let url = URL(string: NiuOSMTilePolicy.copyrightURLString) else { return }
+        UIApplication.shared.open(url, options: [:], completionHandler: nil)
     }
 
     private func mapAppearanceChanged() {
@@ -9049,9 +9772,28 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         if mapWeatherSwitch.isOn != producer.isMapWeatherEnabled {
             mapWeatherSwitch.setOn(producer.isMapWeatherEnabled, animated: false)
         }
+        let isAppleProvider = provider == .apple
+        if osmBasemapStack.isHidden == isAppleProvider {
+            osmBasemapStack.isHidden = !isAppleProvider
+        }
+        if osmBasemapSwitch.isOn != producer.isOSMBasemapEnabled {
+            osmBasemapSwitch.setOn(producer.isOSMBasemapEnabled, animated: false)
+        }
+        osmBasemapSwitch.accessibilityValue = producer.isOSMBasemapEnabled ? CWL("已开启") : CWL("已关闭")
+        let osmActive = producer.isOSMBasemapActive
         if mapCachePreloadSwitch.isOn != producer.isBasemapCachePreloadEnabled {
             mapCachePreloadSwitch.setOn(producer.isBasemapCachePreloadEnabled, animated: false)
         }
+        mapCachePreloadSwitch.isEnabled = !osmActive
+        mapCachePreloadRow.alpha = osmActive ? 0.45 : 1
+        mapCachePreloadNote.alpha = osmActive ? 0.8 : 1
+        let cacheNote = osmActive
+            ? CWL("OpenStreetMap 街道底图开启时不使用 Apple 底图缓存与预加载；关闭 OpenStreetMap 后恢复。")
+            : CWL("仅在当前行程内临时复用已加载的底图并提前预取；超出覆盖范围时保留路线示意，不保存离线地图。")
+        if mapCachePreloadNote.text != cacheNote { mapCachePreloadNote.text = cacheNote }
+        mapCachePreloadSwitch.accessibilityHint = osmActive
+            ? CWL("OpenStreetMap 已开启，Apple 底图缓存与预加载当前不生效")
+            : CWL("开启时仅在当前行程内临时复用和预加载已加载的底图范围；超出覆盖范围时保留路线示意，不提供离线地图。")
         mapCachePreloadSwitch.accessibilityValue = producer.isBasemapCachePreloadEnabled ? CWL("已开启") : CWL("已关闭")
         weatherOffsetRow.isHidden = !producer.isMapWeatherEnabled
         if !weatherOffsetSlider.isTracking {
@@ -9106,6 +9848,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         lastAmapConsent = producer.isAmapConsentEnabled
         lastMapWeather = producer.isMapWeatherEnabled
         lastBasemapCachePreload = producer.isBasemapCachePreloadEnabled
+        lastOSMBasemap = producer.isOSMBasemapEnabled
         lastMapAppearanceMode = producer.currentMapAppearanceMode
         lastMapInfoBoxTransparency = producer.currentMapInfoBoxTransparencyPercent
         lastReplanThreshold = producer.currentOffRouteReplanThreshold
@@ -9127,7 +9870,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         3. 当前 Web 服务 Key 不要求绑定 Bundle ID；当前 Bundle ID：{1}（仅供 SDK 类型信息参考，可复制）。
         4. 将 Key 粘贴到本页输入框。Key 自动保存在本机钥匙串（仅本设备、不同步、不写日志），清空输入框即可删除。
         5. 搜索会发送关键词与当前位置，路线规划与偏航重算会发送起点和终点，底图加载会发送底图中心；高德路线需先勾选同意。
-        6. 高德模式由高德 Web 服务提供静态底图、搜索与路线；Apple 模式保留 MapKit 底图与路线。摩托车可选填号牌，单独授权后仅用于高德算路和偏航重算。
+        6. 高德模式由高德 Web 服务提供静态底图、搜索与路线；Apple 模式默认显示 OpenStreetMap 街道底图（可关闭恢复 MapKit 快照），搜索与路线仍由 Apple 提供。摩托车可选填号牌，单独授权后仅用于高德算路和偏航重算。
         """, [bundleID])
         let alert = UIAlertController(title: CWL("如何获取高德 Web 服务 Key"), message: message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: CWL("复制 Bundle ID"), style: .default) { _ in
@@ -9320,9 +10063,9 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         if coordinator.producer.currentRouteProvider == .amap {
             fallbackNote = CWL("高德 Key 保存在本机钥匙串（仅本设备、不同步、不写日志），清空即删除；底图不可用或离线时显示路线示意并保留导航与语音。")
         } else {
-            fallbackNote = CWL("Apple 底图不可用、离线或后台无法加载时显示实时路线示意并保留导航与语音。")
+            fallbackNote = CWL("Apple 路线服务默认开启 OpenStreetMap 街道底图，仅按当前视野按需联网获取；关闭后恢复 Apple MapKit 快照及原有后台限制。底图不可用、离线或弱网缺图时保留路线、定位、导航与语音示意。")
         }
-        let message = CWL("路线服务可选 Apple 地图（MapKit 底图/搜索/MKDirections 路线）或高德 Web 服务（高德静态底图、搜索与路线）。独立地图与骑行仪表各有一个独立的 Open-Meteo 天气开关（默认开启，可分别关闭并保存），开启时仅发送当前位置获取天气，不发送路线或目的地。规划可返回多条备选路线，选中路线与已返回备选可随时切换；Apple 路线按约 25 km/h 距离估算，开始骑行后按本次实际移动均速更新（高德有效时长保持原值，缺失时同样估算并标注“约”）；基于真实定位与所选路线折线计算进度、下一动作距离和预计时间。支持可选语音播报与偏航自动重算（关闭/30m/50m/100m；连续 5 秒、精度≤25m、30 秒冷却；失败保留原路线并显示重试状态），不提供车道级指引。{1}最近目的地仅保存在本机，可在「查看全部」中删除或清空。", [String(describing: (fallbackNote))])
+        let message = CWL("路线服务可选 Apple 地图（搜索与 MKDirections 路线；独立地图底图默认 OpenStreetMap 街道图块，可关闭恢复 MapKit 快照）或高德 Web 服务（高德静态底图、搜索与路线）。独立地图与骑行仪表各有一个独立的 Open-Meteo 天气开关（默认开启，可分别关闭并保存），开启时仅发送当前位置获取天气，不发送路线或目的地。规划可返回多条备选路线，选中路线与已返回备选可随时切换；Apple 路线按约 25 km/h 距离估算，开始骑行后按本次实际移动均速更新（高德有效时长保持原值，缺失时同样估算并标注“约”）；基于真实定位与所选路线折线计算进度、下一动作距离和预计时间。支持可选语音播报与偏航自动重算（关闭/30m/50m/100m；连续 5 秒、精度≤25m、30 秒冷却；失败保留原路线并显示重试状态），不提供车道级指引。{1}最近目的地仅保存在本机，可在「查看全部」中删除或清空。", [String(describing: (fallbackNote))])
         let alert = UIAlertController(title: CWL("骑行路线说明"), message: message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: CWL("知道了"), style: .default))
         present(alert, animated: true)
@@ -9429,6 +10172,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
             lastAmapConsent != producer.isAmapConsentEnabled ||
             lastMapWeather != producer.isMapWeatherEnabled ||
             lastBasemapCachePreload != producer.isBasemapCachePreloadEnabled ||
+            lastOSMBasemap != producer.isOSMBasemapEnabled ||
             lastMapAppearanceMode != producer.currentMapAppearanceMode ||
             lastMapInfoBoxTransparency != producer.currentMapInfoBoxTransparencyPercent ||
             lastReplanThreshold != producer.currentOffRouteReplanThreshold {

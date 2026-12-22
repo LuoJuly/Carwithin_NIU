@@ -31,7 +31,7 @@ func NiuCL(_ key: String, _ arguments: [String] = []) -> String {
     return result
 }
 
-/// Static AMap pixels only. Invert neutral tones, keeping near-white streets
+/// Static raster pixels (AMap and standard OSM tiles). Invert neutral tones, keeping near-white streets
 /// brighter than the warm land fill. Preserve hue cues for water, parks and roads.
 enum NiuAmapNightPalette {
     static func rgb(_ r: Int, _ g: Int, _ b: Int) -> Int {
@@ -779,6 +779,400 @@ enum NiuAppleRouteSchematic {
     }
 }
 
+// MARK: - OpenStreetMap 街道底图（WGS84 WebMercator XYZ，纯逻辑）
+
+enum NiuOSMTilePolicy {
+    static let tileSize = 256.0
+    static let minimumZoom = 0
+    static let maximumZoom = 19
+    static let maximumLatitude = 85.05112878
+    static let maximumOverviewFitZoom = 17
+    static let host = "tile.openstreetmap.org"
+    static let attribution = "© OpenStreetMap contributors"
+    static let copyrightURLString = "https://www.openstreetmap.org/copyright"
+    static let maximumTilesPerViewport = 25
+    static let maximumConcurrentRequests = 2
+    static let minimumRequestIntervalSeconds: TimeInterval = 0.25
+    static let maximumDecodedTiles = 64
+    static let maximumTileBytes = 1_500_000
+    static let requestTimeoutSeconds: TimeInterval = 12.0
+    static let failureBackoffSeconds: TimeInterval = 2.0
+    static let throttleBackoffSeconds: TimeInterval = 30.0
+    static let forbiddenBackoffSeconds: TimeInterval = 60.0
+    static let maximumBackoffSeconds: TimeInterval = 300.0
+    static let maximumRetryAfterSeconds: TimeInterval = 3600.0
+
+    static func userAgent(version: String?) -> String {
+        let trimmed = version?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return "CarWithin/\(trimmed.isEmpty ? "1.0" : trimmed) (+https://github.com/LuoJuly/Carwithin_NIU)"
+    }
+}
+
+struct NiuOSMTileCoordinate: Hashable, Sendable {
+    let z: Int
+    let x: Int
+    let y: Int
+}
+
+enum NiuOSMProjection {
+    static func normalizedLongitude(_ longitude: Double) -> Double {
+        guard longitude.isFinite else { return 0 }
+        var value = longitude.truncatingRemainder(dividingBy: 360)
+        if value < -180 { value += 360 }
+        if value >= 180 { value -= 360 }
+        return value
+    }
+
+    static func tileCount(zoom: Int) -> Int? {
+        guard (NiuOSMTilePolicy.minimumZoom...NiuOSMTilePolicy.maximumZoom).contains(zoom) else { return nil }
+        return 1 << zoom
+    }
+
+    static func worldSize(zoom: Int) -> Double? {
+        guard let count = tileCount(zoom: zoom) else { return nil }
+        return Double(count) * NiuOSMTilePolicy.tileSize
+    }
+
+    static func clampedLatitude(_ latitude: Double) -> Double {
+        guard latitude.isFinite else { return 0 }
+        return min(NiuOSMTilePolicy.maximumLatitude, max(-NiuOSMTilePolicy.maximumLatitude, latitude))
+    }
+
+    /// Pure WGS84 WebMercator (EPSG:3857), never applying GCJ-02 offsets.
+    /// `referenceLongitude` unwraps antimeridian crossings for continuous drawing.
+    static func worldPoint(forWGS84 coordinate: NiuGeoPoint, zoom: Int,
+                           referenceLongitude: Double? = nil) -> NiuMapProjectedPoint? {
+        guard coordinate.latitude.isFinite, coordinate.longitude.isFinite,
+              abs(coordinate.latitude) <= 90, abs(coordinate.longitude) <= 180,
+              let world = worldSize(zoom: zoom) else { return nil }
+        let reference: Double
+        if let rawReference = referenceLongitude, rawReference.isFinite {
+            reference = normalizedLongitude(rawReference)
+        } else {
+            reference = normalizedLongitude(coordinate.longitude)
+        }
+        var longitude = normalizedLongitude(coordinate.longitude)
+        var delta = longitude - reference
+        if delta >= 180 { delta -= 360 }
+        if delta < -180 { delta += 360 }
+        longitude = reference + delta
+        let latitude = clampedLatitude(coordinate.latitude) * .pi / 180
+        let rawX = (longitude + 180.0) / 360.0 * world
+        let rawY = (1.0 - log(tan(latitude) + 1.0 / cos(latitude)) / .pi) / 2.0 * world
+        guard rawX.isFinite, rawY.isFinite else { return nil }
+        return NiuMapProjectedPoint(x: rawX, y: min(world, max(0, rawY)))
+    }
+
+    static func coordinate(forWorld point: NiuMapProjectedPoint, zoom: Int) -> NiuGeoPoint? {
+        guard point.x.isFinite, point.y.isFinite, let world = worldSize(zoom: zoom) else { return nil }
+        let wrappedX = point.x.truncatingRemainder(dividingBy: world)
+        let x = wrappedX < 0 ? wrappedX + world : wrappedX
+        let y = min(world, max(0, point.y))
+        let longitude = x / world * 360.0 - 180.0
+        let mercatorY = .pi - 2.0 * .pi * y / world
+        let latitude = atan(sinh(mercatorY)) * 180.0 / .pi
+        guard latitude.isFinite, longitude.isFinite else { return nil }
+        return NiuGeoPoint(latitude: min(90, max(-90, latitude)),
+                           longitude: normalizedLongitude(longitude))
+    }
+
+    static func tileCoordinate(forWGS84 coordinate: NiuGeoPoint, zoom: Int) -> NiuOSMTileCoordinate? {
+        guard let count = tileCount(zoom: zoom),
+              let world = worldPoint(forWGS84: coordinate, zoom: zoom) else { return nil }
+        let x = min(count - 1, max(0, Int(floor(world.x / NiuOSMTilePolicy.tileSize))))
+        let y = min(count - 1, max(0, Int(floor(world.y / NiuOSMTilePolicy.tileSize))))
+        return NiuOSMTileCoordinate(z: zoom, x: x, y: y)
+    }
+
+    static func tileURL(for tile: NiuOSMTileCoordinate) -> URL? {
+        guard let count = tileCount(zoom: tile.z),
+              (0..<count).contains(tile.x), (0..<count).contains(tile.y) else { return nil }
+        return URL(string: "https://\(NiuOSMTilePolicy.host)/\(tile.z)/\(tile.x)/\(tile.y).png")
+    }
+}
+
+struct NiuOSMTilePlacement: Equatable, Sendable {
+    let tile: NiuOSMTileCoordinate
+    let column: Int
+    let row: Int
+}
+
+struct NiuOSMViewportPlan: Equatable, Sendable {
+    let following: Bool
+    let zoom: Int
+    let headingDegrees: Double
+    let referenceLongitude: Double
+    let width: Double
+    let height: Double
+    let transform: NiuMapAffineTransform
+    let placements: [NiuOSMTilePlacement]
+    let tiles: [NiuOSMTileCoordinate]
+
+    func screenPoint(forWGS84 coordinate: NiuGeoPoint) -> NiuMapProjectedPoint? {
+        guard let world = NiuOSMProjection.worldPoint(
+            forWGS84: coordinate, zoom: zoom, referenceLongitude: referenceLongitude
+        ) else { return nil }
+        return transform.apply(world)
+    }
+}
+
+enum NiuOSMViewportPlanner {
+    static func following(location: NiuGeoPoint, headingDegrees: Double, speedKmh: Double?,
+                          targetWidth: Double, targetHeight: Double, zoomStep: Int) -> NiuOSMViewportPlan? {
+        guard targetWidth.isFinite, targetHeight.isFinite, targetWidth > 0, targetHeight > 0,
+              location.latitude.isFinite, location.longitude.isFinite,
+              abs(location.latitude) <= 90, abs(location.longitude) <= 180 else { return nil }
+        let baseZoom = NiuAmapStaticMapProjection.followingZoom(
+            latitude: location.latitude, targetHeightPixels: targetHeight, speedKmh: speedKmh)
+        let zoom = min(NiuOSMTilePolicy.maximumZoom, max(NiuOSMTilePolicy.minimumZoom, baseZoom + zoomStep))
+        let scale = NiuAmapStaticMapProjection.followingPixelsPerWorldPixel(
+            latitude: location.latitude, zoom: baseZoom,
+            targetWidth: targetWidth, targetHeight: targetHeight, speedKmh: speedKmh)
+        let referenceLongitude = NiuOSMProjection.normalizedLongitude(location.longitude)
+        guard let riderWorld = NiuOSMProjection.worldPoint(
+            forWGS84: location, zoom: zoom, referenceLongitude: referenceLongitude
+        ) else { return nil }
+        let anchor = NiuAmapStaticMapProjection.followingAnchor(width: targetWidth, height: targetHeight)
+        let heading = NiuNavigationGeometry.normalizedHeading(headingDegrees)
+        let transform = NiuAmapStaticMapProjection.followingAffine(
+            riderWorld: riderWorld, headingDegrees: heading, anchor: anchor, scale: scale)
+        return makePlan(following: true, zoom: zoom, headingDegrees: heading,
+                        referenceLongitude: referenceLongitude,
+                        width: targetWidth, height: targetHeight, transform: transform)
+    }
+
+    static func overview(pointsWGS84: [NiuGeoPoint], targetWidth: Double, targetHeight: Double,
+                         zoomStep: Int, padding: Double = 24) -> NiuOSMViewportPlan? {
+        guard targetWidth.isFinite, targetHeight.isFinite, targetWidth > 0, targetHeight > 0 else { return nil }
+        let valid = pointsWGS84.filter {
+            $0.latitude.isFinite && $0.longitude.isFinite &&
+                abs($0.latitude) <= 90 && abs($0.longitude) <= 180
+        }
+        guard let first = valid.first else { return nil }
+        let referenceLongitude = NiuOSMProjection.normalizedLongitude(first.longitude)
+        let fitZoom = NiuOSMTilePolicy.maximumOverviewFitZoom
+        let projected = valid.compactMap {
+            NiuOSMProjection.worldPoint(forWGS84: $0, zoom: fitZoom, referenceLongitude: referenceLongitude)
+        }
+        guard projected.count == valid.count, !projected.isEmpty else { return nil }
+        let xs = projected.map(\.x)
+        let ys = projected.map(\.y)
+        let minX = xs.min() ?? 0, maxX = xs.max() ?? 0
+        let minY = ys.min() ?? 0, maxY = ys.max() ?? 0
+        let safePadding = max(0, min(min(targetWidth, targetHeight) * 0.4, padding.isFinite ? padding : 24))
+        let availableWidth = max(1, targetWidth - safePadding * 2)
+        let availableHeight = max(1, targetHeight - safePadding * 2)
+        var baseFitZoom = NiuOSMTilePolicy.minimumZoom
+        for zoom in stride(from: fitZoom, through: NiuOSMTilePolicy.minimumZoom, by: -1) {
+            let factor = pow(2.0, Double(zoom - fitZoom))
+            if (maxX - minX) * factor <= availableWidth && (maxY - minY) * factor <= availableHeight {
+                baseFitZoom = zoom
+                break
+            }
+        }
+        let zoom = min(NiuOSMTilePolicy.maximumZoom,
+                       max(NiuOSMTilePolicy.minimumZoom, baseFitZoom + zoomStep))
+        let factor = pow(2.0, Double(zoom - fitZoom))
+        let centerX = ((minX + maxX) / 2) * factor
+        let centerY = ((minY + maxY) / 2) * factor
+        let transform = NiuMapAffineTransform(
+            a: 1, b: 0, c: 0, d: 1,
+            tx: targetWidth / 2 - centerX,
+            ty: targetHeight / 2 - centerY)
+        return makePlan(following: false, zoom: zoom, headingDegrees: 0,
+                        referenceLongitude: referenceLongitude,
+                        width: targetWidth, height: targetHeight, transform: transform)
+    }
+
+    private static func makePlan(following: Bool, zoom: Int, headingDegrees: Double,
+                                 referenceLongitude: Double, width: Double, height: Double,
+                                 transform: NiuMapAffineTransform) -> NiuOSMViewportPlan? {
+        guard let count = NiuOSMProjection.tileCount(zoom: zoom),
+              let inverse = transform.inverted() else { return nil }
+        let tileSize = NiuOSMTilePolicy.tileSize
+        let corners = [
+            NiuMapProjectedPoint(x: 0, y: 0),
+            NiuMapProjectedPoint(x: width, y: 0),
+            NiuMapProjectedPoint(x: 0, y: height),
+            NiuMapProjectedPoint(x: width, y: height)
+        ].map { inverse.apply($0) }
+        let xs = corners.map(\.x), ys = corners.map(\.y)
+        guard let minX = xs.min(), let maxX = xs.max(),
+              let minY = ys.min(), let maxY = ys.max(),
+              minX.isFinite, maxX.isFinite, minY.isFinite, maxY.isFinite else { return nil }
+        let colStartRaw = Int(floor(minX / tileSize))
+        let colEndRaw = Int(ceil(maxX / tileSize) - 1)
+        let rowStartRaw = Int(floor(minY / tileSize))
+        let rowEndRaw = Int(ceil(maxY / tileSize) - 1)
+        let rowStart = max(0, rowStartRaw)
+        let rowEnd = min(count - 1, rowEndRaw)
+        guard colEndRaw >= colStartRaw, rowStart <= rowEnd else {
+            return NiuOSMViewportPlan(following: following, zoom: zoom, headingDegrees: headingDegrees,
+                                      referenceLongitude: referenceLongitude, width: width, height: height,
+                                      transform: transform, placements: [], tiles: [])
+        }
+        let centerWorld = inverse.apply(NiuMapProjectedPoint(x: width / 2, y: height / 2))
+        var columnsStart = colStartRaw
+        var columnCount = colEndRaw - colStartRaw + 1
+        if columnCount > count {
+            let centerColumn = Int(floor(centerWorld.x / tileSize))
+            columnsStart = centerColumn - count / 2
+            columnCount = count
+        }
+        var candidateColumns = Array(columnsStart..<(columnsStart + columnCount))
+        var candidateRows = Array(rowStart...rowEnd)
+        let total = candidateColumns.count * candidateRows.count
+        if total > 1024 {
+            let centerColumn = Int(floor(centerWorld.x / tileSize))
+            let centerRow = Int(floor(centerWorld.y / tileSize))
+            let span = Int(ceil(sqrt(Double(NiuOSMTilePolicy.maximumTilesPerViewport * 4))))
+            let half = max(1, span / 2)
+            let columnLow = max(columnsStart, min(centerColumn - half, columnsStart + columnCount - span))
+            let columnHigh = min(columnsStart + columnCount, columnLow + span)
+            if columnLow < columnHigh {
+                candidateColumns = Array(columnLow..<columnHigh)
+            } else {
+                candidateColumns = Array(columnsStart..<min(columnsStart + columnCount, columnsStart + 1))
+            }
+            let clampedStart = max(rowStart, min(centerRow - half, rowEnd - span + 1))
+            candidateRows = Array(clampedStart...min(rowEnd, clampedStart + span - 1))
+        }
+        var ranked: [(NiuOSMTilePlacement, Double, Int, Int)] = []
+        ranked.reserveCapacity(candidateColumns.count * candidateRows.count)
+        for row in candidateRows {
+            for column in candidateColumns {
+                let normalizedX = ((column % count) + count) % count
+                let tile = NiuOSMTileCoordinate(z: zoom, x: normalizedX, y: row)
+                let placement = NiuOSMTilePlacement(tile: tile, column: column, row: row)
+                guard tileIntersectsViewport(placement, transform: transform, width: width, height: height) else {
+                    continue
+                }
+                let centerX = (Double(column) + 0.5) * tileSize
+                let centerY = (Double(row) + 0.5) * tileSize
+                let dx = centerX - centerWorld.x
+                let dy = centerY - centerWorld.y
+                ranked.append((placement, dx * dx + dy * dy, column, row))
+            }
+        }
+        ranked.sort {
+            if $0.1 != $1.1 { return $0.1 < $1.1 }
+            if $0.2 != $1.2 { return $0.2 < $1.2 }
+            return $0.3 < $1.3
+        }
+        var placements: [NiuOSMTilePlacement] = []
+        var tiles: [NiuOSMTileCoordinate] = []
+        var seen = Set<NiuOSMTileCoordinate>()
+        for entry in ranked.prefix(NiuOSMTilePolicy.maximumTilesPerViewport) {
+            placements.append(entry.0)
+            if seen.insert(entry.0.tile).inserted { tiles.append(entry.0.tile) }
+        }
+        return NiuOSMViewportPlan(
+            following: following, zoom: zoom, headingDegrees: headingDegrees,
+            referenceLongitude: referenceLongitude, width: width, height: height,
+            transform: transform, placements: placements, tiles: tiles)
+    }
+
+    private static func tileIntersectsViewport(_ placement: NiuOSMTilePlacement,
+                                               transform: NiuMapAffineTransform,
+                                               width: Double, height: Double) -> Bool {
+        let tileSize = NiuOSMTilePolicy.tileSize
+        let left = Double(placement.column) * tileSize
+        let top = Double(placement.row) * tileSize
+        let quad = [
+            NiuMapProjectedPoint(x: left, y: top),
+            NiuMapProjectedPoint(x: left + tileSize, y: top),
+            NiuMapProjectedPoint(x: left + tileSize, y: top + tileSize),
+            NiuMapProjectedPoint(x: left, y: top + tileSize)
+        ].map { transform.apply($0) }
+        guard quad.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else { return false }
+        let viewport = [
+            NiuMapProjectedPoint(x: 0, y: 0),
+            NiuMapProjectedPoint(x: width, y: 0),
+            NiuMapProjectedPoint(x: width, y: height),
+            NiuMapProjectedPoint(x: 0, y: height)
+        ]
+        var axes: [(Double, Double)] = [(1, 0), (0, 1)]
+        for index in 0..<quad.count {
+            let a = quad[index]
+            let b = quad[(index + 1) % quad.count]
+            axes.append((-(b.y - a.y), b.x - a.x))
+        }
+        for axis in axes {
+            let lengthSquared = axis.0 * axis.0 + axis.1 * axis.1
+            guard lengthSquared > 1e-12 else { continue }
+            let qa = quad.map { $0.x * axis.0 + $0.y * axis.1 }
+            let va = viewport.map { $0.x * axis.0 + $0.y * axis.1 }
+            if let qMin = qa.min(), let qMax = qa.max(),
+               let vMin = va.min(), let vMax = va.max(),
+               qMax < vMin || vMax < qMin {
+                return false
+            }
+        }
+        return true
+    }
+}
+
+enum NiuOSMRequestPolicy {
+    static func canStart(inFlight: Int, now: TimeInterval,
+                         nextRequestAt: TimeInterval, blockedUntil: TimeInterval) -> Bool {
+        guard inFlight >= 0, inFlight < NiuOSMTilePolicy.maximumConcurrentRequests,
+              now.isFinite, nextRequestAt.isFinite, blockedUntil.isFinite else { return false }
+        return now >= nextRequestAt && now >= blockedUntil
+    }
+
+    static func nextBackoff(current: TimeInterval, statusCode: Int? = nil) -> TimeInterval {
+        let prior = current.isFinite && current > 0 ? current : 0
+        let base: TimeInterval
+        switch statusCode {
+        case .some(429):
+            base = max(NiuOSMTilePolicy.throttleBackoffSeconds, prior > 0 ? prior * 2 : 0)
+        case .some(403):
+            base = max(NiuOSMTilePolicy.forbiddenBackoffSeconds, prior > 0 ? prior * 2 : 0)
+        default:
+            base = prior > 0 ? prior * 2 : NiuOSMTilePolicy.failureBackoffSeconds
+        }
+        return min(NiuOSMTilePolicy.maximumBackoffSeconds, base)
+    }
+
+    static func retryAfterDelay(header: String?, now: TimeInterval) -> TimeInterval? {
+        guard let raw = header?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty, now.isFinite else { return nil }
+        if let seconds = Double(raw), seconds.isFinite {
+            return min(NiuOSMTilePolicy.maximumRetryAfterSeconds, max(0, seconds))
+        }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.dateFormat = "EEE',' dd MMM yyyy HH:mm:ss zzz"
+        guard let date = formatter.date(from: raw) else { return nil }
+        let delay = date.timeIntervalSince1970 - now
+        return min(NiuOSMTilePolicy.maximumRetryAfterSeconds, max(0, delay))
+    }
+}
+
+enum NiuOSMBasemapDisplayPhase: String, Equatable, Sendable {
+    case inactive
+    case loading
+    case ready
+    case partial
+    case unavailable
+}
+
+enum NiuOSMBasemapStatePolicy {
+    static func phase(active: Bool, displayedTiles: Int, plannedTiles: Int,
+                      inFlight: Int, blocked: Bool, hasFailed: Bool) -> NiuOSMBasemapDisplayPhase {
+        guard active else { return .inactive }
+        let displayed = max(0, displayedTiles)
+        let planned = max(0, plannedTiles)
+        if planned > 0, displayed >= planned { return .ready }
+        if displayed > 0 { return .partial }
+        if inFlight > 0 { return .loading }
+        if blocked || hasFailed { return .unavailable }
+        return planned > 0 ? .loading : .unavailable
+    }
+}
+
 // MARK: - 独立地图导航几何与 HUD 布局（纯逻辑）
 
 struct NiuRouteStepInput: Equatable, Sendable {
@@ -1333,7 +1727,7 @@ enum NiuRouteProvider: String, CaseIterable, Sendable {
     var title: String { self == .apple ? NiuCL("Apple 地图") : NiuCL("高德地图") }
     var detail: String {
         switch self {
-        case .apple: return NiuCL("使用系统 MapKit 底图、搜索与路线，均来自 Apple 地图。")
+        case .apple: return NiuCL("使用 Apple 地图搜索与路线；底图可在 OpenStreetMap 街道图块（默认）与 MapKit 快照之间切换。")
         case .amap: return NiuCL("使用高德静态底图、搜索与路线（Web 服务）；Key 保存在本机钥匙串（仅本设备、不同步），清空即可删除，不写日志。失败时显示路线示意。")
         }
     }
@@ -1393,6 +1787,24 @@ enum NiuMapBasemapCacheSettings {
 
     static func setEnabled(_ enabled: Bool, defaults: UserDefaults = .standard) {
         defaults.set(enabled, forKey: key)
+    }
+}
+
+/// Apple 路线服务专属的 OpenStreetMap 街道底图开关。默认开启且显式关闭会持久化；
+/// 高德与 CarPlay 永远不读取此底图。只影响当前独立地图底图，不改变搜索或路线服务。
+enum NiuMapOSMBasemapSettings {
+    static let key = "niu.map.osmBasemap.v1"
+
+    static func isEnabled(defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: key) as? Bool ?? true
+    }
+
+    static func setEnabled(_ enabled: Bool, defaults: UserDefaults = .standard) {
+        defaults.set(enabled, forKey: key)
+    }
+
+    static func isActive(provider: NiuRouteProvider, enabled: Bool) -> Bool {
+        provider == .apple && enabled
     }
 }
 
@@ -1780,6 +2192,20 @@ struct NiuMapAffineTransform: Equatable, Sendable {
     func apply(_ point: NiuMapProjectedPoint) -> NiuMapProjectedPoint {
         NiuMapProjectedPoint(x: a * point.x + c * point.y + tx,
                              y: b * point.x + d * point.y + ty)
+    }
+
+    func inverted() -> NiuMapAffineTransform? {
+        let determinant = a * d - b * c
+        guard determinant.isFinite, abs(determinant) > 1e-12 else { return nil }
+        let ia = d / determinant
+        let ib = -b / determinant
+        let ic = -c / determinant
+        let id = a / determinant
+        let itx = -(ia * tx + ic * ty)
+        let ity = -(ib * tx + id * ty)
+        guard ia.isFinite, ib.isFinite, ic.isFinite, id.isFinite,
+              itx.isFinite, ity.isFinite else { return nil }
+        return NiuMapAffineTransform(a: ia, b: ib, c: ic, d: id, tx: itx, ty: ity)
     }
 }
 

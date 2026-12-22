@@ -223,7 +223,10 @@ All NIU Wi-Fi model presets request a **60 FPS source** by default. The 2025 NX 
 
 ### Standalone navigation
 
-Apple Maps can keep a recent, matching route preview visible as a labeled fallback while loading the first navigation snapshot. The initial request has up to 10 seconds. Failed requests retry automatically. A stale position is labeled and pauses live guidance. A route diagram remains available when no map is usable.
+**Apple Maps on iOS (device test branch only)** offers an OpenStreetMap street layer, enabled by default. Apple still handles search, directions and rerouting. Switching the layer preserves the current route. AMap and Android are unchanged.
+
+- With this option on, CarWithin requests tiles for the visible area from OpenStreetMap. No API key is required. Requests reveal the viewed area to the provider. Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright). The app caches tiles according to the [public tile usage policy](https://operations.osmfoundation.org/policies/tiles/) and does not download the route in advance. With the screen locked, updates depend on background location, execution time and network access. If tiles are missing, the display may show a partial map or route diagram.
+- Turn the option off for the native Apple map. A recent matching preview may be shown while navigation loads. [MapKit delivers new snapshots in the foreground](https://developer.apple.com/documentation/mapkit/mkmapsnapshotter/start%28with%3Acompletionhandler%3A%29). Once the cached area is exhausted in the background, a route diagram takes over until the app returns to the foreground.
 
 Speed, turn and arrival panels follow the map theme, with dark text on white by day and white text on navy at night. Alternate routes use outlined sky-blue dashes. Compare addresses and straight-line distances before choosing a destination. The optional motorcycle plate is stored encrypted on this device and can be cleared. Sending it to AMap for motorcycle routing and rerouting requires separate consent, which resets on edits. The slider above Map weather adjusts preview and navigation panel transparency. It defaults to 34% and is saved locally.
 

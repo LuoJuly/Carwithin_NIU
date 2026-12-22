@@ -15409,6 +15409,10 @@ extension ReceiverViewController {
             guard let self else { return }
             self.log("高德地图 · \(event) · \(self.independentCoordinator.producer.mapDiagnosticSummary)")
         }
+        independentCoordinator.producer.onOsmMapDiagnostic = { [weak self] event in
+            guard let self else { return }
+            self.log("OpenStreetMap 底图 · \(event) · \(self.independentCoordinator.producer.mapDiagnosticSummary)")
+        }
         bindIndependentPanelPreviewCallback()
         independentPanel.onModeChange = { [weak self] mode in
             guard let self, !self.running, !self.waitingForNetwork else { return }

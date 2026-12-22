@@ -1785,6 +1785,239 @@ struct NiuSourceSmoke {
     expect(NiuMapBasemapCacheSettings.isEnabled(defaults: basemapCacheDefaults),
            "损坏的持久化值应安全回落默认开启")
 
+    // 3e-4. OpenStreetMap street basemap: Apple-only setting, WGS84 XYZ tiles, viewport limits and backoff.
+    let osmDefaults = UserDefaults(suiteName: "NiuOSMBasemapSmoke-\(UUID().uuidString)")!
+    expect(NiuMapOSMBasemapSettings.isEnabled(defaults: osmDefaults),
+           "OpenStreetMap 街道底图默认开启")
+    expect(NiuMapOSMBasemapSettings.key != NiuMapBasemapCacheSettings.key &&
+           NiuMapOSMBasemapSettings.key != NiuMapAppearanceSettings.key &&
+           NiuMapOSMBasemapSettings.key != NiuRouteProviderSettings.providerKey &&
+           NiuMapOSMBasemapSettings.key != NiuRouteProviderSettings.openMeteoWeatherKey,
+           "OpenStreetMap 设置键应与其他地图设置隔离")
+    NiuMapOSMBasemapSettings.setEnabled(false, defaults: osmDefaults)
+    expect(!NiuMapOSMBasemapSettings.isEnabled(defaults: osmDefaults) &&
+           osmDefaults.object(forKey: NiuMapOSMBasemapSettings.key) as? Bool == false,
+           "OpenStreetMap 街道底图关闭后应持久化")
+    NiuMapOSMBasemapSettings.setEnabled(true, defaults: osmDefaults)
+    expect(NiuMapOSMBasemapSettings.isEnabled(defaults: osmDefaults),
+           "OpenStreetMap 街道底图可重新开启")
+    osmDefaults.set("corrupt", forKey: NiuMapOSMBasemapSettings.key)
+    expect(NiuMapOSMBasemapSettings.isEnabled(defaults: osmDefaults),
+           "损坏的 OpenStreetMap 开关值应安全回落默认开启")
+    expect(NiuMapOSMBasemapSettings.isActive(provider: .apple, enabled: true) &&
+           !NiuMapOSMBasemapSettings.isActive(provider: .amap, enabled: true) &&
+           !NiuMapOSMBasemapSettings.isActive(provider: .apple, enabled: false) &&
+           !NiuMapOSMBasemapSettings.isActive(provider: .amap, enabled: false),
+           "OpenStreetMap 只在 Apple 路线服务且开关开启时生效，高德必须隔离")
+    expect(NiuOSMTilePolicy.attribution == "© OpenStreetMap contributors" &&
+           NiuOSMTilePolicy.copyrightURLString == "https://www.openstreetmap.org/copyright",
+           "OpenStreetMap 署名与版权入口必须固定为官方文本和 URL")
+    expect(NiuOSMTilePolicy.userAgent(version: "1.2.3") ==
+           "CarWithin/1.2.3 (+https://github.com/LuoJuly/Carwithin_NIU)" &&
+           NiuOSMTilePolicy.userAgent(version: "  ") ==
+           "CarWithin/1.0 (+https://github.com/LuoJuly/Carwithin_NIU)",
+           "OpenStreetMap 请求必须使用可识别的 CarWithin User-Agent")
+    expect(NiuOSMTilePolicy.maximumConcurrentRequests == 2 &&
+           NiuOSMTilePolicy.minimumRequestIntervalSeconds >= 0.2 &&
+           NiuOSMTilePolicy.maximumTilesPerViewport <= 25 &&
+           NiuOSMTilePolicy.maximumDecodedTiles <= 64,
+           "OpenStreetMap 需限制并发、速率、单视野瓦片数和内存解码缓存")
+    let shanghai = NiuGeoPoint(latitude: 31.2304, longitude: 121.4737)
+    let osmShanghai = NiuOSMProjection.worldPoint(forWGS84: shanghai, zoom: 17)!
+    expect(abs(osmShanghai.x - 28099385.46232889) < 0.001 &&
+           abs(osmShanghai.y - 13710465.895892583) < 0.001,
+           "OSM 必须按纯 WGS84 WebMercator 计算已知上海坐标")
+    expect(NiuOSMProjection.tileCoordinate(forWGS84: shanghai, zoom: 17) ==
+           NiuOSMTileCoordinate(z: 17, x: 109763, y: 53556),
+           "已知上海坐标应落入正确 XYZ 瓦片")
+    let gcjShanghai = NiuAmapStaticMapProjection.worldPoint(forWGS84: shanghai, zoom: 17)!
+    expect(abs(gcjShanghai.x - osmShanghai.x) > 1 || abs(gcjShanghai.y - osmShanghai.y) > 1,
+           "OSM 底图不得套用高德 GCJ-02 偏移")
+    let london = NiuGeoPoint(latitude: 51.5074, longitude: -0.1278)
+    let osmlondon = NiuOSMProjection.worldPoint(forWGS84: london, zoom: 12)!
+    expect(abs(osmlondon.x - 523915.75552) < 0.001 &&
+           abs(osmlondon.y - 348678.28240219445) < 0.001,
+           "OSM 伦敦坐标应符合 WebMercator 已知数值")
+    let londonBack = NiuOSMProjection.coordinate(forWorld: osmlondon, zoom: 12)!
+    expect(abs(londonBack.latitude - london.latitude) < 1e-8 &&
+           abs(londonBack.longitude - london.longitude) < 1e-8,
+           "OSM WebMercator 反算应回到原 WGS84 坐标")
+    expect(abs(NiuOSMProjection.normalizedLongitude(190) - (-170)) < 1e-9 &&
+           abs(NiuOSMProjection.normalizedLongitude(-190) - 170) < 1e-9 &&
+           NiuOSMProjection.normalizedLongitude(180) == -180 &&
+           NiuOSMProjection.normalizedLongitude(-180) == -180,
+           "经度归一化应支持跨日期变更线环绕")
+    let osmEquator = NiuOSMProjection.worldPoint(forWGS84: NiuGeoPoint(latitude: 0, longitude: 0), zoom: 0)!
+    expect(abs(osmEquator.x - 128) < 1e-9 && abs(osmEquator.y - 128) < 1e-9,
+           "zoom 0 赤道/本初子午线应位于世界中心")
+    let osmNorthPole = NiuOSMProjection.worldPoint(forWGS84: NiuGeoPoint(latitude: 90, longitude: 0), zoom: 0)!
+    let osmSouthPole = NiuOSMProjection.worldPoint(forWGS84: NiuGeoPoint(latitude: -90, longitude: 0), zoom: 0)!
+    expect(abs(osmNorthPole.y - 0) < 0.01 && abs(osmSouthPole.y - 256) < 0.01,
+           "OSM 纬度应钳制在 WebMercator 南北边界")
+    expect(NiuOSMProjection.tileCoordinate(forWGS84: NiuGeoPoint(latitude: 90, longitude: 180), zoom: 2) ==
+           NiuOSMTileCoordinate(z: 2, x: 0, y: 0) &&
+           NiuOSMProjection.tileCoordinate(forWGS84: NiuGeoPoint(latitude: -90, longitude: -180), zoom: 2) ==
+           NiuOSMTileCoordinate(z: 2, x: 0, y: 3) &&
+           NiuOSMProjection.tileCoordinate(forWGS84: NiuGeoPoint(latitude: 10, longitude: 179.9), zoom: 2)?.x == 3 &&
+           NiuOSMProjection.tileCoordinate(forWGS84: NiuGeoPoint(latitude: 10, longitude: -179.9), zoom: 2)?.x == 0,
+           "OSM 瓦片编号应处理极点钳制与经度环绕")
+    let validTileURL = NiuOSMProjection.tileURL(for: NiuOSMTileCoordinate(z: 17, x: 109763, y: 53556))
+    expect(validTileURL?.absoluteString == "https://tile.openstreetmap.org/17/109763/53556.png" &&
+           NiuOSMProjection.tileURL(for: NiuOSMTileCoordinate(z: 20, x: 0, y: 0)) == nil &&
+           NiuOSMProjection.tileURL(for: NiuOSMTileCoordinate(z: 2, x: 4, y: 0)) == nil &&
+           NiuOSMProjection.tileURL(for: NiuOSMTileCoordinate(z: 2, x: 0, y: -1)) == nil,
+           "OSM 只使用标准 HTTPS XYZ 瓦片 URL 并拒绝越界编号")
+    let osmFollow = NiuOSMViewportPlanner.following(
+        location: shanghai, headingDegrees: 0, speedKmh: 20,
+        targetWidth: 345, targetHeight: 255, zoomStep: 0)!
+    let followAnchor = NiuAmapStaticMapProjection.followingAnchor(width: 345, height: 255)
+    let followCurrent = osmFollow.screenPoint(forWGS84: shanghai)!
+    expect(osmFollow.following && osmFollow.zoom == 17 && !osmFollow.tiles.isEmpty &&
+           abs(followCurrent.x - followAnchor.x) < 1e-6 &&
+           abs(followCurrent.y - followAnchor.y) < 1e-6,
+           "OSM 跟随视口应将当前定位精确放到跟随锚点")
+    let eastPoint = NiuGeoPoint(latitude: shanghai.latitude, longitude: shanghai.longitude + 0.001)
+    let northPoint = NiuGeoPoint(latitude: shanghai.latitude + 0.001, longitude: shanghai.longitude)
+    let osmEastScreen = osmFollow.screenPoint(forWGS84: eastPoint)!
+    let osmNorthScreen = osmFollow.screenPoint(forWGS84: northPoint)!
+    expect(osmEastScreen.x > followAnchor.x + 10 && abs(osmEastScreen.y - followAnchor.y) < 0.01 &&
+           osmNorthScreen.y < followAnchor.y - 10 && abs(osmNorthScreen.x - followAnchor.x) < 0.01,
+           "OSM 朝北跟随时正东在右、正北在上")
+    let osmFollowEast = NiuOSMViewportPlanner.following(
+        location: shanghai, headingDegrees: 90, speedKmh: 20,
+        targetWidth: 345, targetHeight: 255, zoomStep: 0)!
+    let eastScreenRotated = osmFollowEast.screenPoint(forWGS84: eastPoint)!
+    let northScreenRotated = osmFollowEast.screenPoint(forWGS84: northPoint)!
+    expect(abs(eastScreenRotated.x - followAnchor.x) < 0.05 &&
+           eastScreenRotated.y < followAnchor.y - 10 &&
+           northScreenRotated.x < followAnchor.x - 10 &&
+           abs(northScreenRotated.y - followAnchor.y) < 0.05,
+           "OSM 跟随旋转 90° 时正东朝屏幕上、正北朝左")
+    let osmRotated45 = NiuOSMViewportPlanner.following(
+        location: shanghai, headingDegrees: 45, speedKmh: 20,
+        targetWidth: 345, targetHeight: 255, zoomStep: 0)!
+    expect(!osmRotated45.tiles.isEmpty &&
+           osmRotated45.tiles.count <= NiuOSMTilePolicy.maximumTilesPerViewport &&
+           Set(osmRotated45.tiles).count == osmRotated45.tiles.count,
+           "OSM 旋转视口只保留可见瓦片且不超过数量上限")
+    let osmFollowZoomIn = NiuOSMViewportPlanner.following(
+        location: shanghai, headingDegrees: 0, speedKmh: 20,
+        targetWidth: 345, targetHeight: 255, zoomStep: 2)!
+    let osmFollowZoomOut = NiuOSMViewportPlanner.following(
+        location: shanghai, headingDegrees: 0, speedKmh: 20,
+        targetWidth: 345, targetHeight: 255, zoomStep: -2)!
+    let eastZoomIn = osmFollowZoomIn.screenPoint(forWGS84: eastPoint)!
+    let eastZoomOut = osmFollowZoomOut.screenPoint(forWGS84: eastPoint)!
+    let baseEastDelta = osmEastScreen.x - followAnchor.x
+    let zoomInEastDelta = eastZoomIn.x - followAnchor.x
+    let zoomOutEastDelta = eastZoomOut.x - followAnchor.x
+    expect(osmFollowZoomIn.zoom == 19 && osmFollowZoomOut.zoom == 15 &&
+           zoomInEastDelta > baseEastDelta * 3.5 && zoomInEastDelta < baseEastDelta * 4.5 &&
+           zoomOutEastDelta > baseEastDelta / 4.5 && zoomOutEastDelta < baseEastDelta / 3.5,
+           "OSM 跟随缩放应支持放大/缩小并保持同一变换")
+    let routeStart = NiuGeoPoint(latitude: 31.2304, longitude: 121.4737)
+    let routeEnd = NiuGeoPoint(latitude: 31.2404, longitude: 121.4837)
+    let osmOverview = NiuOSMViewportPlanner.overview(
+        pointsWGS84: [routeStart, routeEnd], targetWidth: 345, targetHeight: 255,
+        zoomStep: 0, padding: 24)!
+    expect(!osmOverview.following && !osmOverview.tiles.isEmpty &&
+           Set(osmOverview.tiles).count == osmOverview.tiles.count &&
+           osmOverview.tiles.count <= NiuOSMTilePolicy.maximumTilesPerViewport,
+           "OSM 路线总览应包含当前点、终点及备选路线所需可见瓦片")
+    let startScreen = osmOverview.screenPoint(forWGS84: routeStart)!
+    let endScreen = osmOverview.screenPoint(forWGS84: routeEnd)!
+    expect(startScreen.x >= 20 && startScreen.x <= 325 &&
+           startScreen.y >= 20 && startScreen.y <= 235 &&
+           endScreen.x >= 20 && endScreen.x <= 325 &&
+           endScreen.y >= 20 && endScreen.y <= 235,
+           "OSM 总览视口应把起终点放入安全边距内")
+    let singlePointOverview = NiuOSMViewportPlanner.overview(
+        pointsWGS84: [shanghai], targetWidth: 345, targetHeight: 255,
+        zoomStep: 0, padding: 24)!
+    let singleScreen = singlePointOverview.screenPoint(forWGS84: shanghai)!
+    expect(abs(singleScreen.x - 172.5) < 1e-6 && abs(singleScreen.y - 127.5) < 1e-6,
+           "OSM 无路线总览应以当前位置为中心")
+    let osmOverviewZoomIn = NiuOSMViewportPlanner.overview(
+        pointsWGS84: [routeStart, routeEnd], targetWidth: 345, targetHeight: 255,
+        zoomStep: 2, padding: 24)!
+    let osmOverviewZoomOut = NiuOSMViewportPlanner.overview(
+        pointsWGS84: [routeStart, routeEnd], targetWidth: 345, targetHeight: 255,
+        zoomStep: -2, padding: 24)!
+    let baseEndDistance = hypot(endScreen.x - 172.5, endScreen.y - 127.5)
+    let zoomInEnd = osmOverviewZoomIn.screenPoint(forWGS84: routeEnd)!
+    let zoomOutEnd = osmOverviewZoomOut.screenPoint(forWGS84: routeEnd)!
+    let zoomInDistance = hypot(zoomInEnd.x - 172.5, zoomInEnd.y - 127.5)
+    let zoomOutDistance = hypot(zoomOutEnd.x - 172.5, zoomOutEnd.y - 127.5)
+    expect(osmOverviewZoomIn.zoom == osmOverview.zoom + 2 &&
+           osmOverviewZoomOut.zoom == osmOverview.zoom - 2 &&
+           zoomInDistance > baseEndDistance * 3.5 && zoomInDistance < baseEndDistance * 4.5 &&
+           zoomOutDistance > baseEndDistance / 4.5 && zoomOutDistance < baseEndDistance / 3.5,
+           "OSM 总览缩放应按 2 的幂改变视野并保持路线与瓦片同变换")
+    let dateline = NiuOSMViewportPlanner.overview(
+        pointsWGS84: [NiuGeoPoint(latitude: 10, longitude: 179.9),
+                      NiuGeoPoint(latitude: 10, longitude: -179.9)],
+        targetWidth: 345, targetHeight: 255, zoomStep: 0, padding: 24)!
+    let datelineCount = 1 << dateline.zoom
+    expect(dateline.zoom >= 10 &&
+           dateline.tiles.contains(where: { $0.x == 0 }) &&
+           dateline.tiles.contains(where: { $0.x == datelineCount - 1 }),
+           "OSM 跨日期变更线总览应解开经度并同时使用两侧环绕瓦片")
+    let northFollow = NiuOSMViewportPlanner.following(
+        location: NiuGeoPoint(latitude: 85.0, longitude: 0), headingDegrees: 45,
+        speedKmh: 30, targetWidth: 512, targetHeight: 384, zoomStep: 0)!
+    let southFollow = NiuOSMViewportPlanner.following(
+        location: NiuGeoPoint(latitude: -85.0, longitude: 0), headingDegrees: 45,
+        speedKmh: 30, targetWidth: 512, targetHeight: 384, zoomStep: 0)!
+    expect(!northFollow.tiles.isEmpty && !southFollow.tiles.isEmpty &&
+           (northFollow.tiles + southFollow.tiles).allSatisfy {
+               let count = 1 << $0.z
+               return $0.y >= 0 && $0.y < count && $0.x >= 0 && $0.x < count
+           },
+           "OSM 高纬度视口裁掉越界行但仍保持合法瓦片范围")
+    let osmBounded = NiuOSMViewportPlanner.overview(
+        pointsWGS84: [NiuGeoPoint(latitude: 31.2, longitude: 121.4),
+                      NiuGeoPoint(latitude: 31.3, longitude: 121.5)],
+        targetWidth: 4000, targetHeight: 4000, zoomStep: 0, padding: 24)!
+    expect(!osmBounded.tiles.isEmpty &&
+           osmBounded.placements.count <= NiuOSMTilePolicy.maximumTilesPerViewport &&
+           osmBounded.tiles.count <= NiuOSMTilePolicy.maximumTilesPerViewport &&
+           Set(osmBounded.tiles).count == osmBounded.tiles.count,
+           "OSM 大视野必须限制单次取用的可见瓦片数量且不重复")
+    expect(NiuOSMRequestPolicy.canStart(inFlight: 0, now: 10, nextRequestAt: 10, blockedUntil: 10) &&
+           !NiuOSMRequestPolicy.canStart(inFlight: 2, now: 10, nextRequestAt: 10, blockedUntil: 10) &&
+           !NiuOSMRequestPolicy.canStart(inFlight: 0, now: 9.9, nextRequestAt: 10, blockedUntil: 10) &&
+           !NiuOSMRequestPolicy.canStart(inFlight: 0, now: 10, nextRequestAt: 10, blockedUntil: 10.1) &&
+           !NiuOSMRequestPolicy.canStart(inFlight: 0, now: .nan, nextRequestAt: 10, blockedUntil: 10),
+           "OSM 请求闸门应限制并发、最小间隔与退避窗口")
+    expect(NiuOSMRequestPolicy.nextBackoff(current: 0) == 2 &&
+           NiuOSMRequestPolicy.nextBackoff(current: 2) == 4 &&
+           NiuOSMRequestPolicy.nextBackoff(current: 200) == 300 &&
+           NiuOSMRequestPolicy.nextBackoff(current: 0, statusCode: 429) == 30 &&
+           NiuOSMRequestPolicy.nextBackoff(current: 30, statusCode: 429) == 60 &&
+           NiuOSMRequestPolicy.nextBackoff(current: 0, statusCode: 403) == 60 &&
+           NiuOSMRequestPolicy.nextBackoff(current: 60, statusCode: 403) == 120,
+           "OSM 超时/429/403 退避应递增、分级并有上限")
+    expect(NiuOSMRequestPolicy.retryAfterDelay(header: "120", now: 100) == 120 &&
+           NiuOSMRequestPolicy.retryAfterDelay(header: "0", now: 100) == 0 &&
+           NiuOSMRequestPolicy.retryAfterDelay(header: "99999", now: 100) == 3600 &&
+           NiuOSMRequestPolicy.retryAfterDelay(header: "invalid", now: 100) == nil &&
+           NiuOSMRequestPolicy.retryAfterDelay(
+               header: "Wed, 21 Oct 2015 07:28:00 GMT", now: 1445412390).map {
+               abs($0 - 90) < 0.01
+           } == true,
+           "OSM 应遵守 Retry-After 秒数或 HTTP 日期并限制异常长值")
+    expect(NiuOSMBasemapStatePolicy.phase(active: false, displayedTiles: 0, plannedTiles: 9,
+                                         inFlight: 2, blocked: false, hasFailed: false) == .inactive &&
+           NiuOSMBasemapStatePolicy.phase(active: true, displayedTiles: 0, plannedTiles: 9,
+                                         inFlight: 2, blocked: false, hasFailed: false) == .loading &&
+           NiuOSMBasemapStatePolicy.phase(active: true, displayedTiles: 0, plannedTiles: 9,
+                                         inFlight: 0, blocked: true, hasFailed: true) == .unavailable &&
+           NiuOSMBasemapStatePolicy.phase(active: true, displayedTiles: 4, plannedTiles: 9,
+                                         inFlight: 0, blocked: false, hasFailed: false) == .partial &&
+           NiuOSMBasemapStatePolicy.phase(active: true, displayedTiles: 9, plannedTiles: 9,
+                                         inFlight: 0, blocked: false, hasFailed: false) == .ready,
+           "OSM 状态应正确区分未启用、加载中、部分可用、就绪与不可用")
+
     for width in [480.0, 568.0, 800.0, 1024.0] {
         let route = NiuRouteLineStyle(night: false, viewportWidth: width)
         expect(route.mainOuterWidth > route.outerWidth && route.mainWidth > route.width && route.width >= 2.5 &&
@@ -1858,7 +2091,7 @@ struct NiuSourceSmoke {
     NiuDashWeatherSettings.setEnabled(false, defaults: dashWeatherDefaults)
     expect(!NiuDashWeatherSettings.isEnabled(defaults: dashWeatherDefaults), "仪表天气开关可关闭")
 
-        print("NiuSourceSmoke passed: source order, ride stats, map bounds/refresh policy, navigation geometry, recents, voice policy, AMap URL/parser/staticmap projection, Open-Meteo weather policy/parser, map appearance, cloud effective mask, replan policy, AES-GCM IPC, loopback, shared store, preview geometry and dashboard logic")
+        print("NiuSourceSmoke passed: source order, ride stats, map bounds/refresh policy, OpenStreetMap projection/viewport/backoff policy, navigation geometry, recents, voice policy, AMap URL/parser/staticmap projection, Open-Meteo weather policy/parser, map appearance, cloud effective mask, replan policy, AES-GCM IPC, loopback, shared store, preview geometry and dashboard logic")
     }
 }
 
