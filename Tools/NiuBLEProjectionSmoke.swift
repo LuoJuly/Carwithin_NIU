@@ -5180,8 +5180,10 @@ struct NiuBLEProjectionSmoke {
               "second frame waits 10 ms after the valid reply")
         check(abs(NiuKqiAuthTiming.remainingSecondFrameDelay(now: 2000.007, validReplyAt: 2000) - 0.003) < 0.0001,
               "second frame waits the remaining reply interval")
-        check(NiuKqiAuthTiming.remainingSecondFrameDelay(now: 2000.010, validReplyAt: 2000) == 0,
+        check(abs(NiuKqiAuthTiming.remainingSecondFrameDelay(now: 2000.010, validReplyAt: 2000)) < 1e-9,
               "second frame does not repeat a completed interval")
+        check(NiuKqiAuthTiming.remainingSecondFrameDelay(now: 2000.011, validReplyAt: 2000) == 0,
+              "second frame returns zero after 10 ms")
         check(NiuKqiAuthTiming.remainingSecondFrameDelay(now: 2000, validReplyAt: nil) == 0,
               "second frame has no wait before a valid reply")
         check(NiuKqiAuthLogReplyKind.classify(Data([0x01, 0xb4])) == .b4 &&
