@@ -4,5 +4,19 @@ internal object NiuLocTable057 {
     val entries: Map<String, String> = hashMapOf(
         "小牛 NX 马拉松 2026 5 寸" to "NIU NX Marathon 2026 5-inch",
         "自动 · NX 马拉松 2026 + 蓝牙 21 标准优先" to "Auto · NX Marathon 2026 + Bluetooth 21: standard first",
+        "首帧" to "First frame",
+        "有效回复" to "Valid reply",
+        "次帧" to "Second frame",
+        "结束" to "Finished",
+        "不一致" to "Mismatch",
+        "其他" to "Other",
+        "断连" to "Disconnected",
+        "本地失败" to "Local failure",
+        "明确拒绝" to "Explicit rejection",
+        "异常" to "Error",
+        "车辆认证已取消" to "Vehicle authentication cancelled",
+        "车辆凭据已变化，认证已取消" to "Vehicle credentials changed; authentication cancelled",
+        "车辆认证诊断 · 阶段 {1} · 账号版 {2} · 仪表实测 {3} · 实际认证 {4} · 版本{5} · 车辆/蓝牙{6} · 订阅→首帧 {7}ms · 发送→回复 {8}ms · 回复→次帧 {9}ms · 回复类型 {10} · 结果 {11}" to
+            "Vehicle auth diagnostic · Phase {1} · Account {2} · Dashboard {3} · Auth {4} · Version {5} · Vehicle/BLE {6} · Subscribe→first frame {7} ms · Send→reply {8} ms · Reply→second frame {9} ms · Reply type {10} · Result {11}",
     )
 }

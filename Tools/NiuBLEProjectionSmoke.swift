@@ -5154,6 +5154,73 @@ struct NiuBLEProjectionSmoke {
         check(diagnosticLog.elapsed(at: logStart.addingTimeInterval(12)) == 2,
               "diagnostic log restarts elapsed time after clear")
 
+        // MARK: NIU BLE authorization timing and safe diagnostic
+        check(NiuKqiAuthTiming.requiresPacing(measuredProtocolVersion: 20, accountProtocolVersion: 21),
+              "measured Bluetooth 20 enables handshake pacing")
+        check(NiuKqiAuthTiming.requiresPacing(measuredProtocolVersion: nil, accountProtocolVersion: 20),
+              "unknown measured version falls back to account Bluetooth 20")
+        check(!NiuKqiAuthTiming.requiresPacing(measuredProtocolVersion: 21, accountProtocolVersion: 20),
+              "Bluetooth 21 skips handshake pacing")
+        check(!NiuKqiAuthTiming.requiresPacing(measuredProtocolVersion: 10, accountProtocolVersion: 20),
+              "Bluetooth 10 skips handshake pacing")
+        check(!NiuKqiAuthTiming.requiresPacing(measuredProtocolVersion: nil, accountProtocolVersion: 21),
+              "unknown measured version does not pace non-20 accounts")
+        let listenAt = 1000.0
+        check(NiuKqiAuthTiming.remainingFirstFrameDelay(now: 1000, notificationListeningAt: listenAt) == 0.125,
+              "first frame waits the full 125 ms from subscription")
+        check(abs(NiuKqiAuthTiming.remainingFirstFrameDelay(now: 1000.060,
+                                                           notificationListeningAt: listenAt) - 0.065) < 0.0001,
+              "first frame waits only the remaining time")
+        check(NiuKqiAuthTiming.remainingFirstFrameDelay(now: 1000.125,
+                                                       notificationListeningAt: listenAt) == 0,
+              "first frame does not repeat a completed wait")
+        check(NiuKqiAuthTiming.remainingFirstFrameDelay(now: 1200, notificationListeningAt: nil) == 0.125,
+              "first frame waits from now when no subscription timestamp is available")
+        check(NiuKqiAuthTiming.remainingSecondFrameDelay(now: 2000, validReplyAt: 2000) == 0.010,
+              "second frame waits 10 ms after the valid reply")
+        check(abs(NiuKqiAuthTiming.remainingSecondFrameDelay(now: 2000.007, validReplyAt: 2000) - 0.003) < 0.0001,
+              "second frame waits the remaining reply interval")
+        check(NiuKqiAuthTiming.remainingSecondFrameDelay(now: 2000.010, validReplyAt: 2000) == 0,
+              "second frame does not repeat a completed interval")
+        check(NiuKqiAuthTiming.remainingSecondFrameDelay(now: 2000, validReplyAt: nil) == 0,
+              "second frame has no wait before a valid reply")
+        check(NiuKqiAuthLogReplyKind.classify(Data([0x01, 0xb4])) == .b4 &&
+              NiuKqiAuthLogReplyKind.classify(Data([0x01, 0x94])) == .v94 &&
+              NiuKqiAuthLogReplyKind.classify(Data([0x01, 0xd4])) == .d4 &&
+              NiuKqiAuthLogReplyKind.classify(Data([0x01, 0xf4])) == .f4 &&
+              NiuKqiAuthLogReplyKind.classify(Data([0x01, 0xa3])) == .other,
+              "reply kind stays on the safe whitelist")
+        let unknownVersionDiagnostic = NiuKqiAuthDiagnostic(
+            phase: .preparing,
+            accountProtocolVersion: 20,
+            measuredProtocolVersion: nil,
+            authProtocolVersion: 20,
+            binding: .unknown)
+        check(unknownVersionDiagnostic.versionState == .unknown,
+              "unknown measured version is never reported as matched")
+        let unknownVersionText = unknownVersionDiagnostic.localizedText()
+        check(unknownVersionText.contains("未知") && !unknownVersionText.contains("匹配"),
+              "unknown measured version logs unknown rather than matched")
+        var kqiDiagnosticLog = NiuBLEDiagnosticLog(capacity: 8)
+        let kqiDiagnostic = NiuKqiAuthDiagnostic(
+            phase: .finished,
+            accountProtocolVersion: 20,
+            measuredProtocolVersion: 20,
+            authProtocolVersion: 20,
+            binding: .matched,
+            subscriptionToFirstFrameMilliseconds: 125,
+            writeToReplyMilliseconds: 8,
+            replyToSecondFrameMilliseconds: 10,
+            replyKind: .b4,
+            outcome: .authorized)
+        let kqiEvent = NiuBLEDiagnosticLog.Event.kqiAuthorization(kqiDiagnostic)
+        kqiDiagnosticLog.record(kqiEvent, at: Date(timeIntervalSince1970: 12))
+        check(kqiDiagnosticLog.entries.last?.event == kqiEvent,
+              "authorization diagnostic event is recorded safely")
+        let kqiLine = kqiDiagnostic.localizedText()
+        check(kqiLine.contains("B4") && kqiLine.contains("125") && kqiLine.contains("10"),
+              "authorization diagnostic keeps timing and whitelisted reply kind")
+
         // MARK: Magic wheel typed rotation routing
         var mediaGate = NiuWheelMediaGate()
         check(mediaGate.accept(100), "first HID media command is a complete gesture")

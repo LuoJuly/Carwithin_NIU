@@ -8736,6 +8736,204 @@ private final class NiuLiveAuthorizationProviderBridge: NiuVehicleAuthorizationP
     }
 }
 
+/// Pure timing policy for the NIU two-step BLE authorization handshake.
+/// Protocol 20 waits for a confirmed subscription before the first frame and
+/// briefly spaces the two handshake writes. The same monotonic clock domain
+/// must feed every timestamp.
+public enum NiuKqiAuthTiming {
+    public static let subscriptionToFirstFrame: TimeInterval = 0.125
+    public static let validReplyToSecondFrame: TimeInterval = 0.010
+
+    public static func requiresPacing(measuredProtocolVersion: Int?,
+                                      accountProtocolVersion: Int) -> Bool {
+        if let measured = measuredProtocolVersion, [10, 20, 21].contains(measured) {
+            return measured == 20
+        }
+        return accountProtocolVersion == 20
+    }
+
+    public static func remainingFirstFrameDelay(
+        now: TimeInterval,
+        notificationListeningAt: TimeInterval?
+    ) -> TimeInterval {
+        guard let start = notificationListeningAt, now.isFinite, start.isFinite else {
+            return subscriptionToFirstFrame
+        }
+        let elapsed = max(0, now - start)
+        return max(0, subscriptionToFirstFrame - elapsed)
+    }
+
+    public static func remainingSecondFrameDelay(
+        now: TimeInterval,
+        validReplyAt: TimeInterval?
+    ) -> TimeInterval {
+        guard let reply = validReplyAt, now.isFinite, reply.isFinite else { return 0 }
+        let elapsed = max(0, now - reply)
+        return max(0, validReplyToSecondFrame - elapsed)
+    }
+}
+
+public enum NiuKqiAuthLogPhase: String, Equatable, Sendable {
+    case preparing
+    case firstFrame
+    case reply
+    case secondFrame
+    case finished
+}
+
+public enum NiuKqiAuthLogReplyKind: String, Equatable, Sendable {
+    case b4 = "B4"
+    case v94 = "94"
+    case d4 = "D4"
+    case f4 = "F4"
+    case other = "OTHER"
+
+    /// Whitelisted reply classification. No payload bytes are retained.
+    public static func classify(_ data: Data) -> NiuKqiAuthLogReplyKind {
+        let bytes = [UInt8](data.prefix(2))
+        guard bytes.count == 2, bytes[0] == 0x01 else { return .other }
+        switch bytes[1] {
+        case 0xb4: return .b4
+        case 0x94: return .v94
+        case 0xd4: return .d4
+        case 0xf4: return .f4
+        default: return .other
+        }
+    }
+}
+
+public enum NiuKqiAuthLogBinding: String, Equatable, Sendable {
+    case matched
+    case mismatched
+    case unbound
+    case unknown
+}
+
+public enum NiuKqiAuthLogVersionState: String, Equatable, Sendable {
+    case matched
+    case mismatched
+    case unknown
+}
+
+public enum NiuKqiAuthLogOutcome: String, Equatable, Sendable {
+    case authorized
+    case rejected
+    case abnormal
+    case timeout
+    case disconnected
+    case localFailure
+}
+
+/// Controlled, exportable handshake diagnostic. It has no payload, key,
+/// identifier or free-text error field, so callers cannot leak raw data.
+public struct NiuKqiAuthDiagnostic: Equatable, Sendable {
+    public let phase: NiuKqiAuthLogPhase
+    public let accountProtocolVersion: Int
+    public let measuredProtocolVersion: Int?
+    public let authProtocolVersion: Int
+    public let binding: NiuKqiAuthLogBinding
+    public let subscriptionToFirstFrameMilliseconds: Int?
+    public let writeToReplyMilliseconds: Int?
+    public let replyToSecondFrameMilliseconds: Int?
+    public let replyKind: NiuKqiAuthLogReplyKind?
+    public let outcome: NiuKqiAuthLogOutcome?
+
+    public init(phase: NiuKqiAuthLogPhase,
+                accountProtocolVersion: Int,
+                measuredProtocolVersion: Int?,
+                authProtocolVersion: Int,
+                binding: NiuKqiAuthLogBinding,
+                subscriptionToFirstFrameMilliseconds: Int? = nil,
+                writeToReplyMilliseconds: Int? = nil,
+                replyToSecondFrameMilliseconds: Int? = nil,
+                replyKind: NiuKqiAuthLogReplyKind? = nil,
+                outcome: NiuKqiAuthLogOutcome? = nil) {
+        self.phase = phase
+        self.accountProtocolVersion = accountProtocolVersion
+        self.measuredProtocolVersion = measuredProtocolVersion
+        self.authProtocolVersion = authProtocolVersion
+        self.binding = binding
+        self.subscriptionToFirstFrameMilliseconds = subscriptionToFirstFrameMilliseconds
+        self.writeToReplyMilliseconds = writeToReplyMilliseconds
+        self.replyToSecondFrameMilliseconds = replyToSecondFrameMilliseconds
+        self.replyKind = replyKind
+        self.outcome = outcome
+    }
+
+    public var versionState: NiuKqiAuthLogVersionState {
+        guard let measured = measuredProtocolVersion else { return .unknown }
+        return accountProtocolVersion == authProtocolVersion && measured == authProtocolVersion
+            ? .matched : .mismatched
+    }
+
+    public func localizedText() -> String {
+        let phaseText: String
+        switch phase {
+        case .preparing: phaseText = NiuBLECL("准备")
+        case .firstFrame: phaseText = NiuBLECL("首帧")
+        case .reply: phaseText = NiuBLECL("有效回复")
+        case .secondFrame: phaseText = NiuBLECL("次帧")
+        case .finished: phaseText = NiuBLECL("结束")
+        }
+        let measuredText = measuredProtocolVersion.map { "v\($0)" } ?? NiuBLECL("未知")
+        let versionText: String
+        switch versionState {
+        case .matched: versionText = NiuBLECL("匹配")
+        case .mismatched: versionText = NiuBLECL("不一致")
+        case .unknown: versionText = NiuBLECL("未知")
+        }
+        let bindingText: String
+        switch binding {
+        case .matched: bindingText = NiuBLECL("匹配")
+        case .mismatched: bindingText = NiuBLECL("不一致")
+        case .unbound: bindingText = NiuBLECL("未绑定")
+        case .unknown: bindingText = NiuBLECL("未知")
+        }
+        let replyText: String
+        if let replyKind {
+            switch replyKind {
+            case .b4: replyText = "B4"
+            case .v94: replyText = "94"
+            case .d4: replyText = "D4"
+            case .f4: replyText = "F4"
+            case .other: replyText = NiuBLECL("其他")
+            }
+        } else {
+            replyText = "—"
+        }
+        let outcomeText: String
+        if let outcome {
+            switch outcome {
+            case .authorized: outcomeText = NiuBLECL("成功")
+            case .rejected: outcomeText = NiuBLECL("明确拒绝")
+            case .abnormal: outcomeText = NiuBLECL("异常")
+            case .timeout: outcomeText = NiuBLECL("超时")
+            case .disconnected: outcomeText = NiuBLECL("断连")
+            case .localFailure: outcomeText = NiuBLECL("本地失败")
+            }
+        } else {
+            outcomeText = "—"
+        }
+        func milliseconds(_ value: Int?) -> String {
+            guard let value else { return "—" }
+            return String(max(0, value))
+        }
+        return NiuBLECL("车辆认证诊断 · 阶段 {1} · 账号版 {2} · 仪表实测 {3} · 实际认证 {4} · 版本{5} · 车辆/蓝牙{6} · 订阅→首帧 {7}ms · 发送→回复 {8}ms · 回复→次帧 {9}ms · 回复类型 {10} · 结果 {11}", [
+            phaseText,
+            "v\(accountProtocolVersion)",
+            measuredText,
+            "v\(authProtocolVersion)",
+            versionText,
+            bindingText,
+            milliseconds(subscriptionToFirstFrameMilliseconds),
+            milliseconds(writeToReplyMilliseconds),
+            milliseconds(replyToSecondFrameMilliseconds),
+            replyText,
+            outcomeText
+        ])
+    }
+}
+
 /// Bounded, in-memory BLE diagnostic log.
 ///
 /// It stores only controlled event codes with numeric metadata and timestamps.
@@ -8782,6 +8980,7 @@ public struct NiuBLEDiagnosticLog {
                                   attempt: Int,
                                   reason: NiuVehicleAuthorizationLogReason)
         case photoStage(String)
+        case kqiAuthorization(NiuKqiAuthDiagnostic)
         case navigationStream(NiuNavigationStreamLog)
         /// Frame-level diagnostic. Hex is truncated by the caller and never
         /// contains credentials, device names or addresses.

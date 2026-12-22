@@ -2382,6 +2382,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private var notificationWorkItem: DispatchWorkItem?
     private var notificationRequestGeneration = 0
     private var notificationEpoch = 0
+    private var notificationListeningMarker: (epoch: Int, uptime: TimeInterval)?
 
     private var navigationProvider: NiuBLEAuthorizedNavigationProvider?
     private var navigationProviderEpoch: Int?
@@ -2390,6 +2391,31 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private var kqiAuth: NiuKqiAuthSession?
     private var kqiAuthCompletion: ((NiuKqiAuthResult) -> Void)?
     private var kqiAuthTimeout: Timer?
+    private var kqiAuthRun: KqiAuthRun?
+    private var kqiAuthRunSequence: UInt64 = 0
+    private var kqiAuthWriteSerial: UInt64 = 0
+    private var kqiAuthPendingWrite: DispatchWorkItem?
+
+    private struct KqiAuthRun {
+        let token: UInt64
+        let connectionEpoch: Int
+        let accountProtocolVersion: Int
+        let measuredProtocolVersion: Int?
+        let authProtocolVersion: Int
+        let binding: NiuKqiAuthLogBinding
+        let pacingApplies: Bool
+        let notificationListeningAt: TimeInterval?
+        let vaultCredentialMac: String?
+        var phase: NiuKqiAuthLogPhase
+        var firstFrameSentAt: TimeInterval?
+        var lastWriteAt: TimeInterval?
+        var lastReplyAt: TimeInterval?
+        var lastReplyKind: NiuKqiAuthLogReplyKind?
+        var subscriptionToFirstFrameMilliseconds: Int?
+        var writeToReplyMilliseconds: Int?
+        var replyToSecondFrameMilliseconds: Int?
+        var isPacing: Bool
+    }
     private var instructionPending: ((NiuInstructionResult) -> Void)?
     private var instructionTimer: Timer?
     private weak var liveCredentialButton: UIButton?
@@ -4030,6 +4056,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             switch event {
             case .connected, .serviceMatched, .limits, .disconnected, .notificationRequest,
                  .notificationConfirmed, .notificationFailed, .notificationTimedOut, .transmitFailure,
+                 .kqiAuthorization(_),
                  .vehicleAuthorization(offline: false, state: _, attempt: _, reason: _):
                 let entry = NiuBLEDiagnosticLog.Entry(sequence: 0, timestamp: date, event: event)
                 let stamp = NiuBluetoothViewController.logTimeFormatter.string(from: date)
@@ -4904,15 +4931,18 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
               notificationPhase == .listening,
               connectionEpoch == notificationEpoch,
               let writeMode = networkWriteMode(for: characteristic) else {
+            recordKqiAuthEarlyLocalFailure(credentials: credentials)
             completion(.failed(CWL("蓝牙未连接、通知未开启或写特征不可用")))
             return
         }
         let writeType: CBCharacteristicWriteType = writeMode == .withResponse ? .withResponse : .withoutResponse
         guard peripheral.maximumWriteValueLength(for: writeType) > 0 else {
+            recordKqiAuthEarlyLocalFailure(credentials: credentials)
             completion(.failed(CWL("蓝牙未连接、通知未开启或写特征不可用")))
             return
         }
         guard pendingNetwork == nil, kqiAuth == nil else {
+            recordKqiAuthEarlyLocalFailure(credentials: credentials)
             completion(.failed(CWL("蓝牙业务进行中")))
             return
         }
@@ -4936,14 +4966,178 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         }
         let session = NiuKqiAuthSession(credentials: credentials, verifiedDID: verifiedDID,
                                         hotspotProtocol: isPhoneHotspotCompatibilityProvisioning ? niuMatch?.protocolVersion : nil)
+        let accountVersion = credentials.protocolVersion
+        let measuredVersion = niuMatch?.protocolVersion
+        let authVersion = (accountVersion == 20 && isPhoneHotspotCompatibilityProvisioning &&
+                           measuredVersion == 21) ? 21 : accountVersion
+        let binding = kqiAuthBindingState(for: peripheral)
+        let listeningAt: TimeInterval? = {
+            guard let marker = notificationListeningMarker,
+                  marker.epoch == connectionEpoch,
+                  notificationEpoch == connectionEpoch else { return nil }
+            return marker.uptime
+        }()
+        kqiAuthRunSequence &+= 1
+        let run = KqiAuthRun(
+            token: kqiAuthRunSequence,
+            connectionEpoch: connectionEpoch,
+            accountProtocolVersion: accountVersion,
+            measuredProtocolVersion: measuredVersion,
+            authProtocolVersion: authVersion,
+            binding: binding,
+            pacingApplies: NiuKqiAuthTiming.requiresPacing(measuredProtocolVersion: measuredVersion,
+                                                           accountProtocolVersion: accountVersion),
+            notificationListeningAt: listeningAt,
+            vaultCredentialMac: NiuKqiCredentialVault.shared.current(for: peripheral.identifier)?.normalizedMac,
+            phase: .preparing,
+            firstFrameSentAt: nil,
+            lastWriteAt: nil,
+            lastReplyAt: nil,
+            lastReplyKind: nil,
+            subscriptionToFirstFrameMilliseconds: nil,
+            writeToReplyMilliseconds: nil,
+            replyToSecondFrameMilliseconds: nil,
+            isPacing: false
+        )
+        kqiAuthRun = run
         kqiAuth = session
         kqiAuthCompletion = completion
+        appendKqiAuthDiagnostic(run)
         switch session.start() {
         case .write(let frameHex):
-            writeKqiFrame(frameHex)
+            scheduleKqiAuthWrite(frameHex, isSecond: false)
         case .done(let result):
-            finishKqiAuth(result)
+            finishKqiAuth(result, failureOutcome: .abnormal)
         }
+    }
+
+    func cancelActiveKqiAuthentication() {
+        precondition(Thread.isMainThread)
+        guard kqiAuth != nil else { return }
+        finishKqiAuth(.failed(CWL("车辆认证已取消")), failureOutcome: .localFailure, updateStatus: false)
+    }
+
+    private func recordKqiAuthEarlyLocalFailure(credentials: NiuKqiCredentials) {
+        let measuredVersion = niuMatch?.protocolVersion
+        let authVersion = (credentials.protocolVersion == 20 &&
+                           isPhoneHotspotCompatibilityProvisioning &&
+                           measuredVersion == 21) ? 21 : credentials.protocolVersion
+        let binding: NiuKqiAuthLogBinding
+        if let peer = connectedPeripheral, connectionEpoch == notificationEpoch {
+            binding = kqiAuthBindingState(for: peer)
+        } else {
+            binding = .unknown
+        }
+        let diagnostic = NiuKqiAuthDiagnostic(
+            phase: .finished,
+            accountProtocolVersion: credentials.protocolVersion,
+            measuredProtocolVersion: measuredVersion,
+            authProtocolVersion: authVersion,
+            binding: binding,
+            outcome: .localFailure
+        )
+        appendDiagnosticLog(.kqiAuthorization(diagnostic))
+    }
+
+    private func kqiAuthBindingState(for peripheral: CBPeripheral) -> NiuKqiAuthLogBinding {
+        let vault = NiuKqiCredentialVault.shared
+        guard vault.projectionSummary() != nil else { return .unknown }
+        guard vault.current(for: peripheral.identifier) != nil else { return .mismatched }
+        let peerDigest = NiuLocalDashboardProfile.hashIdentifier(peripheral.identifier.uuidString)
+        if let selected = NiuBLEPreset.selected?.digest, selected != peerDigest {
+            return .mismatched
+        }
+        if let bound = vault.boundPeerDigest() {
+            return bound == peerDigest ? .matched : .mismatched
+        }
+        return .unbound
+    }
+
+    private func appendKqiAuthDiagnostic(_ run: KqiAuthRun,
+                                         phase: NiuKqiAuthLogPhase? = nil,
+                                         outcome: NiuKqiAuthLogOutcome? = nil) {
+        let diagnostic = NiuKqiAuthDiagnostic(
+            phase: phase ?? run.phase,
+            accountProtocolVersion: run.accountProtocolVersion,
+            measuredProtocolVersion: run.measuredProtocolVersion,
+            authProtocolVersion: run.authProtocolVersion,
+            binding: run.binding,
+            subscriptionToFirstFrameMilliseconds: run.subscriptionToFirstFrameMilliseconds,
+            writeToReplyMilliseconds: run.writeToReplyMilliseconds,
+            replyToSecondFrameMilliseconds: run.replyToSecondFrameMilliseconds,
+            replyKind: run.lastReplyKind,
+            outcome: outcome
+        )
+        appendDiagnosticLog(.kqiAuthorization(diagnostic))
+    }
+
+    private func kqiMilliseconds(from start: TimeInterval, to end: TimeInterval) -> Int {
+        max(0, Int(((end - start) * 1000).rounded()))
+    }
+
+    private func cancelPendingKqiAuthWrite() {
+        kqiAuthWriteSerial &+= 1
+        kqiAuthPendingWrite?.cancel()
+        kqiAuthPendingWrite = nil
+    }
+
+    private func validateKqiAuthForWrite(_ run: KqiAuthRun) -> Bool {
+        guard !isDisposed,
+              let peer = connectedPeripheral,
+              transmitCharacteristic != nil,
+              notificationPhase == .listening,
+              notificationEpoch == connectionEpoch,
+              connectionEpoch == run.connectionEpoch else {
+            finishKqiAuth(.failed(CWL("连接已断开")), failureOutcome: .disconnected)
+            return false
+        }
+        if let expected = run.vaultCredentialMac,
+           NiuKqiCredentialVault.shared.current(for: peer.identifier)?.normalizedMac != expected {
+            finishKqiAuth(.failed(CWL("车辆凭据已变化，认证已取消")), failureOutcome: .localFailure)
+            return false
+        }
+        return true
+    }
+
+    private func scheduleKqiAuthWrite(_ frameHex: String, isSecond: Bool) {
+        precondition(Thread.isMainThread)
+        guard let run = kqiAuthRun, kqiAuth != nil else { return }
+        guard validateKqiAuthForWrite(run) else { return }
+        cancelPendingKqiAuthWrite()
+        kqiAuthTimeout?.invalidate()
+        kqiAuthTimeout = nil
+        let now = ProcessInfo.processInfo.systemUptime
+        let delay: TimeInterval
+        if !run.pacingApplies {
+            delay = 0
+        } else if isSecond {
+            delay = NiuKqiAuthTiming.remainingSecondFrameDelay(now: now,
+                                                               validReplyAt: run.lastReplyAt)
+        } else {
+            delay = NiuKqiAuthTiming.remainingFirstFrameDelay(now: now,
+                                                              notificationListeningAt: run.notificationListeningAt)
+        }
+        if delay <= 0 {
+            kqiAuthRun?.isPacing = false
+            writeKqiFrame(frameHex, isSecond: isSecond)
+            return
+        }
+        kqiAuthRun?.isPacing = true
+        let serial = kqiAuthWriteSerial
+        let token = run.token
+        let work = DispatchWorkItem { [weak self] in
+            guard let self,
+                  self.kqiAuthWriteSerial == serial,
+                  let current = self.kqiAuthRun,
+                  current.token == token,
+                  self.kqiAuth != nil else { return }
+            self.kqiAuthPendingWrite = nil
+            guard self.validateKqiAuthForWrite(current) else { return }
+            self.kqiAuthRun?.isPacing = false
+            self.writeKqiFrame(frameHex, isSecond: isSecond)
+        }
+        kqiAuthPendingWrite = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     /// Sends one [NiuInstruction] frame. The header/payload layout is not yet
@@ -5043,20 +5237,27 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         completion?(result)
     }
 
-    private func writeKqiFrame(_ frameHex: String) {
+    private func writeKqiFrame(_ frameHex: String, isSecond: Bool) {
         precondition(Thread.isMainThread)
-        guard kqiAuth != nil else { return }
-        guard let peripheral = connectedPeripheral,
+        guard let run = kqiAuthRun, kqiAuth != nil else { return }
+        guard !isDisposed,
+              let peripheral = connectedPeripheral,
               let characteristic = transmitCharacteristic,
               connectedPeripheral === peripheral,
               notificationPhase == .listening,
-              connectionEpoch == notificationEpoch else {
-            finishKqiAuth(.failed(CWL("连接已断开")))
+              connectionEpoch == notificationEpoch,
+              connectionEpoch == run.connectionEpoch else {
+            finishKqiAuth(.failed(CWL("连接已断开")), failureOutcome: .disconnected)
+            return
+        }
+        if let expected = run.vaultCredentialMac,
+           NiuKqiCredentialVault.shared.current(for: peripheral.identifier)?.normalizedMac != expected {
+            finishKqiAuth(.failed(CWL("车辆凭据已变化，认证已取消")), failureOutcome: .localFailure)
             return
         }
         let frame = Data(NiuKqiCrypto.hexToBytes(frameHex))
         guard !frame.isEmpty else {
-            finishKqiAuth(.failed(CWL("认证帧超出单次写入长度")))
+            finishKqiAuth(.failed(CWL("认证帧超出单次写入长度")), failureOutcome: .localFailure)
             return
         }
         let plan: NetworkWritePlan
@@ -5068,39 +5269,81 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                 logFXProWriteFailure("FX 配网：认证帧写入前校验失败", failure)
             }
             if failure == .backpressure {
-                finishKqiAuth(.failed(CWL("蓝牙写入背压，已中止且未重发")))
+                finishKqiAuth(.failed(CWL("蓝牙写入背压，已中止且未重发")), failureOutcome: .localFailure)
             } else {
-                finishKqiAuth(.failed(CWL("认证帧超出单次写入长度")))
+                finishKqiAuth(.failed(CWL("认证帧超出单次写入长度")), failureOutcome: .localFailure)
             }
             return
         }
         appendDiagnosticLog(.frame(direction: .tx, bytes: frame.count, hex: "—"))
         kqiAuthTimeout?.invalidate()
         kqiAuthTimeout = Timer.scheduledTimer(withTimeInterval: 5, repeats: false) { [weak self] _ in
-            self?.finishKqiAuth(.failed(CWL("车辆认证超时")))
+            self?.finishKqiAuth(.failed(CWL("车辆认证超时")), failureOutcome: .timeout)
         }
+        let sentAt = ProcessInfo.processInfo.systemUptime
         peripheral.writeValue(frame, for: characteristic, type: plan.type)
+        if var updated = kqiAuthRun, updated.token == run.token {
+            if isSecond {
+                if let reply = updated.lastReplyAt {
+                    updated.replyToSecondFrameMilliseconds = kqiMilliseconds(from: reply, to: sentAt)
+                }
+                updated.phase = .secondFrame
+            } else {
+                if let listening = updated.notificationListeningAt {
+                    updated.subscriptionToFirstFrameMilliseconds = kqiMilliseconds(from: listening,
+                                                                                   to: sentAt)
+                }
+                if updated.firstFrameSentAt == nil {
+                    updated.firstFrameSentAt = sentAt
+                }
+                updated.phase = .firstFrame
+            }
+            updated.lastWriteAt = sentAt
+            updated.isPacing = false
+            kqiAuthRun = updated
+            appendKqiAuthDiagnostic(updated)
+        }
     }
 
-    private func finishKqiAuth(_ result: NiuKqiAuthResult) {
+    private func finishKqiAuth(_ result: NiuKqiAuthResult,
+                               failureOutcome: NiuKqiAuthLogOutcome = .abnormal,
+                               updateStatus: Bool = true) {
         if !Thread.isMainThread {
             DispatchQueue.main.async { [weak self] in
-                self?.finishKqiAuth(result)
+                self?.finishKqiAuth(result, failureOutcome: failureOutcome, updateStatus: updateStatus)
             }
             return
         }
+        cancelPendingKqiAuthWrite()
+        let run = kqiAuthRun
+        kqiAuthRun?.isPacing = false
         kqiAuthTimeout?.invalidate()
         kqiAuthTimeout = nil
         let completion = kqiAuthCompletion
         kqiAuth = nil
         kqiAuthCompletion = nil
-        switch result {
-        case .authorized:
-            setStatus(CWL("车辆认证完成。"))
-        case .rejected(_, let detail):
-            setStatus(CWL("车辆拒绝认证：{1}", [String(describing: (detail))]))
-        case .failed(let reason):
-            setStatus(CWL("车辆认证失败：{1}", [String(describing: (reason))]))
+        kqiAuthRun = nil
+        if let run {
+            let outcome: NiuKqiAuthLogOutcome
+            switch result {
+            case .authorized:
+                outcome = .authorized
+            case .rejected:
+                outcome = .rejected
+            case .failed:
+                outcome = failureOutcome
+            }
+            appendKqiAuthDiagnostic(run, phase: .finished, outcome: outcome)
+        }
+        if updateStatus {
+            switch result {
+            case .authorized:
+                setStatus(CWL("车辆认证完成。"))
+            case .rejected(_, let detail):
+                setStatus(CWL("车辆拒绝认证：{1}", [String(describing: (detail))]))
+            case .failed(let reason):
+                setStatus(CWL("车辆认证失败：{1}", [String(describing: (reason))]))
+            }
         }
         completion?(result)
     }
@@ -6692,6 +6935,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         notificationEpoch = epoch
         notificationPacketCount = 0
         notificationByteCount = 0
+        notificationListeningMarker = nil
         notificationPhase = .subscribing
         notificationRequestedAt = Date()
         appendDiagnosticLog(.notificationRequest(enable: true))
@@ -6716,6 +6960,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         let generation = notificationRequestGeneration
         let epoch = connectionEpoch
         notificationEpoch = epoch
+        notificationListeningMarker = nil
         notificationPhase = .stopping
         notificationRequestedAt = Date()
         appendDiagnosticLog(.notificationRequest(enable: false))
@@ -6803,8 +7048,9 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             finishInstruction(.failed(CWL("连接已断开或通知已重置")))
         }
         if kqiAuth != nil {
-            finishKqiAuth(.failed(CWL("连接已断开或通知已重置")))
+            finishKqiAuth(.failed(CWL("连接已断开或通知已重置")), failureOutcome: .disconnected)
         }
+        notificationListeningMarker = nil
         if notificationTestPhase != .idle {
             finishNotificationTest(.cancelled,
                                    packets: notificationTestObservedPackets,
@@ -9883,6 +10129,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             let prefix = offline ? CWL("离线车辆认证") : CWL("车辆认证（已授权适配器）")
             return CWL("{1} · {2} · 尝试 {3} · {4}", [String(describing: (prefix)), String(describing: (vehicleAuthorizationStateText(state))), String(describing: (attempt)), String(describing: (vehicleAuthorizationReasonText(reason)))])
         case .photoStage(let text): return text
+        case .kqiAuthorization(let diagnostic): return diagnostic.localizedText()
         case .navigationStream(let summary):
             let channel = summary.local ? CWL("本地回环") : CWL("真实通道")
             let phase: String
@@ -11455,6 +11702,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         }
         let elapsed = consumeNotificationRequestElapsed()
         if let error {
+            notificationListeningMarker = nil
             if let enabling = wasEnabling {
                 appendDiagnosticLog(.notificationFailed(enable: enabling,
                                                         elapsedMilliseconds: elapsed,
@@ -11466,12 +11714,15 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         switch notificationPhase {
         case .subscribing:
             guard characteristic.isNotifying else {
+                notificationListeningMarker = nil
                 failNotificationState(CWL("设备未开启通知"))
                 return
             }
             appendDiagnosticLog(.notificationConfirmed(enable: true,
                                                        elapsedMilliseconds: elapsed))
             notificationPhase = .listening
+            notificationListeningMarker = (epoch: connectionEpoch,
+                                           uptime: ProcessInfo.processInfo.systemUptime)
             refreshAuthorizedSessionBinding()
             updateWheelStatus()
             if presentationMode == .singleImageTest || presentationMode == .wheelAuxiliary ||
@@ -11524,6 +11775,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             }
             appendDiagnosticLog(.notificationConfirmed(enable: false,
                                                        elapsedMilliseconds: elapsed))
+            notificationListeningMarker = nil
             notificationPhase = .stopped
             notificationPacketCount = 0
             notificationByteCount = 0
@@ -11539,6 +11791,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                 notificationTestObservedPackets = notificationPacketCount
                 notificationTestObservedBytes = notificationByteCount
             }
+            notificationListeningMarker = nil
             notificationPhase = .stopped
             notificationPacketCount = 0
             notificationByteCount = 0
@@ -11881,13 +12134,30 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         }
         if let value = incomingValue, let auth = kqiAuth {
             appendDiagnosticLog(.frame(direction: .rx, bytes: value.count, hex: "—"))
-            if let step = auth.accept(value) {
+            let waitingForWrite = kqiAuthRun.map {
+                $0.isPacing || $0.firstFrameSentAt == nil || $0.lastWriteAt == nil
+            } ?? true
+            if !waitingForWrite, let step = auth.accept(value) {
+                let now = ProcessInfo.processInfo.systemUptime
+                let kind = NiuKqiAuthLogReplyKind.classify(value)
+                kqiAuthTimeout?.invalidate()
+                kqiAuthTimeout = nil
+                if var run = kqiAuthRun {
+                    run.lastReplyAt = now
+                    run.lastReplyKind = kind
+                    if let sentAt = run.lastWriteAt {
+                        run.writeToReplyMilliseconds = kqiMilliseconds(from: sentAt, to: now)
+                    }
+                    run.phase = .reply
+                    kqiAuthRun = run
+                    appendKqiAuthDiagnostic(run)
+                }
                 switch step {
                 case .write(let frameHex):
-                    writeKqiFrame(frameHex)
+                    scheduleKqiAuthWrite(frameHex, isSecond: true)
                     return
                 case .done(let result):
-                    finishKqiAuth(result)
+                    finishKqiAuth(result, failureOutcome: .abnormal)
                     return
                 }
             }
@@ -12094,7 +12364,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         }
         if kqiAuth != nil, characteristic === transmitCharacteristic {
             if let error {
-                finishKqiAuth(.failed(error.localizedDescription))
+                finishKqiAuth(.failed(error.localizedDescription), failureOutcome: .abnormal)
             }
             return
         }
@@ -14042,7 +14312,9 @@ final class NiuKqiAuthorizationProvider: NiuVehicleAuthorizationProvider {
     }
 
     func cancelAuthorization(_ identity: NiuVehicleAuthorizationIdentity) {
-        if activeIdentity == identity { activeIdentity = nil }
+        let cancelledActive = activeIdentity == identity
+        if cancelledActive { activeIdentity = nil }
+        if cancelledActive { controller?.cancelActiveKqiAuthentication() }
         if cancelledIdentities.count >= 16,
            let oldest = cancelledIdentities.first {
             cancelledIdentities.remove(oldest)
