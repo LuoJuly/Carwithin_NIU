@@ -84,6 +84,231 @@ struct NiuDisplaySmoke {
     }
     #endif
 
+    static func preVideoRecoveryPolicy() {
+        typealias Policy = NiuDashboardAP.PreVideoRecovery
+        func waits(_ policy: Policy, at now: TimeInterval) -> Bool {
+            policy.pendingRecovery(at: now) == nil
+        }
+        func commit(_ policy: inout Policy, at now: TimeInterval) -> Policy.Recovery? {
+            guard let recovery = policy.pendingRecovery(at: now) else { return nil }
+            let attempt = policy.noteRebuildExecuted(at: now)
+            precondition(attempt == recovery.attempt)
+            return recovery
+        }
+        precondition(Policy.minimumStallForTimeouts == 10)
+        precondition(Policy.minimumSilenceWithoutResponse == 15)
+        precondition(Policy.requiredConsecutiveTimeouts == 2)
+        precondition(Policy.maximumRebuilds == 2)
+
+        // Persistent 408s restart only at >=10 s stalled and two consecutive timeouts.
+        do {
+            var policy = Policy()
+            precondition(waits(policy, at: 100))
+            policy.beginAttempt(at: 0)
+            precondition(waits(policy, at: 5))
+            policy.recordResponse(status: 408, at: 5)
+            precondition(policy.consecutiveTimeouts == 1)
+            policy.recordResponse(status: 408, at: 9)
+            precondition(waits(policy, at: 9.9))
+            guard let recovery = commit(&policy, at: 10) else {
+                preconditionFailure("persistent 408 should recover at the 10 s threshold")
+            }
+            precondition(recovery.reason == .consecutiveTimeouts)
+            precondition(recovery.consecutiveTimeouts == 2)
+            precondition(abs(recovery.stalled - 10) < 0.001)
+            precondition(recovery.attempt == 1)
+            precondition(policy.rebuilds == 1 && policy.isArmed)
+            precondition(policy.consecutiveTimeouts == 0)
+        }
+
+        // One early 408 is harmless; a late success clears the streak and restarts the stall clock.
+        do {
+            var policy = Policy()
+            policy.beginAttempt(at: 0)
+            policy.recordResponse(status: 408, at: 5)
+            precondition(waits(policy, at: 10))
+            precondition(waits(policy, at: 14.9))
+            let streakBeforeSuccess = policy.consecutiveTimeouts
+            policy.recordResponse(status: 200, at: 15)
+            precondition(streakBeforeSuccess == 1 && policy.consecutiveTimeouts == 0)
+            precondition(policy.stalled(at: 15) == 0)
+            precondition(waits(policy, at: 29.9))
+            guard let recovery = commit(&policy, at: 30) else {
+                preconditionFailure("silence after the late success should recover")
+            }
+            precondition(recovery.reason == .noResponse)
+            precondition(recovery.consecutiveTimeouts == 0)
+            precondition(abs(recovery.stalled - 15) < 0.001)
+            precondition(recovery.attempt == 1)
+        }
+
+        // A single 408 cannot trigger on timeout count; only 15 s with no further response can.
+        do {
+            var policy = Policy()
+            policy.beginAttempt(at: 0)
+            policy.recordResponse(status: 408, at: 5)
+            precondition(waits(policy, at: 19.9))
+            guard let recovery = commit(&policy, at: 20) else {
+                preconditionFailure("15 s without responses should recover")
+            }
+            precondition(recovery.reason == .noResponse)
+            precondition(recovery.consecutiveTimeouts == 1)
+            precondition(recovery.attempt == 1)
+        }
+
+        // Early command suppression may produce no 408 at all; 15 s of silence still recovers.
+        do {
+            var policy = Policy()
+            policy.beginAttempt(at: 100)
+            precondition(waits(policy, at: 114.9))
+            guard let recovery = commit(&policy, at: 115) else {
+                preconditionFailure("silent pre-video startup should recover at 15 s")
+            }
+            precondition(recovery.reason == .noResponse)
+            precondition(recovery.consecutiveTimeouts == 0)
+            precondition(abs(recovery.stalled - 15) < 0.001)
+            precondition(recovery.attempt == 1)
+        }
+
+        // Checking a pending recovery does not consume an attempt until a rebuild executes.
+        do {
+            var policy = Policy()
+            policy.beginAttempt(at: 0)
+            policy.recordResponse(status: 408, at: 5)
+            policy.recordResponse(status: 408, at: 8)
+            guard let pending = policy.pendingRecovery(at: 10) else {
+                preconditionFailure("pending recovery expected")
+            }
+            precondition(pending.attempt == 1 && policy.rebuilds == 0)
+            precondition(policy.pendingRecovery(at: 10)?.attempt == 1)
+            policy.recordResponse(status: 200, at: 10.1)
+            precondition(policy.pendingRecovery(at: 10.2) == nil && policy.rebuilds == 0)
+            policy.disarm()
+            precondition(policy.pendingRecovery(at: 100) == nil && policy.rebuilds == 0)
+        }
+
+        // Each attempt resets its counters, keeps the startup cap, and stops after two rebuilds.
+        do {
+            var policy = Policy()
+            policy.beginAttempt(at: 0)
+            policy.recordResponse(status: 408, at: 5)
+            policy.recordResponse(status: 408, at: 8)
+            guard let first = commit(&policy, at: 10) else {
+                preconditionFailure("first rebuild expected")
+            }
+            precondition(first.attempt == 1 && policy.rebuilds == 1)
+
+            policy.beginAttempt(at: 11)
+            precondition(policy.rebuilds == 1 && policy.consecutiveTimeouts == 0)
+            precondition(policy.stalled(at: 11) == 0)
+            policy.recordResponse(status: 408, at: 16)
+            precondition(waits(policy, at: 20))
+            policy.recordResponse(status: 408, at: 21)
+            guard let second = commit(&policy, at: 21) else {
+                preconditionFailure("second rebuild expected")
+            }
+            precondition(second.attempt == 2 && policy.rebuilds == 2 && policy.isExhausted)
+
+            // A re-created control that never connects can still consume the second attempt via silence.
+            policy.beginAttempt(at: 22)
+            precondition(policy.rebuilds == 2 && policy.isExhausted)
+            policy.recordResponse(status: 408, at: 40)
+            policy.recordResponse(status: 408, at: 41)
+            precondition(waits(policy, at: 100))
+            precondition(waits(policy, at: 200))
+            precondition(policy.rebuilds == 2)
+        }
+
+        // Silence after a rebuild when no new control connects reaches the second attempt, then stops.
+        do {
+            var policy = Policy()
+            policy.beginAttempt(at: 0)
+            guard commit(&policy, at: 15) != nil else {
+                preconditionFailure("first silence rebuild expected")
+            }
+            guard let recovery = commit(&policy, at: 30) else {
+                preconditionFailure("second silence rebuild expected")
+            }
+            precondition(recovery.attempt == 2 && recovery.reason == .noResponse)
+            precondition(waits(policy, at: 120))
+            precondition(policy.rebuilds == 2)
+        }
+
+        // Video stream setup / first video disarms recovery before a scheduled restart.
+        do {
+            var policy = Policy()
+            policy.beginAttempt(at: 0)
+            policy.recordResponse(status: 408, at: 5)
+            policy.recordResponse(status: 408, at: 8)
+            policy.disarm()
+            precondition(waits(policy, at: 10))
+            precondition(policy.rebuilds == 0)
+            policy.recordResponse(status: 200, at: 11)
+            precondition(waits(policy, at: 40))
+            precondition(policy.rebuilds == 0)
+            policy.beginAttempt(at: 41)
+            precondition(!policy.isExhausted)
+            policy.reset()
+            precondition(policy.rebuilds == 0 && !policy.isArmed)
+        }
+
+        // Actual post-video local rebuild re-arms pre-video monitoring with a fresh attempt time;
+        // a fresh control that never starts streams is still recovered up to the startup cap.
+        do {
+            var policy = Policy()
+            policy.beginAttempt(at: 0)
+            policy.disarm() // video arrived and worked
+            precondition(waits(policy, at: 100))
+            policy.beginAttempt(at: 57) // deliberate post-video local rebuild
+            precondition(policy.rebuilds == 0)
+            precondition(waits(policy, at: 71.9))
+            guard let recovery = policy.pendingRecovery(at: 72) else {
+                preconditionFailure("post-video rebuild should re-arm pre-video silence recovery")
+            }
+            precondition(recovery.reason == .noResponse && recovery.attempt == 1)
+            precondition(abs(recovery.stalled - 15) < 0.001)
+
+            // Fresh control verifies later; attempt timing resets while the startup cap persists.
+            let firstAttempt = policy.noteRebuildExecuted(at: 72)
+            precondition(firstAttempt == 1 && policy.rebuilds == 1)
+            policy.beginAttempt(at: 73)
+            precondition(policy.rebuilds == 1)
+            policy.recordResponse(status: 408, at: 78)
+            policy.recordResponse(status: 408, at: 81)
+            precondition(waits(policy, at: 82))
+            guard let second = policy.pendingRecovery(at: 83) else {
+                preconditionFailure("fresh control with repeated 408 should reach the second rebuild")
+            }
+            precondition(second.reason == .consecutiveTimeouts && second.attempt == 2)
+            _ = policy.noteRebuildExecuted(at: 83)
+            policy.beginAttempt(at: 84)
+            precondition(policy.isExhausted && waits(policy, at: 200))
+        }
+
+        // A pre-video rebuild performed before video arrived still counts against the startup cap
+        // after a later post-video rebuild re-arms monitoring.
+        do {
+            var policy = Policy()
+            policy.beginAttempt(at: 0)
+            guard commit(&policy, at: 15) != nil else {
+                preconditionFailure("initial pre-video rebuild expected")
+            }
+            policy.beginAttempt(at: 16)
+            policy.disarm() // video eventually worked
+            policy.beginAttempt(at: 57) // post-video local rebuild re-arm
+            policy.recordResponse(status: 408, at: 62)
+            policy.recordResponse(status: 408, at: 65)
+            precondition(waits(policy, at: 66.9))
+            guard let recovery = policy.pendingRecovery(at: 67) else {
+                preconditionFailure("second pre-video rebuild should remain available")
+            }
+            precondition(recovery.attempt == 2 && recovery.reason == .consecutiveTimeouts)
+            _ = commit(&policy, at: 67)
+            policy.beginAttempt(at: 68)
+            precondition(policy.rebuilds == 2 && waits(policy, at: 300))
+        }
+    }
+
     static func dashboardAPCompatibility() {
         do {
             var failures = NiuDashboardAP.StartFailures()
@@ -443,6 +668,7 @@ struct NiuDisplaySmoke {
 
     static func main() {
         dashboardManualJoin()
+        preVideoRecoveryPolicy()
         dashboardAPCompatibility()
         blePresetMetadata()
         let speeds: [Double?] = [nil, .nan, -1, 0, 1, 10, 10.1, 20, 20.1, 25, 25.1, 30, 31]

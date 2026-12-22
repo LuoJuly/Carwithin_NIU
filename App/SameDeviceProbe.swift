@@ -168,9 +168,10 @@ final class SameDeviceProbe {
         receivedVideo = true
     }
     // The normal network listener remains bound to the same port. DHCP may have
-    // changed the address to advertise to the new local CarPlay endpoint.
+    // changed the address to advertise to the new local CarPlay endpoint. This is
+    // also used before any video stream arrives, so do not require receivedVideo.
     func rebuildDashboardSource(address: String) -> Bool {
-        guard active, expectsLocalControl, receivedVideo, var live = configuration,
+        guard active, expectsLocalControl, var live = configuration,
               live.niuControlRoute == .network, let identity else { return false }
         live.address = address
         startupDeadline = .now() + 45

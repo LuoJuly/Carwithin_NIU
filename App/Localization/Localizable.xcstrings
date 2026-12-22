@@ -99914,6 +99914,72 @@
         }
       }
     },
+    "事件通道返回 408（连续 {1} 次，{2}）": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Event channel returned 408 (streak {1}, {2})"
+          }
+        }
+      }
+    },
+    "CSeq {1} 对应 {2}（{3} ms 前发送）": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CSeq {1} matched {2} (sent {3} ms ago)"
+          }
+        }
+      }
+    },
+    "CSeq 未匹配本端命令": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CSeq did not match a local command"
+          }
+        }
+      }
+    },
+    "回包未带 CSeq，无法确认对应命令": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reply has no CSeq; matching command is unknown"
+          }
+        }
+      }
+    },
+    "本机 CarPlay 首帧前恢复：连续 408（{1} 次，停顿 {2} 秒），第 {3} 次重建（最多 2 次），保留蓝牙、Wi-Fi 和仪表 TCP": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local CarPlay pre-first-frame recovery: repeated 408 ({1} in a row, stalled {2}s); rebuild {3} of 2, keeping Bluetooth, Wi-Fi and dashboard TCP"
+          }
+        }
+      }
+    },
+    "本机 CarPlay 首帧前恢复：{1} 秒无事件回包，第 {2} 次重建（最多 2 次），保留蓝牙、Wi-Fi 和仪表 TCP": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local CarPlay pre-first-frame recovery: no event replies for {1}s; rebuild {2} of 2, keeping Bluetooth, Wi-Fi and dashboard TCP"
+          }
+        }
+      }
+    },
     "可选快速方式": {
       "extractionState": "manual",
       "localizations": {

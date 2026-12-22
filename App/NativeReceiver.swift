@@ -14,6 +14,16 @@ final class NativeReceiver {
     private var controlPathMonitor: NWPathMonitor?
     private var dashboardSourceID: UUID?
     private var dashboardSource = NiuDashboardAP.SourceWatch()
+    private struct PendingDashboardRecovery {
+        let token: UUID
+        let preVideo: NiuDashboardAP.PreVideoRecovery.Recovery?
+    }
+    private var dashboardVideoSeen = false
+    private var pendingDashboardRecovery: PendingDashboardRecovery?
+    private var preVideoRecovery = NiuDashboardAP.PreVideoRecovery()
+    private weak var preVideoSession: SessionState?
+    private var preVideoSessionID: UUID?
+    private weak var preVideoMedia: CarPlayMediaSession?
     private var connections: [UUID: NWConnection] = [:]
     private var sessions: [UUID: SessionState] = [:]
     /// Access units handed to the main thread but not yet consumed. Over the limit, the local
@@ -629,22 +639,148 @@ final class NativeReceiver {
         }
     }
 
-    // Only polled for an active local CarPlay session with recent dashboard replies.
-    func checkDashboardSource(_ id: UUID, restart: @escaping () -> Void) {
+    private func dashboardDefersCommands(_ configuration: ReceiverConfiguration) -> Bool {
+        dashboardSourceID != nil && configuration.niuControlRoute == .network
+    }
+
+    private func beginPreVideoAttempt(sessionID: UUID, state: SessionState,
+                                      configuration: ReceiverConfiguration, at now: TimeInterval) {
+        guard dashboardDefersCommands(configuration), !dashboardVideoSeen else { return }
+        if sessions.values.contains(where: { $0 !== state && $0.media?.hasVideoStream == true }) {
+            preVideoRecovery.disarm()
+            return
+        }
+        if preVideoSession === state, preVideoSessionID == sessionID, preVideoRecovery.isArmed { return }
+        preVideoSession = state
+        preVideoSessionID = sessionID
+        preVideoMedia = nil
+        preVideoRecovery.beginAttempt(at: now)
+    }
+
+    private func bindPreVideoMedia(_ media: CarPlayMediaSession, sessionID: UUID, state: SessionState,
+                                   configuration: ReceiverConfiguration, at now: TimeInterval) {
+        guard dashboardDefersCommands(configuration), !dashboardVideoSeen else { return }
+        if sessions.values.contains(where: { $0 !== state && $0.media?.hasVideoStream == true }) {
+            preVideoRecovery.disarm()
+            return
+        }
+        if preVideoSession === state, preVideoSessionID == sessionID, preVideoMedia === media { return }
+        if preVideoSession === state, preVideoSessionID == sessionID,
+           preVideoMedia == nil, preVideoRecovery.isArmed {
+            preVideoMedia = media
+            return
+        }
+        preVideoSession = state
+        preVideoSessionID = sessionID
+        preVideoMedia = media
+        preVideoRecovery.beginAttempt(at: now)
+    }
+
+    private func forgetPreVideoSession(_ state: SessionState, sessionID: UUID) {
+        guard preVideoSession === state, preVideoSessionID == sessionID else { return }
+        preVideoSession = nil
+        preVideoSessionID = nil
+        preVideoMedia = nil
+    }
+
+    private func notePreVideoTeardown(state: SessionState, sessionID: UUID, media: CarPlayMediaSession) {
+        guard preVideoSession === state, preVideoSessionID == sessionID,
+              preVideoMedia === media else { return }
+        preVideoRecovery.disarm()
+        preVideoSession = nil
+        preVideoSessionID = nil
+        preVideoMedia = nil
+        clearDashboardRecoveryIfPreVideo()
+    }
+
+    private func clearDashboardRecovery() {
+        pendingDashboardRecovery = nil
+    }
+
+    private func clearDashboardRecoveryIfPreVideo() {
+        guard pendingDashboardRecovery?.preVideo != nil else { return }
+        clearDashboardRecovery()
+    }
+
+    private func logPreVideoRecovery(_ recovery: NiuDashboardAP.PreVideoRecovery.Recovery, attempt: Int) {
+        switch recovery.reason {
+        case .consecutiveTimeouts:
+            self.log(CWL("本机 CarPlay 首帧前恢复：连续 408（{1} 次，停顿 {2} 秒），第 {3} 次重建（最多 2 次），保留蓝牙、Wi-Fi 和仪表 TCP",
+                [String(recovery.consecutiveTimeouts), String(Int(recovery.stalled)), String(attempt)]))
+        case .noResponse:
+            self.log(CWL("本机 CarPlay 首帧前恢复：{1} 秒无事件回包，第 {2} 次重建（最多 2 次），保留蓝牙、Wi-Fi 和仪表 TCP",
+                [String(Int(recovery.silent)), String(attempt)]))
+        }
+    }
+
+    // Validate on the receiver queue that a scheduled local rebuild still applies.
+    func confirmDashboardRecovery(_ id: UUID, token: UUID) -> Bool {
+        queue.sync { () -> Bool in
+            guard self.dashboardSourceID == id,
+                  let pending = self.pendingDashboardRecovery, pending.token == token else { return false }
+            return true
+        }
+    }
+
+    // Commit only after the local endpoint rebuild actually started.
+    func commitDashboardRecovery(_ id: UUID, token: UUID) {
         queue.async { [weak self] in
-            guard let self, self.dashboardSourceID == id else { return }
+            guard let self, self.dashboardSourceID == id,
+                  let pending = self.pendingDashboardRecovery, pending.token == token else { return }
+            if let recovery = pending.preVideo, self.preVideoRecovery.isArmed, !self.dashboardVideoSeen {
+                let attempt = self.preVideoRecovery.noteRebuildExecuted(at: ProcessInfo.processInfo.systemUptime)
+                self.logPreVideoRecovery(recovery, attempt: attempt)
+            }
+            self.clearDashboardRecovery()
+        }
+    }
+
+    func cancelDashboardRecovery(_ id: UUID, token: UUID) {
+        queue.async { [weak self] in
+            guard let self, self.dashboardSourceID == id,
+                  self.pendingDashboardRecovery?.token == token else { return }
+            self.clearDashboardRecovery()
+        }
+    }
+
+    // Only polled for an active local CarPlay session with recent dashboard replies.
+    func checkDashboardSource(_ id: UUID, restart: @escaping (UUID) -> Void) {
+        queue.async { [weak self] in
+            guard let self, self.dashboardSourceID == id, self.pendingDashboardRecovery == nil else { return }
             let now = ProcessInfo.processInfo.systemUptime
+            if let state = self.preVideoSession {
+                let currentID = self.preVideoSessionID.flatMap { self.sessions[$0] === state ? $0 : nil }
+                if currentID == nil {
+                    self.preVideoSession = nil
+                    self.preVideoSessionID = nil
+                    self.preVideoMedia = nil
+                } else if let media = self.preVideoMedia, state.media !== media || media.hasVideoStream {
+                    self.preVideoRecovery.disarm()
+                    self.preVideoMedia = nil
+                }
+            }
             let event = self.sessions.values.contains { $0.media?.hasEventChannel == true }
+            let hasVideoStream = self.sessions.values.contains { $0.media?.hasVideoStream == true } ||
+                self.dashboardSource.video != nil
+            if hasVideoStream { self.preVideoRecovery.disarm() }
             let videoAge = self.dashboardSource.video.map { Int(now - $0) } ?? -1
             let feedbackAge = self.dashboardSource.feedback.map { Int(now - $0) } ?? -1
             switch self.dashboardSource.sample(at: now, event: event) {
-            case .wait: return
+            case .wait: break
             case .probe:
                 self.log("兼容 Wi-Fi：复查 CarPlay，事件通道 \(event)，距视频 \(videoAge)s，距反馈 \(feedbackAge)s")
                 if event { self.requestKeyFrameOnQueue(reason: CWL("复查本机 CarPlay 视频")) }
             case .restart:
-                DispatchQueue.main.async(execute: restart)
+                let token = UUID()
+                self.pendingDashboardRecovery = PendingDashboardRecovery(token: token, preVideo: nil)
+                DispatchQueue.main.async { restart(token) }
+                return
             }
+            guard !self.dashboardVideoSeen, self.dashboardSource.video == nil, !hasVideoStream,
+                  let recovery = self.preVideoRecovery.pendingRecovery(at: now) else { return }
+            let token = UUID()
+            self.pendingDashboardRecovery = PendingDashboardRecovery(token: token, preVideo: recovery)
+            DispatchQueue.main.async { restart(token) }
         }
     }
 
@@ -653,6 +789,18 @@ final class NativeReceiver {
     func retireDashboardControl(_ id: UUID) {
         queue.async { [weak self] in
             guard let self, self.dashboardSourceID == id else { return }
+            let now = ProcessInfo.processInfo.systemUptime
+            self.clearDashboardRecovery()
+            self.preVideoSession = nil
+            self.preVideoSessionID = nil
+            self.preVideoMedia = nil
+            // Only an actual local rebuild reaches this method. Clear any stale video
+            // timestamp and re-arm pre-video monitoring for the fresh control, preserving
+            // both the pre-stream rebuild cap and the existing post-frame cooldown state.
+            self.dashboardSource.video = nil
+            self.dashboardSource.feedback = nil
+            self.dashboardVideoSeen = false
+            self.preVideoRecovery.beginAttempt(at: now)
             self.keyframeSchedule.reset()
             self.localSkipping = false
             self.touchSlots.reset()
@@ -897,7 +1045,12 @@ final class NativeReceiver {
                             }
                         }
                         if self.usesKoveVideoLifecycle { self.closeMediaSession(id: id, state: state) }
-                        else { state.media?.stop(); self.sessions.removeValue(forKey: id); self.connections.removeValue(forKey: id) }
+                        else {
+                            state.media?.stop()
+                            self.forgetPreVideoSession(state, sessionID: id)
+                            self.sessions.removeValue(forKey: id)
+                            self.connections.removeValue(forKey: id)
+                        }
                     default: break
                     }
                 }
@@ -1034,6 +1187,9 @@ final class NativeReceiver {
         }
     }
     private func requestKeyFrameOnQueue(reason: String) {
+        // Do not touch forceKeyFrame retry bookkeeping on the NIU dashboard route
+        // before its video socket exists; later first-frame requests still arrive.
+        if dashboardSourceID != nil, !hasDashboardCommandReadyMedia() { return }
         let now = DispatchTime.now().uptimeNanoseconds
         switch keyframeSchedule.request(reason: reason, nowNanoseconds: now) {
         case .coalesced:
@@ -1049,12 +1205,21 @@ final class NativeReceiver {
             }
         }
     }
+    private func hasDashboardCommandReadyMedia() -> Bool {
+        sessions.values.contains {
+            $0.media?.hasEventChannel == true && $0.media?.hasVideoSocket == true
+        }
+    }
+    private func canSendKeyFrame(to media: CarPlayMediaSession) -> Bool {
+        guard media.hasEventChannel else { return false }
+        return dashboardSourceID == nil || media.hasVideoSocket
+    }
     private func sendKeyFrameRequest(to previous: CarPlayMediaSession? = nil) {
         guard usesKoveVideoLifecycle else { sendLegacyKeyFrameRequest(); return }
         guard keyframeSchedule.isWanted else { return }
         let source = koveVideoSource.currentSource
         let available = sessions.values.compactMap(\.media).filter {
-            $0.hasEventChannel && (source == nil || $0.videoSourceID == source)
+            canSendKeyFrame(to: $0) && (source == nil || $0.videoSourceID == source)
         }
         // A browser can request an IDR before video SETUP. Prefer a live screen once
         // available; a scheduled retry belongs only to the original RTSP session.
@@ -1077,7 +1242,7 @@ final class NativeReceiver {
     }
     private func sendLegacyKeyFrameRequest() {
         guard keyframeSchedule.isWanted else { return }
-        guard let media = sessions.values.first(where: { $0.media?.hasEventChannel == true })?.media,
+        guard let media = sessions.values.compactMap(\.media).first(where: { canSendKeyFrame(to: $0) }),
               let attempt = keyframeSchedule.beginAttempt(nowNanoseconds: DispatchTime.now().uptimeNanoseconds) else { return }
         guard media.requestKeyFrame() else { return }
         if attempt.number == 1 { log(CWL("已请求关键帧（{1}）", [String(describing: keyframeSchedule.reason)])) }
@@ -1110,6 +1275,12 @@ final class NativeReceiver {
         controlPathMonitor = nil
         dashboardSourceID = nil
         dashboardSource = NiuDashboardAP.SourceWatch()
+        dashboardVideoSeen = false
+        clearDashboardRecovery()
+        preVideoRecovery.reset()
+        preVideoSession = nil
+        preVideoSessionID = nil
+        preVideoMedia = nil
         recoverControl = nil
         receivedBrowserVideo = false
         lastInstrumentVideoAt = nil
@@ -1179,7 +1350,7 @@ final class NativeReceiver {
                         let plaintext = try state.cipher?.receive(input) ?? input
                         guard let request = try state.parser.append(plaintext, maximumRequests: 1).first else { break }
                         self.log(CWL("{1} {2} [{3} 字节]", [String(describing: request.method), String(describing: request.target.prefix(100)), String(describing: request.body.count)]))
-                        let response = try self.respond(request, state: state, configuration: configuration, identity: identity)
+                        let response = try self.respond(request, state: state, configuration: configuration, identity: identity, sessionID: id)
                         let encoded = response.encoded(for: request)
                         let wire = try state.cipher?.encrypt(encoded) ?? encoded
                         connection.send(content: wire, completion: .contentProcessed { [weak self] error in
@@ -1191,6 +1362,9 @@ final class NativeReceiver {
                             state.cipher = ControlCipher(readKey: keys.read, writeKey: keys.write)
                             self.recoverControl = nil
                             input = state.parser.takeBufferedData()
+                            self.clearDashboardRecovery()
+                            self.beginPreVideoAttempt(sessionID: id, state: state,
+                                configuration: configuration, at: ProcessInfo.processInfo.systemUptime)
                             self.log(CWL("Pair-Verify 已通过，已启用加密控制"))
                             let run = self.generation
                             DispatchQueue.main.async { [weak self] in
@@ -1223,10 +1397,11 @@ final class NativeReceiver {
         // state callback no longer has a live weak connection reference.
         guard sessions[id] === state else { return }
         state.media?.stop(); state.media = nil
+        forgetPreVideoSession(state, sessionID: id)
         sessions.removeValue(forKey: id); connections.removeValue(forKey: id)
     }
     private func respond(_ request: RTSPRequest, state: SessionState, configuration: ReceiverConfiguration,
-                         identity: AccessoryIdentity) throws -> RTSPResponse {
+                         identity: AccessoryIdentity, sessionID: UUID) throws -> RTSPResponse {
         switch (request.method, request.target.components(separatedBy: "?")[0]) {
         case ("OPTIONS", _): return RTSPResponse()
         case ("SETUP", _):
@@ -1238,7 +1413,8 @@ final class NativeReceiver {
                                                 audioEnabled: configuration.audioEnabled, hevc: configuration.videoCodec == .h265,
                                                 verifiedStreams: (usesKoveVideoLifecycle || configuration.externalMapEnabled) ? state.verifiedStreams : nil,
                                                 tracksOpeningPicture: configuration.ninebotAddress != nil || configuration.usesLocalIOS16Compatibility,
-                                                useUptimeClock: configuration.usesLocalIOS16Compatibility)
+                                                useUptimeClock: configuration.usesLocalIOS16Compatibility,
+                                                defersPreVideoCommands: dashboardDefersCommands(configuration))
                 let project: (Data, VideoCodec, Bool) -> Void = { [weak self, weak media] data, codec, keyframe in
                     guard let self, let media else { return }
                     let isMap = media.browserScreens?.showingMap == true
@@ -1316,6 +1492,25 @@ final class NativeReceiver {
                     }
                 }
                 media.onLog = { [weak self] in self?.log($0) }
+                media.onEventResponse = { [weak self, weak media, weak state, run = generation] status, at in
+                    guard let self, let media, let state, self.generation == run,
+                          let sessionID = self.preVideoSessionID, self.sessions[sessionID] === state,
+                          state.media === media, self.preVideoSession === state,
+                          self.preVideoMedia === media, !media.hasVideoStream,
+                          !self.dashboardVideoSeen else { return }
+                    self.preVideoRecovery.recordResponse(status: status, at: at)
+                    if (200..<300).contains(status) { self.clearDashboardRecoveryIfPreVideo() }
+                }
+                media.onVideoStreamStarted = { [weak self, weak media, weak state, run = generation, sessionID] in
+                    guard let self, let media, let state, self.generation == run,
+                          self.sessions[sessionID] === state,
+                          state.media === media else { return }
+                    if self.preVideoSession === state, self.preVideoSessionID == sessionID,
+                       self.preVideoMedia === media {
+                        self.preVideoRecovery.disarm()
+                    }
+                    self.clearDashboardRecovery()
+                }
                 if configuration.motorcycleProfile?.transport == .kove450RRH264 {
                     let run = generation
                     media.koveMapInputEpoch = { [weak self, weak media] in
@@ -1366,8 +1561,13 @@ final class NativeReceiver {
                 if let nightMode { media.setNightMode(nightMode) }
                 var reportedProjectionVideo = false
                 let projectionVideoReady = onProjectionVideoReady
-                media.onVideo = { [weak self, weak media, weak state] data, codec in
-                    guard let self, let media, !self.usesKoveVideoLifecycle || state?.media === media else { return }
+                media.onVideo = { [weak self, weak media, weak state, sessionID] data, codec in
+                    guard let self, let media else { return }
+                    if self.dashboardSourceID != nil {
+                        guard let state, self.sessions[sessionID] === state, state.media === media else { return }
+                    } else {
+                        guard !self.usesKoveVideoLifecycle || state?.media === media else { return }
+                    }
                     #if DEBUG
                     let diagnosticArrival = ProcessInfo.processInfo.systemUptime
                     defer { self.recordPerformance(arrival: diagnosticArrival, bytes: data.count,
@@ -1375,8 +1575,15 @@ final class NativeReceiver {
                     #endif
                     let keyframe = Self.containsRandomAccess(data, codec: codec)
                     if self.dashboardSourceID != nil {
-                        guard state?.media === media else { return }
                         self.dashboardSource.video = ProcessInfo.processInfo.systemUptime
+                        if !self.dashboardVideoSeen {
+                            self.dashboardVideoSeen = true
+                            self.preVideoRecovery.disarm()
+                            self.preVideoSession = nil
+                            self.preVideoSessionID = nil
+                            self.preVideoMedia = nil
+                        }
+                        self.clearDashboardRecovery()
                     }
                     if keyframe, !reportedProjectionVideo, let projectionVideoReady {
                         reportedProjectionVideo = true
@@ -1425,6 +1632,8 @@ final class NativeReceiver {
                     }
                 }
                 state.media = media
+                bindPreVideoMedia(media, sessionID: sessionID, state: state, configuration: configuration,
+                                  at: ProcessInfo.processInfo.systemUptime)
             }
             do {
                 return RTSPResponse(body: try state.media!.setup(request.body), contentType: "application/x-apple-binary-plist")
@@ -1502,8 +1711,12 @@ final class NativeReceiver {
             return RTSPResponse()
         case ("TEARDOWN", _):
             // Log only protocol structure, never arbitrary values or credentials.
+            let tornDownMedia = state.media
+            var tearsDownVideo = true
             if let values = try? PropertyListSerialization.propertyList(from: request.body, format: nil) as? [String: Any] {
-                let types = (values["streams"] as? [[String: Any]])?.compactMap { ($0["type"] as? NSNumber)?.intValue }
+                let streamRows = values["streams"] as? [[String: Any]]
+                let types = streamRows?.compactMap { ($0["type"] as? NSNumber)?.intValue }
+                if let types { tearsDownVideo = types.contains(110) }
                 log("CarPlay TEARDOWN details: keys=\(values.keys.sorted().joined(separator: ",")); streams=\(types.map { String(describing: $0) } ?? "absent (entire media session)")")
             } else {
                 log("CarPlay TEARDOWN details: no property-list dictionary; bytes=\(request.body.count)")
@@ -1511,6 +1724,13 @@ final class NativeReceiver {
             if try state.media?.teardown(request.body) == true {
                 state.media = nil
                 log("CarPlay TEARDOWN: all media stopped; control connection may remain open")
+            }
+            if dashboardSourceID != nil {
+                keyframeSchedule.reset()
+                localSkipping = false
+            }
+            if tearsDownVideo, let tornDownMedia {
+                notePreVideoTeardown(state: state, sessionID: sessionID, media: tornDownMedia)
             }
             return RTSPResponse()
         default:

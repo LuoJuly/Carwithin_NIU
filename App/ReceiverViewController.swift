@@ -5982,10 +5982,19 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
                 guard !Task.isCancelled, let self, let runtime, self.dashboardRuntime === runtime else { return }
                 guard self.dashboardSourceReady(runtime, startup: startup) else { continue }
-                self.receiver.checkDashboardSource(startup) { [weak self, weak runtime] in
-                    guard let self, let runtime, self.dashboardSourceReady(runtime, startup: startup),
+                self.receiver.checkDashboardSource(startup) { [weak self, weak runtime] token in
+                    guard let self, let runtime else { return }
+                    guard self.dashboardSourceReady(runtime, startup: startup),
                           let address = ReceiverConfiguration.wifiIPv4Address(), ReceiverConfiguration.isBindable(address),
-                          self.sameDevice.rebuildDashboardSource(address: address) else { return }
+                          self.receiver.confirmDashboardRecovery(startup, token: token) else {
+                        self.receiver.cancelDashboardRecovery(startup, token: token)
+                        return
+                    }
+                    guard self.sameDevice.rebuildDashboardSource(address: address) else {
+                        self.receiver.cancelDashboardRecovery(startup, token: token)
+                        return
+                    }
+                    self.receiver.commitDashboardRecovery(startup, token: token)
                     self.receiver.retireDashboardControl(startup)
                     self.activeNiuLocalAddress = address
                     self.log("兼容 Wi-Fi：仪表仍有回包，重建本机 CarPlay，保留蓝牙、热点和仪表 TCP")
@@ -6195,6 +6204,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 recheckPhoneAddress(request, sessionID: sessionID)
             }
         case .tcpConnected:
+            if sessionID == niuOutputSessionID, let runtime = dashboardRuntime, runtime.session == sessionID {
+                watchDashboardSource(runtime)
+            }
             guard sessionID == niuOutputSessionID,
                   let token = niuOutputDiagnosticToken else { return }
             let now = ProcessInfo.processInfo.systemUptime

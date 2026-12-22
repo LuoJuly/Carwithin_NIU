@@ -3812,6 +3812,112 @@ enum NiuDashboardAP {
         }
     }
 
+    // Before the first video stream exists, a single 408 response can be transient
+    // while the iPhone is preparing the session. Track only the current verified
+    // control/media attempt, with injected monotonic time, and bound local endpoint
+    // rebuilds per startup. A successful reply clears the 408 streak; fresh video
+    // stream setup disarms this pre-video policy.
+    struct PreVideoRecovery: Equatable, Sendable {
+        enum Reason: Equatable, Sendable {
+            case consecutiveTimeouts
+            case noResponse
+        }
+
+        struct Recovery: Equatable, Sendable {
+            let reason: Reason
+            let stalled: TimeInterval
+            let silent: TimeInterval
+            let consecutiveTimeouts: Int
+            let attempt: Int
+        }
+
+        static let minimumStallForTimeouts: TimeInterval = 10
+        static let minimumSilenceWithoutResponse: TimeInterval = 15
+        static let requiredConsecutiveTimeouts = 2
+        static let maximumRebuilds = 2
+
+        private(set) var armed = false
+        private(set) var startedAt: TimeInterval?
+        private(set) var lastProgressAt: TimeInterval?
+        private(set) var lastResponseAt: TimeInterval?
+        private(set) var consecutiveTimeouts = 0
+        private(set) var rebuilds = 0
+
+        var isArmed: Bool { armed }
+        var isExhausted: Bool { rebuilds >= Self.maximumRebuilds }
+
+        mutating func reset() {
+            self = Self()
+        }
+
+        /// Start or reset one control/media attempt without clearing the startup rebuild cap.
+        /// Also used to re-arm pre-video monitoring after a deliberate post-video local rebuild.
+        mutating func beginAttempt(at now: TimeInterval) {
+            armed = true
+            startedAt = now
+            lastProgressAt = now
+            lastResponseAt = now
+            consecutiveTimeouts = 0
+        }
+
+        /// Stop pre-video recovery once a video stream starts or the media is torn down.
+        mutating func disarm() {
+            armed = false
+            consecutiveTimeouts = 0
+        }
+
+        mutating func recordResponse(status: Int, at now: TimeInterval) {
+            guard armed, let startedAt, now >= startedAt else { return }
+            if let lastResponseAt, now < lastResponseAt { return }
+            lastResponseAt = now
+            if status == 408 {
+                consecutiveTimeouts += 1
+                return
+            }
+            consecutiveTimeouts = 0
+            if (200..<300).contains(status) { lastProgressAt = now }
+        }
+
+        func stalled(at now: TimeInterval) -> TimeInterval {
+            guard let lastProgressAt else { return 0 }
+            return max(0, now - lastProgressAt)
+        }
+
+        /// Pure threshold check. Does not consume an attempt until the caller confirms
+        /// that the local rebuild actually starts.
+        func pendingRecovery(at now: TimeInterval) -> Recovery? {
+            guard armed, rebuilds < Self.maximumRebuilds, let startedAt, now >= startedAt else {
+                return nil
+            }
+            let stalled = stalled(at: now)
+            let silent = now - (lastResponseAt ?? startedAt)
+            let reason: Reason
+            if stalled >= Self.minimumStallForTimeouts,
+               consecutiveTimeouts >= Self.requiredConsecutiveTimeouts {
+                reason = .consecutiveTimeouts
+            } else if silent >= Self.minimumSilenceWithoutResponse {
+                reason = .noResponse
+            } else {
+                return nil
+            }
+            return Recovery(reason: reason, stalled: stalled, silent: silent,
+                            consecutiveTimeouts: consecutiveTimeouts, attempt: rebuilds + 1)
+        }
+
+        /// Commit one rebuild after it actually started, resetting timing and error state
+        /// for the next attempt. The rebuild cap still bounds retries for this startup.
+        @discardableResult
+        mutating func noteRebuildExecuted(at now: TimeInterval) -> Int {
+            rebuilds = min(Self.maximumRebuilds, rebuilds + 1)
+            armed = true
+            startedAt = now
+            lastProgressAt = now
+            lastResponseAt = now
+            consecutiveTimeouts = 0
+            return rebuilds
+        }
+    }
+
     static let restartChecks = 4
     static let restartInterval: TimeInterval = 1
     // STOP settling + four 1.5 s reads + three delays + one 5 s open request, with scheduling margin.
