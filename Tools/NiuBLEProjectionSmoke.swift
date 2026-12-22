@@ -2389,6 +2389,50 @@ struct NiuBLEProjectionSmoke {
                                                           hasActiveCompatibleWiFiPreset: true,
                                                           hasActiveInstrumentWiFiPreset: true) == nil,
               "recommendations distinguish saved modes and never guess between Wi-Fi clues from a generic capability")
+        check(NiuQuickSetupRecommendationPolicy.visibleClues(accountWifiNavigation: false) ==
+              [.compatibleWiFi, .phoneHotspot, .instrumentWiFi, .wifiDirect, .bluetoothImage] &&
+              NiuQuickSetupRecommendationPolicy.visibleClues(accountWifiNavigation: true) ==
+              [.compatibleWiFi, .phoneHotspot, .instrumentWiFi, .wifiDirect] &&
+              !NiuQuickSetupRecommendationPolicy.allows(.bluetoothImage, accountWifiNavigation: true) &&
+              NiuQuickSetupRecommendationPolicy.allows(.bluetoothImage, accountWifiNavigation: false),
+              "wifi_navigation=true hides only Bluetooth image; unknown or false keeps it")
+        check(NiuQuickSetupRecommendationPolicy.recommend(localCapability: "bleImage",
+                                                          hasActiveBLEPreset: true,
+                                                          hasActiveCompatibleWiFiPreset: false,
+                                                          hasActiveInstrumentWiFiPreset: false,
+                                                          accountWifiNavigation: true) == .instrumentWiFi &&
+              NiuQuickSetupRecommendationPolicy.recommend(localCapability: nil,
+                                                          hasActiveBLEPreset: false,
+                                                          hasActiveCompatibleWiFiPreset: false,
+                                                          hasActiveInstrumentWiFiPreset: false,
+                                                          accountWifiNavigation: true) == .instrumentWiFi &&
+              NiuQuickSetupRecommendationPolicy.recommend(localCapability: nil,
+                                                          hasActiveBLEPreset: true,
+                                                          hasActiveCompatibleWiFiPreset: false,
+                                                          hasActiveInstrumentWiFiPreset: false,
+                                                          accountWifiNavigation: true) == .instrumentWiFi &&
+              NiuQuickSetupRecommendationPolicy.recommend(localCapability: "bleImage",
+                                                          hasActiveBLEPreset: false,
+                                                          hasActiveCompatibleWiFiPreset: false,
+                                                          hasActiveInstrumentWiFiPreset: false,
+                                                          accountWifiNavigation: false) == .bluetoothImage,
+              "wifi_navigation=true never recommends Bluetooth image and falls back to Dashboard Wi-Fi")
+        check(NiuQuickSetupRecommendationPolicy.recommend(localCapability: nil,
+                                                          hasActiveBLEPreset: false,
+                                                          hasActiveCompatibleWiFiPreset: true,
+                                                          hasActiveInstrumentWiFiPreset: false,
+                                                          accountWifiNavigation: true) == .compatibleWiFi &&
+              NiuQuickSetupRecommendationPolicy.recommend(localCapability: nil,
+                                                          hasActiveBLEPreset: false,
+                                                          hasActiveCompatibleWiFiPreset: false,
+                                                          hasActiveInstrumentWiFiPreset: true,
+                                                          accountWifiNavigation: true) == .instrumentWiFi &&
+              NiuQuickSetupRecommendationPolicy.recommend(localCapability: nil,
+                                                          hasActiveBLEPreset: false,
+                                                          hasActiveCompatibleWiFiPreset: true,
+                                                          hasActiveInstrumentWiFiPreset: true,
+                                                          accountWifiNavigation: true) == nil,
+              "a reliable current-vehicle Wi-Fi match wins before the Dashboard Wi-Fi hint; ambiguous matches stay unselected")
     }
 
     static func main() {

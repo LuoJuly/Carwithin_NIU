@@ -97142,6 +97142,50 @@
         }
       }
     },
+    "账号与车辆": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Account & vehicle"
+          }
+        }
+      }
+    },
+    "登录账号并选车": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sign in and select a vehicle"
+          }
+        }
+      }
+    },
+    "1. 登录账号并选车": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1. Sign in and select a vehicle"
+          }
+        }
+      }
+    },
+    "一键配置 · 登录账号并选车": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "One-Tap Setup · Sign in and select a vehicle"
+          }
+        }
+      }
+    },
     "一键配置 · 保存": {
       "extractionState": "manual",
       "localizations": {
@@ -97149,6 +97193,171 @@
           "stringUnit": {
             "state": "translated",
             "value": "One-Tap Setup · Save"
+          }
+        }
+      }
+    },
+    "第 {1}/4 步 · {2}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Step {1}/4 · {2}"
+          }
+        }
+      }
+    },
+    "{1} · 推荐": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "{1} · Recommended"
+          }
+        }
+      }
+    },
+    "投屏时才出现 NIU Link+ XXXXXX（蓝牙唤醒）": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "NIU Link+ XXXXXX appears only when projecting (Bluetooth wake)"
+          }
+        }
+      }
+    },
+    "上电可见 NIU Link+ XXXXXX（手机直连）": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "NIU Link+ XXXXXX visible at power-on (phone connects directly)"
+          }
+        }
+      }
+    },
+    "投屏时仪表连接手机热点": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dashboard joins the phone hotspot when projecting"
+          }
+        }
+      }
+    },
+    "上电可见 DIRECT-NIU-XXXXXX（手机直连）": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "DIRECT-NIU-XXXXXX visible at power-on (phone connects directly)"
+          }
+        }
+      }
+    },
+    "无 Wi-Fi 投屏，仅用蓝牙": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Wi-Fi projection; Bluetooth only"
+          }
+        }
+      }
+    },
+    "其他方式": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Other Methods"
+          }
+        }
+      }
+    },
+    "手机热点 / Wi-Fi Direct": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Phone Hotspot / Wi-Fi Direct"
+          }
+        }
+      }
+    },
+    "手机热点、Wi-Fi Direct（选择后先确认）": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Phone Hotspot and Wi-Fi Direct ask for confirmation first"
+          }
+        }
+      }
+    },
+    "展开": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Expand"
+          }
+        }
+      }
+    },
+    "收起": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Collapse"
+          }
+        }
+      }
+    },
+    "选择后会先说明并确认。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "An explanation and confirmation appear after selection."
+          }
+        }
+      }
+    },
+    "若投屏时才搜到 NIU Link+ XXXXXX，请改选兼容 Wi-Fi。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "If NIU Link+ XXXXXX appears only when projecting, choose Compatible Wi-Fi instead."
+          }
+        }
+      }
+    },
+    "iOS 的「手机热点」和「Wi-Fi Direct」在「其他方式」中，选择后会先确认。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "On iOS, Phone Hotspot and Wi-Fi Direct are under Other Methods and ask for confirmation first."
           }
         }
       }

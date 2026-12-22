@@ -57,16 +57,106 @@ class NiuQuickSetupTest {
         assertFalse(NiuQuickSetupChoice.WIFI_DIRECT_P2P.wifiUsesBluetooth)
         assertFalse(NiuQuickSetupChoice.BLE_IMAGE.wifiUsesBluetooth)
         assertTrue(NiuQuickSetupChoice.COMPATIBLE_WIFI.clue.contains("NIU Link+ XXXXXX"))
-        assertTrue(NiuQuickSetupChoice.COMPATIBLE_WIFI.clue.contains("搜不到"))
-        assertTrue(NiuQuickSetupChoice.COMPATIBLE_WIFI.clue.contains("投屏才出现"))
-        assertTrue(NiuQuickSetupChoice.PHONE_HOTSPOT.clue.contains("默认配置"))
+        assertTrue(NiuQuickSetupChoice.COMPATIBLE_WIFI.clue.contains("投屏时才出现"))
         assertTrue(NiuQuickSetupChoice.PHONE_HOTSPOT.clue.contains("手机热点"))
         assertTrue(NiuQuickSetupChoice.INSTRUMENT_WIFI.clue.contains("NIU Link+ XXXXXX"))
-        assertTrue(NiuQuickSetupChoice.INSTRUMENT_WIFI.clue.contains("上电已出现"))
+        assertTrue(NiuQuickSetupChoice.INSTRUMENT_WIFI.clue.contains("上电可见"))
         assertTrue(NiuQuickSetupChoice.WIFI_DIRECT_P2P.clue.contains("DIRECT-NIU-XXXXXX"))
-        assertTrue(NiuQuickSetupChoice.WIFI_DIRECT_P2P.clue.contains("上电已出现"))
+        assertTrue(NiuQuickSetupChoice.WIFI_DIRECT_P2P.clue.contains("上电可见"))
         assertTrue(NiuQuickSetupChoice.BLE_IMAGE.clue.contains("蓝牙"))
         assertFalse(NiuQuickSetupChoice.BLE_IMAGE.clue.contains("半屏"))
+        assertEquals(
+            listOf(
+                NiuQuickSetupChoice.INSTRUMENT_WIFI,
+                NiuQuickSetupChoice.PHONE_HOTSPOT,
+                NiuQuickSetupChoice.WIFI_DIRECT_P2P,
+                NiuQuickSetupChoice.COMPATIBLE_WIFI,
+                NiuQuickSetupChoice.BLE_IMAGE,
+            ),
+            niuQuickSetupChoiceOrder,
+        )
+    }
+
+    @Test
+    fun accountWifiNavigationHidesBluetoothImageAndControlsRecommendation() {
+        val wifiTrue = mapOf("wifi_navigation" to true, "bluetooth_pic_navigation" to true)
+        val wifiFalse = mapOf("wifi_navigation" to false)
+        val wifiUnknown = mapOf("bluetooth_pic_navigation" to true)
+
+        assertTrue(niuQuickSetupAccountWifiNavigation(wifiTrue))
+        assertFalse(niuQuickSetupAccountWifiNavigation(wifiFalse))
+        assertFalse(niuQuickSetupAccountWifiNavigation(wifiUnknown))
+        assertFalse(niuQuickSetupAccountWifiNavigation(emptyMap()))
+
+        assertEquals(
+            listOf(
+                NiuQuickSetupChoice.INSTRUMENT_WIFI,
+                NiuQuickSetupChoice.PHONE_HOTSPOT,
+                NiuQuickSetupChoice.WIFI_DIRECT_P2P,
+                NiuQuickSetupChoice.COMPATIBLE_WIFI,
+            ),
+            niuQuickSetupVisibleChoices(wifiTrue),
+        )
+        assertEquals(5, niuQuickSetupVisibleChoices(wifiFalse).size)
+        assertEquals(5, niuQuickSetupVisibleChoices(wifiUnknown).size)
+        assertTrue(niuQuickSetupVisibleChoices(wifiUnknown).contains(NiuQuickSetupChoice.BLE_IMAGE))
+        assertFalse(niuQuickSetupChoiceAllowed(NiuQuickSetupChoice.BLE_IMAGE, wifiTrue))
+        assertTrue(niuQuickSetupChoiceAllowed(NiuQuickSetupChoice.BLE_IMAGE, wifiFalse))
+        assertTrue(niuQuickSetupChoiceAllowed(NiuQuickSetupChoice.BLE_IMAGE, wifiUnknown))
+        assertTrue(niuQuickSetupChoiceAllowed(NiuQuickSetupChoice.COMPATIBLE_WIFI, wifiTrue))
+
+        val fallback = niuQuickSetupRecommendation(
+            accountWifiNavigation = true,
+            reliableChoice = NiuQuickSetupChoice.BLE_IMAGE,
+            localCapability = NiuBleLocalCapability.BLE_IMAGE,
+        )
+        assertEquals(NiuQuickSetupChoice.INSTRUMENT_WIFI, fallback.choice)
+        assertTrue(fallback.wifiFallbackHint)
+        assertEquals(
+            NiuQuickSetupRecommendation(NiuQuickSetupChoice.INSTRUMENT_WIFI, wifiFallbackHint = true),
+            niuQuickSetupRecommendation(
+                accountWifiNavigation = true,
+                reliableChoice = null,
+                localCapability = NiuBleLocalCapability.BLE_IMAGE,
+            ),
+        )
+        assertEquals(
+            NiuQuickSetupRecommendation(NiuQuickSetupChoice.COMPATIBLE_WIFI),
+            niuQuickSetupRecommendation(
+                accountWifiNavigation = true,
+                reliableChoice = NiuQuickSetupChoice.COMPATIBLE_WIFI,
+            ),
+        )
+        assertEquals(
+            NiuQuickSetupRecommendation(NiuQuickSetupChoice.INSTRUMENT_WIFI),
+            niuQuickSetupRecommendation(
+                accountWifiNavigation = true,
+                reliableChoice = NiuQuickSetupChoice.INSTRUMENT_WIFI,
+            ),
+        )
+        assertEquals(
+            NiuQuickSetupRecommendation(NiuQuickSetupChoice.BLE_IMAGE),
+            niuQuickSetupRecommendation(
+                accountWifiNavigation = false,
+                reliableChoice = NiuQuickSetupChoice.BLE_IMAGE,
+            ),
+        )
+        assertEquals(
+            NiuQuickSetupRecommendation(NiuQuickSetupChoice.BLE_IMAGE),
+            niuQuickSetupRecommendation(
+                accountWifiNavigation = false,
+                reliableChoice = null,
+                localCapability = NiuBleLocalCapability.BLE_IMAGE,
+            ),
+        )
+        assertEquals(
+            NiuQuickSetupRecommendation(null),
+            niuQuickSetupRecommendation(
+                accountWifiNavigation = false,
+                reliableChoice = null,
+                localCapability = NiuBleLocalCapability.WIFI_MIRROR,
+            ),
+        )
     }
 
     @Test
@@ -548,30 +638,36 @@ class NiuQuickSetupTest {
         assertEquals("Wi-Fi Direct (direct)", NiuLoc.tr("Wi-Fi Direct（直连）"))
         assertEquals("Bluetooth image projection", NiuLoc.tr("蓝牙图片投屏"))
         assertEquals(
-            "NIU app has Wi-Fi projection; NIU Link+ XXXXXX is not visible at power-on and appears only when projecting; phone → dashboard",
-            NiuLoc.tr("小牛 App 有 Wi-Fi 投屏；上电未投屏搜不到 NIU Link+ XXXXXX，投屏才出现；手机 → 仪表"),
-        )
-        assertTrue(
-            NiuLoc.tr("小牛 App 有 Wi-Fi 投屏；安卓“车辆 WiFi”有默认配置或手机热点；投屏时仪表 → 手机")
-                .startsWith("NIU app has Wi-Fi projection"),
-        )
-        assertTrue(
-            NiuLoc.tr("小牛 App 有 Wi-Fi 投屏；上电已出现 NIU Link+ XXXXXX；手机 → 仪表")
-                .startsWith("NIU app has Wi-Fi projection"),
-        )
-        assertTrue(
-            NiuLoc.tr("小牛 App 有 Wi-Fi 投屏；上电已出现 DIRECT-NIU-XXXXXX；手机 → 仪表")
-                .startsWith("NIU app has Wi-Fi projection"),
+            "NIU Link+ XXXXXX appears only when projecting (Bluetooth wake)",
+            NiuLoc.tr("投屏时才出现 NIU Link+ XXXXXX（蓝牙唤醒）"),
         )
         assertEquals(
-            "NIU app has no Wi-Fi projection; dashboard supports Bluetooth only; phone → dashboard",
-            NiuLoc.tr("小牛 App 没有 Wi-Fi 投屏；仪表只有蓝牙；手机 → 仪表"),
+            "Dashboard joins the phone hotspot when projecting",
+            NiuLoc.tr("投屏时仪表连接手机热点"),
+        )
+        assertEquals(
+            "NIU Link+ XXXXXX visible at power-on (phone connects directly)",
+            NiuLoc.tr("上电可见 NIU Link+ XXXXXX（手机直连）"),
+        )
+        assertEquals(
+            "DIRECT-NIU-XXXXXX visible at power-on (phone connects directly)",
+            NiuLoc.tr("上电可见 DIRECT-NIU-XXXXXX（手机直连）"),
+        )
+        assertEquals(
+            "No Wi-Fi projection; Bluetooth only",
+            NiuLoc.tr("无 Wi-Fi 投屏，仅用蓝牙"),
+        )
+        assertEquals("Recommended", NiuLoc.tr("推荐"))
+        assertEquals("Step 2/4 · Mode", NiuLoc.template("第 {1}/4 步 · {2}", 2, NiuLoc.tr("确认方式")))
+        assertEquals(
+            "Manual selection takes priority; recommendations are hints only and are never selected automatically.",
+            NiuLoc.tr("手动选择优先；推荐仅作提示，不会自动选中。"),
+        )
+        assertEquals(
+            "If NIU Link+ XXXXXX appears only when projecting, choose Compatible Wi-Fi instead.",
+            NiuLoc.tr("若投屏时才搜到 NIU Link+ XXXXXX，请改选兼容 Wi-Fi。"),
         )
         assertEquals("Step 2 · Who connects to whom?", NiuLoc.tr("第 2 步 · 投屏时，谁连接谁？"))
-        assertEquals(
-            "None of the five options requires guessing the model; manual selection wins over fuzzy capability hints and nothing is auto-selected.",
-            NiuLoc.tr("五项均无需猜测机型；手动选择优先于模糊的能力提示，不会自动替你选中。"),
-        )
         assertEquals("Quick Setup · My Model", NiuLoc.template("一键配置 · {1}", "My Model"))
         assertEquals(
             "Will be saved as Compatible Wi-Fi (Bluetooth wake) · defaults 800×336 · 60 FPS · 6 Mbps",

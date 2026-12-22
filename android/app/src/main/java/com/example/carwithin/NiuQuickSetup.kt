@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -72,23 +73,23 @@ internal enum class NiuQuickSetupStep(val number: Int) {
 internal enum class NiuQuickSetupChoice(val title: String, val clue: String) {
     COMPATIBLE_WIFI(
         "兼容 Wi-Fi（蓝牙唤醒）",
-        "小牛 App 有 Wi-Fi 投屏；上电未投屏搜不到 NIU Link+ XXXXXX，投屏才出现；手机 → 仪表",
+        "投屏时才出现 NIU Link+ XXXXXX（蓝牙唤醒）",
     ),
     PHONE_HOTSPOT(
         "手机热点",
-        "小牛 App 有 Wi-Fi 投屏；安卓“车辆 WiFi”有默认配置或手机热点；投屏时仪表 → 手机",
+        "投屏时仪表连接手机热点",
     ),
     INSTRUMENT_WIFI(
         "仪表 Wi-Fi（常亮热点）",
-        "小牛 App 有 Wi-Fi 投屏；上电已出现 NIU Link+ XXXXXX；手机 → 仪表",
+        "上电可见 NIU Link+ XXXXXX（手机直连）",
     ),
     WIFI_DIRECT_P2P(
         "Wi-Fi Direct（直连）",
-        "小牛 App 有 Wi-Fi 投屏；上电已出现 DIRECT-NIU-XXXXXX；手机 → 仪表",
+        "上电可见 DIRECT-NIU-XXXXXX（手机直连）",
     ),
     BLE_IMAGE(
         "蓝牙图片投屏",
-        "小牛 App 没有 Wi-Fi 投屏；仪表只有蓝牙；手机 → 仪表",
+        "无 Wi-Fi 投屏，仅用蓝牙",
     ),
     ;
 
@@ -96,6 +97,60 @@ internal enum class NiuQuickSetupChoice(val title: String, val clue: String) {
     val isWifi: Boolean get() = !isBluetooth
     val isDirectP2p: Boolean get() = this == WIFI_DIRECT_P2P
     val wifiUsesBluetooth: Boolean get() = this == COMPATIBLE_WIFI || this == PHONE_HOTSPOT
+}
+
+/** Android native connection menu order: Dashboard Wi-Fi, Phone Hotspot, Wi-Fi Direct, Compatible Wi-Fi, then BLE. */
+internal val niuQuickSetupChoiceOrder: List<NiuQuickSetupChoice> = listOf(
+    NiuQuickSetupChoice.INSTRUMENT_WIFI,
+    NiuQuickSetupChoice.PHONE_HOTSPOT,
+    NiuQuickSetupChoice.WIFI_DIRECT_P2P,
+    NiuQuickSetupChoice.COMPATIBLE_WIFI,
+    NiuQuickSetupChoice.BLE_IMAGE,
+)
+
+/** Only an explicit raw account wifi_navigation=true hides Bluetooth image. */
+internal fun niuQuickSetupAccountWifiNavigation(flags: Map<String, Boolean>): Boolean =
+    flags["wifi_navigation"] == true
+
+internal fun niuQuickSetupVisibleChoices(flags: Map<String, Boolean>): List<NiuQuickSetupChoice> {
+    val hideBluetoothImage = niuQuickSetupAccountWifiNavigation(flags)
+    return niuQuickSetupChoiceOrder.filter { !(hideBluetoothImage && it == NiuQuickSetupChoice.BLE_IMAGE) }
+}
+
+internal fun niuQuickSetupChoiceAllowed(choice: NiuQuickSetupChoice, flags: Map<String, Boolean>): Boolean =
+    !(niuQuickSetupAccountWifiNavigation(flags) && choice == NiuQuickSetupChoice.BLE_IMAGE)
+
+internal data class NiuQuickSetupRecommendation(
+    val choice: NiuQuickSetupChoice?,
+    val wifiFallbackHint: Boolean = false,
+)
+
+/**
+ * A reliable current-vehicle match wins. Otherwise explicit account wifi_navigation=true
+ * only hints at Dashboard Wi-Fi; the caller never auto-selects it. Local Bluetooth hints
+ * are used only when passed for this vehicle and are never allowed with wifi_navigation=true.
+ */
+internal fun niuQuickSetupRecommendation(
+    accountWifiNavigation: Boolean,
+    reliableChoice: NiuQuickSetupChoice?,
+    localCapability: NiuBleLocalCapability? = null,
+): NiuQuickSetupRecommendation {
+    val reliable = reliableChoice?.takeIf {
+        !(accountWifiNavigation && it == NiuQuickSetupChoice.BLE_IMAGE)
+    }
+    if (reliable != null) return NiuQuickSetupRecommendation(reliable)
+    if (accountWifiNavigation) {
+        return NiuQuickSetupRecommendation(
+            NiuQuickSetupChoice.INSTRUMENT_WIFI,
+            wifiFallbackHint = true,
+        )
+    }
+    if (localCapability == NiuBleLocalCapability.BLE_IMAGE ||
+        localCapability == NiuBleLocalCapability.BLE_DIRECTION
+    ) {
+        return NiuQuickSetupRecommendation(NiuQuickSetupChoice.BLE_IMAGE)
+    }
+    return NiuQuickSetupRecommendation(null)
 }
 
 internal enum class NiuQuickSetupConfirmAction {
@@ -585,47 +640,53 @@ internal val NiuQuickSetupDirectIcon: ImageVector = ImageVector.Builder(
 }.build()
 
 @Composable
-private fun QuickSetupProgress(current: Int) {
-    val steps = listOf(1 to "选车辆", 2 to "确认方式", 3 to "连接仪表", 4 to "保存")
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        steps.forEach { (number, label) ->
-            Column(
-                Modifier.weight(1f),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+private fun QuickSetupProgress(
+    current: Int,
+    completed: Boolean,
+    onStepClick: (Int) -> Unit,
+) {
+    val titles = listOf("账号与车辆", "确认方式", "连接仪表", "保存")
+    val currentIndex = current.coerceIn(1, titles.size)
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        titles.forEachIndexed { offset, title ->
+            val index = offset + 1
+            val done = completed || currentIndex > index
+            val active = !completed && currentIndex == index
+            val color = when {
+                done -> IconGreen
+                active -> IconBlue
+                else -> IconGray.copy(alpha = 0.45f)
+            }
+            val labelColor = when {
+                done -> IconGreen
+                active -> IconBlue
+                else -> MaterialTheme.colorScheme.onSurfaceVariant
+            }
+            val clickable = !completed && index < currentIndex
+            Surface(
+                onClick = { onStepClick(index) },
+                enabled = clickable,
+                color = Color.Transparent,
+                modifier = Modifier.weight(1f),
             ) {
-                Box(
-                    Modifier.size(28.dp).background(
-                        if (number <= current) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.surfaceVariant,
-                        CircleShape,
-                    ),
-                    contentAlignment = Alignment.Center,
+                Column(
+                    Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    if (number < current) {
-                        Icon(
-                            Icons.Outlined.Check,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    } else {
-                        Text(
-                            number.toString(),
-                            color = if (number <= current) MaterialTheme.colorScheme.onPrimary
-                            else MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
+                    Box(
+                        Modifier.fillMaxWidth().height(3.dp)
+                            .background(color, RoundedCornerShape(1.5.dp)),
+                    )
+                    Text(
+                        title,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = labelColor,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        fontWeight = if (done || active) FontWeight.SemiBold else FontWeight.Normal,
+                    )
                 }
-                Text(
-                    label,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (number <= current) MaterialTheme.colorScheme.onSurface
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                )
             }
         }
     }
@@ -639,6 +700,7 @@ private fun QuickChoiceRow(
     clue: String,
     selected: Boolean,
     enabled: Boolean,
+    recommended: Boolean = false,
     onClick: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -678,6 +740,20 @@ private fun QuickChoiceRow(
                         fontWeight = FontWeight.SemiBold,
                         color = if (enabled) colors.onSurface else colors.onSurfaceVariant,
                     )
+                    if (recommended) {
+                        Surface(
+                            color = colors.primaryContainer,
+                            shape = RoundedCornerShape(6.dp),
+                        ) {
+                            Text(
+                                "推荐",
+                                Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.onPrimaryContainer,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
                 }
                 Text(clue, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
             }
@@ -783,6 +859,9 @@ internal fun NiuQuickSetupScreen(
 
     val credentials = if (vaultReady) NiuKqiCredentialVault.current() else null
     val currentDigest = niuCurrentVehicleDigest(credentials)
+    val accountFlags = credentials?.projectionFeatures.orEmpty()
+    val accountWifiNavigation = niuQuickSetupAccountWifiNavigation(accountFlags)
+    val visibleChoices = niuQuickSetupVisibleChoices(accountFlags)
     val vehicleLabel = credentials?.vehicleLabel ?: credentials?.bleName ?: credentials?.maskedMac()
     val vehicleDisplay = vehicleLabel ?: NiuLoc.tr("未命名车辆")
 
@@ -822,9 +901,19 @@ internal fun NiuQuickSetupScreen(
         }
     }
 
-    val selectedChoice = choiceId?.let { id -> NiuQuickSetupChoice.entries.firstOrNull { it.name == id } }
+    val selectedChoice = choiceId?.let { id ->
+        NiuQuickSetupChoice.entries.firstOrNull { it.name == id }
+    }?.takeIf { it in visibleChoices }
     val selectedWifiModel = wifiModelId?.let { id -> niuQuickSetupWifiModels.firstOrNull { it.name == id } }
     val selectedPhotoModel = photoModelId?.let { id -> NiuPhotoModel.entries.firstOrNull { it.name == id } }
+
+    LaunchedEffect(choiceId, accountWifiNavigation) {
+        if (accountWifiNavigation && choiceId == NiuQuickSetupChoice.BLE_IMAGE.name) {
+            choiceId = null
+            photoModelId = null
+            protocolSnapshot = null
+        }
+    }
 
     val storedLink = currentDigest?.let { NiuQuickSetupLinkStore.load(quickPrefs, it) }
     val wifiCustoms = NiuCustomPresetStore.load(customPrefs)
@@ -884,11 +973,29 @@ internal fun NiuQuickSetupScreen(
 
     val currentStep = NiuQuickSetupStep.fromNumber(step)
     val refreshKey = refreshToken + resumeTick
+    val reliableChoice = (resolvedMatch as? NiuQuickSetupMatch.Matched)?.let { match ->
+        when (match.link.kind) {
+            NiuQuickSetupConfigKind.WIFI -> match.link.wifiChoice
+            NiuQuickSetupConfigKind.BLUETOOTH -> NiuQuickSetupChoice.BLE_IMAGE
+        }
+    }
+    val localCapability = remember(context, currentDigest, refreshKey) {
+        NiuBleLocalProfileStore.load(context)
+            ?.takeIf { currentDigest != null && it.digest == currentDigest }
+            ?.capability
+    }
+    val recommendation = niuQuickSetupRecommendation(
+        accountWifiNavigation = accountWifiNavigation,
+        reliableChoice = reliableChoice,
+        localCapability = localCapability,
+    )
 
     LaunchedEffect(currentStep, currentDigest, choiceId, refreshKey) {
         if (currentStep != NiuQuickSetupStep.MODE) return@LaunchedEffect
         val choice = choiceId?.let { id -> NiuQuickSetupChoice.entries.firstOrNull { it.name == id } }
-        if (choice != null && choice.isBluetooth && photoModelId == null && currentDigest != null) {
+        if (choice != null && niuQuickSetupChoiceAllowed(choice, accountFlags) &&
+            choice.isBluetooth && photoModelId == null && currentDigest != null
+        ) {
             NiuBlePresets.associatedModel(blePrefs, currentDigest)?.let { photoModelId = it.name }
         }
     }
@@ -1169,7 +1276,11 @@ internal fun NiuQuickSetupScreen(
     }
 
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        QuickSetupProgress(currentStep.number)
+        QuickSetupProgress(
+            current = currentStep.number,
+            completed = completionActive,
+            onStepClick = { target -> if (!busy) onStepChange(target) },
+        )
         if (!editable) {
             Surface(
                 color = MaterialTheme.colorScheme.errorContainer,
@@ -1224,7 +1335,7 @@ internal fun NiuQuickSetupScreen(
 
         when (currentStep) {
             NiuQuickSetupStep.VEHICLE -> {
-                Group("第 1 步 · 选择车辆") {
+                Group("第 1 步 · 登录账号并选车") {
                     if (!vaultReady) {
                         Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
                             Text("正在读取本机车辆…")
@@ -1298,55 +1409,32 @@ internal fun NiuQuickSetupScreen(
                         Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        QuickChoiceRow(
-                            NiuQuickSetupCompatWifiIcon, IconTeal,
-                            NiuQuickSetupChoice.COMPATIBLE_WIFI.title,
-                            NiuQuickSetupChoice.COMPATIBLE_WIFI.clue,
-                            selectedChoice == NiuQuickSetupChoice.COMPATIBLE_WIFI,
-                            editable,
-                        ) {
-                            choiceId = NiuQuickSetupChoice.COMPATIBLE_WIFI.name
-                            error = null
-                        }
-                        QuickChoiceRow(
-                            SettingsSymbols.PhoneHotspot, IconBlue,
-                            NiuQuickSetupChoice.PHONE_HOTSPOT.title,
-                            NiuQuickSetupChoice.PHONE_HOTSPOT.clue,
-                            selectedChoice == NiuQuickSetupChoice.PHONE_HOTSPOT,
-                            editable,
-                        ) {
-                            choiceId = NiuQuickSetupChoice.PHONE_HOTSPOT.name
-                            error = null
-                        }
-                        QuickChoiceRow(
-                            SettingsSymbols.Wifi, IconGreen,
-                            NiuQuickSetupChoice.INSTRUMENT_WIFI.title,
-                            NiuQuickSetupChoice.INSTRUMENT_WIFI.clue,
-                            selectedChoice == NiuQuickSetupChoice.INSTRUMENT_WIFI,
-                            editable,
-                        ) {
-                            choiceId = NiuQuickSetupChoice.INSTRUMENT_WIFI.name
-                            error = null
-                        }
-                        QuickChoiceRow(
-                            NiuQuickSetupDirectIcon, IconOrange,
-                            NiuQuickSetupChoice.WIFI_DIRECT_P2P.title,
-                            NiuQuickSetupChoice.WIFI_DIRECT_P2P.clue,
-                            selectedChoice == NiuQuickSetupChoice.WIFI_DIRECT_P2P,
-                            editable,
-                        ) {
-                            choiceId = NiuQuickSetupChoice.WIFI_DIRECT_P2P.name
-                            error = null
-                        }
-                        QuickChoiceRow(
-                            NiuQuickSetupBluetoothIcon, IconIndigo,
-                            NiuQuickSetupChoice.BLE_IMAGE.title,
-                            NiuQuickSetupChoice.BLE_IMAGE.clue,
-                            selectedChoice == NiuQuickSetupChoice.BLE_IMAGE,
-                            editable,
-                        ) {
-                            choiceId = NiuQuickSetupChoice.BLE_IMAGE.name
-                            error = null
+                        visibleChoices.forEach { choice ->
+                            val icon = when (choice) {
+                                NiuQuickSetupChoice.COMPATIBLE_WIFI -> NiuQuickSetupCompatWifiIcon
+                                NiuQuickSetupChoice.PHONE_HOTSPOT -> SettingsSymbols.PhoneHotspot
+                                NiuQuickSetupChoice.INSTRUMENT_WIFI -> SettingsSymbols.Wifi
+                                NiuQuickSetupChoice.WIFI_DIRECT_P2P -> NiuQuickSetupDirectIcon
+                                NiuQuickSetupChoice.BLE_IMAGE -> NiuQuickSetupBluetoothIcon
+                            }
+                            val accent = when (choice) {
+                                NiuQuickSetupChoice.COMPATIBLE_WIFI -> IconTeal
+                                NiuQuickSetupChoice.PHONE_HOTSPOT -> IconBlue
+                                NiuQuickSetupChoice.INSTRUMENT_WIFI -> IconGreen
+                                NiuQuickSetupChoice.WIFI_DIRECT_P2P -> IconOrange
+                                NiuQuickSetupChoice.BLE_IMAGE -> IconIndigo
+                            }
+                            QuickChoiceRow(
+                                icon, accent,
+                                choice.title,
+                                choice.clue,
+                                selectedChoice == choice,
+                                editable,
+                                recommended = recommendation.choice == choice,
+                            ) {
+                                choiceId = choice.name
+                                error = null
+                            }
                         }
                         OutlinedButton(
                             onClick = { showUncertain = true },
@@ -1355,11 +1443,19 @@ internal fun NiuQuickSetupScreen(
                     }
                 }
                 Text(
-                    "五项均无需猜测机型；手动选择优先于模糊的能力提示，不会自动替你选中。",
+                    "手动选择优先；推荐仅作提示，不会自动选中。",
                     Modifier.padding(horizontal = 8.dp),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                if (recommendation.wifiFallbackHint) {
+                    Text(
+                        "若投屏时才搜到 NIU Link+ XXXXXX，请改选兼容 Wi-Fi。",
+                        Modifier.padding(horizontal = 8.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 val choice = selectedChoice
                 if (choice != null && choice.isWifi) {
                     Group("车型与屏幕") {
@@ -2051,7 +2147,9 @@ internal fun NiuQuickSetupScreen(
                     Text("车辆上电后、未投屏先看手机 Wi-Fi 列表：")
                     Text("搜到 NIU Link+ XXXXXX：平时就有选「仪表 Wi-Fi（常亮热点）」，投屏时才出现或平时搜不到选「兼容 Wi-Fi（蓝牙唤醒）」。")
                     Text("搜到 DIRECT-NIU-XXXXXX：选「Wi-Fi Direct（直连）」。")
-                    Text("App 没有 Wi-Fi 投屏、仪表只有蓝牙时选「蓝牙图片投屏」；半屏不是必要条件。")
+                    if (!accountWifiNavigation) {
+                        Text("App 没有 Wi-Fi 投屏、仪表只有蓝牙时选「蓝牙图片投屏」；半屏不是必要条件。")
+                    }
                     Text("仍不确定时请先停车核对仪表说明或咨询官方，不要猜测协议。")
                 }
             },

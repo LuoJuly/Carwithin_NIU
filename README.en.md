@@ -150,7 +150,7 @@ To request a network when projection starts, select **启动时加入 Wi-Fi** in
 
 ### Quick Setup
 
-Open **Quick Setup** above the user guide in Settings. Sign in to your NIU account and confirm the vehicle, especially if you have more than one. If the vehicle has a single valid linked profile, Quick Setup selects it and finishes.
+Open **Quick Setup** above the user guide in Settings. The first step is **Sign in and select a vehicle**: sign in to your NIU account and confirm the vehicle, especially if you have more than one. If the vehicle has a single valid linked profile, Quick Setup selects it and finishes.
 
 For a new vehicle, check the network name, when it appears, and which device joins the network. Two modes can use the same `NIU Link+ XXXXXX` name.
 
@@ -162,7 +162,7 @@ For a new vehicle, check the network name, when it appears, and which device joi
 | The phone can join `NIU Link+ XXXXXX` as soon as the vehicle powers on, before projection | Dashboard Wi-Fi | Dashboard Wi-Fi |
 | The NIU app has no Wi-Fi projection option and the dashboard only offers Bluetooth | Bluetooth image projection | Bluetooth image projection |
 
-Select your dashboard and follow the connection prompts. Bluetooth image projection uses the version detected on that dashboard (20 or 21) with the projection protocol set to Auto. If the version is unknown, connect to the dashboard and retry. Check the vehicle and connection mode before saving. You can select the custom profile again in Vehicle Presets.
+Select your dashboard and follow the connection prompts. A horizontal four-segment progress bar shows Account & vehicle, Confirm method, Connect dashboard, and Save, with the current step number at the top right. Tap a completed segment to return to that existing page; the system back gesture still goes back step by step, and confirmation cannot be skipped. Each option keeps one short line, and a recommendation appears beside the matching option title without selecting it automatically. It prefers a reliable match for this vehicle; otherwise, when the selected vehicle's raw account flag `wifi_navigation=true`, Bluetooth image projection is hidden and Dashboard Wi-Fi is only suggested—if `NIU Link+ XXXXXX` appears only while projecting, choose Compatible Wi-Fi instead. Unknown or `false` keeps Bluetooth image projection available; other vehicles' configurations do not affect recommendations, and Bluetooth wake and the magic wheel are unchanged. Confirming the same vehicle again preserves the selected mode, while switching vehicles clears the old selection. On iOS, Phone Hotspot and Wi-Fi Direct are under Other Methods, expand and collapse inline on the same page, and still ask for confirmation. Android keeps the native entries in this order: Dashboard Wi-Fi, Phone Hotspot, Wi-Fi Direct, Compatible Wi-Fi. Bluetooth image projection uses the version detected on that dashboard (20 or 21) with the projection protocol set to Auto. If the version is unknown, connect to the dashboard and retry. Check the vehicle and connection mode before saving. You can select the custom profile again in Vehicle Presets.
 
 ### Auto-start
 

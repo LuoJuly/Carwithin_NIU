@@ -18213,6 +18213,7 @@ private final class NiuQuickSetupState {
     var vehicleLabel = ""
     var clue: NiuQuickSetupClue?
     var confirmedIOSFallbackClue: NiuQuickSetupClue?
+    var otherMethodsExpanded = false
     var completed = false
     var reused = false
     var staleLookupFingerprint: String?
@@ -18228,6 +18229,7 @@ private final class NiuQuickSetupState {
         vehicleLabel = ""
         clue = nil
         confirmedIOSFallbackClue = nil
+        otherMethodsExpanded = false
         completed = false
         reused = false
         staleLookupFingerprint = nil
@@ -18245,6 +18247,105 @@ private enum NiuQuickSetupLookupResult {
     case match(NiuQuickSetupAssociation, NiuBLEPreset?)
     case stale
     case conflict
+}
+
+private final class NiuQuickSetupProgressView: UIView {
+    private let step: Int
+    private var lineViews: [UIView] = []
+    private var titleLabels: [UILabel] = []
+    private var controls: [UIControl] = []
+
+    init(step: Int, completed: Bool, titles: [String], onSelect: @escaping (Int) -> Void) {
+        self.step = step
+        var lines: [UIView] = []
+        var labels: [UILabel] = []
+        var buttons: [UIControl] = []
+        super.init(frame: .zero)
+        backgroundColor = .clear
+        let stack = UIStackView()
+        stack.axis = .horizontal
+        stack.alignment = .fill
+        stack.distribution = .fillEqually
+        stack.spacing = 4
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: layoutMarginsGuide.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: layoutMarginsGuide.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: 4),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4)
+        ])
+        for (offset, title) in titles.enumerated() {
+            let index = offset + 1
+            let control = UIControl()
+            control.translatesAutoresizingMaskIntoConstraints = false
+            control.isAccessibilityElement = true
+            control.accessibilityIdentifier = "niuQuickSetup.progress.\(index)"
+            control.accessibilityLabel = title
+            let cell = UIStackView()
+            cell.axis = .vertical
+            cell.alignment = .fill
+            cell.spacing = 5
+            cell.isUserInteractionEnabled = false
+            cell.translatesAutoresizingMaskIntoConstraints = false
+            let line = UIView()
+            line.translatesAutoresizingMaskIntoConstraints = false
+            line.layer.cornerRadius = 1.5
+            line.heightAnchor.constraint(equalToConstant: 3).isActive = true
+            let label = UILabel()
+            label.text = title
+            label.font = UIFont.preferredFont(forTextStyle: .footnote)
+            label.adjustsFontForContentSizeCategory = true
+            label.numberOfLines = 2
+            label.textAlignment = .center
+            label.adjustsFontSizeToFitWidth = true
+            label.minimumScaleFactor = 0.7
+            cell.addArrangedSubview(line)
+            cell.addArrangedSubview(label)
+            control.addSubview(cell)
+            NSLayoutConstraint.activate([
+                cell.leadingAnchor.constraint(equalTo: control.leadingAnchor),
+                cell.trailingAnchor.constraint(equalTo: control.trailingAnchor),
+                cell.topAnchor.constraint(equalTo: control.topAnchor),
+                cell.bottomAnchor.constraint(equalTo: control.bottomAnchor)
+            ])
+            control.addAction(UIAction { [weak control] _ in
+                guard control?.isEnabled == true else { return }
+                onSelect(index)
+            }, for: .touchUpInside)
+            stack.addArrangedSubview(control)
+            lines.append(line)
+            labels.append(label)
+            buttons.append(control)
+        }
+        lineViews = lines
+        titleLabels = labels
+        controls = buttons
+        update(completed: completed)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    func update(completed: Bool) {
+        for (offset, control) in controls.enumerated() {
+            let index = offset + 1
+            let done = completed || step > index
+            let current = !completed && step == index
+            let color: UIColor = done ? .systemGreen : (current ? .systemBlue : .systemGray3)
+            lineViews[offset].backgroundColor = color
+            titleLabels[offset].textColor = done ? .systemGreen : (current ? .systemBlue : .secondaryLabel)
+            let clickable = !completed && index < step
+            control.isEnabled = clickable
+            if clickable {
+                control.accessibilityTraits = .button
+            } else if current {
+                control.accessibilityTraits = .selected
+            } else {
+                control.accessibilityTraits = []
+            }
+            control.accessibilityValue = done ? CWL("已完成") : (current ? CWL("当前步骤") : nil)
+        }
+    }
 }
 
 fileprivate extension ReceiverViewController {
@@ -18267,7 +18368,7 @@ fileprivate extension ReceiverViewController {
 
     private func niuQuickSetupTitle(_ step: Int) -> String {
         switch step {
-        case 1: return CWL("一键配置 · 选车辆")
+        case 1: return CWL("一键配置 · 登录账号并选车")
         case 2: return CWL("一键配置 · 确认方式")
         case 3: return CWL("一键配置 · 连接仪表")
         default: return CWL("一键配置 · 保存")
@@ -18279,15 +18380,49 @@ fileprivate extension ReceiverViewController {
             guard let self else { return [] }
             return self.niuQuickSetupSections(step: step, state: state)
         }
+        controller.restorationIdentifier = "niuQuickSetup.step.\(step)"
+        let progress = NiuQuickSetupProgressView(
+            step: step,
+            completed: state.completed,
+            titles: [CWL("账号与车辆"), CWL("确认方式"), CWL("连接仪表"), CWL("保存")]
+        ) { [weak self] target in
+            self?.niuQuickSetupPopToStep(target, from: step, state: state)
+        }
+        let width = controller.tableView.bounds.width > 0 ? controller.tableView.bounds.width : UIScreen.main.bounds.width
+        progress.frame = CGRect(x: 0, y: 0, width: width, height: 64)
+        progress.autoresizingMask = [.flexibleWidth]
+        controller.tableView.tableHeaderView = progress
+        let counter = UIBarButtonItem(title: "\(step) / 4", style: .plain, target: nil, action: nil)
+        counter.isEnabled = false
+        controller.navigationItem.rightBarButtonItem = counter
         controller.onAppear = { [weak self, weak controller] in
             guard let self, let controller else { return }
+            (controller.tableView.tableHeaderView as? NiuQuickSetupProgressView)?
+                .update(completed: state.completed)
             self.niuQuickSetupAppeared(state: state, controller: controller)
         }
         return controller
     }
 
+    private func niuQuickSetupPopToStep(_ target: Int, from current: Int, state: NiuQuickSetupState) {
+        guard !state.completed, target >= 1, target < current,
+              let navigation = settingsNavigation, let root = state.root,
+              let rootIndex = navigation.viewControllers.firstIndex(of: root) else { return }
+        let identifier = "niuQuickSetup.step.\(target)"
+        let stack = navigation.viewControllers
+        guard let destination = stack[rootIndex...].first(where: { $0.restorationIdentifier == identifier }),
+              destination !== navigation.topViewController else { return }
+        navigation.popToViewController(destination, animated: true)
+    }
+
     private func niuQuickSetupSections(step: Int, state: NiuQuickSetupState) -> [SettingsSection] {
-        var sections = [niuQuickSetupProgressSection(state: state, step: step)]
+        var sections: [SettingsSection] = []
+        if !state.completed && !niuQuickSetupEditable {
+            sections.append(SettingsSection([
+                .note(CWL("正在投屏或等待入网，停止后才能修改和保存。"),
+                      icon: ("lock.fill", .systemGray)),
+            ]))
+        }
         if state.completed {
             if step == 4 {
                 sections.append(contentsOf: niuQuickSetupCompletionSections(state: state))
@@ -18316,28 +18451,6 @@ fileprivate extension ReceiverViewController {
             ]))
         }
         return sections
-    }
-
-    private func niuQuickSetupProgressSection(state: NiuQuickSetupState, step: Int) -> SettingsSection {
-        let items: [(Int, String, String, UIColor)] = [
-            (1, CWL("选车辆"), "person.crop.circle.fill", .systemIndigo),
-            (2, CWL("确认方式"), "slider.horizontal.3", .systemTeal),
-            (3, CWL("连接仪表"), "antenna.radiowaves.left.and.right", .systemBlue),
-            (4, CWL("保存"), "checkmark.circle.fill", .systemGreen),
-        ]
-        let rows: [SettingsRow] = items.map { (index, title, symbol, color) in
-            let done = state.completed || step > index
-            let current = !state.completed && step == index
-            let icon: (String, UIColor) = done
-                ? ("checkmark.circle.fill", .systemGreen)
-                : (symbol, current ? color : .systemGray)
-            let status = done ? CWL("已完成") : (current ? CWL("当前步骤") : CWL("待完成"))
-            return .info("\(index). \(title)", status, icon: icon)
-        }
-        return SettingsSection(CWL("四步进度"), [
-            .note(CWL("全程 4 步，可随时返回上一步；正在投屏或等待入网时仅可查看，停止后才能修改和保存。"),
-                  icon: ("info.circle", .systemGray)),
-        ] + rows)
     }
 
     private func niuQuickSetupCancel(state: NiuQuickSetupState) {
@@ -18384,8 +18497,22 @@ fileprivate extension ReceiverViewController {
         ]
     }
 
+    private func niuQuickSetupAccountWifiNavigation() -> Bool {
+        NiuKqiCredentialVault.shared.projectionSummary()?.flags["wifi_navigation"] == true
+    }
+
+    private func niuQuickSetupSanitizeClue(state: NiuQuickSetupState) {
+        guard let clue = state.clue,
+              !NiuQuickSetupRecommendationPolicy.allows(
+                clue, accountWifiNavigation: niuQuickSetupAccountWifiNavigation()) else { return }
+        state.clue = nil
+        state.confirmedIOSFallbackClue = nil
+    }
+
     private func niuQuickSetupSelectedMode(_ state: NiuQuickSetupState) -> NiuQuickSetupMode? {
-        guard let clue = state.clue else { return nil }
+        guard let clue = state.clue,
+              NiuQuickSetupRecommendationPolicy.allows(
+                clue, accountWifiNavigation: niuQuickSetupAccountWifiNavigation()) else { return nil }
         let confirmed = state.confirmedIOSFallbackClue == clue
         return NiuQuickSetupClueResolution.mode(for: clue, confirmedIOSFallback: confirmed)
     }
@@ -18398,6 +18525,7 @@ fileprivate extension ReceiverViewController {
         let info = currentNiuVehicleInfo()
         if let info, info.fingerprint == bound {
             state.vehicleLabel = info.label
+            niuQuickSetupSanitizeClue(state: state)
             return
         }
         state.reset()
@@ -18418,7 +18546,7 @@ fileprivate extension ReceiverViewController {
         let locked = !niuQuickSetupEditable
         guard let info else {
             return [
-                SettingsSection(CWL("1. 选车辆"),
+                SettingsSection(CWL("1. 登录账号并选车"),
                     footer: CWL("复用小牛账号登录和车辆选择；返回本页后会自动刷新，不另建账号。"), [
                     .note(CWL("请先登录小牛账号并选择本次投屏的车辆。"), icon: ("person.crop.circle", .systemGray)),
                     .page(CWL("登录小牛账号"), icon: ("person.crop.circle.fill", .systemIndigo)) { [weak self] in
@@ -18446,7 +18574,7 @@ fileprivate extension ReceiverViewController {
                                CWL("旧配置已失效，请确认当前车辆后重新完成向导。")))
         }
         return [
-            SettingsSection(CWL("1. 选车辆"),
+            SettingsSection(CWL("1. 登录账号并选车"),
                 footer: CWL("多车账号请核对当前车辆，必要时先换车；返回本页后会自动刷新。点「确认当前车辆并继续」后才会检查并套用此车配置。"), rows)
         ]
     }
@@ -18473,30 +18601,39 @@ fileprivate extension ReceiverViewController {
         case .none:
             state.staleLookupFingerprint = nil
         }
+        let sameVehicle = state.boundVehicleFingerprint == current.fingerprint
         state.boundVehicleFingerprint = current.fingerprint
         state.vehicleLabel = current.label
-        state.clue = nil
-        state.confirmedIOSFallbackClue = nil
+        if !sameVehicle {
+            state.clue = nil
+            state.confirmedIOSFallbackClue = nil
+            state.otherMethodsExpanded = false
+        }
         niuQuickSetupPush(step: 2, state: state)
     }
 
     // MARK: Step 2
 
     private func niuQuickSetupHintPage() -> SettingsPageController {
-        page(CWL("还不确定？查看提示")) {
-            [
-                SettingsSection(CWL("按官方 App 和实际网络判断"), [
-                    .guide(CWL("查看小牛 App 的互联骑行 / Wi-Fi 投屏"), icon: ("iphone", .systemBlue),
-                           CWL("官方 App 有 Wi-Fi 投屏时，看「互联骑行」或投屏入口；安卓还可以查看「车辆 WiFi」里的「默认配置 / 手机热点」。")),
-                    .guide(CWL("看车辆上电后的网络"), icon: ("wifi", .systemBlue),
-                           CWL("上电就能搜到 DIRECT-NIU-XXXXXX 选「Wi-Fi Direct」。NIU Link+ XXXXXX 上电就出现选「仪表 Wi-Fi」，投屏才出现选「兼容 Wi-Fi」。如果仪表连手机，选「手机热点」。")),
-                    .guide(CWL("看仪表有没有 Wi-Fi 投屏"), icon: ("antenna.radiowaves.left.and.right", .systemIndigo),
-                           CWL("小牛 App 没有 Wi-Fi 投屏、仪表只有蓝牙时选「蓝牙图片投屏」。")),
-                    .guide(CWL("iOS 没有安卓手机热点模式"), icon: ("info.circle", .systemBlue),
-                           CWL("选择「手机热点」后会先说明并确认，确认后按「兼容 Wi-Fi」保存。")),
-                    .guide(CWL("iOS 没有原生 Wi-Fi Direct（P2P）"), icon: ("info.circle", .systemBlue),
-                           CWL("选择「Wi-Fi Direct」后会先说明并确认；若能在系统 Wi-Fi 手动加入 DIRECT-NIU-XXXXXX，将按「仪表 Wi-Fi」保存。无法加入可返回改选。")),
-                ]),
+        page(CWL("还不确定？查看提示")) { [weak self] in
+            var guides: [SettingsRow] = [
+                .guide(CWL("查看小牛 App 的互联骑行 / Wi-Fi 投屏"), icon: ("iphone", .systemBlue),
+                       CWL("官方 App 有 Wi-Fi 投屏时，看「互联骑行」或投屏入口；安卓还可以查看「车辆 WiFi」里的「默认配置 / 手机热点」。")),
+                .guide(CWL("看车辆上电后的网络"), icon: ("wifi", .systemBlue),
+                       CWL("上电就能搜到 DIRECT-NIU-XXXXXX 选「Wi-Fi Direct」。NIU Link+ XXXXXX 上电就出现选「仪表 Wi-Fi」，投屏才出现选「兼容 Wi-Fi」。如果仪表连手机，选「手机热点」。")),
+            ]
+            if self?.niuQuickSetupAccountWifiNavigation() != true {
+                guides.append(.guide(CWL("看仪表有没有 Wi-Fi 投屏"), icon: ("antenna.radiowaves.left.and.right", .systemIndigo),
+                                     CWL("小牛 App 没有 Wi-Fi 投屏、仪表只有蓝牙时选「蓝牙图片投屏」。")))
+            }
+            guides.append(contentsOf: [
+                .guide(CWL("iOS 没有安卓手机热点模式"), icon: ("info.circle", .systemBlue),
+                       CWL("选择「手机热点」后会先说明并确认，确认后按「兼容 Wi-Fi」保存。")),
+                .guide(CWL("iOS 没有原生 Wi-Fi Direct（P2P）"), icon: ("info.circle", .systemBlue),
+                       CWL("选择「Wi-Fi Direct」后会先说明并确认；若能在系统 Wi-Fi 手动加入 DIRECT-NIU-XXXXXX，将按「仪表 Wi-Fi」保存。无法加入可返回改选。")),
+            ])
+            return [
+                SettingsSection(CWL("按官方 App 和实际网络判断"), guides),
                 SettingsSection(footer: CWL("无法判断时请先在仪表上实际查看，再回到本页选择。"), [
                     .note(CWL("也可以先在「车型预设」核对车型和屏幕尺寸，或在「蓝牙预设」查看已有设备的实测协议。"),
                           icon: ("info.circle", .systemGray)),
@@ -18518,15 +18655,15 @@ fileprivate extension ReceiverViewController {
     private func niuQuickSetupClueSubtitle(_ clue: NiuQuickSetupClue) -> String {
         switch clue {
         case .compatibleWiFi:
-            return CWL("小牛 App 有 Wi-Fi 投屏；投屏时才出现 NIU Link+ XXXXXX（平时搜不到） · 手机 → 仪表")
+            return CWL("投屏时才出现 NIU Link+ XXXXXX（蓝牙唤醒）")
         case .phoneHotspot:
-            return CWL("小牛 App 有 Wi-Fi 投屏；安卓「车辆 WiFi」有默认配置/手机热点 · 投屏时仪表 → 手机")
+            return CWL("投屏时仪表连接手机热点")
         case .instrumentWiFi:
-            return CWL("小牛 App 有 Wi-Fi 投屏；上电未投屏就能搜到 NIU Link+ XXXXXX · 手机 → 仪表")
+            return CWL("上电可见 NIU Link+ XXXXXX（手机直连）")
         case .wifiDirect:
-            return CWL("小牛 App 有 Wi-Fi 投屏；上电未投屏就能搜到 DIRECT-NIU-XXXXXX · 手机 → 仪表")
+            return CWL("上电可见 DIRECT-NIU-XXXXXX（手机直连）")
         case .bluetoothImage:
-            return CWL("小牛 App 没有 Wi-Fi 投屏，仪表只有蓝牙 · 手机 → 仪表")
+            return CWL("无 Wi-Fi 投屏，仅用蓝牙")
         }
     }
 
@@ -18567,26 +18704,38 @@ fileprivate extension ReceiverViewController {
         clue == .wifiDirect ? CWL("直连网络（系统 Wi-Fi 手动加入）") : CWL("仪表 Wi-Fi 网络")
     }
 
-    private func niuQuickSetupRecommendedClue() -> NiuQuickSetupClue? {
-        let capability = NiuLocalDashboardProfile.load()?.capability.rawValue
-        let bleActive = NiuBLECustomPresetStore.active(for: NiuPhotoModel.current) != nil
-        let activeRecord = NiuCustomPresetStore.activeRecord()
-        let compatibleActive = activeRecord.map {
-            NiuCustomPresetModelMapping.mode(for: $0.payload.mode) == .instrumentWiFi &&
-                $0.dashboardAP == true
-        } ?? false
-        let instrumentActive = activeRecord.map {
-            NiuCustomPresetModelMapping.mode(for: $0.payload.mode) == .instrumentWiFi &&
-                $0.dashboardAP == false
-        } ?? false
-        return NiuQuickSetupRecommendationPolicy.recommend(
-            localCapability: capability,
-            hasActiveBLEPreset: bleActive,
-            hasActiveCompatibleWiFiPreset: compatibleActive,
-            hasActiveInstrumentWiFiPreset: instrumentActive)
+    private func niuQuickSetupRecommendedClue(
+        info: (label: String, fingerprint: String)
+    ) -> (clue: NiuQuickSetupClue?, isWifiFallbackHint: Bool) {
+        let accountWifiNavigation = niuQuickSetupAccountWifiNavigation()
+        let reliableAssociation = niuQuickSetupExistingBindingAssociation(info: info)
+        let reliableClue: NiuQuickSetupClue? = reliableAssociation.map {
+            switch $0.mode {
+            case .compatibleWiFi: return .compatibleWiFi
+            case .instrumentWiFi: return .instrumentWiFi
+            case .niuBLE: return .bluetoothImage
+            }
+        }
+        let profile = NiuLocalDashboardProfile.load()
+        let boundDigest = NiuKqiCredentialVault.shared.boundPeerDigest()
+        let localCapability: String? = {
+            guard let profile, let boundDigest, !boundDigest.isEmpty,
+                  profile.deviceHash == boundDigest else { return nil }
+            return profile.capability.rawValue
+        }()
+        let recommended = NiuQuickSetupRecommendationPolicy.recommend(
+            localCapability: localCapability,
+            hasActiveBLEPreset: reliableClue == .bluetoothImage,
+            hasActiveCompatibleWiFiPreset: reliableClue == .compatibleWiFi,
+            hasActiveInstrumentWiFiPreset: reliableClue == .instrumentWiFi,
+            accountWifiNavigation: accountWifiNavigation)
+        let fallbackHint = accountWifiNavigation && recommended == .instrumentWiFi &&
+            reliableClue != .instrumentWiFi
+        return (recommended, fallbackHint)
     }
 
-    private func niuQuickSetupConfirmIOSFallback(clue: NiuQuickSetupClue, state: NiuQuickSetupState) {
+    private func niuQuickSetupConfirmIOSFallback(clue: NiuQuickSetupClue, state: NiuQuickSetupState,
+                                                 onConfirm: @escaping () -> Void = {}) {
         guard niuQuickSetupEditable else {
             niuQuickSetupAlertSaveBlocker(.busy)
             return
@@ -18616,9 +18765,35 @@ fileprivate extension ReceiverViewController {
             guard let self, self.niuQuickSetupEditable else { return }
             state.clue = clue
             state.confirmedIOSFallbackClue = clue
+            onConfirm()
             self.reloadVisibleSettings()
         })
         presenter.present(alert, animated: true)
+    }
+
+    private func niuQuickSetupClueRow(_ clue: NiuQuickSetupClue,
+                                      recommended: NiuQuickSetupClue?,
+                                      state: NiuQuickSetupState,
+                                      onConfirmed: @escaping () -> Void = {}) -> SettingsRow {
+        let title = niuQuickSetupClueTitle(clue)
+        let rowTitle = recommended == clue ? CWL("{1} · 推荐", [title]) : title
+        var row = SettingsRow.action(rowTitle, icon: niuQuickSetupClueIcon(clue)) { [weak self] in
+            guard let self else { return }
+            guard self.niuQuickSetupEditable else {
+                self.niuQuickSetupAlertSaveBlocker(.busy)
+                return
+            }
+            if clue.requiresIOSFallbackConfirmation {
+                self.niuQuickSetupConfirmIOSFallback(clue: clue, state: state, onConfirm: onConfirmed)
+                return
+            }
+            state.clue = clue
+            state.confirmedIOSFallbackClue = nil
+        }
+        let subtitle = niuQuickSetupClueSubtitle(clue)
+        row.subtitle = { subtitle }
+        row.checked = { state.clue == clue }
+        return row
     }
 
     private func niuQuickSetupMethodSections(state: NiuQuickSetupState) -> [SettingsSection] {
@@ -18634,43 +18809,46 @@ fileprivate extension ReceiverViewController {
                 ])
             ]
         }
-        let recommended = niuQuickSetupRecommendedClue()
-        var recommendationRows: [SettingsRow] = []
-        if let recommended {
-            recommendationRows.append(.guide(CWL("推荐方式"), icon: ("wand.and.stars", .systemBlue),
-                                             CWL("推荐：{1}。仅作参考，手动选择优先。",
-                                                 [niuQuickSetupClueTitle(recommended)])))
-        } else {
-            recommendationRows.append(.guide(CWL("推荐方式"), icon: ("questionmark.circle", .systemGray),
-                                             CWL("暂无可靠推荐，请按仪表实际显示选择。")))
+        niuQuickSetupSanitizeClue(state: state)
+        let accountWifiNavigation = niuQuickSetupAccountWifiNavigation()
+        let recommendation = niuQuickSetupRecommendedClue(info: info)
+        let recommended = recommendation.clue
+        let primaryClues: [NiuQuickSetupClue] = accountWifiNavigation
+            ? [.instrumentWiFi, .compatibleWiFi]
+            : [.instrumentWiFi, .compatibleWiFi, .bluetoothImage]
+        var clueRows: [SettingsRow] = primaryClues.map {
+            niuQuickSetupClueRow($0, recommended: recommended, state: state)
         }
-        let clueRows: [SettingsRow] = NiuQuickSetupClue.allCases.map { clue in
-            var row = SettingsRow.action(niuQuickSetupClueTitle(clue), icon: niuQuickSetupClueIcon(clue)) { [weak self] in
-                guard let self else { return }
-                guard self.niuQuickSetupEditable else {
-                    self.niuQuickSetupAlertSaveBlocker(.busy)
-                    return
-                }
-                if clue.requiresIOSFallbackConfirmation {
-                    self.niuQuickSetupConfirmIOSFallback(clue: clue, state: state)
-                    return
-                }
-                state.clue = clue
-                state.confirmedIOSFallbackClue = nil
+        var other = SettingsRow.action(CWL("其他方式"), icon: ("ellipsis.circle", .systemGray), detail: {
+            state.otherMethodsExpanded ? CWL("收起") : CWL("展开")
+        }) { [weak self] in
+            guard let self else { return }
+            guard self.niuQuickSetupEditable else {
+                self.niuQuickSetupAlertSaveBlocker(.busy)
+                return
             }
-            let subtitleBase = niuQuickSetupClueSubtitle(clue)
-            row.subtitle = {
-                recommended == clue ? subtitleBase + " · " + CWL("推荐") : subtitleBase
+            state.otherMethodsExpanded.toggle()
+        }
+        other.subtitle = { CWL("手机热点、Wi-Fi Direct（选择后先确认）") }
+        clueRows.append(other)
+        if state.otherMethodsExpanded {
+            let inline = [NiuQuickSetupClue.phoneHotspot, .wifiDirect].map {
+                niuQuickSetupClueRow($0, recommended: nil, state: state) {
+                    state.otherMethodsExpanded = false
+                }
             }
-            row.checked = { state.clue == clue }
-            return row
+            clueRows.append(contentsOf: inline)
         }
         var uncertain = SettingsRow.page(CWL("还不确定？查看提示"), icon: ("questionmark.circle.fill", .systemOrange)) { [weak self] in
             self?.niuQuickSetupHintPage() ?? SettingsPageController(title: CWL("还不确定？查看提示"), build: { [] })
         }
-        uncertain.subtitle = { CWL("按官方 App 和实际网络辨别五种线索。") }
-        let footer = (locked ? CWL("正在投屏或等待入网，停止后才能选择。") : CWL("点选最符合实际显示的一项，然后进入下一步。")) + "\n" +
-            CWL("iOS 上选择「手机热点」或「Wi-Fi Direct」后会先说明并确认；普通仪表 Wi-Fi 和直连无需先连蓝牙。")
+        uncertain.subtitle = { CWL("按官方 App 和实际网络判断") }
+        var footerLines = [locked ? CWL("正在投屏或等待入网，停止后才能选择。")
+            : CWL("点选最符合实际显示的一项，然后进入下一步。")]
+        if recommendation.isWifiFallbackHint {
+            footerLines.append(CWL("若投屏时才搜到 NIU Link+ XXXXXX，请改选兼容 Wi-Fi。"))
+        }
+        let footer = footerLines.joined(separator: "\n")
         var clueContent = clueRows + [uncertain]
         if state.clue == .phoneHotspot && state.confirmedIOSFallbackClue == .phoneHotspot {
             clueContent.append(.guide(CWL("已确认改用兼容 Wi-Fi"),
@@ -18682,11 +18860,8 @@ fileprivate extension ReceiverViewController {
                                       icon: ("checkmark.circle.fill", .systemGreen),
                                       CWL("iOS 没有原生 P2P；请在系统 Wi-Fi 手动加入 DIRECT-NIU-XXXXXX，再在下一步选择或保存该仪表网络。无法加入可返回改选。")))
         }
-        let cluesSection = SettingsSection(CWL("连接方式"), footer: footer, clueContent)
-        let modelSection = SettingsSection(CWL("车型与屏幕"),
-            footer: CWL("优先复用已有配置与默认参数，只补充必要的车型或屏幕；仅影响当前车辆。"), [
-            .info(CWL("当前 Wi-Fi 车型"), currentNiuModelInfo().label, icon: ("shippingbox", .systemBlue)),
-            .info(CWL("当前蓝牙图片车型"), activeNiuBLEVehicleName(), icon: ("photo.on.rectangle", .systemIndigo)),
+        let cluesSection = SettingsSection(CWL("2. 投屏时，谁连接谁？"), footer: footer, clueContent)
+        let modelSection = SettingsSection(CWL("车型与屏幕"), [
             .page(CWL("打开车型预设"), icon: ("slider.horizontal.3", .systemBlue),
                   detail: { CWL("选择车型、屏幕或自定义配置") }) { [weak self] in
                 self?.niuModelPresetsPage() ?? SettingsPageController(title: CWL("车型预设"), build: { [] })
@@ -18715,7 +18890,6 @@ fileprivate extension ReceiverViewController {
             nextRows.append(.note(CWL("请先选择一种连接方式，再进入下一步。"), icon: ("info.circle", .systemGray)))
         }
         return [
-            SettingsSection(CWL("2. 投屏时，谁连接谁？"), recommendationRows),
             cluesSection,
             modelSection,
             SettingsSection(nextRows),

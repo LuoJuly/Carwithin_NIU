@@ -15310,12 +15310,34 @@ enum NiuQuickSetupSavePolicy {
 }
 
 enum NiuQuickSetupRecommendationPolicy {
-    /// Recommendations are optional hints. Manual selection always wins;
-    /// an ambiguous generic Wi-Fi capability never picks one of the Wi-Fi clues.
+    /// Account `wifi_navigation=true` hides the Bluetooth-image option. Unknown or
+    /// false keeps every clue available.
+    static func allows(_ clue: NiuQuickSetupClue, accountWifiNavigation: Bool) -> Bool {
+        !(accountWifiNavigation && clue == .bluetoothImage)
+    }
+
+    static func visibleClues(accountWifiNavigation: Bool) -> [NiuQuickSetupClue] {
+        NiuQuickSetupClue.allCases.filter { allows($0, accountWifiNavigation: accountWifiNavigation) }
+    }
+
+    /// Recommendations are optional hints. Manual selection always wins; an
+    /// ambiguous generic Wi-Fi capability never picks one of the Wi-Fi clues.
+    /// A reliable match for this vehicle wins; otherwise an account that declares
+    /// Wi-Fi navigation points at Dashboard Wi-Fi only as a hint. Bluetooth image
+    /// is never recommended or retained when the account declares Wi-Fi navigation.
     static func recommend(localCapability: String?,
                           hasActiveBLEPreset: Bool,
                           hasActiveCompatibleWiFiPreset: Bool,
-                          hasActiveInstrumentWiFiPreset: Bool) -> NiuQuickSetupClue? {
+                          hasActiveInstrumentWiFiPreset: Bool,
+                          accountWifiNavigation: Bool = false) -> NiuQuickSetupClue? {
+        if accountWifiNavigation {
+            let wifiCount = [hasActiveCompatibleWiFiPreset,
+                             hasActiveInstrumentWiFiPreset].filter { $0 }.count
+            guard wifiCount <= 1 else { return nil }
+            if hasActiveCompatibleWiFiPreset { return .compatibleWiFi }
+            if hasActiveInstrumentWiFiPreset { return .instrumentWiFi }
+            return .instrumentWiFi
+        }
         let activeCount = [hasActiveBLEPreset, hasActiveCompatibleWiFiPreset,
                            hasActiveInstrumentWiFiPreset].filter { $0 }.count
         guard activeCount <= 1 else { return nil }

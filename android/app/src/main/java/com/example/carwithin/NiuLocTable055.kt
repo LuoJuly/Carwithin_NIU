@@ -186,5 +186,16 @@ internal object NiuLocTable055 {
         "替换已选蓝牙版本？" to "Replace selected Bluetooth version?",
         "扫描并选择仪表后保存；不要求普通 Wi-Fi 名称或蓝牙。" to "Scan and select the dashboard, then save; no normal Wi-Fi name or Bluetooth required.",
         "取消" to "Cancel",
+        "第 {1}/4 步 · {2}" to "Step {1}/4 · {2}",
+        "推荐" to "Recommended",
+        "投屏时才出现 NIU Link+ XXXXXX（蓝牙唤醒）" to "NIU Link+ XXXXXX appears only when projecting (Bluetooth wake)",
+        "上电可见 NIU Link+ XXXXXX（手机直连）" to "NIU Link+ XXXXXX visible at power-on (phone connects directly)",
+        "投屏时仪表连接手机热点" to "Dashboard joins the phone hotspot when projecting",
+        "上电可见 DIRECT-NIU-XXXXXX（手机直连）" to "DIRECT-NIU-XXXXXX visible at power-on (phone connects directly)",
+        "无 Wi-Fi 投屏，仅用蓝牙" to "No Wi-Fi projection; Bluetooth only",
+        "手动选择优先；推荐仅作提示，不会自动选中。" to "Manual selection takes priority; recommendations are hints only and are never selected automatically.",
+        "若投屏时才搜到 NIU Link+ XXXXXX，请改选兼容 Wi-Fi。" to "If NIU Link+ XXXXXX appears only when projecting, choose Compatible Wi-Fi instead.",
+        "账号与车辆" to "Account & vehicle",
+        "第 1 步 · 登录账号并选车" to "Step 1 · Sign in and select a vehicle",
     )
 }
