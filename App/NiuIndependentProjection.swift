@@ -3338,7 +3338,10 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     private var selectedRouteIndex = 0
     private var routeNavigationGeometry: NiuRouteGeometry?
     private var routeGeometryRevision = 0
-    private var appleRouteUsesNormalizedEndpoint = false
+    private var destinationCanonicalWGS84: NiuGeoPoint?
+    private var destinationCanonicalAppleNative: NiuGeoPoint?
+    private var destinationCanonicalIsAppleShifted: Bool?
+    private var destinationPreservesLegacyRecentMarker = false
     private var routeServiceProvider = NiuRouteProviderSettings.provider()
     private var authorizedMotorPlate: String?
     var hasAuthorizedMotorPlate: Bool { authorizedMotorPlate != nil }
@@ -3745,14 +3748,23 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     private var selectedRouteOption: NiuRouteOption? {
         NiuRouteOptionSelection.selected(in: routeOptions, index: selectedRouteIndex)
     }
-    /// Drawing/overview destination only; Apple routing keeps the original search MKMapItem.
-    private var displayDestinationWGS: NiuGeoPoint? {
-        if appleRouteUsesNormalizedEndpoint, let endpoint = selectedRouteOption?.geometry.points.last {
-            return endpoint
-        }
+    private var destinationNativePoint: NiuGeoPoint? {
         guard let destination else { return nil }
         return NiuGeoPoint(latitude: destination.placemark.coordinate.latitude,
                            longitude: destination.placemark.coordinate.longitude)
+    }
+    /// Display destination in the same coordinate frame as the selected route.
+    /// Apple routing keeps the original search MKMapItem untouched.
+    private var displayDestinationWGS: NiuGeoPoint? {
+        let selected = selectedRouteOption
+        let usesWGS84 = selected?.coordinateUsesWGS84 ?? (routeServiceProvider == .amap)
+        if usesWGS84 {
+            if let canonical = destinationCanonicalWGS84 { return canonical }
+            if let selected, selected.provider == .apple, selected.coordinateNormalized,
+               let endpoint = selected.geometry.points.last { return endpoint }
+            return destinationNativePoint
+        }
+        return destinationNativePoint
     }
     private var offRouteDistanceLimit: Double {
         offRouteReplanThreshold.distanceMeters ?? 40.0
@@ -3996,7 +4008,10 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         selectedRouteIndex = 0
         routeNavigationGeometry = nil
         routeGeometryRevision += 1
-        appleRouteUsesNormalizedEndpoint = false
+        destinationCanonicalWGS84 = nil
+        destinationCanonicalAppleNative = nil
+        destinationCanonicalIsAppleShifted = nil
+        destinationPreservesLegacyRecentMarker = false
         isNavigationFollowing = false
         lastNavigationHeadingDegrees = nil
         resetOSMViewportState(clearTileMemory: true)
@@ -4375,7 +4390,6 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
 
     private func recordRouteGeometry(_ geometry: NiuRouteGeometry?) {
         routeNavigationGeometry = geometry
-        if geometry == nil { appleRouteUsesNormalizedEndpoint = false }
         routeGeometryRevision += 1
         navigationEtaAnchor = nil
         cachedNavigationProgressKey = nil
@@ -4403,6 +4417,10 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     private struct AppleRouteIngestion {
         let options: [NiuRouteOption]
         let decision: NiuAppleRouteCoordinateDecision
+        let evaluation: NiuAppleRouteCoordinateEvaluation
+        let rawProofEndpoint: NiuGeoPoint?
+        let normalizedProofEndpoint: NiuGeoPoint?
+        let alignedProofEndpoint: NiuGeoPoint?
     }
 
     private func emitAppleRouteCoordinateDiagnostic(_ evaluation: NiuAppleRouteCoordinateEvaluation) {
@@ -4415,8 +4433,29 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         }
     }
 
+    private func emitAppleDestinationCoordinateDiagnostic(_ result: NiuAppleDestinationCoordinateResult) {
+        let message = result.diagnosticText
+        switch streetBasemap {
+        case .amap:
+            onAmapMapDiagnostic?(message)
+        case .openFreeMap:
+            onOsmMapDiagnostic?(message)
+        }
+    }
+
+    private func appleResponseFix(at timestamp: TimeInterval) -> NiuAppleRouteCoordinateFix? {
+        guard let location = latestLocation else { return nil }
+        return NiuAppleRouteCoordinateFix(
+            latitude: location.coordinate.latitude,
+            longitude: location.coordinate.longitude,
+            fixTimestamp: location.timestamp.timeIntervalSince1970,
+            requestTimestamp: timestamp,
+            horizontalAccuracy: location.horizontalAccuracy)
+    }
+
     private func makeAppleRouteOptions(from routes: [MKRoute],
-                                       requestFix: NiuAppleRouteCoordinateFix) -> AppleRouteIngestion {
+                                       requestFix: NiuAppleRouteCoordinateFix,
+                                       responseFix: NiuAppleRouteCoordinateFix? = nil) -> AppleRouteIngestion {
         var routePoints: [(route: MKRoute, points: [NiuGeoPoint])] = []
         routePoints.reserveCapacity(routes.count)
         for route in routes {
@@ -4429,10 +4468,12 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             }))
         }
         let evaluation = NiuAppleRouteCoordinatePolicy.evaluate(routes: routePoints.map { $0.points },
-                                                                 requestFix: requestFix)
+                                                                 requestFix: requestFix,
+                                                                 responseFix: responseFix)
         emitAppleRouteCoordinateDiagnostic(evaluation)
         var options: [NiuRouteOption] = []
-        for (index, entry) in routePoints.enumerated() {
+        var retainedIndices: [Int] = []
+        for (index, entry) in routePoints.enumerated() where evaluation.usableRouteIndices.contains(index) {
             let points = evaluation.routes.indices.contains(index) ? evaluation.routes[index] : entry.points
             let route = entry.route
             let steps = route.steps.map {
@@ -4447,17 +4488,87 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                 ? route.expectedTravelTime : nil
             options.append(NiuRouteOption(geometry: geometry, name: trimmedName,
                                           durationSeconds: duration,
-                                          notes: nil, provider: .apple))
+                                          notes: nil, provider: .apple,
+                                          coordinateNormalized: evaluation.normalizedRouteIndices.contains(index),
+                                          coordinateUsesWGS84: evaluation.wgs84RouteIndices.contains(index)))
+            retainedIndices.append(index)
         }
-        return AppleRouteIngestion(options: NiuRouteOption.distinct(options), decision: evaluation.decision)
+        let proofIndex = evaluation.normalizedRouteIndices.first { retainedIndices.contains($0) }
+        let rawProofEndpoint: NiuGeoPoint? = {
+            guard let proofIndex, routePoints.indices.contains(proofIndex) else { return nil }
+            return routePoints[proofIndex].points.last
+        }()
+        let normalizedProofEndpoint: NiuGeoPoint? = {
+            guard let proofIndex, evaluation.routes.indices.contains(proofIndex) else { return nil }
+            return evaluation.routes[proofIndex].last
+        }()
+        let alignedProofEndpoint: NiuGeoPoint? = {
+            guard let alignedIndex = retainedIndices.first(where: {
+                evaluation.wgs84RouteIndices.contains($0) &&
+                    !evaluation.normalizedRouteIndices.contains($0)
+            }), evaluation.routes.indices.contains(alignedIndex) else { return nil }
+            return evaluation.routes[alignedIndex].last
+        }()
+        return AppleRouteIngestion(options: NiuRouteOption.distinct(options),
+                                   decision: evaluation.decision,
+                                   evaluation: evaluation,
+                                   rawProofEndpoint: rawProofEndpoint,
+                                   normalizedProofEndpoint: normalizedProofEndpoint,
+                                   alignedProofEndpoint: alignedProofEndpoint)
     }
 
-    private func applyPlannedRouteOptions(_ options: [NiuRouteOption], recordRecent: Bool,
-                                          usesNormalizedAppleEndpoint: Bool = false) {
+    @discardableResult
+    private func updateDestinationCanonicalCoordinate(from ingestion: AppleRouteIngestion) -> Bool {
+        guard destinationCanonicalWGS84 == nil, let destination else { return false }
+        let raw = NiuGeoPoint(latitude: destination.placemark.coordinate.latitude,
+                              longitude: destination.placemark.coordinate.longitude)
+        let hasNormalizedProof = ingestion.rawProofEndpoint != nil && ingestion.normalizedProofEndpoint != nil
+        if hasNormalizedProof {
+            let result = NiuAppleDestinationCoordinatePolicy.evaluate(
+                rawDestination: raw,
+                rawRouteEndpoint: ingestion.rawProofEndpoint,
+                normalizedRouteEndpoint: ingestion.normalizedProofEndpoint,
+                routeWasNormalized: true)
+            guard result.decision != .noProof else { return false }
+            emitAppleDestinationCoordinateDiagnostic(result)
+            var changed = false
+            if let canonical = result.canonicalWGS84 {
+                destinationCanonicalWGS84 = canonical
+                changed = true
+            }
+            if result.decision == .converted {
+                destinationCanonicalAppleNative = result.appleNative
+                destinationCanonicalIsAppleShifted = true
+                changed = true
+            }
+            return changed
+        }
+        if let alignedEndpoint = ingestion.alignedProofEndpoint {
+            let result = NiuAppleDestinationCoordinatePolicy.evaluateAligned(
+                rawDestination: raw, alignedRouteEndpoint: alignedEndpoint)
+            guard result.decision != .noProof else { return false }
+            emitAppleDestinationCoordinateDiagnostic(result)
+            if let canonical = result.canonicalWGS84 {
+                destinationCanonicalWGS84 = canonical
+                return true
+            }
+        }
+        return false
+    }
+
+    private func appleRoutePlanningFailureMessage(for evaluation: NiuAppleRouteCoordinateEvaluation) -> String {
+        if evaluation.routeCount > 0,
+           evaluation.usableRouteIndices.isEmpty,
+           !evaluation.unsafeRouteIndices.isEmpty {
+            return CWL("Apple 路线坐标暂不可靠，无法确认是否偏移，已取消本次规划。请等待定位更新后重试。")
+        }
+        return CWL("未找到可用的 Apple 骑行路线，请更换终点后重试。")
+    }
+
+    private func applyPlannedRouteOptions(_ options: [NiuRouteOption], recordRecent: Bool) {
         let unique = NiuRouteOption.distinct(options)
         guard let first = unique.first else { return }
         routeOptions = unique
-        appleRouteUsesNormalizedEndpoint = usesNormalizedAppleEndpoint
         selectedRouteIndex = 0
         NiuOffRouteReplanPolicy.reset(&offRouteReplanState)
         replanStatusMessage = nil
@@ -4467,7 +4578,10 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         routeFailureMessage = nil
         isNavigationFollowing = false
         if recordRecent, let destination {
-            let recent = recentDestination(from: destination)
+            let recent = recentDestination(from: destination,
+                                           canonicalWGS84: destinationCanonicalWGS84,
+                                           appleNative: destinationCanonicalAppleNative,
+                                           isAppleShifted: destinationCanonicalIsAppleShifted)
             if recent.latitude.isFinite, recent.longitude.isFinite,
                abs(recent.latitude) <= 90, abs(recent.longitude) <= 180 {
                 _ = NiuRecentDestinationsStore.record(recent)
@@ -4986,6 +5100,10 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         selectedRouteIndex = 0
         destination = nil
         destinationArea = nil
+        destinationCanonicalWGS84 = nil
+        destinationCanonicalAppleNative = nil
+        destinationCanonicalIsAppleShifted = nil
+        destinationPreservesLegacyRecentMarker = false
         routeSummaryText = nil
         routeFailureMessage = nil
         lastRouteStatus = nil
@@ -7272,7 +7390,10 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         activeRerouteAmapTask = nil
     }
 
-    private func recentDestination(from item: MKMapItem) -> NiuRecentDestination {
+    private func recentDestination(from item: MKMapItem,
+                                   canonicalWGS84: NiuGeoPoint?,
+                                   appleNative: NiuGeoPoint?,
+                                   isAppleShifted: Bool?) -> NiuRecentDestination {
         let placemark = item.placemark
         let name = (item.name ?? placemark.name)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -7281,17 +7402,33 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
             .first { !$0.isEmpty }
         let area = candidateArea?.isEmpty == false ? candidateArea : fallbackArea
+        let stored = canonicalWGS84 ?? NiuGeoPoint(latitude: placemark.coordinate.latitude,
+                                                   longitude: placemark.coordinate.longitude)
+        let canonicalMarker: Bool? = canonicalWGS84 != nil
+            ? true : (destinationPreservesLegacyRecentMarker ? nil : false)
         return NiuRecentDestination(
             name: name.isEmpty ? CWL("已选终点") : name,
             area: area,
-            latitude: placemark.coordinate.latitude,
-            longitude: placemark.coordinate.longitude
-        )
+            latitude: stored.latitude,
+            longitude: stored.longitude,
+            isCanonicalWGS84: canonicalMarker,
+            appleNativeLatitude: appleNative?.latitude,
+            appleNativeLongitude: appleNative?.longitude,
+            isAppleShifted: isAppleShifted)
     }
 
-    private func applyAcceptedDestination(_ item: MKMapItem, completion: (() -> Void)? = nil) {
+    private func applyAcceptedDestination(_ item: MKMapItem,
+                                          canonicalWGS84: NiuGeoPoint? = nil,
+                                          appleNativeCoordinate: NiuGeoPoint? = nil,
+                                          isAppleShifted: Bool? = nil,
+                                          preservesUnmarkedRecentMarker: Bool = false,
+                                          completion: (() -> Void)? = nil) {
         guard isRunning, !previewSuspended, mode == .liveMap else { return }
         destination = item
+        destinationCanonicalWGS84 = canonicalWGS84
+        destinationCanonicalAppleNative = appleNativeCoordinate
+        destinationCanonicalIsAppleShifted = isAppleShifted
+        destinationPreservesLegacyRecentMarker = preservesUnmarkedRecentMarker
         cancelAutomaticReroute()
         NiuOffRouteReplanPolicy.reset(&offRouteReplanState)
         replanStatusMessage = nil
@@ -7322,13 +7459,28 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         guard isRunning, !previewSuspended, mode == .liveMap,
               recent.latitude.isFinite, recent.longitude.isFinite,
               abs(recent.latitude) <= 90, abs(recent.longitude) <= 180 else { return }
+        let canonical = NiuRecentDestinationCoordinates.canonicalWGS84(for: recent)
+        let nativePoint: NiuGeoPoint
+        if routeServiceProvider == .apple {
+            nativePoint = NiuRecentDestinationCoordinates.appleRequestCoordinate(for: recent)
+        } else {
+            guard let wgs84 = NiuRecentDestinationCoordinates.amapWGS84Coordinate(for: recent) else {
+                publishStatus(CWL("该最近目的地尚未确认坐标，请重新搜索后再规划。"))
+                return
+            }
+            nativePoint = wgs84
+        }
         _ = cancelDestinationRequests()
         destinationArea = recent.area
-        let placemark = MKPlacemark(coordinate: CLLocationCoordinate2D(latitude: recent.latitude,
-                                                                       longitude: recent.longitude))
+        let placemark = MKPlacemark(coordinate: CLLocationCoordinate2D(latitude: nativePoint.latitude,
+                                                                       longitude: nativePoint.longitude))
         let item = MKMapItem(placemark: placemark)
         item.name = recent.name
-        applyAcceptedDestination(item)
+        applyAcceptedDestination(item,
+                                 canonicalWGS84: canonical,
+                                 appleNativeCoordinate: recent.appleNativeCoordinate,
+                                 isAppleShifted: recent.isAppleShifted,
+                                 preservesUnmarkedRecentMarker: recent.isCanonicalWGS84 == nil)
     }
 
     func cancelPlaceSearch() {
@@ -7351,9 +7503,10 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         let requestID = cancelDestinationRequests()
         let provider = routeServiceProvider
         let configGeneration = routingConfigGeneration
-        let offer: ([(MKMapItem, String?)]) -> Void = { [weak self] items in
+        let offer: ([(item: MKMapItem, area: String?, canonicalWGS84: NiuGeoPoint?)]) -> Void = { [weak self] items in
             guard let self, !items.isEmpty else { return }
-            let choices = items.map { item, area -> DestinationChoice in
+            let choices = items.map { entry -> DestinationChoice in
+                let (item, area, canonicalWGS84) = entry
                 let point = item.placemark.coordinate
                 let location = CLLocation(latitude: point.latitude, longitude: point.longitude)
                 let distance = self.latestLocation.map { $0.distance(from: location) }
@@ -7370,7 +7523,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                           self.routingConfigGeneration == configGeneration,
                           self.isRunning, !self.previewSuspended, self.mode == .liveMap else { return }
                     self.destinationArea = area
-                    self.applyAcceptedDestination(item) { completion(.success(title)) }
+                    self.applyAcceptedDestination(item, canonicalWGS84: canonicalWGS84) { completion(.success(title)) }
                 }
             }
             if choices.count == 1 { choices[0].select() }
@@ -7408,7 +7561,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                     }
                     offer(items.prefix(10).map { item in
                         let place = item.placemark
-                        return (item, place.title ?? place.locality ?? place.subLocality)
+                        return (item: item, area: place.title ?? place.locality ?? place.subLocality, canonicalWGS84: nil)
                     })
                 }
             }
@@ -7452,7 +7605,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                             let point = CLLocationCoordinate2D(latitude: poi.coordinate.latitude, longitude: poi.coordinate.longitude)
                             let item = MKMapItem(placemark: MKPlacemark(coordinate: point))
                             item.name = poi.name
-                            return (item, poi.area)
+                            return (item: item, area: poi.area, canonicalWGS84: poi.coordinate)
                         })
                     } catch {
                         let error = NSError(domain: "NiuMap", code: 15,
@@ -7474,6 +7627,10 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         routeAttempted = false
         destination = nil
         destinationArea = nil
+        destinationCanonicalWGS84 = nil
+        destinationCanonicalAppleNative = nil
+        destinationCanonicalIsAppleShifted = nil
+        destinationPreservesLegacyRecentMarker = false
         routeOptions = []
         selectedRouteIndex = 0
         routeSummaryText = nil
@@ -7562,17 +7719,19 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                         return
                     }
                     let routes = response?.routes ?? []
-                    let ingestion = self.makeAppleRouteOptions(from: routes, requestFix: appleRequestFix)
+                    let responseFix = self.appleResponseFix(at: self.clock())
+                    let ingestion = self.makeAppleRouteOptions(from: routes, requestFix: appleRequestFix,
+                                                              responseFix: responseFix)
                     let options = ingestion.options
                     guard !options.isEmpty else {
-                        self.failInitialRoutePlanning(CWL("未找到可用的 Apple 骑行路线，请更换终点后重试。"))
+                        self.failInitialRoutePlanning(self.appleRoutePlanningFailureMessage(for: ingestion.evaluation))
                         return
                     }
                     self.routeSummaryText = CWL("Apple 地图路线 · {1} 条备选", [String(describing: (options.count))])
                     self.lastRouteStatus = self.routeSummaryText
                     self.routeFailureMessage = nil
-                    self.applyPlannedRouteOptions(options, recordRecent: true,
-                        usesNormalizedAppleEndpoint: ingestion.decision == .convertGcj02ToWgs84)
+                    self.updateDestinationCanonicalCoordinate(from: ingestion)
+                    self.applyPlannedRouteOptions(options, recordRecent: true)
                 }
             }
         case .amap:
@@ -7584,8 +7743,9 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                 failInitialRoutePlanning(CWL("请先填写高德 Web 服务 Key 后再规划路线。"))
                 return
             }
-            let destinationPoint = NiuGeoPoint(latitude: destination.placemark.coordinate.latitude,
-                                               longitude: destination.placemark.coordinate.longitude)
+            let destinationPoint = destinationCanonicalWGS84 ?? NiuGeoPoint(
+                latitude: destination.placemark.coordinate.latitude,
+                longitude: destination.placemark.coordinate.longitude)
             let originPoint = NiuGeoPoint(latitude: location.coordinate.latitude, longitude: location.coordinate.longitude)
             guard let url = NiuAmapWeb.directionURL(mode: amapVehicleMode, key: amapKey,
                                                     originWgs84: originPoint, destinationWgs84: destinationPoint,
@@ -7630,8 +7790,9 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             return
         }
         let provider = routeServiceProvider
-        let destinationPoint = NiuGeoPoint(latitude: destination.placemark.coordinate.latitude,
-                                           longitude: destination.placemark.coordinate.longitude)
+        let destinationPoint = destinationCanonicalWGS84 ?? NiuGeoPoint(
+            latitude: destination.placemark.coordinate.latitude,
+            longitude: destination.placemark.coordinate.longitude)
         let originPoint = NiuGeoPoint(latitude: location.coordinate.latitude, longitude: location.coordinate.longitude)
         let destinationGeneration = destinationRequestGeneration
         let configGeneration = routingConfigGeneration
@@ -7677,14 +7838,24 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                         return
                     }
                     let routes = response?.routes ?? []
-                    let ingestion = self.makeAppleRouteOptions(from: routes, requestFix: appleRequestFix)
+                    let responseFix = self.appleResponseFix(at: self.clock())
+                    let ingestion = self.makeAppleRouteOptions(from: routes, requestFix: appleRequestFix,
+                                                              responseFix: responseFix)
                     let options = ingestion.options
                     guard !options.isEmpty else {
-                        self.handleRerouteFailure(CWL("未找到可用路线"))
+                        let reason: String
+                        if ingestion.evaluation.routeCount > 0,
+                           ingestion.evaluation.usableRouteIndices.isEmpty,
+                           !ingestion.evaluation.unsafeRouteIndices.isEmpty {
+                            reason = CWL("Apple 路线坐标暂不可靠")
+                        } else {
+                            reason = CWL("未找到可用路线")
+                        }
+                        self.handleRerouteFailure(reason)
                         return
                     }
-                    self.applyRerouteSuccess(options,
-                        usesNormalizedAppleEndpoint: ingestion.decision == .convertGcj02ToWgs84)
+                    let destinationUpdated = self.updateDestinationCanonicalCoordinate(from: ingestion)
+                    self.applyRerouteSuccess(options, updateRecentDestination: destinationUpdated)
                 }
             }
         case .amap:
@@ -7730,8 +7901,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         }
     }
 
-    private func applyRerouteSuccess(_ options: [NiuRouteOption],
-                                     usesNormalizedAppleEndpoint: Bool = false) {
+    private func applyRerouteSuccess(_ options: [NiuRouteOption], updateRecentDestination: Bool = false) {
         let unique = NiuRouteOption.distinct(options)
         guard let first = unique.first else {
             handleRerouteFailure(CWL("未找到可用路线"))
@@ -7764,7 +7934,6 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             return progress.fraction
         }
         routeOptions = unique
-        appleRouteUsesNormalizedEndpoint = usesNormalizedAppleEndpoint
         selectedRouteIndex = 0
         replanStatusMessage = nil
         stopVoiceGuidance(clearMarker: true)
@@ -7774,6 +7943,18 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             replacementStartFraction: replacementStart)
         seedPlannedNavigationEtaAnchor()
         routeFailureMessage = nil
+        if updateRecentDestination, let destination {
+            let recent = recentDestination(from: destination,
+                                           canonicalWGS84: destinationCanonicalWGS84,
+                                           appleNative: destinationCanonicalAppleNative,
+                                           isAppleShifted: destinationCanonicalIsAppleShifted)
+            if recent.latitude.isFinite, recent.longitude.isFinite,
+               abs(recent.latitude) <= 90, abs(recent.longitude) <= 180 {
+                let before = NiuRecentDestinationsStore.load()
+                let after = NiuRecentDestinationsStore.updateExisting(recent)
+                if after != before { recentsRevision += 1 }
+            }
+        }
         invalidateMapSnapshotForExplicitRefresh()
         publishStatus(CWL("已重新规划路线，继续导航…"))
         requestImmediateMapRefresh()
@@ -9889,12 +10070,13 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         title.textColor = .label
         content.addArrangedSubview(title)
         let note = UILabel()
-        note.text = CWL("导航中连续 5 秒偏离所选路线且定位精度 ≤25m 后自动重算；30 秒冷却，失败保留原路线。")
+        note.text = CWL("导航中连续 5 秒偏离所选路线后自动重算。30 秒冷却，失败保留原路线。定位精度需 ≤25m，15m 挡位需 ≤15m。")
         note.font = .preferredFont(forTextStyle: .caption1)
         note.textColor = .secondaryLabel
         note.numberOfLines = 0
         content.addArrangedSubview(note)
-        replanControl.selectedSegmentIndex = NiuOffRouteReplanThreshold.allCases.firstIndex(of: coordinator.producer.currentOffRouteReplanThreshold) ?? 2
+        replanControl.selectedSegmentIndex = NiuOffRouteReplanThreshold.allCases.firstIndex(of: coordinator.producer.currentOffRouteReplanThreshold)
+            ?? NiuOffRouteReplanThreshold.allCases.firstIndex(of: NiuOffRouteReplanThreshold.defaultThreshold) ?? 0
         replanControl.addAction(UIAction { [weak self] _ in self?.syncReplanFromUI() }, for: .valueChanged)
         content.addArrangedSubview(replanControl)
     }
@@ -10318,7 +10500,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         case .amap:
             basemapNote = CWL("当前底图为高德静态底图，需要高德 Web 服务 Key 与授权；Key 仅保存在本机钥匙串，清空或撤销授权时会取消高德请求并清除高德底图缓存；无 Key 或授权时保留路线示意且不请求高德服务。")
         }
-        let message = CWL("地图底图与路线服务相互独立：底图可选 OpenFreeMap（默认，矢量瓦片无需 Key）或高德地图（需高德 Web 服务 Key 与授权）；路线服务可选 Apple 地图（搜索与 MKDirections 路线）或高德 Web 服务（搜索与路线）。切换底图不会重置当前路线与导航。独立地图与骑行仪表各有一个独立的 Open-Meteo 天气开关（默认开启，可分别关闭并保存），开启时仅发送当前位置获取天气，不发送路线或目的地。规划可返回多条备选路线，选中路线与已返回备选可随时切换；Apple 路线按约 25 km/h 距离估算，开始骑行后按本次实际移动均速更新（高德有效时长保持原值，缺失时同样估算并标注“约”）；基于真实定位与所选路线折线计算进度、下一动作距离和预计时间。支持可选语音播报与偏航自动重算（关闭/30m/50m/100m；连续 5 秒、精度≤25m、30 秒冷却；失败保留原路线并显示重试状态），不提供车道级指引。{1}最近目的地仅保存在本机，可在「查看全部」中删除或清空。", [String(describing: (basemapNote))])
+        let message = CWL("地图底图与路线服务相互独立：底图可选 OpenFreeMap（默认，矢量瓦片无需 Key）或高德地图（需高德 Web 服务 Key 与授权）；路线服务可选 Apple 地图（搜索与 MKDirections 路线）或高德 Web 服务（搜索与路线）。切换底图不会重置当前路线与导航。独立地图与骑行仪表各有一个独立的 Open-Meteo 天气开关（默认开启，可分别关闭并保存），开启时仅发送当前位置获取天气，不发送路线或目的地。规划可返回多条备选路线，选中路线与已返回备选可随时切换；Apple 路线按约 25 km/h 距离估算，开始骑行后按本次实际移动均速更新（高德有效时长保持原值，缺失时同样估算并标注“约”）；基于真实定位与所选路线折线计算进度、下一动作距离和预计时间。支持可选语音播报与偏航自动重算（关闭/15m/30m/50m/100m，连续 5 秒、精度≤25m（15m 挡位≤15m）、30 秒冷却，失败保留原路线并显示重试状态），不提供车道级指引。{1}最近目的地仅保存在本机，可在「查看全部」中删除或清空。", [String(describing: (basemapNote))])
         let alert = UIAlertController(title: CWL("骑行路线说明"), message: message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: CWL("知道了"), style: .default))
         present(alert, animated: true)

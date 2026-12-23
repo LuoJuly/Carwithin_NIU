@@ -581,6 +581,14 @@ internal class NiuWheelAuxiliaryLink(
     }
 
     val isReleased: Boolean get() = released
+    /** Authoritative physical GATT connection for this exact bound preset address. */
+    val isConnected: Boolean
+        get() {
+            if (released) return false
+            val state = controller.state.value
+            if (state.connectedAddress?.equals(address, ignoreCase = true) != true) return false
+            return controller.liveConnectionContext()?.peer?.equals(address, ignoreCase = true) == true
+        }
 
     fun ownsFactory(candidate: NiuAuthorizedSdkFactory?): Boolean =
         candidate != null && candidate === factory
@@ -760,10 +768,20 @@ internal class NiuSetupBleLink(
     private var authStartIssue: String? = null
     private var sawConnecting = false
     private var released = false
+    private var boundAddress: String? = null
     private var lastPhase: NiuSetupBlePhase? = null
     private var lastMessage = ""
 
     val isReleased: Boolean get() = released
+    /** Authoritative physical GATT connection for this setup/control link. */
+    val isConnected: Boolean
+        get() {
+            if (released) return false
+            val addr = boundAddress ?: return false
+            val state = controller.state.value
+            if (state.connectedAddress?.equals(addr, ignoreCase = true) != true) return false
+            return controller.liveConnectionContext()?.peer?.equals(addr, ignoreCase = true) == true
+        }
 
     // Called from the explicit confirmation only. Recheck the original link again
     // on the GATT thread at dispatch, including the case where the UI was closed.
@@ -846,7 +864,9 @@ internal class NiuSetupBleLink(
         }
         boundCredentials = currentCredentials
         boundPresetDigest = selectedDigest
+        boundAddress = address
         if (!NiuAuthorizedSdkRegistry.install(factory)) {
+            boundAddress = null
             report(NiuSetupBlePhase.FAILED, "已有其他蓝牙连接或授权会话正在进行，未覆盖；请先等待完成或断开后重试。")
             return false
         }
@@ -920,6 +940,7 @@ internal class NiuSetupBleLink(
         readyContext = null
         boundCredentials = null
         boundPresetDigest = null
+        boundAddress = null
     }
 
     private fun tick() {

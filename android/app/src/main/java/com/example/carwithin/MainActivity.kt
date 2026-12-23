@@ -146,6 +146,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 
 // Keep supported brands and their presets in the order used by the iOS output menu.
@@ -198,6 +199,13 @@ class MainActivity : ComponentActivity() {
         // Shared across NIU presets, independent of the per-model instrument probe.
         const val NIU_AUTO_START = "niu.launchAutoStart"
         val niuColdStart = NiuColdStart()
+    }
+
+    private fun niuAutoStopSummary(start: Boolean, stop: Boolean): String = when {
+        start && stop -> "自动投屏与自动停止已开启"
+        start -> "自动投屏已开启"
+        stop -> "自动停止已开启"
+        else -> "已关闭"
     }
 
     private var projection by mutableStateOf<ProjectionService?>(null)
@@ -797,6 +805,14 @@ class MainActivity : ComponentActivity() {
         } else null
         val independentState = service?.niuIndependentState?.collectAsState()?.value
         val independentRunning = independentState?.running == true
+        val niuAutoStopTokenState = remember(service) { mutableStateOf(0) }
+        val niuAutoStopEvents = service?.niuAutoStopBleStopEvents
+        LaunchedEffect(niuAutoStopEvents) {
+            niuAutoStopEvents?.collect {
+                niuAutoStopTokenState.value++
+                bleConnection = false
+            }
+        }
         val bleMap = bleModel && independentRunning
         val bleRunning = state.carLifeRunning || bleMap
         val bleReady = bleMap || state.pictureReady
@@ -859,10 +875,15 @@ class MainActivity : ComponentActivity() {
                         mapStreamEnded = if (bleMap) service.bleMapEndCallback() else null,
                         photoOptions = options, homeDismiss = {
                             bleConnection = false
+                            service.clearNiuBlePhotoProjection()
                             if (bleMap) service.stopIndependentNiuSource()
                         }, pictureReady = ready,
                         homeStream = activePhotos,
                         presetRevision = blePresetRevision,
+                        onBleLinkStateChanged = service::updateNiuBleLinkState,
+                        onBlePhotoActiveChanged = service::updateNiuBlePhotoProjection,
+                        onBlePhotoStopped = service::clearNiuBlePhotoProjection,
+                        autoStopToken = niuAutoStopTokenState.value,
                         onWheel = { direction, session -> service.onNiuBleWheel(direction, session) })
                 }
             }
@@ -1162,7 +1183,7 @@ class MainActivity : ComponentActivity() {
                         val title = when (page) {
                             Page.HOME -> "CarWithin"
                             Page.SETTINGS -> "设置"
-                            Page.AUTO_START -> "自动启动"
+                            Page.AUTO_START -> if (state.model.isNiuProjection) "自动启停" else "自动启动"
                             Page.NIU_GUIDE -> "使用说明"
                             Page.NIU_QUICK_SETUP -> "一键配置"
                             Page.NIU_ACCOUNT -> "小牛账号"
@@ -1258,7 +1279,7 @@ class MainActivity : ComponentActivity() {
                                             page = Page.NIU_BLE_PRESETS
                                         },
                                         openModels = { niuPresetParent = Page.HOME; page = Page.NIU_PRESETS },
-                                        bleConnection = bleConnection, closeBle = { bleConnection = false },
+                                        bleConnection = bleConnection, closeBle = { bleConnection = false; service?.clearNiuBlePhotoProjection() },
                                         homePanel = { if (page == Page.HOME) homePanel(bleReady) },
                                         preset = selectedPreset,
                                         niuControl = niuControl,
@@ -1345,6 +1366,20 @@ class MainActivity : ComponentActivity() {
                                                     })
                                                 }
                                             })
+                                        if (niuLaunch) {
+                                            Rule()
+                                            var autoStop by remember(service, state.model) {
+                                                mutableStateOf(NiuAutoStopSettings.enabled(applicationContext))
+                                            }
+                                            Setting(Icons.Outlined.PlayArrow, Red, "断开车辆时自动停止",
+                                                subtitle = "投屏连接建立后，当前车辆相关链路全部断开约 3 秒时停止本次投屏。默认关闭。",
+                                                trailing = {
+                                                    Switch(autoStop, { enabled ->
+                                                        autoStop = enabled
+                                                        NiuAutoStopSettings.setEnabled(applicationContext, enabled)
+                                                    })
+                                                })
+                                        }
                                     }
                                     if (niuLaunch) {
                                         val source = niuControl.selected
@@ -1635,9 +1670,12 @@ class MainActivity : ComponentActivity() {
                                         } else {
                                             service?.automatic(state.model) == true
                                         }
-                                        Setting(Icons.Outlined.PlayArrow, Green, "自动启动",
+                                        val autoStartLabel = if (niuLaunch) "自动启停" else "自动启动"
+                                        val autoStopEnabled = niuLaunch && NiuAutoStopSettings.enabled(applicationContext)
+                                        Setting(Icons.Outlined.PlayArrow, Green, autoStartLabel,
                                             detail = when {
                                                 !autoStartSupported -> "不支持"
+                                                niuLaunch -> niuAutoStopSummary(autoStartEnabled, autoStopEnabled)
                                                 autoStartEnabled -> "已开启"
                                                 else -> "已关闭"
                                             }) { page = Page.AUTO_START }

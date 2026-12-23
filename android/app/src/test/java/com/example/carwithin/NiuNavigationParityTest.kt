@@ -361,9 +361,38 @@ class NiuNavigationParityTest {
         offTracker.optionMeters = 0
         assertFalse(offTracker.onSample(sample(0)))
         assertFalse(offTracker.onSample(sample(10_000)))
-        // 30/100m thresholds persisted values normalized.
+        // 15/30/50/100m thresholds persisted values normalized; legacy/invalid falls back to 50.
         assertEquals(50, normalizeNiuAutoReplanMeters(999))
+        assertEquals(15, normalizeNiuAutoReplanMeters(15))
         assertEquals(30, normalizeNiuAutoReplanMeters(30))
+        assertEquals(listOf(0, 15, 30, 50, 100), NIU_REPLAN_OPTIONS)
+        assertEquals(15f, niuReplanAccuracyLimitMeters(15))
+        assertEquals(25f, niuReplanAccuracyLimitMeters(30))
+        assertEquals(25f, niuReplanAccuracyLimitMeters(50))
+
+        // 15m mode triggers above 15m with accurate fixes, requires accuracy <=15m,
+        // keeps 5s persistence and 30s cooldown.
+        val tight = NiuAutoReplanTracker()
+        tight.optionMeters = 15
+        assertFalse(tight.onSample(sample(0, d = 16.0, acc = 10f)))
+        assertFalse(tight.onSample(sample(3_000, d = 16.0, acc = 10f)))
+        assertFalse(tight.onSample(sample(4_000, d = 16.0, acc = 20f))) // >15m accuracy resets
+        assertFalse(tight.onSample(sample(5_000, d = 16.0, acc = 10f)))
+        assertFalse(tight.onSample(sample(9_000, d = 16.0, acc = 10f)))
+        assertTrue(tight.onSample(sample(10_000, d = 16.0, acc = 15f)))
+        tight.complete(11_000, success = false)
+        assertFalse(tight.onSample(sample(12_000, d = 16.0, acc = 10f)))
+        assertFalse(tight.onSample(sample(16_000, d = 16.0, acc = 10f)))
+        assertFalse(tight.onSample(sample(40_999, d = 16.0, acc = 10f)))
+        assertFalse(tight.onSample(sample(41_000, d = 16.0, acc = 10f)))
+        assertFalse(tight.onSample(sample(45_000, d = 16.0, acc = 10f)))
+        assertTrue(tight.onSample(sample(46_000, d = 16.0, acc = 10f)))
+        tight.complete(46_000, success = true)
+        // Distance within threshold does not trigger even with a clean fix.
+        val within = NiuAutoReplanTracker()
+        within.optionMeters = 15
+        assertFalse(within.onSample(sample(0, d = 14.0, acc = 5f)))
+        assertFalse(within.onSample(sample(10_000, d = 14.0, acc = 5f)))
     }
 
     @Test fun basemapUrlGcjProjectionAndProviderNames() {

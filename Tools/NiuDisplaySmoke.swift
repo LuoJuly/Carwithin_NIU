@@ -693,6 +693,7 @@ struct NiuDisplaySmoke {
         presets(defaults)
         presetDefaults()
         independentSettings(defaults)
+        niuAutoStopPolicy()
         transportSettings(defaults)
         modelPresets(defaults)
         bluetoothServiceIdentification()
@@ -1054,6 +1055,116 @@ struct NiuDisplaySmoke {
             precondition(canvas.width % 2 == 0 && canvas.height % 2 == 0)
         }
         precondition(NiuResolution(width: 0, height: 0).sourceCanvas == (0, 0))
+    }
+
+    /// Fixture times are in milliseconds; feed converts them to TimeInterval seconds before update.
+    private static func niuAutoStopPolicy() {
+        let wifi: Set<NiuAutoStopLink> = [.wifi]
+        let ble: Set<NiuAutoStopLink> = [.ble]
+        let both: Set<NiuAutoStopLink> = [.wifi, .ble]
+        let none: Set<NiuAutoStopLink> = []
+        func feed(_ p: inout NiuAutoStopPolicy, now: TimeInterval, enabled: Bool = true,
+                  session: String? = "s1", primary: NiuAutoStopLink? = .wifi,
+                  active: Bool = true, primaryConnected: Bool = true,
+                  connected: Set<NiuAutoStopLink>? = nil) -> Bool {
+            p.update(enabled: enabled, session: session, primary: primary, sessionActive: active,
+                     primaryConnected: primaryConnected, connected: connected ?? wifi, now: now / 1000.0)
+        }
+
+        // Off is inert even after long complete loss.
+        var p = NiuAutoStopPolicy(grace: 3)
+        precondition(!feed(&p, now: 0, enabled: false, primaryConnected: true))
+        precondition(!feed(&p, now: 10_000, enabled: false, primaryConnected: false, connected: none))
+
+        // No established primary link never arms.
+        p = NiuAutoStopPolicy(grace: 3)
+        precondition(!feed(&p, now: 0, primaryConnected: false, connected: none))
+        precondition(!feed(&p, now: 10_000, primaryConnected: false, connected: none))
+
+        // Wi-Fi only does not wait for a never-connected auxiliary BLE.
+        p = NiuAutoStopPolicy(grace: 3)
+        precondition(!feed(&p, now: 0))
+        precondition(!feed(&p, now: 1_000, primaryConnected: false, connected: none))
+        precondition(!feed(&p, now: 3_999, primaryConnected: false, connected: none))
+        precondition(feed(&p, now: 4_000, primaryConnected: false, connected: none))
+        precondition(p.confirmAndFire(currentSession: "s1", currentEnabled: true))
+        precondition(!p.confirmAndFire(currentSession: "s1", currentEnabled: true))
+
+        // BLE-only ignores Wi-Fi and requires BLE loss.
+        p = NiuAutoStopPolicy(grace: 3)
+        precondition(!feed(&p, now: 0, primary: .ble, primaryConnected: true, connected: ble))
+        precondition(!feed(&p, now: 1_000, primary: .ble, primaryConnected: true, connected: both))
+        precondition(!feed(&p, now: 3_000, primary: .ble, primaryConnected: false, connected: wifi))
+        precondition(!feed(&p, now: 5_999, primary: .ble, primaryConnected: false, connected: wifi))
+        precondition(feed(&p, now: 6_000, primary: .ble, primaryConnected: false, connected: wifi))
+
+        // Dual links wait for both, Wi-Fi first then BLE.
+        p = NiuAutoStopPolicy(grace: 3)
+        precondition(!feed(&p, now: 0, connected: both))
+        precondition(!feed(&p, now: 500, primaryConnected: false, connected: ble))
+        precondition(!feed(&p, now: 5_000, primaryConnected: false, connected: ble))
+        precondition(!feed(&p, now: 5_000, primaryConnected: false, connected: none))
+        precondition(!feed(&p, now: 7_999, primaryConnected: false, connected: none))
+        precondition(feed(&p, now: 8_000, primaryConnected: false, connected: none))
+
+        // Dual links wait for both, BLE first then Wi-Fi.
+        p = NiuAutoStopPolicy(grace: 3)
+        precondition(!feed(&p, now: 0, connected: both))
+        precondition(!feed(&p, now: 500, primaryConnected: true, connected: wifi))
+        precondition(!feed(&p, now: 5_000, primaryConnected: true, connected: wifi))
+        precondition(!feed(&p, now: 5_000, primaryConnected: false, connected: none))
+        precondition(!feed(&p, now: 7_999, primaryConnected: false, connected: none))
+        precondition(feed(&p, now: 8_000, primaryConnected: false, connected: none))
+
+        // Late auxiliary BLE join becomes required.
+        p = NiuAutoStopPolicy(grace: 3)
+        precondition(!feed(&p, now: 0, connected: wifi))
+        precondition(!feed(&p, now: 1_000, connected: both))
+        precondition(!feed(&p, now: 2_000, primaryConnected: false, connected: ble))
+        precondition(!feed(&p, now: 4_000, primaryConnected: false, connected: none))
+        precondition(!feed(&p, now: 6_999, primaryConnected: false, connected: none))
+        precondition(feed(&p, now: 7_000, primaryConnected: false, connected: none))
+
+        // Reconnect within grace cancels pending work; next loss gets a fresh grace.
+        p = NiuAutoStopPolicy(grace: 3)
+        precondition(!feed(&p, now: 0, connected: both))
+        precondition(!feed(&p, now: 1_000, primaryConnected: false, connected: none))
+        precondition(!feed(&p, now: 3_000, primaryConnected: true, connected: wifi))
+        precondition(!feed(&p, now: 3_500, primaryConnected: false, connected: none))
+        precondition(!feed(&p, now: 6_499, primaryConnected: false, connected: none))
+        precondition(feed(&p, now: 6_500, primaryConnected: false, connected: none))
+
+        // Session change cancels the stale timer and requires a new established primary.
+        p = NiuAutoStopPolicy(grace: 3)
+        precondition(!feed(&p, now: 0, session: "old"))
+        precondition(!feed(&p, now: 1_000, session: "old", primaryConnected: false, connected: none))
+        precondition(!feed(&p, now: 4_000, session: "new", primaryConnected: false, connected: none))
+        precondition(!feed(&p, now: 10_000, session: "new", primaryConnected: false, connected: none))
+
+        // Stale confirmations from another session or disabled setting are rejected.
+        p = NiuAutoStopPolicy(grace: 3)
+        precondition(!feed(&p, now: 0, session: "s1"))
+        precondition(!feed(&p, now: 1_000, session: "s1", primaryConnected: false, connected: none))
+        precondition(feed(&p, now: 4_000, session: "s1", primaryConnected: false, connected: none))
+        precondition(!p.confirmAndFire(currentSession: "s2", currentEnabled: true))
+        precondition(!p.confirmAndFire(currentSession: "s1", currentEnabled: false))
+        precondition(p.confirmAndFire(currentSession: "s1", currentEnabled: true))
+
+        // Disabling cancels pending work; re-enabling while disconnected never fires stale work.
+        p = NiuAutoStopPolicy(grace: 3)
+        precondition(!feed(&p, now: 0))
+        precondition(!feed(&p, now: 1_000, primaryConnected: false, connected: none))
+        precondition(!feed(&p, now: 2_000, enabled: false, primaryConnected: false, connected: none))
+        precondition(!feed(&p, now: 3_000, primaryConnected: false, connected: none))
+        precondition(!feed(&p, now: 10_000, primaryConnected: false, connected: none))
+
+        // Other-output session change cannot consume or confirm the NIU session.
+        p = NiuAutoStopPolicy(grace: 3)
+        precondition(!feed(&p, now: 0, session: "niu-output"))
+        precondition(!feed(&p, now: 500, session: "niu-output", primaryConnected: false, connected: none))
+        precondition(!feed(&p, now: 4_000, session: "other-output", connected: wifi))
+        precondition(!p.confirmAndFire(currentSession: "niu-output", currentEnabled: true))
+        precondition(!feed(&p, now: 10_000, session: "other-output", primaryConnected: false, connected: none))
     }
 
     /// Four standard presets must stay in the documented order, map to their sending size,

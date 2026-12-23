@@ -320,13 +320,17 @@ internal object NiuOpenMeteoWeatherPrefs {
 
 internal const val NIU_REPLAN_DEFAULT_METERS = 50
 internal const val NIU_REPLAN_MIN_ACCURACY_M = 25f
+internal const val NIU_REPLAN_LOW_THRESHOLD_ACCURACY_M = 15f
 internal const val NIU_REPLAN_SUSTAIN_MS = 5_000L
 internal const val NIU_REPLAN_MAX_FIX_GAP_MS = 4_000L
 internal const val NIU_REPLAN_COOLDOWN_MS = 30_000L
-internal val NIU_REPLAN_OPTIONS = listOf(0, 30, 50, 100)
+internal val NIU_REPLAN_OPTIONS = listOf(0, 15, 30, 50, 100)
 
 internal fun normalizeNiuAutoReplanMeters(raw: Int): Int =
     if (raw in NIU_REPLAN_OPTIONS) raw else NIU_REPLAN_DEFAULT_METERS
+
+internal fun niuReplanAccuracyLimitMeters(optionMeters: Int): Float =
+    if (optionMeters in 1..15) NIU_REPLAN_LOW_THRESHOLD_ACCURACY_M else NIU_REPLAN_MIN_ACCURACY_M
 
 internal data class NiuReplanSample(
     val elapsedMs: Long,
@@ -368,8 +372,9 @@ internal class NiuAutoReplanTracker {
         if (lastAcceptedMs == sample.elapsedMs) return false
         lastAcceptedMs = sample.elapsedMs
         if (optionMeters <= 0 || inFlight) return false
+        val accuracyLimit = niuReplanAccuracyLimitMeters(optionMeters)
         val validAccuracy = sample.accuracyMeters.isFinite() && sample.accuracyMeters > 0f &&
-            sample.accuracyMeters <= NIU_REPLAN_MIN_ACCURACY_M
+            sample.accuracyMeters <= accuracyLimit
         if (!sample.hasRecentFix || !validAccuracy || !sample.distanceMeters.isFinite()) {
             offSinceMs = null
             lastSampleMs = sample.elapsedMs

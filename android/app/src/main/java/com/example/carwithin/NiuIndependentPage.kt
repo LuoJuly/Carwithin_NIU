@@ -2166,11 +2166,11 @@ private fun NiuNavigationSections(
                 color = colors.onSurface,
             )
             Text(
-                "仅在线路线，需已勾选在线同意；连续 5 秒偏离后自动重算，失败保留原路线。",
+                "仅在线路线，需已勾选在线同意。连续 5 秒偏离后自动重算，失败保留原路线。定位精度需 ≤25m，15m 挡位需 ≤15m。",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant,
             )
-            val options = listOf(0 to "关闭", 30 to "30m", 50 to "50m", 100 to "100m")
+            val options = listOf(0 to "关闭", 15 to "15m", 30 to "30m", 50 to "50m", 100 to "100m")
             val selectedIndex = options.indexOfFirst { it.first == nav.autoReplanMeters }.coerceAtLeast(0)
             NiuSegmentedPillBar(
                 labels = options.map { it.second to it.second },

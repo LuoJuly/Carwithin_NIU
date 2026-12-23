@@ -2675,9 +2675,77 @@ struct NiuRecentDestination: Codable, Equatable, Sendable, Identifiable {
     let area: String?
     let latitude: Double
     let longitude: Double
+    /// Explicitly marked canonical WGS84 entries may be reused with AMap/display.
+    /// Missing values on old history are left untouched.
+    let isCanonicalWGS84: Bool?
+    /// Original Apple placemark coordinates, kept only when an Apple endpoint proved a GCJ-02 shift.
+    let appleNativeLatitude: Double?
+    let appleNativeLongitude: Double?
+    let isAppleShifted: Bool?
+
+    init(name: String, area: String?, latitude: Double, longitude: Double,
+         isCanonicalWGS84: Bool? = nil,
+         appleNativeLatitude: Double? = nil,
+         appleNativeLongitude: Double? = nil,
+         isAppleShifted: Bool? = nil) {
+        self.name = name
+        self.area = area
+        self.latitude = latitude
+        self.longitude = longitude
+        self.isCanonicalWGS84 = isCanonicalWGS84
+        self.appleNativeLatitude = appleNativeLatitude
+        self.appleNativeLongitude = appleNativeLongitude
+        self.isAppleShifted = isAppleShifted
+    }
+
+    static let appleNativeConsistencyToleranceMeters = 50.0
+    static let maximumUnshiftedNativeOffsetMeters = 50.0
 
     var id: String { "\(latitude)|\(longitude)|\(name)" }
     var coordinate: NiuGeoPoint { NiuGeoPoint(latitude: latitude, longitude: longitude) }
+    var appleNativeCoordinate: NiuGeoPoint? {
+        guard let appleNativeLatitude, let appleNativeLongitude,
+              appleNativeLatitude.isFinite, appleNativeLongitude.isFinite,
+              abs(appleNativeLatitude) <= 90, abs(appleNativeLongitude) <= 180,
+              latitude.isFinite, longitude.isFinite,
+              abs(latitude) <= 90, abs(longitude) <= 180 else { return nil }
+        let native = NiuGeoPoint(latitude: appleNativeLatitude, longitude: appleNativeLongitude)
+        let offset = NiuNavigationGeometry.distanceMeters(from: coordinate, to: native)
+        guard offset.isFinite else { return nil }
+        if isAppleShifted == true {
+            guard offset >= NiuAppleRouteCoordinatePolicy.minimumPlausibleOffsetMeters,
+                  offset <= NiuAppleRouteCoordinatePolicy.maximumPlausibleOffsetMeters else { return nil }
+            let expected = NiuAmapCoordinate.wgs84ToGcj02(coordinate)
+            let consistency = NiuNavigationGeometry.distanceMeters(from: expected, to: native)
+            guard consistency.isFinite, consistency <= Self.appleNativeConsistencyToleranceMeters else { return nil }
+        } else {
+            guard offset <= Self.maximumUnshiftedNativeOffsetMeters else { return nil }
+        }
+        return native
+    }
+}
+
+enum NiuRecentDestinationCoordinates {
+    /// Apple requests reuse retained native coordinates; only explicitly proven Apple-shifted
+    /// entries without native coordinates are restored to GCJ-02. Legacy/AMap entries stay as stored.
+    static func appleRequestCoordinate(for recent: NiuRecentDestination) -> NiuGeoPoint {
+        if let native = recent.appleNativeCoordinate { return native }
+        if recent.isCanonicalWGS84 == true, recent.isAppleShifted == true {
+            return NiuAmapCoordinate.wgs84ToGcj02(recent.coordinate)
+        }
+        return recent.coordinate
+    }
+
+    static func canonicalWGS84(for recent: NiuRecentDestination) -> NiuGeoPoint? {
+        recent.isCanonicalWGS84 == true ? recent.coordinate : nil
+    }
+
+    /// Legacy entries without a frame marker keep their previous behavior. New entries explicitly
+    /// marked non-canonical must not be silently passed to AMap as WGS84.
+    static func amapWGS84Coordinate(for recent: NiuRecentDestination) -> NiuGeoPoint? {
+        if recent.isCanonicalWGS84 == false { return nil }
+        return recent.coordinate
+    }
 }
 
 enum NiuRecentDestinationsStore {
@@ -2695,28 +2763,138 @@ enum NiuRecentDestinationsStore {
         }.prefix(maximumCount))
     }
 
+    private static func normalizedName(_ name: String) -> String {
+        name.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func mergedAppleMetadata(destination: NiuRecentDestination,
+                                            existing: NiuRecentDestination?) -> (canonical: Bool?, native: NiuGeoPoint?, shifted: Bool?) {
+        let newProvenShifted = destination.isCanonicalWGS84 == true && destination.isAppleShifted == true
+        let canonical: Bool? = {
+            if destination.isCanonicalWGS84 == true { return true }
+            if existing?.isCanonicalWGS84 == true { return true }
+            return destination.isCanonicalWGS84
+        }()
+        let native: NiuGeoPoint? = {
+            if newProvenShifted, let native = destination.appleNativeCoordinate { return native }
+            if let existingNative = existing?.appleNativeCoordinate { return existingNative }
+            return destination.appleNativeCoordinate
+        }()
+        let shifted: Bool? = {
+            if newProvenShifted { return true }
+            if existing?.isAppleShifted == true, existing?.appleNativeCoordinate != nil || native != nil { return true }
+            if destination.isAppleShifted == true, native != nil { return true }
+            return destination.isAppleShifted ?? existing?.isAppleShifted
+        }()
+        return (canonical, native, shifted)
+    }
+
     @discardableResult
     static func record(_ destination: NiuRecentDestination, defaults: UserDefaults = .standard) -> [NiuRecentDestination] {
         guard destination.latitude.isFinite, destination.longitude.isFinite,
               abs(destination.latitude) <= 90, abs(destination.longitude) <= 180 else { return load(defaults: defaults) }
         let loaded = load(defaults: defaults)
-        let trimmedName = destination.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedName = normalizedName(destination.name)
+        let finalName = trimmedName.isEmpty ? NiuCL("已选终点") : trimmedName
         let trimmedArea = destination.area?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let existingArea = loaded.first {
+        let canonicalMatch = loaded.first {
             NiuNavigationGeometry.distanceMeters(from: destination.coordinate, to: $0.coordinate) <= coordinateToleranceMeters
-        }?.area
+        }
+        let legacyNativeMatch: NiuRecentDestination? = {
+            guard destination.isCanonicalWGS84 == true,
+                  destination.isAppleShifted == true,
+                  let native = destination.appleNativeCoordinate else { return nil }
+            return loaded.first {
+                normalizedName($0.name) == finalName &&
+                    $0.isCanonicalWGS84 != true &&
+                    NiuNavigationGeometry.distanceMeters(from: $0.coordinate, to: native) <= coordinateToleranceMeters
+            }
+        }()
+        let existingArea = canonicalMatch?.area ?? legacyNativeMatch?.area
         let area = trimmedArea?.isEmpty == false ? trimmedArea : existingArea
+        let metadata = mergedAppleMetadata(destination: destination, existing: canonicalMatch)
         let item = NiuRecentDestination(
-            name: trimmedName.isEmpty ? NiuCL("已选终点") : trimmedName,
+            name: finalName,
             area: area,
             latitude: destination.latitude,
-            longitude: destination.longitude
+            longitude: destination.longitude,
+            isCanonicalWGS84: metadata.canonical,
+            appleNativeLatitude: metadata.native?.latitude,
+            appleNativeLongitude: metadata.native?.longitude,
+            isAppleShifted: metadata.shifted
         )
-        var items = loaded.filter {
-            NiuNavigationGeometry.distanceMeters(from: item.coordinate, to: $0.coordinate) > coordinateToleranceMeters
+        let provenNative = item.isCanonicalWGS84 == true && item.isAppleShifted == true
+            ? item.appleNativeCoordinate : nil
+        var items = loaded.filter { existing in
+            if NiuNavigationGeometry.distanceMeters(from: item.coordinate, to: existing.coordinate) <= coordinateToleranceMeters {
+                return false
+            }
+            if let provenNative,
+               normalizedName(existing.name) == finalName,
+               existing.isCanonicalWGS84 != true,
+               NiuNavigationGeometry.distanceMeters(from: existing.coordinate, to: provenNative) <= coordinateToleranceMeters {
+                return false
+            }
+            return true
         }
         items.insert(item, at: 0)
         if items.count > maximumCount { items.removeSubrange(maximumCount..<items.count) }
+        save(items, defaults: defaults)
+        return items
+    }
+
+    /// Update an existing recent in place when a reroute later proves its coordinate frame.
+    /// Never inserts or resurrects a destination the user already deleted.
+    @discardableResult
+    static func updateExisting(_ destination: NiuRecentDestination, defaults: UserDefaults = .standard) -> [NiuRecentDestination] {
+        guard destination.latitude.isFinite, destination.longitude.isFinite,
+              abs(destination.latitude) <= 90, abs(destination.longitude) <= 180 else { return load(defaults: defaults) }
+        let loaded = load(defaults: defaults)
+        let finalName = normalizedName(destination.name)
+        let canonicalIndex = loaded.firstIndex {
+            NiuNavigationGeometry.distanceMeters(from: destination.coordinate, to: $0.coordinate) <= coordinateToleranceMeters
+        }
+        let nativeIndex: Int? = {
+            guard destination.isCanonicalWGS84 == true,
+                  destination.isAppleShifted == true,
+                  let native = destination.appleNativeCoordinate else { return nil }
+            return loaded.firstIndex {
+                normalizedName($0.name) == finalName &&
+                    $0.isCanonicalWGS84 != true &&
+                    NiuNavigationGeometry.distanceMeters(from: $0.coordinate, to: native) <= coordinateToleranceMeters
+            }
+        }()
+        guard let index = canonicalIndex ?? nativeIndex else { return loaded }
+        let existing = loaded[index]
+        let trimmedArea = destination.area?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let area = trimmedArea?.isEmpty == false ? trimmedArea : existing.area
+        let metadata = mergedAppleMetadata(destination: destination, existing: existing)
+        let name = normalizedName(existing.name).isEmpty
+            ? (finalName.isEmpty ? NiuCL("已选终点") : finalName)
+            : existing.name
+        let updated = NiuRecentDestination(
+            name: name,
+            area: area,
+            latitude: destination.latitude,
+            longitude: destination.longitude,
+            isCanonicalWGS84: metadata.canonical,
+            appleNativeLatitude: metadata.native?.latitude,
+            appleNativeLongitude: metadata.native?.longitude,
+            isAppleShifted: metadata.shifted
+        )
+        var items: [NiuRecentDestination] = []
+        items.reserveCapacity(loaded.count)
+        for (entryIndex, entry) in loaded.enumerated() {
+            if entryIndex == index {
+                items.append(updated)
+            } else if let nativeIndex, entryIndex == nativeIndex,
+                      normalizedName(entry.name) == normalizedName(updated.name),
+                      entry.isCanonicalWGS84 != true {
+                continue
+            } else {
+                items.append(entry)
+            }
+        }
         save(items, defaults: defaults)
         return items
     }
@@ -3379,6 +3557,22 @@ struct NiuRouteOption: Equatable, Sendable {
     let durationSeconds: TimeInterval?
     let notes: String?
     let provider: NiuRouteProvider
+    /// True when Apple route geometry was converted from GCJ-02 to WGS-84.
+    let coordinateNormalized: Bool
+    /// True when the geometry is known to be in WGS-84 (normalized or already aligned).
+    let coordinateUsesWGS84: Bool
+
+    init(geometry: NiuRouteGeometry, name: String?, durationSeconds: TimeInterval?,
+         notes: String?, provider: NiuRouteProvider,
+         coordinateNormalized: Bool = false, coordinateUsesWGS84: Bool = false) {
+        self.geometry = geometry
+        self.name = name
+        self.durationSeconds = durationSeconds
+        self.notes = notes
+        self.provider = provider
+        self.coordinateNormalized = coordinateNormalized
+        self.coordinateUsesWGS84 = coordinateUsesWGS84
+    }
 }
 
 enum NiuRouteProviderSettings {
@@ -3459,15 +3653,18 @@ enum NiuOpenMeteoWeatherPolicy {
 
 enum NiuOffRouteReplanThreshold: String, CaseIterable, Sendable {
     case off = "off"
+    case meters15 = "15"
     case meters30 = "30"
     case meters50 = "50"
     case meters100 = "100"
 
     static let key = "niu.map.autoReplan.v1"
+    static let defaultThreshold: NiuOffRouteReplanThreshold = .meters50
 
     var distanceMeters: Double? {
         switch self {
         case .off: return nil
+        case .meters15: return 15
         case .meters30: return 30
         case .meters50: return 50
         case .meters100: return 100
@@ -3476,13 +3673,14 @@ enum NiuOffRouteReplanThreshold: String, CaseIterable, Sendable {
     var title: String {
         switch self {
         case .off: return NiuCL("关闭")
+        case .meters15: return "15m"
         case .meters30: return "30m"
         case .meters50: return "50m"
         case .meters100: return "100m"
         }
     }
     static func load(defaults: UserDefaults = .standard) -> NiuOffRouteReplanThreshold {
-        defaults.string(forKey: key).flatMap(NiuOffRouteReplanThreshold.init(rawValue:)) ?? .meters50
+        defaults.string(forKey: key).flatMap(NiuOffRouteReplanThreshold.init(rawValue:)) ?? defaultThreshold
     }
     static func save(_ threshold: NiuOffRouteReplanThreshold, defaults: UserDefaults = .standard) {
         defaults.set(threshold.rawValue, forKey: key)
@@ -3510,9 +3708,15 @@ struct NiuOffRouteReplanInput: Equatable, Sendable {
 enum NiuOffRouteReplanPolicy {
     static let minimumOutsideDuration: TimeInterval = 5
     static let maximumAccuracyMeters = 25.0
+    static let lowThresholdMeters = 15.0
+    static let lowThresholdMaximumAccuracyMeters = 15.0
     static let cooldownSeconds: TimeInterval = 30
     static let maximumFixAge: TimeInterval = 5
     static let maximumSampleGap: TimeInterval = 10
+
+    static func maximumAccuracyMeters(forThresholdMeters thresholdMeters: Double) -> Double {
+        thresholdMeters <= lowThresholdMeters ? lowThresholdMaximumAccuracyMeters : maximumAccuracyMeters
+    }
 
     static func reset(_ state: inout NiuOffRouteReplanState) {
         state = NiuOffRouteReplanState()
@@ -3533,9 +3737,10 @@ enum NiuOffRouteReplanPolicy {
         }
         guard !state.inFlight else { return false }
         let fixAge = input.now - input.fixTimestamp
+        let accuracyLimit = maximumAccuracyMeters(forThresholdMeters: input.thresholdMeters)
         guard input.fixTimestamp.isFinite, input.now.isFinite, fixAge >= -1, fixAge <= maximumFixAge,
               input.horizontalAccuracy.isFinite, input.horizontalAccuracy >= 0,
-              input.horizontalAccuracy <= maximumAccuracyMeters else {
+              input.horizontalAccuracy <= accuracyLimit else {
             state.outsideSince = nil
             state.lastFixTimestamp = nil
             state.lastAcceptedAt = nil
@@ -3669,6 +3874,12 @@ struct NiuAppleRouteCoordinateEvaluation: Equatable, Sendable {
     let horizontalAccuracyMeters: Double?
     let fixAgeSeconds: Double?
     let routeCount: Int
+    let normalizedRouteIndices: [Int]
+    let wgs84RouteIndices: [Int]
+    let usableRouteIndices: [Int]
+    let unsafeRouteIndices: [Int]
+    let usedFallbackEvidence: Bool
+    let usedResponseFix: Bool
 
     var diagnosticText: String {
         func roundedMeters(_ value: Double?) -> String {
@@ -3683,43 +3894,100 @@ struct NiuAppleRouteCoordinateEvaluation: Equatable, Sendable {
             guard let value, value.isFinite else { return "na" }
             return String(format: "%.1f", value)
         }
-        return "apple-route-coordinate decision=\(decision.rawValue) reason=\(reason.rawValue) routes=\(routeCount) rawStartM=\(roundedMeters(rawStartDistanceMeters)) correctedStartM=\(roundedMeters(correctedStartDistanceMeters)) improvementM=\(roundedSignedMeters(improvementMeters)) accuracyM=\(roundedTenths(horizontalAccuracyMeters)) fixAgeS=\(roundedTenths(fixAgeSeconds))"
+        return "apple-route-coordinate decision=\(decision.rawValue) reason=\(reason.rawValue) routes=\(routeCount) normalized=\(normalizedRouteIndices.count)/\(routeCount) usable=\(usableRouteIndices.count)/\(routeCount) unsafe=\(unsafeRouteIndices.count) rawStartM=\(roundedMeters(rawStartDistanceMeters)) correctedStartM=\(roundedMeters(correctedStartDistanceMeters)) improvementM=\(roundedSignedMeters(improvementMeters)) accuracyM=\(roundedTenths(horizontalAccuracyMeters)) fixAgeS=\(roundedTenths(fixAgeSeconds)) evidence=\(usedFallbackEvidence ? "fallback" : "strict") fix=\(usedResponseFix ? "response" : "request")"
     }
 }
 
 enum NiuAppleRouteCoordinatePolicy {
     static let maximumFixAgeSeconds: TimeInterval = 8
     static let maximumHorizontalAccuracyMeters = 25.0
+    static let fallbackMaximumHorizontalAccuracyMeters = 65.0
     static let minimumRawStartDistanceMeters = 120.0
     static let maximumCorrectedStartDistanceMeters = 45.0
     static let minimumImprovementMeters = 100.0
+    static let fallbackMinimumRawStartDistanceMeters = 200.0
+    static let fallbackMaximumCorrectedStartDistanceMeters = 65.0
+    static let fallbackMinimumImprovementMeters = 200.0
     static let minimumPlausibleOffsetMeters = 50.0
     static let maximumPlausibleOffsetMeters = 1_500.0
+
+    private struct ValidatedFix {
+        let point: NiuGeoPoint
+        let accuracy: Double
+        let age: Double
+        let usedResponseFix: Bool
+    }
 
     private static func isValid(_ point: NiuGeoPoint) -> Bool {
         point.latitude.isFinite && point.longitude.isFinite &&
             abs(point.latitude) <= 90 && abs(point.longitude) <= 180
     }
 
+    private static func validate(_ fix: NiuAppleRouteCoordinateFix) -> (fix: ValidatedFix?, reason: NiuAppleRouteCoordinateReason?) {
+        let point = NiuGeoPoint(latitude: fix.latitude, longitude: fix.longitude)
+        guard isValid(point), fix.requestTimestamp.isFinite, fix.fixTimestamp.isFinite else {
+            return (nil, .invalidFix)
+        }
+        let age = fix.requestTimestamp - fix.fixTimestamp
+        guard age.isFinite, age >= -1 else { return (nil, .invalidFix) }
+        guard age <= maximumFixAgeSeconds else { return (nil, .staleFix) }
+        guard fix.horizontalAccuracy.isFinite, fix.horizontalAccuracy >= 0 else { return (nil, .poorAccuracy) }
+        guard fix.horizontalAccuracy <= fallbackMaximumHorizontalAccuracyMeters else { return (nil, .poorAccuracy) }
+        return (ValidatedFix(point: point, accuracy: fix.horizontalAccuracy, age: age, usedResponseFix: false), nil)
+    }
+
     static func evaluate(routes rawRoutes: [[NiuGeoPoint]],
-                         requestFix: NiuAppleRouteCoordinateFix) -> NiuAppleRouteCoordinateEvaluation {
-        let gps = NiuGeoPoint(latitude: requestFix.latitude, longitude: requestFix.longitude)
-        let fixCoordinateValid = isValid(gps)
-        let fixAge: Double? = requestFix.requestTimestamp.isFinite && requestFix.fixTimestamp.isFinite
-            ? requestFix.requestTimestamp - requestFix.fixTimestamp : nil
-        let accuracy: Double? = requestFix.horizontalAccuracy.isFinite
-            ? requestFix.horizontalAccuracy : nil
+                         requestFix: NiuAppleRouteCoordinateFix,
+                         responseFix: NiuAppleRouteCoordinateFix? = nil) -> NiuAppleRouteCoordinateEvaluation {
+        let requestValidation = validate(requestFix)
+        let responseValidation = responseFix.map(validate)
+        let chosen: ValidatedFix?
+        if let request = requestValidation.fix {
+            if request.accuracy <= maximumHorizontalAccuracyMeters {
+                chosen = request
+            } else if let response = responseValidation?.fix, response.accuracy < request.accuracy {
+                chosen = ValidatedFix(point: response.point, accuracy: response.accuracy,
+                                      age: response.age, usedResponseFix: true)
+            } else {
+                chosen = request
+            }
+        } else if let response = responseValidation?.fix {
+            chosen = ValidatedFix(point: response.point, accuracy: response.accuracy,
+                                  age: response.age, usedResponseFix: true)
+        } else {
+            chosen = nil
+        }
+        let failureReason: NiuAppleRouteCoordinateReason
+        if let reason = requestValidation.reason {
+            failureReason = reason
+        } else if let reason = responseValidation?.reason {
+            failureReason = reason
+        } else {
+            failureReason = .invalidFix
+        }
+
+        let diagnosticPoint: NiuGeoPoint? = {
+            if let chosen { return chosen.point }
+            let requestPoint = NiuGeoPoint(latitude: requestFix.latitude, longitude: requestFix.longitude)
+            return isValid(requestPoint) ? requestPoint : nil
+        }()
+        let accuracy: Double? = {
+            if let chosen { return chosen.accuracy }
+            return requestFix.horizontalAccuracy.isFinite ? requestFix.horizontalAccuracy : nil
+        }()
+        let fixAge: Double? = chosen?.age ?? (requestFix.requestTimestamp.isFinite && requestFix.fixTimestamp.isFinite
+            ? requestFix.requestTimestamp - requestFix.fixTimestamp : nil)
         let primaryRaw = rawRoutes.first?.first
         let primaryCorrected: NiuGeoPoint? = primaryRaw.flatMap {
             isValid($0) ? NiuAmapCoordinate.gcj02ToWgs84($0) : nil
         }
         let rawDistance: Double? = {
-            guard fixCoordinateValid, let primaryRaw, isValid(primaryRaw) else { return nil }
-            return NiuNavigationGeometry.distanceMeters(from: gps, to: primaryRaw)
+            guard let diagnosticPoint, let primaryRaw, isValid(primaryRaw) else { return nil }
+            return NiuNavigationGeometry.distanceMeters(from: diagnosticPoint, to: primaryRaw)
         }()
         let correctedDistance: Double? = {
-            guard fixCoordinateValid, let primaryCorrected, isValid(primaryCorrected) else { return nil }
-            return NiuNavigationGeometry.distanceMeters(from: gps, to: primaryCorrected)
+            guard let diagnosticPoint, let primaryCorrected, isValid(primaryCorrected) else { return nil }
+            return NiuNavigationGeometry.distanceMeters(from: diagnosticPoint, to: primaryCorrected)
         }()
         let improvement: Double? = {
             guard let rawDistance, let correctedDistance,
@@ -3729,7 +3997,12 @@ enum NiuAppleRouteCoordinatePolicy {
 
         func result(_ decision: NiuAppleRouteCoordinateDecision,
                     _ reason: NiuAppleRouteCoordinateReason,
-                    routes: [[NiuGeoPoint]]) -> NiuAppleRouteCoordinateEvaluation {
+                    routes: [[NiuGeoPoint]],
+                    normalizedIndices: [Int] = [],
+                    wgs84Indices: [Int] = [],
+                    usableIndices: [Int] = [],
+                    unsafeIndices: [Int] = [],
+                    usedFallback: Bool = false) -> NiuAppleRouteCoordinateEvaluation {
             NiuAppleRouteCoordinateEvaluation(
                 decision: decision, reason: reason, routes: routes,
                 rawStartDistanceMeters: rawDistance,
@@ -3737,66 +4010,250 @@ enum NiuAppleRouteCoordinatePolicy {
                 improvementMeters: improvement,
                 horizontalAccuracyMeters: accuracy,
                 fixAgeSeconds: fixAge,
-                routeCount: rawRoutes.count)
+                routeCount: rawRoutes.count,
+                normalizedRouteIndices: normalizedIndices,
+                wgs84RouteIndices: wgs84Indices,
+                usableRouteIndices: usableIndices,
+                unsafeRouteIndices: unsafeIndices,
+                usedFallbackEvidence: usedFallback,
+                usedResponseFix: chosen?.usedResponseFix ?? false)
         }
 
-        guard fixCoordinateValid,
-              requestFix.requestTimestamp.isFinite,
-              requestFix.fixTimestamp.isFinite,
-              let fixAge, fixAge.isFinite, fixAge >= -1 else {
-            return result(.preserveRaw, .invalidFix, routes: rawRoutes)
-        }
-        guard fixAge <= maximumFixAgeSeconds else {
-            return result(.preserveRaw, .staleFix, routes: rawRoutes)
-        }
-        guard let accuracy, accuracy >= 0, accuracy <= maximumHorizontalAccuracyMeters else {
-            return result(.preserveRaw, .poorAccuracy, routes: rawRoutes)
-        }
         guard !rawRoutes.isEmpty else {
             return result(.preserveRaw, .noRoutes, routes: rawRoutes)
         }
 
+        guard let chosen else {
+            var usableIndices: [Int] = []
+            var unsafeIndices: [Int] = []
+            for (index, rawPoints) in rawRoutes.enumerated() {
+                guard let rawStart = rawPoints.first, isValid(rawStart) else {
+                    unsafeIndices.append(index)
+                    continue
+                }
+                let correctedStart = NiuAmapCoordinate.gcj02ToWgs84(rawStart)
+                guard isValid(correctedStart) else {
+                    unsafeIndices.append(index)
+                    continue
+                }
+                let offsetDistance = NiuNavigationGeometry.distanceMeters(from: rawStart, to: correctedStart)
+                guard offsetDistance.isFinite else {
+                    unsafeIndices.append(index)
+                    continue
+                }
+                if offsetDistance >= minimumPlausibleOffsetMeters,
+                   offsetDistance <= maximumPlausibleOffsetMeters {
+                    unsafeIndices.append(index)
+                } else if offsetDistance > maximumPlausibleOffsetMeters {
+                    unsafeIndices.append(index)
+                } else {
+                    usableIndices.append(index)
+                }
+            }
+            return result(.preserveRaw, failureReason, routes: rawRoutes,
+                          wgs84Indices: usableIndices,
+                          usableIndices: usableIndices,
+                          unsafeIndices: unsafeIndices)
+        }
+
+        let primaryStartInvalid: Bool = {
+            guard let primaryPoints = rawRoutes.first, let primaryStart = primaryPoints.first else { return true }
+            return !isValid(primaryStart)
+        }()
         var normalizedRoutes: [[NiuGeoPoint]] = []
         normalizedRoutes.reserveCapacity(rawRoutes.count)
+        var normalizedIndices: [Int] = []
+        var wgs84Indices: [Int] = []
+        var usableIndices: [Int] = []
+        var unsafeIndices: [Int] = []
+        var usedFallback = false
+        var primaryFailureReason: NiuAppleRouteCoordinateReason = primaryStartInvalid ? .invalidStart : .startNotShifted
+
         for (index, rawPoints) in rawRoutes.enumerated() {
             guard let rawStart = rawPoints.first, isValid(rawStart) else {
-                return result(.preserveRaw, .invalidStart, routes: rawRoutes)
+                normalizedRoutes.append(rawPoints)
+                unsafeIndices.append(index)
+                continue
             }
             let correctedStart = NiuAmapCoordinate.gcj02ToWgs84(rawStart)
             guard isValid(correctedStart) else {
-                return result(.preserveRaw,
-                              index == 0 ? .implausibleOffset : .alternativeContradicts,
-                              routes: rawRoutes)
+                normalizedRoutes.append(rawPoints)
+                unsafeIndices.append(index)
+                if index == 0 { primaryFailureReason = .implausibleOffset }
+                continue
             }
-            let rawStartDistance = NiuNavigationGeometry.distanceMeters(from: gps, to: rawStart)
-            let correctedStartDistance = NiuNavigationGeometry.distanceMeters(from: gps, to: correctedStart)
+            let rawStartDistance = NiuNavigationGeometry.distanceMeters(from: chosen.point, to: rawStart)
+            let correctedStartDistance = NiuNavigationGeometry.distanceMeters(from: chosen.point, to: correctedStart)
             let offsetDistance = NiuNavigationGeometry.distanceMeters(from: rawStart, to: correctedStart)
             guard rawStartDistance.isFinite, correctedStartDistance.isFinite, offsetDistance.isFinite else {
-                return result(.preserveRaw,
-                              index == 0 ? .implausibleOffset : .alternativeContradicts,
-                              routes: rawRoutes)
+                normalizedRoutes.append(rawPoints)
+                unsafeIndices.append(index)
+                if index == 0 { primaryFailureReason = .implausibleOffset }
+                continue
             }
             guard offsetDistance >= minimumPlausibleOffsetMeters,
                   offsetDistance <= maximumPlausibleOffsetMeters else {
-                return result(.preserveRaw,
-                              index == 0 ? .implausibleOffset : .alternativeContradicts,
-                              routes: rawRoutes)
+                normalizedRoutes.append(rawPoints)
+                if offsetDistance > maximumPlausibleOffsetMeters {
+                    unsafeIndices.append(index)
+                } else {
+                    usableIndices.append(index)
+                    wgs84Indices.append(index)
+                }
+                if index == 0 { primaryFailureReason = .implausibleOffset }
+                continue
             }
-            guard rawStartDistance >= minimumRawStartDistanceMeters,
-                  correctedStartDistance <= maximumCorrectedStartDistanceMeters,
-                  rawStartDistance - correctedStartDistance >= minimumImprovementMeters else {
-                return result(.preserveRaw,
-                              index == 0 ? .startNotShifted : .alternativeContradicts,
-                              routes: rawRoutes)
+            let improvement = rawStartDistance - correctedStartDistance
+            let strict = chosen.accuracy <= maximumHorizontalAccuracyMeters &&
+                rawStartDistance >= minimumRawStartDistanceMeters &&
+                correctedStartDistance <= maximumCorrectedStartDistanceMeters &&
+                improvement >= minimumImprovementMeters
+            let fallback = chosen.accuracy > maximumHorizontalAccuracyMeters &&
+                chosen.accuracy <= fallbackMaximumHorizontalAccuracyMeters &&
+                rawStartDistance >= fallbackMinimumRawStartDistanceMeters &&
+                correctedStartDistance <= fallbackMaximumCorrectedStartDistanceMeters &&
+                improvement >= fallbackMinimumImprovementMeters
+            if strict || fallback {
+                let normalized = rawPoints.map { point -> NiuGeoPoint in
+                    guard isValid(point) else { return point }
+                    let converted = NiuAmapCoordinate.gcj02ToWgs84(point)
+                    return isValid(converted) ? converted : point
+                }
+                normalizedRoutes.append(normalized)
+                normalizedIndices.append(index)
+                wgs84Indices.append(index)
+                usableIndices.append(index)
+                if !strict && fallback { usedFallback = true }
+            } else {
+                normalizedRoutes.append(rawPoints)
+                if rawStartDistance <= maximumCorrectedStartDistanceMeters {
+                    wgs84Indices.append(index)
+                    usableIndices.append(index)
+                } else if rawStartDistance >= minimumRawStartDistanceMeters &&
+                            improvement >= minimumImprovementMeters {
+                    unsafeIndices.append(index)
+                } else {
+                    usableIndices.append(index)
+                }
+                if index == 0 { primaryFailureReason = .startNotShifted }
             }
-            let normalized = rawPoints.map { point -> NiuGeoPoint in
-                guard isValid(point) else { return point }
-                let converted = NiuAmapCoordinate.gcj02ToWgs84(point)
-                return isValid(converted) ? converted : point
-            }
-            normalizedRoutes.append(normalized)
         }
-        return result(.convertGcj02ToWgs84, .converted, routes: normalizedRoutes)
+
+        if normalizedIndices.isEmpty {
+            return result(.preserveRaw, primaryFailureReason, routes: rawRoutes,
+                          wgs84Indices: wgs84Indices,
+                          usableIndices: usableIndices,
+                          unsafeIndices: unsafeIndices)
+        }
+        return result(.convertGcj02ToWgs84, .converted, routes: normalizedRoutes,
+                      normalizedIndices: normalizedIndices, wgs84Indices: wgs84Indices,
+                      usableIndices: usableIndices, unsafeIndices: unsafeIndices,
+                      usedFallback: usedFallback)
+    }
+}
+
+// MARK: - Apple 目的地坐标策略（仅由已归一化端点证明，不改写原始 Apple 请求项）
+
+enum NiuAppleDestinationCoordinateDecision: String, Equatable, Sendable {
+    case converted = "shifted-mainland"
+    case alreadyWGS84 = "already-wgs84"
+    case ambiguous = "ambiguous"
+    case noProof = "no-proof"
+}
+
+struct NiuAppleDestinationCoordinateResult: Equatable, Sendable {
+    let decision: NiuAppleDestinationCoordinateDecision
+    let canonicalWGS84: NiuGeoPoint?
+    let appleNative: NiuGeoPoint?
+    let distanceToRawEndpointMeters: Double?
+    let distanceToNormalizedEndpointMeters: Double?
+
+    var diagnosticText: String {
+        func roundedMeters(_ value: Double?) -> String {
+            guard let value, value.isFinite, value >= 0 else { return "na" }
+            return String(format: "%.0f", value.rounded())
+        }
+        return "apple-destination-coordinate decision=\(decision.rawValue) rawEndpointM=\(roundedMeters(distanceToRawEndpointMeters)) correctedEndpointM=\(roundedMeters(distanceToNormalizedEndpointMeters))"
+    }
+}
+
+enum NiuAppleDestinationCoordinatePolicy {
+    static let maximumEndpointDistanceMeters = 250.0
+    static let minimumFrameSeparationMeters = 100.0
+
+    private static func isValid(_ point: NiuGeoPoint) -> Bool {
+        point.latitude.isFinite && point.longitude.isFinite &&
+            abs(point.latitude) <= 90 && abs(point.longitude) <= 180
+    }
+
+    static func evaluate(rawDestination: NiuGeoPoint,
+                         rawRouteEndpoint: NiuGeoPoint?,
+                         normalizedRouteEndpoint: NiuGeoPoint?,
+                         routeWasNormalized: Bool) -> NiuAppleDestinationCoordinateResult {
+        func noProof(_ decision: NiuAppleDestinationCoordinateDecision) -> NiuAppleDestinationCoordinateResult {
+            NiuAppleDestinationCoordinateResult(decision: decision, canonicalWGS84: nil, appleNative: nil,
+                                                distanceToRawEndpointMeters: nil,
+                                                distanceToNormalizedEndpointMeters: nil)
+        }
+        guard routeWasNormalized,
+              isValid(rawDestination),
+              let rawRouteEndpoint, isValid(rawRouteEndpoint),
+              let normalizedRouteEndpoint, isValid(normalizedRouteEndpoint) else {
+            return noProof(.noProof)
+        }
+        let offset = NiuNavigationGeometry.distanceMeters(from: rawRouteEndpoint, to: normalizedRouteEndpoint)
+        guard offset.isFinite, offset >= NiuAppleRouteCoordinatePolicy.minimumPlausibleOffsetMeters else {
+            return noProof(.noProof)
+        }
+        let rawDistance = NiuNavigationGeometry.distanceMeters(from: rawDestination, to: rawRouteEndpoint)
+        let normalizedDistance = NiuNavigationGeometry.distanceMeters(from: rawDestination, to: normalizedRouteEndpoint)
+        guard rawDistance.isFinite, normalizedDistance.isFinite else { return noProof(.ambiguous) }
+        if rawDistance <= maximumEndpointDistanceMeters,
+           rawDistance + minimumFrameSeparationMeters <= normalizedDistance {
+            let converted = NiuAmapCoordinate.gcj02ToWgs84(rawDestination)
+            guard isValid(converted) else { return noProof(.ambiguous) }
+            return NiuAppleDestinationCoordinateResult(decision: .converted,
+                                                       canonicalWGS84: converted,
+                                                       appleNative: rawDestination,
+                                                       distanceToRawEndpointMeters: rawDistance,
+                                                       distanceToNormalizedEndpointMeters: normalizedDistance)
+        }
+        if normalizedDistance <= maximumEndpointDistanceMeters,
+           normalizedDistance + minimumFrameSeparationMeters <= rawDistance {
+            return NiuAppleDestinationCoordinateResult(decision: .alreadyWGS84,
+                                                       canonicalWGS84: rawDestination,
+                                                       appleNative: rawDestination,
+                                                       distanceToRawEndpointMeters: rawDistance,
+                                                       distanceToNormalizedEndpointMeters: normalizedDistance)
+        }
+        return NiuAppleDestinationCoordinateResult(decision: .ambiguous, canonicalWGS84: nil, appleNative: nil,
+                                                   distanceToRawEndpointMeters: rawDistance,
+                                                   distanceToNormalizedEndpointMeters: normalizedDistance)
+    }
+
+    /// A retained, proven-aligned Apple route may establish a nearby native POI as WGS84
+    /// without converting coordinates. Far or ambiguous POIs are left unverified.
+    static func evaluateAligned(rawDestination: NiuGeoPoint,
+                                alignedRouteEndpoint: NiuGeoPoint?) -> NiuAppleDestinationCoordinateResult {
+        func noProof(_ decision: NiuAppleDestinationCoordinateDecision,
+                     distance: Double? = nil) -> NiuAppleDestinationCoordinateResult {
+            NiuAppleDestinationCoordinateResult(decision: decision, canonicalWGS84: nil, appleNative: nil,
+                                                distanceToRawEndpointMeters: distance,
+                                                distanceToNormalizedEndpointMeters: nil)
+        }
+        guard isValid(rawDestination), let alignedRouteEndpoint, isValid(alignedRouteEndpoint) else {
+            return noProof(.noProof)
+        }
+        let distance = NiuNavigationGeometry.distanceMeters(from: rawDestination, to: alignedRouteEndpoint)
+        guard distance.isFinite else { return noProof(.ambiguous) }
+        guard distance <= maximumEndpointDistanceMeters else {
+            return noProof(.ambiguous, distance: distance)
+        }
+        return NiuAppleDestinationCoordinateResult(decision: .alreadyWGS84,
+                                                   canonicalWGS84: rawDestination,
+                                                   appleNative: nil,
+                                                   distanceToRawEndpointMeters: distance,
+                                                   distanceToNormalizedEndpointMeters: nil)
     }
 }
 
@@ -4405,7 +4862,8 @@ enum NiuAmapWeb {
             let option = NiuRouteOption(geometry: geometry, name: parsed.roadName,
                                         durationSeconds: duration,
                                         notes: notes.isEmpty ? nil : notes.joined(separator: "；"),
-                                        provider: .amap)
+                                        provider: .amap,
+                                        coordinateUsesWGS84: true)
             options.append(option)
         }
         guard !options.isEmpty else {

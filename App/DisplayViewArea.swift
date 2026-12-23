@@ -9353,3 +9353,89 @@ final class ViewAreaPreview: UIView {
     }
 }
 #endif
+
+// MARK: - NIU auto stop on vehicle disconnect
+
+enum NiuAutoStopSettings {
+    static let preferenceKey = "niu.autoStopOnDisconnect"
+    static let grace: TimeInterval = 3
+}
+
+enum NiuAutoStopLink: Hashable {
+    case wifi
+    case ble
+}
+
+/// Pure debounced auto-stop policy for one NIU projection session. Only links that belong
+/// to the selected vehicle/session and are actually connected when projection is armed
+/// become required; a never-connected auxiliary BLE link is never awaited.
+struct NiuAutoStopPolicy {
+    let grace: TimeInterval
+    private(set) var session: String?
+    private(set) var armed = false
+    private(set) var deadline: TimeInterval?
+    private var firedSession: String?
+
+    init(grace: TimeInterval = NiuAutoStopSettings.grace) {
+        self.grace = grace
+    }
+
+    var needsSampling: Bool { armed && deadline != nil }
+
+    mutating func reset() {
+        session = nil
+        armed = false
+        deadline = nil
+        firedSession = nil
+    }
+
+    mutating func disarm() {
+        armed = false
+        deadline = nil
+    }
+
+    /// Returns true when the grace deadline has been reached. The caller must recheck
+    /// the live session/setting and call confirmAndFire before running the stop flow.
+    mutating func update(enabled: Bool, session: String?, primary: NiuAutoStopLink?,
+                         sessionActive: Bool, primaryConnected: Bool,
+                         connected: Set<NiuAutoStopLink>, now: TimeInterval) -> Bool {
+        guard enabled, let session, let primary, sessionActive else {
+            disarm()
+            self.session = nil
+            firedSession = nil
+            return false
+        }
+        if session != self.session {
+            disarm()
+            self.session = session
+            firedSession = nil
+        }
+        if firedSession == session { return false }
+        let relevant: Set<NiuAutoStopLink> = primary == .wifi ? [.wifi, .ble] : [.ble]
+        let live = !connected.intersection(relevant).isEmpty
+        if !armed {
+            guard primaryConnected else {
+                deadline = nil
+                return false
+            }
+            armed = true
+            deadline = nil
+            return false
+        }
+        if live {
+            deadline = nil
+            return false
+        }
+        let due = deadline ?? (now + grace)
+        deadline = due
+        return now >= due
+    }
+
+    mutating func confirmAndFire(currentSession: String?, currentEnabled: Bool) -> Bool {
+        guard armed, currentEnabled, let currentSession, currentSession == session else { return false }
+        guard deadline != nil, firedSession != currentSession else { return false }
+        firedSession = currentSession
+        disarm()
+        return true
+    }
+}

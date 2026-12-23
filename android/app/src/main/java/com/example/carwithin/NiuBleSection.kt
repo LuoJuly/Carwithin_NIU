@@ -411,6 +411,8 @@ internal class NiuWifiBleOwner(
         main.postDelayed(check, 500)
     }
     fun stop() { take()?.release() }
+    /** True while the retained authenticated Wi-Fi projection BLE link is physically connected. */
+    fun isConnected(): Boolean = held?.controller?.state?.value?.connected == true
 }
 
 @Composable
@@ -593,6 +595,10 @@ internal fun NiuBleSection(
     onWheel: ((NiuWheelDirection, NiuAuthorizedWheelSession) -> Unit)? = null,
     presetRevision: Int = 0,
     onPresetChanged: (() -> Unit)? = null,
+    onBleLinkStateChanged: ((Boolean, String?) -> Unit)? = null,
+    onBlePhotoActiveChanged: ((Boolean) -> Unit)? = null,
+    onBlePhotoStopped: (() -> Unit)? = null,
+    autoStopToken: Int = 0,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -739,6 +745,12 @@ internal fun NiuBleSection(
         onDispose { liveReconnect.dispose() }
     }
     val selectedBlePresetDigest = NiuBlePresets.selected(context)?.digest
+    LaunchedEffect(state.connectedAddress, selectedBlePresetDigest) {
+        onBleLinkStateChanged?.invoke(state.connectedAddress != null, state.connectedAddress)
+    }
+    DisposableEffect(Unit) {
+        onDispose { onBleLinkStateChanged?.invoke(false, null) }
+    }
     LaunchedEffect(settings.photoOptions?.model, settings.photoOptions?.autoReconnect, selectedBlePresetDigest) {
         imageHandoff.onPhotoModelChanged(settings.photoOptions?.model)
         NiuBleTransferStatsStore.reset()
@@ -1293,6 +1305,9 @@ internal fun NiuBleSection(
                         (preset != null && preset != NiuBlePresets.selected(context)?.digest)) null
                     else imageHandoff.currentPhotoSession(binding)
                 },
+                onStreamActiveChanged = onBlePhotoActiveChanged,
+                onProjectionStop = onBlePhotoStopped,
+                autoStopToken = autoStopToken,
                 reconnect = liveReconnect, preview = {
                     val jpeg = confirmed
                     val bitmap = remember(jpeg) { jpeg?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() } }

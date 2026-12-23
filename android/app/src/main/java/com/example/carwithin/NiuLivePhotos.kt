@@ -52,6 +52,9 @@ internal fun NiuLivePhotos(
     reconnect: NiuBleLiveReconnectController? = null,
     autoBinding: NiuLiveConnectionContext? = null,
     autoSession: ((NiuLiveConnectionContext) -> NiuBleFileSession?)? = null,
+    onStreamActiveChanged: ((Boolean) -> Unit)? = null,
+    onProjectionStop: (() -> Unit)? = null,
+    autoStopToken: Int = 0,
 ) {
     val options = settings.photoOptions ?: return
     val scope = rememberCoroutineScope()
@@ -91,6 +94,8 @@ internal fun NiuLivePhotos(
             }
         }
         if (sending == null) return
+        // Intentional stop (button, lifecycle, auto-stop token) cancels any pending link-loss timer.
+        onProjectionStop?.invoke()
         diagnostics.record("停止图片发送 · $reason · 已取消当前在途发送与计时器")
         capture.value?.stop(context)
         capture.value = null
@@ -526,6 +531,18 @@ internal fun NiuLivePhotos(
         }
         sending = job
         job.start()
+    }
+
+    LaunchedEffect(sending != null) {
+        onStreamActiveChanged?.invoke(sending != null)
+    }
+    DisposableEffect(Unit) {
+        onDispose { onStreamActiveChanged?.invoke(false) }
+    }
+    LaunchedEffect(autoStopToken) {
+        if (autoStopToken > 0 && sending != null) {
+            stop("车辆已断开，自动停止")
+        }
     }
 
     val autoStart = remember { NiuPhotoAutoStart() }

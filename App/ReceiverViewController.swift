@@ -684,6 +684,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var pendingWiFiStop = WiFiPendingStop()
     private var instrumentAutoStartGeneration = UUID()
 
+    // NIU auto stop on vehicle disconnect: independent of launch auto-start, default off.
+    private enum NiuAutoStopKind { case wifi, ble }
+    private var niuAutoStopPolicy = NiuAutoStopPolicy()
+    private var niuAutoStopTimer: Timer?
+
     /// 春风 5 寸 / 6.2 寸共用地址与端口，只有画面规格不同。
     private var cfmotoProfile: CfmotoProfile? {
         switch outputMode {
@@ -1117,6 +1122,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             previous?.heartbeatSummary != status.heartbeatSummary
         let changed = previous != status
         niuRuntimeStatus = status
+        ensureNiuAutoStopTimer()
         if independentWifiSessionID == nil, previous?.homeLinkStatus != status.homeLinkStatus {
             updateCarPlayHomeStatus()
         }
@@ -2932,6 +2938,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         ae6MemoryTimer?.invalidate()
         updateTimer?.invalidate()
         instrumentAutoStartTimer?.invalidate()
+        niuAutoStopTimer?.invalidate()
         bleStatsTimer?.invalidate()
         wifiPathMonitor.cancel()
         networkStartupTask?.cancel()
@@ -3829,6 +3836,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         niuBLECardStatus.text = [photoModelDisplayTitle(NiuPhotoModel.current),
             CWL("{1} · JPEG ≤ {2} 字节 · 最短间隔 {3} ms", [String(describing: (size)), String(describing: (NiuPhotoField.limit.read())), String(describing: (NiuPhotoField.interval.read()))]),
             source + " · " + (projectionBluetooth?.projectionStatus ?? CWL("蓝牙未连接"))].joined(separator: "\n")
+        ensureNiuAutoStopTimer()
     }
 
     private var homePresetShortcutsLocked: Bool {
@@ -6188,6 +6196,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             guard running, outputMode == .niu else { return }
             endDashboardRuntime()
             niuOutputSessionID = sessionID
+            ensureNiuAutoStopTimer()
             if info["dashboardAP"] as? Bool == true { beginDashboardRuntime(sessionID) }
             let mode = NiuWifiLinkSettings.load().mode
             pendingPhoneRoute = nil
@@ -6209,6 +6218,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 recheckPhoneAddress(request, sessionID: sessionID)
             }
         case .tcpConnected:
+            ensureNiuAutoStopTimer()
             if sessionID == niuOutputSessionID, let runtime = dashboardRuntime, runtime.session == sessionID {
                 watchDashboardSource(runtime)
             }
@@ -9191,6 +9201,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private func stop(keepVehicleNavigation: Bool = false, preservingBackgroundAudio: Bool = false,
                       preservingProjectionActivity: Bool = false, allowInstrumentAutoRestart: Bool = false,
                       preserveIndependentPreview: Bool = true, holdDashboard: Bool = false) {
+        resetNiuAutoStop()
         Self.niuColdStart.cancel()
         let stoppingDashboard = running && outputMode == .niu && NiuDashboardAP.selected()
         if stoppingDashboard, let peer = NiuBLEPreset.selected?.digest {
@@ -9416,9 +9427,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
     private var autoStartHelp: String {
         if isNiuProjection {
-            return CWL("完全退出后打开 App，按上次选择的 CarPlay、地图或仪表模式启动。从后台返回时不会重复启动。")
+            return CWL("完全退出后打开 App，按上次选择的模式启动；从后台返回时不会重复启动。断开车辆时自动停止会在投屏建立后，当前车辆相关链路全部断开约 3 秒时停止本次投屏。")
         }
         return supportsInstrumentAutoStart ? CWL("在首页收到仪表应答后启动本机 CarPlay。") : CWL("当前输出不支持自动启动。")
+    }
+
+    private var niuAutoStopEnabled: Bool {
+        UserDefaults.standard.bool(forKey: NiuAutoStopSettings.preferenceKey)
     }
 
     private func autoStartPreference() -> (key: String, supported: Bool, enabled: Bool) {
@@ -9428,9 +9443,19 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         return (key, supported, supported && UserDefaults.standard.bool(forKey: key))
     }
 
+    private func autoStartSummary(start: Bool, stop: Bool) -> String {
+        switch (start, stop) {
+        case (true, true): return CWL("自动投屏与自动停止已开启")
+        case (true, false): return CWL("自动投屏已开启")
+        case (false, true): return CWL("自动停止已开启")
+        case (false, false): return CWL("已关闭")
+        }
+    }
+
     private func autoStartStatusSummary() -> String {
         let state = autoStartPreference()
         if !state.supported { return CWL("不支持") }
+        if isNiuProjection { return autoStartSummary(start: state.enabled, stop: niuAutoStopEnabled) }
         return state.enabled ? CWL("已开启") : CWL("已关闭")
     }
 
@@ -9452,8 +9477,147 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         return toggle
     }
 
+    private func niuAutoStopToggle() -> UISwitch {
+        let toggle = UISwitch()
+        toggle.isEnabled = isNiuProjection
+        toggle.isOn = niuAutoStopEnabled
+        toggle.addAction(UIAction { [weak self, weak toggle] _ in
+            guard let self, let toggle, self.isNiuProjection else { return }
+            UserDefaults.standard.set(toggle.isOn, forKey: NiuAutoStopSettings.preferenceKey)
+            self.niuAutoStopPolicy.reset()
+            if toggle.isOn {
+                self.ensureNiuAutoStopTimer()
+                self.sampleNiuAutoStop()
+            } else {
+                self.niuAutoStopTimer?.invalidate()
+                self.niuAutoStopTimer = nil
+            }
+            self.reloadVisibleSettings()
+        }, for: .valueChanged)
+        return toggle
+    }
+
     private var niuSourceSelectionEditable: Bool {
         !running && !waitingForNetwork && !homePresetShortcutsLocked
+    }
+
+    // MARK: 小牛断开车辆时自动停止
+
+    private func niuAutoStopSelectedBleConnected(_ controller: NiuBluetoothViewController?) -> Bool {
+        guard let controller, let selected = NiuBLEPreset.selected?.digest,
+              let connected = controller.networkProvisioningPeerDigest else { return false }
+        return connected == selected
+    }
+
+    private func niuAutoStopAuxiliaryBleConnected() -> Bool {
+        if niuAutoStopSelectedBleConnected(networkBluetooth) { return true }
+        if niuAutoStopSelectedBleConnected(wheelAuxiliaryBluetooth) { return true }
+        if let owner = dashboardRuntime?.owner, owner !== networkBluetooth,
+           niuAutoStopSelectedBleConnected(owner) { return true }
+        return false
+    }
+
+    private func niuAutoStopSnapshot() -> (enabled: Bool, session: String?, primary: NiuAutoStopLink?,
+                                           active: Bool, primaryConnected: Bool,
+                                           connected: Set<NiuAutoStopLink>, kind: NiuAutoStopKind?) {
+        let enabled = niuAutoStopEnabled
+        guard enabled, isNiuProjection, running else {
+            return (enabled, nil, nil, false, false, [], nil)
+        }
+        let sourceMode = NiuIndependentSettings.sourceMode()
+        let sourceKey = sourceMode.rawValue
+        let selectedDigest = NiuBLEPreset.selected?.digest ?? ""
+        if outputMode == .niuBLE, modeControl.selectedSegmentIndex == 1 {
+            let connected = niuAutoStopSelectedBleConnected(projectionBluetooth)
+            let independentBle = independentCoordinator.isCastingIndependent && independentCoordinator.channel == .ble
+            let carPlayBle = sourceMode == .carPlay && displayedVideo
+            let established = independentBle || carPlayBle
+            let session = "ble:\(localStartupID?.uuidString ?? "none"):\(sourceKey):\(selectedDigest)"
+            let links: Set<NiuAutoStopLink> = connected ? Set([.ble]) : []
+            return (enabled, session, .ble, running, established && connected, links, .ble)
+        }
+        guard outputMode == .niu else {
+            return (enabled, nil, nil, false, false, [], nil)
+        }
+        let independentWifi = independentCoordinator.isCastingIndependent && independentCoordinator.channel == .wifi
+        let active: Bool
+        if sourceMode.isIndependent {
+            active = running && (independentCoordinator.isCastingIndependent ? independentCoordinator.channel == .wifi : true)
+        } else {
+            active = running && !independentCoordinator.isCastingIndependent
+        }
+        let session: String
+        if sourceMode.isIndependent {
+            session = "wifi-indep:\(localStartupID?.uuidString ?? "none"):\(sourceKey):\(selectedDigest)"
+        } else {
+            session = "wifi-carplay:\(niuOutputSessionID?.uuidString ?? "none"):\(sourceKey):\(selectedDigest)"
+        }
+        let status = niuRuntimeStatus
+        let tcp = status?.tcpConnected == true
+        let established = status?.firstFrameWritten == true && (independentWifi || !sourceMode.isIndependent)
+        var links = Set<NiuAutoStopLink>()
+        if tcp { links.insert(.wifi) }
+        if niuAutoStopAuxiliaryBleConnected() { links.insert(.ble) }
+        return (enabled, session, .wifi, active, established, links, .wifi)
+    }
+
+    private func ensureNiuAutoStopTimer() {
+        guard isNiuProjection, niuAutoStopEnabled, running || niuAutoStopPolicy.armed else {
+            if !niuAutoStopEnabled || !running { niuAutoStopPolicy.reset() }
+            niuAutoStopTimer?.invalidate()
+            niuAutoStopTimer = nil
+            return
+        }
+        guard niuAutoStopTimer == nil else { return }
+        let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.tickNiuAutoStop()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        niuAutoStopTimer = timer
+    }
+
+    private func tickNiuAutoStop() {
+        guard isNiuProjection, niuAutoStopEnabled, running || niuAutoStopPolicy.armed else {
+            if !niuAutoStopEnabled || !running { niuAutoStopPolicy.reset() }
+            niuAutoStopTimer?.invalidate()
+            niuAutoStopTimer = nil
+            return
+        }
+        sampleNiuAutoStop()
+    }
+
+    private func resetNiuAutoStop() {
+        niuAutoStopPolicy.reset()
+        niuAutoStopTimer?.invalidate()
+        niuAutoStopTimer = nil
+    }
+
+    private func sampleNiuAutoStop() {
+        guard niuAutoStopEnabled else {
+            niuAutoStopPolicy.reset()
+            return
+        }
+        let snap = niuAutoStopSnapshot()
+        let now = ProcessInfo.processInfo.systemUptime
+        let due = niuAutoStopPolicy.update(enabled: snap.enabled, session: snap.session,
+                                           primary: snap.primary, sessionActive: snap.active,
+                                           primaryConnected: snap.primaryConnected,
+                                           connected: snap.connected, now: now)
+        guard due else { return }
+        // Recheck the live session, setting and links immediately before the full stop flow.
+        let fresh = niuAutoStopSnapshot()
+        let stillDue = niuAutoStopPolicy.update(enabled: fresh.enabled, session: fresh.session,
+                                                primary: fresh.primary, sessionActive: fresh.active,
+                                                primaryConnected: fresh.primaryConnected,
+                                                connected: fresh.connected, now: now)
+        guard stillDue, fresh.session == snap.session,
+              niuAutoStopPolicy.confirmAndFire(currentSession: fresh.session,
+                                               currentEnabled: fresh.enabled) else { return }
+        log("自动停止 · 车辆连接已断开超过 3 秒")
+        resetNiuAutoStop()
+        stop()
     }
 
     private func niuSourceTitle(_ mode: NiuProjectionSourceMode) -> String {
@@ -9495,6 +9659,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
               NiuIndependentSettings.sourceMode() != mode else { return }
         if mode == .rideDashboard { refreshBoundVehicle() }
         NiuIndependentSettings.setSourceMode(mode)
+        resetNiuAutoStop()
         if mode.isIndependent { independentCoordinator.stop(reason: nil) }
         updateIndependentPanelState()
         if outputMode == .niuBLE {
@@ -9505,14 +9670,16 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     private func autoStartDisclosureRow() -> SettingsRow {
-        .page(CWL("自动启动"), icon: ("play.fill", .systemGreen),
+        let title = isNiuProjection ? CWL("自动启停") : CWL("自动启动")
+        return .page(title, icon: ("play.fill", .systemGreen),
               detail: { [weak self] in self?.autoStartStatusSummary() ?? CWL("不支持") }) { [unowned self] in
             self.autoStartPage()
         }
     }
 
     private func autoStartPage() -> SettingsPageController {
-        page(CWL("自动启动")) { [unowned self] in
+        let title = isNiuProjection ? CWL("自动启停") : CWL("自动启动")
+        return page(title) { [unowned self] in
             let toggleLabel: String
             if self.isNiuProjection {
                 toggleLabel = CWL("打开应用时自动投屏")
@@ -9521,10 +9688,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             } else {
                 toggleLabel = CWL("自动启动")
             }
+            var controls: [SettingsRow] = [
+                .control(toggleLabel, icon: ("play.fill", .systemGreen), autoStartToggle())
+            ]
+            if self.isNiuProjection {
+                controls.append(.control(CWL("断开车辆时自动停止"),
+                                         icon: ("stop.circle", .systemRed), niuAutoStopToggle()))
+            }
             var sections: [SettingsSection] = [
-                SettingsSection(footer: autoStartHelp, [
-                    .control(toggleLabel, icon: ("play.fill", .systemGreen), autoStartToggle())
-                ])
+                SettingsSection(footer: autoStartHelp, controls)
             ]
             if isNiuProjection {
                 sections.append(SettingsSection(CWL("画面来源"),
@@ -10199,6 +10371,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             NiuLaunchProfileStore.remove(id: profile.id)
             self.log(CWL("已删除小牛快捷指令启动配置"))
             if let navigation = self.settingsNavigation,
+               navigation.topViewController?.title != CWL("自动启停"),
                navigation.topViewController?.title != CWL("自动启动") {
                 navigation.popViewController(animated: true)
             }
@@ -10227,7 +10400,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         guard !(presenter is UIAlertController) else { return }
         let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: CWL("知道了"), style: .cancel))
-        alert.addAction(UIAlertAction(title: CWL("去自动启动"), style: .default) { [weak self] _ in
+        alert.addAction(UIAlertAction(title: CWL("去自动启停"), style: .default) { [weak self] _ in
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
                 self?.openAutoStartSettings()
             }
@@ -10248,7 +10421,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         guard let profile = NiuLaunchProfileStore.profile(id: profileID) else {
             log("[快捷指令] 已保存的启动配置不存在，已拒绝启动")
             presentBoundLaunchFailure(title: CWL("启动配置已删除"),
-                message: CWL("找不到这个启动配置，可能已被删除。请打开 设置 › 自动启动 › 快捷指令自动化 新建或重新选择配置。"))
+                message: CWL("找不到这个启动配置，可能已被删除。请打开 设置 › 自动启停 › 快捷指令自动化 新建或重新选择配置。"))
             return
         }
         if running || waitingForNetwork || homePresetShortcutsLocked ||
@@ -10270,7 +10443,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             log("[快捷指令] 当前绑定与保存配置不一致，已拒绝启动")
             presentBoundLaunchFailure(title: CWL("无法按此配置启动"),
                 message: CWL("配置「") + profile.name + CWL("」当前不可用：") + issue +
-                    CWL("。请在设置中切换回保存时的车辆、车型、蓝牙预设、Wi-Fi、连接方式与画面来源后重试，或回到 设置 › 自动启动 更新此配置。"))
+                    CWL("。请在设置中切换回保存时的车辆、车型、蓝牙预设、Wi-Fi、连接方式与画面来源后重试，或回到 设置 › 自动启停 更新此配置。"))
             return
         }
         if modeControl.selectedSegmentIndex != 1 {
@@ -16139,6 +16312,7 @@ extension ReceiverViewController {
         if output == .niu,
            beginNiuPhoneHotspotAutoProvisioningIfNeeded(kind: .independent(mode)) { return }
         view.endEditing(true)
+        resetNiuAutoStop()
         let targetSize = independentTargetSize(for: output, sourceMode: mode)
         switch output {
         case .niu:
@@ -16212,6 +16386,7 @@ extension ReceiverViewController {
                 self.independentPanel.updatePreview(image, status: message)
             }
             running = true
+            ensureNiuAutoStopTimer()
             modeControl.isEnabled = false
             setEditing(false)
             syncNiuLocationKeepAlive()
@@ -16278,6 +16453,7 @@ extension ReceiverViewController {
                 self.independentPanel.updatePreview(image, status: message)
             }
             running = true
+            ensureNiuAutoStopTimer()
             modeControl.isEnabled = false
             setEditing(false)
             syncNiuLocationKeepAlive()

@@ -54,7 +54,7 @@ internal object NiuLocTable008 {
         "仅发 05/07，收到 06/07 seq0 状态 0 后才允许首帧；10 秒确认超时，首帧后每 2 秒主动心跳，30 秒无有效回包断开。" to "Sends only 05/07; first frame allowed only after 06/07 seq0 state 0; 10-second confirmation timeout, active heartbeat every 2 s after first frame, disconnect after 30 s without valid reply.",
         "仅在 CarLife 比例与仪表不同时生效。关闭后等比显示，边缘用模糊背景填充。" to "Applies only when CarLife aspect differs from dashboard. When off, fits proportionally with blurred borders.",
         "仅在本应用前台投屏时接管音量键。部分车联组件不响应硬键。" to "Volume keys are captured only while projecting in this app's foreground. Some car-link components ignore hardware keys.",
-        "仅在线路线，需已勾选在线同意；连续 5 秒偏离后自动重算，失败保留原路线。" to "Online route only; requires online consent checked. Auto-reroutes after 5 seconds off route; keeps original route on failure.",
+        "仅在线路线，需已勾选在线同意。连续 5 秒偏离后自动重算，失败保留原路线。定位精度需 ≤25m，15m 挡位需 ≤15m。" to "Online route only; requires online consent checked. Auto-reroutes after 5 seconds off route and keeps the original route on failure. Location accuracy must be ≤25 m and ≤15 m for the 15 m option.",
         "仅导入可信来源。投屏时会向所选仪表发送控制数据和画面。" to "Import trusted sources only. Projection sends control data and video to the selected dashboard.",
         "仅小牛仪表支持从车辆读取投影地址。" to "Only NIU dashboards support reading the projection address from the vehicle.",
         "仅手机预览，未发送至仪表\n" to "Phone preview only; not sent to dashboard\n",
