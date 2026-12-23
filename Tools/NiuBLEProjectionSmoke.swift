@@ -488,10 +488,10 @@ private func cloudTestHooks(_ state: CloudAuthTestState) -> NiuKqiCloudAuthHooks
 
 @main
 struct NiuBLEProjectionSmoke {
-    static func cloudAuthChecks() async {
+    static func cloudAuthChecks() async throws {
         let fixedNow = Date(timeIntervalSince1970: 1_700_000_000)
         let digest = NiuKqiCloud.passwordHash("synthetic-password")
-        precondition(digest == "5ebe2294ecd0e0f08eab7690d2a6ee69")
+        precondition(digest == "6ee7966bfda254813a6a475e009f6780")
         precondition(NiuKqiCloudSession.normalizedPasswordFallback(
             account: " owner@example.test ", hash: "NOT-HEX").0 == nil)
 
@@ -605,7 +605,7 @@ struct NiuBLEProjectionSmoke {
                     if spec.token == "password-access" {
                         return NiuKqiCloudJSON(value: ["ok": true])
                     }
-                    throw NiuKqiError.response("unauthorized", httpStatus: 401)
+                    throw NiuKqiError.response("unauthorized", httpStatus: 401, cloudStatus: nil)
                 }
             }
             let session = NiuKqiCloudSession(
@@ -654,6 +654,8 @@ struct NiuBLEProjectionSmoke {
                 } else {
                     preconditionFailure("expected authRequired")
                 }
+            } catch {
+                throw error
             }
             precondition(state.count("refresh") == 1 && state.count("password") == 1)
             precondition(state.list("rejected") == ["old"])
@@ -665,6 +667,8 @@ struct NiuBLEProjectionSmoke {
                 preconditionFailure("manual login must remain required")
             } catch let error as NiuKqiError {
                 if case .authRequired = error {} else { preconditionFailure("expected authRequired") }
+            } catch {
+                throw error
             }
             precondition(state.count("refresh") == 1 && state.count("password") == 1)
         }
@@ -695,6 +699,8 @@ struct NiuBLEProjectionSmoke {
                 preconditionFailure("transient failure must fail")
             } catch let error as NiuKqiError {
                 precondition(!NiuKqiCloud.isDefinitiveAuthFailure(error))
+            } catch {
+                throw error
             }
             precondition(state.count("password") == 0 && state.count("get") == 1)
             precondition(session.token == "old" && session.refreshToken == "refresh" &&
@@ -714,7 +720,7 @@ struct NiuBLEProjectionSmoke {
                 if spec.token == "new-access" {
                     return NiuKqiCloudJSON(value: ["ok": true])
                 }
-                throw NiuKqiError.response("unauthorized", httpStatus: 401)
+                throw NiuKqiError.response("unauthorized", httpStatus: 401, cloudStatus: nil)
             }
             let session = NiuKqiCloudSession(
                 token: "old-access", region: .domestic, appId: "test-app",
@@ -3275,7 +3281,11 @@ struct NiuBLEProjectionSmoke {
     }
 
     static func main() async {
-        await cloudAuthChecks()
+        do {
+            try await cloudAuthChecks()
+        } catch {
+            fatalError("NiuBLEProjectionSmoke cloud auth checks failed: \(error)")
+        }
         photoPolicyChecks()
         photoContinuityChecks()
         hotspotGrantChecks()
@@ -6379,10 +6389,20 @@ struct NiuBLEProjectionSmoke {
             check(NiuWheelSettings.load(defaults: wheelDefaults, output: 64) == NiuWheelSettings(),
                   "wheel settings are per output")
             check(!NiuWheelSettings.load(defaults: wheelDefaults, output: 63).nxtHyperCompatibility,
-                  "compatibility mode defaults off for existing installs")
+                  "explicitly saved compatibility false stays off")
             wheelDefaults.removeObject(forKey: NiuWheelSettings.compatibilityKey(output: 63))
             check(!NiuWheelSettings.load(defaults: wheelDefaults, output: 63).nxtHyperCompatibility,
-                  "missing compatibility key stays off for upgrades")
+                  "unscoped compatibility default stays off")
+            let defaultedWheel = NiuWheelSettings.load(defaults: wheelDefaults, output: 63,
+                                                       nxtHyperCompatibilityDefault: true)
+            check(defaultedWheel.nxtHyperCompatibility &&
+                  NiuWheelCompatibilityGate.allows(output: 63, protocolVersion: 20,
+                                                   isWheelAuxiliaryConnection: true,
+                                                   settings: defaultedWheel),
+                  "missing compatibility key defaults on for NXT Hyper 2024 scope")
+            check(!NiuWheelSettings.load(defaults: wheelDefaults, output: 203,
+                                         nxtHyperCompatibilityDefault: true).nxtHyperCompatibility,
+                  "NXT Hyper compatibility default never enables the BLE image output")
             check(NiuWheelSettings.compatibilityKey(output: 203) !=
                   NiuWheelSettings.compatibilityKey(output: 63),
                   "compatibility key remains per output")
@@ -6391,8 +6411,13 @@ struct NiuBLEProjectionSmoke {
             let compatibleWheel = NiuWheelSettings.load(defaults: wheelDefaults, output: 63)
             check(compatibleWheel.nxtHyperCompatibility && compatibleWheel.enabled,
                   "compatibility opt-in persists only for its output")
-            check(!NiuWheelSettings.load(defaults: wheelDefaults, output: 203).nxtHyperCompatibility,
+            check(!NiuWheelSettings.load(defaults: wheelDefaults, output: 203,
+                                         nxtHyperCompatibilityDefault: true).nxtHyperCompatibility,
                   "compatibility opt-in never leaks to the BLE image output")
+            wheelDefaults.set(false, forKey: NiuWheelSettings.compatibilityKey(output: 63))
+            check(!NiuWheelSettings.load(defaults: wheelDefaults, output: 63,
+                                         nxtHyperCompatibilityDefault: true).nxtHyperCompatibility,
+                  "explicitly saved compatibility false wins over the NXT Hyper default")
             check(NiuWheelSettings.rotationTitle(clockwise: true) == "顺时针旋钮" &&
                   NiuWheelSettings.rotationTitle(clockwise: false) == "逆时针旋钮",
                   "wheel labels are independent of volume gestures")
@@ -6432,14 +6457,14 @@ struct NiuBLEProjectionSmoke {
         check(wheel.counters.rejectedWithoutSession >= 2, "wheel counts unbound rotations")
         check(wheel.counters.localTestDispatches == 1, "wheel counts local test dispatches separately")
 
-        // MARK: NXT Hyper opt-in v20 compatibility routing
+        // MARK: NXT Hyper v20 compatibility routing
         let compatibilityDefaults = NiuWheelSettings()
         check(!compatibilityDefaults.nxtHyperCompatibility,
-              "compatibility mode defaults off")
+              "neutral wheel settings keep compatibility off")
         check(!NiuWheelCompatibilityGate.allows(output: 63, protocolVersion: 20,
                                                  isWheelAuxiliaryConnection: true,
                                                  settings: compatibilityDefaults),
-              "compatibility gate requires explicit opt-in")
+              "compatibility gate rejects disabled compatibility settings")
         let compatibilityOn = NiuWheelSettings(enabled: true, nxtHyperCompatibility: true)
         check(NiuWheelCompatibilityGate.allows(output: 63, protocolVersion: 20,
                                                isWheelAuxiliaryConnection: true,
@@ -6505,7 +6530,7 @@ struct NiuBLEProjectionSmoke {
               "ordinary/D-png wheel routing remains unchanged with compatibility off")
         check(normalRouter.handle(NiuWheelDecodedCommand(source: .nxtHyperV20Compatibility,
                                                          appCommand: 2)) == .disabled,
-              "router rejects compatibility source until explicitly enabled")
+              "router rejects compatibility source when compatibility is disabled")
 
         // MARK: Adaptive navigation image profile
 

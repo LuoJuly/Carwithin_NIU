@@ -142,12 +142,15 @@ class NiuLocWheelStatusTest {
     fun englishNxtHyperCompatibilityLabelsAndExplanation() {
         Locale.setDefault(Locale.US)
         assertEquals("Compatibility Mode", NiuLoc.tr("兼容模式"))
+        assertEquals("Compatibility Mode (NXT 2024)", NiuLoc.tr("兼容模式（NXT 2024）"))
         assertEquals("NXT Hyper v20 compatibility frame", NiuLoc.tr("NXT Hyper v20 兼容帧"))
         val note = NiuLoc.tr(
-            "兼容模式仅处理 NXT Hyper 仪表 Wi-Fi 辅助连接在 v20 下的两种实验性魔术轮通知，默认关闭且需同时开启小牛魔术轮；未验证双击，不学习或校准。",
+            "兼容模式（NXT 2024）仅处理 NXT Hyper 仪表 Wi-Fi 辅助连接在 v20 下的两种实验性魔术轮通知，默认开启且需同时开启小牛魔术轮；未验证双击，不学习或校准。",
         )
+        assertTrue(note.contains("Compatibility Mode (NXT 2024) only handles"))
         assertTrue(note.contains("NXT Hyper instrument Wi-Fi auxiliary connection"))
-        assertTrue(note.contains("off by default"))
+        assertTrue(note.contains("on by default"))
+        assertFalse(note.contains("off by default"))
         assertTrue(note.contains("double-click is not verified"))
         assertTrue(note.contains("no learning or calibration"))
     }

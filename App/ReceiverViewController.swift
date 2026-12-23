@@ -15070,13 +15070,14 @@ extension ReceiverViewController {
             let wheelCompatibility: UISwitch?
             if showNxtHyperCompatibility {
                 let compatibility = savedSwitch(NiuWheelSettings.compatibilityKey(output: outputMode.rawValue),
-                                                defaultValue: false) { [weak self] _ in
+                                                defaultValue: NiuPreset.isNxtHyperScope(
+                                                    model: currentVideo.model, preset: currentVideo.preset)) { [weak self] _ in
                     self?.projectionBluetooth?.reloadWheelSettings()
                     self?.wheelAuxiliaryBluetooth?.reloadWheelSettings()
                     self?.reloadVisibleSettings()
                 }
                 compatibility.isEnabled = wheel.isOn
-                compatibility.accessibilityLabel = CWL("兼容模式")
+                compatibility.accessibilityLabel = CWL("兼容模式（NXT 2024）")
                 wheelCompatibility = compatibility
             } else {
                 wheelCompatibility = nil
@@ -15116,7 +15117,7 @@ extension ReceiverViewController {
                     .control(CWL("小牛魔术轮"), icon: ("dial.high", .systemPurple), wheel)
                 ]
                 if let wheelCompatibility {
-                    wheelRows.append(.control(CWL("兼容模式"),
+                    wheelRows.append(.control(CWL("兼容模式（NXT 2024）"),
                                               icon: ("arrow.triangle.2.circlepath", .systemPurple),
                                               wheelCompatibility))
                 }
@@ -15161,7 +15162,7 @@ extension ReceiverViewController {
                 wheelFooter = CWL("设置按档位保存。经典模式单击上下移动，双击确认或返回。Siri＋主页模式下，单击音量＋唤出 Siri，单击音量－回主页。")
             }
             let wheelFooterWithCompatibility = showNxtHyperCompatibility
-                ? wheelFooter + "\n" + CWL("兼容模式仅处理 NXT Hyper 仪表 Wi-Fi 辅助连接在 v20 下的两种实验性魔术轮通知，默认关闭且需同时开启小牛魔术轮；未验证双击，不学习或校准。")
+                ? wheelFooter + "\n" + CWL("兼容模式（NXT 2024）仅处理 NXT Hyper 仪表 Wi-Fi 辅助连接在 v20 下的两种实验性魔术轮通知，默认开启且需同时开启小牛魔术轮；未验证双击，不学习或校准。")
                 : wheelFooter
             var sections = [SettingsSection(headUnitOutput.selectedTitle, footer: wheelFooterWithCompatibility, wheelRows)]
             if handlebarMapping == .custom && (wheelEnabled || volume.isOn) {

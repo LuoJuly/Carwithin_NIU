@@ -4438,7 +4438,7 @@ class MainActivity : ComponentActivity() {
                 })
                 if (!ble && model == InstrumentModel.NIU_NXT_HYPER) {
                     Rule()
-                    Setting(SettingsSymbols.Repeat, IconPurple, "兼容模式", enabled = active, trailing = {
+                    Setting(SettingsSymbols.Repeat, IconPurple, "兼容模式（NXT 2024）", enabled = active, trailing = {
                         Switch(wheelCompatibility, { setWheelCompatibility(it) }, enabled = active)
                     })
                 }
@@ -4477,7 +4477,7 @@ class MainActivity : ComponentActivity() {
             })
         }
         if (!ble && model == InstrumentModel.NIU_NXT_HYPER && wheelAvailable) {
-            Hint("兼容模式仅处理 NXT Hyper 仪表 Wi-Fi 辅助连接在 v20 下的两种实验性魔术轮通知，默认关闭且需同时开启小牛魔术轮；未验证双击，不学习或校准。")
+            Hint("兼容模式（NXT 2024）仅处理 NXT Hyper 仪表 Wi-Fi 辅助连接在 v20 下的两种实验性魔术轮通知，默认开启且需同时开启小牛魔术轮；未验证双击，不学习或校准。")
         }
         if (wheelAvailable) {
             NiuWheelCapturePanel(onLog = service::record)

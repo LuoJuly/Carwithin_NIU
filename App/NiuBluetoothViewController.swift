@@ -3482,7 +3482,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
 
     private lazy var authorizedIntegration: NiuBLEAuthorizedIntegration = {
         let integration = NiuBLEAuthorizedIntegration(
-            wheelRouter: NiuWheelRouter(settings: NiuWheelSettings.load(output: self.wheelOutputIdentifier)),
+            wheelRouter: NiuWheelRouter(settings: self.loadWheelSettings(output: self.wheelOutputIdentifier)),
             transportProvider: { [weak self] in self?.liveAuthorizedTransport() },
             directionSink: { [weak self] direction in self?.onWheelDirection?(direction) })
         integration.authorizationValidator = { [weak self] in
@@ -8020,8 +8020,16 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
 
     // MARK: - Adaptive image transfer, magic wheel and navigation tests
 
+    private func loadWheelSettings(output: Int) -> NiuWheelSettings {
+        let video = NiuVideoSettings.load()
+        let compatibilityDefault = output == NiuWheelSettings.niuOutputIdentifier &&
+            NiuPreset.isNxtHyperScope(model: video.model, preset: video.preset)
+        return NiuWheelSettings.load(output: output,
+                                     nxtHyperCompatibilityDefault: compatibilityDefault)
+    }
+
     private func reloadAuthorizedIntegrationSettings() {
-        let wheel = NiuWheelSettings.load(output: wheelOutputIdentifier)
+        let wheel = loadWheelSettings(output: wheelOutputIdentifier)
         authorizedIntegration.wheelRouter.update(settings: wheel)
         refreshAuthorizedSessionBinding()
         updateImageTransferControls()
@@ -8049,7 +8057,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
               let match = niuMatch else { return false }
         let video = NiuVideoSettings.load()
         guard NiuPreset.isNxtHyperScope(model: video.model, preset: video.preset) else { return false }
-        let wheel = NiuWheelSettings.load(output: wheelOutputIdentifier)
+        let wheel = loadWheelSettings(output: wheelOutputIdentifier)
         return NiuWheelCompatibilityGate.allows(
             output: wheelOutputIdentifier,
             protocolVersion: match.protocolVersion,
@@ -8167,7 +8175,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             return
         }
         authorizedIntegration.wheelRouter.update(
-            settings: NiuWheelSettings.load(output: wheelOutputIdentifier))
+            settings: loadWheelSettings(output: wheelOutputIdentifier))
         authorizedIntegration.setBusinessSessionBound(true)
         let handling = authorizedIntegration.handleDecodedWheelCommand(source: command.source,
                                                                         appCommand: command.appCommand)

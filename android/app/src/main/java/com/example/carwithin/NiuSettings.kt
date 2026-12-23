@@ -311,7 +311,7 @@ internal data class NiuSettings(
     val phoneHotspotLowBitrateAdaptive: Boolean = false,
     val wheelZoomEnabled: Boolean = true,
     val wheelInvert: Boolean = false,
-    /** Experimental NXT Hyper v20 opt-in; defaults off for existing installs. */
+    /** Experimental NXT Hyper 2024 v20 preference; model defaults enable it only for NXT Hyper. */
     val wheelCompatibilityEnabled: Boolean = false,
     val wheelDoubleAction: HandlebarAction = HandlebarAction.NONE,
     val wheelDoubleKey: NiuWheelMediaKey = NiuWheelMediaKey.NEXT,
@@ -799,6 +799,7 @@ internal data class NiuSettings(
                 sourceFrameRate = NiuSourceFrameRate.FPS60,
                 aspectCompensation = NiuAspectCompensation.defaultFor(model),
                 nxStartupStrategy = NiuNxStartupStrategy.COMPATIBLE,
+                wheelCompatibilityEnabled = model == InstrumentModel.NIU_NXT_HYPER,
                 nxPro2026 = nxProReference,
                 nxPro2025 = nx25,
                 fxPro2025 = fx25,
@@ -1017,7 +1018,10 @@ internal object NiuSettingsCodec {
             phoneHotspotLowBitrateAdaptive = json.optBoolean("phoneLowBitrate", false),
             wheelZoomEnabled = json.optBoolean("wheel", fallback.wheelZoomEnabled),
             wheelInvert = json.optBoolean("wheelInvert", fallback.wheelInvert),
-            wheelCompatibilityEnabled = json.optBoolean("wheelCompatibility", false),
+            wheelCompatibilityEnabled = json.optBoolean(
+                "wheelCompatibility",
+                fallback.wheelCompatibilityEnabled,
+            ),
             wheelDoubleAction = parseWheelDoubleAction(json.optString("wheelDoubleAction")),
             wheelDoubleKey = enumValue(json.optString("wheelDoubleKey"), NiuWheelMediaKey.NEXT),
             dashboardInterop = decodeInterop(json.optJSONObject("dashboardInterop")),

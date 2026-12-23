@@ -239,44 +239,57 @@ class NiuWheelTest {
         assertNull(niuWheelCompatibilityFrame(byteArrayOf(90, -91, 0, 8, 2, 67, 51, -78, 51, 53, -103, -106)))
     }
 
-    @Test fun nxtHyperCompatibilityScopeDefaultsOffAndRequiresModelVersionAuthAndSwitches() {
+    @Test fun nxtHyperCompatibilityDefaultsOnAndRequiresModelVersionAuthAndSwitches() {
         val model = InstrumentModel.NIU_NXT_HYPER
         val defaults = NiuSettings.defaultFor(model)
-        assertFalse(defaults.wheelCompatibilityEnabled)
-        val optIn = defaults.copy(wheelCompatibilityEnabled = true)
-        assertTrue(niuWheelCompatibilityAllowed(model, optIn, 20, authorizedAuxiliary = true))
-        assertTrue(niuWheelCompatibilityAllowed(model, optIn.copy(wheelInvert = true), 20,
+        assertTrue(defaults.wheelCompatibilityEnabled)
+        val explicitOff = defaults.copy(wheelCompatibilityEnabled = false)
+        assertTrue(niuWheelCompatibilityAllowed(model, defaults, 20, authorizedAuxiliary = true))
+        assertTrue(niuWheelCompatibilityAllowed(model, defaults.copy(wheelInvert = true), 20,
             authorizedAuxiliary = true))
-        assertFalse(niuWheelCompatibilityAllowed(InstrumentModel.NIU_NX_HYPER, optIn, 20,
+        assertFalse(niuWheelCompatibilityAllowed(InstrumentModel.NIU_NX_HYPER, defaults, 20,
             authorizedAuxiliary = true))
-        assertFalse(niuWheelCompatibilityAllowed(model, optIn, 21, authorizedAuxiliary = true))
-        assertFalse(niuWheelCompatibilityAllowed(model, optIn, null, authorizedAuxiliary = true))
-        assertFalse(niuWheelCompatibilityAllowed(model, optIn, 20, authorizedAuxiliary = false))
-        assertFalse(niuWheelCompatibilityAllowed(model, defaults, 20, authorizedAuxiliary = true))
-        assertFalse(niuWheelCompatibilityAllowed(model, optIn.copy(wheelZoomEnabled = false), 20,
+        assertFalse(niuWheelCompatibilityAllowed(model, explicitOff, 20, authorizedAuxiliary = true))
+        assertFalse(niuWheelCompatibilityAllowed(model, defaults, 21, authorizedAuxiliary = true))
+        assertFalse(niuWheelCompatibilityAllowed(model, defaults, null, authorizedAuxiliary = true))
+        assertFalse(niuWheelCompatibilityAllowed(model, defaults, 20, authorizedAuxiliary = false))
+        assertFalse(niuWheelCompatibilityAllowed(model, defaults.copy(wheelZoomEnabled = false), 20,
             authorizedAuxiliary = true))
         assertFalse(niuWheelCompatibilityAllowed(
-            model, optIn.copy(connectionMode = NiuConnectionMode.PHONE_HOTSPOT), 20,
+            model, defaults.copy(connectionMode = NiuConnectionMode.PHONE_HOTSPOT), 20,
             authorizedAuxiliary = true,
         ))
         assertFalse(niuWheelCompatibilityAllowed(
-            model, optIn.copy(connectionMode = NiuConnectionMode.DASHBOARD_WIFI, dashboardApRequested = true),
+            model, defaults.copy(connectionMode = NiuConnectionMode.DASHBOARD_WIFI, dashboardApRequested = true),
             20, authorizedAuxiliary = true,
         ))
-        // Old JSON/upgrade saves missing the key stay off even with a true fallback.
+        // Legacy JSON without the key takes the NXT Hyper default; explicit false still wins.
         val legacy = org.json.JSONObject(NiuSettingsCodec.encode(defaults)).apply {
             remove("wheelCompatibility")
         }.toString()
-        assertFalse(NiuSettingsCodec.decode(legacy, optIn, model).wheelCompatibilityEnabled)
+        assertTrue(NiuSettingsCodec.decode(legacy, defaults, model).wheelCompatibilityEnabled)
+        val explicitOffJson = org.json.JSONObject(NiuSettingsCodec.encode(defaults)).apply {
+            put("wheelCompatibility", false)
+        }.toString()
+        assertFalse(NiuSettingsCodec.decode(explicitOffJson, defaults, model).wheelCompatibilityEnabled)
+        val other = InstrumentModel.NIU_NX_HYPER
+        val otherDefaults = NiuSettings.defaultFor(other)
+        assertFalse(otherDefaults.wheelCompatibilityEnabled)
+        assertFalse(NiuSettingsCodec.decode(legacy, otherDefaults, other).wheelCompatibilityEnabled)
         val prefs = MemoryPrefs()
-        NiuSettingsStore.save(prefs, model, optIn)
         assertTrue(NiuSettingsStore.load(prefs, model).wheelCompatibilityEnabled)
-        assertFalse(NiuSettingsStore.load(prefs, InstrumentModel.NIU_NX_HYPER).wheelCompatibilityEnabled)
-        assertFalse(optIn.copy().sanitizedFor(InstrumentModel.NIU_NX_HYPER).wheelCompatibilityEnabled)
-        assertFalse(optIn.copy().sanitizedFor(InstrumentModel.NIU_OS_FIVE).wheelCompatibilityEnabled)
-        assertTrue(defaults.withWheelControls(optIn).wheelCompatibilityEnabled)
-        assertTrue(NiuSettings.standardFor(model, optIn).wheelCompatibilityEnabled)
-        assertFalse(NiuSettings.standardFor(InstrumentModel.NIU_NX_HYPER, optIn).wheelCompatibilityEnabled)
+        NiuSettingsStore.save(prefs, model, defaults)
+        assertTrue(NiuSettingsStore.load(prefs, model).wheelCompatibilityEnabled)
+        NiuSettingsStore.save(prefs, model, explicitOff)
+        assertFalse(NiuSettingsStore.load(prefs, model).wheelCompatibilityEnabled)
+        assertFalse(NiuSettingsStore.load(prefs, other).wheelCompatibilityEnabled)
+        assertFalse(defaults.copy().sanitizedFor(other).wheelCompatibilityEnabled)
+        assertFalse(defaults.copy().sanitizedFor(InstrumentModel.NIU_OS_FIVE).wheelCompatibilityEnabled)
+        assertTrue(defaults.withWheelControls(defaults).wheelCompatibilityEnabled)
+        assertFalse(defaults.withWheelControls(explicitOff).wheelCompatibilityEnabled)
+        assertTrue(NiuSettings.standardFor(model, defaults).wheelCompatibilityEnabled)
+        assertFalse(NiuSettings.standardFor(model, explicitOff).wheelCompatibilityEnabled)
+        assertFalse(NiuSettings.standardFor(other, defaults).wheelCompatibilityEnabled)
     }
 
     @Test fun nxtHyperCompatibilityReusesExistingRoutingInvertAndKeepsNormalWheelUnchanged() {

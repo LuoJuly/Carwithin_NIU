@@ -4093,7 +4093,7 @@ public struct NiuWheelSettings: Equatable, Sendable {
         "handlebarBluetooth.\(output).wheelMapZoom"
     }
 
-    /// Opt-in experimental NXT Hyper v20 compatibility; defaults off for existing installs.
+    /// Experimental NXT Hyper 2024 v20 compatibility; defaults on only for the NXT Hyper scope.
     public static func compatibilityKey(output: Int = niuOutputIdentifier) -> String {
         "handlebarBluetooth.\(output).nxtHyperCompatibility"
     }
@@ -4112,8 +4112,10 @@ public struct NiuWheelSettings: Equatable, Sendable {
     }
 
     public static func load(defaults: UserDefaults = .standard,
-                            output: Int = niuOutputIdentifier) -> NiuWheelSettings {
-        var settings = NiuWheelSettings()
+                            output: Int = niuOutputIdentifier,
+                            nxtHyperCompatibilityDefault: Bool = false) -> NiuWheelSettings {
+        var settings = NiuWheelSettings(
+            nxtHyperCompatibility: output == niuOutputIdentifier && nxtHyperCompatibilityDefault)
         if defaults.object(forKey: enabledKey(output: output)) != nil {
             settings.enabled = defaults.bool(forKey: enabledKey(output: output))
         }
