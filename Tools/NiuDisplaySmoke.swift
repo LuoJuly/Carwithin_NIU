@@ -1254,6 +1254,14 @@ struct NiuDisplaySmoke {
         precondition(nxHyper.standardVideoDefaults == NiuPresetVideoDefaults(frameRate: 60, bitrateMbps: 6))
         precondition(nxHyper.detail.contains("60 FPS") && nxHyper.detail.contains("6 Mbps") &&
                      nxHyper.detail.contains("未实车验证"))
+        precondition(NiuPreset.isNxtHyperScope(model: nil, preset: .nxtHyper260) &&
+                     NiuPreset.isNxtHyperScope(model: nil, preset: .nxtHyper336),
+                     "NXT Hyper scope requires absent model identity and either NXT Hyper preset")
+        precondition(!NiuPreset.isNxtHyperScope(model: .nxHyper2026, preset: .nxtHyper260) &&
+                     !NiuPreset.isNxtHyperScope(model: nil, preset: .nxHyper2026) &&
+                     !NiuPreset.isNxtHyperScope(model: nil, preset: .custom) &&
+                     !NiuPreset.isNxtHyperScope(model: .nxHyper2026, preset: .nxHyper2026),
+                     "NXT Hyper scope stays distinct from NX Hyper and other layouts")
         precondition(!NiuPreset.nxtMaster2025.isAndroidOfficial)
         precondition(!NiuPreset.u3All2026.isAndroidOfficial)
         precondition(NiuPreset.nxtMaster2025.resolution == .w336)

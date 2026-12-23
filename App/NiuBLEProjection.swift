@@ -4005,6 +4005,7 @@ public enum NiuAdaptiveNavigationJPEG {
 public enum NiuWheelProtocol: String, Equatable, Sendable {
     case dashboardV21 = "DB_APP_CMD_V21"
     case dashboardCAN = "DB_APP_CMD_CAN"
+    case nxtHyperV20Compatibility = "NXT_HYPER_V20_COMPAT"
     case dbPngV3 = "DB_PNG_V3"
     case dbPngV4 = "DB_PNG_V4"
 
@@ -4013,6 +4014,12 @@ public enum NiuWheelProtocol: String, Equatable, Sendable {
     /// Dashboard GATT field frames (ordinary U16 or CAN U16), independent of GATT v20/v21.
     public var isDashboardField: Bool {
         self == .dashboardV21 || self == .dashboardCAN
+    }
+
+    /// Session-scoped notifications that require the bound dashboard/auxiliary session.
+    /// Compatibility frames are not ordinary/CAN fields but use the same current binding.
+    public var usesDashboardSessionBinding: Bool {
+        isDashboardField || self == .nxtHyperV20Compatibility
     }
 }
 
@@ -4086,14 +4093,22 @@ public struct NiuWheelSettings: Equatable, Sendable {
         "handlebarBluetooth.\(output).wheelMapZoom"
     }
 
+    /// Opt-in experimental NXT Hyper v20 compatibility; defaults off for existing installs.
+    public static func compatibilityKey(output: Int = niuOutputIdentifier) -> String {
+        "handlebarBluetooth.\(output).nxtHyperCompatibility"
+    }
+
     public var enabled: Bool
     public var invert: Bool
     public var mapZoomEnabled: Bool
+    public var nxtHyperCompatibility: Bool
 
-    public init(enabled: Bool = true, invert: Bool = false, mapZoomEnabled: Bool = true) {
+    public init(enabled: Bool = true, invert: Bool = false, mapZoomEnabled: Bool = true,
+                nxtHyperCompatibility: Bool = false) {
         self.enabled = enabled
         self.invert = invert
         self.mapZoomEnabled = mapZoomEnabled
+        self.nxtHyperCompatibility = nxtHyperCompatibility
     }
 
     public static func load(defaults: UserDefaults = .standard,
@@ -4108,6 +4123,9 @@ public struct NiuWheelSettings: Equatable, Sendable {
         if let zoom = defaults.object(forKey: mapZoomKey(output: output)) as? Bool {
             settings.mapZoomEnabled = zoom
         }
+        if let compatibility = defaults.object(forKey: compatibilityKey(output: output)) as? Bool {
+            settings.nxtHyperCompatibility = compatibility
+        }
         return settings
     }
 
@@ -4116,6 +4134,7 @@ public struct NiuWheelSettings: Equatable, Sendable {
         defaults.set(enabled, forKey: Self.enabledKey(output: output))
         defaults.set(invert, forKey: Self.invertKey(output: output))
         defaults.set(mapZoomEnabled, forKey: Self.mapZoomKey(output: output))
+        defaults.set(nxtHyperCompatibility, forKey: Self.compatibilityKey(output: output))
     }
 
     public static func rotationTitle(clockwise: Bool) -> String {
@@ -4170,6 +4189,48 @@ public enum NiuWheelDecoder {
         case zoomInCommand: return .zoomIn
         default: return nil
         }
+    }
+
+    /// Two exact full-frame NXT Hyper v20 compatibility notifications. They share
+    /// a header with unrelated traffic, so every byte (including any checksum-like
+    /// trailing byte) must match; prefix-only or modified frames never match.
+    private static let nxtHyperClockwiseCompatibility = Data([
+        0x01, 0x22, 0x00, 0x7C, 0xE7, 0xA9, 0x55, 0xAF, 0x0F, 0xBE,
+        0x37, 0xB4, 0x0F, 0xA3, 0x40, 0x0D, 0x3C, 0x81, 0xB3, 0x5A,
+    ])
+    private static let nxtHyperCounterClockwiseCompatibility = Data([
+        0x01, 0x22, 0x00, 0x50, 0xC2, 0x7C, 0x41, 0x27, 0xD3, 0xA8,
+        0x39, 0xC0, 0xC2, 0x86, 0x10, 0x7D, 0x8E, 0x55, 0x37, 0x7C,
+    ])
+
+    /// Optional NXT Hyper v20 compatibility recognizer. Never a prefix or checksum
+    /// parser, and never consumed unless the caller's opt-in scope and session gates pass.
+    public static func nxtHyperCompatibilityNotification(_ value: Data) -> NiuWheelDecodedCommand? {
+        guard value.count == 20 else { return nil }
+        if value == nxtHyperClockwiseCompatibility {
+            return NiuWheelDecodedCommand(source: .nxtHyperV20Compatibility,
+                                          appCommand: zoomInCommand)
+        }
+        if value == nxtHyperCounterClockwiseCompatibility {
+            return NiuWheelDecodedCommand(source: .nxtHyperV20Compatibility,
+                                          appCommand: zoomOutCommand)
+        }
+        return nil
+    }
+}
+
+/// Pure gate shared by call sites and smoke tests. Callers separately require the
+/// active NXT Hyper preset/model and a bound authorized listening auxiliary session.
+public enum NiuWheelCompatibilityGate {
+    public static func allows(output: Int,
+                              protocolVersion: Int?,
+                              isWheelAuxiliaryConnection: Bool,
+                              settings: NiuWheelSettings) -> Bool {
+        output == NiuWheelSettings.niuOutputIdentifier &&
+            protocolVersion == 20 &&
+            isWheelAuxiliaryConnection &&
+            settings.enabled &&
+            settings.nxtHyperCompatibility
     }
 }
 
@@ -4257,20 +4318,28 @@ public final class NiuWheelCaptureRecorder {
         postChange()
     }
 
-    public func record(value: Data, protocolVersion: Int?, canBus: Bool?, notificationState: String) {
+    public func record(value: Data, protocolVersion: Int?, canBus: Bool?, notificationState: String,
+                       compatibilityEligible: Bool = false) {
         guard isCapturing else { return }
         let timestamp = formatter.string(from: clock())
         if let protocolVersion { self.protocolVersion = protocolVersion }
         if let canBus { self.canBus = canBus }
         let protocolLabel = protocolVersion.map { "v\($0)" } ?? NiuBLECL("未知")
         let busLabel = canBus.map { $0 ? "CAN" : NiuBLECL("普通") } ?? NiuBLECL("未知")
-        if let command = NiuWheelDecoder.dashboardNotification(value),
+        let command = NiuWheelDecoder.dashboardNotification(value) ??
+            (compatibilityEligible ? NiuWheelDecoder.nxtHyperCompatibilityNotification(value) : nil)
+        if let command,
            let rotation = NiuWheelDecoder.decode(command) {
             switch rotation {
             case .zoomIn: zoomInCount += 1
             case .zoomOut: zoomOutCount += 1
             }
-            let field = command.source == .dashboardCAN ? "CAN U16 05 00 38" : NiuBLECL("普通 U16 10 00 7F")
+            let field: String
+            switch command.source {
+            case .dashboardCAN: field = "CAN U16 05 00 38"
+            case .nxtHyperV20Compatibility: field = NiuBLECL("NXT Hyper v20 兼容帧")
+            default: field = NiuBLECL("普通 U16 10 00 7F")
+            }
             append("\(timestamp) \(rotation.title) · 字段 \(field) · 值 \(command.appCommand) · 协议 GATT \(protocolLabel) · 总线 \(busLabel) · 通知 \(notificationState) · \(value.count) 字节", payload: value)
         } else {
             unknownCount += 1
@@ -4377,7 +4446,8 @@ public final class NiuWheelRouter {
     }
 
     public func handle(_ command: NiuWheelDecodedCommand) -> NiuWheelHandling {
-        guard settings.enabled else {
+        guard settings.enabled,
+              (command.source != .nxtHyperV20Compatibility || settings.nxtHyperCompatibility) else {
             counters.rejectedWhileDisabled += 1
             return .disabled
         }
@@ -12192,6 +12262,13 @@ enum NiuKqiCredentialBindOutcome: Equatable, Sendable {
     case failed(NiuVehicleAuthorizationLocalFailure)
 }
 
+/// Atomic read of the saved vehicle, Keychain status and in-memory vault revision.
+struct NiuKqiCredentialSnapshot: Equatable {
+    let vehicle: NiuSavedVehicle?
+    let status: OSStatus
+    let revision: UInt64
+}
+
 /// A single credential, isolated from account passwords, cloud tokens and session keys.
 final class NiuKqiCredentialVault: @unchecked Sendable {
     static let shared = NiuKqiCredentialVault()
@@ -12315,6 +12392,19 @@ final class NiuKqiCredentialVault: @unchecked Sendable {
     func boundPhotoVehicle() -> NiuSavedVehicle? {
         lock.lock(); defer { lock.unlock() }
         return read().0
+    }
+
+    /// Used only for the initial or revalidated full photo check, never per frame.
+    func credentialSnapshot() -> NiuKqiCredentialSnapshot {
+        lock.lock(); defer { lock.unlock() }
+        let result = read()
+        return NiuKqiCredentialSnapshot(vehicle: result.0, status: result.1, revision: revision)
+    }
+
+    /// In-memory revision only; performs no Keychain access.
+    func validationRevision() -> UInt64 {
+        lock.lock(); defer { lock.unlock() }
+        return revision
     }
 
     func current(for id: UUID) -> NiuKqiCredentials? {
@@ -12704,6 +12794,173 @@ enum NiuPhotoCapability {
         case .notConnected, .disconnected: return NiuBLECL("蓝牙连接已断开")
         default: return error.description
         }
+    }
+}
+
+/// Nonsecret, memory-only proof that an authorized continuous photo stream
+/// already passed the full eligibility check for one exact connection context.
+struct NiuPhotoLiveValidationStamp: Equatable, Sendable {
+    let livePhotoID: UUID
+    let peerIdentifier: UUID
+    let connectionGeneration: UInt64
+    let protocolVersion: Int
+    let vaultRevision: UInt64
+}
+
+/// Reuses a successful full validation only for the same active continuous
+/// stream while the vault revision is unchanged. Single-image sends, missing
+/// or changed records, stopped streams and new grants still validate normally.
+struct NiuPhotoLiveContinuityGate {
+    private(set) var stamp: NiuPhotoLiveValidationStamp? = nil
+    private var lastProtectedDataAvailable: Bool? = nil
+
+    mutating func invalidate() { stamp = nil }
+
+    /// Read-only proof check for version-mismatch guards on an active stream.
+    mutating func hasReusableStamp(livePhotoID: UUID?,
+                                   binding: NiuLiveVehicleConnectionContext,
+                                   protectedDataAvailable: Bool,
+                                   currentRevision: () -> UInt64) -> Bool {
+        if lastProtectedDataAvailable == false, protectedDataAvailable { stamp = nil }
+        lastProtectedDataAvailable = protectedDataAvailable
+        guard let livePhotoID, let stamp else { return false }
+        let revision = currentRevision()
+        return stamp.livePhotoID == livePhotoID &&
+            stamp.peerIdentifier == binding.peerIdentifier &&
+            stamp.connectionGeneration == binding.connectionGeneration &&
+            stamp.protocolVersion == binding.protocolVersion &&
+            stamp.vaultRevision == revision
+    }
+
+    mutating func refusal(livePhotoID: UUID?,
+                          singleFrame: Bool,
+                          binding: NiuLiveVehicleConnectionContext,
+                          protectedDataAvailable: Bool,
+                          authorized: NiuKqiCredentials,
+                          hasV20SessionKey: Bool,
+                          currentRevision: () -> UInt64,
+                          loadSnapshot: () -> NiuKqiCredentialSnapshot) -> String? {
+        // Returning from locked/protected-data-unavailable always revalidates.
+        if lastProtectedDataAvailable == false, protectedDataAvailable { stamp = nil }
+        lastProtectedDataAvailable = protectedDataAvailable
+        let continuous = !singleFrame && livePhotoID != nil
+        let revision = currentRevision()
+        if continuous, let livePhotoID, let stamp,
+           stamp.livePhotoID == livePhotoID,
+           stamp.peerIdentifier == binding.peerIdentifier,
+           stamp.connectionGeneration == binding.connectionGeneration,
+           stamp.protocolVersion == binding.protocolVersion,
+           stamp.vaultRevision == revision {
+            return nil
+        }
+        // No matching verified stamp: only readable credentials may grant.
+        guard protectedDataAvailable else {
+            stamp = nil
+            return NiuPhotoCapability.changed
+        }
+        let snapshot = loadSnapshot()
+        guard snapshot.status == errSecSuccess else {
+            stamp = nil
+            return NiuPhotoCapability.changed
+        }
+        let refusal = NiuPhotoCapability.refusal(vehicle: snapshot.vehicle,
+                                                 authorized: authorized,
+                                                 binding: binding,
+                                                 hasV20SessionKey: hasV20SessionKey)
+        guard refusal == nil else {
+            stamp = nil
+            return refusal
+        }
+        if continuous, let livePhotoID {
+            stamp = NiuPhotoLiveValidationStamp(livePhotoID: livePhotoID,
+                                                peerIdentifier: binding.peerIdentifier,
+                                                connectionGeneration: binding.connectionGeneration,
+                                                protocolVersion: binding.protocolVersion,
+                                                vaultRevision: snapshot.revision)
+        } else {
+            stamp = nil
+        }
+        return nil
+    }
+}
+
+/// Supported iOS BLE-controlled Wi-Fi routes that may reuse one in-memory
+/// validated grant. Other routes keep the original per-check validation.
+enum NiuHotspotGrantRoute: String, Equatable, Sendable {
+    case compatibleWiFi
+    case phoneHotspot
+}
+
+/// Nonsecret, memory-only proof for one exact hotspot adapter, provider
+/// binding, selected route and vault revision. No key or credential is stored.
+struct NiuHotspotGrantStamp: Equatable, Sendable {
+    let adapterID: UUID
+    let peerIdentifier: UUID
+    let connectionGeneration: UInt64
+    let protocolVersion: Int
+    let route: NiuHotspotGrantRoute
+    let vaultRevision: UInt64
+}
+
+/// Reuses a verified hotspot grant for repeated status checks on the same live
+/// connection. `freshValidation` is reserved for sensitive setup and credential
+/// writes and always requires an unlocked atomic read from the vault.
+struct NiuHotspotGrantGate {
+    private(set) var stamp: NiuHotspotGrantStamp? = nil
+    private var lastProtectedDataAvailable: Bool? = nil
+
+    mutating func invalidate() { stamp = nil }
+
+    mutating func authorized(adapterID: UUID,
+                             binding: NiuLiveVehicleConnectionContext,
+                             route: NiuHotspotGrantRoute?,
+                             protectedDataAvailable: Bool,
+                             authorized: NiuKqiCredentials,
+                             hasSessionKey: Bool,
+                             authorizedGeneration: UInt64?,
+                             freshValidation: Bool = false,
+                             currentRevision: () -> UInt64,
+                             loadSnapshot: () -> NiuKqiCredentialSnapshot) -> Bool {
+        // Returning from locked/protected-data-unavailable always revalidates.
+        if lastProtectedDataAvailable == false, protectedDataAvailable { stamp = nil }
+        lastProtectedDataAvailable = protectedDataAvailable
+        guard hasSessionKey,
+              binding.connectionGeneration > 0,
+              authorizedGeneration == binding.connectionGeneration,
+              let route else {
+            stamp = nil
+            return false
+        }
+        let revision = currentRevision()
+        if !freshValidation, let stamp,
+           stamp.adapterID == adapterID,
+           stamp.peerIdentifier == binding.peerIdentifier,
+           stamp.connectionGeneration == binding.connectionGeneration,
+           stamp.protocolVersion == binding.protocolVersion,
+           stamp.route == route,
+           stamp.vaultRevision == revision {
+            return true
+        }
+        // No matching stamp or a sensitive fresh check: only readable state may grant.
+        guard protectedDataAvailable else {
+            stamp = nil
+            return false
+        }
+        let snapshot = loadSnapshot()
+        guard snapshot.status == errSecSuccess,
+              let vehicle = snapshot.vehicle,
+              vehicle.peer == binding.peerIdentifier,
+              vehicle.credential == authorized else {
+            stamp = nil
+            return false
+        }
+        stamp = NiuHotspotGrantStamp(adapterID: adapterID,
+                                     peerIdentifier: binding.peerIdentifier,
+                                     connectionGeneration: binding.connectionGeneration,
+                                     protocolVersion: binding.protocolVersion,
+                                     route: route,
+                                     vaultRevision: snapshot.revision)
+        return true
     }
 }
 

@@ -78,6 +78,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -951,6 +954,57 @@ internal fun NiuIndependentPage(
 }
 
 @Composable
+private fun NiuDashPhotoOverlaySlider(
+    options: NiuDashOptions,
+    isNight: Boolean,
+    onPercentChange: (Int) -> Unit,
+) {
+    val percent = NiuDashPhotoOverlay.percent(
+        day = options.photoOverlayDayPercent,
+        night = options.photoOverlayNightPercent,
+        isNight = isNight,
+    )
+    val status = NiuLoc.template(if (isNight) "夜间 · 黑色 {1}%" else "日间 · 白色 {1}%", percent)
+    val colors = MaterialTheme.colorScheme
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                "整图遮罩",
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+            )
+            RawText(
+                status,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
+                textAlign = TextAlign.End,
+            )
+        }
+        Slider(
+            value = percent.toFloat(),
+            onValueChange = { value ->
+                onPercentChange(NiuDashPhotoOverlay.clamped(kotlin.math.round(value).toInt()))
+            },
+            valueRange = NIU_DASH_PHOTO_OVERLAY_MIN_PERCENT.toFloat()..
+                NIU_DASH_PHOTO_OVERLAY_MAX_PERCENT.toFloat(),
+            modifier = Modifier.fillMaxWidth().semantics {
+                contentDescription = NiuLoc.tr("整图遮罩")
+                stateDescription = status
+            },
+        )
+    }
+}
+
+@Composable
 private fun NiuDashboardSections(
     nav: NiuNavigationState,
     stats: NiuRideStats,
@@ -963,6 +1017,7 @@ private fun NiuDashboardSections(
     val systemDark = (configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
     NiuDashPrefs.ensureLoaded(context)
     val options by NiuDashPrefs.options.collectAsState()
+    val dashPhotos by NiuDashPhotos.images.collectAsState()
     val cloudRevision by NiuDashCloud.revision.collectAsState()
     val effectiveDark = niuDashIsNight(options, systemDark)
     val values = remember(stats, options, cloudRevision) {
@@ -1049,6 +1104,17 @@ private fun NiuDashboardSections(
                 }
             }
             NiuDashPhotoPicker(options.scene, targetWidth, targetHeight)
+            if (options.scene in NIU_DASH_CUSTOM_SCENES && dashPhotos[options.scene] != null) {
+                NiuDashPhotoOverlaySlider(
+                    options = options,
+                    isNight = effectiveDark,
+                ) { percent ->
+                    val latest = NiuDashPrefs.options.value
+                    val isNight = niuDashIsNight(latest, systemDark)
+                    val next = NiuDashPhotoOverlay.updated(latest, isNight, percent)
+                    if (next != latest) NiuDashPrefs.setOptions(context, next)
+                }
+            }
             HorizontalDivider(thickness = 0.5.dp, color = colors.outlineVariant)
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val narrow = maxWidth < 340.dp

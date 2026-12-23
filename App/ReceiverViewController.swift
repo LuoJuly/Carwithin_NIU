@@ -3839,19 +3839,21 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     /// Plain instrument Wi-Fi projection can optionally attach the selected BLE preset for the
     /// magic wheel. This never writes Wi-Fi/AP/restart commands and never blocks Wi-Fi on failure.
     private func syncNiuWheelAuxiliaryBluetooth() {
+        guard running, outputMode == .niu, modeControl.selectedSegmentIndex == 1,
+              NiuWifiLinkSettings.load().mode == .instrumentWiFi, !NiuDashboardAP.selected(),
+              NiuWheelSettings.load().enabled,
+              networkBluetooth == nil, projectionBluetooth == nil,
+              activeNiuAutoProvisioning == nil, niuSetup == nil, pendingNiuProvisioning == nil else {
+            stopNiuWheelAuxiliaryBluetooth(reason: CWL("投屏或魔术轮条件已结束"))
+            return
+        }
         let selected = NiuBLEPreset.selected
         let summary = NiuKqiCredentialVault.shared.projectionSummary()
         let bound = summary?.boundPeerDigest
         let exactPreset = selected != nil && summary != nil &&
             (bound == nil || bound == selected?.digest)
         let otherManualController = NiuBluetoothViewController.hasActiveController(otherThan: wheelAuxiliaryBluetooth)
-        let eligible = running && outputMode == .niu && modeControl.selectedSegmentIndex == 1 &&
-            NiuWifiLinkSettings.load().mode == .instrumentWiFi && !NiuDashboardAP.selected() &&
-            NiuWheelSettings.load().enabled && exactPreset &&
-            networkBluetooth == nil && projectionBluetooth == nil &&
-            activeNiuAutoProvisioning == nil && niuSetup == nil && pendingNiuProvisioning == nil &&
-            !otherManualController
-        guard eligible else {
+        guard exactPreset, !otherManualController else {
             stopNiuWheelAuxiliaryBluetooth(reason: CWL("投屏或魔术轮条件已结束"))
             return
         }
@@ -13094,6 +13096,19 @@ extension ReceiverViewController {
         log(CWL("小牛投屏：已按内置车型出厂默认新建并选中蓝牙自定义车型"))
     }
 
+    private func deleteNiuBLECustomPreset(_ model: NiuPhotoModel, expected: NiuBLECustomPreset) {
+        guard niuCustomPresetsEditable, !running, !waitingForNetwork,
+              !independentCoordinator.isCastingIndependent,
+              NiuBLECustomPresetStore.record(for: model) == expected else {
+            reloadVisibleSettings()
+            return
+        }
+        NiuBLECustomPresetStore.remove(for: model)
+        refreshNiuBLECard()
+        reloadVisibleSettings()
+        log(CWL("小牛投屏：已删除蓝牙自定义车型"))
+    }
+
     private func renameNiuCustomPreset(id: String) {
         guard niuCustomPresetsEditable, let record = NiuCustomPresetStore.record(id: id) else { return }
         let host = settingsNavigation?.topViewController ?? self
@@ -13562,13 +13577,18 @@ extension ReceiverViewController {
                       NiuPhotoModel.current == base else { return false }
                 return NiuBLECustomPresetStore.active(for: base) != nil
             }
+            if customEditable {
+                row.onDelete = { [weak self] in
+                    self?.deleteNiuBLECustomPreset(base, expected: record)
+                }
+            }
             return row
         }
         customRows.append(contentsOf: bleCustomRows)
         let customSection = SettingsSection(
             CWL("小牛投屏"),
             headerImage: "niu_nxt_hyper",
-            footer: CWL("左滑或长按 Wi-Fi 自定义行可分享、编辑名称、删除；蓝牙自定义行由内置车型出厂默认创建，可在「蓝牙预设」调整版本或投屏协议。分享导出 .cwprofile 文件，不包含 Wi-Fi/密码/IP/蓝牙/车辆/账户/定位或私有权限；导入不会覆盖同名配置，也不会改动本机网络绑定或私有权限。切换配置不会自动启动或发起连接。"),
+            footer: CWL("左滑或长按 Wi-Fi 自定义行可分享、编辑名称、删除。蓝牙自定义行由内置车型出厂默认创建，可左滑或长按删除，版本或投屏协议可在「蓝牙预设」调整。分享导出 .cwprofile 文件，不包含 Wi-Fi/密码/IP/蓝牙/车辆/账户/定位或私有权限。导入不会覆盖同名配置，也不会改动本机网络绑定或私有权限。切换配置不会自动启动或发起连接。"),
             customRows)
         let wifiRows: [SettingsRow] = NiuPreset.niuModelCases.map { preset in
             let selectionMode = preset.defaultLinkMode ?? .instrumentWiFi
@@ -14849,12 +14869,31 @@ extension ReceiverViewController {
             let wheel = savedSwitch(NiuWheelSettings.enabledKey(output: outputMode.rawValue), defaultValue: NiuWheelSettings().enabled) { [weak self] _ in
                 self?.refreshWheelMediaCommand()
                 self?.projectionBluetooth?.reloadWheelSettings()
+                self?.wheelAuxiliaryBluetooth?.reloadWheelSettings()
                 self?.refreshNetworkSummary()
                 self?.reloadVisibleSettings()
             }
             let wheelInvert = savedSwitch(NiuWheelSettings.invertKey(output: outputMode.rawValue)) { [weak self] _ in
                 self?.projectionBluetooth?.reloadWheelSettings()
+                self?.wheelAuxiliaryBluetooth?.reloadWheelSettings()
                 self?.reloadVisibleSettings()
+            }
+            let currentVideo = NiuVideoSettings.load()
+            let showNxtHyperCompatibility = outputMode == .niu &&
+                NiuPreset.isNxtHyperScope(model: currentVideo.model, preset: currentVideo.preset)
+            let wheelCompatibility: UISwitch?
+            if showNxtHyperCompatibility {
+                let compatibility = savedSwitch(NiuWheelSettings.compatibilityKey(output: outputMode.rawValue),
+                                                defaultValue: false) { [weak self] _ in
+                    self?.projectionBluetooth?.reloadWheelSettings()
+                    self?.wheelAuxiliaryBluetooth?.reloadWheelSettings()
+                    self?.reloadVisibleSettings()
+                }
+                compatibility.isEnabled = wheel.isOn
+                compatibility.accessibilityLabel = CWL("兼容模式")
+                wheelCompatibility = compatibility
+            } else {
+                wheelCompatibility = nil
             }
             let restore = savedSwitch(handlebarPreference("restoreVolume"), defaultValue: true) { [weak self] _ in
                 self?.refreshHandlebarBluetooth()
@@ -14888,9 +14927,14 @@ extension ReceiverViewController {
             let wheelEnabled = wheelSupportedOutput && wheel.isOn
             if wheelSupportedOutput {
                 wheelRows = [
-                    .control(CWL("小牛魔术轮"), icon: ("dial.high", .systemPurple), wheel),
-                    .control(CWL("旋钮方向反转"), icon: ("arrow.left.arrow.right", .systemPurple), wheelInvert)
+                    .control(CWL("小牛魔术轮"), icon: ("dial.high", .systemPurple), wheel)
                 ]
+                if let wheelCompatibility {
+                    wheelRows.append(.control(CWL("兼容模式"),
+                                              icon: ("arrow.triangle.2.circlepath", .systemPurple),
+                                              wheelCompatibility))
+                }
+                wheelRows.append(.control(CWL("旋钮方向反转"), icon: ("arrow.left.arrow.right", .systemPurple), wheelInvert))
                 if wheelSupportedOutput {
                     let available: [CarPlayControl?] = [nil] + CarPlayControl.allCases.map(Optional.some)
                     let actionKey = handlebarPreference("wheelDoubleAction")
@@ -14930,7 +14974,10 @@ extension ReceiverViewController {
             } else {
                 wheelFooter = CWL("设置按档位保存。经典模式单击上下移动，双击确认或返回。Siri＋主页模式下，单击音量＋唤出 Siri，单击音量－回主页。")
             }
-            var sections = [SettingsSection(headUnitOutput.selectedTitle, footer: wheelFooter, wheelRows)]
+            let wheelFooterWithCompatibility = showNxtHyperCompatibility
+                ? wheelFooter + "\n" + CWL("兼容模式仅处理 NXT Hyper 仪表 Wi-Fi 辅助连接在 v20 下的两种实验性魔术轮通知，默认关闭且需同时开启小牛魔术轮；未验证双击，不学习或校准。")
+                : wheelFooter
+            var sections = [SettingsSection(headUnitOutput.selectedTitle, footer: wheelFooterWithCompatibility, wheelRows)]
             if handlebarMapping == .custom && (wheelEnabled || volume.isOn) {
                 let available: [CarPlayControl?] = [nil] + CarPlayControl.allCases.map(Optional.some)
                 let volumeActions = customHandlebarActions()

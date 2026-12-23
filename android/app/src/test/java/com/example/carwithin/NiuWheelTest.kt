@@ -17,6 +17,17 @@ class NiuWheelTest {
     private fun hexText(value: ByteArray): String =
         value.joinToString(" ") { String.format(java.util.Locale.ROOT, "%02X", it.toInt() and 0xFF) }
 
+    private fun wheelBytes(hex: String): ByteArray =
+        hex.trim().split(Regex("\\s+")).map { it.toInt(16).toByte() }.toByteArray()
+
+    private fun nxtHyperClockwiseFrame(): ByteArray = wheelBytes(
+        "01 22 00 7C E7 A9 55 AF 0F BE 37 B4 0F A3 40 0D 3C 81 B3 5A",
+    )
+
+    private fun nxtHyperCounterClockwiseFrame(): ByteArray = wheelBytes(
+        "01 22 00 50 C2 7C 41 27 D3 A8 39 C0 C2 86 10 7D 8E 55 37 7C",
+    )
+
     @Test fun classicAndLegacyCustomMappingsStaySeparate() {
         assertEquals(BarMapping.CLASSIC, BarMapping.resolve(null, false))
         assertEquals(BarMapping.CUSTOM, BarMapping.resolve(null, true))
@@ -156,6 +167,160 @@ class NiuWheelTest {
         assertTrue(gate.handle(7, key, true, 0) { true })
         gate.reset()
         assertFalse(gate.handle(7, key, false, 0) { error("stale release") })
+    }
+
+    @Test fun nxtHyperCompatibilityFramesMatchOnlyExactFullPatterns() {
+        val clockwise = nxtHyperClockwiseFrame()
+        val counterClockwise = nxtHyperCounterClockwiseFrame()
+        assertEquals(20, clockwise.size)
+        assertEquals(20, counterClockwise.size)
+        // Original 12-byte decoder remains first/unchanged and rejects compatibility frames.
+        assertNull(niuWheelFrame(clockwise))
+        assertNull(niuWheelFrame(counterClockwise))
+        assertNull(niuWheelNotification(clockwise))
+        assertEquals(
+            NiuWheelFrame(NiuWheelField.NXT_HYPER_COMPAT, NiuWheelDirection.ZOOM_IN),
+            niuWheelCompatibilityFrame(clockwise),
+        )
+        assertEquals(
+            NiuWheelFrame(NiuWheelField.NXT_HYPER_COMPAT, NiuWheelDirection.ZOOM_OUT),
+            niuWheelCompatibilityFrame(counterClockwise),
+        )
+        for (frame in listOf(clockwise, counterClockwise)) {
+            for (index in frame.indices) {
+                val damaged = frame.copyOf().apply { this[index] = (this[index].toInt() xor 1).toByte() }
+                assertNull(niuWheelCompatibilityFrame(damaged))
+            }
+            // Even a recomputed-looking trailing byte can never turn a modified frame into a match.
+            val recomputed = frame.copyOf().apply {
+                this[9] = (this[9].toInt() xor 1).toByte()
+                var sum = 0
+                for (index in 0..18) sum += this[index].toInt() and 0xFF
+                this[19] = sum.toByte()
+            }
+            assertNull(niuWheelCompatibilityFrame(recomputed))
+            assertNull(niuWheelCompatibilityFrame(frame.copyOf(19)))
+            assertNull(niuWheelCompatibilityFrame(frame.copyOf(3)))
+            assertNull(niuWheelCompatibilityFrame(frame.copyOf(5)))
+            assertNull(niuWheelCompatibilityFrame(frame + 0))
+            assertNull(niuWheelCompatibilityFrame(frame + frame))
+            for (length in 0 until 20) assertNull(niuWheelCompatibilityFrame(frame.copyOf(length)))
+        }
+        val sharedHeader = wheelBytes("01 22 00") + ByteArray(17)
+        assertNull(niuWheelCompatibilityFrame(sharedHeader))
+        assertNull(niuWheelCompatibilityFrame(wheelBytes("01 22 00")))
+        assertNull(niuWheelCompatibilityFrame(byteArrayOf(90, -91, 0, 8, 2, 67, 51, -78, 51, 53, -103, -106)))
+    }
+
+    @Test fun nxtHyperCompatibilityScopeDefaultsOffAndRequiresModelVersionAuthAndSwitches() {
+        val model = InstrumentModel.NIU_NXT_HYPER
+        val defaults = NiuSettings.defaultFor(model)
+        assertFalse(defaults.wheelCompatibilityEnabled)
+        val optIn = defaults.copy(wheelCompatibilityEnabled = true)
+        assertTrue(niuWheelCompatibilityAllowed(model, optIn, 20, authorizedAuxiliary = true))
+        assertTrue(niuWheelCompatibilityAllowed(model, optIn.copy(wheelInvert = true), 20,
+            authorizedAuxiliary = true))
+        assertFalse(niuWheelCompatibilityAllowed(InstrumentModel.NIU_NX_HYPER, optIn, 20,
+            authorizedAuxiliary = true))
+        assertFalse(niuWheelCompatibilityAllowed(model, optIn, 21, authorizedAuxiliary = true))
+        assertFalse(niuWheelCompatibilityAllowed(model, optIn, null, authorizedAuxiliary = true))
+        assertFalse(niuWheelCompatibilityAllowed(model, optIn, 20, authorizedAuxiliary = false))
+        assertFalse(niuWheelCompatibilityAllowed(model, defaults, 20, authorizedAuxiliary = true))
+        assertFalse(niuWheelCompatibilityAllowed(model, optIn.copy(wheelZoomEnabled = false), 20,
+            authorizedAuxiliary = true))
+        assertFalse(niuWheelCompatibilityAllowed(
+            model, optIn.copy(connectionMode = NiuConnectionMode.PHONE_HOTSPOT), 20,
+            authorizedAuxiliary = true,
+        ))
+        assertFalse(niuWheelCompatibilityAllowed(
+            model, optIn.copy(connectionMode = NiuConnectionMode.DASHBOARD_WIFI, dashboardApRequested = true),
+            20, authorizedAuxiliary = true,
+        ))
+        // Old JSON/upgrade saves missing the key stay off even with a true fallback.
+        val legacy = org.json.JSONObject(NiuSettingsCodec.encode(defaults)).apply {
+            remove("wheelCompatibility")
+        }.toString()
+        assertFalse(NiuSettingsCodec.decode(legacy, optIn, model).wheelCompatibilityEnabled)
+        val prefs = MemoryPrefs()
+        NiuSettingsStore.save(prefs, model, optIn)
+        assertTrue(NiuSettingsStore.load(prefs, model).wheelCompatibilityEnabled)
+        assertFalse(NiuSettingsStore.load(prefs, InstrumentModel.NIU_NX_HYPER).wheelCompatibilityEnabled)
+        assertFalse(optIn.copy().sanitizedFor(InstrumentModel.NIU_NX_HYPER).wheelCompatibilityEnabled)
+        assertFalse(optIn.copy().sanitizedFor(InstrumentModel.NIU_OS_FIVE).wheelCompatibilityEnabled)
+        assertTrue(defaults.withWheelControls(optIn).wheelCompatibilityEnabled)
+        assertTrue(NiuSettings.standardFor(model, optIn).wheelCompatibilityEnabled)
+        assertFalse(NiuSettings.standardFor(InstrumentModel.NIU_NX_HYPER, optIn).wheelCompatibilityEnabled)
+    }
+
+    @Test fun nxtHyperCompatibilityReusesExistingRoutingInvertAndKeepsNormalWheelUnchanged() {
+        val clockwise = requireNotNull(niuWheelCompatibilityFrame(nxtHyperClockwiseFrame()))
+        val counterClockwise = requireNotNull(niuWheelCompatibilityFrame(nxtHyperCounterClockwiseFrame()))
+        assertEquals(NiuWheelDirection.ZOOM_IN, clockwise.direction)
+        assertEquals(NiuWheelDirection.ZOOM_OUT, counterClockwise.direction)
+        val sent = mutableListOf<BarGesture>()
+        val session = Session()
+        val normal = NiuWheelIntegration(true, false) { sent.add(it) }
+        normal.bindSession(session)
+        repeat(10) { normal.submit(clockwise.direction.dbAppCmd) }
+        repeat(10) { normal.submit(counterClockwise.direction.dbAppCmd) }
+        assertEquals(List(10) { BarGesture.PLUS } + List(10) { BarGesture.MINUS }, sent)
+        val invertedSent = mutableListOf<BarGesture>()
+        val inverted = NiuWheelIntegration(true, true) { invertedSent.add(it) }
+        inverted.bindSession(session)
+        repeat(10) { inverted.submit(clockwise.direction.dbAppCmd) }
+        repeat(10) { inverted.submit(counterClockwise.direction.dbAppCmd) }
+        assertEquals(List(10) { BarGesture.MINUS } + List(10) { BarGesture.PLUS }, invertedSent)
+        var step = -2
+        repeat(10) { step = NiuWheelDirection.ZOOM_IN.mapZoomStep(step, inverted = false, enabled = true) }
+        assertEquals(2, step)
+        repeat(10) { step = NiuWheelDirection.ZOOM_OUT.mapZoomStep(step, inverted = false, enabled = true) }
+        assertEquals(-2, step)
+        assertEquals(-1, NiuWheelDirection.ZOOM_IN.mapZoomStep(0, inverted = true, enabled = true))
+        assertEquals(1, NiuWheelDirection.ZOOM_OUT.mapZoomStep(0, inverted = true, enabled = true))
+        // Ordinary/CAN 12-byte decoder and default (compat off) dispatch remain unchanged.
+        val ordinaryOut = byteArrayOf(90, -91, 0, 8, 2, 67, 51, -78, 51, 52, -104, -106)
+        val ordinaryIn = ordinaryOut.copyOf().apply { this[9] = 53; this[10] = -103 }
+        assertEquals(NiuWheelDirection.ZOOM_OUT, niuWheelNotification(ordinaryOut))
+        assertEquals(NiuWheelDirection.ZOOM_IN, niuWheelNotification(ordinaryIn))
+        val ordinarySent = mutableListOf<BarGesture>()
+        val ordinary = NiuWheelIntegration(true, false) { ordinarySent.add(it) }
+        ordinary.bindSession(session)
+        ordinary.submit(ordinaryOut[9].toInt() - 0x33)
+        ordinary.submit(ordinaryIn[9].toInt() - 0x33)
+        assertEquals(listOf(BarGesture.MINUS, BarGesture.PLUS), ordinarySent)
+    }
+
+    @Test fun nxtHyperCompatibilityCaptureCountsOnlyEligibleFramesAndKeepsRawExport() {
+        java.util.Locale.setDefault(java.util.Locale.SIMPLIFIED_CHINESE)
+        NiuWheelCapture.resetForTest()
+        val clockwise = nxtHyperClockwiseFrame()
+        val counterClockwise = nxtHyperCounterClockwiseFrame()
+        val damaged = clockwise.copyOf().apply { this[4] = (this[4].toInt() xor 1).toByte() }
+        NiuWheelCapture.start()
+        NiuWheelCapture.record(clockwise, 20, false, "LISTENING", compatibilityEligible = false, at = 1000L)
+        NiuWheelCapture.record(counterClockwise, 20, false, "LISTENING", compatibilityEligible = false, at = 1100L)
+        var snap = NiuWheelCapture.snapshot()
+        assertEquals(0, snap.zoomIn)
+        assertEquals(0, snap.zoomOut)
+        assertEquals(2, snap.unknown)
+        assertFalse(snap.entries.any { it.contains("NXT Hyper v20 兼容帧") || it.contains("普通 U16") || it.contains("CAN U16") })
+        NiuWheelCapture.record(clockwise, 20, false, "LISTENING", compatibilityEligible = true, at = 1200L)
+        NiuWheelCapture.record(counterClockwise, 20, false, "LISTENING", compatibilityEligible = true, at = 1300L)
+        NiuWheelCapture.record(damaged, 20, false, "LISTENING", compatibilityEligible = true, at = 1400L)
+        snap = NiuWheelCapture.snapshot()
+        assertEquals(1, snap.zoomIn)
+        assertEquals(1, snap.zoomOut)
+        assertEquals(3, snap.unknown)
+        assertTrue(snap.entries.any { it.contains("NXT Hyper v20 兼容帧") && it.contains("值 2") })
+        assertTrue(snap.entries.any { it.contains("NXT Hyper v20 兼容帧") && it.contains("值 1") })
+        assertFalse(snap.entries.any { it.contains("HEX") || it.contains("普通 U16") || it.contains("CAN U16") })
+        NiuWheelCapture.stop()
+        val exported = NiuWheelCapture.exportText()
+        val lines = exported.lines()
+        assertTrue(lines.any { it.endsWith(" · HEX: ${hexText(clockwise)}") })
+        assertTrue(lines.any { it.endsWith(" · HEX: ${hexText(counterClockwise)}") })
+        assertEquals("EOF · 通知 5 条 · 原始字节 100 字节", lines.last())
+        NiuWheelCapture.resetForTest()
     }
 
     @Test fun dashboardFramesValidateFieldLengthChecksumAndDirection() {

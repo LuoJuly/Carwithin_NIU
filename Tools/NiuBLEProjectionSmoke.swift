@@ -1,4 +1,5 @@
 import Foundation
+import Security
 
 #if canImport(UIKit)
 import UIKit
@@ -534,6 +535,437 @@ struct NiuBLEProjectionSmoke {
         precondition(NiuWindPhotoChannel.isValidSessionKey("0123456789abcdef"))
         precondition(!NiuWindPhotoChannel.isValidSessionKey(nil) && !NiuWindPhotoChannel.isValidSessionKey(""))
         precondition(!NiuWindPhotoChannel.isValidSessionKey("too-short"))
+    }
+
+    static func photoContinuityChecks() {
+        let peer = UUID()
+        let otherPeer = UUID()
+        let liveID = UUID()
+        let otherLiveID = UUID()
+
+        func ticket(_ version: Int) -> NiuKqiCredentials {
+            var value = NiuKqiCredentials(bleMac: "00:11:22:33:44:55", blePassword: "test",
+                bleAes: nil, bleSign: nil, bleName: nil, protocolVersion: version)
+            value.projectionFeatures = ["bluetooth_pic_navigation": true]
+            return value
+        }
+
+        for version in [10, 20, 21] {
+            let authorized = ticket(version)
+            let saved = NiuSavedVehicle(credential: authorized, peer: peer)
+            let binding = NiuLiveVehicleConnectionContext(peerIdentifier: peer,
+                connectionGeneration: 9, protocolVersion: version)
+            let otherPeerBinding = NiuLiveVehicleConnectionContext(peerIdentifier: otherPeer,
+                connectionGeneration: 9, protocolVersion: version)
+            let nextGenerationBinding = NiuLiveVehicleConnectionContext(peerIdentifier: peer,
+                connectionGeneration: 10, protocolVersion: version)
+            let otherProtocol = version == 21 ? 20 : 21
+            let otherProtocolBinding = NiuLiveVehicleConnectionContext(peerIdentifier: peer,
+                connectionGeneration: 9, protocolVersion: otherProtocol)
+            var revision: UInt64 = 3
+            var reads = 0
+            var snapshot = NiuKqiCredentialSnapshot(vehicle: saved,
+                status: errSecSuccess, revision: revision)
+            var gate = NiuPhotoLiveContinuityGate()
+
+            func evaluate(_ id: UUID?, _ singleFrame: Bool, _ protected: Bool,
+                          _ link: NiuLiveVehicleConnectionContext,
+                          _ credential: NiuKqiCredentials) -> String? {
+                gate.refusal(livePhotoID: id,
+                             singleFrame: singleFrame,
+                             binding: link,
+                             protectedDataAvailable: protected,
+                             authorized: credential,
+                             hasV20SessionKey: true,
+                             currentRevision: { revision },
+                             loadSnapshot: {
+                                 reads += 1
+                                 return snapshot
+                             })
+            }
+
+            func reestablishLocked() {
+                revision = 3
+                snapshot = NiuKqiCredentialSnapshot(vehicle: saved,
+                    status: errSecSuccess, revision: revision)
+                precondition(evaluate(liveID, false, true, binding, authorized) == nil)
+                precondition(evaluate(liveID, false, false, binding, authorized) == nil)
+            }
+
+            // Initial locked state has no stamp and must deny without a vault read.
+            precondition(evaluate(liveID, false, false, binding, authorized) == NiuPhotoCapability.changed)
+            precondition(reads == 0 && gate.stamp == nil)
+
+            // First unlocked send validates fully once for this exact stream.
+            precondition(evaluate(liveID, false, true, binding, authorized) == nil)
+            precondition(reads == 1)
+            precondition(gate.stamp?.livePhotoID == liveID)
+            precondition(gate.stamp?.vaultRevision == revision)
+            precondition(gate.stamp?.protocolVersion == version)
+
+            // The version-mismatch guard reuses the same proof without any vault read.
+            let proofReads = reads
+            let proofRevision = revision
+            precondition(gate.hasReusableStamp(livePhotoID: liveID, binding: binding,
+                protectedDataAvailable: true, currentRevision: { proofRevision }))
+            precondition(!gate.hasReusableStamp(livePhotoID: otherLiveID, binding: binding,
+                protectedDataAvailable: true, currentRevision: { proofRevision }))
+            precondition(!gate.hasReusableStamp(livePhotoID: liveID, binding: binding,
+                protectedDataAvailable: true, currentRevision: { proofRevision + 1 }))
+            precondition(reads == proofReads)
+
+            // Many unlocked frames reuse the verified stamp with no vault reads.
+            for _ in 0..<500 {
+                precondition(evaluate(liveID, false, true, binding, authorized) == nil)
+            }
+            precondition(reads == 1)
+
+            // Many locked frames keep the same live stream with no vault reads.
+            for _ in 0..<500 {
+                precondition(evaluate(liveID, false, false, binding, authorized) == nil)
+            }
+            precondition(reads == 1)
+
+            // Locked mismatches deny without a vault read and clear the stamp.
+            precondition(evaluate(otherLiveID, false, false, binding, authorized) == NiuPhotoCapability.changed)
+            precondition(reads == 1 && gate.stamp == nil)
+
+            reestablishLocked()
+            let readsBeforePeer = reads
+            precondition(evaluate(liveID, false, false, otherPeerBinding, authorized) == NiuPhotoCapability.changed)
+            precondition(reads == readsBeforePeer && gate.stamp == nil)
+
+            reestablishLocked()
+            let readsBeforeGeneration = reads
+            precondition(evaluate(liveID, false, false, nextGenerationBinding, authorized) == NiuPhotoCapability.changed)
+            precondition(reads == readsBeforeGeneration && gate.stamp == nil)
+
+            reestablishLocked()
+            let readsBeforeProtocol = reads
+            precondition(evaluate(liveID, false, false, otherProtocolBinding, authorized) == NiuPhotoCapability.changed)
+            precondition(reads == readsBeforeProtocol && gate.stamp == nil)
+
+            reestablishLocked()
+            let readsBeforeRevision = reads
+            revision += 1
+            precondition(evaluate(liveID, false, false, binding, authorized) == NiuPhotoCapability.changed)
+            precondition(reads == readsBeforeRevision && gate.stamp == nil)
+            revision = 3
+
+            // Unlock revalidates even with an otherwise matching stamp, and a
+            // freshly readable rejection clears continuity.
+            reestablishLocked()
+            let readsBeforeUnlock = reads
+            snapshot = NiuKqiCredentialSnapshot(vehicle: saved,
+                status: errSecSuccess, revision: revision)
+            precondition(evaluate(liveID, false, true, binding, authorized) == nil)
+            precondition(reads == readsBeforeUnlock + 1)
+            precondition(evaluate(liveID, false, true, binding, authorized) == nil)
+            precondition(reads == readsBeforeUnlock + 1)
+            var revoked = authorized
+            revoked.projectionFeatures = ["bluetooth_pic_navigation": false]
+            let revokedSaved = NiuSavedVehicle(credential: revoked, peer: peer)
+            let readsBeforeLockedFailure = reads
+            precondition(evaluate(liveID, false, false, binding, authorized) == nil)
+            precondition(reads == readsBeforeLockedFailure)
+            snapshot = NiuKqiCredentialSnapshot(vehicle: revokedSaved,
+                status: errSecSuccess, revision: revision)
+            precondition(evaluate(liveID, false, true, binding, authorized) == NiuPhotoCapability.unsupported)
+            precondition(reads == readsBeforeLockedFailure + 1 && gate.stamp == nil)
+
+            // Readable revision changes revalidate; only unchanged revision reuses.
+            gate.invalidate()
+            snapshot = NiuKqiCredentialSnapshot(vehicle: saved,
+                status: errSecSuccess, revision: 3)
+            revision = 3
+            precondition(evaluate(liveID, false, true, binding, authorized) == nil)
+            let readsBeforeRevisionRevalidate = reads
+            revision = 4
+            snapshot = NiuKqiCredentialSnapshot(vehicle: saved,
+                status: errSecSuccess, revision: 4)
+            precondition(evaluate(liveID, false, true, binding, authorized) == nil)
+            precondition(reads == readsBeforeRevisionRevalidate + 1)
+            precondition(gate.stamp?.vaultRevision == 4)
+            revision = 3
+
+            // Missing, decode failure, lock-status and other read errors never grant.
+            for status in [errSecItemNotFound, errSecDecode, errSecInteractionNotAllowed] {
+                gate.invalidate()
+                snapshot = NiuKqiCredentialSnapshot(vehicle: saved,
+                    status: status, revision: revision)
+                let before = reads
+                precondition(evaluate(liveID, false, true, binding, authorized) == NiuPhotoCapability.changed)
+                precondition(reads == before + 1 && gate.stamp == nil)
+            }
+            gate.invalidate()
+            snapshot = NiuKqiCredentialSnapshot(vehicle: nil,
+                status: errSecSuccess, revision: revision)
+            let readsBeforeNilVehicle = reads
+            precondition(evaluate(liveID, false, true, binding, authorized) == NiuPhotoCapability.changed)
+            precondition(reads == readsBeforeNilVehicle + 1 && gate.stamp == nil)
+
+            // Failed initial validation leaves no stamp; every attempt re-reads.
+            gate.invalidate()
+            snapshot = NiuKqiCredentialSnapshot(vehicle: revokedSaved,
+                status: errSecSuccess, revision: revision)
+            let readsBeforeInitialFailure = reads
+            precondition(evaluate(liveID, false, true, binding, authorized) == NiuPhotoCapability.unsupported)
+            precondition(evaluate(liveID, false, true, binding, authorized) == NiuPhotoCapability.unsupported)
+            precondition(reads == readsBeforeInitialFailure + 2 && gate.stamp == nil)
+
+            // Single-image sends always validate and never keep a stamp; locked
+            // single-image sends deny and drop any existing continuous stamp.
+            snapshot = NiuKqiCredentialSnapshot(vehicle: saved,
+                status: errSecSuccess, revision: revision)
+            gate.invalidate()
+            let readsBeforeSingle = reads
+            for _ in 0..<25 {
+                precondition(evaluate(liveID, true, true, binding, authorized) == nil)
+            }
+            precondition(reads == readsBeforeSingle + 25 && gate.stamp == nil)
+            precondition(evaluate(liveID, false, true, binding, authorized) == nil)
+            let readsBeforeLockedSingle = reads
+            precondition(evaluate(liveID, true, false, binding, authorized) == NiuPhotoCapability.changed)
+            precondition(reads == readsBeforeLockedSingle && gate.stamp == nil)
+
+            // Stop/invalidation requires fresh validation; locked state cannot regrant.
+            gate.invalidate()
+            let readsBeforeStopLocked = reads
+            precondition(evaluate(liveID, false, false, binding, authorized) == NiuPhotoCapability.changed)
+            precondition(reads == readsBeforeStopLocked && gate.stamp == nil)
+            precondition(evaluate(liveID, false, true, binding, authorized) == nil)
+            precondition(reads == readsBeforeStopLocked + 1)
+
+            // A new provider instance starts without any inherited stamp.
+            var freshGate = NiuPhotoLiveContinuityGate()
+            var freshReads = 0
+            let freshSnapshot = NiuKqiCredentialSnapshot(vehicle: saved,
+                status: errSecSuccess, revision: 3)
+            precondition(freshGate.refusal(livePhotoID: liveID, singleFrame: false, binding: binding,
+                protectedDataAvailable: false, authorized: authorized, hasV20SessionKey: true,
+                currentRevision: { 3 }, loadSnapshot: {
+                    freshReads += 1
+                    return freshSnapshot
+                }) == NiuPhotoCapability.changed)
+            precondition(freshReads == 0)
+            precondition(freshGate.refusal(livePhotoID: liveID, singleFrame: false, binding: binding,
+                protectedDataAvailable: true, authorized: authorized, hasV20SessionKey: true,
+                currentRevision: { 3 }, loadSnapshot: {
+                    freshReads += 1
+                    return freshSnapshot
+                }) == nil)
+            precondition(freshReads == 1)
+        }
+    }
+
+    static func hotspotGrantChecks() {
+        let adapterID = UUID()
+        let otherAdapterID = UUID()
+        let peer = UUID()
+        let otherPeer = UUID()
+
+        func credentials(_ version: Int) -> NiuKqiCredentials {
+            var value = NiuKqiCredentials(bleMac: "00:11:22:33:44:55", blePassword: "test",
+                bleAes: nil, bleSign: nil, bleName: nil, protocolVersion: version)
+            value.projectionFeatures = ["wifi_navigation": true]
+            return value
+        }
+
+        for version in [20, 21] {
+            let authorized = credentials(version)
+            let saved = NiuSavedVehicle(credential: authorized, peer: peer)
+            let unbound = NiuSavedVehicle(credential: authorized, peer: nil)
+            let wrongPeer = NiuSavedVehicle(credential: authorized, peer: otherPeer)
+            var changedCredential = authorized
+            changedCredential.vehicleLabel = "other"
+            let changedRecord = NiuSavedVehicle(credential: changedCredential, peer: peer)
+            let binding = NiuLiveVehicleConnectionContext(peerIdentifier: peer,
+                connectionGeneration: 7, protocolVersion: version)
+            let otherPeerBinding = NiuLiveVehicleConnectionContext(peerIdentifier: otherPeer,
+                connectionGeneration: 7, protocolVersion: version)
+            let nextGenerationBinding = NiuLiveVehicleConnectionContext(peerIdentifier: peer,
+                connectionGeneration: 8, protocolVersion: version)
+            let otherProtocol = version == 21 ? 20 : 21
+            let otherProtocolBinding = NiuLiveVehicleConnectionContext(peerIdentifier: peer,
+                connectionGeneration: 7, protocolVersion: otherProtocol)
+
+            for route in [NiuHotspotGrantRoute.compatibleWiFi, .phoneHotspot] {
+                var revision: UInt64 = 5
+                var reads = 0
+                var snapshot = NiuKqiCredentialSnapshot(vehicle: saved,
+                    status: errSecSuccess, revision: revision)
+                var gate = NiuHotspotGrantGate()
+
+                func evaluate(_ adapter: UUID, _ link: NiuLiveVehicleConnectionContext,
+                              _ route: NiuHotspotGrantRoute?, _ protected: Bool,
+                              _ credential: NiuKqiCredentials, _ hasKey: Bool,
+                              _ authorizedGeneration: UInt64?, _ fresh: Bool) -> Bool {
+                    gate.authorized(adapterID: adapter,
+                                    binding: link,
+                                    route: route,
+                                    protectedDataAvailable: protected,
+                                    authorized: credential,
+                                    hasSessionKey: hasKey,
+                                    authorizedGeneration: authorizedGeneration,
+                                    freshValidation: fresh,
+                                    currentRevision: { revision },
+                                    loadSnapshot: {
+                                        reads += 1
+                                        return snapshot
+                                    })
+                }
+
+                func reestablishLocked(_ route: NiuHotspotGrantRoute) {
+                    revision = 5
+                    snapshot = NiuKqiCredentialSnapshot(vehicle: saved,
+                        status: errSecSuccess, revision: revision)
+                    precondition(evaluate(adapterID, binding, route, true, authorized, true, 7, false))
+                    precondition(evaluate(adapterID, binding, route, false, authorized, true, 7, false))
+                }
+
+                // Initial locked state denies without reading secure storage.
+                precondition(!evaluate(adapterID, binding, route, false, authorized, true, 7, false))
+                precondition(reads == 0 && gate.stamp == nil)
+
+                // Exact identity and credential checks fail closed without a stamp.
+                snapshot = NiuKqiCredentialSnapshot(vehicle: unbound, status: errSecSuccess, revision: revision)
+                precondition(!evaluate(adapterID, binding, route, true, authorized, true, 7, false))
+                precondition(reads == 1 && gate.stamp == nil)
+                snapshot = NiuKqiCredentialSnapshot(vehicle: wrongPeer, status: errSecSuccess, revision: revision)
+                precondition(!evaluate(adapterID, binding, route, true, authorized, true, 7, false))
+                precondition(reads == 2 && gate.stamp == nil)
+                snapshot = NiuKqiCredentialSnapshot(vehicle: changedRecord, status: errSecSuccess, revision: revision)
+                precondition(!evaluate(adapterID, binding, route, true, authorized, true, 7, false))
+                precondition(reads == 3 && gate.stamp == nil)
+                snapshot = NiuKqiCredentialSnapshot(vehicle: saved, status: errSecItemNotFound, revision: revision)
+                precondition(!evaluate(adapterID, binding, route, true, authorized, true, 7, false))
+                precondition(reads == 4 && gate.stamp == nil)
+                snapshot = NiuKqiCredentialSnapshot(vehicle: saved,
+                    status: errSecSuccess, revision: revision)
+                precondition(!evaluate(adapterID, binding, route, true, authorized, false, 7, false))
+                precondition(!evaluate(adapterID, binding, route, true, authorized, true, nil, false))
+                precondition(!evaluate(adapterID, binding, route, true, authorized, true, 8, false))
+                precondition(!evaluate(adapterID, binding, nil, true, authorized, true, 7, false))
+                precondition(reads == 4 && gate.stamp == nil)
+
+                // First unlocked check validates once for the exact route.
+                precondition(evaluate(adapterID, binding, route, true, authorized, true, 7, false))
+                precondition(reads == 5)
+                precondition(gate.stamp?.adapterID == adapterID)
+                precondition(gate.stamp?.route == route)
+                precondition(gate.stamp?.vaultRevision == revision)
+
+                // Many unlocked and locked status polls reuse the grant with no reads.
+                for _ in 0..<500 {
+                    precondition(evaluate(adapterID, binding, route, true, authorized, true, 7, false))
+                }
+                for _ in 0..<500 {
+                    precondition(evaluate(adapterID, binding, route, false, authorized, true, 7, false))
+                }
+                precondition(reads == 5)
+
+                // Fresh sensitive write validation refuses while locked and clears reuse.
+                reestablishLocked(route)
+                let readsBeforeLockedFresh = reads
+                precondition(!evaluate(adapterID, binding, route, false, authorized, true, 7, true))
+                precondition(reads == readsBeforeLockedFresh && gate.stamp == nil)
+
+                reestablishLocked(route)
+                snapshot = NiuKqiCredentialSnapshot(vehicle: changedRecord,
+                    status: errSecSuccess, revision: revision)
+                let readsBeforeFreshReject = reads
+                precondition(!evaluate(adapterID, binding, route, true, authorized, true, 7, true))
+                precondition(reads == readsBeforeFreshReject + 1 && gate.stamp == nil)
+
+                reestablishLocked(route)
+                let readsBeforeFreshValid = reads
+                precondition(evaluate(adapterID, binding, route, true, authorized, true, 7, true))
+                precondition(reads == readsBeforeFreshValid + 1)
+                let lockedAfterFresh = reads
+                precondition(evaluate(adapterID, binding, route, false, authorized, true, 7, false))
+                precondition(reads == lockedAfterFresh)
+
+                // Route switches and adapter changes require fresh unlocked validation.
+                reestablishLocked(route)
+                let otherRoute: NiuHotspotGrantRoute = route == .phoneHotspot ? .compatibleWiFi : .phoneHotspot
+                let readsBeforeRoute = reads
+                precondition(evaluate(adapterID, binding, otherRoute, false, authorized, true, 7, false) == false)
+                precondition(reads == readsBeforeRoute && gate.stamp == nil)
+
+                reestablishLocked(route)
+                let readsBeforeRouteUnlocked = reads
+                precondition(evaluate(adapterID, binding, otherRoute, true, authorized, true, 7, false))
+                precondition(reads == readsBeforeRouteUnlocked + 1)
+                precondition(gate.stamp?.route == otherRoute)
+
+                reestablishLocked(route)
+                let readsBeforeAdapter = reads
+                precondition(!evaluate(otherAdapterID, binding, route, false, authorized, true, 7, false))
+                precondition(reads == readsBeforeAdapter && gate.stamp == nil)
+                precondition(evaluate(otherAdapterID, binding, route, true, authorized, true, 7, false))
+                precondition(reads == readsBeforeAdapter + 1 && gate.stamp?.adapterID == otherAdapterID)
+
+                reestablishLocked(route)
+                let readsBeforePeer = reads
+                precondition(!evaluate(adapterID, otherPeerBinding, route, false, authorized, true, 7, false))
+                precondition(reads == readsBeforePeer && gate.stamp == nil)
+
+                reestablishLocked(route)
+                let readsBeforeGeneration = reads
+                precondition(!evaluate(adapterID, nextGenerationBinding, route, false, authorized, true, 8, false))
+                precondition(reads == readsBeforeGeneration && gate.stamp == nil)
+
+                reestablishLocked(route)
+                let readsBeforeProtocol = reads
+                precondition(!evaluate(adapterID, otherProtocolBinding, route, false, authorized, true, 7, false))
+                precondition(reads == readsBeforeProtocol && gate.stamp == nil)
+
+                reestablishLocked(route)
+                let readsBeforeRevision = reads
+                revision += 1
+                precondition(!evaluate(adapterID, binding, route, false, authorized, true, 7, false))
+                precondition(reads == readsBeforeRevision && gate.stamp == nil)
+                revision = 5
+
+                // Unlock revalidates; fresh readable denial or missing state revokes.
+                reestablishLocked(route)
+                snapshot = NiuKqiCredentialSnapshot(vehicle: changedRecord,
+                    status: errSecSuccess, revision: revision)
+                let readsBeforeUnlock = reads
+                precondition(!evaluate(adapterID, binding, route, true, authorized, true, 7, false))
+                precondition(reads == readsBeforeUnlock + 1 && gate.stamp == nil)
+                snapshot = NiuKqiCredentialSnapshot(vehicle: saved,
+                    status: errSecSuccess, revision: revision)
+                precondition(evaluate(adapterID, binding, route, true, authorized, true, 7, false))
+                precondition(reads == readsBeforeUnlock + 2)
+
+                reestablishLocked(route)
+                let readsBeforeUnlockRevoked = reads
+                snapshot = NiuKqiCredentialSnapshot(vehicle: nil,
+                    status: errSecDecode, revision: revision)
+                precondition(!evaluate(adapterID, binding, route, true, authorized, true, 7, false))
+                precondition(reads == readsBeforeUnlockRevoked + 1 && gate.stamp == nil)
+
+                // Missing/error status and explicit rejection/revocation deny.
+                for status in [errSecItemNotFound, errSecDecode, errSecInteractionNotAllowed] {
+                    gate.invalidate()
+                    snapshot = NiuKqiCredentialSnapshot(vehicle: saved,
+                        status: status, revision: revision)
+                    let before = reads
+                    precondition(!evaluate(adapterID, binding, route, true, authorized, true, 7, false))
+                    precondition(reads == before + 1 && gate.stamp == nil)
+                }
+                reestablishLocked(route)
+                let readsBeforeRevocation = reads
+                gate.invalidate()
+                precondition(!evaluate(adapterID, binding, route, false, authorized, true, 7, false))
+                precondition(reads == readsBeforeRevocation && gate.stamp == nil)
+                snapshot = NiuKqiCredentialSnapshot(vehicle: saved,
+                    status: errSecSuccess, revision: revision)
+                precondition(evaluate(adapterID, binding, route, true, authorized, true, 7, false))
+                precondition(reads == readsBeforeRevocation + 1)
+            }
+        }
     }
 
     static func v21SlowTimingChecks() {
@@ -2028,6 +2460,56 @@ struct NiuBLEProjectionSmoke {
               defaults.object(forKey: "niuVideo.selectedCustomPresetID") == nil,
               "BLE custom state never pollutes Wi-Fi custom preset storage")
 
+        let removalSuite = "CarWithin.NiuBLECustomRemovalSmoke." + UUID().uuidString
+        if let removalDefaults = UserDefaults(suiteName: removalSuite) {
+            defer { removalDefaults.removePersistentDomain(forName: removalSuite) }
+            let nxWind = NiuPhotoModel.wind
+            let other = NiuPhotoModel.fxWind
+            let activeCustom = NiuBLECustomPreset(baseModel: nxWind, protocolVersion: 21,
+                                                  strategy21: .standard)
+            let inactiveCustom = NiuBLECustomPreset(baseModel: other, protocolVersion: 20,
+                                                    strategy20: .compatible)
+            if let activeCustom, let inactiveCustom {
+                NiuBLECustomPresetStore.upsert(activeCustom, defaults: removalDefaults)
+                NiuBLECustomPresetStore.selectCustom(for: nxWind, defaults: removalDefaults)
+                NiuBLECustomPresetStore.upsert(inactiveCustom, defaults: removalDefaults)
+                removalDefaults.set("sentinel", forKey: "unrelated.device")
+                NiuBLECustomPresetStore.remove(for: other, defaults: removalDefaults)
+                check(NiuBLECustomPresetStore.active(for: nxWind, defaults: removalDefaults) == activeCustom &&
+                      NiuBLECustomPresetStore.record(for: nxWind, defaults: removalDefaults) == activeCustom &&
+                      NiuBLECustomPresetStore.record(for: other, defaults: removalDefaults) == nil &&
+                      NiuBLECustomPresetStore.load(defaults: removalDefaults) == [activeCustom] &&
+                      removalDefaults.string(forKey: NiuBLECustomPresetStore.selectedKey) == nxWind.rawValue &&
+                      removalDefaults.string(forKey: "unrelated.device") == "sentinel",
+                      "removing an inactive BLE custom keeps the active selection and other records")
+                NiuBLECustomPresetStore.upsert(inactiveCustom, defaults: removalDefaults)
+                NiuBLECustomPresetStore.remove(for: nxWind, defaults: removalDefaults)
+                check(NiuBLECustomPresetStore.active(for: nxWind, defaults: removalDefaults) == nil &&
+                      NiuBLECustomPresetStore.record(for: nxWind, defaults: removalDefaults) == nil &&
+                      NiuBLECustomPresetStore.record(for: other, defaults: removalDefaults) == inactiveCustom &&
+                      NiuBLECustomPresetStore.load(defaults: removalDefaults) == [inactiveCustom] &&
+                      removalDefaults.string(forKey: NiuBLECustomPresetStore.selectedKey) == nil,
+                      "removing the active BLE custom falls back to the same base model and keeps others")
+                NiuBLECustomPresetStore.selectCustom(for: other, defaults: removalDefaults)
+                check(NiuBLECustomPresetStore.active(for: other, defaults: removalDefaults) == inactiveCustom,
+                      "other saved BLE custom remains selectable after active removal")
+                if let replacement = NiuBLECustomPreset(baseModel: nxWind, protocolVersion: 20,
+                                                        strategy20: .automatic) {
+                    NiuBLECustomPresetStore.upsert(replacement, defaults: removalDefaults)
+                    NiuBLECustomPresetStore.selectCustom(for: nxWind, defaults: removalDefaults)
+                    check(NiuBLECustomPresetStore.record(for: nxWind, defaults: removalDefaults) == replacement &&
+                          NiuBLECustomPresetStore.record(for: nxWind, defaults: removalDefaults) != activeCustom,
+                          "a replacement record no longer matches the captured expected record")
+                } else {
+                    check(false, "fresh BLE replacement record")
+                }
+            } else {
+                check(false, "fresh BLE removal records")
+            }
+        } else {
+            check(false, "isolated BLE removal defaults")
+        }
+
         defaults.set(Data("not-json".utf8), forKey: NiuBLECustomPresetStore.listKey)
         check(NiuBLECustomPresetStore.load(defaults: defaults).isEmpty,
               "corrupt custom storage is ignored")
@@ -2479,6 +2961,8 @@ struct NiuBLEProjectionSmoke {
 
     static func main() {
         photoPolicyChecks()
+        photoContinuityChecks()
+        hotspotGrantChecks()
         v21SlowTimingChecks()
         transportStrategyChecks()
         blePresetAndWheelChecks()
@@ -5307,6 +5791,61 @@ struct NiuBLEProjectionSmoke {
         }
         let wheelInHex = hex(wheelIn)
         let canOutHex = hex(canOut)
+        let hyperClockwise = Data([
+            0x01, 0x22, 0x00, 0x7C, 0xE7, 0xA9, 0x55, 0xAF, 0x0F, 0xBE,
+            0x37, 0xB4, 0x0F, 0xA3, 0x40, 0x0D, 0x3C, 0x81, 0xB3, 0x5A,
+        ])
+        let hyperCounterClockwise = Data([
+            0x01, 0x22, 0x00, 0x50, 0xC2, 0x7C, 0x41, 0x27, 0xD3, 0xA8,
+            0x39, 0xC0, 0xC2, 0x86, 0x10, 0x7D, 0x8E, 0x55, 0x37, 0x7C,
+        ])
+        check(hyperClockwise.count == 20 && hyperCounterClockwise.count == 20,
+              "NXT Hyper compatibility fixtures are complete 20-byte frames")
+        check(NiuWheelDecoder.dashboardNotification(hyperClockwise) == nil &&
+              NiuWheelDecoder.dashboardNotification(hyperCounterClockwise) == nil,
+              "original 12-byte decoder stays unchanged and rejects compatibility frames")
+        check(NiuWheelDecoder.nxtHyperCompatibilityNotification(hyperClockwise) ==
+              NiuWheelDecodedCommand(source: .nxtHyperV20Compatibility, appCommand: 2),
+              "clockwise compatibility frame maps to zoom in / next")
+        check(NiuWheelDecoder.nxtHyperCompatibilityNotification(hyperCounterClockwise) ==
+              NiuWheelDecodedCommand(source: .nxtHyperV20Compatibility, appCommand: 1),
+              "counterclockwise compatibility frame maps to zoom out / previous")
+        check(!NiuWheelProtocol.nxtHyperV20Compatibility.isDashboardField &&
+              NiuWheelProtocol.nxtHyperV20Compatibility.usesDashboardSessionBinding,
+              "compatibility source stays distinct from ordinary/CAN but uses dashboard binding")
+        for frame in [hyperClockwise, hyperCounterClockwise] {
+            for index in frame.indices {
+                var damaged = frame
+                damaged[index] ^= 1
+                check(NiuWheelDecoder.nxtHyperCompatibilityNotification(damaged) == nil,
+                      "any single-byte change rejects compatibility frame")
+            }
+            var recomputed = frame
+            recomputed[9] ^= 1
+            recomputed[19] = UInt8(truncatingIfNeeded: recomputed.prefix(19).reduce(0) { $0 + Int($1) })
+            check(NiuWheelDecoder.nxtHyperCompatibilityNotification(recomputed) == nil,
+                  "changed byte with recomputed-looking trailing byte still rejects")
+            check(NiuWheelDecoder.nxtHyperCompatibilityNotification(Data(hyperClockwise.prefix(19))) == nil &&
+                  NiuWheelDecoder.nxtHyperCompatibilityNotification(Data(hyperClockwise.prefix(3))) == nil,
+                  "prefix-only compatibility frames never match")
+            for length in 0..<20 {
+                check(NiuWheelDecoder.nxtHyperCompatibilityNotification(Data(frame.prefix(length))) == nil,
+                      "truncated compatibility frame never matches")
+            }
+            var extendedHyper = frame
+            extendedHyper.append(0)
+            check(NiuWheelDecoder.nxtHyperCompatibilityNotification(extendedHyper) == nil,
+                  "extra byte compatibility frame never matches")
+            var duplicatedHyper = frame
+            duplicatedHyper.append(contentsOf: frame)
+            check(NiuWheelDecoder.nxtHyperCompatibilityNotification(duplicatedHyper) == nil,
+                  "duplicated compatibility frame never matches")
+        }
+        let sharedHeaderOnly = Data([UInt8]([0x01, 0x22, 0x00]) + [UInt8](repeating: 0, count: 17))
+        check(NiuWheelDecoder.nxtHyperCompatibilityNotification(sharedHeaderOnly) == nil,
+              "shared compatibility header alone never matches")
+        check(NiuWheelDecoder.nxtHyperCompatibilityNotification(Data([0x01, 0x22, 0x00])) == nil,
+              "short shared prefix never matches")
         let secret = Data("SECRET-TOKEN-123".utf8)
         let secretHex = hex(secret)
         let candidate47 = Data([UInt8]([0x5a, 0xa5, 0, 8, 2]) + [UInt8](repeating: 0, count: 40) + [0x80, 0xFF])
@@ -5433,6 +5972,33 @@ struct NiuBLEProjectionSmoke {
               restartedExport.hasSuffix("EOF · 通知 0 条 · 原始字节 0 字节"),
               "new manual start clears previous full session without leftovers")
 
+        let hyperCapture = NiuWheelCaptureRecorder(capacity: 8, clock: { Date(timeIntervalSince1970: 0) })
+        hyperCapture.start()
+        hyperCapture.record(value: hyperClockwise, protocolVersion: 20, canBus: false,
+                            notificationState: "监听中", compatibilityEligible: false)
+        hyperCapture.record(value: hyperCounterClockwise, protocolVersion: 20, canBus: false,
+                            notificationState: "监听中", compatibilityEligible: true)
+        check(hyperCapture.zoomInCount == 0 && hyperCapture.zoomOutCount == 1 &&
+              hyperCapture.unknownCount == 1,
+              "compatibility capture counts only eligible compatibility frames")
+        check(hyperCapture.entries.contains { $0.contains("NXT Hyper v20 兼容帧") && $0.contains("值 1") } &&
+              !hyperCapture.entries.joined().contains("普通 U16") &&
+              !hyperCapture.entries.joined().contains("CAN U16") &&
+              !hyperCapture.entries.joined().contains("HEX"),
+              "eligible compatibility hit is labelled distinctly and UI stays redacted")
+        var damagedHyper = hyperClockwise
+        damagedHyper[4] ^= 1
+        hyperCapture.record(value: damagedHyper, protocolVersion: 20, canBus: false,
+                            notificationState: "监听中", compatibilityEligible: true)
+        let hyperCaptureExport = hyperCapture.exportText()
+        let hyperCaptureLines = hyperCaptureExport.components(separatedBy: "\n")
+        check(hyperCaptureLines.contains { $0.hasSuffix(" · HEX: " + hex(hyperClockwise)) } &&
+              hyperCaptureLines.contains { $0.hasSuffix(" · HEX: " + hex(hyperCounterClockwise)) } &&
+              hyperCaptureLines.last == "EOF · 通知 3 条 · 原始字节 60 字节",
+              "compatibility capture keeps complete raw bytes in manual export")
+        check(hyperCapture.unknownCount == 2 && hyperCapture.zoomOutCount == 1,
+              "damaged compatibility frame remains an unknown notification")
+
         let wheelSuite = "CarWithin.NiuWheelSmoke"
         if let wheelDefaults = UserDefaults(suiteName: wheelSuite) {
             wheelDefaults.removePersistentDomain(forName: wheelSuite)
@@ -5450,6 +6016,21 @@ struct NiuBLEProjectionSmoke {
                   "wheel enable/invert persist per output")
             check(NiuWheelSettings.load(defaults: wheelDefaults, output: 64) == NiuWheelSettings(),
                   "wheel settings are per output")
+            check(!NiuWheelSettings.load(defaults: wheelDefaults, output: 63).nxtHyperCompatibility,
+                  "compatibility mode defaults off for existing installs")
+            wheelDefaults.removeObject(forKey: NiuWheelSettings.compatibilityKey(output: 63))
+            check(!NiuWheelSettings.load(defaults: wheelDefaults, output: 63).nxtHyperCompatibility,
+                  "missing compatibility key stays off for upgrades")
+            check(NiuWheelSettings.compatibilityKey(output: 203) !=
+                  NiuWheelSettings.compatibilityKey(output: 63),
+                  "compatibility key remains per output")
+            NiuWheelSettings(enabled: true, invert: true, mapZoomEnabled: false,
+                             nxtHyperCompatibility: true).save(defaults: wheelDefaults, output: 63)
+            let compatibleWheel = NiuWheelSettings.load(defaults: wheelDefaults, output: 63)
+            check(compatibleWheel.nxtHyperCompatibility && compatibleWheel.enabled,
+                  "compatibility opt-in persists only for its output")
+            check(!NiuWheelSettings.load(defaults: wheelDefaults, output: 203).nxtHyperCompatibility,
+                  "compatibility opt-in never leaks to the BLE image output")
             check(NiuWheelSettings.rotationTitle(clockwise: true) == "顺时针旋钮" &&
                   NiuWheelSettings.rotationTitle(clockwise: false) == "逆时针旋钮",
                   "wheel labels are independent of volume gestures")
@@ -5488,6 +6069,81 @@ struct NiuBLEProjectionSmoke {
               "unbound wheel keeps rejecting rotations")
         check(wheel.counters.rejectedWithoutSession >= 2, "wheel counts unbound rotations")
         check(wheel.counters.localTestDispatches == 1, "wheel counts local test dispatches separately")
+
+        // MARK: NXT Hyper opt-in v20 compatibility routing
+        let compatibilityDefaults = NiuWheelSettings()
+        check(!compatibilityDefaults.nxtHyperCompatibility,
+              "compatibility mode defaults off")
+        check(!NiuWheelCompatibilityGate.allows(output: 63, protocolVersion: 20,
+                                                 isWheelAuxiliaryConnection: true,
+                                                 settings: compatibilityDefaults),
+              "compatibility gate requires explicit opt-in")
+        let compatibilityOn = NiuWheelSettings(enabled: true, nxtHyperCompatibility: true)
+        check(NiuWheelCompatibilityGate.allows(output: 63, protocolVersion: 20,
+                                               isWheelAuxiliaryConnection: true,
+                                               settings: compatibilityOn),
+              "compatibility gate allows exact NIU Wi-Fi auxiliary v20 scope")
+        check(!NiuWheelCompatibilityGate.allows(output: 203, protocolVersion: 20,
+                                                isWheelAuxiliaryConnection: true,
+                                                settings: compatibilityOn) &&
+              !NiuWheelCompatibilityGate.allows(output: 63, protocolVersion: 21,
+                                                isWheelAuxiliaryConnection: true,
+                                                settings: compatibilityOn) &&
+              !NiuWheelCompatibilityGate.allows(output: 63, protocolVersion: nil,
+                                                isWheelAuxiliaryConnection: true,
+                                                settings: compatibilityOn) &&
+              !NiuWheelCompatibilityGate.allows(output: 63, protocolVersion: 20,
+                                                isWheelAuxiliaryConnection: false,
+                                                settings: compatibilityOn) &&
+              !NiuWheelCompatibilityGate.allows(output: 63, protocolVersion: 20,
+                                                isWheelAuxiliaryConnection: true,
+                                                settings: NiuWheelSettings(enabled: false,
+                                                                           nxtHyperCompatibility: true)),
+              "compatibility gate rejects wrong output/version/session/master switch")
+        let compatibilityRouter = NiuWheelRouter(settings: compatibilityDefaults)
+        compatibilityRouter.bindBusinessSession()
+        check(compatibilityRouter.handle(NiuWheelDecodedCommand(source: .nxtHyperV20Compatibility,
+                                                                appCommand: 2)) == .disabled,
+              "disabled compatibility mode ignores compatibility rotation")
+        compatibilityRouter.update(settings: compatibilityOn)
+        for _ in 0..<10 {
+            check(compatibilityRouter.handle(NiuWheelDecodedCommand(source: .nxtHyperV20Compatibility,
+                                                                    appCommand: 2)) ==
+                  .rotated(direction: .next, source: .vehicle),
+                  "clockwise compatibility rotation maps to next focus / zoom in")
+        }
+        for _ in 0..<10 {
+            check(compatibilityRouter.handle(NiuWheelDecodedCommand(source: .nxtHyperV20Compatibility,
+                                                                    appCommand: 1)) ==
+                  .rotated(direction: .previous, source: .vehicle),
+                  "counterclockwise compatibility rotation maps to previous focus / zoom out")
+        }
+        compatibilityRouter.update(settings: NiuWheelSettings(enabled: true, invert: true,
+                                                              nxtHyperCompatibility: true))
+        check(compatibilityRouter.handle(NiuWheelDecodedCommand(source: .nxtHyperV20Compatibility,
+                                                                appCommand: 2)) ==
+              .rotated(direction: .previous, source: .vehicle) &&
+              compatibilityRouter.handle(NiuWheelDecodedCommand(source: .nxtHyperV20Compatibility,
+                                                                appCommand: 1)) ==
+              .rotated(direction: .next, source: .vehicle),
+              "compatibility rotation reuses the existing invert exactly once")
+        compatibilityRouter.update(settings: NiuWheelSettings(enabled: false, invert: false,
+                                                              nxtHyperCompatibility: true))
+        check(compatibilityRouter.handle(NiuWheelDecodedCommand(source: .nxtHyperV20Compatibility,
+                                                                appCommand: 2)) == .disabled,
+              "compatibility rotation requires the master wheel switch")
+        compatibilityRouter.update(settings: compatibilityDefaults)
+        compatibilityRouter.unbindBusinessSession()
+        let normalRouter = NiuWheelRouter(settings: compatibilityDefaults)
+        normalRouter.bindBusinessSession()
+        check(normalRouter.handle(NiuWheelDecodedCommand(source: .dbPngV3, appCommand: 2)) ==
+              .rotated(direction: .next, source: .vehicle) &&
+              normalRouter.handle(NiuWheelDecodedCommand(source: .dashboardV21, appCommand: 1)) ==
+              .rotated(direction: .previous, source: .vehicle),
+              "ordinary/D-png wheel routing remains unchanged with compatibility off")
+        check(normalRouter.handle(NiuWheelDecodedCommand(source: .nxtHyperV20Compatibility,
+                                                         appCommand: 2)) == .disabled,
+              "router rejects compatibility source until explicitly enabled")
 
         // MARK: Adaptive navigation image profile
 

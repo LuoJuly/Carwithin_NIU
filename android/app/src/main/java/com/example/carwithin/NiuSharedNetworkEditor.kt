@@ -339,10 +339,11 @@ private fun SavedNetworkRow(
 
 @Composable
 internal fun NiuSwipeActions(
-    enabled: Boolean, edit: () -> Unit, delete: () -> Unit, share: (() -> Unit)? = null,
+    enabled: Boolean, edit: (() -> Unit)?, delete: () -> Unit, share: (() -> Unit)? = null,
     content: @Composable (Modifier, () -> Boolean) -> Unit,
 ) {
-    val width = with(LocalDensity.current) { (if (share == null) 128.dp else 192.dp).toPx() }
+    val trackCount = 1 + (if (edit == null) 0 else 1) + (if (share == null) 0 else 1)
+    val width = with(LocalDensity.current) { (64 * trackCount).dp.toPx() }
     var shift by remember(width, enabled) { mutableStateOf(0f) }
     fun close(): Boolean {
         val open = shift != 0f
@@ -356,7 +357,7 @@ internal fun NiuSwipeActions(
                 TextButton(onClick = { close(); delete() }, modifier = Modifier.width(64.dp)) {
                     Text("删除", color = MaterialTheme.colorScheme.error)
                 }
-                TextButton(onClick = { close(); edit() }, modifier = Modifier.width(64.dp)) {
+                if (edit != null) TextButton(onClick = { close(); edit() }, modifier = Modifier.width(64.dp)) {
                     Text(if (share == null) "编辑" else "改名")
                 }
                 if (share != null) TextButton(onClick = { close(); share() }, modifier = Modifier.width(64.dp)) {

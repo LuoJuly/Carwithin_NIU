@@ -24,9 +24,13 @@ struct NiuDashOptions: Equatable, Sendable {
     var mask: Int = 63
     var wheelPressure: Bool = false
     var wheelTemperature: Bool = false
+    var photoOverlayDayPercent: Int = NiuDashPhotoOverlay.defaultPercent
+    var photoOverlayNightPercent: Int = NiuDashPhotoOverlay.defaultPercent
 
     init(mode: Int = 0, scene: Int = 0, cloudSoc: Bool = true, cloudRange: Bool = true, mask: Int = 63,
-         wheelPressure: Bool = false, wheelTemperature: Bool = false) {
+         wheelPressure: Bool = false, wheelTemperature: Bool = false,
+         photoOverlayDayPercent: Int = NiuDashPhotoOverlay.defaultPercent,
+         photoOverlayNightPercent: Int = NiuDashPhotoOverlay.defaultPercent) {
         self.mode = max(0, min(2, mode))
         self.scene = NiuDashAppearance.clampedScene(scene)
         self.cloudSoc = cloudSoc
@@ -34,6 +38,8 @@ struct NiuDashOptions: Equatable, Sendable {
         self.mask = max(0, min(Self.allVisibleMask, mask))
         self.wheelPressure = wheelPressure
         self.wheelTemperature = wheelTemperature
+        self.photoOverlayDayPercent = NiuDashPhotoOverlay.clamped(photoOverlayDayPercent)
+        self.photoOverlayNightPercent = NiuDashPhotoOverlay.clamped(photoOverlayNightPercent)
     }
 
     var isMasterOn: Bool { mask != 0 }
@@ -61,6 +67,8 @@ enum NiuDashPreferences {
     static let masterKey = "niu.dash.master.v1"
     static let wheelPressureKey = NiuDashWheelPreferences.pressureKey
     static let wheelTemperatureKey = NiuDashWheelPreferences.temperatureKey
+    static let photoOverlayDayKey = NiuDashPhotoOverlayPreferences.dayKey
+    static let photoOverlayNightKey = NiuDashPhotoOverlayPreferences.nightKey
 
     struct State: Equatable {
         var options: NiuDashOptions
@@ -77,10 +85,13 @@ enum NiuDashPreferences {
         let storedBits = max(0, min(63, defaults.object(forKey: bitsKey) as? Int ?? 63))
         let masterOn = defaults.object(forKey: masterKey) as? Bool ?? true
         let wheels = NiuDashWheelPreferences.load(defaults: defaults)
+        let overlays = NiuDashPhotoOverlayPreferences.load(defaults: defaults)
         let options = NiuDashOptions(mode: mode, scene: scene, cloudSoc: cloudSoc,
                                      cloudRange: cloudRange, mask: masterOn ? storedBits : 0,
                                      wheelPressure: wheels.pressure,
-                                     wheelTemperature: wheels.temperature)
+                                     wheelTemperature: wheels.temperature,
+                                     photoOverlayDayPercent: overlays.day,
+                                     photoOverlayNightPercent: overlays.night)
         return State(options: options, storedBits: storedBits)
     }
 
@@ -93,6 +104,8 @@ enum NiuDashPreferences {
         defaults.set(options.cloudRange, forKey: cloudRangeKey)
         defaults.set(bits, forKey: bitsKey)
         defaults.set(masterOn, forKey: masterKey)
+        NiuDashPhotoOverlayPreferences.save(day: options.photoOverlayDayPercent,
+                                            night: options.photoOverlayNightPercent, defaults: defaults)
         NiuDashWheelPreferences.save(pressure: options.wheelPressure,
                                      temperature: options.wheelTemperature, defaults: defaults)
     }
@@ -1322,7 +1335,12 @@ final class NiuDashRenderer {
                 let scale = max(size.width / photo.size.width, size.height / photo.size.height)
                 let w = photo.size.width * scale, h = photo.size.height * scale
                 photo.draw(in: CGRect(x: (size.width - w) / 2, y: (size.height - h) / 2, width: w, height: h))
-                ctx.setFillColor(UIColor(white: night ? 0 : 1, alpha: 0.6).cgColor)
+                let overlayPercent = NiuDashPhotoOverlay.percent(
+                    day: options.photoOverlayDayPercent,
+                    night: options.photoOverlayNightPercent,
+                    isNight: night)
+                ctx.setFillColor(UIColor(white: night ? 0 : 1,
+                                         alpha: NiuDashPhotoOverlay.alpha(for: overlayPercent)).cgColor)
                 ctx.fill(bounds)
             } else {
                 self.backgroundImage(scene: scene, night: night, size: size).draw(in: bounds)
@@ -1568,8 +1586,8 @@ private final class NiuDashCanvas {
         let scale = radius / 126
         ctx.scaleBy(x: scale, y: scale)
         // 表盘底光
-        let plateColors = [dialPlate.withAlphaComponent(0.98).cgColor,
-                           dialPlate.withAlphaComponent(0.84).cgColor,
+        let plateColors = [dialPlate.withAlphaComponent(0.30).cgColor,
+                           dialPlate.withAlphaComponent(0.257).cgColor,
                            dialPlate.withAlphaComponent(0).cgColor] as CFArray
         if let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: plateColors,
                                      locations: [0, 0.65, 1]) {
@@ -8127,6 +8145,9 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
     private let dashModeStatusLabel = UILabel()
     private let dashPhotoRow = UIStackView()
     private var dashPhotoButtons: [Int: UIView] = [:]
+    private let dashPhotoOverlayControl = UIStackView()
+    private let dashPhotoOverlayStatusLabel = UILabel()
+    private let dashPhotoOverlaySlider = UISlider()
     private var dashPhotoImportInFlight = false
     private weak var activeDashCropController: NiuDashPhotoCropViewController?
     private let dashSceneButtons = (0..<3).map { _ in UIButton(type: .custom) }
@@ -8466,6 +8487,36 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         dashPhotoRow.spacing = 8
         dashPhotoRow.distribution = .fillEqually
         dashboardStack.addArrangedSubview(dashPhotoRow)
+        dashPhotoOverlayControl.axis = .vertical
+        dashPhotoOverlayControl.spacing = 4
+        let overlayHeader = UIStackView(arrangedSubviews: [
+            makeDashboardTitleLabel(CWL("整图遮罩")), makeSpacer(), dashPhotoOverlayStatusLabel
+        ])
+        overlayHeader.axis = .horizontal
+        overlayHeader.spacing = 8
+        overlayHeader.alignment = .firstBaseline
+        dashPhotoOverlayStatusLabel.font = .preferredFont(forTextStyle: .caption1)
+        dashPhotoOverlayStatusLabel.textColor = .secondaryLabel
+        dashPhotoOverlayStatusLabel.adjustsFontForContentSizeCategory = true
+        dashPhotoOverlayStatusLabel.textAlignment = .right
+        dashPhotoOverlayStatusLabel.numberOfLines = 0
+        dashPhotoOverlaySlider.minimumValue = 0
+        dashPhotoOverlaySlider.maximumValue = 100
+        dashPhotoOverlaySlider.isContinuous = true
+        dashPhotoOverlaySlider.accessibilityLabel = CWL("整图遮罩")
+        dashPhotoOverlaySlider.addAction(UIAction { [weak self] _ in
+            self?.dashboardPhotoOverlayChanged()
+        }, for: .valueChanged)
+        let overlayEndAction = UIAction { [weak self] _ in
+            self?.finishDashboardPhotoOverlayTracking()
+        }
+        dashPhotoOverlaySlider.addAction(overlayEndAction, for: .touchUpInside)
+        dashPhotoOverlaySlider.addAction(overlayEndAction, for: .touchUpOutside)
+        dashPhotoOverlaySlider.addAction(overlayEndAction, for: .touchCancel)
+        dashPhotoOverlayControl.addArrangedSubview(overlayHeader)
+        dashPhotoOverlayControl.addArrangedSubview(dashPhotoOverlaySlider)
+        dashPhotoOverlayControl.isHidden = true
+        dashboardStack.addArrangedSubview(dashPhotoOverlayControl)
         reloadDashPhotos()
 
         // 电量来源 / 预计续航
@@ -8951,6 +9002,75 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         return parts.joined(separator: " ")
     }
 
+    private func dashboardPhotoOverlayActivePercent(night: Bool) -> Int {
+        NiuDashPhotoOverlay.percent(day: dashOptions.photoOverlayDayPercent,
+                                    night: dashOptions.photoOverlayNightPercent,
+                                    isNight: night)
+    }
+
+    private func dashboardPhotoOverlayStatus(night: Bool, percent: Int) -> String {
+        CWL(night ? "夜间 · 黑色 {1}%" : "日间 · 白色 {1}%", [String(percent)])
+    }
+
+    private func refreshDashboardPhotoOverlay(night: Bool) {
+        let custom = NiuDashAppearance.customScenes.contains(dashOptions.scene) &&
+            NiuDashPhotos.shared.photo(dashOptions.scene) != nil
+        if dashPhotoOverlayControl.isHidden == custom {
+            dashPhotoOverlayControl.isHidden = !custom
+        }
+        guard custom else { return }
+        let percent = dashboardPhotoOverlayActivePercent(night: night)
+        let status = dashboardPhotoOverlayStatus(night: night, percent: percent)
+        if dashPhotoOverlayStatusLabel.text != status {
+            dashPhotoOverlayStatusLabel.text = status
+        }
+        if dashPhotoOverlaySlider.accessibilityValue != status {
+            dashPhotoOverlaySlider.accessibilityValue = status
+        }
+        if !dashPhotoOverlaySlider.isTracking,
+           abs(dashPhotoOverlaySlider.value - Float(percent)) > 0.0001 {
+            dashPhotoOverlaySlider.setValue(Float(percent), animated: false)
+        }
+    }
+
+    private func dashboardPhotoOverlayChanged() {
+        guard NiuDashAppearance.customScenes.contains(dashOptions.scene),
+              NiuDashPhotos.shared.photo(dashOptions.scene) != nil else { return }
+        let percent = NiuDashPhotoOverlay.clamped(Int(dashPhotoOverlaySlider.value.rounded()))
+        let night = NiuDashAppearance.isNight(mode: dashOptions.mode,
+                                              systemDark: coordinator.producer.currentSystemIsDark)
+        var changed = false
+        if night {
+            if dashOptions.photoOverlayNightPercent != percent {
+                dashOptions.photoOverlayNightPercent = percent
+                changed = true
+            }
+        } else if dashOptions.photoOverlayDayPercent != percent {
+            dashOptions.photoOverlayDayPercent = percent
+            changed = true
+        }
+        guard changed else { return }
+        NiuDashPreferences.save(dashOptions, storedBits: dashStoredBits)
+        let status = dashboardPhotoOverlayStatus(night: night, percent: percent)
+        if dashPhotoOverlayStatusLabel.text != status {
+            dashPhotoOverlayStatusLabel.text = status
+        }
+        if dashPhotoOverlaySlider.accessibilityValue != status {
+            dashPhotoOverlaySlider.accessibilityValue = status
+        }
+        coordinator.producer.refreshDashboardNow()
+    }
+
+    private func finishDashboardPhotoOverlayTracking() {
+        guard !dashPhotoOverlayControl.isHidden else { return }
+        let night = NiuDashAppearance.isNight(mode: dashOptions.mode,
+                                              systemDark: coordinator.producer.currentSystemIsDark)
+        let percent = dashboardPhotoOverlayActivePercent(night: night)
+        if abs(dashPhotoOverlaySlider.value - Float(percent)) > 0.0001 {
+            dashPhotoOverlaySlider.setValue(Float(percent), animated: false)
+        }
+    }
+
     private func refreshDashboardControls() {
         guard isViewLoaded else { return }
         let systemDark = coordinator.producer.currentSystemIsDark
@@ -8987,6 +9107,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
                 select.accessibilityTraits = selected ? [.button, .selected] : [.button]
             }
         }
+        refreshDashboardPhotoOverlay(night: night)
         let socIndex = dashOptions.cloudSoc ? 1 : 0
         if dashSocControl.selectedSegmentIndex != socIndex { dashSocControl.selectedSegmentIndex = socIndex }
         let rangeIndex = dashOptions.cloudRange ? 1 : 0

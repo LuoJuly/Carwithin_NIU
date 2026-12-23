@@ -551,6 +551,7 @@ internal class NiuWheelAuxiliaryLink(
     private val address: String,
     private val digest: String,
     private val stillValid: () -> Boolean,
+    private val compatibilityTarget: () -> Pair<InstrumentModel, NiuSettings>?,
     private val onWheel: (NiuWheelDirection, NiuAuthorizedWheelSession) -> Unit,
 ) {
     private val main = Handler(Looper.getMainLooper())
@@ -605,6 +606,18 @@ internal class NiuWheelAuxiliaryLink(
                     NiuBlePresets.selected(appContext)?.digest == boundPresetDigest
             })
         }
+        controller.wheelCompatibilityEligible = { protocolVersion ->
+            val target = compatibilityTarget()
+            val authorized = !released && liveHost.state.authorized &&
+                boundPresetDigest != null &&
+                NiuBlePresets.selected(appContext)?.digest == boundPresetDigest
+            target != null && niuWheelCompatibilityAllowed(
+                model = target.first,
+                settings = target.second,
+                protocolVersion = protocolVersion,
+                authorizedAuxiliary = authorized,
+            )
+        }
         liveHost.onStateChanged = onState@{ state ->
             if (released) return@onState
             val context = state.context
@@ -638,6 +651,7 @@ internal class NiuWheelAuxiliaryLink(
         released = true
         main.removeCallbacks(ticker)
         controller.onWheelNotification = null
+        controller.wheelCompatibilityEligible = null
         liveHost.onStateChanged = null
         controller.clearLiveAuthorizationBinding()
         liveHost.dispose()

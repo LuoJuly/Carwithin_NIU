@@ -216,5 +216,9 @@ internal object NiuLocTable055 {
         "配置已变化，请重新选择。" to "The configuration changed; choose again.",
         "蓝牙 {1} · 自动 · JPEG {2}×{3}" to "Bluetooth {1} · Auto · JPEG {2}×{3}",
         "基于{1}的出厂默认参数；后续调整将自动保存到此配置。" to "Based on {1} factory defaults; later adjustments are saved to this preset automatically.",
+        "左滑或长按 Wi-Fi 自定义行可分享、编辑名称、删除。蓝牙自定义行可左滑或长按删除，不提供分享或改名。" to
+            "Swipe left or long-press a Wi-Fi custom row to share, rename, or delete it. Bluetooth custom rows can be swiped left or long-pressed to delete only, without sharing or renaming.",
+        "仅删除该蓝牙自定义配置，保留同车型内置配置、其他自定义预设、蓝牙设备、车辆绑定、Wi-Fi 和凭据。当前选中时会回到同车型内置配置。" to
+            "Only this Bluetooth custom preset is removed. The same model's built-in preset, other custom presets, Bluetooth devices, vehicle bindings, Wi-Fi, and credentials are kept. If it is currently selected, the same model's built-in preset takes over.",
     )
 }

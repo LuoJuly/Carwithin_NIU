@@ -935,11 +935,14 @@ internal class NiuBleController(
     }
 
     var onWheelNotification: ((NiuLiveConnectionContext, NiuWheelDirection) -> Unit)? = null
+    /** Auxiliary-link-only opt-in check for the two experimental NXT Hyper v20 frames. */
+    var wheelCompatibilityEligible: ((Int?) -> Boolean)? = null
 
     fun release() {
         unregisterLiveController(this)
         main.post {
             onWheelNotification = null
+            wheelCompatibilityEligible = null
             finishScanOnMain(null)
             closeGattOnMain()
             navigationSession = null
@@ -1806,6 +1809,14 @@ internal class NiuBleController(
             val wheelOwner = liveConnectionContext()
             val wheelProtocol = wheelOwner?.protocolVersion
                 ?: mutableState.value.detectedProtocolVersion?.takeIf { it in setOf(10, 20, 21) }
+            val wheelGrant = mutableState.value.liveAuthorization
+            val wheelAuthorized = wheelOwner != null &&
+                wheelOwner.protocolVersion in setOf(20, 21) &&
+                wheelGrant != null && wheelGrant.generation == wheelOwner.generation &&
+                (wheelGrant.projection || wheelGrant.wheel)
+            val compatibilityEligible = wheelOwner != null && value.size == 20 &&
+                wheelProtocol == 20 && wheelAuthorized &&
+                wheelCompatibilityEligible?.invoke(wheelProtocol) == true
             // Capture before any authorization/business gate; explicit export retains the full manual session.
             if (NiuWheelCapture.isCapturing) {
                 NiuWheelCapture.record(
@@ -1813,17 +1824,22 @@ internal class NiuBleController(
                     protocolVersion = wheelProtocol,
                     canBus = captureCanBusForCurrentConnection(),
                     notificationState = notifyTracker.state.phase.text,
+                    compatibilityEligible = compatibilityEligible,
                 )
             }
             if (wheelFrame != null) {
-                if (wheelOwner != null && wheelOwner.protocolVersion in setOf(20, 21)) {
-                    val grant = mutableState.value.liveAuthorization
-                    if (grant != null && grant.generation == wheelOwner.generation &&
-                        (grant.projection || grant.wheel)) {
-                        onWheelNotification?.invoke(wheelOwner, wheelFrame.direction)
-                    }
+                if (wheelAuthorized) {
+                    onWheelNotification?.invoke(wheelOwner!!, wheelFrame.direction)
                 }
                 return@post
+            }
+            if (compatibilityEligible) {
+                // Match the full 20-byte frame only; unmatched bytes fall through untouched.
+                val compatibilityFrame = niuWheelCompatibilityFrame(value)
+                if (compatibilityFrame != null) {
+                    onWheelNotification?.invoke(wheelOwner!!, compatibilityFrame.direction)
+                    return@post
+                }
             }
             fxHotspotPending?.let { task ->
                 if (task.valid()) {

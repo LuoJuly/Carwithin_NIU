@@ -68,7 +68,12 @@ internal object NiuDashRenderer {
             val dx = (logicalW - photo.width * fill) / 2f
             val dy = (logicalH - photo.height * fill) / 2f
             canvas.drawBitmap(photo, null, RectF(dx, dy, logicalW - dx, logicalH - dy), photoPaint)
-            canvas.drawColor(if (dark) 0x99000000.toInt() else 0x99FFFFFF.toInt())
+            val overlayPercent = NiuDashPhotoOverlay.percent(
+                day = sanitized.photoOverlayDayPercent,
+                night = sanitized.photoOverlayNightPercent,
+                isNight = dark,
+            )
+            canvas.drawColor(NiuDashPhotoOverlay.argb(overlayPercent, dark))
         } else {
             val bgScale = max(logicalW / 800f, logicalH / 260f)
             canvas.save()
@@ -818,7 +823,7 @@ private class DashDraw(
         platePaint.style = Paint.Style.FILL
         platePaint.shader = RadialGradient(
             0f, 0f, 130f,
-            intArrayOf(withAlpha(plateColor, 0.98f), withAlpha(plateColor, 0.84f), withAlpha(plateColor, 0f)),
+            intArrayOf(withAlpha(plateColor, 0.30f), withAlpha(plateColor, 0.257f), withAlpha(plateColor, 0f)),
             floatArrayOf(0f, 0.65f, 1f),
             Shader.TileMode.CLAMP,
         )

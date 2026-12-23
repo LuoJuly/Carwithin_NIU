@@ -697,12 +697,26 @@ class ProjectionService : Service() {
             record("魔术轮蓝牙：缺少权限或蓝牙未开启，跳过辅助连接；Wi-Fi 投屏继续")
             return
         }
+        val compatibilityTarget: () -> Pair<InstrumentModel, NiuSettings>? = {
+            val live = state.value
+            val model = live.model
+            val independentState = niuIndependentStateFlow.value
+            val independentActive = niuIndependent != null && independentState.running &&
+                !independentState.pending && independentState.mode == NiuWifiSourceMode.NAVIGATION
+            if (model != InstrumentModel.NIU_NXT_HYPER || live.testPattern ||
+                (!live.outputRunning && !independentActive)) {
+                null
+            } else {
+                runCatching { model to niuSettings(model) }.getOrNull()
+            }
+        }
         val link = NiuWheelAuxiliaryLink(
             applicationContext, niuBleLog, linkAddress, linkDigest,
             stillValid = {
                 niuWheelAuxiliaryStillValid(linkDigest, linkAddress, owner) &&
                     wheelAuxiliaryLink != null && wheelAuxiliaryOwner === owner
             },
+            compatibilityTarget = compatibilityTarget,
             onWheel = ::onNiuWheel,
         )
         wheelAuxiliaryLink = link

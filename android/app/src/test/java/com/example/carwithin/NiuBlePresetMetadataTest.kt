@@ -265,6 +265,62 @@ class NiuBlePresetMetadataTest {
         assertNull(NiuBleCustomPresetStore.load(prefs)[base])
     }
 
+    @Test fun removingInactiveBleCustomPresetKeepsActiveSelectionAndAssociatedDevice() {
+        val prefs = MemoryPrefs()
+        val blePrefs = MemoryPrefs()
+        val nxWind = NiuPhotoModel.WIND
+        val other = NiuPhotoModel.FX_WIND
+        val active = NiuBleCustomPreset(nxWind, 21, mode21 = NiuBleTransferMode.STANDARD)
+        val inactive = NiuBleCustomPreset(other, 20, mode20 = NiuBleTransferMode.COMPATIBLE)
+        assertNotNull(NiuBleCustomPresetStore.saveActive(prefs, active))
+        assertTrue(NiuBleCustomPresetStore.save(prefs, inactive))
+        val device = NiuBlePreset(firstDigest, "小牛仪表")
+        NiuBlePresets.select(blePrefs, device)
+        assertTrue(NiuBlePresets.setAssociatedModel(blePrefs, firstDigest, other))
+
+        assertTrue(NiuBleCustomPresetStore.remove(prefs, other))
+
+        assertEquals(active, NiuBleCustomPresetStore.active(prefs))
+        assertEquals(active, NiuBleCustomPresetStore.activeForModel(prefs, nxWind))
+        assertEquals(mapOf(nxWind to active), NiuBleCustomPresetStore.load(prefs))
+        assertNull(NiuBleCustomPresetStore.load(prefs)[other])
+        assertFalse(prefs.contains("preset.${other.name}"))
+        assertEquals(device, NiuBlePresets.selected(blePrefs))
+        assertEquals(other, NiuBlePresets.associatedModel(blePrefs, firstDigest))
+        assertEquals(listOf(device), NiuBlePresets.all(blePrefs))
+        assertNull(NiuBleCustomPresetStore.load(prefs)[other])
+    }
+
+    @Test fun removingActiveBleCustomPresetFallsBackToSameModelAndKeepsOtherPresets() {
+        val prefs = MemoryPrefs()
+        val blePrefs = MemoryPrefs()
+        val nxWind = NiuPhotoModel.WIND
+        val other = NiuPhotoModel.FX_WIND
+        val active = NiuBleCustomPreset(nxWind, 21, mode21 = NiuBleTransferMode.STANDARD)
+        val otherCustom = NiuBleCustomPreset(other, 20, mode20 = NiuBleTransferMode.COMPATIBLE)
+        assertNotNull(NiuBleCustomPresetStore.saveActive(prefs, active))
+        assertTrue(NiuBleCustomPresetStore.save(prefs, otherCustom))
+        val device = NiuBlePreset(firstDigest, "小牛仪表")
+        NiuBlePresets.select(blePrefs, device)
+        assertTrue(NiuBlePresets.setAssociatedModel(blePrefs, firstDigest, nxWind))
+
+        assertTrue(NiuBleCustomPresetStore.remove(prefs, nxWind))
+
+        assertNull(NiuBleCustomPresetStore.active(prefs))
+        assertNull(NiuBleCustomPresetStore.activeForModel(prefs, nxWind))
+        assertEquals(mapOf(other to otherCustom), NiuBleCustomPresetStore.load(prefs))
+        assertNull(prefs.getString("active_model", null))
+        assertFalse(prefs.contains("preset.${nxWind.name}"))
+        assertEquals(device, NiuBlePresets.selected(blePrefs))
+        assertEquals(nxWind, NiuBlePresets.associatedModel(blePrefs, firstDigest))
+        assertEquals(listOf(device), NiuBlePresets.all(blePrefs))
+        assertTrue(NiuBleCustomPresetStore.activate(prefs, other))
+        assertEquals(otherCustom, NiuBleCustomPresetStore.active(prefs))
+        val replacement = NiuBleCustomPreset(nxWind, 20)
+        assertTrue(NiuBleCustomPresetStore.save(prefs, replacement))
+        assertFalse(NiuBleCustomPresetStore.load(prefs)[nxWind] == active)
+    }
+
     @Test fun presetAndModelProtocolHintsPreferActualGattThenAssociationReference() {
         val prefs = MemoryPrefs()
         val first = NiuBlePreset(firstDigest, "仪表一")

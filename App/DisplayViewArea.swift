@@ -600,6 +600,12 @@ enum NiuPreset: String, CaseIterable, Sendable {
     func viewAreaVariant(resolution: NiuResolution) -> String? {
         "\(resolution.width)x\(resolution.height)"
     }
+
+    /// NXT Hyper has no NiuModelIdentity case. Require both an explicitly absent
+    /// model identity and an NXT Hyper preset so NX Hyper or other layouts never match.
+    static func isNxtHyperScope(model: NiuModelIdentity?, preset: NiuPreset) -> Bool {
+        model == nil && (preset == .nxtHyper260 || preset == .nxtHyper336)
+    }
 }
 
 /// 标准分片的线上格式；与分辨率、预设和校验设置相互独立。

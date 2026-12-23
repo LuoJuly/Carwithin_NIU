@@ -2590,6 +2590,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private var discoveryWorkItem: DispatchWorkItem?
     private var characteristicWorkItem: DispatchWorkItem?
     private var backgroundObserver: NSObjectProtocol?
+    private var protectedDataObserver: NSObjectProtocol?
     private var pendingScanRequest = false
     private var isScanning = false
     private var isDisposed = false
@@ -2941,9 +2942,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         guard presentationMode == .projectionExperiment || presentationMode == .singleImageTest else { return nil }
         guard let peer = connectedPeripheral, peer.state == .connected,
               let digest = connectedDeviceHash,
-              let vehicle = NiuKqiCredentialVault.shared.selectedVehicle(), !vehicle.isEmpty,
               NiuBLEPreset.selected?.digest == digest,
-              NiuKqiCredentialVault.shared.current(for: peer.identifier) != nil,
               liveSessionController.state.isAuthorized,
               liveSessionBindingMatches(),
               let context = liveSessionController.context,
@@ -2952,8 +2951,30 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
               [20, 21].contains(live),
               context.protocolVersion == live,
               niuMatch?.protocolVersion == live else { return nil }
-        let bound = NiuKqiCredentialVault.shared.boundPeerDigest()
-        if let bound, !bound.isEmpty, bound != digest { return nil }
+        let usesLivePhotoProof: Bool = {
+            guard presentationMode == .projectionExperiment, !singleFrame,
+                  livePhotoID != nil,
+                  let provider = navigationProvider,
+                  photoSource === provider,
+                  (provider as AnyObject) === liveAttachedNavigationSource,
+                  isNavigationProviderLive(provider),
+                  let auth = liveSessionController.session?.authorizationProvider as? NiuKqiAuthorizationProvider
+            else { return false }
+            return auth.hasLivePhotoContinuityProof(
+                livePhotoID: livePhotoID,
+                binding: context,
+                protectedDataAvailable: UIApplication.shared.isProtectedDataAvailable)
+        }()
+        if usesLivePhotoProof {
+            // The verified live-photo stamp already proved exact peer binding and
+            // current credentials without a Keychain read on every frame.
+            guard NiuLocalDashboardProfile.hashIdentifier(peer.identifier.uuidString) == digest else { return nil }
+        } else {
+            guard let vehicle = NiuKqiCredentialVault.shared.selectedVehicle(), !vehicle.isEmpty,
+                  NiuKqiCredentialVault.shared.current(for: peer.identifier) != nil else { return nil }
+            let bound = NiuKqiCredentialVault.shared.boundPeerDigest()
+            if let bound, !bound.isEmpty, bound != digest { return nil }
+        }
         let model = NiuPhotoModel.current
         let custom = NiuBLECustomPresetStore.active(for: model)
         return NiuBLEVersionSwitchPolicy.mismatch(model: model, custom: custom,
@@ -3520,7 +3541,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
               networkProvisioningPeerDigest == gate.presetDigest,
               let peer = connectedPeripheral, NiuKqiCredentialVault.shared.isExactBound(peer.identifier),
               let owner = liveHotspot?.link as? NiuPhoneHotspot20,
-              owner.protocolVersion == 21, owner.authorized, networkIdle(owner),
+              owner.protocolVersion == 21, owner.writeAuthorizationValid, networkIdle(owner),
               transmitCharacteristic?.properties.contains(.write) == true,
               pendingNetwork == nil, !networkWriteInFlight, !pendingFXChallengeWrite else { return nil }
         return owner
@@ -3829,7 +3850,9 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
               !op.dashboardRestart || (provisioningGate?.continuationConsumed == true &&
                   dashboardRepairOwner() === owner),
               pendingNetwork == nil, !pendingFXChallengeWrite, !networkWriteInFlight,
-              abandonedWriteCallbacks == 0, owner.authorized, networkIdle(owner),
+              abandonedWriteCallbacks == 0,
+              (op.isQuery ? owner.authorized : owner.writeAuthorizationValid),
+              networkIdle(owner),
               protocolMatches, compatibilityPermitted,
               let peer = connectedPeripheral, peer.state == .connected,
               let tx = transmitCharacteristic else {
@@ -3906,7 +3929,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                !task.awaitingPreparationWrite, !self.networkWriteInFlight,
                !task.op.hasPartialResponse,
                task.owner.phoneHotspotCompatibilityAttemptStillSelected,
-               !task.owner.phoneHotspotObservationInvalidated, task.owner.authorized,
+               !task.owner.phoneHotspotObservationInvalidated, task.owner.writeAuthorizationValid,
                self.liveHotspot?.link === task.owner, self.liveSessionBindingMatches(),
                self.notificationPhase == .listening, self.notificationEpoch == connectionEpoch,
                self.connectedPeripheral?.state == .connected,
@@ -3981,7 +4004,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         guard now < task.deadline else { return }
         guard task.owner.phoneHotspotCompatibilityAttemptStillSelected,
               !task.owner.phoneHotspotObservationInvalidated,
-              task.owner.authorized, liveHotspot?.link === task.owner,
+              task.owner.writeAuthorizationValid, liveHotspot?.link === task.owner,
               liveSessionBindingMatches(), allowNetworkSubmission?() == true,
               notificationPhase == .listening, notificationEpoch == connectionEpoch,
               connectedPeripheral?.state == .connected else {
@@ -4037,7 +4060,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         guard now < task.deadline else { return }
         let attemptValid = task.owner.phoneHotspotCompatibilityAttemptStillSelected &&
             !task.owner.phoneHotspotObservationInvalidated &&
-            task.owner.authorized && liveHotspot?.link === task.owner &&
+            task.owner.writeAuthorizationValid && liveHotspot?.link === task.owner &&
             liveSessionBindingMatches() && allowNetworkSubmission?() == true &&
             notificationPhase == .listening && notificationEpoch == connectionEpoch &&
             connectedPeripheral?.state == .connected
@@ -4075,7 +4098,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private func writeNextFXSetupStep(_ task: NetworkRequest) {
         precondition(Thread.isMainThread)
         guard pendingNetwork === task else { return }
-        guard liveHotspot?.link === task.owner, task.owner.authorized,
+        guard liveHotspot?.link === task.owner, task.owner.writeAuthorizationValid,
               task.owner.phoneHotspotCompatibilityAttemptStillSelected,
               !task.owner.phoneHotspotObservationInvalidated,
               networkIdle(task.owner), liveSessionBindingMatches(),
@@ -4159,7 +4182,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
               !task.owner.hasAnsweredFXChallenge(challenge), !task.owner.fxChallengeLimitReached,
               task.owner.phoneHotspotCompatibilityAttemptStillSelected,
               !task.owner.phoneHotspotObservationInvalidated,
-              liveHotspot?.link === task.owner, task.owner.authorized,
+              liveHotspot?.link === task.owner, task.owner.writeAuthorizationValid,
               liveSessionBindingMatches(), networkIdle(task.owner),
               let peer = connectedPeripheral, peer.state == .connected,
               let tx = transmitCharacteristic,
@@ -4241,7 +4264,8 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         task.secondaryChallengeHandled = false
         task.hasDeferredFinish = false
         task.deferredFinishResult = nil
-        guard result != nil, liveHotspot?.link === task.owner, task.owner.authorized,
+        guard result != nil, liveHotspot?.link === task.owner,
+              (task.op.isQuery ? task.owner.authorized : task.owner.writeAuthorizationValid),
               liveSessionBindingMatches(), ProcessInfo.processInfo.systemUptime < task.deadline else {
             task.completion(nil)
             return
@@ -4372,6 +4396,14 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         ) { [weak self] _ in
             self?.suspendForBackground()
         }
+        protectedDataObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.protectedDataDidBecomeAvailableNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.invalidatePhotoContinuity()
+            self?.invalidateHotspotContinuity()
+        }
         NotificationCenter.default.addObserver(self, selector: #selector(diagnosticLogDidChange),
                                                name: NiuBluetoothViewController.diagnosticLogChangedNotification, object: nil)
         if presentationMode == .networkProvisioning {
@@ -4431,6 +4463,9 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         NotificationCenter.default.removeObserver(self, name: NiuBluetoothViewController.diagnosticLogChangedNotification, object: nil)
         if let backgroundObserver {
             NotificationCenter.default.removeObserver(backgroundObserver)
+        }
+        if let protectedDataObserver {
+            NotificationCenter.default.removeObserver(protectedDataObserver)
         }
         liveSessionTickWorkItem?.cancel()
     }
@@ -5898,6 +5933,8 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         if state != lastAppliedLiveSessionState {
             let previous = lastAppliedLiveSessionState
             lastAppliedLiveSessionState = state
+            invalidatePhotoContinuity()
+            invalidateHotspotContinuity()
             if state.isAuthorized && !previous.isAuthorized {
                 if windPhotoEnabled { preparePhotoEvidence() }
                 installLiveSessionCapabilities()
@@ -7327,6 +7364,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     }
 
     private func resetNotificationState(disable: Bool) {
+        invalidateHotspotContinuity()
         resetFXProTicketState()
         if pendingNetwork != nil || pendingFXChallengeWrite {
             abandonPendingNetwork()
@@ -7941,6 +7979,23 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         return networkProvisioningSessionCurrent
     }
 
+    /// Opt-in NXT Hyper compatibility recognition is limited to the listening,
+    /// currently bound/authorized v20 Bluetooth auxiliary connection of NIU Wi-Fi.
+    private var nxtHyperWheelCompatibilityEligible: Bool {
+        guard presentationMode == .wheelAuxiliary,
+              wheelOutputIdentifier == NiuWheelSettings.niuOutputIdentifier,
+              notificationPhase == .listening,
+              let match = niuMatch else { return false }
+        let video = NiuVideoSettings.load()
+        guard NiuPreset.isNxtHyperScope(model: video.model, preset: video.preset) else { return false }
+        let wheel = NiuWheelSettings.load(output: wheelOutputIdentifier)
+        return NiuWheelCompatibilityGate.allows(
+            output: wheelOutputIdentifier,
+            protocolVersion: match.protocolVersion,
+            isWheelAuxiliaryConnection: dashboardWheelSessionCurrent,
+            settings: wheel)
+    }
+
     private func refreshAuthorizedSessionBinding() {
         let registry = NiuAuthorizedVehicleAdapterRegistry.shared
         let registrySource = registry.projectionInfoSource
@@ -8042,7 +8097,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             (navigationProvider.map { isNavigationProviderLive($0) } ?? false)
         let navigationProviderLive = navigationProvider.map { isNavigationProviderLive($0) } ?? false
         let bound = NiuBLEWheelSessionPolicy.isNotificationBound(
-            sourceIsDashboardField: command.source.isDashboardField,
+            sourceIsDashboardField: command.source.usesDashboardSessionBinding,
             dashboardSessionCurrent: dashboardWheelSessionCurrent,
             navigationProviderLive: navigationProviderLive,
             bluetoothImageSessionLive: imageSessionLive)
@@ -8449,6 +8504,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
 
     private func beginLivePhotos(_ provider: NiuBLEAuthorizedNavigationProvider, firstFrame: CVPixelBuffer? = nil) {
         guard !photoSenderBusy, isNavigationProviderLive(provider) else { return }
+        invalidatePhotoContinuity()
         photoAutoStart.cancel()
         let id = UUID()
         livePhotoID = id
@@ -8494,6 +8550,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     }
 
     private func endLivePhotos(_ message: String? = nil) {
+        invalidatePhotoContinuity()
         resetV21SlowPhotoSession()
         cancelLiveReconnect(cleanupConnection: true)
         imageTransferTimer?.cancel()
@@ -8561,6 +8618,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         // Rotate the continuous-session id so any old nextPhoto timer or in-flight
         // JPEG callback fails its id guard instead of touching the resumed session.
         // Keep it non-nil while waiting so the continuous-send intent stays armed.
+        invalidatePhotoContinuity()
         resetV21SlowPhotoSession()
         if livePhotoID != nil { livePhotoID = UUID() }
         imageTransferTimer?.cancel()
@@ -9530,11 +9588,32 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         guard windPhotoEnabled, let key = photoReceiptKey, let binding = photoReceiptBinding,
               liveSessionController.context == binding, liveSessionController.state.isAuthorized,
               liveSessionBindingMatches(),
-              let auth = liveSessionController.session?.authorizationProvider as? NiuKqiAuthorizationProvider,
-              auth.photoRefusal(binding) == nil else { return }
+              let auth = liveSessionController.session?.authorizationProvider as? NiuKqiAuthorizationProvider
+        else { return }
+        let liveID = livePhotoContinuityID()
+        guard auth.livePhotoRefusal(binding, livePhotoID: liveID, singleFrame: liveID == nil,
+                                    protectedDataAvailable: UIApplication.shared.isProtectedDataAvailable) == nil
+        else { return }
         photoReceiptKey = nil
         UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: key)
         appendDiagnosticLog(.photoStage("蓝牙图片 · 本次会话首次收到完整分片回执，不代表仪表已显示"))
+    }
+
+    private func invalidatePhotoContinuity() {
+        (liveSessionController.session?.authorizationProvider as? NiuKqiAuthorizationProvider)?
+            .invalidatePhotoContinuity()
+    }
+
+    private func invalidateHotspotContinuity() {
+        (liveSessionController.session?.authorizationProvider as? NiuKqiAuthorizationProvider)?
+            .invalidateHotspotContinuity()
+    }
+
+    private func livePhotoContinuityID() -> UUID? {
+        guard !singleFrame, let provider = navigationProvider, photoSource === provider,
+              (provider as AnyObject) === liveAttachedNavigationSource,
+              isNavigationProviderLive(provider) else { return nil }
+        return livePhotoID
     }
 
     private func imageSendRefusal() -> String? {
@@ -9545,9 +9624,16 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
               let binding = liveSessionController.context,
               let auth = liveSessionController.session?.authorizationProvider as? NiuKqiAuthorizationProvider
             else { return NiuPhotoCapability.changed }
-        if let refusal = auth.photoRefusal(binding) { return refusal }
         guard let provider = navigationProvider, isNavigationProviderLive(provider),
-              (provider as AnyObject) === liveAttachedNavigationSource else { return CWL("蓝牙图片通道未就绪或已被其他会话占用") }
+              (provider as AnyObject) === liveAttachedNavigationSource else {
+            auth.invalidatePhotoContinuity()
+            return CWL("蓝牙图片通道未就绪或已被其他会话占用")
+        }
+        let liveID: UUID? = (!singleFrame && photoSource === provider) ? livePhotoID : nil
+        if let refusal = auth.livePhotoRefusal(binding, livePhotoID: liveID, singleFrame: liveID == nil,
+                                               protectedDataAvailable: UIApplication.shared.isProtectedDataAvailable) {
+            return refusal
+        }
         return nil
     }
 
@@ -12130,17 +12216,26 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         // Guard first so capture OFF performs no vault/Keychain read per RX.
         // V20 observations are recorded here; UI entries stay redacted while export includes raw bytes.
         if NiuWheelCapture.shared.isCapturing {
+            let value = characteristic.value ?? Data()
             NiuWheelCapture.shared.record(
-                value: characteristic.value ?? Data(),
+                value: value,
                 protocolVersion: match.protocolVersion,
                 canBus: captureCanBusForCurrentConnection(),
-                notificationState: CWL("监听中"))
+                notificationState: CWL("监听中"),
+                compatibilityEligible: value.count == 20 && nxtHyperWheelCompatibilityEligible)
         }
         // A wheel event is independent of any in-flight AP query or image receipt.
-        if let value = characteristic.value,
-           let command = NiuWheelDecoder.dashboardNotification(value) {
-            deliverDecodedWheelCommand(command)
-            return
+        if let value = characteristic.value {
+            if let command = NiuWheelDecoder.dashboardNotification(value) {
+                deliverDecodedWheelCommand(command)
+                return
+            }
+            if value.count == 20,
+               nxtHyperWheelCompatibilityEligible,
+               let command = NiuWheelDecoder.nxtHyperCompatibilityNotification(value) {
+                deliverDecodedWheelCommand(command)
+                return
+            }
         }
         var demuxedValue: Data?
         if let owner = liveHotspot?.link as? NiuPhoneHotspot20,
@@ -12371,7 +12466,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
            let owner = liveHotspot?.link as? NiuPhoneHotspot20,
            owner.phoneHotspotCompatibilityAttemptStillSelected,
            !owner.phoneHotspotObservationInvalidated,
-           owner.authorized, owner.navigationIdle,
+           owner.writeAuthorizationValid, owner.navigationIdle,
            NiuHotspotSecondaryChallenge.isValidChallenge(value),
            !owner.hasAnsweredFXChallenge(value), !owner.fxChallengeLimitReached,
            liveSessionBindingMatches() {
@@ -12614,7 +12709,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                   let owner = liveHotspot?.link as? NiuPhoneHotspot20,
                   owner.phoneHotspotCompatibilityAttemptStillSelected,
                   !owner.phoneHotspotObservationInvalidated,
-                  owner.authorized, owner.navigationIdle,
+                  owner.writeAuthorizationValid, owner.navigationIdle,
                   liveSessionBindingMatches(),
                   !owner.hasAnsweredFXChallenge(next), !owner.fxChallengeLimitReached,
                   let peer = connectedPeripheral, peer.state == .connected,
@@ -12914,6 +13009,8 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             onProvisioningAuthorized = nil
         }
         guard !isDisposed else { return }
+        invalidatePhotoContinuity()
+        invalidateHotspotContinuity()
         liveStats.reset()
         liveTransferStartedAt = 0
         cancelVersionMismatchPrompt()
@@ -13965,7 +14062,8 @@ final class NiuPhoneHotspot20: NiuHotspotBusiness, NiuDashboardHotspotBusiness {
     private weak var host: NiuBluetoothViewController?
     let protocolVersion: Int
     private let canBus: Bool
-    private let key: () -> String?
+    private let key: (_ protectedDataAvailable: Bool, _ freshValidation: Bool) -> String?
+    private let invalidateGrant: () -> Void
     let generation: UInt32
     let vehicleName: String
     let supportsVehicleNetwork: Bool?
@@ -13982,7 +14080,19 @@ final class NiuPhoneHotspot20: NiuHotspotBusiness, NiuDashboardHotspotBusiness {
     fileprivate var phoneHotspotObservingReadOnly = false
     private var lateSetupResponseTracker = NiuHotspotSetupResponseTracker()
     private var observationDemultiplexer = NiuHotspotObservationDemultiplexer()
-    private var credentialAvailable: Bool { host != nil && key() != nil }
+    private var credentialAvailable: Bool {
+        host != nil && key(UIApplication.shared.isProtectedDataAvailable, false) != nil
+    }
+    private var freshWriteKey: String? {
+        let protected = UIApplication.shared.isProtectedDataAvailable
+        guard protected, host != nil,
+              !phoneHotspotRejected,
+              !observationDemultiplexer.hasPendingSetupCandidate else { return nil }
+        return key(protected, true)
+    }
+    /// Sensitive writes, repair and credential submissions always require a fresh
+    /// unlocked vault check instead of reusing the status-poll continuity stamp.
+    var writeAuthorizationValid: Bool { freshWriteKey != nil }
     /// Effective authorization for the bound hotspot adapter/polling path.
     /// A late rejection or a currently buffered partial late-setup response
     /// blocks projectionSessionIsActive/supportsSetup immediately, not only on
@@ -14004,8 +14114,8 @@ final class NiuPhoneHotspot20: NiuHotspotBusiness, NiuDashboardHotspotBusiness {
             NiuPhoneHotspotCompatibility.applies(model: selectedModel, mode: mode)
     }
     fileprivate func fxPreparationFrames(now: Int = Int(Date().timeIntervalSince1970)) -> [Data]? {
-        guard phoneHotspotCompatibilityAttemptStillSelected, authorized, navigationIdle,
-              let secret = key() else { return nil }
+        guard phoneHotspotCompatibilityAttemptStillSelected, navigationIdle,
+              let secret = freshWriteKey else { return nil }
         return NiuHotspot20.fxPro2025PreparationFrames(sessionKey: secret, now: now)
     }
     var fxChallengeLimitReached: Bool { fxChallengeGate.isLimitReached }
@@ -14041,6 +14151,7 @@ final class NiuPhoneHotspot20: NiuHotspotBusiness, NiuDashboardHotspotBusiness {
               !phoneHotspotObservationInvalidated else { return false }
         phoneHotspotObservationInvalidated = true
         phoneHotspotRejected = true
+        invalidateGrant()
         observationDemultiplexer.reset()
         return true
     }
@@ -14057,6 +14168,7 @@ final class NiuPhoneHotspot20: NiuHotspotBusiness, NiuDashboardHotspotBusiness {
         if case .invalidated = event {
             phoneHotspotObservationInvalidated = true
             phoneHotspotRejected = true
+            invalidateGrant()
             observationDemultiplexer.reset()
         }
         return event
@@ -14064,7 +14176,7 @@ final class NiuPhoneHotspot20: NiuHotspotBusiness, NiuDashboardHotspotBusiness {
     fileprivate func takeFXSecondaryChallengeReply(_ challenge: Data) -> Data? {
         guard phoneHotspotCompatibilityAttemptStillSelected,
               !phoneHotspotObservationInvalidated,
-              authorized, navigationIdle, let secret = key(),
+              navigationIdle, let secret = freshWriteKey,
               let reply = NiuHotspotSecondaryChallenge.reply(to: challenge, sessionKey: secret),
               fxChallengeGate.record(challenge)
         else { return nil }
@@ -14073,7 +14185,9 @@ final class NiuPhoneHotspot20: NiuHotspotBusiness, NiuDashboardHotspotBusiness {
 
     init(host: NiuBluetoothViewController, generation: UInt32, name: String,
          protocolVersion: Int, canBus: Bool, vehicleNetwork: Bool?,
-         verifiedFXProTicket: Bool = false, key: @escaping () -> String?) {
+         verifiedFXProTicket: Bool = false,
+         key: @escaping (_ protectedDataAvailable: Bool, _ freshValidation: Bool) -> String?,
+         invalidateGrant: @escaping () -> Void = {}) {
         self.supportsVehicleNetwork = vehicleNetwork
         self.verifiedFXProTicket = verifiedFXProTicket
         self.host = host
@@ -14082,11 +14196,13 @@ final class NiuPhoneHotspot20: NiuHotspotBusiness, NiuDashboardHotspotBusiness {
         self.generation = generation
         self.vehicleName = name
         self.key = key
+        self.invalidateGrant = invalidateGrant
     }
 
     private var dashboardAPAttempt = false
     private(set) var dashboardReadBlocked = true
     private func clearPhoneHotspotAttempt() {
+        invalidateGrant()
         dashboardAPAttempt = false
         phoneHotspotAttempt = false
         selectedModel = nil
@@ -14120,7 +14236,7 @@ final class NiuPhoneHotspot20: NiuHotspotBusiness, NiuDashboardHotspotBusiness {
               supportsPhoneHotspotCompatibility,
               mode == .phoneHotspot,
               profile.valid, !profile.password.isEmpty,
-              generation == self.generation, authorized, navigationIdle else {
+              generation == self.generation, writeAuthorizationValid, navigationIdle else {
             clearPhoneHotspotAttempt()
             completion(.rejected)
             return
@@ -14143,7 +14259,7 @@ final class NiuPhoneHotspot20: NiuHotspotBusiness, NiuDashboardHotspotBusiness {
         host.sendNetwork(write, owner: self, timeout: 3.2) { [weak self] reply in
             guard let self else { completion(.rejected); return }
             if reply == nil, self.fxTimedOutWithoutResponse,
-               self.authorized, self.navigationIdle,
+               self.writeAuthorizationValid, self.navigationIdle,
                self.phoneHotspotCompatibilityAttemptStillSelected,
                !self.phoneHotspotObservationInvalidated,
                generation == self.generation {
@@ -14155,7 +14271,7 @@ final class NiuPhoneHotspot20: NiuHotspotBusiness, NiuDashboardHotspotBusiness {
                 return
             }
             self.fxTimedOutWithoutResponse = false
-            guard reply != nil, self.authorized, self.navigationIdle,
+            guard reply != nil, self.writeAuthorizationValid, self.navigationIdle,
                   generation == self.generation else {
                 self.clearPhoneHotspotAttempt()
                 completion(.rejected)
@@ -14228,7 +14344,7 @@ final class NiuPhoneHotspot20: NiuHotspotBusiness, NiuDashboardHotspotBusiness {
 
     func beginDashboardStatusCheck(generation: UInt32) -> Bool {
         dashboardReadBlocked = true
-        guard NiuDashboardAP.selected(), authorized, navigationIdle, generation == self.generation,
+        guard NiuDashboardAP.selected(), writeAuthorizationValid, navigationIdle, generation == self.generation,
               host != nil, protocolVersion == 21, UIApplication.shared.isProtectedDataAvailable else { return false }
         clearPhoneHotspotAttempt()
         dashboardAPAttempt = true
@@ -14236,7 +14352,7 @@ final class NiuPhoneHotspot20: NiuHotspotBusiness, NiuDashboardHotspotBusiness {
     }
 
     func prepareDashboard(generation: UInt32, completion: @escaping (NiuNetworkReply) -> Void) {
-        guard authorized, navigationIdle, generation == self.generation else { completion(.rejected); return }
+        guard writeAuthorizationValid, navigationIdle, generation == self.generation else { completion(.rejected); return }
         clearPhoneHotspotAttempt()
         if NiuDashboardAP.selected() {
             // NX Pro requests AP mode before polling 10 00 56. A cold AP does
@@ -14249,7 +14365,7 @@ final class NiuPhoneHotspot20: NiuHotspotBusiness, NiuDashboardHotspotBusiness {
             return
         }
         readTCPStatus(type: 1, generation: generation) { [weak self] data in
-            guard let self, let host = self.host, self.authorized, self.navigationIdle,
+            guard let self, let host = self.host, self.writeAuthorizationValid, self.navigationIdle,
                   generation == self.generation, let data else { completion(.rejected); return }
             switch NiuDashboardPrepareDecision.decide(NiuProjectionStatusDecoder.preflight(data)) {
             case .observe:
@@ -14277,7 +14393,7 @@ final class NiuPhoneHotspot20: NiuHotspotBusiness, NiuDashboardHotspotBusiness {
             protectedDataAvailable: UIApplication.shared.isProtectedDataAvailable)
         else { completion(.rejected); return }
         host.sendNetwork(write, owner: self, timeout: 3.2) { [weak self] reply in
-            guard let self, self.authorized, self.navigationIdle,
+            guard let self, self.writeAuthorizationValid, self.navigationIdle,
                   generation == self.generation, reply != nil else {
                 completion(.rejected); return
             }
@@ -14301,9 +14417,9 @@ final class NiuPhoneHotspot20: NiuHotspotBusiness, NiuDashboardHotspotBusiness {
     private func submit(_ profile: NiuNetworkProfile, generation: UInt32,
                         completion: @escaping (NiuNetworkReply) -> Void) {
         guard profile.valid, !profile.password.isEmpty, generation == self.generation,
-              authorized, navigationIdle else { completion(.rejected); return }
+              writeAuthorizationValid, navigationIdle else { completion(.rejected); return }
         readTCPStatus(type: 1, generation: generation) { [weak self] data in
-            guard let self, let host = self.host, self.navigationIdle, self.authorized, let data else {
+            guard let self, let host = self.host, self.navigationIdle, self.writeAuthorizationValid, let data else {
                 completion(.rejected); return
             }
             let strictReady: Bool
@@ -14347,7 +14463,8 @@ final class NiuPhoneHotspot20: NiuHotspotBusiness, NiuDashboardHotspotBusiness {
     func readTCPStatus(type: Int, generation: UInt32, completion: @escaping (Data?) -> Void) {
         let dashboard = dashboardAPAttempt
         guard !dashboard || NiuDashboardAP.selected() else { completion(nil); return }
-        guard let host, type == 1, generation == self.generation, let secret = key(),
+        guard let host, type == 1, generation == self.generation,
+              let secret = key(UIApplication.shared.isProtectedDataAvailable, false),
               let read = try? NiuHotspot20.query(key: secret, protocolVersion: protocolVersion,
                                                   canBus: !dashboard && canBus) else { completion(nil); return }
         host.sendNetwork(read, owner: self, timeout: 1.3) { [weak self] data in
@@ -14377,7 +14494,8 @@ final class NiuPhoneHotspot20: NiuHotspotBusiness, NiuDashboardHotspotBusiness {
     /// keeping the existing readTCPStatus 40-byte-only contract unchanged.
     func readDirectPreflightStatus(generation: UInt32,
                                    completion: @escaping (NiuBLEDirectQueryObservation) -> Void) {
-        guard let host, generation == self.generation, let secret = key(),
+        guard let host, generation == self.generation,
+              let secret = key(UIApplication.shared.isProtectedDataAvailable, false),
               let read = try? NiuHotspot20.query(key: secret, protocolVersion: protocolVersion,
                                                   canBus: canBus) else {
             completion(.noData)
@@ -14484,6 +14602,9 @@ final class NiuKqiAuthorizationProvider: NiuVehicleAuthorizationProvider {
     var readyToAuthenticateGeneration: UInt64? { generation }
 
     private var photoKey: String?
+    private var photoLiveContinuity = NiuPhotoLiveContinuityGate()
+    private var hotspotAdapterID: UUID?
+    private var hotspotGrantContinuity = NiuHotspotGrantGate()
     func phoneHotspot(_ binding: NiuLiveVehicleConnectionContext, host: NiuBluetoothViewController) -> NiuPhoneHotspot20? {
         guard [20, 21].contains(binding.protocolVersion),
               binding.peerIdentifier == peer,
@@ -14505,18 +14626,70 @@ final class NiuKqiAuthorizationProvider: NiuVehicleAuthorizationProvider {
         guard credentials.projectionFeatures?["wifi_navigation"] == true || verifiedFXProTicket else {
             return nil
         }
+        let adapterID = UUID()
+        hotspotAdapterID = adapterID
+        hotspotGrantContinuity.invalidate()
         return NiuPhoneHotspot20(host: host, generation: token,
             name: credentials.vehicleLabel ?? credentials.bleName ?? credentials.maskedMac,
             protocolVersion: binding.protocolVersion,
             canBus: credentials.projectionFeatures?["can_bus"] == true,
             vehicleNetwork: vehicleNetwork,
-            verifiedFXProTicket: verifiedFXProTicket) { [weak self] in
-            guard let self, self.authorizedConnectionGeneration == binding.connectionGeneration,
-                  NiuKqiCredentialVault.shared.boundPeerDigest()
-                    == NiuLocalDashboardProfile.hashIdentifier(self.peer.uuidString),
-                  NiuKqiCredentialVault.shared.current(for: self.peer) == self.credentials else { return nil }
-            return self.photoKey
+            verifiedFXProTicket: verifiedFXProTicket,
+            key: { [weak self] protectedDataAvailable, freshValidation in
+                guard let self else { return nil }
+                return self.hotspotKey(adapterID: adapterID,
+                                       binding: binding,
+                                       protectedDataAvailable: protectedDataAvailable,
+                                       freshValidation: freshValidation)
+            },
+            invalidateGrant: { [weak self] in
+                self?.hotspotGrantContinuity.invalidate()
+            })
+    }
+
+    private func currentHotspotGrantRoute() -> NiuHotspotGrantRoute? {
+        let mode = NiuWifiLinkSettings.load().mode
+        if mode == .phoneHotspot { return .phoneHotspot }
+        if mode == .instrumentWiFi, NiuDashboardAP.selected() { return .compatibleWiFi }
+        return nil
+    }
+
+    /// Returns the session key only after a full unlocked check or an unchanged
+    /// in-memory stamp for the same adapter, route, binding and vault revision.
+    private func hotspotKey(adapterID: UUID,
+                            binding: NiuLiveVehicleConnectionContext,
+                            protectedDataAvailable: Bool,
+                            freshValidation: Bool) -> String? {
+        guard hotspotAdapterID == adapterID,
+              binding.peerIdentifier == peer,
+              binding.connectionGeneration > 0,
+              authorizedConnectionGeneration == binding.connectionGeneration,
+              let key = photoKey else {
+            hotspotGrantContinuity.invalidate()
+            return nil
         }
+        let route = currentHotspotGrantRoute()
+        if let route {
+            let allowed = hotspotGrantContinuity.authorized(
+                adapterID: adapterID,
+                binding: binding,
+                route: route,
+                protectedDataAvailable: protectedDataAvailable,
+                authorized: credentials,
+                hasSessionKey: true,
+                authorizedGeneration: authorizedConnectionGeneration,
+                freshValidation: freshValidation,
+                currentRevision: { NiuKqiCredentialVault.shared.validationRevision() },
+                loadSnapshot: { NiuKqiCredentialVault.shared.credentialSnapshot() })
+            return allowed ? key : nil
+        }
+        // Ordinary dashboard Wi-Fi, Wi-Fi Direct and other routes keep the
+        // original per-check credential validation unchanged.
+        hotspotGrantContinuity.invalidate()
+        guard NiuKqiCredentialVault.shared.boundPeerDigest()
+                == NiuLocalDashboardProfile.hashIdentifier(peer.uuidString),
+              NiuKqiCredentialVault.shared.current(for: peer) == credentials else { return nil }
+        return key
     }
     func photoReceiptKey(_ binding: NiuLiveVehicleConnectionContext) -> String {
         NiuPhotoCapability.receiptKey(vehicle: credentials.normalizedMac, binding: binding)
@@ -14528,6 +14701,52 @@ final class NiuKqiAuthorizationProvider: NiuVehicleAuthorizationProvider {
         return NiuPhotoCapability.refusal(vehicle: NiuKqiCredentialVault.shared.boundPhotoVehicle(),
                                           authorized: credentials, binding: binding,
                                           hasV20SessionKey: NiuWindPhotoChannel.isValidSessionKey(photoKey))
+    }
+
+    func invalidatePhotoContinuity() {
+        photoLiveContinuity.invalidate()
+    }
+
+    func invalidateHotspotContinuity() {
+        hotspotGrantContinuity.invalidate()
+    }
+
+    /// Continuous live photos reuse one successful full validation for the exact
+    /// active stream and unchanged vault revision, avoiding per-frame Keychain reads.
+    func livePhotoRefusal(_ binding: NiuLiveVehicleConnectionContext,
+                          livePhotoID: UUID?,
+                          singleFrame: Bool,
+                          protectedDataAvailable: Bool) -> String? {
+        guard binding.peerIdentifier == peer,
+              binding.connectionGeneration == authorizedConnectionGeneration else {
+            photoLiveContinuity.invalidate()
+            return NiuPhotoCapability.changed
+        }
+        return photoLiveContinuity.refusal(
+            livePhotoID: livePhotoID,
+            singleFrame: singleFrame,
+            binding: binding,
+            protectedDataAvailable: protectedDataAvailable,
+            authorized: credentials,
+            hasV20SessionKey: NiuWindPhotoChannel.isValidSessionKey(photoKey),
+            currentRevision: { NiuKqiCredentialVault.shared.validationRevision() },
+            loadSnapshot: { NiuKqiCredentialVault.shared.credentialSnapshot() })
+    }
+
+    /// Read-only proof for the active continuous stream's version-mismatch guard.
+    func hasLivePhotoContinuityProof(livePhotoID: UUID?,
+                                     binding: NiuLiveVehicleConnectionContext,
+                                     protectedDataAvailable: Bool) -> Bool {
+        guard binding.peerIdentifier == peer,
+              binding.connectionGeneration > 0,
+              authorizedConnectionGeneration == binding.connectionGeneration else { return false }
+        let vehicle = credentials.vehicleLabel ?? credentials.bleName ?? credentials.maskedMac
+        guard !vehicle.isEmpty else { return false }
+        return photoLiveContinuity.hasReusableStamp(
+            livePhotoID: livePhotoID,
+            binding: binding,
+            protectedDataAvailable: protectedDataAvailable,
+            currentRevision: { NiuKqiCredentialVault.shared.validationRevision() })
     }
 
     func photoDiagnostic(_ binding: NiuLiveVehicleConnectionContext, refusal: String?) -> String {
@@ -14570,6 +14789,9 @@ final class NiuKqiAuthorizationProvider: NiuVehicleAuthorizationProvider {
         guard request.identity.connectionGeneration == generation,
               !cancelledIdentities.contains(request.identity),
               let controller else { return }
+        photoLiveContinuity.invalidate()
+        hotspotGrantContinuity.invalidate()
+        hotspotAdapterID = nil
         photoKey = nil
         activeIdentity = request.identity
         controller.authenticateKqi(credentials) { [weak self] result in
@@ -14599,6 +14821,9 @@ final class NiuKqiAuthorizationProvider: NiuVehicleAuthorizationProvider {
     }
 
     func cancelAuthorization(_ identity: NiuVehicleAuthorizationIdentity) {
+        photoLiveContinuity.invalidate()
+        hotspotGrantContinuity.invalidate()
+        hotspotAdapterID = nil
         let cancelledActive = activeIdentity == identity
         if cancelledActive { activeIdentity = nil }
         if cancelledActive { controller?.cancelActiveKqiAuthentication() }

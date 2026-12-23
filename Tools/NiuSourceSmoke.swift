@@ -1742,6 +1742,7 @@ struct NiuSourceSmoke {
            !NiuDashSourceMask.cloudRequested(storedMask: 63, cloudSoc: false, cloudRange: false),
            "云端刷新在 BMS 总开关关闭时仍可触发，续航单独选云端保留本地位")
     smokeWheelDashboardChecks()
+    smokeDashPhotoOverlayChecks()
 
     // Independent map display mode: auto/day/night, invalid fallback, separate persisted setting.
     let mapModeDefaults = UserDefaults(suiteName: "NiuMapModeSmoke-\(UUID().uuidString)")!
@@ -2592,6 +2593,69 @@ private func smokeWheelDashboardChecks() {
            "方屏短高度时速度表与侧栏/仪表带分离")
     let smallShift = max(30, 278 - 230)
     expect(205 - smallShift <= 230 - 30 - 39 - 4, "小屏短高度时 BMS 数值不低于底部条带")
+}
+
+private func smokeDashPhotoOverlayChecks() {
+    expect(NiuDashPhotoOverlay.defaultPercent == 20 &&
+           NiuDashPhotoOverlay.minimumPercent == 0 &&
+           NiuDashPhotoOverlay.maximumPercent == 100, "自定义背景整图遮罩默认 20% 且范围 0–100%")
+    expect(NiuDashPhotoOverlay.clamped(-10) == 0 && NiuDashPhotoOverlay.clamped(0) == 0 &&
+           NiuDashPhotoOverlay.clamped(100) == 100 && NiuDashPhotoOverlay.clamped(150) == 100,
+           "整图遮罩越界值应钳制到 0–100")
+    expect(NiuDashPhotoOverlay.percent(day: 0, night: 100, isNight: false) == 0 &&
+           NiuDashPhotoOverlay.percent(day: 0, night: 100, isNight: true) == 100,
+           "日间与夜间分别读取各自整图遮罩")
+    expect(NiuDashPhotoOverlay.percent(day: -5, night: 155, isNight: false) == 0 &&
+           NiuDashPhotoOverlay.percent(day: -5, night: 155, isNight: true) == 100,
+           "读取整图遮罩同样钳制越界值")
+    expect(NiuDashPhotoOverlay.alphaByte(for: 0) == 0 && NiuDashPhotoOverlay.alphaByte(for: 20) == 51 &&
+           NiuDashPhotoOverlay.alphaByte(for: 30) == 77 && NiuDashPhotoOverlay.alphaByte(for: 100) == 255 &&
+           NiuDashPhotoOverlay.alphaByte(for: 200) == 255,
+           "整图遮罩透明度按 percent*255/100 四舍五入")
+    expect(abs(NiuDashPhotoOverlay.alpha(for: 20) - CGFloat(51) / 255) < 0.000001,
+           "整图遮罩 iOS 透明度使用 native CGFloat")
+    for (mode, systemDark, expectedNight) in [(0, false, false), (0, true, true), (1, true, false), (2, false, true)] {
+        let night = NiuDashAppearance.isNight(mode: mode, systemDark: systemDark)
+        expect(night == expectedNight &&
+               NiuDashPhotoOverlay.percent(day: 35, night: 65, isNight: night) == (expectedNight ? 65 : 35),
+               "自动/日间/夜间模式整图遮罩与生效日夜对齐")
+    }
+
+    let suite = "NiuDashOverlaySmoke-\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let fresh = NiuDashPhotoOverlayPreferences.load(defaults: defaults)
+    expect(fresh.day == 20 && fresh.night == 20, "新安装整图遮罩日间/夜间默认均为 20%")
+    // Previous installs keep their existing keys; missing overlay keys still start at 20%.
+    let otherModeKey = "niu.dash.mode.v1"
+    let otherSceneKey = "niu.dash.scene.v1"
+    defaults.set(2, forKey: otherModeKey)
+    defaults.set(1, forKey: otherSceneKey)
+    let migrated = NiuDashPhotoOverlayPreferences.load(defaults: defaults)
+    expect(migrated.day == 20 && migrated.night == 20 &&
+           defaults.integer(forKey: otherModeKey) == 2 &&
+           defaults.integer(forKey: otherSceneKey) == 1,
+           "旧版本升级后保留其他设置且整图遮罩默认 20%")
+    NiuDashPhotoOverlayPreferences.save(day: 0, night: 77, defaults: defaults)
+    let explicitZero = NiuDashPhotoOverlayPreferences.load(defaults: defaults)
+    expect(explicitZero.day == 0 && explicitZero.night == 77 &&
+           defaults.integer(forKey: otherModeKey) == 2 &&
+           defaults.integer(forKey: otherSceneKey) == 1,
+           "整图遮罩显式 0/77 可持久化且不影响其他设置")
+    NiuDashPhotoOverlayPreferences.save(day: 55, night: 77, defaults: defaults)
+    let dayChanged = NiuDashPhotoOverlayPreferences.load(defaults: defaults)
+    expect(dayChanged.day == 55 && dayChanged.night == 77, "保存日间整图遮罩不改变夜间值")
+    NiuDashPhotoOverlayPreferences.save(day: 55, night: 100, defaults: defaults)
+    let nightChanged = NiuDashPhotoOverlayPreferences.load(defaults: defaults)
+    expect(nightChanged.day == 55 && nightChanged.night == 100, "保存夜间整图遮罩不改变日间值且保留上限 100")
+    defaults.set(150, forKey: NiuDashPhotoOverlayPreferences.dayKey)
+    defaults.set(-20, forKey: NiuDashPhotoOverlayPreferences.nightKey)
+    let clampedLoad = NiuDashPhotoOverlayPreferences.load(defaults: defaults)
+    expect(clampedLoad.day == 100 && clampedLoad.night == 0, "持久化越界整图遮罩读取时钳制到 0–100")
+    NiuDashPhotoOverlayPreferences.save(day: 250, night: -5, defaults: defaults)
+    expect(defaults.integer(forKey: NiuDashPhotoOverlayPreferences.dayKey) == 100 &&
+           defaults.integer(forKey: NiuDashPhotoOverlayPreferences.nightKey) == 0,
+           "持久化越界整图遮罩写入时同样钳制到 0–100")
 }
 
 private func smokeAppleRouteCoordinatePolicy() {

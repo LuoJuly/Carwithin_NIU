@@ -5726,6 +5726,46 @@ enum NiuDashAppearance {
     }
 }
 
+/// Shared custom-photo overlay rules: 0–100% in 1% steps, separate day/night values, 20% default.
+enum NiuDashPhotoOverlay {
+    static let defaultPercent = 20
+    static let minimumPercent = 0
+    static let maximumPercent = 100
+
+    static func clamped(_ percent: Int) -> Int {
+        max(minimumPercent, min(maximumPercent, percent))
+    }
+
+    static func percent(day: Int, night: Int, isNight: Bool) -> Int {
+        clamped(isNight ? night : day)
+    }
+
+    static func alphaByte(for percent: Int) -> Int {
+        (clamped(percent) * 255 + 50) / 100
+    }
+
+    static func alpha(for percent: Int) -> CGFloat {
+        CGFloat(alphaByte(for: percent)) / 255
+    }
+}
+
+/// Persists daylight and night full-image overlay percentages separately across all custom photos.
+enum NiuDashPhotoOverlayPreferences {
+    static let dayKey = "niu.dash.photoOverlayDayPercent.v1"
+    static let nightKey = "niu.dash.photoOverlayNightPercent.v1"
+
+    static func load(defaults: UserDefaults = .standard) -> (day: Int, night: Int) {
+        let day = defaults.object(forKey: dayKey) as? Int ?? NiuDashPhotoOverlay.defaultPercent
+        let night = defaults.object(forKey: nightKey) as? Int ?? NiuDashPhotoOverlay.defaultPercent
+        return (NiuDashPhotoOverlay.clamped(day), NiuDashPhotoOverlay.clamped(night))
+    }
+
+    static func save(day: Int, night: Int, defaults: UserDefaults = .standard) {
+        defaults.set(NiuDashPhotoOverlay.clamped(day), forKey: dayKey)
+        defaults.set(NiuDashPhotoOverlay.clamped(night), forKey: nightKey)
+    }
+}
+
 enum NiuDashFormatting {
     static let missing = "—"
     static let maximumGaugeSpeedKmh = 120.0

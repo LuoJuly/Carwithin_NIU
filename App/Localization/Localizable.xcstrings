@@ -53931,6 +53931,39 @@
         }
       }
     },
+    "兼容模式": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compatibility Mode"
+          }
+        }
+      }
+    },
+    "兼容模式仅处理 NXT Hyper 仪表 Wi-Fi 辅助连接在 v20 下的两种实验性魔术轮通知，默认关闭且需同时开启小牛魔术轮；未验证双击，不学习或校准。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compatibility Mode only handles two experimental Magic Wheel notifications received through the NXT Hyper instrument Wi-Fi auxiliary connection on v20. It is off by default and also requires Magic Wheel enabled; double-click is not verified, and no learning or calibration is performed."
+          }
+        }
+      }
+    },
+    "NXT Hyper v20 兼容帧": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "NXT Hyper v20 compatibility frame"
+          }
+        }
+      }
+    },
     "小牛魔术轮": {
       "extractionState": "manual",
       "localizations": {
@@ -57021,6 +57054,39 @@
           "stringUnit": {
             "state": "translated",
             "value": "Background settings"
+          }
+        }
+      }
+    },
+    "整图遮罩": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Full-image overlay"
+          }
+        }
+      }
+    },
+    "日间 · 白色 {1}%": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Day · White {1}%"
+          }
+        }
+      }
+    },
+    "夜间 · 黑色 {1}%": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Night · Black {1}%"
           }
         }
       }
@@ -71860,6 +71926,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "NIU projection: deleted local history for this vehicle's configured networks (local only; vehicle unchanged)."
+          }
+        }
+      }
+    },
+    "小牛投屏：已删除蓝牙自定义车型": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "NIU projection: deleted Bluetooth custom model"
           }
         }
       }
@@ -100563,13 +100640,13 @@
         }
       }
     },
-    "左滑或长按 Wi-Fi 自定义行可分享、编辑名称、删除；蓝牙自定义行由内置车型出厂默认创建，可在「蓝牙预设」调整版本或投屏协议。分享导出 .cwprofile 文件，不包含 Wi-Fi/密码/IP/蓝牙/车辆/账户/定位或私有权限；导入不会覆盖同名配置，也不会改动本机网络绑定或私有权限。切换配置不会自动启动或发起连接。": {
+    "左滑或长按 Wi-Fi 自定义行可分享、编辑名称、删除。蓝牙自定义行由内置车型出厂默认创建，可左滑或长按删除，版本或投屏协议可在「蓝牙预设」调整。分享导出 .cwprofile 文件，不包含 Wi-Fi/密码/IP/蓝牙/车辆/账户/定位或私有权限。导入不会覆盖同名配置，也不会改动本机网络绑定或私有权限。切换配置不会自动启动或发起连接。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Swipe left or long-press a Wi-Fi custom row to share, rename, or delete it; Bluetooth custom rows are created from built-in model factory defaults and their version or transport strategy can be adjusted in Bluetooth Presets. Sharing exports a .cwprofile file without Wi-Fi/password/IP/Bluetooth/vehicle/account/location or private permissions; importing never overwrites a same-name preset or changes local network bindings or private permissions. Switching presets never starts projection or connects automatically."
+            "value": "Swipe left or long-press a Wi-Fi custom row to share, rename, or delete it. Bluetooth custom rows are created from built-in model factory defaults and can be deleted by swiping left or long-pressing, while their version or transport strategy can be adjusted in Bluetooth Presets. Sharing exports a .cwprofile file without Wi-Fi/password/IP/Bluetooth/vehicle/account/location or private permissions. Importing never overwrites a same-name preset or changes local network bindings or private permissions. Switching presets never starts projection or connects automatically."
           }
         }
       }
