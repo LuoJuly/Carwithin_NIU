@@ -5781,7 +5781,11 @@ struct NiuBLEProjectionSmoke {
         let timeoutTransport = NiuBLEProjectionNavigationTransport(channel: timeoutChannel,
                                                                    timeout: 0.05)
         try! timeoutTransport.send(.confirmRequest(throughIndex: 0))
-        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        let timeoutDeadline = DispatchTime.now().uptimeNanoseconds + 1_000_000_000
+        while timeoutTransport.state != .failed(.timedOut),
+              DispatchTime.now().uptimeNanoseconds < timeoutDeadline {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
         check(timeoutTransport.state == .failed(.timedOut),
               "navigation transport timeout fails closed")
         timeoutTransport.invalidate()
