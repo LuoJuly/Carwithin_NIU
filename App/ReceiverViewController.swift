@@ -15000,6 +15000,7 @@ extension ReceiverViewController {
         let previous = UserDefaults.standard.bool(forKey: handlebarPreference("wheelDoublePrevious"))
         let center = MPRemoteCommandCenter.shared()
         let command = previous ? center.previousTrackCommand : center.nextTrackCommand
+        let mediaCommand: NiuWheelMediaCommand = previous ? .previous : .next
         let id = UUID()
         let enabled = command.isEnabled
         let token = command.addTarget { [weak self] event in
@@ -15007,8 +15008,18 @@ extension ReceiverViewController {
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.wheelMediaTarget?.id == id, self.localStartupID == startup,
                       self.running, self.displayedVideo, !self.waitingForNetwork,
-                      self.modeControl.selectedSegmentIndex == 1, !self.independentCoordinator.isCastingIndependent,
-                      let action = self.wheelDoubleAction, self.wheelMediaGate.accept(time) else { return }
+                      self.modeControl.selectedSegmentIndex == 1,
+                      !self.independentCoordinator.isCastingIndependent else { return }
+                guard let action = self.wheelDoubleAction else {
+                    NiuWheelCapture.shared.recordMediaEvent(command: mediaCommand, outcome: .ignored)
+                    return
+                }
+                guard self.wheelMediaGate.accept(time) else {
+                    NiuWheelCapture.shared.recordMediaEvent(command: mediaCommand, outcome: .duplicate)
+                    return
+                }
+                NiuWheelCapture.shared.recordMediaEvent(command: mediaCommand,
+                                                        outcome: .dispatched(action: action.title))
                 self.log("魔术轮双击（媒体键）→ " + action.title)
                 self.receiver.press(action)
             }
@@ -15204,7 +15215,7 @@ extension ReceiverViewController {
             sections.append(SettingsSection(CWL("系统音量"), footer: CWL("启用自动拨回时沿用当前音量。若已到 0% 或 100%，向内调约两档，按键后回到该音量。需要手动调音量时，先关闭自动拨回。"), [.view(slider)]))
             if outputMode == .niu || outputMode == .niuBLE {
                 sections.append(SettingsSection(CWL("魔术轮抓取"),
-                    footer: CWL("仅记录真实蓝牙通知，本地测试不计入。投屏期间也可直接使用，不会断开现有连接。界面仅预览最近 200 条，手动导出包含本次会话全部通知及完整原始字节（HEX）。"),
+                    footer: CWL("仅记录真实蓝牙通知和系统实际交给本应用的媒体键事件（不证明物理双击），本地测试不计入。投屏期间也可直接使用，不会断开现有连接。界面仅预览最近 200 条，手动导出包含本次会话全部通知和媒体事件，蓝牙通知附完整原始字节（HEX）。"),
                     [.view(wheelCaptureView)]))
             }
             wheelCaptureView.update()

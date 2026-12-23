@@ -314,6 +314,21 @@ internal object NiuWheelCapture {
         version++
     }
 
+    @Synchronized fun recordMediaKey(
+        key: Int,
+        actionTitle: String? = null,
+        at: Long = System.currentTimeMillis(),
+    ) {
+        if (!capturing) return
+        val stamp = time.format(java.util.Date(at))
+        val keyLabel = NiuWheelMediaKey.entries.firstOrNull { it.code == key }
+            ?.let { NiuLoc.tr(it.title) } ?: NiuLoc.tr("未知按键")
+        val outcome = actionTitle?.let { NiuLoc.template("已派发 → {1}", it) }
+            ?: NiuLoc.tr("已忽略")
+        append("$stamp " + NiuLoc.template("系统媒体事件 · 按键 {1}（{2}） · {3}", keyLabel, key, outcome))
+        version++
+    }
+
     @Synchronized fun snapshot(): NiuWheelCaptureSnapshot = NiuWheelCaptureSnapshot(
         capturing = capturing,
         zoomIn = zoomIn,
@@ -330,7 +345,7 @@ internal object NiuWheelCapture {
         val snapshotCapturing = capturing
         val lines = mutableListOf(
             NiuLoc.tr("CarWithin 魔术轮抓取"),
-            NiuLoc.tr("说明：仅记录真实蓝牙通知，本机测试按钮不计入。导出包含本次手动抓取的全部通知及完整原始字节（HEX），可能含敏感信息，请仅在私密环境查看和分享。"),
+            NiuLoc.tr("说明：仅在手动抓取期间记录真实蓝牙通知，以及系统实际交给本应用的媒体键事件（不证明物理双击）。本机测试按钮不计入。导出包含本次手动抓取的全部通知及完整原始字节（HEX）和脱敏媒体事件（无原始字节），可能含敏感信息，请仅在私密环境查看和分享。"),
             NiuLoc.tr("状态：") + NiuLoc.tr(if (snapshotCapturing) "抓取中（截至点击导出的快照）" else "已停止"),
             NiuLoc.template("连接状态：{1}", liveStatusLocked()),
             NiuLoc.template("计数：放大 {1} · 缩小 {2} · 未知通知 {3}", zoomIn, zoomOut, unknown),

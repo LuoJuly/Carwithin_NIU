@@ -4592,8 +4592,12 @@ class ProjectionService : Service() {
             if (!config.wheelZoomEnabled || action == HandlebarAction.NONE) return false
             if (!niuWheelDeviceMatches(device, NiuBlePresets.selected(applicationContext)?.name)) return false
             record("魔术轮媒体键 $key · 设定触发键 " + config.wheelDoubleKey.title)
-            if (key != config.wheelDoubleKey.code) return false
+            if (key != config.wheelDoubleKey.code) {
+                NiuWheelCapture.recordMediaKey(key)
+                return false
+            }
             val sent = source?.link?.dashboardKey(action.code) == true
+            NiuWheelCapture.recordMediaKey(key, if (sent) wheelDoubleCaptureTitle(action) else null)
             if (sent) record("魔术轮双击 → " + action.title)
             return sent
         }
@@ -4605,11 +4609,18 @@ class ProjectionService : Service() {
         if (!config.wheelZoomEnabled || action == HandlebarAction.NONE) return false
         if (!niuWheelDeviceMatches(device, NiuBlePresets.selected(applicationContext)?.name)) return false
         record("魔术轮媒体键 $key · 设定触发键 " + config.wheelDoubleKey.title)
-        if (key != config.wheelDoubleKey.code) return false
+        if (key != config.wheelDoubleKey.code) {
+            NiuWheelCapture.recordMediaKey(key)
+            return false
+        }
         val sent = source?.link?.dashboardKey(action.code) == true
+        NiuWheelCapture.recordMediaKey(key, if (sent) wheelDoubleCaptureTitle(action) else null)
         if (sent) record("魔术轮双击 → " + action.title)
         return sent
     }
+
+    private fun wheelDoubleCaptureTitle(action: HandlebarAction): String =
+        NiuLoc.tr(if (action == HandlebarAction.OK) "选择" else action.title)
 
     /**
      * NIU Bluetooth image projection reuses the already-authorized image BLE controller's wheel

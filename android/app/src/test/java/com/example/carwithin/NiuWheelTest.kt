@@ -502,6 +502,63 @@ class NiuWheelTest {
         assertEquals("EOF · 通知 0 条 · 原始字节 0 字节", resetExport.lines().last())
     }
 
+    @Test fun mediaKeyCaptureOnlyRecordsDuringManualCaptureAndKeepsBleTotals() {
+        java.util.Locale.setDefault(java.util.Locale.SIMPLIFIED_CHINESE)
+        NiuWheelCapture.resetForTest()
+        val ordinaryIn = byteArrayOf(90, -91, 0, 8, 2, 67, 51, -78, 51, 53, -103, -106)
+        NiuWheelCapture.recordMediaKey(NiuWheelMediaKey.NEXT.code, "选择", at = 900L)
+        assertTrue(NiuWheelCapture.snapshot().entries.isEmpty())
+        assertFalse(NiuWheelCapture.exportText().contains("系统媒体事件"))
+        NiuWheelCapture.start()
+        NiuWheelCapture.record(ordinaryIn, 20, false, "LISTENING", at = 1000L)
+        NiuWheelCapture.recordMediaKey(NiuWheelMediaKey.NEXT.code, "选择", at = 1100L)
+        NiuWheelCapture.recordMediaKey(NiuWheelMediaKey.PREVIOUS.code, at = 1200L)
+        val snap = NiuWheelCapture.snapshot()
+        assertEquals(1, snap.zoomIn)
+        assertEquals(0, snap.zoomOut)
+        assertEquals(0, snap.unknown)
+        assertTrue(snap.entries.any {
+            it.contains("系统媒体事件") && it.contains("下一曲") && it.contains("（87）") &&
+                it.contains("已派发 → 选择")
+        })
+        assertTrue(snap.entries.any {
+            it.contains("系统媒体事件") && it.contains("上一曲") && it.contains("（88）") &&
+                it.contains("已忽略")
+        })
+        assertFalse(snap.entries.any { it.contains("HEX") })
+        NiuWheelCapture.stop()
+        val stoppedCount = NiuWheelCapture.snapshot().entries.size
+        NiuWheelCapture.recordMediaKey(NiuWheelMediaKey.NEXT.code, "选择", at = 1300L)
+        assertEquals(stoppedCount, NiuWheelCapture.snapshot().entries.size)
+        val exported = NiuWheelCapture.exportText()
+        val lines = exported.lines()
+        assertTrue(lines.any {
+            it.contains("系统媒体事件") && it.contains("下一曲") && it.contains("已派发 → 选择") &&
+                !it.contains(" · HEX:")
+        })
+        assertTrue(lines.any {
+            it.contains("系统媒体事件") && it.contains("上一曲") && it.contains("已忽略") &&
+                !it.contains(" · HEX:")
+        })
+        assertTrue(lines.any { it.endsWith(" · HEX: " + hexText(ordinaryIn)) })
+        assertTrue(exported.contains("系统实际交给本应用的媒体键事件（不证明物理双击）"))
+        assertEquals("EOF · 通知 1 条 · 原始字节 12 字节", lines.last())
+        NiuWheelCapture.resetForTest()
+    }
+
+    @Test fun mediaKeyCaptureLocalizesEnglishEventAndGuidance() {
+        java.util.Locale.setDefault(java.util.Locale.US)
+        NiuWheelCapture.resetForTest()
+        NiuWheelCapture.start()
+        NiuWheelCapture.recordMediaKey(NiuWheelMediaKey.NEXT.code, NiuLoc.tr("选择"), at = 1000L)
+        NiuWheelCapture.stop()
+        val exported = NiuWheelCapture.exportText()
+        assertTrue(exported.contains("System media event · key Next Track (87) · Dispatched → Select"))
+        assertTrue(exported.contains("system media-key events"))
+        assertTrue(exported.contains("plus redacted media events without raw bytes"))
+        NiuWheelCapture.resetForTest()
+    }
+
     @Test fun auxiliaryLinkOnlyForPlainInstrumentWifiWithoutConflict() {
         fun eligible(
             mode: NiuConnectionMode? = NiuConnectionMode.DASHBOARD_WIFI,
