@@ -2289,7 +2289,7 @@ private final class NiuDashCanvas {
                     drawSymbol(iconName(1), in: CGRect(x: x - 53, y: cySide - 71, width: 25, height: 25),
                                color: accent)
                     drawText(CWL("预计续航"), x: x - 23, baseline: cySide - 52, size: 20,
-                             weight: .medium, color: dim, maxWidth: max(20, end - (x - 23)))
+                             weight: .medium, color: dim, maxWidth: max(20, (W - px) - (x - 23)))
                     drawText(rangeText, x: x, baseline: cySide + 33, size: 58, weight: .bold,
                              color: ink, anchor: .middle, maxWidth: max(40, side * 1.5))
                     drawText("km", x: x, baseline: cySide + 78, size: 21, weight: .semibold,
