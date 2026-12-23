@@ -4588,8 +4588,8 @@ class ProjectionService : Service() {
                 niuIndependent != null || niuIndependentStateFlow.value.running ||
                 niuIndependentStateFlow.value.pending || bleMapSource != null) return false
             val config = NiuBleWheelSettingsStore.load(applicationContext)
-            val action = config.wheelDoubleAction
-            if (!config.wheelZoomEnabled || action == HandlebarAction.NONE) return false
+            val action = niuWheelDoubleOutput(config.wheelDoubleAction)
+            if (!config.wheelZoomEnabled || action == null) return false
             if (!niuWheelDeviceMatches(device, NiuBlePresets.selected(applicationContext)?.name)) return false
             record("魔术轮媒体键 $key · 设定触发键 " + config.wheelDoubleKey.title)
             if (key != config.wheelDoubleKey.code) {
@@ -4605,8 +4605,8 @@ class ProjectionService : Service() {
             !live.carLifeRunning || output == null || niuIndependent != null ||
             niuIndependentStateFlow.value.running || niuWheelIntegration?.enabled != true) return false
         val config = niuSettings(live.model)
-        val action = config.wheelDoubleAction
-        if (!config.wheelZoomEnabled || action == HandlebarAction.NONE) return false
+        val action = niuWheelDoubleOutput(config.wheelDoubleAction)
+        if (!config.wheelZoomEnabled || action == null) return false
         if (!niuWheelDeviceMatches(device, NiuBlePresets.selected(applicationContext)?.name)) return false
         record("魔术轮媒体键 $key · 设定触发键 " + config.wheelDoubleKey.title)
         if (key != config.wheelDoubleKey.code) {
@@ -4620,7 +4620,7 @@ class ProjectionService : Service() {
     }
 
     private fun wheelDoubleCaptureTitle(action: HandlebarAction): String =
-        NiuLoc.tr(if (action == HandlebarAction.OK) "选择" else action.title)
+        NiuLoc.tr(canonicalWheelDoubleAction(action).title)
 
     /**
      * NIU Bluetooth image projection reuses the already-authorized image BLE controller's wheel

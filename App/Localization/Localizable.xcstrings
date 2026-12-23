@@ -55218,7 +55218,7 @@
         }
       }
     },
-    "旋钮双击": {
+    "双击旋钮": {
       "extractionState": "manual",
       "localizations": {
         "en": {
@@ -67739,13 +67739,13 @@
         }
       }
     },
-    "关闭独立地图缩放控制后，仍可用屏幕按钮缩放地图。旋钮双击默认为「选择」，仅在 CarPlay 运行且系统将媒体键交给本应用时生效。耳机、锁屏等相同媒体键也会触发所选动作。": {
+    "关闭独立地图缩放控制后，仍可用屏幕按钮缩放地图。双击旋钮默认为不映射，仅在 CarPlay 运行且系统将媒体键交给本应用时生效；原有媒体触发键保存值继续沿用，不另设选择项。设为不映射时，系统媒体播放仍可能响应相同媒体键。耳机、锁屏等相同媒体键也会触发所选动作。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "When independent map zoom control is off, on-screen buttons still zoom the map. Knob double-click defaults to Select and works only when CarPlay is running and the system routes media keys to this app. The same media keys on headphones or the lock screen also trigger the selected action."
+            "value": "When independent map zoom control is off, on-screen buttons still zoom the map. Knob double-click is unassigned by default and works only when CarPlay is running and the system routes media keys to this app; the saved media trigger-key preference continues to apply with no second selector. When unassigned, system media playback may still respond to the same media keys. The same media keys on headphones or the lock screen also trigger the selected action."
           }
         }
       }

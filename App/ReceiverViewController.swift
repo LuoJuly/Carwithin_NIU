@@ -14972,8 +14972,10 @@ extension ReceiverViewController {
     }
 
     private func wheelDoubleActionPreference() -> CarPlayControl? {
-        guard let raw = UserDefaults.standard.string(forKey: handlebarPreference("wheelDoubleAction")) else { return .select }
-        return CarPlayControl(rawValue: raw)
+        let raw = UserDefaults.standard.string(forKey: handlebarPreference("wheelDoubleAction"))
+        guard let saved = NiuWheelDoubleAction.load(raw),
+              let action = CarPlayControl(rawValue: saved.rawValue) else { return nil }
+        return action
     }
 
     private var wheelDoubleAction: CarPlayControl? {
@@ -15120,11 +15122,11 @@ extension ReceiverViewController {
                 }
                 wheelRows.append(.control(CWL("旋钮方向反转"), icon: ("arrow.left.arrow.right", .systemPurple), wheelInvert))
                 if wheelSupportedOutput {
-                    let available: [CarPlayControl?] = [nil] + CarPlayControl.allCases.map(Optional.some)
+                    let available: [CarPlayControl?] = [.previous, .next, nil]
                     let actionKey = handlebarPreference("wheelDoubleAction")
                     let saved = wheelDoubleActionPreference()
                     let action = ChoiceMenu(items: available.map { $0?.title ?? CWL("不映射") }, wrapsTitle: true)
-                    action.selectedSegmentIndex = available.firstIndex(of: saved) ?? 0
+                    action.selectedSegmentIndex = available.firstIndex(of: saved) ?? (available.count - 1)
                     action.isEnabled = wheel.isOn
                     action.addAction(UIAction { [weak self, weak action] _ in
                         guard let action, available.indices.contains(action.selectedSegmentIndex) else { return }
@@ -15133,7 +15135,7 @@ extension ReceiverViewController {
                         self?.reloadVisibleSettings()
                     }, for: .valueChanged)
                     if wheelEnabled {
-                        wheelDoubleRows.append(.control(CWL("旋钮双击"), icon: ("hand.tap", .systemPurple), action))
+                        wheelDoubleRows.append(.control(CWL("双击旋钮"), icon: ("hand.tap", .systemPurple), action))
                     }
                     if handlebarMapping != .custom { wheelRows += wheelDoubleRows }
                 }
@@ -15151,7 +15153,7 @@ extension ReceiverViewController {
             let wheelFooter: String
             if wheelSupportedOutput {
                 if wheelEnabled {
-                    wheelFooter = CWL("关闭独立地图缩放控制后，仍可用屏幕按钮缩放地图。旋钮双击默认为「选择」，仅在 CarPlay 运行且系统将媒体键交给本应用时生效。耳机、锁屏等相同媒体键也会触发所选动作。")
+                    wheelFooter = CWL("关闭独立地图缩放控制后，仍可用屏幕按钮缩放地图。双击旋钮默认为不映射，仅在 CarPlay 运行且系统将媒体键交给本应用时生效；原有媒体触发键保存值继续沿用，不另设选择项。设为不映射时，系统媒体播放仍可能响应相同媒体键。耳机、锁屏等相同媒体键也会触发所选动作。")
                 } else {
                     wheelFooter = CWL("开启小牛魔术轮后，可设置旋转、双击和独立地图缩放。")
                 }

@@ -4142,6 +4142,18 @@ public struct NiuWheelSettings: Equatable, Sendable {
     }
 }
 
+/// Supported Magic Wheel double-click outputs: previous/next track only. Missing,
+/// legacy Select/OK or any other unsupported value stays disabled.
+public enum NiuWheelDoubleAction: String, CaseIterable, Equatable, Sendable {
+    case previous
+    case next
+
+    public static func load(_ raw: String?) -> NiuWheelDoubleAction? {
+        guard let raw else { return nil }
+        return NiuWheelDoubleAction(rawValue: raw)
+    }
+}
+
 /// Ignore duplicate media callbacks for the same HID gesture.
 struct NiuWheelMediaGate {
     private var last: TimeInterval?

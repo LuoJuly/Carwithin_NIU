@@ -513,6 +513,25 @@ internal class NiuWheelAuxiliaryDiagnosticGate {
     }
 }
 
+/** Single double-click output row: order is previous track, next track, unassigned. */
+internal val NIU_WHEEL_DOUBLE_OUTPUT_OPTIONS: List<HandlebarAction> = listOf(
+    HandlebarAction.PREVIOUS_TRACK,
+    HandlebarAction.NEXT_TRACK,
+    HandlebarAction.NONE,
+)
+
+/** Only explicit track outputs are valid; missing, legacy Select/OK and others stay disabled. */
+internal fun canonicalWheelDoubleAction(action: HandlebarAction): HandlebarAction =
+    if (action == HandlebarAction.PREVIOUS_TRACK || action == HandlebarAction.NEXT_TRACK) action
+    else HandlebarAction.NONE
+
+internal fun niuWheelDoubleOutput(action: HandlebarAction): HandlebarAction? =
+    canonicalWheelDoubleAction(action).takeIf { it != HandlebarAction.NONE }
+
+internal fun parseWheelDoubleAction(raw: String?): HandlebarAction =
+    HandlebarAction.entries.firstOrNull { it.name == raw }
+        ?.let(::canonicalWheelDoubleAction) ?: HandlebarAction.NONE
+
 /** The dashboard resolves the double click itself. One HID key press is one action. */
 internal enum class NiuWheelMediaKey(val title: String, val code: Int) {
     NEXT("下一曲", android.view.KeyEvent.KEYCODE_MEDIA_NEXT),

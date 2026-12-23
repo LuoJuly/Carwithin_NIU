@@ -54,17 +54,17 @@ class NiuWheelTest {
         val defaults = NiuBleWheelSettings()
         assertTrue(defaults.wheelZoomEnabled)
         assertFalse(defaults.wheelInvert)
-        assertEquals(HandlebarAction.OK, defaults.wheelDoubleAction)
+        assertEquals(HandlebarAction.NONE, defaults.wheelDoubleAction)
         assertEquals(NiuWheelMediaKey.NEXT, defaults.wheelDoubleKey)
 
         val prefs = MemoryPrefs()
         val empty = NiuBleWheelSettingsStore.load(prefs)
-        assertEquals(HandlebarAction.OK, empty.wheelDoubleAction)
+        assertEquals(HandlebarAction.NONE, empty.wheelDoubleAction)
         assertEquals(NiuWheelMediaKey.NEXT, empty.wheelDoubleKey)
         val saved = NiuBleWheelSettings(
             wheelZoomEnabled = true,
             wheelInvert = true,
-            wheelDoubleAction = HandlebarAction.BACK,
+            wheelDoubleAction = HandlebarAction.PREVIOUS_TRACK,
             wheelDoubleKey = NiuWheelMediaKey.PREVIOUS,
         )
         NiuBleWheelSettingsStore.save(prefs, saved)
@@ -73,6 +73,12 @@ class NiuWheelTest {
         val unmapped = NiuBleWheelSettingsStore.load(prefs)
         assertEquals(HandlebarAction.NONE, unmapped.wheelDoubleAction)
         assertEquals(NiuWheelMediaKey.PREVIOUS, unmapped.wheelDoubleKey)
+        prefs.edit().putString("wheelDoubleAction", "OK").apply()
+        val legacySelect = NiuBleWheelSettingsStore.load(prefs)
+        assertEquals(HandlebarAction.NONE, legacySelect.wheelDoubleAction)
+        assertEquals(NiuWheelMediaKey.PREVIOUS, legacySelect.wheelDoubleKey)
+        prefs.edit().putString("wheelDoubleAction", "NEXT_TRACK").apply()
+        assertEquals(HandlebarAction.NEXT_TRACK, NiuBleWheelSettingsStore.load(prefs).wheelDoubleAction)
         prefs.edit().putString("wheelDoubleAction", "UNKNOWN")
             .putString("wheelDoubleKey", "UNKNOWN").apply()
         val safe = NiuBleWheelSettingsStore.load(prefs)
@@ -86,6 +92,27 @@ class NiuWheelTest {
         assertEquals(2, NiuWheelDirection.ZOOM_IN.mapZoomStep(2, inverted = false, enabled = true))
         assertEquals(-2, NiuWheelDirection.ZOOM_OUT.mapZoomStep(-2, inverted = false, enabled = true))
         assertEquals(1, NiuWheelDirection.ZOOM_IN.mapZoomStep(1, inverted = true, enabled = false))
+    }
+
+    @Test fun doubleClickOnlyOffersPreviousNextAndUnassigned() {
+        assertEquals(
+            listOf(HandlebarAction.PREVIOUS_TRACK, HandlebarAction.NEXT_TRACK, HandlebarAction.NONE),
+            NIU_WHEEL_DOUBLE_OUTPUT_OPTIONS,
+        )
+        assertEquals(listOf("上一曲", "下一曲", "不映射"), NIU_WHEEL_DOUBLE_OUTPUT_OPTIONS.map { it.title })
+        assertEquals(HandlebarAction.PREVIOUS_TRACK, niuWheelDoubleOutput(HandlebarAction.PREVIOUS_TRACK))
+        assertEquals(HandlebarAction.NEXT_TRACK, niuWheelDoubleOutput(HandlebarAction.NEXT_TRACK))
+        for (action in HandlebarAction.entries) {
+            if (action == HandlebarAction.PREVIOUS_TRACK || action == HandlebarAction.NEXT_TRACK) continue
+            assertEquals(HandlebarAction.NONE, canonicalWheelDoubleAction(action))
+            assertNull(niuWheelDoubleOutput(action))
+        }
+        assertEquals(HandlebarAction.NONE, parseWheelDoubleAction(null))
+        assertEquals(HandlebarAction.NONE, parseWheelDoubleAction(""))
+        assertEquals(HandlebarAction.NONE, parseWheelDoubleAction("OK"))
+        assertEquals(HandlebarAction.NONE, parseWheelDoubleAction("BACK"))
+        assertEquals(HandlebarAction.PREVIOUS_TRACK, parseWheelDoubleAction("PREVIOUS_TRACK"))
+        assertEquals(HandlebarAction.NEXT_TRACK, parseWheelDoubleAction("NEXT_TRACK"))
     }
 
     @Test fun bleWheelDispatchHonorsOwnerModeInvertMapToggleAndStop() {
@@ -506,12 +533,12 @@ class NiuWheelTest {
         java.util.Locale.setDefault(java.util.Locale.SIMPLIFIED_CHINESE)
         NiuWheelCapture.resetForTest()
         val ordinaryIn = byteArrayOf(90, -91, 0, 8, 2, 67, 51, -78, 51, 53, -103, -106)
-        NiuWheelCapture.recordMediaKey(NiuWheelMediaKey.NEXT.code, "选择", at = 900L)
+        NiuWheelCapture.recordMediaKey(NiuWheelMediaKey.NEXT.code, "下一曲", at = 900L)
         assertTrue(NiuWheelCapture.snapshot().entries.isEmpty())
         assertFalse(NiuWheelCapture.exportText().contains("系统媒体事件"))
         NiuWheelCapture.start()
         NiuWheelCapture.record(ordinaryIn, 20, false, "LISTENING", at = 1000L)
-        NiuWheelCapture.recordMediaKey(NiuWheelMediaKey.NEXT.code, "选择", at = 1100L)
+        NiuWheelCapture.recordMediaKey(NiuWheelMediaKey.NEXT.code, "下一曲", at = 1100L)
         NiuWheelCapture.recordMediaKey(NiuWheelMediaKey.PREVIOUS.code, at = 1200L)
         val snap = NiuWheelCapture.snapshot()
         assertEquals(1, snap.zoomIn)
@@ -519,7 +546,7 @@ class NiuWheelTest {
         assertEquals(0, snap.unknown)
         assertTrue(snap.entries.any {
             it.contains("系统媒体事件") && it.contains("下一曲") && it.contains("（87）") &&
-                it.contains("已派发 → 选择")
+                it.contains("已派发 → 下一曲")
         })
         assertTrue(snap.entries.any {
             it.contains("系统媒体事件") && it.contains("上一曲") && it.contains("（88）") &&
@@ -528,12 +555,12 @@ class NiuWheelTest {
         assertFalse(snap.entries.any { it.contains("HEX") })
         NiuWheelCapture.stop()
         val stoppedCount = NiuWheelCapture.snapshot().entries.size
-        NiuWheelCapture.recordMediaKey(NiuWheelMediaKey.NEXT.code, "选择", at = 1300L)
+        NiuWheelCapture.recordMediaKey(NiuWheelMediaKey.NEXT.code, "下一曲", at = 1300L)
         assertEquals(stoppedCount, NiuWheelCapture.snapshot().entries.size)
         val exported = NiuWheelCapture.exportText()
         val lines = exported.lines()
         assertTrue(lines.any {
-            it.contains("系统媒体事件") && it.contains("下一曲") && it.contains("已派发 → 选择") &&
+            it.contains("系统媒体事件") && it.contains("下一曲") && it.contains("已派发 → 下一曲") &&
                 !it.contains(" · HEX:")
         })
         assertTrue(lines.any {
@@ -550,10 +577,10 @@ class NiuWheelTest {
         java.util.Locale.setDefault(java.util.Locale.US)
         NiuWheelCapture.resetForTest()
         NiuWheelCapture.start()
-        NiuWheelCapture.recordMediaKey(NiuWheelMediaKey.NEXT.code, NiuLoc.tr("选择"), at = 1000L)
+        NiuWheelCapture.recordMediaKey(NiuWheelMediaKey.NEXT.code, NiuLoc.tr("下一曲"), at = 1000L)
         NiuWheelCapture.stop()
         val exported = NiuWheelCapture.exportText()
-        assertTrue(exported.contains("System media event · key Next Track (87) · Dispatched → Select"))
+        assertTrue(exported.contains("System media event · key Next Track (87) · Dispatched → Next Track"))
         assertTrue(exported.contains("system media-key events"))
         assertTrue(exported.contains("plus redacted media events without raw bytes"))
         NiuWheelCapture.resetForTest()

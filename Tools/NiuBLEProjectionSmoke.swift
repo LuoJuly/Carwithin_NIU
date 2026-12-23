@@ -6316,17 +6316,17 @@ struct NiuBLEProjectionSmoke {
               "damaged compatibility frame remains an unknown notification")
 
         let mediaCapture = NiuWheelCaptureRecorder(capacity: 8, clock: { Date(timeIntervalSince1970: 0) })
-        mediaCapture.recordMediaEvent(command: .next, outcome: .dispatched(action: "选择"))
+        mediaCapture.recordMediaEvent(command: .next, outcome: .dispatched(action: "下一曲"))
         check(mediaCapture.entries.isEmpty && !mediaCapture.exportText().contains("系统媒体事件"),
               "system media events stay absent before manual capture starts")
         mediaCapture.start()
         mediaCapture.record(value: wheelIn, protocolVersion: 20, canBus: false, notificationState: "监听中")
-        mediaCapture.recordMediaEvent(command: .next, outcome: .dispatched(action: "选择"))
+        mediaCapture.recordMediaEvent(command: .next, outcome: .dispatched(action: "下一曲"))
         mediaCapture.recordMediaEvent(command: .next, outcome: .duplicate)
         mediaCapture.recordMediaEvent(command: .previous, outcome: .ignored)
         check(mediaCapture.zoomInCount == 1 && mediaCapture.zoomOutCount == 0 && mediaCapture.unknownCount == 0,
               "system media events never change Bluetooth notification counters")
-        check(mediaCapture.entries.contains { $0.contains("系统媒体事件") && $0.contains("下一曲") && $0.contains("已派发 → 选择") } &&
+        check(mediaCapture.entries.contains { $0.contains("系统媒体事件") && $0.contains("下一曲") && $0.contains("已派发 → 下一曲") } &&
               mediaCapture.entries.contains { $0.contains("系统媒体事件") && $0.contains("下一曲") && $0.contains("重复已忽略") } &&
               mediaCapture.entries.contains { $0.contains("系统媒体事件") && $0.contains("上一曲") && $0.contains("已忽略") },
               "capture timeline distinguishes dispatched, duplicate and ignored system media events")
@@ -6342,7 +6342,7 @@ struct NiuBLEProjectionSmoke {
               mediaExport.contains("脱敏媒体事件（无原始字节）"),
               "capture export guidance explains Bluetooth notifications plus redacted media events")
         let mediaExportLines = mediaExport.components(separatedBy: "\n")
-        check(mediaExportLines.contains { $0.contains("系统媒体事件") && $0.contains("下一曲") && $0.contains("已派发 → 选择") && !$0.contains(" · HEX:") } &&
+        check(mediaExportLines.contains { $0.contains("系统媒体事件") && $0.contains("下一曲") && $0.contains("已派发 → 下一曲") && !$0.contains(" · HEX:") } &&
               mediaExportLines.contains { $0.contains("系统媒体事件") && $0.contains("重复已忽略") && !$0.contains(" · HEX:") } &&
               mediaExportLines.contains { $0.contains("系统媒体事件") && $0.contains("上一曲") && $0.contains("已忽略") && !$0.contains(" · HEX:") },
               "exported media event lines have no HEX suffix")
@@ -6354,6 +6354,16 @@ struct NiuBLEProjectionSmoke {
         let wheelSuite = "CarWithin.NiuWheelSmoke"
         if let wheelDefaults = UserDefaults(suiteName: wheelSuite) {
             wheelDefaults.removePersistentDomain(forName: wheelSuite)
+            check(NiuWheelDoubleAction.load(nil) == nil &&
+                  NiuWheelDoubleAction.load("") == nil &&
+                  NiuWheelDoubleAction.load("select") == nil &&
+                  NiuWheelDoubleAction.load("OK") == nil &&
+                  NiuWheelDoubleAction.load("back") == nil,
+                  "wheel double-click defaults unassigned and rejects non-track choices")
+            check(NiuWheelDoubleAction.load("previous") == .previous &&
+                  NiuWheelDoubleAction.load("next") == .next &&
+                  NiuWheelDoubleAction.allCases.map(\.rawValue) == ["previous", "next"],
+                  "wheel double-click keeps explicit previous/next track choices only")
             check(NiuWheelSettings.load(defaults: wheelDefaults).enabled, "magic wheel defaults on")
             check(NiuWheelSettings.load(defaults: wheelDefaults).mapZoomEnabled, "wheel map zoom defaults on")
             NiuWheelSettings(enabled: false, invert: false).save(defaults: wheelDefaults, output: 63)
