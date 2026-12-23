@@ -2621,7 +2621,7 @@ private func smokeWheelDashboardChecks() {
         }
     }
     guard let squareBoundary = NiuDashLayout.make(width: 345, height: 288),
-          let smallBoundary = NiuDashLayout.make(width: 345, height: 230),
+          let smallBoundary = NiuDashLayout.make(width: 345, height: 231),
           let standardBoundary = NiuDashLayout.make(width: 630, height: 420) else {
         expect(false, "边界尺寸应生成布局")
         return
@@ -2631,7 +2631,8 @@ private func smokeWheelDashboardChecks() {
     expect(squareStrip?.rect.maxY == 288 - 5, "方屏 345×288 条带贴底且不越界")
     let smallStrip = NiuDashWheelStripLayout.make(layout: smallBoundary, pressure: true,
                                                    temperature: true, compact: false)
-    expect(smallStrip?.rect.maxY == 230 - 4, "小屏 345×230 条带贴底且不越界")
+    expect(smallBoundary.mode == .small && smallStrip?.rect.maxY == 231 - 4,
+           "小屏 345×231 条带贴底且不越界")
     let standardStrip = NiuDashWheelStripLayout.make(layout: standardBoundary, pressure: true,
                                                       temperature: true, compact: false)
     expect(standardStrip?.footerInset == 42 && standardStrip?.rowShift == 42,
