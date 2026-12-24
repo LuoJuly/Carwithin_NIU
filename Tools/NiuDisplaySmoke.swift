@@ -3490,6 +3490,16 @@ struct NiuDisplaySmoke {
         }
         let base = NiuBluetoothSettings()
         precondition(base.preferAccountSummaryOnScanSave, "account summary preference must default on")
+        precondition(NiuBLERowSwipePolicy.shouldBegin(dx: 30, dy: 4, vx: 0, vy: 0),
+                     "horizontal preset swipe should still begin")
+        precondition(!NiuBLERowSwipePolicy.shouldBegin(dx: 30, dy: 60, vx: 300, vy: 600),
+                     "vertical scroll with slight horizontal drift must not open swipe actions")
+        precondition(!NiuBLERowSwipePolicy.shouldBegin(dx: 20, dy: 20, vx: 200, vy: 200),
+                     "diagonal drag must not open swipe actions")
+        precondition(NiuBLERowSwipePolicy.isVerticalDominant(dx: 10, dy: 30),
+                     "vertical movement mid-gesture must cancel swipe opening")
+        precondition(!NiuBLERowSwipePolicy.isVerticalDominant(dx: 30, dy: 10),
+                     "horizontal movement must remain a swipe")
         precondition(NiuBLEPresetSaveNamePolicy.name(advertisedName: "NIU Link 041C",
                                                     accountVehicleLabel: "黑牛 · NX 顶配版 传奇黑 · SN …ZH3W",
                                                     preferAccountSummary: true,

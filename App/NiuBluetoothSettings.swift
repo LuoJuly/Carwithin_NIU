@@ -660,6 +660,21 @@ struct NiuBluetoothPreviewEstimate: Equatable, Sendable {
     let busyTimeoutMilliseconds: Int
 }
 
+/// 蓝牙预设行的左滑方向判定：必须明显偏水平才接管手势，避免斜向下滑滚动时误触。
+enum NiuBLERowSwipePolicy {
+    static func shouldBegin(dx: Double, dy: Double, vx: Double, vy: Double) -> Bool {
+        let ax = abs(dx), ay = abs(dy), avx = abs(vx), avy = abs(vy)
+        let horizontalDistance = ax >= 8 && ax > ay * 1.5
+        let horizontalVelocity = avx >= 120 && avx > avy * 1.5
+        return horizontalDistance || horizontalVelocity
+    }
+
+    /// 手势过程中竖向分量明显大于横向时，视为页面滚动而不是展开操作。
+    static func isVerticalDominant(dx: Double, dy: Double) -> Bool {
+        abs(dy) > 16 && abs(dy) > abs(dx) * 1.2
+    }
+}
+
 /// 扫描保存蓝牙预设时的显示名称策略；只影响本机名称，不参与设备识别、绑定或授权。
 enum NiuBLEPresetSaveNamePolicy {
     static func name(advertisedName: String,

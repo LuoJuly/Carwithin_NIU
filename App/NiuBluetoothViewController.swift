@@ -199,19 +199,25 @@ private final class SavedBluetoothPresetRowView: UIView, UIGestureRecognizerDele
 
     @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
         guard actionWidth > 0 else { return }
+        let current = gesture.translation(in: self)
         switch gesture.state {
         case .began:
             panStartOffset = offset
             closeOtherRows()
         case .changed:
-            let translation = gesture.translation(in: self).x
-            let raw = panStartOffset - translation
+            if NiuBLERowSwipePolicy.isVerticalDominant(dx: Double(current.x), dy: Double(current.y)) {
+                updateOffset(0, animated: false)
+                return
+            }
+            let raw = panStartOffset - current.x
             updateOffset(min(max(raw, 0), actionWidth))
         case .ended, .cancelled, .failed:
             let velocity = gesture.velocity(in: self).x
             let shouldOpen: Bool
             if gesture.state == .cancelled || gesture.state == .failed {
                 shouldOpen = offset > actionWidth / 2
+            } else if NiuBLERowSwipePolicy.isVerticalDominant(dx: Double(current.x), dy: Double(current.y)) {
+                shouldOpen = false
             } else if velocity < -400 {
                 shouldOpen = true
             } else if velocity > 400 {
@@ -235,13 +241,15 @@ private final class SavedBluetoothPresetRowView: UIView, UIGestureRecognizerDele
         guard let panGesture, gestureRecognizer === panGesture else { return true }
         let translation = panGesture.translation(in: self)
         let velocity = panGesture.velocity(in: self)
-        return abs(translation.x) > abs(translation.y) || abs(velocity.x) > abs(velocity.y)
+        return NiuBLERowSwipePolicy.shouldBegin(
+            dx: Double(translation.x), dy: Double(translation.y),
+            vx: Double(velocity.x), vy: Double(velocity.y))
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-        guard let panGesture, gestureRecognizer === panGesture else { return false }
-        return otherGestureRecognizer is UIPanGestureRecognizer
+        // 不要和页面滚动手势并行识别，避免斜向下滑同时展开左滑按钮。
+        return false
     }
 
     override func accessibilityActivate() -> Bool {
