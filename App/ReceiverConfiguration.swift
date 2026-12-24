@@ -165,7 +165,11 @@ struct ReceiverConfiguration {
     }
 
     static func wifiIPv4Address() -> String? {
-        localIPv4Addresses(interface: "en0").first
+        // iOS 26 devices may expose the Wi-Fi interface as en2 (or another en*), not only en0.
+        let candidates = localIPv4Interfaces().map {
+            NiuLocalLinkCandidate(interface: $0.name, address: $0.address, prefixLength: $0.prefixLength)
+        }
+        return NiuLocalLinkPolicy.preferredWiFiAddress(candidates)
     }
 
     /// 当前 Wi-Fi 网段的默认网关地址（仪表热点通常把仪表放在该地址）。
@@ -239,7 +243,7 @@ struct ReceiverConfiguration {
 
     /// 每个已启用、非回环接口的 IPv4、接口名与前缀长度；由调用方按连接方式决定能否使用。
     /// 仅供本机地址选择，不做扫描、不联网。
-    static func localIPv4Interfaces() -> [(name: String, address: String, prefixLength: Int)] {
+    static func localIPv4Interfaces(includeLinkLocal: Bool = false) -> [(name: String, address: String, prefixLength: Int)] {
         var first: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&first) == 0 else { return [] }
         defer { freeifaddrs(first) }
@@ -255,7 +259,7 @@ struct ReceiverConfiguration {
             if getnameinfo(address, socklen_t(address.pointee.sa_len), &host,
                            socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 {
                 let value = String(cString: host)
-                if value.hasPrefix("0.") || value.hasPrefix("169.254.") { continue }
+                if value.hasPrefix("0.") || (!includeLinkLocal && value.hasPrefix("169.254.")) { continue }
                 var prefixLength = 24
                 if let mask = entry.pointee.ifa_netmask,
                    mask.pointee.sa_family == UInt8(AF_INET) {

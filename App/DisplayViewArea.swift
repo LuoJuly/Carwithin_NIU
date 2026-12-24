@@ -3597,14 +3597,19 @@ enum NiuLocalLinkPolicy {
         }
     }
 
-    /// Prefer iPhone tethering. With no bridge, en0 may reach a known instrument
-    /// on a shared private hotspot. Never pick cellular, VPN or other adapters.
+    /// 当前 Wi-Fi 的本机 IPv4：优先 en0，其次任意 Wi-Fi 角色接口（iOS 26 上可能是 en2 等）。
+    static func preferredWiFiAddress(_ candidates: [NiuLocalLinkCandidate]) -> String? {
+        eligibleCandidates(candidates).first { role(forInterface: $0.interface) == .wifi }?.address
+    }
+
+    /// Prefer iPhone tethering. With no bridge, any Wi-Fi (`en*`) interface may reach a
+    /// known instrument on a shared private hotspot. Never pick cellular, VPN or other adapters.
     static func routes(_ candidates: [NiuLocalLinkCandidate], for mode: NiuWifiLinkMode) -> [NiuLocalLinkCandidate] {
         let all = eligibleCandidates(candidates)
         let primary = all.filter { role(forInterface: $0.interface) == mode.localLinkRole }
         guard mode == .phoneHotspot, primary.isEmpty else { return primary }
         return all.filter { candidate in
-            guard candidate.interface.lowercased() == "en0",
+            guard role(forInterface: candidate.interface) == .wifi,
                   let ip = NiuIPv4.octets(candidate.address) else { return false }
             return ip[0] == 10 || (ip[0] == 172 && (16...31).contains(ip[1])) ||
                 (ip[0] == 192 && ip[1] == 168)
@@ -3638,7 +3643,8 @@ enum NiuLocalLinkPolicy {
                 return .invalidTarget(mode, NiuIPv4.issue(trimmedTarget, allowEmpty: false) ?? .malformed)
             }
             guard !eligible.isEmpty else { return .missingLocalAddress(mode) }
-            if mode == .phoneHotspot, eligible.first?.interface.lowercased() == "en0" {
+            if mode == .phoneHotspot, let first = eligible.first,
+               role(forInterface: first.interface) == .wifi {
                 guard let peer = NiuDiscoveredDashboard.link(for: trimmedTarget, mode: mode, candidates: candidates) else {
                     return .subnetMismatch(mode, target: trimmedTarget, local: eligible.map(\.address))
                 }

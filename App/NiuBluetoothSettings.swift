@@ -675,6 +675,14 @@ enum NiuBLERowSwipePolicy {
     }
 }
 
+/// 蓝牙管理页的“当前车辆已绑定但未保存”仪表只单独显示，不算已保存预设。
+enum NiuBluetoothPresetListPolicy {
+    static func showsUnsavedBoundVehicle(boundDigest: String?, savedDigests: [String]) -> Bool {
+        guard let boundDigest, !boundDigest.isEmpty else { return false }
+        return !savedDigests.contains(boundDigest)
+    }
+}
+
 /// 扫描保存蓝牙预设时的显示名称策略；只影响本机名称，不参与设备识别、绑定或授权。
 enum NiuBLEPresetSaveNamePolicy {
     static func name(advertisedName: String,

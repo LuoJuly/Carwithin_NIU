@@ -1801,7 +1801,9 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     var onOpenBluetoothManagement: (() -> Void)?
     var currentLinkModeProvider: (() -> NiuWifiLinkMode?)?
     private let presetList = UIStackView()
+    private let vehicleBoundList = UIStackView()
     private var savedPresetSection: UIStackView?
+    private var vehicleBoundSection: UIStackView?
     private var scanTarget: NiuBLEPreset?
     private var presetImageAuthorizationEpoch: Int?
     private var startedHomeScan = false
@@ -2553,6 +2555,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
 
     private func refreshPresetManagementList() {
         clear(presetList)
+        clear(vehicleBoundList)
         let selected = NiuBLEPreset.selected
         let items = NiuBLEPreset.all
         let vehicle = presetVehicleIdentity()
@@ -2563,8 +2566,12 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         rows.axis = .vertical
         rows.spacing = 8
         let bound = vehicle?.identity.boundPeerDigest
-        if let vehicle, let bound, !bound.isEmpty,
-           !items.contains(where: { $0.digest == bound }) {
+        // The account-bound dashboard is not a saved preset. Keep it in its own section
+        // so deleting a saved preset removes it from "Saved" instead of leaving an
+        // undeletable row that looks like the same device.
+        if let vehicle, let bound,
+           NiuBluetoothPresetListPolicy.showsUnsavedBoundVehicle(
+               boundDigest: bound, savedDigests: items.map(\.digest)) {
             let tags = presetCapabilityTags(vehicle.identity, summary: vehicle.summary)
             let statusNote = CWL("当前车辆 · 已验证 · 未保存") + (tags.isEmpty ? "" : "\n" + tags)
             let row = savedPresetRowView(
@@ -2579,36 +2586,41 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                     self?.promptSaveBoundBluetoothPreset(name: vehicle.summary.label, digest: bound)
                 }
             )
-            rows.addArrangedSubview(row)
+            vehicleBoundList.addArrangedSubview(row)
         }
-        for summary in summaries {
-            guard let item = items.first(where: { $0.digest == summary.digest }) else { continue }
-            let active = selected?.digest == item.digest
-            let boundConflict = NiuPresetTargetPolicy.isBoundConflict(
-                digest: item.digest, vehicle: vehicle?.identity)
-            let row = savedPresetRowView(
-                name: item.name,
-                digest: item.digest,
-                active: active,
-                boundConflict: boundConflict,
-                associatedModel: item.associatedModel,
-                note: NiuBLEPresetMetadata.note(for: item.digest),
-                onTap: { [weak self] in
-                    guard let self, !active else { return }
-                    self.activateSavedBluetoothPreset(item, boundConflict: boundConflict)
-                },
-                onEdit: { [weak self] in
-                    self?.editBluetoothNote(item)
-                },
-                onDelete: { [weak self] in
-                    self?.confirmDeleteBluetoothPreset(item)
-                }
-            )
-            rows.addArrangedSubview(row)
+        vehicleBoundSection?.isHidden = vehicleBoundList.arrangedSubviews.isEmpty
+        if items.isEmpty {
+            rows.addArrangedSubview(makePlaceholder(CWL("暂无已保存的蓝牙设备。")))
+        } else {
+            for summary in summaries {
+                guard let item = items.first(where: { $0.digest == summary.digest }) else { continue }
+                let active = selected?.digest == item.digest
+                let boundConflict = NiuPresetTargetPolicy.isBoundConflict(
+                    digest: item.digest, vehicle: vehicle?.identity)
+                let row = savedPresetRowView(
+                    name: item.name,
+                    digest: item.digest,
+                    active: active,
+                    boundConflict: boundConflict,
+                    associatedModel: item.associatedModel,
+                    note: NiuBLEPresetMetadata.note(for: item.digest),
+                    onTap: { [weak self] in
+                        guard let self, !active else { return }
+                        self.activateSavedBluetoothPreset(item, boundConflict: boundConflict)
+                    },
+                    onEdit: { [weak self] in
+                        self?.editBluetoothNote(item)
+                    },
+                    onDelete: { [weak self] in
+                        self?.confirmDeleteBluetoothPreset(item)
+                    }
+                )
+                rows.addArrangedSubview(row)
+            }
+            rows.addArrangedSubview(savedPresetHintLabel())
         }
-        if !items.isEmpty { rows.addArrangedSubview(savedPresetHintLabel()) }
-        savedPresetSection?.isHidden = rows.arrangedSubviews.isEmpty
-        if !rows.arrangedSubviews.isEmpty { presetList.addArrangedSubview(rows) }
+        savedPresetSection?.isHidden = false
+        presetList.addArrangedSubview(rows)
     }
 
     private func presetsChanged() {
@@ -4795,6 +4807,11 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             let saved = makeSection(title: CWL("已保存"), views: [presetList])
             savedPresetSection = saved
             stack.addArrangedSubview(saved)
+            vehicleBoundList.axis = .vertical
+            let bound = makeSection(title: CWL("当前车辆"), views: [vehicleBoundList])
+            bound.isHidden = true
+            vehicleBoundSection = bound
+            stack.addArrangedSubview(bound)
             refreshPresets()
             clear(devicesStack)
             devicesStack.spacing = 10

@@ -3500,6 +3500,16 @@ struct NiuDisplaySmoke {
                      "vertical movement mid-gesture must cancel swipe opening")
         precondition(!NiuBLERowSwipePolicy.isVerticalDominant(dx: 30, dy: 10),
                      "horizontal movement must remain a swipe")
+        precondition(NiuBluetoothPresetListPolicy.showsUnsavedBoundVehicle(
+            boundDigest: "AA", savedDigests: []),
+            "deleted saved preset leaves only the unsaved bound vehicle row outside Saved")
+        precondition(!NiuBluetoothPresetListPolicy.showsUnsavedBoundVehicle(
+            boundDigest: "AA", savedDigests: ["AA"]),
+            "saved bound preset must not duplicate in the current-vehicle section")
+        precondition(!NiuBluetoothPresetListPolicy.showsUnsavedBoundVehicle(
+            boundDigest: nil, savedDigests: []))
+        precondition(!NiuBluetoothPresetListPolicy.showsUnsavedBoundVehicle(
+            boundDigest: "", savedDigests: []))
         precondition(NiuBLEPresetSaveNamePolicy.name(advertisedName: "NIU Link 041C",
                                                     accountVehicleLabel: "黑牛 · NX 顶配版 传奇黑 · SN …ZH3W",
                                                     preferAccountSummary: true,
@@ -4233,6 +4243,28 @@ struct NiuDisplaySmoke {
                                                candidates: bridgeOnly).address == "172.20.10.1",
                      "bridge100 alone must pass hotspot preflight")
         let en0Only = [NiuLocalLinkCandidate(interface: "en0", address: "192.168.1.20")]
+        // iOS 26 phones may expose Wi-Fi as en2 instead of en0.
+        let en2Only = [NiuLocalLinkCandidate(interface: "en2", address: "192.168.1.20")]
+        precondition(NiuLocalLinkPolicy.role(forInterface: "en2") == .wifi)
+        precondition(NiuLinkPreflight.evaluate(mode: .phoneHotspot, target: "192.168.1.50",
+                                               candidates: en2Only).address == "192.168.1.20",
+                     "en2 must route a shared external hotspot")
+        precondition(NiuLinkPreflight.evaluate(mode: .instrumentWiFi, target: "",
+                                               candidates: en2Only).address == "192.168.1.20",
+                     "en2 must be usable as the dashboard Wi-Fi interface")
+        precondition(NiuLocalLinkPolicy.preferredWiFiAddress([
+            NiuLocalLinkCandidate(interface: "pdp_ip0", address: "10.1.2.3"),
+            NiuLocalLinkCandidate(interface: "en2", address: "192.168.1.20"),
+        ]) == "192.168.1.20", "cellular must never win over an en2 Wi-Fi address")
+        precondition(NiuLocalLinkPolicy.preferredWiFiAddress([
+            NiuLocalLinkCandidate(interface: "en2", address: "192.168.1.20"),
+            NiuLocalLinkCandidate(interface: "en0", address: "192.168.1.21"),
+        ]) == "192.168.1.21", "en0 must stay preferred when present")
+        precondition(NiuLocalLinkPolicy.preferredWiFiAddress([
+            NiuLocalLinkCandidate(interface: "pdp_ip0", address: "10.1.2.3"),
+        ]) == nil)
+        precondition(NiuLocalLinkPolicy.routes([NiuLocalLinkCandidate(interface: "en2", address: "8.8.8.8")],
+                                               for: .phoneHotspot).isEmpty)
         let bothInterfaces = bridgeOnly + en0Only
         precondition(NiuLinkPreflight.evaluate(mode: .phoneHotspot, target: "172.20.10.5",
                                                candidates: bothInterfaces).usesPersonalHotspot)

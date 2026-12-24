@@ -9182,8 +9182,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     return
                 }
                 guard active || step == .expired else { continue }
-                let linkLocal = ReceiverConfiguration.localIPv4Addresses(interface: "en0", includeLinkLocal: true)
-                    .contains { $0.hasPrefix("169.254.") }
+                let linkLocal = ReceiverConfiguration.localIPv4Interfaces(includeLinkLocal: true)
+                    .contains { link in
+                        NiuLocalLinkPolicy.role(forInterface: link.name) == .wifi &&
+                            link.address.hasPrefix("169.254.")
+                    }
                 let hint: String
                 if address != nil {
                     hint = CWL("正在确认 Wi-Fi 地址是否稳定…")
