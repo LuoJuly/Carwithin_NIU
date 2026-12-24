@@ -1375,6 +1375,7 @@ class ProjectionService : Service() {
 
     private fun needsDashboardSetup(model: InstrumentModel, niu: NiuSettings): Boolean {
         if (!niu.dashboardCompatibility) return false
+        if (niuManualLocalOverride(niu) != null) return false
         if (shouldRecheckDashboard(model)) return true
         val key = niuJoinKey(model, niu.connectionMode) ?: return true
         val bound = runCatching { niuJoinStore.read(key) }.getOrNull() ?: return true
@@ -1396,6 +1397,7 @@ class ProjectionService : Service() {
 
     private fun canAutoProvisionNiuPhone(model: InstrumentModel, niu: NiuSettings): Boolean =
         model.usesNiu && model != InstrumentModel.NIU_BLE &&
+            niuManualLocalOverride(niu) == null &&
             niu.connectionMode == NiuConnectionMode.PHONE_HOTSPOT && !niuPhoneHotspotRouteUsable(niu)
 
     /** Explicit CarLife start intercept: queue one automatic provisioning before starting output. */
@@ -1407,6 +1409,7 @@ class ProjectionService : Service() {
         if (!model.usesNiu || model == InstrumentModel.NIU_BLE) return false
         val niu = niuSettings(model)
         if (state.value.needsNiuModelSelection) return false
+        if (niuManualLocalOverride(niu) != null) return false
         if (needsDashboardSetup(model, niu)) return queueDashboardSetup(model, NiuAutoStartKind.CarLife(withInstrument, host))
         if (niu.connectionMode != NiuConnectionMode.PHONE_HOTSPOT) return false
         record("手机热点配网预检 · " + model.title)
@@ -3724,6 +3727,28 @@ class ProjectionService : Service() {
     /**
      * Dashboard AP uses a fixed destination unless manually configured. Bind to its Wi-Fi network.
      */
+    private fun niuManualLocalOverride(niu: NiuSettings): NiuIpv4? {
+        if (!niu.skipNetworkValidation) return null
+        return NiuIpv4.parse(niu.localIpOverride)
+    }
+
+    private fun niuValidationBypassRoute(niu: NiuSettings, remote: NiuIpv4): P2pController.Route? {
+        val local = niuManualLocalOverride(niu) ?: return null
+        val localAddress = local.toInet4Address()
+        val matched = runCatching {
+            niuLocalHotspotInterfaces().firstOrNull {
+                it.local.address.contentEquals(localAddress.address)
+            }
+        }.getOrNull()
+        return P2pController.Route(
+            null,
+            matched?.name.orEmpty(),
+            localAddress,
+            remote.toInet4Address(),
+            matched?.network,
+        )
+    }
+
     private fun niuDashboardWifiRoute(niu: NiuSettings): NiuRouteAttempt {
         val setupRoute = niuSetupMode == NiuConnectionMode.DASHBOARD_WIFI
         if (setupRoute && !niuSetupRouteActive(NiuConnectionMode.DASHBOARD_WIFI)) {
@@ -3734,11 +3759,17 @@ class ProjectionService : Service() {
         if (niu.ipOverride.isNotBlank() && configured == null) {
             return NiuRouteAttempt(null, "仪表 IP 地址格式无效，请填写 IPv4 地址或留空使用 192.168.1.1。")
         }
-        val connectivity = getSystemService(ConnectivityManager::class.java)
-        val active = connectivity.activeNetwork
         val fallback = InetAddress.getByAddress(
             byteArrayOf(192.toByte(), 168.toByte(), 1.toByte(), 1.toByte())
         ) as Inet4Address
+        if (!setupRoute) {
+            val bypassRemote = configured ?: NiuIpv4.parse("192.168.1.1")!!
+            niuValidationBypassRoute(niu, bypassRemote)?.let {
+                return NiuRouteAttempt(it, "")
+            }
+        }
+        val connectivity = getSystemService(ConnectivityManager::class.java)
+        val active = connectivity.activeNetwork
         var failure: String? = null
         val networks = if (setupRoute) listOfNotNull(niuJoin.network).toTypedArray()
             else connectivity.allNetworks
@@ -3817,6 +3848,9 @@ class ProjectionService : Service() {
         }
         val parsed = NiuIpv4.parse(targetText)
             ?: return NiuRouteAttempt(null, "手机热点中的仪表 IP 地址格式无效。")
+        niuValidationBypassRoute(niuSettings(state.value.model), parsed)?.let {
+            return NiuRouteAttempt(it, "")
+        }
         val candidates = niuLocalHotspotInterfaces()
             .filter { niuAddressProblem(NiuIpv4.of(it.local), parsed, it.prefix) == null }
         if (candidates.isEmpty()) {
@@ -3854,6 +3888,11 @@ class ProjectionService : Service() {
         }
         val parsed = NiuIpv4.parse(targetText)
             ?: return NiuRouteAttempt(null, "已配置网络中的仪表 IP 地址格式无效。")
+        if (!setupRoute) {
+            niuValidationBypassRoute(niuSettings(state.value.model), parsed)?.let {
+                return NiuRouteAttempt(it, "")
+            }
+        }
         val connectivity = getSystemService(ConnectivityManager::class.java)
         val active = connectivity.activeNetwork
         val networks = if (setupRoute) connectivity.allNetworks
@@ -5323,16 +5362,19 @@ class ProjectionService : Service() {
                 return
             }
             val network = target.network()
+            val bypassNiuValidation = state.value.model.usesNiu && runCatching {
+                niuManualLocalOverride(niuSettings(state.value.model)) != null
+            }.getOrDefault(false)
             if (network != null) {
                 val link = getSystemService(ConnectivityManager::class.java).getLinkProperties(network)
                 if (link == null ||
-                    (state.value.model.usesThinkerRide || state.value.model.usesNiu || state.value.model.is500rr) &&
+                    !bypassNiuValidation && (state.value.model.usesThinkerRide || state.value.model.usesNiu || state.value.model.is500rr) &&
                     link.linkAddresses.none { it.address == target.local() } ||
-                    state.value.model.is500rr && link.routes.none { it.isDefaultRoute && it.gateway == target.remote() }) {
+                    !bypassNiuValidation && state.value.model.is500rr && link.routes.none { it.isDefaultRoute && it.gateway == target.remote() }) {
                     disconnect()
                     return
                 }
-            } else if (state.value.model.usesThinkerRide || state.value.model.usesNiu) {
+            } else if (!bypassNiuValidation && (state.value.model.usesThinkerRide || state.value.model.usesNiu)) {
                 val localUp = runCatching {
                     val nic = NetworkInterface.getByName(target.iface()) ?: return@runCatching false
                     nic.isUp && nic.interfaceAddresses.any { it.address == target.local() }

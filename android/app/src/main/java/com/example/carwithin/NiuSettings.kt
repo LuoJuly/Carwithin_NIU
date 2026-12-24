@@ -304,6 +304,9 @@ internal data class NiuSettings(
     val packetFormat: NiuPacketFormat = NiuPacketFormat.COUNTDOWN,
     val ipOverride: String = "",
     val connectionMode: NiuConnectionMode = NiuConnectionMode.DASHBOARD_WIFI,
+    /** Test switch: off by default; on disables local/route validation when a manual local IP is filled. */
+    val skipNetworkValidation: Boolean = false,
+    val localIpOverride: String = "",
     val dashboardApRequested: Boolean = false,
     val hotspotIpOverride: String = "",
     val configuredIpOverride: String = "",
@@ -525,7 +528,9 @@ internal data class NiuSettings(
         connectionMode != previous.connectionMode ||
             ipOverride != previous.ipOverride ||
             hotspotIpOverride != previous.hotspotIpOverride ||
-            configuredIpOverride != previous.configuredIpOverride
+            configuredIpOverride != previous.configuredIpOverride ||
+            skipNetworkValidation != previous.skipNetworkValidation ||
+            localIpOverride != previous.localIpOverride
 
     fun detailSummary(model: InstrumentModel, sourceFps: Int): String {
         val format = effectivePacketFormat
@@ -571,6 +576,9 @@ internal data class NiuSettings(
         if (heartbeatIntervalSeconds !in niuHeartbeatIntervals) return "心跳发送间隔不在可选范围内。"
         if (heartbeatTimeoutSeconds !in niuHeartbeatTimeouts) return "心跳超时检测不在可选范围内。"
         if (ipOverride.isNotBlank() && NiuIpv4.parse(ipOverride) == null) return "仪表 IP 地址格式无效。"
+        if (skipNetworkValidation && localIpOverride.isNotBlank() &&
+            NiuIpv4.parse(localIpOverride) == null
+        ) return "本机 IP 地址格式无效。"
         if (hotspotIpOverride.isNotBlank() && NiuIpv4.parse(hotspotIpOverride) == null) {
             return "手机热点中的仪表 IP 地址格式无效。"
         }
@@ -614,6 +622,9 @@ internal data class NiuSettings(
             heartbeatTimeoutSeconds = next.heartbeatTimeoutSeconds
                 .takeIf { it in niuHeartbeatTimeouts } ?: 0,
             ipOverride = next.ipOverride.trim().let {
+                if (it.isEmpty() || NiuIpv4.parse(it) != null) it else ""
+            },
+            localIpOverride = next.localIpOverride.trim().let {
                 if (it.isEmpty() || NiuIpv4.parse(it) != null) it else ""
             },
             hotspotIpOverride = next.hotspotIpOverride.trim().let {
@@ -823,6 +834,8 @@ internal data class NiuSettings(
             defaultFor(model).copy(
                 ipOverride = current.ipOverride,
                 connectionMode = current.connectionMode,
+                skipNetworkValidation = current.skipNetworkValidation,
+                localIpOverride = current.localIpOverride,
                 dashboardApRequested = current.dashboardCompatibility,
                 hotspotIpOverride = current.hotspotIpOverride,
                 configuredIpOverride = current.configuredIpOverride,
@@ -901,6 +914,8 @@ internal object NiuSettingsCodec {
         put("format", settings.packetFormat.name)
         put("ip", settings.ipOverride)
         put("mode", settings.connectionMode.name)
+        put("skipValidation", settings.skipNetworkValidation)
+        put("localIp", settings.localIpOverride)
         if (settings.dashboardCompatibility) put("dashboardAp", true)
         put("hotspotIp", settings.hotspotIpOverride)
         put("configuredIp", settings.configuredIpOverride)
@@ -1011,6 +1026,10 @@ internal object NiuSettingsCodec {
             packetFormat = enumValue(json.optString("format"), fallback.packetFormat),
             ipOverride = json.optString("ip", fallback.ipOverride),
             connectionMode = niuConnectionMode(json.optString("mode"), fallback.connectionMode),
+            skipNetworkValidation = if (json.has("skipValidation")) {
+                json.optBoolean("skipValidation", fallback.skipNetworkValidation)
+            } else fallback.skipNetworkValidation,
+            localIpOverride = json.optString("localIp", fallback.localIpOverride),
             dashboardApRequested = if (!json.has("mode")) fallback.dashboardCompatibility else
                 json.optString("mode") == NiuConnectionMode.DASHBOARD_WIFI.name && json.optBoolean("dashboardAp", false),
             hotspotIpOverride = json.optString("hotspotIp", fallback.hotspotIpOverride),

@@ -4164,6 +4164,8 @@ struct NiuWifiLinkSettings: Equatable, Sendable {
     static let modeKey = "niuVideo.link.mode"
     /// 原有键；只能由「仪表 Wi-Fi」方式写入。
     static let dashboardTargetKey = "niuAddress"
+    static let networkValidationDisabledKey = "niuVideo.link.validationDisabled"
+    static let localAddressOverrideKey = "niuVideo.link.localAddress"
     static let defaultDashboardTarget = "192.168.1.1"
 
     static func targetKey(for mode: NiuWifiLinkMode) -> String {
@@ -4177,6 +4179,17 @@ struct NiuWifiLinkSettings: Equatable, Sendable {
 
     private(set) var mode: NiuWifiLinkMode
     private var targets: [NiuWifiLinkMode: String]
+    /// 测试开关：默认关闭，开启后跳过本机 IPv4 / 路由校验（仍保留 IPv4 格式校验）。
+    var networkValidationDisabled: Bool = false
+    /// 关闭网络校验时使用的本机 IPv4；留空表示仍自动读取。
+    var localAddressOverride: String = ""
+
+    /// 仅当开关打开且手填了合法 IPv4 时才覆盖本机地址。
+    var manualLocalAddress: String? {
+        guard networkValidationDisabled else { return nil }
+        let trimmed = localAddressOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+        return NiuIPv4.isValid(trimmed) ? trimmed : nil
+    }
 
     init(mode: NiuWifiLinkMode = .instrumentWiFi,
          targets: [NiuWifiLinkMode: String] = [:]) {
@@ -4217,6 +4230,10 @@ struct NiuWifiLinkSettings: Equatable, Sendable {
                 settings.setTarget(stored, for: linkMode)
             }
         }
+        if let stored = defaults.object(forKey: Self.networkValidationDisabledKey) as? NSNumber {
+            settings.networkValidationDisabled = stored.boolValue
+        }
+        settings.localAddressOverride = defaults.string(forKey: Self.localAddressOverrideKey) ?? ""
         return settings
     }
 
@@ -4229,9 +4246,15 @@ struct NiuWifiLinkSettings: Equatable, Sendable {
         defaults.set(target(for: mode), forKey: Self.targetKey(for: mode))
     }
 
+    func saveNetworkValidation(defaults: UserDefaults = .standard) {
+        defaults.set(networkValidationDisabled, forKey: Self.networkValidationDisabledKey)
+        defaults.set(localAddressOverride, forKey: Self.localAddressOverrideKey)
+    }
+
     func save(defaults: UserDefaults = .standard) {
         saveMode(defaults: defaults)
         saveTarget(for: mode, defaults: defaults)
+        saveNetworkValidation(defaults: defaults)
     }
 
     /// 手动地址 > 本次读取地址 > P2P 回退；兼容 P2P 的留空回退优先当前 Wi-Fi 网关，

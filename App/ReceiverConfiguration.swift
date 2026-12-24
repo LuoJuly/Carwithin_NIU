@@ -80,6 +80,8 @@ struct ReceiverConfiguration {
     /// 所选连接方式自己的目标 IPv4；为空时由 NiuOutput 明确提示，不会回退。
     var niuLinkTarget: String?
     var niuPhoneStartup: NiuPhoneStartup? = nil
+    /// 关闭网络校验并手填本机 IP 时，跳过本机地址 membership / isBindable 等检查。
+    var skipsLocalAddressValidation = false
     var zxmotoAddress: String?
     var zxmotoPort: UInt16 = 11111
     var tailingPhoneInfo: TailingPhoneInfo?
@@ -264,7 +266,8 @@ struct ReceiverConfiguration {
                   address == Self.bluetoothCarPlayAddress() else {
                 throw ConfigurationError(CWL("本机蓝牙投屏地址已变化，请重新启动 CarPlay。"))
             }
-        } else if requiresLocalAddress && !Self.localIPv4Addresses().contains(address) {
+        } else if requiresLocalAddress && !skipsLocalAddressValidation &&
+                    !Self.localIPv4Addresses().contains(address) {
             throw ConfigurationError(CWL("请选择属于本机当前网络连接的 IP 地址。"))
         }
         // Fixed presets or a size that follows the head unit: even, within 320…3840 per side and

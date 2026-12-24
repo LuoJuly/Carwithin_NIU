@@ -823,6 +823,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let niuCardStatus = UILabel()
     private var niuCardHelp: UILabel?
     private let niuAddressField = UITextField()
+    private let niuLocalAddressField = UITextField()
+    private let niuNetworkValidationSwitch = UISwitch()
     private let niuPhoneHotspotNameField = UITextField()
     private let niuPhoneHotspotPasswordField = NiuPhoneHotspotPasswordField()
     private let niuPhoneHotspotHintLabel = UILabel()
@@ -4467,6 +4469,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         if running || waitingForNetwork { stop(holdDashboard: true); return }
         pendingWiFiStop.reset()
         if openNiuModelSelectionIfNeeded() { return }
+        if outputMode == .niu { persistNiuValidationInputs() }
+        if modeControl.selectedSegmentIndex == 1, outputMode == .niu,
+           let problem = niuManualLocalProblem {
+            log(CWL("无法启动小牛投屏：") + problem)
+            statusLabel.text = problem
+            updateNiuStatus(problem)
+            revealSettings(output: true)
+            return
+        }
         if modeControl.selectedSegmentIndex == 1, outputMode == .niuBLE, warnIfWifiOnly() { return }
         if beginGlobalAutoMatchCurrentWiFiIfNeeded(onReady: { [weak self] in self?.toggleReceiver() }) { return }
         if modeControl.selectedSegmentIndex == 1,
@@ -4535,7 +4546,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let omitWiFi = localBLE && (blePreset == nil || bleAddress == nil || bleAddress != ReceiverConfiguration.wifiIPv4Address()
             || (ssidField.text ?? "").isEmpty || (!openNetworkSwitch.isOn && (passwordField.text ?? "").isEmpty))
         let localHotspot = modeControl.selectedSegmentIndex == 1 && outputMode == .niu &&
-            NiuWifiLinkSettings.load().mode == .phoneHotspot
+            NiuWifiLinkSettings.load().mode == .phoneHotspot && niuManualLocalOverride == nil
         let phoneProfile = localHotspot ? currentNiuPhoneHotspotProfile() : nil
         if localHotspot && phoneProfile == nil {
             failActiveNiuSetupDiagnostic(token: activeNiuSetupDiagnosticToken(), stage: .firstFrame,
@@ -4624,6 +4635,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             if outputMode == .niu {
                 let link = NiuWifiLinkSettings.load()
                 if (link.mode == .phoneHotspot || link.mode == .joinedNetwork),
+                   niuManualLocalOverride == nil,
                    niuProvisioningTarget(for: link.mode) == nil,
                    link.target(for: link.mode).isEmpty, transientNiuAddress(for: link.mode) == nil {
                     if let source = NiuAuthorizedVehicleAdapterRegistry.shared.projectionInfoSource {
@@ -4702,6 +4714,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 config.retriesLocalSourceAfterWiFiChange = networkRestartCount > 0 || startupAt - changed < 20
             }
             configureDisplay(&config)
+            config.skipsLocalAddressValidation = niuManualLocalOverride != nil
             #if os(iOS) && !targetEnvironment(macCatalyst)
             if #unavailable(iOS 17.0) { config.usesLocalIOS16Compatibility = true }
             #endif
@@ -4950,9 +4963,35 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         ninebotVehicle?.stopProjection()
     }
 
+    private var niuManualLocalOverride: String? {
+        NiuWifiLinkSettings.load().manualLocalAddress
+    }
+
+    private func persistNiuValidationInputs() {
+        var link = NiuWifiLinkSettings.load()
+        let disabled = niuNetworkValidationSwitch.isOn
+        let local = disabled
+            ? (niuLocalAddressField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            : ""
+        if link.networkValidationDisabled != disabled || link.localAddressOverride != local {
+            link.networkValidationDisabled = disabled
+            link.localAddressOverride = local
+            link.saveNetworkValidation()
+        }
+    }
+
+    private var niuManualLocalProblem: String? {
+        let link = NiuWifiLinkSettings.load()
+        guard link.networkValidationDisabled else { return nil }
+        let trimmed = link.localAddressOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || NiuIPv4.isValid(trimmed) { return nil }
+        return CWL("本机 IP 地址格式无效。")
+    }
+
     private var localCarPlayAddress: String? {
         if outputMode == .niuBLE { return ReceiverConfiguration.bluetoothCarPlayAddress() }
         if outputMode == .niu {
+            if let manual = niuManualLocalOverride { return manual }
             if NiuWifiLinkSettings.load().mode == .instrumentWiFi {
                 guard let address = ReceiverConfiguration.wifiIPv4Address(),
                       ReceiverConfiguration.isBindable(address) else { return nil }
@@ -5239,6 +5278,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private func beginDashboardStartIfNeeded(kind: NiuAutoStartKind, recovering: Bool = false) -> Bool {
         guard outputMode == .niu, modeControl.selectedSegmentIndex == 1, NiuDashboardAP.selected(),
               !continuingNiuJoin, !restartingAutomatically, niuAutoStartIdentityAvailable else { return false }
+        if niuManualLocalOverride != nil { return false }
         guard activeNiuAutoProvisioning == nil, dashboardPreflightID == nil, niuSetup == nil,
               pendingNiuProvisioning == nil, !homePresetShortcutsLocked else { return true }
         let presenter = niuStartPresenter
@@ -5316,6 +5356,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
               NiuWifiLinkSettings.load().mode == .phoneHotspot,
               !homePresetShortcutsLocked, !continuingNiuJoin,
               !restartingAutomatically, !suppressNiuPhoneAutoProvisioning else { return false }
+        if niuManualLocalOverride != nil { return false }
         log("手机热点配网预检 · \(NiuVideoSettings.load().preset.title)")
         switch kind {
         case .carPlay:
@@ -10607,6 +10648,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         tailingAddressField.isEnabled = value
         tailingSevenAddressField.isEnabled = value
         niuAddressField.isEnabled = value
+        niuNetworkValidationSwitch.isEnabled = value
+        niuLocalAddressField.isEnabled = value && niuNetworkValidationSwitch.isOn
         niuMotionRefreshSwitch.isEnabled = value
         niuLinkModeControl.isEnabled = value
         ninebotVehicleAutoWakeSwitch.isEnabled = value
@@ -11194,6 +11237,13 @@ extension ReceiverViewController {
         niuAddressField.text = savedNiuLink.target(for: savedNiuLink.mode)
         niuAddressField.keyboardType = .decimalPad
         niuAddressField.addTarget(self, action: #selector(saveHeadUnitOutput), for: .editingDidEnd)
+        niuLocalAddressField.text = savedNiuLink.localAddressOverride
+        niuLocalAddressField.placeholder = CWL("自动")
+        niuLocalAddressField.keyboardType = .decimalPad
+        niuLocalAddressField.isEnabled = savedNiuLink.networkValidationDisabled
+        niuLocalAddressField.addTarget(self, action: #selector(saveHeadUnitOutput), for: .editingDidEnd)
+        niuNetworkValidationSwitch.isOn = savedNiuLink.networkValidationDisabled
+        niuNetworkValidationSwitch.addTarget(self, action: #selector(niuNetworkValidationChanged), for: .valueChanged)
         niuLinkModeControl.selectedSegmentIndex = NiuWifiLinkMode.allCases.firstIndex(
             of: savedNiuLink.mode) ?? 0
         niuLinkModeControl.addTarget(self, action: #selector(niuLinkModeChanged), for: .valueChanged)
@@ -11245,7 +11295,7 @@ extension ReceiverViewController {
         }
         nameField.addTarget(self, action: #selector(receiverNameChanged), for: .editingDidEnd)
         channelField.keyboardType = .numberPad
-        [nameField, ipField, ssidField, passwordField, channelField, carLifeAddressField, carLinkHeadUnitAddressField, tailingAddressField, tailingSevenAddressField, niuAddressField, zxmotoAddressField, zxmotoPortField, ninebotAddressField, ninebot43AddressField, zeehoAddressField, zeehoSEPlusAddressField, qjZeehoAddressField, cfmotoAddressField, motorcycleAddressField, eryaVideoPortField, eryaControlPortField, eylinkAddressField, videoOutputPortField, secureVideoOutputPortField, httpsDomainField, httpsTokenField].forEach {
+        [nameField, ipField, ssidField, passwordField, channelField, carLifeAddressField, carLinkHeadUnitAddressField, tailingAddressField, tailingSevenAddressField, niuAddressField, niuLocalAddressField, zxmotoAddressField, zxmotoPortField, ninebotAddressField, ninebot43AddressField, zeehoAddressField, zeehoSEPlusAddressField, qjZeehoAddressField, cfmotoAddressField, motorcycleAddressField, eryaVideoPortField, eryaControlPortField, eylinkAddressField, videoOutputPortField, secureVideoOutputPortField, httpsDomainField, httpsTokenField].forEach {
             $0.returnKeyType = .done
             $0.addTarget($0, action: #selector(UIResponder.resignFirstResponder), for: .editingDidEndOnExit)
             if $0.inputAccessoryView == nil {
@@ -11805,11 +11855,27 @@ extension ReceiverViewController {
         var niuLink = NiuWifiLinkSettings.load()
         let previousTarget = niuLink.target(for: niuLink.mode)
         niuLink.setTarget(niuAddressField.text ?? "", for: niuLink.mode)
+        niuLink.networkValidationDisabled = niuNetworkValidationSwitch.isOn
+        niuLink.localAddressOverride = niuLocalAddressField.text ?? ""
         if previousTarget != niuLink.target(for: niuLink.mode) {
             clearNiuTransientAddress(cancelAutoJoin: true)
         }
         niuLink.saveTarget(for: niuLink.mode)
+        niuLink.saveNetworkValidation()
         refreshVideoOutputSummary()
+    }
+
+    @objc private func niuNetworkValidationChanged() {
+        guard !running, !waitingForNetwork else { return }
+        if !niuNetworkValidationSwitch.isOn { niuLocalAddressField.text = "" }
+        var link = NiuWifiLinkSettings.load()
+        link.networkValidationDisabled = niuNetworkValidationSwitch.isOn
+        link.localAddressOverride = niuLocalAddressField.text ?? ""
+        link.saveNetworkValidation()
+        niuLocalAddressField.isEnabled = niuNetworkValidationSwitch.isOn
+        log("小牛投屏：网络校验已" + (link.networkValidationDisabled ? "关闭" : "开启"))
+        refreshNiuIdleStatus()
+        reloadVisibleSettings()
     }
     @objc private func zeehoFrameRateChanged() {
         guard !running else { return }
@@ -16309,6 +16375,17 @@ extension ReceiverViewController {
                                             allowGlobalAutoMatch: Bool = true) {
         guard !running, !waitingForNetwork, mode.isIndependent else { return }
         if openNiuModelSelectionIfNeeded() { return }
+        if outputMode == .niu {
+            persistNiuValidationInputs()
+            if let problem = niuManualLocalProblem {
+                let message = CWL("无法启动小牛独立投屏：") + problem
+                statusLabel.text = message
+                updateNiuStatus(message)
+                updateIndependentPanelState(status: message)
+                log(message)
+                return
+            }
+        }
         let output = outputMode
         guard output == .niu || output == .niuBLE, modeControl.selectedSegmentIndex == 1 else { return }
         if output == .niuBLE, warnIfWifiOnly() { return }
@@ -16331,7 +16408,8 @@ extension ReceiverViewController {
         switch output {
         case .niu:
             let link = NiuWifiLinkSettings.load()
-            if link.mode == .phoneHotspot, let phoneProblem = niuPhoneHotspotStartupProblem() {
+            if link.mode == .phoneHotspot, niuManualLocalOverride == nil,
+               let phoneProblem = niuPhoneHotspotStartupProblem() {
                 let message = CWL("无法启动小牛独立投屏：") + phoneProblem.message
                 statusLabel.text = message
                 updateNiuStatus(message)
@@ -17035,9 +17113,13 @@ extension ReceiverViewController {
                         return "\(mode.title) · \(self.niuJoinSelectionDetail(for: mode))"
                     }) { [unowned self] in self.presetsPage() },
                     .note(niuLinkGuidanceLabel, icon: ("info.circle", .systemGray)),
+                    .control(CWL("关闭网络校验"), icon: ("checkmark.shield", .systemOrange),
+                             niuNetworkValidationSwitch),
                     .field(CWL("仪表 IP 地址"), niuAddressField, placeholder: selectedNiuLinkMode == .instrumentWiFi
                         ? CWL("留空使用 192.168.1.1")
                         : CWL("留空自动发现"), icon: ("network", .systemBlue)),
+                    .field(CWL("本机 IP 地址"), niuLocalAddressField, placeholder: CWL("自动"),
+                           icon: ("iphone", .systemTeal)),
                     .action(CWL("查找仪表 IP"), icon: ("magnifyingglass", .systemBlue), detail: { [unowned self] in
                         if self.dashboardSearch != nil { return CWL("正在查找…") }
                         return self.transientNiuAddress(for: self.selectedNiuLinkMode) ?? CWL("仅本次使用")

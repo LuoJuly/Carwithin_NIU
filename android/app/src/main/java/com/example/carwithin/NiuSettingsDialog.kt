@@ -84,6 +84,7 @@ internal fun NiuNetworkSettingsPage(
     val initial = remember(model) { service.niuSettings(model) }
     var draft by remember(model) { mutableStateOf(initial) }
     var ipText by remember(model) { mutableStateOf(initial.ipOverride) }
+    var localIpText by remember(model) { mutableStateOf(initial.localIpOverride) }
     var hotspotText by remember(model) { mutableStateOf(initial.hotspotIpOverride) }
     var configuredText by remember(model) { mutableStateOf(initial.configuredIpOverride) }
     val addressStatus by service.niuVehicleAddressStatus.collectAsState()
@@ -175,6 +176,7 @@ internal fun NiuNetworkSettingsPage(
     }
     val pageEditing = networkEditorMode != null || draft != initial ||
         ipText != initial.ipOverride ||
+        localIpText != initial.localIpOverride ||
         hotspotText != initial.hotspotIpOverride ||
         configuredText != initial.configuredIpOverride ||
 
@@ -252,6 +254,7 @@ internal fun NiuNetworkSettingsPage(
     }
     val preview = draft.copy(
         ipOverride = ipText.trim(),
+        localIpOverride = localIpText.trim(),
         hotspotIpOverride = hotspotText.trim(),
         configuredIpOverride = configuredText.trim(),
     )
@@ -268,6 +271,8 @@ internal fun NiuNetworkSettingsPage(
             connectionMode = draft.connectionMode,
             dashboardApRequested = draft.dashboardCompatibility,
             ipOverride = preview.ipOverride,
+            skipNetworkValidation = preview.skipNetworkValidation,
+            localIpOverride = preview.localIpOverride,
             hotspotIpOverride = preview.hotspotIpOverride,
             configuredIpOverride = preview.configuredIpOverride,
             phoneHotspotLowBitrateAdaptive = draft.phoneHotspotLowBitrateAdaptive,
@@ -332,6 +337,22 @@ internal fun NiuNetworkSettingsPage(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.primary)
                 }
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        "关闭网络校验",
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Switch(
+                        checked = draft.skipNetworkValidation,
+                        onCheckedChange = {
+                            draft = draft.copy(skipNetworkValidation = it)
+                            if (!it) localIpText = ""
+                            touched()
+                        },
+                        enabled = !locked,
+                    )
+                }
                 OutlinedTextField(
                     value = ipText,
                     onValueChange = { value ->
@@ -342,6 +363,18 @@ internal fun NiuNetworkSettingsPage(
                     placeholder = { Text("例如 192.168.1.1") },
                     singleLine = true,
                     enabled = !locked,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = localIpText,
+                    onValueChange = { value ->
+                        localIpText = value.filter { it.isDigit() || it == '.' }.take(15)
+                        touched()
+                    },
+                    label = { Text("本机 IP 地址") },
+                    placeholder = { Text("自动") },
+                    singleLine = true,
+                    enabled = !locked && draft.skipNetworkValidation,
                     modifier = Modifier.fillMaxWidth(),
                 )
             }

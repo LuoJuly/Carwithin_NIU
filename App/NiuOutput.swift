@@ -1137,7 +1137,15 @@ final class NiuOutput: @unchecked Sendable {
             case failure(String)
         }
 
+        private func manualLocalAddress() -> String? {
+            let link = NiuWifiLinkSettings.load()
+            guard link.networkValidationDisabled else { return nil }
+            let trimmed = link.localAddressOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+            return NiuIPv4.isValid(trimmed) ? trimmed : nil
+        }
+
         private func resolveLocalAddress() -> LocalAddressResolution {
+            if let manual = manualLocalAddress() { return .address(manual) }
             let candidates = ReceiverConfiguration.localIPv4Interfaces().map {
                 NiuLocalLinkCandidate(interface: $0.name,
                                       address: $0.address,
@@ -1158,6 +1166,7 @@ final class NiuOutput: @unchecked Sendable {
 
         /// 原有模式只对 192.168.x 做网段检查；其他方式已在选择本机接口时按实际前缀匹配。
         private func sameSubnet(_ local: String, _ target: String) -> Bool {
+            if manualLocalAddress() != nil { return true }
             guard linkMode == .instrumentWiFi else { return true }
             let localParts = local.split(separator: ".")
             let targetParts = target.split(separator: ".")

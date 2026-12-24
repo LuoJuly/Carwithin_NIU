@@ -594,6 +594,7 @@ internal class NiuIndependentSession(
 
     /** Active route validation mirrors the legacy output check so lost Wi-Fi stops sending. */
     private fun routeStillAvailable(): Boolean {
+        if (settings.skipNetworkValidation && NiuIpv4.parse(settings.localIpOverride) != null) return true
         val network = route.network()
         if (network != null) {
             val cm = context.getSystemService(ConnectivityManager::class.java) ?: return false
