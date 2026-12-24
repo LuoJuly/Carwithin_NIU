@@ -153,4 +153,48 @@ class NiuBleModelTest {
         generation.invalidate()
         assertFalse(generation.isCurrent(second))
     }
+
+    @Test fun bluetoothPresetVehicleNameFollowsWifiModelWhenWifiOutputSelected() {
+        val wifiTitle = "小牛 NX Pro 2025 5 寸（实验）"
+        val bleCustom = "小牛 NX 风速 Plus 2026 4.3 寸 自定义"
+        val bleTitle = "小牛 NX 风速 2026 4.3 寸"
+        assertEquals(wifiTitle, niuBlePresetVehicleName(
+            usesNiuWiFi = true, needsNiuModelSelection = false,
+            wifiModelTitle = wifiTitle, wifiCustomName = null,
+            bleCustomName = bleCustom, bleBaseTitle = bleTitle))
+        assertEquals("我的 NX Pro 配置", niuBlePresetVehicleName(
+            usesNiuWiFi = true, needsNiuModelSelection = false,
+            wifiModelTitle = wifiTitle, wifiCustomName = "我的 NX Pro 配置",
+            bleCustomName = bleCustom, bleBaseTitle = bleTitle))
+        assertEquals("未选择", niuBlePresetVehicleName(
+            usesNiuWiFi = true, needsNiuModelSelection = true,
+            wifiModelTitle = wifiTitle, wifiCustomName = "我的 NX Pro 配置",
+            bleCustomName = null, bleBaseTitle = bleTitle))
+        // Bluetooth photo output keeps its own model/custom name.
+        assertEquals(bleCustom, niuBlePresetVehicleName(
+            usesNiuWiFi = false, needsNiuModelSelection = false,
+            wifiModelTitle = wifiTitle, wifiCustomName = null,
+            bleCustomName = bleCustom, bleBaseTitle = bleTitle))
+        assertEquals(bleTitle, niuBlePresetVehicleName(
+            usesNiuWiFi = false, needsNiuModelSelection = true,
+            wifiModelTitle = wifiTitle, wifiCustomName = "我的 NX Pro 配置",
+            bleCustomName = null, bleBaseTitle = bleTitle))
+        // Translation applies only to app-authored titles, never to user custom names.
+        assertEquals("NIU NX Pro 2025 5-inch (Experimental)", niuBlePresetVehicleName(
+            usesNiuWiFi = true, needsNiuModelSelection = false,
+            wifiModelTitle = wifiTitle, wifiCustomName = null,
+            bleCustomName = bleCustom, bleBaseTitle = bleTitle) {
+            if (it == wifiTitle) "NIU NX Pro 2025 5-inch (Experimental)" else it
+        })
+        assertEquals("我的 NX Pro 配置", niuBlePresetVehicleName(
+            usesNiuWiFi = true, needsNiuModelSelection = false,
+            wifiModelTitle = wifiTitle, wifiCustomName = "我的 NX Pro 配置",
+            bleCustomName = bleCustom, bleBaseTitle = bleTitle) { "translated" })
+        assertEquals("Unselected", niuBlePresetVehicleName(
+            usesNiuWiFi = true, needsNiuModelSelection = true,
+            wifiModelTitle = wifiTitle, wifiCustomName = null,
+            bleCustomName = bleCustom, bleBaseTitle = bleTitle) {
+            if (it == "未选择") "Unselected" else it
+        })
+    }
 }

@@ -15396,6 +15396,18 @@ extension ReceiverViewController {
         return model.title
     }
 
+    /// 「蓝牙预设」页顶部的当前车型：Wi-Fi 投屏时显示当前 Wi-Fi 车型/自定义预设，
+    /// 不再固定显示蓝牙图片投屏的默认车型（NX 风速）；蓝牙图片投屏及其它输出保持蓝牙车型。
+    private func niuBluetoothPresetVehicleName() -> String {
+        guard outputMode == .niu else { return activeNiuBLEVehicleName() }
+        if needsNiuModelSelection { return CWL("未选择") }
+        if let activeCustom = NiuCustomPresetStore.activeRecord() { return activeCustom.payload.name }
+        let settings = NiuVideoSettings.load()
+        if let model = settings.model { return model.displayName }
+        if let presetName = settings.preset.modelName { return presetName }
+        return settings.preset == .custom ? CWL("自定义") : CWL("未选择")
+    }
+
     private func niuBLEObservedProtocol() -> Int? {
         guard let digest = NiuBLEPreset.selected?.digest else { return nil }
         return NiuBLEPresetMetadata.lastProtocol(for: digest)
@@ -15439,7 +15451,7 @@ extension ReceiverViewController {
             sections.append(SettingsSection(
                 footer: CWL("修改蓝牙版本或投屏协议将保存为自定义车型。"),
                 [
-                    .info(CWL("当前车型"), self.activeNiuBLEVehicleName(),
+                    .info(CWL("当前车型"), self.niuBluetoothPresetVehicleName(),
                           icon: ("shippingbox.fill", .systemBlue)),
                 ]))
             for version in [20, 21] {

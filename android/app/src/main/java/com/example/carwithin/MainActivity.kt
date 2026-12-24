@@ -3493,8 +3493,15 @@ class MainActivity : ComponentActivity() {
             )
         }
         val deviceName = selectedPreset?.name
-        val currentVehicleName = activeCustom?.let(::niuBleCustomPresetDisplayName)
-            ?: NiuLoc.tr(selectedBase.title)
+        val currentVehicleName = niuBlePresetVehicleName(
+            usesNiuWiFi = state.model.usesNiu,
+            needsNiuModelSelection = state.needsNiuModelSelection,
+            wifiModelTitle = state.model.title,
+            wifiCustomName = state.niuActiveCustomPresetName,
+            bleCustomName = activeCustom?.let(::niuBleCustomPresetDisplayName),
+            bleBaseTitle = selectedBase.title,
+            translate = { NiuLoc.tr(it) },
+        )
 
         fun update(nextVersion: Int? = null, nextMode: NiuBleTransferMode? = null) {
             if (!editable) return

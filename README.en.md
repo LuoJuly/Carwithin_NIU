@@ -94,7 +94,7 @@ When you select a vehicle profile with its dashboard already connected, the app 
 
 While parked, select the Bluetooth preset and start projection. All Bluetooth profiles start streaming automatically once vehicle authorization succeeds, the image channel is bound and a frame is available. Stopping the stream keeps it stopped for that session. The single-image test in 蓝牙输出设置 still sends only one image.
 
-Select your vehicle in Vehicle Presets and open Bluetooth Presets. The matching Bluetooth 20 or 21 group expands automatically. Tap Edit Bluetooth to manage dashboard devices. Changing the Bluetooth version or projection protocol switches to a custom vehicle profile and keeps the original preset intact.
+Select your vehicle in Vehicle Presets and open Bluetooth Presets. The matching Bluetooth 20 or 21 group expands automatically. Tap Edit Bluetooth to manage dashboard devices. Changing the Bluetooth version or projection protocol switches to a custom vehicle profile and keeps the original preset intact. Under Wi-Fi projection, the Current Model row shows the current Wi-Fi vehicle or custom preset name; under Bluetooth photo projection it shows the current Bluetooth model.
 
 Built-in profiles use Auto and try the first strategy listed above. On Bluetooth 20, NXT Play 2024, NX Wind Plus and FX Wind Plus try Compatibility first. The others try Standard first. Selecting Standard or Compatibility manually locks the strategy. NX Wind and FX Wind skip identical frames by default.
 

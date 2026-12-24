@@ -491,6 +491,28 @@ internal fun niuBleCustomPresetName(model: NiuPhotoModel): String = "${model.tit
 internal fun niuBleCustomPresetDisplayName(preset: NiuBleCustomPreset): String =
     NiuLoc.template("{1} 自定义", NiuLoc.tr(preset.baseModel.title))
 
+/**
+ * 「蓝牙预设」页顶部“当前车型”：Wi-Fi 投屏时显示当前 Wi-Fi 车型或自定义预设名，
+ * 避免继续显示蓝牙图片投屏的默认车型（NX 风速）；蓝牙图片投屏及其它输出保持蓝牙车型。
+ */
+internal fun niuBlePresetVehicleName(
+    usesNiuWiFi: Boolean,
+    needsNiuModelSelection: Boolean,
+    wifiModelTitle: String,
+    wifiCustomName: String?,
+    bleCustomName: String?,
+    bleBaseTitle: String,
+    translate: (String) -> String = { it },
+): String = when {
+    usesNiuWiFi -> when {
+        needsNiuModelSelection -> translate("未选择")
+        wifiCustomName != null -> wifiCustomName
+        else -> translate(wifiModelTitle)
+    }
+    bleCustomName != null -> bleCustomName
+    else -> translate(bleBaseTitle)
+}
+
 /** Local-only custom BLE vehicle: preferred version plus independent 20/21 strategy overrides. */
 internal data class NiuBleCustomPreset(
     val baseModel: NiuPhotoModel,
