@@ -45,6 +45,8 @@ internal object NiuLocTable057 {
             "Showing the most recent sensor readings. Some selected tire pressure or temperature data is missing.",
         "云端胎压胎温更新于 {1} 秒前" to "Tire pressure and temperature cloud data updated {1} s ago",
         "云端胎压胎温更新于 {1} 分钟前" to "Tire pressure and temperature cloud data updated {1} min ago",
+        "更新于 {1} 秒前" to "updated {1} s ago",
+        "更新于 {1} 分钟前" to "updated {1} min ago",
         "整图遮罩" to "Full-image overlay",
         "日间 · 白色 {1}%" to "Day · White {1}%",
         "夜间 · 黑色 {1}%" to "Night · Black {1}%",
