@@ -1385,6 +1385,13 @@ internal fun NiuBleSection(
                             ) {
                                 Text(if (state.scanning) "停止扫描" else if (sawScan) "重新扫描" else "扫描附近仪表")
                             }
+                            OutlinedButton(
+                                onClick = { settingsOpen = true },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = MaterialTheme.shapes.medium,
+                            ) {
+                                Text("蓝牙参数")
+                            }
                         }
                     }
                     var showDetails by remember(currentVehicle) { mutableStateOf(false) }

@@ -4793,6 +4793,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             scanStyle.buttonSize = .large
             scanButton.configuration = scanStyle
             card.addArrangedSubview(scanButton)
+            card.addArrangedSubview(settingsButton)
             stack.addArrangedSubview(card)
 
             presetList.axis = .vertical
@@ -4815,6 +4816,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             savedPresetSection = saved
             stack.addArrangedSubview(saved)
             refreshPresets()
+            stack.addArrangedSubview(makeSection(title: CWL("设置"), views: [settingsButton]))
             return
         }
         if presentationMode == .singleImageTest {
