@@ -3622,6 +3622,13 @@ struct NiuDisplaySmoke {
         defer { defaults.removePersistentDomain(forName: suite) }
         customized.save(defaults: defaults)
         precondition(NiuBluetoothSettings.load(defaults: defaults) == customized)
+        NiuBluetoothSettings.setPreferAccountSummaryOnScanSave(false, defaults: defaults)
+        let helperRestored = NiuBluetoothSettings.load(defaults: defaults)
+        precondition(!helperRestored.preferAccountSummaryOnScanSave)
+        precondition(helperRestored.scanDurationSeconds == 30 && helperRestored.jpegWidth == 640,
+                     "toggling account summary preference must keep other saved values")
+        NiuBluetoothSettings.setPreferAccountSummaryOnScanSave(true, defaults: defaults)
+        precondition(NiuBluetoothSettings.load(defaults: defaults).preferAccountSummaryOnScanSave)
         defaults.set("bad", forKey: NiuBluetoothSettings.key(for: .scanDuration))
         defaults.set(1000, forKey: NiuBluetoothSettings.key(for: .connectTimeout))
         defaults.set(507, forKey: NiuBluetoothSettings.key(for: .payloadLimit))

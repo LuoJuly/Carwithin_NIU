@@ -271,6 +271,13 @@ internal object NiuBleSettingsStore {
         editor.putBoolean(PREFER_ACCOUNT_SUMMARY_KEY, safe.preferAccountSummaryOnScanSave)
         editor.apply()
     }
+
+    fun savePreferAccountSummaryOnScanSave(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(PREFER_ACCOUNT_SUMMARY_KEY, enabled)
+            .apply()
+    }
 }
 
 /**

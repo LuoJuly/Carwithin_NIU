@@ -36,6 +36,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Switch
 import com.example.carwithin.LocalizedText as Text
 import androidx.compose.material3.Text as RawText
 import androidx.compose.material3.TextButton
@@ -662,7 +663,6 @@ internal fun NiuBleSection(
     var navTestOpen by remember { mutableStateOf(false) }
     var authTestOpen by remember { mutableStateOf(false) }
     var liveAuthOpen by remember { mutableStateOf(false) }
-    var settingsOpen by remember { mutableStateOf(false) }
     var baseSettings by remember { mutableStateOf(NiuBleSettingsStore.load(context)) }
     var policyRevision by remember { mutableStateOf(0) }
     var dismissedVersionGateKey by remember { mutableStateOf<String?>(null) }
@@ -981,10 +981,6 @@ internal fun NiuBleSection(
                 Setting(SettingsSymbols.Key, IconBlue, "车辆授权会话") {
                     liveAuthOpen = true
                 }
-                Rule()
-                Setting(SettingsSymbols.Sliders, IconGray, "蓝牙参数") {
-                    settingsOpen = true
-                }
                 diagnosticsExtraExperimental?.let { extra ->
                     Rule()
                     extra()
@@ -1035,12 +1031,6 @@ internal fun NiuBleSection(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text("车辆授权会话")
-                }
-                OutlinedButton(
-                    onClick = { settingsOpen = true },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("蓝牙参数")
                 }
                 NiuWheelCapturePanel(onLog = onLog)
             }
@@ -1385,13 +1375,40 @@ internal fun NiuBleSection(
                             ) {
                                 Text(if (state.scanning) "停止扫描" else if (sawScan) "重新扫描" else "扫描附近仪表")
                             }
-                            OutlinedButton(
-                                onClick = { settingsOpen = true },
+                        }
+                    }
+                    androidx.compose.material3.Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = MaterialTheme.shapes.large,
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                    ) {
+                        Column(
+                            Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                shape = MaterialTheme.shapes.medium,
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                Text("蓝牙参数")
+                                Text(
+                                    "扫描保存优先使用账号车辆摘要",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Switch(
+                                    checked = settings.preferAccountSummaryOnScanSave,
+                                    onCheckedChange = { enabled ->
+                                        baseSettings = baseSettings.copy(preferAccountSummaryOnScanSave = enabled)
+                                        NiuBleSettingsStore.savePreferAccountSummaryOnScanSave(context, enabled)
+                                    },
+                                )
                             }
+                            Text(
+                                "开启后，从附近设备保存当前车辆已绑定的蓝牙仪表时，预设名称使用账号车辆摘要；关闭后使用蓝牙广播名。仅影响本机显示名称，不改变设备摘要、绑定或自动连接。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
                     }
                     var showDetails by remember(currentVehicle) { mutableStateOf(false) }
@@ -1895,10 +1912,6 @@ internal fun NiuBleSection(
                             }, modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium) {
                                 Text("断开连接", color = MaterialTheme.colorScheme.error)
                             }
-                        }
-                        OutlinedButton(onClick = { settingsOpen = true },
-                            modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium) {
-                            Text("蓝牙参数")
                         }
                     }
                     NiuDiagnosticCard("本地仪表") {
@@ -2423,18 +2436,6 @@ internal fun NiuBleSection(
             onLog = logLocal,
             onLiveLog = logLive,
             onDismiss = { streamOpen = false },
-        )
-    }
-
-    if (settingsOpen) {
-        NiuBleSettingsDialog(
-            initial = baseSettings,
-            onDismiss = { settingsOpen = false },
-            onSave = { saved ->
-                NiuBleSettingsStore.save(context, saved)
-                baseSettings = NiuBleSettingsStore.load(context)
-                settingsOpen = false
-            },
         )
     }
 

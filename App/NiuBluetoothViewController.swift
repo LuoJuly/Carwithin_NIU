@@ -2627,7 +2627,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private let noticeLabel = UILabel()
     private let scanButton = UIButton(type: .system)
     private let disconnectButton = UIButton(type: .system)
-    private let settingsButton = UIButton(type: .system)
+    private let preferSummarySwitch = UISwitch()
     private let devicesStack = UIStackView()
     private let servicesStack = UIStackView()
     private let characteristicsStack = UIStackView()
@@ -2679,7 +2679,6 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private var inferredProtocolVersion: Int?
     private var controllerPhase: NiuBLEControllerPhase = .idle
     private var settings = NiuBluetoothSettings.load()
-    private var isShowingSettings = false
     private var activeScanDeviceLimit = NiuBluetoothSettings().maximumDevices
     private var previewFirstJPEGData: Data?
     private var previewGeneration = 0
@@ -4492,7 +4491,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         checkCompatibilityModelStillSelected()
-        reloadSettingsAfterSettingsPage()
+        preferSummarySwitch.isOn = settings.preferAccountSummaryOnScanSave
         reloadAuthorizedIntegrationSettings()
         updateWheelCaptureLiveStatus()
         if managesBluetoothPresets { refreshPresets() }
@@ -4501,25 +4500,12 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        reloadSettingsAfterSettingsPage()
         startHomeScan()
-    }
-
-    private func reloadSettingsAfterSettingsPage() {
-        guard isShowingSettings else { return }
-        isShowingSettings = false
-        checkCompatibilityModelStillSelected()
-        let loaded = NiuBluetoothSettings.load()
-        if loaded != settings {
-            settings = loaded
-            buildOfflinePreview()
-        }
-        reloadAuthorizedIntegrationSettings()
     }
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        if isShowingSettings || (presentationMode == .projectionExperiment && parent != nil) { return }
+        if presentationMode == .projectionExperiment && parent != nil { return }
         if presentationMode == .wheelAuxiliary, canRetainWheelAuxiliary?() == true { return }
         if ownsNetworkSession, let retainNetworkOwner {
             retainNetworkOwner(self)
@@ -4608,14 +4594,15 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         disconnectButton.isHidden = true
         disconnectButton.addAction(UIAction { [weak self] _ in self?.disconnectRequested() }, for: .touchUpInside)
 
-        settingsButton.setTitle(CWL("蓝牙参数"), for: .normal)
-        settingsButton.setTitleColor(.systemBlue, for: .normal)
-        settingsButton.titleLabel?.font = .preferredFont(forTextStyle: .body)
-        settingsButton.layer.borderColor = UIColor.systemBlue.cgColor
-        settingsButton.layer.borderWidth = 1
-        settingsButton.layer.cornerRadius = 8
-        settingsButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
-        settingsButton.addAction(UIAction { [weak self] _ in self?.openSettings() }, for: .touchUpInside)
+        preferSummarySwitch.isOn = settings.preferAccountSummaryOnScanSave
+        preferSummarySwitch.setContentHuggingPriority(.required, for: .horizontal)
+        preferSummarySwitch.accessibilityLabel = CWL("扫描保存优先使用账号车辆摘要")
+        preferSummarySwitch.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            let enabled = self.preferSummarySwitch.isOn
+            self.settings.preferAccountSummaryOnScanSave = enabled
+            NiuBluetoothSettings.setPreferAccountSummaryOnScanSave(enabled)
+        }, for: .valueChanged)
 
         loopbackButton.setTitle(CWL("单张图片测试（离线）"), for: .normal)
         loopbackButton.setTitleColor(.systemBlue, for: .normal)
@@ -4801,8 +4788,8 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             scanStyle.buttonSize = .large
             scanButton.configuration = scanStyle
             card.addArrangedSubview(scanButton)
-            card.addArrangedSubview(settingsButton)
             stack.addArrangedSubview(card)
+            stack.addArrangedSubview(preferAccountSummaryCard())
 
             presetList.axis = .vertical
             let saved = makeSection(title: CWL("已保存"), views: [presetList])
@@ -4824,7 +4811,6 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             savedPresetSection = saved
             stack.addArrangedSubview(saved)
             refreshPresets()
-            stack.addArrangedSubview(makeSection(title: CWL("设置"), views: [settingsButton]))
             return
         }
         if presentationMode == .singleImageTest {
@@ -4882,7 +4868,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         }
         view.backgroundColor = .systemGroupedBackground
         stack.spacing = 16
-        stack.addArrangedSubview(makeSection(title: CWL("连接状态"), views: [statusLabel, scanButton, disconnectButton, settingsButton]))
+        stack.addArrangedSubview(makeSection(title: CWL("连接状态"), views: [statusLabel, scanButton, disconnectButton]))
         stack.addArrangedSubview(makeSection(title: CWL("本地仪表"), views: [
             localDashboardStatusLabel, localCapabilityControl, localDashboardGuidanceLabel,
             rememberDashboardButton, forgetDashboardButton
@@ -4914,6 +4900,35 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         footer.numberOfLines = 0
         footer.text = CWL("离开此页面会停止扫描、停止通知并断开连接。不保存设备、不记录设备标识、不联网、不请求定位，也不发送任何车辆指令；连接和授权摘要保存在本机，可在诊断页清空，且不会自动上传。")
         stack.addArrangedSubview(footer)
+    }
+
+    private func preferAccountSummaryCard() -> UIStackView {
+        let card = presetGroup()
+        card.isLayoutMarginsRelativeArrangement = true
+        card.directionalLayoutMargins = .init(top: 16, leading: 16, bottom: 16, trailing: 16)
+        card.spacing = 8
+
+        let title = UILabel()
+        title.text = CWL("扫描保存优先使用账号车辆摘要")
+        title.font = .preferredFont(forTextStyle: .headline)
+        title.adjustsFontForContentSizeCategory = true
+        title.numberOfLines = 0
+        title.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let row = UIStackView(arrangedSubviews: [title, preferSummarySwitch])
+        row.axis = .horizontal
+        row.alignment = .center
+        row.spacing = 12
+
+        let footer = UILabel()
+        footer.text = CWL("开启后，从附近设备保存当前车辆已绑定的蓝牙仪表时，预设名称使用账号车辆摘要；关闭后使用蓝牙广播名。仅影响本机显示名称，不改变设备摘要、绑定或自动连接。")
+        footer.font = .preferredFont(forTextStyle: .footnote)
+        footer.textColor = .secondaryLabel
+        footer.numberOfLines = 0
+        footer.adjustsFontForContentSizeCategory = true
+
+        card.addArrangedSubview(row)
+        card.addArrangedSubview(footer)
+        return card
     }
 
     private func makeSection(title: String, views: [UIView]) -> UIStackView {
@@ -6733,29 +6748,6 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         }
         scanButton.configuration?.title = isScanning ? CWL("扫描中…") : CWL("重新扫描")
         scanButton.configuration?.showsActivityIndicator = isScanning
-    }
-
-    private func openSettings() {
-        if livePhotoID != nil || imagePreparationID != nil { stopImageTransfer() }
-        let eligibleProfile = connectedDeviceHash == nil ? localProfile : nil
-        let controller = NiuBluetoothSettingsViewController(
-            settings: settings,
-            detectedVersion: inferredProtocolVersion,
-            eligibleLocalProfile: eligibleProfile
-        ) { [weak self] updated in
-            guard let self else { return }
-            self.settings = updated
-            self.buildOfflinePreview()
-            self.setStatus(CWL("蓝牙参数已保存，将在下次扫描/连接时生效。"))
-        }
-        isShowingSettings = true
-        if let navigationController {
-            navigationController.pushViewController(controller, animated: true)
-        } else {
-            let navigation = UINavigationController(rootViewController: controller)
-            navigation.modalPresentationStyle = .formSheet
-            present(navigation, animated: true)
-        }
     }
 
     // MARK: - Scan lifecycle
