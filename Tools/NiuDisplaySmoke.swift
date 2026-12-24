@@ -6472,7 +6472,8 @@ struct NiuDisplaySmoke {
         precondition(validation.validation(for: .phoneHotspot) == .valid("172.20.10.2"))
         precondition(validation.resolvedTarget(for: .phoneHotspot, gateway: "192.168.1.1") == "172.20.10.2")
         let blankDashboard = NiuWifiLinkSettings(targets: [.instrumentWiFi: ""])
-        precondition(blankDashboard.resolvedTarget(for: .instrumentWiFi, gateway: "192.168.43.1") == "192.168.1.1")
+        precondition(blankDashboard.resolvedTarget(for: .instrumentWiFi, gateway: "192.168.43.1") == "192.168.43.1")
+        precondition(blankDashboard.resolvedTarget(for: .instrumentWiFi, gateway: nil) == "192.168.1.1")
 
         let candidates = [
             NiuLocalLinkCandidate(interface: "en0", address: "192.168.1.20"),
@@ -6535,6 +6536,13 @@ struct NiuDisplaySmoke {
                         == NiuResolvedLinkTarget(value: "192.168.1.8", usesP2PFallback: false))
         precondition(NiuLinkTargetResolver.resolve(mode: .joinedNetwork, manual: "", transient: nil) == nil)
         precondition(NiuLinkTargetResolver.resolve(mode: .instrumentWiFi, manual: "", transient: nil) == nil)
+        precondition(NiuLinkTargetResolver.resolve(mode: .instrumentWiFi, manual: "", transient: nil,
+                                                   dashboardGateway: "192.168.43.1")
+                        == NiuResolvedLinkTarget(value: "192.168.43.1", usesP2PFallback: false))
+        precondition(NiuLinkTargetResolver.resolve(mode: .instrumentWiFi, manual: "192.168.1.9", transient: nil,
+                                                   dashboardGateway: "192.168.43.1")?.value == "192.168.1.9")
+        precondition(NiuLinkTargetResolver.resolve(mode: .instrumentWiFi, manual: "", transient: "192.168.1.8",
+                                                   dashboardGateway: "192.168.43.1")?.value == "192.168.1.8")
 
         var p2pValidation = NiuWifiLinkSettings()
         precondition(p2pValidation.validation(for: .wifiDirectP2P) == .valid("192.168.1.1"))

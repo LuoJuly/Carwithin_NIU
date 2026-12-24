@@ -168,6 +168,30 @@ struct ReceiverConfiguration {
         localIPv4Addresses(interface: "en0").first
     }
 
+    /// 当前 Wi-Fi 网段的默认网关地址（仪表热点通常把仪表放在该地址）。
+    static func wifiGatewayIPv4() -> String? {
+        if let local = wifiIPv4Address(), let gateway = gatewayIPv4(for: local) {
+            return gateway
+        }
+        let wifiInterfaces = localIPv4Interfaces().filter {
+            NiuLocalLinkPolicy.role(forInterface: $0.name) == .wifi
+        }
+        for link in wifiInterfaces {
+            if let gateway = gatewayIPv4(for: link.address) { return gateway }
+        }
+        return nil
+    }
+
+    static func gatewayIPv4(for localAddress: String) -> String? {
+        let trimmed = localAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard NiuIPv4.isValid(trimmed) else { return nil }
+        var parts = trimmed.split(separator: ".").map(String.init)
+        guard parts.count == 4 else { return nil }
+        parts[3] = "1"
+        let gateway = parts.joined(separator: ".")
+        return NiuIPv4.isValid(gateway) ? gateway : nil
+    }
+
     /// 地址可能还留在 `getifaddrs` 里但已经不可用（Wi‑Fi 正在切换/断开）。
     /// 用一次 bind 验证，避免带着旧地址启动 CarPlay，最后卡在「正在连接」。
     static func isBindable(_ address: String) -> Bool {

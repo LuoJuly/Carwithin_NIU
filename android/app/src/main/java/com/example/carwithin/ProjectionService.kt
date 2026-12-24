@@ -3749,6 +3749,29 @@ class ProjectionService : Service() {
         )
     }
 
+    private fun niuDashboardGateway(
+        properties: android.net.LinkProperties,
+        local: Inet4Address,
+        prefix: Int,
+    ): Inet4Address? {
+        val defaultGateway = properties.routes
+            .firstOrNull { it.isDefaultRoute }
+            ?.gateway as? Inet4Address
+        if (defaultGateway != null && NiuIpv4.of(defaultGateway).value != 0) {
+            return defaultGateway
+        }
+        return niuSubnetGateway(local, prefix)
+    }
+
+    private fun niuSubnetGateway(local: Inet4Address, prefix: Int): Inet4Address? {
+        val bits = prefix.takeIf { it in 1..30 } ?: 24
+        val value = NiuIpv4.of(local).value
+        val mask = -1 shl (32 - bits)
+        val network = value and mask
+        if ((1 shl (32 - bits)) <= 2) return null
+        return NiuIpv4(network + 1).toInet4Address()
+    }
+
     private fun niuDashboardWifiRoute(niu: NiuSettings): NiuRouteAttempt {
         val setupRoute = niuSetupMode == NiuConnectionMode.DASHBOARD_WIFI
         if (setupRoute && !niuSetupRouteActive(NiuConnectionMode.DASHBOARD_WIFI)) {
@@ -3757,7 +3780,7 @@ class ProjectionService : Service() {
         }
         val configured = niu.ipOverride.takeIf { it.isNotBlank() }?.let { NiuIpv4.parse(it) }
         if (niu.ipOverride.isNotBlank() && configured == null) {
-            return NiuRouteAttempt(null, "仪表 IP 地址格式无效，请填写 IPv4 地址或留空使用 192.168.1.1。")
+            return NiuRouteAttempt(null, "仪表 IP 地址格式无效，请填写 IPv4 地址或留空使用当前 Wi-Fi 网关。")
         }
         val fallback = InetAddress.getByAddress(
             byteArrayOf(192.toByte(), 168.toByte(), 1.toByte(), 1.toByte())
@@ -3780,7 +3803,11 @@ class ProjectionService : Service() {
             val local = properties.linkAddresses.firstNotNullOfOrNull { it.address as? Inet4Address }
                 ?: return@mapNotNull null
             val prefix = properties.linkAddresses.firstOrNull { it.address == local }?.prefixLength ?: 24
-            val remote = configured?.toInet4Address() ?: niuSetupTarget?.takeIf { setupRoute }?.toInet4Address() ?: fallback
+            val remote = when {
+                configured != null -> configured.toInet4Address()
+                setupRoute -> niuSetupTarget?.takeIf { setupRoute }?.toInet4Address() ?: fallback
+                else -> niuDashboardGateway(properties, local, prefix) ?: fallback
+            }
             val problem = niuAddressProblem(NiuIpv4.of(local), NiuIpv4.of(remote), prefix)
             if (problem != null) {
                 failure = problem

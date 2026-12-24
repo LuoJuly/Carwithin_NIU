@@ -1854,11 +1854,9 @@ private final class NiuDashCanvas {
             let column = CGRect(x: rect.minX + CGFloat(index) * half, y: rect.minY,
                                 width: half, height: rect.height)
             let label = index == 0 ? CWL("前") : CWL("后")
-            let historical = index == 0 ? values.frontWheelHistorical : values.backWheelHistorical
-            let displayLabel = historical ? "~" + label : label
             let pressure = index == 0 ? values.frontPressureBar : values.backPressureBar
             let temperature = index == 0 ? values.frontTemperatureC : values.backTemperatureC
-            drawWheelStripColumn(column: column, label: displayLabel, pressure: pressure, temperature: temperature,
+            drawWheelStripColumn(column: column, label: label, pressure: pressure, temperature: temperature,
                                  pressureOn: strip.pressureVisible, temperatureOn: strip.temperatureVisible,
                                  padding: padding)
         }
@@ -1915,8 +1913,8 @@ private final class NiuDashCanvas {
         ctx.move(to: CGPoint(x: center - halfWidth + 4, y: separatorY))
         ctx.addLine(to: CGPoint(x: center + halfWidth - 4, y: separatorY))
         ctx.strokePath()
-        let frontLabel = (values.frontWheelHistorical ? "~" : "") + CWL("前")
-        let backLabel = (values.backWheelHistorical ? "~" : "") + CWL("后")
+        let frontLabel = CWL("前")
+        let backLabel = CWL("后")
         drawWideWheelRow(centerX: center, maxWidth: maxWidth, baseline: 106, compact: compact,
                          label: frontLabel, pressure: values.frontPressureBar,
                          temperature: values.frontTemperatureC,

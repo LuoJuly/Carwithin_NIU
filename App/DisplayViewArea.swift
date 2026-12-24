@@ -3076,7 +3076,7 @@ enum NiuWifiLinkMode: Int, CaseIterable, Sendable {
     var guidance: String {
         switch self {
         case .instrumentWiFi:
-            return CWL("请先在系统设置连接仪表 Wi-Fi。可扫码或手填保存预设，IP 留空时使用 192.168.1.1。")
+            return CWL("请先在系统设置连接仪表 Wi-Fi。可扫码或手填保存预设，IP 留空时优先使用当前 Wi-Fi 网关，其次使用 192.168.1.1。")
         case .phoneHotspot:
             return CWL("请让 iPhone 和仪表连接同一个外部 Wi-Fi。手填仪表 IP 优先。")
         case .joinedNetwork:
@@ -3422,7 +3422,7 @@ enum NiuIPv4 {
         return result
     }
 
-    /// `allowEmpty` 只用于原有仪表 Wi-Fi 模式：留空使用 192.168.1.1。
+    /// `allowEmpty` 只用于原有仪表 Wi-Fi 模式：留空优先使用当前 Wi-Fi 网关，其次 192.168.1.1。
     static func issue(_ text: String, allowEmpty: Bool) -> NiuIPv4Issue? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty { return allowEmpty ? nil : .empty }
@@ -3495,11 +3495,17 @@ enum NiuLinkTargetResolver {
     static func resolve(mode: NiuWifiLinkMode,
                         manual: String,
                         transient: String?,
-                        compatibleP2PPrimaryGateway: String? = nil) -> NiuResolvedLinkTarget? {
+                        compatibleP2PPrimaryGateway: String? = nil,
+                        dashboardGateway: String? = nil) -> NiuResolvedLinkTarget? {
         let manual = manual.trimmingCharacters(in: .whitespacesAndNewlines)
         if !manual.isEmpty { return NiuResolvedLinkTarget(value: manual, usesP2PFallback: false) }
         let transient = transient?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !transient.isEmpty { return NiuResolvedLinkTarget(value: transient, usesP2PFallback: false) }
+        if mode == .instrumentWiFi,
+           let gateway = dashboardGateway?.trimmingCharacters(in: .whitespacesAndNewlines),
+           NiuIPv4.isValid(gateway) {
+            return NiuResolvedLinkTarget(value: gateway, usesP2PFallback: false)
+        }
         guard mode == .wifiDirectP2P else { return nil }
         if let gateway = compatibleP2PPrimaryGateway?.trimmingCharacters(in: .whitespacesAndNewlines),
            !gateway.isEmpty, NiuIPv4.isValid(gateway) {
@@ -4257,20 +4263,24 @@ struct NiuWifiLinkSettings: Equatable, Sendable {
         saveNetworkValidation(defaults: defaults)
     }
 
-    /// 手动地址 > 本次读取地址 > P2P 回退；兼容 P2P 的留空回退优先当前 Wi-Fi 网关，
+    /// 手动地址 > 本次读取地址 > 仪表 Wi-Fi 当前网关 > P2P 回退；兼容 P2P 的留空回退优先当前 Wi-Fi 网关，
     /// 无可用网关才用 192.168.1.1；其他方式留空返回 nil。
     func resolution(for mode: NiuWifiLinkMode,
                     transient: String? = nil,
-                    compatibleP2PPrimaryGateway: String? = nil) -> NiuResolvedLinkTarget? {
+                    compatibleP2PPrimaryGateway: String? = nil,
+                    dashboardGateway: String? = nil) -> NiuResolvedLinkTarget? {
         NiuLinkTargetResolver.resolve(mode: mode, manual: target(for: mode), transient: transient,
-                                      compatibleP2PPrimaryGateway: compatibleP2PPrimaryGateway)
+                                      compatibleP2PPrimaryGateway: compatibleP2PPrimaryGateway,
+                                      dashboardGateway: dashboardGateway)
     }
 
     func validation(for mode: NiuWifiLinkMode,
                     transient: String? = nil,
-                    compatibleP2PPrimaryGateway: String? = nil) -> NiuWifiTargetValidation {
+                    compatibleP2PPrimaryGateway: String? = nil,
+                    dashboardGateway: String? = nil) -> NiuWifiTargetValidation {
         guard let resolved = resolution(for: mode, transient: transient,
-                                        compatibleP2PPrimaryGateway: compatibleP2PPrimaryGateway) else {
+                                        compatibleP2PPrimaryGateway: compatibleP2PPrimaryGateway,
+                                        dashboardGateway: dashboardGateway) else {
             return mode.requiresExplicitTarget ? .missing : .optionalAndEmpty
         }
         if let issue = NiuIPv4.issue(resolved.value, allowEmpty: false) {
@@ -4279,9 +4289,9 @@ struct NiuWifiLinkSettings: Equatable, Sendable {
         return .valid(resolved.value)
     }
 
-    /// 仪表地址留空时使用固定默认值，不随路由器网关变化。
+    /// 仪表 Wi-Fi 留空时优先使用当前 Wi-Fi 网关，无可用网关才用固定默认值。
     func resolvedTarget(for mode: NiuWifiLinkMode, gateway: String?) -> String? {
-        switch validation(for: mode) {
+        switch validation(for: mode, dashboardGateway: gateway) {
         case .valid(let value): return value
         case .optionalAndEmpty: return mode == .instrumentWiFi ? Self.defaultDashboardTarget : gateway
         case .missing, .invalid: return nil

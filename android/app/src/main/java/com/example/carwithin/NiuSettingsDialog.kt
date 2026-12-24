@@ -333,7 +333,7 @@ internal fun NiuNetworkSettingsPage(
                     rawValue = dashboardPresetName != null,
                 ) { networkEditorMode = mode }
                 if (niuDashboardHotspotCompatModel(model)) {
-                    Text("默认仪表 Wi-Fi：手机先连接 NIU Link+ 仪表热点；可复用已绑定预设，手填 IPv4 优先，留空使用 192.168.1.1。",
+                    Text("默认仪表 Wi-Fi：手机先连接 NIU Link+ 仪表热点；可复用已绑定预设，手填 IPv4 优先，留空时优先使用当前 Wi-Fi 网关，其次使用 192.168.1.1。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.primary)
                 }
@@ -359,7 +359,7 @@ internal fun NiuNetworkSettingsPage(
                         ipText = value.filter { it.isDigit() || it == '.' }.take(15)
                         touched()
                     },
-                    label = { Text("仪表 Wi-Fi 目标 IPv4（留空使用 192.168.1.1）") },
+                    label = { Text("仪表 Wi-Fi 目标 IPv4（留空优先使用当前 Wi-Fi 网关）") },
                     placeholder = { Text("例如 192.168.1.1") },
                     singleLine = true,
                     enabled = !locked,

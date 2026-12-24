@@ -496,7 +496,8 @@ class NiuDashWheelTest {
             "TEST1234", now,
         )!!
         val historicalNote = niuWheelNoteForSelection("base", historical, true, false, now)
-        assertTrue(historicalNote.startsWith("~"))
+        assertFalse(historicalNote.startsWith("~"))
+        assertTrue(historicalNote.contains("当前为最近一次传感器读数"))
         assertTrue(historicalNote.contains(NiuLoc.template("更新于 {1} 分钟前", 1)))
         assertEquals(niuWheelNoteForSelection("base", historical, false, true, now), historicalNote)
         val expired = niuWheelNoteForSelection(
@@ -523,7 +524,7 @@ class NiuDashWheelTest {
         assertTrue(partialHistoricalState.frontHistorical)
         assertFalse(partialHistoricalState.backHistorical)
         assertEquals(
-            NiuLoc.tr("~ 为最近一次传感器读数，所选胎压胎温数据不完整"),
+            NiuLoc.tr("当前为最近一次传感器读数，所选胎压胎温数据不完整"),
             niuWheelNoteForSelection("base", partialHistorical, true, false, now),
         )
 
@@ -617,20 +618,18 @@ class NiuDashWheelTest {
             val englishAge = NiuLoc.template("云端胎压胎温更新于 {1} 秒前", 15)
             assertEquals("Tire pressure and temperature cloud data updated 15 s ago", englishAge)
             assertEquals(englishAge, NiuLoc.tr(niuWheelAgeNote(15_000L)))
-            assertEquals("~F", NiuLoc.tr("~前"))
-            assertEquals("~R", NiuLoc.tr("~后"))
             val historical = NiuLoc.template(
-                "~ 为最近一次传感器读数，前轮{1}，后轮{2}",
+                "当前为最近一次传感器读数，前轮{1}，后轮{2}",
                 NiuLoc.template("更新于 {1} 秒前", 70),
                 NiuLoc.template("更新于 {1} 分钟前", 2),
             )
             assertEquals(
-                "~ marks the last sensor reading. Front updated 70 s ago. Rear updated 2 min ago.",
+                "Showing the most recent sensor readings. Front updated 70 s ago. Rear updated 2 min ago.",
                 historical,
             )
-            val partialHistorical = NiuLoc.tr("~ 为最近一次传感器读数，所选胎压胎温数据不完整")
+            val partialHistorical = NiuLoc.tr("当前为最近一次传感器读数，所选胎压胎温数据不完整")
             assertEquals(
-                "~ marks the last sensor reading. Some selected tire pressure or temperature data is missing.",
+                "Showing the most recent sensor readings. Some selected tire pressure or temperature data is missing.",
                 partialHistorical,
             )
             assertFalse(historical.contains(":") || historical.contains(";"))

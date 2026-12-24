@@ -1395,7 +1395,7 @@ private final class NiuDashRuntime: @unchecked Sendable {
                         temperatureRequested: temperatureVisible, nowMilliseconds: nowMs
                     )
                     values.wheelNote = (state.frontHistorical || state.backHistorical)
-                        ? CWL("~ 为最近一次传感器读数，所选胎压胎温数据不完整")
+                        ? CWL("当前为最近一次传感器读数，所选胎压胎温数据不完整")
                         : CWL("云端缺少所选胎压胎温数据")
                 } else {
                     values.wheelNote = Self.wheelSensorNote(
@@ -1472,7 +1472,7 @@ private final class NiuDashRuntime: @unchecked Sendable {
             let backAge = back.compactMap {
                 NiuKqiCloud.wheelReadingAgeMilliseconds($0, nowMilliseconds: nowMilliseconds)
             }.max() ?? 0
-            return CWL("~ 为最近一次传感器读数，前轮{1}，后轮{2}", [
+            return CWL("当前为最近一次传感器读数，前轮{1}，后轮{2}", [
                 wheelUpdatedAgePhrase(frontAge), wheelUpdatedAgePhrase(backAge),
             ])
         }

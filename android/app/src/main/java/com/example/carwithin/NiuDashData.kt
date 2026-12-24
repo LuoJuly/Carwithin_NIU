@@ -43,13 +43,13 @@ private fun niuWheelUpdatedAgePhrase(ageMs: Long): String {
 
 private fun niuWheelHistoricalAgeNote(frontAgeMs: Long, backAgeMs: Long): String =
     NiuLoc.template(
-        "~ 为最近一次传感器读数，前轮{1}，后轮{2}",
+        "当前为最近一次传感器读数，前轮{1}，后轮{2}",
         niuWheelUpdatedAgePhrase(frontAgeMs),
         niuWheelUpdatedAgePhrase(backAgeMs),
     )
 
 private const val NIU_WHEEL_HISTORICAL_MISSING_NOTE =
-    "~ 为最近一次传感器读数，所选胎压胎温数据不完整"
+    "当前为最近一次传感器读数，所选胎压胎温数据不完整"
 
 internal fun niuWheelInfoAgeNote(info: NiuKqiWheelInfo, nowMs: Long): String {
     fun shown(reading: NiuKqiWheelReading?): NiuKqiWheelReading? =

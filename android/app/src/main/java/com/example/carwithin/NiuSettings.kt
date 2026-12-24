@@ -229,7 +229,7 @@ internal object NiuSourceFrameRateResolver {
 internal enum class NiuConnectionMode(val title: String, val summary: String) {
     DASHBOARD_WIFI(
         "仪表 Wi-Fi（原有）",
-        "使用系统 Wi-Fi 已加入的小牛仪表热点；留空时使用 192.168.1.1。",
+        "使用系统 Wi-Fi 已加入的小牛仪表热点；留空时优先使用当前 Wi-Fi 网关，其次使用 192.168.1.1。",
     ),
     PHONE_HOTSPOT(
         "手机 Wi-Fi",

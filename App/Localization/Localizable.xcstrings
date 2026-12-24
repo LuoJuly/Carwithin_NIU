@@ -101014,28 +101014,6 @@
         }
       }
     },
-    "~ 为最近一次传感器读数，前轮{1}，后轮{2}": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "~ marks the last sensor reading. Front {1}. Rear {2}."
-          }
-        }
-      }
-    },
-    "~ 为最近一次传感器读数，所选胎压胎温数据不完整": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "~ marks the last sensor reading. Some selected tire pressure or temperature data is missing."
-          }
-        }
-      }
-    },
     "正在获取胎压胎温数据…": {
       "extractionState": "manual",
       "localizations": {
@@ -101304,6 +101282,168 @@
           "stringUnit": {
             "state": "translated",
             "value": "Se attivo, salvando un dispositivo vicino associato al veicolo corrente il nome del preset usa il riepilogo veicolo dell'account. Se disattivo, usa il nome annunciato via Bluetooth. Cambia solo il nome visualizzato locale; non altera digest del dispositivo, associazione o connessione automatica."
+          }
+        }
+      }
+    },
+    "当前为最近一次传感器读数，前轮{1}，后轮{2}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Showing the most recent sensor readings. Front {1}. Rear {2}."
+          }
+        }
+      }
+    },
+    "当前为最近一次传感器读数，所选胎压胎温数据不完整": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Showing the most recent sensor readings. Some selected tire pressure or temperature data is missing."
+          }
+        }
+      }
+    },
+    "请先在系统设置连接仪表 Wi-Fi。可扫码或手填保存预设，IP 留空时优先使用当前 Wi-Fi 网关，其次使用 192.168.1.1。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connect to Dashboard Wi-Fi in system settings first. You can scan or enter a preset; when IP is blank, the current Wi-Fi gateway is preferred, then 192.168.1.1 is used."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先在系统设置连接仪表 Wi-Fi。可扫码或手填保存预设，IP 留空时优先使用当前 Wi-Fi 网关，其次使用 192.168.1.1。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請先在系統設定連接儀表 Wi-Fi。可掃碼或手填儲存預設，IP 留空時優先使用目前 Wi-Fi 閘道，其次使用 192.168.1.1。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "先にシステム設定でダッシュボードの Wi-Fi に接続してください。QR スキャンまたは手入力でプリセットを保存できます。IP を空欄にすると現在の Wi-Fi ゲートウェイを優先し、なければ 192.168.1.1 を使用します。"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connetti prima l'iPhone al Wi-Fi del cruscotto nelle impostazioni di sistema. Puoi scansionare o inserire un preset; se l'IP è vuoto viene usato prima il gateway Wi-Fi corrente, poi 192.168.1.1."
+          }
+        }
+      }
+    },
+    "请连接仪表 Wi-Fi。仪表 IP 手填优先，留空时优先使用当前 Wi-Fi 网关，其次使用 192.168.1.1。TCP 11119。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connect to Dashboard Wi-Fi. Manual dashboard IP takes priority; when blank, the current Wi-Fi gateway is preferred, then 192.168.1.1 is used. TCP 11119."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请连接仪表 Wi-Fi。仪表 IP 手填优先，留空时优先使用当前 Wi-Fi 网关，其次使用 192.168.1.1。TCP 11119。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請連接儀表 Wi-Fi。儀表 IP 手填優先，留空時優先使用目前 Wi-Fi 閘道，其次使用 192.168.1.1。TCP 11119。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ダッシュボードの Wi-Fi に接続してください。ダッシュボード IP は手入力が優先され、空欄時は現在の Wi-Fi ゲートウェイ、次に 192.168.1.1 を使用します。TCP 11119。"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connetti al Wi-Fi del cruscotto. L'IP manuale del cruscotto ha priorità; se vuoto viene usato prima il gateway Wi-Fi corrente, poi 192.168.1.1. TCP 11119."
+          }
+        }
+      }
+    },
+    "留空优先使用当前 Wi-Fi 网关": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Blank uses current Wi-Fi gateway first"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "留空优先使用当前 Wi-Fi 网关"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "留空優先使用目前 Wi-Fi 閘道"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "空欄時は現在の Wi-Fi ゲートウェイを優先"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vuoto: usa prima il gateway Wi-Fi corrente"
+          }
+        }
+      }
+    },
+    "仪表 Wi-Fi 使用当前网络，IP 留空时优先使用当前 Wi-Fi 网关，其次使用 192.168.1.1。外部 Wi-Fi 需 iPhone 和仪表加入同一网络。切换方式不覆盖其他方式的地址。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dashboard Wi-Fi uses the current network. When IP is blank, the current Wi-Fi gateway is preferred, then 192.168.1.1 is used. External Wi-Fi requires both the iPhone and the dashboard to join the same network. Changing modes does not overwrite other modes' addresses."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仪表 Wi-Fi 使用当前网络，IP 留空时优先使用当前 Wi-Fi 网关，其次使用 192.168.1.1。外部 Wi-Fi 需 iPhone 和仪表加入同一网络。切换方式不覆盖其他方式的地址。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "儀表 Wi-Fi 使用目前網路，IP 留空時優先使用目前 Wi-Fi 閘道，其次使用 192.168.1.1。外部 Wi-Fi 需 iPhone 和儀表加入同一網路。切換方式不覆蓋其他方式的位址。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ダッシュボード Wi-Fi は現在のネットワークを使用します。IP を空欄にすると現在の Wi-Fi ゲートウェイを優先し、なければ 192.168.1.1 を使用します。外部 Wi-Fi は iPhone とダッシュボードが同じネットワークに接続する必要があります。方式を切り替えても他の方式のアドレスは上書きされません。"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Il Wi-Fi cruscotto usa la rete corrente. Se l'IP è vuoto viene usato prima il gateway Wi-Fi corrente, poi 192.168.1.1. Il Wi-Fi esterno richiede che iPhone e cruscotto si uniscano alla stessa rete. Cambiare modalità non sovrascrive gli indirizzi delle altre modalità."
           }
         }
       }

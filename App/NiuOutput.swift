@@ -365,7 +365,12 @@ final class NiuOutput: @unchecked Sendable {
                        onStatus: ((NiuOutputRuntimeStatus) -> Void)?,
                        requestKeyframe: @escaping () -> Void) {
         stop()
-        let next = Session(queue: queue, localAddress: localAddress, targetAddress: targetAddress,
+        let trimmedTarget = targetAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveTarget = linkMode == .instrumentWiFi && trimmedTarget.isEmpty
+            ? (ReceiverConfiguration.gatewayIPv4(for: localAddress)
+                ?? NiuWifiLinkSettings.defaultDashboardTarget)
+            : targetAddress
+        let next = Session(queue: queue, localAddress: localAddress, targetAddress: effectiveTarget,
                            linkMode: linkMode, independent: independent,
                            settings: NiuVideoSettings.load(), onState: onState, onLog: onLog,
                            onStatus: onStatus, requestKeyframe: requestKeyframe)

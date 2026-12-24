@@ -876,7 +876,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let link = NiuWifiLinkSettings.load()
         let manual = link.target(for: link.mode)
         let transient = manual.isEmpty ? transientNiuAddress(for: link.mode) : nil
-        let resolved = link.resolution(for: link.mode, transient: transient)
+        let dashboardGateway = link.mode == .instrumentWiFi
+            ? ReceiverConfiguration.wifiGatewayIPv4() : nil
+        let resolved = link.resolution(for: link.mode, transient: transient,
+                                       dashboardGateway: dashboardGateway)
         let autoDiscover = manual.isEmpty && transient == nil &&
             (link.mode == .phoneHotspot || link.mode == .joinedNetwork)
         let targetText: String
@@ -890,7 +893,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             settings.frameRate.summary, String(settings.bitrate / 1000),
             settings.sourceFrameRateSummary, link.mode.title, targetText
         ])
-        if !autoDiscover, let problem = link.validation(for: link.mode, transient: transient).message {
+        if !autoDiscover,
+           let problem = link.validation(for: link.mode, transient: transient,
+                                         dashboardGateway: dashboardGateway).message {
             status += " · " + problem
         }
         updateNiuStatus(status)
@@ -3528,8 +3533,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             // verified address without rewriting or saving the manual field.
             let oneShot = niuProvisioningTarget(for: link.mode)
             config.niuPhoneStartup = phoneStartup(for: link.mode)
+            let dashboardGateway = link.mode == .instrumentWiFi
+                ? (ReceiverConfiguration.gatewayIPv4(for: config.address)
+                    ?? ReceiverConfiguration.wifiGatewayIPv4())
+                : nil
             config.niuLinkTarget = oneShot ?? link.resolution(
-                for: link.mode, transient: transientNiuAddress(for: link.mode))?.value ?? ""
+                for: link.mode, transient: transientNiuAddress(for: link.mode),
+                dashboardGateway: dashboardGateway)?.value ?? ""
             // Kept for compatibility; the original dashboard target is never
             // overwritten by another mode.
             config.niuAddress = link.target(for: .instrumentWiFi)
@@ -4044,7 +4054,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             if NiuDashboardAP.selected() {
                 return CWL("启动投屏时自动请求仪表开启热点，并连接已绑定的仪表 Wi-Fi。")
             }
-            return CWL("请连接仪表 Wi-Fi。仪表 IP 手填优先，留空使用 192.168.1.1。TCP 11119。")
+            return CWL("请连接仪表 Wi-Fi。仪表 IP 手填优先，留空时优先使用当前 Wi-Fi 网关，其次使用 192.168.1.1。TCP 11119。")
         case .joinedNetwork:
             return CWL("请让 iPhone 和仪表加入同一网络，再连接仪表 TCP 11119。")
         case .wifiDirectP2P:
@@ -5015,9 +5025,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     private var niuPreflight: NiuLinkPreflight.Result {
         let link = NiuWifiLinkSettings.load()
+        let dashboardGateway = link.mode == .instrumentWiFi
+            ? ReceiverConfiguration.wifiGatewayIPv4() : nil
         let target = niuProvisioningTarget(for: link.mode) ??
             link.resolution(for: link.mode,
-                            transient: transientNiuAddress(for: link.mode))?.value ?? ""
+                            transient: transientNiuAddress(for: link.mode),
+                            dashboardGateway: dashboardGateway)?.value ?? ""
         let candidates = ReceiverConfiguration.localIPv4Interfaces().map {
             NiuLocalLinkCandidate(interface: $0.name,
                                   address: $0.address,
@@ -5028,9 +5041,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     private var niuPreflightTargetProblem: String? {
         let link = NiuWifiLinkSettings.load()
+        let dashboardGateway = link.mode == .instrumentWiFi
+            ? ReceiverConfiguration.wifiGatewayIPv4() : nil
         let target = niuProvisioningTarget(for: link.mode) ??
             link.resolution(for: link.mode,
-                            transient: transientNiuAddress(for: link.mode))?.value ?? ""
+                            transient: transientNiuAddress(for: link.mode),
+                            dashboardGateway: dashboardGateway)?.value ?? ""
         return NiuWifiLinkStartup.targetProblem(mode: link.mode, target: target)
     }
 
@@ -11332,7 +11348,7 @@ extension ReceiverViewController {
         let compatibility = NiuPhoneHotspotCompatibility.applies(model: model, mode: mode)
         niuLinkGuidanceLabel.text = mode.guidance(for: model, p2pCompatibility: false)
         niuAddressField.placeholder = mode == .instrumentWiFi
-            ? CWL("留空使用 192.168.1.1")
+            ? CWL("留空优先使用当前 Wi-Fi 网关")
             : (compatibility ? CWL("留空读取车辆上报地址") : CWL("留空自动发现"))
         niuAddressField.accessibilityLabel = CWL("仪表 IP 地址") + " · " + mode.title
     }
@@ -16417,8 +16433,11 @@ extension ReceiverViewController {
                 log(message)
                 return
             }
+            let dashboardGateway = link.mode == .instrumentWiFi
+                ? ReceiverConfiguration.wifiGatewayIPv4() : nil
             let resolvedTarget = niuProvisioningTarget(for: link.mode) ??
-                link.resolution(for: link.mode, transient: transientNiuAddress(for: link.mode))?.value ?? ""
+                link.resolution(for: link.mode, transient: transientNiuAddress(for: link.mode),
+                                dashboardGateway: dashboardGateway)?.value ?? ""
             let target = link.mode == .instrumentWiFi && resolvedTarget.isEmpty
                 ? NiuWifiLinkSettings.defaultDashboardTarget
                 : resolvedTarget
@@ -17104,7 +17123,7 @@ extension ReceiverViewController {
             let niuEffective = niuSettings.adapted(for: niuLink.mode)
             let niuSessionNote = niuLink.mode == .instrumentWiFi ? CWL("（仪表 Wi-Fi 固定使用倒计数）") : ""
             var sections = [
-                SettingsSection(outputMode.title, headerImage: "niu_nxt_hyper", footer: CWL("仪表 Wi-Fi 使用当前网络，IP 留空时使用 192.168.1.1。外部 Wi-Fi 需 iPhone 和仪表加入同一网络。切换方式不覆盖其他方式的地址。"), [
+                SettingsSection(outputMode.title, headerImage: "niu_nxt_hyper", footer: CWL("仪表 Wi-Fi 使用当前网络，IP 留空时优先使用当前 Wi-Fi 网关，其次使用 192.168.1.1。外部 Wi-Fi 需 iPhone 和仪表加入同一网络。切换方式不覆盖其他方式的地址。"), [
                     .page(CWL("Wi-Fi 预设"), icon: ("wifi.router", .systemGreen), detail: { [unowned self] in
                         let mode = self.selectedNiuLinkMode
                         if mode == .phoneHotspot {
@@ -17116,7 +17135,7 @@ extension ReceiverViewController {
                     .control(CWL("关闭网络校验"), icon: ("checkmark.shield", .systemOrange),
                              niuNetworkValidationSwitch),
                     .field(CWL("仪表 IP 地址"), niuAddressField, placeholder: selectedNiuLinkMode == .instrumentWiFi
-                        ? CWL("留空使用 192.168.1.1")
+                        ? CWL("留空优先使用当前 Wi-Fi 网关")
                         : CWL("留空自动发现"), icon: ("network", .systemBlue)),
                     .field(CWL("本机 IP 地址"), niuLocalAddressField, placeholder: CWL("自动"),
                            icon: ("iphone", .systemTeal)),

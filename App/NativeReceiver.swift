@@ -520,7 +520,9 @@ final class NativeReceiver {
             }
             if let targetText = configuration.niuLinkTarget ?? configuration.niuAddress {
                 let target = configuration.niuLinkMode == .instrumentWiFi && targetText.isEmpty
-                    ? NiuWifiLinkSettings.defaultDashboardTarget : targetText
+                    ? (ReceiverConfiguration.gatewayIPv4(for: configuration.address)
+                        ?? NiuWifiLinkSettings.defaultDashboardTarget)
+                    : targetText
                 self.niu.start(localAddress: configuration.address, targetAddress: target,
                     linkMode: configuration.niuLinkMode, phoneStartup: configuration.niuPhoneStartup,
                     onState: { [weak self] in
