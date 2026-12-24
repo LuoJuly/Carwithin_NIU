@@ -660,10 +660,23 @@ struct NiuBluetoothPreviewEstimate: Equatable, Sendable {
     let busyTimeoutMilliseconds: Int
 }
 
+/// 扫描保存蓝牙预设时的显示名称策略；只影响本机名称，不参与设备识别、绑定或授权。
+enum NiuBLEPresetSaveNamePolicy {
+    static func name(advertisedName: String,
+                     accountVehicleLabel: String?,
+                     preferAccountSummary: Bool,
+                     isCurrentVehicleBound: Bool) -> String {
+        guard preferAccountSummary, isCurrentVehicleBound else { return advertisedName }
+        let label = accountVehicleLabel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return label.isEmpty ? advertisedName : label
+    }
+}
+
 /// Persistent, independent BLE connection, JPEG preview and transport estimates.
 struct NiuBluetoothSettings: Equatable, Sendable {
     static let metadataByteCount = 12
     static let validProtocolVersions = [10, 20, 21]
+    static let preferAccountSummaryKey = "niuBluetooth.settings.preferAccountSummaryOnScanSave"
     static var numericFields: [NiuBluetoothSettingsField] { NiuBluetoothSettingsField.numericFields }
 
     var scanDurationSeconds = 12
@@ -684,6 +697,8 @@ struct NiuBluetoothSettings: Equatable, Sendable {
     var mtu = 100
     var payloadLimit = 0
     var ackGroupSize = 30
+    /// 从附近扫描保存当前车辆已绑定的仪表时，优先使用账号车辆摘要作为预设名称。
+    var preferAccountSummaryOnScanSave = true
 
     static func key(for field: NiuBluetoothSettingsField) -> String {
         "niuBluetooth.settings.\(field.rawValue)"
@@ -752,6 +767,9 @@ struct NiuBluetoothSettings: Equatable, Sendable {
            let version = NiuBluetoothProtocolVersion(rawValue: number.intValue) {
             settings.protocolVersion = version
         }
+        if let number = defaults.object(forKey: Self.preferAccountSummaryKey) as? NSNumber {
+            settings.preferAccountSummaryOnScanSave = number.boolValue
+        }
         return settings
     }
 
@@ -760,6 +778,7 @@ struct NiuBluetoothSettings: Equatable, Sendable {
             defaults.set(value(for: field), forKey: Self.key(for: field))
         }
         defaults.set(protocolVersion.rawValue, forKey: Self.key(for: .protocolVersion))
+        defaults.set(preferAccountSummaryOnScanSave, forKey: Self.preferAccountSummaryKey)
     }
 
     func resolvedProtocolVersion(detectedVersion: Int?) -> Int {
@@ -1017,6 +1036,7 @@ final class NiuBluetoothSettingsViewController: UIViewController {
     private var textFields: [NiuBluetoothSettingsField: UITextField] = [:]
     private var errorLabels: [NiuBluetoothSettingsField: UILabel] = [:]
     private let protocolControl = UISegmentedControl(items: NiuBluetoothProtocolVersion.allCases.map { $0.title })
+    private let preferSummarySwitch = UISwitch()
     private let effectiveLabel = UILabel()
     private let scrollView = UIScrollView()
     private let stack = UIStackView()
@@ -1068,6 +1088,22 @@ final class NiuBluetoothSettingsViewController: UIViewController {
         effectiveLabel.textColor = .secondaryLabel
         effectiveLabel.numberOfLines = 0
 
+        let summaryTitle = UILabel()
+        summaryTitle.text = CWL("扫描保存优先使用账号车辆摘要")
+        summaryTitle.font = .preferredFont(forTextStyle: .subheadline)
+        summaryTitle.numberOfLines = 0
+        summaryTitle.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        preferSummarySwitch.isOn = draft.preferAccountSummaryOnScanSave
+        preferSummarySwitch.setContentHuggingPriority(.required, for: .horizontal)
+        preferSummarySwitch.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.draft.preferAccountSummaryOnScanSave = self.preferSummarySwitch.isOn
+        }, for: .valueChanged)
+        let summaryRow = UIStackView(arrangedSubviews: [summaryTitle, preferSummarySwitch])
+        summaryRow.axis = .horizontal
+        summaryRow.alignment = .center
+        summaryRow.spacing = 8
+
         let connectionRows = [
             row(.scanDuration), row(.connectTimeout), row(.discoveryTimeout), row(.maximumDevices)
         ]
@@ -1077,6 +1113,11 @@ final class NiuBluetoothSettingsViewController: UIViewController {
         ]
         let transportRows = [protocolRow(), row(.mtu), row(.payloadLimit), row(.ackGroupSize), effectiveLabel]
 
+        stack.addArrangedSubview(section(
+            title: CWL("蓝牙预设"),
+            footer: CWL("开启后，从附近设备保存当前车辆已绑定的蓝牙仪表时，预设名称使用账号车辆摘要；关闭后使用蓝牙广播名。仅影响本机显示名称，不改变设备摘要、绑定或自动连接。"),
+            views: [summaryRow]
+        ))
         stack.addArrangedSubview(section(
             title: CWL("连接控制"),
             footer: CWL("仅影响下次扫描/连接；打开本页不需要蓝牙权限。"),
@@ -1208,6 +1249,7 @@ final class NiuBluetoothSettingsViewController: UIViewController {
     @objc private func save() {
         view.endEditing(true)
         var candidate = draft
+        candidate.preferAccountSummaryOnScanSave = preferSummarySwitch.isOn
         var errors: [NiuBluetoothSettingsField: String] = [:]
         for field in NiuBluetoothSettings.numericFields {
             let text = textFields[field]?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -1232,6 +1274,7 @@ final class NiuBluetoothSettingsViewController: UIViewController {
 
     private func restoreDefaults() {
         draft = NiuBluetoothSettings()
+        preferSummarySwitch.isOn = draft.preferAccountSummaryOnScanSave
         protocolControl.selectedSegmentIndex = 0
         for field in NiuBluetoothSettings.numericFields {
             textFields[field]?.text = String(draft.value(for: field))

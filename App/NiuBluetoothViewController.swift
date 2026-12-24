@@ -7106,7 +7106,13 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             button.addAction(UIAction { [weak self] _ in
                 guard let self else { return }
                 if self.managesBluetoothPresets {
-                    let preset = NiuBLEPreset(name: name, digest: digest)
+                    let presetName = NiuBLEPresetSaveNamePolicy.name(
+                        advertisedName: name,
+                        accountVehicleLabel: vehicle?.summary.label,
+                        preferAccountSummary: self.settings.preferAccountSummaryOnScanSave,
+                        isCurrentVehicleBound: kind == .currentVehicleBound
+                    )
+                    let preset = NiuBLEPreset(name: presetName, digest: digest)
                     let boundConflict = NiuPresetTargetPolicy.isBoundConflict(digest: digest,
                                                                               vehicle: vehicle?.identity)
                     let message: String
@@ -7117,7 +7123,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                     } else {
                         message = CWL("仅保存自己的仪表。下次启动蓝牙投屏时将尝试自动连接此设备。")
                     }
-                    let alert = UIAlertController(title: name, message: message, preferredStyle: .alert)
+                    let alert = UIAlertController(title: presetName, message: message, preferredStyle: .alert)
                     alert.addAction(UIAlertAction(title: CWL("保存并自动连接"), style: .default) { [weak self] _ in
                         self?.persistObservedProtocolIfConnected(for: digest)
                         self?.stopScan()

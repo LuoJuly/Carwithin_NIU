@@ -3489,6 +3489,20 @@ struct NiuDisplaySmoke {
             }
         }
         let base = NiuBluetoothSettings()
+        precondition(base.preferAccountSummaryOnScanSave, "account summary preference must default on")
+        precondition(NiuBLEPresetSaveNamePolicy.name(advertisedName: "NIU Link 041C",
+                                                    accountVehicleLabel: "黑牛 · NX 顶配版 传奇黑 · SN …ZH3W",
+                                                    preferAccountSummary: true,
+                                                    isCurrentVehicleBound: true)
+            == "黑牛 · NX 顶配版 传奇黑 · SN …ZH3W")
+        precondition(NiuBLEPresetSaveNamePolicy.name(advertisedName: "NIU Link 041C",
+                                                    accountVehicleLabel: "黑牛 · NX 顶配版 传奇黑 · SN …ZH3W",
+                                                    preferAccountSummary: false,
+                                                    isCurrentVehicleBound: true) == "NIU Link 041C")
+        precondition(NiuBLEPresetSaveNamePolicy.name(advertisedName: "NIU Link 041C",
+                                                    accountVehicleLabel: "黑牛 · NX 顶配版 传奇黑 · SN …ZH3W",
+                                                    preferAccountSummary: true,
+                                                    isCurrentVehicleBound: false) == "NIU Link 041C")
         precondition(base.scanDurationSeconds == 12)
         precondition(base.connectTimeoutSeconds == 12)
         precondition(base.discoveryTimeoutSeconds == 8)
@@ -3591,6 +3605,7 @@ struct NiuDisplaySmoke {
         customized.mtu = 185
         customized.payloadLimit = 150
         customized.ackGroupSize = 21
+        customized.preferAccountSummaryOnScanSave = false
         let suite = "CarWithin.NiuBluetoothSettingsSmoke"
         guard let defaults = UserDefaults(suiteName: suite) else { preconditionFailure("settings defaults") }
         defaults.removePersistentDomain(forName: suite)

@@ -12,6 +12,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import com.example.carwithin.LocalizedText as Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -19,6 +20,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -57,6 +59,9 @@ internal fun NiuBleSettingsDialog(
     var values by remember(initial) { mutableStateOf(niuBleFieldValues(initial)) }
     var errors by remember { mutableStateOf(emptyMap<NiuBleField, String>()) }
     var profile by remember(initial) { mutableStateOf(initial.imageProfile) }
+    var preferAccountSummary by remember(initial) {
+        mutableStateOf(initial.preferAccountSummaryOnScanSave)
+    }
 
     fun update(field: NiuBleField, value: String) {
         if (value.length <= 6 && value.all { it.isDigit() }) {
@@ -75,6 +80,26 @@ internal fun NiuBleSettingsDialog(
             ) {
                 Text(
                     "连接控制在下一次扫描或连接时生效；图片与传输仅用于离线预览，不改变真实射频 MTU、车辆协议或发送行为。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                NiuBleSettingsGroup("蓝牙预设")
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        "扫描保存优先使用账号车辆摘要",
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Switch(
+                        checked = preferAccountSummary,
+                        onCheckedChange = { preferAccountSummary = it },
+                    )
+                }
+                Text(
+                    "开启后，从附近设备保存当前车辆已绑定的蓝牙仪表时，预设名称使用账号车辆摘要；关闭后使用蓝牙广播名。仅影响本机显示名称，不改变设备摘要、绑定或自动连接。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -159,6 +184,7 @@ internal fun NiuBleSettingsDialog(
                 TextButton(onClick = {
                     values = niuBleFieldValues(NiuBleSettings())
                     profile = NiuBleImageProfile.LEGACY
+                    preferAccountSummary = true
                     errors = emptyMap()
                 }) {
                     Text("恢复默认（草稿）")
@@ -172,7 +198,10 @@ internal fun NiuBleSettingsDialog(
                 if (settings == null) {
                     errors = parsed.errors
                 } else {
-                    onSave(settings.copy(imageProfile = profile))
+                    onSave(settings.copy(
+                        imageProfile = profile,
+                        preferAccountSummaryOnScanSave = preferAccountSummary,
+                    ))
                 }
             }) {
                 Text("保存")

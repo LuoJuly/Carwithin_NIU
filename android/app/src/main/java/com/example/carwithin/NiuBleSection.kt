@@ -1510,7 +1510,13 @@ internal fun NiuBleSection(
                                         val verified = verifiedDigest != null && digest == verifiedDigest
                                         if (index > 0) HorizontalDivider()
                                         Column(Modifier.fillMaxWidth().clickable {
-                                            candidate = NiuBlePreset(digest, device.displayName)
+                                            val saveName = niuBlePresetNameOnScanSave(
+                                                advertisedName = device.displayName,
+                                                currentVehicleLabel = currentVehicle?.vehicleLabel,
+                                                preferAccountSummary = settings.preferAccountSummaryOnScanSave,
+                                                isCurrentVehicleBound = current,
+                                            )
+                                            candidate = NiuBlePreset(digest, saveName)
                                         }.padding(horizontal = 16.dp, vertical = 12.dp)) {
                                             RawText(device.displayName, style = MaterialTheme.typography.bodyLarge)
                                             RawText((if (current) NiuLoc.tr("当前车辆 · ") else "") +
