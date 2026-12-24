@@ -13929,6 +13929,7 @@ extension ReceiverViewController {
         case .play: return "niu_nxt_play"
         case .mtSport2026: return "niu_mt_sport"
         case .nltCiti2025: return "niu_nlt_citi"
+        case .nstCiti2026: return "niu_nlt_citi"
         case .fxtSport: return "niu_fxt_sport"
         case .nxtSport: return "niu_nxt_sport"
         case .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026: return "niu_nxt2"
@@ -17055,6 +17056,7 @@ extension ReceiverViewController {
             case .wind, .fxWind: modelNote = CWL("普通版，非 Pro 版。")
             case .mtSport2026: modelNote = CWL("已验证。")
             case .nltCiti2025: modelNote = CWL("蓝牙图片导航。")
+            case .nstCiti2026: modelNote = CWL("参数未验证。")
             case .fxtSport: modelNote = ""
             case .nxtSport: modelNote = CWL("参数未验证。")
             case .play: modelNote = CWL("BLE 2.0 兼容模式。")

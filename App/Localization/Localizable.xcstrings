@@ -101447,6 +101447,17 @@
           }
         }
       }
+    },
+    "小牛 NST Citi 2026 4.3 寸": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "NIU NST Citi 2026 4.3-inch"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

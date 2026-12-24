@@ -603,7 +603,7 @@ struct NiuDisplaySmoke {
         precondition(NiuBLEPresetMetadata.associatedModel(for: first, defaults: defaults) == "wind")
         precondition(NiuBLEPresetMetadata.associatedModel(for: second, defaults: defaults) == "nltCiti2025")
 
-        for raw in ["play", "nltCiti2025", "wind", "fxWind"] {
+        for raw in ["play", "nltCiti2025", "nstCiti2026", "wind", "fxWind"] {
             precondition(NiuBLEPresetMetadata.referenceProtocol(forModelRawValue: raw) == .v20)
         }
         for raw in ["mtSport2026", "nxt2Citi2026", "nxt2Sport2026", "nxMarathon2026"] {

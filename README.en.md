@@ -78,6 +78,7 @@ Bluetooth image projection requests the dashboard aspect ratio from CarLife or C
 | 小牛 FX 风速 2026 4.3 寸 | Auto (Bluetooth 20) | Standard | 345×255 | 300 ms | 9216 bytes | 40% / 30% | Unverified |
 | 小牛 MT Sport 2026 4.3 寸 | Auto (Bluetooth 21) | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 70% | Android verified |
 | 小牛 NLT Citi 2025 4.3 寸 | Auto (Bluetooth 20) | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 70% | Android verified |
+| 小牛 NST Citi 2026 4.3 寸 | Auto (Bluetooth 20) | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 70% | Unverified |
 | 小牛 FXT Sport 2025 5 寸 | Auto (Bluetooth 20/21) | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 30% | iOS verified |
 | 小牛 NXT Sport 2025 5 寸 | Auto (Bluetooth 20/21) | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 30% | Unverified |
 | 小牛 NX 风速 Plus 2026 4.3 寸 | Auto (Bluetooth 20) | Compatibility | 345×255 | 300 ms | 3500 bytes | 50% / 30% | Unverified |
@@ -108,6 +109,8 @@ On iOS, after a Bluetooth connection is authorized and bound, repeated BLE statu
 **MT Sport 2026 (4.3-inch display)** is available under 设置 → 车型预设 → 小牛蓝牙投屏 on iOS and Android. It uses automatic protocol detection and needs no dashboard Wi-Fi setup. A capture from the official NIU app 5.14.0 showed BLE v20, up to 501 JPEG bytes per chunk and approximately 2.17 seconds between stationary frames. CarWithin uses a 300 ms minimum interval and a 9 KiB image cap. Actual refresh times depend on image size and dashboard acknowledgments.
 
 **NLT Citi 2025 (4.3-inch display)** is available under 设置 → 车型预设 → 小牛蓝牙投屏 on iOS and Android. It uses automatic protocol detection and needs no dashboard Wi-Fi setup. Its defaults match MT Sport 2026 (345×255, 50% first-frame quality, 70% subsequent quality, 300 ms minimum interval, 501-byte chunks, 9216-byte image cap and repeated frames enabled), with settings stored separately per model. Verified on Android.
+
+**NST Citi 2026 (4.3-inch display)** is available under 设置 → 车型预设 → 小牛蓝牙投屏 on iOS and Android. It uses automatic protocol detection and needs no dashboard Wi-Fi setup. Its defaults match MT Sport 2026 (345×255, 50% first-frame quality, 70% subsequent quality, 300 ms minimum interval, 501-byte chunks, 9216-byte image cap and repeated frames enabled), with settings stored separately per model. Not yet vehicle-verified.
 
 **NXT2 Citi 2026 (5-inch display)**, **NXT2 Sport 2026 (5-inch display)** and **NX Marathon 2026 (5-inch display)** are available under 设置 → 车型预设 → 小牛蓝牙投屏 on iOS and Android. They use automatic protocol detection and need no dashboard Wi-Fi setup. Their defaults use 345×255 images, 50% first-frame quality, 70% subsequent quality, a 300 ms minimum interval, 494-byte chunks, a 9216-byte image cap and repeated frames enabled, with settings stored separately per model. They have not been vehicle-verified.
 

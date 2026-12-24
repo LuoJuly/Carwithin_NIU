@@ -14564,9 +14564,10 @@ final class NiuWindPhotoChannel: NiuBLEAuthorizedNavigationModule,
 }
 
 enum NiuPhotoModel: String, CaseIterable {
-    case wind, fxWind, nxWindPlus, fxWindPlus, mtSport2026, nltCiti2025, fxtSport, nxtSport, play, nxt2Citi2026, nxt2Sport2026, nxMarathon2026
+    case wind, fxWind, nxWindPlus, fxWindPlus, mtSport2026, nltCiti2025, nstCiti2026, fxtSport, nxtSport, play, nxt2Citi2026, nxt2Sport2026, nxMarathon2026
     var needsVerification: Bool {
         self == .nxWindPlus || self == .fxWindPlus || self == .nxtSport || self == .play ||
+            self == .nstCiti2026 ||
             self == .nxt2Citi2026 || self == .nxt2Sport2026 || self == .nxMarathon2026
     }
     /// Pending vehicle models display the unified "未验证" badge; Play stays hidden.
@@ -14591,6 +14592,7 @@ enum NiuPhotoModel: String, CaseIterable {
         case .play: return NiuBLECL("小牛 NXT Play 2024 5 寸")
         case .mtSport2026: return NiuBLECL("小牛 MT Sport 2026 4.3 寸")
         case .nltCiti2025: return NiuBLECL("小牛 NLT Citi 2025 4.3 寸")
+        case .nstCiti2026: return NiuBLECL("小牛 NST Citi 2026 4.3 寸")
         case .fxtSport: return NiuBLECL("小牛 FXT Sport 2025 5 寸")
         case .nxtSport: return NiuBLECL("小牛 NXT Sport 2025 5 寸")
         case .nxt2Citi2026: return NiuBLECL("小牛 NXT2 Citi 2026 5 寸")
@@ -14600,7 +14602,7 @@ enum NiuPhotoModel: String, CaseIterable {
     }
     var repeatsByDefault: Bool { self != .wind && self != .fxWind }
     func initial(_ field: NiuPhotoField) -> Int {
-        if self == .nltCiti2025 { return NiuPhotoModel.mtSport2026.initial(field) }
+        if self == .nltCiti2025 || self == .nstCiti2026 { return NiuPhotoModel.mtSport2026.initial(field) }
         if self == .nxt2Citi2026 || self == .nxt2Sport2026 || self == .nxMarathon2026 {
             switch field {
             case .first: return 50
@@ -16465,7 +16467,7 @@ extension NiuPhotoModel {
     /// protocol is always kept from the authorized GATT session.
     func defaultBLEProtocolVersion(observed: Int? = nil) -> Int {
         switch self {
-        case .play, .nxWindPlus, .fxWindPlus, .nltCiti2025, .wind, .fxWind:
+        case .play, .nxWindPlus, .fxWindPlus, .nltCiti2025, .nstCiti2026, .wind, .fxWind:
             return 20
         case .mtSport2026, .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026:
             return 21

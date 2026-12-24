@@ -504,6 +504,7 @@ class NiuBlePlayCompatTest {
             listOf(
                 NiuPhotoModel.NX_WIND_PLUS,
                 NiuPhotoModel.FX_WIND_PLUS,
+                NiuPhotoModel.NST_CITI_2026,
                 NiuPhotoModel.NXT_SPORT,
                 NiuPhotoModel.PLAY,
                 NiuPhotoModel.NXT2_CITI_2026,
@@ -516,6 +517,7 @@ class NiuBlePlayCompatTest {
             listOf(
                 NiuPhotoModel.NX_WIND_PLUS,
                 NiuPhotoModel.FX_WIND_PLUS,
+                NiuPhotoModel.NST_CITI_2026,
                 NiuPhotoModel.NXT_SPORT,
                 NiuPhotoModel.NXT2_CITI_2026,
                 NiuPhotoModel.NXT2_SPORT_2026,
@@ -537,6 +539,10 @@ class NiuBlePlayCompatTest {
         assertNull(NiuPhotoModel.WIND.listVerificationText)
         assertTrue(NiuPhotoModel.PLAY.needsVerification)
         assertFalse(NiuPhotoModel.PLAY.showsVerificationBadge)
+        assertTrue(NiuPhotoModel.NST_CITI_2026.needsVerification)
+        assertTrue(NiuPhotoModel.NST_CITI_2026.showsVerificationBadge)
+        assertFalse(NiuPhotoModel.NST_CITI_2026.isExplicitlyUnverified)
+        assertEquals("未验证", NiuPhotoModel.NST_CITI_2026.listVerificationText)
         assertTrue(NiuPhotoModel.NXT_SPORT.showsVerificationBadge)
         assertTrue(NiuPhotoModel.NXT2_CITI_2026.needsVerification)
         assertTrue(NiuPhotoModel.NXT2_CITI_2026.showsVerificationBadge)

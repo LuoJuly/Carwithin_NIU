@@ -361,7 +361,7 @@ internal object NiuBlePresets {
 
 /** UI-only reference protocol hint; never used by the sender or authorization. */
 internal fun niuPhotoModelReferenceProtocol(model: NiuPhotoModel): String = when (model) {
-    NiuPhotoModel.PLAY, NiuPhotoModel.NLT_CITI_2025,
+    NiuPhotoModel.PLAY, NiuPhotoModel.NLT_CITI_2025, NiuPhotoModel.NST_CITI_2026,
     NiuPhotoModel.WIND, NiuPhotoModel.FX_WIND,
     NiuPhotoModel.NX_WIND_PLUS, NiuPhotoModel.FX_WIND_PLUS -> "20"
     NiuPhotoModel.MT_SPORT_2026, NiuPhotoModel.NXT2_CITI_2026,

@@ -4404,8 +4404,8 @@ struct NiuBLEProjectionSmoke {
                       "photo canvas keeps 320 floor on tall custom dimensions")
             } else { check(false, "local pacing store") }
             let mtSport = NiuPhotoModel.mtSport2026
-            check(NiuPhotoModel.allCases == [.wind, .fxWind, .nxWindPlus, .fxWindPlus, .mtSport2026, .nltCiti2025, .fxtSport, .nxtSport, .play, .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026] &&
-                  NiuPhotoModel.allCases.filter { $0.needsVerification } == [.nxWindPlus, .fxWindPlus, .nxtSport, .play, .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026],
+            check(NiuPhotoModel.allCases == [.wind, .fxWind, .nxWindPlus, .fxWindPlus, .mtSport2026, .nltCiti2025, .nstCiti2026, .fxtSport, .nxtSport, .play, .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026] &&
+                  NiuPhotoModel.allCases.filter { $0.needsVerification } == [.nxWindPlus, .fxWindPlus, .nstCiti2026, .nxtSport, .play, .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026],
                   "BLE preset order and verification")
             check(NiuPhotoModel.wind.title == "小牛 NX 风速 2026 4.3 寸", "NX Wind preset title")
             let fxWind = NiuPhotoModel.fxWind
@@ -4477,6 +4477,11 @@ struct NiuBLEProjectionSmoke {
                   mtSport.initial(.interval) == 300 && mtSport.repeatsByDefault &&
                   mtSport.initial(.payload) == 501 && mtSport.initial(.limit) == 9216,
                   "MT Sport 2026 BLE photo defaults")
+            check(NiuPhotoModel.nstCiti2026.title == "小牛 NST Citi 2026 4.3 寸" &&
+                  NiuPhotoModel.nstCiti2026.needsVerification &&
+                  NiuPhotoModel.nstCiti2026.showsVerificationBadge &&
+                  NiuPhotoField.allCases.allSatisfy { NiuPhotoModel.nstCiti2026.initial($0) == mtSport.initial($0) },
+                  "NST Citi 2026 uses 4.3-inch Bluetooth photo defaults and stays unverified")
             let nltCiti = NiuPhotoModel.nltCiti2025
             check(nltCiti.title == "小牛 NLT Citi 2025 4.3 寸" &&
                   nltCiti.rawValue != mtSport.rawValue &&
@@ -4503,6 +4508,27 @@ struct NiuBLEProjectionSmoke {
                       NiuPhotoField.interval.read(for: .mtSport2026, defaults: store) == 1200,
                       "NLT Citi 2025 falls back to MT Sport 2026 defaults, not stored MT Sport values")
             } else { check(false, "local NLT Citi store") }
+            let nstSuite = "local.photo.nstciti." + UUID().uuidString
+            if let nstStore = UserDefaults(suiteName: nstSuite) {
+                defer { nstStore.removePersistentDomain(forName: nstSuite) }
+                nstStore.set(60, forKey: "niu.photo.mtSport2026.next")
+                nstStore.set(1200, forKey: "niu.photo.mtSport2026.interval")
+                nstStore.set(66, forKey: "niu.photo.nltCiti2025.next")
+                nstStore.set(90, forKey: "niu.photo.nstCiti2026.next")
+                nstStore.set(1600, forKey: "niu.photo.nstCiti2026.interval")
+                check(NiuPhotoField.next.read(for: .nstCiti2026, defaults: nstStore) == 90 &&
+                      NiuPhotoField.interval.read(for: .nstCiti2026, defaults: nstStore) == 1600 &&
+                      NiuPhotoField.next.read(for: .mtSport2026, defaults: nstStore) == 60 &&
+                      NiuPhotoField.next.read(for: .nltCiti2025, defaults: nstStore) == 66,
+                      "NST Citi 2026 reads its own stored values without sharing MT Sport or NLT Citi settings")
+                nstStore.removeObject(forKey: "niu.photo.nstCiti2026.next")
+                nstStore.removeObject(forKey: "niu.photo.nstCiti2026.interval")
+                check(NiuPhotoField.next.read(for: .nstCiti2026, defaults: nstStore) == 70 &&
+                      NiuPhotoField.interval.read(for: .nstCiti2026, defaults: nstStore) == 300 &&
+                      NiuPhotoField.next.read(for: .mtSport2026, defaults: nstStore) == 60 &&
+                      NiuPhotoField.next.read(for: .nltCiti2025, defaults: nstStore) == 66,
+                      "NST Citi 2026 falls back to MT Sport 2026 defaults, not stored MT Sport or NLT Citi values")
+            } else { check(false, "local NST Citi store") }
             let nxt2Citi = NiuPhotoModel.nxt2Citi2026
             check(nxt2Citi.title == "小牛 NXT2 Citi 2026 5 寸" &&
                   nxt2Citi.rawValue != nxtSport.rawValue &&
@@ -10597,7 +10623,7 @@ struct NiuBLEProjectionSmoke {
               "cancel diagnostic reports the stage and does not claim display")
 
         do {
-            check(NiuPhotoModel.allCases.filter { $0.showsVerificationBadge } == [.nxWindPlus, .fxWindPlus, .nxtSport, .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026]
+            check(NiuPhotoModel.allCases.filter { $0.showsVerificationBadge } == [.nxWindPlus, .fxWindPlus, .nstCiti2026, .nxtSport, .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026]
                     && NiuPhotoModel.play.needsVerification
                     && NiuPhotoModel.nxWindPlus.needsVerification
                     && NiuPhotoModel.nxWindPlus.showsVerificationBadge

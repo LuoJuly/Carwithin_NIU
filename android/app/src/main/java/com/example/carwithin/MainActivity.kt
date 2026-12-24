@@ -3602,6 +3602,7 @@ class MainActivity : ComponentActivity() {
         NiuPhotoModel.PLAY -> R.drawable.niu_nxt_play
         NiuPhotoModel.MT_SPORT_2026 -> R.drawable.niu_mt_sport
         NiuPhotoModel.NLT_CITI_2025 -> R.drawable.niu_nlt_citi
+        NiuPhotoModel.NST_CITI_2026 -> R.drawable.niu_nlt_citi
         NiuPhotoModel.FXT_SPORT -> R.drawable.niu_fxt_sport
         NiuPhotoModel.NXT_SPORT -> R.drawable.niu_nxt_sport
         NiuPhotoModel.NXT2_CITI_2026 -> R.drawable.niu_nxt2
