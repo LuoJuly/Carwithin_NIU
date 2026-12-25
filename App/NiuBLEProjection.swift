@@ -4144,18 +4144,6 @@ public struct NiuWheelSettings: Equatable, Sendable {
     }
 }
 
-/// Supported Magic Wheel double-click outputs: previous/next track only. Missing,
-/// legacy Select/OK or any other unsupported value stays disabled.
-public enum NiuWheelDoubleAction: String, CaseIterable, Equatable, Sendable {
-    case previous
-    case next
-
-    public static func load(_ raw: String?) -> NiuWheelDoubleAction? {
-        guard let raw else { return nil }
-        return NiuWheelDoubleAction(rawValue: raw)
-    }
-}
-
 /// Ignore duplicate media callbacks for the same HID gesture.
 struct NiuWheelMediaGate {
     private var last: TimeInterval?
@@ -12551,11 +12539,14 @@ enum NiuKqiCloud {
     }
 
     /// Read-only wheel pressure/temperature for the currently bound vehicle. Prefers the
-    /// dedicated `v5/tire_gauge/realtime` endpoint and falls back to `index_info` only for an
-    /// unsupported/absent route or no usable dedicated payload. Never retries cancellation,
-    /// authorization failures or identity mismatches, and never logs payloads.
+    /// dedicated `v5/tire_gauge/realtime` endpoint and falls back to `index_info` for
+    /// non-authorization failures or when the dedicated payload has no usable readings.
+    /// Offline vehicles/sensors still use their last cloud reading up to the history limit.
+    /// Never retries cancellation or identity mismatches, and never logs payloads.
     static let wheelFreshnessMaximumAgeMilliseconds: Int64 = powerFreshnessMaximumAgeMilliseconds
-    static let wheelHistoryMaximumAgeMilliseconds: Int64 = 900_000
+    /// Keep showing the last cloud wheel reading for up to 7 days (with its update age)
+    /// even when the vehicle or wheel sensors are offline while parked.
+    static let wheelHistoryMaximumAgeMilliseconds: Int64 = 7 * 24 * 60 * 60 * 1000
     static let wheelFreshnessFutureToleranceMilliseconds: Int64 = powerFreshnessFutureToleranceMilliseconds
     private static let minimumWheelMilliseconds: Int64 = 100_000_000_000
 
@@ -12613,9 +12604,9 @@ enum NiuKqiCloud {
                                          nowMilliseconds: currentMilliseconds()) {
             case .usable(let info):
                 return info
-            case .identityMismatch, .unusable:
+            case .identityMismatch:
                 return nil
-            case .noSupportedReadings:
+            case .unusable, .noSupportedReadings:
                 break
             }
         } catch {
@@ -12640,17 +12631,17 @@ enum NiuKqiCloud {
     }
 
     static func wheelRealtimeFallbackAllowed(httpStatus: Int?, cloudStatus: Int?) -> Bool {
-        let unsupported: Set<Int> = [404, 405, 410, 501]
-        if let cloudStatus, cloudStatus != 0 { return unsupported.contains(cloudStatus) }
-        if let httpStatus { return unsupported.contains(httpStatus) }
-        return false
+        // Authorization failures must not be retried against another endpoint; every
+        // other failure can still try the legacy index_info route.
+        if httpStatus == 401 || cloudStatus == 1131 { return false }
+        return true
     }
 
     private static func shouldFallbackWheelRealtime(_ error: Error) -> Bool {
-        guard let cloud = error as? NiuKqiError else { return false }
+        guard let cloud = error as? NiuKqiError else { return true }
         switch cloud {
         case .message:
-            return false
+            return true
         case .authRequired:
             return false
         case .response(_, let httpStatus, let cloudStatus):
@@ -12678,9 +12669,6 @@ enum NiuKqiCloud {
         guard let data = rawData as? [String: Any] else { return .unusable }
         if let rawSN = data["sn"] {
             guard let value = rawSN as? String, value == sn else { return .identityMismatch }
-        }
-        if let rawOnline = data["ss_online_sta"], strictPowerBit(rawOnline) != 1 {
-            return .unusable
         }
         func side(_ key: String) -> (pressure: NiuKqiCloudWheelReading?,
                                      temperature: NiuKqiCloudWheelReading?,
@@ -12751,26 +12739,40 @@ enum NiuKqiCloud {
         if let rawSN = data["sn"] {
             guard let value = rawSN as? String, value == sn else { return nil }
         }
-        if let rawOnline = data["ss_online_sta"] {
-            guard strictPowerBit(rawOnline) == 1 else { return nil }
-        }
         guard nowMilliseconds > 0 else { return nil }
-        let frontTimestamp = freshWheelTimestamp(data["front_wheel_update_timestamp"], nowMilliseconds: nowMilliseconds)
-        let backTimestamp = freshWheelTimestamp(data["back_wheel_update_timestamp"], nowMilliseconds: nowMilliseconds)
-        func reading(_ key: String, timestamp: Int64?, pressure: Bool) -> NiuKqiCloudWheelReading? {
+        // The legacy response has no wheel timestamps; use the vehicle info timestamp only
+        // when it is displayable, and keep the reading as historical so old values can show.
+        let infoTimestamp = displayableWheelTimestamp(data["infoTimestamp"],
+                                                      nowMilliseconds: nowMilliseconds,
+                                                      allowHistory: true)
+        let frontOwnTimestamp = displayableWheelTimestamp(data["front_wheel_update_timestamp"],
+                                                          nowMilliseconds: nowMilliseconds,
+                                                          allowHistory: true)
+        let backOwnTimestamp = displayableWheelTimestamp(data["back_wheel_update_timestamp"],
+                                                         nowMilliseconds: nowMilliseconds,
+                                                         allowHistory: true)
+        let frontTimestamp = frontOwnTimestamp ?? infoTimestamp
+        let backTimestamp = backOwnTimestamp ?? infoTimestamp
+        func reading(_ key: String, timestamp: Int64?, pressure: Bool,
+                     usingInfoTimestamp: Bool) -> NiuKqiCloudWheelReading? {
             guard let timestamp, let raw = data[key], let value = cloudNumber(raw), value.isFinite else { return nil }
             if pressure {
                 guard value > 0, value <= 20 else { return nil }
             } else {
                 guard value >= -100, value <= 200 else { return nil }
             }
-            return NiuKqiCloudWheelReading(value: value, updatedAtMilliseconds: timestamp)
+            return NiuKqiCloudWheelReading(value: value, updatedAtMilliseconds: timestamp,
+                                          historicalAllowed: true, disconnected: usingInfoTimestamp)
         }
         let info = NiuKqiCloudWheelInfo(
-            frontPressureBar: reading("front_wheel_pressure", timestamp: frontTimestamp, pressure: true),
-            backPressureBar: reading("back_wheel_pressure", timestamp: backTimestamp, pressure: true),
-            frontTemperatureC: reading("front_wheel_temperature", timestamp: frontTimestamp, pressure: false),
-            backTemperatureC: reading("back_wheel_temperature", timestamp: backTimestamp, pressure: false)
+            frontPressureBar: reading("front_wheel_pressure", timestamp: frontTimestamp, pressure: true,
+                                      usingInfoTimestamp: frontOwnTimestamp == nil),
+            backPressureBar: reading("back_wheel_pressure", timestamp: backTimestamp, pressure: true,
+                                     usingInfoTimestamp: backOwnTimestamp == nil),
+            frontTemperatureC: reading("front_wheel_temperature", timestamp: frontTimestamp, pressure: false,
+                                       usingInfoTimestamp: frontOwnTimestamp == nil),
+            backTemperatureC: reading("back_wheel_temperature", timestamp: backTimestamp, pressure: false,
+                                      usingInfoTimestamp: backOwnTimestamp == nil)
         )
         return info.isEmpty ? nil : info
     }
@@ -12847,12 +12849,6 @@ enum NiuKqiCloud {
             frontHistorical: frontHistorical,
             backHistorical: backHistorical
         )
-    }
-
-    private static func freshWheelTimestamp(_ raw: Any?, nowMilliseconds: Int64) -> Int64? {
-        guard let timestamp = strictWheelTimestamp(raw),
-              isFreshWheelTimestamp(timestamp, nowMilliseconds: nowMilliseconds) else { return nil }
-        return timestamp
     }
 
     private static func displayableWheelTimestamp(_ raw: Any?, nowMilliseconds: Int64,
@@ -14564,7 +14560,7 @@ final class NiuWindPhotoChannel: NiuBLEAuthorizedNavigationModule,
 }
 
 enum NiuPhotoModel: String, CaseIterable {
-    case wind, fxWind, nxWindPlus, fxWindPlus, mtSport2026, nltCiti2025, nstCiti2026, fxtSport, nxtSport, play, nxt2Citi2026, nxt2Sport2026, nxMarathon2026
+    case wind, fxWind, nxWindPlus, fxWindPlus, mtSport2026, nltCiti2025, nstCiti2026, fsCiti2026, fxtSport, nxtSport, play, nxt2Citi2026, nxt2Sport2026, nxMarathon2026
     var needsVerification: Bool {
         self == .nxWindPlus || self == .fxWindPlus || self == .nxtSport || self == .play ||
             self == .nxt2Citi2026 || self == .nxt2Sport2026 || self == .nxMarathon2026
@@ -14592,6 +14588,7 @@ enum NiuPhotoModel: String, CaseIterable {
         case .mtSport2026: return NiuBLECL("小牛 MT Sport 2026 4.3 寸")
         case .nltCiti2025: return NiuBLECL("小牛 NLT Citi 2025 4.3 寸")
         case .nstCiti2026: return NiuBLECL("小牛 NST Citi 2026 4.3 寸")
+        case .fsCiti2026: return NiuBLECL("小牛 FS Citi 2026 4.3 寸")
         case .fxtSport: return NiuBLECL("小牛 FXT Sport 2025 5 寸")
         case .nxtSport: return NiuBLECL("小牛 NXT Sport 2025 5 寸")
         case .nxt2Citi2026: return NiuBLECL("小牛 NXT2 Citi 2026 5 寸")
@@ -14601,7 +14598,7 @@ enum NiuPhotoModel: String, CaseIterable {
     }
     var repeatsByDefault: Bool { self != .wind && self != .fxWind }
     func initial(_ field: NiuPhotoField) -> Int {
-        if self == .nltCiti2025 || self == .nstCiti2026 { return NiuPhotoModel.mtSport2026.initial(field) }
+        if self == .nltCiti2025 || self == .nstCiti2026 || self == .fsCiti2026 { return NiuPhotoModel.mtSport2026.initial(field) }
         if self == .nxt2Citi2026 || self == .nxt2Sport2026 || self == .nxMarathon2026 {
             switch field {
             case .first: return 50
@@ -16359,6 +16356,7 @@ struct NiuBLETransportProfile: Codable, Equatable, Sendable {
 /// Local-only settings keyed by device digest + model + live GATT protocol.
 struct NiuBLETransportProfileStore {
     static let storageKey = "niu.ble.transportProfiles.v1"
+    static let modelStorageKey = "niu.ble.transportModelProfiles.v1"
 
     private let defaults: UserDefaults
 
@@ -16376,6 +16374,14 @@ struct NiuBLETransportProfileStore {
             return nil
         }
         return "v1|\(cleaned)|\(model.rawValue)|\(protocolVersion)"
+    }
+
+    static func modelKey(model: NiuPhotoModel,
+                         protocolVersion: Int) -> String? {
+        guard NiuBLETransportProfile.supportedProtocolVersions.contains(protocolVersion) else {
+            return nil
+        }
+        return "m1|\(model.rawValue)|\(protocolVersion)"
     }
 
     private func loadAll() -> [String: NiuBLETransportProfile] {
@@ -16410,6 +16416,62 @@ struct NiuBLETransportProfileStore {
             return nil
         }
         return loadAll()[key]
+    }
+
+    /// Model-level defaults shared by every device for one model and protocol.
+    private func loadAllModels() -> [String: NiuBLETransportProfile] {
+        guard let data = defaults.data(forKey: Self.modelStorageKey),
+              let decoded = try? JSONDecoder().decode([String: NiuBLETransportProfile].self, from: data) else {
+            return [:]
+        }
+        return decoded.filter { entry in
+            let parts = entry.key.split(separator: "|", omittingEmptySubsequences: false)
+            guard parts.count == 3, parts[0] == "m1", let version = Int(parts[2]) else { return false }
+            return version == entry.value.protocolVersion && entry.value.isValid
+        }
+    }
+
+    func modelProfile(for model: NiuPhotoModel,
+                      protocolVersion: Int) -> NiuBLETransportProfile? {
+        guard let key = Self.modelKey(model: model, protocolVersion: protocolVersion) else { return nil }
+        return loadAllModels()[key]
+    }
+
+    /// Device override wins; otherwise the model-level default applies.
+    func effectiveProfile(for digest: String?,
+                          model: NiuPhotoModel,
+                          protocolVersion: Int) -> NiuBLETransportProfile? {
+        if let digest, !digest.isEmpty,
+           let device = profile(for: digest, model: model, protocolVersion: protocolVersion) {
+            return device
+        }
+        return modelProfile(for: model, protocolVersion: protocolVersion)
+    }
+
+    @discardableResult
+    func saveModel(_ profile: NiuBLETransportProfile,
+                   for model: NiuPhotoModel,
+                   protocolVersion: Int) -> Bool {
+        guard profile.protocolVersion == protocolVersion, profile.isValid,
+              let key = Self.modelKey(model: model, protocolVersion: protocolVersion) else {
+            return false
+        }
+        var all = loadAllModels()
+        all[key] = profile
+        guard let data = try? JSONEncoder().encode(all) else { return false }
+        defaults.set(data, forKey: Self.modelStorageKey)
+        return true
+    }
+
+    func removeModel(for model: NiuPhotoModel, protocolVersion: Int) {
+        guard let key = Self.modelKey(model: model, protocolVersion: protocolVersion) else { return }
+        var all = loadAllModels()
+        guard all.removeValue(forKey: key) != nil else { return }
+        if all.isEmpty {
+            defaults.removeObject(forKey: Self.modelStorageKey)
+        } else if let data = try? JSONEncoder().encode(all) {
+            defaults.set(data, forKey: Self.modelStorageKey)
+        }
     }
 
     @discardableResult
@@ -16466,9 +16528,9 @@ extension NiuPhotoModel {
     /// protocol is always kept from the authorized GATT session.
     func defaultBLEProtocolVersion(observed: Int? = nil) -> Int {
         switch self {
-        case .play, .nxWindPlus, .fxWindPlus, .nltCiti2025, .nstCiti2026, .wind, .fxWind:
+        case .play, .nxWindPlus, .fxWindPlus, .nltCiti2025, .wind, .fxWind:
             return 20
-        case .mtSport2026, .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026:
+        case .mtSport2026, .nstCiti2026, .fsCiti2026, .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026:
             return 21
         case .fxtSport, .nxtSport:
             if let observed, [20, 21].contains(observed) { return observed }

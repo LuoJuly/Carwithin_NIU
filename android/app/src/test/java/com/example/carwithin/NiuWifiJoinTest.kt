@@ -157,6 +157,7 @@ class NiuWifiJoinTest {
                 NiuPhotoModel.MT_SPORT_2026,
                 NiuPhotoModel.NLT_CITI_2025,
                 NiuPhotoModel.NST_CITI_2026,
+                NiuPhotoModel.FS_CITI_2026,
                 NiuPhotoModel.FXT_SPORT,
                 NiuPhotoModel.NXT_SPORT,
                 NiuPhotoModel.PLAY,
@@ -245,6 +246,64 @@ class NiuWifiJoinTest {
         val loaded = NiuProfileSnapshotCodec.loadPhoto(snapshots, NiuPhotoModel.NST_CITI_2026)
         assertNotNull(loaded)
         for (field in NiuPhotoField.entries) assertEquals(customNst[field], loaded!![field])
+    }
+
+    @Test fun fsCitiSharesMtSportDefaultsWithIndependentStorage() {
+        val fs = NiuPhotoOptions(NiuPhotoModel.FS_CITI_2026)
+        val mt = NiuPhotoOptions(NiuPhotoModel.MT_SPORT_2026)
+        val nlt = NiuPhotoOptions(NiuPhotoModel.NLT_CITI_2025)
+        assertEquals("小牛 FS Citi 2026 4.3 寸", fs.model.title)
+        assertEquals(mt.copy(model = fs.model), fs)
+        for (field in NiuPhotoField.entries) assertEquals(mt[field], fs[field])
+        assertEquals(345, fs[NiuPhotoField.WIDTH])
+        assertEquals(255, fs[NiuPhotoField.HEIGHT])
+        assertEquals(50, fs[NiuPhotoField.FIRST])
+        assertEquals(70, fs[NiuPhotoField.NEXT])
+        assertEquals(300, fs[NiuPhotoField.INTERVAL])
+        assertEquals(501, fs[NiuPhotoField.PAYLOAD])
+        assertEquals(30, fs[NiuPhotoField.GROUP])
+        assertEquals(9216, fs[NiuPhotoField.LIMIT])
+        assertFalse(fs.skipSame)
+        assertFalse(fs.model.needsVerification)
+        assertFalse(fs.model.showsVerificationBadge)
+        assertFalse(fs.model.isExplicitlyUnverified)
+        assertNull(fs.model.listVerificationText)
+        assertNull(fs.model.detailVerificationText)
+        assertEquals("21", niuPhotoModelReferenceProtocol(fs.model))
+        assertEquals(21, niuPhotoModelDefaultBleVersion(fs.model))
+        assertFalse(NiuBlePlayCompat.supports(fs.model, 20))
+        assertNotEquals(NiuProfileSnapshotCodec.keyPhoto(mt.model), NiuProfileSnapshotCodec.keyPhoto(fs.model))
+        assertNotEquals(NiuProfileSnapshotCodec.keyPhoto(nlt.model), NiuProfileSnapshotCodec.keyPhoto(fs.model))
+
+        val prefs = NiuAspectCompensationTest.MemoryPrefs()
+        prefs.edit()
+            .putInt("MT_SPORT_2026." + NiuPhotoField.NEXT.name, 55)
+            .putInt("MT_SPORT_2026." + NiuPhotoField.INTERVAL.name, 1200)
+            .putInt("NLT_CITI_2025." + NiuPhotoField.NEXT.name, 66)
+            .putInt("FS_CITI_2026." + NiuPhotoField.NEXT.name, 88)
+            .putInt("FS_CITI_2026." + NiuPhotoField.INTERVAL.name, 1500)
+            .apply()
+        val loadedFs = loadPhotoOptions(prefs, NiuPhotoModel.FS_CITI_2026)
+        assertEquals(88, loadedFs[NiuPhotoField.NEXT])
+        assertEquals(1500, loadedFs[NiuPhotoField.INTERVAL])
+        assertEquals(55, loadPhotoOptions(prefs, NiuPhotoModel.MT_SPORT_2026)[NiuPhotoField.NEXT])
+        assertEquals(66, loadPhotoOptions(prefs, NiuPhotoModel.NLT_CITI_2025)[NiuPhotoField.NEXT])
+        prefs.edit()
+            .remove("FS_CITI_2026." + NiuPhotoField.NEXT.name)
+            .remove("FS_CITI_2026." + NiuPhotoField.INTERVAL.name)
+            .apply()
+        assertEquals(70, loadPhotoOptions(prefs, NiuPhotoModel.FS_CITI_2026)[NiuPhotoField.NEXT])
+        assertEquals(300, loadPhotoOptions(prefs, NiuPhotoModel.FS_CITI_2026)[NiuPhotoField.INTERVAL])
+        assertEquals(55, loadPhotoOptions(prefs, NiuPhotoModel.MT_SPORT_2026)[NiuPhotoField.NEXT])
+
+        val snapshots = NiuAspectCompensationTest.MemoryPrefs()
+        assertTrue(NiuProfileSnapshotCodec.savePhoto(snapshots, NiuPhotoModel.NLT_CITI_2025, nlt))
+        assertNull(NiuProfileSnapshotCodec.loadPhoto(snapshots, NiuPhotoModel.FS_CITI_2026))
+        val customFs = fs.copy(values = mapOf(NiuPhotoField.NEXT to 77, NiuPhotoField.INTERVAL to 1400))
+        assertTrue(NiuProfileSnapshotCodec.savePhoto(snapshots, NiuPhotoModel.FS_CITI_2026, customFs))
+        val loaded = NiuProfileSnapshotCodec.loadPhoto(snapshots, NiuPhotoModel.FS_CITI_2026)
+        assertNotNull(loaded)
+        for (field in NiuPhotoField.entries) assertEquals(customFs[field], loaded!![field])
     }
 
     @Test fun nltCitiSharesMtSportDefaultsWithIndependentStorage() {

@@ -367,7 +367,7 @@ internal fun niuPhotoModelReferenceProtocol(model: NiuPhotoModel): String = when
     NiuPhotoModel.NX_WIND_PLUS, NiuPhotoModel.FX_WIND_PLUS -> "20"
     NiuPhotoModel.MT_SPORT_2026, NiuPhotoModel.NXT2_CITI_2026,
     NiuPhotoModel.NXT2_SPORT_2026, NiuPhotoModel.NX_MARATHON_2026,
-    NiuPhotoModel.NST_CITI_2026 -> "21"
+    NiuPhotoModel.NST_CITI_2026, NiuPhotoModel.FS_CITI_2026 -> "21"
     else -> "20/21"
 }
 
@@ -1096,6 +1096,7 @@ internal fun NiuBleSection(
         var editorProtocol by remember { mutableStateOf(20) }
         var editorConfig by remember { mutableStateOf(NiuBleTransferConfig()) }
         var configDrafts by remember { mutableStateOf(emptyMap<Int, NiuBleTransferConfig>()) }
+        var clearedProtocols by remember { mutableStateOf(emptySet<Int>()) }
         var advancedOpen by remember { mutableStateOf(false) }
         var sawScan by remember { mutableStateOf(false) }
         fun startEditingPreset(item: NiuBlePreset) {
@@ -1116,6 +1117,7 @@ internal fun NiuBleSection(
                 ?: preferredPresetVersion
             editorProtocol = initialProtocol
             configDrafts = emptyMap()
+            clearedProtocols = emptySet()
             editorConfig = NiuBleTransferConfigStore.load(
                 context,
                 item.digest,
@@ -1694,6 +1696,7 @@ internal fun NiuBleSection(
                                 Modifier.fillMaxWidth().clickable {
                                     modelDraft = null
                                     configDrafts = emptyMap()
+                                    clearedProtocols = emptySet()
                                     editorConfig = NiuBleTransferConfigStore.load(
                                         context, item.digest, null, editorProtocol,
                                     )
@@ -1709,6 +1712,7 @@ internal fun NiuBleSection(
                                         val next = if (modelDraft == model) null else model
                                         modelDraft = next
                                         configDrafts = emptyMap()
+                                        clearedProtocols = emptySet()
                                         editorConfig = NiuBleTransferConfigStore.load(
                                             context, item.digest, next, editorProtocol,
                                         )
@@ -1754,6 +1758,7 @@ internal fun NiuBleSection(
                                     onConfigChange = {
                                         editorConfig = it
                                         configDrafts = configDrafts + (editorProtocol to it)
+                                        clearedProtocols = clearedProtocols - editorProtocol
                                     },
                                     onOpenAdvanced = { advancedOpen = true },
                                 )
@@ -1776,7 +1781,8 @@ internal fun NiuBleSection(
                                 val previousMode = NiuBleTransferConfigStore.load(
                                     context, item.digest, modelDraft, editorProtocol,
                                 ).mode
-                                val all = configDrafts + (editorProtocol to editorConfig)
+                                val all = (configDrafts + (editorProtocol to editorConfig))
+                                    .filterKeys { it !in clearedProtocols }
                                 all.forEach { (protocol, config) ->
                                     NiuBleTransferConfigStore.save(
                                         context,
@@ -1789,7 +1795,8 @@ internal fun NiuBleSection(
                                 // If this device owns the active custom BLE vehicle, keep that
                                 // protocol's custom strategy in sync with the explicit edit. A
                                 // device-only save with unchanged strategy leaves the custom intact.
-                                if (NiuBlePresets.selected(context)?.digest == item.digest) {
+                                if (NiuBlePresets.selected(context)?.digest == item.digest &&
+                                    editorProtocol !in clearedProtocols) {
                                     val active = NiuBleCustomPresetStore.activeForModel(context, modelDraft)
                                     val activeMode = active?.modeFor(editorProtocol)
                                     val strategyChanged = if (activeMode != null) {
@@ -1823,10 +1830,25 @@ internal fun NiuBleSection(
                     initial = editorConfig,
                     liveProtocol = liveProtocolForEdit,
                     connected = sameConnected,
+                    hasDeviceOverride = NiuBleTransferConfigStore.deviceOverride(
+                        context, item.digest, modelDraft, editorProtocol,
+                    ) != null,
                     onDismiss = { advancedOpen = false },
+                    onClearOverride = {
+                        NiuBleTransferConfigStore.clearDeviceOverride(
+                            context, item.digest, modelDraft, editorProtocol,
+                        )
+                        clearedProtocols = clearedProtocols + editorProtocol
+                        configDrafts = configDrafts - editorProtocol
+                        editorConfig = NiuBleTransferConfigStore.load(
+                            context, item.digest, modelDraft, editorProtocol,
+                        )
+                        advancedOpen = false
+                    },
                     onSave = { saved ->
                         editorConfig = saved
                         configDrafts = configDrafts + (editorProtocol to saved)
+                        clearedProtocols = clearedProtocols - editorProtocol
                         advancedOpen = false
                     },
                 )

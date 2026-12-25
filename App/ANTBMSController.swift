@@ -1439,7 +1439,13 @@ private final class NiuDashRuntime: @unchecked Sendable {
         if seconds < 60 {
             return CWL("更新于 {1} 秒前", [String(describing: (seconds))])
         }
-        return CWL("更新于 {1} 分钟前", [String(describing: (seconds / 60))])
+        if seconds < 3600 {
+            return CWL("更新于 {1} 分钟前", [String(describing: (seconds / 60))])
+        }
+        if seconds < 86400 {
+            return CWL("更新于 {1} 小时前", [String(describing: (seconds / 3600))])
+        }
+        return CWL("更新于 {1} 天前", [String(describing: (seconds / 86400))])
     }
 
     private static func wheelSensorNote(pressureVisible: Bool, temperatureVisible: Bool,
@@ -1483,7 +1489,13 @@ private final class NiuDashRuntime: @unchecked Sendable {
         if seconds < 60 {
             return CWL("云端胎压胎温更新于 {1} 秒前", [String(describing: (seconds))])
         }
-        return CWL("云端胎压胎温更新于 {1} 分钟前", [String(describing: (seconds / 60))])
+        if seconds < 3600 {
+            return CWL("云端胎压胎温更新于 {1} 分钟前", [String(describing: (seconds / 60))])
+        }
+        if seconds < 86400 {
+            return CWL("云端胎压胎温更新于 {1} 小时前", [String(describing: (seconds / 3600))])
+        }
+        return CWL("云端胎压胎温更新于 {1} 天前", [String(describing: (seconds / 86400))])
     }
 
     /// Explicit refresh: no GPS/BMS/TCP/preview/cache-interval dependency; coalesces in-flight

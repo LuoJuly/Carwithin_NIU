@@ -182,6 +182,7 @@ final class NativeReceiver {
     var onCarUIRequested: (() -> Void)?
     // NetService must be published/stopped on a thread with a run loop (main).
     private var discoveryService: NetService?
+    private var discoveryDelegate: DiscoveryServiceDelegate?
     var onLog: ((String) -> Void)?
     var onListening: ((UInt16, ReceiverConfiguration) -> Void)?
     var onStartupMilestone: ((CarPlayMediaSession.StartupMilestone) -> Void)?
@@ -942,19 +943,21 @@ final class NativeReceiver {
                         if configuration.controlPublicKey != nil {
                             self.log(CWL("CarPlay 启动请求与 AirPlay 接收端公钥一致"))
                         }
-                        do {
-                            let target = try MediaSocketAddress(configuration.controlAddress, port: actualPort)
-                            let probe = try target.localProbe()
-                            probeSocket = probe.socket
-                            probePort = probe.port
-                            self.queue.asyncAfter(deadline: .now() + 1.5) { [weak self, weak candidate] in
-                                guard let self, let candidate, self.listener === candidate, probeSocket != nil else { return }
-                                probeSocket = nil
-                                self.log(CWL("控制监听自检超时 · {1}，继续等待系统回连", [route.label]))
-                            }
-                        } catch {
-                            self.log(CWL("控制监听自检失败 · {1} · {2}", [route.label, String(describing: error)]))
+                    }
+                    // Probe every listener, including .network, so the log distinguishes
+                    // "address/listener unreachable" from "CarPlay service never connected".
+                    do {
+                        let target = try MediaSocketAddress(configuration.controlAddress, port: actualPort)
+                        let probe = try target.localProbe()
+                        probeSocket = probe.socket
+                        probePort = probe.port
+                        self.queue.asyncAfter(deadline: .now() + 1.5) { [weak self, weak candidate] in
+                            guard let self, let candidate, self.listener === candidate, probeSocket != nil else { return }
+                            probeSocket = nil
+                            self.log(CWL("控制监听自检超时 · {1}，继续等待系统回连", [route.label]))
                         }
+                    } catch {
+                        self.log(CWL("控制监听自检失败 · {1} · {2}", [route.label, String(describing: error)]))
                     }
                     didListen = true
                     self.log(CWL("原生 RTSP 监听器已在端口 {1} 就绪", [String(describing: actualPort)]))
@@ -962,15 +965,32 @@ final class NativeReceiver {
                     DispatchQueue.main.async { [weak self, weak candidate] in
                         guard let self, let candidate, self.generation == generation, self.listener === candidate else { return }
                         if advertiseDiscovery {
+                            self.stopDiscoveryService()
                             let service = NetService(domain: "local.", type: ReceiverConfiguration.discoveryType,
                                 name: configuration.name, port: Int32(actualPort))
                             service.setTXTRecord(NetService.data(fromTXTRecord: [
                                 "app": Data("TDSCarKit".utf8), "deviceid": Data(configuration.deviceID.utf8)]))
-                            self.discoveryService?.stop(); self.discoveryService = service; service.publish()
+                            let delegate = DiscoveryServiceDelegate(
+                                onPublish: { [weak self] sender in
+                                    guard let self, self.discoveryService === sender else { return }
+                                    self.log(CWL("NetService 发布成功 · {1} · {2} · 端口 {3}", [
+                                        String(describing: ReceiverConfiguration.discoveryType),
+                                        String(describing: sender.name), String(sender.port)]))
+                                },
+                                onFailure: { [weak self] sender, error in
+                                    guard let self, self.discoveryService === sender else { return }
+                                    let code = error[NSNetServicesErrorCode]?.intValue ?? 0
+                                    self.log(CWL("NetService 发布失败 · {1} · {2} · 错误 {3}", [
+                                        String(describing: ReceiverConfiguration.discoveryType),
+                                        String(describing: sender.name), String(code)]))
+                                })
+                            self.discoveryService = service
+                            self.discoveryDelegate = delegate
+                            service.delegate = delegate
+                            service.publish()
                             self.onLog?(CWL("正在通过 {1} 发布 {2}", [String(describing: ReceiverConfiguration.discoveryType), String(describing: configuration.name)]))
                         } else if route.loopback {
-                            self.discoveryService?.stop()
-                            self.discoveryService = nil
+                            self.stopDiscoveryService()
                         }
                         var live = configuration
                         live.port = actualPort
@@ -1271,7 +1291,7 @@ final class NativeReceiver {
     private func stopOnQueue() {
         stopBackgroundVideoMonitor()
         zeehoConfirmHeld = false
-        DispatchQueue.main.async { [weak self] in self?.discoveryService?.stop(); self?.discoveryService = nil }
+        DispatchQueue.main.async { [weak self] in self?.stopDiscoveryService() }
         generation = UUID(); listener?.cancel(); listener = nil
         controlPathMonitor?.cancel()
         controlPathMonitor = nil
@@ -1740,5 +1760,28 @@ final class NativeReceiver {
             return RTSPResponse(status: 501, reason: "Not Implemented")
         }
     }
+    // Main-thread only. Keep the delegate alive until NetService publishes or fails.
+    private func stopDiscoveryService() {
+        discoveryService?.delegate = nil
+        discoveryService?.stop()
+        discoveryService = nil
+        discoveryDelegate = nil
+    }
     private func log(_ message: String) { DispatchQueue.main.async { [weak self] in self?.onLog?(message) } }
+}
+
+/// Reports the `_tds-carkit._tcp` NetService publish result; callbacks arrive on main.
+private final class DiscoveryServiceDelegate: NSObject, NetServiceDelegate {
+    private let onPublish: (NetService) -> Void
+    private let onFailure: (NetService, [String: NSNumber]) -> Void
+
+    init(onPublish: @escaping (NetService) -> Void,
+         onFailure: @escaping (NetService, [String: NSNumber]) -> Void) {
+        self.onPublish = onPublish
+        self.onFailure = onFailure
+    }
+    func netServiceDidPublish(_ sender: NetService) { onPublish(sender) }
+    func netService(_ sender: NetService, didNotPublish errorDict: [String: NSNumber]) {
+        onFailure(sender, errorDict)
+    }
 }

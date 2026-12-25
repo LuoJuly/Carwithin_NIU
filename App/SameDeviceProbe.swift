@@ -220,6 +220,14 @@ final class SameDeviceProbe {
             onLog?(CWL("本机 CarPlay 请求 · {1} · 端口 {2} · {3}",
                        [route.label, String(configuration.port), wifi == nil ? CWL("不发送 Wi-Fi 配置") : CWL("附带 Wi-Fi 配置")]))
         }
+        // 记录 0x4301 实际携带的地址类型/接口/端口/公钥长度，不输出完整地址或公钥。
+        let interface = ReceiverConfiguration.localIPv4Interfaces().first {
+            $0.address == configuration.controlAddress
+        }?.name ?? (configuration.niuControlRoute.loopback ? "lo0" : "-")
+        onLog?(CWL("0x4301 字段 · {1} · 地址 {2} · 接口 {3} · 端口 {4} · 公钥 {5} 字节 · {6}",
+                   [route.label, NiuLocalAddressDiagnostic.maskedIPv4(configuration.controlAddress),
+                    interface, String(configuration.port), String(configuration.controlPublicKey?.count ?? 0),
+                    wifi == nil ? CWL("不发送 Wi-Fi 配置") : CWL("附带 Wi-Fi 配置")]))
         try send(AccessoryMessages.startSession(address: configuration.controlAddress, port: configuration.port,
             deviceID: configuration.deviceID, wifi: wifi, airPlayPublicKey: configuration.controlPublicKey))
     }

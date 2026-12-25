@@ -1033,6 +1033,225 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         (settingsNavigation?.topViewController ?? self).present(alert, animated: true)
     }
 
+    // MARK: - 车型级高级蓝牙参数（按车型+协议保存，设备覆盖优先）
+
+    private func niuBLEModelAdvancedProtocols(for model: NiuPhotoModel) -> [Int] {
+        if model == .fxtSport || model == .nxtSport { return [20, 21] }
+        return [model.defaultBLEProtocolVersion()]
+    }
+
+    private func niuBLEModelProfile(for model: NiuPhotoModel,
+                                    protocolVersion: Int) -> NiuBLETransportProfile {
+        NiuBLETransportProfileStore().modelProfile(for: model, protocolVersion: protocolVersion)
+            ?? NiuBLETransportProfile(protocolVersion: protocolVersion)
+    }
+
+    private func updateNiuBLEModelProfile(model: NiuPhotoModel,
+                                          protocolVersion: Int,
+                                          _ mutate: (inout NiuBLETransportProfile) -> Void) {
+        var draft = niuBLEModelProfile(for: model, protocolVersion: protocolVersion)
+        mutate(&draft)
+        guard draft.protocolVersion == protocolVersion, draft.validate().isValid else { return }
+        guard NiuBLETransportProfileStore().saveModel(draft, for: model,
+                                                       protocolVersion: protocolVersion) else { return }
+        reloadVisibleSettings()
+    }
+
+    private static func niuBLEModelStrategyIcon(_ strategy: NiuBLETransportStrategy) -> String {
+        switch strategy {
+        case .automatic: return "arrow.triangle.branch"
+        case .standard: return "checkmark.shield"
+        case .compatible: return "wrench.and.screwdriver"
+        }
+    }
+
+    private func niuBLEModelAdvancedPage() -> SettingsPageController {
+        let model = NiuPhotoModel.current
+        let protocols = niuBLEModelAdvancedProtocols(for: model)
+        let controller = page(CWL("高级蓝牙参数")) { [unowned self] in
+            var sections: [SettingsSection] = [
+                SettingsSection(
+                    footer: CWL("按车型和蓝牙协议保存；当前设备未单独保存高级覆盖时使用这里的车型默认值。设备级覆盖在「蓝牙预设 → 编辑蓝牙 → 高级设置」中修改。"),
+                    [
+                        .info(CWL("当前车型"), model.title, icon: ("shippingbox", .systemBlue)),
+                        .note(CWL("关闭投屏后修改，下次启动生效；自定义车型的投屏协议可在「蓝牙预设」中切换。"), icon: ("info.circle", .systemGray)),
+                    ]
+                ),
+            ]
+            for version in protocols {
+                let profile = self.niuBLEModelProfile(for: model, protocolVersion: version)
+                func numericRow(_ field: NiuBLETransportProfileField,
+                                icon: String,
+                                color: UIColor = .systemBlue) -> SettingsRow {
+                    let current = profile.value(for: field)
+                    return .action(field.title, icon: (icon, color), detail: {
+                        "\(current) \(field.unit)"
+                    }) { [weak self] in
+                        guard let self else { return }
+                        let presenter = self.settingsNavigation?.topViewController ?? self
+                        let defaultValue = NiuBLETransportProfile(protocolVersion: version).value(for: field)
+                        self.promptNiuBLEModelProfileNumber(field: field,
+                                                            current: current,
+                                                            defaultValue: defaultValue,
+                                                            presenter: presenter) { value in
+                            self.updateNiuBLEModelProfile(model: model, protocolVersion: version) {
+                                $0.setValue(value, for: field)
+                            }
+                        }
+                    }
+                }
+                func toggleRow(_ title: String,
+                               icon: String,
+                               color: UIColor,
+                               value: Bool,
+                               update: @escaping (inout NiuBLETransportProfile) -> Void) -> SettingsRow {
+                    .action(title, icon: (icon, color), detail: {
+                        value ? CWL("开") : CWL("关")
+                    }) { [weak self] in
+                        self?.updateNiuBLEModelProfile(model: model,
+                                                       protocolVersion: version,
+                                                       update)
+                    }
+                }
+                var rows: [SettingsRow] = []
+                rows.append(.page(CWL("投屏方式"),
+                                  icon: (Self.niuBLEModelStrategyIcon(profile.strategy), .systemBlue),
+                                  detail: { [weak self] in
+                                      self?.niuBLEModelProfile(for: model, protocolVersion: version).strategy.title ?? ""
+                                  }) { [weak self] in
+                    guard let self else { return }
+                    self.settingsNavigation?.pushViewController(
+                        self.niuBLEModelStrategyPage(model: model, protocolVersion: version),
+                        animated: true)
+                })
+                rows.append(toggleRow(CWL("自动失败同版本切换"),
+                                      icon: "arrow.triangle.2.circlepath",
+                                      color: .systemOrange,
+                                      value: profile.autoSwitchOnReceiptTimeout) {
+                    $0.autoSwitchOnReceiptTimeout.toggle()
+                })
+                rows.append(toggleRow(CWL("静止画面保活"),
+                                      icon: "pause.circle",
+                                      color: .systemGreen,
+                                      value: profile.staticFrameKeepAliveEnabled) {
+                    $0.staticFrameKeepAliveEnabled.toggle()
+                })
+                if profile.staticFrameKeepAliveEnabled {
+                    rows.append(numericRow(.staticFrameKeepAliveIntervalMilliseconds,
+                                           icon: "timer", color: .systemGreen))
+                }
+                if version == 21 {
+                    rows.append(toggleRow(CWL("21 自动进出图片导航（试验）"),
+                                          icon: "arrow.up.arrow.down.circle",
+                                          color: .systemPurple,
+                                          value: profile.v21AutoNavigationLifecycle) {
+                        $0.v21AutoNavigationLifecycle.toggle()
+                    })
+                    rows.append(toggleRow(CWL("导航覆盖层清理（兼容模式）"),
+                                          icon: "eraser",
+                                          color: .systemTeal,
+                                          value: profile.overlayCleanupEnabled) {
+                        $0.overlayCleanupEnabled.toggle()
+                    })
+                    if profile.overlayCleanupEnabled {
+                        rows.append(numericRow(.overlayCleanupIntervalMilliseconds,
+                                               icon: "clock.arrow.circlepath", color: .systemTeal))
+                    }
+                }
+                sections.append(SettingsSection(CWL("蓝牙 {1} · 车型默认", [String(describing: (version))]),
+                    footer: version == 21
+                        ? CWL("21 自动进出图片导航与覆盖层清理默认关闭；覆盖层清理仅在已授权且本会话确认进入图片导航后生效。")
+                        : CWL("其他 BLE 20 车型不发送 Play 专属初始化或清理，仅在进入图片导航后按兼容时序发图。"),
+                    rows))
+                let compatRows: [SettingsRow] = [
+                    numericRow(.compatibilityMaximumJPEGBytes, icon: "photo", color: .systemPurple),
+                    numericRow(.compatibilityFirstImageWaitMilliseconds, icon: "hourglass"),
+                    numericRow(.compatibilityInfoOffsetMilliseconds, icon: "arrow.left.arrow.right"),
+                    numericRow(.compatibilityFirstChunkOffsetMilliseconds, icon: "arrow.right.circle"),
+                    numericRow(.compatibilityChunkSpacingMilliseconds, icon: "timer"),
+                    numericRow(.compatibilityRefreshIntervalMilliseconds, icon: "arrow.clockwise"),
+                ]
+                sections.append(SettingsSection(CWL("兼容模式参数"),
+                    footer: CWL("标准模式不生效；兼容模式按这些时序写入，载荷仍受协议、MTU、写入上限与用户分片上限约束。"),
+                    compatRows))
+                sections.append(SettingsSection(CWL("回执与超时"), [
+                    numericRow(.businessReceiptTimeoutMilliseconds, icon: "clock", color: .systemOrange),
+                    .note(CWL("用于标准模式确认等待与自动失败同版本切换判断；兼容模式不等业务确认即继续。"),
+                          icon: ("info.circle", .systemGray)),
+                ]))
+                sections.append(SettingsSection(footer: CWL("恢复后移除当前车型和协议的高级默认值。"), [
+                    .action(CWL("恢复当前车型默认"), icon: ("arrow.counterclockwise", .systemOrange)) { [weak self] in
+                        NiuBLETransportProfileStore().removeModel(for: model, protocolVersion: version)
+                        self?.reloadVisibleSettings()
+                    },
+                ]))
+            }
+            return sections
+        }
+        return controller
+    }
+
+    private func niuBLEModelStrategyPage(model: NiuPhotoModel,
+                                         protocolVersion: Int) -> SettingsPageController {
+        page(CWL("投屏方式")) { [unowned self] in
+            let current = self.niuBLEModelProfile(for: model, protocolVersion: protocolVersion).strategy
+            let rows = NiuBLETransportStrategy.allCases.map { strategy -> SettingsRow in
+                var row = SettingsRow.action(strategy.title,
+                                             icon: (Self.niuBLEModelStrategyIcon(strategy), .systemBlue),
+                                             detail: { strategy.explanation }) { [weak self] in
+                    self?.updateNiuBLEModelProfile(model: model, protocolVersion: protocolVersion) {
+                        $0.strategy = strategy
+                    }
+                    self?.settingsNavigation?.popViewController(animated: true)
+                }
+                row.checked = { current == strategy }
+                return row
+            }
+            return [SettingsSection(
+                CWL("蓝牙 {1} · 车型默认", [String(describing: (protocolVersion))]),
+                footer: CWL("当前车型未使用自定义投屏协议设置时生效；手动选择标准或兼容会覆盖自动策略。"),
+                rows
+            )]
+        }
+    }
+
+    private func promptNiuBLEModelProfileNumber(field: NiuBLETransportProfileField,
+                                                current: Int,
+                                                defaultValue: Int,
+                                                presenter: UIViewController,
+                                                onSave: @escaping (Int) -> Void) {
+        let message = CWL("范围 {1} · 默认 {2} {3}", [field.rangeText,
+                                                      String(describing: (defaultValue)),
+                                                      field.unit])
+        let alert = UIAlertController(title: field.title, message: message, preferredStyle: .alert)
+        let save = UIAlertAction(title: CWL("保存"), style: .default) { [weak alert] _ in
+            let text = alert?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard let value = Int(text), field.isValid(value) else { return }
+            onSave(value)
+        }
+        save.isEnabled = field.isValid(current)
+        alert.addTextField { input in
+            input.keyboardType = .numberPad
+            input.text = String(current)
+            input.accessibilityLabel = field.title
+            input.addAction(UIAction { [weak input, weak save] _ in
+                let text = input?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                save?.isEnabled = Int(text).map { field.isValid($0) } ?? false
+            }, for: .editingChanged)
+        }
+        if field == .compatibilityMaximumJPEGBytes {
+            alert.message = message + "\n" + CWL("快捷上限：3500 / 4096 / 6144 / 9216 字节（默认 3500 B）")
+            for bytes in NiuBLETransportProfile.jpegSizePresets {
+                let label = NiuPhotoField.sizeLabel(bytes) +
+                    (bytes == NiuBLETransportProfile.defaultCompatibilityJPEGBytes ? CWL("（默认）") : "")
+                alert.addAction(UIAlertAction(title: label, style: .default) { _ in onSave(bytes) })
+            }
+        }
+        alert.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
+        alert.addAction(save)
+        presenter.present(alert, animated: true)
+    }
+
     // MARK: - 实测参数快照（按车型/模式隔离，仅本机；不含网络与身份）
 
     private func confirmNiuSnapshot(title: String, message: String, action: String,
@@ -4713,6 +4932,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 let route = address == "127.0.0.1" ? CWL("本机回环") :
                     (address == ReceiverConfiguration.wifiIPv4Address() ? CWL("本机 Wi-Fi 地址") : CWL("热点桥接地址"))
                 log("蓝牙投屏：尝试使用" + route + "启动本机 CarPlay（实验），不发送 Wi-Fi 配置")
+            }
+            if modeControl.selectedSegmentIndex == 1 {
+                log(ReceiverConfiguration.localAddressSelectionLog(selected: address,
+                                                                   route: config.niuControlRoute))
             }
             if !restartingAutomatically {
                 listenerRetries.removeAll()
@@ -13933,6 +14156,7 @@ extension ReceiverViewController {
         case .mtSport2026: return "niu_mt_sport"
         case .nltCiti2025: return "niu_nlt_citi"
         case .nstCiti2026: return "niu_nlt_citi"
+        case .fsCiti2026: return "niu_fx_wind"
         case .fxtSport: return "niu_fxt_sport"
         case .nxtSport: return "niu_nxt_sport"
         case .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026: return "niu_nxt2"
@@ -15058,15 +15282,20 @@ extension ReceiverViewController {
     }
 
     private func wheelDoubleActionPreference() -> CarPlayControl? {
-        let raw = UserDefaults.standard.string(forKey: handlebarPreference("wheelDoubleAction"))
-        guard let saved = NiuWheelDoubleAction.load(raw),
-              let action = CarPlayControl(rawValue: saved.rawValue) else { return nil }
-        return action
+        guard let raw = UserDefaults.standard.string(forKey: handlebarPreference("wheelDoubleAction")) else {
+            return nil
+        }
+        return CarPlayControl(rawValue: raw)
+    }
+
+    private var wheelDoubleCommandEnabled: Bool {
+        guard outputMode == .niu || outputMode == .niuBLE,
+              NiuWheelSettings.load(output: outputMode.rawValue).enabled else { return false }
+        return true
     }
 
     private var wheelDoubleAction: CarPlayControl? {
-        guard outputMode == .niu || outputMode == .niuBLE,
-              NiuWheelSettings.load(output: outputMode.rawValue).enabled else { return nil }
+        guard wheelDoubleCommandEnabled else { return nil }
         return wheelDoubleActionPreference()
     }
 
@@ -15083,7 +15312,7 @@ extension ReceiverViewController {
     private func refreshWheelMediaCommand() {
         stopWheelMediaCommand()
         guard running, displayedVideo, !waitingForNetwork, modeControl.selectedSegmentIndex == 1,
-              !independentCoordinator.isCastingIndependent, wheelDoubleAction != nil,
+              !independentCoordinator.isCastingIndependent, wheelDoubleCommandEnabled,
               let startup = localStartupID else { return }
         let previous = UserDefaults.standard.bool(forKey: handlebarPreference("wheelDoublePrevious"))
         let center = MPRemoteCommandCenter.shared()
@@ -15209,11 +15438,11 @@ extension ReceiverViewController {
                 }
                 wheelRows.append(.control(CWL("旋钮方向反转"), icon: ("arrow.left.arrow.right", .systemPurple), wheelInvert))
                 if wheelSupportedOutput {
-                    let available: [CarPlayControl?] = [.previous, .next, nil]
+                    let available: [CarPlayControl?] = [nil] + CarPlayControl.allCases.map(Optional.some)
                     let actionKey = handlebarPreference("wheelDoubleAction")
                     let saved = wheelDoubleActionPreference()
                     let action = ChoiceMenu(items: available.map { $0?.title ?? CWL("不映射") }, wrapsTitle: true)
-                    action.selectedSegmentIndex = available.firstIndex(of: saved) ?? (available.count - 1)
+                    action.selectedSegmentIndex = available.firstIndex(of: saved) ?? 0
                     action.isEnabled = wheel.isOn
                     action.addAction(UIAction { [weak self, weak action] _ in
                         guard let action, available.indices.contains(action.selectedSegmentIndex) else { return }
@@ -15240,7 +15469,7 @@ extension ReceiverViewController {
             let wheelFooter: String
             if wheelSupportedOutput {
                 if wheelEnabled {
-                    wheelFooter = CWL("关闭独立地图缩放控制后，仍可用屏幕按钮缩放地图。双击旋钮默认为不映射，仅在 CarPlay 运行且系统将媒体键交给本应用时生效；原有媒体触发键保存值继续沿用，不另设选择项。设为不映射时，系统媒体播放仍可能响应相同媒体键。耳机、锁屏等相同媒体键也会触发所选动作。")
+                    wheelFooter = CWL("关闭独立地图缩放控制后，仍可用屏幕按钮缩放地图。双击旋钮默认为不映射，仅在 CarPlay 运行且系统将媒体键交给本应用时生效；原有媒体触发键保存值继续沿用，不另设选择项。设为不映射时会忽略本应用收到的该媒体键；耳机、锁屏等相同媒体键也会被本应用接管。")
                 } else {
                     wheelFooter = CWL("开启小牛魔术轮后，可设置旋转、双击和独立地图缩放。")
                 }
@@ -15433,9 +15662,9 @@ extension ReceiverViewController {
            let strategy = custom.strategy(for: protocolVersion) {
             return strategy
         }
-        if let digest = NiuBLEPreset.selected?.digest,
-           let profile = NiuBLETransportProfileStore().profile(for: digest, model: model,
-                                                                 protocolVersion: protocolVersion) {
+        let digest = NiuBLEPreset.selected?.digest
+        if let profile = NiuBLETransportProfileStore().effectiveProfile(for: digest, model: model,
+                                                                         protocolVersion: protocolVersion) {
             return profile.strategy
         }
         return .automatic
@@ -17074,7 +17303,7 @@ extension ReceiverViewController {
             case .wind, .fxWind: modelNote = CWL("普通版，非 Pro 版。")
             case .mtSport2026: modelNote = CWL("已验证。")
             case .nltCiti2025: modelNote = CWL("蓝牙图片导航。")
-            case .nstCiti2026: modelNote = CWL("已验证。")
+            case .nstCiti2026, .fsCiti2026: modelNote = CWL("已验证。")
             case .fxtSport: modelNote = ""
             case .nxtSport: modelNote = CWL("参数未验证。")
             case .play: modelNote = CWL("BLE 2.0 兼容模式。")
@@ -17090,6 +17319,11 @@ extension ReceiverViewController {
                         self.activeNiuBLEVehicleName()
                     }) { [unowned self] in
                         self.niuModelPresetsPage()
+                    },
+                    .page(CWL("高级蓝牙参数"), icon: ("slider.horizontal.3", .systemBlue), detail: {
+                        CWL("按车型保存")
+                    }) { [unowned self] in
+                        self.niuBLEModelAdvancedPage()
                     },
                     niuToggleRow(CWL("画面比例补偿"), icon: ("aspectratio", .systemGreen),
                                  value: NiuPhotoField.aspectEnabled) { NiuPhotoField.aspectEnabled = $0 }
@@ -17897,7 +18131,7 @@ extension ReceiverViewController {
         LocalDiagnosticLog.export { [weak self] url in
             guard let self else { return }
             if let url {
-                self.deliverExportedLog(url, transient: false)
+                self.deliverExportedLog(url, transient: false, full: false)
                 return
             }
             LocalDiagnosticLog.exportTransientLines(self.lines) { [weak self] transientURL in
@@ -17906,7 +18140,7 @@ extension ReceiverViewController {
                     self.alert(CWL("暂无日志"), CWL("当前没有可导出的日志。"))
                     return
                 }
-                self.deliverExportedLog(transientURL, transient: true)
+                self.deliverExportedLog(transientURL, transient: true, full: false)
             }
         }
     }
@@ -17939,7 +18173,7 @@ extension ReceiverViewController {
         LocalDiagnosticLog.exportFull { [weak self] url in
             guard let self else { return }
             if let url {
-                self.deliverExportedLog(url, transient: false)
+                self.deliverExportedLog(url, transient: false, full: true)
                 return
             }
             LocalDiagnosticLog.exportFullTransientLines(self.lines) { [weak self] transientURL in
@@ -17948,7 +18182,7 @@ extension ReceiverViewController {
                     self.alert(CWL("暂无日志"), CWL("当前没有可导出的日志。"))
                     return
                 }
-                self.deliverExportedLog(transientURL, transient: true)
+                self.deliverExportedLog(transientURL, transient: true, full: true)
             }
         }
     }
@@ -17968,7 +18202,7 @@ extension ReceiverViewController {
     }
 
     /// 手动导出：优先写入用户选择的默认目录；目录失效或写入失败时自动回退系统分享。
-    private func deliverExportedLog(_ sourceURL: URL, transient: Bool) {
+    private func deliverExportedLog(_ sourceURL: URL, transient: Bool, full: Bool) {
         let fallback: () -> Void = { [weak self] in self?.presentShareSheet(for: sourceURL) }
         guard let bookmark = UserDefaults.standard.data(forKey: Self.logExportFolderBookmarkKey) else {
             fallback()
@@ -17990,9 +18224,10 @@ extension ReceiverViewController {
         }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        formatter.dateFormat = "yyyy-MM-dd-HHmmss"
         let ext = sourceURL.pathExtension.isEmpty ? "txt" : sourceURL.pathExtension
-        let destination = folder.appendingPathComponent("CarWithin-log-\(formatter.string(from: Date())).\(ext)")
+        let kind = full ? "CarWithin-full-diagnostics" : "CarWithin-diagnostics"
+        let destination = folder.appendingPathComponent("\(kind)-\(formatter.string(from: Date())).\(ext)")
         do {
             if FileManager.default.fileExists(atPath: destination.path) {
                 try FileManager.default.removeItem(at: destination)

@@ -900,7 +900,7 @@ enum NiuBLEPresetMetadata {
     static let lastGattProtocolKey = "niu.ble.preset.lastGattProtocols.v1"
     static let photoModelsKey = "niu.ble.preset.photoModels.v1"
     static let supportedPhotoModelRawValues = [
-        "wind", "fxWind", "mtSport2026", "nltCiti2025", "nstCiti2026", "fxtSport",
+        "wind", "fxWind", "mtSport2026", "nltCiti2025", "nstCiti2026", "fsCiti2026", "fxtSport",
         "nxtSport", "play", "nxWindPlus", "fxWindPlus", "nxt2Citi2026", "nxt2Sport2026",
         "nxMarathon2026",
     ]
@@ -985,7 +985,7 @@ enum NiuBLEPresetMetadata {
         switch rawValue {
         case "play", "nxWindPlus", "fxWindPlus", "nltCiti2025", "wind", "fxWind":
             return .v20
-        case "mtSport2026", "nxt2Citi2026", "nxt2Sport2026", "nxMarathon2026", "nstCiti2026":
+        case "mtSport2026", "nxt2Citi2026", "nxt2Sport2026", "nxMarathon2026", "nstCiti2026", "fsCiti2026":
             return .v21
         case "fxtSport", "nxtSport":
             return .uncertain

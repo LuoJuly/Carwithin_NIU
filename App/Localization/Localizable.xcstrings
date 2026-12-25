@@ -1,6 +1,50 @@
 {
   "sourceLanguage": "zh-Hans",
   "strings": {
+    "本机 CarPlay 地址选择 · {1} · 选中 {2} {3}/{4} · 候选 {5}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local CarPlay address selection · {1} · selected {2} {3}/{4} · candidates {5}"
+          }
+        }
+      }
+    },
+    "0x4301 字段 · {1} · 地址 {2} · 接口 {3} · 端口 {4} · 公钥 {5} 字节 · {6}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "0x4301 fields · {1} · address {2} · interface {3} · port {4} · public key {5} bytes · {6}"
+          }
+        }
+      }
+    },
+    "NetService 发布成功 · {1} · {2} · 端口 {3}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "NetService published · {1} · {2} · port {3}"
+          }
+        }
+      }
+    },
+    "NetService 发布失败 · {1} · {2} · 错误 {3}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "NetService publish failed · {1} · {2} · error {3}"
+          }
+        }
+      }
+    },
     "CarPlay 源画布缩放": {
       "extractionState": "manual",
       "localizations": {
@@ -67783,13 +67827,13 @@
         }
       }
     },
-    "关闭独立地图缩放控制后，仍可用屏幕按钮缩放地图。双击旋钮默认为不映射，仅在 CarPlay 运行且系统将媒体键交给本应用时生效；原有媒体触发键保存值继续沿用，不另设选择项。设为不映射时，系统媒体播放仍可能响应相同媒体键。耳机、锁屏等相同媒体键也会触发所选动作。": {
+    "关闭独立地图缩放控制后，仍可用屏幕按钮缩放地图。双击旋钮默认为不映射，仅在 CarPlay 运行且系统将媒体键交给本应用时生效；原有媒体触发键保存值继续沿用，不另设选择项。设为不映射时会忽略本应用收到的该媒体键；耳机、锁屏等相同媒体键也会被本应用接管。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "When independent map zoom control is off, on-screen buttons still zoom the map. Knob double-click is unassigned by default and works only when CarPlay is running and the system routes media keys to this app; the saved media trigger-key preference continues to apply with no second selector. When unassigned, system media playback may still respond to the same media keys. The same media keys on headphones or the lock screen also trigger the selected action."
+            "value": "When independent map zoom control is off, on-screen buttons still zoom the map. Knob double-click is unassigned by default and works only when CarPlay is running and the system routes media keys to this app; the saved media trigger-key preference continues to apply with no separate selector. When unassigned, the media key received by this app is ignored; the same media keys on headphones or the lock screen are also taken over by this app."
           }
         }
       }
@@ -101047,6 +101091,50 @@
         }
       }
     },
+    "更新于 {1} 小时前": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "updated {1} h ago"
+          }
+        }
+      }
+    },
+    "更新于 {1} 天前": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "updated {1} d ago"
+          }
+        }
+      }
+    },
+    "云端胎压胎温更新于 {1} 小时前": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tire pressure and temperature cloud data updated {1} h ago"
+          }
+        }
+      }
+    },
+    "云端胎压胎温更新于 {1} 天前": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tire pressure and temperature cloud data updated {1} d ago"
+          }
+        }
+      }
+    },
     "正在获取胎压胎温数据…": {
       "extractionState": "manual",
       "localizations": {
@@ -101492,6 +101580,17 @@
         }
       }
     },
+    "小牛 FS Citi 2026 4.3 寸": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "NIU FS Citi 2026 4.3-inch"
+          }
+        }
+      }
+    },
     "使用 Apple 地图搜索与路线；底图独立于路线，可在 OpenFreeMap（该路线默认）与高德地图之间切换，底图偏好按路线服务分别保存。": {
       "extractionState": "manual",
       "localizations": {
@@ -101554,6 +101653,655 @@
           "stringUnit": {
             "state": "translated",
             "value": "1. Open the Amap Open Platform console: https://console.amap.com/dev/key/app\n2. Create an app and add a key; choose Web Service as the service platform (not Web JS or SDK).\n3. Web Service keys do not require a Bundle ID; current Bundle ID: {1} (for SDK type reference only, copyable).\n4. Paste the key into the field on this page. The key is saved automatically in the local keychain (this device only, not synced, not logged) and deleted by clearing the field.\n5. Search sends keyword and current location; route planning and off-route rerouting send origin and destination; basemap loading sends the basemap center; Amap routes require consent first.\n6. Map basemaps are saved separately per route service: Apple Maps defaults to OpenFreeMap (no key required), and Amap defaults to the Amap basemap (requires the key on this page and authorization); each can be switched independently, selecting only the Amap basemap does not request Amap route search, and Apple routes are unaffected by the Amap key, authorization, or basemap switching. With cache and preload enabled, OpenFreeMap shows the current map view first, then prefetches basemap tiles up to 2 km ahead along the route; requests disclose your approximate area. Motorcycles can optionally enter a license plate, used only for Amap routing and off-route rerouting after separate consent."
+          }
+        }
+      }
+    },
+    "高级蓝牙参数": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Advanced Bluetooth Parameters"
+          }
+        }
+      }
+    },
+    "按车型保存": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved per model"
+          }
+        }
+      }
+    },
+    "按车型和蓝牙协议保存；当前设备未单独保存高级覆盖时使用这里的车型默认值。设备级覆盖在「蓝牙预设 → 编辑蓝牙 → 高级设置」中修改。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved per model and Bluetooth protocol; the model defaults here apply when the current device has no separate advanced override. Device overrides are edited under Bluetooth Presets → Edit Bluetooth → Advanced Settings."
+          }
+        }
+      }
+    },
+    "按车型和蓝牙协议保存；设备未单独覆盖时使用车型默认。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved per model and Bluetooth protocol; device settings use model defaults unless separately overridden."
+          }
+        }
+      }
+    },
+    "按车型和蓝牙协议保存；设备级高级设置保存后只覆盖当前设备、机型和协议。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved per model and Bluetooth protocol; saving device-level advanced settings overrides only the current device, model, and protocol."
+          }
+        }
+      }
+    },
+    "关闭投屏后修改，下次启动生效；自定义车型的投屏协议可在「蓝牙预设」中切换。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Edit while projection is stopped; changes apply on the next start. A custom model's projection protocol can be switched under Bluetooth Presets."
+          }
+        }
+      }
+    },
+    "配置来源": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Configuration Source"
+          }
+        }
+      }
+    },
+    "跟随车型默认": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Following model defaults"
+          }
+        }
+      }
+    },
+    "当前设备覆盖": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Current device override"
+          }
+        }
+      }
+    },
+    "清除设备级覆盖（跟随车型默认）": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear Device Override (Follow Model Defaults)"
+          }
+        }
+      }
+    },
+    "未保存设备级覆盖时使用「高级蓝牙参数」中的车型默认值；此处保存后仅覆盖当前设备、机型和协议。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "When no device override is saved, the model defaults in Advanced Bluetooth Parameters apply; saving here overrides only the current device, model, and protocol."
+          }
+        }
+      }
+    },
+    "保存后返回上一页；取消不写入当前协议配置草稿。恢复默认会重置为车型级默认值，清除覆盖后改为跟随车型默认。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save to return to the previous page; Cancel discards this protocol's draft. Restore resets to model-level defaults, and Clear Override follows the model defaults again."
+          }
+        }
+      }
+    },
+    "蓝牙 {1} · 车型默认": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bluetooth {1} · Model Defaults"
+          }
+        }
+      }
+    },
+    "静止画面保活": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Static Frame Keepalive"
+          }
+        }
+      }
+    },
+    "静止画面保活间隔": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Static Frame Keepalive Interval"
+          }
+        }
+      }
+    },
+    "21 自动进出图片导航（试验）": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "21 Auto Image-Navigation Entry/Exit (Experimental)"
+          }
+        }
+      }
+    },
+    "导航覆盖层清理（兼容模式）": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Navigation Overlay Cleanup (Compatible Mode)"
+          }
+        }
+      }
+    },
+    "覆盖层清理周期": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Overlay Cleanup Interval"
+          }
+        }
+      }
+    },
+    "21 自动进出图片导航与覆盖层清理默认关闭；覆盖层清理仅在已授权且本会话确认进入图片导航后生效。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "21 auto image-navigation entry/exit and overlay cleanup are off by default; overlay cleanup applies only after authorization and confirmed entry into image navigation in this session."
+          }
+        }
+      }
+    },
+    "其他 BLE 20 车型不发送 Play 专属初始化或清理，仅在进入图片导航后按兼容时序发图。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Other BLE 20 models do not send Play-specific initialization or cleanup; after entering image navigation they send images using compatible timing only."
+          }
+        }
+      }
+    },
+    "兼容模式参数": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compatible Mode Parameters"
+          }
+        }
+      }
+    },
+    "兼容 JPEG 上限": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compatible JPEG Limit"
+          }
+        }
+      }
+    },
+    "首图等待": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "First Image Wait"
+          }
+        }
+      }
+    },
+    "信息偏移": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Info Offset"
+          }
+        }
+      }
+    },
+    "首片偏移": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "First Chunk Offset"
+          }
+        }
+      }
+    },
+    "片间隔": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chunk Spacing"
+          }
+        }
+      }
+    },
+    "刷新间隔": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Refresh Interval"
+          }
+        }
+      }
+    },
+    "标准模式不生效；兼容模式按这些时序写入，载荷仍受协议、MTU、写入上限与用户分片上限约束。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Does not apply in Standard mode; Compatible mode uses this timing, and payload is still limited by the protocol, MTU, write length, and user chunk limit."
+          }
+        }
+      }
+    },
+    "回执与超时": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Receipt and Timeout"
+          }
+        }
+      }
+    },
+    "业务回执超时": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Business Receipt Timeout"
+          }
+        }
+      }
+    },
+    "用于标准模式确认等待与自动失败同版本切换判断；兼容模式不等业务确认即继续。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Used for Standard confirmation waiting and same-version fallback decisions; Compatible mode continues without waiting for business confirmation."
+          }
+        }
+      }
+    },
+    "恢复当前车型默认": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restore Current Model Defaults"
+          }
+        }
+      }
+    },
+    "恢复后移除当前车型和协议的高级默认值。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restoring removes the advanced defaults for the current model and protocol."
+          }
+        }
+      }
+    },
+    "当前车型未使用自定义投屏协议设置时生效；手动选择标准或兼容会覆盖自动策略。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Applies when the current model has no custom projection protocol setting; manually choosing Standard or Compatible overrides Auto."
+          }
+        }
+      }
+    },
+    "恢复当前协议配置默认": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restore Current Protocol Defaults"
+          }
+        }
+      }
+    },
+    "清除设备覆盖": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear Device Override"
+          }
+        }
+      }
+    },
+    "恢复车型默认": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restore Model Defaults"
+          }
+        }
+      }
+    },
+    "自动按车型与版本表优先；手动选择标准或兼容会覆盖自动表。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auto follows the model and version table first; manually choosing Standard or Compatible overrides the Auto table."
+          }
+        }
+      }
+    },
+    "仅连续投屏自动模式生效；每次启动最多同协议切换一次。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Applies only to continuous projection in Auto mode; switches at most once per start within the same protocol."
+          }
+        }
+      }
+    },
+    "时序与保活": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Timing and Keepalive"
+          }
+        }
+      }
+    },
+    "画面静止时按间隔重复实际最近有效帧。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Repeats the latest real valid frame at the set interval while the picture is static."
+          }
+        }
+      }
+    },
+    "首次传图前按车辆总线请求进入；未知总线或 1500 ms 未确认时回退手动提示，拒绝则停止。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Requests entry according to the vehicle bus before the first image; falls back to a manual prompt when the bus is unknown or not confirmed within 1500 ms, and stops if rejected."
+          }
+        }
+      }
+    },
+    "仅在本会话已确认进入导航后生效；首次 900 ms 后按周期发送清理字段。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Applies only after confirmed entry into navigation in this session; sends cleanup fields periodically after the first 900 ms."
+          }
+        }
+      }
+    },
+    "协议 21 默认：首图等待 1000 ms、信息偏移 160 ms、首片偏移 260 ms、片间隔 18 ms、刷新间隔 2000 ms；载荷不超过 494 字节并按 MTU 缩小。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Protocol 21 defaults: first image wait 1000 ms, info offset 160 ms, first chunk offset 260 ms, chunk spacing 18 ms, refresh interval 2000 ms; payload is capped at 494 bytes and further limited by MTU."
+          }
+        }
+      }
+    },
+    "协议 20 默认：首图等待 1300 ms、信息偏移 150 ms、首片偏移 240 ms、片间隔 16 ms、刷新间隔 450 ms；按片数使用 450/550/650 ms 起始间隔。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Protocol 20 defaults: first image wait 1300 ms, info offset 150 ms, first chunk offset 240 ms, chunk spacing 16 ms, refresh interval 450 ms; start intervals are 450/550/650 ms by chunk count."
+          }
+        }
+      }
+    },
+    "兼容 JPEG 上限快捷值": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compatible JPEG Limit Presets"
+          }
+        }
+      }
+    },
+    "按车型保存：按车型和蓝牙协议保存高级参数，设备级高级设置可单独覆盖。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved per model: advanced parameters are stored per model and Bluetooth protocol; device-level advanced settings can override them separately."
+          }
+        }
+      }
+    },
+    "超过范围，请检查后重试。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Out of range; check the value and try again."
+          }
+        }
+      }
+    },
+    "自动进出图片导航": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auto Image-Navigation Entry/Exit"
+          }
+        }
+      }
+    },
+    "静止保活间隔": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Static Keepalive Interval"
+          }
+        }
+      }
+    },
+    "兼容首图等待": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compatible First Image Wait"
+          }
+        }
+      }
+    },
+    "兼容信息偏移": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compatible Info Offset"
+          }
+        }
+      }
+    },
+    "兼容首片偏移": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compatible First Chunk Offset"
+          }
+        }
+      }
+    },
+    "兼容片间隔": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compatible Chunk Spacing"
+          }
+        }
+      }
+    },
+    "兼容信息偏移必须小于首片偏移": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compatible info offset must be earlier than first chunk offset"
+          }
+        }
+      }
+    },
+    "请输入整数": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter an integer"
+          }
+        }
+      }
+    },
+    "快捷上限：3500 / 4096 / 6144 / 9216 字节（默认 3500 B）": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quick limits: 3500 / 4096 / 6144 / 9216 bytes (default 3500 B)"
+          }
+        }
+      }
+    },
+    "范围 {1} · 默认 {2} {3}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Range {1} · default {2} {3}"
+          }
+        }
+      }
+    },
+    "蓝牙图片导航 · 已验证": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bluetooth image navigation · verified"
           }
         }
       }

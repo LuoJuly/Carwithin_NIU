@@ -2323,9 +2323,9 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     }
 
     private func transportProfileRowDetail(digest: String, model: NiuPhotoModel, protocolVersion: Int) -> String {
-        let profile = NiuBLETransportProfileStore().profile(for: digest,
-                                                             model: model,
-                                                             protocolVersion: protocolVersion)
+        let profile = NiuBLETransportProfileStore().effectiveProfile(for: digest,
+                                                                       model: model,
+                                                                       protocolVersion: protocolVersion)
         let customStrategy = NiuBLECustomPresetStore.active(for: model)?.strategy(for: protocolVersion)
         let resolution = NiuBLETransportStrategyResolver.resolve(profile: profile,
                                                                  model: model,
@@ -2343,8 +2343,10 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                                             model: NiuPhotoModel,
                                             protocolVersion: Int) {
         let store = NiuBLETransportProfileStore()
-        var draft = store.profile(for: item.digest, model: model, protocolVersion: protocolVersion)
+        let deviceProfile = store.profile(for: item.digest, model: model, protocolVersion: protocolVersion)
+        let modelDefault = store.modelProfile(for: model, protocolVersion: protocolVersion)
             ?? NiuBLETransportProfile(protocolVersion: protocolVersion)
+        var draft = deviceProfile ?? modelDefault
         var notice: String?
         let title = CWL("高级设置 · 蓝牙 {1}", [String(describing: (protocolVersion))])
         let controller = SettingsPageController(title: title) { [weak self] in
@@ -2366,7 +2368,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                                icon: ("slider.horizontal.3", .systemBlue),
                                detail: { "\(current) \(field.unit)" }) {
                     let presenter = self.navigationController?.topViewController ?? self
-                    let defaultValue = NiuBLETransportProfile(protocolVersion: protocolVersion).value(for: field)
+                    let defaultValue = (deviceProfile ?? modelDefault).value(for: field)
                     self.promptTransportProfileNumber(field: field,
                                                       current: current,
                                                       defaultValue: defaultValue,
@@ -2387,7 +2389,11 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                 .info(CWL("关联机型"), self.photoModelDisplayTitle(model)),
                 .info(CWL("配置协议"), CWL("蓝牙 {1}", [String(describing: (protocolVersion))])),
                 .info(CWL("实际策略"), resolution.effective.title),
+                .info(CWL("配置来源"), deviceProfile == nil
+                    ? CWL("跟随车型默认")
+                    : CWL("当前设备覆盖"), icon: ("info.circle", .systemBlue)),
                 .note(CWL("宽高、质量、图片上限、分片、间隔、自适应、自动重连、跳过相同画面和车型默认值在「蓝牙输出设置」中修改。"), icon: ("info.circle", .systemGray)),
+                .note(CWL("未保存设备级覆盖时使用「高级蓝牙参数」中的车型默认值；此处保存后仅覆盖当前设备、机型和协议。"), icon: ("info.circle", .systemGray)),
             ]
             let validation = draft.validate()
             if let notice {
@@ -2490,15 +2496,23 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                 .note(timeoutNote, icon: ("clock", .systemGray)),
             ]))
 
-            sections.append(SettingsSection(footer: CWL("保存后返回上一页；取消不写入当前协议配置草稿。恢复默认仅重置当前协议配置。"), [
+            var resetRows: [SettingsRow] = [
                 .action(CWL("恢复当前协议配置默认"), icon: ("arrow.counterclockwise", .systemOrange)) {
                     let previous = draft
-                    draft = NiuBLETransportProfile(protocolVersion: protocolVersion)
+                    draft = modelDefault
                     draft.rememberedStrategy = previous.rememberedStrategy
                     draft.compatibilityConfirmedUsable = previous.compatibilityConfirmedUsable
                     notice = nil
                     reload()
                 },
+            ]
+            if deviceProfile != nil {
+                resetRows.append(.action(CWL("清除设备级覆盖（跟随车型默认）"), icon: ("trash", .systemRed), destructive: true) {
+                    store.remove(for: item.digest, model: model, protocolVersion: protocolVersion)
+                    self.navigationController?.popViewController(animated: true)
+                })
+            }
+            sections.append(SettingsSection(footer: CWL("保存后返回上一页；取消不写入当前协议配置草稿。恢复默认会重置为车型级默认值，清除覆盖后改为跟随车型默认。"), resetRows + [
                 .action(CWL("保存当前配置"), icon: ("checkmark.circle.fill", .systemGreen)) {
                     let currentValidation = draft.validate()
                     guard currentValidation.isValid, draft.protocolVersion == protocolVersion else {
@@ -2894,10 +2908,9 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private func storedTransportProfile(for digest: String?,
                                         model: NiuPhotoModel,
                                         protocolVersion: Int) -> NiuBLETransportProfile? {
-        guard let digest else { return nil }
-        return NiuBLETransportProfileStore().profile(for: digest,
-                                                     model: model,
-                                                     protocolVersion: protocolVersion)
+        NiuBLETransportProfileStore().effectiveProfile(for: digest,
+                                                       model: model,
+                                                       protocolVersion: protocolVersion)
     }
 
     private func activeCustomBLEStrategy(for protocolVersion: Int,

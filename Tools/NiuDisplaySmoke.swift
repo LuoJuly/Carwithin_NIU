@@ -606,7 +606,7 @@ struct NiuDisplaySmoke {
         for raw in ["play", "nltCiti2025", "wind", "fxWind"] {
             precondition(NiuBLEPresetMetadata.referenceProtocol(forModelRawValue: raw) == .v20)
         }
-        for raw in ["mtSport2026", "nxt2Citi2026", "nxt2Sport2026", "nxMarathon2026", "nstCiti2026"] {
+        for raw in ["mtSport2026", "nxt2Citi2026", "nxt2Sport2026", "nxMarathon2026", "nstCiti2026", "fsCiti2026"] {
             precondition(NiuBLEPresetMetadata.referenceProtocol(forModelRawValue: raw) == .v21)
         }
         for raw in ["fxtSport", "nxtSport"] {
@@ -4246,6 +4246,11 @@ struct NiuDisplaySmoke {
         // iOS 26 phones may expose Wi-Fi as en2 instead of en0.
         let en2Only = [NiuLocalLinkCandidate(interface: "en2", address: "192.168.1.20")]
         precondition(NiuLocalLinkPolicy.role(forInterface: "en2") == .wifi)
+        precondition(NiuLocalAddressDiagnostic.maskedIPv4("192.168.43.27") == "192.168.43.x")
+        precondition(NiuLocalAddressDiagnostic.maskedIPv4("10.0.2.126") == "10.0.2.x")
+        precondition(NiuLocalAddressDiagnostic.maskedIPv4("fe80::1") == "IPv6")
+        precondition(NiuLocalAddressDiagnostic.maskedIPv4("bad") == "?")
+        precondition(NiuLocalAddressDiagnostic.maskedIPv4("") == "-")
         precondition(NiuLinkPreflight.evaluate(mode: .phoneHotspot, target: "192.168.1.50",
                                                candidates: en2Only).address == "192.168.1.20",
                      "en2 must route a shared external hotspot")

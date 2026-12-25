@@ -3627,6 +3627,7 @@ class MainActivity : ComponentActivity() {
         NiuPhotoModel.MT_SPORT_2026 -> R.drawable.niu_mt_sport
         NiuPhotoModel.NLT_CITI_2025 -> R.drawable.niu_nlt_citi
         NiuPhotoModel.NST_CITI_2026 -> R.drawable.niu_nlt_citi
+        NiuPhotoModel.FS_CITI_2026 -> R.drawable.niu_fx_wind
         NiuPhotoModel.FXT_SPORT -> R.drawable.niu_fxt_sport
         NiuPhotoModel.NXT_SPORT -> R.drawable.niu_nxt_sport
         NiuPhotoModel.NXT2_CITI_2026 -> R.drawable.niu_nxt2
@@ -3805,6 +3806,41 @@ class MainActivity : ComponentActivity() {
                 } }, confirmButton = { TextButton(onClick = { modelOpen = false }) { Text("取消") } })
             var editor by remember { mutableStateOf<NiuPhotoField?>(null) }
             var axis by remember(model) { mutableStateOf<String?>(null) }
+            var modelAdvancedOpen by remember(model) { mutableStateOf(false) }
+            val modelAdvancedProtocols = remember(model) {
+                when (niuPhotoModelReferenceProtocol(model)) {
+                    "20" -> listOf(20)
+                    "21" -> listOf(21)
+                    else -> listOf(20, 21)
+                }
+            }
+            val observedModelProtocol = remember(blePresetRevision, blePrefs, model) {
+                NiuBlePresets.selected(blePrefs)?.digest?.let {
+                    NiuBlePresets.lastProtocol(service, it)
+                }
+            }
+            val modelAdvancedInitialProtocol = remember(model, modelAdvancedProtocols, observedModelProtocol) {
+                niuPhotoModelDefaultBleVersion(model, observedModelProtocol)
+                    .takeIf { it in modelAdvancedProtocols }
+                    ?: modelAdvancedProtocols.first()
+            }
+            if (modelAdvancedOpen) {
+                NiuBleModelAdvancedDialog(
+                    model = model,
+                    protocols = modelAdvancedProtocols,
+                    initialProtocol = modelAdvancedInitialProtocol,
+                    onDismiss = { modelAdvancedOpen = false },
+                    onSave = { protocolVersion, config ->
+                        if (NiuBleTransferConfigStore.saveModel(
+                                blePrefs, model, protocolVersion, config,
+                            )
+                        ) {
+                            blePresetRevision++
+                        }
+                        modelAdvancedOpen = false
+                    },
+                )
+            }
             axis?.let { key ->
                 val horizontal = key == "aspectX"
                 AlertDialog(onDismissRequest = { axis = null },
@@ -3826,7 +3862,8 @@ class MainActivity : ComponentActivity() {
                 val modelCapability = NiuLoc.tr(when {
                     model.isExplicitlyUnverified || model.showsVerificationBadge -> "蓝牙图片导航 · 未验证"
                     model.isWind -> "蓝牙图片导航 · 非 Pro 版"
-                    model == NiuPhotoModel.MT_SPORT_2026 -> "蓝牙图片导航 · 已验证"
+                    model == NiuPhotoModel.MT_SPORT_2026 || model == NiuPhotoModel.NST_CITI_2026 ||
+                        model == NiuPhotoModel.FS_CITI_2026 -> "蓝牙图片导航 · 已验证"
                     model == NiuPhotoModel.NLT_CITI_2025 -> "蓝牙图片导航"
                     else -> "蓝牙图片导航"
                 })
@@ -3838,6 +3875,11 @@ class MainActivity : ComponentActivity() {
                     rawDetail = NiuBleCustomPresetStore.activeForModel(service, model) != null,
                     enabled = !state.carLifeRunning && !state.outputRunning &&
                         !state.connected && !state.connecting) { modelOpen = true }
+                Rule()
+                Setting(SettingsSymbols.Sliders, Blue, "高级蓝牙参数", "按车型保存",
+                    subtitle = "按车型和蓝牙协议保存；设备未单独覆盖时使用车型默认。",
+                    enabled = !state.carLifeRunning && !state.outputRunning &&
+                        !state.connected && !state.connecting) { modelAdvancedOpen = true }
                 Rule()
                 val aspect = options.compensation
                 Setting(SettingsSymbols.Photo, Blue, "画面比例补偿", chevron = false,
@@ -4496,9 +4538,9 @@ class MainActivity : ComponentActivity() {
         }
         if (active) {
             Hint(if (ble) {
-                NiuLoc.tr("魔术轮只复用当前蓝牙图片连接的真实通知，不新建蓝牙连接、不写入车辆。独立地图按方向缩放；CarLife 画面按下方映射发送。双击旋钮默认为不映射，不伪造双击事件。")
+                NiuLoc.tr("魔术轮只复用当前蓝牙图片连接的真实通知，不新建蓝牙连接、不写入车辆。独立地图按方向缩放；CarLife 画面按下方映射发送。双击旋钮默认为不映射，不映射时会拦截并忽略，不伪造双击事件。")
             } else {
-                "双击旋钮默认为不映射，仅在前台 CarLife 投屏时响应仪表媒体键；设为不映射时，系统媒体播放仍可能响应相同媒体键。关闭独立地图缩放控制后，仍可用屏幕按钮缩放。"
+                "双击旋钮默认为不映射，仅在前台 CarLife 投屏时响应仪表媒体键；设为不映射时会拦截并忽略仪表媒体键。关闭独立地图缩放控制后，仍可用屏幕按钮缩放。"
             })
         }
         if (!ble && model == InstrumentModel.NIU_NXT_HYPER && wheelAvailable) {
@@ -4536,8 +4578,8 @@ class MainActivity : ComponentActivity() {
     ) {
         val actions = NIU_WHEEL_DOUBLE_OUTPUT_OPTIONS
         BarChoice(SettingsSymbols.DoublePlus, IconPurple, "双击旋钮",
-            canonicalWheelDoubleAction(wheelDoubleAction).title,
-            actions.map { it.title }) { onAction(actions[it]) }
+            niuWheelDoubleActionTitle(wheelDoubleAction),
+            actions.map { niuWheelDoubleActionTitle(it) }) { onAction(actions[it]) }
     }
 
     @Composable

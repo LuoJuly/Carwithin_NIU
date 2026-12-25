@@ -471,9 +471,115 @@ internal object NiuBleTransferConfigCodec {
 internal object NiuBleTransferConfigStore {
     internal const val PREFERENCES = "niu_ble_presets"
     internal const val PREFIX = "meta.transferConfig."
+    internal const val MODEL_PREFIX = "meta.modelTransferConfig."
 
     internal fun key(digest: String, model: NiuPhotoModel?, protocolVersion: Int): String =
         PREFIX + digest + "." + (model?.name ?: "NONE") + "." + protocolVersion
+
+    internal fun modelKey(model: NiuPhotoModel, protocolVersion: Int): String =
+        MODEL_PREFIX + model.name + "." + protocolVersion
+
+    internal fun deviceOverride(
+        prefs: SharedPreferences,
+        digest: String,
+        model: NiuPhotoModel?,
+        protocolVersion: Int,
+    ): NiuBleTransferConfig? {
+        if (digest.isBlank() || protocolVersion !in setOf(20, 21)) return null
+        val raw = runCatching { prefs.getString(key(digest, model, protocolVersion), null) }.getOrNull()
+        return raw?.let { NiuBleTransferConfigCodec.decode(it, protocolVersion) }
+    }
+
+    fun deviceOverride(
+        context: Context,
+        digest: String,
+        model: NiuPhotoModel?,
+        protocolVersion: Int,
+    ): NiuBleTransferConfig? = deviceOverride(
+        context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE),
+        digest, model, protocolVersion,
+    )
+
+    internal fun modelProfile(
+        prefs: SharedPreferences,
+        model: NiuPhotoModel?,
+        protocolVersion: Int,
+    ): NiuBleTransferConfig? {
+        if (model == null || protocolVersion !in setOf(20, 21)) return null
+        val raw = runCatching { prefs.getString(modelKey(model, protocolVersion), null) }.getOrNull()
+        return raw?.let { NiuBleTransferConfigCodec.decode(it, protocolVersion) }
+    }
+
+    internal fun loadModelOrDefault(
+        prefs: SharedPreferences,
+        model: NiuPhotoModel?,
+        protocolVersion: Int,
+    ): NiuBleTransferConfig = modelProfile(prefs, model, protocolVersion)
+        ?: niuBleDefaultTransferConfig(model, protocolVersion)
+
+    fun loadModelOrDefault(
+        context: Context,
+        model: NiuPhotoModel?,
+        protocolVersion: Int,
+    ): NiuBleTransferConfig = loadModelOrDefault(
+        context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE),
+        model,
+        protocolVersion,
+    )
+
+    internal fun saveModel(
+        prefs: SharedPreferences,
+        model: NiuPhotoModel?,
+        protocolVersion: Int,
+        config: NiuBleTransferConfig,
+    ): Boolean {
+        if (model == null || protocolVersion !in setOf(20, 21)) return false
+        val safe = config.sanitized(protocolVersion)
+        prefs.edit()
+            .putString(modelKey(model, protocolVersion), NiuBleTransferConfigCodec.encode(safe))
+            .apply()
+        return true
+    }
+
+    fun saveModel(
+        context: Context,
+        model: NiuPhotoModel?,
+        protocolVersion: Int,
+        config: NiuBleTransferConfig,
+    ): Boolean = saveModel(
+        context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE),
+        model,
+        protocolVersion,
+        config,
+    )
+
+    internal fun clearModel(
+        prefs: SharedPreferences,
+        model: NiuPhotoModel?,
+        protocolVersion: Int,
+    ) {
+        if (model == null || protocolVersion !in setOf(20, 21)) return
+        prefs.edit().remove(modelKey(model, protocolVersion)).apply()
+    }
+
+    fun clearModel(context: Context, model: NiuPhotoModel?, protocolVersion: Int) =
+        clearModel(context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE), model, protocolVersion)
+
+    internal fun clearDeviceOverride(
+        prefs: SharedPreferences,
+        digest: String,
+        model: NiuPhotoModel?,
+        protocolVersion: Int,
+    ) {
+        if (digest.isBlank() || protocolVersion !in setOf(20, 21)) return
+        prefs.edit().remove(key(digest, model, protocolVersion)).apply()
+    }
+
+    fun clearDeviceOverride(context: Context, digest: String, model: NiuPhotoModel?, protocolVersion: Int) =
+        clearDeviceOverride(
+            context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE),
+            digest, model, protocolVersion,
+        )
 
     internal fun load(
         prefs: SharedPreferences,
@@ -481,12 +587,14 @@ internal object NiuBleTransferConfigStore {
         model: NiuPhotoModel?,
         protocolVersion: Int,
     ): NiuBleTransferConfig {
-        if (digest.isBlank() || protocolVersion !in setOf(20, 21)) {
+        if (protocolVersion !in setOf(20, 21)) {
             return niuBleDefaultTransferConfig(model, protocolVersion)
         }
-        val raw = runCatching { prefs.getString(key(digest, model, protocolVersion), null) }.getOrNull()
-        if (raw == null) return niuBleDefaultTransferConfig(model, protocolVersion)
-        return NiuBleTransferConfigCodec.decode(raw, protocolVersion)
+        if (digest.isNotBlank()) {
+            val raw = runCatching { prefs.getString(key(digest, model, protocolVersion), null) }.getOrNull()
+            if (raw != null) return NiuBleTransferConfigCodec.decode(raw, protocolVersion)
+        }
+        return loadModelOrDefault(prefs, model, protocolVersion)
     }
 
     fun load(
@@ -573,11 +681,7 @@ internal fun niuBleEffectiveTransferConfig(
     protocolVersion: Int,
     preset: NiuBleCustomPreset? = NiuBleCustomPresetStore.activeForModel(context, model),
 ): NiuBleTransferConfig {
-    val base = if (digest.isNullOrBlank()) {
-        niuBleDefaultTransferConfig(model, protocolVersion)
-    } else {
-        NiuBleTransferConfigStore.load(context, digest, model, protocolVersion)
-    }
+    val base = NiuBleTransferConfigStore.load(context, digest.orEmpty(), model, protocolVersion)
     return niuBleApplyCustomPresetStrategy(base, model, preset, protocolVersion)
 }
 

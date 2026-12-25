@@ -75,10 +75,12 @@ class NiuWheelTest {
         assertEquals(NiuWheelMediaKey.PREVIOUS, unmapped.wheelDoubleKey)
         prefs.edit().putString("wheelDoubleAction", "OK").apply()
         val legacySelect = NiuBleWheelSettingsStore.load(prefs)
-        assertEquals(HandlebarAction.NONE, legacySelect.wheelDoubleAction)
+        assertEquals(HandlebarAction.OK, legacySelect.wheelDoubleAction)
         assertEquals(NiuWheelMediaKey.PREVIOUS, legacySelect.wheelDoubleKey)
         prefs.edit().putString("wheelDoubleAction", "NEXT_TRACK").apply()
         assertEquals(HandlebarAction.NEXT_TRACK, NiuBleWheelSettingsStore.load(prefs).wheelDoubleAction)
+        prefs.edit().putString("wheelDoubleAction", "HOME").apply()
+        assertEquals(HandlebarAction.HOME, NiuBleWheelSettingsStore.load(prefs).wheelDoubleAction)
         prefs.edit().putString("wheelDoubleAction", "UNKNOWN")
             .putString("wheelDoubleKey", "UNKNOWN").apply()
         val safe = NiuBleWheelSettingsStore.load(prefs)
@@ -94,25 +96,47 @@ class NiuWheelTest {
         assertEquals(1, NiuWheelDirection.ZOOM_IN.mapZoomStep(1, inverted = true, enabled = false))
     }
 
-    @Test fun doubleClickOnlyOffersPreviousNextAndUnassigned() {
+    @Test fun doubleClickOffersCarPlayAlignedActionsSupportedByCarLife() {
         assertEquals(
-            listOf(HandlebarAction.PREVIOUS_TRACK, HandlebarAction.NEXT_TRACK, HandlebarAction.NONE),
+            listOf(
+                HandlebarAction.NONE,
+                HandlebarAction.HOME,
+                HandlebarAction.BACK,
+                HandlebarAction.OK,
+                HandlebarAction.PREVIOUS,
+                HandlebarAction.NEXT,
+                HandlebarAction.PREVIOUS_TRACK,
+                HandlebarAction.NEXT_TRACK,
+                HandlebarAction.VOICE,
+            ),
             NIU_WHEEL_DOUBLE_OUTPUT_OPTIONS,
         )
-        assertEquals(listOf("上一曲", "下一曲", "不映射"), NIU_WHEEL_DOUBLE_OUTPUT_OPTIONS.map { it.title })
-        assertEquals(HandlebarAction.PREVIOUS_TRACK, niuWheelDoubleOutput(HandlebarAction.PREVIOUS_TRACK))
-        assertEquals(HandlebarAction.NEXT_TRACK, niuWheelDoubleOutput(HandlebarAction.NEXT_TRACK))
+        assertEquals(
+            listOf("不映射", "主页", "返回", "选择", "上一项", "下一项", "上一曲", "下一曲", "语音助手"),
+            NIU_WHEEL_DOUBLE_OUTPUT_OPTIONS.map { niuWheelDoubleActionTitle(it) },
+        )
+        assertNull(niuWheelDoubleOutput(HandlebarAction.NONE))
+        for (action in NIU_WHEEL_DOUBLE_OUTPUT_OPTIONS.filter { it != HandlebarAction.NONE }) {
+            assertEquals(action, niuWheelDoubleOutput(action))
+            assertEquals(action, canonicalWheelDoubleAction(action))
+        }
         for (action in HandlebarAction.entries) {
-            if (action == HandlebarAction.PREVIOUS_TRACK || action == HandlebarAction.NEXT_TRACK) continue
+            if (action in NIU_WHEEL_DOUBLE_OUTPUT_OPTIONS) continue
             assertEquals(HandlebarAction.NONE, canonicalWheelDoubleAction(action))
             assertNull(niuWheelDoubleOutput(action))
         }
         assertEquals(HandlebarAction.NONE, parseWheelDoubleAction(null))
         assertEquals(HandlebarAction.NONE, parseWheelDoubleAction(""))
-        assertEquals(HandlebarAction.NONE, parseWheelDoubleAction("OK"))
-        assertEquals(HandlebarAction.NONE, parseWheelDoubleAction("BACK"))
+        assertEquals(HandlebarAction.OK, parseWheelDoubleAction("OK"))
+        assertEquals(HandlebarAction.BACK, parseWheelDoubleAction("BACK"))
+        assertEquals(HandlebarAction.HOME, parseWheelDoubleAction("HOME"))
+        assertEquals(HandlebarAction.PREVIOUS, parseWheelDoubleAction("PREVIOUS"))
+        assertEquals(HandlebarAction.NEXT, parseWheelDoubleAction("NEXT"))
+        assertEquals(HandlebarAction.VOICE, parseWheelDoubleAction("VOICE"))
         assertEquals(HandlebarAction.PREVIOUS_TRACK, parseWheelDoubleAction("PREVIOUS_TRACK"))
         assertEquals(HandlebarAction.NEXT_TRACK, parseWheelDoubleAction("NEXT_TRACK"))
+        assertEquals(HandlebarAction.NONE, parseWheelDoubleAction("LEFT"))
+        assertEquals("选择", niuWheelDoubleActionTitle(HandlebarAction.OK))
     }
 
     @Test fun bleWheelDispatchHonorsOwnerModeInvertMapToggleAndStop() {

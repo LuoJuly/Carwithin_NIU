@@ -14,7 +14,7 @@ class NiuConnectionSettingsTest {
         assertEquals(edited, base.withWheelControls(edited.copy(ipOverride = "192.168.1.42", width = 640)))
     }
 
-    @Test fun wheelDoubleActionDefaultsToUnassignedAndKeepsOnlyTrackActions() {
+    @Test fun wheelDoubleActionDefaultsToUnassignedAndKeepsSupportedActions() {
         val vehicle = InstrumentModel.NIU_NX_PRO_2025
         val base = NiuSettings.defaultFor(vehicle)
         assertEquals(HandlebarAction.NONE, base.wheelDoubleAction)
@@ -34,14 +34,22 @@ class NiuConnectionSettingsTest {
             NiuSettingsCodec.decode(NiuSettingsCodec.encode(savedNone), base, vehicle).wheelDoubleAction)
         val explicitNone = NiuSettingsCodec.decode("""{"wheelDoubleAction":"NONE"}""", base, vehicle)
         assertEquals(HandlebarAction.NONE, explicitNone.wheelDoubleAction)
-        for (raw in listOf("OK", "BACK", "PREVIOUS", "NEXT", "UNSUPPORTED")) {
-            val unsupported = NiuSettingsCodec.decode("""{"wheelDoubleAction":"$raw"}""", base, vehicle)
-            assertEquals(HandlebarAction.NONE, unsupported.wheelDoubleAction)
+        for ((raw, expected) in listOf(
+            "OK" to HandlebarAction.OK,
+            "BACK" to HandlebarAction.BACK,
+            "HOME" to HandlebarAction.HOME,
+            "PREVIOUS" to HandlebarAction.PREVIOUS,
+            "NEXT" to HandlebarAction.NEXT,
+            "VOICE" to HandlebarAction.VOICE,
+            "UNSUPPORTED" to HandlebarAction.NONE,
+        )) {
+            val decoded = NiuSettingsCodec.decode("""{"wheelDoubleAction":"$raw"}""", base, vehicle)
+            assertEquals(expected, decoded.wheelDoubleAction)
         }
         val legacy = base.copy(wheelDoubleAction = HandlebarAction.OK,
             wheelDoubleKey = NiuWheelMediaKey.PREVIOUS)
         val sanitized = legacy.sanitizedFor(vehicle)
-        assertEquals(HandlebarAction.NONE, sanitized.wheelDoubleAction)
+        assertEquals(HandlebarAction.OK, sanitized.wheelDoubleAction)
         assertEquals(NiuWheelMediaKey.PREVIOUS, sanitized.wheelDoubleKey)
     }
 

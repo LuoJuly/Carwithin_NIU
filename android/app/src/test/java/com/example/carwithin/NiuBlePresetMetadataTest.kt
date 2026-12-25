@@ -156,6 +156,7 @@ class NiuBlePresetMetadataTest {
         }
         for (model in listOf(
             NiuPhotoModel.MT_SPORT_2026, NiuPhotoModel.NST_CITI_2026,
+            NiuPhotoModel.FS_CITI_2026,
             NiuPhotoModel.NXT2_CITI_2026, NiuPhotoModel.NXT2_SPORT_2026,
             NiuPhotoModel.NX_MARATHON_2026,
         )) {

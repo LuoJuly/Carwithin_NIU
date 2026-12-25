@@ -1915,9 +1915,53 @@ struct NiuBLEProjectionSmoke {
                 store.profile(for: digestB, model: .play, protocolVersion: 20) == profileB &&
                 store.profile(for: digestB, model: .fxWindPlus, protocolVersion: 20) == plusProfile,
               "forgetting a device clears all its profiles without touching other devices")
+        var modelDefault = defaults21
+        modelDefault.strategy = .compatible
+        modelDefault.autoSwitchOnReceiptTimeout = false
+        modelDefault.staticFrameKeepAliveEnabled = true
+        modelDefault.staticFrameKeepAliveIntervalMilliseconds = 3_200
+        modelDefault.v21AutoNavigationLifecycle = true
+        modelDefault.overlayCleanupEnabled = true
+        modelDefault.overlayCleanupIntervalMilliseconds = 7_000
+        modelDefault.compatibilityMaximumJPEGBytes = 4_096
+        modelDefault.compatibilityFirstImageWaitMilliseconds = 888
+        modelDefault.compatibilityInfoOffsetMilliseconds = 111
+        modelDefault.compatibilityFirstChunkOffsetMilliseconds = 222
+        modelDefault.compatibilityChunkSpacingMilliseconds = 20
+        modelDefault.compatibilityRefreshIntervalMilliseconds = 1_700
+        modelDefault.businessReceiptTimeoutMilliseconds = 2_500
+        check(store.saveModel(modelDefault, for: .mtSport2026, protocolVersion: 21) &&
+                store.modelProfile(for: .mtSport2026, protocolVersion: 21) == modelDefault &&
+                store.effectiveProfile(for: digestA, model: .mtSport2026, protocolVersion: 21) == modelDefault &&
+                store.effectiveProfile(for: nil, model: .mtSport2026, protocolVersion: 21) == modelDefault &&
+                store.effectiveProfile(for: digestB, model: .nstCiti2026, protocolVersion: 21) == nil,
+              "model-level advanced defaults apply across devices and stay isolated by model/protocol")
+        var deviceOverride = defaults21
+        deviceOverride.strategy = .standard
+        deviceOverride.businessReceiptTimeoutMilliseconds = 1_500
+        check(store.save(deviceOverride, for: digestA, model: .mtSport2026, protocolVersion: 21) &&
+                store.effectiveProfile(for: digestA, model: .mtSport2026, protocolVersion: 21) == deviceOverride &&
+                store.effectiveProfile(for: digestB, model: .mtSport2026, protocolVersion: 21) == modelDefault &&
+                store.modelProfile(for: .mtSport2026, protocolVersion: 21) == modelDefault,
+              "device override wins while the model default remains unchanged")
+        store.remove(for: digestA, model: .mtSport2026, protocolVersion: 21)
+        check(store.effectiveProfile(for: digestA, model: .mtSport2026, protocolVersion: 21) == modelDefault,
+              "clearing the device override follows the model default again")
+        var invalidModel = modelDefault
+        invalidModel.compatibilityFirstChunkOffsetMilliseconds = 10
+        check(!store.saveModel(invalidModel, for: .mtSport2026, protocolVersion: 21) &&
+                store.saveModel(modelDefault, for: .nstCiti2026, protocolVersion: 20) == false,
+              "model store rejects invalid profiles and mismatched protocols")
+        store.removeModel(for: .mtSport2026, protocolVersion: 21)
+        check(store.modelProfile(for: .mtSport2026, protocolVersion: 21) == nil &&
+                store.effectiveProfile(for: digestA, model: .mtSport2026, protocolVersion: 21) == nil,
+              "removing model defaults falls back to built-in defaults")
         isolatedDefaults.set(Data([0x00, 0x01, 0x02]), forKey: NiuBLETransportProfileStore.storageKey)
         check(store.profile(for: digestB, model: .play, protocolVersion: 20) == nil,
               "corrupt storage fails closed")
+        isolatedDefaults.set(Data([0x03, 0x02, 0x01]), forKey: NiuBLETransportProfileStore.modelStorageKey)
+        check(store.modelProfile(for: .mtSport2026, protocolVersion: 21) == nil,
+              "corrupt model storage fails closed")
     }
 
     static func compatibilitySessionChecks() {
@@ -2650,6 +2694,8 @@ struct NiuBLEProjectionSmoke {
               NiuPhotoModel.nxWindPlus.defaultBLEProtocolVersion() == 20 &&
               NiuPhotoModel.fxWindPlus.defaultBLEProtocolVersion() == 20 &&
               NiuPhotoModel.nltCiti2025.defaultBLEProtocolVersion() == 20 &&
+              NiuPhotoModel.nstCiti2026.defaultBLEProtocolVersion() == 21 &&
+              NiuPhotoModel.fsCiti2026.defaultBLEProtocolVersion() == 21 &&
               NiuPhotoModel.nxt2Citi2026.defaultBLEProtocolVersion() == 21 &&
               NiuPhotoModel.nxt2Sport2026.defaultBLEProtocolVersion() == 21 &&
               NiuPhotoModel.nxMarathon2026.defaultBLEProtocolVersion() == 21 &&
@@ -4404,7 +4450,7 @@ struct NiuBLEProjectionSmoke {
                       "photo canvas keeps 320 floor on tall custom dimensions")
             } else { check(false, "local pacing store") }
             let mtSport = NiuPhotoModel.mtSport2026
-            check(NiuPhotoModel.allCases == [.wind, .fxWind, .nxWindPlus, .fxWindPlus, .mtSport2026, .nltCiti2025, .nstCiti2026, .fxtSport, .nxtSport, .play, .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026] &&
+            check(NiuPhotoModel.allCases == [.wind, .fxWind, .nxWindPlus, .fxWindPlus, .mtSport2026, .nltCiti2025, .nstCiti2026, .fsCiti2026, .fxtSport, .nxtSport, .play, .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026] &&
                   NiuPhotoModel.allCases.filter { $0.needsVerification } == [.nxWindPlus, .fxWindPlus, .nxtSport, .play, .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026],
                   "BLE preset order and verification")
             check(NiuPhotoModel.wind.title == "小牛 NX 风速 2026 4.3 寸", "NX Wind preset title")
@@ -4482,6 +4528,12 @@ struct NiuBLEProjectionSmoke {
                   !NiuPhotoModel.nstCiti2026.showsVerificationBadge &&
                   NiuPhotoField.allCases.allSatisfy { NiuPhotoModel.nstCiti2026.initial($0) == mtSport.initial($0) },
                   "NST Citi 2026 uses 4.3-inch Bluetooth photo defaults and is verified by capture")
+            check(NiuPhotoModel.fsCiti2026.title == "小牛 FS Citi 2026 4.3 寸" &&
+                  NiuPhotoModel.fsCiti2026.rawValue != NiuPhotoModel.nstCiti2026.rawValue &&
+                  !NiuPhotoModel.fsCiti2026.needsVerification &&
+                  !NiuPhotoModel.fsCiti2026.showsVerificationBadge &&
+                  NiuPhotoField.allCases.allSatisfy { NiuPhotoModel.fsCiti2026.initial($0) == mtSport.initial($0) },
+                  "FS Citi 2026 uses 4.3-inch Bluetooth photo defaults and is verified by capture")
             let nltCiti = NiuPhotoModel.nltCiti2025
             check(nltCiti.title == "小牛 NLT Citi 2025 4.3 寸" &&
                   nltCiti.rawValue != mtSport.rawValue &&
@@ -4529,6 +4581,27 @@ struct NiuBLEProjectionSmoke {
                       NiuPhotoField.next.read(for: .nltCiti2025, defaults: nstStore) == 66,
                       "NST Citi 2026 falls back to MT Sport 2026 defaults, not stored MT Sport or NLT Citi values")
             } else { check(false, "local NST Citi store") }
+            let fsSuite = "local.photo.fsciti." + UUID().uuidString
+            if let fsStore = UserDefaults(suiteName: fsSuite) {
+                defer { fsStore.removePersistentDomain(forName: fsSuite) }
+                fsStore.set(60, forKey: "niu.photo.mtSport2026.next")
+                fsStore.set(1200, forKey: "niu.photo.mtSport2026.interval")
+                fsStore.set(66, forKey: "niu.photo.nltCiti2025.next")
+                fsStore.set(90, forKey: "niu.photo.fsCiti2026.next")
+                fsStore.set(1600, forKey: "niu.photo.fsCiti2026.interval")
+                check(NiuPhotoField.next.read(for: .fsCiti2026, defaults: fsStore) == 90 &&
+                      NiuPhotoField.interval.read(for: .fsCiti2026, defaults: fsStore) == 1600 &&
+                      NiuPhotoField.next.read(for: .mtSport2026, defaults: fsStore) == 60 &&
+                      NiuPhotoField.next.read(for: .nltCiti2025, defaults: fsStore) == 66,
+                      "FS Citi 2026 reads its own stored values without sharing MT Sport or NLT Citi settings")
+                fsStore.removeObject(forKey: "niu.photo.fsCiti2026.next")
+                fsStore.removeObject(forKey: "niu.photo.fsCiti2026.interval")
+                check(NiuPhotoField.next.read(for: .fsCiti2026, defaults: fsStore) == 70 &&
+                      NiuPhotoField.interval.read(for: .fsCiti2026, defaults: fsStore) == 300 &&
+                      NiuPhotoField.next.read(for: .mtSport2026, defaults: fsStore) == 60 &&
+                      NiuPhotoField.next.read(for: .nltCiti2025, defaults: fsStore) == 66,
+                      "FS Citi 2026 falls back to MT Sport 2026 defaults, not stored MT Sport or NLT Citi values")
+            } else { check(false, "local FS Citi store") }
             let nxt2Citi = NiuPhotoModel.nxt2Citi2026
             check(nxt2Citi.title == "小牛 NXT2 Citi 2026 5 寸" &&
                   nxt2Citi.rawValue != nxtSport.rawValue &&
@@ -6394,16 +6467,6 @@ struct NiuBLEProjectionSmoke {
         let wheelSuite = "CarWithin.NiuWheelSmoke"
         if let wheelDefaults = UserDefaults(suiteName: wheelSuite) {
             wheelDefaults.removePersistentDomain(forName: wheelSuite)
-            check(NiuWheelDoubleAction.load(nil) == nil &&
-                  NiuWheelDoubleAction.load("") == nil &&
-                  NiuWheelDoubleAction.load("select") == nil &&
-                  NiuWheelDoubleAction.load("OK") == nil &&
-                  NiuWheelDoubleAction.load("back") == nil,
-                  "wheel double-click defaults unassigned and rejects non-track choices")
-            check(NiuWheelDoubleAction.load("previous") == .previous &&
-                  NiuWheelDoubleAction.load("next") == .next &&
-                  NiuWheelDoubleAction.allCases.map(\.rawValue) == ["previous", "next"],
-                  "wheel double-click keeps explicit previous/next track choices only")
             check(NiuWheelSettings.load(defaults: wheelDefaults).enabled, "magic wheel defaults on")
             check(NiuWheelSettings.load(defaults: wheelDefaults).mapZoomEnabled, "wheel map zoom defaults on")
             NiuWheelSettings(enabled: false, invert: false).save(defaults: wheelDefaults, output: 63)
@@ -10859,13 +10922,22 @@ struct NiuBLEProjectionSmoke {
             "ss_online_sta": 0
         ]
         precondition(NiuKqiCloud.parseWheelInfo(response: envelope(offlineBody), sn: "TEST1234",
-                                                nowMilliseconds: now) == nil)
+                                                nowMilliseconds: now)?.frontPressureBar?.value == 2.2)
         offlineBody["ss_online_sta"] = 1
         precondition(NiuKqiCloud.parseWheelInfo(response: envelope(offlineBody), sn: "TEST1234",
                                                 nowMilliseconds: now)?.frontPressureBar?.value == 2.2)
 
-        let maxAge = NiuKqiCloud.wheelFreshnessMaximumAgeMilliseconds
+        let maxAge = NiuKqiCloud.wheelHistoryMaximumAgeMilliseconds
         let future = NiuKqiCloud.wheelFreshnessFutureToleranceMilliseconds
+        let staleLegacy = NiuKqiCloud.parseWheelInfo(response: envelope([
+            "front_wheel_pressure": 2.2,
+            "front_wheel_update_timestamp": now - NiuKqiCloud.wheelFreshnessMaximumAgeMilliseconds - 1
+        ]), sn: "TEST1234", nowMilliseconds: now)
+        precondition(staleLegacy?.frontPressureBar?.value == 2.2 &&
+                     staleLegacy?.frontPressureBar?.historicalAllowed == true &&
+                     staleLegacy?.frontPressureBar.map {
+                         NiuKqiCloud.isHistoricalWheelReading($0, nowMilliseconds: now)
+                     } == true)
         precondition(NiuKqiCloud.parseWheelInfo(response: envelope([
             "front_wheel_pressure": 2.2,
             "front_wheel_update_timestamp": now - maxAge
@@ -10886,6 +10958,19 @@ struct NiuBLEProjectionSmoke {
             "front_wheel_pressure": 2.2,
             "front_wheel_update_timestamp": true
         ]), sn: "TEST1234", nowMilliseconds: now) == nil)
+        let infoTimestampOnly = NiuKqiCloud.parseWheelInfo(response: envelope([
+            "front_wheel_pressure": 2.2,
+            "back_wheel_pressure": 2.01,
+            "infoTimestamp": now - 110_000,
+            "ss_online_sta": 0
+        ]), sn: "TEST1234", nowMilliseconds: now)
+        precondition(infoTimestampOnly?.frontPressureBar?.value == 2.2 &&
+                     infoTimestampOnly?.backPressureBar?.value == 2.01 &&
+                     infoTimestampOnly?.frontPressureBar?.updatedAtMilliseconds == now - 110_000 &&
+                     infoTimestampOnly?.frontPressureBar?.historicalAllowed == true &&
+                     infoTimestampOnly?.frontPressureBar.map {
+                         NiuKqiCloud.isHistoricalWheelReading($0, nowMilliseconds: now)
+                     } == true)
 
         let domestic = NiuKqiCloudSession(token: "test-session-token", region: .domestic, appId: "test-app")
         let overseas = NiuKqiCloudSession(token: "test-session-token", region: .overseas, appId: "test-app")
@@ -11021,7 +11106,9 @@ struct NiuBLEProjectionSmoke {
         offlineData["front"] = freshFront
         let offlinePayload: [String: Any] = ["status": 0, "data": offlineData]
         precondition(NiuKqiCloud.parseWheelRealtime(
-            response: offlinePayload, sn: "TEST1234", nowMilliseconds: realtimeNow) == nil)
+            response: offlinePayload, sn: "TEST1234", nowMilliseconds: realtimeNow)?.frontPressureBar?.value == 2.2 &&
+            NiuKqiCloud.parseWheelRealtime(
+                response: offlinePayload, sn: "TEST1234", nowMilliseconds: realtimeNow)?.backPressureBar?.value == 2.4)
         let booleanFront = makeWheel(true, 12, realtimeNow / 1000)
         let booleanInfo = NiuKqiCloud.parseWheelRealtime(
             response: makeRealPayload(booleanFront, freshRear),
@@ -11059,19 +11146,14 @@ struct NiuBLEProjectionSmoke {
             overseasAgent)
 
         precondition(NiuKqiCloud.wheelRealtimeFallbackAllowed(httpStatus: 404, cloudStatus: nil) &&
-            NiuKqiCloud.wheelRealtimeFallbackAllowed(httpStatus: 405, cloudStatus: nil) &&
-            NiuKqiCloud.wheelRealtimeFallbackAllowed(httpStatus: 410, cloudStatus: nil) &&
-            NiuKqiCloud.wheelRealtimeFallbackAllowed(httpStatus: 501, cloudStatus: nil) &&
-            NiuKqiCloud.wheelRealtimeFallbackAllowed(httpStatus: 200, cloudStatus: 404))
-        precondition(!NiuKqiCloud.wheelRealtimeFallbackAllowed(httpStatus: 200, cloudStatus: nil) &&
-            !NiuKqiCloud.wheelRealtimeFallbackAllowed(httpStatus: 200, cloudStatus: 1) &&
-            !NiuKqiCloud.wheelRealtimeFallbackAllowed(httpStatus: 200, cloudStatus: 1131) &&
-            !NiuKqiCloud.wheelRealtimeFallbackAllowed(httpStatus: 200, cloudStatus: 20021) &&
+            NiuKqiCloud.wheelRealtimeFallbackAllowed(httpStatus: 500, cloudStatus: nil) &&
+            NiuKqiCloud.wheelRealtimeFallbackAllowed(httpStatus: 200, cloudStatus: nil) &&
+            NiuKqiCloud.wheelRealtimeFallbackAllowed(httpStatus: 200, cloudStatus: 1) &&
+            NiuKqiCloud.wheelRealtimeFallbackAllowed(httpStatus: 200, cloudStatus: 20021) &&
+            NiuKqiCloud.wheelRealtimeFallbackAllowed(httpStatus: 403, cloudStatus: nil))
+        precondition(!NiuKqiCloud.wheelRealtimeFallbackAllowed(httpStatus: 200, cloudStatus: 1131) &&
             !NiuKqiCloud.wheelRealtimeFallbackAllowed(httpStatus: 404, cloudStatus: 1131) &&
-            !NiuKqiCloud.wheelRealtimeFallbackAllowed(httpStatus: 401, cloudStatus: nil) &&
-            !NiuKqiCloud.wheelRealtimeFallbackAllowed(httpStatus: 403, cloudStatus: nil) &&
-            !NiuKqiCloud.wheelRealtimeFallbackAllowed(httpStatus: 500, cloudStatus: nil) &&
-            !NiuKqiCloud.wheelRealtimeFallbackAllowed(httpStatus: nil, cloudStatus: nil))
+            !NiuKqiCloud.wheelRealtimeFallbackAllowed(httpStatus: 401, cloudStatus: nil))
 
         func outcome(_ response: [String: Any]) -> NiuKqiCloud.WheelRealtimeOutcome {
             NiuKqiCloud.wheelRealtimeOutcome(response: response, sn: "TEST1234",

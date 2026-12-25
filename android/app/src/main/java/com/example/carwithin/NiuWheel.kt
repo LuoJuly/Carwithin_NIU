@@ -513,20 +513,30 @@ internal class NiuWheelAuxiliaryDiagnosticGate {
     }
 }
 
-/** Single double-click output row: order is previous track, next track, unassigned. */
+/** Double-click output row order follows the iOS menu for actions CarLife hard keys support. */
 internal val NIU_WHEEL_DOUBLE_OUTPUT_OPTIONS: List<HandlebarAction> = listOf(
+    HandlebarAction.NONE,
+    HandlebarAction.HOME,
+    HandlebarAction.BACK,
+    HandlebarAction.OK,
+    HandlebarAction.PREVIOUS,
+    HandlebarAction.NEXT,
     HandlebarAction.PREVIOUS_TRACK,
     HandlebarAction.NEXT_TRACK,
-    HandlebarAction.NONE,
+    HandlebarAction.VOICE,
 )
 
-/** Only explicit track outputs are valid; missing, legacy Select/OK and others stay disabled. */
+/** Only listed CarLife hard-key outputs are valid; legacy/unknown values stay disabled. */
 internal fun canonicalWheelDoubleAction(action: HandlebarAction): HandlebarAction =
-    if (action == HandlebarAction.PREVIOUS_TRACK || action == HandlebarAction.NEXT_TRACK) action
-    else HandlebarAction.NONE
+    if (action in NIU_WHEEL_DOUBLE_OUTPUT_OPTIONS) action else HandlebarAction.NONE
 
 internal fun niuWheelDoubleOutput(action: HandlebarAction): HandlebarAction? =
     canonicalWheelDoubleAction(action).takeIf { it != HandlebarAction.NONE }
+
+internal fun niuWheelDoubleActionTitle(action: HandlebarAction): String {
+    val canonical = canonicalWheelDoubleAction(action)
+    return if (canonical == HandlebarAction.OK) "选择" else canonical.title
+}
 
 internal fun parseWheelDoubleAction(raw: String?): HandlebarAction =
     HandlebarAction.entries.firstOrNull { it.name == raw }

@@ -172,6 +172,21 @@ struct ReceiverConfiguration {
         return NiuLocalLinkPolicy.preferredWiFiAddress(candidates)
     }
 
+    /// 脱敏的本机启动地址诊断：保留接口名、网段前缀和所有候选接口，不输出完整 IPv4。
+    static func localAddressSelectionLog(selected: String, route: NiuCarPlayControlRoute) -> String {
+        let interfaces = localIPv4Interfaces().sorted { $0.name < $1.name }
+        let selectedEntry = interfaces.first { $0.address == selected }
+        let loopback = route.loopback || selected == NiuCarPlayControlRoute.localAddress
+        let selectedInterface = selectedEntry?.name ?? (loopback ? "lo0" : "-")
+        let selectedPrefix = selectedEntry.map { String($0.prefixLength) } ?? (loopback ? "8" : "-")
+        let candidates = interfaces.prefix(12).map {
+            "\($0.name):\(NiuLocalAddressDiagnostic.maskedIPv4($0.address))/\($0.prefixLength)"
+        }.joined(separator: ", ")
+        return CWL("本机 CarPlay 地址选择 · {1} · 选中 {2} {3}/{4} · 候选 {5}",
+                   [route.label, selectedInterface, NiuLocalAddressDiagnostic.maskedIPv4(selected),
+                    selectedPrefix, candidates.isEmpty ? "-" : candidates])
+    }
+
     /// 当前 Wi-Fi 网段的默认网关地址（仪表热点通常把仪表放在该地址）。
     static func wifiGatewayIPv4() -> String? {
         if let local = wifiIPv4Address(), let gateway = gatewayIPv4(for: local) {

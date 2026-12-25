@@ -3669,6 +3669,18 @@ enum NiuLocalLinkPolicy {
     }
 }
 
+/// Privacy-preserving labels for local CarPlay address diagnostics.
+enum NiuLocalAddressDiagnostic {
+    static func maskedIPv4(_ address: String) -> String {
+        let parts = address.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4, parts.allSatisfy({ UInt8($0) != nil }) else {
+            if address.contains(":") { return "IPv6" }
+            return address.isEmpty ? "-" : "?"
+        }
+        return "\(parts[0]).\(parts[1]).\(parts[2]).x"
+    }
+}
+
 enum NiuDiscoveredDashboard {
     static func agrees(_ ip: String?, services: Set<String>) -> Bool {
         guard let ip else { return false }

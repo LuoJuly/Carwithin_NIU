@@ -120,6 +120,7 @@ enum LocalDiagnosticLog {
         store.exportForSharing(
             bluetoothLog: NiuBluetoothViewController.sessionLogForExport(),
             fullPacketLog: RawPacketTrace.shared.export(),
+            fullDiagnostics: true,
             completion: completion
         )
     }
@@ -129,7 +130,8 @@ enum LocalDiagnosticLog {
     }
 
     static func exportFullTransientLines(_ lines: [String], completion: @escaping (URL?) -> Void) {
-        store.exportTransientLines(lines, fullPacketLog: RawPacketTrace.shared.export(), completion: completion)
+        store.exportTransientLines(lines, fullPacketLog: RawPacketTrace.shared.export(),
+                                   fullDiagnostics: true, completion: completion)
     }
 
     @MainActor static func clear(_ completion: (() -> Void)? = nil) {
