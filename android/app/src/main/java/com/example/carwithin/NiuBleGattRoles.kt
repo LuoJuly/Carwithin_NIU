@@ -10,18 +10,22 @@ import java.util.Locale
 
 internal const val NiuBleCccdUuid = "00002902-0000-1000-8000-00805f9b34fb"
 internal const val NiuBlePreferredMtu = 247
+internal const val NiuBleV21PreferredMtu = 512
 internal const val NiuBleLegacyPreferredMtu = 517
 internal const val NiuBleMtuTimeoutMs = 3_000L
 internal const val NiuBleNotifyTimeoutMs = 4_000L
 internal const val NiuBleTxTimeoutMs = 4_000L
 
 /**
- * Legacy 10/20 JPEG chunks benefit from the largest usable ATT MTU; other protocols keep
- * the previous 247 request. The resolved budget still uses only the observed MTU.
+ * Legacy 10/20 JPEG chunks benefit from the largest usable ATT MTU; unknown
+ * protocols keep the 247 request. Real NST Citi v21 captures requested 512 and
+ * received 517, keeping the full 494-byte JPEG payload budget per chunk.
  */
-internal fun niuBlePreferredMtu(protocolVersion: Int?): Int =
-    if (protocolVersion == 10 || protocolVersion == 20) NiuBleLegacyPreferredMtu
-    else NiuBlePreferredMtu
+internal fun niuBlePreferredMtu(protocolVersion: Int?): Int = when (protocolVersion) {
+    10, 20 -> NiuBleLegacyPreferredMtu
+    21 -> NiuBleV21PreferredMtu
+    else -> NiuBlePreferredMtu
+}
 
 /** Real payload limit only after an observed MTU; an offline estimate is never used. */
 internal fun niuBleMaxWritePayload(mtu: Int?): Int =

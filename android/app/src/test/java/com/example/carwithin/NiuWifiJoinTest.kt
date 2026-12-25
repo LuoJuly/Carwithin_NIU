@@ -170,7 +170,6 @@ class NiuWifiJoinTest {
             listOf(
                 NiuPhotoModel.NX_WIND_PLUS,
                 NiuPhotoModel.FX_WIND_PLUS,
-                NiuPhotoModel.NST_CITI_2026,
                 NiuPhotoModel.NXT_SPORT,
                 NiuPhotoModel.PLAY,
                 NiuPhotoModel.NXT2_CITI_2026,
@@ -208,11 +207,11 @@ class NiuWifiJoinTest {
         assertEquals(30, nst[NiuPhotoField.GROUP])
         assertEquals(9216, nst[NiuPhotoField.LIMIT])
         assertFalse(nst.skipSame)
-        assertTrue(nst.model.needsVerification)
-        assertTrue(nst.model.showsVerificationBadge)
+        assertFalse(nst.model.needsVerification)
+        assertFalse(nst.model.showsVerificationBadge)
         assertFalse(nst.model.isExplicitlyUnverified)
-        assertEquals("未验证", nst.model.listVerificationText)
-        assertEquals("未验证", nst.model.detailVerificationText)
+        assertNull(nst.model.listVerificationText)
+        assertNull(nst.model.detailVerificationText)
         assertFalse(NiuBlePlayCompat.supports(nst.model, 20))
         assertNotEquals(NiuProfileSnapshotCodec.keyPhoto(mt.model), NiuProfileSnapshotCodec.keyPhoto(nst.model))
         assertNotEquals(NiuProfileSnapshotCodec.keyPhoto(nlt.model), NiuProfileSnapshotCodec.keyPhoto(nst.model))

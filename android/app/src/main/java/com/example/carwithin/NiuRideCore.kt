@@ -678,6 +678,7 @@ internal object NiuAmap {
     const val HOST = "restapi.amap.com"
     const val ATTRIBUTION = "路线示意（无底图） · 路线数据来源：高德地图 Web 服务"
     private const val MAX_RESPONSE_BYTES = 1_048_576
+    private val routeRateLimiter = NiuAmapRouteRateLimiter()
 
     private fun enc(value: String): String = URLEncoder.encode(value, "UTF-8")
 
@@ -824,8 +825,21 @@ internal object NiuAmap {
     ): List<NiuRoute> {
         if (!consent) throw NiuAmapException("未同意向高德发送当前位置与目的地")
         val transmitPlate = effectivePlateForRequest(mode, plate, plateConsent)
-        val json = getJson(context, directionUrl(mode, key, origin, destination, transmitPlate))
-        return parseDirectionAlternatives(json, mode, plateSubmitted = transmitPlate != null)
+        val url = directionUrl(mode, key, origin, destination, transmitPlate)
+        var retriesLeft = NiuAmapRouteMaxQpsRetries
+        while (true) {
+            val waitMs = routeRateLimiter.delayUntilNextStart(android.os.SystemClock.elapsedRealtime())
+            if (waitMs > 0L) Thread.sleep(waitMs)
+            val json = getJson(context, url)
+            if (retriesLeft > 0 && niuAmapIsQpsRateLimitResponse(json)) {
+                retriesLeft--
+                routeRateLimiter.deferNextStartUntil(
+                    android.os.SystemClock.elapsedRealtime() + NiuAmapRouteQpsRetryDelayMs,
+                )
+                continue
+            }
+            return parseDirectionAlternatives(json, mode, plateSubmitted = transmitPlate != null)
+        }
     }
 
     fun planBicycling(

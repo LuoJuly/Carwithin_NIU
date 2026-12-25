@@ -819,6 +819,26 @@ struct NiuSourceSmoke {
     expect(motorURL.path == "/v5/direction/motor" && motorQuery["alternative_route"] == "1" &&
            motorQuery["plate"] == nil, "摩托车路线 URL 应使用 alternative_route=1 且不发送号牌")
 
+    var amapRouteLimiter = NiuAmapRouteRateLimiter()
+    expect(amapRouteLimiter.delayBeforeStart(now: 10) == 0, "首条高德路线请求无需等待")
+    expect(abs(amapRouteLimiter.delayBeforeStart(now: 10.2) - 0.95) < 0.0001,
+           "相邻高德路线请求至少间隔 1.15 秒")
+    expect(abs(amapRouteLimiter.delayBeforeStart(now: 10.4) - 1.90) < 0.0001,
+           "连续排队的高德路线请求应按槽位依次等待")
+    amapRouteLimiter.deferNextStart(until: 15)
+    expect(abs(amapRouteLimiter.delayBeforeStart(now: 13) - 2.0) < 0.0001,
+           "QPS 退避后下一次高德路线请求必须等待到退避时间")
+    let qpsRejected = Data("""
+    {"status":"0","info":"CUQPS_HAS_EXCEEDED_THE_LIMIT","infocode":"10004"}
+    """.utf8)
+    let dailyRejected = Data("""
+    {"status":"0","info":"DAILY_QUERY_OVER_LIMIT","infocode":"10003"}
+    """.utf8)
+    expect(NiuAmapWeb.isQpsRateLimitResponse(qpsRejected), "高德 QPS 超限响应应识别为可退避重试")
+    expect(!NiuAmapWeb.isQpsRateLimitResponse(dailyRejected), "高德每日配额耗尽不得自动重试")
+    expect(!NiuAmapWeb.isQpsRateLimitResponse(Data("{\"status\":\"1\",\"route\":{}}".utf8)),
+           "成功响应不得误判为 QPS 限流")
+
     let poiJSON = """
     {"status":"1","pois":[{"name":"天安门","address":"东城区","location":"116.397000,39.908000"}]}
     """

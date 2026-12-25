@@ -1979,7 +1979,7 @@ internal class NiuBleController(
         setStatus("正在开启通知…")
         if (observedMtu == null) {
             val requested = try {
-                // Legacy JPEG benefits from the largest usable MTU; 21 keeps 247.
+                // Legacy 10/20 and v21 use the largest usable MTU; unknown protocols keep 247.
                 link.requestMtu(niuBlePreferredMtu(current.gattRoles?.protocolVersion))
             } catch (_: SecurityException) {
                 false

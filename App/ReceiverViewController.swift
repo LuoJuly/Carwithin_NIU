@@ -17071,7 +17071,7 @@ extension ReceiverViewController {
             case .wind, .fxWind: modelNote = CWL("普通版，非 Pro 版。")
             case .mtSport2026: modelNote = CWL("已验证。")
             case .nltCiti2025: modelNote = CWL("蓝牙图片导航。")
-            case .nstCiti2026: modelNote = CWL("参数未验证。")
+            case .nstCiti2026: modelNote = CWL("已验证。")
             case .fxtSport: modelNote = ""
             case .nxtSport: modelNote = CWL("参数未验证。")
             case .play: modelNote = CWL("BLE 2.0 兼容模式。")

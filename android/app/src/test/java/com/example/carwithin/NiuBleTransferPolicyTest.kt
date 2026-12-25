@@ -53,7 +53,7 @@ class NiuBleTransferPolicyTest {
             }
         }
         // Bluetooth 20 standard-first models.
-        for (model in listOf(NiuPhotoModel.WIND, NiuPhotoModel.FX_WIND, NiuPhotoModel.NLT_CITI_2025, NiuPhotoModel.NST_CITI_2026)) {
+        for (model in listOf(NiuPhotoModel.WIND, NiuPhotoModel.FX_WIND, NiuPhotoModel.NLT_CITI_2025)) {
             val decision = niuBleResolveTransferStrategy(niuBleDefaultTransferConfig(model, 20), model, 20)
             assertEquals(model.name, NiuBleTransferStrategy.STANDARD, decision.strategy)
             assertFalse(decision.manual)
@@ -63,6 +63,7 @@ class NiuBleTransferPolicyTest {
         // Bluetooth 21 standard-first models.
         for (model in listOf(
             NiuPhotoModel.MT_SPORT_2026,
+            NiuPhotoModel.NST_CITI_2026,
             NiuPhotoModel.NXT2_CITI_2026,
             NiuPhotoModel.NXT2_SPORT_2026,
             NiuPhotoModel.NX_MARATHON_2026,
