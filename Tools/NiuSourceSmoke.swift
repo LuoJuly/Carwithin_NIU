@@ -2092,38 +2092,55 @@ struct NiuSourceSmoke {
            !NiuRouteProvider.amap.detail.contains("静态底图"),
            "路线服务说明应反映 OpenFreeMap / 高德二选一底图，Apple 仅保留路线服务")
     let ofmStreetDefaults = UserDefaults(suiteName: "NiuStreetBasemapSmoke-\(UUID().uuidString)")!
-    expect(NiuStreetBasemapSettings.load(defaults: ofmStreetDefaults) == .openFreeMap,
-           "新装默认选择 OpenFreeMap")
+    expect(NiuStreetBasemapSettings.load(for: .apple, defaults: ofmStreetDefaults) == .openFreeMap,
+           "Apple 地图路线默认选择 OpenFreeMap")
+    expect(NiuStreetBasemapSettings.load(for: .amap, defaults: ofmStreetDefaults) == .amap,
+           "高德地图路线默认选择高德底图")
     NiuRouteProviderSettings.setProvider(.amap, defaults: ofmStreetDefaults)
-    expect(NiuStreetBasemapSettings.load(defaults: ofmStreetDefaults) == .openFreeMap,
-           "底图偏好不得读取旧路线服务设置")
+    expect(NiuStreetBasemapSettings.load(for: .apple, defaults: ofmStreetDefaults) == .openFreeMap &&
+           NiuStreetBasemapSettings.load(for: .amap, defaults: ofmStreetDefaults) == .amap,
+           "底图偏好按路线服务分别读取，不读取旧路线服务设置代替")
     ofmStreetDefaults.set(false, forKey: NiuMapOSMBasemapSettings.key)
-    expect(NiuStreetBasemapSettings.load(defaults: ofmStreetDefaults) == .openFreeMap,
+    expect(NiuStreetBasemapSettings.load(for: .apple, defaults: ofmStreetDefaults) == .openFreeMap,
            "旧 OSM 明确关闭时也迁移为 OpenFreeMap 底图，不回落到 Apple")
     ofmStreetDefaults.set(true, forKey: NiuMapOSMBasemapSettings.key)
-    expect(NiuStreetBasemapSettings.load(defaults: ofmStreetDefaults) == .openFreeMap,
+    expect(NiuStreetBasemapSettings.load(for: .apple, defaults: ofmStreetDefaults) == .openFreeMap,
            "旧 OSM 开启时迁移为 OpenFreeMap 底图")
-    NiuStreetBasemapSettings.save(.amap, defaults: ofmStreetDefaults)
+    NiuStreetBasemapSettings.save(.amap, for: .apple, defaults: ofmStreetDefaults)
     ofmStreetDefaults.set(false, forKey: NiuMapOSMBasemapSettings.key)
-    expect(NiuStreetBasemapSettings.load(defaults: ofmStreetDefaults) == .amap &&
-           ofmStreetDefaults.string(forKey: NiuStreetBasemapSettings.key) == "amap",
-           "新底图偏好持久化优先于旧 OSM 迁移")
-    ofmStreetDefaults.set("apple", forKey: NiuStreetBasemapSettings.key)
-    expect(NiuStreetBasemapSettings.load(defaults: ofmStreetDefaults) == .openFreeMap &&
+    expect(NiuStreetBasemapSettings.load(for: .apple, defaults: ofmStreetDefaults) == .amap &&
+           ofmStreetDefaults.string(forKey: NiuStreetBasemapSettings.storageKey(for: .apple)) == "amap" &&
+           NiuStreetBasemapSettings.load(for: .amap, defaults: ofmStreetDefaults) == .amap,
+           "Apple 地图路线单独保存高德底图，不影响高德路线默认值")
+    NiuStreetBasemapSettings.save(.openFreeMap, for: .amap, defaults: ofmStreetDefaults)
+    expect(NiuStreetBasemapSettings.load(for: .apple, defaults: ofmStreetDefaults) == .amap &&
+           NiuStreetBasemapSettings.load(for: .amap, defaults: ofmStreetDefaults) == .openFreeMap &&
+           ofmStreetDefaults.string(forKey: NiuStreetBasemapSettings.storageKey(for: .amap)) == "openFreeMap",
+           "高德地图路线单独保存 OpenFreeMap，不影响 Apple 路线")
+    ofmStreetDefaults.set("apple", forKey: NiuStreetBasemapSettings.storageKey(for: .apple))
+    ofmStreetDefaults.set("apple", forKey: NiuStreetBasemapSettings.storageKey(for: .amap))
+    expect(NiuStreetBasemapSettings.load(for: .apple, defaults: ofmStreetDefaults) == .openFreeMap &&
+           NiuStreetBasemapSettings.load(for: .amap, defaults: ofmStreetDefaults) == .amap &&
            NiuStreetBasemap(rawValue: "apple") == nil,
-           "已持久化的 Apple 底图回落 OpenFreeMap 且不再可选")
-    ofmStreetDefaults.set("corrupt", forKey: NiuStreetBasemapSettings.key)
-    expect(NiuStreetBasemapSettings.load(defaults: ofmStreetDefaults) == .openFreeMap,
-           "损坏的新底图偏好回落到 OpenFreeMap")
-    expect(NiuStreetBasemapSettings.key != NiuMapOSMBasemapSettings.key &&
-           NiuStreetBasemapSettings.key != NiuRouteProviderSettings.providerKey &&
-           NiuStreetBasemapSettings.key != NiuMapBasemapCacheSettings.key &&
-           NiuStreetBasemapSettings.key != NiuMapAppearanceSettings.key,
-           "新底图偏好使用独立设置键")
-    NiuStreetBasemapSettings.save(.openFreeMap, defaults: ofmStreetDefaults)
-    expect(NiuStreetBasemapSettings.load(defaults: ofmStreetDefaults) == .openFreeMap &&
-           ofmStreetDefaults.string(forKey: NiuStreetBasemapSettings.key) == "openFreeMap",
-           "OpenFreeMap 底图偏好持久化")
+           "已持久化的 Apple 底图按路线服务分别回落默认值且不再可选")
+    ofmStreetDefaults.set("corrupt", forKey: NiuStreetBasemapSettings.storageKey(for: .apple))
+    ofmStreetDefaults.set("corrupt", forKey: NiuStreetBasemapSettings.storageKey(for: .amap))
+    expect(NiuStreetBasemapSettings.load(for: .apple, defaults: ofmStreetDefaults) == .openFreeMap &&
+           NiuStreetBasemapSettings.load(for: .amap, defaults: ofmStreetDefaults) == .amap,
+           "损坏的底图偏好按路线服务分别回落默认值")
+    expect(NiuStreetBasemapSettings.key != NiuStreetBasemapSettings.amapKey &&
+           NiuStreetBasemapSettings.key != NiuMapOSMBasemapSettings.key &&
+           NiuStreetBasemapSettings.amapKey != NiuRouteProviderSettings.providerKey &&
+           NiuStreetBasemapSettings.amapKey != NiuMapBasemapCacheSettings.key &&
+           NiuStreetBasemapSettings.amapKey != NiuMapAppearanceSettings.key,
+           "两条路线的底图偏好使用独立设置键")
+    NiuStreetBasemapSettings.save(.openFreeMap, for: .apple, defaults: ofmStreetDefaults)
+    NiuStreetBasemapSettings.save(.amap, for: .amap, defaults: ofmStreetDefaults)
+    expect(NiuStreetBasemapSettings.load(for: .apple, defaults: ofmStreetDefaults) == .openFreeMap &&
+           NiuStreetBasemapSettings.load(for: .amap, defaults: ofmStreetDefaults) == .amap &&
+           ofmStreetDefaults.string(forKey: NiuStreetBasemapSettings.storageKey(for: .apple)) == "openFreeMap" &&
+           ofmStreetDefaults.string(forKey: NiuStreetBasemapSettings.storageKey(for: .amap)) == "amap",
+           "两条路线的底图偏好分别持久化")
     expect(NiuOpenFreeMap.catalogURL.absoluteString == "https://tiles.openfreemap.org/planet",
            "TileJSON 目录固定为 OpenFreeMap /planet")
 

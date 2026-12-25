@@ -101491,6 +101491,72 @@
           }
         }
       }
+    },
+    "使用 Apple 地图搜索与路线；底图独立于路线，可在 OpenFreeMap（该路线默认）与高德地图之间切换，底图偏好按路线服务分别保存。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uses Apple Maps for search and routes; the basemap is independent of the route service. Under this route service the default is OpenFreeMap, and it can be switched between OpenFreeMap and Amap; the basemap preference is saved separately per route service."
+          }
+        }
+      }
+    },
+    "使用高德地图搜索与路线（Web 服务）；该路线下底图默认高德底图，可切换为 OpenFreeMap，底图偏好按路线服务分别保存。Key 保存在本机钥匙串（仅本设备、不同步），清空即可删除，不写日志。失败时显示路线示意。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uses Amap for search and routes (Web Service); under this route service the default basemap is Amap, which can be switched to OpenFreeMap; the basemap preference is saved separately per route service. The key is stored in the local keychain (this device only, not synced) and deleted by clearing the field; it is never logged. A route schematic is shown on failure."
+          }
+        }
+      }
+    },
+    "底图按路线服务分别保存：Apple 地图默认 OpenFreeMap（无需 Key）；高德地图默认高德底图（需填写并授权 Key）。可分别切换，切换底图不会更改路线服务，也不会重置当前路线与导航。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Basemaps are saved separately per route service: Apple Maps defaults to OpenFreeMap (no key required); Amap defaults to the Amap basemap (requires a key and consent). Switch each independently; changing the basemap does not change the route service or reset the current route or navigation."
+          }
+        }
+      }
+    },
+    "「路线服务」决定搜索与路线；「地图底图」按路线服务分别保存：Apple 地图默认 OpenFreeMap（无需 Key），高德地图默认高德底图（需填写并授权 Key）。两类路线下均可切换底图；选择高德底图或高德路线服务时需填写高德 Web 服务 Key 并勾选授权；缺少 Key 或授权时不会请求高德服务，将保留路线示意并在此提示。车辆类型与号牌只用于高德路线，不影响 Apple 路线或 OpenFreeMap 底图。Key 仅保存在本机钥匙串（仅本设备、不同步、不写日志），清空输入框即可删除；旧密钥或撤销授权时会取消高德请求并清除高德底图缓存。号牌在本机加密保存，可点输入框的清除按钮删除。开启高德在线服务授权后可单独授权发送号牌，请自行核对限行规定。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The route service controls search and routes; the map basemap is saved separately per route service: Apple Maps defaults to OpenFreeMap (no key required), and Amap defaults to the Amap basemap (requires an entered and authorized key). The basemap can be switched under either route service; selecting the Amap basemap or Amap route service requires an Amap Web Service key and authorization. Without a key or authorization, no Amap request is sent and the route schematic is kept with this notice. Vehicle type and license plate apply only to Amap routes and do not affect Apple routes or the OpenFreeMap basemap. The key is stored only in the local keychain (this device only, not synced, not logged) and deleted by clearing the field; an old key or revoked authorization cancels Amap requests and clears the Amap basemap cache. The license plate is encrypted locally and can be deleted with the clear button. After enabling Amap online service authorization, plate sending can be authorized separately; check local traffic restrictions yourself."
+          }
+        }
+      }
+    },
+    "地图底图按路线服务分别保存：Apple 地图默认 OpenFreeMap（无需 Key，矢量瓦片），高德地图默认高德底图（需高德 Web 服务 Key 与授权）；路线服务可选 Apple 地图（搜索与 MKDirections 路线）或高德 Web 服务（搜索与路线）。可分别切换底图，切换底图不会重置当前路线与导航。独立地图与骑行仪表各有一个独立的 Open-Meteo 天气开关（默认开启，可分别关闭并保存），开启时仅发送当前位置获取天气，不发送路线或目的地。规划可返回多条备选路线，选中路线与已返回备选可随时切换；Apple 路线按约 25 km/h 距离估算，开始骑行后按本次实际移动均速更新（高德有效时长保持原值，缺失时同样估算并标注“约”）；基于真实定位与所选路线折线计算进度、下一动作距离和预计时间。支持可选语音播报与偏航自动重算（关闭/15m/30m/50m/100m，连续 5 秒、精度≤25m（15m 挡位≤15m）、30 秒冷却，失败保留原路线并显示重试状态），不提供车道级指引。{1}最近目的地仅保存在本机，可在「查看全部」中删除或清空。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Map basemaps are saved separately per route service: Apple Maps defaults to OpenFreeMap (no key required, vector tiles), and Amap defaults to the Amap basemap (requires an Amap Web Service key and authorization); the route service can be Apple Maps (search and MKDirections routes) or Amap Web Service (search and routes). The basemap can be switched under either route service and changing it does not reset the current route and navigation. Independent Map and Ride Dashboard each have an independent Open-Meteo weather switch (on by default, can be turned off and saved separately); when on, sends only the current location for weather, never routes or destinations. Planning can return multiple alternative routes, and the selected route and returned alternatives can be switched anytime; Apple routes estimate by ~25 km/h distance, then update with actual average moving speed after riding starts (Amap keeps valid duration as-is, and estimates with “~” when missing); progress, next-maneuver distance, and ETA are calculated from real location and the selected route polyline. Supports optional voice and automatic off-route rerouting (off/15 m/30 m/50 m/100 m, 5 s continuous, accuracy ≤25 m (≤15 m for the 15 m option), 30 s cooldown, keeps the original route and shows retry status on failure), with no lane-level guidance. {1} Recent destinations are saved locally only and can be deleted or cleared in View All."
+          }
+        }
+      }
+    },
+    "1. 打开高德开放平台控制台：https://console.amap.com/dev/key/app\n2. 创建应用并添加 Key，服务平台选择「Web 服务」（不要选 Web 端 JS 或 SDK）。\n3. 当前 Web 服务 Key 不要求绑定 Bundle ID；当前 Bundle ID：{1}（仅供 SDK 类型信息参考，可复制）。\n4. 将 Key 粘贴到本页输入框。Key 自动保存在本机钥匙串（仅本设备、不同步、不写日志），清空输入框即可删除。\n5. 搜索会发送关键词与当前位置，路线规划与偏航重算会发送起点和终点，底图加载会发送底图中心；高德路线需先勾选同意。\n6. 地图底图按路线服务分别保存：Apple 地图默认 OpenFreeMap（无需 Key），高德地图默认高德底图（需本页 Key 与授权）；可分别切换，只选高德底图不会请求高德路线搜索；Apple 路线不受高德 Key、授权或底图切换影响。OpenFreeMap 开启缓存与预加载时会先显示当前画面，再沿路线预取前方 2 公里内底图，请求会披露大致区域。摩托车可选填号牌，单独授权后仅用于高德算路和偏航重算。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1. Open the Amap Open Platform console: https://console.amap.com/dev/key/app\n2. Create an app and add a key; choose Web Service as the service platform (not Web JS or SDK).\n3. Web Service keys do not require a Bundle ID; current Bundle ID: {1} (for SDK type reference only, copyable).\n4. Paste the key into the field on this page. The key is saved automatically in the local keychain (this device only, not synced, not logged) and deleted by clearing the field.\n5. Search sends keyword and current location; route planning and off-route rerouting send origin and destination; basemap loading sends the basemap center; Amap routes require consent first.\n6. Map basemaps are saved separately per route service: Apple Maps defaults to OpenFreeMap (no key required), and Amap defaults to the Amap basemap (requires the key on this page and authorization); each can be switched independently, selecting only the Amap basemap does not request Amap route search, and Apple routes are unaffected by the Amap key, authorization, or basemap switching. With cache and preload enabled, OpenFreeMap shows the current map view first, then prefetches basemap tiles up to 2 km ahead along the route; requests disclose your approximate area. Motorcycles can optionally enter a license plate, used only for Amap routing and off-route rerouting after separate consent."
+          }
+        }
+      }
     }
   },
   "version": "1.0"

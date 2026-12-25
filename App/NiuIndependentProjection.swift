@@ -3371,7 +3371,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     private var amapConsent = NiuRouteProviderSettings.amapConsent()
     private var mapWeatherEnabled = NiuRouteProviderSettings.mapWeatherEnabled()
     private var basemapCachePreloadEnabled = NiuMapBasemapCacheSettings.isEnabled()
-    private var streetBasemap = NiuStreetBasemapSettings.load()
+    private var streetBasemap: NiuStreetBasemap = .openFreeMap
     private let osmTileClient = NiuOSMTileHTTPClient()
     private var osmRequestsGeneration = 0
     private var osmCatalogTemplate: String?
@@ -3567,7 +3567,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         amapKey = NiuAmapKeyStore.load() ?? ""
         mapWeatherEnabled = NiuRouteProviderSettings.mapWeatherEnabled()
         basemapCachePreloadEnabled = NiuMapBasemapCacheSettings.isEnabled()
-        streetBasemap = NiuStreetBasemapSettings.load()
+        streetBasemap = NiuStreetBasemapSettings.load(for: routeServiceProvider)
         dashboardWeatherEnabled = NiuDashWeatherSettings.isEnabled()
         mapAppearanceMode = NiuMapAppearanceSettings.mode()
         locationManager.delegate = self
@@ -4953,14 +4953,14 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         requestImmediateMapRefresh()
     }
 
-    /// Global exclusive basemap selection (OpenFreeMap / AMap). Persists
-    /// independently of the route service. Switching refreshes only the map layer:
-    /// routes, navigation progress, voice, search, location, weather and projection
-    /// continued; pending basemap requests from the old provider are invalidated.
+    /// Basemap selection (OpenFreeMap / AMap), persisted separately for Apple and AMap
+    /// route services. Switching refreshes only the map layer: routes, navigation progress,
+    /// voice, search, location, weather and projection continued; pending basemap requests
+    /// from the old provider are invalidated.
     func setStreetBasemap(_ basemap: NiuStreetBasemap) {
         guard basemap != streetBasemap else { return }
         streetBasemap = basemap
-        NiuStreetBasemapSettings.save(basemap)
+        NiuStreetBasemapSettings.save(basemap, for: routeServiceProvider)
         resetOSMViewportState(clearTileMemory: true)
         invalidateMapSnapshotForExplicitRefresh()
         if basemap == .openFreeMap, isRunning, !previewSuspended, mode == .liveMap, locationAuthorized {
@@ -5098,6 +5098,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
 
         routeServiceProvider = provider
         NiuRouteProviderSettings.setProvider(provider)
+        streetBasemap = NiuStreetBasemapSettings.load(for: provider)
         amapVehicleMode = vehicle
         NiuRouteProviderSettings.setAmapVehicle(vehicle)
         amapConsent = consent
@@ -9818,8 +9819,8 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         mapCachePreloadNote.adjustsFontForContentSizeCategory = true
         routingSettingsStack.addArrangedSubview(mapCachePreloadNote)
 
-        // 地图底图：全局互斥二选一（OpenFreeMap / 高德地图），
-        // 独立于路线服务并持久化，切换时不重置当前路线与导航。
+        // 地图底图：按路线服务分别保存（OpenFreeMap / 高德地图），
+        // 底图与路线服务可分别切换，切换时不重置当前路线与导航。
         streetBasemapStack.axis = .vertical
         streetBasemapStack.spacing = 4
         let streetBasemapTitleLabel = UILabel()
@@ -9835,7 +9836,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         streetBasemapControl.setTitleTextAttributes([.font: UIFont.systemFont(ofSize: 12, weight: .semibold)], for: .selected)
         streetBasemapControl.addAction(UIAction { [weak self] _ in self?.streetBasemapChanged() }, for: .valueChanged)
         streetBasemapStack.addArrangedSubview(streetBasemapControl)
-        streetBasemapNote.text = CWL("底图与路线服务相互独立，可分别选择。OpenFreeMap（默认）无需 Key；高德地图需填写并授权 Key。切换底图不会更改路线服务，也不会重置当前路线与导航。")
+        streetBasemapNote.text = CWL("底图按路线服务分别保存：Apple 地图默认 OpenFreeMap（无需 Key）；高德地图默认高德底图（需填写并授权 Key）。可分别切换，切换底图不会更改路线服务，也不会重置当前路线与导航。")
         streetBasemapNote.font = .preferredFont(forTextStyle: .caption1)
         streetBasemapNote.textColor = .secondaryLabel
         streetBasemapNote.numberOfLines = 0
@@ -9967,7 +9968,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         amapHowToButton.addAction(UIAction { [weak self] _ in self?.showAmapHelp() }, for: .touchUpInside)
         amapSettingsStack.addArrangedSubview(amapHowToButton)
         let note = UILabel()
-        note.text = CWL("「路线服务」决定搜索与路线，「地图底图」独立决定底图，可任意组合。底图选高德地图或路线服务选高德地图时均需填写高德 Web 服务 Key 并勾选授权；若只选高德底图而缺少 Key 或授权，不会请求高德服务，将保留路线示意并在此提示。车辆类型与号牌只用于高德路线，不影响 Apple 路线或 OpenFreeMap 底图。Key 仅保存在本机钥匙串（仅本设备、不同步、不写日志），清空输入框即可删除；旧密钥或撤销授权时会取消高德请求并清除高德底图缓存。号牌在本机加密保存，可点输入框的清除按钮删除。开启高德在线服务授权后可单独授权发送号牌，请自行核对限行规定。")
+        note.text = CWL("「路线服务」决定搜索与路线；「地图底图」按路线服务分别保存：Apple 地图默认 OpenFreeMap（无需 Key），高德地图默认高德底图（需填写并授权 Key）。两类路线下均可切换底图；选择高德底图或高德路线服务时需填写高德 Web 服务 Key 并勾选授权；缺少 Key 或授权时不会请求高德服务，将保留路线示意并在此提示。车辆类型与号牌只用于高德路线，不影响 Apple 路线或 OpenFreeMap 底图。Key 仅保存在本机钥匙串（仅本设备、不同步、不写日志），清空输入框即可删除；旧密钥或撤销授权时会取消高德请求并清除高德底图缓存。号牌在本机加密保存，可点输入框的清除按钮删除。开启高德在线服务授权后可单独授权发送号牌，请自行核对限行规定。")
         note.font = .preferredFont(forTextStyle: .caption1)
         note.textColor = .secondaryLabel
         note.numberOfLines = 0
@@ -10336,7 +10337,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         3. 当前 Web 服务 Key 不要求绑定 Bundle ID；当前 Bundle ID：{1}（仅供 SDK 类型信息参考，可复制）。
         4. 将 Key 粘贴到本页输入框。Key 自动保存在本机钥匙串（仅本设备、不同步、不写日志），清空输入框即可删除。
         5. 搜索会发送关键词与当前位置，路线规划与偏航重算会发送起点和终点，底图加载会发送底图中心；高德路线需先勾选同意。
-        6. 地图底图与路线服务相互独立：底图可选 OpenFreeMap（默认，无需 Key）或高德地图（需本页 Key 与授权）；路线服务可选 Apple 地图或高德 Web 服务。只选高德底图不会请求高德路线搜索；Apple 路线不受高德 Key、授权或底图切换影响。OpenFreeMap 开启缓存与预加载时会先显示当前画面，再沿路线预取前方 2 公里内底图，请求会披露大致区域。摩托车可选填号牌，单独授权后仅用于高德算路和偏航重算。
+        6. 地图底图按路线服务分别保存：Apple 地图默认 OpenFreeMap（无需 Key），高德地图默认高德底图（需本页 Key 与授权）；可分别切换，只选高德底图不会请求高德路线搜索；Apple 路线不受高德 Key、授权或底图切换影响。OpenFreeMap 开启缓存与预加载时会先显示当前画面，再沿路线预取前方 2 公里内底图，请求会披露大致区域。摩托车可选填号牌，单独授权后仅用于高德算路和偏航重算。
         """, [bundleID])
         let alert = UIAlertController(title: CWL("如何获取高德 Web 服务 Key"), message: message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: CWL("复制 Bundle ID"), style: .default) { _ in
@@ -10532,7 +10533,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         case .amap:
             basemapNote = CWL("当前底图为高德静态底图，需要高德 Web 服务 Key 与授权；Key 仅保存在本机钥匙串，清空或撤销授权时会取消高德请求并清除高德底图缓存；无 Key 或授权时保留路线示意且不请求高德服务。")
         }
-        let message = CWL("地图底图与路线服务相互独立：底图可选 OpenFreeMap（默认，矢量瓦片无需 Key）或高德地图（需高德 Web 服务 Key 与授权）；路线服务可选 Apple 地图（搜索与 MKDirections 路线）或高德 Web 服务（搜索与路线）。切换底图不会重置当前路线与导航。独立地图与骑行仪表各有一个独立的 Open-Meteo 天气开关（默认开启，可分别关闭并保存），开启时仅发送当前位置获取天气，不发送路线或目的地。规划可返回多条备选路线，选中路线与已返回备选可随时切换；Apple 路线按约 25 km/h 距离估算，开始骑行后按本次实际移动均速更新（高德有效时长保持原值，缺失时同样估算并标注“约”）；基于真实定位与所选路线折线计算进度、下一动作距离和预计时间。支持可选语音播报与偏航自动重算（关闭/15m/30m/50m/100m，连续 5 秒、精度≤25m（15m 挡位≤15m）、30 秒冷却，失败保留原路线并显示重试状态），不提供车道级指引。{1}最近目的地仅保存在本机，可在「查看全部」中删除或清空。", [String(describing: (basemapNote))])
+        let message = CWL("地图底图按路线服务分别保存：Apple 地图默认 OpenFreeMap（无需 Key，矢量瓦片），高德地图默认高德底图（需高德 Web 服务 Key 与授权）；路线服务可选 Apple 地图（搜索与 MKDirections 路线）或高德 Web 服务（搜索与路线）。可分别切换底图，切换底图不会重置当前路线与导航。独立地图与骑行仪表各有一个独立的 Open-Meteo 天气开关（默认开启，可分别关闭并保存），开启时仅发送当前位置获取天气，不发送路线或目的地。规划可返回多条备选路线，选中路线与已返回备选可随时切换；Apple 路线按约 25 km/h 距离估算，开始骑行后按本次实际移动均速更新（高德有效时长保持原值，缺失时同样估算并标注“约”）；基于真实定位与所选路线折线计算进度、下一动作距离和预计时间。支持可选语音播报与偏航自动重算（关闭/15m/30m/50m/100m，连续 5 秒、精度≤25m（15m 挡位≤15m）、30 秒冷却，失败保留原路线并显示重试状态），不提供车道级指引。{1}最近目的地仅保存在本机，可在「查看全部」中删除或清空。", [String(describing: (basemapNote))])
         let alert = UIAlertController(title: CWL("骑行路线说明"), message: message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: CWL("知道了"), style: .default))
         present(alert, animated: true)

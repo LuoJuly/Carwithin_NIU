@@ -3341,8 +3341,8 @@ enum NiuRouteProvider: String, CaseIterable, Sendable {
     var title: String { self == .apple ? NiuCL("Apple 地图") : NiuCL("高德地图") }
     var detail: String {
         switch self {
-        case .apple: return NiuCL("使用 Apple 地图搜索与路线；底图独立于路线，可在 OpenFreeMap（默认）与高德地图之间切换。")
-        case .amap: return NiuCL("使用高德地图搜索与路线（Web 服务）；Key 保存在本机钥匙串（仅本设备、不同步），清空即可删除，不写日志。失败时显示路线示意。")
+        case .apple: return NiuCL("使用 Apple 地图搜索与路线；底图独立于路线，可在 OpenFreeMap（该路线默认）与高德地图之间切换，底图偏好按路线服务分别保存。")
+        case .amap: return NiuCL("使用高德地图搜索与路线（Web 服务）；该路线下底图默认高德底图，可切换为 OpenFreeMap，底图偏好按路线服务分别保存。Key 保存在本机钥匙串（仅本设备、不同步），清空即可删除，不写日志。失败时显示路线示意。")
         }
     }
 }
@@ -3419,26 +3419,40 @@ enum NiuMapOSMBasemapSettings {
     }
 }
 
-/// 独立地图街道底图偏好，与 Apple/高德路线服务选择完全隔离。
-/// 仅保留 OpenFreeMap（默认）与高德地图两种底图；Apple 仅作为路线服务保留。
+/// 独立地图街道底图偏好，按路线服务（Apple 地图 / 高德地图）分别保存。
+/// 仅保留 OpenFreeMap 与高德地图两种底图；Apple 仅作为路线服务保留。
 enum NiuStreetBasemap: String, CaseIterable {
     case openFreeMap
     case amap
 }
 
 enum NiuStreetBasemapSettings {
+    /// Apple 地图路线下的底图偏好（沿用旧版全局键，保留已有设置）。
     static let key = "niu.map.streetBasemap.v1"
+    /// 高德地图路线下单独保存的底图偏好。
+    static let amapKey = "niu.map.streetBasemap.amap.v1"
 
-    /// 仅接受仍受支持的 OpenFreeMap / 高德；旧的 Apple、旧 OSM 关闭、缺失或损坏值均回落 OpenFreeMap。
-    static func load(defaults: UserDefaults = .standard) -> NiuStreetBasemap {
-        if let raw = defaults.string(forKey: key), let saved = NiuStreetBasemap(rawValue: raw) {
-            return saved
-        }
-        return .openFreeMap
+    static func storageKey(for provider: NiuRouteProvider) -> String {
+        provider == .amap ? amapKey : key
     }
 
-    static func save(_ value: NiuStreetBasemap, defaults: UserDefaults = .standard) {
-        defaults.set(value.rawValue, forKey: key)
+    static func defaultBasemap(for provider: NiuRouteProvider) -> NiuStreetBasemap {
+        provider == .amap ? .amap : .openFreeMap
+    }
+
+    /// 按路线服务分别读取底图偏好：Apple 地图默认 OpenFreeMap，高德地图默认高德底图。
+    /// 仅接受仍受支持的 OpenFreeMap / 高德；旧的 Apple、旧 OSM 关闭、缺失或损坏值均回落各自默认值。
+    static func load(for provider: NiuRouteProvider, defaults: UserDefaults = .standard) -> NiuStreetBasemap {
+        if let raw = defaults.string(forKey: storageKey(for: provider)),
+           let saved = NiuStreetBasemap(rawValue: raw) {
+            return saved
+        }
+        return defaultBasemap(for: provider)
+    }
+
+    static func save(_ value: NiuStreetBasemap, for provider: NiuRouteProvider,
+                     defaults: UserDefaults = .standard) {
+        defaults.set(value.rawValue, forKey: storageKey(for: provider))
     }
 }
 
