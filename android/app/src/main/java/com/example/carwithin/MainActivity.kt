@@ -198,6 +198,7 @@ class MainActivity : ComponentActivity() {
     private companion object {
         // Shared across NIU presets, independent of the per-model instrument probe.
         const val NIU_AUTO_START = "niu.launchAutoStart"
+        const val PENDING_BATTERY_OPTIMIZATION_PROMPT = "pendingBatteryOptimizationPrompt"
         val niuColdStart = NiuColdStart()
     }
 
@@ -231,6 +232,7 @@ class MainActivity : ComponentActivity() {
     private val navigationPreferences by lazy { getSharedPreferences("android_navigation", MODE_PRIVATE) }
     private var fullAmapEnabled by mutableStateOf(false)
     private var unrestricted by mutableStateOf(true)
+    private var pendingBatteryOptimizationPrompt = false
 
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
@@ -255,6 +257,10 @@ class MainActivity : ComponentActivity() {
         if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
             NiuToast.makeText(this, "未开启精确位置，可手动连接 Wi-Fi，或稍后到系统设置授权。", android.widget.Toast.LENGTH_LONG).show()
         }
+        if (pendingBatteryOptimizationPrompt) {
+            pendingBatteryOptimizationPrompt = false
+            requestBatteryOptimizationOnFirstLaunchIfNeeded()
+        }
     }
 
     private fun requestInitialNetworkAccess() {
@@ -268,6 +274,7 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= 33 && !hasWifiPermission()) missing += Manifest.permission.NEARBY_WIFI_DEVICES
         hostPreferences.edit().putBoolean(key, true).apply()
         if (missing.isNotEmpty()) {
+            pendingBatteryOptimizationPrompt = true
             niuColdStart.cancel()
             initialNetworkAccess.launch(missing.toTypedArray())
         }
@@ -391,6 +398,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pendingBatteryOptimizationPrompt =
+            savedInstanceState?.getBoolean(PENDING_BATTERY_OPTIMIZATION_PROMPT) ?: false
         if (savedInstanceState != null || intent.action != Intent.ACTION_MAIN ||
             !intent.hasCategory(Intent.CATEGORY_LAUNCHER) || !isTaskRoot) niuColdStart.cancel()
         fullAmapEnabled = Build.VERSION.SDK_INT >= 29 && navigationPreferences.getBoolean("full_amap", false)
@@ -401,6 +410,9 @@ class MainActivity : ComponentActivity() {
         setContent { CarWithinTheme { Interface() } }
         CarLifeShortcut.publish(this)
         if (savedInstanceState == null && intent.action == Intent.ACTION_MAIN) requestInitialNetworkAccess()
+        if (savedInstanceState == null) {
+            window.decorView.post { requestBatteryOptimizationOnFirstLaunchIfNeeded() }
+        }
     }
 
     override fun onResume() {
@@ -427,6 +439,11 @@ class MainActivity : ComponentActivity() {
         niuColdStart.cancel()
         setIntent(intent)
         runCarLifeShortcut()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(PENDING_BATTERY_OPTIMIZATION_PROMPT, pendingBatteryOptimizationPrompt)
     }
 
     private fun runCarLifeShortcut() {
@@ -1735,7 +1752,7 @@ class MainActivity : ComponentActivity() {
                                             }
                                             Rule()
                                             Setting(Icons.Outlined.CheckCircle, if (unrestricted) Green else Orange, "锁屏继续投屏",
-                                                if (unrestricted) "已允许" else "去设置", external = !unrestricted) { openAppDetails() }
+                                                if (unrestricted) "已允许" else "去设置", external = !unrestricted) { requestIgnoreBatteryOptimization() }
                                         }
                                     }
                                     Group("后台与保活") {
@@ -2346,7 +2363,7 @@ class MainActivity : ComponentActivity() {
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     if (!unrestricted) {
-                        TextButton(onClick = ::openAppDetails, modifier = Modifier.fillMaxWidth()) {
+                        TextButton(onClick = ::requestIgnoreBatteryOptimization, modifier = Modifier.fillMaxWidth()) {
                             Text("锁屏会断流 · 把省电策略设为「无限制」", color = Orange)
                         }
                     }
@@ -5122,6 +5139,25 @@ class MainActivity : ComponentActivity() {
     /** HyperOS freezes apps a few seconds after screen off unless their battery policy is unrestricted. */
     private fun isUnrestricted() =
         getSystemService(android.os.PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
+
+    private fun requestBatteryOptimizationOnFirstLaunchIfNeeded() {
+        if (pendingBatteryOptimizationPrompt) return
+        val decision = BatteryOptimizationPrompt.firstLaunch(
+            unrestricted = isUnrestricted(),
+            alreadyHandled = hostPreferences.getBoolean(BatteryOptimizationPrompt.PREF_KEY, false),
+        )
+        if (!decision.markHandled) return
+        hostPreferences.edit().putBoolean(BatteryOptimizationPrompt.PREF_KEY, true).apply()
+        if (decision.request) requestIgnoreBatteryOptimization()
+    }
+
+    private fun requestIgnoreBatteryOptimization() {
+        val opened = runCatching {
+            startActivity(Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                Uri.parse("package:$packageName")))
+        }.isSuccess
+        if (!opened) openAppDetails()
+    }
 
     private fun openAppDetails() {
         runCatching {
