@@ -130,7 +130,7 @@ internal enum class NiuPhotoModel(val title: String) {
     val isExplicitlyUnverified get() = isUnverifiedNew || this == NX_MARATHON_2026
     val skipSameByDefault get() = isWind
     val needsVerification get() = this == NXT_SPORT || this == PLAY ||
-        this == NST_CITI_2026 || this == NXT2_CITI_2026 || this == NXT2_SPORT_2026 || isExplicitlyUnverified
+        this == NXT2_CITI_2026 || this == NXT2_SPORT_2026 || isExplicitlyUnverified
     /** User-facing pending badge: Play has its own BLE20 compatibility path and must not display it. */
     val showsVerificationBadge get() = needsVerification && this != PLAY
     val listVerificationText: String?

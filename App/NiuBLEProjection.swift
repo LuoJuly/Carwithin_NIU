@@ -14567,7 +14567,6 @@ enum NiuPhotoModel: String, CaseIterable {
     case wind, fxWind, nxWindPlus, fxWindPlus, mtSport2026, nltCiti2025, nstCiti2026, fxtSport, nxtSport, play, nxt2Citi2026, nxt2Sport2026, nxMarathon2026
     var needsVerification: Bool {
         self == .nxWindPlus || self == .fxWindPlus || self == .nxtSport || self == .play ||
-            self == .nstCiti2026 ||
             self == .nxt2Citi2026 || self == .nxt2Sport2026 || self == .nxMarathon2026
     }
     /// Pending vehicle models display the unified "未验证" badge; Play stays hidden.

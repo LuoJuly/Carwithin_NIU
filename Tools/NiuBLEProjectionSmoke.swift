@@ -4405,7 +4405,7 @@ struct NiuBLEProjectionSmoke {
             } else { check(false, "local pacing store") }
             let mtSport = NiuPhotoModel.mtSport2026
             check(NiuPhotoModel.allCases == [.wind, .fxWind, .nxWindPlus, .fxWindPlus, .mtSport2026, .nltCiti2025, .nstCiti2026, .fxtSport, .nxtSport, .play, .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026] &&
-                  NiuPhotoModel.allCases.filter { $0.needsVerification } == [.nxWindPlus, .fxWindPlus, .nstCiti2026, .nxtSport, .play, .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026],
+                  NiuPhotoModel.allCases.filter { $0.needsVerification } == [.nxWindPlus, .fxWindPlus, .nxtSport, .play, .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026],
                   "BLE preset order and verification")
             check(NiuPhotoModel.wind.title == "小牛 NX 风速 2026 4.3 寸", "NX Wind preset title")
             let fxWind = NiuPhotoModel.fxWind
@@ -4478,10 +4478,10 @@ struct NiuBLEProjectionSmoke {
                   mtSport.initial(.payload) == 501 && mtSport.initial(.limit) == 9216,
                   "MT Sport 2026 BLE photo defaults")
             check(NiuPhotoModel.nstCiti2026.title == "小牛 NST Citi 2026 4.3 寸" &&
-                  NiuPhotoModel.nstCiti2026.needsVerification &&
-                  NiuPhotoModel.nstCiti2026.showsVerificationBadge &&
+                  !NiuPhotoModel.nstCiti2026.needsVerification &&
+                  !NiuPhotoModel.nstCiti2026.showsVerificationBadge &&
                   NiuPhotoField.allCases.allSatisfy { NiuPhotoModel.nstCiti2026.initial($0) == mtSport.initial($0) },
-                  "NST Citi 2026 uses 4.3-inch Bluetooth photo defaults and stays unverified")
+                  "NST Citi 2026 uses 4.3-inch Bluetooth photo defaults and is verified by capture")
             let nltCiti = NiuPhotoModel.nltCiti2025
             check(nltCiti.title == "小牛 NLT Citi 2025 4.3 寸" &&
                   nltCiti.rawValue != mtSport.rawValue &&
@@ -10623,7 +10623,7 @@ struct NiuBLEProjectionSmoke {
               "cancel diagnostic reports the stage and does not claim display")
 
         do {
-            check(NiuPhotoModel.allCases.filter { $0.showsVerificationBadge } == [.nxWindPlus, .fxWindPlus, .nstCiti2026, .nxtSport, .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026]
+            check(NiuPhotoModel.allCases.filter { $0.showsVerificationBadge } == [.nxWindPlus, .fxWindPlus, .nxtSport, .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026]
                     && NiuPhotoModel.play.needsVerification
                     && NiuPhotoModel.nxWindPlus.needsVerification
                     && NiuPhotoModel.nxWindPlus.showsVerificationBadge

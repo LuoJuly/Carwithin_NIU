@@ -4643,10 +4643,48 @@ enum NiuAmapBasemapPrefetchPolicy {
     }
 }
 
+/// Pure monotonic gate for AMap routing requests. Reserving a slot guarantees
+/// adjacent starts are at least `minimumInterval` apart even when unrelated
+/// planning/reroute call sites try to issue at the same time.
+struct NiuAmapRouteRateLimiter {
+    let minimumInterval: TimeInterval
+    private(set) var nextAllowedStart: TimeInterval = -.infinity
+
+    init(minimumInterval: TimeInterval = NiuAmapWeb.routeMinimumIntervalSeconds) {
+        self.minimumInterval = max(0, minimumInterval)
+    }
+
+    mutating func delayBeforeStart(now: TimeInterval) -> TimeInterval {
+        let start = max(now, nextAllowedStart)
+        nextAllowedStart = start + minimumInterval
+        return max(0, start - now)
+    }
+
+    mutating func deferNextStart(until time: TimeInterval) {
+        nextAllowedStart = max(nextAllowedStart, time)
+    }
+}
+
 enum NiuAmapWeb {
     static let host = "restapi.amap.com"
     static let maximumResponseBytes = 1_048_576
     static let maximumStaticMapBytes = 4_000_000
+    /// AMap Web Service routing quota is one request per second; leave a small
+    /// scheduling margin so adjacent requests never share a one-second bucket.
+    static let routeMinimumIntervalSeconds: TimeInterval = 1.15
+    static let routeQPSRetryDelaySeconds: TimeInterval = 1.3
+    static let routeQPSMaximumRetries = 1
+
+    /// Only QPS/concurrency rejection is retried. Daily quota, key or permission
+    /// failures are surfaced unchanged and must never be retried automatically.
+    static func isQpsRateLimitResponse(_ data: Data) -> Bool {
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              stringValue(object["status"]) != "1" else { return false }
+        let infocode = stringValue(object["infocode"])?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let info = stringValue(object["info"])?.uppercased() ?? ""
+        return infocode == "10004" || info.contains("CUQPS") || info.contains("QPS") ||
+            info.contains("TOO_FREQUENT")
+    }
 
     static func poiSearchURL(keywords: String, key: String) -> URL? {
         let trimmedKey = key.trimmingCharacters(in: .whitespacesAndNewlines)

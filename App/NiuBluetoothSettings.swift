@@ -983,9 +983,9 @@ enum NiuBLEPresetMetadata {
     /// UI-only reference hint; never consulted by authorization or sending.
     static func referenceProtocol(forModelRawValue rawValue: String) -> NiuBLEPresetProtocolReference? {
         switch rawValue {
-        case "play", "nxWindPlus", "fxWindPlus", "nltCiti2025", "nstCiti2026", "wind", "fxWind":
+        case "play", "nxWindPlus", "fxWindPlus", "nltCiti2025", "wind", "fxWind":
             return .v20
-        case "mtSport2026", "nxt2Citi2026", "nxt2Sport2026", "nxMarathon2026":
+        case "mtSport2026", "nxt2Citi2026", "nxt2Sport2026", "nxMarathon2026", "nstCiti2026":
             return .v21
         case "fxtSport", "nxtSport":
             return .uncertain

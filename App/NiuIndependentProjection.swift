@@ -2874,6 +2874,90 @@ private final class NiuAmapHTTPClient: NSObject, URLSessionDataDelegate {
     }
 }
 
+/// Cancellable handle for a queued/in-flight AMap routing request.
+private final class NiuAmapRouteRequest {
+    private var work: DispatchWorkItem?
+    private var task: URLSessionDataTask?
+    private var cancelled = false
+
+    var isCancelled: Bool { cancelled }
+
+    func attach(work: DispatchWorkItem) {
+        self.work = work
+        if cancelled {
+            work.cancel()
+            self.work = nil
+        }
+    }
+
+    func attach(task: URLSessionDataTask) {
+        self.task = task
+        if cancelled {
+            task.cancel()
+            self.task = nil
+        }
+    }
+
+    func cancel() {
+        cancelled = true
+        work?.cancel()
+        work = nil
+        task?.cancel()
+        task = nil
+    }
+}
+
+/// Serializes AMap v5 routing requests so the shared Web Service key never
+/// exceeds its 1 request/second concurrency quota, and retries only an explicit
+/// QPS rejection after a short backoff. Main-thread confined.
+private final class NiuAmapRouteScheduler {
+    private let client: NiuAmapHTTPClient
+    private var limiter = NiuAmapRouteRateLimiter()
+
+    init(client: NiuAmapHTTPClient) {
+        self.client = client
+    }
+
+    func fetch(_ url: URL, timeout: TimeInterval = 12,
+               maximumBytes: Int = NiuAmapWeb.maximumResponseBytes,
+               retriesLeft: Int = NiuAmapWeb.routeQPSMaximumRetries,
+               completion: @escaping (Result<Data, NiuAmapWebError>) -> Void) -> NiuAmapRouteRequest {
+        let handle = NiuAmapRouteRequest()
+        schedule(handle, url: url, timeout: timeout, maximumBytes: maximumBytes,
+                 retriesLeft: retriesLeft, completion: completion)
+        return handle
+    }
+
+    private func schedule(_ handle: NiuAmapRouteRequest, url: URL, timeout: TimeInterval,
+                          maximumBytes: Int, retriesLeft: Int,
+                          completion: @escaping (Result<Data, NiuAmapWebError>) -> Void) {
+        let now = Date().timeIntervalSinceReferenceDate
+        let delay = limiter.delayBeforeStart(now: now)
+        let work = DispatchWorkItem { [weak self, weak handle] in
+            guard let self, let handle, !handle.isCancelled else { return }
+            let task = self.client.fetch(url, timeout: timeout, maximumBytes: maximumBytes) { [weak self, weak handle] result in
+                guard let self, let handle else { return }
+                if handle.isCancelled { return }
+                if retriesLeft > 0, case .success(let data) = result,
+                   NiuAmapWeb.isQpsRateLimitResponse(data) {
+                    self.limiter.deferNextStart(until: Date().timeIntervalSinceReferenceDate + NiuAmapWeb.routeQPSRetryDelaySeconds)
+                    self.schedule(handle, url: url, timeout: timeout, maximumBytes: maximumBytes,
+                                  retriesLeft: retriesLeft - 1, completion: completion)
+                    return
+                }
+                completion(result)
+            }
+            handle.attach(task: task)
+        }
+        handle.attach(work: work)
+        if delay > 0 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+        } else {
+            DispatchQueue.main.async(execute: work)
+        }
+    }
+}
+
 private struct NiuOSMDayNightTile {
     let day: CGImage
     var night: CGImage?
@@ -3419,12 +3503,13 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     private var previewSuspended = false
     private var destinationArea: String?
     private var activeAmapSearchTask: URLSessionDataTask?
-    private var activeAmapDirectionsTask: URLSessionDataTask?
+    private var activeAmapDirectionsTask: NiuAmapRouteRequest?
     private let amapClient = NiuAmapHTTPClient()
+    private lazy var amapRouteScheduler = NiuAmapRouteScheduler(client: amapClient)
     private var rerouteInFlight = false
     private var rerouteGeneration = 0
     private var activeRerouteDirections: MKDirections?
-    private var activeRerouteAmapTask: URLSessionDataTask?
+    private var activeRerouteAmapTask: NiuAmapRouteRequest?
     private var offRouteReplanThreshold = NiuOffRouteReplanThreshold.load()
     private var offRouteReplanState = NiuOffRouteReplanState()
     private var replanStatusMessage: String?
@@ -7773,7 +7858,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                 return
             }
             let mode = amapVehicleMode
-            let task = amapClient.fetch(url) { [weak self] result in
+            let task = amapRouteScheduler.fetch(url) { [weak self] result in
                 guard let self, requestID == self.destinationRequestGeneration,
                       configGeneration == self.routingConfigGeneration,
                       self.isRunning, !self.previewSuspended, self.mode == .liveMap else { return }
@@ -7886,7 +7971,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                 return
             }
             let mode = amapVehicleMode
-            let task = amapClient.fetch(url) { [weak self] result in
+            let task = amapRouteScheduler.fetch(url) { [weak self] result in
                 guard let self,
                       token == self.rerouteGeneration,
                       sessionGeneration == self.generation,
