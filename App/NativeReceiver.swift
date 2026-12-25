@@ -979,7 +979,7 @@ final class NativeReceiver {
                                 },
                                 onFailure: { [weak self] sender, error in
                                     guard let self, self.discoveryService === sender else { return }
-                                    let code = error[NSNetServicesErrorCode]?.intValue ?? 0
+                                    let code = error[NetService.errorCode]?.intValue ?? 0
                                     self.log(CWL("NetService 发布失败 · {1} · {2} · 错误 {3}", [
                                         String(describing: ReceiverConfiguration.discoveryType),
                                         String(describing: sender.name), String(code)]))
