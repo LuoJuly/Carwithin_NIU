@@ -4073,6 +4073,90 @@ public enum NiuWheelHandling: Equatable, Sendable {
     case rotated(direction: NiuWheelDirection, source: NiuWheelDispatchSource)
 }
 
+public enum NiuWheelRotationOutput: Equatable, Sendable {
+    case single(NiuWheelDirection)
+    case double(NiuWheelDirection)
+}
+
+/// Distinguishes a deliberate two-step rotation in one direction from continuous
+/// spinning, long pauses and mixed directions. Callers schedule `deadline` and
+/// feed `tick(at:)` when it fires.
+public struct NiuWheelDoubleRotationRecognizer: Equatable, Sendable {
+    public static let stepWindow: TimeInterval = 0.45
+    public static let confirmWindow: TimeInterval = 0.45
+    public static let burstWindow: TimeInterval = 0.45
+
+    private enum State: Equatable, Sendable {
+        case idle
+        case first(NiuWheelDirection, TimeInterval)
+        case second(NiuWheelDirection, TimeInterval)
+        case multi(NiuWheelDirection, TimeInterval)
+    }
+    private var state: State = .idle
+
+    public init() {}
+    public var deadline: TimeInterval? {
+        switch state {
+        case .first(_, let firstAt): return firstAt + Self.stepWindow
+        case .second(_, let secondAt): return secondAt + Self.confirmWindow
+        case .idle, .multi: return nil
+        }
+    }
+    public mutating func reset() { state = .idle }
+
+    public mutating func input(_ direction: NiuWheelDirection, at now: TimeInterval) -> [NiuWheelRotationOutput] {
+        switch state {
+        case .idle:
+            state = .first(direction, now)
+            return []
+        case .first(let firstDirection, let firstAt):
+            if direction == firstDirection, now >= firstAt, now - firstAt <= Self.stepWindow {
+                state = .second(direction, now)
+                return []
+            }
+            state = .first(direction, now)
+            return [.single(firstDirection)]
+        case .second(let secondDirection, let secondAt):
+            if now >= secondAt, now - secondAt <= Self.confirmWindow {
+                if direction == secondDirection {
+                    // A third rotation in the same burst: never treat it as a double.
+                    state = .multi(direction, now)
+                    return [.single(secondDirection), .single(secondDirection)]
+                }
+                // Direction reversed before confirmation: flush two singles and start over.
+                state = .first(direction, now)
+                return [.single(secondDirection), .single(secondDirection)]
+            }
+            state = .idle
+            var outputs: [NiuWheelRotationOutput] = [.double(secondDirection)]
+            outputs.append(contentsOf: input(direction, at: now))
+            return outputs
+        case .multi(let lastDirection, let lastAt):
+            if now >= lastAt, now - lastAt <= Self.burstWindow {
+                state = .multi(direction, now)
+                return [.single(direction)]
+            }
+            state = .first(direction, now)
+            return []
+        }
+    }
+
+    public mutating func tick(at now: TimeInterval) -> [NiuWheelRotationOutput] {
+        switch state {
+        case .first(let direction, let firstAt):
+            guard now - firstAt >= Self.stepWindow else { return [] }
+            state = .idle
+            return [.single(direction)]
+        case .second(let direction, let secondAt):
+            guard now - secondAt >= Self.confirmWindow else { return [] }
+            state = .idle
+            return [.double(direction)]
+        case .idle, .multi:
+            return []
+        }
+    }
+}
+
 public struct NiuWheelSettings: Equatable, Sendable {
     /// NIU head-unit output menu id; the wheel switch is stored per output and
     /// shared with the existing handlebar key page.
@@ -4139,40 +4223,12 @@ public struct NiuWheelSettings: Equatable, Sendable {
         defaults.set(nxtHyperCompatibility, forKey: Self.compatibilityKey(output: output))
     }
 
-    public static func rotationTitle(clockwise: Bool) -> String {
-        clockwise ? NiuBLECL("顺时针旋钮") : NiuBLECL("逆时针旋钮")
-    }
-}
-
-/// Ignore duplicate media callbacks for the same HID gesture.
-struct NiuWheelMediaGate {
-    private var last: TimeInterval?
-
-    mutating func accept(_ timestamp: TimeInterval) -> Bool {
-        guard timestamp.isFinite else { return false }
-        if let last, timestamp - last < 0.25 { return false }
-        last = timestamp
-        return true
-    }
-}
-
-/// Semantic system media command actually registered for the Magic Wheel route.
-public enum NiuWheelMediaCommand: Equatable, Sendable {
-    case previous
-    case next
-
-    public var title: String {
-        switch self {
-        case .previous: return NiuBLECL("上一曲")
-        case .next: return NiuBLECL("下一曲")
+    public static func rotationTitle(clockwise: Bool, doubled: Bool = false) -> String {
+        if doubled {
+            return clockwise ? NiuBLECL("顺时针旋钮两次") : NiuBLECL("逆时针旋钮两次")
         }
+        return clockwise ? NiuBLECL("顺时针旋钮") : NiuBLECL("逆时针旋钮")
     }
-}
-
-public enum NiuWheelMediaOutcome: Equatable, Sendable {
-    case dispatched(action: String)
-    case duplicate
-    case ignored
 }
 
 public enum NiuWheelDecoder {
@@ -4255,10 +4311,9 @@ public enum NiuWheelCompatibilityGate {
     }
 }
 
-/// Ephemeral capture of real Bluetooth notifications and app-delivered system
-/// media events for the magic wheel. The UI keeps only a bounded redacted
-/// preview, and explicit manual export includes the complete session. Local test
-/// buttons never call this recorder.
+/// Ephemeral capture of real Bluetooth notifications for the magic wheel. The UI
+/// keeps only a bounded redacted preview, and explicit manual export includes the
+/// complete session. Local test buttons never call this recorder.
 public final class NiuWheelCaptureRecorder {
     public static let didChangeNotification = Notification.Name("CarWithin.NiuWheelCaptureDidChange")
     private struct SessionRecord {
@@ -4373,22 +4428,6 @@ public final class NiuWheelCaptureRecorder {
         postChange()
     }
 
-    public func recordMediaEvent(command: NiuWheelMediaCommand, outcome: NiuWheelMediaOutcome) {
-        guard isCapturing else { return }
-        let timestamp = formatter.string(from: clock())
-        let outcomeText: String
-        switch outcome {
-        case .dispatched(let action):
-            outcomeText = NiuBLECL("已派发 → {1}", [action])
-        case .duplicate:
-            outcomeText = NiuBLECL("重复已忽略")
-        case .ignored:
-            outcomeText = NiuBLECL("已忽略")
-        }
-        append("\(timestamp) " + NiuBLECL("系统媒体事件 · 命令 {1} · {2}", [command.title, outcomeText]))
-        postChange()
-    }
-
     public func exportText() -> String {
         let snapshotCapturing = isCapturing
         let status = snapshotCapturing
@@ -4396,7 +4435,7 @@ public final class NiuWheelCaptureRecorder {
             : NiuBLECL("已停止")
         var lines = [
             NiuBLECL("CarWithin 魔术轮抓取"),
-            NiuBLECL("说明：仅在手动抓取期间记录真实蓝牙通知，以及系统实际交给本应用的媒体键事件（不证明物理双击）。本机测试按钮不计入。导出包含本次手动抓取的全部通知及完整原始字节（HEX）和脱敏媒体事件（无原始字节），可能含敏感信息，请仅在私密环境查看和分享。"),
+            NiuBLECL("说明：仅在手动抓取期间记录真实蓝牙通知。本机测试按钮不计入。导出包含本次手动抓取的全部通知及完整原始字节（HEX），可能含敏感信息，请仅在私密环境查看和分享。"),
             NiuBLECL("状态：{1}", [String(describing: (status))]),
             NiuBLECL("连接状态：{1}", [String(describing: (liveStatusText))]),
             NiuBLECL("计数：放大 {1} · 缩小 {2} · 未知通知 {3}", [String(describing: (zoomInCount)), String(describing: (zoomOutCount)), String(describing: (unknownCount))]),

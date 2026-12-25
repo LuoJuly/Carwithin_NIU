@@ -6181,10 +6181,6 @@ struct NiuBLEProjectionSmoke {
               "authorization diagnostic keeps timing and whitelisted reply kind")
 
         // MARK: Magic wheel typed rotation routing
-        var mediaGate = NiuWheelMediaGate()
-        check(mediaGate.accept(100), "first HID media command is a complete gesture")
-        check(!mediaGate.accept(100.001), "duplicate callback is ignored")
-        check(mediaGate.accept(100.5), "subsequent gesture is independent")
         let wheelOut = Data([0x5a, 0xa5, 0, 8, 2, 0x43, 0x33, 0xb2, 0x33, 0x34, 0x98, 0x96])
         let wheelIn = Data([0x5a, 0xa5, 0, 8, 2, 0x43, 0x33, 0xb2, 0x33, 0x35, 0x99, 0x96])
         check(NiuWheelDecoder.dashboardNotification(wheelOut) ==
@@ -6335,6 +6331,7 @@ struct NiuBLEProjectionSmoke {
               "raw HEX keeps zero and high bytes uppercase space-separated")
         let emptyExport = NiuWheelCaptureRecorder(capacity: 4).exportText()
         check(emptyExport.contains("已停止") && emptyExport.contains("（暂无）") &&
+              emptyExport.contains("说明：仅在手动抓取期间记录真实蓝牙通知。本机测试按钮不计入。") &&
               emptyExport.components(separatedBy: "\n").last == "EOF · 通知 0 条 · 原始字节 0 字节",
               "empty capture exports stopped state with zero EOF counters")
         let zero = NiuWheelCaptureRecorder(capacity: 4)
@@ -6428,42 +6425,6 @@ struct NiuBLEProjectionSmoke {
         check(hyperCapture.unknownCount == 2 && hyperCapture.zoomOutCount == 1,
               "damaged compatibility frame remains an unknown notification")
 
-        let mediaCapture = NiuWheelCaptureRecorder(capacity: 8, clock: { Date(timeIntervalSince1970: 0) })
-        mediaCapture.recordMediaEvent(command: .next, outcome: .dispatched(action: "下一曲"))
-        check(mediaCapture.entries.isEmpty && !mediaCapture.exportText().contains("系统媒体事件"),
-              "system media events stay absent before manual capture starts")
-        mediaCapture.start()
-        mediaCapture.record(value: wheelIn, protocolVersion: 20, canBus: false, notificationState: "监听中")
-        mediaCapture.recordMediaEvent(command: .next, outcome: .dispatched(action: "下一曲"))
-        mediaCapture.recordMediaEvent(command: .next, outcome: .duplicate)
-        mediaCapture.recordMediaEvent(command: .previous, outcome: .ignored)
-        check(mediaCapture.zoomInCount == 1 && mediaCapture.zoomOutCount == 0 && mediaCapture.unknownCount == 0,
-              "system media events never change Bluetooth notification counters")
-        check(mediaCapture.entries.contains { $0.contains("系统媒体事件") && $0.contains("下一曲") && $0.contains("已派发 → 下一曲") } &&
-              mediaCapture.entries.contains { $0.contains("系统媒体事件") && $0.contains("下一曲") && $0.contains("重复已忽略") } &&
-              mediaCapture.entries.contains { $0.contains("系统媒体事件") && $0.contains("上一曲") && $0.contains("已忽略") },
-              "capture timeline distinguishes dispatched, duplicate and ignored system media events")
-        check(!mediaCapture.entries.joined(separator: "\n").contains("HEX"),
-              "redacted media entries never fabricate raw bytes or HEX")
-        mediaCapture.stop()
-        let mediaEntriesAfterStop = mediaCapture.entries
-        mediaCapture.recordMediaEvent(command: .next, outcome: .ignored)
-        check(mediaCapture.entries == mediaEntriesAfterStop,
-              "system media events stay absent after manual capture stops")
-        let mediaExport = mediaCapture.exportText()
-        check(mediaExport.contains("系统实际交给本应用的媒体键事件（不证明物理双击）") &&
-              mediaExport.contains("脱敏媒体事件（无原始字节）"),
-              "capture export guidance explains Bluetooth notifications plus redacted media events")
-        let mediaExportLines = mediaExport.components(separatedBy: "\n")
-        check(mediaExportLines.contains { $0.contains("系统媒体事件") && $0.contains("下一曲") && $0.contains("已派发 → 下一曲") && !$0.contains(" · HEX:") } &&
-              mediaExportLines.contains { $0.contains("系统媒体事件") && $0.contains("重复已忽略") && !$0.contains(" · HEX:") } &&
-              mediaExportLines.contains { $0.contains("系统媒体事件") && $0.contains("上一曲") && $0.contains("已忽略") && !$0.contains(" · HEX:") },
-              "exported media event lines have no HEX suffix")
-        check(mediaExportLines.contains { $0.hasPrefix(mediaCapture.entries[1]) && $0.hasSuffix(" · HEX: " + wheelInHex) },
-              "Bluetooth notification keeps its original redacted line and raw HEX alongside media events")
-        check(mediaExportLines.last == "EOF · 通知 1 条 · 原始字节 12 字节",
-              "system media events do not change EOF notification or raw-byte totals")
-
         let wheelSuite = "CarWithin.NiuWheelSmoke"
         if let wheelDefaults = UserDefaults(suiteName: wheelSuite) {
             wheelDefaults.removePersistentDomain(forName: wheelSuite)
@@ -6514,10 +6475,52 @@ struct NiuBLEProjectionSmoke {
             check(NiuWheelSettings.rotationTitle(clockwise: true) == "顺时针旋钮" &&
                   NiuWheelSettings.rotationTitle(clockwise: false) == "逆时针旋钮",
                   "wheel labels are independent of volume gestures")
+            check(NiuWheelSettings.rotationTitle(clockwise: true, doubled: true) == "顺时针旋钮两次" &&
+                  NiuWheelSettings.rotationTitle(clockwise: false, doubled: true) == "逆时针旋钮两次",
+                  "wheel twice labels are independent of volume gestures")
             wheelDefaults.removePersistentDomain(forName: wheelSuite)
         } else {
             check(false, "wheel defaults suite")
         }
+
+        var rotationRecognizer = NiuWheelDoubleRotationRecognizer()
+        check(rotationRecognizer.input(.next, at: 0).isEmpty &&
+              rotationRecognizer.deadline == NiuWheelDoubleRotationRecognizer.stepWindow,
+              "single rotation waits before firing")
+        check(rotationRecognizer.tick(at: 0.5) == [.single(.next)],
+              "single rotation fires after the step window")
+        check(rotationRecognizer.input(.next, at: 1).isEmpty &&
+              rotationRecognizer.input(.next, at: 1.1).isEmpty &&
+              rotationRecognizer.tick(at: 1.6) == [.double(.next)],
+              "two quick same-direction rotations trigger one double")
+        rotationRecognizer.reset()
+        check(rotationRecognizer.input(.previous, at: 2).isEmpty &&
+              rotationRecognizer.tick(at: 2.5) == [.single(.previous)] &&
+              rotationRecognizer.input(.previous, at: 2.9).isEmpty &&
+              rotationRecognizer.tick(at: 3.4) == [.single(.previous)],
+              "a long pause between rotations never forms a double")
+        rotationRecognizer.reset()
+        var continuous: [NiuWheelRotationOutput] = []
+        var continuousAt = 4.0
+        for _ in 0..<20 {
+            continuous.append(contentsOf: rotationRecognizer.input(.next, at: continuousAt))
+            continuousAt += 0.09
+        }
+        continuous.append(contentsOf: rotationRecognizer.tick(at: continuousAt + 0.5))
+        check(!continuous.contains(.double(.next)) && !continuous.contains(.double(.previous)) &&
+              continuous.count == 19, "continuous spinning never triggers double rotation")
+        rotationRecognizer.reset()
+        check(rotationRecognizer.input(.next, at: 8).isEmpty &&
+              rotationRecognizer.input(.next, at: 8.1).isEmpty &&
+              rotationRecognizer.input(.next, at: 8.2) == [.single(.next), .single(.next)],
+              "a third rotation cancels the double gesture and flushes two singles")
+        rotationRecognizer.reset()
+        check(rotationRecognizer.input(.next, at: 9).isEmpty &&
+              rotationRecognizer.input(.next, at: 9.1).isEmpty &&
+              rotationRecognizer.input(.previous, at: 9.2)
+                == [.single(.next), .single(.next)] &&
+              rotationRecognizer.tick(at: 9.7) == [.single(.previous)],
+              "direction reversal cancels the double gesture")
 
         let wheel = NiuWheelRouter(settings: NiuWheelSettings(enabled: true))
         check(wheel.handle(NiuWheelDecodedCommand(source: .dbPngV3, appCommand: 2)) == .noBusinessSession,

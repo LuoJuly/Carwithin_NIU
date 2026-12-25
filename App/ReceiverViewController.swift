@@ -751,7 +751,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     private var supportsNinebotVehicle: Bool {
-        offersNinebotVehicleAutoWake && ninebotVehicleAutoWakeSwitch.isOn
+        #if DEBUG
+        if InstrumentLab.current != nil { return false }
+        #endif
+        return offersNinebotVehicleAutoWake && ninebotVehicleAutoWakeSwitch.isOn
     }
 
     private var retriesNinebotNavigation: Bool {
@@ -2058,6 +2061,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         var cfmoto: Bool { self == .cfmoto5 || self == .cfmoto62 }
         var eylink: Bool { self == .zxmoto820r }
         var isTailing: Bool { self == .tailing || self == .tailingSeven || self == .declaredProtocol }
+        var recoveryInstrument: NativeReceiver.ReconnectingInstrument? {
+            guard usesInstrumentWiFi, self != .niu else { return nil }
+            if ninebotMode != nil { return .ninebot }
+            if let zeehoProfile { return zeehoProfile == .zeeho62 ? .zeeho62 : .zeeho }
+            if cfmoto || self == .cfmoto800MTX || self == .cfmoto500SR { return .cfmoto }
+            return .other
+        }
         var usesInstrumentWiFi: Bool { motorcycleProfile != nil || cfmoto || eylink || isTailing || isZXMoto || zeehoProfile != nil || ninebotMode != nil || self == .niu }
     }
     private var airPlayStreamID: UUID?
@@ -2216,8 +2226,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var latestProjectionReading: ANTBMSReading?
     private var projectionPhase: String?
     private let handlebarBluetooth = HandlebarBluetoothControl()
-    private var wheelMediaTarget: (command: MPRemoteCommand, token: Any, enabled: Bool, id: UUID)?
-    private var wheelMediaGate = NiuWheelMediaGate()
     private let projectionActivityEnabledKey = "projectionActivityEnabled"
     private let projectionActivityDefaultEnabled = false
     private let projectionBatteryOutputKey = "projectionActivityBMSOutput"
@@ -2407,10 +2415,18 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         runPendingProjectionCommand()
         requestInitialLocationPermission()
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+            #if DEBUG
+            if InstrumentLab.current != nil { return }
+            #endif
             self?.checkForUpdates(manual: false)
             self?.checkForVehiclePresetUpdates()
         }
         #if DEBUG
+        if !launchedTransportTest, let lab = InstrumentLab.current {
+            launchedTransportTest = true
+            runInstrumentLab(lab)
+            return
+        }
         if !launchedTransportTest, ProcessInfo.processInfo.arguments.contains("--test-same-device-transport") {
             launchedTransportTest = true
             revealSettings()
@@ -2853,29 +2869,25 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             self.browserBackgroundRecovery = .ready
             self.log(CWL("浏览器回连后已恢复 CarPlay 视频源"))
         }
-        receiver.onFirstInstrumentVideo = { [weak self] in
-            guard let self, self.running, let instrument = self.instrumentSourceRecovery else { return }
+        receiver.onFirstInstrumentVideo = { [weak self] startup in
+            guard let self, self.running, self.localStartupID == startup, let instrument = self.instrumentSourceRecovery else { return }
             self.instrumentSourceRecovery = nil
             self.instrumentRecoveryDeferred = false
+            #if DEBUG
+            InstrumentLab.current?.send("sourceRestored")
+            #endif
             if instrument == .ninebot {
                 self.log(CWL("九号回连后已恢复 CarPlay 视频源"))
             } else {
                 self.log("\(instrument.name)回连后已恢复 CarPlay 视频源")
             }
         }
-        receiver.onStaleInstrumentSource = { [weak self] instrument in
-            guard let self, self.running, self.instrumentSourceRecovery == nil else { return }
-            switch instrument {
-            case .ninebot:
-                guard self.outputMode.ninebotMode != nil else { return }
-            case .zeeho62:
-                guard self.outputMode == .zeeho else { return }
-            case .cfmoto:
-                guard self.outputMode.cfmoto || self.outputMode == .cfmoto800MTX else { return }
-            }
+        receiver.onStaleInstrumentSource = { [weak self] instrument, startup in
+            guard let self, self.running, self.localStartupID == startup, self.instrumentSourceRecovery == nil else { return }
+            guard self.outputMode.recoveryInstrument == instrument else { return }
             let reason = instrument == .ninebot
-                ? CWL("九号仪表已回连，正在恢复 CarPlay 视频源")
-                : CWL("{1}仪表已回连，正在恢复 CarPlay 视频源", [String(describing: (instrument.name))])
+                ? CWL("九号仪表网络已恢复，正在恢复 CarPlay 视频源")
+                : CWL("{1}仪表网络已恢复，正在恢复 CarPlay 视频源", [String(describing: (instrument.name))])
             if UIApplication.shared.applicationState == .active || self.keepAlive.isRunning {
                 self.instrumentSourceRecovery = instrument
                 self.restartCarPlay(reason: reason, preservingBackgroundAudio: self.keepAlive.isRunning, recoveringInstrument: instrument)
@@ -2901,7 +2913,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 if !self.displayedVideo {
                     self.inlineVideoContainer.isHidden = false
                     self.displayedVideo = true
-                    self.refreshWheelMediaCommand()
                     self.updateCarPlayHomeStatus()
                     self.clearStartupHint()
                     self.networkStartupTask?.cancel()
@@ -3062,7 +3073,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         receiver.onInstrumentRecoveryExpired = { [weak self] instrument in
             guard let self, self.running,
                   (instrument == .cfmoto && self.outputMode.cfmoto) ||
-                  (instrument == .zeeho62 && self.outputMode == .zeeho) else { return }
+                  ((instrument == .zeeho62 || instrument == .zeeho) && self.outputMode.zeehoProfile != nil) else { return }
             self.stop(allowInstrumentAutoRestart: true)
         }
         bluetooth.onFailure = { [weak self] message in
@@ -3147,15 +3158,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         updateTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
             self?.logInstrumentFootprint()
             self?.logIndependentMapDiagnosticIfNeeded()
+            #if DEBUG
+            if InstrumentLab.current != nil { return }
+            #endif
             self?.checkForUpdates(manual: false)
             self?.checkForVehiclePresetUpdates()
         }
     }
     deinit {
-        if let target = wheelMediaTarget {
-            target.command.removeTarget(target.token)
-            target.command.isEnabled = target.enabled
-        }
         independentCoordinator.stop(reason: nil)
         fullscreenFadeTimer?.invalidate()
         ae6MemoryTimer?.invalidate()
@@ -3659,6 +3669,74 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let plan = planDisplay(for: targetScreen)
         return CGFloat(plan.height) / CGFloat(plan.width)
     }
+    #if DEBUG
+    private func runInstrumentLab(_ lab: InstrumentLab) {
+        guard let mode = HeadUnitOutput(rawValue: lab.preset), mode.usesInstrumentWiFi,
+              !running else { return }
+        let wire: String
+        var size = (width: 1024, height: 600, fps: 30)
+        guard mode != .declaredProtocol, let index = HeadUnitOutput.menuOrder.firstIndex(of: mode) else { return }
+        let title = mode.title
+        if let profile = mode.motorcycleProfile {
+            size = (profile.width, profile.height, profile.fps)
+            switch profile.transport {
+            case .easyConn:
+                let p = profile.pxcProfile
+                size = (p.width, p.height, p.fps)
+                wire = mode == .zontes150D ? "pxc107" : "pxc"
+            case .shouqu:
+                wire = mode == .shouqu62 ? "sqpush" : "sq"
+                if mode == .shouqu { size = (480, 208, 5) }
+            case .yunmo: wire = "yunmo"
+            case .erya: wire = mode == .kove650 ? "erya264" : "eryajpeg"
+            case .kove450RRH264: wire = "isle"
+            case .kove800XEY: wire = "ey"
+            case .kove24: wire = "reverse"
+            case .thinkerRide: wire = "thinkerLab"
+            }
+        } else if let profile = mode.zeehoProfile {
+            size = (profile.panelSize.width, profile.panelSize.height, 30)
+            wire = "zeeho"
+        } else if mode.cfmoto {
+            let p = mode == .cfmoto5 ? CfmotoProfile.fiveInch : .sixInch
+            size = (p.width, p.height, p.fps)
+            wire = "pxc"
+        } else {
+            switch mode {
+            case .ninebot: wire = "rtp"; size = (848, 480, 30)
+            case .ninebot43: wire = "jpeg"; size = (480, 272, 10)
+            case .ninebotSeven: wire = "kcp"; size = (1024, 600, 25)
+            case .tailing: wire = "tailing"; size = (480, 272, 10)
+            case .tailingSeven: wire = "reverse"
+            case .zxmoto820r: wire = "ey"; size = (800, 368, 30)
+            case .zxmoto25, .zxmoto26: wire = "ey"; size = (800, 384, 30)
+            default: return
+            }
+        }
+        modeControl.selectedSegmentIndex = 1
+        headUnitOutput.selectedSegmentIndex = index
+        keepAliveSwitch.isOn = true
+        instrumentAutoStartSwitch.isOn = false
+        refreshVideoOutputSummary()
+        lab.begin(title: title, transport: wire, width: size.width, height: size.height, fps: size.fps,
+                  motion: { [weak self] control in
+                      guard let self, self.running else { return }
+                      self.receiver.press(control)
+                  }, state: { [weak self] in
+                      guard let self, self.running else { return "stopped" }
+                      return self.keepAlive.isPlaying ? "playing" : "silentStopped"
+                  }, finish: { [weak self] in
+                      if let self, self.running || self.waitingForNetwork { self.stop() }
+                  })
+        guard identity != nil else { lab.send("noIdentity"); return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+            guard let self, !self.running, self.outputMode == mode else { return }
+            self.toggleReceiver()
+            lab.send(self.running ? "start" : "notStarted")
+        }
+    }
+    #endif
+
     private func configureDisplay(_ config: inout ReceiverConfiguration) {
         let screen = targetScreen
         let plan = planDisplay(for: screen)
@@ -4450,6 +4528,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         } catch { passwordStatus.text = CWL("无法删除 Wi-Fi 预设：{1}", [String(describing: error.localizedDescription)]) }
     }
     private func saveSettings(_ config: ReceiverConfiguration, persistWiFi: Bool = true) -> Bool {
+        #if DEBUG
+        if InstrumentLab.current != nil { return true }
+        #endif
         // Personal Hotspot is scoped to the vehicle. Never copy it into the ordinary WLAN store.
         let saveWiFi = persistWiFi && needsNetworkDetails && !config.usesBLELocalSession && carLinkHandoff == nil
         do { if saveWiFi { try WiFiCredentials.save(config.password, for: config.ssid) } }
@@ -4950,6 +5031,27 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 config.retriesLocalSourceAfterWiFiChange = networkRestartCount > 0 || startupAt - changed < 20
             }
             configureDisplay(&config)
+            #if DEBUG
+            if let lab = InstrumentLab.current {
+                guard lab.preset == outputMode.rawValue, outputMode.usesInstrumentWiFi,
+                      importedVehicle == nil, outputMode != .declaredProtocol else { return }
+                if config.zeehoAddress != nil { config.zeehoAutomaticAddress = false; config.zeehoAddress = lab.host }
+                if config.motorcycleAddress != nil { config.motorcycleAddress = lab.host }
+                if outputMode.motorcycleProfile?.transport == .thinkerRide {
+                    // Synthetic lab accessory. Never connect to a saved peripheral in this mode.
+                    config.motorcycleBluetoothID = lab.mockPeripheralID
+                }
+                if config.cfmotoAddress != nil { config.cfmotoAddress = lab.host }
+                if config.ninebotAddress != nil { config.ninebotAddress = lab.host }
+                if config.tailingAddress != nil { config.tailingAddress = lab.host }
+                if config.tailingSevenAddress != nil { config.tailingSevenAddress = lab.host }
+                if config.eylinkAddress != nil { config.eylinkAddress = lab.host }
+                if config.zxmotoAddress != nil { config.zxmotoAddress = lab.host; config.zxmotoPort = 11111 }
+                config.eryaVideoPort = 11111
+                config.eryaControlPort = 11113
+                log("局域网仪表测试 · \(outputMode.title) → \(lab.host)")
+            }
+            #endif
             config.skipsLocalAddressValidation = niuManualLocalOverride != nil
             #if os(iOS) && !targetEnvironment(macCatalyst)
             if #unavailable(iOS 17.0) { config.usesLocalIOS16Compatibility = true }
@@ -5010,7 +5112,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             let startSource: (UInt16) -> Void = { [weak self] port in
                 guard let self, self.running, self.localStartupID == startupID, var live = preparedSource else { return }
                 live.port = port
-                self.controlBrowser.start()
+                self.controlBrowser.start(poke: live.carPlayPhonePoke)
                 self.sameDevice.start(configuration: live, identity: identity)
             }
             if config.carLinkVehiclePort != nil {
@@ -5065,7 +5167,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     return
                 }
                 if live.niuControlRoute.loopback || live.controlLoopback { self.controlBrowser.stop() }
-                else { self.controlBrowser.start() }
+                else { self.controlBrowser.start(poke: live.carPlayPhonePoke) }
                 if probeStarted {
                     self.sameDevice.resumeControl(on: live)
                 } else {
@@ -5088,7 +5190,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             }
             receiver.start(configuration: config, identity: identity, preferredViewer: primaryViewer,
                            dashboardSourceID: outputMode == .niu && NiuDashboardAP.selected() ? startupID : nil,
-                           requestNinebotNavigation: requestNinebotNavigation)
+                           requestNinebotNavigation: requestNinebotNavigation, instrument: outputMode.recoveryInstrument,
+                           instrumentStartupID: startupID)
             beginVehicleProjection()
             if config.carLinkVehiclePort == nil { watchStartupAddress(address) }
             return
@@ -9530,7 +9633,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             endProjectionActivity()
         }
         handlebarBluetooth.stop()
-        stopWheelMediaCommand()
+        resetWheelRotationGesture()
         if !keepVehicleNavigation { stopVehicleProjection() }
         instrumentAutoStartGeneration = UUID()
         instrumentAutoStartSuppressed = allowInstrumentAutoRestart ? nil : instrumentAutoStartEndpoint()?.key
@@ -10766,6 +10869,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
     }
     private func probeInstrumentAutoStart() {
+        #if DEBUG
+        if InstrumentLab.current != nil { return }
+        #endif
         if !outputMode.cfmoto, ReceiverConfiguration.wifiIPv4Address() == nil {
             instrumentAutoStartSuppressed = nil
         }
@@ -10994,6 +11100,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         refreshProjectionActivity()
         runPendingProjectionCommand()
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+            #if DEBUG
+            if InstrumentLab.current != nil { return }
+            #endif
             self?.checkForUpdates(manual: false)
             self?.checkForVehiclePresetUpdates()
         }
@@ -11006,7 +11115,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         if running, keepAliveSwitch.isOn { keepAlive.start() }
         if instrumentRecoveryDeferred, let instrument = instrumentSourceRecovery {
             instrumentRecoveryDeferred = false
-            restartCarPlay(reason: CWL("{1}仪表已回连，正在恢复 CarPlay 视频源", [String(describing: (instrument.name))]), recoveringInstrument: instrument)
+            restartCarPlay(reason: CWL("{1}仪表网络已恢复，正在恢复 CarPlay 视频源", [String(describing: (instrument.name))]), recoveringInstrument: instrument)
         } else if let reason = pendingRestartReason {
             pendingRestartReason = nil
             restartCarPlay(reason: reason, forPerformance: true)
@@ -11167,6 +11276,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         skippedLocalVideo = false
     }
     @objc private func foregrounded() {
+        #if DEBUG
+        InstrumentLab.current?.send("foregrounded")
+        #endif
         log("应用回到前台")
         refreshBoundVehicle()
         receiver.monitorBackgroundVideo(false)
@@ -11183,6 +11295,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         DispatchQueue.main.async { [weak self] in self?.applyAppearance() }
     }
     @objc private func backgrounded() {
+        #if DEBUG
+        InstrumentLab.current?.send("backgrounded")
+        #endif
         log("应用进入后台")
         invalidateInstrumentScan()
         stopVogeTestPattern()
@@ -12083,6 +12198,9 @@ extension ReceiverViewController {
     }
 
     @objc private func saveHeadUnitOutput() {
+        #if DEBUG
+        if InstrumentLab.current != nil { return }
+        #endif
         UserDefaults.standard.set(importedVehicle?.id, forKey: "importedVehiclePresetID")
         UserDefaults.standard.set(importedVehicle == nil ? outputMode.rawValue : HeadUnitOutput.browser.rawValue, forKey: "headUnitOutputV2")
         UserDefaults.standard.set(carLinkHeadUnitAddressField.text ?? "", forKey: "carLinkHeadUnitAddress")
@@ -15267,9 +15385,19 @@ extension ReceiverViewController {
     private func customHandlebarActions(rotary: Bool = false) -> HandlebarBluetoothControl.Actions {
         let defaults = UserDefaults.standard
         var actions: HandlebarBluetoothControl.Actions = hasLegacySingleTapMapping ? .confirmBack : .navigation
+        if rotary {
+            actions.values[.doubleUp] = .select
+            actions.values[.doubleDown] = .back
+        }
         for gesture in HandlebarBluetoothControl.Gesture.allCases {
             let wheelValue = rotary ? defaults.string(forKey: handlebarPreference("wheelAction." + gesture.rawValue)) : nil
-            if let raw = wheelValue ?? defaults.string(forKey: handlebarPreference("action." + gesture.rawValue)) {
+            let fallback: String?
+            if rotary && (gesture == .doubleUp || gesture == .doubleDown) {
+                fallback = nil
+            } else {
+                fallback = defaults.string(forKey: handlebarPreference("action." + gesture.rawValue))
+            }
+            if let raw = wheelValue ?? fallback {
                 actions.values[gesture] = CarPlayControl(rawValue: raw)
             }
         }
@@ -15284,73 +15412,7 @@ extension ReceiverViewController {
         }
     }
 
-    private func wheelDoubleActionPreference() -> CarPlayControl? {
-        guard let raw = UserDefaults.standard.string(forKey: handlebarPreference("wheelDoubleAction")) else {
-            return nil
-        }
-        return CarPlayControl(rawValue: raw)
-    }
-
-    private var wheelDoubleCommandEnabled: Bool {
-        guard outputMode == .niu || outputMode == .niuBLE,
-              NiuWheelSettings.load(output: outputMode.rawValue).enabled else { return false }
-        return true
-    }
-
-    private var wheelDoubleAction: CarPlayControl? {
-        guard wheelDoubleCommandEnabled else { return nil }
-        return wheelDoubleActionPreference()
-    }
-
-    private func stopWheelMediaCommand() {
-        guard let target = wheelMediaTarget else { return }
-        wheelMediaTarget = nil
-        target.command.removeTarget(target.token)
-        target.command.isEnabled = target.enabled
-        wheelMediaGate = NiuWheelMediaGate()
-    }
-
-    // One media command represents a complete gesture. Never infer it from rotation timing.
-    // Do not start audio or claim Now Playing from another player to capture buttons.
-    private func refreshWheelMediaCommand() {
-        stopWheelMediaCommand()
-        guard running, displayedVideo, !waitingForNetwork, modeControl.selectedSegmentIndex == 1,
-              !independentCoordinator.isCastingIndependent, wheelDoubleCommandEnabled,
-              let startup = localStartupID else { return }
-        let previous = UserDefaults.standard.bool(forKey: handlebarPreference("wheelDoublePrevious"))
-        let center = MPRemoteCommandCenter.shared()
-        let command = previous ? center.previousTrackCommand : center.nextTrackCommand
-        let mediaCommand: NiuWheelMediaCommand = previous ? .previous : .next
-        let id = UUID()
-        let enabled = command.isEnabled
-        let token = command.addTarget { [weak self] event in
-            let time = event.timestamp
-            DispatchQueue.main.async { [weak self] in
-                guard let self, self.wheelMediaTarget?.id == id, self.localStartupID == startup,
-                      self.running, self.displayedVideo, !self.waitingForNetwork,
-                      self.modeControl.selectedSegmentIndex == 1,
-                      !self.independentCoordinator.isCastingIndependent else { return }
-                guard let action = self.wheelDoubleAction else {
-                    NiuWheelCapture.shared.recordMediaEvent(command: mediaCommand, outcome: .ignored)
-                    return
-                }
-                guard self.wheelMediaGate.accept(time) else {
-                    NiuWheelCapture.shared.recordMediaEvent(command: mediaCommand, outcome: .duplicate)
-                    return
-                }
-                NiuWheelCapture.shared.recordMediaEvent(command: mediaCommand,
-                                                        outcome: .dispatched(action: action.title))
-                self.log("魔术轮双击（媒体键）→ " + action.title)
-                self.receiver.press(action)
-            }
-            return .success
-        }
-        wheelMediaTarget = (command, token, enabled, id)
-        command.isEnabled = true
-    }
-
     private func refreshHandlebarBluetooth() {
-        refreshWheelMediaCommand()
         guard running, modeControl.selectedSegmentIndex == 1, outputMode != .zeehoAE6 else {
             handlebarBluetooth.stop(); return
         }
@@ -15371,7 +15433,6 @@ extension ReceiverViewController {
                 self?.reloadVisibleSettings()
             }
             let wheel = savedSwitch(NiuWheelSettings.enabledKey(output: outputMode.rawValue), defaultValue: NiuWheelSettings().enabled) { [weak self] _ in
-                self?.refreshWheelMediaCommand()
                 self?.projectionBluetooth?.reloadWheelSettings()
                 self?.wheelAuxiliaryBluetooth?.reloadWheelSettings()
                 self?.refreshNetworkSummary()
@@ -15427,7 +15488,6 @@ extension ReceiverViewController {
             slider.showsRouteButton = false
             slider.heightAnchor.constraint(greaterThanOrEqualToConstant: 36).isActive = true
             var wheelRows: [SettingsRow] = []
-            var wheelDoubleRows: [SettingsRow] = []
             let wheelSupportedOutput = outputMode == .niu || outputMode == .niuBLE
             let wheelEnabled = wheelSupportedOutput && wheel.isOn
             if wheelSupportedOutput {
@@ -15440,23 +15500,8 @@ extension ReceiverViewController {
                                               wheelCompatibility))
                 }
                 wheelRows.append(.control(CWL("旋钮方向反转"), icon: ("arrow.left.arrow.right", .systemPurple), wheelInvert))
-                if wheelSupportedOutput {
-                    let available: [CarPlayControl?] = [nil] + CarPlayControl.allCases.map(Optional.some)
-                    let actionKey = handlebarPreference("wheelDoubleAction")
-                    let saved = wheelDoubleActionPreference()
-                    let action = ChoiceMenu(items: available.map { $0?.title ?? CWL("不映射") }, wrapsTitle: true)
-                    action.selectedSegmentIndex = available.firstIndex(of: saved) ?? 0
-                    action.isEnabled = wheel.isOn
-                    action.addAction(UIAction { [weak self, weak action] _ in
-                        guard let action, available.indices.contains(action.selectedSegmentIndex) else { return }
-                        UserDefaults.standard.set(available[action.selectedSegmentIndex]?.rawValue ?? "", forKey: actionKey)
-                        self?.refreshWheelMediaCommand()
-                        self?.reloadVisibleSettings()
-                    }, for: .valueChanged)
-                    if wheelEnabled {
-                        wheelDoubleRows.append(.control(CWL("双击旋钮"), icon: ("hand.tap", .systemPurple), action))
-                    }
-                    if handlebarMapping != .custom { wheelRows += wheelDoubleRows }
+                if wheelEnabled, handlebarMapping != .custom {
+                    wheelRows.append(.info(CWL("双击旋钮"), CWL("下一首"), icon: ("hand.tap", .systemPurple)))
                 }
             }
             wheelRows += [
@@ -15472,9 +15517,9 @@ extension ReceiverViewController {
             let wheelFooter: String
             if wheelSupportedOutput {
                 if wheelEnabled {
-                    wheelFooter = CWL("关闭独立地图缩放控制后，仍可用屏幕按钮缩放地图。双击旋钮默认为不映射，仅在 CarPlay 运行且系统将媒体键交给本应用时生效；原有媒体触发键保存值继续沿用，不另设选择项。设为不映射时会忽略本应用收到的该媒体键；耳机、锁屏等相同媒体键也会被本应用接管。")
+                    wheelFooter = CWL("关闭独立地图缩放控制后，仍可用屏幕按钮缩放地图。双击旋钮固定为下一首，不提供映射。")
                 } else {
-                    wheelFooter = CWL("开启小牛魔术轮后，可设置旋转、双击和独立地图缩放。")
+                    wheelFooter = CWL("开启小牛魔术轮后，可设置旋转方向和独立地图缩放。")
                 }
             } else {
                 wheelFooter = CWL("设置按档位保存。经典模式单击上下移动，双击确认或返回。Siri＋主页模式下，单击音量＋唤出 Siri，单击音量－回主页。")
@@ -15507,9 +15552,10 @@ extension ReceiverViewController {
                         if !rotary { self?.refreshHandlebarBluetooth() }
                     }, for: .valueChanged)
                     if rotary {
-                        let clockwise = (gesture == .up) != wheelInvert.isOn
+                        let doubled = gesture == .doubleUp || gesture == .doubleDown
+                        let clockwise = ((gesture == .up || gesture == .doubleUp) != wheelInvert.isOn)
                         let symbol = clockwise ? "arrow.clockwise" : "arrow.counterclockwise"
-                        return .control(CWL(NiuWheelSettings.rotationTitle(clockwise: clockwise)),
+                        return .control(CWL(NiuWheelSettings.rotationTitle(clockwise: clockwise, doubled: doubled)),
                                         icon: (symbol, .systemPurple), menu)
                     }
                     let symbol: String
@@ -15522,10 +15568,11 @@ extension ReceiverViewController {
                     return .control(gesture.title, icon: (symbol, .systemBlue), menu)
                 }
                 if wheelEnabled {
-                    let rotationRows = [actionRow(.up, rotary: true), actionRow(.down, rotary: true)]
+                    let rotationRows = [actionRow(.up, rotary: true), actionRow(.down, rotary: true),
+                                        actionRow(.doubleUp, rotary: true), actionRow(.doubleDown, rotary: true)]
                     sections.append(SettingsSection(CWL("自定义旋钮"),
-                        footer: CWL("旋钮方向反转只交换旋转动作，不影响双击。"),
-                        rotationRows + wheelDoubleRows))
+                        footer: CWL("旋钮方向反转只交换旋转动作，不影响固定为下一首的双击。顺时针/逆时针旋钮两次默认分别为选择和返回，可改为其他动作；仅在短时间恰好连续两次同方向旋转时触发，连续多圈、长时间停顿或正反混转不会触发。"),
+                        rotationRows + [.info(CWL("双击旋钮"), CWL("下一首"), icon: ("hand.tap", .systemPurple))]))
                 }
                 if volume.isOn {
                     let volumeRows = HandlebarBluetoothControl.Gesture.allCases.map { actionRow($0, rotary: false) }
@@ -15536,7 +15583,7 @@ extension ReceiverViewController {
             sections.append(SettingsSection(CWL("系统音量"), footer: CWL("启用自动拨回时沿用当前音量。若已到 0% 或 100%，向内调约两档，按键后回到该音量。需要手动调音量时，先关闭自动拨回。"), [.view(slider)]))
             if outputMode == .niu || outputMode == .niuBLE {
                 sections.append(SettingsSection(CWL("魔术轮抓取"),
-                    footer: CWL("仅记录真实蓝牙通知和系统实际交给本应用的媒体键事件（不证明物理双击），本地测试不计入。投屏期间也可直接使用，不会断开现有连接。界面仅预览最近 200 条，手动导出包含本次会话全部通知和媒体事件，蓝牙通知附完整原始字节（HEX）。"),
+                    footer: CWL("仅记录真实蓝牙通知，本地测试不计入。投屏期间也可直接使用，不会断开现有连接。界面仅预览最近 200 条，手动导出包含本次会话全部通知，蓝牙通知附完整原始字节（HEX）。"),
                     [.view(wheelCaptureView)]))
             }
             wheelCaptureView.update()
@@ -16368,7 +16415,7 @@ extension ReceiverViewController {
                     return row
                 }
                 sections.append(SettingsSection(CWL("本机 CarPlay 回连测试（实验）"),
-                    footer: CWL("仅影响 Wi-Fi 输出中「网络地址」的本机 CarPlay 回连，修改后下次启动生效。默认：保持当前流程。A：在 0x4301 中附带 AirPlay 公钥。B：改用 127.0.0.1 回环监听并发送回环地址。C：0x4301 不附带 Wi-Fi 配置。"),
+                    footer: CWL("仅影响 Wi-Fi 输出中「网络地址」的本机 CarPlay 回连，修改后下次启动生效。默认：保持当前流程。A：在 0x4301 中附带 AirPlay 公钥。B：改用 127.0.0.1 回环监听并发送回环地址。C：0x4301 不附带 Wi-Fi 配置。D：发现 iPhone 的 _carplay-ctrl._tcp 并发送 /ctrl-int/1/connect。E：0x4301 仅发无线组，同时携带 IPv4 与 IPv6 链路本地地址。"),
                     experimentRows))
             }
             return sections
@@ -16421,10 +16468,63 @@ extension ReceiverViewController {
         }
     }
 
+    private var wheelRotationRecognizer = NiuWheelDoubleRotationRecognizer()
+    private var wheelRotationTimer: DispatchWorkItem?
+
+    private func resetWheelRotationGesture() {
+        wheelRotationTimer?.cancel()
+        wheelRotationTimer = nil
+        wheelRotationRecognizer.reset()
+    }
+
+    private func scheduleWheelRotationTimer() {
+        wheelRotationTimer?.cancel()
+        wheelRotationTimer = nil
+        guard let deadline = wheelRotationRecognizer.deadline else { return }
+        let delay = max(0, deadline - ProcessInfo.processInfo.systemUptime)
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.wheelRotationTimer = nil
+            guard self.handlebarWheelGestureContextValid else {
+                self.resetWheelRotationGesture()
+                return
+            }
+            let outputs = self.wheelRotationRecognizer.tick(at: ProcessInfo.processInfo.systemUptime)
+            self.emitWheelRotation(outputs)
+            self.scheduleWheelRotationTimer()
+        }
+        wheelRotationTimer = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    private var handlebarWheelGestureContextValid: Bool {
+        guard running, (outputMode == .niu || outputMode == .niuBLE), !waitingForNetwork,
+              !independentCoordinator.isCastingIndependent else { return false }
+        return handlebarMapping == .custom
+    }
+
+    private func emitWheelRotation(_ outputs: [NiuWheelRotationOutput]) {
+        guard !outputs.isEmpty else { return }
+        let actions = customHandlebarActions(rotary: true)
+        for output in outputs {
+            let gesture: HandlebarBluetoothControl.Gesture
+            switch output {
+            case .single(.next): gesture = .up
+            case .single(.previous): gesture = .down
+            case .double(.next): gesture = .doubleUp
+            case .double(.previous): gesture = .doubleDown
+            }
+            guard let control = actions.values[gesture] else { continue }
+            log(CWL("小牛魔术轮 → ") + control.title)
+            receiver.press(control)
+        }
+    }
+
     /// 自定义模式下单独读取旋钮动作，旧配置沿用拆分前的动作。
-    /// 旋转只发一个方向，不合成双击；没有映射时忽略。
+    /// 自定义模式会等待确认是否为同方向两次旋转，再决定触发单击或两次动作。
     private func dispatchNiuWheel(_ direction: NiuWheelDirection) {
         if independentCoordinator.isCastingIndependent {
+            resetWheelRotationGesture()
             let bleIndependent = outputMode == .niuBLE && independentCoordinator.channel == .ble
             guard (outputMode == .niu || bleIndependent),
                   independentCoordinator.activeMode == .liveMap,
@@ -16434,16 +16534,22 @@ extension ReceiverViewController {
             log("小牛魔术轮 → 地图缩放档位 \(producer.mapZoomStep)")
             return
         }
-        guard running, (outputMode == .niu || outputMode == .niuBLE), !waitingForNetwork else { return }
-        let actions = handlebarMapping == .custom ? customHandlebarActions(rotary: true) : handlebarActions
-        let control: CarPlayControl?
-        switch direction {
-        case .next: control = actions.values[.up]
-        case .previous: control = actions.values[.down]
+        guard running, (outputMode == .niu || outputMode == .niuBLE), !waitingForNetwork else {
+            resetWheelRotationGesture()
+            return
         }
-        guard let control else { return }
-        log(CWL("小牛魔术轮 → ") + control.title)
-        receiver.press(control)
+        guard handlebarMapping == .custom else {
+            resetWheelRotationGesture()
+            let actions = handlebarActions
+            let control: CarPlayControl? = direction == .next ? actions.values[.up] : actions.values[.down]
+            guard let control else { return }
+            log(CWL("小牛魔术轮 → ") + control.title)
+            receiver.press(control)
+            return
+        }
+        let outputs = wheelRotationRecognizer.input(direction, at: ProcessInfo.processInfo.systemUptime)
+        emitWheelRotation(outputs)
+        scheduleWheelRotationTimer()
     }
 
     // MARK: - 小牛独立投屏（独立地图 / 骑行仪表）

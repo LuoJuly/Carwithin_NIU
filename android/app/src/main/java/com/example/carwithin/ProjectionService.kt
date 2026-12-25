@@ -4653,54 +4653,65 @@ class ProjectionService : Service() {
         return result.action != NiuRecoveryAction.REJECTED
     }
 
-    internal fun onNiuWheelMediaKey(device: String, key: Int): Boolean {
-        val live = state.value
-        if (live.model == InstrumentModel.NIU_BLE) {
-            if (!live.carLifeRunning || !live.pictureReady || live.testPattern || source == null ||
-                niuIndependent != null || niuIndependentStateFlow.value.running ||
-                niuIndependentStateFlow.value.pending || bleMapSource != null) return false
-            val config = NiuBleWheelSettingsStore.load(applicationContext)
-            if (!config.wheelZoomEnabled) return false
-            if (!niuWheelDeviceMatches(device, NiuBlePresets.selected(applicationContext)?.name)) return false
-            record("魔术轮媒体键 $key · 设定触发键 " + config.wheelDoubleKey.title)
-            if (key != config.wheelDoubleKey.code) {
-                NiuWheelCapture.recordMediaKey(key)
-                return false
+    private val wheelRotationRecognizer = NiuWheelDoubleRotationRecognizer()
+    private var wheelRotationTimeout: Runnable? = null
+    private var wheelGestureSender: ((BarGesture) -> Boolean)? = null
+
+    private fun resetWheelRotationGesture() {
+        wheelRotationTimeout?.let { main.removeCallbacks(it) }
+        wheelRotationTimeout = null
+        wheelGestureSender = null
+        wheelRotationRecognizer.reset()
+    }
+
+    private fun scheduleWheelRotationTimeout() {
+        wheelRotationTimeout?.let { main.removeCallbacks(it) }
+        wheelRotationTimeout = null
+        val deadline = wheelRotationRecognizer.deadlineMs ?: return
+        val delay = maxOf(0L, deadline - SystemClock.elapsedRealtime())
+        val runnable = object : Runnable {
+            override fun run() {
+                if (wheelRotationTimeout !== this) return
+                wheelRotationTimeout = null
+                if (barMapping != BarMapping.CUSTOM) {
+                    resetWheelRotationGesture()
+                    return
+                }
+                emitWheelRotation(wheelRotationRecognizer.tick(SystemClock.elapsedRealtime()))
+                scheduleWheelRotationTimeout()
             }
-            val action = niuWheelDoubleOutput(config.wheelDoubleAction)
-            if (action == null) {
-                NiuWheelCapture.recordMediaKey(key)
-                return true
-            }
-            val sent = source?.link?.dashboardKey(action.code) == true
-            NiuWheelCapture.recordMediaKey(key, if (sent) wheelDoubleCaptureTitle(action) else null)
-            if (sent) record("魔术轮双击 → " + action.title)
-            return true
         }
-        if (!live.model.usesNiu || !live.outputRunning || !live.pictureReady || live.testPattern ||
-            !live.carLifeRunning || output == null || niuIndependent != null ||
-            niuIndependentStateFlow.value.running || niuWheelIntegration?.enabled != true) return false
-        val config = niuSettings(live.model)
-        if (!config.wheelZoomEnabled) return false
-        if (!niuWheelDeviceMatches(device, NiuBlePresets.selected(applicationContext)?.name)) return false
-        record("魔术轮媒体键 $key · 设定触发键 " + config.wheelDoubleKey.title)
-        if (key != config.wheelDoubleKey.code) {
-            NiuWheelCapture.recordMediaKey(key)
-            return false
+        wheelRotationTimeout = runnable
+        main.postDelayed(runnable, delay)
+    }
+
+    private fun submitWheelRotation(gesture: BarGesture, sender: (BarGesture) -> Boolean): Boolean {
+        if (barMapping != BarMapping.CUSTOM) {
+            resetWheelRotationGesture()
+            return sender(gesture)
         }
-        val action = niuWheelDoubleOutput(config.wheelDoubleAction)
-        if (action == null) {
-            NiuWheelCapture.recordMediaKey(key)
-            return true
-        }
-        val sent = source?.link?.dashboardKey(action.code) == true
-        NiuWheelCapture.recordMediaKey(key, if (sent) wheelDoubleCaptureTitle(action) else null)
-        if (sent) record("魔术轮双击 → " + action.title)
+        wheelGestureSender = sender
+        val outputs = wheelRotationRecognizer.input(gesture, SystemClock.elapsedRealtime())
+        emitWheelRotation(outputs)
+        scheduleWheelRotationTimeout()
         return true
     }
 
-    private fun wheelDoubleCaptureTitle(action: HandlebarAction): String =
-        NiuLoc.tr(niuWheelDoubleActionTitle(action))
+    private fun emitWheelRotation(outputs: List<NiuWheelRotationOutput>) {
+        if (outputs.isEmpty()) return
+        val sender = wheelGestureSender ?: return
+        for (output in outputs) {
+            val gesture = when (output) {
+                is NiuWheelRotationOutput.Single -> output.gesture
+                is NiuWheelRotationOutput.Double -> when (output.gesture) {
+                    BarGesture.PLUS -> BarGesture.DOUBLE_PLUS
+                    BarGesture.MINUS -> BarGesture.DOUBLE_MINUS
+                    else -> continue
+                }
+            }
+            sender(gesture)
+        }
+    }
 
     /**
      * NIU Bluetooth image projection reuses the already-authorized image BLE controller's wheel
@@ -4722,12 +4733,27 @@ class ProjectionService : Service() {
                 !niuIndependentStateFlow.value.running && !niuIndependentStateFlow.value.pending,
         )
         when (dispatch) {
-            NiuBleWheelDispatch.Ignored -> Unit
-            is NiuBleWheelDispatch.MapZoom ->
+            NiuBleWheelDispatch.Ignored -> resetWheelRotationGesture()
+            is NiuBleWheelDispatch.MapZoom -> {
+                resetWheelRotationGesture()
                 NiuNavigationStore.setMapZoom(applicationContext, dispatch.nextStep)
+            }
             is NiuBleWheelDispatch.CarLife -> {
-                val action = mapped(dispatch.gesture, rotary = true)
-                if (action != HandlebarAction.NONE) source?.link?.dashboardKey(action.code)
+                val sender: (BarGesture) -> Boolean = { gesture ->
+                    val current = state.value
+                    val currentSettings = NiuBleWheelSettingsStore.load(applicationContext)
+                    if (current.model != InstrumentModel.NIU_BLE || !currentSettings.wheelZoomEnabled ||
+                        !current.carLifeRunning || !current.pictureReady || current.testPattern ||
+                        source == null || niuIndependent != null ||
+                        niuIndependentStateFlow.value.running || niuIndependentStateFlow.value.pending ||
+                        bleMapSource != null || !runCatching { session.isReady() }.getOrDefault(false)) {
+                        false
+                    } else {
+                        val action = mapped(gesture, rotary = true)
+                        action != HandlebarAction.NONE && source?.link?.dashboardKey(action.code) == true
+                    }
+                }
+                submitWheelRotation(dispatch.gesture, sender)
             }
         }
     }
@@ -4737,6 +4763,7 @@ class ProjectionService : Service() {
         if (!model.usesNiu) return
         val independent = niuIndependentStateFlow.value
         if (niuIndependent != null || independent.running || independent.pending) {
+            resetWheelRotationGesture()
             if (!independent.running || independent.mode != NiuWifiSourceMode.NAVIGATION || !session.isReady()) return
             val settings = niuSettings(model)
             if (!settings.wheelZoomEnabled) return
@@ -5310,8 +5337,13 @@ class ProjectionService : Service() {
         set(value) = setInputEnabled("wheel_map_zoom", value)
 
     internal fun mapped(gesture: BarGesture, rotary: Boolean = false): HandlebarAction {
-        val value = if (rotary) settings.getString(inputKey("wheel_" + gesture.name), null) else null
-        val stored = value ?: settings.getString(inputKey(gesture.name), null)
+        val rotaryDouble = rotary && (gesture == BarGesture.DOUBLE_PLUS || gesture == BarGesture.DOUBLE_MINUS)
+        val stored = if (rotaryDouble) {
+            settings.getString(inputKey("wheel_" + gesture.name), null)
+        } else {
+            val value = if (rotary) settings.getString(inputKey("wheel_" + gesture.name), null) else null
+            value ?: settings.getString(inputKey(gesture.name), null)
+        }
         return barMapping.action(gesture, stored)
     }
     internal fun mapKey(gesture: BarGesture, action: HandlebarAction, rotary: Boolean = false) {
@@ -5740,8 +5772,19 @@ class ProjectionService : Service() {
                 val live = state.value
                 if (output !== session || !live.outputRunning || !live.carLifeRunning ||
                     !live.pictureReady || live.testPattern || niuIndependent != null) return@NiuWheelIntegration false
-                val action = mapped(gesture, rotary = true)
-                action != HandlebarAction.NONE && source?.link?.dashboardKey(action.code) == true
+                val sender: (BarGesture) -> Boolean = { chosen ->
+                    val current = state.value
+                    if (output !== session || niuWheelIntegration?.enabled != true ||
+                        !current.outputRunning || !current.carLifeRunning || !current.pictureReady ||
+                        current.testPattern || niuIndependent != null ||
+                        niuIndependentStateFlow.value.running || niuIndependentStateFlow.value.pending) {
+                        false
+                    } else {
+                        val action = mapped(chosen, rotary = true)
+                        action != HandlebarAction.NONE && source?.link?.dashboardKey(action.code) == true
+                    }
+                }
+                submitWheelRotation(gesture, sender)
             }
             niuWheelIntegration = wheel
             NiuAuthorizedIntegration.attachWheelSink(wheel)
@@ -5821,6 +5864,7 @@ class ProjectionService : Service() {
             niuAutoStopPolicy.reset()
         }
         dashboardTouch.release()
+        resetWheelRotationGesture()
         stopNiuWheelAuxiliaryLink("投屏已停止")
         niuReconnectToken++
         cancelNiuBleLaunchGate()
@@ -6206,6 +6250,7 @@ class ProjectionService : Service() {
         niuAutoMatchExecutor.shutdownNow()
         niuQuery.shutdownNow()
         main.removeCallbacksAndMessages(null)
+        resetWheelRotationGesture()
         super.onDestroy()
     }
 

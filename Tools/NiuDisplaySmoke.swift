@@ -4255,6 +4255,9 @@ struct NiuDisplaySmoke {
         let experimentDefaults = UserDefaults(suiteName: experimentSuite)!
         experimentDefaults.removePersistentDomain(forName: experimentSuite)
         precondition(NiuCarPlayNetworkExperiment.load(defaults: experimentDefaults) == .baseline)
+        precondition(NiuCarPlayNetworkExperiment.allCases == [
+            .baseline, .publicKey, .loopback, .noWiFiConfig, .phonePoke, .dualStack,
+        ])
         for experiment in NiuCarPlayNetworkExperiment.allCases {
             experiment.save(defaults: experimentDefaults)
             precondition(NiuCarPlayNetworkExperiment.load(defaults: experimentDefaults) == experiment)

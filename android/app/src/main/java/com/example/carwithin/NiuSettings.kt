@@ -317,8 +317,6 @@ internal data class NiuSettings(
     val wheelInvert: Boolean = false,
     /** Experimental NXT Hyper 2024 v20 preference; model defaults enable it only for NXT Hyper. */
     val wheelCompatibilityEnabled: Boolean = false,
-    val wheelDoubleAction: HandlebarAction = HandlebarAction.NONE,
-    val wheelDoubleKey: NiuWheelMediaKey = NiuWheelMediaKey.NEXT,
     val strictNavigation: Boolean = false,
     val fxDashboardStrict: Boolean = false,
     val heartbeatEnabled: Boolean = true,
@@ -650,7 +648,6 @@ internal data class NiuSettings(
             } else {
                 NiuNxStartupStrategy.COMPATIBLE
             },
-            wheelDoubleAction = canonicalWheelDoubleAction(next.wheelDoubleAction),
             dashboardHotspotCompatEnabled = (hotspotModel || preserveAdvanced) && next.dashboardHotspotCompatEnabled,
             adaptiveFragmentPacing = advancedAllowed && next.adaptiveFragmentPacing,
             autoReconnectOnStall = advancedAllowed && next.autoReconnectOnStall,
@@ -896,8 +893,6 @@ internal data class NiuSettings(
                 wheelInvert = current.wheelInvert,
                 wheelCompatibilityEnabled = model == InstrumentModel.NIU_NXT_HYPER &&
                     current.wheelCompatibilityEnabled,
-                wheelDoubleAction = canonicalWheelDoubleAction(current.wheelDoubleAction),
-                wheelDoubleKey = current.wheelDoubleKey,
             )
 
         fun standardSizeFor(model: InstrumentModel, width: Int, height: Int, current: NiuSettings): NiuSettings {
@@ -976,8 +971,6 @@ internal object NiuSettingsCodec {
         put("wheel", settings.wheelZoomEnabled)
         put("wheelInvert", settings.wheelInvert)
         put("wheelCompatibility", settings.wheelCompatibilityEnabled)
-        put("wheelDoubleAction", canonicalWheelDoubleAction(settings.wheelDoubleAction).name)
-        put("wheelDoubleKey", settings.wheelDoubleKey.name)
         put("dashboardInterop", encodeInterop(settings.dashboardInterop))
         put("strict", settings.strictNavigation)
         put("fxDashboardStrict", settings.fxDashboardStrict)
@@ -1035,8 +1028,6 @@ internal object NiuSettingsCodec {
                 wheelZoomEnabled = json.optBoolean("wheel", fresh.wheelZoomEnabled),
                 wheelInvert = json.optBoolean("wheelInvert", fresh.wheelInvert),
                 wheelCompatibilityEnabled = json.optBoolean("wheelCompatibility", fresh.wheelCompatibilityEnabled),
-                wheelDoubleAction = parseWheelDoubleAction(json.optString("wheelDoubleAction")),
-                wheelDoubleKey = enumValue(json.optString("wheelDoubleKey"), NiuWheelMediaKey.NEXT),
                 hotspotIpOverride = json.optString("hotspotIp", fresh.hotspotIpOverride),
                 phoneHotspotLowBitrateAdaptive = json.optBoolean("phoneLowBitrate", false),
             ).sanitizedFor(model, preserveAdvanced)
@@ -1112,8 +1103,6 @@ internal object NiuSettingsCodec {
                 "wheelCompatibility",
                 fallback.wheelCompatibilityEnabled,
             ),
-            wheelDoubleAction = parseWheelDoubleAction(json.optString("wheelDoubleAction")),
-            wheelDoubleKey = enumValue(json.optString("wheelDoubleKey"), NiuWheelMediaKey.NEXT),
             dashboardInterop = decodeInterop(json.optJSONObject("dashboardInterop")),
             strictNavigation = json.optBoolean("strict", fallback.strictNavigation),
             fxDashboardStrict = json.optBoolean("fxDashboardStrict", false),
@@ -1244,8 +1233,6 @@ internal fun NiuSettings.withWheelControls(from: NiuSettings) = copy(
     wheelZoomEnabled = from.wheelZoomEnabled,
     wheelInvert = from.wheelInvert,
     wheelCompatibilityEnabled = from.wheelCompatibilityEnabled,
-    wheelDoubleAction = canonicalWheelDoubleAction(from.wheelDoubleAction),
-    wheelDoubleKey = from.wheelDoubleKey,
 )
 
 internal object NiuSettingsStore {

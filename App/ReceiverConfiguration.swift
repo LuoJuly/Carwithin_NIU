@@ -5,6 +5,7 @@ import Security
 struct ReceiverConfiguration {
     var name = "CarWithin"
     static let discoveryType = "_tds-carkit._tcp."
+    static let airPlaySourceVersion = "509.11"
     var address: String
     var ssid: String
     var password: String
@@ -28,6 +29,8 @@ struct ReceiverConfiguration {
     var controlLoopback = false
     /// Experiment C: omit the iAP2 0x4301 Wi-Fi configuration group.
     var omitsCarPlayWiFiConfig = false
+    /// Experiment D: discover the iPhone's `_carplay-ctrl._tcp` service and send `/ctrl-int/1/connect`.
+    /// Experiment E: send only the wireless 0x4301 group with IPv4 and IPv6 link-local addresses.
     var controlAddress: String {
         controlLoopback || niuControlRoute.loopback ? NiuCarPlayControlRoute.localAddress : address
     }
@@ -291,6 +294,58 @@ struct ReceiverConfiguration {
                     if (8...30).contains(bits) { prefixLength = bits }
                 }
                 result.append((name: name, address: value, prefixLength: prefixLength))
+            }
+        }
+        return result
+    }
+
+    /// 已启用、非回环 Wi-Fi 接口的 IPv6 链路本地地址（不带 zone 后缀）；供双栈 0x4301 实验使用。
+    static func localIPv6LinkLocalAddresses(interface: String? = nil) -> [(name: String, address: String)] {
+        var first: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&first) == 0 else { return [] }
+        defer { freeifaddrs(first) }
+        var result: [(name: String, address: String)] = []
+        var current = first
+        while let entry = current {
+            defer { current = entry.pointee.ifa_next }
+            let name = String(cString: entry.pointee.ifa_name)
+            guard interface == nil || interface == name,
+                  let address = entry.pointee.ifa_addr, address.pointee.sa_family == UInt8(AF_INET6),
+                  entry.pointee.ifa_flags & UInt32(IFF_UP) != 0,
+                  entry.pointee.ifa_flags & UInt32(IFF_LOOPBACK) == 0 else { continue }
+            var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            if getnameinfo(address, socklen_t(address.pointee.sa_len), &host,
+                           socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 {
+                var value = String(cString: host)
+                if let zone = value.firstIndex(of: "%") { value = String(value[..<zone]) }
+                if value.lowercased().hasPrefix("fe80:") {
+                    if name == "en0" { result.insert((name: name, address: value), at: 0) }
+                    else { result.append((name: name, address: value)) }
+                }
+            }
+        }
+        return result
+    }
+
+    /// 本机当前全部 IPv4/IPv6 地址（含回环），用于限制 Phone poke 只发给本机服务。
+    static func localAddressStrings() -> Set<String> {
+        var result: Set<String> = ["127.0.0.1", "::1"]
+        var first: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&first) == 0 else { return result }
+        defer { freeifaddrs(first) }
+        var current = first
+        while let entry = current {
+            defer { current = entry.pointee.ifa_next }
+            guard let address = entry.pointee.ifa_addr,
+                  entry.pointee.ifa_flags & UInt32(IFF_UP) != 0 else { continue }
+            let family = address.pointee.sa_family
+            guard family == UInt8(AF_INET) || family == UInt8(AF_INET6) else { continue }
+            var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            if getnameinfo(address, socklen_t(address.pointee.sa_len), &host,
+                           socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 {
+                var value = String(cString: host)
+                if let zone = value.firstIndex(of: "%") { value = String(value[..<zone]) }
+                if !value.isEmpty { result.insert(value) }
             }
         }
         return result

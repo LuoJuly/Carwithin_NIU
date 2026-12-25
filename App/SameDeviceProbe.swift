@@ -217,6 +217,22 @@ final class SameDeviceProbe {
         } else {
             wifi = try AccessoryMessages.WiFi(ssid: configuration.ssid, password: configuration.password, channel: configuration.wifiChannel)
         }
+        var addresses = [configuration.controlAddress]
+        var includesWiredGroup = true
+        if configuration.carPlayNetworkExperiment == .dualStack {
+            let interfaceName = ReceiverConfiguration.localIPv4Interfaces().first {
+                $0.address == configuration.address
+            }?.name
+            let linkLocal = ReceiverConfiguration.localIPv6LinkLocalAddresses(interface: interfaceName)
+                .map(\.address)
+            for value in linkLocal where !addresses.contains(value) {
+                if addresses.count >= 3 { break }
+                addresses.append(value)
+            }
+            includesWiredGroup = false
+            onLog?(CWL("0x4301 双栈实验 · IPv4 与 IPv6 链路本地 {1} 个 · 仅无线组",
+                       [String(linkLocal.count)]))
+        }
         if route != .network {
             onLog?(CWL("本机 CarPlay 请求 · {1} · 端口 {2} · {3}",
                        [route.label, String(configuration.port), wifi == nil ? CWL("不发送 Wi-Fi 配置") : CWL("附带 Wi-Fi 配置")]))
@@ -229,8 +245,9 @@ final class SameDeviceProbe {
                    [route.label, NiuLocalAddressDiagnostic.maskedIPv4(configuration.controlAddress),
                     interface, String(configuration.port), String(configuration.controlPublicKey?.count ?? 0),
                     wifi == nil ? CWL("不发送 Wi-Fi 配置") : CWL("附带 Wi-Fi 配置")]))
-        try send(AccessoryMessages.startSession(address: configuration.controlAddress, port: configuration.port,
-            deviceID: configuration.deviceID, wifi: wifi, airPlayPublicKey: configuration.controlPublicKey))
+        try send(AccessoryMessages.startSession(addresses: addresses, port: configuration.port,
+            deviceID: configuration.deviceID, wifi: wifi, airPlayPublicKey: configuration.controlPublicKey,
+            includesWiredGroup: includesWiredGroup))
     }
     private func retryAfterNetworkHandoff(_ configuration: ReceiverConfiguration, includeWiFi: Bool) {
         let run = generation

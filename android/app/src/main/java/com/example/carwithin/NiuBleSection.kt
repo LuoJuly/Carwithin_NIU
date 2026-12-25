@@ -115,7 +115,7 @@ internal fun NiuWheelCapturePanel(onLog: (String) -> Unit = {}, showTitle: Boole
         if (showTitle) {
             Text("魔术轮抓取", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
         }
-        Text(NiuLoc.template("仅记录真实蓝牙通知和系统交给本应用的媒体键事件（不证明物理双击），本地测试不计入。界面仅预览最近 {1} 条，手动导出包含截至点击时本次会话的全部通知和媒体事件，蓝牙通知附完整原始字节（HEX）。", snap.capacity),
+        Text(NiuLoc.template("仅记录真实蓝牙通知，本地测试不计入。界面仅预览最近 {1} 条，手动导出包含截至点击时本次会话的全部通知，蓝牙通知附完整原始字节（HEX）。", snap.capacity),
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text(NiuLoc.tr("状态：") + (if (snap.capturing) NiuLoc.tr("抓取中") else NiuLoc.tr("已停止")) +
             NiuLoc.template(" · 放大 {1} · 缩小 {2} · 未知通知 {3}", snap.zoomIn, snap.zoomOut, snap.unknown),
@@ -129,7 +129,7 @@ internal fun NiuWheelCapturePanel(onLog: (String) -> Unit = {}, showTitle: Boole
             OutlinedButton(onClick = {
                 exportSnapshot = NiuWheelCapture.exportText()
                 exportNote = ""
-                onLog("魔术轮抓取正在准备导出通知和媒体事件")
+                onLog("魔术轮抓取正在准备导出通知")
                 runCatching {
                     exportLauncher.launch("CarWithin-Magic-Wheel-capture-" + System.currentTimeMillis() + ".txt")
                 }.onFailure {

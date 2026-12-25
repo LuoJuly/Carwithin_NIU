@@ -3213,6 +3213,8 @@ enum NiuCarPlayNetworkExperiment: String, CaseIterable, Equatable, Sendable {
     case publicKey
     case loopback
     case noWiFiConfig
+    case phonePoke
+    case dualStack
 
     static let storageKey = "niu.carPlayNetworkExperiment"
     static func load(defaults: UserDefaults = .standard) -> Self {
@@ -3230,6 +3232,8 @@ enum NiuCarPlayNetworkExperiment: String, CaseIterable, Equatable, Sendable {
         case .publicKey: return CWL("A · 附带 AirPlay 公钥")
         case .loopback: return CWL("B · 本机回环地址")
         case .noWiFiConfig: return CWL("C · 不附带 Wi-Fi 配置")
+        case .phonePoke: return CWL("D · 主动请求回连（/ctrl-int/1/connect）")
+        case .dualStack: return CWL("E · 仅无线组＋IPv6 链路本地")
         }
     }
     var symbolName: String {
@@ -3238,6 +3242,8 @@ enum NiuCarPlayNetworkExperiment: String, CaseIterable, Equatable, Sendable {
         case .publicKey: return "key.horizontal"
         case .loopback: return "arrow.triangle.2.circlepath"
         case .noWiFiConfig: return "wifi.slash"
+        case .phonePoke: return "paperplane"
+        case .dualStack: return "network"
         }
     }
 }

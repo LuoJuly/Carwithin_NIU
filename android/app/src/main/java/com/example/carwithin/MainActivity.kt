@@ -538,21 +538,6 @@ class MainActivity : ComponentActivity() {
     private var pendingCode = 0
 
     private val heldBarKeys = mutableSetOf<Int>()
-    private val wheelPress = NiuWheelMediaPress()
-
-    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
-        if (resumed && NiuWheelMediaKey.entries.any { it.code == event.keyCode } &&
-            (event.action == android.view.KeyEvent.ACTION_DOWN || event.action == android.view.KeyEvent.ACTION_UP)) {
-            val handled = wheelPress.handle(event.deviceId, event.keyCode,
-                event.action == android.view.KeyEvent.ACTION_DOWN, event.repeatCount) {
-                val device = event.device
-                device != null && !device.isVirtual && !event.isCanceled &&
-                    projection?.onNiuWheelMediaKey(device.name, event.keyCode) == true
-            }
-            if (handled) return true
-        }
-        return super.dispatchKeyEvent(event)
-    }
 
     override fun onKeyUp(keyCode: Int, event: android.view.KeyEvent): Boolean =
         heldBarKeys.remove(keyCode) || super.onKeyUp(keyCode,event)
@@ -596,7 +581,6 @@ class MainActivity : ComponentActivity() {
         niuColdStart.cancel()
         projection?.record("应用离开前台")
         heldBarKeys.clear()
-        wheelPress.reset()
         barHandler.removeCallbacksAndMessages(null)
         pendingBar = null
         resumed = false
@@ -4471,8 +4455,6 @@ class MainActivity : ComponentActivity() {
         val wheelInvert = if (ble) bleConfig?.wheelInvert == true else config?.wheelInvert == true
         val wheelCompatibility = !ble && model == InstrumentModel.NIU_NXT_HYPER &&
             config?.wheelCompatibilityEnabled == true
-        val doubleAction = if (ble) bleConfig?.wheelDoubleAction ?: HandlebarAction.NONE
-            else config?.wheelDoubleAction ?: HandlebarAction.NONE
         fun setWheelEnabled(enabled: Boolean) {
             if (ble) saveBle((bleConfig ?: NiuBleWheelSettings()).copy(wheelZoomEnabled = enabled))
             else config?.let { save(it.copy(wheelZoomEnabled = enabled)) }
@@ -4485,10 +4467,6 @@ class MainActivity : ComponentActivity() {
             if (!ble && model == InstrumentModel.NIU_NXT_HYPER) {
                 config?.let { save(it.copy(wheelCompatibilityEnabled = enabled)) }
             }
-        }
-        fun setDoubleAction(action: HandlebarAction) {
-            if (ble) saveBle((bleConfig ?: NiuBleWheelSettings()).copy(wheelDoubleAction = action))
-            else config?.let { save(it.copy(wheelDoubleAction = action)) }
         }
         val active = wheelEnabled
         val custom = mapping == BarMapping.CUSTOM
@@ -4515,7 +4493,7 @@ class MainActivity : ComponentActivity() {
                 })
                 Rule()
                 if (active && !custom) {
-                    WheelDoubleRows(doubleAction, ::setDoubleAction)
+                    WheelDoubleRows()
                     Rule()
                 }
             }
@@ -4538,9 +4516,9 @@ class MainActivity : ComponentActivity() {
         }
         if (active) {
             Hint(if (ble) {
-                NiuLoc.tr("魔术轮只复用当前蓝牙图片连接的真实通知，不新建蓝牙连接、不写入车辆。独立地图按方向缩放；CarLife 画面按下方映射发送。双击旋钮默认为不映射，不映射时会拦截并忽略，不伪造双击事件。")
+                NiuLoc.tr("魔术轮只复用当前蓝牙图片连接的真实通知，不新建蓝牙连接、不写入车辆。独立地图按方向缩放；CarLife 画面按下方映射发送。双击旋钮固定为下一首，不提供映射。")
             } else {
-                "双击旋钮默认为不映射，仅在前台 CarLife 投屏时响应仪表媒体键；设为不映射时会拦截并忽略仪表媒体键。关闭独立地图缩放控制后，仍可用屏幕按钮缩放。"
+                "双击旋钮固定为下一首，不提供映射。关闭独立地图缩放控制后，仍可用屏幕按钮缩放。"
             })
         }
         if (!ble && model == InstrumentModel.NIU_NXT_HYPER && wheelAvailable) {
@@ -4555,9 +4533,13 @@ class MainActivity : ComponentActivity() {
                 Rule()
                 HandlebarActionRow(service, state, BarGesture.MINUS, rotary = true, inverted = wheelInvert)
                 Rule()
-                WheelDoubleRows(doubleAction, ::setDoubleAction)
+                HandlebarActionRow(service, state, BarGesture.DOUBLE_PLUS, rotary = true, inverted = wheelInvert)
+                Rule()
+                HandlebarActionRow(service, state, BarGesture.DOUBLE_MINUS, rotary = true, inverted = wheelInvert)
+                Rule()
+                WheelDoubleRows()
             }
-            Hint("旋钮方向反转只交换旋转动作，不影响双击。")
+            Hint("旋钮方向反转只交换旋转动作，不影响固定为下一首的双击。顺时针/逆时针旋钮两次默认分别为选择和返回，可改为其他动作；仅在短时间恰好连续两次同方向旋转时触发，连续多圈、长时间停顿或正反混转不会触发。")
         }
         if (custom && volume) {
             Group("自定义音量键") {
@@ -4572,14 +4554,8 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun WheelDoubleRows(
-        wheelDoubleAction: HandlebarAction,
-        onAction: (HandlebarAction) -> Unit,
-    ) {
-        val actions = NIU_WHEEL_DOUBLE_OUTPUT_OPTIONS
-        BarChoice(SettingsSymbols.DoublePlus, IconPurple, "双击旋钮",
-            niuWheelDoubleActionTitle(wheelDoubleAction),
-            actions.map { niuWheelDoubleActionTitle(it) }) { onAction(actions[it]) }
+    private fun WheelDoubleRows() {
+        Setting(SettingsSymbols.DoublePlus, IconPurple, "双击旋钮", "下一首", enabled = false)
     }
 
     @Composable
@@ -4599,8 +4575,14 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun HandlebarActionRow(service: ProjectionService, state: ProjectionState, gesture: BarGesture,
                                    rotary: Boolean = false, inverted: Boolean = false) {
-        val clockwise = (gesture == BarGesture.PLUS) != inverted
-        val label = if (!rotary) gesture.title else if (clockwise) "顺时针旋钮" else "逆时针旋钮"
+        val doubleGesture = gesture == BarGesture.DOUBLE_PLUS || gesture == BarGesture.DOUBLE_MINUS
+        val clockwise = (gesture == BarGesture.PLUS || gesture == BarGesture.DOUBLE_PLUS) != inverted
+        val label = when {
+            !rotary -> gesture.title
+            doubleGesture -> if (clockwise) "顺时针旋钮两次" else "逆时针旋钮两次"
+            clockwise -> "顺时针旋钮"
+            else -> "逆时针旋钮"
+        }
         val icon = when {
             rotary -> if (clockwise) SettingsSymbols.Clockwise else SettingsSymbols.CounterClockwise
             gesture == BarGesture.PLUS -> SettingsSymbols.VolumeUp
@@ -4608,11 +4590,14 @@ class MainActivity : ComponentActivity() {
             gesture == BarGesture.DOUBLE_PLUS -> SettingsSymbols.DoublePlus
             else -> SettingsSymbols.DoubleMinus
         }
+        val actionTitle: (HandlebarAction) -> String = { candidate ->
+            if (rotary && doubleGesture && candidate == HandlebarAction.OK) "选择" else candidate.title
+        }
         var action by remember(gesture, rotary, state.model, state.imported) {
             mutableStateOf(service.mapped(gesture, rotary))
         }
-        BarChoice(icon, if (rotary) IconPurple else Blue, label, action.title,
-            HandlebarAction.entries.map { it.title }) {
+        BarChoice(icon, if (rotary) IconPurple else Blue, label, actionTitle(action),
+            HandlebarAction.entries.map(actionTitle)) {
             action = HandlebarAction.entries[it]
             service.mapKey(gesture, action, rotary)
         }

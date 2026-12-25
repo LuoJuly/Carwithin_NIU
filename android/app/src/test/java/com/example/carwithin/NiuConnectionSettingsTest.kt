@@ -9,48 +9,23 @@ import org.junit.Test
 class NiuConnectionSettingsTest {
     @Test fun handlebarEditsCannotOverwriteWifiOrVideoSettings() {
         val base = NiuSettings.defaultFor(InstrumentModel.NIU_NX_PRO_2025)
-        val edited = base.copy(wheelZoomEnabled = false, wheelInvert = true,
-            wheelDoubleAction = HandlebarAction.PREVIOUS_TRACK, wheelDoubleKey = NiuWheelMediaKey.PREVIOUS)
+        val edited = base.copy(wheelZoomEnabled = false, wheelInvert = true)
         assertEquals(edited, base.withWheelControls(edited.copy(ipOverride = "192.168.1.42", width = 640)))
     }
 
-    @Test fun wheelDoubleActionDefaultsToUnassignedAndKeepsSupportedActions() {
+    @Test fun wheelDoubleMappingSettingsAreRemoved() {
         val vehicle = InstrumentModel.NIU_NX_PRO_2025
         val base = NiuSettings.defaultFor(vehicle)
-        assertEquals(HandlebarAction.NONE, base.wheelDoubleAction)
-        val custom = base.copy(wheelDoubleAction = HandlebarAction.PREVIOUS_TRACK,
-            wheelDoubleKey = NiuWheelMediaKey.PREVIOUS, wheelInvert = true)
-        val read = NiuSettingsCodec.decode(NiuSettingsCodec.encode(custom), base, vehicle)
-        assertEquals(HandlebarAction.PREVIOUS_TRACK, read.wheelDoubleAction)
-        assertEquals(NiuWheelMediaKey.PREVIOUS, read.wheelDoubleKey)
-        assertTrue(read.wheelInvert)
-        val missing = NiuSettingsCodec.decode("""{"wheelDoubleKey":"PREVIOUS"}""", base, vehicle)
-        assertEquals(HandlebarAction.NONE, missing.wheelDoubleAction)
-        assertEquals(NiuWheelMediaKey.PREVIOUS, missing.wheelDoubleKey)
-        val explicitNext = NiuSettingsCodec.decode("""{"wheelDoubleAction":"NEXT_TRACK"}""", base, vehicle)
-        assertEquals(HandlebarAction.NEXT_TRACK, explicitNext.wheelDoubleAction)
-        val savedNone = base.copy(wheelDoubleAction = HandlebarAction.NONE)
-        assertEquals(HandlebarAction.NONE,
-            NiuSettingsCodec.decode(NiuSettingsCodec.encode(savedNone), base, vehicle).wheelDoubleAction)
-        val explicitNone = NiuSettingsCodec.decode("""{"wheelDoubleAction":"NONE"}""", base, vehicle)
-        assertEquals(HandlebarAction.NONE, explicitNone.wheelDoubleAction)
-        for ((raw, expected) in listOf(
-            "OK" to HandlebarAction.OK,
-            "BACK" to HandlebarAction.BACK,
-            "HOME" to HandlebarAction.HOME,
-            "PREVIOUS" to HandlebarAction.PREVIOUS,
-            "NEXT" to HandlebarAction.NEXT,
-            "VOICE" to HandlebarAction.VOICE,
-            "UNSUPPORTED" to HandlebarAction.NONE,
-        )) {
-            val decoded = NiuSettingsCodec.decode("""{"wheelDoubleAction":"$raw"}""", base, vehicle)
-            assertEquals(expected, decoded.wheelDoubleAction)
-        }
-        val legacy = base.copy(wheelDoubleAction = HandlebarAction.OK,
-            wheelDoubleKey = NiuWheelMediaKey.PREVIOUS)
-        val sanitized = legacy.sanitizedFor(vehicle)
-        assertEquals(HandlebarAction.OK, sanitized.wheelDoubleAction)
-        assertEquals(NiuWheelMediaKey.PREVIOUS, sanitized.wheelDoubleKey)
+        val encoded = NiuSettingsCodec.encode(base.copy(wheelZoomEnabled = false))
+        assertFalse(encoded.contains("wheelDoubleAction"))
+        assertFalse(encoded.contains("wheelDoubleKey"))
+        val legacy = NiuSettingsCodec.decode(
+            """{"wheelDoubleAction":"NEXT_TRACK","wheelDoubleKey":"PREVIOUS","wheelInvert":true}""",
+            base, vehicle,
+        )
+        assertTrue(legacy.wheelInvert)
+        assertFalse(NiuSettingsCodec.encode(legacy).contains("wheelDoubleAction"))
+        assertFalse(NiuSettingsCodec.encode(legacy).contains("wheelDoubleKey"))
     }
 
     @Test fun wheelDefaultsOnButRespectsSavedOffForEveryNiuModel() {

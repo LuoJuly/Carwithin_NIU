@@ -136,18 +136,18 @@ class NiuLocBehaviorTest {
             NiuLoc.tr("关联机型（仅保存于本机，不切换当前车型预设）"),
         )
         assertEquals(
-            "Magic Wheel only reuses real notifications from the current Bluetooth image connection; it does not create another Bluetooth connection or write to the vehicle. Independent maps zoom by direction; CarLife video sends the mappings below. Knob double-click is unassigned by default; when unassigned it intercepts and ignores the key and is never fabricated.",
-            NiuLoc.tr("魔术轮只复用当前蓝牙图片连接的真实通知，不新建蓝牙连接、不写入车辆。独立地图按方向缩放；CarLife 画面按下方映射发送。双击旋钮默认为不映射，不映射时会拦截并忽略，不伪造双击事件。"),
+            "Magic Wheel only reuses real notifications from the current Bluetooth image connection; it does not create another Bluetooth connection or write to the vehicle. Independent maps zoom by direction; CarLife video sends the mappings below. Knob double-click is fixed to Next Track and is not configurable.",
+            NiuLoc.tr("魔术轮只复用当前蓝牙图片连接的真实通知，不新建蓝牙连接、不写入车辆。独立地图按方向缩放；CarLife 画面按下方映射发送。双击旋钮固定为下一首，不提供映射。"),
         )
         assertEquals(
-            "Knob double-click is unassigned by default and responds to dashboard media keys only during foreground CarLife projection; when unassigned, dashboard media keys are intercepted and ignored. Screen buttons can still zoom after disabling independent map zoom controls.",
-            NiuLoc.tr("双击旋钮默认为不映射，仅在前台 CarLife 投屏时响应仪表媒体键；设为不映射时会拦截并忽略仪表媒体键。关闭独立地图缩放控制后，仍可用屏幕按钮缩放。"),
+            "Knob double-click is fixed to Next Track and is not configurable. Screen buttons can still zoom after disabling independent map zoom controls.",
+            NiuLoc.tr("双击旋钮固定为下一首，不提供映射。关闭独立地图缩放控制后，仍可用屏幕按钮缩放。"),
         )
         assertEquals("Knob double-click", NiuLoc.tr("双击旋钮"))
+        assertEquals("Next Track", NiuLoc.tr("下一首"))
         assertEquals("Previous Track", NiuLoc.tr("上一曲"))
         assertEquals("Next Track", NiuLoc.tr("下一曲"))
         assertEquals("Unassigned", NiuLoc.tr("不映射"))
-        assertEquals("Home", NiuLoc.tr("主页"))
         assertEquals("Select", NiuLoc.tr("选择"))
         assertEquals("Voice assistant", NiuLoc.tr("语音助手"))
         assertTrue(

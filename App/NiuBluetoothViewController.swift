@@ -1626,7 +1626,7 @@ final class NiuWheelCaptureControlsView: UIView {
             String(capture.zoomInCount), String(capture.zoomOutCount), String(capture.unknownCount)
         ])
         text += "\n" + CWL("蓝牙：") + capture.liveStatusText
-        text += "\n" + CWL("界面仅预览最近 {1} 条，导出包含截至点击时本次会话的全部通知和媒体事件。", [String(capture.capacity)])
+        text += "\n" + CWL("界面仅预览最近 {1} 条，导出包含截至点击时本次会话的全部通知。", [String(capture.capacity)])
         if let last = capture.entries.last {
             text += "\n" + CWL("最近：") + last
         }
@@ -5118,7 +5118,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             (self?.navigationController ?? self)?.present(controller, animated: true)
         }
         wheelCaptureView.update()
-        let note = makePlaceholder(CWL("旋转和双击动作可在「车把按键」中分别设置。两个按钮是本机测试，不写入车辆，也不计入抓取。抓取仅记录真实蓝牙通知和系统实际交给本应用的媒体键事件（不证明物理双击），界面仅预览最近 200 条，手动导出包含本次会话全部通知和媒体事件，蓝牙通知附完整原始字节（HEX）。"))
+        let note = makePlaceholder(CWL("旋转动作可在「车把按键」中设置，双击旋钮固定为下一首。两个按钮是本机测试，不写入车辆，也不计入抓取。抓取仅记录真实蓝牙通知，界面仅预览最近 200 条，手动导出包含本次会话全部通知，蓝牙通知附完整原始字节（HEX）。"))
         return makeSection(title: CWL("魔术轮（实验）"),
                            views: [wheelStatusLabel, wheelPreviousButton, wheelNextButton,
                                    wheelCaptureView, note])

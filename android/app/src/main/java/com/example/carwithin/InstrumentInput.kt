@@ -73,7 +73,7 @@ internal class DashboardTouch(private val send: (Int,Float,Float) -> Boolean) {
 }
 
 internal enum class HandlebarAction(val title: String, val code: Int) {
-    NONE("不映射",0), HOME("主页",1), NEXT("下一项",6), PREVIOUS("上一项",7), OK("确认",20),
+    NONE("不映射",0), NEXT("下一项",6), PREVIOUS("上一项",7), OK("确认",20),
     BACK("返回",14), LEFT("向左",21), RIGHT("向右",22), UP("向上",23), DOWN("向下",24),
     VOICE("语音助手",33), NEXT_TRACK("下一曲",16), PREVIOUS_TRACK("上一曲",15);
 

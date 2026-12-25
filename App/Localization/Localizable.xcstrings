@@ -1,6 +1,193 @@
 {
   "sourceLanguage": "zh-Hans",
   "strings": {
+    "未验证。参考 NXT Play 2024 BLE 2.0 兼容参数。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unverified. Reference the NXT Play 2024 BLE 2.0 compatibility parameters."
+          }
+        }
+      }
+    },
+    "D · 主动请求回连（/ctrl-int/1/connect）": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "D · Request callback (/ctrl-int/1/connect)"
+          }
+        }
+      }
+    },
+    "E · 仅无线组＋IPv6 链路本地": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "E · Wireless group only + IPv6 link-local"
+          }
+        }
+      }
+    },
+    "0x4301 双栈实验 · IPv4 与 IPv6 链路本地 {1} 个 · 仅无线组": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "0x4301 dual-stack experiment · IPv4 and {1} IPv6 link-local addresses · wireless group only"
+          }
+        }
+      }
+    },
+    "CarPlay Phone poke 开始查找 _carplay-ctrl._tcp": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CarPlay Phone poke: searching for _carplay-ctrl._tcp"
+          }
+        }
+      }
+    },
+    "CarPlay Phone poke 服务浏览失败：{1}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CarPlay Phone poke browse failed: {1}"
+          }
+        }
+      }
+    },
+    "CarPlay Phone poke 跳过非本机服务：{1}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CarPlay Phone poke ignored non-local service: {1}"
+          }
+        }
+      }
+    },
+    "CarPlay Phone poke 发现本机服务 · {1}:{2}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CarPlay Phone poke found local service · {1}:{2}"
+          }
+        }
+      }
+    },
+    "CarPlay Phone poke 服务解析失败：{1}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CarPlay Phone poke resolve failed: {1}"
+          }
+        }
+      }
+    },
+    "CarPlay Phone poke 成功 · {1}:{2} · HTTP {3}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CarPlay Phone poke succeeded · {1}:{2} · HTTP {3}"
+          }
+        }
+      }
+    },
+    "CarPlay Phone poke 失败 · {1}:{2} · 第 {3}/7 次 · {4}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CarPlay Phone poke failed · {1}:{2} · attempt {3}/7 · {4}"
+          }
+        }
+      }
+    },
+    "外接": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "External"
+          }
+        }
+      }
+    },
+    "九号仪表网络已恢复，正在恢复 CarPlay 视频源": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ninebot dashboard network recovered; restoring CarPlay video source"
+          }
+        }
+      }
+    },
+    "{1}仪表网络已恢复，正在恢复 CarPlay 视频源": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "{1} dashboard network recovered; restoring CarPlay video source"
+          }
+        }
+      }
+    },
+    "顺时针旋钮两次": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clockwise knob twice"
+          }
+        }
+      }
+    },
+    "逆时针旋钮两次": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Counterclockwise knob twice"
+          }
+        }
+      }
+    },
+    "旋钮方向反转只交换旋转动作，不影响固定为下一首的双击。顺时针/逆时针旋钮两次默认分别为选择和返回，可改为其他动作；仅在短时间恰好连续两次同方向旋转时触发，连续多圈、长时间停顿或正反混转不会触发。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reverse knob direction swaps the rotation actions only and does not affect the fixed Next Track double-click. Clockwise/counterclockwise knob-twice default to Select/Back respectively and can be changed to other actions; they trigger only for exactly two same-direction rotations in quick succession, not for continuous spinning, a long pause between rotations, or mixed directions."
+          }
+        }
+      }
+    },
     "默认（当前行为）": {
       "extractionState": "manual",
       "localizations": {
@@ -56,13 +243,13 @@
         }
       }
     },
-    "仅影响 Wi-Fi 输出中「网络地址」的本机 CarPlay 回连，修改后下次启动生效。默认：保持当前流程。A：在 0x4301 中附带 AirPlay 公钥。B：改用 127.0.0.1 回环监听并发送回环地址。C：0x4301 不附带 Wi-Fi 配置。": {
+    "仅影响 Wi-Fi 输出中「网络地址」的本机 CarPlay 回连，修改后下次启动生效。默认：保持当前流程。A：在 0x4301 中附带 AirPlay 公钥。B：改用 127.0.0.1 回环监听并发送回环地址。C：0x4301 不附带 Wi-Fi 配置。D：发现 iPhone 的 _carplay-ctrl._tcp 并发送 /ctrl-int/1/connect。E：0x4301 仅发无线组，同时携带 IPv4 与 IPv6 链路本地地址。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Affects only the local CarPlay network-address callback path in Wi-Fi output; takes effect on the next start. Default: keep the current flow. A: attach the AirPlay public key in 0x4301. B: listen on and send 127.0.0.1 loopback. C: omit the Wi-Fi configuration from 0x4301."
+            "value": "Affects only the local CarPlay network-address callback path in Wi-Fi output; takes effect on the next start. Default: keep the current flow. A: attach the AirPlay public key in 0x4301. B: listen on and send 127.0.0.1 loopback. C: omit the Wi-Fi configuration from 0x4301. D: discover the iPhone's _carplay-ctrl._tcp and send /ctrl-int/1/connect. E: send only the wireless group in 0x4301 with IPv4 and IPv6 link-local addresses."
           }
         }
       }
@@ -55416,13 +55603,13 @@
         }
       }
     },
-    "旋钮方向反转只交换旋转动作，不影响双击。": {
+    "旋钮方向反转只交换旋转动作，不影响固定为下一首的双击。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Knob direction reversal swaps rotation only and does not affect double-click."
+            "value": "Knob direction reversal swaps only the rotation actions and does not affect the double-click fixed to Next Track."
           }
         }
       }
@@ -58037,24 +58224,24 @@
         }
       }
     },
-    "说明：仅在手动抓取期间记录真实蓝牙通知，以及系统实际交给本应用的媒体键事件（不证明物理双击）。本机测试按钮不计入。导出包含本次手动抓取的全部通知及完整原始字节（HEX）和脱敏媒体事件（无原始字节），可能含敏感信息，请仅在私密环境查看和分享。": {
+    "说明：仅在手动抓取期间记录真实蓝牙通知。本机测试按钮不计入。导出包含本次手动抓取的全部通知及完整原始字节（HEX），可能含敏感信息，请仅在私密环境查看和分享。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Note: records real Bluetooth notifications and system media-key events actually delivered to this app only during manual capture (not proof of a physical double-click). Local test buttons are excluded. Export includes every notification in this manual capture with its complete raw bytes (HEX) plus redacted media events without raw bytes, which may include sensitive information. View and share only in private."
+            "value": "Note: records real Bluetooth notifications only during manual capture. Local test buttons are excluded. Export includes every notification in this manual capture with its complete raw bytes (HEX), which may include sensitive information. View and share only in private."
           }
         }
       }
     },
-    "界面仅预览最近 {1} 条，导出包含截至点击时本次会话的全部通知和媒体事件。": {
+    "界面仅预览最近 {1} 条，导出包含截至点击时本次会话的全部通知。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "The UI previews only the latest {1} entries. Export includes every notification and media event in this session up to the tap."
+            "value": "The UI previews only the latest {1} entries. Export includes every notification in this session up to the tap."
           }
         }
       }
@@ -65715,13 +65902,13 @@
         }
       }
     },
-    "仅记录真实蓝牙通知和系统实际交给本应用的媒体键事件（不证明物理双击），本地测试不计入。投屏期间也可直接使用，不会断开现有连接。界面仅预览最近 200 条，手动导出包含本次会话全部通知和媒体事件，蓝牙通知附完整原始字节（HEX）。": {
+    "仅记录真实蓝牙通知，本地测试不计入。投屏期间也可直接使用，不会断开现有连接。界面仅预览最近 200 条，手动导出包含本次会话全部通知，蓝牙通知附完整原始字节（HEX）。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Records real Bluetooth notifications and system media-key events actually delivered to this app (not proof of a physical double-click). Local tests are excluded. Also usable during projection without disconnecting. The UI previews only the latest 200 entries. Manual export includes every notification and media event in this session. Bluetooth notifications include their complete raw bytes (HEX)."
+            "value": "Records real Bluetooth notifications only; local tests are excluded. Also usable during projection without disconnecting. The UI previews only the latest 200 entries. Manual export includes all notifications in this session; Bluetooth notifications include their complete raw bytes (HEX)."
           }
         }
       }
@@ -67915,13 +68102,24 @@
         }
       }
     },
-    "关闭独立地图缩放控制后，仍可用屏幕按钮缩放地图。双击旋钮默认为不映射，仅在 CarPlay 运行且系统将媒体键交给本应用时生效；原有媒体触发键保存值继续沿用，不另设选择项。设为不映射时会忽略本应用收到的该媒体键；耳机、锁屏等相同媒体键也会被本应用接管。": {
+    "关闭独立地图缩放控制后，仍可用屏幕按钮缩放地图。双击旋钮固定为下一首，不提供映射。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "When independent map zoom control is off, on-screen buttons still zoom the map. Knob double-click is unassigned by default and works only when CarPlay is running and the system routes media keys to this app; the saved media trigger-key preference continues to apply with no separate selector. When unassigned, the media key received by this app is ignored; the same media keys on headphones or the lock screen are also taken over by this app."
+            "value": "When independent map zoom control is off, on-screen buttons still zoom the map. Knob double-click is fixed to Next Track and is not configurable."
+          }
+        }
+      }
+    },
+    "下一首": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Next Track"
           }
         }
       }
@@ -75076,13 +75274,13 @@
         }
       }
     },
-    "开启小牛魔术轮后，可设置旋转、双击和独立地图缩放。": {
+    "开启小牛魔术轮后，可设置旋转方向和独立地图缩放。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "When NIU Magic Wheel is on, you can set rotation, double-click, and independent map zoom."
+            "value": "When NIU Magic Wheel is on, you can set rotation direction and independent map zoom."
           }
         }
       }
@@ -78420,13 +78618,13 @@
         }
       }
     },
-    "旋转和双击动作可在「车把按键」中分别设置。两个按钮是本机测试，不写入车辆，也不计入抓取。抓取仅记录真实蓝牙通知和系统实际交给本应用的媒体键事件（不证明物理双击），界面仅预览最近 200 条，手动导出包含本次会话全部通知和媒体事件，蓝牙通知附完整原始字节（HEX）。": {
+    "旋转动作可在「车把按键」中设置，双击旋钮固定为下一首。两个按钮是本机测试，不写入车辆，也不计入抓取。抓取仅记录真实蓝牙通知，界面仅预览最近 200 条，手动导出包含本次会话全部通知，蓝牙通知附完整原始字节（HEX）。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Rotation and double-click actions can each be set in Handlebar Keys. The two buttons are local tests that do not write to the vehicle or count as captures. Capture records real Bluetooth notifications and system media-key events actually delivered to this app (not proof of a physical double-click) only. The UI previews only the latest 200 entries. Manual export includes every notification and media event in this session. Bluetooth notifications include their complete raw bytes (HEX)."
+            "value": "Rotation actions can be set in Handlebar Keys; knob double-click is fixed to Next Track. The two buttons are local tests that do not write to the vehicle or count as captures. Capture records only real Bluetooth notifications. The UI previews only the latest 200 entries. Manual export includes all notifications in this session; Bluetooth notifications include their complete raw bytes (HEX)."
           }
         }
       }
