@@ -1118,11 +1118,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                                   icon: (Self.niuBLEModelStrategyIcon(profile.strategy), .systemBlue),
                                   detail: { [weak self] in
                                       self?.niuBLEModelProfile(for: model, protocolVersion: version).strategy.title ?? ""
-                                  }) { [weak self] in
-                    guard let self else { return }
-                    self.settingsNavigation?.pushViewController(
-                        self.niuBLEModelStrategyPage(model: model, protocolVersion: version),
-                        animated: true)
+                                  }) { [unowned self] in
+                    self.niuBLEModelStrategyPage(model: model, protocolVersion: version)
                 })
                 rows.append(toggleRow(CWL("自动失败同版本切换"),
                                       icon: "arrow.triangle.2.circlepath",
