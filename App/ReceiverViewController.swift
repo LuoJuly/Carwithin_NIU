@@ -11429,6 +11429,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         LocalDiagnosticLog.append("\(timestamp)  \(message)", completion: completion)
         NSLog("[CarWithin] %@", message)
     }
+
+    private var wheelRotationRecognizer = NiuWheelDoubleRotationRecognizer()
+    private var wheelRotationTimer: DispatchWorkItem?
 }
 
 // MARK: - Settings pages
@@ -16467,9 +16470,6 @@ extension ReceiverViewController {
             present(navigation, animated: true)
         }
     }
-
-    private var wheelRotationRecognizer = NiuWheelDoubleRotationRecognizer()
-    private var wheelRotationTimer: DispatchWorkItem?
 
     private func resetWheelRotationGesture() {
         wheelRotationTimer?.cancel()
