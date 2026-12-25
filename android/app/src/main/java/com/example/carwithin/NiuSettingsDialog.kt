@@ -1114,7 +1114,14 @@ internal fun NiuVideoSettingsPage(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary)
             }
-            if (model == InstrumentModel.NIU_NX_HYPER || model == InstrumentModel.NIU_U3_2026) {
+            if (niuPhoneHotspotCaptureModel(model)) {
+                Text(if (model == InstrumentModel.NIU_NX_HYPER)
+                    "新默认：手机 Wi-Fi（手机热点）· 800×336 · 10 FPS · 1 Mbps · 源 30 FPS · GOP 3 秒 · 时间戳＋倒计数 CRC16 · 抓包启动（先 05/09 握手，再两次 05/07）。保留已保存的设置。"
+                else
+                    "新默认：手机 Wi-Fi（手机热点）· 800×336 · 10 FPS · 1 Mbps · 源 30 FPS · GOP 3 秒 · 时间戳＋倒计数 CRC16 · 抓包启动（两次 05/07，无 05/09）。保留已保存的设置。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary)
+            } else if (model == InstrumentModel.NIU_U3_2026) {
                 Text("新默认：仪表 Wi-Fi · 极清 · 60 FPS · 6 Mbps · 源 60 FPS · GOP 2 秒 · 逐片 1 ms 下限自适应 · 3 秒自动刷新 · 大变化后刷新默认关闭。保留已保存的设置。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary)

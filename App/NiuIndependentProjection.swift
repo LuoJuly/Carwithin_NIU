@@ -2540,17 +2540,20 @@ final class NiuIndependentCoordinator: NSObject, CLLocationManagerDelegate {
 
     /// 只启动来源并推送真实帧；不会自行开启 CarPlay 或 BLE 授权。
     @discardableResult
-    func start(mode: NiuProjectionSourceMode, channel: OutputChannel, targetSize: CGSize) -> Bool {
+    func start(mode: NiuProjectionSourceMode, channel: OutputChannel, targetSize: CGSize,
+               dashboardFPS: Int = 5) -> Bool {
         guard mode.isIndependent else {
             stop()
             return false
         }
+        let fps = min(60, max(5, dashboardFPS))
         if channel != .preview, isPreviewOnly, activeMode == mode, producer.isRunning {
             // Promote the same live preview producer without losing route,
             // weather, tracker or navigation state.
             self.channel = channel
             generation = UUID()
             producer.setBLEMapOutput(channel == .ble)
+            producer.setDashboardFrameRate(fps)
             if producer.isPreviewSuspended { producer.resumePreview() }
             producer.updateTargetSize(targetSize)
             producer.setProjectionBackgroundEnabled(false)
@@ -2562,7 +2565,7 @@ final class NiuIndependentCoordinator: NSObject, CLLocationManagerDelegate {
         producer.setBLEMapOutput(channel == .ble)
         let token = UUID()
         generation = token
-        producer.start(mode: mode, targetSize: targetSize)
+        producer.start(mode: mode, targetSize: targetSize, dashboardFPS: fps)
         return true
     }
 
@@ -3297,11 +3300,13 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     private var generation = UUID()
     private var mode: NiuProjectionSourceMode = .carPlay
     private var targetSize = CGSize(width: 345, height: 255)
+    private var dashboardFPS = 5
     private var running = false
 
     private let locationManager = CLLocationManager()
     private let rideTracker = NiuRideTracker()
     private var latestLocation: CLLocation?
+    private var lastSpeedFixTimestamp: TimeInterval = 0
     // In-memory only. Do not feed a cached point into route planning, voice, ETA, or mileage.
     private var lastMapLocation: CLLocation?
     private var showingLastMapPosition = false
@@ -3317,7 +3322,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     }
 
     private func prepareMapLocation() {
-        locationManager.distanceFilter = mode == .liveMap ? kCLDistanceFilterNone : 2
+        locationManager.distanceFilter = (mode == .liveMap || mode == .rideDashboard) ? kCLDistanceFilterNone : 2
         guard mode == .liveMap, mapDisplayLocation == nil, let cached = locationManager.location,
               CLLocationCoordinate2DIsValid(cached.coordinate),
               NiuMapLocationPolicy.usable(age: clock() - cached.timestamp.timeIntervalSince1970,
@@ -3937,12 +3942,14 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         }
     }
 
-    func start(mode: NiuProjectionSourceMode, targetSize: CGSize) {
+    func start(mode: NiuProjectionSourceMode, targetSize: CGSize, dashboardFPS: Int = 5) {
         stopInternal(notify: false)
         guard mode.isIndependent else { return }
         let token = UUID()
         generation = token
         self.mode = mode
+        self.dashboardFPS = min(60, max(5, dashboardFPS))
+        self.lastSpeedFixTimestamp = 0
         self.targetSize = CGSize(width: max(64, targetSize.width.rounded()),
                                  height: max(64, targetSize.height.rounded()))
         lock.withLock {
@@ -4005,6 +4012,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         routeInFlight = false
         routeAttempted = false
         latestAcceptedLocationTimestamp = 0
+        lastSpeedFixTimestamp = 0
         showingLastMapPosition = false
         routeOptions = []
         selectedRouteIndex = 0
@@ -4189,6 +4197,13 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         )
         let fixTimestamp = location.timestamp.timeIntervalSince1970
         guard fixTimestamp > latestAcceptedLocationTimestamp else { return }
+        // CoreLocation fused fixes without speed usually come from Wi-Fi/cell and can erase
+        // the latest GPS speed. Keep them only as a fallback during the 5-second GPS window.
+        let hasValidSpeed = location.speed.isFinite && location.speed >= 0
+        if !hasValidSpeed, lastSpeedFixTimestamp > 0 {
+            let age = fixTimestamp - lastSpeedFixTimestamp
+            if age >= 0, age <= 5.0 { return }
+        }
         if mode == .liveMap {
             guard NiuMapLocationPolicy.usable(age: clock() - fixTimestamp, accuracy: accuracy, cached: false) else { return }
             if let previous = latestLocation,
@@ -4200,6 +4215,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         let after = rideTracker.update(fix)
         guard after.hasFix, fixTimestamp >= latestAcceptedLocationTimestamp else { return }
         latestAcceptedLocationTimestamp = fixTimestamp
+        if hasValidSpeed { lastSpeedFixTimestamp = fixTimestamp }
         if mode == .liveMap {
             if latestLocation == nil, let cached = lastMapLocation,
                location.distance(from: cached) > NiuAppleMapPolicy.maximumSnapshotMarkerDriftMeters {
@@ -7984,9 +8000,23 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         }
     }
 
+    /// Dashboard redraw cadence follows Wi-Fi Output Settings (5...60 FPS), like Android.
+    func setDashboardFrameRate(_ fps: Int) {
+        let clamped = min(60, max(5, fps))
+        guard dashboardFPS != clamped else { return }
+        dashboardFPS = clamped
+        guard isRunning, mode == .rideDashboard, !previewSuspended else { return }
+        startDashboardTimer(token: generation)
+    }
+
     private func startDashboardTimer(token: UUID) {
+        dashboardTimer?.cancel()
+        dashboardTimer = nil
+        let intervalMs = max(16, Int((1000.0 / Double(min(60, max(5, dashboardFPS)))).rounded()))
         let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.main)
-        timer.schedule(deadline: .now() + 0.1, repeating: .milliseconds(250), leeway: .milliseconds(50))
+        timer.schedule(deadline: .now() + .milliseconds(max(10, intervalMs)),
+                       repeating: .milliseconds(intervalMs),
+                       leeway: .milliseconds(max(1, intervalMs / 5)))
         timer.setEventHandler { [weak self] in self?.scheduleDashboardTick(token: token) }
         timer.resume()
         dashboardTimer = timer

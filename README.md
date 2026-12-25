@@ -583,7 +583,7 @@ private.x963
 
 ### 日志导出与保留
 
-- 两端打开「设置 → 诊断与实验 → 日志 → 导出完整日志」。导出包含程序和蓝牙诊断记录，分享前请检查并遮盖个人信息。
+- 两端打开「设置 → 诊断与实验 → 日志」。点「导出普通日志」导出程序和蓝牙诊断记录；点「导出完整日志」会先弹出敏感信息确认，确认后额外保存原始蓝牙与网络收发数据（HEX，最多约 4 MB）。完整日志可能含账号、密码、令牌、热点名称等敏感信息，分享前请检查并遮盖个人信息。
 - 基础日志最多 512 KiB，调试模式按日保留最多 4 份、每份最多 4 MiB。连接和蓝牙关键事件摘要保存在本机，切后台或重启后可导出。进程内蓝牙明细上限为 16,384 条，进程结束后清空。清空本机记录不删除已导出的文件。
 - 排查时记下仪表型号、固件、画面尺寸、分片格式、校验方式和问题发生时间。蓝牙只需记录协议版本及配套特征匹配状态，无需公开车辆序列号。
 
@@ -648,6 +648,8 @@ SHA-256: cd8bc5d8ccae077a3e8dceeb6d4192ea4ba02de0ee7f556be07e2969068346f7
 - 感谢 [BaesTheorem](https://github.com/BaesTheorem/niu-kqi) 开源 [niu-kqi](https://github.com/BaesTheorem/niu-kqi)。本项目的车辆凭据获取与两轮 AES-128-ECB + MD5 蓝牙握手协议移植自该项目（MIT）；仅移植协议与只读凭据读取，不包含其车辆控制命令。
 - 感谢 [PixelBull612](https://github.com/PixelBull612) 分享 [E-scooter](https://github.com/PixelBull612/E-scooter/)，提供小牛国内账号登录协议参考。
 - 感谢 [loyekozej483-design](https://github.com/loyekozej483-design) 分享 [xing08](https://github.com/loyekozej483-design/xing08)，为小牛仪表蓝牙图片投屏的 JPEG 元数据、分片和连续发送节奏提供了参考。
+- 感谢 [fw867](https://github.com/fw867) 开源 [HyperCar](https://github.com/fw867/hypercar)，为三星 CarLife 4.1 连接页、通用系统 CarLife+ 及多品牌车联入口适配提供协议与实现参考。
+- 感谢 [fython](https://github.com/fython) 开源 [WheelPlay](https://github.com/fython/wheelplay)，为 CarLife 品牌识别与连接适配提供实现参考。
 - 感谢 CarWithin 的所有贡献者与提交 issue / 测试反馈的机友。
 
 ## 许可证

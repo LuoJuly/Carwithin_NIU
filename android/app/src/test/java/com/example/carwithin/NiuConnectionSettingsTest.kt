@@ -59,13 +59,18 @@ class NiuConnectionSettingsTest {
         val phoneModels = setOf(
             InstrumentModel.NIU_NX_PRO_2025, InstrumentModel.NIU_FX_PRO_2025,
             InstrumentModel.NIU_NXT_MASTER_2025, InstrumentModel.NIU_FXT_ULTRA_2025,
+            InstrumentModel.NIU_NXT_HYPER, InstrumentModel.NIU_NX_HYPER,
         )
         for (vehicle in InstrumentModel.entries.filter { it.usesNiu }) {
             val stock = NiuSettings.defaultFor(vehicle)
             assertEquals(vehicle in phoneModels, stock.connectionMode == NiuConnectionMode.PHONE_HOTSPOT)
             if (vehicle !in phoneModels) continue
             val manual = stock.copy(connectionMode = NiuConnectionMode.DASHBOARD_WIFI, dashboardApRequested = true, fixedMbps = 4)
-            assertEquals(stock.copy(fixedMbps = 4), manual.forBuiltinSelection(vehicle))
+            if (niuPhoneHotspotCaptureModel(vehicle)) {
+                assertEquals(stock, manual.forBuiltinSelection(vehicle))
+            } else {
+                assertEquals(stock.copy(fixedMbps = 4), manual.forBuiltinSelection(vehicle))
+            }
             assertEquals(stock, NiuProjectionRecommendation.settingsFor(vehicle, manual))
             assertEquals("手机 Wi-Fi", stock.connectionMode.presetLabel)
         }
@@ -154,9 +159,10 @@ class NiuConnectionSettingsTest {
         assertNull(settings.validationMessage(model))
     }
 
-    @Test fun nonNxDefaultConnectionKeepsDashboardRoute() {
+    @Test fun nxtHyperDefaultsToCapturedPhoneHotspotRoute() {
         val settings = NiuSettings.defaultFor(InstrumentModel.NIU_NXT_HYPER)
-        assertEquals(NiuConnectionMode.DASHBOARD_WIFI, settings.connectionMode)
+        assertEquals(NiuConnectionMode.PHONE_HOTSPOT, settings.connectionMode)
+        assertTrue(settings.phoneHotspotCapture)
         assertFalse(settings.nxPro2026)
     }
 

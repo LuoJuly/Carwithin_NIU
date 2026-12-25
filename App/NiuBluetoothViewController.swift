@@ -5,6 +5,13 @@ import UIKit
 import UniformTypeIdentifiers
 import PhotosUI
 
+private extension CBPeripheral {
+    func writeNiuPacket(_ data: Data, for characteristic: CBCharacteristic, type: CBCharacteristicWriteType) {
+        RawPacketTrace.shared.recordBLE(tx: true, data: data)
+        writeValue(data, for: characteristic, type: type)
+    }
+}
+
 private final class BluetoothProtocolPillLabel: UILabel {
     private let insets = UIEdgeInsets(top: 3, left: 8, bottom: 3, right: 8)
 
@@ -1398,14 +1405,14 @@ private final class NiuBLECoreBluetoothNavigationChannel: NiuBLEProjectionNaviga
         switch write.mode {
         case .acknowledged:
             waitingForReady = false
-            peripheral.writeValue(write.frame, for: characteristic, type: .withResponse)
+            peripheral.writeNiuPacket(write.frame, for: characteristic, type: .withResponse)
         case .unacknowledged:
             guard peripheral.canSendWriteWithoutResponse else {
                 waitingForReady = true
                 return
             }
             waitingForReady = false
-            peripheral.writeValue(write.frame, for: characteristic, type: .withoutResponse)
+            peripheral.writeNiuPacket(write.frame, for: characteristic, type: .withoutResponse)
             // A without-response write has no didWriteValue callback; acceptance
             // by CoreBluetooth is the transport-level completion, not an image ACK.
             finish(write.token, error: nil)
@@ -3979,7 +3986,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         } else {
             task.primaryWriteSent = true
             networkWriteInFlight = true
-            peer.writeValue(op.frame, for: tx, type: plan.type)
+            peer.writeNiuPacket(op.frame, for: tx, type: plan.type)
             op.clearFrame()
             scheduleNetworkTimeout(task, after: timeout)
             if plan.mode == .withoutResponse {
@@ -4212,7 +4219,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             networkWriteInFlight = true
             appendDiagnosticLog(.photoStage(
                 "FX 手机热点配网：写入初始化帧 \(index)/\(task.preparationFrames.count)"))
-            peer.writeValue(frame, for: tx, type: plan.type)
+            peer.writeNiuPacket(frame, for: tx, type: plan.type)
             if plan.mode == .withoutResponse {
                 handleTransportWriteCompletion(peer, characteristic: tx, error: nil,
                                                transportConfirmed: false)
@@ -4246,7 +4253,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         scheduleNetworkTimeout(task, after: task.timeout)
         networkWriteInFlight = true
         appendDiagnosticLog(.photoStage("FX 手机热点配网：初始化完成，开始单次提交密码帧（不重发）"))
-        peer.writeValue(frame, for: tx, type: plan.type)
+        peer.writeNiuPacket(frame, for: tx, type: plan.type)
         task.op.clearFrame()
         if plan.mode == .withoutResponse {
             handleTransportWriteCompletion(peer, characteristic: tx, error: nil,
@@ -4299,7 +4306,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         if task.op.fxPhoneCompatibility {
             appendDiagnosticLog(.photoStage("FX 配网：回应二次挑战（使用既有会话密钥，不重发密码）"))
         }
-        peer.writeValue(reply, for: tx, type: plan.type)
+        peer.writeNiuPacket(reply, for: tx, type: plan.type)
         if plan.mode == .withoutResponse {
             handleTransportWriteCompletion(peer, characteristic: tx, error: nil,
                                            transportConfirmed: false)
@@ -5613,7 +5620,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         instructionTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: false) { [weak self] _ in
             self?.finishInstruction(.failed(CWL("指令响应超时")))
         }
-        peripheral.writeValue(frame, for: characteristic, type: .withResponse)
+        peripheral.writeNiuPacket(frame, for: characteristic, type: .withResponse)
     }
 
     private func finishInstruction(_ result: NiuInstructionResult) {
@@ -5674,7 +5681,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             self?.finishKqiAuth(.failed(CWL("车辆认证超时")), failureOutcome: .timeout)
         }
         let sentAt = ProcessInfo.processInfo.systemUptime
-        peripheral.writeValue(frame, for: characteristic, type: plan.type)
+        peripheral.writeNiuPacket(frame, for: characteristic, type: plan.type)
         if var updated = kqiAuthRun, updated.token == run.token {
             if isSecond {
                 if let reply = updated.lastReplyAt {
@@ -12287,6 +12294,9 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     func peripheral(_ peripheral: CBPeripheral,
                     didUpdateValueFor characteristic: CBCharacteristic,
                     error: Error?) {
+        if connectedPeripheral === peripheral, let raw = characteristic.value, !raw.isEmpty {
+            RawPacketTrace.shared.recordBLE(tx: false, data: raw)
+        }
         if handleFXProTicketValue(peripheral, characteristic, error) { return }
         guard !isDisposed,
               connectedPeripheral === peripheral,
@@ -12590,7 +12600,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             }
             pendingFXChallengeWrite = true
             networkWriteInFlight = true
-            peer.writeValue(reply, for: tx, type: plan.type)
+            peer.writeNiuPacket(reply, for: tx, type: plan.type)
             if plan.mode == .withoutResponse {
                 handleTransportWriteCompletion(peer, characteristic: tx, error: nil,
                                                transportConfirmed: false)
@@ -12825,7 +12835,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             }
             pendingFXChallengeWrite = true
             networkWriteInFlight = true
-            peer.writeValue(reply, for: tx, type: plan.type)
+            peer.writeNiuPacket(reply, for: tx, type: plan.type)
             if plan.mode == .withoutResponse {
                 handleTransportWriteCompletion(peer, characteristic: tx, error: nil,
                                                transportConfirmed: false)

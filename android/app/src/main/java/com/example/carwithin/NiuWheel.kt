@@ -138,8 +138,8 @@ internal fun niuWheelCompatibilityAllowed(
 ): Boolean = model == InstrumentModel.NIU_NXT_HYPER &&
     protocolVersion == 20 &&
     authorizedAuxiliary &&
-    settings.connectionMode == NiuConnectionMode.DASHBOARD_WIFI &&
-    !settings.dashboardCompatibility &&
+    ((settings.phoneHotspotCapture && settings.connectionMode == NiuConnectionMode.PHONE_HOTSPOT) ||
+        (settings.connectionMode == NiuConnectionMode.DASHBOARD_WIFI && !settings.dashboardCompatibility)) &&
     settings.wheelZoomEnabled &&
     settings.wheelCompatibilityEnabled
 

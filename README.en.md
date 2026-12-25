@@ -370,7 +370,7 @@ Both platforms offer per-fragment writes, an adjustable delay of 0–100 ms, sch
 
 ## Diagnostics
 
-- Open Settings → 诊断与实验 → 日志 → 导出完整日志 on either platform. The export includes app and Bluetooth diagnostics. Check it for private information before sharing.
+- Open Settings → 诊断与实验 → 日志 on either platform. Tap 导出普通日志 to export app and Bluetooth diagnostics; tap 导出完整日志 to show a sensitive-information confirmation; after confirmation it additionally saves raw Bluetooth and network transmit/receive data (HEX, up to about 4 MB). Full logs may contain accounts, passwords, tokens or hotspot names; check and redact private information before sharing.
 - Basic logs use up to 512 KiB. Debug mode keeps up to four daily files of 4 MiB each. Connection and key Bluetooth events remain on the device across restarts. Up to 16,384 detailed Bluetooth events stay in process memory. Clearing local history leaves previously exported files intact.
 - Record the time, dashboard firmware, output size, packet format and checksum. Keep private vehicle identifiers and keys out of reports.
 
@@ -391,6 +391,10 @@ Thanks to [riczs2022](https://github.com/riczs2022) for sharing the [CarWithNIU-
 Thanks to [BaesTheorem/niu-kqi](https://github.com/BaesTheorem/niu-kqi) (MIT) for the NIU KQi/Link BLE credential retrieval and two-step AES-128-ECB + MD5 handshake that this fork ports. Only the protocol and read-only credential retrieval are reused; no vehicle control commands are included.
 
 Thanks to [PixelBull612](https://github.com/PixelBull612) for sharing [E-scooter](https://github.com/PixelBull612/E-scooter/): Reference for the NIU account sign-in protocol in mainland China.
+
+Thanks to [fw867/hypercar](https://github.com/fw867/hypercar) for protocol and implementation references for the Samsung CarLife 4.1 connection page, generic system CarLife+, and multi-brand car-link entry adaptation.
+
+Thanks to [fython/wheelplay](https://github.com/fython/wheelplay) for implementation references for CarLife brand detection and connection adaptation.
 
 This unofficial community fork is distributed under [AGPL-3.0](LICENSE). See the [third-party notices](THIRD_PARTY_NOTICES.txt) and [disclaimer](DISCLAIMER.md). Test while parked. Incompatible settings may cause corruption, a blank screen, overheating or a dashboard restart. Use only devices and software you are authorized to use.
 

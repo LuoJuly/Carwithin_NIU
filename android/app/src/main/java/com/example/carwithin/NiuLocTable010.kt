@@ -99,7 +99,7 @@ internal object NiuLocTable010 {
         "使用当前已连接的 Wi-Fi/以太网，并连接保存的仪表 IPv4；不回退到其他网络。" to "Uses currently connected Wi-Fi/Ethernet and connects saved dashboard IPv4; no fallback to other networks.",
         "使用当前热点" to "Use current hotspot",
         "使用本机热点连接仪表" to "Connect dashboard using this phone's hotspot",
-        "使用系统 Wi-Fi 已加入的小牛仪表热点；留空时使用 192.168.1.1。" to "Uses the NIU dashboard hotspot already joined in system Wi-Fi; blank uses 192.168.1.1.",
+        "使用系统 Wi-Fi 已加入的小牛仪表热点；留空时优先使用当前网关，取不到时使用 192.168.1.1。" to "Uses the NIU dashboard hotspot already joined in system Wi-Fi; blank prefers the current gateway, falling back to 192.168.1.1.",
         "使用系统当前的声音设备，可通过车机蓝牙播放。" to "Uses current system audio device; can play through head unit Bluetooth.",
         "使用系统热点" to "Use system hotspot",
     )

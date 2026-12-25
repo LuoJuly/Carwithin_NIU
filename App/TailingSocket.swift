@@ -138,6 +138,7 @@ final class TailingSocket: @unchecked Sendable {
                 throw TailingError.system(CWL("接收 TCP"), errno)
             }
         }
+        RawPacketTrace.shared.recordNetwork(tx: false, data: data)
         return data
     }
 
@@ -173,6 +174,7 @@ final class TailingSocket: @unchecked Sendable {
                 throw TailingError.system(CWL("发送 TCP"), errno)
             }
         }
+        RawPacketTrace.shared.recordNetwork(tx: true, data: data)
     }
 
     func close() {

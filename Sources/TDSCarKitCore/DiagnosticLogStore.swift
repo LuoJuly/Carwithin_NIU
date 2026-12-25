@@ -154,16 +154,17 @@ public final class DiagnosticLogStore {
     /// Exports stored log files into a shareable file URL (direct URL if single file, combined temp file if multiple).
     public func exportForSharing(
         bluetoothLog: String = "",
+        fullPacketLog: String = "",
         temporaryDirectory: URL = FileManager.default.temporaryDirectory,
         completion: @escaping (URL?) -> Void
     ) {
         queue.async {
             let files = self.enumerateFiles()
-            guard !files.isEmpty || !bluetoothLog.isEmpty else {
+            guard !files.isEmpty || !bluetoothLog.isEmpty || !fullPacketLog.isEmpty else {
                 DispatchQueue.main.async { completion(nil) }
                 return
             }
-            if files.count == 1 && bluetoothLog.isEmpty {
+            if files.count == 1 && bluetoothLog.isEmpty && fullPacketLog.isEmpty {
                 DispatchQueue.main.async { completion(files[0].url) }
                 return
             }
@@ -183,6 +184,9 @@ public final class DiagnosticLogStore {
                     let safe = bluetoothLog.components(separatedBy: "\n").map(Self.redactCredentials).joined(separator: "\n")
                     try output.write(contentsOf: Data("\n===== 蓝牙完整日志 =====\n\(safe)\n".utf8))
                 }
+                if !fullPacketLog.isEmpty {
+                    try output.write(contentsOf: Data("\n\(fullPacketLog)\n".utf8))
+                }
                 DispatchQueue.main.async { completion(exportURL) }
             } catch {
                 DispatchQueue.main.async { completion(nil) }
@@ -193,15 +197,17 @@ public final class DiagnosticLogStore {
     /// Exports transient in-memory lines to a temporary file for sharing when no stored logs exist.
     public func exportTransientLines(
         _ lines: [String],
+        fullPacketLog: String = "",
         temporaryDirectory: URL = FileManager.default.temporaryDirectory,
         completion: @escaping (URL?) -> Void
     ) {
         queue.async {
-            guard !lines.isEmpty else {
+            guard !lines.isEmpty || !fullPacketLog.isEmpty else {
                 DispatchQueue.main.async { completion(nil) }
                 return
             }
-            let content = lines.map(Self.redactCredentials).joined(separator: "\n") + "\n"
+            var content = lines.map(Self.redactCredentials).joined(separator: "\n") + "\n"
+            if !fullPacketLog.isEmpty { content += "\n" + fullPacketLog + "\n" }
             let url = temporaryDirectory.appendingPathComponent("CarWithin-diagnostics.txt")
             do {
                 try FileManager.default.createDirectory(at: temporaryDirectory, withIntermediateDirectories: true)

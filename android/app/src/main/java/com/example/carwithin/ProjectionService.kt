@@ -1153,6 +1153,7 @@ class ProjectionService : Service() {
     private var inspection = 0
     private var source: CarLifeSession? = null
     private var output: InstrumentOutput? = null
+    private var pendingCarLifeOutput = false
     @Volatile private var hotspotDecoderRecovery: NiuDecoderRecovery? = null
     private var dashboardSourceWatch: NiuDashboardSourceWatch? = null
     private data class PendingIndependent(val ticket: NiuPendingTicket, val consent: Intent?)
@@ -2832,7 +2833,9 @@ class ProjectionService : Service() {
                 niuSettings(model).targetOverride(mode).isBlank() && phoneRouteScope(model) == scope &&
                 niuValidatedProvider() === session && session.generation() == generation && session.networkSetup === adapter
             if (!stillBound()) return@NiuPhonePeers null
-            val info = adapter.recheckPhoneStatus(session, timeout) ?: return@NiuPhonePeers null
+            val info = adapter.recheckPhoneStatus(
+                session, timeout, allowMissingPhoneTcp = niuPhoneHotspotCaptureModel(model),
+            ) ?: return@NiuPhonePeers null
             if (!stillBound()) return@NiuPhonePeers null
             (niuValidateVehicleProjection(info, mode, generation, session.generation(), listOf(link))
                 as? NiuVehicleAddressResult.Valid)?.address
@@ -3157,7 +3160,7 @@ class ProjectionService : Service() {
         }
         if (setup.setupVehicleName.isBlank()) return "车辆授权会话缺少车辆名称，未发送网络信息。"
         if (mode == NiuConnectionMode.PHONE_HOTSPOT && !setup.matchesSetupProtocol(identity.credentials, mode))
-            return "手机热点要求已授权的蓝牙 v21 通道，请重新连接仪表。未发送网络信息。"
+            return "手机热点要求已授权的蓝牙 v20 或 v21 通道，请重新连接仪表。未发送网络信息。"
         if (!runCatching { setup.supportsSetup(mode) }.getOrDefault(false)) {
             val block = runCatching { setup.setupBlockReason(mode) }.getOrNull()
             if (!block.isNullOrBlank()) return block
@@ -3725,7 +3728,8 @@ class ProjectionService : Service() {
     }
 
     /**
-     * Dashboard AP uses a fixed destination unless manually configured. Bind to its Wi-Fi network.
+     * Dashboard AP target order: manual IP, this setup's confirmed target, current Wi-Fi
+     * IPv4 default gateway, then 192.168.1.1. Bind to the selected Wi-Fi network.
      */
     private fun niuManualLocalOverride(niu: NiuSettings): NiuIpv4? {
         if (!niu.skipNetworkValidation) return null
@@ -3785,6 +3789,8 @@ class ProjectionService : Service() {
         val fallback = InetAddress.getByAddress(
             byteArrayOf(192.toByte(), 168.toByte(), 1.toByte(), 1.toByte())
         ) as Inet4Address
+        val fallbackIpv4 = NiuIpv4.of(fallback)
+        val setupTarget = niuSetupTarget?.takeIf { setupRoute }
         if (!setupRoute) {
             val bypassRemote = configured ?: NiuIpv4.parse("192.168.1.1")!!
             niuValidationBypassRoute(niu, bypassRemote)?.let {
@@ -3803,17 +3809,15 @@ class ProjectionService : Service() {
             val local = properties.linkAddresses.firstNotNullOfOrNull { it.address as? Inet4Address }
                 ?: return@mapNotNull null
             val prefix = properties.linkAddresses.firstOrNull { it.address == local }?.prefixLength ?: 24
-            val remote = when {
-                configured != null -> configured.toInet4Address()
-                setupRoute -> niuSetupTarget?.takeIf { setupRoute }?.toInet4Address() ?: fallback
-                else -> niuDashboardGateway(properties, local, prefix) ?: fallback
-            }
-            val problem = niuAddressProblem(NiuIpv4.of(local), NiuIpv4.of(remote), prefix)
-            if (problem != null) {
-                failure = problem
+            val localIpv4 = NiuIpv4.of(local)
+            val gateway = niuDashboardGateway(properties, local, prefix)?.let { NiuIpv4.of(it) }
+            val remotes = niuDashboardWifiRemoteCandidates(configured, setupTarget, gateway, fallbackIpv4)
+            val remote = remotes.firstOrNull { niuAddressProblem(localIpv4, it, prefix) == null }
+            if (remote == null) {
+                failure = niuAddressProblem(localIpv4, remotes.last(), prefix)
                 return@mapNotNull null
             }
-            P2pController.Route(null, properties.interfaceName.orEmpty(), local, remote, network)
+            P2pController.Route(null, properties.interfaceName.orEmpty(), local, remote.toInet4Address(), network)
         }
         val target = candidates.firstOrNull { it.network() == active } ?: candidates.firstOrNull()
         if (target != null) return NiuRouteAttempt(target, "")
@@ -4039,7 +4043,9 @@ class ProjectionService : Service() {
             val info = pollNiuProjectionStatus(session, generationBefore, automatic, budget,
                 active = { request == addressRequest },
                 elapsed = { SystemClock.elapsedRealtime() - startedAt },
-                pause = { SystemClock.sleep(it) })
+                pause = { SystemClock.sleep(it) },
+                allowPhoneTcpCandidate = mode == NiuConnectionMode.PHONE_HOTSPOT &&
+                    niuPhoneHotspotCaptureModel(model))
 
             val elapsed = SystemClock.elapsedRealtime() - startedAt
             val generationAfter = runCatching { session.generation() }.getOrDefault(-2L)
@@ -5024,6 +5030,7 @@ class ProjectionService : Service() {
             return false
         }
         if (source != null) return false
+        pendingCarLifeOutput = false
         if (state.value.testPattern) stopOutput()
         keepRunning()
         niuReconnectToken++
@@ -5042,7 +5049,8 @@ class ProjectionService : Service() {
         canReconnectVehicleWifi = canReconnect
         pendingVehicleTarget = null
         promptedForInstrument = false
-        val retryStarterRestart = host == LocalCarLifeHost.BAIDU_CARLIFE && Build.MANUFACTURER.equals("samsung", ignoreCase = true)
+        val retryStarterRestart = (host == LocalCarLifeHost.BAIDU_CARLIFE || host == LocalCarLifeHost.SAMSUNG) &&
+            SamsungCarLifeHost.isSamsungDevice(Build.MANUFACTURER, Build.BRAND)
         connectCarLifeSource(host, retryStarterRestart)
         if (autoOutput) beginInstrument(canReconnect)
         return true
@@ -5338,6 +5346,7 @@ class ProjectionService : Service() {
     private fun finishSource(session: CarLifeSession, message: String) {
         if (source !== session) return
         source = null
+        pendingCarLifeOutput = false
         endWidgetSession()
         wantedCanvas = null
         resizeTask?.let { main.removeCallbacks(it) }
@@ -5425,6 +5434,18 @@ class ProjectionService : Service() {
             autoOutput = false
             return
         }
+        if (!testPattern && state.value.carLifeRunning && !state.value.pictureReady) {
+            // CarWith/CarLife may take several seconds to open its local ports and deliver the
+            // first decodable picture. Starting the dashboard session now would hit its 15 s
+            // first-frame timeout before any source frame exists, leaving a black screen.
+            if (!pendingCarLifeOutput) {
+                pendingCarLifeOutput = true
+                record("CarLife 画面尚未就绪，暂不启动仪表投屏，等待首个关键帧")
+            }
+            mutableState.update { it.copy(output = "等待 CarLife 画面就绪后启动投屏") }
+            return
+        }
+        pendingCarLifeOutput = false
         if (model.usesNiu) {
             autoMatchNiuCurrentWifiNow(model)
         }
@@ -5785,6 +5806,7 @@ class ProjectionService : Service() {
     }
 
     private fun stopOutput(message: String = "投屏已停止", retainNiuNetwork: Boolean = false) {
+        pendingCarLifeOutput = false
         if (!retainNiuNetwork) {
             niuAutoStopOutputRetryExhausted = false
             niuAutoStopOutputRunActive = false
@@ -6317,6 +6339,10 @@ class ProjectionService : Service() {
                     hasPicture = true
                     dispatch {
                         mutableState.update { it.copy(pictureReady = true) }
+                        if (pendingCarLifeOutput && source === this@CarLifeSession) {
+                            pendingCarLifeOutput = false
+                            startOutput(false)
+                        }
                         canvasKey(host)?.let { key ->
                             val size = width.toString() + "x" + height
                             if (cachedInstrumentSize(size) != null && (size != "848x480" || rejectedCanvas == null)) {

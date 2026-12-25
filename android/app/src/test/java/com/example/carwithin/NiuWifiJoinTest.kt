@@ -611,7 +611,7 @@ class NiuWifiJoinTest {
             assertTrue(attempt.accept(session, adapter.submitNetwork(request, 42, 5000)))
             assertNull(attempt.request(session, profile))
             repeat(2) { assertTrue(session.queryProjectionInfo(1500)?.tcpReady == true) }
-            assertEquals(if (flag) listOf("vehicle", "readHotspot", "readHotspot")
+            assertEquals(if (flag) listOf("phone1", "readHotspot", "readHotspot")
                 else listOf("phone1", "readTcp1", "readTcp1"), link.events)
             adapter.stop()
             assertNull(session.queryProjectionInfo(1500))

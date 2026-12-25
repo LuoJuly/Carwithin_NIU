@@ -255,8 +255,15 @@ class NiuWheelTest {
         assertFalse(niuWheelCompatibilityAllowed(model, defaults, 20, authorizedAuxiliary = false))
         assertFalse(niuWheelCompatibilityAllowed(model, defaults.copy(wheelZoomEnabled = false), 20,
             authorizedAuxiliary = true))
+        assertTrue(niuWheelCompatibilityAllowed(
+            model, defaults, 20, authorizedAuxiliary = true,
+        ))
+        assertTrue(niuWheelCompatibilityAllowed(
+            model, defaults.copy(connectionMode = NiuConnectionMode.DASHBOARD_WIFI), 20,
+            authorizedAuxiliary = true,
+        ))
         assertFalse(niuWheelCompatibilityAllowed(
-            model, defaults.copy(connectionMode = NiuConnectionMode.PHONE_HOTSPOT), 20,
+            model, defaults.copy(connectionMode = NiuConnectionMode.CONFIGURED_NETWORK), 20,
             authorizedAuxiliary = true,
         ))
         assertFalse(niuWheelCompatibilityAllowed(

@@ -50,6 +50,24 @@ class LocalCarLifeHostTest {
     }
 
     @Test
+    fun genericSystemCarLifeIsFallbackOnlyAndCanBeManuallySelected() {
+        val engineOnly = setOf("com.baidu.carlife.xiaomi")
+        val generic = LocalCarLifeHost.installed(engineOnly::contains)
+        assertEquals(listOf(LocalCarLifeHost.SYSTEM_CARLIFE), generic)
+        assertEquals(LocalCarLifeHost.SYSTEM_CARLIFE, LocalCarLifeHost.resolve(null, generic))
+
+        val knownHost = LocalCarLifeHost.installed(setOf("com.baidu.carlife.xiaomi", "com.baidu.carlife")::contains)
+        assertEquals(listOf(LocalCarLifeHost.BAIDU_CARLIFE), knownHost)
+
+        val manual = LocalCarLifeHost.installed(hasPackage = { false }, hasSystemCarLife = true)
+        assertEquals(listOf(LocalCarLifeHost.SYSTEM_CARLIFE), manual)
+        assertEquals(
+            NiuLoc.pick("系统 CarLife+（通用/实验）", "System CarLife+ (Generic, Experimental)"),
+            LocalCarLifeHost.SYSTEM_CARLIFE.title,
+        )
+    }
+
+    @Test
     fun protocolTraitsFollowTheVerifiedHostBehaviour() {
         // OPPO Car+ is the verified baseline: CarLife 4.0, all channels opened before the handshake.
         assertEquals(0, LocalCarLifeHost.OPPO.protocolMinor)

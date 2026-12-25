@@ -40,8 +40,9 @@ class NiuParityRegressionTest {
 
     @Test fun keyframeOneTwoThreeFiveFlowThroughSettingsStorageSnapshotAndOptions() {
         assertEquals(listOf(1, 2, 3, 5), niuGopSeconds)
-        // Defaults are unchanged for every model family.
-        assertEquals(2, NiuSettings.defaultFor(nxHyper).gopSeconds)
+        // Capture NXT/NX Hyper defaults use the official GOP ~30 frames; other model families stay unchanged.
+        assertEquals(3, NiuSettings.defaultFor(nxHyper).gopSeconds)
+        assertEquals(3, NiuSettings.defaultFor(InstrumentModel.NIU_NXT_HYPER).gopSeconds)
         assertEquals(2, NiuSettings.defaultFor(u3).gopSeconds)
         assertEquals(1, NiuSettings.defaultFor(InstrumentModel.NIU_OS_FIVE).gopSeconds)
         assertEquals(1, NiuSettings.defaultFor(InstrumentModel.NIU_NX_PRO_2025).gopSeconds)
@@ -140,11 +141,11 @@ class NiuParityRegressionTest {
         assertEquals(NiuPresetKind.STANDARD, reset.preset)
         assertTrue(reset.u3Pro2026)
 
-        // NX / FX and other defaults stay untouched.
-        assertEquals(800 to 480, niuModelDefaultVideoSize(nxHyper))
+        // NXT/NX Hyper use the captured 800×336 phone-hotspot profile; other defaults stay untouched.
+        assertEquals(800 to 336, niuModelDefaultVideoSize(nxHyper))
         assertEquals(800 to 336, niuModelDefaultVideoSize(InstrumentModel.NIU_NX_PRO_2025))
         assertEquals(800 to 336, niuModelDefaultVideoSize(InstrumentModel.NIU_FX_PRO_2025))
-        assertEquals(800 to 260, niuModelDefaultVideoSize(InstrumentModel.NIU_NXT_HYPER))
+        assertEquals(800 to 336, niuModelDefaultVideoSize(InstrumentModel.NIU_NXT_HYPER))
         assertEquals(listOf(800 to 336, 800 to 480, 480 to 192, 1024 to 600), niuOfficialSizes)
     }
 

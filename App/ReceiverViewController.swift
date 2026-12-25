@@ -12486,7 +12486,7 @@ extension ReceiverViewController {
             .guide(CWL("已连接但没有画面"), icon: ("arrow.clockwise", .systemOrange),
                    CWL("先点「刷新画面」。若只有 CarPlay 卡住，请核对「MFi 身份」和 Wi-Fi 预设。使用蓝牙投屏或外部 Wi-Fi 时，请检查 iPhone 已加入外部网络。")),
             .guide(CWL("导出日志"), icon: ("doc.text", .systemGray),
-                   CWL("在「设置 → 诊断与实验」打开调试模式。重现问题后，进入「日志」点「导出完整日志」。"))
+                   CWL("在「设置 → 诊断与实验」打开调试模式。重现问题后，进入「日志」点「导出普通日志」。"))
         ])
         var sections = [quick, model, connection, sources]
         if !showPairing { sections.append(SettingsSection(CWL("账号与蓝牙（可选）"), pairing)) }
@@ -16437,6 +16437,7 @@ extension ReceiverViewController {
         view.endEditing(true)
         resetNiuAutoStop()
         let targetSize = independentTargetSize(for: output, sourceMode: mode)
+        let dashboardFPS = min(60, max(5, NiuVideoSettings.load().effectiveFrameRate))
         switch output {
         case .niu:
             let link = NiuWifiLinkSettings.load()
@@ -16487,7 +16488,8 @@ extension ReceiverViewController {
             let token = UUID()
             localStartupID = token
             independentWifiSessionID = token
-            let started = independentCoordinator.start(mode: mode, channel: .wifi, targetSize: targetSize)
+            let started = independentCoordinator.start(mode: mode, channel: .wifi, targetSize: targetSize,
+                                                       dashboardFPS: dashboardFPS)
             guard started else {
                 localStartupID = nil
                 independentWifiSessionID = nil
@@ -16560,7 +16562,8 @@ extension ReceiverViewController {
         case .niuBLE:
             let token = UUID()
             localStartupID = token
-            let started = independentCoordinator.start(mode: mode, channel: .ble, targetSize: targetSize)
+            let started = independentCoordinator.start(mode: mode, channel: .ble, targetSize: targetSize,
+                                                       dashboardFPS: dashboardFPS)
             guard started else {
                 localStartupID = nil
                 let message = independentCoordinator.currentStatus
@@ -17806,13 +17809,16 @@ extension ReceiverViewController {
 
     fileprivate func logPage() -> SettingsPageController {
         let controller = page(CWL("日志")) { [unowned self] in
-            let footer = CWL("最近 200 条。完整导出包含已存储日志和本次运行保留的小牛蓝牙日志。")
+            let footer = CWL("最近 200 条。导出普通日志包含已存储日志和本次运行保留的小牛蓝牙日志；导出完整日志另含原始蓝牙与网络收发数据（HEX，最多约 4 MB），可能包含账号、密码、令牌、热点名称等敏感信息，请仅在私密环境查看和分享。")
             let rows: [SettingsRow] = [
                 .action(CWL("复制日志"), icon: ("doc.on.doc.fill", .systemBlue)) { [unowned self] in
                     self.copyLog(); self.alert(CWL("已复制"), CWL("日志已复制到剪贴板。"))
                 },
-                .action(CWL("导出完整日志"), icon: ("square.and.arrow.up", .systemBlue)) { [unowned self] in
+                .action(CWL("导出普通日志"), icon: ("square.and.arrow.up", .systemBlue)) { [unowned self] in
                     self.exportOrShareSessionLogs()
+                },
+                .action(CWL("导出完整日志"), icon: ("square.and.arrow.up", .systemBlue)) { [unowned self] in
+                    self.confirmFullLogExport()
                 },
             ]
             var folderRows: [SettingsRow] = [
@@ -17895,6 +17901,48 @@ extension ReceiverViewController {
                 return
             }
             LocalDiagnosticLog.exportTransientLines(self.lines) { [weak self] transientURL in
+                guard let self else { return }
+                guard let transientURL else {
+                    self.alert(CWL("暂无日志"), CWL("当前没有可导出的日志。"))
+                    return
+                }
+                self.deliverExportedLog(transientURL, transient: true)
+            }
+        }
+    }
+
+    private func confirmFullLogExport() {
+        let alert = UIAlertController(
+            title: CWL("导出完整日志"),
+            message: CWL("请注意！完整日志可能包含但不限于账号、密码、令牌、热点名称等敏感信息，请不要将其发布在公开频道。否则有信息泄露风险。常规问题请使用普通日志。"),
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
+        alert.addAction(UIAlertAction(title: CWL("确认导出"), style: .default) { [weak self] _ in
+            self?.exportOrShareFullLogs()
+        })
+        (settingsNavigation ?? self).present(alert, animated: true)
+    }
+
+    private func exportOrShareFullLogs() {
+        if outputMode.motorcycleProfile?.motoplayInitialCanvas != nil {
+            let plan = (running ? liveDisplay : nil) ?? planDisplay(for: targetScreen)
+            log("\(outputMode.title) · 诊断摘要 · 源画布 \(plan.width)×\(plan.height) · \(motorcycleStatus.text ?? "")") {
+                self.shareExportedFullLogs()
+            }
+        } else {
+            shareExportedFullLogs()
+        }
+    }
+
+    private func shareExportedFullLogs() {
+        LocalDiagnosticLog.exportFull { [weak self] url in
+            guard let self else { return }
+            if let url {
+                self.deliverExportedLog(url, transient: false)
+                return
+            }
+            LocalDiagnosticLog.exportFullTransientLines(self.lines) { [weak self] transientURL in
                 guard let self else { return }
                 guard let transientURL else {
                     self.alert(CWL("暂无日志"), CWL("当前没有可导出的日志。"))
@@ -18003,9 +18051,9 @@ extension ReceiverViewController {
                     subtitle: { CWL("在「设置 → 诊断与实验」打开「调试模式」。问题刚发生时，先按第 3 步保存现有日志。") }),
                 .guide(CWL("2. 重现问题"), icon: ("clock.fill", .systemBlue),
                        CWL("停车后重新连接并开始投屏，记下出问题的时间、操作步骤和屏幕提示。")),
-                SettingsRow(title: CWL("3. 导出完整日志"), icon: ("doc.text.fill", .systemTeal),
+                SettingsRow(title: CWL("3. 导出普通日志"), icon: ("doc.text.fill", .systemTeal),
                     kind: .page({ [unowned self] in self.logPage() }),
-                    subtitle: { CWL("进入「诊断与实验 → 日志」，点「导出完整日志」保存文件。导出后可关闭调试模式。") })
+                    subtitle: { CWL("进入「诊断与实验 → 日志」，点「导出普通日志」保存文件；蓝牙与网络原始收发可点「导出完整日志」。导出后可关闭调试模式。") })
             ]),
             SettingsSection(CWL("申请车型适配"), [
                 .guide(CWL("提供仪表信息"), icon: ("car.fill", .systemIndigo),

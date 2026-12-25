@@ -110,9 +110,13 @@ internal class NiuIndependentSession(
                 NiuRideLocationService.stopRequest = { stop() }
                 NiuRideLocationService.start(context)
             }
-            var fps = if (mode == NiuWifiSourceMode.SCREEN) {
-                settings.effectiveFps().coerceIn(5, 30)
-            } else 5
+            var fps = when (mode) {
+                NiuWifiSourceMode.SCREEN -> settings.effectiveFps().coerceIn(5, 30)
+                // Dashboard speed/dial refresh follows the frame rate shown in Wi-Fi Output Settings
+                // (fixed 6/10/13/15/20/30/40/50/60 or dynamic resolved source rate).
+                NiuWifiSourceMode.DASHBOARD -> settings.effectiveFps().coerceIn(5, 60)
+                else -> 5
+            }
             var bitrate = settings.effectiveBitrate.coerceIn(500_000, 8_000_000)
             val options = settings.toStreamOptions()
             val adaptive = NiuPhoneHotspotAdaptivePolicy(

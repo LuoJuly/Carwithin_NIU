@@ -119,6 +119,7 @@ internal val InstrumentModel.resetsToDashboardWifiOnSelection: Boolean
 
 /** Only explicit stock selection resets the route. Loading a saved preset keeps manual edits. */
 internal fun NiuSettings.forBuiltinSelection(model: InstrumentModel): NiuSettings = when {
+    niuPhoneHotspotCaptureModel(model) -> NiuSettings.defaultFor(model)
     niuPhoneHotspotCompatibilityModel(model) ->
         copy(connectionMode = NiuConnectionMode.PHONE_HOTSPOT, dashboardApRequested = false)
     model.resetsToDashboardWifiOnSelection ->
@@ -128,7 +129,7 @@ internal fun NiuSettings.forBuiltinSelection(model: InstrumentModel): NiuSetting
 
 /** Output preset size for NEW/default/reset settings; physical profile sizes stay untouched. */
 internal fun niuModelDefaultVideoSize(model: InstrumentModel): Pair<Int, Int> = when (model) {
-    InstrumentModel.NIU_NX_HYPER -> 800 to 480
+    InstrumentModel.NIU_NX_HYPER, InstrumentModel.NIU_NXT_HYPER -> 800 to 336
     InstrumentModel.NIU_NX_PRO_2025, InstrumentModel.NIU_FX_PRO_2025 -> 800 to 336
     else -> model.profile?.let { it.width() to it.height() } ?: (800 to 480)
 }
@@ -352,6 +353,8 @@ internal data class NiuSettings(
     val fxPro2025: Boolean = false,
     val nxHyper: Boolean = false,
     val u3Pro2026: Boolean = false,
+    /** Model identity for the Android NXT Hyper / NX Hyper official phone-hotspot capture profile. */
+    val phoneHotspotCapture: Boolean = false,
 ) {
     val dynamicFps: Boolean get() = fps == NIU_DYNAMIC_FPS
 
@@ -666,6 +669,7 @@ internal data class NiuSettings(
             fxPro2025 = model == InstrumentModel.NIU_FX_PRO_2025,
             nxHyper = model == InstrumentModel.NIU_NX_HYPER,
             u3Pro2026 = model == InstrumentModel.NIU_U3_2026,
+            phoneHotspotCapture = niuPhoneHotspotCaptureModel(model),
             keyframeMergeEnabled = model == InstrumentModel.NIU_FX_PRO_2025 && next.keyframeMergeEnabled,
             wheelCompatibilityEnabled = model == InstrumentModel.NIU_NXT_HYPER &&
                 next.wheelCompatibilityEnabled,
@@ -692,46 +696,95 @@ internal data class NiuSettings(
     }
 
     /** Positional record construction: core owns the NiuStreamOptions Java record. */
-    fun toStreamOptions(resolvedSourceFps: Int = resolvedSourceFps()): NiuStreamOptions = NiuStreamOptions(
-        effectiveChecksum,
-        fragmentedWrite,
-        fragmentDelayMs,
-        autoRefreshMs,
-        refreshAfterMotion,
-        gopSeconds,
-        effectiveSpsLevel,
-        effectiveStrictNavigation,
-        effectiveHeartbeatEnabled,
-        effectiveHeartbeatIntervalSeconds,
-        effectiveHeartbeatTimeoutSeconds,
-        effectiveReplyLogging,
-        dynamicFps,
-        resolvedSourceFps,
-        dashboardCompatibility || nxPro2025 || fxPro2025,
-        !dashboardCompatibility && (nxPro2025 || fxPro2025),
-        effectiveIdleHeartbeatEnabled,
-        effectiveKeyframeMerge,
-        nxCompatibleStartupActive,
-        dashboardHotspotCompatActive,
-        effectiveAdaptiveFragmentPacing,
-        effectiveAutoReconnectOnStall,
-        effectiveActiveDelayMillis,
-        effectiveStaticFlashSeconds,
-        if (frames.sticker) 0 else effectiveStaticFlashStyle.ordinal,
-        !frames.sticker && effectiveStaticGlow,
-        effectiveEncodingStrategy,
-        connectionMode == NiuConnectionMode.PHONE_HOTSPOT,
-        phoneHotspotLowBitrateActive,
-        wifiDirect,
-        frames,
-        dashboardCompatibility,
-    )
+    fun toStreamOptions(resolvedSourceFps: Int = resolvedSourceFps()): NiuStreamOptions {
+        val capturePhoneHotspot = phoneHotspotCapture && connectionMode == NiuConnectionMode.PHONE_HOTSPOT
+        return NiuStreamOptions(
+            effectiveChecksum,
+            fragmentedWrite,
+            fragmentDelayMs,
+            autoRefreshMs,
+            refreshAfterMotion,
+            gopSeconds,
+            effectiveSpsLevel,
+            effectiveStrictNavigation,
+            effectiveHeartbeatEnabled,
+            effectiveHeartbeatIntervalSeconds,
+            effectiveHeartbeatTimeoutSeconds,
+            effectiveReplyLogging,
+            dynamicFps,
+            resolvedSourceFps,
+            dashboardCompatibility || nxPro2025 || fxPro2025 || capturePhoneHotspot,
+            (!dashboardCompatibility && (nxPro2025 || fxPro2025)) || capturePhoneHotspot,
+            effectiveIdleHeartbeatEnabled,
+            effectiveKeyframeMerge,
+            nxCompatibleStartupActive,
+            dashboardHotspotCompatActive,
+            effectiveAdaptiveFragmentPacing,
+            effectiveAutoReconnectOnStall,
+            effectiveActiveDelayMillis,
+            effectiveStaticFlashSeconds,
+            if (frames.sticker) 0 else effectiveStaticFlashStyle.ordinal,
+            !frames.sticker && effectiveStaticGlow,
+            effectiveEncodingStrategy,
+            connectionMode == NiuConnectionMode.PHONE_HOTSPOT,
+            phoneHotspotLowBitrateActive,
+            wifiDirect,
+            frames,
+            dashboardCompatibility,
+            capturePhoneHotspot,
+            capturePhoneHotspot && nxHyper,
+        )
+    }
 
     companion object {
         fun defaultFor(model: InstrumentModel): NiuSettings {
             requireNotNull(model.profile) { "小牛设置需要仪表预设" }
             val (width, height) = niuModelDefaultVideoSize(model)
             val hotspotCompat = niuDashboardHotspotCompatModel(model)
+            if (niuPhoneHotspotCaptureModel(model)) {
+                // Android NXT Hyper / NX Hyper official App phone-hotspot capture:
+                // 800×336 High@2.2, ~7 fps, ~0.6 Mbps, GOP ~30 frames, timestamp+countdown CRC16,
+                // NXT Hyper sends two 05/07 starts; NX Hyper adds the 05/09 handshake. SPS/PPS once, no periodic heartbeat.
+                return NiuSettings(
+                    width = width,
+                    height = height,
+                    preset = NiuPresetKind.STANDARD,
+                    fps = 10,
+                    autoBitrate = false,
+                    fixedMbps = 1,
+                    quality = NiuQuality.EXTREME,
+                    gopSeconds = 3,
+                    fragmentedWrite = true,
+                    fragmentDelayMs = 1,
+                    autoRefreshMs = 3000,
+                    refreshAfterMotion = false,
+                    checksum = true,
+                    spsLevel = 0,
+                    packetFormat = NiuPacketFormat.TIMESTAMP_COUNTDOWN,
+                    connectionMode = NiuConnectionMode.PHONE_HOTSPOT,
+                    dashboardApRequested = false,
+                    strictNavigation = true,
+                    heartbeatEnabled = false,
+                    heartbeatIntervalSeconds = 3,
+                    heartbeatTimeoutSeconds = 0,
+                    idleHeartbeatEnabled = false,
+                    keyframeMergeEnabled = false,
+                    replyLogging = false,
+                    sourceFrameRate = NiuSourceFrameRate.FPS30,
+                    aspectCompensation = NiuAspectCompensation.NONE,
+                    nxStartupStrategy = NiuNxStartupStrategy.COMPATIBLE,
+                    dashboardHotspotCompatEnabled = false,
+                    adaptiveFragmentPacing = false,
+                    autoReconnectOnStall = false,
+                    wheelCompatibilityEnabled = model == InstrumentModel.NIU_NXT_HYPER,
+                    nxPro2026 = false,
+                    nxPro2025 = false,
+                    fxPro2025 = false,
+                    nxHyper = model == InstrumentModel.NIU_NX_HYPER,
+                    u3Pro2026 = false,
+                    phoneHotspotCapture = true,
+                )
+            }
             if (hotspotCompat) {
                 // NX Hyper / U3 Pro 1.5.44 dashboard-hotspot defaults: 60 FPS / 6 Mbps /
                 // source 60 / GOP 2 s / 1 ms minimum adaptive pacing / zero-checksum
@@ -970,6 +1023,24 @@ internal object NiuSettingsCodec {
         val (modelWidth, modelHeight) = niuModelDefaultVideoSize(model)
         val storedWidth = json.optInt("w", fallback.width)
         val storedHeight = json.optInt("h", fallback.height)
+        // Old stock NXT Hyper / NX Hyper saves (standard countdown, legacy dashboard Wi-Fi or
+        // old phone-hotspot defaults) migrate to the captured official phone-hotspot profile.
+        if (niuPhoneHotspotCaptureModel(model) && selectedPreset == NiuPresetKind.STANDARD &&
+            json.has("mode") && json.optString("mode") in setOf(
+                NiuConnectionMode.DASHBOARD_WIFI.name, NiuConnectionMode.PHONE_HOTSPOT.name,
+            ) && json.has("format") && json.optString("format") == NiuPacketFormat.COUNTDOWN.name
+        ) {
+            val fresh = NiuSettings.defaultFor(model)
+            return fresh.copy(
+                wheelZoomEnabled = json.optBoolean("wheel", fresh.wheelZoomEnabled),
+                wheelInvert = json.optBoolean("wheelInvert", fresh.wheelInvert),
+                wheelCompatibilityEnabled = json.optBoolean("wheelCompatibility", fresh.wheelCompatibilityEnabled),
+                wheelDoubleAction = parseWheelDoubleAction(json.optString("wheelDoubleAction")),
+                wheelDoubleKey = enumValue(json.optString("wheelDoubleKey"), NiuWheelMediaKey.NEXT),
+                hotspotIpOverride = json.optString("hotspotIp", fresh.hotspotIpOverride),
+                phoneHotspotLowBitrateAdaptive = json.optBoolean("phoneLowBitrate", false),
+            ).sanitizedFor(model, preserveAdvanced)
+        }
         // Exact unmodified old NX Pro 2025 stock defaults migrate to the shared
         // NX/FX 2025 profile; any manual change or custom profile is preserved below.
         if (model == InstrumentModel.NIU_NX_PRO_2025 &&
@@ -1290,6 +1361,23 @@ internal fun niuAddressProblem(local: NiuIpv4, remote: NiuIpv4, prefixLength: In
         return "仪表 IP ${remote} 与本机 ${local} 不在同一网段（/$prefix）。"
     }
     return null
+}
+
+/**
+ * Remote target order for dashboard Wi-Fi: manual IP, this setup's confirmed target,
+ * current Wi-Fi IPv4 default gateway, then 192.168.1.1. Callers still verify each
+ * candidate against the local subnet and fall through when the gateway is unusable.
+ */
+internal fun niuDashboardWifiRemoteCandidates(
+    configured: NiuIpv4?,
+    setupTarget: NiuIpv4?,
+    gateway: NiuIpv4?,
+    fallback: NiuIpv4,
+): List<NiuIpv4> = when {
+    configured != null -> listOf(configured)
+    setupTarget != null -> listOf(setupTarget)
+    gateway != null && gateway.value != 0 && gateway != fallback -> listOf(gateway, fallback)
+    else -> listOf(fallback)
 }
 
 /** One local IPv4 interface candidate; the name is used only for diagnostics and binding. */
