@@ -856,6 +856,8 @@ final class NativeReceiver {
                 }
             }
             resolved.controlPublicKey = airPlayIdentity?.signingKey.publicKey.rawRepresentation
+        } else if input.carPlayNetworkExperiment == .publicKey {
+            resolved.controlPublicKey = airPlayIdentity?.signingKey.publicKey.rawRepresentation
         }
         let configuration = resolved
         let port = route.requestedPort(configuredPort)
@@ -909,9 +911,11 @@ final class NativeReceiver {
             }
         }
         do {
-            let candidate = try route.makeControlListener(port: port,
-                bindAddress: route == .network ? nil : configuration.controlAddress)
-            if let airPlayIdentity, !route.loopback {
+            let bindAddress: String? = route == .network
+                ? (configuration.controlLoopback ? NiuCarPlayControlRoute.localAddress : nil)
+                : configuration.controlAddress
+            let candidate = try route.makeControlListener(port: port, bindAddress: bindAddress)
+            if let airPlayIdentity, !route.loopback, !configuration.controlLoopback {
                 let features = CarPlayInfo.features(audio: configuration.audioEnabled)
                 let txt: [String: String] = ["deviceid": configuration.deviceID,
                     "features": String(format: "0x%x,0x%x", UInt32(truncatingIfNeeded: features), UInt32(truncatingIfNeeded: features >> 32)),
@@ -935,7 +939,7 @@ final class NativeReceiver {
                         setupFailed(CWL("读取端口"), nil, false)
                         return
                     }
-                    if route != .network {
+                    if route != .network || configuration.carPlayNetworkExperiment == .publicKey {
                         guard configuration.controlPublicKey == self.airPlayIdentity?.signingKey.publicKey.rawRepresentation else {
                             setupFailed(CWL("AirPlay 身份已变化"), nil, false)
                             return
@@ -961,7 +965,7 @@ final class NativeReceiver {
                     }
                     didListen = true
                     self.log(CWL("原生 RTSP 监听器已在端口 {1} 就绪", [String(describing: actualPort)]))
-                    let advertiseDiscovery = !route.loopback && self.airPlayIdentity != nil
+                    let advertiseDiscovery = !route.loopback && !configuration.controlLoopback && self.airPlayIdentity != nil
                     DispatchQueue.main.async { [weak self, weak candidate] in
                         guard let self, let candidate, self.generation == generation, self.listener === candidate else { return }
                         if advertiseDiscovery {
@@ -989,7 +993,7 @@ final class NativeReceiver {
                             service.delegate = delegate
                             service.publish()
                             self.onLog?(CWL("正在通过 {1} 发布 {2}", [String(describing: ReceiverConfiguration.discoveryType), String(describing: configuration.name)]))
-                        } else if route.loopback {
+                        } else if route.loopback || configuration.controlLoopback {
                             self.stopDiscoveryService()
                         }
                         var live = configuration
@@ -1011,12 +1015,13 @@ final class NativeReceiver {
                 let peer: NWEndpoint.Host?
                 if case .hostPort(let host, _) = connection.endpoint { peer = host } else { peer = nil }
                 let loopback = peer.flatMap(NiuCarPlayControlRoute.loopbackPeer)
+                let loopbackMode = route.loopback || configuration.controlLoopback
                 var localInterface = peer == NWEndpoint.Host(configuration.address)
                 if case .ipv4(let ip)? = peer, case .ipv4(let expected) = NWEndpoint.Host(configuration.address) {
                     localInterface = ip.rawValue == expected.rawValue
                 }
                 if let probePort, case .hostPort(_, let port) = connection.endpoint, port.rawValue == probePort,
-                   (route.loopback ? loopback != nil : localInterface) {
+                   (loopbackMode ? loopback != nil : localInterface) {
                     connection.cancel()
                     if probeSocket != nil {
                         probeSocket = nil
@@ -1032,7 +1037,7 @@ final class NativeReceiver {
                     if route != .network { self.log(CWL("拒绝控制连接：已达到连接上限")) }
                     connection.cancel(); return
                 }
-                if route.loopback && loopback == nil {
+                if loopbackMode && loopback == nil {
                     self.log(CWL("拒绝控制连接：回环监听仅接受本机回环"))
                     connection.cancel(); return
                 } else if configuration.usesBLELocalSession && !localInterface && loopback == nil {

@@ -23,7 +23,14 @@ struct ReceiverConfiguration {
     var usesBLELocalSession = false
     var niuControlRoute: NiuCarPlayControlRoute = .network
     var controlPublicKey: Data?
-    var controlAddress: String { niuControlRoute.loopback ? NiuCarPlayControlRoute.localAddress : address }
+    var carPlayNetworkExperiment: NiuCarPlayNetworkExperiment = .baseline
+    /// Experiment B: bind/listen on 127.0.0.1 while keeping the `.network` route and port.
+    var controlLoopback = false
+    /// Experiment C: omit the iAP2 0x4301 Wi-Fi configuration group.
+    var omitsCarPlayWiFiConfig = false
+    var controlAddress: String {
+        controlLoopback || niuControlRoute.loopback ? NiuCarPlayControlRoute.localAddress : address
+    }
 
     func controlInterface() -> String? {
         let names = Set(Self.localIPv4Interfaces().compactMap { link -> String? in

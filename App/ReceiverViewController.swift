@@ -4931,8 +4931,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 log("蓝牙投屏：尝试使用" + route + "启动本机 CarPlay（实验），不发送 Wi-Fi 配置")
             }
             if modeControl.selectedSegmentIndex == 1 {
-                log(ReceiverConfiguration.localAddressSelectionLog(selected: address,
+                let experiment = NiuCarPlayNetworkExperiment.load()
+                let effective = config.niuControlRoute == .network ? experiment : .baseline
+                config.carPlayNetworkExperiment = effective
+                if effective == .loopback { config.controlLoopback = true }
+                if effective == .noWiFiConfig { config.omitsCarPlayWiFiConfig = true }
+                log(ReceiverConfiguration.localAddressSelectionLog(selected: config.controlAddress,
                                                                    route: config.niuControlRoute))
+                log(CWL("本机 CarPlay 回连实验 · {1}", [effective.title]))
             }
             if !restartingAutomatically {
                 listenerRetries.removeAll()
@@ -5058,7 +5064,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     if let ready = gate.listenerReady(port) { startSource(ready) }
                     return
                 }
-                if live.niuControlRoute.loopback { self.controlBrowser.stop() }
+                if live.niuControlRoute.loopback || live.controlLoopback { self.controlBrowser.stop() }
                 else { self.controlBrowser.start() }
                 if probeStarted {
                     self.sameDevice.resumeControl(on: live)
@@ -16351,6 +16357,19 @@ extension ReceiverViewController {
                         self.niuAdvancedSummary()
                     }) { [unowned self] in self.niuAdvancedProjectionPage() }
                 ]))
+                let experimentRows = NiuCarPlayNetworkExperiment.allCases.map { experiment in
+                    var row = SettingsRow.action(experiment.title,
+                                                 icon: (experiment.symbolName, .systemOrange)) { [unowned self] in
+                        experiment.save()
+                        self.log(CWL("本机 CarPlay 回连实验 · 已选择 {1}，下次启动生效", [experiment.title]))
+                        self.reloadVisibleSettings()
+                    }
+                    row.checked = { NiuCarPlayNetworkExperiment.load() == experiment }
+                    return row
+                }
+                sections.append(SettingsSection(CWL("本机 CarPlay 回连测试（实验）"),
+                    footer: CWL("仅影响 Wi-Fi 输出中「网络地址」的本机 CarPlay 回连，修改后下次启动生效。默认：保持当前流程。A：在 0x4301 中附带 AirPlay 公钥。B：改用 127.0.0.1 回环监听并发送回环地址。C：0x4301 不附带 Wi-Fi 配置。"),
+                    experimentRows))
             }
             return sections
         }

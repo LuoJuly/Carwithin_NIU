@@ -1,6 +1,94 @@
 {
   "sourceLanguage": "zh-Hans",
   "strings": {
+    "默认（当前行为）": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Default (current behavior)"
+          }
+        }
+      }
+    },
+    "A · 附带 AirPlay 公钥": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A · Include AirPlay public key"
+          }
+        }
+      }
+    },
+    "B · 本机回环地址": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "B · Local loopback address"
+          }
+        }
+      }
+    },
+    "C · 不附带 Wi-Fi 配置": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "C · Omit Wi-Fi configuration"
+          }
+        }
+      }
+    },
+    "本机 CarPlay 回连测试（实验）": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local CarPlay callback test (experimental)"
+          }
+        }
+      }
+    },
+    "仅影响 Wi-Fi 输出中「网络地址」的本机 CarPlay 回连，修改后下次启动生效。默认：保持当前流程。A：在 0x4301 中附带 AirPlay 公钥。B：改用 127.0.0.1 回环监听并发送回环地址。C：0x4301 不附带 Wi-Fi 配置。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Affects only the local CarPlay network-address callback path in Wi-Fi output; takes effect on the next start. Default: keep the current flow. A: attach the AirPlay public key in 0x4301. B: listen on and send 127.0.0.1 loopback. C: omit the Wi-Fi configuration from 0x4301."
+          }
+        }
+      }
+    },
+    "本机 CarPlay 回连实验 · 已选择 {1}，下次启动生效": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local CarPlay callback experiment · selected {1}; takes effect on next start"
+          }
+        }
+      }
+    },
+    "本机 CarPlay 回连实验 · {1}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local CarPlay callback experiment · {1}"
+          }
+        }
+      }
+    },
     "本机 CarPlay 地址选择 · {1} · 选中 {2} {3}/{4} · 候选 {5}": {
       "extractionState": "manual",
       "localizations": {

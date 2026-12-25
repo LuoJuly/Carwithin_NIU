@@ -211,7 +211,8 @@ final class SameDeviceProbe {
     private func requestSession(_ configuration: ReceiverConfiguration, includeWiFi: Bool = true) throws {
         let wifi: AccessoryMessages.WiFi?
         let route = configuration.niuControlRoute
-        if !includeWiFi || !route.sendsWiFi(localBLE: expectsLocalControl && configuration.usesBLELocalSession) {
+        if !includeWiFi || configuration.omitsCarPlayWiFiConfig ||
+            !route.sendsWiFi(localBLE: expectsLocalControl && configuration.usesBLELocalSession) {
             wifi = nil
         } else {
             wifi = try AccessoryMessages.WiFi(ssid: configuration.ssid, password: configuration.password, channel: configuration.wifiChannel)
@@ -223,7 +224,7 @@ final class SameDeviceProbe {
         // 记录 0x4301 实际携带的地址类型/接口/端口/公钥长度，不输出完整地址或公钥。
         let interface = ReceiverConfiguration.localIPv4Interfaces().first {
             $0.address == configuration.controlAddress
-        }?.name ?? (configuration.niuControlRoute.loopback ? "lo0" : "-")
+        }?.name ?? (configuration.niuControlRoute.loopback || configuration.controlLoopback ? "lo0" : "-")
         onLog?(CWL("0x4301 字段 · {1} · 地址 {2} · 接口 {3} · 端口 {4} · 公钥 {5} 字节 · {6}",
                    [route.label, NiuLocalAddressDiagnostic.maskedIPv4(configuration.controlAddress),
                     interface, String(configuration.port), String(configuration.controlPublicKey?.count ?? 0),
@@ -339,8 +340,10 @@ final class SameDeviceProbe {
                 scheduleControlRetries(configuration)
             }
             requested = true
+            let target = configuration.controlLoopback ? CWL("本机回环") :
+                (configuration.niuControlRoute == .network ? configuration.address : configuration.niuControlRoute.label)
             stage(expectsLocalControl
-                ? CWL("已请求在 {1}:{2} 启动 CarPlay，会话正在等待 TCP 连接", [configuration.niuControlRoute == .network ? configuration.address : configuration.niuControlRoute.label, String(describing: configuration.port)])
+                ? CWL("已请求在 {1}:{2} 启动 CarPlay，会话正在等待 TCP 连接", [target, String(describing: configuration.port)])
                 : CWL("已向 {1}（{2}:{3}）请求 CarPlay。请保持此 App 运行并查看 iPad 画面。", [String(describing: configuration.name), String(describing: configuration.address), String(describing: configuration.port)]))
         default: onLog?(String(format: CWL("未处理的配件消息 0x%04X"), message.id))
         }
