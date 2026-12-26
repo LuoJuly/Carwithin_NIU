@@ -7830,6 +7830,17 @@ enum NiuModelIdentity: String, CaseIterable, Equatable, Sendable {
 
     case u3Pro2026 = "u3.pro-2026.4.3"
 
+    /// Bluetooth preset UI only. Never override credentials or GATT service discovery.
+    func dashboardBLEPreference(observed: Int?) -> Int? {
+        switch self {
+        case .nxPro2025, .fxPro2025, .nxtMaster2025:
+            if let observed, [20, 21].contains(observed) { return observed }
+            return 21
+        default:
+            return nil
+        }
+    }
+
     var preset: NiuPreset {
         switch self {
         case .nxWindPro2026: return .niuOS800x480

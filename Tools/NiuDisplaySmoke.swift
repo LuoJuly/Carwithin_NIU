@@ -1330,6 +1330,13 @@ struct NiuDisplaySmoke {
         precondition(nx25.modelIdentity == .nxPro2025 && NiuModelIdentity.nxPro2025.preset == nx25)
         precondition(!NiuModelIdentity.nxPro2025.requiresDirectP2P && nx25.standardVideoDefaults == nil)
         precondition(NiuModelIdentity.nxPro2025.usesPhoneHotspotCompatibility)
+        for dashboard in [NiuModelIdentity.nxPro2025, .fxPro2025, .nxtMaster2025] {
+            precondition(dashboard.dashboardBLEPreference(observed: nil) == 21)
+            precondition(dashboard.dashboardBLEPreference(observed: 20) == 20)
+            precondition(dashboard.dashboardBLEPreference(observed: 21) == 21)
+        }
+        precondition(NiuModelIdentity.fxtUltra2025.dashboardBLEPreference(observed: nil) == nil)
+        precondition(NiuModelIdentity.nxHyper2026.dashboardBLEPreference(observed: nil) == nil)
         precondition(NiuModelIdentity.fxPro2025.usesPhoneHotspotCompatibility)
         precondition(!NiuModelIdentity.nxWindPro2026.usesPhoneHotspotCompatibility,
                      "NX Wind Pro keeps ordinary dashboard Wi-Fi on iOS")
@@ -1368,6 +1375,9 @@ struct NiuDisplaySmoke {
         precondition(NiuPreset.isNxtHyperScope(model: nil, preset: .nxtHyper260) &&
                      NiuPreset.isNxtHyperScope(model: nil, preset: .nxtHyper336),
                      "NXT Hyper scope requires absent model identity and either NXT Hyper preset")
+        precondition(!NiuPreset.isNxtHyperScope(model: .nxPro2025, preset: nx25) &&
+                     !NiuPreset.isNxtHyperScope(model: .nxPro2025, preset: .nxtHyper336),
+                     "NX Pro must never enter auxiliary NXT Hyper pairing")
         precondition(!NiuPreset.isNxtHyperScope(model: .nxHyper2026, preset: .nxtHyper260) &&
                      !NiuPreset.isNxtHyperScope(model: nil, preset: .nxHyper2026) &&
                      !NiuPreset.isNxtHyperScope(model: nil, preset: .custom) &&

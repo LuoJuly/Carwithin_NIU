@@ -475,6 +475,13 @@ internal class NiuBleGeneration {
 internal const val NiuBleCustomPresetVersion20 = 20
 internal const val NiuBleCustomPresetVersion21 = 21
 
+/** Wi-Fi dashboard preset UI only. Never select GATT services or change account credentials here. */
+internal fun niuDashboardBlePreference(model: InstrumentModel, observed: Int?): Int? = when (model) {
+    InstrumentModel.NIU_NX_PRO_2025, InstrumentModel.NIU_FX_PRO_2025,
+    InstrumentModel.NIU_NXT_MASTER_2025 -> observed?.takeIf { it == 20 || it == 21 } ?: 21
+    else -> null
+}
+
 /** Default BLE version hint from the standard vehicle model; unknown models fall back to a preference or 20. */
 internal fun niuPhotoModelDefaultBleVersion(
     model: NiuPhotoModel,

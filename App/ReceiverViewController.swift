@@ -812,6 +812,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var networkBluetooth: NiuBluetoothViewController?
     private var wheelAuxiliaryBluetooth: NiuBluetoothViewController?
     private var wheelAuxiliaryPresetDigest: String?
+    private var loggedWheelConflict = false
     private lazy var wheelCaptureView: NiuWheelCaptureControlsView = {
         let view = NiuWheelCaptureControlsView(frame: .zero)
         view.presentShare = { [weak self] controller in
@@ -2599,6 +2600,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         super.viewDidAppear(animated)
         if !running { modeChanged() }
         else { syncNiuLocationKeepAlive() }
+        wheelAuxiliaryBluetooth?.resumeWheelConfirmation()
         runPendingProjectionCommand()
         requestInitialLocationPermission()
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
@@ -4351,6 +4353,20 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let selected = NiuBLEPreset.selected
         let summary = NiuKqiCredentialVault.shared.projectionSummary()
         let bound = summary?.boundPeerDigest
+        let video = NiuVideoSettings.load()
+        let target: NiuWheelPairingTarget?
+        if let selected, let summary {
+            target = NiuWheelPairingTarget(
+                nxtHyper: NiuPreset.isNxtHyperScope(model: video.model, preset: video.preset),
+                accountVersion: summary.protocolVersion, vehicle: summary.vehicleDigest, preset: selected.digest)
+        } else {
+            target = nil
+        }
+        let conflict = target != nil && bound != nil && bound != selected?.digest
+        if conflict && !loggedWheelConflict {
+            NiuBluetoothViewController.recordDiagnosticEvent(.wheelPairing(.conflict))
+        }
+        loggedWheelConflict = conflict
         let exactPreset = selected != nil && summary != nil &&
             (bound == nil || bound == selected?.digest)
         let otherManualController = NiuBluetoothViewController.hasActiveController(otherThan: wheelAuxiliaryBluetooth)
@@ -4358,11 +4374,19 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             stopNiuWheelAuxiliaryBluetooth(reason: CWL("投屏或魔术轮条件已结束"))
             return
         }
-        if wheelAuxiliaryBluetooth != nil {
-            guard wheelAuxiliaryPresetDigest != selected?.digest else { return }
+        if let current = wheelAuxiliaryBluetooth {
+            guard wheelAuxiliaryPresetDigest != selected?.digest || current.wheelPairingTarget != target else {
+                current.resumeWheelConfirmation()
+                return
+            }
             stopNiuWheelAuxiliaryBluetooth(reason: CWL("蓝牙预设已变化"))
         }
         let controller = makeNiuBluetoothController(.wheelAuxiliary)
+        controller.wheelPairingTarget = target
+        controller.wheelPairingPresenter = { [weak self, weak controller] in
+            guard let self, let controller, self.wheelAuxiliaryBluetooth === controller else { return nil }
+            return self.niuStartPresenter
+        }
         controller.canRetainWheelAuxiliary = { [weak self, weak controller] in
             guard let self, let controller, self.wheelAuxiliaryBluetooth === controller else { return false }
             return self.running && self.outputMode == .niu &&
@@ -11248,6 +11272,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     @objc private func becameActive() {
+        wheelAuxiliaryBluetooth?.resumeWheelConfirmation()
         _ = stableBrowserAddress(browserAddress)
         requestInitialLocationPermission()
         niuLocationKeepAlive.resumeAuthorizationIfNeeded()
@@ -15883,7 +15908,12 @@ extension ReceiverViewController {
     }
 
     private func niuBLEDefaultProtocolVersion(for model: NiuPhotoModel) -> Int {
-        model.defaultBLEProtocolVersion(observed: niuBLEObservedProtocol())
+        let observed = niuBLEObservedProtocol()
+        if outputMode == .niu, !needsNiuModelSelection,
+           let version = NiuVideoSettings.load().model?.dashboardBLEPreference(observed: observed) {
+            return version
+        }
+        return model.defaultBLEProtocolVersion(observed: observed)
     }
 
     private func niuBLEDisplayedProtocolVersion(for model: NiuPhotoModel) -> Int {

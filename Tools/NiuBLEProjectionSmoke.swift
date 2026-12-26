@@ -6188,6 +6188,46 @@ struct NiuBLEProjectionSmoke {
         check(kqiLine.contains("B4") && kqiLine.contains("125") && kqiLine.contains("10"),
               "authorization diagnostic keeps timing and whitelisted reply kind")
 
+        // A display name, shared protocol or matching history cannot grant authorization.
+        do {
+            let car = "test-vehicle-id"
+            let peer = "test-preset-id"
+            let target = NiuWheelPairingTarget(nxtHyper: true, accountVersion: 20,
+                                               vehicle: car, preset: peer)!
+            check(NiuWheelPairingTarget(nxtHyper: false, accountVersion: 20,
+                                        vehicle: car, preset: peer) == nil, "NX Pro stays on the original route")
+            check(NiuWheelPairingTarget(nxtHyper: true, accountVersion: 21,
+                                        vehicle: car, preset: peer) == nil, "v21 accounts are unaffected")
+            check(target.requiresCheck(measuredVersion: 20) && !target.requiresCheck(measuredVersion: 21)
+                  && !target.requiresCheck(measuredVersion: nil), "only measured v20 needs the extra check")
+            func decision(_ bound: String?, _ history: [String: String]) -> NiuWheelPairingEvent {
+                target.check(currentVehicle: car, selected: peer, connected: peer, bound: bound, history: history)
+            }
+            check(decision(nil, [:]) == .needsConfirmation, "unbound must not silently use the active vehicle")
+            check(decision(peer, ["other": peer]) == .bound, "live binding takes precedence over old history")
+            check(decision("other", [car: peer]) == .conflict, "wrong binding must stop")
+            check(decision(nil, [car: peer]) == .previousPair, "previous pair still needs authentication")
+            check(decision(nil, [car: "other"]) == .conflict && decision(nil, ["other": peer]) == .conflict,
+                  "both directions of a historical mismatch are blocked")
+            check(decision(nil, [car: peer, "other": peer]) == .conflict, "ambiguous history is not a match")
+            for stale in [nil, "other"] as [String?] {
+                check(target.check(currentVehicle: stale, selected: peer, connected: peer,
+                                   bound: peer, history: [:]) == .changed, "account changed during scan")
+                check(target.check(currentVehicle: car, selected: stale, connected: peer,
+                                   bound: peer, history: [:]) == .changed, "preset changed during scan")
+                check(target.check(currentVehicle: car, selected: peer, connected: stale,
+                                   bound: peer, history: [:]) == .changed, "actual peripheral changed")
+            }
+            let events: [NiuWheelPairingEvent] = [.bound, .previousPair, .needsConfirmation, .confirmed,
+                                                  .skipped, .conflict, .changed, .saved, .saveFailed, .rejected]
+            for event in events {
+                let line = event.localizedText()
+                check(!line.contains(car) && !line.contains(peer), "pairing diagnostics omit identifiers")
+                kqiDiagnosticLog.record(.wheelPairing(event), at: Date(timeIntervalSince1970: 13))
+                check(kqiDiagnosticLog.entries.last?.event == .wheelPairing(event), "record pairing decision")
+            }
+        }
+
         // MARK: Magic wheel typed rotation routing
         let wheelOut = Data([0x5a, 0xa5, 0, 8, 2, 0x43, 0x33, 0xb2, 0x33, 0x34, 0x98, 0x96])
         let wheelIn = Data([0x5a, 0xa5, 0, 8, 2, 0x43, 0x33, 0xb2, 0x33, 0x35, 0x99, 0x96])

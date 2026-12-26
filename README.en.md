@@ -47,8 +47,8 @@ Choose NIU Wi-Fi under Current Output, then open Settings → 车型预设 and s
 
 | Dashboard profile | Connection | Video size | Default output | Vehicle testing |
 | --- | --- | --- | --- | --- |
-| 小牛 NXT Hyper 2024 5 寸 | Dashboard Wi-Fi | 800×260 | 60 FPS · 6 Mbps | iOS verified |
-| 小牛 NX Hyper 2024 5 寸 | Dashboard Wi-Fi | 800×480 | 60 FPS · 6 Mbps | iOS verified |
+| 小牛 NXT Hyper 2024 5 寸 | iOS dashboard Wi-Fi / Android phone hotspot | 800×260 | 60 FPS · 6 Mbps | iOS verified |
+| 小牛 NX Hyper 2024 5 寸 | iOS dashboard Wi-Fi / Android phone hotspot | 800×480 | 60 FPS · 6 Mbps | iOS verified |
 | 小牛 NX 风速 Pro 2026 5 寸 | iOS dashboard Wi-Fi / Android Wi-Fi Direct | 800×480 | 60 FPS · 6 Mbps | iOS verified / Android verified |
 | 小牛 U3 Pro 2026 4.3 寸 | Dashboard Wi-Fi | 480×192 | 60 FPS · 6 Mbps | iOS verified |
 | 小牛 NX Pro 2025 5 寸 | iOS compatible Wi-Fi / Android phone hotspot | 800×336 | 60 FPS · 6 Mbps | iOS verified / Android verified |
@@ -58,7 +58,9 @@ Choose NIU Wi-Fi under Current Output, then open Settings → 车型预设 and s
 
 > On Android, NX Pro was verified with both phone hotspot and compatible Wi-Fi. NXT Ultra was verified with phone hotspot only. Compatible Wi-Fi remains unverified on NXT Ultra.
 
-> NXT Hyper, NX Hyper and U3 Pro use dashboard Wi-Fi. NX Wind Pro 2026 uses dashboard Wi-Fi on iOS and native Wi-Fi Direct on Android.
+In Bluetooth Presets, the 2025 NX Pro, FX Pro and NXT Ultra default to Bluetooth 21. A saved custom choice or an observed version for the selected device takes priority. FXT Ultra keeps its existing settings pending verification. Connections use the services detected on the dashboard.
+
+> For NXT Hyper and NX Hyper, use dashboard Wi-Fi on iOS and a phone hotspot on Android. U3 Pro uses dashboard Wi-Fi. NX Wind Pro 2026 uses dashboard Wi-Fi on iOS and native Wi-Fi Direct on Android.
 
 Wi-Fi projection requires a dashboard that accepts video on TCP port 11119. See [connection modes](docs/小牛GO投屏与仪表适配.md#连接方式) and [video settings](#niu-video-settings).
 
@@ -298,7 +300,7 @@ Speed, turn and arrival panels follow the map theme, with dark text on white by 
 
 ### Wi-Fi Direct (P2P) compatibility connection (NX Wind Pro 2026 / NX Hyper)
 
-- The compatibility connection switch controls the P2P handshake and framing per model. On iOS, NX Wind Pro 2026 defaults to P2P compatibility. NX Hyper 2024 defaults to dashboard Wi-Fi.
+- The compatibility connection switch controls the P2P handshake and framing per model. On iOS, NX Wind Pro 2026 defaults to P2P compatibility. For NX Hyper 2024, use dashboard Wi-Fi on iOS and a phone hotspot on Android.
 - Handshake reuses `05/09` → 350 ms → `05/07` without waiting for `06/07`; an explicit valid refusal/occupied status still stops writes immediately with no automatic retry. Legacy NX timestamp/CRC policies, forced BLE flows or stale presets cannot override it.
 - Wire framing is standard countdown: 4096-byte fragments, `03 05` + six `00` bytes + 3-byte full-frame length + 2-byte countdown + data + `00 00 96`. Disabling compatibility restores the legacy P2P timestamp countdown/CRC16 and NX startup policy.
 - All NIU Wi-Fi Direct (P2P) sessions send a heartbeat every 2 s after the first frame and disconnect after 30 s without a valid reply. Strict start still requires an acknowledgment before video. Adaptive fragment pacing (default on) maps `<8 / <16 / <24 / <32 / other KiB` to `0.5 / 1 / 2 / 4 / 6 ms`, with the user's fragment delay as the lower bound; disabling uses the saved fixed delay.
@@ -366,6 +368,7 @@ Both platforms offer per-fragment writes, an adjustable delay of 0–100 ms, sch
 
 - In 蓝牙预设, NIU Link devices appear first. Verify the device identifier before saving a preset. The app can try to connect before Bluetooth projection. The preset remains accessible with Wi-Fi output selected.
 - **Bluetooth management → Prefer Account Vehicle Summary When Saving from Scan** is on by default. When enabled, saving a nearby device that is exactly bound to the current vehicle uses the account vehicle summary (model, color, SN suffix) as the preset name; turning it off or saving a device not bound to the current vehicle keeps the Bluetooth advertised name. This only changes the local display name and does not alter the device digest, binding, or auto-connect.
+- On iOS, when using Magic Wheel with NXT Hyper over Dashboard Wi-Fi and both the account and dashboard use Bluetooth 20, the first connection asks you to check the vehicle and Bluetooth preset if no verified pairing is available. While parked, check both and select **Try vehicle authentication**. Only successful authentication saves a pairing. Skipping keeps Wi-Fi projection running. If the diagnostic log reports a Magic Wheel pairing conflict, check the selected vehicle and device. For a replacement dashboard, connect manually and authorize the vehicle in Bluetooth management.
 - In 蓝牙管理 scans, the list shows exactly bound or selected devices first, then a NIU Link section, then other devices. The section is a display-only name hint: late-arriving names update it live, and names and RSSI never identify the vehicle, bind credentials or trigger automatic connections.
 - In 蓝牙输出设置, adjust dimensions, the image limit (1024–9216 bytes), first and subsequent JPEG quality, pacing, fragment size and acknowledgment groups. Duplicate frames can be skipped. The negotiated MTU and dashboard replies affect throughput.
 - Width and height each range from 64 to 1024 pixels. Quality ranges from 1% to 100%. The default interval is 300 ms and the setting accepts 0–60000 ms. A zero interval still waits for a full acknowledgment. The maximum fragment size is 64–501 bytes and each group has 1–30 fragments. 按片数调整间隔 adds 100 ms for 7–8 fragments or 200 ms for more than 8.

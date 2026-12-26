@@ -3755,10 +3755,11 @@ class MainActivity : ComponentActivity() {
             independent.running || independent.pending
         val editable = !locked
         val observedProtocol = selectedPreset?.digest?.let { NiuBlePresets.lastProtocol(service, it) }
-        val standardVersion = remember(blePresetRevision, selectedBase, selectedPreset?.digest) {
-            niuPhotoModelDefaultBleVersion(selectedBase, observedProtocol)
-        }
-        val version = activeCustom?.version ?: standardVersion
+        val dashboardVersion = if (state.model.usesNiu && !state.needsNiuModelSelection) {
+            niuDashboardBlePreference(state.model, observedProtocol)
+        } else null
+        val version = activeCustom?.version ?: dashboardVersion
+            ?: niuPhotoModelDefaultBleVersion(selectedBase, observedProtocol)
         val mode = remember(context, blePresetRevision, selectedBase, selectedPreset?.digest, activeCustom, version) {
             niuBleEffectivePresetMode(
                 context, selectedPreset?.digest, selectedBase, activeCustom, version,

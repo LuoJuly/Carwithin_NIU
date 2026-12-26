@@ -8,6 +8,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NiuBleModelTest {
+    @Test fun dashboardProtocolDefaultsRespectObservedServices() {
+        for (model in listOf(InstrumentModel.NIU_NX_PRO_2025, InstrumentModel.NIU_FX_PRO_2025,
+                             InstrumentModel.NIU_NXT_MASTER_2025)) {
+            assertEquals(21, niuDashboardBlePreference(model, null))
+            assertEquals(20, niuDashboardBlePreference(model, 20))
+            assertEquals(21, niuDashboardBlePreference(model, 21))
+        }
+        assertNull(niuDashboardBlePreference(InstrumentModel.NIU_FXT_ULTRA_2025, null))
+        assertNull(niuDashboardBlePreference(InstrumentModel.NIU_NXT_HYPER, null))
+    }
+
     @Test fun linkNamesAreRankedWithoutMatchingOtherBrands() {
         listOf("NIU Link 9913", " nIu   link+ 12 ", "NIU-Link", "NIU_LINK123").forEach {
             assertTrue(niuIsLinkName(it))

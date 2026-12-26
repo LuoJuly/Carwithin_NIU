@@ -1514,12 +1514,28 @@ struct NiuBLEPreset: Codable {
     static func select(_ item: Self?) {
         UserDefaults.standard.set(item?.digest, forKey: activeKey)
     }
+    static var previousBindings: [String: String] {
+        let saved = Set(all.map(\.digest))
+        let history = UserDefaults.standard.dictionary(forKey: "niu.ble.vehicleSelections.v1") as? [String: String] ?? [:]
+        return history.filter { saved.contains($0.value) }
+    }
+
+    static func rememberVerifiedWheelPair(_ target: NiuWheelPairingTarget) -> Bool {
+        guard selected?.digest == target.preset,
+              let summary = NiuKqiCredentialVault.shared.projectionSummary(),
+              summary.vehicleDigest == target.vehicle, summary.boundPeerDigest == target.preset else { return false }
+        let old = previousBindings
+        var history = old.filter { $0.value != target.preset }
+        history[target.vehicle] = target.preset
+        if history != old { UserDefaults.standard.set(history, forKey: "niu.ble.vehicleSelections.v1") }
+        return true
+    }
+
     // Restore only a previously bound preset. A preset alone never grants BLE authorization.
     static func switchVehicle(previousIdentity: String?, previousDigest: String?) {
         let key = "niu.ble.vehicleSelections.v1"
         let presets = all
-        var selections: [String: String] = (UserDefaults.standard.dictionary(forKey: key) as? [String: String] ?? [:])
-            .filter { entry in presets.contains { $0.digest == entry.value } }
+        var selections = previousBindings
         if let previousIdentity, let previousDigest, presets.contains(where: { $0.digest == previousDigest }) {
             selections[previousIdentity] = previousDigest
         }
@@ -2512,6 +2528,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         let pacingApplies: Bool
         let notificationListeningAt: TimeInterval?
         let vaultCredentialMac: String?
+        let wheelCredentialRevision: UInt64?
         var phase: NiuKqiAuthLogPhase
         var firstFrameSentAt: TimeInterval?
         var lastWriteAt: TimeInterval?
@@ -3291,6 +3308,11 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     }()
 
     var canRetainWheelAuxiliary: (() -> Bool)?
+    var wheelPairingTarget: NiuWheelPairingTarget?
+    var wheelPairingPresenter: (() -> UIViewController?)?
+    private weak var wheelPairingAlert: UIAlertController?
+    private var pendingWheelConfirmationEpoch: Int?
+    private var checkedWheelEpoch: Int?
     private let wheelStatusLabel = UILabel()
     private let wheelPreviousButton = UIButton(type: .system)
     private let wheelNextButton = UIButton(type: .system)
@@ -4197,7 +4219,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             switch event {
             case .connected, .serviceMatched, .limits, .disconnected, .notificationRequest,
                  .notificationConfirmed, .notificationFailed, .notificationTimedOut, .transmitFailure,
-                 .kqiAuthorization(_),
+                 .kqiAuthorization(_), .wheelPairing(_),
                  .vehicleAuthorization(offline: false, state: _, attempt: _, reason: _):
                 let entry = NiuBLEDiagnosticLog.Entry(sequence: 0, timestamp: date, event: event)
                 let stamp = NiuBluetoothViewController.logTimeFormatter.string(from: date)
@@ -5114,6 +5136,19 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             completion(.failed(CWL("蓝牙业务进行中")))
             return
         }
+        var wheelRevision: UInt64?
+        if checksWheelPairing {
+            let snapshot = NiuKqiCredentialVault.shared.credentialSnapshot()
+            guard snapshot.vehicle?.credential == credentials,
+                  snapshot.vehicle?.permits(peripheral.identifier) == true,
+                  wheelPairingStillCurrent(snapshot.revision) else {
+                appendDiagnosticLog(.wheelPairing(.changed))
+                recordKqiAuthEarlyLocalFailure(credentials: credentials)
+                completion(.failed(NiuWheelPairingEvent.changed.localizedText()))
+                return
+            }
+            wheelRevision = snapshot.revision
+        }
         let verifiedDID: String?
         if isPhoneHotspotCompatibilityProvisioning {
             if let did = fxProTicketVerifiedDIDForCurrentSession(peer: peripheral.identifier,
@@ -5157,6 +5192,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                                                            accountProtocolVersion: accountVersion),
             notificationListeningAt: listeningAt,
             vaultCredentialMac: NiuKqiCredentialVault.shared.current(for: peripheral.identifier)?.normalizedMac,
+            wheelCredentialRevision: wheelRevision,
             phase: .preparing,
             firstFrameSentAt: nil,
             lastWriteAt: nil,
@@ -5418,6 +5454,11 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             finishKqiAuth(.failed(CWL("连接已断开")), failureOutcome: .disconnected)
             return
         }
+        if let revision = run.wheelCredentialRevision, !wheelPairingStillCurrent(revision) {
+            appendDiagnosticLog(.wheelPairing(.changed))
+            finishKqiAuth(.failed(NiuWheelPairingEvent.changed.localizedText()), failureOutcome: .localFailure)
+            return
+        }
         if let expected = run.vaultCredentialMac,
            NiuKqiCredentialVault.shared.current(for: peripheral.identifier)?.normalizedMac != expected {
             finishKqiAuth(.failed(CWL("车辆凭据已变化，认证已取消")), failureOutcome: .localFailure)
@@ -5491,6 +5532,14 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         kqiAuth = nil
         kqiAuthCompletion = nil
         kqiAuthRun = nil
+        var result = result
+        var failureOutcome = failureOutcome
+        if case .authorized = result, let revision = run?.wheelCredentialRevision,
+           !wheelPairingStillCurrent(revision) {
+            appendDiagnosticLog(.wheelPairing(.changed))
+            result = .failed(NiuWheelPairingEvent.changed.localizedText())
+            failureOutcome = .localFailure
+        }
         if let run {
             let outcome: NiuKqiAuthLogOutcome
             switch result {
@@ -5513,7 +5562,21 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                 setStatus(CWL("车辆认证失败：{1}", [String(describing: (reason))]))
             }
         }
+        let target = run?.wheelCredentialRevision == nil ? nil : wheelPairingTarget
         completion?(result)
+        // The existing provider performs synchronous binding. Only remember a pair
+        // once the vault independently confirms both sides after that callback.
+        if let target {
+            switch result {
+            case .authorized:
+                let saved = NiuBLEPreset.rememberVerifiedWheelPair(target)
+                appendDiagnosticLog(.wheelPairing(saved ? .saved : .saveFailed))
+            case .rejected:
+                appendDiagnosticLog(.wheelPairing(.rejected))
+            case .failed:
+                break
+            }
+        }
     }
 
     private func liveVehicleSessionSection() -> UIStackView {
@@ -7846,6 +7909,97 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private var dashboardWheelSessionCurrent: Bool {
         guard let version = networkProvisioningProtocolVersion, version == 20 || version == 21 else { return false }
         return networkProvisioningSessionCurrent
+    }
+
+    fileprivate var checksWheelPairing: Bool {
+        wheelPairingTarget?.requiresCheck(measuredVersion: niuMatch?.protocolVersion) == true
+    }
+
+    private func wheelPairingStillCurrent(_ revision: UInt64) -> Bool {
+        guard checksWheelPairing, checkedWheelEpoch == connectionEpoch,
+              let target = wheelPairingTarget, let peer = connectedPeripheral,
+              NiuKqiCredentialVault.shared.validationRevision() == revision,
+              NiuBLEPreset.selected?.digest == target.preset,
+              NiuLocalDashboardProfile.hashIdentifier(peer.identifier.uuidString) == target.preset,
+              canRetainWheelAuxiliary?() == true else { return false }
+        return NiuKqiCredentialVault.shared.savedCloudSOCIdentity() == target.vehicle
+    }
+
+    private func clearWheelPairingAttempt() {
+        pendingWheelConfirmationEpoch = nil
+        checkedWheelEpoch = nil
+        wheelPairingAlert?.dismiss(animated: false)
+        wheelPairingAlert = nil
+    }
+
+    private func stopWheelPairing(_ reason: NiuWheelPairingEvent) {
+        appendDiagnosticLog(.wheelPairing(reason))
+        disconnectRequested()
+        setStatus(reason.localizedText())
+    }
+
+    private func wheelPairingCheck(_ peripheral: CBPeripheral) -> NiuWheelPairingEvent {
+        guard let target = wheelPairingTarget, canRetainWheelAuxiliary?() == true,
+              let summary = NiuKqiCredentialVault.shared.projectionSummary(),
+              summary.protocolVersion == 20 else { return .changed }
+        return target.check(currentVehicle: summary.vehicleDigest, selected: NiuBLEPreset.selected?.digest,
+                            connected: NiuLocalDashboardProfile.hashIdentifier(peripheral.identifier.uuidString),
+                            bound: summary.boundPeerDigest, history: NiuBLEPreset.previousBindings)
+    }
+
+    /// Only the NXT Hyper v20 auxiliary route needs a first-use choice.
+    /// CoreBluetooth does not expose a peripheral MAC. Names are display-only.
+    private func prepareWheelNotifications(_ peripheral: CBPeripheral) {
+        guard checksWheelPairing else {
+            recordConnection("魔术轮辅助连接：正在订阅仪表通知")
+            startNotifications()
+            return
+        }
+        guard pendingWheelConfirmationEpoch == nil else { return }
+        let check = wheelPairingCheck(peripheral)
+        switch check {
+        case .bound, .previousPair:
+            appendDiagnosticLog(.wheelPairing(check))
+            checkedWheelEpoch = connectionEpoch
+            startNotifications()
+        case .needsConfirmation:
+            appendDiagnosticLog(.wheelPairing(check))
+            pendingWheelConfirmationEpoch = connectionEpoch
+            resumeWheelConfirmation()
+        default:
+            stopWheelPairing(check)
+        }
+    }
+
+    func resumeWheelConfirmation() {
+        guard let epoch = pendingWheelConfirmationEpoch, epoch == connectionEpoch,
+              !isDisposed, wheelPairingAlert == nil, let peripheral = connectedPeripheral,
+              UIApplication.shared.applicationState == .active,
+              let presenter = wheelPairingPresenter?(), presenter.viewIfLoaded?.window != nil,
+              presenter.presentedViewController == nil, !presenter.isBeingDismissed else { return }
+        guard wheelPairingCheck(peripheral) == .needsConfirmation,
+              let summary = NiuKqiCredentialVault.shared.projectionSummary(),
+              let preset = NiuBLEPreset.selected else { stopWheelPairing(.changed); return }
+        let alert = UIAlertController(title: CWL("确认魔术轮连接"),
+            message: CWL("账号车辆「{1}」尚未绑定蓝牙预设「{2}」。确认是同一辆车后再尝试认证。跳过不影响 Wi-Fi 投屏。",
+                         [summary.label, preset.name]), preferredStyle: .alert)
+        let respond: (Bool) -> Void = { [weak self, weak peripheral] confirmed in
+            guard let self, let peripheral, !self.isDisposed,
+                  self.pendingWheelConfirmationEpoch == epoch, self.connectionEpoch == epoch,
+                  self.connectedPeripheral === peripheral else { return }
+            self.pendingWheelConfirmationEpoch = nil
+            self.wheelPairingAlert = nil
+            guard confirmed else { self.stopWheelPairing(.skipped); return }
+            guard self.notificationPhase == .off, self.wheelPairingCheck(peripheral) == .needsConfirmation
+            else { self.stopWheelPairing(.changed); return }
+            self.appendDiagnosticLog(.wheelPairing(.confirmed))
+            self.checkedWheelEpoch = epoch
+            self.startNotifications()
+        }
+        alert.addAction(UIAlertAction(title: CWL("跳过本次连接"), style: .cancel) { _ in respond(false) })
+        alert.addAction(UIAlertAction(title: CWL("尝试车辆认证"), style: .default) { _ in respond(true) })
+        wheelPairingAlert = alert
+        presenter.present(alert, animated: true)
     }
 
     /// Opt-in NXT Hyper compatibility recognition is limited to the listening,
@@ -10495,6 +10649,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             return CWL("{1} · {2} · 尝试 {3} · {4}", [String(describing: (prefix)), String(describing: (vehicleAuthorizationStateText(state))), String(describing: (attempt)), String(describing: (vehicleAuthorizationReasonText(reason)))])
         case .photoStage(let text): return text
         case .kqiAuthorization(let diagnostic): return diagnostic.localizedText()
+        case .wheelPairing(let event): return event.localizedText()
         case .navigationStream(let summary):
             let channel = summary.local ? CWL("本地回环") : CWL("真实通道")
             let phase: String
@@ -11652,6 +11807,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     }
 
     private func finishConnectionState(reason: Int = 0) {
+        clearWheelPairingAttempt()
         resetV21SlowPhotoSession()
         cancelDirectStartupProbe(CWL("蓝牙连接已断开，本次预检已中止；请重新点击启动。"))
         if pendingNetwork != nil || pendingFXChallengeWrite || networkWriteInFlight {
@@ -12035,8 +12191,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                     return
                 }
                 guard notificationPhase == .off else { return }
-                recordConnection("魔术轮辅助连接：正在订阅仪表通知")
-                startNotifications()
+                prepareWheelNotifications(peripheral)
                 return
             }
             setStatus(CWL("已发现 {1} 个特征。仅枚举 UUID 与属性；不读取、不写入，通知需手动开启。", [String(describing: (characteristics.count))]))
@@ -12992,6 +13147,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     }
 
     private func disposeBluetooth() {
+        clearWheelPairingAttempt()
         cancelPhoneHotspotPollingRecovery(CWL("蓝牙页面已关闭，已取消自动重连。"))
         cancelDirectStartupProbe(CWL("蓝牙页面已关闭，本次预检已中止；请重新点击启动。"))
         if presentationMode == .networkProvisioning {

@@ -1,6 +1,160 @@
 {
   "sourceLanguage": "zh-Hans",
   "strings": {
+    "确认魔术轮连接": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Confirm Magic Wheel connection"
+          }
+        }
+      }
+    },
+    "账号车辆「{1}」尚未绑定蓝牙预设「{2}」。确认是同一辆车后再尝试认证。跳过不影响 Wi-Fi 投屏。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your account vehicle “{1}” is not yet paired with Bluetooth preset “{2}”. Only continue if both refer to the same vehicle. You can skip this and keep projecting over Wi-Fi."
+          }
+        }
+      }
+    },
+    "跳过本次连接": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skip this connection"
+          }
+        }
+      }
+    },
+    "尝试车辆认证": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Try vehicle authentication"
+          }
+        }
+      }
+    },
+    "魔术轮匹配 · 当前车辆已绑定此仪表": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Magic Wheel · This dashboard is paired with the current vehicle"
+          }
+        }
+      }
+    },
+    "魔术轮匹配 · 与历史绑定一致，仍需车辆认证": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Magic Wheel · Previous pairing matches. Vehicle authentication is still required"
+          }
+        }
+      }
+    },
+    "魔术轮匹配 · 无已验证绑定，等待确认车辆与蓝牙预设": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Magic Wheel · No verified pairing. Waiting for confirmation of the vehicle and Bluetooth preset"
+          }
+        }
+      }
+    },
+    "魔术轮匹配 · 已确认本次尝试，等待车辆认证": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Magic Wheel · Connection attempt confirmed. Waiting for vehicle authentication"
+          }
+        }
+      }
+    },
+    "魔术轮匹配 · 已跳过本次辅助连接": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Magic Wheel · Auxiliary connection skipped for this session"
+          }
+        }
+      }
+    },
+    "魔术轮匹配 · 车辆与仪表绑定冲突，请核对账号车辆和蓝牙预设": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Magic Wheel · Pairing conflict. Check the account vehicle and Bluetooth preset"
+          }
+        }
+      }
+    },
+    "魔术轮匹配 · 车辆凭据、预设或连接已变化，已取消认证": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Magic Wheel · Credentials, preset or connection changed. Authentication canceled"
+          }
+        }
+      }
+    },
+    "魔术轮匹配 · 车辆认证通过，已绑定此仪表": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Magic Wheel · Vehicle authenticated and dashboard paired"
+          }
+        }
+      }
+    },
+    "魔术轮匹配 · 车辆认证通过，但未能保存绑定": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Magic Wheel · Vehicle authenticated, but the pairing could not be saved"
+          }
+        }
+      }
+    },
+    "魔术轮匹配 · 仪表拒绝认证，未更改绑定": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Magic Wheel · The dashboard rejected authentication. Pairing unchanged"
+          }
+        }
+      }
+    },
     "高级设置 · 蓝牙 {1}": {
       "extractionState": "manual",
       "localizations": {

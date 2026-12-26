@@ -9026,6 +9026,27 @@ public enum NiuKqiAuthLogReplyKind: String, Equatable, Sendable {
     }
 }
 
+/// No names, identifiers or credential material in exported pairing events.
+public enum NiuWheelPairingEvent: Equatable, Sendable {
+    case bound, previousPair, needsConfirmation, confirmed, skipped, conflict, changed
+    case saved, saveFailed, rejected
+
+    func localizedText() -> String {
+        switch self {
+        case .bound: return NiuBLECL("魔术轮匹配 · 当前车辆已绑定此仪表")
+        case .previousPair: return NiuBLECL("魔术轮匹配 · 与历史绑定一致，仍需车辆认证")
+        case .needsConfirmation: return NiuBLECL("魔术轮匹配 · 无已验证绑定，等待确认车辆与蓝牙预设")
+        case .confirmed: return NiuBLECL("魔术轮匹配 · 已确认本次尝试，等待车辆认证")
+        case .skipped: return NiuBLECL("魔术轮匹配 · 已跳过本次辅助连接")
+        case .conflict: return NiuBLECL("魔术轮匹配 · 车辆与仪表绑定冲突，请核对账号车辆和蓝牙预设")
+        case .changed: return NiuBLECL("魔术轮匹配 · 车辆凭据、预设或连接已变化，已取消认证")
+        case .saved: return NiuBLECL("魔术轮匹配 · 车辆认证通过，已绑定此仪表")
+        case .saveFailed: return NiuBLECL("魔术轮匹配 · 车辆认证通过，但未能保存绑定")
+        case .rejected: return NiuBLECL("魔术轮匹配 · 仪表拒绝认证，未更改绑定")
+        }
+    }
+}
+
 public enum NiuKqiAuthLogBinding: String, Equatable, Sendable {
     case matched
     case mismatched
@@ -9205,6 +9226,7 @@ public struct NiuBLEDiagnosticLog {
                                   reason: NiuVehicleAuthorizationLogReason)
         case photoStage(String)
         case kqiAuthorization(NiuKqiAuthDiagnostic)
+        case wheelPairing(NiuWheelPairingEvent)
         case navigationStream(NiuNavigationStreamLog)
         /// Frame-level diagnostic. Hex is truncated by the caller and never
         /// contains credentials, device names or addresses.
@@ -13340,6 +13362,31 @@ enum NiuKqiCloud {
     }
 }
 
+/// Pinned for a single NXT Hyper auxiliary scan. History is only a selection hint.
+/// Neither a remembered pair nor user confirmation writes a Keychain binding.
+struct NiuWheelPairingTarget: Equatable {
+    let vehicle: String
+    let preset: String
+
+    init?(nxtHyper: Bool, accountVersion: Int, vehicle: String, preset: String) {
+        guard nxtHyper, accountVersion == 20, !vehicle.isEmpty, !preset.isEmpty else { return nil }
+        self.vehicle = vehicle
+        self.preset = preset
+    }
+
+    func requiresCheck(measuredVersion: Int?) -> Bool { measuredVersion == 20 }
+
+    func check(currentVehicle: String?, selected: String?, connected: String?,
+               bound: String?, history: [String: String]) -> NiuWheelPairingEvent {
+        guard currentVehicle == vehicle,
+              selected == preset, connected == preset else { return .changed }
+        if let bound { return bound == preset ? .bound : .conflict }
+        if let previous = history[vehicle], previous != preset { return .conflict }
+        if history.contains(where: { $0.key != vehicle && $0.value == preset }) { return .conflict }
+        return history[vehicle] == preset ? .previousPair : .needsConfirmation
+    }
+}
+
 struct NiuSavedVehicle: Codable, Equatable {
     let credential: NiuKqiCredentials
     let peer: UUID?
@@ -13537,6 +13584,7 @@ final class NiuKqiCredentialVault: @unchecked Sendable {
 
     // Read the visible label and capabilities together, without exposing BLE secrets to the UI.
     struct ProjectionSummary: Equatable {
+        let vehicleDigest: String
         let label: String
         let panel: String?
         let flags: [String: Bool]
@@ -13557,7 +13605,8 @@ final class NiuKqiCredentialVault: @unchecked Sendable {
 
     private func summary(for saved: NiuSavedVehicle) -> ProjectionSummary {
         let value = saved.credential
-        return ProjectionSummary(label: value.vehicleLabel ?? value.bleName ?? value.maskedMac,
+        return ProjectionSummary(vehicleDigest: Self.socIdentityDigest(for: value),
+                                 label: value.vehicleLabel ?? value.bleName ?? value.maskedMac,
                                  panel: value.panelSize,
                                  flags: value.projectionFeatures ?? [:],
                                  bleName: value.bleName,
