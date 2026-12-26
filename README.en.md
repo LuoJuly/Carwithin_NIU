@@ -8,7 +8,7 @@ CarWithin runs CarPlay on an iPhone and receives local CarLife on Android. Use n
 
 iOS 1.3.1 (48) includes [upstream iOS 1.3.0 (31) updates](https://github.com/xmz28/CarWithin/compare/f48e9c4...5790f89) for background projection freeze and dashboard reconnection fixes, simulated dashboard regression tests and browser buffer-edge recovery, while retaining this fork's NIU projection, Bluetooth presets, handlebar controls and CarPlay diagnostics. Experimental CarLink support for factory head units requires a separate [native build](docs/carlink-direct.md).
 
-Android 1.2.2 incorporates [upstream Android 1.2.1](https://github.com/xmz28/CarWithin/compare/015601d...9804af0), including vehicle profile imports, QR scanning, hotspot pairing, handlebar controls, a vertical battery card and experimental Voge 250RR and Tailing 7-inch profiles. NIU models retain this fork’s connection and streaming settings.
+Android 1.3.1 (build 15) incorporates [upstream changes through a2a6a40](https://github.com/xmz28/CarWithin/commit/a2a6a40). It adds experimental KYMCO H150, SYM Cruisym 250, SYM Husky 150 and Likemoto Gobi 250 profiles, a full-screen swipe menu and decoder recovery.
 
 ## Projection previews
 

@@ -44,7 +44,7 @@ CarPlay 和 CarLife 分别截自 iPhone 和安卓手机的本机预览。安卓�
 - [骑行仪表](#骑行仪表和天气)可独立选择电量与续航来源，云端电量模式只展示可取得的电池数据。
 - [蓝牙图片投屏](#蓝牙图片投屏)支持 NX 风速 2026、FX 风速 2026、NX 风速 Plus、FX 风速 Plus、MT Sport 2026、NLT Citi 2025、NST Citi 2026、FS Citi 2026、FXT Sport 2025、NXT Sport 2025、NXT Play 2024、NXT2 Citi 2026 5 寸、NXT2 Sport 2026 5 寸和 NX 马拉松 2026 5 寸。每款车可单独保存画质、发送间隔、画面比例、自适应传输和自动重连设置。
 - **iOS 1.3.1（48）**　同步[上游 iOS 1.3.0（31）更新](https://github.com/xmz28/CarWithin/compare/f48e9c4...5790f89)，包括后台投屏停帧与仪表断线重连修复、模拟仪表回归测试和浏览器缓冲边缘恢复；同时保留本分支的小牛投屏、蓝牙预设、车把按键与 CarPlay 诊断功能。
-- **Android 1.2.2**　合入 [上游 Android 1.2.1](https://github.com/xmz28/CarWithin/compare/015601d...9804af0)，支持外部车型预设导入、相机扫码、热点配对、车把按键和竖版电池卡片，新增无极 250RR 和台铃 7 寸实验档。小牛车型继续使用本分支的连接和视频发送设置。
+- **Android 1.3.1（构建 15）**　[同步上游至 a2a6a40](https://github.com/xmz28/CarWithin/commit/a2a6a40)，新增光阳 H150、三阳巡弋 250、三阳哈士奇 150、力刻戈壁 250 实验预设，支持全屏侧滑菜单和解码超时恢复。
 - **Android 上游同步**　合入 [CarWithin 的 Android 更新](https://github.com/xmz28/CarWithin/compare/2b17cab402d4fd8b9a16480211a870d42e471d7f...015601d097d31e4543c2c81b3d6ca9a7f39b4f58)，包括自适应画布、浏览器追帧、仪表配对提示、更多实验车型和达锂、天邦达只读试连。详见 [Android 说明](android/README.md#上游仪表与连接更新)。
 
 ## 支持的设备

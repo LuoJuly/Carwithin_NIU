@@ -12,18 +12,22 @@ import android.os.Build
 //   protocolMinor      CarLife minor version to announce (OPPO 4.0, Xiaomi 4.1)
 //   defersChannels     true when the host keeps VIDEO..DATA closed until it has seen the HU version
 //   officialDeviceInfo true when 0x18003 must follow CarlifeDeviceInfo field numbers
+//                      (also implies a fixed canvas for Xiaomi, see keepExactCanvas)
+//   keepExactCanvas    true when DISABLE_RESOLUTION_OPTION must be sent so the downstream Baidu
+//                      component keeps the instrument-proportional canvas instead of forcing 16:9
 internal enum class LocalCarLifeHost(
     private val defaultTitle: String,
     private val packageName: String,
     val protocolMinor: Int = 0,
     val defersChannels: Boolean = false,
     val officialDeviceInfo: Boolean = false,
+    val keepExactCanvas: Boolean = false,
 ) {
-    OPPO("OPPO Car+", "com.oplus.ocar"),
+    OPPO("OPPO Car+", "com.oplus.ocar", keepExactCanvas = true),
     XIAOMI("小米 CarWith", "com.miui.carlink", protocolMinor = 1, defersChannels = true, officialDeviceInfo = true),
     VIVO_JOVI("vivo Jovi InCar", "com.vivo.carlauncher"),
     SAMSUNG("三星车联（实验）", SamsungCarLifeHost.PACKAGE_NAME, protocolMinor = 1, defersChannels = true, officialDeviceInfo = true),
-    BAIDU_CARLIFE("百度 CarLife+", "com.baidu.carlife"),
+    BAIDU_CARLIFE("百度 CarLife+", "com.baidu.carlife", keepExactCanvas = true),
     HONOR("荣耀车联（实验）", "com.hihonor.auto"),
     SYSTEM_CARLIFE("系统 CarLife+（通用/实验）", "system.carlife");
 

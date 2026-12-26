@@ -36,6 +36,12 @@ internal data class OutputDisplayArea(val left: Int = 0, val right: Int = 0, val
     }
 }
 
+internal fun defaultOutputDisplayArea(model: InstrumentModel): OutputDisplayArea = when (model) {
+    InstrumentModel.ZEEHO_AE5I -> OutputDisplayArea(top = 58, bottom = 58)
+    InstrumentModel.KOVE_800X_HARD -> OutputDisplayArea(bottom = 30)
+    else -> OutputDisplayArea()
+}
+
 /** Render in output pixels. Clip as well as translate because drawColor and maps can fill the canvas. */
 internal inline fun OutputDisplayArea.drawInside(
     canvas: android.graphics.Canvas, width: Int, height: Int, draw: (Int, Int) -> Unit,
@@ -64,7 +70,7 @@ internal fun niuDefaultDisplayArea(model: InstrumentModel, width: Int, height: I
     val inset = when (model) {
         InstrumentModel.NIU_OS_FIVE -> 32
         InstrumentModel.NIU_NX_HYPER -> NIU_DEFAULT_TOP_MARGIN
-        else -> return OutputDisplayArea()
+        else -> return defaultOutputDisplayArea(model).bounded(width, height)
     }
     val top = if (height >= NIU_DEFAULT_MIN_SIDE + inset) inset else 0
     return OutputDisplayArea(top = top).bounded(width, height)

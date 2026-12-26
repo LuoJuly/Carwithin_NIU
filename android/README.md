@@ -6,6 +6,13 @@ CarWithin 在同一台 Android 手机上接收系统 CarLife 画面，支持手�
 
 蓝牙车型默认开启「画面比例补偿」。当 CarLife 或 CarPlay 返回的画面与仪表比例不同时，自动保留完整画面并模糊填边。水平、垂直微调支持 50%–150%，默认各 100%。关闭补偿后可单独选择「拉伸铺满」。设置和参数快照按车型保存。
 
+## Android 1.3.1
+
+- 全屏时从右侧边缘中部向左滑，可退出全屏、切换悬浮窗或停止 CarLife。感谢 colyandtomy 贡献[全屏菜单](https://github.com/xmz28/CarWithin/pull/371)和[光阳 H150 适配](https://github.com/xmz28/CarWithin/pull/373)。
+- [三阳巡弋 250](https://github.com/xmz28/CarWithin/pull/378) 和[哈士奇 150](https://github.com/xmz28/CarWithin/pull/401) 需在系统 Wi-Fi 设置中加入自己的 SmartWF- 热点，返回应用确认。哈士奇可扫描仪表二维码读取密码。
+- [力刻戈壁 250](https://github.com/xmz28/CarWithin/pull/405) 首次连接前退出 MotoFUN，打开仪表的手机互联页，扫描 P2P 并选中自己的 EASYCONN_5G- 仪表。连接成功后启动 CarLife。
+- OPPO Car+ 保留非 16∶9 画面比例。遇到短暂解码超时会保留连接并尝试恢复画面，连续超时仍可能停播。
+
 ## 保存和分享小牛投屏配置
 
 在「车型预设」→「小牛投屏」点「自定义」，输入名称即可复制当前参数。也可以直接修改内置车型的参数，第一次保存会自动创建副本。继续修改会更新这份副本，重新选择内置车型可切回原配置。
@@ -24,7 +31,7 @@ CarWithin 在同一台 Android 手机上接收系统 CarLife 画面，支持手�
 
 ## 下载与安装
 
-小牛分支当前源码版本为 **1.2.2（构建 13）**，最低 Android 8.0（API 26）。[下载 Android Release](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.5-niu.5)。同机 CarLife 可使用 OPPO Car+、小米 CarWith、vivo Jovi InCar 或独立百度 CarLife+。
+小牛分支当前源码版本为 **1.3.1（构建 15）**，最低 Android 8.0（API 26）。[下载 Android Release](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.5-niu.5)。同机 CarLife 可使用 OPPO Car+、小米 CarWith、vivo Jovi InCar 或独立百度 CarLife+。
 
 试装请选择 `release-test-signed.apk`。每次构建使用新的临时签名，无法覆盖其他签名安装的同包名应用。长期升级建议下载 `release-unsigned.apk`，用自己的固定密钥签名。
 
