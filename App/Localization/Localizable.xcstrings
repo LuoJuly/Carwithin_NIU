@@ -96636,6 +96636,28 @@
         }
       }
     },
+    "设备型号：{1}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Device model: {1}"
+          }
+        }
+      }
+    },
+    "系统版本：{1}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OS version: {1}"
+          }
+        }
+      }
+    },
     "扫描={1}，连接处理中={2}，蓝牙可用={3}，候选数={4}": {
       "extractionState": "manual",
       "localizations": {

@@ -10684,6 +10684,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             CWL("帧级记录仅含截断 hex（≤32 字节），不含凭据、设备标识、名称或地址；未接入已授权适配器时不会产生 TX 或业务 ACK。"),
             ""
         ]
+        lines.insert(contentsOf: DiagnosticDeviceInfo.lines, at: 2)
         let entries = diagnosticLog.entries.suffix(preview ? 256 : diagnosticLog.entryCount)
         if preview && diagnosticLog.entryCount > 256 { lines.append(CWL("仅预览最近 256 条，导出包含全部保留记录。")) }
         if entries.isEmpty {

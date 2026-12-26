@@ -1,4 +1,49 @@
 import Foundation
+#if canImport(UIKit)
+import UIKit
+#endif
+#if canImport(Darwin)
+import Darwin
+#endif
+
+/// Device identification included in standard and full diagnostic log exports.
+enum DiagnosticDeviceInfo {
+    static var lines: [String] {
+        #if canImport(UIKit)
+        var system = utsname()
+        _ = uname(&system)
+        let machine = withUnsafeBytes(of: &system.machine) { bytes in
+            String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)
+        }
+        let identifier = ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] ?? machine
+        let device = UIDevice.current
+        let model = device.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let modelText: String
+        if !identifier.isEmpty, !model.isEmpty, identifier != model {
+            modelText = "\(identifier)（\(model)）"
+        } else if !identifier.isEmpty {
+            modelText = identifier
+        } else {
+            modelText = model.isEmpty ? "未知" : model
+        }
+        let systemName = device.systemName.isEmpty ? "iOS" : device.systemName
+        let systemVersion = device.systemVersion.isEmpty ? "未知" : device.systemVersion
+        return [
+            CWL("设备型号：{1}", [modelText]),
+            CWL("系统：{1}", [systemName]),
+            CWL("系统版本：{1}", [systemVersion])
+        ]
+        #else
+        return [
+            CWL("设备型号：{1}", ["未知"]),
+            CWL("系统：{1}", ["未知"]),
+            CWL("系统版本：{1}", ["未知"])
+        ]
+        #endif
+    }
+
+    static var header: String { lines.joined(separator: "\n") }
+}
 
 /// Bounded in-memory raw Bluetooth/network trace for the explicit full-log export.
 /// Entries are converted to HEX only on export; sensitive payloads are intentionally not redacted.
@@ -62,6 +107,7 @@ final class RawPacketTrace: @unchecked Sendable {
         nowFormatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
         let digits = Array("0123456789ABCDEF")
         var out = "===== 完整蓝牙与网络收发日志 =====\n"
+        out += DiagnosticDeviceInfo.lines.joined(separator: "\n") + "\n"
         out += "导出时间：\(nowFormatter.string(from: now))\n"
         out += "说明：按记录顺序保存原始收发字节（HEX）。最多保留最近 \(maxBytes / 1024 / 1024) MB 或 \(maxEntries) 条，超出后丢弃最早记录；本次丢弃 \(droppedCount) 条。\n"
         out += "注意：原始收发数据可能包含账号、密码、令牌、热点名称、设备地址等敏感信息，请仅在私密环境查看和分享。\n"
@@ -113,7 +159,11 @@ enum LocalDiagnosticLog {
     }
 
     @MainActor static func export(_ completion: @escaping (URL?) -> Void) {
-        store.exportForSharing(bluetoothLog: NiuBluetoothViewController.sessionLogForExport(), completion: completion)
+        store.exportForSharing(
+            bluetoothLog: NiuBluetoothViewController.sessionLogForExport(),
+            header: DiagnosticDeviceInfo.header,
+            completion: completion
+        )
     }
 
     @MainActor static func exportFull(_ completion: @escaping (URL?) -> Void) {
@@ -121,17 +171,20 @@ enum LocalDiagnosticLog {
             bluetoothLog: NiuBluetoothViewController.sessionLogForExport(),
             fullPacketLog: RawPacketTrace.shared.export(),
             fullDiagnostics: true,
+            header: DiagnosticDeviceInfo.header,
             completion: completion
         )
     }
 
     static func exportTransientLines(_ lines: [String], completion: @escaping (URL?) -> Void) {
-        store.exportTransientLines(lines, completion: completion)
+        store.exportTransientLines(lines, header: DiagnosticDeviceInfo.header, completion: completion)
     }
 
     static func exportFullTransientLines(_ lines: [String], completion: @escaping (URL?) -> Void) {
         store.exportTransientLines(lines, fullPacketLog: RawPacketTrace.shared.export(),
-                                   fullDiagnostics: true, completion: completion)
+                                   fullDiagnostics: true,
+                                   header: DiagnosticDeviceInfo.header,
+                                   completion: completion)
     }
 
     @MainActor static func clear(_ completion: (() -> Void)? = nil) {

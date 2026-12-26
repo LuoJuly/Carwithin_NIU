@@ -56,6 +56,7 @@ internal object NiuPacketTrace {
     @Synchronized
     fun export(now: Long = System.currentTimeMillis()): String = buildString {
         appendLine("===== 完整蓝牙与网络收发日志 =====")
+        niuDiagnosticDeviceLines().forEach { appendLine(it) }
         appendLine("导出时间：${exportTime.format(Date(now))}")
         appendLine(
             "说明：按记录顺序保存原始收发字节（HEX）。最多保留最近 ${MAX_BYTES / 1024 / 1024} MB 或 " +

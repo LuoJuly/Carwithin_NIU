@@ -138,7 +138,12 @@ internal fun NiuDiagnosticLogActions(
         val base = niuCompleteDiagnosticText(logs, appVersion, System.currentTimeMillis(),
             settingsSummary, bluetooth?.snapshot())
         if (!full) return base
-        return base ?: "CarWithin 普通日志\n应用版本：$appVersion\n导出时间：${niuDiagnosticTimestamp(System.currentTimeMillis())}"
+        return base ?: buildString {
+            appendLine("CarWithin 普通日志")
+            appendLine("应用版本：$appVersion")
+            niuDiagnosticDeviceLines().forEach { appendLine(it) }
+            appendLine("导出时间：${niuDiagnosticTimestamp(System.currentTimeMillis())}")
+        }.trimEnd()
     }
 
     val treePicker = rememberLauncherForActivityResult(
@@ -189,7 +194,12 @@ internal fun NiuDiagnosticLogActions(
     }
 
     fun startExport(full: Boolean) {
-        val text = snapshot(full) ?: "CarWithin $appVersion"
+        val text = snapshot(full) ?: buildString {
+            appendLine("CarWithin 普通日志")
+            appendLine("应用版本：$appVersion")
+            niuDiagnosticDeviceLines().forEach { appendLine(it) }
+            appendLine("导出时间：${niuDiagnosticTimestamp(System.currentTimeMillis())}")
+        }.trimEnd()
         val fullTrace = if (full) NiuPacketTrace.export() else null
         val fileName = niuDiagnosticExportFileName(System.currentTimeMillis(), full)
         val tree = exportTree

@@ -156,6 +156,7 @@ public final class DiagnosticLogStore {
         bluetoothLog: String = "",
         fullPacketLog: String = "",
         fullDiagnostics: Bool = false,
+        header: String = "",
         temporaryDirectory: URL = FileManager.default.temporaryDirectory,
         completion: @escaping (URL?) -> Void
     ) {
@@ -165,7 +166,8 @@ public final class DiagnosticLogStore {
                 DispatchQueue.main.async { completion(nil) }
                 return
             }
-            if !fullDiagnostics && files.count == 1 && bluetoothLog.isEmpty && fullPacketLog.isEmpty {
+            if !fullDiagnostics && header.isEmpty && files.count == 1 &&
+                bluetoothLog.isEmpty && fullPacketLog.isEmpty {
                 DispatchQueue.main.async { completion(files[0].url) }
                 return
             }
@@ -178,8 +180,11 @@ public final class DiagnosticLogStore {
                 try Data().write(to: exportURL, options: .atomic)
                 let output = try FileHandle(forWritingTo: exportURL)
                 defer { try? output.close() }
+                if !header.isEmpty {
+                    try output.write(contentsOf: Data("\(header)\n----\n".utf8))
+                }
                 for (index, file) in chronological.enumerated() {
-                    if index > 0 { try output.write(contentsOf: Data("\n".utf8)) }
+                    if index > 0 || !header.isEmpty { try output.write(contentsOf: Data("\n".utf8)) }
                     try output.write(contentsOf: Data("===== \(file.name) =====\n".utf8))
                     try Self.streamFile(from: file.url, to: output)
                 }
@@ -202,6 +207,7 @@ public final class DiagnosticLogStore {
         _ lines: [String],
         fullPacketLog: String = "",
         fullDiagnostics: Bool = false,
+        header: String = "",
         temporaryDirectory: URL = FileManager.default.temporaryDirectory,
         completion: @escaping (URL?) -> Void
     ) {
@@ -210,7 +216,9 @@ public final class DiagnosticLogStore {
                 DispatchQueue.main.async { completion(nil) }
                 return
             }
-            var content = lines.map(Self.redactCredentials).joined(separator: "\n") + "\n"
+            var content = ""
+            if !header.isEmpty { content += header + "\n----\n" }
+            content += lines.map(Self.redactCredentials).joined(separator: "\n") + "\n"
             if !fullPacketLog.isEmpty { content += "\n" + fullPacketLog + "\n" }
             let url = temporaryDirectory.appendingPathComponent(
                 Self.exportFileName(full: fullDiagnostics, date: Date(), calendar: self.calendar)
