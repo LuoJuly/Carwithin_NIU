@@ -24,6 +24,17 @@ jobs:
           xcodebuild -version
           echo "XCODE_VERSION=$(xcodebuild -version | sed -n '1p')" >> "$GITHUB_ENV"
 
+      - name: Run NIU BLE projection smoke
+        shell: bash
+        run: |
+          set -euo pipefail
+          swiftc -parse-as-library -swift-version 5 \
+            App/NiuBLEProjection.swift \
+            App/NiuBLEImageFrame.swift \
+            Tools/NiuBLEProjectionSmoke.swift \
+            -o "$RUNNER_TEMP/niu-ble-smoke"
+          "$RUNNER_TEMP/niu-ble-smoke"
+
       - name: Run NIU display smoke
         shell: bash
         run: |
@@ -66,17 +77,6 @@ jobs:
             Tools/NiuSourceSmoke.swift \
             -o "$RUNNER_TEMP/niu-source-smoke"
           "$RUNNER_TEMP/niu-source-smoke"
-
-      - name: Run NIU BLE projection smoke
-        shell: bash
-        run: |
-          set -euo pipefail
-          swiftc -parse-as-library -swift-version 5 \
-            App/NiuBLEProjection.swift \
-            App/NiuBLEImageFrame.swift \
-            Tools/NiuBLEProjectionSmoke.swift \
-            -o "$RUNNER_TEMP/niu-ble-smoke"
-          "$RUNNER_TEMP/niu-ble-smoke"
 
       - name: Build unsigned app
         shell: bash

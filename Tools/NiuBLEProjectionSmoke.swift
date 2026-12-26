@@ -3619,10 +3619,15 @@ struct NiuBLEProjectionSmoke {
                      "matching generation invalidates session")
         NiuKqiCloudMemorySession.clear()
         var failures = 0
+        var total = 0
+        // Keep the Actions log bounded so runner buffering cannot drop the
+        // failing assertions at the end of this suite. Preserve local detail.
+        let verbose = ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] != "true"
 
         func check(_ condition: Bool, _ name: String) {
+            total += 1
             if condition {
-                print("ok - \(name)")
+                if verbose { print("ok - \(name)") }
             } else {
                 print("FAIL - \(name)")
                 failures += 1
@@ -10966,11 +10971,11 @@ struct NiuBLEProjectionSmoke {
         }
 
         if failures == 0 {
-            print("NiuBLEProjectionSmoke: PASS")
+            print("NiuBLEProjectionSmoke: PASS (\(total) checks)")
         } else {
             print("NiuBLEProjectionSmoke: FAIL (\(failures) checks)")
             fflush(stdout)
-            fatalError("NiuBLEProjectionSmoke failed")
+            exit(1)
         }
     }
 
