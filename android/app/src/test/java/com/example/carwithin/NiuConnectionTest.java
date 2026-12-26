@@ -185,6 +185,9 @@ public class NiuConnectionTest {
             int timestamp = java.nio.ByteBuffer.wrap(configWire).getInt(7);
             assertArrayEquals(NiuProtocol.timestampCountdownPackets(
                 java.util.Arrays.copyOf(config, 30), timestamp).get(0), configWire);
+            // Keep the peer open until the client finishes writing the entire keyframe.
+            for (byte[] packet : NiuProtocol.timestampCountdownPackets(idr, timestamp)) assertFrame(in, packet);
+            assertFrame(in, NiuProtocol.STOP);
         }, (route, port) -> {
             try (NiuConnection connection = new NiuConnection(
                     route, NiuProtocol.FORMAT_TIMESTAMP_COUNTDOWN, nxtPhoneHotspotCaptureOptions(), port, 5000)) {
