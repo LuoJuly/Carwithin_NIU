@@ -3206,48 +3206,6 @@ enum NiuCarPlayControlRoute: Equatable {
     }
 }
 
-/// Temporary single-variable experiments for the Wi-Fi output `.network` callback path.
-/// Selected manually in Wi-Fi output settings; persisted for the next local CarPlay start.
-enum NiuCarPlayNetworkExperiment: String, CaseIterable, Equatable, Sendable {
-    case baseline
-    case publicKey
-    case loopback
-    case noWiFiConfig
-    case phonePoke
-    case dualStack
-
-    static let storageKey = "niu.carPlayNetworkExperiment"
-    static func load(defaults: UserDefaults = .standard) -> Self {
-        guard let raw = defaults.string(forKey: storageKey), let value = Self(rawValue: raw) else {
-            return .baseline
-        }
-        return value
-    }
-    func save(defaults: UserDefaults = .standard) {
-        defaults.set(rawValue, forKey: Self.storageKey)
-    }
-    var title: String {
-        switch self {
-        case .baseline: return CWL("默认（当前行为）")
-        case .publicKey: return CWL("A · 附带 AirPlay 公钥")
-        case .loopback: return CWL("B · 本机回环地址")
-        case .noWiFiConfig: return CWL("C · 不附带 Wi-Fi 配置")
-        case .phonePoke: return CWL("D · 主动请求回连（/ctrl-int/1/connect）")
-        case .dualStack: return CWL("E · 仅无线组＋IPv6 链路本地")
-        }
-    }
-    var symbolName: String {
-        switch self {
-        case .baseline: return "arrow.counterclockwise"
-        case .publicKey: return "key.horizontal"
-        case .loopback: return "arrow.triangle.2.circlepath"
-        case .noWiFiConfig: return "wifi.slash"
-        case .phonePoke: return "paperplane"
-        case .dualStack: return "network"
-        }
-    }
-}
-
 /// Shared phone-hotspot compatibility policy for all NIU phone-hotspot attempts,
 /// including presets without a bound model identity (NXT Hyper / Ultra / U3).
 /// It never promotes other modes, P2P, dashboard Wi-Fi or configured networks.

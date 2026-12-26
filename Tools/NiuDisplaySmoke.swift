@@ -4251,20 +4251,6 @@ struct NiuDisplaySmoke {
         precondition(NiuLocalAddressDiagnostic.maskedIPv4("fe80::1") == "IPv6")
         precondition(NiuLocalAddressDiagnostic.maskedIPv4("bad") == "?")
         precondition(NiuLocalAddressDiagnostic.maskedIPv4("") == "-")
-        let experimentSuite = "NiuDisplaySmoke.carPlayExperiment." + UUID().uuidString
-        let experimentDefaults = UserDefaults(suiteName: experimentSuite)!
-        experimentDefaults.removePersistentDomain(forName: experimentSuite)
-        precondition(NiuCarPlayNetworkExperiment.load(defaults: experimentDefaults) == .baseline)
-        precondition(NiuCarPlayNetworkExperiment.allCases == [
-            .baseline, .publicKey, .loopback, .noWiFiConfig, .phonePoke, .dualStack,
-        ])
-        for experiment in NiuCarPlayNetworkExperiment.allCases {
-            experiment.save(defaults: experimentDefaults)
-            precondition(NiuCarPlayNetworkExperiment.load(defaults: experimentDefaults) == experiment)
-        }
-        experimentDefaults.set("unknown", forKey: NiuCarPlayNetworkExperiment.storageKey)
-        precondition(NiuCarPlayNetworkExperiment.load(defaults: experimentDefaults) == .baseline)
-        experimentDefaults.removePersistentDomain(forName: experimentSuite)
         precondition(NiuLinkPreflight.evaluate(mode: .phoneHotspot, target: "192.168.1.50",
                                                candidates: en2Only).address == "192.168.1.20",
                      "en2 must route a shared external hotspot")

@@ -46,28 +46,6 @@ final class AccessoryMessagesTests: XCTestCase {
         XCTAssertThrowsError(try AccessoryMessages.startSession(address: "::1", port: 51962,
             deviceID: "02:03:04:05:06:07", airPlayPublicKey: Data(count: 31)))
     }
-    func testDualStackWirelessSessionRepeatsAddressesAndOmitsWiredGroup() throws {
-        let wifi = try AccessoryMessages.WiFi(ssid: "Test Network", password: "test-passphrase", channel: 36)
-        let message = try AccessoryMessages.startSession(addresses: ["192.168.1.20", "fe80::1234"], port: 7000,
-            deviceID: "02:03:04:05:06:07", wifi: wifi, includesWiredGroup: false)
-        let decoded = try IAP2Message.parse(message.encoded())
-        XCTAssertNil(decoded.parameters.first { $0.id == 0 })
-        let wireless = try IAP2Parameter.parse(XCTUnwrap(decoded.parameters.first { $0.id == 1 }).value)
-        XCTAssertEqual(wireless.filter { $0.id == 3 }.map(\.value),
-                       [Data("192.168.1.20\0".utf8), Data("fe80::1234\0".utf8)])
-        XCTAssertEqual(wireless.first { $0.id == 4 }?.value, Data([2]))
-    }
-    func testMultipleWiredAddressesUseRepeatedIdZero() throws {
-        let message = try AccessoryMessages.startSession(addresses: ["10.0.0.1", "169.254.5.5"], port: 5000,
-            deviceID: "02:03:04:05:06:07")
-        let group = try IAP2Parameter.parse(XCTUnwrap(message.parameters.first { $0.id == 0 }).value)
-        XCTAssertEqual(group.map(\.value), [Data("10.0.0.1\0".utf8), Data("169.254.5.5\0".utf8)])
-        XCTAssertNil(message.parameters.first { $0.id == 1 })
-        XCTAssertThrowsError(try AccessoryMessages.startSession(addresses: [], port: 5000,
-            deviceID: "02:03:04:05:06:07"))
-        XCTAssertThrowsError(try AccessoryMessages.startSession(addresses: ["bad\0address"], port: 5000,
-            deviceID: "02:03:04:05:06:07"))
-    }
     func testIdentificationTransportIDsAndBluetoothAddress() throws {
         let message = try AccessoryMessages.identification(name: "Test", deviceID: "02:03:04:05:06:07")
         for (groupID, transportID) in [(UInt16(16), UInt8(1)), (17, 2), (24, 3)] {

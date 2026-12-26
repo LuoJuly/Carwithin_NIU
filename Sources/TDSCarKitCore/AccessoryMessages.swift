@@ -39,37 +39,18 @@ public enum AccessoryMessages {
     }
     public static func startSession(address: String, port: UInt16, deviceID: String, wifi: WiFi? = nil,
                                     airPlayPublicKey: Data? = nil) throws -> IAP2Message {
-        try startSession(addresses: [address], port: port, deviceID: deviceID, wifi: wifi,
-                         airPlayPublicKey: airPlayPublicKey)
-    }
-    public static func startSession(addresses: [String], port: UInt16, deviceID: String, wifi: WiFi? = nil,
-                                    airPlayPublicKey: Data? = nil,
-                                    includesWiredGroup: Bool = true) throws -> IAP2Message {
         if let key = airPlayPublicKey, key.count != 32 {
             throw ProtocolError.malformed("AirPlay public key length")
-        }
-        let normalized = addresses.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-        guard !normalized.isEmpty,
-              normalized.allSatisfy({ !$0.isEmpty && !$0.contains("\0") && $0.utf8.count <= 63 }) else {
-            throw ProtocolError.malformed("CarPlay address")
         }
         let publicKey = airPlayPublicKey?.map { String(format: "%02x", $0) }.joined() ?? ""
         // sendCarPlayStartSessionManual calls appendU32TLV for parameter 2.
         let portBytes = Data([0, 0, UInt8(truncatingIfNeeded: port >> 8), UInt8(truncatingIfNeeded: port)])
-        var fields: [IAP2Parameter] = []
-        // Group 0 is the wired address list; wireless-only starts omit it.
-        if includesWiredGroup || wifi == nil {
-            fields.append(try group(0, normalized.map { string(0, $0) }))
-        }
+        var fields = [try group(0, [string(0, address)])]
         if let wifi {
-            // Wireless group with one-byte channel and every reachable address as repeated id 3.
-            var wireless: [IAP2Parameter] = [
-                string(0, wifi.ssid), string(1, wifi.password),
-                IAP2Parameter(id: 2, value: Data([wifi.channel]))
-            ]
-            wireless += normalized.map { string(3, $0) }
-            wireless.append(IAP2Parameter(id: 4, value: Data([wifi.password.isEmpty ? 0 : 2])))
-            fields.append(try group(1, wireless))
+            // Wireless group with single-byte channel and security fields.
+            fields.append(try group(1, [string(0, wifi.ssid), string(1, wifi.password),
+                IAP2Parameter(id: 2, value: Data([wifi.channel])), string(3, address),
+                IAP2Parameter(id: 4, value: Data([wifi.password.isEmpty ? 0 : 2]))]))
         }
         fields += [IAP2Parameter(id: 2, value: portBytes), string(3, deviceID), string(4, publicKey), string(5, "509.11")]
         return IAP2Message(id: 0x4301, parameters: fields)

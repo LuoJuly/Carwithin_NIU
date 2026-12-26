@@ -211,27 +211,10 @@ final class SameDeviceProbe {
     private func requestSession(_ configuration: ReceiverConfiguration, includeWiFi: Bool = true) throws {
         let wifi: AccessoryMessages.WiFi?
         let route = configuration.niuControlRoute
-        if !includeWiFi || configuration.omitsCarPlayWiFiConfig ||
-            !route.sendsWiFi(localBLE: expectsLocalControl && configuration.usesBLELocalSession) {
+        if !includeWiFi || !route.sendsWiFi(localBLE: expectsLocalControl && configuration.usesBLELocalSession) {
             wifi = nil
         } else {
             wifi = try AccessoryMessages.WiFi(ssid: configuration.ssid, password: configuration.password, channel: configuration.wifiChannel)
-        }
-        var addresses = [configuration.controlAddress]
-        var includesWiredGroup = true
-        if configuration.carPlayNetworkExperiment == .dualStack {
-            let interfaceName = ReceiverConfiguration.localIPv4Interfaces().first {
-                $0.address == configuration.address
-            }?.name
-            let linkLocal = ReceiverConfiguration.localIPv6LinkLocalAddresses(interface: interfaceName)
-                .map(\.address)
-            for value in linkLocal where !addresses.contains(value) {
-                if addresses.count >= 3 { break }
-                addresses.append(value)
-            }
-            includesWiredGroup = false
-            onLog?(CWL("0x4301 双栈实验 · IPv4 与 IPv6 链路本地 {1} 个 · 仅无线组",
-                       [String(linkLocal.count)]))
         }
         if route != .network {
             onLog?(CWL("本机 CarPlay 请求 · {1} · 端口 {2} · {3}",
@@ -240,14 +223,13 @@ final class SameDeviceProbe {
         // 记录 0x4301 实际携带的地址类型/接口/端口/公钥长度，不输出完整地址或公钥。
         let interface = ReceiverConfiguration.localIPv4Interfaces().first {
             $0.address == configuration.controlAddress
-        }?.name ?? (configuration.niuControlRoute.loopback || configuration.controlLoopback ? "lo0" : "-")
+        }?.name ?? (configuration.niuControlRoute.loopback ? "lo0" : "-")
         onLog?(CWL("0x4301 字段 · {1} · 地址 {2} · 接口 {3} · 端口 {4} · 公钥 {5} 字节 · {6}",
                    [route.label, NiuLocalAddressDiagnostic.maskedIPv4(configuration.controlAddress),
                     interface, String(configuration.port), String(configuration.controlPublicKey?.count ?? 0),
                     wifi == nil ? CWL("不发送 Wi-Fi 配置") : CWL("附带 Wi-Fi 配置")]))
-        try send(AccessoryMessages.startSession(addresses: addresses, port: configuration.port,
-            deviceID: configuration.deviceID, wifi: wifi, airPlayPublicKey: configuration.controlPublicKey,
-            includesWiredGroup: includesWiredGroup))
+        try send(AccessoryMessages.startSession(address: configuration.controlAddress, port: configuration.port,
+            deviceID: configuration.deviceID, wifi: wifi, airPlayPublicKey: configuration.controlPublicKey))
     }
     private func retryAfterNetworkHandoff(_ configuration: ReceiverConfiguration, includeWiFi: Bool) {
         let run = generation
@@ -357,10 +339,8 @@ final class SameDeviceProbe {
                 scheduleControlRetries(configuration)
             }
             requested = true
-            let target = configuration.controlLoopback ? CWL("本机回环") :
-                (configuration.niuControlRoute == .network ? configuration.address : configuration.niuControlRoute.label)
             stage(expectsLocalControl
-                ? CWL("已请求在 {1}:{2} 启动 CarPlay，会话正在等待 TCP 连接", [target, String(describing: configuration.port)])
+                ? CWL("已请求在 {1}:{2} 启动 CarPlay，会话正在等待 TCP 连接", [configuration.niuControlRoute == .network ? configuration.address : configuration.niuControlRoute.label, String(describing: configuration.port)])
                 : CWL("已向 {1}（{2}:{3}）请求 CarPlay。请保持此 App 运行并查看 iPad 画面。", [String(describing: configuration.name), String(describing: configuration.address), String(describing: configuration.port)]))
         default: onLog?(String(format: CWL("未处理的配件消息 0x%04X"), message.id))
         }
