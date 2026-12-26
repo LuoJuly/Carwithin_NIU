@@ -248,8 +248,6 @@ For dashboard or compatible Wi-Fi, both apps prefill `NIU Link+ XXXXXX` for a ne
 
 Saved presets and network history belong to the phone. Check the vehicle status and address over an authorized connection. Disconnect the vehicle from its previous network before sending a different configuration.
 
-If an FX Pro dashboard stays blank while the preview works, park first and check for competing projection sessions. Use 黑屏恢复 to request a keyframe with decoder configuration. If the screen stays blank, use it again to reconnect. A successful TCP write does not confirm a visible image.
-
 After confirming a stable image, stop projection and select 保存实测参数 in the output settings. Restore or clear the local settings for that model at any time while stopped. Wi-Fi records also distinguish connection modes. The records exclude credentials.
 
 **Starting projection.** Phone hotspot setup checks authorization, association and TCP readiness before resuming the requested source. The optional start-after-setup checkbox applies to manual provisioning flows.

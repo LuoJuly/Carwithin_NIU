@@ -251,12 +251,6 @@ final class NativeReceiver {
         niu.requestDeepRefresh()
     }
 
-    /// FX Pro 黑屏恢复：按序补关键帧/参数组，再由用户点击进行有界深度重连。
-    @discardableResult
-    func recoverNiuBlackScreen() -> NiuBlackScreenRecoveryDecision {
-        niu.requestBlackScreenRecovery(isFXPro: NiuVideoSettings.load().model == .fxPro2025)
-    }
-
     // All local instrument presets use the same source check. Sample en0 even
     // when the dashboard socket is gone and there is no media session to poll.
     private func monitorInstrument(_ kind: ReconnectingInstrument, address: String, waitForNavigation: Bool) {

@@ -55141,17 +55141,6 @@
         }
       }
     },
-    "投屏未运行，无法执行黑屏恢复。": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Projection not running; cannot perform black screen recovery."
-          }
-        }
-      }
-    },
     "拉伸铺满": {
       "extractionState": "manual",
       "localizations": {
@@ -56017,17 +56006,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Saved on this device"
-          }
-        }
-      }
-    },
-    "本次会话已完成有界恢复，仍黑屏请停止投屏后重新开始。": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Session completed bounded recovery; if still black, stop projection and restart."
           }
         }
       }
@@ -59639,28 +59617,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Black screen"
-          }
-        }
-      }
-    },
-    "黑屏恢复仅用于小牛 FX Pro 2025。": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Black screen recovery applies only to NIU FX Pro 2025."
-          }
-        }
-      }
-    },
-    "黑屏恢复（FX Pro）": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Black screen recovery (FX Pro)"
           }
         }
       }
@@ -64725,17 +64681,6 @@
         }
       }
     },
-    "上次恢复失败：{1}": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Last recovery failed: {1}"
-          }
-        }
-      }
-    },
     "上次有效数据：{1} 秒前。": {
       "extractionState": "manual",
       "localizations": {
@@ -67739,17 +67684,6 @@
         }
       }
     },
-    "先补关键帧带 SPS/PPS；仍黑屏再点有界深度重连": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "First request a keyframe with SPS/PPS; if still black, use bounded deep reconnect"
-          }
-        }
-      }
-    },
     "先让 iPhone 连接另一部手机的热点或路由器，再选择同名网络。": {
       "extractionState": "manual",
       "localizations": {
@@ -69748,28 +69682,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Available: {1}"
-          }
-        }
-      }
-    },
-    "可用：先补关键帧带 SPS/PPS（不重连 TCP）": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Available: first request a keyframe with SPS/PPS (no TCP reconnect)"
-          }
-        }
-      }
-    },
-    "可用：再执行一次有界深度重连": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Available: run one bounded deep reconnect"
           }
         }
       }
@@ -75670,17 +75582,6 @@
         }
       }
     },
-    "当前未连接仪表或正在重连，无法执行黑屏恢复。": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Dashboard not connected or reconnecting; cannot perform black-screen recovery."
-          }
-        }
-      }
-    },
     "当前构建未开启 Wi-Fi 名称读取；请直接手动填写 Wi-Fi 名称和密码。": {
       "extractionState": "manual",
       "localizations": {
@@ -76403,17 +76304,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Fast refresh interval (≥30 km/h)"
-          }
-        }
-      }
-    },
-    "恢复冷却中，约 {1} 秒后再试。": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Recovery cooling down; retry in about {1} s."
           }
         }
       }
@@ -77162,17 +77052,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Projecting · {1}"
-          }
-        }
-      }
-    },
-    "投屏已停止，无法执行黑屏恢复。": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Projection stopped; cannot perform black-screen recovery."
           }
         }
       }
@@ -81870,17 +81749,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Local preset: {1}"
-          }
-        }
-      }
-    },
-    "本次会话已完成有界恢复；仍黑屏请停止投屏后重新开始。": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Bounded recovery completed for this session; if still black, stop projection and start again."
           }
         }
       }
@@ -94399,28 +94267,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Magic Wheel: no bound business session; this rotation ignored."
-          }
-        }
-      }
-    },
-    "黑屏恢复 1/2：补发关键帧与 SPS/PPS…": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Black-screen recovery 1/2: resending keyframe and SPS/PPS…"
-          }
-        }
-      }
-    },
-    "黑屏恢复 2/2：有界深度重连仪表…": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Black-screen recovery 2/2: bounded deep reconnect to dashboard…"
           }
         }
       }

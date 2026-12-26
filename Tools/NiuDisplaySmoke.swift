@@ -7505,33 +7505,9 @@ struct NiuDisplaySmoke {
         precondition(!configTracker.shouldSkip(configB))
         precondition(configTracker.shouldSkip(configB))
 
-        // FX Pro black-screen recovery is bounded, debounced, and user-driven only.
-        var recovery = NiuBlackScreenRecoveryState()
-        if case .rejected = recovery.request(at: 1, running: true, isFXPro: false) {} else { preconditionFailure("non-FX must be rejected") }
-        if case .rejected = recovery.request(at: 1, running: false, isFXPro: true) {} else { preconditionFailure("not running must be rejected") }
-        precondition(recovery.request(at: 10, running: true, isFXPro: true) == .softKeyframe)
-        if case .rejected = recovery.request(at: 11, running: true, isFXPro: true) {} else { preconditionFailure("rapid second click must be debounced") }
-        precondition(recovery.request(at: 13, running: true, isFXPro: true) == .deepReconnect)
-        if case .rejected = recovery.request(at: 20, running: true, isFXPro: true) {} else { preconditionFailure("bounded recovery must end") }
-        recovery.reset()
-        precondition(recovery.request(at: 30, running: true, isFXPro: true) == .softKeyframe)
-        // Recovery status exposes availability, cooldown/failure reason and bounded per-session limit.
-        let cooldownStatus = recovery.status(at: 30.5, running: true, isFXPro: true)
-        precondition(!cooldownStatus.available && cooldownStatus.message.contains("冷却"))
-        let idleStatus = recovery.status(at: 35, running: false, isFXPro: true)
-        precondition(!idleStatus.available && !idleStatus.message.isEmpty)
-        var exhaustedRecovery = NiuBlackScreenRecoveryState()
-        precondition(exhaustedRecovery.request(at: 1, running: true, isFXPro: true) == .softKeyframe)
-        precondition(exhaustedRecovery.request(at: 4, running: true, isFXPro: true) == .deepReconnect)
-        let exhaustedStatus = exhaustedRecovery.status(at: 7, running: true, isFXPro: true)
-        precondition(!exhaustedStatus.available && exhaustedStatus.message.contains("完成"))
-        if case .rejected(let reason) = exhaustedRecovery.request(at: 10, running: true, isFXPro: true) {
-            precondition(!reason.isEmpty && exhaustedRecovery.status(at: 11, running: true, isFXPro: true).lastFailure == reason)
-        } else { preconditionFailure("per-session recovery must stay bounded") }
         // Runtime evidence separates TCP, first frame, valid response and unknown screen confirmation.
         let runtime = NiuOutputRuntimeStatus(connectedAt: 10, tcpConnected: true, firstFrameWritten: true,
-                                             lastValidResponseAt: 14, recoveryAvailable: true,
-                                             recoveryMessage: "可用：补关键帧", recoveryLastFailure: "通道占用",
+                                             lastValidResponseAt: 14,
                                              heartbeatSummary: "心跳：空闲兼容（写空闲>3s / 读空闲>10s）")
         precondition(!runtime.displayConfirmed)
         precondition(runtime.homeLinkStatus.contains("首帧已发送") && runtime.homeLinkStatus.contains("待确认"))
@@ -7539,11 +7515,9 @@ struct NiuDisplaySmoke {
         let runtimeSummary = runtime.summary(at: 16)
         precondition(runtimeSummary.contains("TCP") && runtimeSummary.contains("首帧") &&
                      runtimeSummary.contains("2.0") && runtimeSummary.contains("未知") &&
-                     runtimeSummary.contains("可用") && runtimeSummary.contains("通道占用") &&
                      runtimeSummary.contains("空闲兼容"))
         let noResponse = NiuOutputRuntimeStatus(connectedAt: 10, tcpConnected: true, firstFrameWritten: false,
-                                               lastValidResponseAt: nil, recoveryAvailable: false,
-                                               recoveryMessage: "不可用", recoveryLastFailure: nil,
+                                               lastValidResponseAt: nil,
                                                heartbeatSummary: "心跳：总开关关闭（不发心跳）")
         precondition(noResponse.lastValidResponseAge(at: 20) == nil)
         precondition(noResponse.summary(at: 20).contains("尚未收到有效回复"))

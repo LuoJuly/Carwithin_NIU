@@ -4248,12 +4248,6 @@ class MainActivity : ComponentActivity() {
                     "重新查找当前 Wi-Fi、重新绑定 TCP，保留 CarLife 或测试图",
                     enabled = state.outputRunning) { service.reconnectNiuOutput() }
                 Rule()
-                if (state.model == InstrumentModel.NIU_FX_PRO_2025) {
-                    Setting(SettingsSymbols.Bolt, Red, "黑屏恢复（FX Pro）",
-                        "先补关键帧带 SPS/PPS；仍黑屏再点一次进行有界深度重连，不自动续传；仅一次用户会话限次，导航忙/已停止时不重连",
-                        enabled = state.outputRunning) { service.recoverNiuBlackScreen() }
-                    Rule()
-                }
                 NiuBleSection(
                     wifiOwner = service.niuWifiOwner,
                     showConnection = true,
@@ -4263,7 +4257,7 @@ class MainActivity : ComponentActivity() {
                     requestFrames = service::requestNiuFrames,
                 )
                 if (state.niuLinkStage.isNotEmpty() || state.niuLastReply.isNotEmpty() ||
-                    state.niuRecoveryStatus.isNotEmpty() || state.niuBleGateNotice.isNotEmpty()) {
+                    state.niuBleGateNotice.isNotEmpty()) {
                     Column(
                         Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -4280,11 +4274,6 @@ class MainActivity : ComponentActivity() {
                         }
                         if (state.niuLastReply.isNotEmpty()) {
                             RawText(state.niuLastReply,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        if (state.niuRecoveryStatus.isNotEmpty()) {
-                            RawText(NiuLoc.tr("黑屏恢复：") + NiuLoc.tr(state.niuRecoveryStatus),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }

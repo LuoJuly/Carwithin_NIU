@@ -258,7 +258,6 @@ internal data class ProjectionState(
     val output: String = "投屏未开始",
     val niuLinkStage: String = "",
     val niuLastReply: String = "",
-    val niuRecoveryStatus: String = "",
     /** Redacted NX direct BLE occupancy/readiness preflight notice (verified/unverified). */
     val niuBleGateNotice: String = "",
     val peers: List<WifiP2pDevice> = emptyList(),
@@ -1627,7 +1626,6 @@ class ProjectionService : Service() {
     }
     private var niuReconnectToken = 0
     private var niuReconnectAttempts = 0
-    private val niuRecoveryState = NiuBlackScreenRecoveryState()
     private var niuWheelIntegration: NiuWheelIntegration? = null
     private var niuLearnedTarget: NiuIpv4? = null
     private var niuLearnedMode: NiuConnectionMode? = null
@@ -1718,7 +1716,12 @@ class ProjectionService : Service() {
         vehicleBle = NinebotVehicleBle(this, ::record, ::vehicleNavigationChanged)
         vehicleBle.useSize(state.value.model)
         p2p = P2pController(this, object : P2pController.Listener {
-            override fun log(message: String) = record(message)
+            override fun log(message: String) {
+                // NIU Wi-Fi modes that do not use Wi-Fi Direct ignore P2P controller
+                // chatter (for example a stale "已断开 P2P" while stopping CarLife).
+                if (!p2pStateRelevant()) return
+                record(message)
+            }
             override fun peers(peers: List<WifiP2pDevice>) = mutableState.update { it.copy(peers = peers) }
             override fun route(next: P2pController.Route?) {
                 if (state.value.model.usesNiu) {
@@ -1777,7 +1780,7 @@ class ProjectionService : Service() {
                 if (apRoute || bypassApRoute || state.value.model.usesEasyConnBle || !state.value.model.isInstrument) return
                 mutableState.update { it.copy(connection = message, connecting = connecting) }
             }
-        })
+        }, java.util.function.BooleanSupplier { p2pStateRelevant() })
         profileAp = ProfileApController(
             context = this,
             onLog = ::record,
@@ -2460,7 +2463,6 @@ class ProjectionService : Service() {
         NiuCustomPresetStore.setActiveId(niuCustomPrefs, custom?.id)
         niuReconnectToken++
         clearNiuRetryTimer()
-        niuRecoveryState.reset()
         releaseNiuJoin()
         releaseNiuTempHotspotOnLifecycle()
         clearLearnedNiuTarget()
@@ -2739,10 +2741,6 @@ class ProjectionService : Service() {
         }
         if (!model.supportsAp || route != null || state.value.connecting) return
         if (model.usesNiu) {
-            // Explicit new user connection attempt starts a fresh bounded recovery session;
-            // internal retries/deep reconnect call connectNiuAp directly and keep the budget.
-            niuRecoveryState.reset()
-            mutableState.update { it.copy(niuRecoveryStatus = "") }
             connectNiuAp()
             return
         }
@@ -2787,6 +2785,12 @@ class ProjectionService : Service() {
     private fun niuP2pMode(): Boolean =
         state.value.model.usesNiu &&
             niuSettings(state.value.model).connectionMode == NiuConnectionMode.WIFI_DIRECT_P2P
+
+    /** NIU phone-hotspot/dashboard-Wi-Fi/configured-network modes never use Wi-Fi Direct. */
+    private fun p2pStateRelevant(): Boolean {
+        val model = state.value.model
+        return !(model.usesNiu && !niuP2pMode())
+    }
 
     private fun clearNiuSetupTarget() {
         dashboardAttempt = null
@@ -3907,6 +3911,47 @@ class ProjectionService : Service() {
         )
     }
 
+    private fun niuHotspotInterfaceLive(iface: String, local: Inet4Address): Boolean = runCatching {
+        val nic = NetworkInterface.getByName(iface) ?: return@runCatching false
+        nic.isUp && nic.interfaceAddresses.any { it.address == local }
+    }.getOrDefault(false)
+
+    private fun niuPhoneHotspotRouteLive(target: P2pController.Route): Boolean =
+        niuHotspotInterfaceLive(target.iface(), target.local())
+
+    /**
+     * A phone-hotspot AP interface can be absent from ConnectivityManager networks, and its
+     * snapshot may go stale after backgrounding or while another local CarLife host starts.
+     * Re-resolve the live interface/address from the confirmed dashboard IPv4 before giving up.
+     */
+    private fun recoverNiuPhoneHotspotOutputRoute(previous: P2pController.Route?): P2pController.Route? {
+        val model = state.value.model
+        if (!model.usesNiu) return null
+        val niu = niuSettings(model)
+        if (niu.connectionMode != NiuConnectionMode.PHONE_HOTSPOT) return null
+        val targetText = previous?.let { it.remote().hostAddress }?.takeIf { it.isNotBlank() }
+            ?: niuModeTarget(niu)
+        if (targetText.isBlank()) {
+            record("未启动小牛投屏：手机热点路由复核失败（没有确认的仪表地址或配网会话已失效）")
+            return null
+        }
+        val resolved = niuHotspotRoute(targetText)
+        val next = resolved.route
+        if (next == null) {
+            record("未启动小牛投屏：手机热点路由重解析失败（${resolved.message}）")
+            return null
+        }
+        val old = route ?: previous
+        route = next
+        apRoute = true
+        if (old != null && old.iface() == next.iface() && old.local() == next.local()) {
+            record("手机热点路由已重新确认（接口 ${next.iface()}）")
+        } else {
+            record("手机热点路由已更新（接口 ${next.iface()}）")
+        }
+        return next
+    }
+
     /** Configured network: only a connected Wi-Fi/Ethernet Network may carry the route. */
     private fun niuConfiguredLanRoute(targetText: String): NiuRouteAttempt {
         val setupRoute = niuSetupMode == NiuConnectionMode.CONFIGURED_NETWORK
@@ -4617,42 +4662,6 @@ class ProjectionService : Service() {
             NiuAuthorizedIntegration.projectionSourceState() == NiuProjectionSessionState.BUSY
         }.getOrDefault(false)
 
-    /** FX Pro 黑屏恢复：用户点击推进，先补关键帧带 SPS/PPS，再有界深度重连，不自动续传。 */
-    internal fun recoverNiuBlackScreen(): Boolean {
-        val current = state.value
-        val now = SystemClock.elapsedRealtime()
-        val navigationBusy = niuNavigationBusy()
-        val running = output != null
-        val result = niuRecoveryState.request(
-            now,
-            running = running,
-            isFxPro = current.model == InstrumentModel.NIU_FX_PRO_2025,
-            navigationBusy = navigationBusy,
-        )
-        when (result.action) {
-            NiuRecoveryAction.KEYFRAME -> {
-                requestNiuRefresh()
-                record("小牛投屏：FX Pro 黑屏恢复 1/2（补关键帧带 SPS/PPS；已写入不代表已显示）")
-            }
-            NiuRecoveryAction.DEEP_RECONNECT -> {
-                record("小牛投屏：FX Pro 黑屏恢复 2/2（有界深度重连，不自动续传）")
-                reconnectNiuOutput()
-            }
-            NiuRecoveryAction.REJECTED -> record("小牛投屏：黑屏恢复未执行：${result.message}")
-        }
-        val summary = if (result.action == NiuRecoveryAction.DEEP_RECONNECT && output == null) {
-            "已请求第 2/2 步深度重连（正在有限重连，不自动续传）"
-        } else {
-            niuRecoveryState.status(SystemClock.elapsedRealtime(), output != null, current.model == InstrumentModel.NIU_FX_PRO_2025,
-                niuNavigationBusy())
-        }
-        mutableState.update {
-            if (result.action == NiuRecoveryAction.KEYFRAME) it.copy(niuRecoveryStatus = summary)
-            else it.copy(output = result.message, niuRecoveryStatus = summary)
-        }
-        return result.action != NiuRecoveryAction.REJECTED
-    }
-
     private val wheelRotationRecognizer = NiuWheelDoubleRotationRecognizer()
     private var wheelRotationTimeout: Runnable? = null
     private var wheelGestureSender: ((BarGesture) -> Boolean)? = null
@@ -4897,7 +4906,7 @@ class ProjectionService : Service() {
         clearNiuSetupTarget()
         releaseNiuTempHotspotOnLifecycle()
         if (output == null) {
-            mutableState.update { it.copy(connecting = false, output = message, niuRecoveryStatus = message) }
+            mutableState.update { it.copy(connecting = false, output = message) }
         }
     }
 
@@ -4908,7 +4917,7 @@ class ProjectionService : Service() {
         if (niuNavigationBusy()) {
             val message = "车辆导航忙，暂不深度重连；未断开其他会话，请稍后手动重试"
             record("小牛深度重连未执行：$message")
-            mutableState.update { it.copy(output = message, niuRecoveryStatus = message) }
+            mutableState.update { it.copy(output = message) }
             return
         }
         val wasTest = state.value.testPattern
@@ -4957,8 +4966,7 @@ class ProjectionService : Service() {
             clearNiuSetupTarget()
             releaseNiuTempHotspotOnLifecycle()
             mutableState.update {
-                it.copy(output = "小牛仪表连接多次失败，未确认仪表已恢复，请检查 Wi-Fi 后手动重连",
-                    niuRecoveryStatus = "自动重连次数已用完（5/5，剩余 0 次），请手动重试")
+                it.copy(output = "小牛仪表连接多次失败，未确认仪表已恢复，请检查 Wi-Fi 后手动重连")
             }
             return
         }
@@ -4966,9 +4974,6 @@ class ProjectionService : Service() {
         niuReconnectAttempts++
         val remainingAttempts = (5 - niuReconnectAttempts).coerceAtLeast(0)
         record("小牛 TCP 重连 $niuReconnectAttempts/5（剩余 $remainingAttempts 次），等待 $delay ms")
-        mutableState.update {
-            it.copy(niuRecoveryStatus = "自动重连 $niuReconnectAttempts/5 · 剩余 $remainingAttempts 次；画面待核实")
-        }
         clearNiuRetryTimer()
         val retry = Runnable {
             niuRetryRunnable = null
@@ -5037,11 +5042,10 @@ class ProjectionService : Service() {
         keepRunning()
         niuReconnectToken++
         niuReconnectAttempts = 0
-        niuRecoveryState.reset()
         autoOutput = true
         canReconnectVehicleWifi = canReconnect
         recovery.reset()
-        mutableState.update { it.copy(output = "正在接续本机 CarLife 的小牛仪表连接…", niuRecoveryStatus = "") }
+        mutableState.update { it.copy(output = "正在接续本机 CarLife 的小牛仪表连接…") }
         prepareInstrument(canReconnect)
         return true
     }
@@ -5070,7 +5074,6 @@ class ProjectionService : Service() {
         keepRunning()
         niuReconnectToken++
         niuReconnectAttempts = 0
-        niuRecoveryState.reset()
         rejectedCanvas = null
         wantedCanvas = null
         lastResize = -10000L
@@ -5418,58 +5421,113 @@ class ProjectionService : Service() {
         gateNotice: String = "",
         skipBleGate: Boolean = false,
     ) {
-        if (state.value.needsNiuModelSelection) return
+        if (state.value.needsNiuModelSelection) {
+            record("未启动投屏：尚未选择小牛车型")
+            return
+        }
         if (independentBusy()) {
             record("小牛独立源正在启动或运行，已阻止旧投屏/测试图启动")
             mutableState.update { it.copy(output = "小牛独立源正在启动或运行，请先停止后再启动投屏或测试图") }
             return
         }
         niuReconnectToken++
-        val target = route ?: return
+        var target = route
+        if (target == null) {
+            val currentModel = state.value.model
+            val currentNiu = if (currentModel.usesNiu) niuSettings(currentModel) else null
+            if (currentNiu?.connectionMode == NiuConnectionMode.PHONE_HOTSPOT) {
+                target = recoverNiuPhoneHotspotOutputRoute(null)
+            }
+            if (target == null) {
+                record("未启动投屏：没有可用的仪表路由（${currentNiu?.connectionTitle ?: currentModel.title}）")
+                return
+            }
+        }
         if (apRoute && state.value.model == InstrumentModel.ZONGSHEN_RC401) {
             if (Rc401Hotspot.route(this, target.remote().hostAddress.orEmpty()) != target) {
+                record("未启动投屏：热点路由与当前仪表地址不一致")
                 disconnect()
                 return
             }
         } else if (apRoute) {
-            if (!state.value.model.usesNiu && !bypassApRoute && (selectedAp == null || selectedAp != selectedHotspot(state.value.model))) {
-                disconnect()
-                mutableState.update { it.copy(connection = "热点已变化，请重新确认仪表网络") }
-                return
-            }
-            val network = target.network()
-            val bypassNiuValidation = state.value.model.usesNiu && runCatching {
-                niuManualLocalOverride(niuSettings(state.value.model)) != null
+            val routeModel = state.value.model
+            val phoneHotspot = routeModel.usesNiu && runCatching {
+                niuSettings(routeModel).connectionMode == NiuConnectionMode.PHONE_HOTSPOT
             }.getOrDefault(false)
-            if (network != null) {
-                val link = getSystemService(ConnectivityManager::class.java).getLinkProperties(network)
-                if (link == null ||
-                    !bypassNiuValidation && (state.value.model.usesThinkerRide || state.value.model.usesNiu || state.value.model.is500rr) &&
-                    link.linkAddresses.none { it.address == target.local() } ||
-                    !bypassNiuValidation && state.value.model.is500rr && link.routes.none { it.isDefaultRoute && it.gateway == target.remote() }) {
+            if (phoneHotspot) {
+                if (!niuPhoneHotspotRouteLive(target)) {
+                    val failedInterface = target.iface()
+                    val refreshed = recoverNiuPhoneHotspotOutputRoute(target)
+                    if (refreshed == null || !niuPhoneHotspotRouteLive(refreshed)) {
+                        record("未启动小牛投屏：手机热点接口不可用（$failedInterface 未就绪或本机地址不匹配）")
+                        mutableState.update {
+                            it.copy(output = "手机热点接口已变化或已关闭，未启动仪表投屏；请确认手机热点仍开启后重试")
+                        }
+                        disconnect()
+                        return
+                    }
+                    target = refreshed
+                }
+                // Tethering AP interfaces are often absent from ConnectivityManager networks;
+                // the live NetworkInterface check above is authoritative in phone-hotspot mode.
+            } else {
+                if (!routeModel.usesNiu && !bypassApRoute && (selectedAp == null || selectedAp != selectedHotspot(routeModel))) {
+                    record("未启动投屏：当前热点与所选仪表热点不一致")
                     disconnect()
+                    mutableState.update { it.copy(connection = "热点已变化，请重新确认仪表网络") }
                     return
                 }
-            } else if (!bypassNiuValidation && (state.value.model.usesThinkerRide || state.value.model.usesNiu)) {
-                val localUp = runCatching {
-                    val nic = NetworkInterface.getByName(target.iface()) ?: return@runCatching false
-                    nic.isUp && nic.interfaceAddresses.any { it.address == target.local() }
+                val network = target.network()
+                val bypassNiuValidation = routeModel.usesNiu && runCatching {
+                    niuManualLocalOverride(niuSettings(routeModel)) != null
                 }.getOrDefault(false)
-                if (!localUp) {
-                    disconnect()
-                    return
+                if (network != null) {
+                    val link = getSystemService(ConnectivityManager::class.java).getLinkProperties(network)
+                    if (link == null ||
+                        !bypassNiuValidation && (routeModel.usesThinkerRide || routeModel.usesNiu || routeModel.is500rr) &&
+                        link.linkAddresses.none { it.address == target.local() } ||
+                        !bypassNiuValidation && routeModel.is500rr && link.routes.none { it.isDefaultRoute && it.gateway == target.remote() }) {
+                        record(if (link == null) {
+                            "未启动投屏：仪表网络信息不可用（接口 ${target.iface()}）"
+                        } else if (routeModel.is500rr && link.routes.none { it.isDefaultRoute && it.gateway == target.remote() }) {
+                            "未启动投屏：500RR 默认路由不匹配（接口 ${target.iface()}）"
+                        } else {
+                            "未启动投屏：仪表网络地址不匹配（接口 ${target.iface()}）"
+                        })
+                        disconnect()
+                        return
+                    }
+                } else if (!bypassNiuValidation && (routeModel.usesThinkerRide || routeModel.usesNiu)) {
+                    val localUp = runCatching {
+                        val nic = NetworkInterface.getByName(target.iface()) ?: return@runCatching false
+                        nic.isUp && nic.interfaceAddresses.any { it.address == target.local() }
+                    }.getOrDefault(false)
+                    if (!localUp) {
+                        record("未启动投屏：本机接口不可用（${target.iface()} 不存在或地址不匹配）")
+                        disconnect()
+                        return
+                    }
                 }
             }
         }
         if (needsVehicleNavigation && (!vehicleNavigationReady || target.target() != pairedVehicleTarget())) {
+            record("未启动投屏：车辆导航未就绪或未关联当前仪表")
             if (vehicleNavigationReady) mutableState.update { it.copy(output = "请先在车辆配对中关联当前仪表") }
             return
         }
-        if ((!testPattern && source == null) || output != null) return
+        if ((!testPattern && source == null) || output != null) {
+            record(if (output != null) "未启动投屏：已有仪表投屏会话" else "未启动投屏：当前没有 CarLife 画面源")
+            return
+        }
         val settings = state.value
         val model = settings.model
-        val preset = settings.imported?.profile ?: model.profile ?: return
+        val preset = settings.imported?.profile ?: model.profile
+        if (preset == null) {
+            record("未启动投屏：当前车型缺少投屏参数预设")
+            return
+        }
         if (model == InstrumentModel.IMPORTED && settings.imported?.address != target.remote()?.hostAddress) {
+            record("未启动投屏：仪表地址与所选预设不一致")
             mutableState.update { it.copy(outputFailure = "当前仪表地址与预设不符，请重新确认连接。") }
             autoOutput = false
             return
@@ -5530,6 +5588,7 @@ class ProjectionService : Service() {
                 else -> null
             }
             if (device == null || message != null) {
+                record("未启动投屏：${message ?: "未选择仪表蓝牙设备"}")
                 mutableState.update { it.copy(output = message.orEmpty(), outputFailure = message) }
                 return
             }
@@ -5606,11 +5665,6 @@ class ProjectionService : Service() {
                         else raw
                         stopOutput(message)
                         mutableState.update { it.copy(outputFailure = message) }
-                        if (model.usesNiu) {
-                            mutableState.update {
-                                it.copy(niuRecoveryStatus = "最近停止/失败：${niuRecoveryFixedReason(raw)}")
-                            }
-                        }
                         if (needsVehicleNavigation) {
                             autoOutput = false
                             endVehicleNavigation()
@@ -5800,9 +5854,6 @@ class ProjectionService : Service() {
             } else it.niuLinkStage,
             niuLastReply = if (model.usesNiu) "" else it.niuLastReply,
             niuBleGateNotice = if (model.usesNiu) gateNotice else it.niuBleGateNotice,
-            niuRecoveryStatus = if (model.usesNiu) niuRecoveryState.status(
-                SystemClock.elapsedRealtime(), true, model == InstrumentModel.NIU_FX_PRO_2025, niuNavigationBusy(),
-            ) else it.niuRecoveryStatus,
             output = when {
                 model == InstrumentModel.NINEBOT_JPEG -> "等待九号 4.3 寸仪表回应…"
                 model.usesThinkerRide -> "正在连接仪表蓝牙，请在仪表上确认配对并长按向上键（UP）"
@@ -5869,7 +5920,6 @@ class ProjectionService : Service() {
         niuReconnectToken++
         cancelNiuBleLaunchGate()
         clearNiuRetryTimer()
-        if (!retainNiuNetwork) niuRecoveryState.reset()
         val niu = state.value.model.usesNiu
         if (niu) {
             if (!retainNiuNetwork) releaseNiuTempHotspotOnLifecycle()
@@ -5915,7 +5965,6 @@ class ProjectionService : Service() {
                 niuLinkStage = if (niu) "" else it.niuLinkStage,
                 niuLastReply = if (niu) "" else it.niuLastReply,
                 niuBleGateNotice = if (niu) "" else it.niuBleGateNotice,
-                niuRecoveryStatus = if (niu && !retainNiuNetwork) "" else it.niuRecoveryStatus,
                 connection = if (niu) "小牛仪表 TCP 已断开" else it.connection)
         }
         releaseForegroundIfIdle()

@@ -1342,9 +1342,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let previous = niuRuntimeStatus
         let structuralChange = previous?.tcpConnected != status.tcpConnected ||
             previous?.firstFrameWritten != status.firstFrameWritten ||
-            previous?.recoveryAvailable != status.recoveryAvailable ||
-            previous?.recoveryMessage != status.recoveryMessage ||
-            previous?.recoveryLastFailure != status.recoveryLastFailure ||
             previous?.heartbeatSummary != status.heartbeatSummary
         let changed = previous != status
         niuRuntimeStatus = status
@@ -1399,31 +1396,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                             [String(settings.heartbeatInterval.rawValue), settings.heartbeatTimeout.title])
         }
         return CWL("{1} · {2} · 回包日志 {3}", [String(describing: (start)), String(describing: (heartbeat)), String(describing: (settings.responseLogging ? CWL("开") : CWL("关")))])
-    }
-
-    private func niuFXRecoveryRows(settings: NiuVideoSettings) -> [SettingsRow] {
-        guard settings.model == .fxPro2025 else { return [] }
-        let recoveryDetail: () -> String? = { [weak self] in
-            guard let self, self.running else { return CWL("投屏未运行，无法执行") }
-            guard let status = self.niuRuntimeStatus else {
-                return CWL("先补关键帧带 SPS/PPS；仍黑屏再点有界深度重连")
-            }
-            return status.recoveryMessage
-        }
-        return [
-            .action(CWL("黑屏恢复（FX Pro）"), icon: ("exclamationmark.triangle", .systemRed), detail: recoveryDetail) { [unowned self] in
-                guard self.running else { self.log("小牛投屏：黑屏恢复未执行，投屏未运行"); return }
-                switch self.receiver.recoverNiuBlackScreen() {
-                case .softKeyframe:
-                    self.log("小牛投屏：FX Pro 黑屏恢复 1/2，已请求补关键帧带 SPS/PPS（已写入不代表已显示）")
-                case .deepReconnect:
-                    self.log("小牛投屏：FX Pro 黑屏恢复 2/2，开始有界深度重连，不自动续传")
-                case .rejected(let message):
-                    self.log("小牛投屏：黑屏恢复未执行：\(message)")
-                }
-                self.reloadVisibleSettings()
-            }
-        ]
     }
 
     private func niuDirectWiFiRepairRows() -> [SettingsRow] {
@@ -17555,8 +17527,7 @@ extension ReceiverViewController {
                     }
                 ] + niuWifiSnapshotRows(settings: niuSettings, mode: niuLink.mode)
                   + niuRuntimeStatusRows()
-                  + niuDirectWiFiRepairRows()
-                  + niuFXRecoveryRows(settings: niuSettings) + [
+                  + niuDirectWiFiRepairRows() + [
                     .info(CWL("传输"), CWL("TCP 11119 · 4096 字节分片"), icon: ("wifi", .systemBlue)),
                     .note(niuStatus, icon: ("info.circle.fill", .systemGray))
                 ]),

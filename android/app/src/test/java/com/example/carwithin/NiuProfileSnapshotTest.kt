@@ -180,20 +180,6 @@ class NiuProfileSnapshotTest {
         assertEquals(current[NiuPhotoField.INTERVAL], decoded[NiuPhotoField.INTERVAL])
     }
 
-    @Test fun fxRecoveryIsBoundedDebouncedAndUserDriven() {
-        val state = NiuBlackScreenRecoveryState(minimumSpacingMs = 2000)
-        assertEquals(NiuRecoveryAction.REJECTED, state.request(0, running = true, isFxPro = false).action)
-        assertEquals(NiuRecoveryAction.REJECTED, state.request(0, running = false, isFxPro = true).action)
-        val first = state.request(1000, running = true, isFxPro = true)
-        assertEquals(NiuRecoveryAction.KEYFRAME, first.action)
-        assertTrue(first.message.contains("已写入不代表"))
-        assertEquals(NiuRecoveryAction.REJECTED, state.request(1500, running = true, isFxPro = true).action)
-        assertEquals(NiuRecoveryAction.DEEP_RECONNECT, state.request(3000, running = true, isFxPro = true).action)
-        assertEquals(NiuRecoveryAction.REJECTED, state.request(9000, running = true, isFxPro = true).action)
-        state.reset()
-        assertEquals(NiuRecoveryAction.KEYFRAME, state.request(10000, running = true, isFxPro = true).action)
-    }
-
     @Test fun explicitRefusalAsksToStopOtherProjectionsAndStopRetrying() {
         val message = NiuOccupancyMessages.refusalMessage(3)
         assertTrue(message.contains("占用"))

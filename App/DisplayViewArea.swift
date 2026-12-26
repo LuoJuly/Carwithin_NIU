@@ -2144,20 +2144,6 @@ struct NiuSentConfigurationTracker: Equatable, Sendable {
     }
 }
 
-/// FX Pro 黑屏恢复的有界状态机：每次会话最多一次补关键帧（带 SPS/PPS）+ 一次深度重连。
-/// 只由用户点击推进，不自动续传；停止/换车后随会话丢弃。
-enum NiuBlackScreenRecoveryDecision: Equatable, Sendable {
-    case softKeyframe
-    case deepReconnect
-    case rejected(String)
-}
-
-struct NiuBlackScreenRecoveryStatus: Equatable, Sendable {
-    let available: Bool
-    let message: String
-    let lastFailure: String?
-}
-
 /// Per-connection/user-session evidence for the NIU TCP output. TCP connect,
 /// first frame write, valid response and screen confirmation stay separate;
 /// screen confirmation is always unknown because the protocol gives no proof.
@@ -2166,9 +2152,6 @@ struct NiuOutputRuntimeStatus: Equatable, Sendable {
     let tcpConnected: Bool
     let firstFrameWritten: Bool
     let lastValidResponseAt: TimeInterval?
-    let recoveryAvailable: Bool
-    let recoveryMessage: String
-    let recoveryLastFailure: String?
     let heartbeatSummary: String
 
     /// No instrument display acknowledgement exists; never report screen success.
@@ -2197,77 +2180,7 @@ struct NiuOutputRuntimeStatus: Equatable, Sendable {
         }
         parts.append(displayConfirmed ? CWL("屏幕已确认") : CWL("屏幕显示待实车确认（未知）"))
         if !heartbeatSummary.isEmpty { parts.append(heartbeatSummary) }
-        parts.append(recoveryMessage)
-        if let failure = recoveryLastFailure, !failure.isEmpty {
-            parts.append(CWL("上次恢复失败：{1}", [failure]))
-        }
         return parts.joined(separator: " · ")
-    }
-}
-
-struct NiuBlackScreenRecoveryState: Equatable, Sendable {
-    private(set) var stage = 0
-    private(set) var lastActionAt: TimeInterval?
-    private(set) var lastFailure: String?
-    static let minimumSpacing: TimeInterval = 2
-
-    mutating func reset() {
-        stage = 0
-        lastActionAt = nil
-        lastFailure = nil
-    }
-
-    mutating func noteFailure(_ message: String) {
-        lastFailure = message
-    }
-
-    func status(at now: TimeInterval, running: Bool, isFXPro: Bool) -> NiuBlackScreenRecoveryStatus {
-        guard isFXPro else {
-            return NiuBlackScreenRecoveryStatus(available: false,
-                message: CWL("黑屏恢复仅用于小牛 FX Pro 2025。"), lastFailure: lastFailure)
-        }
-        guard running else {
-            return NiuBlackScreenRecoveryStatus(available: false,
-                message: CWL("投屏未运行，无法执行黑屏恢复。"), lastFailure: lastFailure)
-        }
-        if let last = lastActionAt, now >= last, now - last < Self.minimumSpacing {
-            let remaining = max(0, Self.minimumSpacing - (now - last))
-            return NiuBlackScreenRecoveryStatus(available: false,
-                message: CWL("恢复冷却中，约 {1} 秒后再试。", [String(format: "%.1f", remaining)]),
-                lastFailure: lastFailure)
-        }
-        switch stage {
-        case 0:
-            return NiuBlackScreenRecoveryStatus(available: true,
-                message: CWL("可用：先补关键帧带 SPS/PPS（不重连 TCP）"), lastFailure: lastFailure)
-        case 1:
-            return NiuBlackScreenRecoveryStatus(available: true,
-                message: CWL("可用：再执行一次有界深度重连"), lastFailure: lastFailure)
-        default:
-            return NiuBlackScreenRecoveryStatus(available: false,
-                message: CWL("本次会话已完成有界恢复；仍黑屏请停止投屏后重新开始。"), lastFailure: lastFailure)
-        }
-    }
-
-    mutating func request(at now: TimeInterval, running: Bool, isFXPro: Bool) -> NiuBlackScreenRecoveryDecision {
-        let current = status(at: now, running: running, isFXPro: isFXPro)
-        guard current.available else {
-            lastFailure = current.message
-            return .rejected(current.message)
-        }
-        lastFailure = nil
-        switch stage {
-        case 0:
-            stage = 1; lastActionAt = now
-            return .softKeyframe
-        case 1:
-            stage = 2; lastActionAt = now
-            return .deepReconnect
-        default:
-            let message = CWL("本次会话已完成有界恢复，仍黑屏请停止投屏后重新开始。")
-            lastFailure = message
-            return .rejected(message)
-        }
     }
 }
 

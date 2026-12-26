@@ -402,13 +402,6 @@ final class NiuOutput: @unchecked Sendable {
         session?.requestDeepRefresh()
     }
 
-    /// FX Pro 黑屏恢复：仅由用户点击推进，有界（补关键帧带 SPS/PPS → 深度重连 → 停止建议）。
-    @discardableResult
-    func requestBlackScreenRecovery(isFXPro: Bool) -> NiuBlackScreenRecoveryDecision {
-        guard let session else { return .rejected(CWL("投屏未运行，无法执行黑屏恢复。")) }
-        return session.requestBlackScreenRecovery(isFXPro: isFXPro)
-    }
-
     func stop() {
         guard let previous = session else { return }
         session = nil
@@ -553,7 +546,6 @@ final class NiuOutput: @unchecked Sendable {
             }
         }
 
-        private var blackScreenRecovery = NiuBlackScreenRecoveryState()
         /// FX Pro 每条 TCP 连接只发送一次相同解码配置；新连接与刷新时在锁内清空。
         private var sentConfiguration = NiuSentConfigurationTracker()
         private var decoder: TailingH264Decoder?
@@ -653,12 +645,8 @@ final class NiuOutput: @unchecked Sendable {
 
         private func emitRuntimeStatus() {
             guard let onStatus else { return }
-            let now = ProcessInfo.processInfo.systemUptime
             let status = lock.withLock { () -> NiuOutputRuntimeStatus in
                 let linked = link != nil && !cancelled
-                let recoveryRunning = !cancelled && link != nil && startGate.refusedStatus == nil
-                let recovery = blackScreenRecovery.status(at: now, running: recoveryRunning,
-                                                          isFXPro: settings.model == .fxPro2025)
                 let heartbeatSummary: String
                 if settings.periodicHeartbeat {
                     if linkMode == .phoneHotspot && settings.heartbeatTimeout.seconds > 0 {
@@ -680,9 +668,6 @@ final class NiuOutput: @unchecked Sendable {
                     tcpConnected: linked,
                     firstFrameWritten: linked && firstFrameWritten,
                     lastValidResponseAt: linked ? heartbeat.lastValidResponseAt : nil,
-                    recoveryAvailable: recovery.available,
-                    recoveryMessage: recovery.message,
-                    recoveryLastFailure: recovery.lastFailure,
                     heartbeatSummary: heartbeatSummary)
             }
             DispatchQueue.main.async { [weak self] in
@@ -2790,43 +2775,6 @@ final class NiuOutput: @unchecked Sendable {
             }
         }
 
-        func requestBlackScreenRecovery(isFXPro: Bool) -> NiuBlackScreenRecoveryDecision {
-            let decision = lock.withLock { () -> NiuBlackScreenRecoveryDecision in
-                if cancelled {
-                    let message = CWL("投屏已停止，无法执行黑屏恢复。")
-                    blackScreenRecovery.noteFailure(message)
-                    return .rejected(message)
-                }
-                if link == nil {
-                    let message = CWL("当前未连接仪表或正在重连，无法执行黑屏恢复。")
-                    blackScreenRecovery.noteFailure(message)
-                    return .rejected(message)
-                }
-                if let status = startGate.refusedStatus {
-                    let message = NiuDashboardRefusal.message(status: status)
-                    blackScreenRecovery.noteFailure(message)
-                    return .rejected(message)
-                }
-                return blackScreenRecovery.request(at: ProcessInfo.processInfo.systemUptime,
-                                                   running: true, isFXPro: isFXPro)
-            }
-            emitRuntimeStatus()
-            switch decision {
-            case .softKeyframe:
-                report(CWL("黑屏恢复 1/2：补发关键帧与 SPS/PPS…"))
-                requestSoftRefresh(pause: 0.2, resetSource: true, quiet: true)
-                requestKeyframeThrottled(force: true)
-                onLog("小牛投屏：FX Pro 黑屏恢复 1/2（补关键帧带 SPS/PPS，不重连 TCP；已写入不代表已显示）")
-            case .deepReconnect:
-                report(CWL("黑屏恢复 2/2：有界深度重连仪表…"))
-                requestDeepRefresh()
-                onLog("小牛投屏：FX Pro 黑屏恢复 2/2（有界深度重连，不自动续传）")
-            case .rejected(let message):
-                report(message)
-            }
-            return decision
-        }
-
         /// 深度刷新：内部刷新 + 重连 NIU TCP。
         func requestDeepRefresh() {
             report(CWL("正在重连仪表…"))
@@ -2874,7 +2822,6 @@ final class NiuOutput: @unchecked Sendable {
                 cancelled = true
                 acceptingFrames = false
                 startGate.cancel()
-                blackScreenRecovery.reset()
                 let activeConnecting = connectingSocket
                 connectingSocket = nil
                 return (detachLinkLocked(graceful: linkMode == .phoneHotspot), activeConnecting)
