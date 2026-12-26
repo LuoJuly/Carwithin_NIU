@@ -57,7 +57,7 @@ internal object NiuLocTable056 {
         "未开启“回执超时自动切换”试验开关" to "The “auto-switch on receipt timeout” experimental switch is off",
         "高级蓝牙参数" to "Advanced Bluetooth Parameters",
         "按车型保存" to "Saved per model",
-        "按车型和蓝牙协议保存；当前设备未单独保存高级覆盖时使用这里的车型默认值。设备级覆盖在「蓝牙预设 → 编辑蓝牙 → 高级设置」中修改。" to "Saved per model and Bluetooth protocol; the model defaults here apply when the current device has no separate advanced override. Device overrides are edited under Bluetooth Presets → Edit Bluetooth → Advanced Settings.",
+        "按车型和蓝牙协议保存；当前设备未单独保存高级覆盖时使用这里的车型默认值。设备级覆盖在「蓝牙输出设置 → 投屏配置 → 蓝牙 20/21」中修改。" to "Saved per model and Bluetooth protocol; the model defaults here apply when the current device has no separate advanced override. Device overrides are edited under Bluetooth Output Settings → Projection Configuration → Bluetooth 20/21.",
         "按车型和蓝牙协议保存；设备未单独覆盖时使用车型默认。" to "Saved per model and Bluetooth protocol; device settings use model defaults unless separately overridden.",
         "按车型和蓝牙协议保存；设备级高级设置保存后只覆盖当前设备、机型和协议。" to "Saved per model and Bluetooth protocol; saving device-level advanced settings overrides only the current device, model, and protocol.",
         "关闭投屏后修改，下次启动生效；自定义车型的投屏协议可在「蓝牙预设」中切换。" to "Edit while projection is stopped; changes apply on the next start. A custom model's projection protocol can be switched under Bluetooth Presets.",

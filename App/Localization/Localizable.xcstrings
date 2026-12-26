@@ -1,6 +1,237 @@
 {
   "sourceLanguage": "zh-Hans",
   "strings": {
+    "高级设置 · 蓝牙 {1}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Advanced settings · Bluetooth {1}"
+          }
+        }
+      }
+    },
+    "当前为 Wi-Fi 投屏，设备关联仅用于「小牛蓝牙投屏」车型，不会关联当前 Wi-Fi 车型；关联仅在「车型预设」选择小牛蓝牙投屏车型时提示该设备。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wi-Fi projection is active. Device association applies only to Bluetooth projection models and does not link the current Wi-Fi model; associations only suggest the device when selecting a Bluetooth projection model in “Model Presets”."
+          }
+        }
+      }
+    },
+    "按车型和蓝牙协议保存；当前设备未单独保存高级覆盖时使用这里的车型默认值。设备级覆盖在「蓝牙输出设置 → 投屏配置 → 蓝牙 20/21」中修改。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved per model and Bluetooth protocol; the model defaults here apply when the current device has no separate override. Device overrides are edited under Bluetooth Output Settings → Projection Configuration → Bluetooth 20/21."
+          }
+        }
+      }
+    },
+    "请先在「蓝牙预设」选择或保存蓝牙设备，再调整蓝牙 20/21 投屏配置。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select or save a Bluetooth device in “Bluetooth Presets” before adjusting Bluetooth 20/21 projection settings."
+          }
+        }
+      }
+    },
+    "按当前蓝牙设备、车型和协议分别保存在本机；修改后下一次启动连续投屏或单张测试生效。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved on this device per current Bluetooth device, model, and protocol; changes take effect on the next continuous projection start or single-image test."
+          }
+        }
+      }
+    },
+    "20 兼容复用 Play 调度；默认首图等待 1300ms、信息偏移 150ms、首片 240ms、片间 16ms，刷新按片数 450/550/650ms 且不小于所设刷新间隔。Play 保留专用初始化，其他 20 仅在进入图片导航后按兼容时序发图。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bluetooth 20 compatibility reuses the Play schedule; defaults are first-image wait 1300 ms, info offset 150 ms, first chunk 240 ms, chunk interval 16 ms, and refresh 450/550/650 ms by chunk count, never shorter than the configured refresh interval. Play keeps its dedicated initialization; other Bluetooth 20 models use compatibility timing only after entering image navigation."
+          }
+        }
+      }
+    },
+    "21 兼容使用已授权 21 图片帧与原校验，载荷最多 494 字节并按 MTU/写入上限缩小；默认首图等待 1000ms、信息偏移 160ms、首片 260ms、片间 18ms、刷新 2000ms。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bluetooth 21 compatibility uses authorized Bluetooth 21 image frames and the original checksum; payload is at most 494 bytes and shrinks with MTU/write limits. Defaults are first-image wait 1000 ms, info offset 160 ms, first chunk 260 ms, chunk interval 18 ms, refresh 2000 ms."
+          }
+        }
+      }
+    },
+    "NXT Play BLE20 保持既有兼容调度与覆盖层清理；其他 20 兼容不发 Play 专属初始化或清理，仅在进入图片导航后按兼容时序发图。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "NXT Play BLE20 keeps its existing compatibility schedule and overlay cleanup; other Bluetooth 20 compatibility models do not send Play-specific initialization or cleanup and use compatibility timing only after entering image navigation."
+          }
+        }
+      }
+    },
+    "仅保存在本机，不含设备标识或凭据；未设置时沿用现有车型参数。保存后下一次启动连续投屏或单张测试生效。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved on this device only; contains no device identifier or credentials. When unset, existing model parameters apply. Changes take effect on the next continuous projection start or single-image test after saving."
+          }
+        }
+      }
+    },
+    "保存失败：本机配置未写入。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save failed: the local configuration was not written."
+          }
+        }
+      }
+    },
+    "保存当前配置": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save current configuration"
+          }
+        }
+      }
+    },
+    "修改后保存，下一次启动投屏生效；停止、取消或切换时清理全部定时器。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save changes to apply on the next projection start; all timers are cleared on stop, cancel, or switch."
+          }
+        }
+      }
+    },
+    "兼容默认 JPEG 上限 3500 字节，可点上限项快捷选择 3500/4096/6144/9216；首片偏移不能早于信息偏移。按系统写能力优先无响应写入，串行有限队列并尊重写入回调/背压；无业务确认可继续，明确拒绝或写失败立即停止，已发送未确认如实显示且不记录为已确认。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compatibility JPEG limit defaults to 3500 bytes; tap the limit field to pick 3500/4096/6144/9216. First-chunk offset cannot precede the info offset. Prefer write-without-response when supported, with a bounded serial queue that respects write callbacks/backpressure. Without a business acknowledgement, sending may continue; an explicit rejection or write failure stops immediately. Sent-but-unconfirmed results are displayed honestly and never recorded as confirmed."
+          }
+        }
+      }
+    },
+    "取消修改": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancel changes"
+          }
+        }
+      }
+    },
+    "实车未验证默认关闭；开启后按车辆总线类型在首次传图前请求进入图片导航，未知总线或写入成功 1500ms 未确认时回退手动提示，仪表拒绝则停止；仅本会话确认进入后允许在手动停止时退出一次。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Off by default because it is not vehicle-verified. When on, requests image navigation before the first image transfer according to vehicle bus type; falls back to manual prompt for unknown buses or when not confirmed 1500 ms after a successful write, and stops if the dashboard rejects. Exit is attempted once on manual stop only after entry is confirmed in this session."
+          }
+        }
+      }
+    },
+    "当前配置": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Current configuration"
+          }
+        }
+      }
+    },
+    "当前配置无效，未保存。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Current configuration is invalid and was not saved."
+          }
+        }
+      }
+    },
+    "载荷上限受协议、MTU、写入上限与用户分片上限共同约束。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Payload limit is constrained by the protocol, MTU, write limit, and user chunk limit."
+          }
+        }
+      }
+    },
+    "默认关闭；仅已授权、本会话确认进入图片导航且显式启用时，首次 900ms 后按周期复用 Play 清理数据以 21 普通导航字段发送，不伪造回执，避免影响图片和原生导航；取消后无写入。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Off by default; applies only when authorized, confirmed to have entered image navigation in this session, and explicitly enabled. After the first 900 ms, Play cleanup data is sent periodically using Bluetooth 21 normal navigation fields; acknowledgements are never faked, and images and native navigation are left unaffected. Nothing is written after cancellation."
+          }
+        }
+      }
+    },
+    "默认关闭；开启后画面静止时按间隔重复实际最近有效帧，不会在失去画面、连接或授权时继续发送。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Off by default; when on, repeats the latest actual valid frame at the set interval while video is static and stops if video, connection, or authorization is lost."
+          }
+        }
+      }
+    },
+    "；": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": ";"
+          }
+        }
+      }
+    },
     "未验证。参考 NXT Play 2024 BLE 2.0 兼容参数。": {
       "extractionState": "manual",
       "localizations": {

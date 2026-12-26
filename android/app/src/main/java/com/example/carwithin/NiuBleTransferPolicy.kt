@@ -649,6 +649,36 @@ internal object NiuBleTransferConfigStore {
         clearDevice(context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE), digest)
 }
 
+/**
+ * Saves a device/model/protocol transfer config and keeps the active custom BLE vehicle's mode
+ * for that protocol in sync when this device is selected. Moved from the Edit Bluetooth dialog
+ * with the protocol settings section.
+ */
+internal fun saveNiuBleDeviceTransferConfig(
+    context: Context,
+    digest: String,
+    model: NiuPhotoModel,
+    protocolVersion: Int,
+    config: NiuBleTransferConfig,
+): Boolean {
+    val prefs = context.getSharedPreferences(NiuBleTransferConfigStore.PREFERENCES, Context.MODE_PRIVATE)
+    val previousMode = NiuBleTransferConfigStore.load(prefs, digest, model, protocolVersion).mode
+    if (!NiuBleTransferConfigStore.save(prefs, digest, model, protocolVersion, config)) return false
+    if (NiuBlePresets.selected(context)?.digest == digest) {
+        val active = NiuBleCustomPresetStore.activeForModel(context, model)
+        val activeMode = active?.modeFor(protocolVersion)
+        val strategyChanged = if (activeMode != null) {
+            activeMode != config.mode
+        } else {
+            config.mode != previousMode
+        }
+        if (active != null && strategyChanged) {
+            NiuBleCustomPresetStore.saveActive(context, active.withMode(protocolVersion, config.mode))
+        }
+    }
+    return true
+}
+
 internal fun niuBleTransferCompatibleLimit(
     settings: NiuBleSettings,
     policy: NiuBleTransferConfig?,

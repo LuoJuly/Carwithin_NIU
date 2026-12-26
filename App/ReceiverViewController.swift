@@ -1074,7 +1074,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let controller = page(CWL("高级蓝牙参数")) { [unowned self] in
             var sections: [SettingsSection] = [
                 SettingsSection(
-                    footer: CWL("按车型和蓝牙协议保存；当前设备未单独保存高级覆盖时使用这里的车型默认值。设备级覆盖在「蓝牙预设 → 编辑蓝牙 → 高级设置」中修改。"),
+                    footer: CWL("按车型和蓝牙协议保存；当前设备未单独保存高级覆盖时使用这里的车型默认值。设备级覆盖在「蓝牙输出设置 → 投屏配置 → 蓝牙 20/21」中修改。"),
                     [
                         .info(CWL("当前车型"), model.title, icon: ("shippingbox", .systemBlue)),
                         .note(CWL("关闭投屏后修改，下次启动生效；自定义车型的投屏协议可在「蓝牙预设」中切换。"), icon: ("info.circle", .systemGray)),
@@ -1213,6 +1213,221 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 rows
             )]
         }
+    }
+
+    // MARK: - 蓝牙投屏配置（按设备+车型+协议保存，设备覆盖优先）
+
+    private func niuBLETransportProfileRowDetail(digest: String,
+                                                 model: NiuPhotoModel,
+                                                 protocolVersion: Int) -> String {
+        let profile = NiuBLETransportProfileStore().effectiveProfile(for: digest,
+                                                                     model: model,
+                                                                     protocolVersion: protocolVersion)
+        let customStrategy = NiuBLECustomPresetStore.active(for: model)?.strategy(for: protocolVersion)
+        let resolution = NiuBLETransportStrategyResolver.resolve(profile: profile,
+                                                                 model: model,
+                                                                 liveProtocolVersion: protocolVersion,
+                                                                 customStrategy: customStrategy)
+        guard resolution.requested == .automatic else { return resolution.effective.title }
+        return CWL("自动 → {1}", [resolution.effective.title])
+    }
+
+    private func niuBLETransportProfileEditorPage(digest: String,
+                                                  model: NiuPhotoModel,
+                                                  protocolVersion: Int) -> SettingsPageController {
+        let store = NiuBLETransportProfileStore()
+        let deviceProfile = store.profile(for: digest, model: model, protocolVersion: protocolVersion)
+        let modelDefault = store.modelProfile(for: model, protocolVersion: protocolVersion)
+            ?? NiuBLETransportProfile(protocolVersion: protocolVersion)
+        var draft = deviceProfile ?? modelDefault
+        var notice: String?
+        let title = CWL("高级设置 · 蓝牙 {1}", [String(describing: (protocolVersion))])
+        let controller = page(title) { [unowned self] in
+            func reload() { self.reloadVisibleSettings() }
+            func toggleRow(_ title: String,
+                           icon: (String, UIColor),
+                           value: Bool,
+                           set: @escaping (Bool) -> Void) -> SettingsRow {
+                return .action(title, icon: icon, detail: { value ? CWL("开") : CWL("关") }) {
+                    set(!value)
+                    notice = nil
+                    reload()
+                }
+            }
+            func numericRow(_ field: NiuBLETransportProfileField) -> SettingsRow {
+                let current = draft.value(for: field)
+                return .action(field.title,
+                               icon: ("slider.horizontal.3", .systemBlue),
+                               detail: { "\(current) \(field.unit)" }) {
+                    let presenter = self.settingsNavigation?.topViewController ?? self
+                    let defaultValue = (deviceProfile ?? modelDefault).value(for: field)
+                    self.promptNiuBLEModelProfileNumber(field: field,
+                                                        current: current,
+                                                        defaultValue: defaultValue,
+                                                        presenter: presenter) { value in
+                        draft.setValue(value, for: field)
+                        notice = nil
+                        reload()
+                    }
+                }
+            }
+            var sections: [SettingsSection] = []
+            let customStrategy = NiuBLECustomPresetStore.active(for: model)?.strategy(for: protocolVersion)
+            let resolution = NiuBLETransportStrategyResolver.resolve(profile: draft,
+                                                                      model: model,
+                                                                      liveProtocolVersion: protocolVersion,
+                                                                      customStrategy: customStrategy)
+            var configRows: [SettingsRow] = [
+                .info(CWL("关联机型"), self.photoModelDisplayTitle(model)),
+                .info(CWL("配置协议"), CWL("蓝牙 {1}", [String(describing: (protocolVersion))])),
+                .info(CWL("实际策略"), resolution.effective.title),
+                .info(CWL("配置来源"), deviceProfile == nil
+                    ? CWL("跟随车型默认")
+                    : CWL("当前设备覆盖"), icon: ("info.circle", .systemBlue)),
+                .note(CWL("宽高、质量、图片上限、分片、间隔、自适应、自动重连、跳过相同画面和车型默认值在「蓝牙输出设置」中修改。"), icon: ("info.circle", .systemGray)),
+                .note(CWL("未保存设备级覆盖时使用「高级蓝牙参数」中的车型默认值；此处保存后仅覆盖当前设备、机型和协议。"), icon: ("info.circle", .systemGray)),
+            ]
+            let validation = draft.validate()
+            if let notice {
+                configRows.append(.note(notice, icon: ("exclamationmark.triangle", .systemOrange)))
+            } else if !validation.isValid {
+                let messages = NiuBLETransportProfileField.allCases.compactMap { validation.error(for: $0) }
+                configRows.append(.note(messages.joined(separator: CWL("；")), icon: ("exclamationmark.triangle", .systemOrange)))
+            }
+            sections.append(SettingsSection(CWL("当前配置"),
+                footer: CWL("仅保存在本机，不含设备标识或凭据；未设置时沿用现有车型参数。保存后下一次启动连续投屏或单张测试生效。"),
+                configRows))
+
+            var strategyRows: [SettingsRow] = []
+            for strategy in NiuBLETransportStrategy.allCases {
+                var row = SettingsRow.action(strategy.title,
+                                             icon: (strategy == .compatible ? "wrench.and.screwdriver" : "slider.horizontal.3", .systemBlue)) {
+                    draft.strategy = strategy
+                    notice = nil
+                    reload()
+                }
+                row.checked = { draft.strategy == strategy }
+                strategyRows.append(row)
+            }
+            strategyRows.append(.note(CWL("自动按车型默认策略优先；手动选择标准或兼容会覆盖自动。"), icon: ("info.circle", .systemGray)))
+            sections.append(SettingsSection(CWL("投屏方式"),
+                footer: CWL("按当前设备摘要、当前车型和协议分别保存在本机；下一次启动生效。"),
+                strategyRows))
+
+            var lifecycleRows: [SettingsRow] = []
+            if resolution.requested == .automatic {
+                lifecycleRows.append(toggleRow(CWL("自动失败同版本切换"),
+                                               icon: ("arrow.triangle.2.circlepath", .systemOrange),
+                                               value: draft.autoSwitchOnReceiptTimeout) { next in
+                    draft.autoSwitchOnReceiptTimeout = next
+                })
+                lifecycleRows.append(.note(CWL("默认开启；仅连续投屏、自动模式、当前授权连接仍有效时生效。标准→兼容需开始/信息/组尾系统写入成功且出现明确业务回执超时；兼容优先车型→标准仅需真实系统写入失败或明确拒绝，未收到业务回执不算故障。每次启动最多同协议同代切换一次；拒绝、异常、格式错误、授权异常、断链、权限、设备/协议变化、手动停止、单张测试不切换，不跨版本。"), icon: ("exclamationmark.shield", .systemGray)))
+            } else {
+                lifecycleRows.append(.note(CWL("自动失败同版本切换仅在自动模式生效；当前手动选择{1}。", [resolution.effective.title]), icon: ("info.circle", .systemGray)))
+            }
+            if protocolVersion == 21 {
+                lifecycleRows.append(toggleRow(CWL("21 自动进出图片导航（试验）"),
+                                               icon: ("arrow.up.arrow.down.circle", .systemPurple),
+                                               value: draft.v21AutoNavigationLifecycle) { next in
+                    draft.v21AutoNavigationLifecycle = next
+                })
+                lifecycleRows.append(.note(CWL("实车未验证默认关闭；开启后按车辆总线类型在首次传图前请求进入图片导航，未知总线或写入成功 1500ms 未确认时回退手动提示，仪表拒绝则停止；仅本会话确认进入后允许在手动停止时退出一次。"), icon: ("info.circle", .systemGray)))
+            }
+            lifecycleRows.append(toggleRow(CWL("静止画面保活"),
+                                           icon: ("pause.circle", .systemGreen),
+                                           value: draft.staticFrameKeepAliveEnabled) { next in
+                draft.staticFrameKeepAliveEnabled = next
+            })
+            if draft.staticFrameKeepAliveEnabled {
+                lifecycleRows.append(numericRow(.staticFrameKeepAliveIntervalMilliseconds))
+            }
+            lifecycleRows.append(.note(CWL("默认关闭；开启后画面静止时按间隔重复实际最近有效帧，不会在失去画面、连接或授权时继续发送。"), icon: ("info.circle", .systemGray)))
+            if protocolVersion == 21 {
+                lifecycleRows.append(toggleRow(CWL("导航覆盖层清理（兼容模式）"),
+                                               icon: ("eraser", .systemTeal),
+                                               value: draft.overlayCleanupEnabled) { next in
+                    draft.overlayCleanupEnabled = next
+                })
+                if draft.overlayCleanupEnabled {
+                    lifecycleRows.append(numericRow(.overlayCleanupIntervalMilliseconds))
+                }
+                lifecycleRows.append(.note(CWL("默认关闭；仅已授权、本会话确认进入图片导航且显式启用时，首次 900ms 后按周期复用 Play 清理数据以 21 普通导航字段发送，不伪造回执，避免影响图片和原生导航；取消后无写入。"), icon: ("info.circle", .systemGray)))
+            } else {
+                lifecycleRows.append(.note(CWL("NXT Play BLE20 保持既有兼容调度与覆盖层清理；其他 20 兼容不发 Play 专属初始化或清理，仅在进入图片导航后按兼容时序发图。"), icon: ("info.circle", .systemGray)))
+            }
+            sections.append(SettingsSection(CWL("时序与保活"),
+                footer: CWL("修改后保存，下一次启动投屏生效；停止、取消或切换时清理全部定时器。"),
+                lifecycleRows))
+
+            if resolution.effective != .standard {
+                var compatRows: [SettingsRow] = [
+                    numericRow(.compatibilityMaximumJPEGBytes),
+                    numericRow(.compatibilityFirstImageWaitMilliseconds),
+                    numericRow(.compatibilityInfoOffsetMilliseconds),
+                    numericRow(.compatibilityFirstChunkOffsetMilliseconds),
+                    numericRow(.compatibilityChunkSpacingMilliseconds),
+                    numericRow(.compatibilityRefreshIntervalMilliseconds),
+                ]
+                compatRows.append(.note(protocolVersion == 21
+                    ? CWL("21 兼容使用已授权 21 图片帧与原校验，载荷最多 494 字节并按 MTU/写入上限缩小；默认首图等待 1000ms、信息偏移 160ms、首片 260ms、片间 18ms、刷新 2000ms。")
+                    : CWL("20 兼容复用 Play 调度；默认首图等待 1300ms、信息偏移 150ms、首片 240ms、片间 16ms，刷新按片数 450/550/650ms 且不小于所设刷新间隔。Play 保留专用初始化，其他 20 仅在进入图片导航后按兼容时序发图。"),
+                    icon: ("info.circle", .systemGray)))
+                compatRows.append(.note(CWL("兼容默认 JPEG 上限 3500 字节，可点上限项快捷选择 3500/4096/6144/9216；首片偏移不能早于信息偏移。按系统写能力优先无响应写入，串行有限队列并尊重写入回调/背压；无业务确认可继续，明确拒绝或写失败立即停止，已发送未确认如实显示且不记录为已确认。"), icon: ("ruler", .systemGray)))
+                sections.append(SettingsSection(CWL("兼容模式参数"),
+                    footer: CWL("载荷上限受协议、MTU、写入上限与用户分片上限共同约束。"),
+                    compatRows))
+            }
+            let timeoutNote: String
+            if resolution.effective == .standard {
+                timeoutNote = CWL("当前为标准模式，兼容参数不生效；业务回执超时用于标准模式确认等待与自动失败同版本切换判断。")
+            } else {
+                timeoutNote = CWL("业务回执超时用于标准模式确认等待与自动切换判断；兼容模式不等业务确认即继续，未收到业务回执不算故障，已发送未确认会如实显示且不会记录为已确认。")
+            }
+            sections.append(SettingsSection(CWL("回执与超时"), [
+                numericRow(.businessReceiptTimeoutMilliseconds),
+                .note(timeoutNote, icon: ("clock", .systemGray)),
+            ]))
+
+            var resetRows: [SettingsRow] = [
+                .action(CWL("恢复当前协议配置默认"), icon: ("arrow.counterclockwise", .systemOrange)) {
+                    let previous = draft
+                    draft = modelDefault
+                    draft.rememberedStrategy = previous.rememberedStrategy
+                    draft.compatibilityConfirmedUsable = previous.compatibilityConfirmedUsable
+                    notice = nil
+                    reload()
+                },
+            ]
+            if deviceProfile != nil {
+                resetRows.append(.action(CWL("清除设备级覆盖（跟随车型默认）"), icon: ("trash", .systemRed), destructive: true) {
+                    store.remove(for: digest, model: model, protocolVersion: protocolVersion)
+                    self.settingsNavigation?.popViewController(animated: true)
+                })
+            }
+            sections.append(SettingsSection(footer: CWL("保存后返回上一页；取消不写入当前协议配置草稿。恢复默认会重置为车型级默认值，清除覆盖后改为跟随车型默认。"), resetRows + [
+                .action(CWL("保存当前配置"), icon: ("checkmark.circle.fill", .systemGreen)) {
+                    let currentValidation = draft.validate()
+                    guard currentValidation.isValid, draft.protocolVersion == protocolVersion else {
+                        let messages = NiuBLETransportProfileField.allCases.compactMap { currentValidation.error(for: $0) }
+                        notice = messages.isEmpty ? CWL("当前配置无效，未保存。") : messages.joined(separator: CWL("；"))
+                        reload()
+                        return
+                    }
+                    if store.save(draft, for: digest, model: model, protocolVersion: protocolVersion) {
+                        notice = nil
+                        self.settingsNavigation?.popViewController(animated: true)
+                    } else {
+                        notice = CWL("保存失败：本机配置未写入。")
+                        reload()
+                    }
+                },
+                .action(CWL("取消修改"), icon: ("xmark.circle", .systemGray)) {
+                    self.settingsNavigation?.popViewController(animated: true)
+                },
+            ]))
+            return sections
+        }
+        return controller
     }
 
     private func promptNiuBLEModelProfileNumber(field: NiuBLETransportProfileField,
@@ -16922,6 +17137,7 @@ extension ReceiverViewController {
         }
         let controller = NiuBluetoothViewController()
         controller.presentationMode = mode
+        controller.isNiuBluetoothOutput = { [weak self] in self?.outputMode == .niuBLE }
         controller.currentLinkModeProvider = { [weak self] in
             guard let self, self.outputMode == .niu else { return nil }
             return self.selectedNiuLinkMode
@@ -17394,9 +17610,36 @@ extension ReceiverViewController {
             case .nxt2Citi2026, .nxt2Sport2026: modelNote = CWL("参数未验证。")
             case .nxMarathon2026: modelNote = CWL("参数未验证。")
             }
+            let selectedBLE = NiuBLEPreset.selected
+            let knownProtocol = selectedBLE.flatMap { NiuBLEPresetMetadata.lastProtocol(for: $0.digest) }
+            var bleProtocolRows: [SettingsRow] = []
+            if let selectedBLE, !selectedBLE.digest.isEmpty {
+                for version in [20, 21] {
+                    let icon = knownProtocol == version ? "checkmark.circle.fill" : "antenna.radiowaves.left.and.right"
+                    bleProtocolRows.append(.page(CWL("蓝牙 {1}", [String(describing: (version))]),
+                                                 icon: (icon, .systemBlue),
+                                                 detail: { [weak self] in
+                        guard let self else { return "" }
+                        return self.niuBLETransportProfileRowDetail(digest: selectedBLE.digest,
+                                                                     model: model,
+                                                                     protocolVersion: version)
+                    }) { [unowned self] in
+                        self.niuBLETransportProfileEditorPage(digest: selectedBLE.digest,
+                                                              model: model,
+                                                              protocolVersion: version)
+                    })
+                }
+            } else {
+                bleProtocolRows.append(.note(CWL("请先在「蓝牙预设」选择或保存蓝牙设备，再调整蓝牙 20/21 投屏配置。"),
+                                             icon: ("info.circle", .systemGray)))
+            }
+            let bleTransferSection = SettingsSection(
+                CWL("投屏配置"),
+                footer: CWL("按当前蓝牙设备、车型和协议分别保存在本机；修改后下一次启动连续投屏或单张测试生效。"),
+                bleProtocolRows)
             return [
                 SettingsSection(outputMode.title, headerImage: "niu_nxt_hyper",
-                    footer: modelNote + CWL("连接并授权仪表后可测试单张图片，无需启动 CarPlay。仅限停车测试。") + CWL("CarPlay 按实际视频比例自动校正，保留四角并模糊填边。微调 100% 表示保持自动校正结果。关闭补偿后可选择拉伸铺满。"), [
+                    footer: modelNote + CWL("连接并授权仪表后可测试单张图片，无需启动 CarPlay。仅限停车测试。") + CWL("CarPlay 按实际视频比例自动校正，保留四角并模糊填边。微调 100% 表示保持自动校正结果。关闭补偿后可拉伸铺满。"), [
                     .page(CWL("车型预设"), icon: ("shippingbox", .systemBlue), detail: { [unowned self] in
                         self.activeNiuBLEVehicleName()
                     }) { [unowned self] in
@@ -17436,6 +17679,7 @@ extension ReceiverViewController {
                         self?.reloadVisibleSettings()
                     }
                 ]),
+                bleTransferSection,
                 SettingsSection(CWL("图片与发送参数"),
                     footer: CWL("JPEG 质量越低压缩越强，单图最多 9 KiB。超限自动降质。分片受 MTU 限制。按片数调节时，7–8 片增加 100 ms，超过 8 片增加 200 ms。自适应传输按确认耗时与补发动态调整后续质量和间隔，连续健康后逐步恢复；首图、单图和强制刷新保持原质量，不低于最短间隔。有限自动重连仅在连续投屏意外断连时重连原绑定仪表并重新授权；无可靠路径请手动重试。")
                         + (model == .play

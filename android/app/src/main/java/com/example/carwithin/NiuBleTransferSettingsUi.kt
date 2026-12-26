@@ -332,6 +332,111 @@ internal fun NiuBleAdvancedTransferDialog(
 }
 
 @Composable
+internal fun NiuBleDeviceTransferDialog(
+    digest: String,
+    model: NiuPhotoModel,
+    initialProtocol: Int,
+    liveProtocol: Int? = null,
+    connected: Boolean = false,
+    onDismiss: () -> Unit,
+    onSaved: () -> Unit,
+) {
+    val context = LocalContext.current
+    val prefs = remember(context) {
+        context.getSharedPreferences(NiuBleTransferConfigStore.PREFERENCES, Context.MODE_PRIVATE)
+    }
+    val protocol = if (initialProtocol in setOf(20, 21)) initialProtocol else 20
+    var config by remember(digest, model, protocol) {
+        mutableStateOf(NiuBleTransferConfigStore.load(prefs, digest, model, protocol))
+    }
+    var revision by remember { mutableStateOf(0) }
+    var advanced by remember { mutableStateOf(false) }
+    val hasOverride = remember(digest, model, protocol, revision) {
+        NiuBleTransferConfigStore.deviceOverride(prefs, digest, model, protocol) != null
+    }
+    if (advanced) {
+        NiuBleAdvancedTransferDialog(
+            digest = digest,
+            model = model,
+            protocol = protocol,
+            initial = config,
+            liveProtocol = liveProtocol,
+            connected = connected,
+            hasDeviceOverride = hasOverride,
+            onDismiss = { advanced = false },
+            onClearOverride = {
+                NiuBleTransferConfigStore.clearDeviceOverride(prefs, digest, model, protocol)
+                config = NiuBleTransferConfigStore.load(prefs, digest, model, protocol)
+                revision++
+                advanced = false
+                onSaved()
+            },
+            onSave = { saved ->
+                config = saved
+                if (saveNiuBleDeviceTransferConfig(context, digest, model, protocol, saved)) {
+                    revision++
+                    onSaved()
+                }
+                advanced = false
+            },
+        )
+        return
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("编辑协议配置") },
+        text = {
+            Column(
+                Modifier.heightIn(max = 560.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    NiuLoc.template(
+                        "按设备摘要、关联机型和协议 v{1} 分别保存；保存后下一次启动连续投屏生效。",
+                        protocol,
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                NiuBleTransferPolicyModeEditor(
+                    digest = digest,
+                    model = model,
+                    protocol = protocol,
+                    config = config,
+                    liveProtocol = liveProtocol,
+                    connected = connected,
+                    onConfigChange = { config = it },
+                    onOpenAdvanced = { advanced = true },
+                )
+            }
+        },
+        dismissButton = {
+            Row {
+                if (hasOverride) {
+                    TextButton(onClick = {
+                        NiuBleTransferConfigStore.clearDeviceOverride(prefs, digest, model, protocol)
+                        config = NiuBleTransferConfigStore.load(prefs, digest, model, protocol)
+                        revision++
+                        onSaved()
+                    }) { Text("清除设备覆盖") }
+                }
+                TextButton(onClick = onDismiss) { Text("取消") }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val safe = config.sanitized(protocol)
+                if (safe.validationMessage() == null &&
+                    saveNiuBleDeviceTransferConfig(context, digest, model, protocol, safe)) {
+                    onSaved()
+                    onDismiss()
+                }
+            }) { Text("保存") }
+        },
+    )
+}
+
+@Composable
 private fun NiuBleSwitchRow(
     title: String,
     subtitle: String,
@@ -482,7 +587,9 @@ internal fun NiuBleModelAdvancedDialog(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Text(
-                    NiuLoc.tr(model.title) + " · " + NiuLoc.tr("按车型和蓝牙协议保存；设备未单独覆盖时使用车型默认。"),
+                    NiuLoc.tr(model.title) + " · " + NiuLoc.tr(
+                        "按车型和蓝牙协议保存；设备未单独覆盖时使用车型默认。设备级覆盖在「蓝牙输出设置 → 投屏配置 → 蓝牙 20/21」中修改。",
+                    ),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

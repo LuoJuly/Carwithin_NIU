@@ -3791,6 +3791,23 @@ class MainActivity : ComponentActivity() {
             var editor by remember { mutableStateOf<NiuPhotoField?>(null) }
             var axis by remember(model) { mutableStateOf<String?>(null) }
             var modelAdvancedOpen by remember(model) { mutableStateOf(false) }
+            var transferEditorProtocol by remember { mutableStateOf<Int?>(null) }
+            val transferPreset = remember(blePresetRevision) { NiuBlePresets.selected(service) }
+            val transferEditable = !state.carLifeRunning && !state.outputRunning &&
+                !state.connected && !state.connecting
+            transferPreset?.digest?.let { digest ->
+                transferEditorProtocol?.let { version ->
+                    NiuBleDeviceTransferDialog(
+                        digest = digest,
+                        model = model,
+                        initialProtocol = version,
+                        liveProtocol = null,
+                        connected = false,
+                        onDismiss = { transferEditorProtocol = null },
+                        onSaved = { blePresetRevision++ },
+                    )
+                }
+            }
             val modelAdvancedProtocols = remember(model) {
                 when (niuPhotoModelReferenceProtocol(model)) {
                     "20" -> listOf(20)
@@ -3913,6 +3930,43 @@ class MainActivity : ComponentActivity() {
                     options = options.copy(skipSame = !options.skipSame)
                     prefs.edit().putBoolean(prefix + "skipSame", options.skipSame).apply()
                 }
+            }
+            Group("投屏配置") {
+                if (transferPreset == null) {
+                    Text(
+                        "请先在「蓝牙预设」选择或保存蓝牙设备，再调整蓝牙 20/21 投屏配置。",
+                        Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    val digest = transferPreset.digest
+                    listOf(20, 21).forEachIndexed { index, version ->
+                        if (index > 0) Rule()
+                        val config = remember(digest, model, version, blePresetRevision) {
+                            NiuBleTransferConfigStore.load(service, digest, model, version)
+                        }
+                        val decision = remember(config, model, version) {
+                            niuBleResolveTransferStrategy(config, model, version)
+                        }
+                        val detail = if (config.mode == NiuBleTransferMode.AUTO) {
+                            NiuLoc.template("自动 → {1}", NiuLoc.tr(decision.strategy.title))
+                        } else {
+                            NiuLoc.tr(decision.strategy.title)
+                        }
+                        Setting(SettingsSymbols.Antenna, Blue,
+                            NiuLoc.template("蓝牙 {1}", version), detail,
+                            enabled = transferEditable) {
+                            transferEditorProtocol = version
+                        }
+                    }
+                }
+                Text(
+                    "按当前蓝牙设备、车型和协议分别保存在本机；修改后下一次启动连续投屏或单张测试生效。",
+                    Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
             Group("图片与发送参数") {
                 NiuPhotoField.entries.forEach { field ->

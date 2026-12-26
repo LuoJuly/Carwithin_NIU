@@ -1093,44 +1093,14 @@ internal fun NiuBleSection(
         var selectConflict by remember { mutableStateOf<Pair<NiuBlePreset, String>?>(null) }
         var noteDraft by remember { mutableStateOf("") }
         var modelDraft by remember { mutableStateOf<NiuPhotoModel?>(null) }
-        var editorProtocol by remember { mutableStateOf(20) }
-        var editorConfig by remember { mutableStateOf(NiuBleTransferConfig()) }
-        var configDrafts by remember { mutableStateOf(emptyMap<Int, NiuBleTransferConfig>()) }
-        var clearedProtocols by remember { mutableStateOf(emptySet<Int>()) }
-        var advancedOpen by remember { mutableStateOf(false) }
         var sawScan by remember { mutableStateOf(false) }
         fun startEditingPreset(item: NiuBlePreset) {
             editingPreset = item
             noteDraft = NiuBlePresets.note(context, item.digest).orEmpty()
-            val associated = NiuBlePresets.associatedModel(context, item.digest)
-            modelDraft = associated
-            val sameConnected = state.connectedAddress?.let(::niuBleDeviceDigest) == item.digest
-            val liveProtocol = if (sameConnected) {
-                liveAuthState.context?.protocolVersion?.takeIf { it in 20..21 }
-                    ?: state.detectedProtocolVersion?.takeIf { it in 20..21 }
-            } else null
-            val initialProtocol = liveProtocol
-                ?: NiuBlePresets.lastProtocol(context, item.digest)?.takeIf { it in 20..21 }
-                ?: associated?.let {
-                    niuBlePreferredPresetVersion(context, it, item.digest)
-                }
-                ?: preferredPresetVersion
-            editorProtocol = initialProtocol
-            configDrafts = emptyMap()
-            clearedProtocols = emptySet()
-            editorConfig = NiuBleTransferConfigStore.load(
-                context,
-                item.digest,
-                associated,
-                initialProtocol,
-            )
-            advancedOpen = false
+            modelDraft = NiuBlePresets.associatedModel(context, item.digest)
         }
         fun forgetPreset(item: NiuBlePreset) {
-            if (editingPreset?.digest == item.digest) {
-                editingPreset = null
-                advancedOpen = false
-            }
+            if (editingPreset?.digest == item.digest) editingPreset = null
             NiuBlePresets.forget(context, item)
             policyRevision++
             onPresetChanged?.invoke()
@@ -1626,14 +1596,8 @@ internal fun NiuBleSection(
             )
         }
         editingPreset?.let { item ->
-            val sameConnected = state.connectedAddress?.let(::niuBleDeviceDigest) == item.digest
-            val liveProtocolForEdit = if (sameConnected) {
-                liveAuthState.context?.protocolVersion?.takeIf { it in 20..21 }
-                    ?: state.detectedProtocolVersion?.takeIf { it in 20..21 }
-            } else null
-            if (!advancedOpen) {
-                AlertDialog(
-                    onDismissRequest = { editingPreset = null; advancedOpen = false },
+            AlertDialog(
+                    onDismissRequest = { editingPreset = null },
                     title = { Text("编辑蓝牙") },
                     text = {
                         Column(
@@ -1675,7 +1639,7 @@ internal fun NiuBleSection(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                            Text("仅在本机保存备注、关联机型和按设备/机型/协议区分的投屏方式；不会改变当前车型预设、自动连接选择或车辆绑定。",
+                            Text("仅在本机保存备注和关联机型；投屏方式在「蓝牙输出设置 → 投屏配置」中修改；不会改变当前车型预设、自动连接选择或车辆绑定。",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                             if (selected?.digest == item.digest) {
@@ -1695,11 +1659,6 @@ internal fun NiuBleSection(
                             Row(
                                 Modifier.fillMaxWidth().clickable {
                                     modelDraft = null
-                                    configDrafts = emptyMap()
-                                    clearedProtocols = emptySet()
-                                    editorConfig = NiuBleTransferConfigStore.load(
-                                        context, item.digest, null, editorProtocol,
-                                    )
                                 }.padding(vertical = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
@@ -1709,13 +1668,7 @@ internal fun NiuBleSection(
                             NiuPhotoModel.entries.forEach { model ->
                                 Row(
                                     Modifier.fillMaxWidth().clickable {
-                                        val next = if (modelDraft == model) null else model
-                                        modelDraft = next
-                                        configDrafts = emptyMap()
-                                        clearedProtocols = emptySet()
-                                        editorConfig = NiuBleTransferConfigStore.load(
-                                            context, item.digest, next, editorProtocol,
-                                        )
+                                        modelDraft = if (modelDraft == model) null else model
                                     }.padding(vertical = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
@@ -1725,44 +1678,6 @@ internal fun NiuBleSection(
                                         if (model.isExplicitlyUnverified) NiuLoc.tr(" · 未验证") else "")
                                 }
                             }
-                            if (modelDraft != null) {
-                                Text("编辑协议配置", style = MaterialTheme.typography.titleSmall)
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    listOf(20, 21).forEach { candidate ->
-                                        FilterChip(
-                                            selected = editorProtocol == candidate,
-                                            onClick = {
-                                                if (candidate != editorProtocol) {
-                                                    val saved = configDrafts[candidate]
-                                                    configDrafts = configDrafts + (editorProtocol to editorConfig)
-                                                    editorProtocol = candidate
-                                                    editorConfig = saved ?: NiuBleTransferConfigStore.load(
-                                                        context,
-                                                        item.digest,
-                                                        modelDraft,
-                                                        candidate,
-                                                    )
-                                                }
-                                            },
-                                            label = { Text("协议 $candidate") },
-                                        )
-                                    }
-                                }
-                                NiuBleTransferPolicyModeEditor(
-                                    digest = item.digest,
-                                    model = modelDraft,
-                                    protocol = editorProtocol,
-                                    config = editorConfig,
-                                    liveProtocol = liveProtocolForEdit,
-                                    connected = sameConnected,
-                                    onConfigChange = {
-                                        editorConfig = it
-                                        configDrafts = configDrafts + (editorProtocol to it)
-                                        clearedProtocols = clearedProtocols - editorProtocol
-                                    },
-                                    onOpenAdvanced = { advancedOpen = true },
-                                )
-                            }
                         }
                     },
                     dismissButton = {
@@ -1770,89 +1685,21 @@ internal fun NiuBleSection(
                             if (noteDraft.isNotEmpty() || NiuBlePresets.note(context, item.digest) != null) {
                                 TextButton(onClick = { noteDraft = "" }) { Text("清除备注") }
                             }
-                            TextButton(onClick = { editingPreset = null; advancedOpen = false }) { Text("取消") }
+                            TextButton(onClick = { editingPreset = null }) { Text("取消") }
                         }
                     },
                     confirmButton = {
                         TextButton(onClick = {
                             NiuBlePresets.setNote(context, item.digest, noteDraft)
                             NiuBlePresets.setAssociatedModel(context, item.digest, modelDraft)
-                            if (modelDraft != null) {
-                                val previousMode = NiuBleTransferConfigStore.load(
-                                    context, item.digest, modelDraft, editorProtocol,
-                                ).mode
-                                val all = (configDrafts + (editorProtocol to editorConfig))
-                                    .filterKeys { it !in clearedProtocols }
-                                all.forEach { (protocol, config) ->
-                                    NiuBleTransferConfigStore.save(
-                                        context,
-                                        item.digest,
-                                        modelDraft,
-                                        protocol,
-                                        config,
-                                    )
-                                }
-                                // If this device owns the active custom BLE vehicle, keep that
-                                // protocol's custom strategy in sync with the explicit edit. A
-                                // device-only save with unchanged strategy leaves the custom intact.
-                                if (NiuBlePresets.selected(context)?.digest == item.digest &&
-                                    editorProtocol !in clearedProtocols) {
-                                    val active = NiuBleCustomPresetStore.activeForModel(context, modelDraft)
-                                    val activeMode = active?.modeFor(editorProtocol)
-                                    val strategyChanged = if (activeMode != null) {
-                                        activeMode != editorConfig.mode
-                                    } else {
-                                        editorConfig.mode != previousMode
-                                    }
-                                    if (active != null && strategyChanged) {
-                                        NiuBleCustomPresetStore.saveActive(
-                                            context,
-                                            active.withMode(editorProtocol, editorConfig.mode),
-                                        )
-                                    }
-                                }
-                                policyRevision++
-                            }
                             if (NiuBlePresets.selected(context)?.digest == item.digest) {
                                 policyRevision++
                             }
                             onPresetChanged?.invoke()
                             editingPreset = null
-                            advancedOpen = false
                         }) { Text("保存") }
                     },
                 )
-            } else if (modelDraft != null) {
-                NiuBleAdvancedTransferDialog(
-                    digest = item.digest,
-                    model = modelDraft,
-                    protocol = editorProtocol,
-                    initial = editorConfig,
-                    liveProtocol = liveProtocolForEdit,
-                    connected = sameConnected,
-                    hasDeviceOverride = NiuBleTransferConfigStore.deviceOverride(
-                        context, item.digest, modelDraft, editorProtocol,
-                    ) != null,
-                    onDismiss = { advancedOpen = false },
-                    onClearOverride = {
-                        NiuBleTransferConfigStore.clearDeviceOverride(
-                            context, item.digest, modelDraft, editorProtocol,
-                        )
-                        clearedProtocols = clearedProtocols + editorProtocol
-                        configDrafts = configDrafts - editorProtocol
-                        editorConfig = NiuBleTransferConfigStore.load(
-                            context, item.digest, modelDraft, editorProtocol,
-                        )
-                        advancedOpen = false
-                    },
-                    onSave = { saved ->
-                        editorConfig = saved
-                        configDrafts = configDrafts + (editorProtocol to saved)
-                        clearedProtocols = clearedProtocols - editorProtocol
-                        advancedOpen = false
-                    },
-                )
-            }
         }
         deletePreset?.let { target ->
             AlertDialog(
