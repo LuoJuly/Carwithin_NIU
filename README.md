@@ -692,6 +692,10 @@ SHA-256: cd8bc5d8ccae077a3e8dceeb6d4192ea4ba02de0ee7f556be07e2969068346f7
 - 感谢 [loyekozej483-design](https://github.com/loyekozej483-design) 分享 [xing08](https://github.com/loyekozej483-design/xing08)，为小牛仪表蓝牙图片投屏的 JPEG 元数据、分片和连续发送节奏提供了参考。
 - 感谢 [fw867](https://github.com/fw867) 开源 [HyperCar](https://github.com/fw867/hypercar)，为三星 CarLife 4.1 连接页、通用系统 CarLife+ 及多品牌车联入口适配提供协议与实现参考。
 - 感谢 [fython](https://github.com/fython) 开源 [WheelPlay](https://github.com/fython/wheelplay)，为 CarLife 品牌识别与连接适配提供实现参考。
+- 感谢 [gautch29/linux-headunit](https://github.com/gautch29/linux-headunit) 公开 CarPlay Ultra 双屏测试记录，为主题包校验、主屏与仪表屏的布局提供了参考。
+- 感谢 Lasse Heitgres 和 [f-io/LIVI](https://github.com/f-io/LIVI) 的贡献者公开车辆状态协议和界面同步实现，帮助我们接入只读车况和仪表布局同步。
+- 感谢 [Altair571/Tarmac](https://github.com/Altair571/tarmac/blob/main/docs/CARPLAY_ULTRA.md) 分享 iPhone 车辆设置页的实测结果，感谢 [mbt28/LEHU](https://github.com/mbt28/lehu) 记录有无主题包时的 Ultra 协商流程。
+- 感谢 [rPlayAI/iCarCast](https://github.com/rPlayAI/carcast-public/blob/main/docs/icarcast-user-guide.md) 提供双屏尺寸与交互示例，感谢 [harman-f/MHI2 AltScreen](https://github.com/harman-f/mhi2_altscreen_carplay)、[DiPlay](https://github.com/shihabal3amri/DiPlay) 和 [xcertplay](https://github.com/shilapi/xcertplay) 为副屏导航、显示区域和配件能力声明提供参考。
 - 感谢 CarWithin 的所有贡献者与提交 issue / 测试反馈的机友。
 
 ## 许可证

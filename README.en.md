@@ -425,6 +425,13 @@ All three workflows run only on manual trigger: in GitHub Actions, select the wo
 
 Thanks to [xmz28](https://github.com/xmz28/CarWithin) for CarWithin, [DestroyerNo18](https://github.com/DestroyerNo18/Carwithin-NX2026pro5inch) for the NX Wind Pro 5-inch implementation (commit `8a24d92` referenced for the new compatibility flow; this repository does not claim vehicle verification from it), and [SakanaToT](https://github.com/SakanaToT/Carwithin-NX2025pro5inch) for the timestamp and offset format.
 
+We thank the following projects for their work on CarPlay Ultra and secondary displays.
+
+- [gautch29/linux-headunit](https://github.com/gautch29/linux-headunit) documented dual-display tests that informed our theme verification and layout choices for the center and cluster displays.
+- Lasse Heitgres and the [f-io/LIVI](https://github.com/f-io/LIVI) contributors shared the vehicle state and UI synchronization implementations that guided our read-only vehicle data and cluster layout support.
+- [Altair571/Tarmac](https://github.com/Altair571/tarmac/blob/main/docs/CARPLAY_ULTRA.md) documented iPhone tests of the Vehicle settings screen. [mbt28/LEHU](https://github.com/mbt28/lehu) described Ultra negotiation with and without a theme.
+- [rPlayAI/iCarCast](https://github.com/rPlayAI/carcast-public/blob/main/docs/icarcast-user-guide.md) illustrated dual-display sizing and interaction. [harman-f/MHI2 AltScreen](https://github.com/harman-f/mhi2_altscreen_carplay), [DiPlay](https://github.com/shihabal3amri/DiPlay) and [xcertplay](https://github.com/shilapi/xcertplay) informed our work on secondary navigation, display areas and accessory capability declarations.
+
 Thanks to [Wilsonpan0505](https://github.com/Wilsonpan0505) for sharing [CarWithin X NIU](https://github.com/Wilsonpan0505/carwithin-niu-wilsonpansys), including phone hotspot provisioning, dashboard startup and shutdown, and test results for the 2025 FX Pro and NXT Ultra.
 
 Thanks to [riczs2022](https://github.com/riczs2022) for sharing the [CarWithNIU-U3Pro](https://github.com/riczs2022/CarWithNIU-U3Pro) source and test notes. They helped us compare how NIU dashboards acknowledge navigation requests, handle heartbeats and reassemble video frames.
