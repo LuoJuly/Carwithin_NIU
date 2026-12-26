@@ -2747,11 +2747,10 @@ enum NiuInstrumentTurnCode {
         if has("收费站", "toll") { return tollgate }
         if has("人行横道", "斑马线", "crosswalk") { return crosswalk }
         if has("隧道", "tunnel") { return tunnel }
-        if has("到达目的地", "抵达目的地", "到达终点", "抵达终点", "目的地就在", "目的地", "终点",
-               "arrive", "arrival", "destination", "on your left", "on your right") {
-            return arrive
-        }
-        if has("到达", "抵达") { return arrive }
+        // A street name after a turn can include “终点” or “Destination”.
+        let ontoRoad = has("转进入", "转入", "驶入", "转至", " onto ")
+        if has("到达", "抵达", "目的地就在", "arrive", "arrival", "on your left", "on your right") ||
+            (!ontoRoad && has("目的地", "终点", "destination")) { return arrive }
         if has("右转掉头", "向右掉头", "右后掉头", "right and turn round", "turn right and turn round") {
             return rightUTurn
         }

@@ -709,6 +709,8 @@ struct NiuSourceSmoke {
     expect(NiuNavigationGeometry.direction(for: "Your destination is on your left") == .destination,
            "目的地在左侧应视为到达提示而非左转")
     expect(NiuNavigationGeometry.direction(for: "目的地在左侧") == .destination, "中文目的地在左侧不应误判为左转")
+    expect(NiuNavigationGeometry.direction(for: "Turn left onto Destination Drive") == .left,
+           "道路名中的 Destination 不应误判为到达")
     expect(NiuNavigationGeometry.direction(for: "沿 Left Road 直行") == .straight, "道路名中的 left 不应误判为左转")
     expect(NiuNavigationGeometry.direction(for: "Turn right onto Left Fork Road") == .right,
            "右转进入含 Left 的路名仍应识别为右转")

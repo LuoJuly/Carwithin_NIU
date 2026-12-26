@@ -139,6 +139,9 @@ class NiuBleNiuNavigationTest {
         assertEquals(NiuNavigationTurn.LEFT, niuNavigationTurnForInstruction("Turn left onto Main Street"))
         assertEquals(NiuNavigationTurn.RIGHT, niuNavigationTurnForInstruction("Turn right onto Left Fork Road"))
         assertEquals(NiuNavigationTurn.SLIGHT_LEFT, niuNavigationTurnForInstruction("Keep left"))
+        assertEquals(NiuNavigationTurn.RIGHT, niuNavigationTurnForInstruction("右转进入终点道路"))
+        assertEquals(NiuNavigationTurn.LEFT, niuNavigationTurnForInstruction("Turn left onto Destination Drive"))
+        assertEquals(NiuNavigationTurn.ARRIVE, niuNavigationTurnForInstruction("目的地在左侧"))
         assertEquals(NiuNavigationTurn.ARRIVE, niuNavigationTurnForInstruction("You have arrived at your destination"))
         assertEquals(null, niuNavigationTurnForInstruction("沿长安街向东骑行"))
         val assembled = niuNavigationAssemble(

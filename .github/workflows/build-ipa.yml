@@ -10,7 +10,7 @@ jobs:
   ipa:
     name: Unsigned iPhone IPA
     runs-on: macos-26-intel
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -23,24 +23,6 @@ jobs:
           xcode-select -p
           xcodebuild -version
           echo "XCODE_VERSION=$(xcodebuild -version | sed -n '1p')" >> "$GITHUB_ENV"
-
-      - name: Build unsigned app
-        shell: bash
-        run: |
-          set -euo pipefail
-          plutil -lint TDSCarKit.xcodeproj/project.pbxproj
-          xcodebuild \
-            -project TDSCarKit.xcodeproj \
-            -scheme TDSCarKit \
-            -configuration Release \
-            -sdk iphoneos \
-            -destination 'generic/platform=iOS' \
-            -derivedDataPath "$RUNNER_TEMP/Derived" \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            COMPILER_INDEX_STORE_ENABLE=NO \
-            build
 
       - name: Run NIU display smoke
         shell: bash
@@ -95,6 +77,24 @@ jobs:
             Tools/NiuBLEProjectionSmoke.swift \
             -o "$RUNNER_TEMP/niu-ble-smoke"
           "$RUNNER_TEMP/niu-ble-smoke"
+
+      - name: Build unsigned app
+        shell: bash
+        run: |
+          set -euo pipefail
+          plutil -lint TDSCarKit.xcodeproj/project.pbxproj
+          xcodebuild \
+            -project TDSCarKit.xcodeproj \
+            -scheme TDSCarKit \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/Derived" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            build
 
       - name: Package sanitized IPA
         shell: bash
