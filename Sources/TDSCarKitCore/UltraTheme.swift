@@ -39,15 +39,37 @@ struct UltraTheme: Codable, Sendable {
         let displays: [Display]
     }
 
+    enum ImportError: Error, Equatable {
+        case unreadable, notArchive, tooLarge, unsupported, malformed
+    }
+
+    // File providers can supply short reads. Bound the entire stream, then
+    // verify the exact original bytes before exposing anything to the parser.
     static func read(_ url: URL) throws -> UltraTheme {
+        guard url.isFileURL else { throw ImportError.unreadable }
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        let file = try FileHandle(forReadingFrom: url)
-        defer { try? file.close() }
         let limit = 60_000_000
-        guard let data = try file.read(upToCount: limit + 1), data.count <= limit,
-              allowed.contains(SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined())
-        else { throw ProtocolError.malformed("CarDDP SHA-256") }
+        var data = Data()
+        do {
+            let file = try FileHandle(forReadingFrom: url)
+            defer { try? file.close() }
+            while let chunk = try file.read(upToCount: min(1_048_576, limit + 1 - data.count)),
+                  !chunk.isEmpty {
+                guard chunk.count <= limit - data.count else { throw ImportError.tooLarge }
+                data.append(chunk)
+                if data.count >= 4 && !data.starts(with: [0x50, 0x4b, 3, 4]) { throw ImportError.notArchive }
+            }
+        } catch let error as ImportError { throw error }
+        catch { throw ImportError.unreadable }
+        guard data.count >= 4 else { throw ImportError.notArchive }
+        let hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        guard allowed.contains(hash) else { throw ImportError.unsupported }
+        do { return try parseVerified(data) }
+        catch { throw ImportError.malformed }
+    }
+
+    private static func parseVerified(_ data: Data) throws -> UltraTheme {
         let zip = ThemeZip(data: data)
         let folder = "AssetData/CarPlayPhone.assets/"
         let pkg = try JSONDecoder().decode(Package.self, from: zip.member(folder + "package.json"))

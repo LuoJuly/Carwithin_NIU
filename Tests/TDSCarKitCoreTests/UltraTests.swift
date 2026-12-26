@@ -4,6 +4,24 @@ import XCTest
 final class UltraTests: XCTestCase {
     typealias Fields = [String: Any]
 
+    func testThemeImportRejectsWrongFileAndRepackedArchive() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        XCTAssertThrowsError(try UltraTheme.read(file)) {
+            XCTAssertEqual($0 as? UltraTheme.ImportError, .unreadable)
+        }
+        try Data("not a CarDDP ZIP".utf8).write(to: file)
+        XCTAssertThrowsError(try UltraTheme.read(file)) {
+            XCTAssertEqual($0 as? UltraTheme.ImportError, .notArchive)
+        }
+        var untrusted = Data([0x50, 0x4b, 3, 4])
+        untrusted.append(Data(count: 1_048_576))
+        try untrusted.write(to: file)
+        XCTAssertThrowsError(try UltraTheme.read(file)) {
+            XCTAssertEqual($0 as? UltraTheme.ImportError, .unsupported)
+        }
+    }
+
     func testThemeHandshakeAndFallback() throws {
         let id = "02:03:04:05:06:07"
         let normal = try AccessoryMessages.identification(name: "Test", deviceID: id, themeID: "example")

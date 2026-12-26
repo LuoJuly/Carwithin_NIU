@@ -21286,12 +21286,44 @@ private extension CarPlayConnectionMode {
     var title: String { self == .ultra ? "CarPlay Ultra" : CWL("CarPlay 车载") }
 }
 
+/// Present a single picker from the page, outside the conditional List section.
+/// Some providers identify ZIP files as generic data. Trust only the digest
+/// checked by UltraTheme, never the provider's type or the filename.
+private struct UltraDocumentPicker: UIViewControllerRepresentable {
+    let complete: (URL?) -> Void
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let complete: (URL?) -> Void
+        init(_ complete: @escaping (URL?) -> Void) { self.complete = complete }
+
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            complete(urls.first)
+        }
+
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            complete(nil)
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(complete) }
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.data], asCopy: true)
+        picker.allowsMultipleSelection = false
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ controller: UIDocumentPickerViewController, context: Context) {}
+}
+
 private struct CarPlayModePicker: View {
     @State private var selection = CarPlayConnectionMode.load()
     @State private var theme = UltraPreferences.load()
     @State private var importing = false
     @State private var loading = false
-    @State private var importFailed = false
+    @State private var importError: String?
+    @State private var imported = false
     @AppStorage(UltraPreferences.layoutKey) private var layoutID = ""
     @AppStorage(UltraPreferences.paletteKey) private var paletteID = ""
 
@@ -21318,31 +21350,102 @@ private struct CarPlayModePicker: View {
                 Button(CWL("移除本机主题"), role: .destructive) {
                     try? UltraPreferences.store(nil)
                     self.theme = nil
+                    resetNotice()
                 }
             }
-            if loading { ProgressView(CWL("正在校验主题包…")) }
-            else { Button(CWL("导入 CarDDP 主题包")) { importing = true } }
-            if importFailed {
-                Text(CWL("无法读取或校验主题包。请选择支持的原始 ZIP 文件。")).foregroundStyle(.red)
+            if loading {
+                ProgressView(CWL("正在校验主题包…"))
+            } else {
+                Button(CWL("导入 CarDDP 主题包")) {
+                    resetNotice()
+                    importing = true
+                }
+                HStack {
+                    Text(CWL("粘贴主题包"))
+                    Spacer()
+                    PasteButton(supportedContentTypes: [.zip, .archive, .fileURL, .data]) { providers in
+                        paste(providers)
+                    }
+                    .labelStyle(.iconOnly)
+                }
+            }
+            if let importError {
+                Text(importError).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+            } else if imported, let theme {
+                Label(CWL("已导入 {1} 个布局，下次启动 CarPlay 时生效。", [String(theme.layouts.count)]),
+                      systemImage: "checkmark.circle.fill").foregroundStyle(.green)
             }
         } header: {
             Text(CWL("小牛投屏仪表"))
         } footer: {
-            Text(CWL("支持 44C9FA31EC 系列的指定 ZIP。主题仅保存在本机。同步成功后在副屏显示简版仪表，转向卡片优先。"))
+            Text(CWL("主题包可选。请轻点原始 ZIP 文件，不用解压。也可在「文件」中拷贝 ZIP，再回到这里粘贴。主题仅保存在本机。"))
         }
         .disabled(loading)
-        .fileImporter(isPresented: $importing, allowedContentTypes: [.zip]) { result in
-            guard case .success(let url) = result else { importFailed = true; return }
-            loading = true
-            importFailed = false
-            Task { @MainActor in
-                defer { loading = false }
-                do {
-                    let imported = try await Task.detached(priority: .userInitiated) { try UltraTheme.read(url) }.value
-                    try UltraPreferences.store(imported)
-                    theme = imported
-                } catch { importFailed = true }
+    }
+
+    private func resetNotice() {
+        imported = false
+        importError = nil
+    }
+
+    private func readFile(_ url: URL) {
+        loading = true
+        Task { @MainActor in
+            let result = await Task.detached(priority: .userInitiated) {
+                Result { try UltraTheme.read(url) }
+            }.value
+            finish(result)
+        }
+    }
+
+    private func paste(_ providers: [NSItemProvider]) {
+        resetNotice()
+        guard providers.count == 1, let provider = providers.first else {
+            importError = CWL("请只拷贝一个原始 ZIP 文件。")
+            return
+        }
+        loading = true
+        let types = provider.registeredTypeIdentifiers
+        let archive = types.first { UTType($0)?.conforms(to: .archive) == true }
+        if archive == nil, types.contains(UTType.fileURL.identifier) {
+            provider.loadDataRepresentation(forTypeIdentifier: UTType.fileURL.identifier) { bytes, _ in
+                DispatchQueue.main.async {
+                    guard let bytes, let url = URL(dataRepresentation: bytes, relativeTo: nil), url.isFileURL else {
+                        finish(.failure(UltraTheme.ImportError.unreadable))
+                        return
+                    }
+                    readFile(url)
+                }
             }
+            return
+        }
+        // A provider's temporary file only exists until this callback returns.
+        provider.loadFileRepresentation(forTypeIdentifier: archive ?? UTType.data.identifier) { url, _ in
+            let result = Result<UltraTheme, Error> {
+                guard let url else { throw UltraTheme.ImportError.unreadable }
+                return try UltraTheme.read(url)
+            }
+            DispatchQueue.main.async { finish(result) }
+        }
+    }
+
+    private func finish(_ result: Result<UltraTheme, Error>) {
+        defer { loading = false }
+        do {
+            let value = try result.get()
+            try UltraPreferences.store(value)
+            theme = value
+            imported = true
+        } catch UltraTheme.ImportError.notArchive {
+            importError = CWL("选中的文件不是 ZIP。请直接选择下载的原始压缩包。")
+        } catch UltraTheme.ImportError.tooLarge {
+            importError = CWL("文件超过 60 MB，请检查是否选错了主题包。")
+        } catch UltraTheme.ImportError.unsupported {
+            importError = CWL("主题包校验不匹配。请选择受支持的 44C9FA31EC 系列原包，勿重新压缩。")
+        } catch UltraTheme.ImportError.unreadable {
+            importError = CWL("读取失败。请将 ZIP 保存到「我的 iPhone」后重新选择。")
+        } catch {
+            importError = CWL("无法解析或保存主题资源，原有主题保持不变。")
         }
     }
 
@@ -21365,6 +21468,13 @@ private struct CarPlayModePicker: View {
             .foregroundStyle(.secondary)
         }
         .listStyle(.insetGrouped)
+        .disabled(loading)
+        .sheet(isPresented: $importing) {
+            UltraDocumentPicker { url in
+                importing = false
+                if let url { readFile(url) }
+            }
+        }
     }
 
     private func option(_ mode: CarPlayConnectionMode) -> some View {

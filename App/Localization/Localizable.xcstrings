@@ -1,6 +1,105 @@
 {
   "sourceLanguage": "zh-Hans",
   "strings": {
+    "粘贴主题包": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Paste theme archive"
+          }
+        }
+      }
+    },
+    "已导入 {1} 个布局，下次启动 CarPlay 时生效。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Imported {1} layouts. They’ll be available the next time CarPlay starts."
+          }
+        }
+      }
+    },
+    "主题包可选。请轻点原始 ZIP 文件，不用解压。也可在「文件」中拷贝 ZIP，再回到这里粘贴。主题仅保存在本机。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Themes are optional. Tap the original ZIP without extracting it. You can also copy the ZIP in Files and paste it here. Theme data stays on this device."
+          }
+        }
+      }
+    },
+    "请只拷贝一个原始 ZIP 文件。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy just one original ZIP file."
+          }
+        }
+      }
+    },
+    "选中的文件不是 ZIP。请直接选择下载的原始压缩包。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This file isn’t a ZIP. Select the original downloaded archive."
+          }
+        }
+      }
+    },
+    "文件超过 60 MB，请检查是否选错了主题包。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The file exceeds 60 MB. Check that you selected the correct archive."
+          }
+        }
+      }
+    },
+    "主题包校验不匹配。请选择受支持的 44C9FA31EC 系列原包，勿重新压缩。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The checksum doesn’t match. Select a supported original 44C9FA31EC series archive without recompressing it."
+          }
+        }
+      }
+    },
+    "读取失败。请将 ZIP 保存到「我的 iPhone」后重新选择。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t read the file. Save the ZIP to On My iPhone, then select it again."
+          }
+        }
+      }
+    },
+    "无法解析或保存主题资源，原有主题保持不变。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t parse or save theme resources. Your previous theme is unchanged."
+          }
+        }
+      }
+    },
     "Ultra 协商结果：{1}": {
       "extractionState": "manual",
       "localizations": {
@@ -144,17 +243,6 @@
         }
       }
     },
-    "无法读取或校验主题包。请选择支持的原始 ZIP 文件。": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Could not read or verify the archive. Select a supported, unmodified ZIP file."
-          }
-        }
-      }
-    },
     "小牛投屏仪表": {
       "extractionState": "manual",
       "localizations": {
@@ -162,17 +250,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "NIU projection cluster"
-          }
-        }
-      }
-    },
-    "支持 44C9FA31EC 系列的指定 ZIP。主题仅保存在本机。同步成功后在副屏显示简版仪表，转向卡片优先。": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Selected 44C9FA31EC ZIP files are supported. Theme data stays on this device. After sync, a compact cluster appears on the secondary display. Turn cards take priority."
           }
         }
       }
