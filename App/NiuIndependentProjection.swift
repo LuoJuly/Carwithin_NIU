@@ -2479,6 +2479,11 @@ final class NiuIndependentCoordinator: NSObject, CLLocationManagerDelegate {
 
     func latestFrame() -> CVPixelBuffer? { producer.latestFrame() }
 
+    func currentBLENavigationPrompt() -> NiuBLENavigationPrompt? {
+        guard channel == .ble else { return nil }
+        return producer.currentBLENavigationPrompt()
+    }
+
     /// Local-only preview for the visible map/dashboard detail page. It never
     /// arranges transport, vehicle setup, TCP output, background location or audio.
     @discardableResult
@@ -3548,6 +3553,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     private var mapInfoBoxTransparencyPercent = NiuMapInfoBoxSettings.transparencyPercent()
     private(set) var showMapSpeed = NiuMapInfoBoxSettings.showSpeed()
     private(set) var useBLEWhiteDot = NiuMapInfoBoxSettings.useBLEWhiteDot()
+    private(set) var useBLENiuNavigationPrompt = NiuMapInfoBoxSettings.useBLENiuNavigationPrompt()
     private var bleMapOutput = false
     private var alignWithInstrumentDot: Bool { bleMapOutput && useBLEWhiteDot }
     private var alignLiveLocation: Bool { alignWithInstrumentDot && !hasSelectedRoute && destination == nil }
@@ -3555,13 +3561,20 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     func setBLEMapOutput(_ enabled: Bool) {
         guard bleMapOutput != enabled else { return }
         bleMapOutput = enabled
-        if useBLEWhiteDot { refreshBLEMarker() }
+        if useBLEWhiteDot || useBLENiuNavigationPrompt { refreshBLEMarker() }
     }
 
     func setUseBLEWhiteDot(_ enabled: Bool) {
         guard useBLEWhiteDot != enabled else { return }
         useBLEWhiteDot = enabled
         NiuMapInfoBoxSettings.setUseBLEWhiteDot(enabled)
+        if bleMapOutput { refreshBLEMarker() }
+    }
+
+    func setUseBLENiuNavigationPrompt(_ enabled: Bool) {
+        guard useBLENiuNavigationPrompt != enabled else { return }
+        useBLENiuNavigationPrompt = enabled
+        NiuMapInfoBoxSettings.setUseBLENiuNavigationPrompt(enabled)
         if bleMapOutput { refreshBLEMarker() }
     }
 
@@ -6722,6 +6735,83 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         return (remainingMeters, km, minutes, arrival, estimated)
     }
 
+    /// Real NIU navigation prompt fields for the currently followed BLE map route.
+    /// Mirrors the map HUD semantics: turn, next-step distance, progress, remaining
+    /// distance (10 m units), local arrival clock and next road name.
+    func currentBLENavigationPrompt(now: Date = Date()) -> NiuBLENavigationPrompt? {
+        guard isNavigationFollowing, let geometry = routeNavigationGeometry,
+              let location = latestLocation else { return nil }
+        let nowInterval = now.timeIntervalSince1970
+        let progress = currentRouteProgress(for: location)
+        let snapshot = currentSnapshot
+        let stale = !snapshot.hasFix || snapshot.signalLost
+        let offRoute = progress.map {
+            NiuRouteWarningPolicy.isOffRoute(following: isNavigationFollowing, progress: $0,
+                                             threshold: offRouteDistanceLimit)
+        } ?? false
+        let fraction = navigationProgress.displayedFraction(
+            rawFraction: progress?.fraction,
+            onRoute: !stale && !offRoute && !(progress?.isDegenerate ?? true)
+        )
+        let remainingMeters = max(0, progress?.remainingMeters ?? geometry.totalMeters)
+        let maneuver = progress.flatMap { geometry.upcomingManeuver(traveledMeters: $0.traveledMeters) }
+        func fallbackTurnCode(_ direction: NiuManeuverDirection) -> Int {
+            switch direction {
+            case .left, .slightLeft: return NiuInstrumentTurnCode.left
+            case .right, .slightRight: return NiuInstrumentTurnCode.right
+            case .straight: return NiuInstrumentTurnCode.straight
+            case .uTurn: return NiuInstrumentTurnCode.uTurn
+            case .destination: return NiuInstrumentTurnCode.arrive
+            case .unknown: return NiuInstrumentTurnCode.straight
+            }
+        }
+        let hasSteps = geometry.steps.contains { !$0.cue.text.isEmpty }
+        var turnCode: Int
+        if let maneuver {
+            turnCode = NiuInstrumentTurnCode.forInstruction(maneuver.instruction)
+                ?? fallbackTurnCode(maneuver.direction)
+        } else if hasSteps {
+            turnCode = NiuInstrumentTurnCode.arrive
+        } else {
+            turnCode = NiuInstrumentTurnCode.straight
+        }
+        let rawDistance = max(0, maneuver?.distanceMeters ?? remainingMeters)
+        let distanceMeters = min(65_535, Int((rawDistance.isFinite ? rawDistance : 0).rounded()))
+        if turnCode == NiuInstrumentTurnCode.arrive && distanceMeters == 0 {
+            turnCode = NiuInstrumentTurnCode.arrived
+        }
+        let progressPercent = Int((min(1, max(0, fraction.isFinite ? fraction : 0)) * 100).rounded())
+        let display = routeRemainingDisplay(progress: progress, geometry: geometry, now: nowInterval)
+        var etaHour = 0
+        var etaMinute = 0
+        let parts = display.arrival.split(separator: ":")
+        if parts.count == 2, let h = Int(parts[0]), let m = Int(parts[1]),
+           (0...23).contains(h), (0...59).contains(m) {
+            etaHour = h
+            etaMinute = m
+        } else {
+            let seconds = NiuRouteEtaPresentation.remainingDurationSeconds(
+                option: selectedRouteOption, geometry: geometry,
+                remainingMeters: remainingMeters,
+                speedKmh: NiuRouteEtaEstimator.defaultSpeedKmh) ?? 0
+            let arrival = Date(timeIntervalSince1970: nowInterval + max(0, seconds))
+            let comps = Calendar.current.dateComponents([.hour, .minute], from: arrival)
+            etaHour = comps.hour ?? 0
+            etaMinute = comps.minute ?? 0
+        }
+        let maneuverRoad = maneuver?.roadName.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let road = !maneuverRoad.isEmpty ? maneuverRoad
+            : (selectedRouteOption?.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
+        let remainDecametres = min(65_535, Int(floor(max(0, remainingMeters) / 10)))
+        return NiuBLENavigationPrompt(turnCode: turnCode,
+                                      distanceMeters: distanceMeters,
+                                      progressPercent: progressPercent,
+                                      remainDecametres: remainDecametres,
+                                      etaHour: etaHour,
+                                      etaMinute: etaMinute,
+                                      roadName: road)
+    }
+
     private func routeEndpointDistance(from location: CLLocation, geometry: NiuRouteGeometry) -> Double? {
         guard let endpoint = geometry.points.last else { return nil }
         return NiuNavigationGeometry.distanceMeters(
@@ -7269,6 +7359,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
 
     private func drawNavigationHUD(on baseImage: UIImage, model: NiuNavigationHUDModel) -> UIImage {
         let output = targetSize
+        let hideNiuPromptCards = bleMapOutput && useBLENiuNavigationPrompt
         let hudScale = NiuNavigationHUDLayout.renderScale(for: output)
         let size = CGSize(width: output.width / hudScale, height: output.height / hudScale)
         let layout = NiuNavigationHUDLayout.make(in: size, showSpeed: showMapSpeed)
@@ -7320,45 +7411,47 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                          font: unitFont, color: secondaryText, alignment: .center, lineBreak: .byClipping)
             }
 
-            // 左上转向/距离/指令短卡片。
+            // 左上转向/距离/指令短卡片；蓝牙小牛导航提示开启时改由仪表右侧显示。
             let cardRect = layout.navigationCardRect
-            fillInfoBox(UIBezierPath(roundedRect: cardRect, cornerRadius: layout.cardCornerRadius))
             let alert = niuDashColor(colors.warning)
-            let symbolConfig = UIImage.SymbolConfiguration(pointSize: layout.cardIconPointSize, weight: .bold)
-            let symbol = UIImage(systemName: model.symbolName, withConfiguration: symbolConfig)
-                ?? UIImage(systemName: "arrow.up", withConfiguration: symbolConfig)
-            let iconColor = model.isWarning ? alert : accent
-            if let symbol = symbol?.withTintColor(iconColor, renderingMode: .alwaysOriginal) {
-                let symbolSize = symbol.size
-                let availableIconWidth = max(4, layout.cardTextLeftInset - layout.cardIconLeftPadding - 2)
-                let iconWidth = min(symbolSize.width, availableIconWidth)
-                let iconRect = CGRect(x: cardRect.minX + layout.cardIconLeftPadding,
-                                      y: cardRect.midY - symbolSize.height / 2,
-                                      width: iconWidth, height: symbolSize.height)
-                symbol.draw(in: iconRect)
-            }
-            let textX = cardRect.minX + layout.cardTextLeftInset
-            let textWidth = max(0, cardRect.maxX - layout.cardTextRightInset - textX)
-            if let distanceText = model.distanceText {
-                let distanceFont = UIFont.systemFont(ofSize: layout.distanceFontSize, weight: .bold)
-                let instructionFont = UIFont.systemFont(ofSize: layout.instructionFontSize, weight: .bold)
-                let rowSpacing: CGFloat = layout.compact ? 1 : 2
-                let contentHeight = distanceFont.lineHeight + rowSpacing + instructionFont.lineHeight
-                let top = cardRect.midY - contentHeight / 2
-                drawLine(distanceText, in: CGRect(x: textX, y: top, width: textWidth,
-                                                  height: distanceFont.lineHeight),
-                         font: distanceFont, color: primaryText, alignment: .left, lineBreak: .byTruncatingTail)
-                drawLine(model.instructionText, in: CGRect(x: textX,
-                                                           y: top + distanceFont.lineHeight + rowSpacing,
-                                                           width: textWidth, height: instructionFont.lineHeight),
-                         font: instructionFont,
-                         color: model.isWarning ? alert : secondaryText,
-                         alignment: .left, lineBreak: .byTruncatingTail)
-            } else {
-                let warningFont = UIFont.systemFont(ofSize: layout.instructionFontSize + 2, weight: .bold)
-                drawLine(model.instructionText, in: CGRect(x: textX, y: cardRect.midY - warningFont.lineHeight / 2,
-                                                           width: textWidth, height: warningFont.lineHeight),
-                         font: warningFont, color: alert, alignment: .left, lineBreak: .byTruncatingTail)
+            if !hideNiuPromptCards {
+                fillInfoBox(UIBezierPath(roundedRect: cardRect, cornerRadius: layout.cardCornerRadius))
+                let symbolConfig = UIImage.SymbolConfiguration(pointSize: layout.cardIconPointSize, weight: .bold)
+                let symbol = UIImage(systemName: model.symbolName, withConfiguration: symbolConfig)
+                    ?? UIImage(systemName: "arrow.up", withConfiguration: symbolConfig)
+                let iconColor = model.isWarning ? alert : accent
+                if let symbol = symbol?.withTintColor(iconColor, renderingMode: .alwaysOriginal) {
+                    let symbolSize = symbol.size
+                    let availableIconWidth = max(4, layout.cardTextLeftInset - layout.cardIconLeftPadding - 2)
+                    let iconWidth = min(symbolSize.width, availableIconWidth)
+                    let iconRect = CGRect(x: cardRect.minX + layout.cardIconLeftPadding,
+                                          y: cardRect.midY - symbolSize.height / 2,
+                                          width: iconWidth, height: symbolSize.height)
+                    symbol.draw(in: iconRect)
+                }
+                let textX = cardRect.minX + layout.cardTextLeftInset
+                let textWidth = max(0, cardRect.maxX - layout.cardTextRightInset - textX)
+                if let distanceText = model.distanceText {
+                    let distanceFont = UIFont.systemFont(ofSize: layout.distanceFontSize, weight: .bold)
+                    let instructionFont = UIFont.systemFont(ofSize: layout.instructionFontSize, weight: .bold)
+                    let rowSpacing: CGFloat = layout.compact ? 1 : 2
+                    let contentHeight = distanceFont.lineHeight + rowSpacing + instructionFont.lineHeight
+                    let top = cardRect.midY - contentHeight / 2
+                    drawLine(distanceText, in: CGRect(x: textX, y: top, width: textWidth,
+                                                      height: distanceFont.lineHeight),
+                             font: distanceFont, color: primaryText, alignment: .left, lineBreak: .byTruncatingTail)
+                    drawLine(model.instructionText, in: CGRect(x: textX,
+                                                               y: top + distanceFont.lineHeight + rowSpacing,
+                                                               width: textWidth, height: instructionFont.lineHeight),
+                             font: instructionFont,
+                             color: model.isWarning ? alert : secondaryText,
+                             alignment: .left, lineBreak: .byTruncatingTail)
+                } else {
+                    let warningFont = UIFont.systemFont(ofSize: layout.instructionFontSize + 2, weight: .bold)
+                    drawLine(model.instructionText, in: CGRect(x: textX, y: cardRect.midY - warningFont.lineHeight / 2,
+                                                               width: textWidth, height: warningFont.lineHeight),
+                             font: warningFont, color: alert, alignment: .left, lineBreak: .byTruncatingTail)
+                }
             }
 
             let weather = drawMapWeather(in: cg, size: size, layout: layout, hudScale: hudScale,
@@ -7401,7 +7494,8 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                 cg.restoreGState()
             }
 
-            if let arrival = model.etaArrivalText, let minutes = model.etaMinutesText,
+            if !hideNiuPromptCards,
+               let arrival = model.etaArrivalText, let minutes = model.etaMinutesText,
                let distance = model.etaDistanceText {
                 let valueFont = UIFont.monospacedDigitSystemFont(ofSize: layout.compact ? 15 : 19, weight: .bold)
                 let captionFont = UIFont.systemFont(ofSize: layout.compact ? 10 : 12, weight: .bold)
@@ -7441,7 +7535,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                              font: captionFont, color: secondaryText, alignment: .center, lineBreak: .byClipping)
                     cursorX += columnWidth + columnGap
                 }
-            } else {
+            } else if !hideNiuPromptCards {
                 let pillFont = UIFont.monospacedDigitSystemFont(ofSize: layout.arrivalFontSize, weight: .semibold)
                 let text = model.pillText.isEmpty ? CWL("用时未知") : model.pillText
                 let paragraph = NSMutableParagraphStyle()
@@ -9763,6 +9857,24 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
             row.alignment = .center
             row.spacing = 8
             routingSettingsStack.addArrangedSubview(row)
+
+            let navTitle = UILabel()
+            navTitle.text = CWL("使用小牛导航提示")
+            navTitle.font = .preferredFont(forTextStyle: .footnote)
+            navTitle.adjustsFontForContentSizeCategory = true
+            navTitle.numberOfLines = 0
+            let navToggle = UISwitch()
+            navToggle.accessibilityLabel = navTitle.text
+            navToggle.accessibilityHint = CWL("仅在蓝牙地图导航投屏时生效")
+            navToggle.isOn = coordinator.producer.useBLENiuNavigationPrompt
+            navToggle.addAction(UIAction { [weak self, weak navToggle] _ in
+                guard let navToggle else { return }
+                self?.coordinator.producer.setUseBLENiuNavigationPrompt(navToggle.isOn)
+            }, for: .valueChanged)
+            let navRow = UIStackView(arrangedSubviews: [navTitle, navToggle])
+            navRow.alignment = .center
+            navRow.spacing = 8
+            routingSettingsStack.addArrangedSubview(navRow)
         }
 
         // 信息框透明度：仅影响独立地图预览/导航（OpenFreeMap 与高德）的信息框底色透明度，默认 34% 透明。

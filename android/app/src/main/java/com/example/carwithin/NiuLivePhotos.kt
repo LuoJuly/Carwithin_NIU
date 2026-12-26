@@ -141,6 +141,15 @@ internal fun NiuLivePhotos(
             NiuBleFileTransfer.resetNxt2PhotoStream(activeSession)
             status = "等待首张画面…"
 
+            suspend fun updateBleNiuNavigationPrompt(session: NiuBleFileSession) {
+                val mixed = session as? NiuBleMixedWriteSession ?: return
+                val enabled = NiuNavigationStore.state.value.useBleNiuNavigationPrompt
+                val prompt = if (enabled) niuBleNiuNavigationPrompt() else null
+                withContext(Dispatchers.IO) {
+                    mixed.sendNiuNavigationPromptIfDue(enabled, prompt)
+                }
+            }
+
             suspend fun recoverAfterUnexpectedDisconnect(): Boolean {
                 reconnectAttempted = false
                 if (!once) NiuBleTransferStatsStore.reset()
@@ -245,6 +254,7 @@ internal fun NiuLivePhotos(
                         }
                         break
                     }
+                    updateBleNiuNavigationPrompt(activeSession)
                     val frame = withContext(Dispatchers.Default) {
                         if (screen != null) screen.latest.get() else currentFrame?.invoke()
                     }
@@ -505,7 +515,18 @@ internal fun NiuLivePhotos(
                     } else {
                         options.remainingDelayMs(result.chunks, SystemClock.elapsedRealtime() - start)
                     }
-                    delay(delayMs)
+                    if (delayMs > 250L) {
+                        var remainingDelay = delayMs
+                        while (remainingDelay > 0L && isActive && !stopping) {
+                            val step = minOf(remainingDelay, 250L)
+                            delay(step)
+                            remainingDelay -= step
+                            if (remainingDelay > 0L) updateBleNiuNavigationPrompt(activeSession)
+                        }
+                    } else {
+                        delay(delayMs)
+                    }
+                    updateBleNiuNavigationPrompt(activeSession)
                 }
             } catch (cancel: CancellationException) {
                 throw cancel

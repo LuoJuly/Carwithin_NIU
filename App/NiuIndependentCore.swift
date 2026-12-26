@@ -2608,6 +2608,13 @@ private enum NiuMVTRenderer {
 struct NiuRouteStepInput: Equatable, Sendable {
     let distanceMeters: Double
     let instruction: String
+    let roadName: String
+
+    init(distanceMeters: Double, instruction: String, roadName: String = "") {
+        self.distanceMeters = distanceMeters
+        self.instruction = instruction
+        self.roadName = roadName
+    }
 }
 
 struct NiuRouteStepGeometry: Equatable, Sendable {
@@ -2615,6 +2622,7 @@ struct NiuRouteStepGeometry: Equatable, Sendable {
     let distanceMeters: Double
     let instruction: String
     let cue: NiuStepCue
+    var roadName: String = ""
     var maneuverMeters: Double { startDistanceMeters + (cue.atEnd ? distanceMeters : 0) }
 }
 
@@ -2653,6 +2661,114 @@ enum NiuManeuverDirection: Equatable, Sendable {
     case unknown
 }
 
+/// Official NIU instrument naviType values (protocol field 100026), covering the full
+/// AMap iconType -> naviType table used by the official app.
+enum NiuInstrumentTurnCode {
+    static let arrived = 0
+    static let straight = 1
+    static let left = 2
+    static let right = 3
+    static let slightLeft = 4
+    static let slightRight = 5
+    static let leftBack = 6
+    static let rightBack = 7
+    static let uTurn = 8
+    static let waypoint = 10
+    static let enterRoundabout = 11
+    static let exitRoundabout = 12
+    static let serviceArea = 13
+    static let tollgate = 14
+    static let arrive = 15
+    static let tunnel = 16
+    static let crosswalk = 17
+    static let continueStraight = 19
+    static let roundaboutLeft = 20
+    static let roundaboutRight = 21
+    static let roundaboutStraight = 22
+    static let roundaboutUTurn = 23
+    static let enterRoundaboutLeft = 24
+    static let exitRoundaboutLeft = 25
+    static let rightUTurn = 26
+    static let roundaboutLeftV2 = 27
+    static let roundaboutRightV2 = 28
+    static let roundaboutStraightV2 = 29
+    static let roundaboutUTurnV2 = 30
+    static let unknown = 99
+
+    static let supportedCodes: Set<Int> = [
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15, 16, 17,
+        19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 99
+    ]
+
+    /// Derives the instrument turn code from route instruction text (AMap, Apple Maps,
+    /// or English). Returns nil when no explicit maneuver is present.
+    static func forInstruction(_ instruction: String?) -> Int? {
+        let raw = instruction?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !raw.isEmpty else { return nil }
+        let lower = raw.lowercased()
+        func has(_ keys: String...) -> Bool {
+            for key in keys {
+                if key.unicodeScalars.contains(where: { $0.value > 0x7F }) {
+                    if raw.contains(key) { return true }
+                } else if lower.contains(key) {
+                    return true
+                }
+            }
+            return false
+        }
+        if has("环岛", "roundabout", "traffic circle", "rotary") {
+            if has("掉头", "调头", "u-turn", "uturn", "turn around") { return roundaboutUTurn }
+            if has("驶出", "出口", "离开", "exit", "leave") {
+                if has("左侧", "左") { return exitRoundaboutLeft }
+                return exitRoundabout
+            }
+            if has("进入", "enter") {
+                if has("左侧", "左") { return enterRoundaboutLeft }
+                return enterRoundabout
+            }
+            if has("左转", "向左", "左侧", "left") { return roundaboutLeft }
+            if has("右转", "向右", "右侧", "right") { return roundaboutRight }
+            if has("直行", "直走", "straight") { return roundaboutStraight }
+            return enterRoundabout
+        }
+        if has("途经点", "halfway point", "waypoint") { return waypoint }
+        if has("服务区", "service area", "rest area") { return serviceArea }
+        if has("收费站", "toll") { return tollgate }
+        if has("人行横道", "斑马线", "crosswalk") { return crosswalk }
+        if has("隧道", "tunnel") { return tunnel }
+        if has("到达目的地", "抵达目的地", "到达终点", "抵达终点", "目的地就在", "目的地", "终点",
+               "arrive", "arrival", "destination", "on your left", "on your right") {
+            return arrive
+        }
+        if has("到达", "抵达") { return arrive }
+        if has("右转掉头", "向右掉头", "右后掉头", "right and turn round", "turn right and turn round") {
+            return rightUTurn
+        }
+        if has("掉头", "调头", "u-turn", "uturn", "turn around") { return uTurn }
+        if has("左后方", "向左后方", "向左后", "左后", "left rear", "rear left", "back left") {
+            return leftBack
+        }
+        if has("右后方", "向右后方", "向右后", "右后", "right rear", "rear right", "back right") {
+            return rightBack
+        }
+        if has("左前方", "向左前方", "左前", "靠左", "偏左", "keep left", "slight left", "bear left",
+               "left front", "left lane", "left ramp", "ramp on the left", "exit on the left") {
+            return slightLeft
+        }
+        if has("右前方", "向右前方", "右前", "靠右", "偏右", "keep right", "slight right", "bear right",
+               "right front", "right lane", "right ramp", "ramp on the right", "exit on the right") {
+            return slightRight
+        }
+        if has("左转", "向左", "左侧", "turn left", "left turn", "take the left") { return left }
+        if has("右转", "向右", "右侧", "turn right", "right turn", "take the right") { return right }
+        if has("继续直行", "保持直行", "沿当前道路直行", "continue straight", "keep straight", "stay straight") {
+            return continueStraight
+        }
+        if has("直行", "直走", "向前", "straight", "continue", "head ", "go forward") { return straight }
+        return nil
+    }
+}
+
 struct NiuUpcomingManeuver: Equatable, Sendable {
     let instruction: String
     let distanceMeters: Double
@@ -2660,6 +2776,7 @@ struct NiuUpcomingManeuver: Equatable, Sendable {
     let stepIndex: Int
     let startDistanceMeters: Double
     var approach: String = ""
+    var roadName: String = ""
 
     var distanceText: String {
         if distanceMeters >= 1000 { return String(format: NiuCL("%.1f 公里"), distanceMeters / 1000) }
@@ -3033,7 +3150,9 @@ struct NiuRouteGeometry: Equatable, Sendable {
             let distance = step.distanceMeters.isFinite ? max(0, step.distanceMeters) : 0
             stepGeometry.append(NiuRouteStepGeometry(startDistanceMeters: accumulated,
                                                       distanceMeters: distance,
-                                                      instruction: step.instruction, cue: NiuStepCue(step.instruction)))
+                                                      instruction: step.instruction,
+                                                      cue: NiuStepCue(step.instruction),
+                                                      roadName: step.roadName))
             accumulated += distance
         }
         self.steps = stepGeometry
@@ -3190,47 +3309,42 @@ enum NiuNavigationGeometry {
                                        direction: direction(for: instruction),
                                        stepIndex: index,
                                        startDistanceMeters: step.startDistanceMeters,
-                                       approach: step.cue.approach)
+                                       approach: step.cue.approach,
+                                       roadName: step.roadName)
         }
         return nil
     }
 
     static func direction(for instruction: String) -> NiuManeuverDirection {
-        let text = instruction.lowercased()
-        let englishDestinationCue = text.contains("destination") && (
-            text.contains("your destination") || text.contains("arrive") ||
-            text.contains("arriving") || text.contains("arrival") ||
-            text.contains("destination is") || text.contains("destination on") ||
-            text.contains("destination will") || text.contains("destination ahead")
-        )
-        if text.contains("目的地在") || text.contains("目的地就在") || text.contains("到达目的地") ||
-            text.contains("抵达目的地") || text.contains("终点在") || englishDestinationCue ||
-            text.contains("on your left") || text.contains("on your right") {
-            return .destination
-        }
-        if text.contains("掉头") || text.contains("调头") || text.contains("uturn") || text.contains("u-turn") { return .uTurn }
-        if text.contains("左前方") || text.contains("靠左") || text.contains("keep left") ||
-            text.contains("slight left") || text.contains("bear left") {
+        guard let code = NiuInstrumentTurnCode.forInstruction(instruction) else { return .unknown }
+        switch code {
+        case NiuInstrumentTurnCode.slightLeft:
             return .slightLeft
-        }
-        if text.contains("右前方") || text.contains("靠右") || text.contains("keep right") ||
-            text.contains("slight right") || text.contains("bear right") {
+        case NiuInstrumentTurnCode.slightRight:
             return .slightRight
-        }
-        if text.contains("左转") || text.contains("向左") || text.contains("turn left") ||
-            text.contains("left turn") {
+        case NiuInstrumentTurnCode.left, NiuInstrumentTurnCode.leftBack,
+             NiuInstrumentTurnCode.roundaboutLeft, NiuInstrumentTurnCode.roundaboutLeftV2,
+             NiuInstrumentTurnCode.enterRoundaboutLeft, NiuInstrumentTurnCode.exitRoundaboutLeft:
             return .left
-        }
-        if text.contains("右转") || text.contains("向右") || text.contains("turn right") ||
-            text.contains("right turn") {
+        case NiuInstrumentTurnCode.right, NiuInstrumentTurnCode.rightBack,
+             NiuInstrumentTurnCode.roundaboutRight, NiuInstrumentTurnCode.roundaboutRightV2,
+             NiuInstrumentTurnCode.rightUTurn:
             return .right
-        }
-        if text.contains("直行") || text.contains("直走") || text.contains("继续直行") ||
-            text.contains("保持直行") || text.contains("continue") || text.contains("straight") ||
-            text.contains("head ") {
+        case NiuInstrumentTurnCode.uTurn, NiuInstrumentTurnCode.roundaboutUTurn,
+             NiuInstrumentTurnCode.roundaboutUTurnV2:
+            return .uTurn
+        case NiuInstrumentTurnCode.arrive, NiuInstrumentTurnCode.arrived,
+             NiuInstrumentTurnCode.waypoint, NiuInstrumentTurnCode.serviceArea,
+             NiuInstrumentTurnCode.tollgate:
+            return .destination
+        case NiuInstrumentTurnCode.straight, NiuInstrumentTurnCode.continueStraight,
+             NiuInstrumentTurnCode.enterRoundabout, NiuInstrumentTurnCode.exitRoundabout,
+             NiuInstrumentTurnCode.roundaboutStraight, NiuInstrumentTurnCode.roundaboutStraightV2,
+             NiuInstrumentTurnCode.tunnel, NiuInstrumentTurnCode.crosswalk:
             return .straight
+        default:
+            return .unknown
         }
-        return .unknown
     }
 }
 
@@ -3492,6 +3606,8 @@ struct NiuMapInfoBoxColors {
 enum NiuMapInfoBoxSettings {
     private static let showSpeedKey = "niu.map.showSpeed"
     private static let bleWhiteDotKey = "niu.map.ble.useInstrumentDot"
+    private static let bleNiuNavigationPromptKey = "niu.map.ble.useNiuNavigationPrompt"
+    // Keep in sync with NiuBLENavigationPromptSettings.enabledKey.
 
     static func useBLEWhiteDot(defaults: UserDefaults = .standard) -> Bool {
         defaults.object(forKey: bleWhiteDotKey) as? Bool ?? true
@@ -3499,6 +3615,14 @@ enum NiuMapInfoBoxSettings {
 
     static func setUseBLEWhiteDot(_ enabled: Bool, defaults: UserDefaults = .standard) {
         defaults.set(enabled, forKey: bleWhiteDotKey)
+    }
+
+    static func useBLENiuNavigationPrompt(defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: bleNiuNavigationPromptKey) as? Bool ?? true
+    }
+
+    static func setUseBLENiuNavigationPrompt(_ enabled: Bool, defaults: UserDefaults = .standard) {
+        defaults.set(enabled, forKey: bleNiuNavigationPromptKey)
     }
 
     static func showSpeed(defaults: UserDefaults = .standard) -> Bool {
@@ -4955,14 +5079,13 @@ enum NiuAmapWeb {
             let assistant = (navi?["assistant_action"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let action = (navi?["action"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let instruction = !instructionRaw.isEmpty ? instructionRaw : (!assistant.isEmpty ? assistant : action)
+            let roadPrimary = (step["road"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let roadAlternate = (step["road_name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let stepRoad = roadPrimary?.isEmpty == false ? roadPrimary : roadAlternate
             stepInputs.append(NiuRouteStepInput(distanceMeters: max(0, accumulated - stepStartDistance),
-                                                instruction: instruction))
-            if roadName == nil {
-                let roadPrimary = (step["road"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-                let roadAlternate = (step["road_name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-                let road = roadPrimary?.isEmpty == false ? roadPrimary : roadAlternate
-                if let road, !road.isEmpty { roadName = road }
-            }
+                                                instruction: instruction,
+                                                roadName: stepRoad ?? ""))
+            if roadName == nil, let stepRoad, !stepRoad.isEmpty { roadName = stepRoad }
         }
         guard allPoints.count >= 2 else { return nil }
         return ParsedPath(points: allPoints, steps: stepInputs, roadName: roadName)

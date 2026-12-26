@@ -7366,9 +7366,14 @@ struct NiuBLEProjectionSmoke {
         check(truncatedAssembly.fields["db_navigation_name"]?.utf8.count == 30,
               "assembly writes the truncated road")
 
-        expectNavigationError("navigation rejects maneuver 4", .invalidManeuver(4)) {
+        let slightLeftAssembly = try! NiuNavigationAssembler.assemble(
+            step: NiuNavigationStep(maneuverCode: 4, remainingMetres: 10),
+            family: .dbPngV3, capability: .compact)
+        check(slightLeftAssembly.fields["db_navigation_text_turn_information"] == "4",
+              "navigation accepts full official turn codes such as 4")
+        expectNavigationError("navigation rejects maneuver 9", .invalidManeuver(9)) {
             _ = try NiuNavigationAssembler.assemble(
-                step: NiuNavigationStep(maneuverCode: 4, remainingMetres: 10),
+                step: NiuNavigationStep(maneuverCode: 9, remainingMetres: 10),
                 family: .dbPngV3, capability: .compact)
         }
         expectNavigationError("navigation rejects negative distance", .invalidDistance(-1)) {
@@ -10741,6 +10746,27 @@ struct NiuBLEProjectionSmoke {
                     && overlaySpecs.map { NiuKqiCrypto.bytesToHex($0.header) } == ["012203", "010202", "010201", "010200"]
                     && Data(overlaySpecs.flatMap { Array($0.plaintext) }) == overlay,
                   "Play overlay cleanup uses 64-byte zero-padded block and four headers")
+            let prompt = NiuBLENavigationPrompt(turnCode: 2, distanceMeters: 0x92,
+                                                progressPercent: 0, remainDecametres: 0x8B,
+                                                etaHour: 11, etaMinute: 13, roadName: "秋竹路")
+            let capturedPrompt = NiuKqiCrypto.hexToBytes(
+                "1000260002100029009210002500100027008b1000280b0d10002a" +
+                    "e7a78be7abb9e8b7af" + String(repeating: "00", count: 28))
+            check(NiuBLENavigationPromptCodec.payload20(prompt) == Data(capturedPrompt),
+                  "Real navigation prompt 64-byte block matches captured field layout")
+            let promptFields = NiuBLENavigationPromptCodec.fields21(prompt)
+            check(promptFields.count == 6
+                    && promptFields[0] == Data(NiuKqiCrypto.hexToBytes("1000260002"))
+                    && promptFields[5] == Data(NiuKqiCrypto.hexToBytes("10002a") + Array("秋竹路".utf8)),
+                  "Protocol 21 real navigation prompt sends six ordinary fields")
+            let promptFrames20 = try! NiuBLENavigationPromptCodec.frames20(prompt) { header, block in
+                var frame = Data(header)
+                frame.append(block)
+                frame.append(0)
+                return frame
+            }
+            check(promptFrames20?.count == 4,
+                  "Protocol 20 real navigation prompt uses four protected frame blocks")
 
             var virtualNow: TimeInterval = 0
             var sent: [(TimeInterval, Data)] = []

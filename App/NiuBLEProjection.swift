@@ -4902,6 +4902,9 @@ public final class NiuBLEAuthorizedIntegration {
     public private(set) var compatibilityTransferChunkCount = 0
     public private(set) var compatibilityTransferPayloadBudget = 0
     public private(set) var lastControlStage: NiuBLEProjectionControlStage = .idle
+    /// Local route state source for real NIU navigation prompt fields (protocol 20/21).
+    var navigationPromptProvider: (() -> NiuBLENavigationPrompt?)?
+    private var navigationPromptWasActive = false
     private static let maximumTraceEvents = 256
 
     public private(set) var lastResult: NiuBLETransferResult?
@@ -4928,6 +4931,7 @@ public final class NiuBLEAuthorizedIntegration {
     }
 
     public var isCompatibilityTransferActive: Bool { compatibilityPhotoRunning }
+    public var isCompatibilityTimelineActive: Bool { compatibilitySession?.isTimelineActive ?? false }
     public var compatibilityStage: String { compatibilitySession?.currentStage ?? NiuBLECL("空闲") }
 
     public var activeSenderState: NiuBLEProjectionSenderState? { activeSender?.state }
@@ -5186,7 +5190,7 @@ public final class NiuBLEAuthorizedIntegration {
             }
             return false
         }
-        let timing: NiuBLECompatibilityTiming
+        var timing: NiuBLECompatibilityTiming
         if let settingsProfile,
            settingsProfile.protocolVersion == liveProtocol,
            settingsProfile.isValid,
@@ -5205,6 +5209,10 @@ public final class NiuBLEAuthorizedIntegration {
             throw unavailable(NiuBLECL("兼容模式配置缺失或与实连协议不匹配，未发送图片。"))
         } else {
             return false
+        }
+        let navigationPromptEnabled = NiuBLENavigationPromptSettings.isEnabled()
+        if navigationPromptEnabled {
+            timing = timing.withNavigationPromptScheduling()
         }
         let payloadCap = liveProtocol == 21
             ? NiuAdaptiveNavigationImageProfile.v21MaximumPayload
@@ -5374,10 +5382,35 @@ public final class NiuBLEAuthorizedIntegration {
             compatibilityTiming = timing
             session = created
         }
-        let overlayProvider: ((Int, Int) -> [Data]?)? =
-            (liveProtocol == 21 && timing.overlayCleanupEnabled)
-            ? { hour, minute in NiuBLECompatOverlay21.frames(hour: hour, minute: minute) }
-            : nil
+        let overlayProvider: ((Int, Int) -> [Data]?)?
+        if navigationPromptEnabled {
+            overlayProvider = { [weak self, weak provider, weak navTransport] hour, minute in
+                guard let self, let provider, provider.isReady,
+                      let navTransport, navTransport.isConnected else { return nil }
+                if let prompt = self.navigationPromptProvider?() {
+                    self.navigationPromptWasActive = true
+                    if liveProtocol == 21 {
+                        return NiuBLENavigationPromptCodec.frames21(prompt, mtu: navTransport.mtu)
+                    }
+                    return try? NiuBLENavigationPromptCodec.frames20(prompt) { header, block in
+                        try provider.compatibilityProtectedFrame(header: header, plaintext: block)
+                    }
+                }
+                if self.navigationPromptWasActive {
+                    self.navigationPromptWasActive = false
+                    return try? NiuBLENavigationPromptCodec.cleanupFrames(
+                        protocolVersion: liveProtocol, hour: hour, minute: minute
+                    ) { header, block in
+                        try provider.compatibilityProtectedFrame(header: header, plaintext: block)
+                    }
+                }
+                return nil
+            }
+        } else if liveProtocol == 21 && timing.overlayCleanupEnabled {
+            overlayProvider = { hour, minute in NiuBLECompatOverlay21.frames(hour: hour, minute: minute) }
+        } else {
+            overlayProvider = nil
+        }
         let plan = NiuBLEPlayCompatPlan(
             byteCount: image.byteCount,
             chunkCount: chunkCount,
@@ -5825,13 +5858,18 @@ public struct NiuNavigationAssembly: Equatable, Sendable {
 
 public enum NiuNavigationAssembler {
     public static let maximumRoadBytes = 32
+    /// Complete official naviType set (keep in sync with NiuInstrumentTurnCode.supportedCodes).
+    public static let supportedManeuverCodes: Set<Int> = [
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15, 16, 17,
+        19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 99
+    ]
 
     /// Validates the semantic fields and builds the family's field dictionary.
     /// `compact` sends only turn + distance; `full` sends all six fields.
     public static func assemble(step: NiuNavigationStep,
                                 family: NiuNavigationFamily,
                                 capability: NiuNavigationCapability) throws -> NiuNavigationAssembly {
-        guard (1...3).contains(step.maneuverCode) else {
+        guard supportedManeuverCodes.contains(step.maneuverCode) else {
             throw NiuNavigationAssemblyError.invalidManeuver(step.maneuverCode)
         }
         guard (0...99_999).contains(step.remainingMetres) else {
@@ -15395,6 +15433,132 @@ enum NiuBLEPlayCompatSchedule {
     }
 }
 
+enum NiuBLENavigationPromptSettings {
+    static let enabledKey = "niu.map.ble.useNiuNavigationPrompt"
+
+    static func isEnabled(defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: enabledKey) as? Bool ?? true
+    }
+}
+
+struct NiuBLENavigationPrompt: Equatable, Sendable {
+    let turnCode: Int
+    let distanceMeters: Int
+    let progressPercent: Int
+    let remainDecametres: Int
+    let etaHour: Int
+    let etaMinute: Int
+    let roadName: String
+}
+
+/// Real NIU navigation prompt fields for Bluetooth image projection (protocol 20/21).
+/// All framing still goes through the authorized module protect / channel write path.
+enum NiuBLENavigationPromptCodec {
+    static let intervalSeconds: TimeInterval = 1.0
+
+    static func truncatedRoad(_ text: String, maxBytes: Int) -> String {
+        let limit = max(0, min(32, maxBytes))
+        guard text.utf8.count > limit else { return text }
+        var result = ""
+        for character in text {
+            let candidate = result + String(character)
+            if candidate.utf8.count > limit { break }
+            result = candidate
+        }
+        return result
+    }
+
+    static func roadBytesForMTU(_ mtu: Int) -> Int {
+        max(0, min(32, mtu - 3 - 10))
+    }
+
+    static func payload20(_ prompt: NiuBLENavigationPrompt, maxRoadBytes: Int = 32) -> Data {
+        var bytes = [UInt8](repeating: 0, count: 64)
+        var offset = 0
+        func put(_ values: [UInt8]) {
+            for value in values where offset < bytes.count {
+                bytes[offset] = value
+                offset += 1
+            }
+        }
+        func putU16(_ code: UInt8, _ value: Int) {
+            let clamped = UInt16(clamping: value)
+            put([0x10, 0x00, code, UInt8((clamped >> 8) & 0xFF), UInt8(clamped & 0xFF)])
+        }
+        putU16(0x26, prompt.turnCode)
+        putU16(0x29, prompt.distanceMeters)
+        put([0x10, 0x00, 0x25, UInt8(clamping: prompt.progressPercent)])
+        putU16(0x27, prompt.remainDecametres)
+        put([0x10, 0x00, 0x28, UInt8(clamping: prompt.etaHour), UInt8(clamping: prompt.etaMinute)])
+        put([0x10, 0x00, 0x2A])
+        let road = Array(truncatedRoad(prompt.roadName, maxBytes: maxRoadBytes).utf8)
+        put(road)
+        return Data(bytes)
+    }
+
+    static func fields21(_ prompt: NiuBLENavigationPrompt, maxRoadBytes: Int = 32) -> [Data] {
+        func be16(_ value: Int) -> [UInt8] {
+            let clamped = UInt16(clamping: value)
+            return [UInt8((clamped >> 8) & 0xFF), UInt8(clamped & 0xFF)]
+        }
+        let road = Array(truncatedRoad(prompt.roadName, maxBytes: maxRoadBytes).utf8)
+        return [
+            Data(NiuKqiCrypto.hexToBytes("100026") + be16(prompt.turnCode)),
+            Data(NiuKqiCrypto.hexToBytes("100029") + be16(prompt.distanceMeters)),
+            Data(NiuKqiCrypto.hexToBytes("100025") + [UInt8(clamping: prompt.progressPercent)]),
+            Data(NiuKqiCrypto.hexToBytes("100027") + be16(prompt.remainDecametres)),
+            Data(NiuKqiCrypto.hexToBytes("100028") + [UInt8(clamping: prompt.etaHour),
+                                                      UInt8(clamping: prompt.etaMinute)]),
+            Data(NiuKqiCrypto.hexToBytes("10002A") + road),
+        ]
+    }
+
+    static func frames21(_ prompt: NiuBLENavigationPrompt, mtu: Int) -> [Data] {
+        let fields = fields21(prompt, maxRoadBytes: roadBytesForMTU(mtu))
+        return fields.map { field in
+            NiuBLEPhotoNavigationEntryFrame.bigFrame(command: 0x02, payload: Array(field))
+        }
+    }
+
+    static func frames20(_ prompt: NiuBLENavigationPrompt,
+                         protect: ([UInt8], Data) throws -> Data?) throws -> [Data]? {
+        let payload = payload20(prompt)
+        let bytes = [UInt8](payload)
+        var frames: [Data] = []
+        for index in 0..<4 {
+            let header = NiuBLEPlayCompatSchedule.overlayHeaders[index]
+            let start = index * 16
+            let plaintext = Data(bytes[start..<(start + 16)])
+            guard let frame = try NiuBLEPlayCompatSchedule.protectedFrame(
+                header: header, plaintext: plaintext,
+                protect: { block in try protect(header, block) }) else { return nil }
+            frames.append(frame)
+        }
+        return frames
+    }
+
+    static func cleanupFrames(protocolVersion: Int,
+                              hour: Int,
+                              minute: Int,
+                              protect: ([UInt8], Data) throws -> Data?) throws -> [Data]? {
+        if protocolVersion == 21 {
+            return NiuBLECompatOverlay21.frames(hour: hour, minute: minute)
+        }
+        guard protocolVersion == 20,
+              let specs = NiuBLEPlayCompatSchedule.overlaySpecs(hour: hour, minute: minute) else {
+            return nil
+        }
+        var frames: [Data] = []
+        for spec in specs {
+            guard let frame = try NiuBLEPlayCompatSchedule.protectedFrame(
+                header: spec.header, plaintext: spec.plaintext,
+                protect: { block in try protect(spec.header, block) }) else { return nil }
+            frames.append(frame)
+        }
+        return frames
+    }
+}
+
 enum NiuBLEPlayCompatChunkAck {
     case confirmed(through: Int)
     case missing(through: Int)
@@ -17356,6 +17520,23 @@ struct NiuBLECompatibilityTiming: Equatable, Sendable {
             overlayRequiresConfirmedV21Entry: is21,
             overlayOnlyWhenIdle: is21,
             writeTimeoutMilliseconds: profile.businessReceiptTimeoutMilliseconds)
+    }
+
+    func withNavigationPromptScheduling() -> NiuBLECompatibilityTiming {
+        NiuBLECompatibilityTiming(
+            playInitialization: playInitialization,
+            firstImageWaitMilliseconds: firstImageWaitMilliseconds,
+            infoOffsetMilliseconds: infoOffsetMilliseconds,
+            firstChunkOffsetMilliseconds: firstChunkOffsetMilliseconds,
+            chunkSpacingMilliseconds: chunkSpacingMilliseconds,
+            refreshIntervalMilliseconds: refreshIntervalMilliseconds,
+            chunkTargetInterval: chunkTargetInterval,
+            overlayCleanupEnabled: true,
+            overlayFirstMilliseconds: NiuBLEPlayCompatSchedule.overlayFirstMilliseconds,
+            overlayIntervalMilliseconds: 1_000,
+            overlayRequiresConfirmedV21Entry: false,
+            overlayOnlyWhenIdle: overlayOnlyWhenIdle,
+            writeTimeoutMilliseconds: writeTimeoutMilliseconds)
     }
 
     func startIntervalMilliseconds(chunks: Int,

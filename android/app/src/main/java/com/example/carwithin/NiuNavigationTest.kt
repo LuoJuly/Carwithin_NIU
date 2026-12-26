@@ -53,9 +53,36 @@ internal fun niuNavigationFields(family: NiuNavigationFamily): NiuNavigationFiel
 }
 
 internal enum class NiuNavigationTurn(val code: Int, val label: String) {
+    ARRIVED(0, "已到达"),
     STRAIGHT(1, "直行"),
     LEFT(2, "左转"),
     RIGHT(3, "右转"),
+    SLIGHT_LEFT(4, "左前方"),
+    SLIGHT_RIGHT(5, "右前方"),
+    LEFT_BACK(6, "左后方"),
+    RIGHT_BACK(7, "右后方"),
+    UTURN(8, "掉头"),
+    WAYPOINT(10, "到达途经点"),
+    ENTER_ROUNDABOUT(11, "进入环岛"),
+    EXIT_ROUNDABOUT(12, "驶出环岛"),
+    SERVICE_AREA(13, "到达服务区"),
+    TOLLGATE(14, "到达收费站"),
+    ARRIVE(15, "到达目的地"),
+    TUNNEL(16, "进入隧道"),
+    CROSSWALK(17, "通过人行横道"),
+    CONTINUE_STRAIGHT(19, "继续直行"),
+    ROUNDABOUT_LEFT(20, "环岛左转"),
+    ROUNDABOUT_RIGHT(21, "环岛右转"),
+    ROUNDABOUT_STRAIGHT(22, "环岛直行"),
+    ROUNDABOUT_UTURN(23, "环岛掉头"),
+    ENTER_ROUNDABOUT_LEFT(24, "进入环岛"),
+    EXIT_ROUNDABOUT_LEFT(25, "驶出环岛"),
+    RIGHT_UTURN(26, "右转掉头"),
+    ROUNDABOUT_LEFT_V2(27, "环岛左转"),
+    ROUNDABOUT_RIGHT_V2(28, "环岛右转"),
+    ROUNDABOUT_STRAIGHT_V2(29, "环岛直行"),
+    ROUNDABOUT_UTURN_V2(30, "环岛掉头"),
+    UNKNOWN(99, "未知"),
     ;
     companion object {
         fun fromCode(code: Int): NiuNavigationTurn? = entries.firstOrNull { it.code == code }
@@ -87,7 +114,7 @@ internal data class NiuNavigationPreview(
     val fieldCount: Int get() = if (compact) 2 else 6
 
     fun summary(): String = buildString {
-        append(fields.turn).append("=${turn.code}（${turn.label}）")
+        append(fields.turn).append("=${turn.code}（${NiuLoc.tr(turn.label)}）")
         append(" · ").append(fields.distance).append("=$remainingMetres m")
         if (!compact) {
             append(" · ").append(fields.rate).append("=$progressPercent%")
@@ -129,7 +156,7 @@ internal fun niuNavigationAssemble(
     compact: Boolean,
 ): NiuNavigationAssembly {
     val turn = NiuNavigationTurn.fromCode(input.turnCode)
-        ?: return NiuNavigationAssembly.Failure("转向码只能是 1 直行、2 左转、3 右转。")
+        ?: return NiuNavigationAssembly.Failure("转向码无效：支持官方转向码 0–8、10–17、19–30 和 99（1 直行、2 左转、3 右转等）。")
     if (input.remainingMetres < 0 || input.remainingMetres > 9_999_999) {
         return NiuNavigationAssembly.Failure("剩余距离需在 0–9999999 米之间。")
     }

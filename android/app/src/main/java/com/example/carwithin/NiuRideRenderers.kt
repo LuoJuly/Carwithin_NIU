@@ -201,6 +201,7 @@ internal object NiuNavRenderer {
         mapZoomStep: Int = 0,
         showMapSpeed: Boolean = true,
         useInstrumentDot: Boolean = false,
+        hideNavigationGuidanceCards: Boolean = false,
     ) {
         val w = width.coerceAtLeast(1).toFloat()
         val h = height.coerceAtLeast(1).toFloat()
@@ -231,7 +232,10 @@ internal object NiuNavRenderer {
         )
 
         if (showMapSpeed) drawSpeedCard(canvas, w, h, s, stats, infoPalette)
-        drawNextCard(canvas, hud.turnLeft, s, route, stats, follow, navigationActive, infoPalette)
+        val hideGuidanceCards = hideNavigationGuidanceCards && navigationActive
+        if (!hideGuidanceCards) {
+            drawNextCard(canvas, hud.turnLeft, s, route, stats, follow, navigationActive, infoPalette)
+        }
         val weatherRect = drawWeather(canvas, hud, weather, infoPalette, darkTheme, weatherLeftPx, weatherDownPx)
         val lowerWeather = weatherRect != null && weatherRect.left <= 12f * s
         drawWarning(canvas, w, h, s, route, stats, follow, navigationActive, infoPalette, palette,
@@ -245,8 +249,10 @@ internal object NiuNavRenderer {
         drawProgressTrack(canvas, hud.trackEnd(lowerWeather), s, route, progressFraction)
         val etaReserve = min(w * 0.56f, 200f * s)
         drawAttribution(canvas, w, h, s, route, etaReserve, palette, basemapDrawn, lowerWeather)
-        drawEtaPill(canvas, hud, hud.bottomEdge(lowerWeather), route, follow, navigationActive, infoPalette, nowMs,
-            etaAverageSpeedKmh, navigationEtaAnchor)
+        if (!hideGuidanceCards) {
+            drawEtaPill(canvas, hud, hud.bottomEdge(lowerWeather), route, follow, navigationActive, infoPalette, nowMs,
+                etaAverageSpeedKmh, navigationEtaAnchor)
+        }
     }
 
     private fun drawMap(

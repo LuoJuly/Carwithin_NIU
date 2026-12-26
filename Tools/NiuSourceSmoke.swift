@@ -2544,6 +2544,26 @@ struct NiuSourceSmoke {
     expect(NiuMapInfoBoxSettings.useBLEWhiteDot(defaults: infoBoxDefaults), "蓝牙导航默认使用仪表白点")
     NiuMapInfoBoxSettings.setUseBLEWhiteDot(false, defaults: infoBoxDefaults)
     expect(!NiuMapInfoBoxSettings.useBLEWhiteDot(defaults: infoBoxDefaults), "记住蓝牙车辆箭头设置")
+    expect(NiuInstrumentTurnCode.forInstruction("靠左进入辅路") == NiuInstrumentTurnCode.slightLeft &&
+           NiuInstrumentTurnCode.forInstruction("右前方转弯") == NiuInstrumentTurnCode.slightRight &&
+           NiuInstrumentTurnCode.forInstruction("进入环岛，从第2出口驶出") == NiuInstrumentTurnCode.exitRoundabout &&
+           NiuInstrumentTurnCode.forInstruction("环岛左转") == NiuInstrumentTurnCode.roundaboutLeft &&
+           NiuInstrumentTurnCode.forInstruction("右转掉头") == NiuInstrumentTurnCode.rightUTurn &&
+           NiuInstrumentTurnCode.forInstruction("Turn left onto Main Street") == NiuInstrumentTurnCode.left &&
+           NiuInstrumentTurnCode.forInstruction("Keep left") == NiuInstrumentTurnCode.slightLeft &&
+           NiuInstrumentTurnCode.forInstruction("沿长安街向东骑行") == nil,
+           "完整转向语义映射支持左右前后、环岛、掉头与到达等官方转向码")
+    expect(NiuInstrumentTurnCode.supportedCodes.contains(4) &&
+           NiuInstrumentTurnCode.supportedCodes.contains(20) &&
+           NiuInstrumentTurnCode.supportedCodes.contains(30) &&
+           !NiuInstrumentTurnCode.supportedCodes.contains(9) &&
+           !NiuInstrumentTurnCode.supportedCodes.contains(18),
+           "官方转向码集合包含全部可用值且排除保留码")
+    expect(NiuMapInfoBoxSettings.useBLENiuNavigationPrompt(defaults: infoBoxDefaults),
+           "蓝牙地图默认使用小牛导航提示")
+    NiuMapInfoBoxSettings.setUseBLENiuNavigationPrompt(false, defaults: infoBoxDefaults)
+    expect(!NiuMapInfoBoxSettings.useBLENiuNavigationPrompt(defaults: infoBoxDefaults),
+           "记住小牛导航提示开关")
     for rider in [CGPoint(x: 276, y: 204), CGPoint(x: 290, y: 188)] {
         let origin = NiuAmapStaticMapProjection.bleSnapshotOrigin(
             rider: rider, image: CGSize(width: 552, height: 408), output: CGSize(width: 345, height: 255))

@@ -17066,15 +17066,22 @@ extension ReceiverViewController {
                       self.independentCoordinator.channel == .ble else { return nil }
                 return self.independentCoordinator.freshFrameForBLE()
             }
+            controller.currentBLENavigationPromptProvider = { [weak self] in
+                guard let self, NiuIndependentSettings.sourceMode().isIndependent,
+                      self.independentCoordinator.channel == .ble else { return nil }
+                return self.independentCoordinator.currentBLENavigationPrompt()
+            }
             controller.currentProjectionAvailabilityNote = CWL("独立来源未运行或暂无新帧：请在首页开始独立投屏并等待预览出现。")
         } else if #available(iOS 17.4, macCatalyst 17.4, *) {
             controller.currentProjectionFrameProvider = { [weak self] in
                 guard let self, self.running, self.displayedVideo else { return nil }
                 return self.videoSurface.pictureInPictureLayer.sampleBufferRenderer.displayedPixelBuffer()
             }
+            controller.currentBLENavigationPromptProvider = nil
             controller.currentProjectionAvailabilityNote = nil
         } else {
             controller.currentProjectionFrameProvider = nil
+            controller.currentBLENavigationPromptProvider = nil
             controller.currentProjectionAvailabilityNote = CWL("当前系统低于 iOS 17.4，无法读取投屏画面；可用“动态样图”测试本地链路。")
         }
         controller.reloadProjectionSourceBinding()

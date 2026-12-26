@@ -53733,6 +53733,17 @@
         }
       }
     },
+    "使用小牛导航提示": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use NIU navigation prompts"
+          }
+        }
+      }
+    },
     "导入 PNG 或 5 秒内绿幕视频": {
       "extractionState": "manual",
       "localizations": {

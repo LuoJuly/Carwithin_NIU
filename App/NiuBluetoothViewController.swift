@@ -2738,6 +2738,8 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     /// Optional frame sampling hook for the continuous navigation test page.
     /// The owning receiver sets it only for a running, displayed local video.
     var currentProjectionFrameProvider: (() -> CVPixelBuffer?)?
+    /// Local route state source for the Bluetooth map "使用小牛导航提示" switch.
+    var currentBLENavigationPromptProvider: (() -> NiuBLENavigationPrompt?)?
     var currentProjectionAvailabilityNote: String?
     private weak var continuousNavigationPage: NiuContinuousNavigationTestViewController?
     private var notificationPhase: NiuBLENotificationPhase = .off
@@ -2860,6 +2862,14 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private var imagePreparationID: UUID?
     private var imageTransferTimer: DispatchWorkItem?
     private var imageTransferGeneration = 0
+    private var bleNavigationPromptTimer: Timer?
+    private var bleNavigationPromptSending = false
+    private var bleNavigationPromptPendingFrames: [Data] = []
+    private var bleNavigationPromptPendingIndex = 0
+    private var bleNavigationPromptPendingToken: UInt64 = 0
+    private var bleNavigationPromptLastSentAt: TimeInterval = 0
+    private var bleNavigationPromptLastClearAt: TimeInterval = 0
+    private var bleNavigationPromptWasActive = false
     private var v21SlowSession = NiuBLEV21SlowPhotoSession()
     private var v21SlowFirstPhotoWork: DispatchWorkItem?
     private var v21SlowFirstPhotoPending = false
@@ -3531,6 +3541,11 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                   self.liveSessionController.state.isAuthorized,
                   self.liveSessionBindingMatches() else { return false }
             return true
+        }
+        integration.navigationPromptProvider = { [weak self] in
+            guard let self, self.livePhotoID != nil, !self.singleFrame,
+                  NiuMapInfoBoxSettings.useBLENiuNavigationPrompt() else { return nil }
+            return self.currentBLENavigationPromptProvider?()
         }
         return integration
     }()
@@ -8632,6 +8647,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         armV21SlowPhotoSessionIfNeeded()
         armLiveReconnectForLivePhotos()
         updateImageTransferControls()
+        startBLENavigationPromptTimer()
         capturePhoto(id, firstFrame: firstFrame)
     }
 
@@ -8664,6 +8680,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     }
 
     private func endLivePhotos(_ message: String? = nil) {
+        stopBLENavigationPromptTimer()
         invalidatePhotoContinuity()
         resetV21SlowPhotoSession()
         cancelLiveReconnect(cleanupConnection: true)
@@ -9556,6 +9573,126 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         scheduleLiveReconnectAttempt(afterMilliseconds: remaining)
         updateImageTransferControls(preserveStatus: true)
         return true
+    }
+
+    private func startBLENavigationPromptTimer() {
+        bleNavigationPromptTimer?.invalidate()
+        let timer = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in
+            self?.pumpBLENavigationPrompt()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        bleNavigationPromptTimer = timer
+    }
+
+    private func stopBLENavigationPromptTimer() {
+        bleNavigationPromptTimer?.invalidate()
+        bleNavigationPromptTimer = nil
+        bleNavigationPromptPendingToken &+= 1
+        bleNavigationPromptSending = false
+        bleNavigationPromptPendingFrames = []
+        bleNavigationPromptPendingIndex = 0
+        bleNavigationPromptWasActive = false
+    }
+
+    private func localHourMinuteForPrompt() -> (Int, Int) {
+        let components = Calendar.current.dateComponents([.hour, .minute], from: Date())
+        return (max(0, min(23, components.hour ?? 0)), max(0, min(59, components.minute ?? 0)))
+    }
+
+    /// Standard (non-compatibility) path: sends real NIU navigation prompt fields
+    /// between image transfers through the same serialized authorized transport.
+    private func pumpBLENavigationPrompt() {
+        guard livePhotoID != nil, !singleFrame, !bleNavigationPromptSending,
+              !authorizedIntegration.isTransferActive,
+              !authorizedIntegration.isCompatibilityTimelineActive,
+              let transport = navigationTransport, transport.isConnected,
+              transport.state == .idle,
+              let provider = navigationProvider, isNavigationProviderLive(provider) else { return }
+        let enabled = NiuMapInfoBoxSettings.useBLENiuNavigationPrompt()
+        let prompt = enabled ? currentBLENavigationPromptProvider?() : nil
+        let now = ProcessInfo.processInfo.systemUptime
+        let wantPrompt = prompt != nil
+        let wantClear = !wantPrompt && bleNavigationPromptWasActive
+        guard wantPrompt || wantClear else { return }
+        if wantPrompt, now - bleNavigationPromptLastSentAt < NiuBLENavigationPromptCodec.intervalSeconds {
+            return
+        }
+        if wantClear, now - bleNavigationPromptLastClearAt < 0.2 { return }
+        let protocolVersion = provider.protocolVersion
+        let moduleProvider = (provider as? NiuBLEAuthorizedNavigationModuleProvider)
+            ?? transport.compatibilityProvider
+        let frames: [Data]?
+        if let prompt, wantPrompt {
+            if protocolVersion == 21 {
+                frames = NiuBLENavigationPromptCodec.frames21(prompt, mtu: provider.mtu)
+            } else if protocolVersion == 20, let moduleProvider, moduleProvider.isReady {
+                frames = try? NiuBLENavigationPromptCodec.frames20(prompt) { header, block in
+                    try moduleProvider.compatibilityProtectedFrame(header: header, plaintext: block)
+                }
+            } else {
+                frames = nil
+            }
+        } else {
+            let (hour, minute) = localHourMinuteForPrompt()
+            if protocolVersion == 21 {
+                frames = NiuBLENavigationPromptCodec.cleanupFrames(
+                    protocolVersion: 21, hour: hour, minute: minute, protect: { _, _ in nil })
+            } else if protocolVersion == 20, let moduleProvider, moduleProvider.isReady {
+                frames = try? NiuBLENavigationPromptCodec.cleanupFrames(
+                    protocolVersion: 20, hour: hour, minute: minute) { header, block in
+                        try moduleProvider.compatibilityProtectedFrame(header: header, plaintext: block)
+                    }
+            } else {
+                frames = nil
+            }
+        }
+        guard let frames, !frames.isEmpty else { return }
+        if wantPrompt {
+            bleNavigationPromptLastSentAt = now
+        } else {
+            bleNavigationPromptLastClearAt = now
+        }
+        bleNavigationPromptWasActive = wantPrompt
+        bleNavigationPromptSending = true
+        bleNavigationPromptPendingFrames = frames
+        bleNavigationPromptPendingIndex = 0
+        bleNavigationPromptPendingToken &+= 1
+        sendNextBLENavigationPromptFrame(transport: transport,
+                                         token: bleNavigationPromptPendingToken)
+    }
+
+    private func sendNextBLENavigationPromptFrame(transport: NiuBLEProjectionNavigationTransport,
+                                                  token: UInt64) {
+        guard bleNavigationPromptSending, bleNavigationPromptPendingToken == token else { return }
+        guard bleNavigationPromptPendingIndex < bleNavigationPromptPendingFrames.count else {
+            bleNavigationPromptSending = false
+            bleNavigationPromptPendingFrames = []
+            bleNavigationPromptPendingIndex = 0
+            return
+        }
+        let frame = bleNavigationPromptPendingFrames[bleNavigationPromptPendingIndex]
+        bleNavigationPromptPendingIndex += 1
+        do {
+            try transport.sendCompatibilityFrame(frame) { [weak self, weak transport] result in
+                DispatchQueue.main.async {
+                    guard let self, let transport, self.bleNavigationPromptSending,
+                          self.bleNavigationPromptPendingToken == token,
+                          self.navigationTransport === transport else { return }
+                    switch result {
+                    case .success:
+                        self.sendNextBLENavigationPromptFrame(transport: transport, token: token)
+                    case .failure:
+                        self.bleNavigationPromptSending = false
+                        self.bleNavigationPromptPendingFrames = []
+                        self.bleNavigationPromptPendingIndex = 0
+                    }
+                }
+            }
+        } catch {
+            bleNavigationPromptSending = false
+            bleNavigationPromptPendingFrames = []
+            bleNavigationPromptPendingIndex = 0
+        }
     }
 
     private func nextPhoto(_ id: UUID, chunks: Int, skipped: Bool = false) {
@@ -13126,6 +13263,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             onProvisioningAuthorized = nil
         }
         guard !isDisposed else { return }
+        stopBLENavigationPromptTimer()
         invalidatePhotoContinuity()
         invalidateHotspotContinuity()
         liveStats.reset()

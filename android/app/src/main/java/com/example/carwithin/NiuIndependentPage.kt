@@ -1848,15 +1848,27 @@ private fun NiuNavigationSections(
 
     if (model == InstrumentModel.NIU_BLE) {
         NiuCard {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text("对齐仪表白点并隐藏车辆箭头", style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                Switch(checked = nav.useBleWhiteDot,
-                    onCheckedChange = { NiuNavigationStore.setUseBleWhiteDot(context, it) })
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text("对齐仪表白点并隐藏车辆箭头", style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                    Switch(checked = nav.useBleWhiteDot,
+                        onCheckedChange = { NiuNavigationStore.setUseBleWhiteDot(context, it) })
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text("使用小牛导航提示", style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                    Switch(checked = nav.useBleNiuNavigationPrompt,
+                        onCheckedChange = { NiuNavigationStore.setUseBleNiuNavigationPrompt(context, it) })
+                }
             }
         }
     }

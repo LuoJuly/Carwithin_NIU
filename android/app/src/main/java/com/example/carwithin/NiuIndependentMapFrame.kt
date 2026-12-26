@@ -36,6 +36,7 @@ internal fun renderIndependentMap(
         mapZoomStep = nav.mapZoomStep,
         showMapSpeed = nav.showMapSpeed,
         useInstrumentDot = model == InstrumentModel.NIU_BLE && nav.useBleWhiteDot,
+        hideNavigationGuidanceCards = model == InstrumentModel.NIU_BLE && nav.useBleNiuNavigationPrompt,
         weatherDownPx = nav.weatherDownPx[model] ?: NiuMapAppearancePrefs.defaultWeatherDownPx(model),
         weatherLeftPx = nav.weatherLeftPx[model] ?: 0,
     )
