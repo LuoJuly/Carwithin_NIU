@@ -21490,7 +21490,12 @@ private struct CarPlayModePicker: View {
                         .foregroundColor(selected ? .accentColor : Color(uiColor: .tertiaryLabel))
                     Text(mode.title).foregroundStyle(.primary)
                 }
-                preview(ultra: mode == .ultra)
+                Image(mode == .ultra ? "CarPlayUltraPreview" : "CarPlayStandardPreview")
+                    .renderingMode(.original)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxWidth: .infinity)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     .accessibilityHidden(true)
             }
             .padding(.vertical, 6)
@@ -21499,48 +21504,5 @@ private struct CarPlayModePicker: View {
         .buttonStyle(.plain)
         .accessibilityLabel(Text(mode.title))
         .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-
-    // An illustration of the display arrangement, independent of any OEM theme.
-    private func preview(ultra: Bool) -> some View {
-        let apps: [Color] = [.green, .orange, .cyan, .purple, .pink, .blue, .indigo, .yellow]
-        return HStack(spacing: 0) {
-            HStack(spacing: 6) {
-                gauge(active: ultra)
-                Image(systemName: ultra ? "arrow.turn.up.right" : "car.fill")
-                    .resizable().scaledToFit().foregroundColor(.white)
-                    .padding(5)
-                    .background(.white.opacity(0.18), in: RoundedRectangle(cornerRadius: 5))
-                gauge(active: ultra)
-            }
-            .padding(.horizontal, 9)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(ultra ? Color(red: 0.14, green: 0.34, blue: 0.54) : Color.gray.opacity(0.65))
-            HStack(spacing: 8) {
-                ForEach(0..<4, id: \.self) { index in
-                    VStack(spacing: 6) {
-                        RoundedRectangle(cornerRadius: 4).fill(apps[index])
-                        RoundedRectangle(cornerRadius: 4).fill(apps[index + 4])
-                    }
-                    .frame(maxWidth: 20)
-                }
-            }
-            .padding(9)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(LinearGradient(colors: [.cyan, .blue, .indigo], startPoint: .topLeading, endPoint: .bottomTrailing))
-        }
-        .aspectRatio(5.4, contentMode: .fit)
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-    }
-
-    private func gauge(active: Bool) -> some View {
-        ZStack {
-            Circle().strokeBorder(.white.opacity(0.45), lineWidth: 4)
-            Circle().trim(from: 0.12, to: 0.74)
-                .stroke(active ? Color.mint : .white, style: StrokeStyle(lineWidth: 3, lineCap: .round))
-                .rotationEffect(.degrees(90)).padding(2)
-            Circle().fill(.white).scaleEffect(0.2)
-        }
-        .aspectRatio(1, contentMode: .fit)
     }
 }
