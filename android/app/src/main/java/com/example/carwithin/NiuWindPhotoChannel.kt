@@ -116,6 +116,7 @@ internal enum class NiuPhotoModel(val title: String) {
     MT_SPORT_2026("小牛 MT Sport 2026 4.3 寸"),
     NL_CITI_2025("小牛 NL Citi 2025 4.3 寸"),
     NLT_CITI_2025("小牛 NLT Citi 2025 4.3 寸"),
+    NST_SPORT_2025("小牛 NST Sport 2025 4.3 寸"),
     NST_CITI_2026("小牛 NST Citi 2026 4.3 寸"),
     FS_CITI_2026("小牛 FS Citi 2026 4.3 寸"),
     FXT_SPORT("小牛 FXT Sport 2025 5 寸"),
@@ -129,27 +130,20 @@ internal enum class NiuPhotoModel(val title: String) {
 
     val isWind get() = this == WIND || this == FX_WIND
     val isUnverifiedNew get() = this == NX_WIND_PLUS || this == FX_WIND_PLUS
-    val isExplicitlyUnverified get() = isUnverifiedNew || this == NX_MARATHON_2026 ||
-        this == NL_CITI_2025 || this == FS_CITI_2026
     val skipSameByDefault get() = isWind || this == FS_CITI_2026
-    val needsVerification get() = this == NXT_SPORT || this == PLAY ||
-        this == NXT2_CITI_2026 || this == NXT2_SPORT_2026 || isExplicitlyUnverified
-    /** User-facing pending badge: Play has its own BLE20 compatibility path and must not display it. */
-    val showsVerificationBadge get() = needsVerification && this != PLAY
-    val listVerificationText: String?
-        get() = when {
-            isExplicitlyUnverified -> "未验证"
-            showsVerificationBadge -> "未验证"
-            else -> null
+    // Matches the README vehicle table. Transfer policy is independent of this badge.
+    val needsVerification: Boolean
+        get() = when (this) {
+            WIND, MT_SPORT_2026, NLT_CITI_2025, NST_SPORT_2025, FXT_SPORT, PLAY -> false
+            else -> true
         }
-    val detailVerificationText: String?
-        get() = when {
-            isExplicitlyUnverified -> "未验证"
-            showsVerificationBadge -> "未验证"
-            else -> null
-        }
+    val isExplicitlyUnverified get() = needsVerification
+    val showsVerificationBadge get() = needsVerification
+    val listVerificationText: String? get() = if (needsVerification) "未验证" else null
+    val detailVerificationText: String? get() = listVerificationText
 
     fun initial(field: NiuPhotoField): Int {
+        if (this == NST_SPORT_2025) return NLT_CITI_2025.initial(field)
         if (this == FS_CITI_2026) return WIND.initial(field)
         if (this == NL_CITI_2025 || this == NLT_CITI_2025 || this == NST_CITI_2026) return MT_SPORT_2026.initial(field)
         if (this == NXT2_CITI_2026 || this == NXT2_SPORT_2026 || this == NX_MARATHON_2026) return when (field) {
@@ -183,6 +177,7 @@ internal data class NiuPhotoOptions(
     val autoReconnect: Boolean = false,
     val stretchVideo: Boolean = true,
     val compensation: NiuAspectCompensation = NiuAspectCompensation(enabled = true),
+    val hdNavigation: Boolean = true,
 ) {
     operator fun get(field: NiuPhotoField): Int =
         values[field]?.takeIf { it in field.range } ?: model.initial(field)
@@ -218,7 +213,7 @@ internal fun niuPhotoOptionsHaveFactoryOverrides(prefs: SharedPreferences, model
     if (NiuPhotoField.entries.any { prefs.contains(prefix + it.name) }) return true
     if (model == NiuPhotoModel.WIND && prefs.contains("fast")) return true
     return listOf(
-        "skipSame", "adaptive", "adaptiveTransfer", "autoReconnect", "stretchVideo",
+        "skipSame", "adaptive", "adaptiveTransfer", "hdNavigation", "autoReconnect", "stretchVideo",
         "aspectEnabled", "aspectX", "aspectY",
     ).any { prefs.contains(prefix + it) }
 }
@@ -229,7 +224,7 @@ internal fun niuResetPhotoOptionsToFactory(prefs: SharedPreferences, model: NiuP
     val edit = prefs.edit()
     NiuPhotoField.entries.forEach { edit.remove(prefix + it.name) }
     listOf(
-        "skipSame", "adaptive", "adaptiveTransfer", "autoReconnect", "stretchVideo",
+        "skipSame", "adaptive", "adaptiveTransfer", "hdNavigation", "autoReconnect", "stretchVideo",
         "aspectEnabled", "aspectX", "aspectY",
     ).forEach { edit.remove(prefix + it) }
     if (model == NiuPhotoModel.WIND) edit.remove("fast")

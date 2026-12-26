@@ -499,67 +499,18 @@ class NiuBlePlayCompatTest {
         assertEquals(null, s5.nextWrite())
     }
 
-    @Test fun verificationStateKeepsOriginalSemanticsAndHidesOnlyPlayBadge() {
-        assertEquals(
-            listOf(
-                NiuPhotoModel.NX_WIND_PLUS,
-                NiuPhotoModel.FX_WIND_PLUS,
-                NiuPhotoModel.NL_CITI_2025,
-                NiuPhotoModel.FS_CITI_2026,
-                NiuPhotoModel.NXT_SPORT,
-                NiuPhotoModel.PLAY,
-                NiuPhotoModel.NXT2_CITI_2026,
-                NiuPhotoModel.NXT2_SPORT_2026,
-                NiuPhotoModel.NX_MARATHON_2026,
-            ),
-            NiuPhotoModel.entries.filter { it.needsVerification },
-        )
-        assertEquals(
-            listOf(
-                NiuPhotoModel.NX_WIND_PLUS,
-                NiuPhotoModel.FX_WIND_PLUS,
-                NiuPhotoModel.NL_CITI_2025,
-                NiuPhotoModel.FS_CITI_2026,
-                NiuPhotoModel.NXT_SPORT,
-                NiuPhotoModel.NXT2_CITI_2026,
-                NiuPhotoModel.NXT2_SPORT_2026,
-                NiuPhotoModel.NX_MARATHON_2026,
-            ),
-            NiuPhotoModel.entries.filter { it.showsVerificationBadge },
-        )
-        assertEquals("未验证", NiuPhotoModel.NX_WIND_PLUS.listVerificationText)
-        assertEquals("未验证", NiuPhotoModel.FX_WIND_PLUS.listVerificationText)
-        assertEquals("未验证", NiuPhotoModel.NX_WIND_PLUS.detailVerificationText)
-        assertEquals("未验证", NiuPhotoModel.FX_WIND_PLUS.detailVerificationText)
-        assertEquals("未验证", NiuPhotoModel.NX_MARATHON_2026.listVerificationText)
-        assertEquals("未验证", NiuPhotoModel.NX_MARATHON_2026.detailVerificationText)
-        assertEquals("未验证", NiuPhotoModel.NXT_SPORT.listVerificationText)
-        assertEquals("未验证", NiuPhotoModel.NXT2_SPORT_2026.listVerificationText)
-        assertEquals("未验证", NiuPhotoModel.NXT_SPORT.detailVerificationText)
-        assertEquals("未验证", NiuPhotoModel.NXT2_SPORT_2026.detailVerificationText)
-        assertNull(NiuPhotoModel.PLAY.listVerificationText)
-        assertNull(NiuPhotoModel.WIND.listVerificationText)
-        assertTrue(NiuPhotoModel.PLAY.needsVerification)
-        assertFalse(NiuPhotoModel.PLAY.showsVerificationBadge)
-        assertFalse(NiuPhotoModel.NST_CITI_2026.needsVerification)
-        assertFalse(NiuPhotoModel.NST_CITI_2026.showsVerificationBadge)
-        assertFalse(NiuPhotoModel.NST_CITI_2026.isExplicitlyUnverified)
-        assertNull(NiuPhotoModel.NST_CITI_2026.listVerificationText)
-        assertNull(NiuPhotoModel.NST_CITI_2026.detailVerificationText)
-        assertTrue(NiuPhotoModel.FS_CITI_2026.needsVerification)
-        assertTrue(NiuPhotoModel.FS_CITI_2026.showsVerificationBadge)
-        assertTrue(NiuPhotoModel.FS_CITI_2026.isExplicitlyUnverified)
-        assertEquals("未验证", NiuPhotoModel.FS_CITI_2026.listVerificationText)
-        assertEquals("未验证", NiuPhotoModel.FS_CITI_2026.detailVerificationText)
-        assertTrue(NiuPhotoModel.NXT_SPORT.showsVerificationBadge)
-        assertTrue(NiuPhotoModel.NXT2_CITI_2026.needsVerification)
-        assertTrue(NiuPhotoModel.NXT2_CITI_2026.showsVerificationBadge)
-        assertTrue(NiuPhotoModel.NXT2_SPORT_2026.needsVerification)
-        assertTrue(NiuPhotoModel.NXT2_SPORT_2026.showsVerificationBadge)
-        assertTrue(NiuPhotoModel.NX_MARATHON_2026.needsVerification)
-        assertTrue(NiuPhotoModel.NX_MARATHON_2026.showsVerificationBadge)
-        assertTrue(NiuPhotoModel.NX_MARATHON_2026.isExplicitlyUnverified)
-        assertFalse(NiuPhotoModel.NXT2_SPORT_2026.isExplicitlyUnverified)
+    @Test fun verificationBadgesMatchTheReadmeForEveryModel() {
+        val verified = setOf(NiuPhotoModel.WIND, NiuPhotoModel.MT_SPORT_2026,
+            NiuPhotoModel.NLT_CITI_2025, NiuPhotoModel.NST_SPORT_2025, NiuPhotoModel.FXT_SPORT, NiuPhotoModel.PLAY)
+        for (model in NiuPhotoModel.entries) {
+            val pending = model !in verified
+            val text = if (pending) "未验证" else null
+            assertEquals(pending, model.needsVerification)
+            assertEquals(pending, model.isExplicitlyUnverified)
+            assertEquals(pending, model.showsVerificationBadge)
+            assertEquals(text, model.listVerificationText)
+            assertEquals(text, model.detailVerificationText)
+        }
     }
 
     @Test fun previousPhotoChunkCountControlsNextStartInterval() {

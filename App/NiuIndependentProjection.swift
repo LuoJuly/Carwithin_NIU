@@ -1985,27 +1985,36 @@ private final class NiuDashCanvas {
         return valueWidth + 2 + unitWidth
     }
 
+    // Keep the 24-unit tire and gauge geometry in sync with NiuDashRenderer.
     private func drawTirePressureIcon(in rect: CGRect, color: UIColor) {
         let side = min(rect.width, rect.height)
         guard side > 0 else { return }
-        let path = UIBezierPath()
-        path.move(to: CGPoint(x: rect.minX + side * 0.20, y: rect.maxY - side * 0.12))
-        path.addLine(to: CGPoint(x: rect.minX + side * 0.20, y: rect.minY + side * 0.50))
-        path.addCurve(to: CGPoint(x: rect.midX, y: rect.minY + side * 0.18),
-                      controlPoint1: CGPoint(x: rect.minX + side * 0.20, y: rect.minY + side * 0.30),
-                      controlPoint2: CGPoint(x: rect.minX + side * 0.35, y: rect.minY + side * 0.18))
-        path.addCurve(to: CGPoint(x: rect.maxX - side * 0.20, y: rect.minY + side * 0.50),
-                      controlPoint1: CGPoint(x: rect.maxX - side * 0.35, y: rect.minY + side * 0.18),
-                      controlPoint2: CGPoint(x: rect.maxX - side * 0.20, y: rect.minY + side * 0.30))
-        path.addLine(to: CGPoint(x: rect.maxX - side * 0.20, y: rect.maxY - side * 0.12))
-        ctx.addPath(path.cgPath)
+        ctx.saveGState()
+        defer { ctx.restoreGState() }
+        ctx.translateBy(x: rect.midX - side / 2, y: rect.midY - side / 2)
+        ctx.scaleBy(x: side / 24, y: side / 24)
+        ctx.beginPath()
+        ctx.move(to: CGPoint(x: 6, y: 3.5))
+        ctx.addCurve(to: CGPoint(x: 4.3, y: 17.5),
+                     control1: CGPoint(x: 2.1, y: 7.6), control2: CGPoint(x: 1.4, y: 13.1))
+        ctx.addQuadCurve(to: CGPoint(x: 6.3, y: 18.5), control: CGPoint(x: 4.9, y: 18.5))
+        ctx.addLine(to: CGPoint(x: 17.7, y: 18.5))
+        ctx.addQuadCurve(to: CGPoint(x: 19.7, y: 17.5), control: CGPoint(x: 19.1, y: 18.5))
+        ctx.addCurve(to: CGPoint(x: 18, y: 3.5),
+                     control1: CGPoint(x: 22.6, y: 13.1), control2: CGPoint(x: 21.9, y: 7.6))
+        for x: CGFloat in [7, 12, 17] {
+            ctx.move(to: CGPoint(x: x, y: 18.5))
+            ctx.addLine(to: CGPoint(x: x, y: 20.7))
+        }
+        ctx.move(to: CGPoint(x: 11, y: 12.3))
+        ctx.addLine(to: CGPoint(x: 15.2, y: 8.1))
         ctx.setStrokeColor(color.cgColor)
-        ctx.setLineWidth(max(1.4, side * 0.12))
+        ctx.setLineWidth(2.5)
         ctx.setLineCap(.round)
         ctx.setLineJoin(.round)
         ctx.strokePath()
-        ctx.setLineCap(.butt)
-        ctx.setLineJoin(.miter)
+        ctx.setFillColor(color.cgColor)
+        ctx.fillEllipse(in: CGRect(x: 8.75, y: 10.05, width: 4.5, height: 4.5))
     }
 
     private func drawDimOverlay(W: CGFloat, H: CGFloat, wide: Bool) {

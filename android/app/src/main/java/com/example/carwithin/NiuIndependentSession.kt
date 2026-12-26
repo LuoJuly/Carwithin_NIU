@@ -444,17 +444,8 @@ internal class NiuIndependentSession(
                                 renderIndependentMap(context, canvas, contentWidth, contentHeight, model)
                             }
                             NiuWifiSourceMode.DASHBOARD -> {
-                                val stats = NiuRideTracker.stats.value
-                                NiuNavigationStore.onDashboardSample(context.applicationContext, stats, now)
-                                val nav = NiuNavigationStore.state.value
-                                val options = NiuDashPrefs.load(context)
-                                val values = NiuDashData.read(context.applicationContext, stats, options)
-                                NiuDashRenderer.render(
-                                    canvas, contentWidth, contentHeight, stats, options, values,
-                                    weather = if (nav.dashboardWeatherConsent) nav.dashboardWeather else null,
-                                    systemDark = niuSystemDark(context),
-                                    compensation = settings.aspectCompensation,
-                                )
+                                renderIndependentDashboard(context, canvas, contentWidth, contentHeight,
+                                    now, settings.aspectCompensation)
                             }
                             else -> ready = false
                         }

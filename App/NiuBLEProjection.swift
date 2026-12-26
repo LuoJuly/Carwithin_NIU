@@ -7,6 +7,7 @@ import Security
 
 #if canImport(UIKit)
 import UIKit
+import NavigationJPEG
 #endif
 
 /// Self-contained localization for this reference module, which is also compiled
@@ -6037,6 +6038,42 @@ public enum NiuAdaptiveNavigationImagePreparer {
     /// Downsample bound before rendering; keeps memory predictable for photos.
     public static let maximumDecodedPixelSize = 1024
 
+    // Use the same fitted pixels as the system path. No map or video transformations here.
+    private static func prepareHD(_ rendered: UIImage, profile: NiuAdaptiveNavigationImageProfile,
+                                  initialQuality: Double, previous: Int?,
+                                  adaptiveFrame: Bool) -> NiuBLEPreparedNavigationImage? {
+        let w = profile.width, h = profile.height, limit = profile.maximumFileBytes
+        guard let source = rendered.cgImage, source.width == w, source.height == h,
+              initialQuality.isFinite, (1...9216).contains(limit),
+              let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let bitmap = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8,
+                                     bytesPerRow: w * 4, space: space,
+                                     bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue |
+                                         CGImageAlphaInfo.premultipliedLast.rawValue),
+              let pixels = bitmap.data else { return nil }
+        bitmap.draw(source, in: CGRect(x: 0, y: 0, width: w, height: h))
+        let start = Int((min(1, max(0.01, initialQuality)) * 100).rounded())
+        let ceiling = adaptiveFrame ? start : min(100, start + 20)
+        var output = Data(count: limit)
+        var quality: Int32 = 0, attempts: Int32 = 0
+        let count = withExtendedLifetime(bitmap) {
+            output.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) -> Int32 in
+                cw_navigation_jpeg(pixels.assumingMemoryBound(to: UInt8.self), Int32(w), Int32(h),
+                                   Int32(w * 4), Int32(clamping: previous ?? start), Int32(ceiling),
+                                   bytes.bindMemory(to: UInt8.self).baseAddress, Int32(limit),
+                                   &quality, &attempts)
+            }
+        }
+        guard count > 0, Int(count) <= limit else { return nil }
+        output.count = Int(count)
+        let image = NiuBLEPreparedNavigationImage(jpegData: output, width: w, height: h,
+            quality: Double(quality) / 100, searchIterations: Int(attempts))
+        let header = image.inspection
+        guard image.isValid, header.isCompatible, header.frame == .baseline,
+              header.precision == 8, header.sampling == .yuv420 else { return nil }
+        return image
+    }
+
     public static func prepare(data: Data,
                                profile: NiuAdaptiveNavigationImageProfile,
                                initialQuality: Double = NiuAdaptiveNavigationImageProfile.firstImageQuality) throws -> NiuBLEPreparedNavigationImage {
@@ -6060,7 +6097,10 @@ public enum NiuAdaptiveNavigationImagePreparer {
     public static func prepare(image: UIImage,
                                profile: NiuAdaptiveNavigationImageProfile,
                                initialQuality: Double = NiuAdaptiveNavigationImageProfile.firstImageQuality,
-                               videoFit: NiuBLEVideoFit? = nil) throws -> NiuBLEPreparedNavigationImage {
+                               videoFit: NiuBLEVideoFit? = nil,
+                               hdNavigation: Bool? = nil,
+                               previousHdQuality: Int? = nil,
+                               adaptiveFrame: Bool = false) throws -> NiuBLEPreparedNavigationImage {
         guard profile.isValid else { throw NiuBLEImagePreparationError.invalidProfile }
         let rendered: UIImage?
         if profile.centerCrop && videoFit == nil {
@@ -6075,6 +6115,11 @@ public enum NiuAdaptiveNavigationImagePreparer {
         }
         guard let rendered else {
             throw NiuBLEImagePreparationError.decodeFailed
+        }
+        if hdNavigation ?? NiuPhotoField.hdNavigation,
+           let hd = prepareHD(rendered, profile: profile, initialQuality: initialQuality,
+                              previous: previousHdQuality, adaptiveFrame: adaptiveFrame) {
+            return hd
         }
         let result = NiuAdaptiveNavigationJPEG.encode(
             maximumBytes: profile.maximumFileBytes,
@@ -14686,21 +14731,17 @@ final class NiuWindPhotoChannel: NiuBLEAuthorizedNavigationModule,
 }
 
 enum NiuPhotoModel: String, CaseIterable {
-    case wind, fxWind, nxWindPlus, fxWindPlus, mtSport2026, nlCiti2025, nltCiti2025, nstCiti2026, fsCiti2026, fxtSport, nxtSport, play, nxt2Citi2026, nxt2Sport2026, nxMarathon2026
+    case wind, fxWind, nxWindPlus, fxWindPlus, mtSport2026, nlCiti2025, nltCiti2025, nstSport2025, nstCiti2026, fsCiti2026, fxtSport, nxtSport, play, nxt2Citi2026, nxt2Sport2026, nxMarathon2026
+    // Matches the README vehicle table. Transfer policy is independent of this badge.
     var needsVerification: Bool {
-        isExplicitlyUnverified || self == .nxtSport || self == .play ||
-            self == .nxt2Citi2026 || self == .nxt2Sport2026
+        switch self {
+        case .wind, .mtSport2026, .nltCiti2025, .nstSport2025, .fxtSport, .play: return false
+        default: return true
+        }
     }
-    /// Pending vehicle models display the unified "未验证" badge; Play stays hidden.
-    var isExplicitlyUnverified: Bool {
-        self == .nxWindPlus || self == .fxWindPlus || self == .nxMarathon2026 ||
-            self == .nlCiti2025 || self == .fsCiti2026
-    }
-    var verificationBadgeLabel: String? {
-        showsVerificationBadge ? NiuBLECL("未验证") : nil
-    }
-    /// User-facing pending badge: Play has its own BLE20 compatibility path and must not display it.
-    var showsVerificationBadge: Bool { needsVerification && self != .play }
+    var isExplicitlyUnverified: Bool { needsVerification }
+    var showsVerificationBadge: Bool { needsVerification }
+    var verificationBadgeLabel: String? { needsVerification ? NiuBLECL("未验证") : nil }
     static var current: Self {
         get { Self(rawValue: UserDefaults.standard.string(forKey: "niu.photo.model") ?? "") ?? .wind }
         set { UserDefaults.standard.set(newValue.rawValue, forKey: "niu.photo.model") }
@@ -14715,6 +14756,7 @@ enum NiuPhotoModel: String, CaseIterable {
         case .mtSport2026: return NiuBLECL("小牛 MT Sport 2026 4.3 寸")
         case .nlCiti2025: return NiuBLECL("小牛 NL Citi 2025 4.3 寸")
         case .nltCiti2025: return NiuBLECL("小牛 NLT Citi 2025 4.3 寸")
+        case .nstSport2025: return NiuBLECL("小牛 NST Sport 2025 4.3 寸")
         case .nstCiti2026: return NiuBLECL("小牛 NST Citi 2026 4.3 寸")
         case .fsCiti2026: return NiuBLECL("小牛 FS Citi 2026 4.3 寸")
         case .fxtSport: return NiuBLECL("小牛 FXT Sport 2025 5 寸")
@@ -14726,6 +14768,7 @@ enum NiuPhotoModel: String, CaseIterable {
     }
     var repeatsByDefault: Bool { self != .wind && self != .fxWind && self != .fsCiti2026 }
     func initial(_ field: NiuPhotoField) -> Int {
+        if self == .nstSport2025 { return NiuPhotoModel.nltCiti2025.initial(field) }
         if self == .fsCiti2026 { return NiuPhotoModel.wind.initial(field) }
         if self == .nlCiti2025 || self == .nltCiti2025 || self == .nstCiti2026 { return NiuPhotoModel.mtSport2026.initial(field) }
         if self == .nxt2Citi2026 || self == .nxt2Sport2026 {
@@ -14792,6 +14835,11 @@ enum NiuPhotoField: String, CaseIterable {
         }
         return stretchVideo ? .stretch : .blurEdges
     }
+    static var hdNavigation: Bool {
+        get { (UserDefaults.standard.object(forKey: prefix + "hdNavigation") as? Bool) ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: prefix + "hdNavigation") }
+    }
+
     static var adaptiveTransfer: Bool {
         get { (UserDefaults.standard.object(forKey: prefix + "adaptiveTransfer") as? Bool) ?? false }
         set { UserDefaults.standard.set(newValue, forKey: prefix + "adaptiveTransfer") }
@@ -14824,6 +14872,7 @@ enum NiuPhotoField: String, CaseIterable {
         for field in allCases { defaults.removeObject(forKey: field.key) }
         if NiuPhotoModel.current == .wind { defaults.removeObject(forKey: "niu.photo.pace") }
         defaults.removeObject(forKey: prefix + "adaptive")
+        defaults.removeObject(forKey: prefix + "hdNavigation")
         defaults.removeObject(forKey: prefix + "adaptiveTransfer")
         defaults.removeObject(forKey: prefix + "stretchVideo")
         for key in ["aspectEnabled", "aspectX", "aspectY"] { defaults.removeObject(forKey: prefix + key) }
@@ -16783,7 +16832,7 @@ extension NiuPhotoModel {
     /// protocol is always kept from the authorized GATT session.
     func defaultBLEProtocolVersion(observed: Int? = nil) -> Int {
         switch self {
-        case .play, .nxWindPlus, .fxWindPlus, .nltCiti2025, .wind, .fxWind, .fsCiti2026:
+        case .play, .nxWindPlus, .fxWindPlus, .nltCiti2025, .nstSport2025, .wind, .fxWind, .fsCiti2026:
             return 20
         case .mtSport2026, .nlCiti2025, .nstCiti2026, .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026:
             return 21
@@ -17849,7 +17898,7 @@ extension NiuPhotoField {
         let prefix = modelPrefix(model)
         if allCases.contains(where: { defaults.object(forKey: prefix + $0.rawValue) != nil }) { return true }
         if model == .wind, defaults.object(forKey: "niu.photo.pace") != nil { return true }
-        return ["adaptive", "adaptiveTransfer", "stretchVideo", "aspectEnabled", "aspectX",
+        return ["adaptive", "adaptiveTransfer", "hdNavigation", "stretchVideo", "aspectEnabled", "aspectX",
                 "aspectY", "autoReconnect", "repeat"].contains {
             defaults.object(forKey: prefix + $0) != nil
         }
@@ -17861,7 +17910,7 @@ extension NiuPhotoField {
             defaults.removeObject(forKey: prefix + field.rawValue)
         }
         if model == .wind { defaults.removeObject(forKey: "niu.photo.pace") }
-        for key in ["adaptive", "adaptiveTransfer", "stretchVideo", "aspectEnabled", "aspectX",
+        for key in ["adaptive", "adaptiveTransfer", "hdNavigation", "stretchVideo", "aspectEnabled", "aspectX",
                     "aspectY", "autoReconnect", "repeat"] {
             defaults.removeObject(forKey: prefix + key)
         }

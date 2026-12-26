@@ -157,6 +157,7 @@ class NiuWifiJoinTest {
                 NiuPhotoModel.MT_SPORT_2026,
                 NiuPhotoModel.NL_CITI_2025,
                 NiuPhotoModel.NLT_CITI_2025,
+                NiuPhotoModel.NST_SPORT_2025,
                 NiuPhotoModel.NST_CITI_2026,
                 NiuPhotoModel.FS_CITI_2026,
                 NiuPhotoModel.FXT_SPORT,
@@ -170,12 +171,13 @@ class NiuWifiJoinTest {
         )
         assertEquals(
             listOf(
+                NiuPhotoModel.FX_WIND,
                 NiuPhotoModel.NX_WIND_PLUS,
                 NiuPhotoModel.FX_WIND_PLUS,
                 NiuPhotoModel.NL_CITI_2025,
+                NiuPhotoModel.NST_CITI_2026,
                 NiuPhotoModel.FS_CITI_2026,
                 NiuPhotoModel.NXT_SPORT,
-                NiuPhotoModel.PLAY,
                 NiuPhotoModel.NXT2_CITI_2026,
                 NiuPhotoModel.NXT2_SPORT_2026,
                 NiuPhotoModel.NX_MARATHON_2026,
@@ -211,11 +213,11 @@ class NiuWifiJoinTest {
         assertEquals(30, nst[NiuPhotoField.GROUP])
         assertEquals(9216, nst[NiuPhotoField.LIMIT])
         assertFalse(nst.skipSame)
-        assertFalse(nst.model.needsVerification)
-        assertFalse(nst.model.showsVerificationBadge)
-        assertFalse(nst.model.isExplicitlyUnverified)
-        assertNull(nst.model.listVerificationText)
-        assertNull(nst.model.detailVerificationText)
+        assertTrue(nst.model.needsVerification)
+        assertTrue(nst.model.showsVerificationBadge)
+        assertTrue(nst.model.isExplicitlyUnverified)
+        assertEquals("未验证", nst.model.listVerificationText)
+        assertEquals("未验证", nst.model.detailVerificationText)
         assertFalse(NiuBlePlayCompat.supports(nst.model, 20))
         assertNotEquals(NiuProfileSnapshotCodec.keyPhoto(mt.model), NiuProfileSnapshotCodec.keyPhoto(nst.model))
         assertNotEquals(NiuProfileSnapshotCodec.keyPhoto(nlt.model), NiuProfileSnapshotCodec.keyPhoto(nst.model))
@@ -228,6 +230,11 @@ class NiuWifiJoinTest {
             .putInt("NST_CITI_2026." + NiuPhotoField.NEXT.name, 88)
             .putInt("NST_CITI_2026." + NiuPhotoField.INTERVAL.name, 1500)
             .apply()
+        val sport = loadPhotoOptions(prefs, NiuPhotoModel.NST_SPORT_2025)
+        assertEquals(70, sport[NiuPhotoField.NEXT])
+        assertTrue(sport.hdNavigation)
+        assertFalse(sport.skipSame)
+        NiuPhotoField.entries.forEach { assertEquals(nlt[it], sport[it]) }
         val loadedNst = loadPhotoOptions(prefs, NiuPhotoModel.NST_CITI_2026)
         assertEquals(88, loadedNst[NiuPhotoField.NEXT])
         assertEquals(1500, loadedNst[NiuPhotoField.INTERVAL])

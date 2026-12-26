@@ -2010,6 +2010,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let autoReconnect = (defaults.object(forKey: prefix + "autoReconnect") as? Bool) ?? false
         let skipSame = !((defaults.object(forKey: prefix + "repeat") as? Bool) ?? model.repeatsByDefault)
         return NiuBleSnapshot(fields: fields, adaptive: adaptive, adaptiveTransfer: adaptiveTransfer,
+                              hdNavigation: NiuPhotoField.modelBool("hdNavigation", for: model, defaults: defaults, initial: true),
                               autoReconnect: autoReconnect, skipSame: skipSame,
                               stretchVideo: (defaults.object(forKey: prefix + "stretchVideo") as? Bool) ?? true,
                               aspectEnabled: defaults.object(forKey: prefix + "aspectEnabled") as? Bool ?? true,
@@ -2072,6 +2073,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             }
             defaults.set(snap.adaptive, forKey: prefix + "adaptive")
             defaults.set(snap.adaptiveTransfer, forKey: prefix + "adaptiveTransfer")
+            defaults.set(snap.hdNavigation, forKey: prefix + "hdNavigation")
             defaults.set(snap.autoReconnect, forKey: prefix + "autoReconnect")
             defaults.set(snap.stretchVideo, forKey: prefix + "stretchVideo")
             defaults.set(snap.aspectEnabled, forKey: prefix + "aspectEnabled")
@@ -14402,13 +14404,14 @@ extension ReceiverViewController {
             footer: CWL("左滑或长按 Wi-Fi 自定义行可分享、编辑名称、删除。蓝牙自定义行由内置车型出厂默认创建，可左滑或长按删除，版本或投屏协议可在「蓝牙预设」调整。分享导出 .cwprofile 文件，不包含 Wi-Fi/密码/IP/蓝牙/车辆/账户/定位或私有权限。导入不会覆盖同名配置，也不会改动本机网络绑定或私有权限。切换配置不会自动启动或发起连接。"),
             customRows)
         let wifiRows: [SettingsRow] = NiuPreset.niuModelCases.map { preset in
+            let badge = preset.modelIdentity == .fxtUltra2025 ? CWL(" · 未验证") : ""
             let selectionMode = preset.defaultLinkMode ?? .instrumentWiFi
             let defaultTitle = preset.modelIdentity?.usesPhoneHotspotCompatibility == true
                 ? NiuDashboardAP.title : selectionMode.shortTitle
             var row = SettingsRow.action(preset.modelName ?? preset.title,
                                          icon: Self.niuModelIcon(preset)) { [weak self] in
                 self?.confirmNiuModel(preset.modelName ?? preset.title,
-                                      detail: defaultTitle + " · " + Self.niuModelSubtitle(preset, current: nil)) { [weak self] in
+                                      detail: defaultTitle + " · " + Self.niuModelSubtitle(preset, current: nil) + badge) { [weak self] in
                     self?.applyNiuPreset(preset, selectingOutput: true, modelSelection: true)
                 }
             }
@@ -14418,7 +14421,7 @@ extension ReceiverViewController {
                     (preset.modelIdentity.map { settings.model == $0 }
                         ?? (settings.model == nil && settings.preset == preset))
                 let currentTitle = NiuDashboardAP.selected() ? NiuDashboardAP.title : NiuWifiLinkSettings.load().mode.currentMode.shortTitle
-                return (builtInSelected ? currentTitle : defaultTitle) + " · " + Self.niuModelSubtitle(preset, current: builtInSelected ? settings : nil)
+                return (builtInSelected ? currentTitle : defaultTitle) + " · " + Self.niuModelSubtitle(preset, current: builtInSelected ? settings : nil) + badge
             }
             row.checked = { [weak self] in
                 guard let self, self.outputMode == .niu,
@@ -14486,6 +14489,7 @@ extension ReceiverViewController {
         case .mtSport2026: return "niu_mt_sport"
         case .nlCiti2025: return "niu_nl_citi"
         case .nltCiti2025: return "niu_nlt_citi"
+        case .nstSport2025: return "niu_nst_sport"
         case .nstCiti2026: return "niu_nst_citi"
         case .fsCiti2026: return "niu_fs_citi"
         case .fxtSport: return "niu_fxt_sport"
@@ -17631,11 +17635,12 @@ extension ReceiverViewController {
             }
             let modelNote: String
             switch model {
-            case .wind, .fxWind: modelNote = CWL("普通版，非 Pro 版。")
+            case .wind: modelNote = CWL("普通版，非 Pro 版。")
+            case .fxWind: modelNote = CWL("普通版，非 Pro 版。") + CWL("参数未验证。")
             case .mtSport2026: modelNote = CWL("已验证。")
             case .nltCiti2025: modelNote = CWL("蓝牙图片导航。")
-            case .nstCiti2026: modelNote = CWL("已验证。")
-            case .nlCiti2025, .fsCiti2026: modelNote = CWL("参数未验证。")
+            case .nstSport2025: modelNote = CWL("安卓已验证。")
+            case .nlCiti2025, .nstCiti2026, .fsCiti2026: modelNote = CWL("参数未验证。")
             case .fxtSport: modelNote = ""
             case .nxtSport: modelNote = CWL("参数未验证。")
             case .play: modelNote = CWL("BLE 2.0 兼容模式。")
@@ -17687,6 +17692,12 @@ extension ReceiverViewController {
                     niuToggleRow(CWL("画面比例补偿"), icon: ("aspectratio", .systemGreen),
                                  value: NiuPhotoField.aspectEnabled) { NiuPhotoField.aspectEnabled = $0 }
                 ] + aspectRows + [
+                    .action(CWL("高清图片"), icon: ("photo", .systemBlue), detail: {
+                        NiuPhotoField.hdNavigation ? CWL("开") : CWL("关")
+                    }) { [weak self] in
+                        NiuPhotoField.hdNavigation.toggle()
+                        self?.reloadVisibleSettings()
+                    },
                     .action(CWL("按片数调整间隔"), icon: ("speedometer", .systemGreen), detail: {
                         NiuPhotoField.adaptive ? CWL("开") : CWL("关")
                     }) { [weak self] in

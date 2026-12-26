@@ -2604,6 +2604,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private var livePhotoID: UUID?
     private weak var photoSource: NiuBLEAuthorizedNavigationProvider?
     private var lastPhoto: Data?
+    private var lastHdQuality: Int?
     private var lastCapture: TimeInterval = 0
     private var imageProfile = NiuAdaptiveNavigationImageProfile.load()
     private var preparedImage: NiuBLEPreparedNavigationImage?
@@ -9667,12 +9668,16 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             }
         }
         let quality = Double(qualityPercent) / 100
+        let hdNavigation = NiuPhotoField.hdNavigation
+        let previousHdQuality = lastPhoto == nil ? nil : lastHdQuality
         lastCapture = ProcessInfo.processInfo.systemUptime
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let photo = autoreleasepool { () -> NiuBLEPreparedNavigationImage? in
                 guard let image = NiuContinuousNavigationTestViewController.image(from: frame) else { return nil }
                 return try? NiuAdaptiveNavigationImagePreparer.prepare(
-                    image: image, profile: profile, initialQuality: quality, videoFit: videoFit
+                    image: image, profile: profile, initialQuality: quality, videoFit: videoFit,
+                    hdNavigation: hdNavigation, previousHdQuality: previousHdQuality,
+                    adaptiveFrame: !forceFull
                 )
             }
             DispatchQueue.main.async {
@@ -9723,6 +9728,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                 self.imagePreviewView.image = UIImage(data: photo.jpegData)
                 self.imagePreviewView.isHidden = false
                 self.lastPhoto = photo.jpegData
+                self.lastHdQuality = hdNavigation ? Int((photo.quality * 100).rounded()) : nil
                 self.sendPreparedImageOnce()
                 if !self.authorizedIntegration.isTransferActive && self.imagePreparationID == nil { self.endLivePhotos() }
             }

@@ -9,6 +9,15 @@ android {
         version = release(37)
     }
 
+    sourceSets.getByName("main").assets.directories.add("../../LICENSES/NavigationJPEG")
+    ndkVersion = "28.2.13676358"
+    externalNativeBuild {
+        cmake {
+            path = file("../../ThirdParty/NavigationJPEG/CMakeLists.txt")
+            version = "3.22.1"
+        }
+    }
+
     defaultConfig {
         applicationId = "com.luojuly.carwithin"
         minSdk = 26

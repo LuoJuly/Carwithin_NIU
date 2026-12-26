@@ -247,6 +247,7 @@ internal fun niuBlePrepareNavigationImage(
     subsequent: Boolean = false,
     testCard: Boolean = false,
     qualityOverride: Int? = null,
+    previousHdQuality: Int? = null,
     fitEntireFrame: Boolean = false,
 ): NiuBleImagePreparation {
     if (raw.isEmpty()) return NiuBleImagePreparation.Failed("图片为空")
@@ -318,14 +319,19 @@ internal fun niuBlePrepareNavigationImage(
             )
         }
         if (settings.imageProfile == NiuBleImageProfile.ADAPTIVE_NAVIGATION) {
+            val start = if (subsequent && qualityOverride != null) {
+                qualityOverride.coerceIn(1, 100)
+            } else {
+                settings.photoOptions?.get(if (subsequent) NiuPhotoField.NEXT else NiuPhotoField.FIRST)
+                    ?: NiuBleAdaptiveFirstQuality
+            }
+            if (settings.photoOptions?.hdNavigation == true) {
+                NiuHdJpeg.prepare(output, raw.size, settings.photoMaxBytes, start,
+                    previousHdQuality, qualityOverride != null)?.let { return it }
+            }
             val sized = niuBleAdaptiveJpeg(
                 maxBytes = settings.photoMaxBytes,
-                startQuality = if (subsequent && qualityOverride != null) {
-                    qualityOverride.coerceIn(1, 100)
-                } else {
-                    settings.photoOptions?.get(if (subsequent) NiuPhotoField.NEXT else NiuPhotoField.FIRST)
-                        ?: NiuBleAdaptiveFirstQuality
-                },
+                startQuality = start,
             ) { quality ->
                 ByteArrayOutputStream().use { stream ->
                     if (output.compress(Bitmap.CompressFormat.JPEG, quality, stream)) {

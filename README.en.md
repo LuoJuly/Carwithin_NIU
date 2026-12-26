@@ -81,13 +81,14 @@ Bluetooth image projection requests the dashboard aspect ratio from CarLife or C
 | 小牛 MT Sport 2026 4.3 寸 | Auto (Bluetooth 21) | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 70% | Android verified |
 | 小牛 NL Citi 2025 4.3 寸 | Auto (Bluetooth 21) | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 70% | Unverified |
 | 小牛 NLT Citi 2025 4.3 寸 | Auto (Bluetooth 20) | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 70% | Android verified |
-| 小牛 NST Citi 2026 4.3 寸 | Auto (Bluetooth 21) | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 70% | Verified against vehicle capture |
+| 小牛 NST Sport 2025 4.3 寸 | Auto (Bluetooth 20) | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 70% | Android verified |
+| 小牛 NST Citi 2026 4.3 寸 | Auto (Bluetooth 21) | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 70% | Unverified |
 | 小牛 FS Citi 2026 4.3 寸 | Auto (Bluetooth 20) | Standard | 345×255 | 300 ms | 9216 bytes | 40% / 30% | Unverified |
 | 小牛 FXT Sport 2025 5 寸 | Auto (Bluetooth 20/21) | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 30% | iOS verified |
 | 小牛 NXT Sport 2025 5 寸 | Auto (Bluetooth 20/21) | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 30% | Unverified |
 | 小牛 NX 风速 Plus 2026 4.3 寸 | Auto (Bluetooth 20) | Compatibility | 345×255 | 300 ms | 3500 bytes | 50% / 30% | Unverified |
 | 小牛 FX 风速 Plus 2026 4.3 寸 | Auto (Bluetooth 20) | Compatibility | 345×255 | 300 ms | 3500 bytes | 50% / 30% | Unverified |
-| 小牛 NXT Play 2024 5 寸 | Auto (Bluetooth 20) | Compatibility | 345×255 | 300 ms | 3500 bytes | 50% / 30% | Unverified |
+| 小牛 NXT Play 2024 5 寸 | Auto (Bluetooth 20) | Compatibility | 345×255 | 300 ms | 3500 bytes | 50% / 30% | Android verified |
 | 小牛 NXT2 Citi 2026 5 寸 | Auto (Bluetooth 21) | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 70% | Unverified |
 | 小牛 NXT2 Sport 2026 5 寸 | Auto (Bluetooth 21) | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 70% | Unverified |
 | NIU NX Marathon 2026 5-inch | Auto (Bluetooth 21) | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 70% | Unverified |
@@ -99,6 +100,8 @@ When you select a vehicle profile with its dashboard already connected, the app 
 While parked, select the Bluetooth preset and start projection. All Bluetooth profiles start streaming automatically once vehicle authorization succeeds, the image channel is bound and a frame is available. Stopping the stream keeps it stopped for that session. The single-image test in 蓝牙输出设置 still sends only one image.
 
 Select your vehicle in Vehicle Presets and open Bluetooth Presets. The matching Bluetooth 20 or 21 group expands automatically. Tap Edit Bluetooth to manage dashboard devices. Changing the Bluetooth version or projection protocol switches to a custom vehicle profile and keeps the original preset intact. Under Wi-Fi projection, the Current Model row shows the current Wi-Fi vehicle or custom preset name; under Bluetooth photo projection it shows the current Bluetooth model.
+
+HD images are on by default for each model under Bluetooth output settings. JPEGli keeps the current dimensions, byte limit and baseline 4:2:0 JPEG format. It starts from the first or subsequent frame quality and may raise it by up to 20 percentage points. Adaptive transfer takes priority when active. Encoding or format errors trigger a fallback to system JPEG. Turn the setting off to restore the original encoder. This applies to existing Bluetooth image sources only. Wi-Fi video is unchanged.
 
 Built-in profiles use Auto and try the first strategy listed above. On Bluetooth 20, NXT Play 2024, NX Wind Plus and FX Wind Plus try Compatibility first. The others try Standard first. Selecting Standard or Compatibility manually locks the strategy. NX Wind and FX Wind skip identical frames by default.
 
@@ -114,11 +117,13 @@ On iOS, after a Bluetooth connection is authorized and bound, repeated BLE statu
 
 **NLT Citi 2025 (4.3-inch display)** is available under 设置 → 车型预设 → 小牛蓝牙投屏 on iOS and Android. It uses automatic protocol detection and needs no dashboard Wi-Fi setup. Its defaults match MT Sport 2026 (345×255, 50% first-frame quality, 70% subsequent quality, 300 ms minimum interval, 501-byte chunks, 9216-byte image cap and repeated frames enabled), with settings stored separately per model. Verified on Android.
 
-**NST Citi 2026 (4.3-inch display)** is available under 设置 → 车型预设 → 小牛蓝牙投屏 on iOS and Android. It uses automatic protocol detection and needs no dashboard Wi-Fi setup. Its defaults match MT Sport 2026 (345×255, 50% first-frame quality, 70% subsequent quality, 300 ms minimum interval, 501-byte chunks, 9216-byte image cap and repeated frames enabled), with settings stored separately per model. A 2026-12-24 NST Citi vehicle capture (NIU Link E73F, advertising BLE v21) confirmed 345×255 images, Q50 first frame, Q70 subsequent frames, 494-byte v21 chunks, the 9216-byte cap, sum16 with target 0x12, about 2-second pacing and repeated identical frames; Android now requests a 512-byte ATT MTU for v21.
+**NST Sport 2025** has a [4.3-inch TFT display](https://finance.sina.cn/tech/2025-06-19/detail-infaqrfq5117482.d.html?vt=4) and uses the NLT Citi 2025 defaults with separate settings. Verified on Android.
 
-**NL Citi 2025 (4.3-inch display)** uses MT Sport 2026 defaults. JPEG quality starts at 50% and changes to 70% for later frames. Repeated frames are allowed.
+**NST Citi 2026 (4.3-inch display)** is available under 设置 → 车型预设 → 小牛蓝牙投屏 on iOS and Android. It uses automatic protocol detection and needs no dashboard Wi-Fi setup. Its defaults match MT Sport 2026 (345×255, 50% first-frame quality, 70% subsequent quality, 300 ms minimum interval, 501-byte chunks, 9216-byte image cap and repeated frames enabled), with settings stored separately per model. Vehicle projection is unverified.
 
-**FS Citi 2026 (4.3-inch display)** uses NX Wind defaults. JPEG quality starts at 40% and changes to 30% for later frames. Duplicate frames are skipped. The earlier Bluetooth 21 capture used 50% / 70% with repeated frames enabled. The new defaults still need vehicle testing.
+**NL Citi 2025 (4.3-inch display)** uses MT Sport 2026 defaults. JPEG quality starts at 50% and changes to 70% for later frames. Repeated frames are allowed. Vehicle projection is unverified.
+
+**FS Citi 2026 (4.3-inch display)** uses NX Wind defaults. JPEG quality starts at 40% and changes to 30% for later frames. Duplicate frames are skipped. Vehicle projection is unverified.
 
 Both profiles use 345×255 images, a 300 ms minimum interval and a 9216-byte cap. Each saves its settings separately. The dashboard negotiates the live protocol.
 
@@ -189,7 +194,7 @@ Select your dashboard and follow the connection prompts. A horizontal four-segme
 
 In Settings → CarPlay (CarLife on Android), open **自动启停** below the display row. NIU Wi-Fi and Bluetooth presets share this page, and both switches are off by default. Select the vehicle and confirm that a manual start works first.
 
-**打开应用时自动投屏** tries the last selected source once on a cold start. iOS supports CarPlay, navigation and the ride dashboard. Android Wi-Fi supports CarLife, navigation, the ride dashboard and screen sharing. Android Bluetooth supports CarLife and navigation. Screen sharing requires fresh system approval each time. Confirm any location and network prompts. Returning to the foreground, stopping manually or failing to connect does not trigger another attempt.
+**打开应用时自动投屏** tries the last selected source once on a cold start. iOS supports CarPlay, navigation and the ride dashboard. Android Wi-Fi and Bluetooth support CarLife, navigation, the ride dashboard and screen sharing. On Bluetooth, connect the display and tap Share phone screen on Home. Screen sharing requires fresh system approval each time. Confirm any location and network prompts. Returning to the foreground, stopping manually or failing to connect does not trigger another attempt.
 
 **断开车辆时自动停止** is independent of launch auto-start and off by default. It arms only after projection is established on its primary link and uses the current model and selected preset to determine this vehicle's links. With both Wi-Fi and Bluetooth connected, both must disconnect; Wi-Fi-only does not wait for a never-connected auxiliary Bluetooth link, and Bluetooth-only ignores Wi-Fi. After all relevant links stay down for about 3 seconds it runs the matching full stop flow; any returning link cancels it, and other outputs are untouched.
 

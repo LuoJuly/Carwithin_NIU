@@ -34,7 +34,7 @@ internal object NiuLocTable012 {
         "共 {1} 段" to "{1} segments total",
         "共享屏幕会发送可见内容，建议只共享地图应用。" to "Screen sharing sends visible content; share only the map app.",
         "共享已结束或车辆会话失效，已停止" to "Sharing ended or vehicle session expired; stopped",
-        "共享手机屏幕并连续发送…" to "Sharing phone screen and sending continuously…",
+        "共享手机屏幕并连续发送…" to "Share phone screen…",
         "关" to "Off",
         "关于" to "About",
         "关注作者" to "Follow the Developer",

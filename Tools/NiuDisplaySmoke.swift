@@ -603,7 +603,7 @@ struct NiuDisplaySmoke {
         precondition(NiuBLEPresetMetadata.associatedModel(for: first, defaults: defaults) == "wind")
         precondition(NiuBLEPresetMetadata.associatedModel(for: second, defaults: defaults) == "nltCiti2025")
 
-        for raw in ["play", "nltCiti2025", "wind", "fxWind", "fsCiti2026"] {
+        for raw in ["play", "nltCiti2025", "nstSport2025", "wind", "fxWind", "fsCiti2026"] {
             precondition(NiuBLEPresetMetadata.referenceProtocol(forModelRawValue: raw) == .v20)
         }
         for raw in ["mtSport2026", "nxt2Citi2026", "nxt2Sport2026", "nxMarathon2026", "nstCiti2026", "nlCiti2025"] {
@@ -7672,16 +7672,18 @@ struct NiuDisplaySmoke {
         // Measured BLE snapshot: per model, rejects invalid fields and cross-model decode.
         let ble = NiuBleSnapshot(fields: ["width": 345, "height": 255, "limit": 9216, "first": 40,
                                           "next": 30, "interval": 300, "payload": 501, "group": 30],
-                                 adaptive: true, adaptiveTransfer: true, autoReconnect: false, skipSame: true, stretchVideo: false, aspectX: 105, aspectY: 95)
+                                 adaptive: true, adaptiveTransfer: true, hdNavigation: false, autoReconnect: false, skipSame: true, stretchVideo: false, aspectX: 105, aspectY: 95)
         guard let bleData = NiuSnapshotCodec.encodeBle(ble, model: "wind") else {
             preconditionFailure("valid ble snapshot must encode")
         }
         precondition((try? NiuSnapshotCodec.decodeBle(bleData, model: "wind")) == ble)
         if var legacy = try? JSONSerialization.jsonObject(with: bleData) as? [String: Any] {
+            legacy.removeValue(forKey: "hdNavigation")
             legacy.removeValue(forKey: "stretchVideo")
             for key in ["aspectEnabled", "aspectX", "aspectY"] { legacy.removeValue(forKey: key) }
             let oldData = try! JSONSerialization.data(withJSONObject: legacy)
             let previous = try? NiuSnapshotCodec.decodeBle(oldData, model: "wind")
+            precondition(previous?.hdNavigation == true)
             precondition(previous?.stretchVideo == true && previous?.aspectEnabled == true)
             precondition(previous?.aspectX == 100 && previous?.aspectY == 100)
         }

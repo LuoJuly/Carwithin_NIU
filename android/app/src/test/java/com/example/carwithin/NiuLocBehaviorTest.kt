@@ -23,6 +23,7 @@ class NiuLocBehaviorTest {
 
     @Test
     fun englishExactAndUnknownText() {
+        assertEquals("HD images", NiuLoc.tr("高清图片"))
         assertEquals("Cancel", NiuLoc.tr("取消"))
         assertEquals("用户自定内容 {2}", NiuLoc.tr("用户自定内容 {2}"))
         assertEquals("MyDevice 123", NiuLoc.tr("MyDevice 123"))

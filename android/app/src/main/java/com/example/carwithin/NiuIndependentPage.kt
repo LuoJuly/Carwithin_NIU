@@ -94,7 +94,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-internal fun niuSourceFullLabel(mode: NiuWifiSourceMode): String = niuSourceShortLabel(mode)
+internal fun niuSourceFullLabel(mode: NiuWifiSourceMode): String =
+    if (mode == NiuWifiSourceMode.SCREEN) "手机屏幕" else niuSourceShortLabel(mode)
 
 internal fun niuSourceShortLabel(mode: NiuWifiSourceMode): String = when (mode) {
     NiuWifiSourceMode.CARLIFE -> "CarLife"
@@ -311,6 +312,11 @@ internal class NiuIndependentControl(
                 }
             }
             NiuWifiSourceMode.SCREEN -> {
+                // BLE asks for consent only from the authorized image session on Home.
+                if (ble) {
+                    if (!svc.startIndependentNiuSource(selected)) localMessage = independent().status
+                    return
+                }
                 if (awaitingScreenConsent) return
                 val action = requestScreenAction
                 if (action == null) {
@@ -469,7 +475,7 @@ internal fun NiuIndependentHomeCard(
 ) {
     val independent by service.niuIndependentState.collectAsState()
     val colors = MaterialTheme.colorScheme
-    val labels = control.modes.map { niuSourceShortLabel(it) to niuSourceShortLabel(it) }
+    val labels = control.modes.map { niuSourceFullLabel(it) to niuSourceShortLabel(it) }
     val active = independent.running || independent.pending
     val selected = control.selected
     Group("小牛独立投屏来源") {
@@ -483,7 +489,7 @@ internal fun NiuIndependentHomeCard(
                 enabled = !control.selectingLocked,
             ) { index -> control.selectMode(control.modes[index]) }
             Text(
-                if (control.ble) "选择蓝牙预设后，可在独立地图中预览路线并开始投屏。"
+                if (control.ble) "选择蓝牙预设后，可投送 CarLife、地图、骑行仪表或手机屏幕。"
                 else "地图与骑行仪表在独立投屏页面本地预览；开始后才连接仪表，不影响 CarLife 默认流程。",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant,
@@ -762,7 +768,7 @@ internal fun NiuIndependentPage(
             }
         }
 
-        if (selected == NiuWifiSourceMode.SCREEN) NiuVideoCropControls()
+        if (selected == NiuWifiSourceMode.SCREEN && !control.ble) NiuVideoCropControls()
 
         if (gpsMode) {
             if (!hasPermission) {

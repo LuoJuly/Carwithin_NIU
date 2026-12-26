@@ -362,7 +362,7 @@ internal object NiuBlePresets {
 
 /** UI-only reference protocol hint; never used by the sender or authorization. */
 internal fun niuPhotoModelReferenceProtocol(model: NiuPhotoModel): String = when (model) {
-    NiuPhotoModel.PLAY, NiuPhotoModel.NLT_CITI_2025,
+    NiuPhotoModel.PLAY, NiuPhotoModel.NLT_CITI_2025, NiuPhotoModel.NST_SPORT_2025,
     NiuPhotoModel.WIND, NiuPhotoModel.FX_WIND, NiuPhotoModel.FS_CITI_2026,
     NiuPhotoModel.NX_WIND_PLUS, NiuPhotoModel.FX_WIND_PLUS -> "20"
     NiuPhotoModel.MT_SPORT_2026, NiuPhotoModel.NXT2_CITI_2026,
@@ -578,7 +578,8 @@ internal fun NiuBleSection(
     wifiOwner: NiuWifiBleOwner? = null,
     homeStream: androidx.compose.runtime.MutableState<Boolean>? = null,
     onPhotoConfirmed: () -> Unit = {},
-    mapStreamEnded: (() -> Unit)? = null,
+    independentMode: NiuWifiSourceMode? = null,
+    independentStreamEnded: (() -> Unit)? = null,
     onLog: (String) -> Unit = {},
     currentPreviewFrame: (() -> Pair<Long, ByteArray>?)? = null,
     photoOptions: NiuPhotoOptions? = null,
@@ -1259,7 +1260,8 @@ internal fun NiuBleSection(
                 blockedMessage = versionGateMessage,
                 capture = capture, onLog = logLive,
                 pictureReady = pictureReady, carLifeStream = carLifeStream, onConfirmed = { confirmed = it; onPhotoConfirmed() },
-                mapStreamEnded = mapStreamEnded,
+                independentMode = independentMode,
+                independentStreamEnded = independentStreamEnded,
                 autoBinding = liveAuthState.context?.takeIf { ready && homeStream != null },
                 autoSession = { binding ->
                     val vehicle = NiuKqiCredentialVault.current()

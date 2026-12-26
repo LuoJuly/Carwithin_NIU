@@ -59,6 +59,7 @@ internal object NiuLocTable019 {
         "小牛 MT Sport 2026 4.3 寸" to "NIU MT Sport 2026 4.3-inch",
         "小牛 NL Citi 2025 4.3 寸" to "NIU NL Citi 2025 4.3-inch",
         "小牛 NLT Citi 2025 4.3 寸" to "NIU NLT Citi 2025 4.3-inch",
+        "小牛 NST Sport 2025 4.3 寸" to "NIU NST Sport 2025 4.3-inch",
         "小牛 NST Citi 2026 4.3 寸" to "NIU NST Citi 2026 4.3-inch",
         "小牛 FS Citi 2026 4.3 寸" to "NIU FS Citi 2026 4.3-inch",
         "小牛 NX Hyper 2024 5 寸（实验）" to "NIU NX Hyper 2024 5-inch (Experimental)",

@@ -12,9 +12,8 @@ class NiuParityRegressionTest {
         for (model in listOf(InstrumentModel.NIU_BLE, InstrumentModel.NIU_NX_PRO_2025, InstrumentModel.NIU_NXT_MASTER_2025)) {
             for (mode in NiuWifiSourceMode.entries) {
                 val launch = NiuColdStart()
-                val supported = model != InstrumentModel.NIU_BLE ||
-                    mode == NiuWifiSourceMode.CARLIFE || mode == NiuWifiSourceMode.NAVIGATION
-                assertEquals(if (supported) mode else null, launch.consume(true, model, mode, true))
+                // Restoring SCREEN selects the source only. Capture still needs a fresh user grant.
+                assertEquals(mode, launch.consume(true, model, mode, true))
                 assertNull(launch.consume(true, model, NiuWifiSourceMode.CARLIFE, true))
             }
         }

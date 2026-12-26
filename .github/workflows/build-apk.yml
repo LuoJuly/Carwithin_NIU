@@ -39,7 +39,7 @@ jobs:
             exit 1
           fi
 
-          for package in "platforms;android-37.0" "build-tools;36.0.0" "build-tools;37.0.0"; do
+          for package in "platforms;android-37.0" "build-tools;36.0.0" "build-tools;37.0.0" "ndk;28.2.13676358" "cmake;3.22.1"; do
             directory="$ANDROID_HOME/${package/;/\/}"
             if [ -d "$directory" ]; then
               echo "Already installed: $package"

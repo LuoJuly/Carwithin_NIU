@@ -147,7 +147,7 @@ class NiuBlePresetMetadataTest {
 
     @Test fun modelReferenceProtocolsAreExplicitAndNeverUsedForSending() {
         for (model in listOf(
-            NiuPhotoModel.PLAY, NiuPhotoModel.NLT_CITI_2025,
+            NiuPhotoModel.PLAY, NiuPhotoModel.NLT_CITI_2025, NiuPhotoModel.NST_SPORT_2025,
             NiuPhotoModel.WIND, NiuPhotoModel.FX_WIND, NiuPhotoModel.FS_CITI_2026,
             NiuPhotoModel.NX_WIND_PLUS, NiuPhotoModel.FX_WIND_PLUS,
         )) {

@@ -54514,6 +54514,28 @@
         }
       }
     },
+    "小牛 NST Sport 2025 4.3 寸": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "NIU NST Sport 2025 4.3-inch"
+          }
+        }
+      }
+    },
+    "安卓已验证。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verified on Android."
+          }
+        }
+      }
+    },
     "小牛 NX 风速 2026 4.3 寸": {
       "extractionState": "manual",
       "localizations": {
@@ -57934,6 +57956,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Bicycle"
+          }
+        }
+      }
+    },
+    "高清图片": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "HD images"
           }
         }
       }

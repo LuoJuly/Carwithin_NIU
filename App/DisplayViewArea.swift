@@ -2215,6 +2215,7 @@ struct NiuBleSnapshot: Equatable, Sendable {
     var fields: [String: Int]
     var adaptive: Bool
     var adaptiveTransfer: Bool
+    var hdNavigation: Bool = true
     var autoReconnect: Bool
     var skipSame: Bool
     var stretchVideo: Bool = true
@@ -2347,7 +2348,7 @@ enum NiuSnapshotCodec {
         var payload: [String: Any] = [
             "v": version, "kind": "ble", "model": model,
             "fields": snapshot.fields,
-            "adaptive": snapshot.adaptive, "adaptiveTransfer": snapshot.adaptiveTransfer,
+            "adaptive": snapshot.adaptive, "adaptiveTransfer": snapshot.adaptiveTransfer, "hdNavigation": snapshot.hdNavigation,
             "autoReconnect": snapshot.autoReconnect, "skipSame": snapshot.skipSame,
             "stretchVideo": snapshot.stretchVideo,
             "aspectEnabled": snapshot.aspectEnabled, "aspectX": snapshot.aspectX, "aspectY": snapshot.aspectY
@@ -2370,6 +2371,7 @@ enum NiuSnapshotCodec {
         guard let rawFields = object["fields"] as? [String: Any],
               let adaptive = bool(object["adaptive"]),
               let adaptiveTransfer = bool(object["adaptiveTransfer"]),
+              let hdNavigation = bool(object["hdNavigation"] ?? true),
               let autoReconnect = bool(object["autoReconnect"]),
               let stretchVideo = bool(object["stretchVideo"] ?? true),
               let aspectEnabled = bool(object["aspectEnabled"] ?? true),
@@ -2385,7 +2387,7 @@ enum NiuSnapshotCodec {
             fields[key] = n
         }
         let snapshot = NiuBleSnapshot(fields: fields, adaptive: adaptive,
-                                      adaptiveTransfer: adaptiveTransfer,
+                                      adaptiveTransfer: adaptiveTransfer, hdNavigation: hdNavigation,
                                       autoReconnect: autoReconnect, skipSame: skipSame, stretchVideo: stretchVideo,
                                       aspectEnabled: aspectEnabled, aspectX: aspectX, aspectY: aspectY)
         guard validateBle(snapshot) else { throw NiuSnapshotError.outOfRange }

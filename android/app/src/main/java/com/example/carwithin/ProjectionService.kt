@@ -779,7 +779,7 @@ class ProjectionService : Service() {
     private fun shouldSampleNiuAutoStop(): Boolean =
         niuAutoStopOutputRunActive || niuAutoStopIndependentRunActive ||
             niuAutoStopBlePhotoActive || niuAutoStopBlePhotoRunActive ||
-            bleMapSource != null || niuAutoStopPolicy.isArmed
+            bleIndependentSource != null || niuAutoStopPolicy.isArmed
 
     private fun scheduleNiuAutoStopSampling() {
         if (niuAutoStopScheduled || !shouldSampleNiuAutoStop()) return
@@ -804,11 +804,11 @@ class ProjectionService : Service() {
         val selectedDigest = NiuBlePresets.selected(this)?.digest
         val bleLinkCurrent = niuAutoStopBleLinkConnected &&
             niuAutoStopBleLinkDigest != null && niuAutoStopBleLinkDigest == selectedDigest
-        if (bleMapSource != null) {
+        if (bleIndependentSource != null) {
             val indep = niuIndependentStateFlow.value
             return NiuAutoStopSnapshot(
                 enabled = enabled,
-                session = "blemap:${model.name}:${selectedDigest.orEmpty()}",
+                session = "ble:${indep.mode}:${model.name}:${selectedDigest.orEmpty()}",
                 kind = NiuAutoStopKind.BLE_MAP,
                 primary = NiuAutoStopLink.BLE,
                 sessionActive = indep.running || indep.pending,
@@ -1160,7 +1160,7 @@ class ProjectionService : Service() {
     private data class PendingIndependent(val ticket: NiuPendingTicket, val consent: Intent?)
 
     private var niuIndependent: NiuIndependentSession? = null
-    @Volatile private var bleMapSource: NiuBleMapSource? = null
+    @Volatile private var bleIndependentSource: NiuBleIndependentSource? = null
     private var pendingIndependent: PendingIndependent? = null
     private var pendingIndependentTimeout: Runnable? = null
     private var pendingIndependentToken = 0L
@@ -1954,8 +1954,8 @@ class ProjectionService : Service() {
         if (mode == NiuWifiSourceMode.CARLIFE) return false
         val model = state.value.model
         if (model.usesNiu) record("启动独立投屏 · $mode · " + model.title + " · " + niuSettings(model).connectionTitle)
-        val bleMap = model == InstrumentModel.NIU_BLE && mode == NiuWifiSourceMode.NAVIGATION
-        if (!bleMap && !niuIndependentModelEligible(model)) {
+        val bleIndependent = model == InstrumentModel.NIU_BLE && mode in niuSourceModes(true)
+        if (!bleIndependent && !niuIndependentModelEligible(model)) {
             reportNiuIndependentNotice("当前输出不是小牛 Wi-Fi 仪表，无法启动独立源")
             return false
         }
@@ -1964,7 +1964,7 @@ class ProjectionService : Service() {
             reportNiuIndependentNotice("CarLife、其它连接或小牛独立源正在运行/等待，请先停止后再启动")
             return false
         }
-        if (mode == NiuWifiSourceMode.SCREEN && screenConsent == null) {
+        if (!bleIndependent && mode == NiuWifiSourceMode.SCREEN && screenConsent == null) {
             reportNiuIndependentNotice("需要先同意系统录屏授权，未开始手机整屏发送")
             return false
         }
@@ -1973,7 +1973,7 @@ class ProjectionService : Service() {
             reportNiuIndependentNotice("需要位置权限：请允许定位后再开始")
             return false
         }
-        if (bleMap) return startBleMap()
+        if (bleIndependent) return startBleIndependent(mode)
         if (model.usesNiu) {
             if (!niuAutoStopIndependentRunActive) {
                 niuAutoStopIndependentRunId++
@@ -2197,57 +2197,72 @@ class ProjectionService : Service() {
 
     internal fun niuIndependentPageSettings(model: InstrumentModel): NiuSettings {
         if (model != InstrumentModel.NIU_BLE) return niuSettings(model)
-        val (width, height) = niuBlePhotoSize()
-        return NiuSettings(width = width, height = height)
+        val options = niuBlePhotoOptions()
+        return NiuSettings(width = options[NiuPhotoField.WIDTH], height = options[NiuPhotoField.HEIGHT],
+            aspectCompensation = options.compensation)
     }
 
-    private fun startBleMap(): Boolean {
+    private fun startBleIndependent(mode: NiuWifiSourceMode): Boolean {
         if (NiuBlePresets.selected(this) == null) {
-            reportNiuIndependentNotice("请先在首页选择蓝牙预设，再开始地图投屏")
+            reportNiuIndependentNotice("请先在首页选择蓝牙预设，再开始独立投屏")
             return false
         }
-        selectNiuWifiSource(NiuWifiSourceMode.NAVIGATION)
-        val (width, height) = niuBlePhotoSize()
-        val session = NiuBleMapSource(applicationContext, width, height)
-        bleMapSource = session
+        selectNiuWifiSource(mode)
+        val session = NiuBleIndependentSource(applicationContext, mode, niuBlePhotoOptions())
+        bleIndependentSource = session
         return try {
             keepRunning()
+            if (mode == NiuWifiSourceMode.SCREEN) {
+                // No location, capture or stored consent here. Wait for the user's
+                // explicit share action in NiuLivePhotos after vehicle authorization.
+                niuIndependentStateFlow.update {
+                    it.copy(running = true, status = "连接仪表后，请在首页点「共享手机屏幕并连续发送」")
+                }
+                scheduleNiuAutoStopSampling()
+                return true
+            }
             NiuNavigationStore.restoreOpenMeteoWeatherConsent(this)
-            NiuNavigationStore.restoreMapAppearance(this, InstrumentModel.NIU_BLE)
-            NiuNavigationStore.setMapProjectionWeatherActive(true)
+            if (mode == NiuWifiSourceMode.DASHBOARD) {
+                NiuKqiCredentialVault.refreshBoundVehicle(applicationContext)
+                NiuNavigationStore.setDashboardProjectionWeatherActive(true)
+            } else {
+                NiuNavigationStore.restoreMapAppearance(this, InstrumentModel.NIU_BLE)
+                NiuNavigationStore.setMapProjectionWeatherActive(true)
+            }
             NiuRideTracker.setProjection(this, true)
             NiuRideLocationService.stopRequest = {
-                main.post { if (bleMapSource === session) stopIndependentNiuSource() }
+                main.post { if (bleIndependentSource === session) stopIndependentNiuSource() }
             }
             check(NiuRideLocationService.start(this))
-            niuIndependentStateFlow.update { it.copy(running = true, status = "地图已启动，等待蓝牙仪表确认") }
+            niuIndependentStateFlow.update { it.copy(running = true, status = if (mode == NiuWifiSourceMode.DASHBOARD)
+                "骑行仪表已启动，等待蓝牙仪表确认" else "地图已启动，等待蓝牙仪表确认") }
             scheduleNiuAutoStopSampling()
             true
         } catch (error: Exception) {
             stopIndependentNiuSource()
-            reportNiuIndependentNotice("蓝牙地图启动失败，请检查定位权限")
+            reportNiuIndependentNotice("蓝牙独立投屏启动失败，请检查权限")
             false
         }
     }
 
-    internal fun currentBleMapFrame(): Pair<Long, ByteArray>? {
-        val session = bleMapSource ?: return null
-        return session.frame().takeIf { session === bleMapSource }
+    internal fun currentBleIndependentFrame(): Pair<Long, ByteArray>? {
+        val session = bleIndependentSource ?: return null
+        return session.frame().takeIf { session === bleIndependentSource }
     }
 
-    internal fun bleMapEndCallback(): (() -> Unit)? {
-        val session = bleMapSource ?: return null
+    internal fun bleIndependentEndCallback(): (() -> Unit)? {
+        val session = bleIndependentSource ?: return null
         return {
-            if (session === bleMapSource) {
-                niuIndependentStateFlow.update { it.copy(connected = false, status = "蓝牙发送已停止，可重新发送或停止地图") }
+            if (session === bleIndependentSource) {
+                niuIndependentStateFlow.update { it.copy(connected = false, status = "蓝牙发送已停止，可重新发送或停止投屏") }
                 scheduleNiuAutoStopSampling()
             }
         }
     }
 
-    internal fun confirmBleMapFrame() {
-        if (bleMapSource != null && !niuIndependentStateFlow.value.connected) {
-            niuIndependentStateFlow.update { it.copy(connected = true, status = "蓝牙仪表已确认地图画面") }
+    internal fun confirmBleIndependentFrame() {
+        if (bleIndependentSource != null && !niuIndependentStateFlow.value.connected) {
+            niuIndependentStateFlow.update { it.copy(connected = true, status = "蓝牙仪表已确认投屏画面") }
             sampleNiuAutoStopNow()
             scheduleNiuAutoStopSampling()
         }
@@ -2257,14 +2272,16 @@ class ProjectionService : Service() {
         niuAutoStopIndependentRunActive = false
         niuAutoStopPolicy.reset()
         stopNiuWheelAuxiliaryLink("独立投屏已停止")
-        if (bleMapSource != null) {
-            bleMapSource = null
-            NiuRideLocationService.stopRequest = null
-            NiuRideLocationService.stop(this)
-            NiuRideTracker.setProjection(this, false)
-            NiuNavigationStore.onIndependentProjectionStopped()
+        bleIndependentSource?.let { session ->
+            bleIndependentSource = null
+            if (session.mode != NiuWifiSourceMode.SCREEN) {
+                NiuRideLocationService.stopRequest = null
+                NiuRideLocationService.stop(this)
+                NiuRideTracker.setProjection(this, false)
+                NiuNavigationStore.onIndependentProjectionStopped()
+            }
             niuIndependentStateFlow.update {
-                it.copy(running = false, pending = false, connected = false, status = "蓝牙地图已停止", detail = "")
+                it.copy(running = false, pending = false, connected = false, status = "蓝牙独立投屏已停止", detail = "")
             }
             releaseForegroundIfIdle()
             return
@@ -4764,7 +4781,7 @@ class ProjectionService : Service() {
             direction = direction,
             settings = settings,
             sessionReady = runCatching { session.isReady() }.getOrDefault(false),
-            mapActive = bleMapSource != null,
+            mapActive = bleIndependentSource?.mode == NiuWifiSourceMode.NAVIGATION,
             mapZoomEnabled = wheelMapZoomEnabled,
             mapStep = NiuNavigationStore.state.value.mapZoomStep,
             carLifeActive = live.carLifeRunning && live.pictureReady && !live.testPattern &&
@@ -4785,7 +4802,7 @@ class ProjectionService : Service() {
                         !current.carLifeRunning || !current.pictureReady || current.testPattern ||
                         source == null || niuIndependent != null ||
                         niuIndependentStateFlow.value.running || niuIndependentStateFlow.value.pending ||
-                        bleMapSource != null || !runCatching { session.isReady() }.getOrDefault(false)) {
+                        bleIndependentSource != null || !runCatching { session.isReady() }.getOrDefault(false)) {
                         false
                     } else {
                         val action = mapped(gesture, rotary = true)
@@ -6224,7 +6241,7 @@ class ProjectionService : Service() {
     }
 
     private fun releaseForegroundIfIdle() {
-        if (source == null && output == null && niuIndependent == null && bleMapSource == null && pendingIndependent == null && foreground) {
+        if (source == null && output == null && niuIndependent == null && bleIndependentSource == null && pendingIndependent == null && foreground) {
             foreground = false
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
@@ -6233,7 +6250,7 @@ class ProjectionService : Service() {
     }
 
     private fun backgroundKeepAliveSessionActive(): Boolean =
-        output != null || source != null || bleMapSource != null || niuIndependent != null || pendingIndependent != null ||
+        output != null || source != null || bleIndependentSource != null || niuIndependent != null || pendingIndependent != null ||
             browser != null || state.value.carLifeRunning || state.value.outputRunning ||
             state.value.connecting || state.value.browserUrl != null
 
@@ -6291,8 +6308,8 @@ class ProjectionService : Service() {
         pendingIndependent = null
         niuIndependent?.stop()
         niuIndependent = null
-        if (bleMapSource != null) {
-            bleMapSource = null
+        if (bleIndependentSource != null) {
+            bleIndependentSource = null
             NiuNavigationStore.onIndependentProjectionStopped()
         }
         NiuNavigationStore.cancelPending()

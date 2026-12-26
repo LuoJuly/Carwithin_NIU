@@ -211,7 +211,8 @@ internal fun loadPhotoOptions(prefs: android.content.SharedPreferences, model: N
         prefs.getBoolean(prefix + "stretchVideo", true),
         NiuAspectCompensation(prefs.getBoolean(prefix + "aspectEnabled", true),
             prefs.getInt(prefix + "aspectX", 100).coerceIn(50, 150),
-            prefs.getInt(prefix + "aspectY", 100).coerceIn(50, 150)))
+            prefs.getInt(prefix + "aspectY", 100).coerceIn(50, 150)),
+        hdNavigation = prefs.getBoolean(prefix + "hdNavigation", true))
 }
 
 class MainActivity : ComponentActivity() {
@@ -899,14 +900,14 @@ class MainActivity : ComponentActivity() {
                 bleConnection = false
             }
         }
-        val bleMap = bleModel && independentRunning
-        val bleRunning = state.carLifeRunning || bleMap
-        val bleReady = bleMap || state.pictureReady
-        var wasBleMap by remember(service) { mutableStateOf(false) }
-        LaunchedEffect(bleMap) {
-            if (bleMap && page == Page.NIU_INDEPENDENT) page = Page.HOME
-            if (wasBleMap && !bleMap) bleConnection = false
-            wasBleMap = bleMap
+        val bleIndependent = bleModel && independentRunning
+        val bleRunning = state.carLifeRunning || bleIndependent
+        val bleReady = bleIndependent || state.pictureReady
+        var wasBleIndependent by remember(service) { mutableStateOf(false) }
+        LaunchedEffect(bleIndependent) {
+            if (bleIndependent && page == Page.NIU_INDEPENDENT) page = Page.HOME
+            if (wasBleIndependent && !bleIndependent) bleConnection = false
+            wasBleIndependent = bleIndependent
         }
         LaunchedEffect(bleModel, bleRunning, bleReady, resumed, page, presetPicker, bluetoothManager) {
             if (!bleModel || !bleRunning) attemptedBle = false
@@ -915,7 +916,7 @@ class MainActivity : ComponentActivity() {
                 resumed && page == Page.HOME && !attemptedBle && !presetPicker && !bluetoothManager) {
                 attemptedBle = true
                 if (selectedPreset != null && warnIfWifiOnly()) {
-                    if (bleMap) service.stopIndependentNiuSource()
+                    if (bleIndependent) service.stopIndependentNiuSource()
                     return@LaunchedEffect
                 }
                 if (selectedPreset != null) {
@@ -950,19 +951,21 @@ class MainActivity : ComponentActivity() {
         // Move the running sender with its composition rather than disposing the BLE
         // owner when AnimatedContent removes HOME. No new capture or authorization.
         val activePhotos = remember(service) { mutableStateOf(false) }
-        val homePanel = remember(service, bleMap) {
+        val bleSource = independentState?.mode?.takeIf { bleIndependent }
+        val homePanel = remember(service, bleSource) {
             androidx.compose.runtime.movableContentOf<Boolean> { ready ->
                 if (service != null) {
                     val options = remember(page, activePhotos.value, photoSelection, blePresetRevision) { currentPhotoOptions(service) }
                     NiuBleSection(diagnostics = service.niuBleLog, onLog = service::record,
-                        currentPreviewFrame = if (bleMap) service::currentBleMapFrame else service::currentPreviewFrame,
-                        requestFrames = { if (!bleMap) service.requestNiuFrames(it) },
-                        onPhotoConfirmed = { if (bleMap) service.confirmBleMapFrame() },
-                        mapStreamEnded = if (bleMap) service.bleMapEndCallback() else null,
+                        currentPreviewFrame = if (bleIndependent) service::currentBleIndependentFrame else service::currentPreviewFrame,
+                        requestFrames = { if (!bleIndependent) service.requestNiuFrames(it) },
+                        onPhotoConfirmed = { if (bleIndependent) service.confirmBleIndependentFrame() },
+                        independentMode = bleSource,
+                        independentStreamEnded = if (bleIndependent) service.bleIndependentEndCallback() else null,
                         photoOptions = options, homeDismiss = {
                             bleConnection = false
                             service.clearNiuBlePhotoProjection()
-                            if (bleMap) service.stopIndependentNiuSource()
+                            if (bleIndependent) service.stopIndependentNiuSource()
                         }, pictureReady = ready,
                         homeStream = activePhotos,
                         presetRevision = blePresetRevision,
@@ -977,7 +980,7 @@ class MainActivity : ComponentActivity() {
         LaunchedEffect(bleRunning, activePhotos.value) {
             if (activePhotos.value && !bleRunning) bleConnection = false
         }
-        if (page != Page.HOME && (activePhotos.value || bleMap) && bleModel && bleConnection && bleRunning) {
+        if (page != Page.HOME && (activePhotos.value || bleIndependent) && bleModel && bleConnection && bleRunning) {
             Box(Modifier.size(0.dp).clipToBounds()) { homePanel(bleReady) }
         }
         val pageState = rememberSaveableStateHolder()
@@ -2646,12 +2649,18 @@ class MainActivity : ComponentActivity() {
                     Text(when {
                         independentActive -> independent.status
                         selectedSource == NiuWifiSourceMode.NAVIGATION && !state.carLifeRunning -> "等待启动独立地图"
+                        selectedSource == NiuWifiSourceMode.DASHBOARD && !state.carLifeRunning -> "等待启动骑行仪表"
+                        selectedSource == NiuWifiSourceMode.SCREEN && !state.carLifeRunning -> "等待共享手机屏幕"
                         !state.carLifeRunning -> "等待启动 CarLife"
                         !state.pictureReady -> "等待 CarLife 首帧"
                         else -> "CarLife 画面已就绪 · ${state.width}×${state.height}"
                     },
                         color = colors.primary, style = MaterialTheme.typography.bodyMedium)
-                    Text(if (selectedSource == NiuWifiSourceMode.NAVIGATION && !state.carLifeRunning)
+                    Text(if (selectedSource == NiuWifiSourceMode.SCREEN && !state.carLifeRunning)
+                        "连接仪表后，请在首页点「共享手机屏幕并连续发送」"
+                    else if (selectedSource == NiuWifiSourceMode.DASHBOARD && !state.carLifeRunning)
+                        "停车后选择蓝牙预设，启动仪表并允许定位。完成车辆授权后自动发送骑行仪表画面。"
+                    else if (selectedSource == NiuWifiSourceMode.NAVIGATION && !state.carLifeRunning)
                         "停车后选择蓝牙预设。启动地图并完成授权后，仪表会持续收到地图画面。"
                     else "停车后选择蓝牙预设或手动连接。授权成功且 CarLife 画面就绪后自动连续发送，切页或切后台会继续投屏，可在首页停止。修改参数后请重新开始发送，修改图片尺寸后需重新启动 CarLife 生效。",
                         color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
@@ -3686,14 +3695,15 @@ class MainActivity : ComponentActivity() {
                     niu.dashboardCompatibility -> "兼容 Wi-Fi"
                     else -> niu.connectionMode.presetLabel
                 }
+                val badge = if (model == InstrumentModel.NIU_FXT_ULTRA_2025) NiuLoc.tr(" · 未验证") else ""
                 NiuPresetRow(
                     icon = niuPresetIcon(model),
                     label = niuPresetLabel(model),
-                    subtitle = "$rowLabel · ${niu.width}×${niu.height} · ${niu.fpsLabel} · $rate",
+                    subtitle = "$rowLabel · ${niu.width}×${niu.height} · ${niu.fpsLabel} · $rate$badge",
                     selected = selected,
                     enabled = enabled && service.canEditNiuPresets(),
                     onClick = {
-                        confirmModel(niuPresetLabel(model), "$selectionLabel · ${niu.width}×${niu.height}") {
+                        confirmModel(niuPresetLabel(model), "$selectionLabel · ${niu.width}×${niu.height}$badge") {
                             if (state.model.usesNiu && !state.needsNiuModelSelection && state.model != model)
                                 saveNiuWifiModel(service, state.model)
                             if (service.selectNiuBuiltin(model)) {
@@ -3883,6 +3893,7 @@ class MainActivity : ComponentActivity() {
         NiuPhotoModel.MT_SPORT_2026 -> R.drawable.niu_mt_sport
         NiuPhotoModel.NL_CITI_2025 -> R.drawable.niu_nl_citi
         NiuPhotoModel.NLT_CITI_2025 -> R.drawable.niu_nlt_citi
+        NiuPhotoModel.NST_SPORT_2025 -> R.drawable.niu_nst_sport
         NiuPhotoModel.NST_CITI_2026 -> R.drawable.niu_nst_citi
         NiuPhotoModel.FS_CITI_2026 -> R.drawable.niu_fs_citi
         NiuPhotoModel.FXT_SPORT -> R.drawable.niu_fxt_sport
@@ -4134,9 +4145,9 @@ class MainActivity : ComponentActivity() {
             Group("蓝牙输出设置") { ModelSelector(service, state) }
             Group("小牛蓝牙投屏", headerIcon = R.drawable.niu_nx_wind_pro) {
                 val modelCapability = NiuLoc.tr(when {
-                    model.isExplicitlyUnverified || model.showsVerificationBadge -> "蓝牙图片导航 · 未验证"
+                    model.showsVerificationBadge -> "蓝牙图片导航 · 未验证"
                     model.isWind -> "蓝牙图片导航 · 非 Pro 版"
-                    model == NiuPhotoModel.MT_SPORT_2026 || model == NiuPhotoModel.NST_CITI_2026 -> "蓝牙图片导航 · 已验证"
+                    model == NiuPhotoModel.MT_SPORT_2026 || model == NiuPhotoModel.NST_SPORT_2025 -> "蓝牙图片导航 · 已验证"
                     model == NiuPhotoModel.NLT_CITI_2025 -> "蓝牙图片导航"
                     else -> "蓝牙图片导航"
                 })
@@ -4178,6 +4189,12 @@ class MainActivity : ComponentActivity() {
                                 prefs.edit().putBoolean(prefix + "stretchVideo", enabled).apply()
                             })
                         })
+                }
+                Rule()
+                Setting(SettingsSymbols.Photo, Blue, "高清图片", if (options.hdNavigation) "开" else "关",
+                    chevron = false) {
+                    options = options.copy(hdNavigation = !options.hdNavigation)
+                    prefs.edit().putBoolean(prefix + "hdNavigation", options.hdNavigation).apply()
                 }
                 Rule()
                 Setting(SettingsSymbols.Speedometer, Green, "按片数调整间隔", if (options.adaptive) "开" else "关",
@@ -4262,7 +4279,7 @@ class MainActivity : ComponentActivity() {
                     subtitle = if (model == NiuPhotoModel.PLAY) "JPEG 质量越低压缩越强。单图最多 9 KiB，超限自动降质。BLE 2.0 兼容模式按兼容时序写入，业务确认独立记录。" else "JPEG 质量越低压缩越强。单图最多 9 KiB，超限自动降质。分片受 MTU 限制，等待完整回执。") {
                     options = NiuPhotoOptions(model)
                     val edit = prefs.edit().remove(prefix + "adaptive").remove(prefix + "skipSame")
-                        .remove(prefix + "adaptiveTransfer").remove(prefix + "autoReconnect")
+                        .remove(prefix + "hdNavigation").remove(prefix + "adaptiveTransfer").remove(prefix + "autoReconnect")
                         .remove(prefix + "stretchVideo")
                         .remove(prefix + "aspectEnabled").remove(prefix + "aspectX").remove(prefix + "aspectY")
                     if (model == NiuPhotoModel.WIND) edit.remove("fast")
@@ -4323,6 +4340,7 @@ class MainActivity : ComponentActivity() {
                                         edit.putBoolean(prefix + "skipSame", restored.skipSame)
                                             .putBoolean(prefix + "adaptive", restored.adaptive)
                                             .putBoolean(prefix + "adaptiveTransfer", restored.adaptiveTransfer)
+                                            .putBoolean(prefix + "hdNavigation", restored.hdNavigation)
                                             .putBoolean(prefix + "autoReconnect", restored.autoReconnect)
                                             .putBoolean(prefix + "stretchVideo", restored.stretchVideo)
                                             .putBoolean(prefix + "aspectEnabled", restored.compensation.enabled)
