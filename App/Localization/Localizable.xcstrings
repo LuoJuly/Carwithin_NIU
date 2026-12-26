@@ -1,6 +1,83 @@
 {
   "sourceLanguage": "zh-Hans",
   "strings": {
+    "CarWithin · 发送前预览": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CarWithin · Preview before sending"
+          }
+        }
+      }
+    },
+    "品牌图": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Logo"
+          }
+        }
+      }
+    },
+    "模拟导航": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Demo route"
+          }
+        }
+      }
+    },
+    "RGB 三色": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "RGB"
+          }
+        }
+      }
+    },
+    "左右滑动预览图可切换测试图。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Swipe left or right on the preview to switch images."
+          }
+        }
+      }
+    },
+    "无法读取测试图。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to load the test image."
+          }
+        }
+      }
+    },
+    "左右滑动切换品牌图、模拟导航和 RGB 三色图。确认后仅发送当前图片一次。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Swipe between the logo, demo route and RGB bars. Confirm to send the displayed image once."
+          }
+        }
+      }
+    },
     "确认魔术轮连接": {
       "extractionState": "manual",
       "localizations": {
@@ -51467,17 +51544,6 @@
         }
       }
     },
-    "NXT Hyper · 发送前预览": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "NXT Hyper · preview before sending"
-          }
-        }
-      }
-    },
     "NiuFxPro 原版视频参数": {
       "extractionState": "manual",
       "localizations": {
@@ -53245,17 +53311,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Original file is saved only on this device"
-          }
-        }
-      }
-    },
-    "原测试图超出上限，已换用同尺寸三色测试图。": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Original test image exceeded limit; replaced with same-size color bar test image."
           }
         }
       }
@@ -67497,17 +67552,6 @@
         }
       }
     },
-    "使用 NXT Hyper 侧面图和当前首图参数，确认后仅发送一次。": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Uses the NXT Hyper side-view image and current first-image parameters; sends only once after confirmation."
-          }
-        }
-      }
-    },
     "使用上一级已选的蓝牙预设。iOS 会记住已加入的加密仪表网络。首次未绑定时，点击启动可先开启热点，再按提示保存网络。": {
       "extractionState": "manual",
       "localizations": {
@@ -79307,17 +79351,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Cannot access the App Group shared container. Check App Groups signing authorization for the main app and broadcast extension."
-          }
-        }
-      }
-    },
-    "无法读取 NXT Hyper 测试图。": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Cannot read NXT Hyper test image."
           }
         }
       }

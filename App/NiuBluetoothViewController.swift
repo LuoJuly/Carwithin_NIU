@@ -2607,6 +2607,21 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private var lastCapture: TimeInterval = 0
     private var imageProfile = NiuAdaptiveNavigationImageProfile.load()
     private var preparedImage: NiuBLEPreparedNavigationImage?
+    private enum TestCard: String, CaseIterable {
+        case brand = "carwithin_test_brand"
+        case route = "carwithin_test_route"
+        case rgb = "carwithin_test_rgb"
+
+        var title: String {
+            switch self {
+            case .brand: return CWL("品牌图")
+            case .route: return CWL("模拟导航")
+            case .rgb: return CWL("RGB 三色")
+            }
+        }
+    }
+
+    private lazy var testCardPicker = UISegmentedControl(items: TestCard.allCases.map(\.title))
     private var testImageNote: String?
     private var imagePreview: UIImage?
     private let imagePickerButton = UIButton(type: .system)
@@ -4263,7 +4278,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         settings = NiuBluetoothSettings.load()
         activeScanDeviceLimit = settings.maximumDevices
         buildLayout()
-        if presentationMode == .singleImageTest { prepareHyperTest() }
+        if presentationMode == .singleImageTest { prepareTestCard() }
         buildOfflinePreview()
         updateLocalDashboardUI()
         backgroundObserver = NotificationCenter.default.addObserver(
@@ -4857,8 +4872,18 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             imageSendButton.setTitle(CWL("确认发送一张图片"), for: .normal)
             let spec = makePlaceholder(CWL("首图质量") + " \(NiuPhotoField.first.read())% · " +
                 CWL("分片上限") + " \(NiuPhotoField.payload.read()) " + CWL("字节"))
-            return makeSection(title: CWL("NXT Hyper · 发送前预览"),
-                views: [imagePreviewView, spec, imageStatusLabel, imageSendButton, imageStopButton])
+            testCardPicker.selectedSegmentIndex = 0
+            testCardPicker.addAction(UIAction { [weak self] _ in self?.prepareTestCard() }, for: .valueChanged)
+            imagePreviewView.isUserInteractionEnabled = true
+            imagePreviewView.isAccessibilityElement = true
+            for direction in [UISwipeGestureRecognizer.Direction.left, .right] {
+                let swipe = UISwipeGestureRecognizer(target: self, action: #selector(swipeTestCard(_:)))
+                swipe.direction = direction
+                imagePreviewView.addGestureRecognizer(swipe)
+            }
+            let hint = makePlaceholder(CWL("左右滑动预览图可切换测试图。"))
+            return makeSection(title: CWL("CarWithin · 发送前预览"),
+                views: [imagePreviewView, testCardPicker, hint, spec, imageStatusLabel, imageSendButton, imageStopButton])
         }
         if presentationMode == .projectionExperiment {
             return makeSection(title: CWL("图片投屏"), views: [imagePreviewView, imageStatusLabel,
@@ -8313,6 +8338,9 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         let idle = !authorizedIntegration.isTransferActive && livePhotoID == nil
             && imagePreparationID == nil && !v21SlowFirstPhotoPending
         livePhotoButton.setTitle(usesIndependentProjectionSource ? CWL("连续发送独立来源画面") : CWL("连续发送 CarPlay 画面"), for: .normal)
+        if presentationMode == .singleImageTest {
+            testCardPicker.isEnabled = idle && !photoSenderBusy
+        }
         livePhotoButton.isEnabled = idle && readiness.usableBytes != nil && !isLocalLoopbackRunning
             && currentProjectionFrameProvider != nil
         imageContinuousButton.isEnabled = idle
@@ -8388,53 +8416,45 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         }
     }
 
-    private func prepareHyperTest() {
+    @objc private func swipeTestCard(_ gesture: UISwipeGestureRecognizer) {
+        guard gesture.state == .ended, testCardPicker.isEnabled, !photoSenderBusy else { return }
+        let count = TestCard.allCases.count
+        let delta = gesture.direction == .left ? 1 : -1
+        testCardPicker.selectedSegmentIndex = (testCardPicker.selectedSegmentIndex + delta + count) % count
+        prepareTestCard()
+    }
+
+    private func prepareTestCard() {
+        let index = testCardPicker.selectedSegmentIndex
+        guard TestCard.allCases.indices.contains(index) else { return }
+        let card = TestCard.allCases[index]
         let selection = activeTransportSelection() ?? freshTransportSelection()
         let profile = effectiveImageProfile(imageProfile, selection: selection)
         let quality = Double(NiuPhotoField.first.read()) / 100
         preparedImage = nil
         testImageNote = nil
-        imagePreviewView.isHidden = true
-        guard let source = UIImage(named: "niu_hyper_test") else {
-            testImageNote = CWL("无法读取 NXT Hyper 测试图。")
-            imageStatusLabel.text = testImageNote
+        imagePreviewView.image = nil
+        imagePreviewView.isHidden = false
+        imagePreviewView.accessibilityLabel = card.title
+        defer { updateImageTransferControls() }
+        guard let source = UIImage(named: card.rawValue) else {
+            testImageNote = CWL("无法读取测试图。")
             return
         }
+        // Use the complete test pattern, including all four crop marks.
         let size = CGSize(width: profile.width, height: profile.height)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.opaque = true
-        let rendered = UIGraphicsImageRenderer(size: size, format: format).image { ctx in
-            UIColor(red: 203.0 / 255, green: 43.0 / 255, blue: 43.0 / 255, alpha: 1).setFill()
-            ctx.fill(CGRect(origin: .zero, size: size))
-            let side = min(size.width / 0.86, size.height / 0.57)
-            source.draw(in: CGRect(x: (size.width - side) / 2, y: size.height / 2 - side * 0.59,
-                                   width: side, height: side))
+        let rendered = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            source.draw(in: CGRect(origin: .zero, size: size))
         }
         do {
-            let photo: NiuBLEPreparedNavigationImage
-            do {
-                photo = try NiuAdaptiveNavigationImagePreparer.prepare(image: rendered, profile: profile,
-                                                                      initialQuality: quality)
-            } catch NiuBLEImagePreparationError.tooLarge(let bytes) where bytes > profile.maximumFileBytes {
-                // Only the bundled static test may change artwork. Keep dimensions and byte cap.
-                let simple = UIGraphicsImageRenderer(size: size, format: format).image { ctx in
-                    let colors: [UIColor] = [.red, .white, .blue]
-                    for (index, color) in colors.enumerated() {
-                        color.setFill()
-                        let left = floor(size.width * CGFloat(index) / 3)
-                        let right = floor(size.width * CGFloat(index + 1) / 3)
-                        ctx.fill(CGRect(x: left, y: 0, width: right - left, height: size.height))
-                    }
-                }
-                photo = try NiuAdaptiveNavigationImagePreparer.prepare(image: simple, profile: profile,
-                                                                      initialQuality: quality)
-                testImageNote = CWL("原测试图超出上限，已换用同尺寸三色测试图。")
-                appendDiagnosticLog(.photoStage("蓝牙测试图超限 · \(bytes) 字节 · 改用同尺寸三色图"))
-            }
+            let photo = try NiuAdaptiveNavigationImagePreparer.prepare(
+                image: rendered, profile: profile, initialQuality: quality)
+            guard let preview = UIImage(data: photo.jpegData) else { throw NiuBLEImagePreparationError.decodeFailed }
             preparedImage = photo
-            imagePreviewView.image = UIImage(data: photo.jpegData)
-            imagePreviewView.isHidden = false
+            imagePreviewView.image = preview
             appendDiagnosticLog(.photoStage("测试图已准备 · \(photo.width)×\(photo.height) · \(photo.byteCount)/\(profile.maximumFileBytes) 字节 · 尚未发送"))
         } catch {
             let reason: String
@@ -8484,7 +8504,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         let confirmed = navigationProvider
         alert.addAction(UIAlertAction(title: CWL("我已安全停车，发送一次"), style: .destructive) { [weak self] _ in
             guard let self, let confirmed, self.connectionEpoch == epoch,
-                  self.singleTestConnectionValid,
+                  self.singleTestConnectionValid, self.preparedImage == image,
                   self.navigationProvider === confirmed, self.isNavigationProviderLive(confirmed) else { return }
             self.armV21SlowPhotoSessionIfNeeded()
             self.sendPreparedImageOnce()

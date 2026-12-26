@@ -87,7 +87,7 @@ internal object NiuLocTable010 {
         "低码率自适应" to "Low-bitrate adaptation",
         "低速刷新间隔" to "Low-speed refresh interval",
         "作者邮箱" to "Author email",
-        "使用 NXT Hyper 侧面图和当前首图参数，无需启动 CarLife。请停车后操作。" to "Uses NXT Hyper side image and current first-image parameters; no CarLife needed. Operate while parked.",
+        "左右滑动切换品牌图、模拟导航和 RGB 三色图。请停车后操作，无需启动 CarLife。" to "Swipe between the logo, demo route and RGB bars while parked. CarLife is not required.",
         "使用 Wi-Fi 直连" to "Use Wi-Fi Direct",
         "使用与上方完全相同的路由分类函数；不读取设备、不触碰真实注册表、不连接车辆。" to "Uses exact same route classification function as above; does not read devices, touch real registry, or connect vehicle.",
         "使用九号右下角布局" to "Use Ninebot bottom-right layout",

@@ -17724,7 +17724,7 @@ extension ReceiverViewController {
                         self?.reloadVisibleSettings()
                     }
                 ] + niuBleSnapshotRows(model: model)),
-                SettingsSection(footer: CWL("使用 NXT Hyper 侧面图和当前首图参数，确认后仅发送一次。"), [
+                SettingsSection(footer: CWL("左右滑动切换品牌图、模拟导航和 RGB 三色图。确认后仅发送当前图片一次。"), [
                     .action(CWL("测试发送一张图片"), icon: ("photo", .systemBlue)) { [weak self] in
                         self?.openNiuBluetooth(.singleImageTest)
                     }

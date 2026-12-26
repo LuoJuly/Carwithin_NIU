@@ -4348,7 +4348,7 @@ class MainActivity : ComponentActivity() {
             var testing by remember { mutableStateOf(false) }
             Group {
                 Setting(SettingsSymbols.Photo, Blue, "测试发送一张图片", "",
-                    subtitle = "使用 NXT Hyper 侧面图和当前首图参数，无需启动 CarLife。请停车后操作。") { if (!warnIfWifiOnly()) testing = true }
+                    subtitle = "左右滑动切换品牌图、模拟导航和 RGB 三色图。请停车后操作，无需启动 CarLife。") { if (!warnIfWifiOnly()) testing = true }
             }
             if (testing) NiuBleSection(diagnostics = service.niuBleLog, onLog = service::record,
                 photoOptions = options, homeDismiss = { testing = false }, singleTest = true)
