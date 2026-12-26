@@ -14,6 +14,9 @@ enum ClusterCardCorner: String, CaseIterable, Sendable {
 
 /// Shared only by copies of one receiver configuration. The phone always displays stream 110.
 final class CarPlayClusterSession: @unchecked Sendable {
+    let ultra: UltraDashboard?
+    private var cachedDrawing: UltraDashboard.Drawing?
+    private var cachedInstruments: ClusterCardLayer?
     let supportsGuidance: Bool
     let bluetooth: ClusterBluetoothDecoder?
     private let lock = NSLock()
@@ -27,7 +30,8 @@ final class CarPlayClusterSession: @unchecked Sendable {
     private var cachedLayer: ClusterCardLayer?
     private var revision: UInt64 = 0
 
-    init(mode: CarPlayClusterMode, supportsGuidance: Bool, bluetooth: Bool) {
+    init(mode: CarPlayClusterMode, supportsGuidance: Bool, bluetooth: Bool, ultra: UltraDashboard? = nil) {
+        self.ultra = ultra
         selected = mode
         self.supportsGuidance = supportsGuidance
         self.bluetooth = bluetooth ? ClusterBluetoothDecoder() : nil
@@ -69,6 +73,16 @@ final class CarPlayClusterSession: @unchecked Sendable {
     func layer() -> ClusterCardLayer? {
         let (card, position) = lock.withLock {
             (secondary && selected == .custom ? route.card(at: ProcessInfo.processInfo.systemUptime) : nil, corner)
+        }
+        if card == nil, let ultra, lock.withLock({ secondary }), let drawing = ultra.drawing {
+            if let cached = lock.withLock({ cachedDrawing == drawing ? cachedInstruments : nil }) { return cached }
+            guard let image = ultra.render(drawing) else { return nil }
+            return lock.withLock {
+                revision &+= 1
+                cachedDrawing = drawing
+                cachedInstruments = ClusterCardLayer(image: image, corner: .bottomLeft, revision: revision)
+                return cachedInstruments
+            }
         }
         guard let card else { return nil }
         if let layer = lock.withLock({ cachedCard == card && cachedCorner == position ? cachedLayer : nil }) {

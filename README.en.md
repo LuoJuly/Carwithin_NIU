@@ -172,6 +172,14 @@ To request a network when projection starts, select **启动时加入 Wi-Fi** in
 
 On Android, the first launch asks to set the battery policy to **Unrestricted** so projection is less likely to be frozen when the screen locks or the app enters the background. The system prompt appears automatically only once; if declined, you can still open it from the orange home-screen hint or **Settings → Continue projection while locked**.
 
+## CarPlay mode on iOS
+
+On iPhone, open **Settings → CarPlay → CarPlay mode** in the app. Choose **CarPlay** (default) or **CarPlay Ultra** (experimental). The choice is stored on this device and applies the next time CarPlay starts. Standard mode preserves the existing connection behavior. Both modes keep your secondary display settings.
+
+For local NIU projection, select Ultra and import your own original CarDDP ZIP on the same page. Pick a layout and palette. Supported archives are 44C9FA31EC 985/986, 44C9FA31ECCN 985 and both Single 547 editions. The app checks the whole archive against known SHA-256 digests and saves layouts, colors and dial trim locally. No theme ships with the repository or IPA. On the next start, projection uses a 1920×720 source and temporarily requests a map if only the main screen was selected. NIU output dimensions stay unchanged.
+
+iOS may reuse a previous choice. The `24/5` and `themeAssets=1` logs indicate capability and availability only. Check for `vehicleStateProtocol`, `uiSync`, a read-only response, the layout handshake and stream 111 video. After sync, a compact overlay shows speed, battery, range and both tire pressures. Turn cards take priority. Speed uses existing foreground location access. Other data follows ride dashboard settings. Missing readings show a dash. OEM scripts and vehicle controls are not enabled. Protocol and display behavior still need device testing. Switch back to **CarPlay** and restart if connection fails.
+
 ## CarPlay secondary display on iOS
 
 Open **Settings → CarPlay → Secondary display**. The default is **Mirror main screen**. If the old map-only switch was on, **Map only** stays selected. Switching between the main and secondary displays takes effect on the next session. You can change the content during a secondary display session. Use the full CarPlay interface on your phone for touch input.

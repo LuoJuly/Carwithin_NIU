@@ -3460,6 +3460,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             // CarPlay requires at least 30 FPS; the instrument sender paces output separately.
             return DisplayPlan(width: canvas.width, height: canvas.height, fps: 30, codec: .h264, iconWidthMM: icon)
         }
+        if supportsClusterCard, CarPlayConnectionMode.load() == .ultra, UltraPreferences.load() != nil {
+            // All supported cluster/center pairs declare 1920×720 at 157 dpi.
+            // NIU's final encode size and BLE JPEG limits are independent.
+            return DisplayPlan(width: 1920, height: 720, fps: 30, codec: .h264, iconWidthMM: 311)
+        }
         if outputMode == .niuBLE {
             let source = NiuPhotoCanvas.sourceSize(for: NiuPhotoModel.current)
             let icon = ReceiverConfiguration.iconSizes[max(0, iconSizeControl.selectedSegmentIndex)].widthMM
@@ -3942,10 +3947,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         config.viewArea = loadViewArea(output: outputMode.rawValue)
         config.browserPerformance = selectedPerformance
         config.showTouches = showTouchesSwitch.isOn
-        let selected = clusterSelection
-        if selected != .main, outputMode != .browser || config.videoOutputPort != nil {
+        let ultra = supportsClusterCard && config.carPlayMode == .ultra
+            ? UltraDashboard(theme: UltraPreferences.load(), dark: traitCollection.userInterfaceStyle == .dark) : nil
+        let selected: CarPlayClusterMode = ultra?.theme != nil && clusterSelection == .main ? .map : clusterSelection
+        if selected != .main || ultra != nil, outputMode != .browser || config.videoOutputPort != nil {
             config.cluster = CarPlayClusterSession(mode: selected, supportsGuidance: supportsClusterCard,
-                                                 bluetooth: outputMode == .niuBLE)
+                                                 bluetooth: outputMode == .niuBLE, ultra: ultra)
         }
         config.instrumentTouchEnabled = supportsInstrumentTouch && instrumentTouchSwitch.isOn && !config.externalMapEnabled
         if carButtonSwitch.isOn {
@@ -5404,6 +5411,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 niuOutputDiagnosticToken = nil
             }
             activeCluster = config.cluster
+            activeCluster?.ultra?.start()
             receiver.start(configuration: config, identity: identity, preferredViewer: primaryViewer,
                            dashboardSourceID: outputMode == .niu && NiuDashboardAP.selected() ? startupID : nil,
                            requestNinebotNavigation: requestNinebotNavigation, instrument: outputMode.recoveryInstrument,
@@ -5444,6 +5452,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         prepareExternalOutput(configuration: config)
         activeCluster = config.cluster
+        activeCluster?.ultra?.start()
         receiver.start(configuration: config, identity: identity)
         beginVehicleProjection()
     }
@@ -9889,6 +9898,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         updateCarLinkStatus(CWL("等待启动 CarPlay。"))
         carLinkPairingAlert?.dismiss(animated: true)
         running = false
+        activeCluster?.ultra?.stop()
         activeCluster = nil
         refreshNiuIdleStatus()
         syncNiuLocationKeepAlive()
@@ -13221,7 +13231,7 @@ extension ReceiverViewController {
             }
             return [
                 SettingsSection(CWL("连接与输出"), footer: CWL("打开 App 或切换 Wi-Fi 时自动识别仪表。发现匹配的预设后，确认才会切换。"), connection),
-                SettingsSection("CarPlay", footer: CWL("副屏只影响外接画面，请在手机上操作。等待副屏或副屏断开时显示主屏。"), [
+                SettingsSection("CarPlay", footer: CWL("副屏只影响外接画面，请在手机上操作。等待副屏或副屏断开时显示主屏。"), carPlayModeRows + [
                     .page(CWL("画面"), icon: ("rectangle.on.rectangle", .systemGreen), detail: { [unowned self] in
                         if self.outputMode.isZXMoto { return "800×400 · H.264 · 30 FPS" }
                         if self.outputMode.zeehoProfile.map({ $0 != .zeeho62 }) == true || (self.outputMode.motorcycleProfile != nil && self.outputMode.motorcycleProfile?.transport != .thinkerRide) { return CWL("跟随仪表上报尺寸") }
@@ -13442,6 +13452,19 @@ extension ReceiverViewController {
         return [SettingsSection(footer: CWL("实验功能。仅在仪表支持触控回传时开启。使用副屏时暂停回传。"), [
                     .control(CWL("仪表触控回传"), icon: ("hand.point.up.fill", .systemTeal), instrumentTouchSwitch)
                 ])]
+    }
+
+    private var carPlayModeRows: [SettingsRow] {
+        // A remote receiver does not originate the accessory identification.
+        guard modeControl.selectedSegmentIndex != 0 else { return [] }
+        return [.page(CWL("CarPlay 模式"), icon: ("car.2.fill", .systemBlue), detail: {
+            CarPlayConnectionMode.load().title
+        }) {
+            let controller = UIHostingController(rootView: CarPlayModePicker())
+            controller.title = CWL("CarPlay 模式")
+            controller.navigationItem.largeTitleDisplayMode = .never
+            return controller
+        }]
     }
 
     private func clusterPage() -> SettingsPageController {
@@ -21256,5 +21279,158 @@ private extension ClusterCardCorner {
         case .bottomLeft: return CWL("左下角")
         case .bottomRight: return CWL("右下角")
         }
+    }
+}
+
+private extension CarPlayConnectionMode {
+    var title: String { self == .ultra ? "CarPlay Ultra" : CWL("CarPlay 车载") }
+}
+
+private struct CarPlayModePicker: View {
+    @State private var selection = CarPlayConnectionMode.load()
+    @State private var theme = UltraPreferences.load()
+    @State private var importing = false
+    @State private var loading = false
+    @State private var importFailed = false
+    @AppStorage(UltraPreferences.layoutKey) private var layoutID = ""
+    @AppStorage(UltraPreferences.paletteKey) private var paletteID = ""
+
+    private var layout: UltraLayout? {
+        theme?.layouts.first(where: { $0.id == layoutID }) ?? theme?.layouts.first
+    }
+
+    @ViewBuilder private var themeSection: some View {
+        Section {
+            if let theme, let layout {
+                Text(verbatim: theme.identifier + " · " + String(theme.version))
+                    .font(.footnote.monospacedDigit())
+                Picker(CWL("仪表布局"), selection: Binding(get: { layout.id }, set: { id in
+                    layoutID = id
+                    paletteID = ""
+                })) {
+                    ForEach(theme.layouts, id: \.id) { item in Text(verbatim: item.name).tag(item.id) }
+                }
+                Picker(CWL("仪表配色"), selection: Binding(get: {
+                    layout.palettes.first(where: { $0.id == paletteID })?.id ?? layout.palettes.first?.id ?? ""
+                }, set: { paletteID = $0 })) {
+                    ForEach(layout.palettes, id: \.id) { palette in Text(verbatim: palette.id).tag(palette.id) }
+                }
+                Button(CWL("移除本机主题"), role: .destructive) {
+                    try? UltraPreferences.store(nil)
+                    self.theme = nil
+                }
+            }
+            if loading { ProgressView(CWL("正在校验主题包…")) }
+            else { Button(CWL("导入 CarDDP 主题包")) { importing = true } }
+            if importFailed {
+                Text(CWL("无法读取或校验主题包。请选择支持的原始 ZIP 文件。")).foregroundStyle(.red)
+            }
+        } header: {
+            Text(CWL("小牛投屏仪表"))
+        } footer: {
+            Text(CWL("支持 44C9FA31EC 系列的指定 ZIP。主题仅保存在本机。同步成功后在副屏显示简版仪表，转向卡片优先。"))
+        }
+        .disabled(loading)
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.zip]) { result in
+            guard case .success(let url) = result else { importFailed = true; return }
+            loading = true
+            importFailed = false
+            Task { @MainActor in
+                defer { loading = false }
+                do {
+                    let imported = try await Task.detached(priority: .userInitiated) { try UltraTheme.read(url) }.value
+                    try UltraPreferences.store(imported)
+                    theme = imported
+                } catch { importFailed = true }
+            }
+        }
+    }
+
+    var body: some View {
+        List {
+            Section {
+                option(.ultra)
+                option(.standard)
+            } footer: {
+                Text(CWL("下次启动 CarPlay 时生效。普通模式沿用现有连接和副屏设置。"))
+            }
+            if selection == .ultra { themeSection }
+            Section {
+                Label(CWL("Ultra 实验说明"), systemImage: "info.circle")
+                    .font(.subheadline.weight(.semibold))
+                Text(CWL("选择 Ultra 后，App 会在连接时请求 iOS 提供模式选择。是否显示选项由 iOS 决定，已配对的设备可能沿用上次选择。"))
+                Text(CWL("小牛投屏可共享只读车况。车速来自已授权的定位，电量、续航和胎压沿用骑行仪表设置。暂不执行主题脚本或车辆控制。连接异常时请切回「CarPlay 车载」。"))
+            }
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+        }
+        .listStyle(.insetGrouped)
+    }
+
+    private func option(_ mode: CarPlayConnectionMode) -> some View {
+        let selected = selection == mode
+        return Button {
+            mode.save()
+            selection = mode
+        } label: {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 10) {
+                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                        .font(.title2)
+                        .foregroundColor(selected ? .accentColor : Color(uiColor: .tertiaryLabel))
+                    Text(mode.title).foregroundStyle(.primary)
+                }
+                preview(ultra: mode == .ultra)
+                    .accessibilityHidden(true)
+            }
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(mode.title))
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    // An illustration of the display arrangement, independent of any OEM theme.
+    private func preview(ultra: Bool) -> some View {
+        let apps: [Color] = [.green, .orange, .cyan, .purple, .pink, .blue, .indigo, .yellow]
+        return HStack(spacing: 0) {
+            HStack(spacing: 6) {
+                gauge(active: ultra)
+                Image(systemName: ultra ? "arrow.turn.up.right" : "car.fill")
+                    .resizable().scaledToFit().foregroundColor(.white)
+                    .padding(5)
+                    .background(.white.opacity(0.18), in: RoundedRectangle(cornerRadius: 5))
+                gauge(active: ultra)
+            }
+            .padding(.horizontal, 9)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(ultra ? Color(red: 0.14, green: 0.34, blue: 0.54) : Color.gray.opacity(0.65))
+            HStack(spacing: 8) {
+                ForEach(0..<4, id: \.self) { index in
+                    VStack(spacing: 6) {
+                        RoundedRectangle(cornerRadius: 4).fill(apps[index])
+                        RoundedRectangle(cornerRadius: 4).fill(apps[index + 4])
+                    }
+                    .frame(maxWidth: 20)
+                }
+            }
+            .padding(9)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(LinearGradient(colors: [.cyan, .blue, .indigo], startPoint: .topLeading, endPoint: .bottomTrailing))
+        }
+        .aspectRatio(5.4, contentMode: .fit)
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    private func gauge(active: Bool) -> some View {
+        ZStack {
+            Circle().strokeBorder(.white.opacity(0.45), lineWidth: 4)
+            Circle().trim(from: 0.12, to: 0.74)
+                .stroke(active ? Color.mint : .white, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                .rotationEffect(.degrees(90)).padding(2)
+            Circle().fill(.white).scaleEffect(0.2)
+        }
+        .aspectRatio(1, contentMode: .fit)
     }
 }

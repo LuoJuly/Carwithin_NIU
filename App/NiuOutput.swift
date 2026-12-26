@@ -10,17 +10,20 @@ import Darwin
 import UIKit
 
 /// Read only speed from an existing foreground grant. No coordinate history or permission prompt.
-private final class NiuMapSpeed: NSObject, CLLocationManagerDelegate, @unchecked Sendable {
+final class NiuMapSpeed: NSObject, CLLocationManagerDelegate, @unchecked Sendable {
     private let lock = NSLock()
     private var sample: (Date, Double)?
     private var manager: CLLocationManager?
 
-    func interval() -> TimeInterval {
-        let speed: Double? = lock.withLock {
+    var kmh: Double? {
+        lock.withLock {
             guard let (date, value) = sample, (0...5).contains(-date.timeIntervalSinceNow) else { return nil }
             return value
         }
-        return Double(NiuMapCadence.milliseconds(speedKmh: speed)) / 1000
+    }
+
+    func interval() -> TimeInterval {
+        return Double(NiuMapCadence.milliseconds(speedKmh: kmh)) / 1000
     }
 
     @MainActor func start() {

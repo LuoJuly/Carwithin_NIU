@@ -35,7 +35,8 @@ enum CarPlayInfo {
         var view = area; var safe = area; safe["drawUIOutsideSafeArea"] = true; view["safeArea"] = safe
         let widthPhysical = config.widthPhysicalMM
         let heightPhysical = max(1, Int((Double(widthPhysical) * Double(config.height) / Double(config.width)).rounded()))
-        let display: [String: Any] = ["uuid": displayID, "type": 110, "maxFPS": sanitizedFPS(config.maxFPS),
+        let theme = config.cluster?.ultra?.negotiated
+        let display: [String: Any] = ["uuid": theme?.center ?? displayID, "type": 110, "maxFPS": sanitizedFPS(config.maxFPS),
             "widthPixels": config.width, "heightPixels": config.height,
             "widthPhysical": widthPhysical, "heightPhysical": heightPhysical,
             "features": displayFeatureHighFidelityTouch | displayFeatureKnobs, "primaryInputDevice": 1,
@@ -60,11 +61,18 @@ enum CarPlayInfo {
             "keepAliveLowPower": false, "keepAliveSendStatsAsBody": false, "modes": modes,
             "extendedFeatures": ["vocoderInfo", "enhancedRequestCarUI"],
             "displays": [display], "hidDevices": hidDevices]
+        if let theme {
+            info["hidDevices"] = hidDevices.map { device -> [String: Any] in
+                var updated = device
+                updated["displayUUID"] = theme.center
+                return updated
+            }
+        }
         if let url = config.cluster?.mode.url {
             // A second display, never a second touch target. Keep the negotiated browser
             // canvas size so an encoder switch doesn't change the viewer's aspect ratio.
             var map = display
-            map["uuid"] = CarPlayMediaSession.mapUUID
+            map["uuid"] = theme?.cluster ?? CarPlayMediaSession.mapUUID
             map["type"] = 111
             map["primaryInputDevice"] = 0
             map["features"] = 0

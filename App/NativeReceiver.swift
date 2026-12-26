@@ -1569,7 +1569,8 @@ final class NativeReceiver {
                                                 verifiedStreams: (usesKoveVideoLifecycle || configuration.externalMapEnabled) ? state.verifiedStreams : nil,
                                                 tracksOpeningPicture: configuration.ninebotAddress != nil || configuration.usesLocalIOS16Compatibility,
                                                 useUptimeClock: configuration.usesLocalIOS16Compatibility,
-                                                defersPreVideoCommands: dashboardDefersCommands(configuration))
+                                                defersPreVideoCommands: dashboardDefersCommands(configuration),
+                                                dashboard: configuration.cluster?.ultra)
                 let project: (Data, VideoCodec, Bool) -> Void = { [weak self, weak media] data, codec, keyframe in
                     guard let self, let media else { return }
                     let isMap = media.browserScreens?.showingMap == true
@@ -1835,7 +1836,8 @@ final class NativeReceiver {
             guard state.cipher == nil, let verify = state.verify else { throw ProtocolError.malformed(CWL("pair-verify 不可用")) }
             return RTSPResponse(body: try verify.handle(request.body), contentType: "application/pairing+tlv8")
         case ("GET", "/info"), ("POST", "/info"):
-            let info = CarPlayInfo.build(configuration)
+            var info = CarPlayInfo.build(configuration)
+            state.media?.ultra?.decorate(&info)
             return RTSPResponse(body: try PropertyListSerialization.data(fromPropertyList: info, format: .binary, options: 0),
                                 contentType: "application/x-apple-binary-plist")
         case ("POST", "/auth-setup"):

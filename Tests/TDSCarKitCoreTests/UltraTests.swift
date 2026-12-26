@@ -1,0 +1,97 @@
+import XCTest
+@testable import TDSCarKitCore
+
+final class UltraTests: XCTestCase {
+    typealias Fields = [String: Any]
+
+    func testThemeHandshakeAndFallback() throws {
+        let id = "02:03:04:05:06:07"
+        let normal = try AccessoryMessages.identification(name: "Test", deviceID: id, themeID: "example")
+        let legacy = try AccessoryMessages.identification(name: "Test", deviceID: id)
+        XCTAssertEqual(try normal.encoded(), try legacy.encoded())
+        let ultra = try AccessoryMessages.identification(name: "Test", deviceID: id, requestUltra: true, themeID: "example")
+        let transport = try XCTUnwrap(ultra.parameters.first { $0.id == 24 })
+        XCTAssertEqual(try IAP2Parameter.parse(transport.value).last?.value, Data("example\0".utf8))
+        let start = try AccessoryMessages.startSession(address: "::1", port: 7000, deviceID: id, theme: ("example", 985, "19.0"))
+        let asset = try XCTUnwrap(start.parameters.first { $0.id == 7 })
+        XCTAssertEqual(try IAP2Parameter.parse(asset.value).last?.value, Data([0, 0, 3, 217]))
+        let fallback = try AccessoryMessages.startSession(address: "::1", port: 7000, deviceID: id)
+        XCTAssertFalse(fallback.parameters.contains { $0.id >= 6 })
+    }
+
+    func testFragmentedAndCoalescedData() throws {
+        var frames = UltraFrames()
+        var sync = UltraFrames.pack(Data([1, 2]))
+        sync.replaceSubrange(4..<8, with: "sync".utf8)
+        sync[27] = 99
+        XCTAssertTrue(try frames.receive(sync.prefix(19)).isEmpty)
+        let packets = try frames.receive(Data(sync.dropFirst(19)) + UltraFrames.pack(Data([3])))
+        XCTAssertEqual(packets.map(\.message), [Data([1, 2]), Data([3])])
+        let reply = try XCTUnwrap(packets.first?.receipt)
+        XCTAssertEqual(reply[27], 99)
+        XCTAssertTrue(try frames.receive(reply).isEmpty)
+        XCTAssertThrowsError(try frames.receive(Data(count: 32)))
+    }
+
+    func testNumericKeysReferencesAndBounds() throws {
+        let dict = try UltraPack.decode(Data([0xe2, 0x41, 0x61, 0x31, 0x00, 0x0f, 0x41, 0x62, 0xa1]))
+        XCTAssertEqual(dict["a"] as? Int, 3840)
+        XCTAssertEqual(dict["b"] as? Int, 3840)
+        let values = [3842: -6727, 3843: 186, 64000: 500]
+        XCTAssertEqual(try UltraPack.decode(UltraPack.encode(values)) as? [Int: Int], values)
+        XCTAssertThrowsError(try UltraPack.decode(Data([0xe1, 0x08, 0xa0])))
+        XCTAssertThrowsError(try UltraPack.decode(Data([0xef, 0x08, 0x08])))
+        XCTAssertThrowsError(try UltraPack.decode(Data([0xe0, 0])))
+    }
+
+    func testReadSubscribeExpireAndRejectControl() throws {
+        let sample = UltraReadings(kmh: 50, charge: 63, front: 2.4)
+        let vehicle = UltraVehicle(labels: ["SOC", "km", "F", "R"], sample: sample)
+        XCTAssertTrue(PropertyListSerialization.propertyList(vehicle.info, isValidFor: .binary))
+        func inner(_ packet: Data) throws -> UltraPack.Map {
+            try UltraPack.decode(XCTUnwrap(UltraPack.decode(packet)["pluginData"] as? Data))
+        }
+        func ask(_ cmd: String, _ values: Any) throws -> UltraPack.Map {
+            let payload = try UltraPack.encode(["command": cmd, "transactionID": 17, "values": values] as Fields)
+            let message = try UltraPack.encode(["pluginID": 0, "pluginData": payload] as Fields)
+            return try inner(XCTUnwrap(vehicle.receive(message)))
+        }
+        XCTAssertEqual(try ask("configRequest", [Int]())["command"] as? String, "configResponse")
+        let subscribed = try ask("registerRequest", [3842, 3843, 1304, 9999])
+        XCTAssertEqual(subscribed["transactionID"] as? Int, 17)
+        let values = try XCTUnwrap(subscribed["values"] as? UltraPack.Map)
+        XCTAssertEqual(values[3843] as? Int, 31)
+        XCTAssertEqual(values[1304] as? String, "63%")
+        XCTAssertEqual((subscribed["errors"] as? [Int: Int])?[9999], -6727)
+        XCTAssertEqual((try ask("writeRequest", [3842: 11])["errors"] as? [Int: Int])?[3842], -6727)
+        XCTAssertEqual((try ask("controlRequest", [1: 11])["errors"] as? [Int: Int])?[1], -6735)
+        XCTAssertNil(try vehicle.update(sample))
+        let expired = try inner(XCTUnwrap(vehicle.update(UltraReadings())))
+        XCTAssertEqual((expired["errors"] as? [Int: Int])?[3842], -6727)
+        XCTAssertEqual(expired["command"] as? String, "updateNotify")
+        XCTAssertNil(try vehicle.update(UltraReadings()))
+    }
+
+    func testUiSyncSessionAndPhoneChoice() throws {
+        let palette = UltraLayout.Palette(id: "green", light: "", dark: "")
+        let layout = UltraLayout(id: "test", name: "test", active: ["zone": "map"], palettes: [palette])
+        var sync = UltraSync(layouts: [layout], selection: .init(layout: layout, palette: palette, dark: false))
+        func plist(_ fields: Fields) throws -> Data {
+            try PropertyListSerialization.data(fromPropertyList: fields, format: .binary, options: 0)
+        }
+        func packet(_ fields: Fields) throws -> Data {
+            try UltraPack.encode(["displayUUID": "Cluster_Display", "data": try plist(fields)] as Fields)
+        }
+        let reset = try sync.receive(packet(["type": 0, "id": 12]))
+        XCTAssertEqual(reset.count, 1)
+        XCTAssertTrue(try sync.receive(packet(["type": 1, "ssn": 3])).isEmpty)
+        let replies = try sync.receive(packet(["type": 1, "ssn": 1, "psn": 1, "version": 2]))
+        XCTAssertEqual(replies.count, 4)
+        XCTAssertTrue(sync.ready)
+        let appearance = try plist(["type": 19, "data": ["preference": 2]])
+        XCTAssertEqual(try sync.receive(packet(["type": 2, "ssn": 1, "psn": 2, "data": appearance])).count, 1)
+        XCTAssertTrue(sync.selected.dark)
+        _ = try sync.receive(packet(["type": 0]))
+        XCTAssertFalse(sync.ready)
+    }
+}

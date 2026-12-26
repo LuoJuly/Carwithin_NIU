@@ -1,6 +1,292 @@
 {
   "sourceLanguage": "zh-Hans",
   "strings": {
+    "Ultra 协商结果：{1}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Negotiated Ultra features • {1}"
+          }
+        }
+      }
+    },
+    "Ultra 数据通道已断开，保留视频会话。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra data stream closed. Video stays connected."
+          }
+        }
+      }
+    },
+    "Ultra 布局同步已握手，等待仪表画面。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra layout sync connected. Waiting for cluster video."
+          }
+        }
+      }
+    },
+    "Ultra 已响应车辆状态请求（只读）。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra answered a read-only vehicle state request."
+          }
+        }
+      }
+    },
+    "Ultra 未接受未协商或重复的数据通道。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra declined an unnegotiated or duplicate data stream."
+          }
+        }
+      }
+    },
+    "续航里程": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remaining range"
+          }
+        }
+      }
+    },
+    "前轮胎压": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Front tire pressure"
+          }
+        }
+      }
+    },
+    "后轮胎压": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rear tire pressure"
+          }
+        }
+      }
+    },
+    "仪表布局": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cluster layout"
+          }
+        }
+      }
+    },
+    "仪表配色": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cluster palette"
+          }
+        }
+      }
+    },
+    "移除本机主题": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove local theme"
+          }
+        }
+      }
+    },
+    "正在校验主题包…": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Checking the theme archive…"
+          }
+        }
+      }
+    },
+    "导入 CarDDP 主题包": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Import CarDDP theme"
+          }
+        }
+      }
+    },
+    "无法读取或校验主题包。请选择支持的原始 ZIP 文件。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not read or verify the archive. Select a supported, unmodified ZIP file."
+          }
+        }
+      }
+    },
+    "小牛投屏仪表": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "NIU projection cluster"
+          }
+        }
+      }
+    },
+    "支持 44C9FA31EC 系列的指定 ZIP。主题仅保存在本机。同步成功后在副屏显示简版仪表，转向卡片优先。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Selected 44C9FA31EC ZIP files are supported. Theme data stays on this device. After sync, a compact cluster appears on the secondary display. Turn cards take priority."
+          }
+        }
+      }
+    },
+    "小牛投屏可共享只读车况。车速来自已授权的定位，电量、续航和胎压沿用骑行仪表设置。暂不执行主题脚本或车辆控制。连接异常时请切回「CarPlay 车载」。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "NIU projection can share read-only data. Speed uses existing location access. Battery, range and tire pressure follow your ride dashboard settings. Theme scripts and vehicle controls are unavailable. Switch to CarPlay if the connection fails."
+          }
+        }
+      }
+    },
+    "CarPlay 模式": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CarPlay mode"
+          }
+        }
+      }
+    },
+    "CarPlay 车载": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CarPlay"
+          }
+        }
+      }
+    },
+    "下次启动 CarPlay 时生效。普通模式沿用现有连接和副屏设置。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Applies the next time CarPlay starts. Standard CarPlay keeps your current connection and secondary display settings."
+          }
+        }
+      }
+    },
+    "Ultra 实验说明": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "About experimental Ultra support"
+          }
+        }
+      }
+    },
+    "选择 Ultra 后，App 会在连接时请求 iOS 提供模式选择。是否显示选项由 iOS 决定，已配对的设备可能沿用上次选择。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "With Ultra selected, the app requests a mode choice when you connect. iOS decides whether to show it and may remember a choice for a paired device."
+          }
+        }
+      }
+    },
+    "CarPlay Ultra 实验模式已发送无线主题能力标记（24/5）。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CarPlay Ultra experiment sent the wireless theme capability flag (24/5)."
+          }
+        }
+      }
+    },
+    "CarPlay Ultra：iPhone 报告主题可用（themeAssets=1）。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CarPlay Ultra: iPhone reported theme assets available (themeAssets=1)."
+          }
+        }
+      }
+    },
+    "CarPlay Ultra：iPhone 报告主题不可用（themeAssets=0）。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CarPlay Ultra: iPhone reported theme assets unavailable (themeAssets=0)."
+          }
+        }
+      }
+    },
+    "CarPlay Ultra：未收到有效主题状态，继续请求 CarPlay。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CarPlay Ultra: no valid theme status received. Continuing with CarPlay."
+          }
+        }
+      }
+    },
     "未能订阅转向提示，继续显示地图。": {
       "extractionState": "manual",
       "localizations": {

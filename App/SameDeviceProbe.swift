@@ -244,7 +244,8 @@ final class SameDeviceProbe {
                     interface, String(configuration.port), String(configuration.controlPublicKey?.count ?? 0),
                     wifi == nil ? CWL("不发送 Wi-Fi 配置") : CWL("附带 Wi-Fi 配置")]))
         try send(AccessoryMessages.startSession(address: configuration.controlAddress, port: configuration.port,
-            deviceID: configuration.deviceID, wifi: wifi, airPlayPublicKey: configuration.controlPublicKey))
+            deviceID: configuration.deviceID, wifi: wifi, airPlayPublicKey: configuration.controlPublicKey,
+            theme: configuration.cluster?.ultra?.negotiated.map { ($0.identifier, $0.version, $0.minimumSDKVersion) }))
     }
     private func retryAfterNetworkHandoff(_ configuration: ReceiverConfiguration, includeWiFi: Bool) {
         let run = generation
@@ -331,15 +332,29 @@ final class SameDeviceProbe {
         case 0xaa04: finish(CWL("iOS 拒绝了配件认证（0xAA04）"))
         case 0xaa05: authenticated = true; stage(CWL("iOS 已接受配件认证"))
         case 0x1d00:
+            let ultra = configuration.carPlayMode == .ultra
             try send(AccessoryMessages.identification(name: configuration.name, deviceID: configuration.deviceID,
-                routeGuidance: configuration.cluster?.supportsGuidance == true))
+                routeGuidance: configuration.cluster?.supportsGuidance == true, requestUltra: ultra, themeID: configuration.cluster?.ultra?.theme?.identifier))
+            if ultra { onLog?(CWL("CarPlay Ultra 实验模式已发送无线主题能力标记（24/5）。")) }
         case 0x1d02: identified = true; stage(CWL("iOS 已接受配件识别，正在等待 CarPlay 可用通知"))
         case 0x1d03:
             let rejected = message.parameters.map { String(format: "%04X:%@", $0.id, $0.value.prefix(32).map { String(format: "%02X", $0) }.joined()) }.joined(separator: ",")
             finish(CWL("iOS 拒绝了配件识别（0x1D03）：{1}", [String(describing: rejected)]))
         case 0x4300:
             guard authenticated, identified else { throw ProtocolError.malformed(CWL("认证或识别完成前收到 CarPlay 可用通知")) }
+            let ultra = configuration.carPlayMode == .ultra
+            if ultra {
+                if !requested && !hasControlOrVideo {
+                    configuration.cluster?.ultra?.setAvailable(AccessoryMessages.themeAvailability(message) == true)
+                }
+                switch AccessoryMessages.themeAvailability(message) {
+                case .some(true): onLog?(CWL("CarPlay Ultra：iPhone 报告主题可用（themeAssets=1）。"))
+                case .some(false): onLog?(CWL("CarPlay Ultra：iPhone 报告主题不可用（themeAssets=0）。"))
+                case .none: onLog?(CWL("CarPlay Ultra：未收到有效主题状态，继续请求 CarPlay。"))
+                }
+            }
             for group in message.parameters {
+                if ultra && group.id == 2 { continue }
                 let nested = try IAP2Parameter.parse(group.value)
                 if let value = nested.first(where: { $0.id == 0 })?.value.first {
                     onLog?(CWL("CarPlay 可用传输 {1}：{2}", [String(describing: group.id), String(describing: value)]))

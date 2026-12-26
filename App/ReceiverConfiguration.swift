@@ -16,8 +16,10 @@ struct ReceiverConfiguration {
     var wifiChannel: UInt8 = 36
     var audioEnabled = true
     var browserAudio = false
+    // Snapshot at startup so control retries use the same identification.
+    var carPlayMode: CarPlayConnectionMode = .load()
     var cluster: CarPlayClusterSession?
-    var externalMapEnabled: Bool { cluster != nil }
+    var externalMapEnabled: Bool { cluster?.mode.url != nil }
     var usesLocalIOS16Compatibility = false
     var retriesLocalSourceAfterWiFiChange = false
     // Same-device projection only. No network credentials are sent on this route.

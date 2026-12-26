@@ -900,6 +900,10 @@ struct NiuDashValues {
 /// Feeding is driven by the existing ANTBMSController refresh; no new timer or BLE link.
 @MainActor
 enum NiuDashData {
+    static func ultraSnapshot() -> NiuDashValues {
+        NiuDashRuntime.shared.ultraSnapshot(NiuDashOptions.load())
+    }
+
     static func read(_ stats: NiuRideSnapshot, _ options: NiuDashOptions) -> NiuDashValues {
         NiuDashRuntime.shared.read(stats, options)
     }
@@ -1143,6 +1147,17 @@ private final class NiuDashRuntime: @unchecked Sendable {
         lock.unlock()
         if let plan = result.plan { launchCloudFetch(plan) }
         return result.values
+    }
+
+    // Projection must not advance or reset the independent ride computer.
+    func ultraSnapshot(_ options: NiuDashOptions) -> NiuDashValues {
+        let now = ProcessInfo.processInfo.systemUptime
+        lock.lock()
+        var values = baseValuesLocked(options, now: now)
+        let plan = updateCloudLocked(&values, options: options, now: now)
+        lock.unlock()
+        if let plan { launchCloudFetch(plan) }
+        return values
     }
 
     private func readLocked(_ stats: NiuRideSnapshot, _ options: NiuDashOptions,
