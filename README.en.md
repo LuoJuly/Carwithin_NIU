@@ -172,6 +172,19 @@ To request a network when projection starts, select **启动时加入 Wi-Fi** in
 
 On Android, the first launch asks to set the battery policy to **Unrestricted** so projection is less likely to be frozen when the screen locks or the app enters the background. The system prompt appears automatically only once; if declined, you can still open it from the orange home-screen hint or **Settings → Continue projection while locked**.
 
+## CarPlay secondary display on iOS
+
+Open **Settings → CarPlay → Secondary display**. The default is **Mirror main screen**. If the old map-only switch was on, **Map only** stays selected. Switching between the main and secondary displays takes effect on the next session. You can change the content during a secondary display session. Use the full CarPlay interface on your phone for touch input.
+
+| Secondary display | Dashboard content |
+| --- | --- |
+| Map only | CarPlay navigation map |
+| Turn card | Native next-turn instructions |
+| Map + system card | Combined layout provided by iOS and the navigation app |
+| Map + custom card | Local CarPlay on NIU Wi-Fi and Bluetooth dashboards only. Choose a corner for the turn, distance, road and available remaining time and distance. |
+
+Content depends on iOS and the navigation app. The main screen appears while waiting for the secondary stream or if it disconnects. The custom card hides when live guidance is unavailable. If a live change has no effect, restart projection. Standalone maps, ride dashboards and Android CarLife are unchanged.
+
 ## NIU features
 
 ### Quick Setup

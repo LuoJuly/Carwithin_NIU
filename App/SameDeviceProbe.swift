@@ -10,6 +10,7 @@ final class SameDeviceProbe {
     private var linked = false
     private var authenticated = false
     private var identified = false
+    private var guidanceStarted = false
     private var sequence: UInt8 = 0x10
     private var acknowledgement: UInt8 = 0
     private var lastPayloadSequence: UInt8?
@@ -148,6 +149,8 @@ final class SameDeviceProbe {
     func stop() {
         awaitingListener = false
         active = false; generation = UUID(); transport.stop(); transport.onData = nil; parser = IAP2Parser()
+        configuration?.cluster?.clearRoute()
+        guidanceStarted = false
         identity = nil; configuration = nil; messageBytes = Data(); sequence = 0x10; acknowledgement = 0
         session = 1; lastPayloadSequence = nil; linked = false; authenticated = false; identified = false; requested = false; controlVerified = false; receivedVideo = false
         milestone = nil
@@ -166,6 +169,18 @@ final class SameDeviceProbe {
     func didReceiveVideo() {
         guard active else { return }
         receivedVideo = true
+        startGuidanceIfNeeded()
+    }
+
+    func startGuidanceIfNeeded() {
+        guard active, authenticated, identified, receivedVideo, !guidanceStarted,
+              let cluster = configuration?.cluster, cluster.supportsGuidance, cluster.mode == .custom else { return }
+        do {
+            try send(AccessoryMessages.startRouteGuidance())
+            guidanceStarted = true
+        } catch {
+            onLog?(CWL("未能订阅转向提示，继续显示地图。"))
+        }
     }
     // The normal network listener remains bound to the same port. DHCP may have
     // changed the address to advertise to the new local CarPlay endpoint. This is
@@ -288,9 +303,16 @@ final class SameDeviceProbe {
                         let count = Int(messageBytes[messageBytes.startIndex + 2]) * 256 + Int(messageBytes[messageBytes.startIndex + 3])
                         guard count >= 6 else { throw ProtocolError.malformed(CWL("控制消息长度")) }
                         guard messageBytes.count >= count else { break }
-                        let message = try IAP2Message.parse(Data(messageBytes.prefix(count)))
+                        let bytes = Data(messageBytes.prefix(count))
                         messageBytes = Data(messageBytes.dropFirst(count))
-                        try handle(message)
+                        // A malformed optional guidance TLV must not end CarPlay.
+                        if bytes[4] == 0x52, bytes[5] == 1 || bytes[5] == 2 {
+                            if guidanceStarted, let update = try? IAP2Message.parse(bytes) {
+                                configuration?.cluster?.receive(update)
+                            }
+                            continue
+                        }
+                        try handle(IAP2Message.parse(bytes))
                         if !active { return }
                     }
                 }
@@ -308,7 +330,9 @@ final class SameDeviceProbe {
             try send(IAP2Message(id: 0xaa03, parameters: [IAP2Parameter(id: 0, value: identity.sign(challenge: challenge))]))
         case 0xaa04: finish(CWL("iOS 拒绝了配件认证（0xAA04）"))
         case 0xaa05: authenticated = true; stage(CWL("iOS 已接受配件认证"))
-        case 0x1d00: try send(AccessoryMessages.identification(name: configuration.name, deviceID: configuration.deviceID))
+        case 0x1d00:
+            try send(AccessoryMessages.identification(name: configuration.name, deviceID: configuration.deviceID,
+                routeGuidance: configuration.cluster?.supportsGuidance == true))
         case 0x1d02: identified = true; stage(CWL("iOS 已接受配件识别，正在等待 CarPlay 可用通知"))
         case 0x1d03:
             let rejected = message.parameters.map { String(format: "%04X:%@", $0.id, $0.value.prefix(32).map { String(format: "%02X", $0) }.joined()) }.joined(separator: ",")

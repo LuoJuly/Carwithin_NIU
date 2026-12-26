@@ -1,6 +1,248 @@
 {
   "sourceLanguage": "zh-Hans",
   "strings": {
+    "未能订阅转向提示，继续显示地图。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Turn guidance unavailable. Showing the map."
+          }
+        }
+      }
+    },
+    "副屏 111 已连接，等待关键帧": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Secondary display 111 connected. Waiting for a keyframe."
+          }
+        }
+      }
+    },
+    "副屏 111 等待新的关键帧": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Secondary display 111 is waiting for a new keyframe."
+          }
+        }
+      }
+    },
+    "副屏已断开，等待主屏关键帧": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Secondary display disconnected. Waiting for a main screen keyframe."
+          }
+        }
+      }
+    },
+    "浏览器切换到副屏": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Browser switched to the secondary display"
+          }
+        }
+      }
+    },
+    "转向卡位置": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Turn card position"
+          }
+        }
+      }
+    },
+    "本机 CarPlay 向小牛仪表投屏时，在地图上叠加转向提示。没有实时引导数据时只显示地图。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local CarPlay adds turn guidance to the map on NIU dashboards. Only the map appears when live guidance is unavailable."
+          }
+        }
+      }
+    },
+    "外接画面切换到副屏": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "External output switched to the secondary display"
+          }
+        }
+      }
+    },
+    "实验功能。仅在仪表支持触控回传时开启。使用副屏时暂停回传。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Experimental. Enable only if the dashboard supports touch input. Touch input is paused on the secondary display."
+          }
+        }
+      }
+    },
+    "地图 + 自定义转向卡": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Map + custom card"
+          }
+        }
+      }
+    },
+    "跟随主屏": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mirror main screen"
+          }
+        }
+      }
+    },
+    "外接副屏已启用，等待 111，暂用主屏": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Secondary display enabled. Showing the main screen until stream 111 arrives."
+          }
+        }
+      }
+    },
+    "%d 分钟": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%d min"
+          }
+        }
+      }
+    },
+    "副屏画面": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Secondary display"
+          }
+        }
+      }
+    },
+    "外接画面切换到主屏": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "External output switched to the main screen"
+          }
+        }
+      }
+    },
+    "副屏只影响外接画面，请在手机上操作。等待副屏或副屏断开时显示主屏。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use your phone for touch input. The external display mirrors the main screen while waiting for the secondary stream or if it disconnects."
+          }
+        }
+      }
+    },
+    "纯地图": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Map only"
+          }
+        }
+      }
+    },
+    "主屏与副屏之间的切换在下次投屏时生效。使用副屏时可直接切换内容，实际画面取决于 iOS 和导航 App 的支持。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Switching between main and secondary displays takes effect next session. You can change secondary content live if supported by iOS and your navigation app."
+          }
+        }
+      }
+    },
+    "%d 米": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%d m"
+          }
+        }
+      }
+    },
+    "转向卡": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Turn card"
+          }
+        }
+      }
+    },
+    "切换副屏画面": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Change secondary display content"
+          }
+        }
+      }
+    },
+    "地图 + 系统转向卡": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Map + system card"
+          }
+        }
+      }
+    },
     "高效视频压缩": {
       "extractionState": "manual",
       "localizations": {

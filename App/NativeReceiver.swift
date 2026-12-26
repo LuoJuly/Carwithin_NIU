@@ -577,6 +577,7 @@ final class NativeReceiver {
                     : targetText
                 self.niu.start(localAddress: configuration.address, targetAddress: target,
                     linkMode: configuration.niuLinkMode, phoneStartup: configuration.niuPhoneStartup,
+                    cluster: configuration.cluster,
                     onState: { [weak self] in
                         guard let self, self.generation == niuRun else { return }
                         self.onNiuState?($0)
@@ -1236,6 +1237,16 @@ final class NativeReceiver {
         }
     }
 
+    func selectClusterURL(_ url: String, for cluster: CarPlayClusterSession) {
+        queue.async { [weak self] in
+            guard let self, cluster.mode.url == url else { return }
+            for state in self.sessions.values {
+                guard let media = state.media, media.cluster === cluster else { continue }
+                media.selectClusterURL(url)
+            }
+        }
+    }
+
     func stop() { queue.async { [weak self] in self?.stopOnQueue() } }
     private var activeMedia: CarPlayMediaSession? { sessions.values.first(where: { $0.media != nil })?.media }
     private func handleInstrumentTouch(_ points: [InstrumentTouchPoint], run: UUID) {
@@ -1612,7 +1623,8 @@ final class NativeReceiver {
                     if configuration.carLinkRelayAddress != nil { self.carLink.append(data, codec: codec) }
                 }
                 if configuration.externalMapEnabled {
-                    log("外接副屏已启用，等待 111，暂用主屏")
+                    media.cluster = configuration.cluster
+                    log(CWL("外接副屏已启用，等待 111，暂用主屏"))
                     media.onResumeBrowserMain = { [weak self, weak media, weak state] in
                         guard let media, state?.media === media else { return }
                         self?.requestKeyFrameOnQueue(reason: CWL("副屏切回主屏"))
@@ -1620,10 +1632,17 @@ final class NativeReceiver {
                     media.browserScreens = BrowserScreenRouter { [weak self, weak media, weak state] data, codec, map, changed in
                         guard let self, let media, state?.media === media else { return }
                         if changed {
-                            self.log(map ? "外接画面切换到副屏地图" : "外接画面切换到主屏")
+                            configuration.cluster?.setSecondary(map)
+                            self.log(map ? CWL("外接画面切换到副屏") : CWL("外接画面切换到主屏"))
                             if configuration.videoOutputPort != nil { self.videoOutput.switchBrowserScreen(codec: codec, map: map) }
                         }
-                        project(data, codec, changed || Self.containsRandomAccess(data, codec: codec))
+                        let keyframe = changed || Self.containsRandomAccess(data, codec: codec)
+                        if map, codec == .h264, let decoder = configuration.cluster?.bluetooth {
+                            decoder.append(data, keyframe: keyframe) { [weak self, weak media] in
+                                self?.queue.async { [weak media] in media?.requestMapKeyFrame() }
+                            }
+                        }
+                        project(data, codec, keyframe)
                         guard configuration.videoOutputPort != nil else { return }
                         self.videoOutput.append(data, codec: codec)
                         if !self.receivedBrowserVideo {

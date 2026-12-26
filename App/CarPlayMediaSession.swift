@@ -80,6 +80,23 @@ final class CarPlayMediaSession {
     private var mapRetry: (epoch: UInt64, timer: DispatchSourceTimer)?
     var browserScreens: BrowserScreenRouter?
     var onResumeBrowserMain: (() -> Void)?
+    weak var cluster: CarPlayClusterSession?
+    private var pendingClusterURL: String?
+
+    func selectClusterURL(_ url: String) {
+        pendingClusterURL = url
+        flushClusterURL()
+    }
+
+    private func flushClusterURL() {
+        guard let url = pendingClusterURL, mapConnection != nil,
+              sendCommand(["type": "showUI", "params": ["uuid": Self.mapUUID, "url": url]],
+                          label: CWL("切换副屏画面")) else { return }
+        pendingClusterURL = nil
+        // A new destination needs its own opening frame even after a rapid selection.
+        lastMapRequest = -.infinity
+        requestMapKeyFrame()
+    }
     private var videoListener: MediaTCPListener?
     private var event: MediaTCPConnection?
     private var video: MediaTCPConnection?
@@ -213,6 +230,8 @@ final class CarPlayMediaSession {
             }
             let screen = ScreenStream(secret: self.secret, connectionID: id)
             self.mapConnection = connection
+            // Also cover a selection made between /info and the stream SETUP.
+            self.pendingClusterURL = self.cluster?.openingURL
             connection.reportsTerminalState = true
             connection.onBytes = { [weak self, weak connection] bytes in
                 guard let self, let connection, self.mapConnection === connection else { return }
@@ -226,7 +245,8 @@ final class CarPlayMediaSession {
                 self.stopMap()
             }
             connection.start()
-            self.onLog?("副屏 111 已连接，等待地图关键帧")
+            self.onLog?(CWL("副屏 111 已连接，等待关键帧"))
+            self.flushClusterURL()
             if self.koveMapInputEpoch != nil { self.startMapRetryIfNeeded() }
             else { self.retryMapOpening(on: connection) }
         }
@@ -282,7 +302,7 @@ final class CarPlayMediaSession {
     @discardableResult func recoverMapIfSelected() -> Bool {
         guard videoSourceActive, mapConnection != nil, let router = browserScreens,
               koveMapInputEpoch?() != nil else { return false }
-        if router.beginMapOpening() { onLog?("副屏 111 等待新的地图关键帧") }
+        if router.beginMapOpening() { onLog?(CWL("副屏 111 等待新的关键帧")) }
         startMapRetryIfNeeded()
         // While 111 has not produced any picture, keep 110's fallback recovery too.
         return router.showingMap
@@ -301,8 +321,10 @@ final class CarPlayMediaSession {
         let connection = mapConnection, listener = mapListener
         mapConnection = nil; mapListener = nil; mapID = nil; lastMapRequest = -.infinity
         connection?.stop(); listener?.stop()
-        if browserScreens?.endMap() == true, resume {
-            onLog?("副屏已断开，等待主屏关键帧")
+        if browserScreens?.endMap() == true {
+            cluster?.setSecondary(false)
+            guard resume else { return }
+            onLog?(CWL("副屏已断开，等待主屏关键帧"))
             onResumeBrowserMain?()
         }
     }
@@ -471,6 +493,7 @@ final class CarPlayMediaSession {
         }
         connection.start()
         flushNightMode()
+        flushClusterURL()
         if koveMapInputEpoch != nil { startMapRetryIfNeeded() }
         armFirstVideoRecovery()
     }

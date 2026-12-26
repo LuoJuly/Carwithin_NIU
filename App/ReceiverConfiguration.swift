@@ -16,7 +16,8 @@ struct ReceiverConfiguration {
     var wifiChannel: UInt8 = 36
     var audioEnabled = true
     var browserAudio = false
-    var externalMapEnabled = false
+    var cluster: CarPlayClusterSession?
+    var externalMapEnabled: Bool { cluster != nil }
     var usesLocalIOS16Compatibility = false
     var retriesLocalSourceAfterWiFiChange = false
     // Same-device projection only. No network credentials are sent on this route.

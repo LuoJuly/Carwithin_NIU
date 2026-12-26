@@ -60,7 +60,7 @@ enum CarPlayInfo {
             "keepAliveLowPower": false, "keepAliveSendStatsAsBody": false, "modes": modes,
             "extendedFeatures": ["vocoderInfo", "enhancedRequestCarUI"],
             "displays": [display], "hidDevices": hidDevices]
-        if config.externalMapEnabled {
+        if let url = config.cluster?.mode.url {
             // A second display, never a second touch target. Keep the negotiated browser
             // canvas size so an encoder switch doesn't change the viewer's aspect ratio.
             var map = display
@@ -68,7 +68,7 @@ enum CarPlayInfo {
             map["type"] = 111
             map["primaryInputDevice"] = 0
             map["features"] = 0
-            map["initialURL"] = "maps:/car/instrumentcluster/map"
+            map["initialURL"] = url
             info["displays"] = [display, map]
         }
         if config.videoCodec == .h265 { info["hevcInfo"] = [String: Any]() }

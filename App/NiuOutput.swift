@@ -339,12 +339,13 @@ final class NiuOutput: @unchecked Sendable {
     }
 
     func start(localAddress: String, targetAddress: String, linkMode: NiuWifiLinkMode = .instrumentWiFi, phoneStartup: NiuPhoneStartup? = nil,
+               cluster: CarPlayClusterSession? = nil,
                onState: @escaping (String) -> Void,
                onLog: @escaping (String) -> Void,
                onStatus: ((NiuOutputRuntimeStatus) -> Void)? = nil,
                requestKeyframe: @escaping () -> Void) {
         start(localAddress: localAddress, targetAddress: targetAddress, linkMode: linkMode, phoneStartup: phoneStartup,
-              independent: false, onState: onState, onLog: onLog, onStatus: onStatus,
+              independent: false, cluster: cluster, onState: onState, onLog: onLog, onStatus: onStatus,
               requestKeyframe: requestKeyframe)
     }
 
@@ -360,7 +361,7 @@ final class NiuOutput: @unchecked Sendable {
     }
 
     private func start(localAddress: String, targetAddress: String, linkMode: NiuWifiLinkMode, phoneStartup: NiuPhoneStartup?,
-                       independent: Bool, onState: @escaping (String) -> Void,
+                       independent: Bool, cluster: CarPlayClusterSession? = nil, onState: @escaping (String) -> Void,
                        onLog: @escaping (String) -> Void,
                        onStatus: ((NiuOutputRuntimeStatus) -> Void)?,
                        requestKeyframe: @escaping () -> Void) {
@@ -374,6 +375,7 @@ final class NiuOutput: @unchecked Sendable {
                            linkMode: linkMode, independent: independent,
                            settings: NiuVideoSettings.load(), onState: onState, onLog: onLog,
                            onStatus: onStatus, requestKeyframe: requestKeyframe)
+        next.cluster = cluster
         next.phoneStartup = phoneStartup
         session = next
         let overlay = overlayLock.withLock { (storedBMSOverlay, storedBMSConfiguration) }
@@ -563,6 +565,7 @@ final class NiuOutput: @unchecked Sendable {
         private var lastSticker = -Double.infinity
         private var parameters = VideoParameterSets(codec: .h264)
         private var waitingForIDR = true
+        var cluster: CarPlayClusterSession?
         private var latest: CVPixelBuffer?
         private var incomingPixelBuffer: CVPixelBuffer?
         private var ingestScheduled = false
@@ -2358,7 +2361,9 @@ final class NiuOutput: @unchecked Sendable {
 
         private func encode(at now: Double, pausedByDelay: Bool = false) -> H264EncodedFrame? {
             guard let image = latest else { return nil }
-            let hash = Self.fingerprint(image)
+            let card = cluster?.layer()
+            // Refresh a changed or expired turn even when the map pixels have not moved.
+            let hash = Self.fingerprint(image) ^ (card?.revision ?? 0)
             let staticInterval: NiuStaticRefreshInterval = advanced.staticRefreshInterval
             let staticEnabled = staticInterval != .off
             let strategy = advanced.encodingStrategy1_5_44
@@ -2441,7 +2446,7 @@ final class NiuOutput: @unchecked Sendable {
                 }
                 let staticPhaseTime = effectForFrame == nil ? 0 : NiuStaticAnimationTiming.phaseTime(at: now)
                 let supportsGlow = effectForFrame == .breathe || effectForFrame == .water
-                let frameImage = try fittedImage(image, effect: effectForFrame,
+                let frameImage = try fittedImage(image, card: card, effect: effectForFrame,
                                                  phaseTime: staticPhaseTime,
                                                  showRing: supportsGlow && advanced.showBreathingRing)
                 func encodeOnce(_ codec: H264Encoder, force: Bool) throws -> H264EncodedFrame {
@@ -2568,14 +2573,14 @@ final class NiuOutput: @unchecked Sendable {
             return NiuMotionSample(changedRatio: Double(changed) / Double(sample.count))
         }
 
-        private func fittedImage(_ image: CVPixelBuffer, effect: NiuStaticRefreshEffect? = nil,
+        private func fittedImage(_ image: CVPixelBuffer, card: ClusterCardLayer?, effect: NiuStaticRefreshEffect? = nil,
                                  phaseTime: Double = 0, showRing: Bool = false) throws -> CVPixelBuffer {
             let width = geometry.outputWidth, height = geometry.outputHeight
             let sourceWidth = CVPixelBufferGetWidth(image)
             let sourceHeight = CVPixelBufferGetHeight(image)
             let overlay = bmsOverlay
             if independentArea.isFull, geometry.canReuseSource(actualWidth: sourceWidth, actualHeight: sourceHeight),
-               overlay == nil, effect == nil {
+               overlay == nil, effect == nil, card == nil {
                 return image
             }
             var buffer: CVPixelBuffer?
@@ -2611,6 +2616,9 @@ final class NiuOutput: @unchecked Sendable {
                 if showRing, effect == .breathe || effect == .water {
                     canvas = Self.addingBreathingRing(to: canvas, bounds: bounds, phaseTime: phaseTime)
                 }
+            }
+            if let card {
+                canvas = card.composite(over: canvas, in: positioned.extent.intersection(bounds))
             }
             if let overlay {
                 canvas = BMSVideoCompositor.composite(overlay, configuration: bmsConfiguration,

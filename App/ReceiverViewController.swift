@@ -353,7 +353,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         return selectedSoundOutput
     }
     private let videoOutputSwitch = UISwitch()
-    private let browserMapSwitch = UISwitch()
+    private weak var activeCluster: CarPlayClusterSession?
+    private var supportsClusterCard: Bool { isNiuProjection && modeControl.selectedSegmentIndex == 1 }
+    private var clusterSelection: CarPlayClusterMode {
+        let selected = CarPlayClusterMode.load()
+        return selected == .custom && !supportsClusterCard ? .map : selected
+    }
     private let videoOutputPortField = UITextField()
     private let secureVideoOutputPortField = UITextField()
     private let httpsMode = ChoiceMenu(items: [CWL("本地 IP"), "sslip.io", "DuckDNS"])
@@ -3757,7 +3762,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private func refreshVideoOutputSummary() {
         ensureInstrumentAutoStartTimer()
         videoOutputSwitch.isEnabled = !running && outputMode == .browser
-        browserMapSwitch.isEnabled = !running
         videoOutputPortField.isEnabled = !running && outputMode == .browser && videoOutputSwitch.isOn
         secureVideoOutputPortField.isEnabled = videoOutputPortField.isEnabled
         if outputMode == .airPlay {
@@ -3938,7 +3942,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         config.viewArea = loadViewArea(output: outputMode.rawValue)
         config.browserPerformance = selectedPerformance
         config.showTouches = showTouchesSwitch.isOn
-        config.instrumentTouchEnabled = supportsInstrumentTouch && instrumentTouchSwitch.isOn && !browserMapSwitch.isOn
+        let selected = clusterSelection
+        if selected != .main, outputMode != .browser || config.videoOutputPort != nil {
+            config.cluster = CarPlayClusterSession(mode: selected, supportsGuidance: supportsClusterCard,
+                                                 bluetooth: outputMode == .niuBLE)
+        }
+        config.instrumentTouchEnabled = supportsInstrumentTouch && instrumentTouchSwitch.isOn && !config.externalMapEnabled
         if carButtonSwitch.isOn {
             config.oemIconPNG = resolvedVehicleButtonIcon().data
             config.oemIconLabel = String((nameField.text ?? "").prefix(12)).isEmpty ? "CarWithin" : String((nameField.text ?? "").prefix(12))
@@ -3946,7 +3955,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let source = outputMode != .browser ? headUnitOutput.selectedTitle
             : followsCarScreen ? (screen.map { CWL("车机屏幕 {1}", [String(describing: $0.title)]) } ?? CWL("尚无车机屏幕，用固定分辨率")) : CWL("固定尺寸")
         log(CWL("画面计划：{1}×{2} @ {3} FPS {4}（{5}{6}）", [String(describing: plan.width), String(describing: plan.height), String(describing: plan.fps), String(describing: plan.codec.displayName), String(describing: source), String(describing: lightLevel > 0 ? CWL("，减轻档 {1}", [String(describing: lightLevel)]) : "")]))
-        config.externalMapEnabled = browserMapSwitch.isOn && (outputMode != .browser || config.videoOutputPort != nil)
         config.browserAudio = soundOutput == .browser && config.videoOutputPort != nil && outputMode == .browser
         if outputMode == .airPlay, config.videoOutputPort != nil { config.airPlayStreamID = UUID() }
         if let profile = outputMode.zeehoProfile {
@@ -5395,6 +5403,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 niuOutputSessionID = nil
                 niuOutputDiagnosticToken = nil
             }
+            activeCluster = config.cluster
             receiver.start(configuration: config, identity: identity, preferredViewer: primaryViewer,
                            dashboardSourceID: outputMode == .niu && NiuDashboardAP.selected() ? startupID : nil,
                            requestNinebotNavigation: requestNinebotNavigation, instrument: outputMode.recoveryInstrument,
@@ -5434,6 +5443,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             if self.bluetoothSetupSwitch.isOn { self.bluetooth.start(configuration: live) }
         }
         prepareExternalOutput(configuration: config)
+        activeCluster = config.cluster
         receiver.start(configuration: config, identity: identity)
         beginVehicleProjection()
     }
@@ -9879,6 +9889,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         updateCarLinkStatus(CWL("等待启动 CarPlay。"))
         carLinkPairingAlert?.dismiss(animated: true)
         running = false
+        activeCluster = nil
         refreshNiuIdleStatus()
         syncNiuLocationKeepAlive()
         autoCurrentWiFiRequestToken = nil
@@ -11843,11 +11854,6 @@ extension ReceiverViewController {
         carLifeAddressField.addTarget(self, action: #selector(saveHeadUnitOutput), for: .editingDidEnd)
         updateCarLifeStatus(CWL("等待启动 CarPlay。"))
         updateAirPlayStatus(CWL("等待启动 CarPlay。"))
-        browserMapSwitch.isOn = defaults.bool(forKey: "browserInstrumentMap")
-        browserMapSwitch.addAction(UIAction { [weak self] _ in
-            guard let self else { return }
-            UserDefaults.standard.set(self.browserMapSwitch.isOn, forKey: "browserInstrumentMap")
-        }, for: .valueChanged)
         videoOutputSwitch.isOn = defaults.object(forKey: "videoOutputEnabled") as? Bool ?? true
         videoOutputSwitch.addTarget(self, action: #selector(videoOutputToggled), for: .valueChanged)
         videoOutputPortField.text = String(defaults.object(forKey: "videoOutputPort") as? Int ?? 9888)
@@ -13215,14 +13221,16 @@ extension ReceiverViewController {
             }
             return [
                 SettingsSection(CWL("连接与输出"), footer: CWL("打开 App 或切换 Wi-Fi 时自动识别仪表。发现匹配的预设后，确认才会切换。"), connection),
-                SettingsSection("CarPlay", footer: CWL("停止投屏后可切换。纯地图只影响外接画面，请在手机上操作。等待副屏或副屏断开时显示主屏。"), [
+                SettingsSection("CarPlay", footer: CWL("副屏只影响外接画面，请在手机上操作。等待副屏或副屏断开时显示主屏。"), [
                     .page(CWL("画面"), icon: ("rectangle.on.rectangle", .systemGreen), detail: { [unowned self] in
                         if self.outputMode.isZXMoto { return "800×400 · H.264 · 30 FPS" }
                         if self.outputMode.zeehoProfile.map({ $0 != .zeeho62 }) == true || (self.outputMode.motorcycleProfile != nil && self.outputMode.motorcycleProfile?.transport != .thinkerRide) { return CWL("跟随仪表上报尺寸") }
                         return self.outputMode.usesInstrumentWiFi ? CWL("仪表固定尺寸") : self.followsCarScreen ? CWL("跟随车机") : self.resolutionControl.selectedTitle.components(separatedBy: "（").first
                     }) { [unowned self] in self.displayPage() },
                     autoStartDisclosureRow(),
-                    .control(CWL("副屏纯地图"), icon: ("map", .systemGreen), browserMapSwitch),
+                    .page(CWL("副屏画面"), icon: ("rectangle.on.rectangle", .systemTeal), detail: { [unowned self] in
+                        self.clusterSelection.title
+                    }) { [unowned self] in self.clusterPage() },
                     .control(CWL("CarPlay 外观"), icon: ("circle.lefthalf.filled", .systemBlue), appearanceControl),
                     .page(CWL("声音"), icon: ("speaker.wave.2.fill", .systemOrange), detail: { [unowned self] in
                         switch self.soundOutput {
@@ -13431,9 +13439,44 @@ extension ReceiverViewController {
 
     private var instrumentTouchSections: [SettingsSection] {
         guard supportsInstrumentTouch else { return [] }
-        return [SettingsSection(footer: CWL("实验功能。仅在仪表支持触控回传时开启。副屏纯地图模式下暂停回传。"), [
+        return [SettingsSection(footer: CWL("实验功能。仅在仪表支持触控回传时开启。使用副屏时暂停回传。"), [
                     .control(CWL("仪表触控回传"), icon: ("hand.point.up.fill", .systemTeal), instrumentTouchSwitch)
                 ])]
+    }
+
+    private func clusterPage() -> SettingsPageController {
+        page(CWL("副屏画面")) { [unowned self] in
+            let modes = CarPlayClusterMode.allCases.filter { $0 != .custom || self.supportsClusterCard }
+            let rows = modes.map { mode -> SettingsRow in
+                var row = SettingsRow.action(mode.title, icon: (mode.symbol, .systemTeal)) { [unowned self] in
+                    UserDefaults.standard.set(mode.rawValue, forKey: CarPlayClusterMode.preference)
+                    if self.running, let cluster = self.activeCluster, let url = mode.url {
+                        let previous = cluster.mode
+                        cluster.select(mode)
+                        if previous.url != url { self.receiver.selectClusterURL(url, for: cluster) }
+                        self.sameDevice.startGuidanceIfNeeded()
+                    }
+                    self.reloadVisibleSettings()
+                }
+                row.checked = { [unowned self] in self.clusterSelection == mode }
+                return row
+            }
+            let footer = CWL("主屏与副屏之间的切换在下次投屏时生效。使用副屏时可直接切换内容，实际画面取决于 iOS 和导航 App 的支持。")
+            var sections = [SettingsSection(footer: footer, rows)]
+            if self.clusterSelection == .custom {
+                let positions = ClusterCardCorner.allCases.map { corner -> SettingsRow in
+                    var row = SettingsRow.action(corner.title) { [unowned self] in
+                        UserDefaults.standard.set(corner.rawValue, forKey: ClusterCardCorner.preference)
+                        self.activeCluster?.setCorner(corner)
+                        self.reloadVisibleSettings()
+                    }
+                    row.checked = { ClusterCardCorner.load() == corner }
+                    return row
+                }
+                sections.append(SettingsSection(CWL("转向卡位置"), footer: CWL("本机 CarPlay 向小牛仪表投屏时，在地图上叠加转向提示。没有实时引导数据时只显示地图。"), positions))
+            }
+            return sections
+        }
     }
 
     fileprivate func displayPage() -> SettingsPageController {
@@ -17307,6 +17350,7 @@ extension ReceiverViewController {
         } else if #available(iOS 17.4, macCatalyst 17.4, *) {
             controller.currentProjectionFrameProvider = { [weak self] in
                 guard let self, self.running, self.displayedVideo else { return nil }
+                if let frame = self.activeCluster?.bluetoothFrame() { return frame }
                 return self.videoSurface.pictureInPictureLayer.sampleBufferRenderer.displayedPixelBuffer()
             }
             controller.currentBLENavigationPromptProvider = nil
@@ -21179,5 +21223,38 @@ private extension NiuVideoSettings {
         settings.advanced = NiuAdvancedProjectionSettings()
         settings.aspectCompensation = factory.aspectCompensation
         return settings
+    }
+}
+
+private extension CarPlayClusterMode {
+    var title: String {
+        switch self {
+        case .main: return CWL("跟随主屏")
+        case .map: return CWL("纯地图")
+        case .turn: return CWL("转向卡")
+        case .combined: return CWL("地图 + 系统转向卡")
+        case .custom: return CWL("地图 + 自定义转向卡")
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .main: return "rectangle.on.rectangle"
+        case .map: return "map"
+        case .turn: return "arrow.turn.up.right"
+        case .combined: return "rectangle.split.2x1"
+        case .custom: return "rectangle.inset.topleft.filled"
+        }
+    }
+}
+
+private extension ClusterCardCorner {
+    var title: String {
+        switch self {
+        case .topLeft: return CWL("左上角")
+        case .topRight: return CWL("右上角")
+        case .bottomLeft: return CWL("左下角")
+        case .bottomRight: return CWL("右下角")
+        }
     }
 }
