@@ -10832,8 +10832,20 @@ struct NiuBLEProjectionSmoke {
                 frame.append(0)
                 return frame
             }
-            check(promptFrames20?.count == 4,
+            check(promptFrames20?.count == 4 && promptFrames20?.allSatisfy { $0.count == 20 } == true,
                   "Protocol 20 real navigation prompt uses four protected frame blocks")
+            let invalidFrame = try! NiuBLENavigationPromptCodec.frames20(prompt) { _, block in block }
+            check(invalidFrame == nil, "An unframed navigation block is never sent")
+            let cleanup = try! NiuBLENavigationPromptCodec.cleanupFrames(
+                protocolVersion: 20, hour: 11, minute: 12
+            ) { header, block in
+                try NiuBLEPlayCompatSchedule.protectedFrame(header: header, plaintext: block) { _ in
+                    Data(repeating: 0x5a, count: 16)
+                }
+            }
+            check(cleanup?.map { Array($0.prefix(3)) } == NiuBLEPlayCompatSchedule.overlayHeaders &&
+                  cleanup?.allSatisfy { $0.count == 20 } == true,
+                  "Protocol 20 cleanup preserves complete frames from the authorized provider")
 
             var virtualNow: TimeInterval = 0
             var sent: [(TimeInterval, Data)] = []

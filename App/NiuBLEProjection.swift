@@ -14771,7 +14771,7 @@ enum NiuPhotoModel: String, CaseIterable {
         if self == .nstSport2025 { return NiuPhotoModel.nltCiti2025.initial(field) }
         if self == .fsCiti2026 { return NiuPhotoModel.wind.initial(field) }
         if self == .nlCiti2025 || self == .nltCiti2025 || self == .nstCiti2026 { return NiuPhotoModel.mtSport2026.initial(field) }
-        if self == .nxt2Citi2026 || self == .nxt2Sport2026 {
+        if self == .nxt2Citi2026 || self == .nxt2Sport2026 || self == .nxMarathon2026 {
             switch field {
             case .first: return 50
             case .next: return 70
@@ -15630,9 +15630,10 @@ enum NiuBLENavigationPromptCodec {
             let header = NiuBLEPlayCompatSchedule.overlayHeaders[index]
             let start = index * 16
             let plaintext = Data(bytes[start..<(start + 16)])
-            guard let frame = try NiuBLEPlayCompatSchedule.protectedFrame(
-                header: header, plaintext: plaintext,
-                protect: { block in try protect(header, block) }) else { return nil }
+            // The authorized provider already wraps each block with its header
+            // and checksum. A second wrapping pass would reject the 20-byte frame.
+            guard let frame = try protect(header, plaintext), frame.count == 20,
+                  frame.starts(with: header) else { return nil }
             frames.append(frame)
         }
         return frames
@@ -15651,9 +15652,8 @@ enum NiuBLENavigationPromptCodec {
         }
         var frames: [Data] = []
         for spec in specs {
-            guard let frame = try NiuBLEPlayCompatSchedule.protectedFrame(
-                header: spec.header, plaintext: spec.plaintext,
-                protect: { block in try protect(spec.header, block) }) else { return nil }
+            guard let frame = try protect(spec.header, spec.plaintext), frame.count == 20,
+                  frame.starts(with: spec.header) else { return nil }
             frames.append(frame)
         }
         return frames
