@@ -2245,7 +2245,7 @@ class ProjectionService : Service() {
         }
     }
 
-    internal fun currentBleIndependentFrame(): Pair<Long, ByteArray>? {
+    internal fun currentBleIndependentFrame(): NiuBleFrame? {
         val session = bleIndependentSource ?: return null
         return session.frame().takeIf { session === bleIndependentSource }
     }
@@ -6045,7 +6045,7 @@ class ProjectionService : Service() {
         source?.refreshDecoder()
     }
 
-    internal fun currentPreviewFrame(): Pair<Long, ByteArray>? = preview.browserFrame()
+    internal fun currentPreviewFrame(): NiuBleFrame? = preview.bleFrame()
 
     internal fun setVehicleLabel(value: String) {
         val label = value.trim().take(40)

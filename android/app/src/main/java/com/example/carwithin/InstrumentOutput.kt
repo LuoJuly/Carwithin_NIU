@@ -243,6 +243,14 @@ internal class VideoPreview {
         frameObserver?.run()
     }
 
+    // Snapshot under the same lock as update/clear. Never expose the reusable preview canvas.
+    @Synchronized
+    fun bleFrame(): NiuBleFrame? {
+        val source = bitmap ?: return null
+        val pixels = source.copy(Bitmap.Config.ARGB_8888, false) ?: return null
+        return NiuBleFrame(serial, pixels)
+    }
+
     fun browserFrame(): Pair<Long, ByteArray>? = synchronized(browserEncoder) {
         val (snapshot, frameSerial, generation) = synchronized(this) {
             val frame = bitmap ?: return null

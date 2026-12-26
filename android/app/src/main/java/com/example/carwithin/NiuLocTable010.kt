@@ -84,6 +84,8 @@ internal object NiuLocTable010 {
         "位置无效，无法获取 Open-Meteo 天气" to "Invalid location; cannot fetch Open-Meteo weather",
         "低于最小图片长度 {1} 字节，已跳过" to "Below minimum image length {1} bytes; skipped",
         "低延迟，800MT-X 推荐" to "Low latency, recommended for 800MT-X",
+        "高效视频压缩" to "Efficient video compression",
+        "按画面变化调整码率和帧率，保留原始分辨率。关闭后使用原编码模式，下次投屏生效。" to "Adjust bitrate and frame rate to motion at the original resolution. Turn off to use the original encoding mode. Applies on the next projection.",
         "低码率自适应" to "Low-bitrate adaptation",
         "低速刷新间隔" to "Low-speed refresh interval",
         "作者邮箱" to "Author email",

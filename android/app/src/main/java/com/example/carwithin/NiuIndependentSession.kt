@@ -239,7 +239,7 @@ internal class NiuIndependentSession(
             var lastMotionAt = -1L
             var lastMotionRefreshAt = began - 1_000L
             var nextSampleAt = began
-            val staticMotionDetector = if (staticRefresh.enabled() || refreshAfterMotion) {
+            val staticMotionDetector = if (staticRefresh.enabled() || refreshAfterMotion || options.frames().efficientVideo) {
                 NiuMotionDetector()
             } else null
             val staticSamples = if (staticMotionDetector != null) {
@@ -458,6 +458,8 @@ internal class NiuIndependentSession(
                             nextSampleAt = if (staticRefresh.enabled()) frameNow else frameNow + 100L
                             sampleNiuIndependentMotion(frameBitmap, width, height, staticSamples)
                             val changed = staticMotionDetector.observe(staticSamples)
+                            if (options.frames().efficientVideo)
+                                protection.observe(encoder, staticMotionDetector, width, height, frameNow)
                             if (!staticPictureSeen) {
                                 staticPictureSeen = true
                                 staticRefresh.noteFirstPicture(frameNow)

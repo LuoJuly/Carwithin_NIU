@@ -4,7 +4,6 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.SystemClock
-import java.io.ByteArrayOutputStream
 
 internal fun renderIndependentMap(
     context: Context,
@@ -65,25 +64,18 @@ internal class NiuBleIndependentSource(
     val mode: NiuWifiSourceMode,
     private val options: NiuPhotoOptions,
 ) {
-    fun frame(): Pair<Long, ByteArray>? {
+    fun frame(): NiuBleFrame? {
         // Screen frames belong exclusively to the consent-bound capture service.
         if (mode != NiuWifiSourceMode.NAVIGATION && mode != NiuWifiSourceMode.DASHBOARD) return null
         val width = options[NiuPhotoField.WIDTH]
         val height = options[NiuPhotoField.HEIGHT]
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        try {
-            if (mode == NiuWifiSourceMode.DASHBOARD) {
-                renderIndependentDashboard(context, Canvas(bitmap), width, height,
-                    SystemClock.elapsedRealtime(), options.compensation)
-            } else {
-                renderIndependentMap(context, Canvas(bitmap), width, height, InstrumentModel.NIU_BLE)
-            }
-            // Keep this intermediate lossless. NiuLivePhotos applies the preset JPEG byte budget once.
-            val bytes = ByteArrayOutputStream()
-            check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, bytes))
-            return SystemClock.elapsedRealtimeNanos() to bytes.toByteArray()
-        } finally {
-            bitmap.recycle()
+        if (mode == NiuWifiSourceMode.DASHBOARD) {
+            renderIndependentDashboard(context, Canvas(bitmap), width, height,
+                SystemClock.elapsedRealtime(), options.compensation)
+        } else {
+            renderIndependentMap(context, Canvas(bitmap), width, height, InstrumentModel.NIU_BLE)
         }
+        return NiuBleFrame(SystemClock.elapsedRealtimeNanos(), bitmap)
     }
 }

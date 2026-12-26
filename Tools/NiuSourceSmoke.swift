@@ -114,10 +114,25 @@ struct NiuSourceSmoke {
         precondition(!linkFeedback.record(ms: 3, now: 4.99))
         precondition(linkFeedback.record(ms: 3, now: 5))
         precondition(linkFeedback.fps == 60 && linkFeedback.rate == 6_000_000)
+        var scene = NiuSceneBudget()
+        for tick in 0...35 {
+            scene.sample(ratio: tick == 15 ? 0.03 : 0, at: Double(tick) / 10,
+                         width: 800, height: 480, fps: 60)
+            if tick == 14 { precondition(scene.rateLimit == .max) }
+            if tick == 15 { precondition(scene.frameLimit == 30 && scene.rateLimit == 2_995_200) }
+        }
+        precondition(scene.frameLimit == 12 && scene.rateLimit == 1_198_080)
+        scene.sample(ratio: 0.09, at: 3.51, width: 800, height: 480, fps: 60)
+        precondition(scene.rateLimit == .max && scene.frameLimit == .max)
         let limited = NiuPeakController(cap: 6_000_000, trigger: 64, target: 48, retries: 1)
         limited.setCeiling(4_500_000)
         limited.restore(at: 1, apply: { _ in true }, log: { _ in })
         precondition(limited.rate == 4_500_000)
+        precondition(limited.setSceneLimit(3_000_000, apply: { $0 == 3_000_000 }))
+        precondition(limited.rate == 3_000_000)
+        precondition(limited.setSceneLimit(.max, apply: { $0 == 4_500_000 }))
+        precondition(!limited.setSceneLimit(1_000_000, apply: { _ in false }))
+        precondition(limited.rate == 4_500_000 && limited.cap == 4_500_000)
         let peakTest = NiuPeakController(cap: 1_000_000, trigger: 128, target: 60, retries: 2)
         var peakAttempts = 0
         let peakThreshold = peakTest.protect(128 * 1024, at: 0, bytes: { $0 }, log: { _ in }) { _ in

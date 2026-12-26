@@ -244,6 +244,9 @@ class NiuFiveAdaptationTest {
 
     @Test
     fun nxHyperU3DisplayMarginsRespectMinimumSideAndStayModelScoped() {
+        assertEquals(OutputDisplayArea(bottom = 16), niuDefaultDisplayArea(InstrumentModel.NIU_NX_PRO_2025, 800, 336))
+        assertEquals(OutputDisplayArea(), niuDefaultDisplayArea(InstrumentModel.NIU_NX_PRO_2025, 800, 320))
+        assertEquals(OutputDisplayArea(), niuDefaultDisplayArea(InstrumentModel.NIU_FX_PRO_2025, 800, 336))
         assertEquals(OutputDisplayArea(top = 48), niuDefaultDisplayArea(InstrumentModel.NIU_NX_HYPER, 800, 480))
         // A 320-tall frame cannot fit 48 px while keeping the 320 px minimum side.
         assertEquals(OutputDisplayArea(), niuDefaultDisplayArea(InstrumentModel.NIU_NX_HYPER, 640, 320))

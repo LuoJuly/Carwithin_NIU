@@ -13596,7 +13596,7 @@ extension ReceiverViewController {
                 headerRows.insert(.info(CWL("仪表与源画面"), niuSendSummary(NiuVideoSettings.load())), at: 0)
             }
             let marginFooter = output == HeadUnitOutput.niu.rawValue
-                ? CWL("按 CarPlay 源画面的像素计算（小屏会自动放大源画布）。小牛 NX 风速 Pro 默认上边距 32 像素，NX Hyper 为 48 像素，仅在原版 320 最小可用区域能容纳时生效；U3 Pro 与其它车型默认全屏。边距按车型与尺寸独立保存，尊重已有用户保存值且不跨车型污染；下次启动 CarPlay、独立地图或骑行仪表时生效。独立地图和骑行仪表按发送分辨率计算。")
+                ? CWL("按 CarPlay 源画面的像素计算（小屏会自动放大源画布）。小牛 NX 风速 Pro 默认上边距 32 像素，NX Hyper 默认上边距 48 像素，NX Pro 2025 默认下边距 16 像素。边距会为可用区域保留至少 320 像素，其它车型默认全屏。边距按车型与尺寸独立保存，尊重已有用户保存值且不跨车型污染；下次启动 CarPlay、独立地图或骑行仪表时生效。独立地图和骑行仪表按发送分辨率计算。")
                 : CWL("按输出画面的像素计算，每种输出分别保存，下次启动 CarPlay 时生效。区域每边至少保留 320 像素。")
             return [
                 SettingsSection(self.headUnitOutput.selectedTitle, headerRows),
@@ -14711,6 +14711,7 @@ extension ReceiverViewController {
     private func niuAdvancedSummary() -> String {
         let settings = NiuVideoSettings.load()
         var parts: [String] = []
+        if settings.advanced.efficientVideo { parts.append(CWL("高效视频压缩")) }
         if settings.advanced.adaptiveFragmentPacing { parts.append(CWL("自适应分片")) }
         if settings.advanced.linkWatchdogReconnect { parts.append(CWL("卡顿重连")) }
         if settings.advanced.activeDelayEnabled {
@@ -14836,6 +14837,12 @@ extension ReceiverViewController {
                     .info(CWL("当前会话"), scopeText, icon: ("info.circle", .systemGray))
                 ]),
                 SettingsSection(CWL("投屏链路"), footer: ap ? CWL("连续写入过慢时下调码率和帧率，稳定后逐步恢复。合并重复自动刷新，保留手动刷新。开启主动延迟时暂停最新画面优先。连接保活启用 TCP 保活和 3 秒周期心跳，关闭后仪表热点可能休眠。修改后下次投屏生效。") : CWL("自适应分片与链路卡顿重连默认开启，可分别关闭。关闭后仍保留明确拒绝/占用停发等安全行为。"), linkRows),
+                SettingsSection(CWL("视频编码"), footer: CWL("按画面变化调整码率和帧率，保留原始分辨率。关闭后使用原编码模式，下次投屏生效。"), [
+                    self.niuToggleRow(CWL("高效视频压缩"), icon: ("speedometer", .systemTeal),
+                                      value: settings.advanced.efficientVideo, enabled: editable) { [unowned self] value in
+                        self.saveNiuAdvanced { $0.efficientVideo = value }
+                    }
+                ]),
                 SettingsSection(CWL("大帧保护"), footer: CWL("适用于所有小牛 Wi-Fi 模式。超限时临时降码率重编当前画面，稳定 6 秒后逐步恢复。目标为尽力压缩，重编可能增加延迟。"), compression),
                 SettingsSection(CWL("弹跳图案"), footer: CWL("素材在本机共用，开启时替代静止刷新方式，未导入时使用呼吸光影。关闭静止刷新或启用主动延迟时暂停。"), stickers),
                 SettingsSection(CWL("静止动态刷新"), footer: CWL("关闭（默认）时不产生额外帧或内存负担。画面变化超过 18% 时重新计时，局部倒计时等小变化不会中断静止刷新。达到设定秒数后，呼吸和水波按 10 Hz 连续刷新（不重复绘制同一相位）：亮度 5 秒周期 ±3%，水波沿 8 秒环形轨迹，独立白圈为相反轨迹的淡白色径向柔光（0.06→0，半径短边 0.55），仅呼吸/水波绘制；暗场为 0.12 遮罩、黑场单帧后立即恢复原图并强制关键帧，二者不画光圈。开启静止动效时抑制周期软刷新（含等待静止期间），恢复运动立即退出并请求关键帧；主动延迟开启时暂停动效与自动刷新。保留 BMS 与原图方向比例。"), staticRows),

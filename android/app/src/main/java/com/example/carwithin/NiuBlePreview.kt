@@ -272,6 +272,29 @@ internal fun niuBlePrepareNavigationImage(
             inPreferredConfig = Bitmap.Config.ARGB_8888
         },
     ) ?: return NiuBleImagePreparation.Failed("图片解码失败")
+    return try {
+        niuBlePrepareNavigationImage(decoded, settings, subsequent, testCard, qualityOverride,
+            previousHdQuality, fitEntireFrame, raw.size)
+    } finally {
+        decoded.recycle()
+    }
+}
+
+/** Published snapshots belong to the producer and are never mutated or recycled by the encoder. */
+internal data class NiuBleFrame(val serial: Long, val bitmap: Bitmap)
+
+internal fun niuBlePrepareNavigationImage(
+    decoded: Bitmap,
+    settings: NiuBleSettings,
+    subsequent: Boolean = false,
+    testCard: Boolean = false,
+    qualityOverride: Int? = null,
+    previousHdQuality: Int? = null,
+    fitEntireFrame: Boolean = false,
+    sourceBytes: Int = decoded.byteCount,
+): NiuBleImagePreparation {
+    val targetWidth = settings.imageWidth.coerceIn(64, 1024)
+    val targetHeight = settings.imageHeight.coerceIn(64, 1024)
     val output = Bitmap.createBitmap(targetWidth, targetHeight, Bitmap.Config.ARGB_8888)
     val aspect = settings.photoOptions?.compensation ?: NiuAspectCompensation.NONE
     try {
@@ -326,7 +349,7 @@ internal fun niuBlePrepareNavigationImage(
                     ?: NiuBleAdaptiveFirstQuality
             }
             if (settings.photoOptions?.hdNavigation == true) {
-                NiuHdJpeg.prepare(output, raw.size, settings.photoMaxBytes, start,
+                NiuHdJpeg.prepare(output, sourceBytes, settings.photoMaxBytes, start,
                     previousHdQuality, qualityOverride != null)?.let { return it }
             }
             val sized = niuBleAdaptiveJpeg(
@@ -349,7 +372,7 @@ internal fun niuBlePrepareNavigationImage(
                 attempts = sized.attempts,
                 targetWidth = targetWidth,
                 targetHeight = targetHeight,
-                sourceBytes = raw.size,
+                sourceBytes = sourceBytes,
                 maxBytes = settings.photoMaxBytes,
                 encode = { retryQuality ->
                     ByteArrayOutputStream().use { stream ->
@@ -373,7 +396,7 @@ internal fun niuBlePrepareNavigationImage(
             attempts = 1,
             targetWidth = targetWidth,
             targetHeight = targetHeight,
-            sourceBytes = raw.size,
+            sourceBytes = sourceBytes,
             maxBytes = 0,
             encode = { retryQuality ->
                 ByteArrayOutputStream().use { stream ->
@@ -386,7 +409,6 @@ internal fun niuBlePrepareNavigationImage(
             },
         )
     } finally {
-        decoded.recycle()
         output.recycle()
     }
 }

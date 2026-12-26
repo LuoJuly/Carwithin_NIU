@@ -805,6 +805,7 @@ internal fun NiuVideoSettingsPage(
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     NiuLoc.tr("当前方式：") +
+                        (if (preview.frames.efficientVideo) NiuLoc.tr("高效视频压缩") + " · " else "") +
                         NiuLoc.tr("主动延迟 ${if (preview.effectiveActiveDelayMillis > 0) niuActiveDelayLabel(preview.effectiveActiveDelayMillis / 100) else "关"} · ") +
                         NiuLoc.tr("自适应 ${if (preview.effectiveAdaptiveFragmentPacing) "开" else "关"} · ") +
                         NiuLoc.tr("静止刷新 ${niuStaticFlashIntervalLabel(preview.effectiveStaticFlashSeconds)}（${preview.staticFlashStyle.title}）· ") +
@@ -848,6 +849,17 @@ internal fun NiuVideoSettingsPage(
                     enabled = !locked,
                 ) {
                     draft = draft.copy(adaptiveFragmentPacing = it)
+                    touched()
+                }
+                NiuSwitchRow(
+                    NiuLoc.tr("高效视频压缩"),
+                    NiuLoc.tr("按画面变化调整码率和帧率，保留原始分辨率。关闭后使用原编码模式，下次投屏生效。"),
+                    icon = SettingsSymbols.Speedometer,
+                    accent = IconTeal,
+                    checked = draft.frames.efficientVideo,
+                    enabled = !locked,
+                ) {
+                    draft = draft.copy(frames = draft.frames.copy(efficientVideo = it))
                     touched()
                 }
                 NiuFrameControls(draft.frames, !locked, draft.dashboardCompatibility,

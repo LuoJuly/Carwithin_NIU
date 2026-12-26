@@ -64,10 +64,13 @@ internal const val NIU_DEFAULT_MIN_SIDE = 320
 /**
  * NX Wind Pro (32 px) and NX Hyper (48 px) top inset is applied only when the 320 px
  * minimum-side rule still fits. U3 Pro keeps its 480×192 frame full so source scaling
- * to the minimum short side never loses content. Other models stay full-frame.
+ * to the minimum short side never loses content. NX Pro reserves its bottom strip.
  */
 internal fun niuDefaultDisplayArea(model: InstrumentModel, width: Int, height: Int): OutputDisplayArea {
     val inset = when (model) {
+        InstrumentModel.NIU_NX_PRO_2025 -> return OutputDisplayArea(
+            bottom = (height - NIU_DEFAULT_MIN_SIDE).coerceIn(0, 16),
+        ).bounded(width, height)
         InstrumentModel.NIU_OS_FIVE -> 32
         InstrumentModel.NIU_NX_HYPER -> NIU_DEFAULT_TOP_MARGIN
         else -> return defaultOutputDisplayArea(model).bounded(width, height)

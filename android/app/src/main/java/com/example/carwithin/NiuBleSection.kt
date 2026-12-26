@@ -581,7 +581,7 @@ internal fun NiuBleSection(
     independentMode: NiuWifiSourceMode? = null,
     independentStreamEnded: (() -> Unit)? = null,
     onLog: (String) -> Unit = {},
-    currentPreviewFrame: (() -> Pair<Long, ByteArray>?)? = null,
+    currentPreviewFrame: (() -> NiuBleFrame?)? = null,
     photoOptions: NiuPhotoOptions? = null,
     showConnection: Boolean = false,
     homeDismiss: (() -> Unit)? = null,

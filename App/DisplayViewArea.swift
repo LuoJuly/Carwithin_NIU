@@ -82,6 +82,7 @@ struct DisplayViewArea: Equatable {
     /// 其它车型/尺寸继续沿用原有全屏默认，不互相污染。
     static func niuDefaultArea(model: NiuModelIdentity?) -> DisplayViewArea {
         switch model {
+        case .nxPro2025: return DisplayViewArea(bottom: 16)
         case .nxWindPro2026: return DisplayViewArea(top: 32)
         case .nxHyper2026: return DisplayViewArea(top: niuDefaultTopMargin)
         default: return .full
@@ -103,11 +104,11 @@ struct DisplayViewArea: Equatable {
 
     /// 读取小牛当前车型与尺寸的边距。支持兼容模式的新车型使用车型独立键：
     /// - 已有本车型新键直接生效（尊重用户改动，包括显式全屏 [0,0,0,0]）；
-    /// - NX 风速 Pro / U3 Pro 的旧版按尺寸键只迁移给对应老车型，保留已有边距；
+    /// - NX 风速 Pro / U3 Pro / NX Pro 的旧版按尺寸键只迁移给对应老车型，保留已有边距；
     /// - NX Hyper 不继承 NX 风速 Pro 的旧键，避免跨车型污染；无存档时默认上边距 48 px。
     static func loadNIU(model: NiuModelIdentity?, resolution: NiuResolution,
                         defaults: UserDefaults = .standard) -> DisplayViewArea {
-        guard let model, model.usesCompatibilityVideoDefaults else {
+        guard let model, model == .nxPro2025 || model.usesCompatibilityVideoDefaults else {
             return load(output: niuOutputID, instrument: "\(resolution.width)x\(resolution.height)",
                         defaults: defaults)
         }
@@ -115,7 +116,7 @@ struct DisplayViewArea: Equatable {
         if let values = defaults.array(forKey: scoped) as? [Int], let area = area(from: values) {
             return area
         }
-        if model == .nxWindPro2026 || model == .u3Pro2026 {
+        if model == .nxWindPro2026 || model == .u3Pro2026 || model == .nxPro2025 {
             let legacy = niuLegacySizeKey(resolution: resolution)
             if let values = defaults.array(forKey: legacy) as? [Int], let area = area(from: values) {
                 defaults.set(values, forKey: scoped)
@@ -127,7 +128,7 @@ struct DisplayViewArea: Equatable {
 
     static func saveNIU(_ area: DisplayViewArea, model: NiuModelIdentity?, resolution: NiuResolution,
                         defaults: UserDefaults = .standard) {
-        guard let model, model.usesCompatibilityVideoDefaults else {
+        guard let model, model == .nxPro2025 || model.usesCompatibilityVideoDefaults else {
             area.save(output: niuOutputID, instrument: "\(resolution.width)x\(resolution.height)",
                       defaults: defaults)
             return
@@ -8859,6 +8860,7 @@ struct NiuAdvancedProjectionSettings: Equatable, Sendable {
     var staticRefreshInterval: NiuStaticRefreshInterval = .off
     var staticRefreshEffect: NiuStaticRefreshEffect = .breathe
     var showBreathingRing = false
+    var efficientVideo = true
     var encodingStrategy1_5_44 = false
     var activeDelayEnabled = false
     var activeDelayTenths = NiuActiveDelayPolicy.defaultTenths
@@ -8878,6 +8880,7 @@ enum NiuAdvancedProjectionStore {
     private static let staticIntervalSuffix = "staticRefreshInterval"
     private static let staticEffectSuffix = "staticRefreshEffect"
     private static let ringSuffix = "showBreathingRing"
+    private static let efficientVideoSuffix = "efficientVideo"
     private static let encodingStrategySuffix = "encodingStrategy1_5_44"
     private static let delayEnabledSuffix = "activeDelayEnabled"
     private static let delayTenthsSuffix = "activeDelayTenths"
@@ -8919,6 +8922,7 @@ enum NiuAdvancedProjectionStore {
             settings.frames = frames.bounded
         }
         if let value = bool(ringSuffix) { settings.showBreathingRing = value }
+        settings.efficientVideo = bool(efficientVideoSuffix) ?? true
         if let value = bool(encodingStrategySuffix) { settings.encodingStrategy1_5_44 = value }
         if let value = bool(delayEnabledSuffix) { settings.activeDelayEnabled = value }
         if let raw = defaults.object(forKey: key(model: model, preset: preset, suffix: delayTenthsSuffix)) as? Int {
@@ -8938,6 +8942,7 @@ enum NiuAdvancedProjectionStore {
         defaults.set(settings.staticRefreshEffect.rawValue, forKey: storageKey(staticEffectSuffix))
         defaults.set(try? JSONEncoder().encode(settings.frames), forKey: storageKey("frames"))
         defaults.set(settings.showBreathingRing, forKey: storageKey(ringSuffix))
+        defaults.set(settings.efficientVideo, forKey: storageKey(efficientVideoSuffix))
         defaults.set(settings.encodingStrategy1_5_44, forKey: storageKey(encodingStrategySuffix))
         defaults.set(settings.activeDelayEnabled, forKey: storageKey(delayEnabledSuffix))
         defaults.set(NiuActiveDelayPolicy.clampedTenths(settings.activeDelayTenths), forKey: storageKey(delayTenthsSuffix))

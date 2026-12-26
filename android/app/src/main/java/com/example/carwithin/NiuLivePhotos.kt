@@ -38,7 +38,7 @@ internal class NiuPhotoAutoStart {
 internal fun NiuLivePhotos(
     settings: NiuBleSettings,
     diagnostics: NiuBleDiagnosticLog,
-    currentFrame: (() -> Pair<Long, ByteArray>?)?,
+    currentFrame: (() -> NiuBleFrame?)?,
     ready: Boolean,
     sendBlocked: Boolean = false,
     blockedMessage: String? = null,
@@ -291,7 +291,7 @@ internal fun NiuLivePhotos(
                     val activeSettings = if (useCompatLimit) {
                         settings.withPhotoLimit(compatLimit)
                     } else settings
-                    val sameSerial = !force && serial == frame.first
+                    val sameSerial = !force && serial == frame.serial
                     var keepAliveSend = false
                     if (sameSerial) {
                         if (!once && keepAliveTracker.shouldRepeat(
@@ -311,7 +311,7 @@ internal fun NiuLivePhotos(
                     if (keepAliveSend) {
                         jpeg = previous!!
                     } else {
-                        serial = frame.first
+                        serial = frame.serial
                         adaptive.updateUpperQuality(activeSettings.subsequentQuality)
                         adaptive.updateUpperBytes(activeSettings.photoMaxBytes)
                         val adaptiveFrame = options.adaptiveTransfer && count > 0 && !force && !once
@@ -331,7 +331,7 @@ internal fun NiuLivePhotos(
                         }
                         var prepared = withContext(Dispatchers.Default) {
                             niuBlePrepareNavigationImage(
-                                frame.second,
+                                frame.bitmap,
                                 prepareSettings,
                                 subsequent = count > 0,
                                 qualityOverride = qualityOverride,
@@ -344,7 +344,7 @@ internal fun NiuLivePhotos(
                             onLog("自适应单图目标过低，已回退用户上限 ${activeSettings.photoMaxBytes} 字节")
                             prepared = withContext(Dispatchers.Default) {
                                 niuBlePrepareNavigationImage(
-                                    frame.second,
+                                    frame.bitmap,
                                     activeSettings,
                                     subsequent = count > 0,
                                     qualityOverride = qualityOverride,
@@ -397,7 +397,7 @@ internal fun NiuLivePhotos(
                                 persistentCompatibilitySession = !once,
                                 reencodeForCompat = { limit ->
                                     val prepared = niuBlePrepareNavigationImage(
-                                        frame.second,
+                                        frame.bitmap,
                                         activeSettings.withPhotoLimit(limit),
                                         subsequent = count > 0,
                                         fitEntireFrame = screen == null && !independent,

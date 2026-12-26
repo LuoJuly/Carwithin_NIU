@@ -550,9 +550,11 @@ final class NiuOutput: @unchecked Sendable {
         private var sentConfiguration = NiuSentConfigurationTracker()
         private var decoder: TailingH264Decoder?
         private var encoder: H264Encoder?
+        private var scene = NiuSceneBudget()
+        private var sceneRejected = false
         private lazy var peak: NiuPeakController? = {
             let frame = advanced.frames.bounded
-            guard frame.enabled || latency?.adaptive == true else { return nil }
+            guard frame.enabled || latency?.adaptive == true || advanced.efficientVideo else { return nil }
             return NiuPeakController(cap: adaptivePolicy.bitrate, trigger: frame.trigger,
                                      target: frame.target, retries: frame.retries)
         }()
@@ -1802,6 +1804,8 @@ final class NiuOutput: @unchecked Sendable {
                 lastSentHash = nil
                 lastSentAt = -.infinity
                 lastSentWasKeyframe = false
+                scene = NiuSceneBudget()
+                _ = peak?.setSceneLimit(.max, apply: { _ in true })
                 staticRefreshState.reset()
                 pendingForcedRecoveryKeyframe = false
                 previousSample = nil
@@ -1965,10 +1969,10 @@ final class NiuOutput: @unchecked Sendable {
                     continue
                 }
                 // 同一次编码队列访问同时取回本帧和动态目标，状态/日志复用，避免多次 queue.sync。
-                let (frame, target) = queue.sync { () -> (H264EncodedFrame?, Int) in
+                let (frame, target, sceneLimit) = queue.sync { () -> (H264EncodedFrame?, Int, Int) in
                     autoreleasepool {
                         let frame = pending ?? encode(at: now, pausedByDelay: delayEnabled)
-                        return (frame, scheduledFrameRate(at: now))
+                        return (frame, scheduledFrameRate(at: now), scene.frameLimit)
                     }
                 }
                 if let frame {
@@ -2014,6 +2018,9 @@ final class NiuOutput: @unchecked Sendable {
                     // 以本周期起点 now 计节拍，同时容纳编码与写 socket 的实际耗时；
                     // 若本周期已超时则从 updated 继续，不累积过期节拍或突发。
                     next = max(updated, now + 1.0 / Double(target))
+                }
+                if sceneLimit != .max {
+                    next = max(next, now + 1.0 / Double(sceneLimit))
                 }
                 if let feedback = writeFeedback, feedback.level > 0 {
                     next = max(next, now + 1.0 / Double(feedback.fps))
@@ -2411,10 +2418,18 @@ final class NiuOutput: @unchecked Sendable {
                     lastKeyframe = -.infinity
                 }
                 guard let current = encoder else { return nil }
-                peak?.restore(at: now, apply: { value in
+                func updateRate(_ value: Int) -> Bool {
                     do { try current.updateVideoRate(value); return true }
                     catch { return false }
-                }, log: onLog)
+                }
+                if advanced.efficientVideo, !sceneRejected, let peak,
+                   !peak.setSceneLimit(scene.rateLimit, apply: updateRate) {
+                    // VideoToolbox may have accepted only one of the two rate properties.
+                    _ = updateRate(peak.rate)
+                    sceneRejected = true
+                    scene = NiuSceneBudget()
+                }
+                peak?.restore(at: now, apply: updateRate, log: onLog)
                 var forceKeyframe = forceRestore || now - lastKeyframe >= keyframeInterval
                 if action == .effect {
                     // 动画帧仅在长 GOP 策略开启时按 60 秒抑制大 IDR；恢复运动/恢复原图强制关键帧。
@@ -2492,9 +2507,15 @@ final class NiuOutput: @unchecked Sendable {
             // Decode every reference frame, but skip stale motion analysis when a newer input is queued.
             if newestOnly && lock.withLock({ queued > 1 || incomingPixelBuffer != nil }) { return }
             let checksStillness = advanced.staticRefreshInterval != .off
-            guard !advanceDelayActive, settings.refreshAfterMotion || checksStillness,
+            let efficient = advanced.efficientVideo && !sceneRejected
+            guard efficient || (!advanceDelayActive && (settings.refreshAfterMotion || checksStillness)),
                   let motion = detectMotion(image) else { return }
             let now = ProcessInfo.processInfo.systemUptime
+            if efficient {
+                scene.sample(ratio: motion.changedRatio, at: now, width: settings.resolution.width,
+                             height: settings.resolution.height, fps: settings.effectiveFrameRate)
+            }
+            guard !advanceDelayActive else { return }
             if settings.refreshAfterMotion && motion.needsSettledRefresh {
                 lock.withLock {
                     motionActive = true
@@ -2734,6 +2755,10 @@ final class NiuOutput: @unchecked Sendable {
                 if recent || queue.sync(execute: { now - lastKeyframe < 0.8 || pendingForcedRecoveryKeyframe }) {
                     return false
                 }
+            }
+            if advanced.efficientVideo, latency?.coalesce != false,
+               queue.sync(execute: { scene.frameLimit == 12 && now - lastKeyframe < min(2, keyframeInterval) }) {
+                return false
             }
             requestSoftRefresh(pause: pause, resetSource: false, quiet: true)
             return true

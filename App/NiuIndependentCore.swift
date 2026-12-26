@@ -5854,6 +5854,24 @@ struct NiuWriteFeedback {
     }
 }
 
+/// Mirrors Android NiuSceneBudget. Source sampling and updates run on the encoder queue.
+struct NiuSceneBudget {
+    private var previous = -Double.infinity
+    private var busy = 0.0
+    private var moving = 0.0
+    private(set) var frameLimit = Int.max
+    private(set) var rateLimit = Int.max
+
+    mutating func sample(ratio: Double, at now: Double, width: Int, height: Int, fps: Int) {
+        let restart = now - previous > 0.75
+        previous = now
+        if restart || ratio > 0.08 { busy = now }
+        if restart || ratio > 0.005 { moving = now }
+        frameLimit = now - busy < 1.5 ? .max : (now - moving < 2 ? 30 : 12)
+        rateLimit = frameLimit == .max ? .max : max(1_000_000, width * height * min(fps, frameLimit) * 26 / 100)
+    }
+}
+
 /// One controller per encoder session. Never persist the temporary rate to the preset.
 final class NiuPeakController {
     private(set) var rate: Int
@@ -5869,6 +5887,7 @@ final class NiuPeakController {
     private var misses = 0
 
     init(cap: Int, trigger: Int, target: Int, retries: Int) {
+        self.networkCap = cap
         self.cap = cap
         self.rate = cap
         self.trigger = min(256, max(32, trigger)) * 1024
@@ -5876,7 +5895,30 @@ final class NiuPeakController {
         self.retries = min(2, max(1, retries))
     }
 
-    func setCeiling(_ value: Int) { cap = value }
+    private var sceneCap = Int.max
+    private var networkCap: Int
+    func setCeiling(_ value: Int) {
+        networkCap = value
+        cap = min(value, sceneCap)
+    }
+
+    // A scene transition may undo its own cap, never a lower congestion or peak budget.
+    func setSceneLimit(_ value: Int, apply: (Int) -> Bool) -> Bool {
+        guard sceneCap != value else { return true }
+        let old = cap
+        let limit = networkCap
+        sceneCap = value
+        cap = min(limit, value)
+        if rate > cap || (rate == old && old < limit && cap > old) {
+            guard apply(cap) else {
+                sceneCap = .max
+                cap = limit
+                return false
+            }
+            rate = cap
+        }
+        return true
+    }
 
     func restore(at now: Double, apply: (Int) -> Bool, log: (String) -> Void) {
         if rate > cap {
@@ -5914,7 +5956,10 @@ final class NiuPeakController {
             }
         }
         while attempts < retries && bytes(frame) > target {
-            let next = max(200_000, rate * target / (2 * bytes(frame)))
+            // Compute the first retry from the independent network budget.
+            // If already below half of that budget, use the measured overshoot alone.
+            let base = rate == sceneCap ? min(networkCap, 2 * rate) : rate
+            let next = max(200_000, base * target / (2 * bytes(frame)))
             guard next <= rate - 25_000 else { break }
             attempts += 1
             retriesTotal += 1

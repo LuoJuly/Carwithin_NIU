@@ -1,6 +1,28 @@
 {
   "sourceLanguage": "zh-Hans",
   "strings": {
+    "高效视频压缩": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Efficient video compression"
+          }
+        }
+      }
+    },
+    "按画面变化调整码率和帧率，保留原始分辨率。关闭后使用原编码模式，下次投屏生效。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Adjust bitrate and frame rate to motion at the original resolution. Turn off to use the original encoding mode. Applies on the next projection."
+          }
+        }
+      }
+    },
     "CarWithin · 发送前预览": {
       "extractionState": "manual",
       "localizations": {
@@ -77848,13 +77870,13 @@
         }
       }
     },
-    "按 CarPlay 源画面的像素计算（小屏会自动放大源画布）。小牛 NX 风速 Pro 默认上边距 32 像素，NX Hyper 为 48 像素，仅在原版 320 最小可用区域能容纳时生效；U3 Pro 与其它车型默认全屏。边距按车型与尺寸独立保存，尊重已有用户保存值且不跨车型污染；下次启动 CarPlay、独立地图或骑行仪表时生效。独立地图和骑行仪表按发送分辨率计算。": {
+    "按 CarPlay 源画面的像素计算（小屏会自动放大源画布）。小牛 NX 风速 Pro 默认上边距 32 像素，NX Hyper 默认上边距 48 像素，NX Pro 2025 默认下边距 16 像素。边距会为可用区域保留至少 320 像素，其它车型默认全屏。边距按车型与尺寸独立保存，尊重已有用户保存值且不跨车型污染；下次启动 CarPlay、独立地图或骑行仪表时生效。独立地图和骑行仪表按发送分辨率计算。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Calculated from CarPlay source video pixels (small screens scale up the source canvas automatically). NIU NX Wind Pro defaults to a 32 px top margin, NX Hyper 48 px, only when the original 320 minimum usable area fits; U3 Pro and other models default to full screen. Margins are saved independently per model and size, respect existing user values, and do not cross models; applies on the next CarPlay, independent map, or ride dashboard start. Independent map and ride dashboard use the send resolution."
+            "value": "Calculated from CarPlay source video pixels (small screens scale up the source canvas automatically). NIU NX Wind Pro defaults to a 32 px top margin, NX Hyper to a 48 px top margin and NX Pro 2025 to a 16 px bottom margin. Margins preserve at least 320 px of usable space. Other models default to full screen. Margins are saved independently per model and size, respect existing user values, and do not cross models; applies on the next CarPlay, independent map, or ride dashboard start. Independent map and ride dashboard use the send resolution."
           }
         }
       }

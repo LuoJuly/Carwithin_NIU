@@ -2456,7 +2456,9 @@ struct NiuDisplaySmoke {
         let wind = NiuModelIdentity.nxWindPro2026
         let windPreset = NiuPreset.niuOS800x480
         precondition(NiuAdvancedProjectionStore.load(model: wind, preset: windPreset, defaults: defaults) == defaultsExpected)
+        precondition(defaultsExpected.efficientVideo)
         var custom = NiuAdvancedProjectionSettings()
+        custom.efficientVideo = false
         custom.adaptiveFragmentPacing = false
         custom.linkWatchdogReconnect = false
         precondition(defaultsExpected.frames.enabled && defaultsExpected.frames.trigger == 128 &&
@@ -7451,6 +7453,13 @@ struct NiuDisplaySmoke {
         DisplayViewArea(top: 30).save(output: 67, instrument: "nwt150", defaults: defaults)
         precondition(DisplayViewArea.load(output: 67, instrument: "nwt150", defaults: defaults) == DisplayViewArea(top: 30))
         precondition(DisplayViewArea.load(output: 67, defaults: defaults) == DisplayViewArea(top: 22))
+
+        defaults.removePersistentDomain(forName: "CarWithin.NiuDisplaySmoke")
+        precondition(DisplayViewArea.loadNIU(model: .nxPro2025, resolution: .w336, defaults: defaults)
+            .rect(width: 800, height: 336) == DisplayViewArea.Rect(x: 0, y: 0, width: 800, height: 320))
+        precondition(DisplayViewArea.loadNIU(model: .fxPro2025, resolution: .w336, defaults: defaults) == .full)
+        DisplayViewArea.saveNIU(.full, model: .nxPro2025, resolution: .w336, defaults: defaults)
+        precondition(DisplayViewArea.loadNIU(model: .nxPro2025, resolution: .w336, defaults: defaults) == .full)
 
         // NX Wind Pro uses 32 px and NX Hyper 48 px, subject to the original 320 minimum.
         // U3 Pro (480×192 source 960×384) defaults to full screen; keys stay model-scoped.
