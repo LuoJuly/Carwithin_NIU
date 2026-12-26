@@ -485,7 +485,7 @@ internal class NiuVoiceGuide {
         val instruction = follow.nextInstruction?.trim().orEmpty()
         if (instruction.isEmpty()) return null
         val maneuver = follow.nextManeuver ?: return null
-        if (maneuver == NiuManeuver.ARRIVE) return null
+        if (maneuver.isArrival) return null
         val stepIndex = follow.nextStepIndex ?: return null
         val distance = follow.nextStepRemainingMeters ?: return null
         val spokenDistance = niuTurnDistance(distance).replace(" ", "")

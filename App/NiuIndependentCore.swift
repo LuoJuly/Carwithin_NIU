@@ -2655,8 +2655,19 @@ enum NiuManeuverDirection: Equatable, Sendable {
     case right
     case slightLeft
     case slightRight
+    case leftBack
+    case rightBack
     case straight
     case uTurn
+    case rightUTurn
+    case roundaboutEntry
+    case roundaboutExit
+    case roundaboutLeft
+    case roundaboutRight
+    case roundaboutStraight
+    case roundaboutUTurn
+    case tunnel
+    case crosswalk
     case destination
     case unknown
 }
@@ -3322,25 +3333,39 @@ enum NiuNavigationGeometry {
             return .slightLeft
         case NiuInstrumentTurnCode.slightRight:
             return .slightRight
-        case NiuInstrumentTurnCode.left, NiuInstrumentTurnCode.leftBack,
-             NiuInstrumentTurnCode.roundaboutLeft, NiuInstrumentTurnCode.roundaboutLeftV2,
-             NiuInstrumentTurnCode.enterRoundaboutLeft, NiuInstrumentTurnCode.exitRoundaboutLeft:
+        case NiuInstrumentTurnCode.left:
             return .left
-        case NiuInstrumentTurnCode.right, NiuInstrumentTurnCode.rightBack,
-             NiuInstrumentTurnCode.roundaboutRight, NiuInstrumentTurnCode.roundaboutRightV2,
-             NiuInstrumentTurnCode.rightUTurn:
+        case NiuInstrumentTurnCode.right:
             return .right
-        case NiuInstrumentTurnCode.uTurn, NiuInstrumentTurnCode.roundaboutUTurn,
-             NiuInstrumentTurnCode.roundaboutUTurnV2:
+        case NiuInstrumentTurnCode.leftBack:
+            return .leftBack
+        case NiuInstrumentTurnCode.rightBack:
+            return .rightBack
+        case NiuInstrumentTurnCode.uTurn:
             return .uTurn
+        case NiuInstrumentTurnCode.rightUTurn:
+            return .rightUTurn
+        case NiuInstrumentTurnCode.enterRoundabout, NiuInstrumentTurnCode.enterRoundaboutLeft:
+            return .roundaboutEntry
+        case NiuInstrumentTurnCode.exitRoundabout, NiuInstrumentTurnCode.exitRoundaboutLeft:
+            return .roundaboutExit
+        case NiuInstrumentTurnCode.roundaboutLeft, NiuInstrumentTurnCode.roundaboutLeftV2:
+            return .roundaboutLeft
+        case NiuInstrumentTurnCode.roundaboutRight, NiuInstrumentTurnCode.roundaboutRightV2:
+            return .roundaboutRight
+        case NiuInstrumentTurnCode.roundaboutStraight, NiuInstrumentTurnCode.roundaboutStraightV2:
+            return .roundaboutStraight
+        case NiuInstrumentTurnCode.roundaboutUTurn, NiuInstrumentTurnCode.roundaboutUTurnV2:
+            return .roundaboutUTurn
+        case NiuInstrumentTurnCode.tunnel:
+            return .tunnel
+        case NiuInstrumentTurnCode.crosswalk:
+            return .crosswalk
         case NiuInstrumentTurnCode.arrive, NiuInstrumentTurnCode.arrived,
              NiuInstrumentTurnCode.waypoint, NiuInstrumentTurnCode.serviceArea,
              NiuInstrumentTurnCode.tollgate:
             return .destination
-        case NiuInstrumentTurnCode.straight, NiuInstrumentTurnCode.continueStraight,
-             NiuInstrumentTurnCode.enterRoundabout, NiuInstrumentTurnCode.exitRoundabout,
-             NiuInstrumentTurnCode.roundaboutStraight, NiuInstrumentTurnCode.roundaboutStraightV2,
-             NiuInstrumentTurnCode.tunnel, NiuInstrumentTurnCode.crosswalk:
+        case NiuInstrumentTurnCode.straight, NiuInstrumentTurnCode.continueStraight:
             return .straight
         default:
             return .unknown

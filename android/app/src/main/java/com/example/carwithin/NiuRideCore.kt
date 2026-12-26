@@ -29,37 +29,58 @@ internal const val NIU_OFF_ROUTE_METERS = 40.0
 internal const val NIU_NAV_VIEW_METERS = 300.0
 internal const val NIU_MOVING_SPEED_KMH = 2.0
 
-internal enum class NiuManeuver { STRAIGHT, LEFT, RIGHT, UTURN, ARRIVE }
+internal enum class NiuManeuver {
+    STRAIGHT,
+    CONTINUE_STRAIGHT,
+    LEFT,
+    SLIGHT_LEFT,
+    LEFT_BACK,
+    RIGHT,
+    SLIGHT_RIGHT,
+    RIGHT_BACK,
+    UTURN,
+    RIGHT_UTURN,
+    ENTER_ROUNDABOUT,
+    EXIT_ROUNDABOUT,
+    ROUNDABOUT_LEFT,
+    ROUNDABOUT_RIGHT,
+    ROUNDABOUT_STRAIGHT,
+    ROUNDABOUT_UTURN,
+    ENTER_ROUNDABOUT_LEFT,
+    EXIT_ROUNDABOUT_LEFT,
+    ARRIVE,
+    ;
 
-/** Classifies only explicit maneuvers; route-only/GPX text yields null instead of an invented turn. */
-internal fun niuManeuverFor(instruction: String?): NiuManeuver? {
-    val text = instruction?.trim().orEmpty()
-    if (text.isEmpty()) return null
-    val lower = text.lowercase(Locale.ROOT)
-    return when {
-        lower.contains("掉头") || lower.contains("调头") || lower.contains("u-turn") || lower.contains("uturn") ||
-            lower.contains("turn around") -> NiuManeuver.UTURN
-        lower.contains("到达") || lower.contains("抵达") || lower.contains("终点") ||
-            lower.contains("arrive") || lower.contains("destination") -> NiuManeuver.ARRIVE
-        lower.contains("环岛") && (lower.contains("左转") || lower.contains("向左") || lower.contains("左侧") ||
-            lower.contains("left")) -> NiuManeuver.LEFT
-        lower.contains("环岛") && (lower.contains("右转") || lower.contains("向右") || lower.contains("右侧") ||
-            lower.contains("right")) -> NiuManeuver.RIGHT
-        lower.contains("环岛") && (lower.contains("直行") || lower.contains("直走") || lower.contains("straight")) ->
-            NiuManeuver.STRAIGHT
-        lower.contains("左转") || lower.contains("向左") || lower.contains("靠左") || lower.contains("左前方") ||
-            lower.contains("左后方") || lower.contains("左前") || lower.contains("左后") || lower.contains("left rear") ||
-            lower.contains("slight left") || lower.contains("bear left") || lower.contains("turn left") ||
-            lower.contains("keep left") || lower.contains("left turn") -> NiuManeuver.LEFT
-        lower.contains("右转") || lower.contains("向右") || lower.contains("靠右") || lower.contains("右前方") ||
-            lower.contains("右后方") || lower.contains("右前") || lower.contains("右后") || lower.contains("right rear") ||
-            lower.contains("slight right") || lower.contains("bear right") || lower.contains("turn right") ||
-            lower.contains("keep right") || lower.contains("right turn") -> NiuManeuver.RIGHT
-        lower.contains("直行") || lower.contains("直走") || lower.contains("向前") || lower.contains("straight") ||
-            lower.contains("continue") || lower.contains("head ") -> NiuManeuver.STRAIGHT
+    val isArrival: Boolean get() = this == ARRIVE
+}
+
+/**
+ * Classifies explicit maneuvers for the local map HUD and voice guidance from the same
+ * complete instruction parser used by the Bluetooth instrument navigation prompt.
+ */
+internal fun niuManeuverFor(instruction: String?): NiuManeuver? =
+    when (niuNavigationTurnForInstruction(instruction)?.code) {
+        0, 10, 13, 14, 15 -> NiuManeuver.ARRIVE
+        1, 16, 17 -> NiuManeuver.STRAIGHT
+        19 -> NiuManeuver.CONTINUE_STRAIGHT
+        2 -> NiuManeuver.LEFT
+        4 -> NiuManeuver.SLIGHT_LEFT
+        6 -> NiuManeuver.LEFT_BACK
+        3 -> NiuManeuver.RIGHT
+        5 -> NiuManeuver.SLIGHT_RIGHT
+        7 -> NiuManeuver.RIGHT_BACK
+        8 -> NiuManeuver.UTURN
+        26 -> NiuManeuver.RIGHT_UTURN
+        11 -> NiuManeuver.ENTER_ROUNDABOUT
+        24 -> NiuManeuver.ENTER_ROUNDABOUT_LEFT
+        12 -> NiuManeuver.EXIT_ROUNDABOUT
+        25 -> NiuManeuver.EXIT_ROUNDABOUT_LEFT
+        20, 27 -> NiuManeuver.ROUNDABOUT_LEFT
+        21, 28 -> NiuManeuver.ROUNDABOUT_RIGHT
+        22, 29 -> NiuManeuver.ROUNDABOUT_STRAIGHT
+        23, 30 -> NiuManeuver.ROUNDABOUT_UTURN
         else -> null
     }
-}
 
 /**
  * Maps local route instruction text to the official NIU instrument naviType (field 100026).

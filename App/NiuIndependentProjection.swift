@@ -6678,8 +6678,19 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         case .right: return "arrow.turn.up.right"
         case .slightLeft: return "arrow.up.left"
         case .slightRight: return "arrow.up.right"
+        case .leftBack: return "arrow.down.left"
+        case .rightBack: return "arrow.down.right"
         case .straight: return "arrow.up"
         case .uTurn: return "arrow.uturn.backward"
+        case .rightUTurn: return "arrow.uturn.forward"
+        case .roundaboutEntry: return "arrow.clockwise"
+        case .roundaboutExit: return "arrow.up.right"
+        case .roundaboutLeft: return "arrow.counterclockwise"
+        case .roundaboutRight: return "arrow.clockwise"
+        case .roundaboutStraight: return "arrow.up"
+        case .roundaboutUTurn: return "arrow.uturn.backward"
+        case .tunnel: return "road.lanes"
+        case .crosswalk: return "figure.walk"
         case .destination: return "flag.fill"
         case .unknown: return "location.circle"
         }
@@ -6757,10 +6768,23 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         let maneuver = progress.flatMap { geometry.upcomingManeuver(traveledMeters: $0.traveledMeters) }
         func fallbackTurnCode(_ direction: NiuManeuverDirection) -> Int {
             switch direction {
-            case .left, .slightLeft: return NiuInstrumentTurnCode.left
-            case .right, .slightRight: return NiuInstrumentTurnCode.right
+            case .left: return NiuInstrumentTurnCode.left
+            case .right: return NiuInstrumentTurnCode.right
+            case .slightLeft: return NiuInstrumentTurnCode.slightLeft
+            case .slightRight: return NiuInstrumentTurnCode.slightRight
+            case .leftBack: return NiuInstrumentTurnCode.leftBack
+            case .rightBack: return NiuInstrumentTurnCode.rightBack
             case .straight: return NiuInstrumentTurnCode.straight
             case .uTurn: return NiuInstrumentTurnCode.uTurn
+            case .rightUTurn: return NiuInstrumentTurnCode.rightUTurn
+            case .roundaboutEntry: return NiuInstrumentTurnCode.enterRoundabout
+            case .roundaboutExit: return NiuInstrumentTurnCode.exitRoundabout
+            case .roundaboutLeft: return NiuInstrumentTurnCode.roundaboutLeft
+            case .roundaboutRight: return NiuInstrumentTurnCode.roundaboutRight
+            case .roundaboutStraight: return NiuInstrumentTurnCode.roundaboutStraight
+            case .roundaboutUTurn: return NiuInstrumentTurnCode.roundaboutUTurn
+            case .tunnel: return NiuInstrumentTurnCode.tunnel
+            case .crosswalk: return NiuInstrumentTurnCode.crosswalk
             case .destination: return NiuInstrumentTurnCode.arrive
             case .unknown: return NiuInstrumentTurnCode.straight
             }

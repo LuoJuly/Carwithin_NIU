@@ -25,9 +25,23 @@ internal data class NiuBleNiuNavigationPrompt(
 /** Maps local maneuver semantics to the instrument naviType field (AMap iconType family). */
 internal fun niuBleNavigationTurnCode(maneuver: NiuManeuver?): Int = when (maneuver) {
     NiuManeuver.STRAIGHT -> 1
+    NiuManeuver.CONTINUE_STRAIGHT -> 19
     NiuManeuver.LEFT -> 2
+    NiuManeuver.SLIGHT_LEFT -> 4
+    NiuManeuver.LEFT_BACK -> 6
     NiuManeuver.RIGHT -> 3
+    NiuManeuver.SLIGHT_RIGHT -> 5
+    NiuManeuver.RIGHT_BACK -> 7
     NiuManeuver.UTURN -> 8
+    NiuManeuver.RIGHT_UTURN -> 26
+    NiuManeuver.ENTER_ROUNDABOUT -> 11
+    NiuManeuver.EXIT_ROUNDABOUT -> 12
+    NiuManeuver.ROUNDABOUT_LEFT -> 20
+    NiuManeuver.ROUNDABOUT_RIGHT -> 21
+    NiuManeuver.ROUNDABOUT_STRAIGHT -> 22
+    NiuManeuver.ROUNDABOUT_UTURN -> 23
+    NiuManeuver.ENTER_ROUNDABOUT_LEFT -> 24
+    NiuManeuver.EXIT_ROUNDABOUT_LEFT -> 25
     NiuManeuver.ARRIVE -> 15
     null -> 1
 }

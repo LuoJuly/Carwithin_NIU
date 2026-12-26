@@ -698,6 +698,15 @@ struct NiuSourceSmoke {
     expect(NiuNavigationGeometry.direction(for: "Turn right onto Left Fork Road") == .right,
            "右转进入含 Left 的路名仍应识别为右转")
     expect(NiuNavigationGeometry.direction(for: "直走进入公园路") == .straight, "直走应显示直行指引")
+    expect(NiuNavigationGeometry.direction(for: "靠左进入辅路") == .slightLeft &&
+           NiuNavigationGeometry.direction(for: "右前方转弯") == .slightRight &&
+           NiuNavigationGeometry.direction(for: "向左后方行驶") == .leftBack &&
+           NiuNavigationGeometry.direction(for: "右后方转弯") == .rightBack &&
+           NiuNavigationGeometry.direction(for: "右转掉头") == .rightUTurn &&
+           NiuNavigationGeometry.direction(for: "进入环岛") == .roundaboutEntry &&
+           NiuNavigationGeometry.direction(for: "环岛左转") == .roundaboutLeft &&
+           NiuNavigationGeometry.direction(for: "进入隧道") == .tunnel,
+           "本地 HUD 方向指引覆盖前后左右、右转掉头、环岛和隧道等语义")
     expect(firstManeuver.stepIndex == 1 && abs(firstManeuver.startDistanceMeters - 300) < 0.001,
            "下一动作应携带真实 step 索引与起点距离")
 
