@@ -9550,7 +9550,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         } else {
             let (hour, minute) = localHourMinuteForPrompt()
             if protocolVersion == 21 {
-                frames = NiuBLENavigationPromptCodec.cleanupFrames(
+                frames = try? NiuBLENavigationPromptCodec.cleanupFrames(
                     protocolVersion: 21, hour: hour, minute: minute, protect: { _, _ in nil })
             } else if protocolVersion == 20, let moduleProvider, moduleProvider.isReady {
                 frames = try? NiuBLENavigationPromptCodec.cleanupFrames(
