@@ -41,6 +41,7 @@ final class UltraSession {
     private let dashboard: UltraDashboard
     private let vehicle: UltraVehicle
     private var sync: UltraSync?
+    private var centerSync: UltraSync?
     private var features = Set<String>()
     private var lanes = [Kind: Lane]()
     private var seeds = Set<String>()
@@ -103,7 +104,8 @@ final class UltraSession {
               features.contains(kind == .ui ? "uiSync" : "vehicleStateProtocol"),
               lanes[kind] == nil, seeds.count < 64 else { return nil }
         let seed = (request["seed"] as? NSNumber)?.stringValue ?? (request["seed"] as? String ?? "")
-        guard let value = UInt64(seed), String(value) == seed, !seeds.contains(seed) else { return nil }
+        guard (UInt64(seed).map { String($0) } ?? Int64(seed).map { String($0) }) == seed,
+              !seeds.contains(seed) else { return nil }
         let listener = try MediaTCPListener(queue: queue, peerAddress: peer)
         seeds.insert(seed)
         let lane = Lane(id: seeds.count, listener: listener, secret: secret, seed: seed)
@@ -125,8 +127,20 @@ final class UltraSession {
                     if let receipt = frame.receipt { try lane.send(receipt) }
                     guard !frame.message.isEmpty else { continue }
                     if kind == .ui {
+                        let panel = try UltraPack.decode(frame.message)
+                        // Both panels can share a DataStream. Never echo the cluster's
+                        // layout or its session and sequence numbers on the console.
+                        if let id = panel["displayUUID"] as? String, let theme = self.dashboard.negotiated {
+                            if id == theme.center {
+                                for reply in try self.centerSync?.receive(panel: panel) ?? [] {
+                                    try lane.send(UltraFrames.pack(reply))
+                                }
+                                continue
+                            }
+                            guard id == theme.cluster else { continue }
+                        }
                         let wasReady = self.sync?.ready == true
-                        let replies = try self.sync?.receive(frame.message) ?? []
+                        let replies = try self.sync?.receive(panel: panel) ?? []
                         for reply in replies { try lane.send(UltraFrames.pack(reply)) }
                         let ready = self.sync?.ready == true
                         self.dashboard.sync(self.sync?.selected, ready: ready)
@@ -142,6 +156,7 @@ final class UltraSession {
             }
             if kind == .ui, let selection = self.dashboard.selection, let theme = self.dashboard.negotiated {
                 self.sync = UltraSync(layouts: theme.layouts, selection: selection)
+                self.centerSync = UltraSync(layouts: [], selection: selection, drivesCluster: false)
             } else if kind != .ui { self.startNotifications() }
             client.start()
         }
@@ -168,7 +183,7 @@ final class UltraSession {
     func close(_ id: Int) {
         guard let kind = lanes.first(where: { $0.value.id == id })?.key else { return }
         lanes.removeValue(forKey: kind)?.stop()
-        if kind == .ui { sync = nil; dashboard.sync(nil, ready: false) }
+        if kind == .ui { sync = nil; centerSync = nil; dashboard.sync(nil, ready: false) }
         if lanes[.high] == nil && lanes[.normal] == nil { timer?.cancel(); timer = nil }
     }
 

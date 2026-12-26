@@ -37,6 +37,8 @@ final class UltraTests: XCTestCase {
         let dict = try UltraPack.decode(Data([0xe2, 0x41, 0x61, 0x31, 0x00, 0x0f, 0x41, 0x62, 0xa1]))
         XCTAssertEqual(dict["a"] as? Int, 3840)
         XCTAssertEqual(dict["b"] as? Int, 3840)
+        let id = UUID()
+        XCTAssertEqual(try UltraPack.decode(UltraPack.encode(["id": id]))["id"] as? UUID, id)
         let values = [3842: -6727, 3843: 186, 64000: 500]
         XCTAssertEqual(try UltraPack.decode(UltraPack.encode(values)) as? [Int: Int], values)
         XCTAssertThrowsError(try UltraPack.decode(Data([0xe1, 0x08, 0xa0])))
@@ -82,6 +84,10 @@ final class UltraTests: XCTestCase {
         func packet(_ fields: Fields) throws -> Data {
             try UltraPack.encode(["displayUUID": "Cluster_Display", "data": try plist(fields)] as Fields)
         }
+        var console = UltraSync(layouts: [], selection: sync.selected, drivesCluster: false)
+        _ = try console.receive(packet(["type": 0, "id": 7]))
+        XCTAssertEqual(try console.receive(packet(["type": 1, "ssn": 1, "version": 2])).count, 1)
+        XCTAssertFalse(sync.ready)
         let reset = try sync.receive(packet(["type": 0, "id": 12]))
         XCTAssertEqual(reset.count, 1)
         XCTAssertTrue(try sync.receive(packet(["type": 1, "ssn": 3])).isEmpty)

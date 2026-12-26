@@ -28,8 +28,10 @@ struct UltraSync {
     private let layouts: [UltraLayout]
     private(set) var selected: UltraSelection
     private let automaticDark: Bool
+    private let drivesCluster: Bool
 
-    init(layouts: [UltraLayout], selection: UltraSelection) {
+    init(layouts: [UltraLayout], selection: UltraSelection, drivesCluster: Bool = true) {
+        self.drivesCluster = drivesCluster
         self.layouts = layouts
         selected = selection
         automaticDark = selection.dark
@@ -60,7 +62,11 @@ struct UltraSync {
     }
 
     mutating func receive(_ message: Data) throws -> [Data] {
-        var panel = try UltraPack.decode(message)
+        try receive(panel: UltraPack.decode(message))
+    }
+
+    mutating func receive(panel envelope: UltraPack.Map) throws -> [Data] {
+        var panel = envelope
         guard let body = panel.removeValue(forKey: "data") as? Data else { return [] }
         let header = try Self.plist(body)
         guard let type = header["type"] as? Int else { return [] }
@@ -80,7 +86,8 @@ struct UltraSync {
             ready = true
             waiting = false
             rx = sequence
-            let version = header["version"] as? Int == 2 ? 2 : 1
+            let version = min(2, max(1, header["version"] as? Int ?? 1))
+            if !drivesCluster { return [try packet(panel, 1, version: version)] }
             let layout: Fields = ["layoutID": selected.layout.id, "paletteID": selected.palette.id,
                                   "activeComponents": selected.layout.active, "appearanceMode": selected.dark ? 1 : 0,
                                   "fadeInNewLayout": true, "fadeOutOldLayout": true]
@@ -93,7 +100,7 @@ struct UltraSync {
         guard type == 2 else { return [] }
         var replies = [Data]()
         if header["noAck"] as? Bool != true { replies.append(try packet(panel, 3)) }
-        guard !duplicate, let bytes = header["data"] as? Data else { return replies }
+        guard drivesCluster, !duplicate, let bytes = header["data"] as? Data else { return replies }
         let command = try Self.plist(bytes)
         let values = command["data"] as? Fields ?? [:]
         switch command["type"] as? Int {

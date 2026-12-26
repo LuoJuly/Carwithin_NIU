@@ -66,6 +66,12 @@ enum UltraPack {
         func write(_ value: Any, _ depth: Int) throws {
             guard depth < 24, data.count < 1_048_576 else { throw invalid }
             switch value {
+            case let id as UUID:
+                data.append(5)
+                withUnsafeBytes(of: id.uuid) { data.append(contentsOf: $0) }
+            case let date as Date:
+                data.append(6)
+                little(date.timeIntervalSinceReferenceDate.bitPattern, 8)
             case let s as String: bytes(Data(s.utf8), 0x40)
             case let d as Data: bytes(d, 0x70)
             case let n as NSNumber:
@@ -101,6 +107,7 @@ enum UltraPack {
         guard data.count <= 1_048_576 else { throw invalid }
         var cursor = data.startIndex, budget = 16_384
         var references: [Any] = []
+        var referenceBudget = 2_097_152
         func take(_ n: Int) throws -> Data {
             guard n >= 0, n <= data.endIndex - cursor else { throw invalid }
             defer { cursor += n }
@@ -118,6 +125,10 @@ enum UltraPack {
             switch tag {
             case 1, 2: return tag == 1
             case 4: return NSNull()
+            case 5:
+                let bytes = try take(16)
+                result = bytes.withUnsafeBytes { UUID(uuid: $0.loadUnaligned(as: uuid_t.self)) }
+            case 6: result = Date(timeIntervalSinceReferenceDate: Double(bitPattern: try number(8)))
             case 8...47: return tag - 8
             case 0x30...0x33:
                 let length = 1 << (tag - 0x30)
@@ -138,7 +149,10 @@ enum UltraPack {
             case 0xa0...0xc4:
                 let index = tag <= 0xc0 ? tag - 0xa0 : Int(try number(tag - 0xc0))
                 guard references.indices.contains(index) else { throw invalid }
-                return references[index]
+                let value = references[index]
+                referenceBudget -= (value as? Data)?.count ?? (value as? String)?.utf8.count ?? 8
+                guard referenceBudget >= 0 else { throw invalid }
+                return value
             case 0xd0...0xef:
                 var list: [Any] = [], map: Map = [:]
                 let count = tag & 15
