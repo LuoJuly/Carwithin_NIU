@@ -77,9 +77,10 @@ Bluetooth image projection requests the dashboard aspect ratio from CarLife or C
 | 小牛 NX 风速 2026 4.3 寸 | Auto (Bluetooth 20) | Standard | 345×255 | 300 ms | 9216 bytes | 40% / 30% | Android verified |
 | 小牛 FX 风速 2026 4.3 寸 | Auto (Bluetooth 20) | Standard | 345×255 | 300 ms | 9216 bytes | 40% / 30% | Unverified |
 | 小牛 MT Sport 2026 4.3 寸 | Auto (Bluetooth 21) | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 70% | Android verified |
+| 小牛 NL Citi 2025 4.3 寸 | Auto (Bluetooth 21) | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 70% | Unverified |
 | 小牛 NLT Citi 2025 4.3 寸 | Auto (Bluetooth 20) | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 70% | Android verified |
 | 小牛 NST Citi 2026 4.3 寸 | Auto (Bluetooth 21) | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 70% | Verified against vehicle capture |
-| 小牛 FS Citi 2026 4.3 寸 | Auto (Bluetooth 21) | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 70% | Verified against vehicle capture |
+| 小牛 FS Citi 2026 4.3 寸 | Auto (Bluetooth 20) | Standard | 345×255 | 300 ms | 9216 bytes | 40% / 30% | Unverified |
 | 小牛 FXT Sport 2025 5 寸 | Auto (Bluetooth 20/21) | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 30% | iOS verified |
 | 小牛 NXT Sport 2025 5 寸 | Auto (Bluetooth 20/21) | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 30% | Unverified |
 | 小牛 NX 风速 Plus 2026 4.3 寸 | Auto (Bluetooth 20) | Compatibility | 345×255 | 300 ms | 3500 bytes | 50% / 30% | Unverified |
@@ -113,7 +114,11 @@ On iOS, after a Bluetooth connection is authorized and bound, repeated BLE statu
 
 **NST Citi 2026 (4.3-inch display)** is available under 设置 → 车型预设 → 小牛蓝牙投屏 on iOS and Android. It uses automatic protocol detection and needs no dashboard Wi-Fi setup. Its defaults match MT Sport 2026 (345×255, 50% first-frame quality, 70% subsequent quality, 300 ms minimum interval, 501-byte chunks, 9216-byte image cap and repeated frames enabled), with settings stored separately per model. A 2026-12-24 NST Citi vehicle capture (NIU Link E73F, advertising BLE v21) confirmed 345×255 images, Q50 first frame, Q70 subsequent frames, 494-byte v21 chunks, the 9216-byte cap, sum16 with target 0x12, about 2-second pacing and repeated identical frames; Android now requests a 512-byte ATT MTU for v21.
 
-**FS Citi 2026 (4.3-inch display)** is available under 设置 → 车型预设 → 小牛蓝牙投屏 on iOS and Android. It uses automatic protocol detection and needs no dashboard Wi-Fi setup. Its defaults match MT Sport 2026 (345×255, 50% first-frame quality, 70% subsequent quality, 300 ms minimum interval, 501-byte chunks, 9216-byte image cap and repeated frames enabled), with settings stored separately per model. A 2026-12-24 FS Citi vehicle capture (BLE v21) confirmed 345×255 images, Q50 first frame, Q70 subsequent frames, 494-byte v21 chunks, the 9216-byte cap, sum16 with target 0x12 and repeated identical frames; the dashboard accepted a 512-byte ATT MTU request and returned 517, matching Android v21 negotiation.
+**NL Citi 2025 (4.3-inch display)** uses MT Sport 2026 defaults. JPEG quality starts at 50% and changes to 70% for later frames. Repeated frames are allowed.
+
+**FS Citi 2026 (4.3-inch display)** uses NX Wind defaults. JPEG quality starts at 40% and changes to 30% for later frames. Duplicate frames are skipped. The earlier Bluetooth 21 capture used 50% / 70% with repeated frames enabled. The new defaults still need vehicle testing.
+
+Both profiles use 345×255 images, a 300 ms minimum interval and a 9216-byte cap. Each saves its settings separately. The dashboard negotiates the live protocol.
 
 **NXT2 Citi 2026 (5-inch display)**, **NXT2 Sport 2026 (5-inch display)** and **NX Marathon 2026 (5-inch display)** are available under 设置 → 车型预设 → 小牛蓝牙投屏 on iOS and Android. They use automatic protocol detection and need no dashboard Wi-Fi setup. Their defaults use 345×255 images, 50% first-frame quality, 70% subsequent quality, a 300 ms minimum interval, 494-byte chunks, a 9216-byte image cap and repeated frames enabled, with settings stored separately per model. They have not been vehicle-verified.
 

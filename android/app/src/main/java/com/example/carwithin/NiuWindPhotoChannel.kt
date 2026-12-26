@@ -114,6 +114,7 @@ internal enum class NiuPhotoModel(val title: String) {
     NX_WIND_PLUS("小牛 NX 风速 Plus 2026 4.3 寸"),
     FX_WIND_PLUS("小牛 FX 风速 Plus 2026 4.3 寸"),
     MT_SPORT_2026("小牛 MT Sport 2026 4.3 寸"),
+    NL_CITI_2025("小牛 NL Citi 2025 4.3 寸"),
     NLT_CITI_2025("小牛 NLT Citi 2025 4.3 寸"),
     NST_CITI_2026("小牛 NST Citi 2026 4.3 寸"),
     FS_CITI_2026("小牛 FS Citi 2026 4.3 寸"),
@@ -128,8 +129,9 @@ internal enum class NiuPhotoModel(val title: String) {
 
     val isWind get() = this == WIND || this == FX_WIND
     val isUnverifiedNew get() = this == NX_WIND_PLUS || this == FX_WIND_PLUS
-    val isExplicitlyUnverified get() = isUnverifiedNew || this == NX_MARATHON_2026
-    val skipSameByDefault get() = isWind
+    val isExplicitlyUnverified get() = isUnverifiedNew || this == NX_MARATHON_2026 ||
+        this == NL_CITI_2025 || this == FS_CITI_2026
+    val skipSameByDefault get() = isWind || this == FS_CITI_2026
     val needsVerification get() = this == NXT_SPORT || this == PLAY ||
         this == NXT2_CITI_2026 || this == NXT2_SPORT_2026 || isExplicitlyUnverified
     /** User-facing pending badge: Play has its own BLE20 compatibility path and must not display it. */
@@ -148,7 +150,8 @@ internal enum class NiuPhotoModel(val title: String) {
         }
 
     fun initial(field: NiuPhotoField): Int {
-        if (this == NLT_CITI_2025 || this == NST_CITI_2026 || this == FS_CITI_2026) return MT_SPORT_2026.initial(field)
+        if (this == FS_CITI_2026) return WIND.initial(field)
+        if (this == NL_CITI_2025 || this == NLT_CITI_2025 || this == NST_CITI_2026) return MT_SPORT_2026.initial(field)
         if (this == NXT2_CITI_2026 || this == NXT2_SPORT_2026 || this == NX_MARATHON_2026) return when (field) {
             NiuPhotoField.FIRST -> 50
             NiuPhotoField.NEXT -> 70

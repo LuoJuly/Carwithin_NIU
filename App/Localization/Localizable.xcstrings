@@ -54250,6 +54250,17 @@
         }
       }
     },
+    "小牛 FX 风速 Plus 2026 4.3 寸": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "NIU FX Wind Speed Plus 2026 4.3-inch"
+          }
+        }
+      }
+    },
     "小牛 FXT Sport 2025 5 寸": {
       "extractionState": "manual",
       "localizations": {
@@ -54272,6 +54283,17 @@
         }
       }
     },
+    "小牛 NL Citi 2025 4.3 寸": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "NIU NL Citi 2025 4.3-inch"
+          }
+        }
+      }
+    },
     "小牛 NLT Citi 2025 4.3 寸": {
       "extractionState": "manual",
       "localizations": {
@@ -54290,6 +54312,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "NIU NX Wind Speed 2026 4.3-inch"
+          }
+        }
+      }
+    },
+    "小牛 NX 风速 Plus 2026 4.3 寸": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "NIU NX Wind Speed Plus 2026 4.3-inch"
           }
         }
       }

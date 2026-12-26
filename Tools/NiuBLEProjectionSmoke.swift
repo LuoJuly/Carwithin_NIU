@@ -2695,7 +2695,8 @@ struct NiuBLEProjectionSmoke {
               NiuPhotoModel.fxWindPlus.defaultBLEProtocolVersion() == 20 &&
               NiuPhotoModel.nltCiti2025.defaultBLEProtocolVersion() == 20 &&
               NiuPhotoModel.nstCiti2026.defaultBLEProtocolVersion() == 21 &&
-              NiuPhotoModel.fsCiti2026.defaultBLEProtocolVersion() == 21 &&
+              NiuPhotoModel.nlCiti2025.defaultBLEProtocolVersion() == 21 &&
+              NiuPhotoModel.fsCiti2026.defaultBLEProtocolVersion() == 20 &&
               NiuPhotoModel.nxt2Citi2026.defaultBLEProtocolVersion() == 21 &&
               NiuPhotoModel.nxt2Sport2026.defaultBLEProtocolVersion() == 21 &&
               NiuPhotoModel.nxMarathon2026.defaultBLEProtocolVersion() == 21 &&
@@ -4450,8 +4451,8 @@ struct NiuBLEProjectionSmoke {
                       "photo canvas keeps 320 floor on tall custom dimensions")
             } else { check(false, "local pacing store") }
             let mtSport = NiuPhotoModel.mtSport2026
-            check(NiuPhotoModel.allCases == [.wind, .fxWind, .nxWindPlus, .fxWindPlus, .mtSport2026, .nltCiti2025, .nstCiti2026, .fsCiti2026, .fxtSport, .nxtSport, .play, .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026] &&
-                  NiuPhotoModel.allCases.filter { $0.needsVerification } == [.nxWindPlus, .fxWindPlus, .nxtSport, .play, .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026],
+            check(NiuPhotoModel.allCases == [.wind, .fxWind, .nxWindPlus, .fxWindPlus, .mtSport2026, .nlCiti2025, .nltCiti2025, .nstCiti2026, .fsCiti2026, .fxtSport, .nxtSport, .play, .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026] &&
+                  NiuPhotoModel.allCases.filter { $0.needsVerification } == [.nxWindPlus, .fxWindPlus, .nlCiti2025, .fsCiti2026, .nxtSport, .play, .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026],
                   "BLE preset order and verification")
             check(NiuPhotoModel.wind.title == "小牛 NX 风速 2026 4.3 寸", "NX Wind preset title")
             let fxWind = NiuPhotoModel.fxWind
@@ -4528,12 +4529,17 @@ struct NiuBLEProjectionSmoke {
                   !NiuPhotoModel.nstCiti2026.showsVerificationBadge &&
                   NiuPhotoField.allCases.allSatisfy { NiuPhotoModel.nstCiti2026.initial($0) == mtSport.initial($0) },
                   "NST Citi 2026 uses 4.3-inch Bluetooth photo defaults and is verified by capture")
+            let nlCiti = NiuPhotoModel.nlCiti2025
+            check(nlCiti.title == "小牛 NL Citi 2025 4.3 寸" &&
+                  nlCiti.showsVerificationBadge && nlCiti.repeatsByDefault == mtSport.repeatsByDefault &&
+                  NiuPhotoField.allCases.allSatisfy { nlCiti.initial($0) == mtSport.initial($0) },
+                  "NL Citi defaults match MT Sport")
             check(NiuPhotoModel.fsCiti2026.title == "小牛 FS Citi 2026 4.3 寸" &&
                   NiuPhotoModel.fsCiti2026.rawValue != NiuPhotoModel.nstCiti2026.rawValue &&
-                  !NiuPhotoModel.fsCiti2026.needsVerification &&
-                  !NiuPhotoModel.fsCiti2026.showsVerificationBadge &&
-                  NiuPhotoField.allCases.allSatisfy { NiuPhotoModel.fsCiti2026.initial($0) == mtSport.initial($0) },
-                  "FS Citi 2026 uses 4.3-inch Bluetooth photo defaults and is verified by capture")
+                  !NiuPhotoModel.fsCiti2026.repeatsByDefault &&
+                  NiuPhotoModel.fsCiti2026.showsVerificationBadge &&
+                  NiuPhotoField.allCases.allSatisfy { NiuPhotoModel.fsCiti2026.initial($0) == NiuPhotoModel.wind.initial($0) },
+                  "FS Citi defaults match NX Wind")
             let nltCiti = NiuPhotoModel.nltCiti2025
             check(nltCiti.title == "小牛 NLT Citi 2025 4.3 寸" &&
                   nltCiti.rawValue != mtSport.rawValue &&
@@ -4587,6 +4593,8 @@ struct NiuBLEProjectionSmoke {
                 fsStore.set(60, forKey: "niu.photo.mtSport2026.next")
                 fsStore.set(1200, forKey: "niu.photo.mtSport2026.interval")
                 fsStore.set(66, forKey: "niu.photo.nltCiti2025.next")
+                fsStore.set(44, forKey: "niu.photo.wind.next")
+                check(NiuPhotoField.next.read(for: .nlCiti2025, defaults: fsStore) == 70, "NL Citi ignores stored MT Sport overrides")
                 fsStore.set(90, forKey: "niu.photo.fsCiti2026.next")
                 fsStore.set(1600, forKey: "niu.photo.fsCiti2026.interval")
                 check(NiuPhotoField.next.read(for: .fsCiti2026, defaults: fsStore) == 90 &&
@@ -4596,11 +4604,11 @@ struct NiuBLEProjectionSmoke {
                       "FS Citi 2026 reads its own stored values without sharing MT Sport or NLT Citi settings")
                 fsStore.removeObject(forKey: "niu.photo.fsCiti2026.next")
                 fsStore.removeObject(forKey: "niu.photo.fsCiti2026.interval")
-                check(NiuPhotoField.next.read(for: .fsCiti2026, defaults: fsStore) == 70 &&
+                check(NiuPhotoField.next.read(for: .fsCiti2026, defaults: fsStore) == 30 &&
                       NiuPhotoField.interval.read(for: .fsCiti2026, defaults: fsStore) == 300 &&
                       NiuPhotoField.next.read(for: .mtSport2026, defaults: fsStore) == 60 &&
                       NiuPhotoField.next.read(for: .nltCiti2025, defaults: fsStore) == 66,
-                      "FS Citi 2026 falls back to MT Sport 2026 defaults, not stored MT Sport or NLT Citi values")
+                      "FS Citi restores NX Wind defaults independently")
             } else { check(false, "local FS Citi store") }
             let nxt2Citi = NiuPhotoModel.nxt2Citi2026
             check(nxt2Citi.title == "小牛 NXT2 Citi 2026 5 寸" &&
@@ -4670,7 +4678,7 @@ struct NiuBLEProjectionSmoke {
                   NiuBLEV21SlowSchedule.supports(model: nxMarathon, protocolVersion: 21) &&
                   !NiuBLEPlayCompatSchedule.supports(model: nxMarathon, protocolVersion: 20),
                   "NX Marathon 2026 5-inch reuses NXT2 Sport defaults with explicit unverified label")
-            check(NiuPhotoModel.allCases.filter { $0.isExplicitlyUnverified } == [.nxWindPlus, .fxWindPlus, .nxMarathon2026],
+            check(NiuPhotoModel.allCases.filter { $0.isExplicitlyUnverified } == [.nxWindPlus, .fxWindPlus, .nlCiti2025, .fsCiti2026, .nxMarathon2026],
                   "explicitly unverified label applies only to the three new models")
             let nxMarathonSuite = "local.photo.nxmarathon." + UUID().uuidString
             if let store = UserDefaults(suiteName: nxMarathonSuite) {
@@ -10694,7 +10702,7 @@ struct NiuBLEProjectionSmoke {
               "cancel diagnostic reports the stage and does not claim display")
 
         do {
-            check(NiuPhotoModel.allCases.filter { $0.showsVerificationBadge } == [.nxWindPlus, .fxWindPlus, .nxtSport, .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026]
+            check(NiuPhotoModel.allCases.filter { $0.showsVerificationBadge } == [.nxWindPlus, .fxWindPlus, .nlCiti2025, .fsCiti2026, .nxtSport, .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026]
                     && NiuPhotoModel.play.needsVerification
                     && NiuPhotoModel.nxWindPlus.needsVerification
                     && NiuPhotoModel.nxWindPlus.showsVerificationBadge

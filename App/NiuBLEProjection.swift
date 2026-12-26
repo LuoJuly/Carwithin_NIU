@@ -14637,14 +14637,15 @@ final class NiuWindPhotoChannel: NiuBLEAuthorizedNavigationModule,
 }
 
 enum NiuPhotoModel: String, CaseIterable {
-    case wind, fxWind, nxWindPlus, fxWindPlus, mtSport2026, nltCiti2025, nstCiti2026, fsCiti2026, fxtSport, nxtSport, play, nxt2Citi2026, nxt2Sport2026, nxMarathon2026
+    case wind, fxWind, nxWindPlus, fxWindPlus, mtSport2026, nlCiti2025, nltCiti2025, nstCiti2026, fsCiti2026, fxtSport, nxtSport, play, nxt2Citi2026, nxt2Sport2026, nxMarathon2026
     var needsVerification: Bool {
-        self == .nxWindPlus || self == .fxWindPlus || self == .nxtSport || self == .play ||
-            self == .nxt2Citi2026 || self == .nxt2Sport2026 || self == .nxMarathon2026
+        isExplicitlyUnverified || self == .nxtSport || self == .play ||
+            self == .nxt2Citi2026 || self == .nxt2Sport2026
     }
     /// Pending vehicle models display the unified "未验证" badge; Play stays hidden.
     var isExplicitlyUnverified: Bool {
-        self == .nxWindPlus || self == .fxWindPlus || self == .nxMarathon2026
+        self == .nxWindPlus || self == .fxWindPlus || self == .nxMarathon2026 ||
+            self == .nlCiti2025 || self == .fsCiti2026
     }
     var verificationBadgeLabel: String? {
         showsVerificationBadge ? NiuBLECL("未验证") : nil
@@ -14663,6 +14664,7 @@ enum NiuPhotoModel: String, CaseIterable {
         case .fxWindPlus: return NiuBLECL("小牛 FX 风速 Plus 2026 4.3 寸")
         case .play: return NiuBLECL("小牛 NXT Play 2024 5 寸")
         case .mtSport2026: return NiuBLECL("小牛 MT Sport 2026 4.3 寸")
+        case .nlCiti2025: return NiuBLECL("小牛 NL Citi 2025 4.3 寸")
         case .nltCiti2025: return NiuBLECL("小牛 NLT Citi 2025 4.3 寸")
         case .nstCiti2026: return NiuBLECL("小牛 NST Citi 2026 4.3 寸")
         case .fsCiti2026: return NiuBLECL("小牛 FS Citi 2026 4.3 寸")
@@ -14673,10 +14675,11 @@ enum NiuPhotoModel: String, CaseIterable {
         case .nxMarathon2026: return NiuBLECL("小牛 NX 马拉松 2026 5 寸")
         }
     }
-    var repeatsByDefault: Bool { self != .wind && self != .fxWind }
+    var repeatsByDefault: Bool { self != .wind && self != .fxWind && self != .fsCiti2026 }
     func initial(_ field: NiuPhotoField) -> Int {
-        if self == .nltCiti2025 || self == .nstCiti2026 || self == .fsCiti2026 { return NiuPhotoModel.mtSport2026.initial(field) }
-        if self == .nxt2Citi2026 || self == .nxt2Sport2026 || self == .nxMarathon2026 {
+        if self == .fsCiti2026 { return NiuPhotoModel.wind.initial(field) }
+        if self == .nlCiti2025 || self == .nltCiti2025 || self == .nstCiti2026 { return NiuPhotoModel.mtSport2026.initial(field) }
+        if self == .nxt2Citi2026 || self == .nxt2Sport2026 {
             switch field {
             case .first: return 50
             case .next: return 70
@@ -16731,9 +16734,9 @@ extension NiuPhotoModel {
     /// protocol is always kept from the authorized GATT session.
     func defaultBLEProtocolVersion(observed: Int? = nil) -> Int {
         switch self {
-        case .play, .nxWindPlus, .fxWindPlus, .nltCiti2025, .wind, .fxWind:
+        case .play, .nxWindPlus, .fxWindPlus, .nltCiti2025, .wind, .fxWind, .fsCiti2026:
             return 20
-        case .mtSport2026, .nstCiti2026, .fsCiti2026, .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026:
+        case .mtSport2026, .nlCiti2025, .nstCiti2026, .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026:
             return 21
         case .fxtSport, .nxtSport:
             if let observed, [20, 21].contains(observed) { return observed }

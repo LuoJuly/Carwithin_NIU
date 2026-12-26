@@ -3880,14 +3880,15 @@ class MainActivity : ComponentActivity() {
         NiuPhotoModel.FX_WIND_PLUS -> R.drawable.niu_fx_wind_plus
         NiuPhotoModel.PLAY -> R.drawable.niu_nxt_play
         NiuPhotoModel.MT_SPORT_2026 -> R.drawable.niu_mt_sport
+        NiuPhotoModel.NL_CITI_2025 -> R.drawable.niu_nl_citi
         NiuPhotoModel.NLT_CITI_2025 -> R.drawable.niu_nlt_citi
-        NiuPhotoModel.NST_CITI_2026 -> R.drawable.niu_nlt_citi
-        NiuPhotoModel.FS_CITI_2026 -> R.drawable.niu_fx_wind
+        NiuPhotoModel.NST_CITI_2026 -> R.drawable.niu_nst_citi
+        NiuPhotoModel.FS_CITI_2026 -> R.drawable.niu_fs_citi
         NiuPhotoModel.FXT_SPORT -> R.drawable.niu_fxt_sport
         NiuPhotoModel.NXT_SPORT -> R.drawable.niu_nxt_sport
         NiuPhotoModel.NXT2_CITI_2026 -> R.drawable.niu_nxt2
-        NiuPhotoModel.NXT2_SPORT_2026 -> R.drawable.niu_nxt2
-        NiuPhotoModel.NX_MARATHON_2026 -> R.drawable.niu_nxt2
+        NiuPhotoModel.NXT2_SPORT_2026 -> R.drawable.niu_nxt2_sport
+        NiuPhotoModel.NX_MARATHON_2026 -> R.drawable.niu_nx_marathon
     }
 
     private fun niuPresetLabel(model: InstrumentModel) =
@@ -4134,8 +4135,7 @@ class MainActivity : ComponentActivity() {
                 val modelCapability = NiuLoc.tr(when {
                     model.isExplicitlyUnverified || model.showsVerificationBadge -> "蓝牙图片导航 · 未验证"
                     model.isWind -> "蓝牙图片导航 · 非 Pro 版"
-                    model == NiuPhotoModel.MT_SPORT_2026 || model == NiuPhotoModel.NST_CITI_2026 ||
-                        model == NiuPhotoModel.FS_CITI_2026 -> "蓝牙图片导航 · 已验证"
+                    model == NiuPhotoModel.MT_SPORT_2026 || model == NiuPhotoModel.NST_CITI_2026 -> "蓝牙图片导航 · 已验证"
                     model == NiuPhotoModel.NLT_CITI_2025 -> "蓝牙图片导航"
                     else -> "蓝牙图片导航"
                 })
