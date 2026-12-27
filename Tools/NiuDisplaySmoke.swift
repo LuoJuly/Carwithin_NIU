@@ -1178,6 +1178,7 @@ struct NiuDisplaySmoke {
         precondition(NiuPreset.standardSizeRow(for: NiuResolution(width: 640, height: 260)) == nil)
         for size in NiuPreset.standardSizeRows {
             precondition(NiuPreset.standardSizeRow(for: size.resolution!) == size)
+            precondition(!size.detail.contains("实车") && !size.detail.contains("验证"))
         }
         let expected: [(NiuPreset, NiuResolution, Int, Int)] = [
             (.nxtHyper336, .w336, 800, 336),

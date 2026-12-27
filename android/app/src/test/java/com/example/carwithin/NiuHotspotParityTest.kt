@@ -33,10 +33,18 @@ class NiuHotspotParityTest {
         assertTrue(niuDecodeProjectionStatus(field, allowMissingPhoneTcp = true) is NiuProjectionStatusDecode.Invalid)
     }
 
-    @Test fun fxVideoPresetPreservesVehicleAndConnectionSettings() {
+    @Test fun savedCustomVideoPreservesVehicleAndConnectionSettings() {
         for (model in listOf(InstrumentModel.NIU_FX_PRO_2025, InstrumentModel.NIU_NX_PRO_2025)) {
             val current = NiuSettings.defaultFor(model).copy(hotspotIpOverride = "192.168.45.2")
-            val fx = NiuSettings.niuFxProVideo(current).sanitizedFor(model)
+            val fx = current.copy(
+                preset = NiuPresetKind.CUSTOM, width = 800, height = 336,
+                fps = 15, sourceFrameRate = NiuSourceFrameRate.FPS30,
+                autoBitrate = false, fixedMbps = 1, gopSeconds = 2, spsLevel = 22,
+                packetFormat = NiuPacketFormat.TIMESTAMP_COUNTDOWN, checksum = true,
+                fragmentedWrite = true, fragmentDelayMs = 0,
+                phoneHotspotLowBitrateAdaptive = false, encodingStrategyEnabled = false,
+                adaptiveFragmentPacing = false, keyframeMergeEnabled = false,
+            ).sanitizedFor(model)
             assertEquals(800 to 336, fx.width to fx.height)
             assertEquals(15, fx.effectiveFps())
             assertEquals(1_000_000, fx.effectiveBitrate)
@@ -47,7 +55,7 @@ class NiuHotspotParityTest {
             assertEquals(current.hotspotIpOverride, fx.hotspotIpOverride)
             assertEquals(current.nxPro2025, fx.nxPro2025)
             assertEquals(current.fxPro2025, fx.fxPro2025)
-            assertEquals(fx, NiuSettings.niuFxProVideo(fx))
+            assertEquals(fx, fx.sanitizedFor(model))
         }
     }
 

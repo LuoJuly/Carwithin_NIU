@@ -52644,17 +52644,6 @@
         }
       }
     },
-    "800×336 · 15 FPS · 1 Mbps · 2 秒关键帧 · H.264 2.2 · 时间戳＋倒计数": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "800×336 · 15 FPS · 1 Mbps · 2-second keyframe · H.264 2.2 · Timestamp + countdown"
-          }
-        }
-      }
-    },
     "BLE 诊断日志": {
       "extractionState": "manual",
       "localizations": {
@@ -52772,17 +52761,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "HID distance calibration result query"
-          }
-        }
-      }
-    },
-    "NiuFxPro 原版视频参数": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "NiuFxPro original video parameters"
           }
         }
       }
@@ -62602,13 +62580,13 @@
         }
       }
     },
-    "480×272 仪表的视频尺寸 · CarPlay 源 960×384 · 默认 60 FPS / 6 Mbps（已选动态时保留） · 未实车验证": {
+    "480×272 仪表的视频尺寸 · CarPlay 源 960×384 · 默认 60 FPS / 6 Mbps（已选动态时保留）": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "480×272 dashboard video size · CarPlay source 960×384 · Default 60 FPS / 6 Mbps (preserved if Dynamic is selected) · Not verified on vehicle"
+            "value": "480×272 dashboard video size · CarPlay source 960×384 · Default 60 FPS / 6 Mbps (preserved if Dynamic is selected)"
           }
         }
       }
@@ -72821,13 +72799,13 @@
         }
       }
     },
-    "大屏仪表 · 默认 60 FPS / 6 Mbps（已选动态时保留） · 未实车验证": {
+    "大屏仪表 · 默认 60 FPS / 6 Mbps（已选动态时保留）": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Large dashboard · Default 60 FPS / 6 Mbps (preserved if Dynamic is selected) · Not verified on vehicle"
+            "value": "Large dashboard · Default 60 FPS / 6 Mbps (preserved if Dynamic is selected)"
           }
         }
       }
@@ -72953,13 +72931,13 @@
         }
       }
     },
-    "官方 Wi-Fi 默认尺寸 · 默认 60 FPS / 6 Mbps（已选动态时保留） · 未实车验证": {
+    "官方 Wi-Fi 默认尺寸 · 默认 60 FPS / 6 Mbps（已选动态时保留）": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Official Wi-Fi default size · Default 60 FPS / 6 Mbps (preserved if Dynamic is selected) · Not verified on vehicle"
+            "value": "Official Wi-Fi default size · Default 60 FPS / 6 Mbps (preserved if Dynamic is selected)"
           }
         }
       }
@@ -73679,13 +73657,13 @@
         }
       }
     },
-    "小牛 iOS 默认尺寸 · 默认 60 FPS / 6 Mbps（已选动态时保留） · 800×260 已实车出图": {
+    "小牛 iOS 默认尺寸 · 默认 60 FPS / 6 Mbps（已选动态时保留）": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "NIU iOS default size · Default 60 FPS / 6 Mbps (preserved if Dynamic is selected) · 800×260 verified on vehicle"
+            "value": "NIU iOS default size · Default 60 FPS / 6 Mbps (preserved if Dynamic is selected)"
           }
         }
       }
@@ -90373,17 +90351,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Video interrupted"
-          }
-        }
-      }
-    },
-    "视频参数": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Video parameters"
           }
         }
       }

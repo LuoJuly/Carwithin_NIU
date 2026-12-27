@@ -15240,16 +15240,6 @@ extension ReceiverViewController {
     /// Third level: NIU instrument/sending resolution, including custom sizes.
     fileprivate func niuResolutionPage() -> SettingsPageController {
         page(CWL("仪表与分辨率")) { [unowned self] in
-            var fxVideo = SettingsRow.action(CWL("NiuFxPro 原版视频参数")) { [unowned self] in
-                guard !self.running, !self.waitingForNetwork else { return }
-                NiuVideoSettings.load().niuFxProVideo().save()
-                self.refreshNiuIdleStatus()
-            }
-            fxVideo.subtitle = { CWL("800×336 · 15 FPS · 1 Mbps · 2 秒关键帧 · H.264 2.2 · 时间戳＋倒计数") }
-            fxVideo.checked = {
-                let current = NiuVideoSettings.load()
-                return current == current.niuFxProVideo()
-            }
             func presetRow(_ preset: NiuPreset) -> SettingsRow {
                 let title = preset == .nxtHyper260 ? CWL("800×260 · 宽屏仪表") : preset.title
                 var row = SettingsRow.action(title) { [unowned self] in
@@ -15258,7 +15248,6 @@ extension ReceiverViewController {
                 row.subtitle = { preset.detail }
                 row.checked = {
                     let current = NiuVideoSettings.load()
-                    if current == current.niuFxProVideo() { return false }
                     return NiuPreset.standardSizeRow(for: current.resolution) == preset
                 }
                 return row
@@ -15269,11 +15258,9 @@ extension ReceiverViewController {
             custom.subtitle = { CWL("当前 {1}；未知屏幕可自行填写", [NiuVideoSettings.load().resolution.title]) }
             custom.checked = {
                 let current = NiuVideoSettings.load()
-                if current == current.niuFxProVideo() { return false }
                 return NiuPreset.standardSizeRow(for: current.resolution) == nil
             }
             let sections = [
-                SettingsSection(CWL("视频参数"), [fxVideo]),
                 SettingsSection(CWL("标准预设"), footer: CWL("选择标准尺寸会自动保存，默认使用 60 FPS、6 Mbps 和倒计数分片，已选动态帧率时保留动态。NX Pro 2025 和 FX Pro 2025 同样适用。U3 Pro、NXT Ultra 和 FXT Ultra 保留原发送参数。更改尺寸不会切换车型或连接方式。"), NiuPreset.standardSizeRows.map(presetRow)),
                 SettingsSection(footer: CWL("自定义尺寸需为偶数，范围 240–1920（480×192 例外），面积不超过 1920×1080。CarPlay 每边至少 320 像素，小屏会自动放大源画布再缩到仪表尺寸。自定义尺寸不会改动四个官方尺寸或车型预设。"), [custom])
             ]

@@ -68,7 +68,7 @@ internal object NiuLocTable024 {
         "延迟时间" to "Latency",
         "建议" to "Recommended",
         "建议先在蓝牙投屏页做静态图片测试，实车出图仍需验证。" to "Recommended to run a static image test on the Bluetooth projection page; actual vehicle display still needs verification.",
-        "建议尺寸，未实车验证；可继续在下方编辑宽度和高度。" to "Suggested size, not vehicle-verified; you can still edit width and height below.",
+        "建议尺寸，可在下方编辑宽度和高度。" to "Suggested size. Edit the width and height below.",
         "开" to "On",
         "开关电门、遥控器单击启动键" to "Toggle power and press the remote start button",
         "开启" to "On",

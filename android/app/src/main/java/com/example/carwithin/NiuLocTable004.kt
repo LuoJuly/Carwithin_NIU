@@ -32,7 +32,6 @@ internal object NiuLocTable004 {
         "RGB 三色" to "RGB",
         "左右滑动预览图可切换测试图。" to "Swipe left or right on the preview to switch images.",
         "无法读取测试图。" to "Unable to load the test image.",
-        "NiuFxPro 原版视频参数" to "NiuFxPro original video parameters",
         "Open-Meteo 地址无效" to "Invalid Open-Meteo address",
         "Open-Meteo 天气响应过大" to "Open-Meteo weather response too large",
         "Open-Meteo 天气数据格式无效" to "Invalid Open-Meteo weather data format",
