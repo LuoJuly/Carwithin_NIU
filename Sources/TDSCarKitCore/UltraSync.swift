@@ -443,7 +443,8 @@ struct UltraInstrumentProgress {
     mutating func check(now: TimeInterval, received: TimeInterval?, decoded: TimeInterval?,
                         canRequest: Bool) -> Action {
         let latest = max(opened, decoded ?? opened)
-        if let decoded, decoded >= opened, now - decoded < 6, decoded > (lastChecked ?? -.infinity) {
+        if let decoded, decoded >= opened, decoded > (lastChecked ?? -.infinity),
+           now - decoded < 6 {
             lastChecked = decoded
             liveChecks += 1
             if liveChecks >= 2 {
