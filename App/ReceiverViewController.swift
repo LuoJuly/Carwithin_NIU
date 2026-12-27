@@ -3943,7 +3943,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let ultra = supportsUltra && config.carPlayMode == .ultra
             ? UltraDashboard(theme: UltraPreferences.load(), dark: traitCollection.userInterfaceStyle == .dark,
                              attempt: ultraAttempt) : nil
-        ultra?.onPressureStatus = { [weak self] message in self?.log(message) }
+        ultra?.onDiagnostic = { [weak self] message in self?.log(message) }
         if ultra?.attempt == .local {
             // Keep the compositor and local preferences, omit native theme signalling.
             config.carPlayMode = .standard
@@ -11238,6 +11238,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         carLinkHeadUnitAddressField.isEnabled = value
     }
     @objc private func willResignActive() {
+        activeCluster?.ultra?.setInactive(true)
         Self.niuColdStart.cancel()
         dashboardPreflightID = nil
         networkAttempt?.pause()
@@ -11295,6 +11296,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     @objc private func becameActive() {
+        activeCluster?.ultra?.setInactive(false)
         wheelAuxiliaryBluetooth?.resumeWheelConfirmation()
         _ = stableBrowserAddress(browserAddress)
         requestInitialLocationPermission()
@@ -13259,7 +13261,7 @@ extension ReceiverViewController {
                 SettingsSection(CWL("电池"), [
                     .page(CWL("电池与 BMS"), icon: ("battery.100", .systemGreen)) { [unowned self] in self.antBMS.settingsPage() }
                 ]),
-                SettingsSection(CWL("后台与画中画"), footer: CWL("锁屏前，请在 iPhone「设置 › 通用 › CarPlay › CarWithin」中打开「锁定时允许 CarPlay」。后台运行会增加耗电。画中画仅显示实时画面。离开 App 时自动开启需打开 iPhone「设置 › 通用 › 画中画」中的自动选项。\n所有车型默认开启后台定位保活，启动 App 时分步申请“始终”权限。仅在投屏运行且已获“始终”定位权限时生效。停止/关闭/失权立即释放。只用于维持后台运行，不保存、不记录、不上传坐标，不改变后台音频、画中画或地图定位。iOS 可能回收后台定位或挂起 App，开启不保证一定不断连。"), [
+                SettingsSection(CWL("后台与画中画"), footer: CWL("锁屏前，请在 iPhone「设置 › 通用 › CarPlay › CarWithin」中打开「锁定时允许 CarPlay」。后台运行会增加耗电。画中画仅显示实时画面。离开 App 时自动开启需打开 iPhone「设置 › 通用 › 画中画」中的自动选项。\n所有车型默认开启后台定位保活，启动 App 时分步申请“始终”权限。仅在投屏运行且已获“始终”定位权限时生效。停止/关闭/失权立即释放。开启后，Ultra 投屏还会在后台持续获取 GPS 车速，可能增加耗电。测速不保存或上传坐标，不改变后台音频、画中画或地图定位。iOS 可能回收后台定位或挂起 App，开启不保证一定不断连。"), [
                     .control(CWL("锁屏与后台继续运行"), icon: ("lock.fill", .systemPurple), keepAliveSwitch),
                     .control(CWL("后台定位保活"), icon: ("location.fill", .systemGreen), globalLocationKeepAliveSwitch),
                     .action(CWL("定位权限"), icon: ("location.circle", .systemGray), detail: { [unowned self] in
@@ -15098,6 +15100,7 @@ extension ReceiverViewController {
         guard NiuGlobalBackgroundLocationPolicy.isEnabled() else { return }
         NiuGlobalBackgroundLocationPolicy.setEnabled(false)
         globalLocationKeepAliveSwitch.isOn = false
+        activeCluster?.ultra?.updateSpeedPolicy()
         niuLocationKeepAlive.stop()
         alert(CWL("后台定位保活未开启"), message)
         reloadVisibleSettings()
@@ -15105,6 +15108,7 @@ extension ReceiverViewController {
 
     /// 仅在会话运行且已获“始终”定位权限时启动；停止/关闭/失权立即释放。
     private func syncNiuLocationKeepAlive() {
+        activeCluster?.ultra?.updateSpeedPolicy()
         let enabled = NiuGlobalBackgroundLocationPolicy.isEnabled()
         if running, enabled, !awaitingNetworkPermission, viewIfLoaded?.window != nil,
            !(presentedViewController is UIAlertController), UIApplication.shared.applicationState == .active {

@@ -273,6 +273,21 @@ final class UltraSession {
         if sync?.ready == true && (dashboard.mainBar == .sidebar || centerSync?.ready == true) { return }
         guard attempt <= 4 else {
             log?(CWL("Ultra 130 布局握手超时：{1}，继续等待手机响应。", [uiStatus]))
+            if let current = sync, let packet = current.pendingClusterHandshake {
+                // A phone can start the instrument plugin late after backgrounding.
+                // Replay only this unanswered packet, never restart the center.
+                let session = current.sessionNumber
+                for seconds in [10, 40] {
+                    queue.asyncAfter(deadline: .now() + .seconds(seconds)) { [weak self, weak lane] in
+                        guard let self, let lane, self.lanes[.ui] === lane, self.dashboard.view != .main,
+                              self.sync?.sessionNumber == session, self.sync?.pendingClusterHandshake == packet else { return }
+                        do {
+                            try lane.send(UltraFrames.pack(packet))
+                            self.log?(CWL("Ultra 130 仪表仍未同步，按原会话序号 {1} 补发握手。", [String(session)]))
+                        } catch { self.log?(CWL("Ultra 130 布局握手发送失败，保留视频会话。")) }
+                    }
+                }
+            }
             if sync?.ready != true && clusterTraceCount == 0 {
                 log?(CWL("Ultra 130 仪表未应答，未发送地图请求。主题 {1}，版本 {2}，忽略帧数 {3}。",
                          [theme.identifier, String(theme.version), String(ignoredUIFrames)]))

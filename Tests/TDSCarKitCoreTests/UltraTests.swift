@@ -433,6 +433,64 @@ final class UltraTests: XCTestCase {
         XCTAssertThrowsError(try link.receive(Data([0, 0])))
     }
 
+    func testUltraSpeedRequiresPermissionAndForegroundOrBackgroundOptIn() {
+        for foreground in [false, true] {
+            for allow in [false, true] {
+                XCTAssertFalse(UltraSpeedSample.mayUpdate(foreground: foreground, authorized: false,
+                                                          backgroundAllowed: allow))
+                XCTAssertEqual(UltraSpeedSample.mayUpdate(foreground: foreground, authorized: true,
+                                                          backgroundAllowed: allow), foreground || allow)
+            }
+        }
+    }
+
+    func testUltraSpeedInvalidAndOldSamplesDoNotFreezeOrReplaceAFreshSpeed() {
+        var sample = UltraSpeedSample()
+        XCTAssertNil(sample.value(at: 90))
+        sample.accept(metersPerSecond: 10, timestamp: 100, now: 101)
+        for invalid in [-1, Double.nan, Double.infinity, 100] {
+            sample.accept(metersPerSecond: invalid, timestamp: 101, now: 101)
+        }
+        sample.accept(metersPerSecond: 5, timestamp: 99, now: 101)
+        sample.accept(metersPerSecond: 7, timestamp: 110, now: 101)
+        XCTAssertEqual(sample.value(at: 105), 36)
+        XCTAssertNil(sample.value(at: 105.1))
+        sample.accept(metersPerSecond: 0, timestamp: 106, now: 106)
+        XCTAssertEqual(sample.value(at: 106), 0)
+        sample.accept(metersPerSecond: 11.6, timestamp: 107, now: 107)
+        XCTAssertEqual(sample.value(at: 107), 42)
+        XCTAssertEqual(sample.accepted, 3)
+    }
+
+    func testUltraInstrumentSilenceBacksOffAndRecoversAfterThreeAttempts() {
+        var progress = UltraInstrumentProgress(now: 0)
+        XCTAssertEqual(progress.check(now: 5, received: nil, decoded: nil, canRequest: true), .none)
+        XCTAssertEqual(progress.check(now: 6, received: nil, decoded: nil, canRequest: false), .none)
+        XCTAssertEqual(progress.attempts, 0)
+        for t in [6.0, 16, 36, 96] {
+            XCTAssertEqual(progress.check(now: t, received: nil, decoded: nil, canRequest: true),
+                           .request(rebuild: false))
+            XCTAssertEqual(progress.check(now: t + 2, received: nil, decoded: nil, canRequest: true), .none)
+        }
+        XCTAssertEqual(progress.check(now: 100, received: 99, decoded: 99, canRequest: true), .resumed)
+        XCTAssertEqual(progress.check(now: 102, received: 101, decoded: 101, canRequest: true), .none)
+        XCTAssertEqual(progress.attempts, 0)
+        XCTAssertEqual(progress.check(now: 108, received: 101, decoded: 101, canRequest: true),
+                       .request(rebuild: false))
+    }
+
+    func testUltraInstrumentStalledDecoderAndStaticMapAreDistinct() {
+        var progress = UltraInstrumentProgress(now: 0)
+        XCTAssertEqual(progress.check(now: 8, received: 7, decoded: 1, canRequest: true),
+                       .request(rebuild: false))
+        XCTAssertEqual(progress.check(now: 18, received: 17, decoded: 1, canRequest: true),
+                       .request(rebuild: true))
+        XCTAssertEqual(progress.check(now: 20, received: 19, decoded: 19, canRequest: true), .resumed)
+        XCTAssertEqual(progress.check(now: 26, received: 19, decoded: 19, canRequest: true), .none)
+        XCTAssertEqual(progress.check(now: 38, received: 19, decoded: 19, canRequest: true),
+                       .request(rebuild: false))
+    }
+
     func testUltraDisplayAndFeatureContract() throws {
         let offer = ["hevc", "uiSync", "vehicleStateProtocol"]
         XCTAssertEqual(UltraProfile.enabled(offer, installed: true, canDecodeHEVC: true), ["uiSync", "hevc"])
@@ -679,6 +737,8 @@ final class UltraTests: XCTestCase {
         XCTAssertEqual(try b.bootstrapCluster(display: "Cluster_Display", attempt: 3), second)
         XCTAssertEqual(b.sessionNumber, 2)
         XCTAssertNil(try b.bootstrapCluster(display: "Cluster_Display", attempt: 5))
+        XCTAssertEqual(b.pendingClusterHandshake, second)
+        XCTAssertNil(a.pendingClusterHandshake)
         func message(_ display: String, _ sn: Int, kind: Int = 1, psn: Int = 1) throws -> UltraPack.Map {
             let head = ["type": kind, "ssn": sn, "psn": psn, "asn": 1, "version": 2]
             let body = try PropertyListSerialization.data(fromPropertyList: head, format: .binary, options: 0)
@@ -691,6 +751,7 @@ final class UltraTests: XCTestCase {
         XCTAssertEqual(try b.receive(panel: message("Cluster_Display", 2)).count, 4)
         XCTAssertTrue(b.ready)
         XCTAssertNil(try b.bootstrapCluster(display: "Cluster_Display", attempt: 4))
+        XCTAssertNil(b.pendingClusterHandshake)
         XCTAssertEqual(try b.receive(panel: message("Cluster_Display", 2, kind: 2, psn: 5)).count, 1)
         XCTAssertFalse(b.ready)
         var transport = UltraFrames()
@@ -735,6 +796,7 @@ final class UltraTests: XCTestCase {
             XCTAssertEqual(try sync.begin(display: display), answer)
             XCTAssertEqual(try sync.bootstrapCluster(display: display, attempt: 2), answer)
             XCTAssertEqual(try sync.bootstrapCluster(display: display, attempt: 4), answer)
+            XCTAssertEqual(sync.pendingClusterHandshake, answer)
             XCTAssertTrue(try sync.receive(panel: message(1, 3, 5)).isEmpty)
             XCTAssertFalse(sync.ready)
             XCTAssertEqual(try sync.receive(panel: message(1, session, 5)).count, 3)

@@ -2,6 +2,7 @@ import Foundation
 import UIKit
 import CoreImage
 import AVFoundation
+import CoreLocation
 
 extension UltraView {
     var title: String {
@@ -70,6 +71,131 @@ enum UltraPreferences {
     }
 }
 
+/// Separate from NIU's foreground-only map cadence and the low-accuracy
+/// keep-alive manager. Created, driven and stopped on the main run loop.
+@MainActor private final class UltraSpeedSource: NSObject, @preconcurrency CLLocationManagerDelegate {
+    private var manager: CLLocationManager?
+    private var sample = UltraSpeedSample()
+    private var updating = false
+    private var lastError: Int?
+    private var lastState = ""
+    private var lastReport = -Double.infinity
+    private var report: ((String) -> Void)?
+
+    func start(report: ((String) -> Void)?) {
+        guard manager == nil else { return }
+        self.report = report
+        let location = CLLocationManager()
+        manager = location
+        location.desiredAccuracy = kCLLocationAccuracyBest
+        location.distanceFilter = kCLDistanceFilterNone
+        location.activityType = .otherNavigation
+        location.pausesLocationUpdatesAutomatically = false
+        location.delegate = self
+        let center = NotificationCenter.default
+        for name in [UIApplication.didBecomeActiveNotification, UIApplication.didEnterBackgroundNotification] {
+            center.addObserver(self, selector: #selector(applicationChanged(_:)), name: name, object: nil)
+        }
+        syncPolicy()
+    }
+
+    @objc private func applicationChanged(_ notification: Notification) {
+        syncPolicy()
+    }
+
+    func syncPolicy() {
+        guard let manager else { return }
+        let always = manager.authorizationStatus == .authorizedAlways
+        let background = NiuGlobalBackgroundLocationPolicy.shouldKeepAlive(
+            globalEnabled: NiuGlobalBackgroundLocationPolicy.isEnabled(),
+            running: true, hasAlwaysAuthorization: always)
+        let permitted = UltraSpeedSample.mayUpdate(
+            foreground: UIApplication.shared.applicationState != .background,
+            authorized: always || manager.authorizationStatus == .authorizedWhenInUse,
+            backgroundAllowed: background)
+        if manager.allowsBackgroundLocationUpdates != background {
+            manager.allowsBackgroundLocationUpdates = background
+        }
+        if permitted != updating {
+            updating = permitted
+            if permitted {
+                manager.startUpdatingLocation()
+            } else {
+                manager.stopUpdatingLocation()
+                sample = UltraSpeedSample()
+            }
+        }
+        diagnose()
+    }
+
+    func stop() {
+        NotificationCenter.default.removeObserver(self)
+        manager?.delegate = nil
+        manager?.stopUpdatingLocation()
+        manager?.allowsBackgroundLocationUpdates = false
+        manager = nil
+        sample = UltraSpeedSample()
+        updating = false
+        lastError = nil
+        lastState = ""
+        report = nil
+    }
+
+    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        if manager === self.manager { syncPolicy() }
+    }
+
+    func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        guard manager === self.manager, updating else { return }
+        let now = Date().timeIntervalSince1970
+        lastError = nil
+        for fix in locations where fix.horizontalAccuracy >= 0 && fix.speedAccuracy >= 0 {
+            sample.accept(metersPerSecond: fix.speed, timestamp: fix.timestamp.timeIntervalSince1970, now: now)
+        }
+    }
+
+    func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+        guard manager === self.manager, updating else { return }
+        lastError = (error as NSError).code
+        syncPolicy()
+    }
+
+    func current() -> Int? {
+        guard manager != nil else { return nil }
+        diagnose()
+        return sample.value(at: Date().timeIntervalSince1970)
+    }
+
+    private func diagnose() {
+        guard let manager else { return }
+        let now = Date().timeIntervalSince1970
+        let uptime = ProcessInfo.processInfo.systemUptime
+        let state = [UIApplication.shared.applicationState == .background ? "background" : "foreground",
+                     String(manager.authorizationStatus.rawValue),
+                     manager.allowsBackgroundLocationUpdates ? "1" : "0",
+                     updating ? "1" : "0", sample.value(at: now) == nil ? "0" : "1",
+                     lastError.map { String($0) } ?? "—"]
+        let key = state.joined(separator: "/")
+        guard key != lastState || uptime - lastReport >= 60 else { return }
+        lastState = key
+        lastReport = uptime
+        let age = sample.timestamp.map { String(format: "%.1f", max(0, now - $0)) } ?? "—"
+        report?(CWL("Ultra 车速 GPS，状态 {1}，授权码 {2}，后台许可 {3}，采集中 {4}，有效 {5}，错误码 {6}，样本年龄 {7} 秒，累计有效样本 {8}。",
+                    state + [age, String(sample.accepted)]))
+    }
+
+    // Ultra may reuse a current foreground fix only when weather is enabled.
+    var weatherFix: NiuWeatherFix? {
+        guard let manager, UIApplication.shared.applicationState == .active,
+              manager.authorizationStatus == .authorizedAlways || manager.authorizationStatus == .authorizedWhenInUse,
+              let fix = manager.location, fix.horizontalAccuracy >= 0,
+              (0...60).contains(-fix.timestamp.timeIntervalSinceNow),
+              CLLocationCoordinate2DIsValid(fix.coordinate) else { return nil }
+        return NiuWeatherFix(latitude: fix.coordinate.latitude, longitude: fix.coordinate.longitude,
+                             timestamp: fix.timestamp.timeIntervalSince1970)
+    }
+}
+
 /// Shared by the probe, media session and outputs of one local projection.
 final class UltraDashboard: @unchecked Sendable {
     private let lock = NSLock()
@@ -79,9 +205,13 @@ final class UltraDashboard: @unchecked Sendable {
     let speedScale = UltraSpeedScale.load()
     let consoleDark: Bool
     @MainActor var onStartupStall: (() -> Void)?
-    @MainActor var onPressureStatus: ((String) -> Void)?
+    @MainActor var onDiagnostic: ((String) -> Void)?
     @MainActor private var lastPressureStatus: String?
-    private let speed = NiuMapSpeed()
+    @MainActor private lazy var speed = UltraSpeedSource()
+    @MainActor func updateSpeedPolicy() { speed.syncPolicy() }
+    private var inactive = false
+    var useSoftwareRendering: Bool { lock.withLock { inactive } }
+    @MainActor func setInactive(_ value: Bool) { lock.withLock { inactive = value } }
     private var available = false
     private var sample = UltraReadings()
     private var displayOptions = UltraDisplayOptions.load()
@@ -142,11 +272,15 @@ final class UltraDashboard: @unchecked Sendable {
 
     @MainActor func start() {
         guard timer == nil else { return }
-        speed.start()
+        setInactive(UIApplication.shared.applicationState != .active)
+        speed.start(report: onDiagnostic)
         refresh()
         let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] timer in
             guard let self else { timer.invalidate(); return }
-            Task { @MainActor in self.refresh() }
+            Task { @MainActor in
+                guard self.timer != nil else { return }
+                self.refresh()
+            }
         }
         self.timer = timer
         RunLoop.main.add(timer, forMode: .common)
@@ -170,7 +304,7 @@ final class UltraDashboard: @unchecked Sendable {
         settings.wheelPressure = options.bottomPressure || (hasCenter && options.center == .pressure)
         settings.wheelTemperature = hasOutside
         let values = NiuDashData.ultraSnapshot(settings)
-        let kmh = speed.kmh.flatMap { $0.isFinite && (0...300).contains($0) ? Int($0.rounded()) : nil }
+        let kmh = speed.current()
         let useWeather = hasOutside && (options.ambient == .weather || (values.frontTemperatureC == nil && values.ultraPreviousFrontC == nil))
         let outside = weather.read(useWeather && NiuDashWeatherSettings.isEnabled() ? speed.weatherFix : nil)
         let snapshot = UltraReadings(kmh: kmh, charge: values.socIsLastKnown ? nil : values.soc,
@@ -223,7 +357,7 @@ final class UltraDashboard: @unchecked Sendable {
         }
         if report != lastPressureStatus {
             lastPressureStatus = report
-            onPressureStatus?(report)
+            onDiagnostic?(report)
         }
     }
 

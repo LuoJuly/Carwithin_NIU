@@ -422,6 +422,50 @@ struct UltraConsole {
     }
 }
 
+/// Measures new decoded instrument pictures, not repeats of the same local
+/// composite. A single requested keyframe does not prove live motion resumed.
+struct UltraInstrumentProgress {
+    enum Action: Equatable {
+        case none, resumed, request(rebuild: Bool)
+    }
+    private let opened: TimeInterval
+    private var nextRequest: TimeInterval
+    private var awaitingPicture = false
+    private var lastChecked: TimeInterval?
+    private var liveChecks = 0
+    private(set) var attempts = 0
+
+    init(now: TimeInterval) {
+        opened = now
+        nextRequest = now + 6
+    }
+
+    mutating func check(now: TimeInterval, received: TimeInterval?, decoded: TimeInterval?,
+                        canRequest: Bool) -> Action {
+        let latest = max(opened, decoded ?? opened)
+        if let decoded, decoded >= opened, now - decoded < 6, decoded > (lastChecked ?? -.infinity) {
+            lastChecked = decoded
+            liveChecks += 1
+            if liveChecks >= 2 {
+                attempts = 0
+                nextRequest = decoded + 6
+            }
+            if awaitingPicture {
+                awaitingPicture = false
+                return .resumed
+            }
+        } else { liveChecks = 0 }
+        guard now - latest >= 6, now >= nextRequest, canRequest else { return .none }
+        attempts += 1
+        nextRequest = now + (attempts == 1 ? 10 : attempts == 2 ? 20 : 60)
+        awaitingPicture = true
+        liveChecks = 0
+        // A static or silent upstream is not a decoder failure.
+        let stalled = received.map { $0 > latest && now - $0 < 6 } ?? false
+        return .request(rebuild: stalled && attempts >= 2)
+    }
+}
+
 /// Loading the first scene frame and failing to render it are distinct.
 /// A delayed transport handshake does not imply a failed theme renderer.
 enum UltraOverlaySource: Equatable {
@@ -466,6 +510,10 @@ struct UltraSync {
     private var pendingMap: (sequence: Int, packet: Data)?
     private var mapRetried = false
     var awaitingPeerConfirmation: Bool { peerAnswer != nil }
+    var pendingClusterHandshake: Data? {
+        guard drivesCluster, waiting, !ready else { return nil }
+        return peerAnswer ?? pendingReset
+    }
     private(set) var ready = false
     private let layouts: [UltraLayout]
     private(set) var selected: UltraSelection

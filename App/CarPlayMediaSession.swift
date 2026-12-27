@@ -85,6 +85,10 @@ final class CarPlayMediaSession {
     private var ultraMapBytes = 0
     private var ultraMapOpened = false
     private var ultraMapPackets = 0
+    private var lastInstrumentUnit: TimeInterval?
+    var lastInstrumentOutput: TimeInterval?
+    private var instrumentProgress = UltraInstrumentProgress(now: 0)
+    private var nextInstrumentReport = -Double.infinity
     private var ultraRelease: [String: Any]?
     private var ultraRecorded = false
     func recordUltra() {
@@ -299,6 +303,13 @@ final class CarPlayMediaSession {
             self.ultraMapBytes = 0
             self.ultraMapPackets = 0
             self.ultraMapOpened = false
+            if self.ultra != nil {
+                self.lastInstrumentUnit = nil
+                self.lastInstrumentOutput = nil
+                self.nextInstrumentReport = -.infinity
+                self.instrumentProgress = UltraInstrumentProgress(now: ProcessInfo.processInfo.systemUptime)
+                self.monitorInstrument(connection)
+            }
             if self.ultra?.managesPanels == true {
                 self.monitorUltraStartup(connection, screen: screen)
             }
@@ -317,6 +328,7 @@ final class CarPlayMediaSession {
                 for unit in units {
                     if self.ultra != nil {
                         self.ultraMapPackets += 1
+                        self.lastInstrumentUnit = ProcessInfo.processInfo.systemUptime
                         if self.ultraMapPackets == 1 || (!self.ultraMapOpened && screen.hasOpeningPicture) {
                             self.onLog?(CWL("Ultra 111 已收到 {1}，累计 {2} 字节，关键帧 {3}。",
                                 [screen.codec.displayName, String(self.ultraMapBytes), screen.hasOpeningPicture ? "1" : "0"]))
@@ -341,6 +353,41 @@ final class CarPlayMediaSession {
             else { self.retryMapOpening(on: connection) }
         }
         return listener.port
+    }
+
+    // The monitor belongs to one 111 socket. Keep it independent from 110
+    // activity, the foreground preview and the ordinary CarPlay retry budget.
+    private func monitorInstrument(_ connection: MediaTCPConnection) {
+        queue.asyncAfter(deadline: .now() + .seconds(2)) { [weak self, weak connection] in
+            guard let self, let connection, self.mapConnection === connection,
+                  let ultra = self.ultra, let dashboard = self.cluster?.ultra else { return }
+            self.monitorInstrument(connection)
+            let now = ProcessInfo.processInfo.systemUptime
+            guard dashboard.view != .main, let compositor = self.browserScreens?.compositor else {
+                self.instrumentProgress = UltraInstrumentProgress(now: now)
+                return
+            }
+            let decoded = compositor.instrumentDecodedAt
+            let action = self.instrumentProgress.check(now: now, received: self.lastInstrumentUnit,
+                                                        decoded: decoded, canRequest: self.hasEventChannel)
+            if now >= self.nextInstrumentReport || action != .none {
+                func age(_ t: TimeInterval?) -> String { t.map { String(Int(max(0, now - $0))) } ?? "—" }
+                self.nextInstrumentReport = now + 60
+                self.onLog?(CWL("Ultra 111 监测，距收帧 {1} 秒，距解码 {2} 秒，距合成输出 {3} 秒，事件通道 {4}，布局 {5}。",
+                                [age(self.lastInstrumentUnit), age(decoded), age(self.lastInstrumentOutput),
+                                 self.hasEventChannel ? "1" : "0", ultra.uiStatus]))
+            }
+            switch action {
+            case .none: break
+            case .resumed:
+                self.onLog?(CWL("Ultra 111 已再次解码出画，继续监测仪表视频。"))
+            case .request(let rebuild):
+                if rebuild { compositor.rebuildInstrumentOnKey() }
+                let sent = self.requestMapKeyFrame()
+                self.onLog?(CWL("Ultra 111 未解码到新画面，补帧请求 {1}，已发送 {2}，下个关键帧重建解码器 {3}。",
+                                [String(self.instrumentProgress.attempts), sent ? "1" : "0", rebuild ? "1" : "0"]))
+            }
+        }
     }
 
     private func monitorUltraStartup(_ connection: MediaTCPConnection, screen: ScreenStream) {

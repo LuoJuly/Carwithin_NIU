@@ -8,8 +8,13 @@ import CoreVideo
 final class UltraCompositor: @unchecked Sendable {
     private let main = ClusterBluetoothDecoder()
     private let instruments = ClusterBluetoothDecoder()
+    var instrumentDecodedAt: TimeInterval? { instruments.ultraDecodedAt }
+    func rebuildInstrumentOnKey() { instruments.requestUltraRebuild() }
     private let worker = DispatchQueue(label: "CarWithin.ultra.render", qos: .userInitiated)
     private let context = CIContext(options: [.cacheIntermediates: false])
+    // Keep background output independent of foreground GPU availability.
+    private lazy var softwareContext = CIContext(options: [.useSoftwareRenderer: true, .cacheIntermediates: false])
+    private var softwareRendering = false
     private let cluster: CarPlayClusterSession
     private let dashboard: UltraDashboard
     let browser: Bool
@@ -170,6 +175,12 @@ final class UltraCompositor: @unchecked Sendable {
     private func render() {
         let center = main.frame, panel = instruments.frame
         let requested = dashboard.view
+        let inactive = dashboard.useSoftwareRendering
+        if softwareRendering != inactive {
+            softwareRendering = inactive
+            force = true
+            onSceneStatus?(inactive ? CWL("Ultra 已切换后台软件合成。") : CWL("Ultra 已恢复前台合成。"))
+        }
         if separateOutput != (requested == .separate) {
             separateOutput = requested == .separate
             if browser { resetEncoder() }
@@ -286,7 +297,8 @@ final class UltraCompositor: @unchecked Sendable {
             reportFailure()
             return
         }
-        context.render(canvas.cropped(to: bounds), to: result)
+        let renderer = softwareRendering ? softwareContext : context
+        renderer.render(canvas.cropped(to: bounds), to: result)
         guard dashboard.view == requested else { force = true; return }
         onFrame?(result, view, drawing != nil && overlay != nil)
         if browser {

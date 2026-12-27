@@ -201,6 +201,10 @@ final class ClusterBluetoothDecoder: @unchecked Sendable {
     private let lock = NSLock()
     private var latest: CVPixelBuffer?
     private var epoch = 0
+    private var lastDecoded: TimeInterval?
+    private var refreshOnKey = false
+    var ultraDecodedAt: TimeInterval? { lock.withLock { lastDecoded } }
+    func requestUltraRebuild() { lock.withLock { refreshOnKey = true } }
     private var failed = false
     private var reportedError = false
     var diagnostic: ((String) -> Void)?
@@ -219,7 +223,10 @@ final class ClusterBluetoothDecoder: @unchecked Sendable {
     var frame: CVPixelBuffer? { lock.withLock { latest } }
 
     func reset() {
-        lock.withLock { latest = nil; epoch &+= 1; failed = false; reportedError = false }
+        lock.withLock {
+            latest = nil; epoch &+= 1; failed = false; reportedError = false
+            lastDecoded = nil; refreshOnKey = false
+        }
         worker.async { [self] in
             decoder?.invalidate()
             decoder = nil
@@ -241,6 +248,10 @@ final class ClusterBluetoothDecoder: @unchecked Sendable {
                 var picture: [Data] = []
                 var rebuild = lock.withLock { () -> Bool in
                     defer { failed = false }
+                    if ultraCodec != nil, keyframe, refreshOnKey {
+                        refreshOnKey = false
+                        return true
+                    }
                     return failed
                 }
                 let codec = ultraCodec ?? .h264
@@ -262,6 +273,10 @@ final class ClusterBluetoothDecoder: @unchecked Sendable {
                         guard let self else { return }
                         let first = self.lock.withLock { () -> Bool in
                             guard self.epoch == run else { return false }
+                            if ultraCodec != nil {
+                                self.lastDecoded = ProcessInfo.processInfo.systemUptime
+                                self.refreshOnKey = false
+                            }
                             defer { self.latest = buffer; self.reportedError = false }
                             return self.latest == nil || self.reportedError
                         }

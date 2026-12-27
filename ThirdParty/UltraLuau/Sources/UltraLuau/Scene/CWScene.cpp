@@ -216,7 +216,10 @@ void gradient(Context c, const Layer& l, CGRect r) {
         double angle = atan2(b.y-a.y,b.x-a.x);
         double radius = hypot(r.size.width,r.size.height) * 2;
         constexpr int count = 720;
-        constexpr double step = 2 * std::numbers::pi / count;
+        // DP conical stops run counterclockwise from the gradient's end
+        // point. In the y-down scene the angle must decrease, so both the
+        // highlight and its tick mask trail the reading toward zero.
+        constexpr double step = -2 * std::numbers::pi / count;
         CGContextSetShouldAntialias(c, false);
         for (int i=0; i<count; ++i) {
             double u = (i+.5)/count;

@@ -1,5 +1,31 @@
 import Foundation
 
+/// Session-only speed, with no coordinates or history. Reject a late or invalid
+/// fix without erasing a newer usable speed, but never extend that speed's TTL.
+struct UltraSpeedSample {
+    private(set) var timestamp: TimeInterval?
+    private var speed = 0
+    private(set) var accepted = 0
+
+    static func mayUpdate(foreground: Bool, authorized: Bool, backgroundAllowed: Bool) -> Bool {
+        authorized && (foreground || backgroundAllowed)
+    }
+
+    mutating func accept(metersPerSecond: Double, timestamp: TimeInterval, now: TimeInterval) {
+        let kmh = metersPerSecond * 3.6
+        guard kmh.isFinite, (0...300).contains(kmh), (0...5).contains(now - timestamp),
+              timestamp > (self.timestamp ?? -.infinity) else { return }
+        self.timestamp = timestamp
+        speed = Int(kmh.rounded())
+        accepted += 1
+    }
+
+    func value(at now: TimeInterval) -> Int? {
+        guard let timestamp, (0...5).contains(now - timestamp) else { return nil }
+        return speed
+    }
+}
+
 /// Captured once per projection so the phone and the local scene agree.
 /// The display range is independent of the measured speed's valid range.
 enum UltraSpeedScale: Int, CaseIterable, Sendable {

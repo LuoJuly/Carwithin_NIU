@@ -67,6 +67,8 @@ final class NativeReceiver {
                 guard let self, let media = self.activeMedia else { return }
                 guard observed === media else { begin(media); return }
                 let map = media.browserScreens?.compositor == nil ? media.browserScreens?.showingMap == true : media.ultraSourceIsMap
+                // Ultra monitors 111 independently, including before the first frame.
+                if map, media.browserScreens?.compositor != nil { return }
                 let now = ProcessInfo.processInfo.systemUptime
                 guard media.hasEventChannel, media.hasProjectedVideoConnection,
                       media.projectedVideo.needsKeyFrame(map: map, now: now) else { return }
@@ -86,7 +88,7 @@ final class NativeReceiver {
         backgroundVideoTimer = nil
         if let media = activeMedia {
             let progress = media.projectedVideo
-            if let last = progress.lastFrame {
+            if let last = progress.lastFrame, !(progress.map && media.browserScreens?.compositor != nil) {
                 let gap = Int(ProcessInfo.processInfo.systemUptime - last)
                 log("结束后台监测，外接视频源 \(progress.map ? 111 : 110)，距上帧 \(gap) 秒，后台补帧请求 \(progress.attempts) 次，事件通道\(media.hasEventChannel ? "可用" : "不可用")")
             }
@@ -1757,6 +1759,7 @@ final class NativeReceiver {
                                 if self.dashboardSourceID != nil {
                                     self.dashboardSource.video = ProcessInfo.processInfo.systemUptime
                                 }
+                                if view != .main { media.lastInstrumentOutput = ProcessInfo.processInfo.systemUptime }
                                 if media.presentedView != view || media.showingTheme != themed {
                                     media.presentedView = view
                                     media.showingTheme = themed

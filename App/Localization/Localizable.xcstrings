@@ -1,6 +1,83 @@
 {
   "sourceLanguage": "zh-Hans",
   "strings": {
+    "Ultra 已切换后台软件合成。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra switched to software compositing in the background."
+          }
+        }
+      }
+    },
+    "Ultra 已恢复前台合成。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra resumed foreground compositing."
+          }
+        }
+      }
+    },
+    "Ultra 车速 GPS，状态 {1}，授权码 {2}，后台许可 {3}，采集中 {4}，有效 {5}，错误码 {6}，样本年龄 {7} 秒，累计有效样本 {8}。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra GPS speed, state {1}, authorization code {2}, background allowed {3}, tracking {4}, valid {5}, error code {6}, sample age {7} s, valid samples {8}."
+          }
+        }
+      }
+    },
+    "Ultra 111 监测，距收帧 {1} 秒，距解码 {2} 秒，距合成输出 {3} 秒，事件通道 {4}，布局 {5}。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra 111 monitor, last input {1} s ago, last decode {2} s ago, last composite {3} s ago, event channel {4}, layout {5}."
+          }
+        }
+      }
+    },
+    "Ultra 111 已再次解码出画，继续监测仪表视频。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra 111 decoded a new picture. Cluster monitoring continues."
+          }
+        }
+      }
+    },
+    "Ultra 111 未解码到新画面，补帧请求 {1}，已发送 {2}，下个关键帧重建解码器 {3}。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra 111 has no new decoded picture. Keyframe request {1}, sent {2}, rebuild decoder on next keyframe {3}."
+          }
+        }
+      }
+    },
+    "Ultra 130 仪表仍未同步，按原会话序号 {1} 补发握手。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra 130 cluster sync still pending. Retried the handshake with the existing session number {1}."
+          }
+        }
+      }
+    },
     "主屏状态栏": {
       "extractionState": "manual",
       "localizations": {
@@ -96339,13 +96416,13 @@
         }
       }
     },
-    "锁屏前，请在 iPhone「设置 › 通用 › CarPlay › CarWithin」中打开「锁定时允许 CarPlay」。后台运行会增加耗电。画中画仅显示实时画面。离开 App 时自动开启需打开 iPhone「设置 › 通用 › 画中画」中的自动选项。\n所有车型默认开启后台定位保活，启动 App 时分步申请“始终”权限。仅在投屏运行且已获“始终”定位权限时生效。停止/关闭/失权立即释放。只用于维持后台运行，不保存、不记录、不上传坐标，不改变后台音频、画中画或地图定位。iOS 可能回收后台定位或挂起 App，开启不保证一定不断连。": {
+    "锁屏前，请在 iPhone「设置 › 通用 › CarPlay › CarWithin」中打开「锁定时允许 CarPlay」。后台运行会增加耗电。画中画仅显示实时画面。离开 App 时自动开启需打开 iPhone「设置 › 通用 › 画中画」中的自动选项。\n所有车型默认开启后台定位保活，启动 App 时分步申请“始终”权限。仅在投屏运行且已获“始终”定位权限时生效。停止/关闭/失权立即释放。开启后，Ultra 投屏还会在后台持续获取 GPS 车速，可能增加耗电。测速不保存或上传坐标，不改变后台音频、画中画或地图定位。iOS 可能回收后台定位或挂起 App，开启不保证一定不断连。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Before locking, enable “Allow CarPlay While Locked” in iPhone Settings › General › CarPlay › CarWithin. Background running increases battery use. Picture in Picture shows live video only. Automatic activation on leaving the app requires enabling the auto option in iPhone Settings › General › Picture in Picture.\nAll models enable background location keep-alive by default and request “Always” permission step by step when the app starts. It applies only while projection is running and “Always” location permission is granted. Stops immediately on stop/close/permission loss. Used only to maintain background running; never saves, logs, or uploads coordinates, and does not change background audio, Picture in Picture, or map location. iOS may reclaim background location or suspend the app; enabling does not guarantee a persistent connection."
+            "value": "Before locking, enable “Allow CarPlay While Locked” in iPhone Settings › General › CarPlay › CarWithin. Background running increases battery use. Picture in Picture shows live video only. Automatic activation on leaving the app requires enabling the auto option in iPhone Settings › General › Picture in Picture.\nAll models enable background location keep-alive by default and request “Always” permission step by step when the app starts. It applies only while projection is running and “Always” location permission is granted. Stops immediately on stop/close/permission loss. Ultra projection also keeps GPS speed updated in the background, which may increase battery use. Speed tracking does not save or upload coordinates or change background audio, Picture in Picture, or map location. iOS may reclaim background location or suspend the app; enabling does not guarantee a persistent connection."
           }
         }
       }
