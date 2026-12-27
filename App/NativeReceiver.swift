@@ -1265,8 +1265,9 @@ final class NativeReceiver {
             if let media = self.activeMedia, media.browserScreens?.compositor != nil {
                 guard let view = media.presentedView else { return }
                 routed = points.compactMap { point in
-                    guard let y = view.mainY(point.y) else { return nil }
-                    return TouchPoint(id: point.id, x: point.x, y: y)
+                    let padded = media.browserScreens?.compositor?.browser == true
+                    guard let x = view.mainX(point.x, browserCanvas: padded), let y = view.mainY(point.y) else { return nil }
+                    return TouchPoint(id: point.id, x: x, y: y)
                 }
             } else {
                 guard source == "local" || self.activeMedia?.browserScreens == nil else { return }
@@ -1678,8 +1679,12 @@ final class NativeReceiver {
                         compositor.onFailure = { [weak self] in
                             self?.queue.async { [weak self] in self?.log(CWL("Ultra 合成或浏览器编码失败，正在重试。")) }
                         }
+                        // Never accumulate full-resolution raw frames behind a busy receiver queue.
+                        let pendingFrames = DispatchSemaphore(value: 2)
                         compositor.onFrame = { [weak self, weak media, weak state, run = generation] image, view, themed in
-                            self?.queue.async { [weak self, weak media, weak state] in
+                            guard let queue = self?.queue, pendingFrames.wait(timeout: .now()) == .success else { return }
+                            queue.async { [weak self, weak media, weak state] in
+                                defer { pendingFrames.signal() }
                                 guard let self, let media, self.generation == run, state?.media === media,
                                       media.browserScreens?.compositor != nil else { return }
                                 if media.presentedView != view || media.showingTheme != themed {

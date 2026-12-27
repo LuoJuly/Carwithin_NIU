@@ -9,6 +9,14 @@ enum UltraView: String, CaseIterable, Sendable {
         return cluster ? self : .main
     }
 
+    // Keep the browser's 1920 x 720 stream stable across live changes. A stacked
+    // pair is 4:3, occupying the center half of that canvas.
+    func mainX(_ x: Double, browserCanvas: Bool) -> Double? {
+        guard (0...1).contains(x), self != .cluster else { return nil }
+        guard self == .pair && browserCanvas else { return x }
+        return (0.25...0.75).contains(x) ? (x - 0.25) * 2 : nil
+    }
+
     func mainY(_ y: Double) -> Double? {
         guard (0...1).contains(y) else { return nil }
         switch self {

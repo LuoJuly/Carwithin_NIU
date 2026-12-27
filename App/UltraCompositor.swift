@@ -12,7 +12,7 @@ final class UltraCompositor: @unchecked Sendable {
     private let context = CIContext(options: [.cacheIntermediates: false])
     private let cluster: CarPlayClusterSession
     private let dashboard: UltraDashboard
-    private let browser: Bool
+    let browser: Bool
     private var timer: DispatchSourceTimer?
     private var encoder: H264Encoder?
     private var encoderEpoch = 0
@@ -87,12 +87,15 @@ final class UltraCompositor: @unchecked Sendable {
               (view != .cluster && previousMain !== center) || (view != .main && previousCluster !== panel) ||
               now - lastOutput >= 1 else { return }
 
-        let width = view == .pair ? 1280 : 1920, height = view == .pair ? 960 : 720
+        let compact = view == .pair && !browser
+        let width = compact ? 1280 : 1920, height = compact ? 960 : 720
         let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+        let pairWidth: CGFloat = browser ? 960 : 1280
+        let lower = CGRect(x: bounds.midX - pairWidth / 2, y: 0, width: pairWidth, height: bounds.height / 2)
         let full = CGRect(x: 0, y: 0, width: 1920, height: 720)
         var canvas = CIImage(color: .black).cropped(to: bounds)
         if view != .cluster, let center {
-            let box = view == .pair ? CGRect(x: 0, y: 0, width: 1280, height: 480) : bounds
+            let box = view == .pair ? lower : bounds
             canvas = fit(CIImage(cvPixelBuffer: center), in: box).composited(over: canvas)
         }
         if drawing != previousDrawing { overlay = drawing.flatMap { dashboard.render($0) } }
@@ -109,7 +112,7 @@ final class UltraCompositor: @unchecked Sendable {
             var picture = fit(map, in: target).composited(over: CIImage(color: .black)).cropped(to: full)
             if let overlay { picture = overlay.composited(over: picture) }
             if let card { picture = card.composite(over: picture, in: video) }
-            let box = view == .pair ? CGRect(x: 0, y: 480, width: 1280, height: 480) : bounds
+            let box = view == .pair ? lower.offsetBy(dx: 0, dy: lower.height) : bounds
             canvas = fit(picture, in: box).composited(over: canvas)
         }
 
@@ -124,7 +127,6 @@ final class UltraCompositor: @unchecked Sendable {
         context.render(canvas.cropped(to: bounds), to: result)
         onFrame?(result, view, drawing != nil && overlay != nil)
         if browser {
-            if (previousView == .pair) != (view == .pair) { resetEncoder() }
             let key = force || view != previousView || now - lastKey >= 1
             encode(result, width: width, height: height, key: key, now: now)
         }
@@ -160,11 +162,13 @@ final class UltraCompositor: @unchecked Sendable {
                         case .success(let frame):
                             self.failed = false
                             self.onPacket?(frame.data)
-                        case .failure(H264EncoderError.frameDropped):
-                            self.force = true
-                        case .failure:
-                            self.resetEncoder()
-                            self.reportFailure()
+                        case .failure(let error):
+                            if case H264EncoderError.frameDropped = error {
+                                self.force = true
+                            } else {
+                                self.resetEncoder()
+                                self.reportFailure()
+                            }
                         }
                     }
                 }
