@@ -1,8 +1,42 @@
 import XCTest
+import CoreGraphics
 @testable import TDSCarKitCore
 
 final class UltraTests: XCTestCase {
     typealias Fields = [String: Any]
+
+    func testIsolatedClusterSceneDrawsAndRejectsInvalidResources() throws {
+        let scene = try UltraScene()
+        let source = Data("""
+        local layer = CP.DPLayer.create()
+        layer.frame = CP.DPRect(0, 0, 10, 10)
+        layer.backgroundColor = CP.DPColor(1, 0, 0, 1)
+        CP.setRootLayer("Cluster_Display", layer)
+        assert(io == nil and os == nil)
+        assert(CP.getVehicleData({2})[2] == CP.INVALIDVALUE)
+        assert(next(CP.setVehicleData({[2] = 42})) == nil)
+        """.utf8)
+        XCTAssertThrowsError(try scene.add("../main.lua", source))
+        XCTAssertThrowsError(try scene.add("main.luac", source))
+        try scene.add("main.lua", source)
+        let color = UltraLayout.Palette(id: "custom", light: "", dark: "")
+        let layout = UltraLayout(id: "6C45CC47-EC01-527A-B40D-1316AA9C936F", name: "test", active: [:], palettes: [color])
+        let choice = UltraSelection(layout: layout, palette: color, dark: true)
+        try scene.start(display: "Cluster_Display", selection: choice)
+        XCTAssertEqual(try scene.tick(0, UltraReadings()), 1)
+        let ctx = try XCTUnwrap(CGContext(data: nil, width: 10, height: 10, bitsPerComponent: 8,
+                                          bytesPerRow: 40, space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        try scene.draw(in: ctx)
+        let bytes = try XCTUnwrap(ctx.data).assumingMemoryBound(to: UInt8.self)
+        XCTAssertEqual(Array(UnsafeBufferPointer(start: bytes, count: 4)), [255, 0, 0, 255])
+        XCTAssertThrowsError(try scene.tick(-1, UltraReadings()))
+        XCTAssertThrowsError(try scene.draw(in: ctx))
+
+        let bad = try UltraScene()
+        try bad.add("main.lua", Data("require('../escape')".utf8))
+        XCTAssertThrowsError(try bad.start(display: "Cluster_Display", selection: choice))
+    }
 
     func testThemeImportRejectsWrongFileAndRepackedArchive() throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

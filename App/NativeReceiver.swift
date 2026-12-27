@@ -1695,6 +1695,12 @@ final class NativeReceiver {
                                 else { self.requestKeyFrameOnQueue(reason: CWL("Ultra 主屏解码恢复")) }
                             }
                         }
+                        compositor.onSceneStatus = { [weak self, weak media, weak state] status in
+                            self?.queue.async { [weak self, weak media, weak state] in
+                                guard let media, state?.media === media else { return }
+                                self?.log(status)
+                            }
+                        }
                         compositor.onFailure = { [weak self] in
                             self?.queue.async { [weak self] in self?.log(CWL("Ultra 合成或浏览器编码失败，正在重试。")) }
                         }

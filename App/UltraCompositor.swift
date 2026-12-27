@@ -24,6 +24,9 @@ final class UltraCompositor: @unchecked Sendable {
     private var previousCard: UInt64?
     private var previousDrawing: UltraDashboard.Drawing?
     private var overlay: CIImage?
+    private var scene: ManagedInstrumentScene?
+    private var previousScene: CIImage?
+    var onSceneStatus: ((String) -> Void)?
     private var force = true
     private var failed = false
     // Set once before start. Output callbacks run off the media queue.
@@ -54,6 +57,8 @@ final class UltraCompositor: @unchecked Sendable {
             previousMain = nil
             previousCluster = nil
             overlay = nil
+            scene = nil
+            previousScene = nil
         }
     }
 
@@ -91,7 +96,14 @@ final class UltraCompositor: @unchecked Sendable {
         let clusterVideo = panel ?? (local ? center : nil)
         let card = view == .main ? nil : cluster.layer()
         let now = ProcessInfo.processInfo.systemUptime
-        let changed = previousView != view || drawing != previousDrawing
+        var native: CIImage?
+        if dashboard.attempt == .managed, view != .main, let drawing, let theme = dashboard.theme {
+            if scene == nil { scene = ManagedInstrumentScene(theme: theme) }
+            native = scene?.latest(drawing, now: now, log: onSceneStatus)
+        } else if scene != nil {
+            scene = nil
+        }
+        let changed = previousView != view || drawing != previousDrawing || previousScene !== native
         guard force || changed || previousCard != card?.revision ||
               (view != .cluster && previousMain !== center) || (view != .main && previousCluster !== clusterVideo) ||
               now - lastOutput >= 1 else { return }
@@ -107,7 +119,10 @@ final class UltraCompositor: @unchecked Sendable {
             let box = view == .pair ? lower : bounds
             canvas = fit(CIImage(cvPixelBuffer: center), in: box).composited(over: canvas)
         }
-        if drawing != previousDrawing { overlay = drawing.flatMap { dashboard.render($0) } }
+        if changed {
+            overlay = native ?? drawing.flatMap { dashboard.render($0) }
+            previousScene = native
+        }
         if view != .main, let panel = clusterVideo {
             let map = CIImage(cvPixelBuffer: panel)
             var video = full
@@ -189,5 +204,114 @@ final class UltraCompositor: @unchecked Sendable {
             resetEncoder()
             reportFailure()
         }
+    }
+}
+
+
+/// Only a synchronized DPManaged cluster owns a scene. At most one render is
+/// outstanding. A late result can never be shown for a different layout.
+private final class ManagedInstrumentScene: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "CarWithin.ultra.scene", qos: .userInitiated)
+    private let lock = NSLock()
+    private let theme: UltraTheme
+    private var pending = false
+    private var latestChoice: UltraSelection?
+    private var image: CIImage?
+    private var failed = false
+    private var lastRequest = -Double.infinity
+
+    // Confined to queue.
+    private var current: UltraSelection?
+    private var vm: UltraScene?
+    private var began = 0.0
+    private var published = false
+    private var lastValues: UltraReadings?
+    private var refreshUntil = 0.0
+    private var lastDraw = 0.0
+    private var emptySince: Double?
+
+    init(theme: UltraTheme) { self.theme = theme }
+
+    func latest(_ drawing: UltraDashboard.Drawing, now: Double, log: ((String) -> Void)?) -> CIImage? {
+        lock.lock()
+        defer { lock.unlock() }
+        let same = latestChoice == drawing.selection
+        let cached = same ? image : nil
+        guard !pending, !same || (!failed && now - lastRequest >= 0.075) else { return cached }
+        pending = true
+        lastRequest = now
+        queue.async { [weak self] in
+            guard let self else { return }
+            autoreleasepool {
+                do {
+                    let result = try render(drawing, log: log)
+                    lock.withLock {
+                        if latestChoice != drawing.selection || result != nil { image = result }
+                        latestChoice = drawing.selection
+                        failed = false
+                        pending = false
+                    }
+                } catch {
+                    vm = nil
+                    current = nil
+                    let reason = (error as? UltraScene.Failure).map { String(describing: $0) } ?? "archive"
+                    log?(CWL("DPManaged 自绘回退（{1}）。请检查原始 ZIP 和主题版本。", [reason]))
+                    lock.withLock {
+                        latestChoice = drawing.selection
+                        image = nil
+                        failed = true
+                        pending = false
+                    }
+                }
+            }
+        }
+        return cached
+    }
+
+    private func render(_ drawing: UltraDashboard.Drawing, log: ((String) -> Void)?) throws -> CIImage? {
+        let selection = drawing.selection
+        if current != selection {
+            vm = nil
+            vm = try theme.openScene(selection)
+            current = selection
+            published = false
+            emptySince = nil
+            began = ProcessInfo.processInfo.systemUptime
+            refreshUntil = began + 3
+        }
+        guard let vm else { throw UltraScene.Failure.startup }
+        let now = ProcessInfo.processInfo.systemUptime
+        let layers = try vm.tick(now - began, drawing.values)
+        // Startup initially produces only backing layers. Never replace a
+        // usable dashboard with an empty or stalled animation.
+        guard layers >= 8 else {
+            if let emptySince, now - emptySince > 2 { throw UltraScene.Failure.paint }
+            if emptySince == nil { emptySince = now }
+            return nil
+        }
+        emptySince = nil
+        if lastValues != drawing.values {
+            lastValues = drawing.values
+            refreshUntil = max(refreshUntil, now + 0.6)
+        }
+        if published && now > refreshUntil && now - lastDraw < 0.5 { return nil }
+        let info = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+        guard let ctx = CGContext(data: nil, width: 1920, height: 720, bitsPerComponent: 8,
+                                  bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: info)
+        else { throw UltraScene.Failure.paint }
+        ctx.translateBy(x: 0, y: 720)
+        ctx.scaleBy(x: 1, y: -1)
+        try vm.draw(in: ctx)
+        let window = selection.layout.mapRect
+        // MapsMedia uses the entire video as a background under persistent gauges.
+        if window.width < 1920 || window.height < 720 { ctx.clear(window) }
+        guard let cg = ctx.makeImage() else { throw UltraScene.Failure.paint }
+        lastDraw = now
+        if !published {
+            log?(CWL("DPManaged 原厂 Luau 场景已出画，布局 {1}，配色 {2}，可见图层 {3}。",
+                     [selection.layout.name, selection.palette.id, String(layers)]))
+            published = true
+        }
+        return CIImage(cgImage: cg)
     }
 }

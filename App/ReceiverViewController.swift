@@ -21319,7 +21319,10 @@ private struct CarPlayModePicker: View {
                     .font(.footnote.monospacedDigit())
                 Text(CWL("Luau 主题模块：{1}/3", [String(theme.modules ?? 0)]))
                     .font(.footnote).foregroundStyle(.secondary)
-                if theme.modules != 3 {
+                if theme.archiveID == nil {
+                    Text(CWL("旧主题仅含静态资源。请重新导入原始 ZIP，启用 DPManaged 原厂仪表。"))
+                        .font(.footnote).foregroundStyle(.secondary)
+                } else if theme.modules != 3 {
                     Text(CWL("可重新导入原始 ZIP 以加载布局、配色和速度字形。未加载的部分沿用兼容样式。"))
                         .font(.footnote).foregroundStyle(.secondary)
                 }
@@ -21479,7 +21482,7 @@ private struct CarPlayModePicker: View {
                 Label(CWL("Ultra 实验说明"), systemImage: "info.circle")
                     .font(.subheadline.weight(.semibold))
                 Text(CWL("使用原厂模式时，是否显示 Ultra 选项由 iOS 决定，已配对的设备可能沿用上次选择。"))
-                Text(CWL("浏览器、本机预览、小牛 Wi-Fi 和蓝牙投屏支持 Ultra 画面。车速来自已授权的定位，电量、续航和胎压沿用骑行仪表设置。仅在导入时运行已校验的 Luau 数据模块，车况只读。"))
+                Text(CWL("浏览器、本机预览、小牛 Wi-Fi 和蓝牙投屏支持 Ultra 画面。车速来自已授权的定位，电量、续航和胎压沿用骑行仪表设置。DPManaged 布局同步后在本机运行已校验的原厂 Luau 场景，失败时使用自绘仪表。车况只读。"))
             }
             .font(.subheadline)
             .foregroundStyle(.secondary)

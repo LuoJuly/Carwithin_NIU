@@ -36,8 +36,10 @@ enum UltraPreferences {
 
     static func store(_ theme: UltraTheme?) throws {
         let defaults = UserDefaults.standard
+        let previous = load()?.archiveID
         if let theme { defaults.set(try PropertyListEncoder().encode(theme), forKey: key) }
         else { defaults.removeObject(forKey: key) }
+        if previous != theme?.archiveID { UltraTheme.removeArchive(previous) }
         defaults.removeObject(forKey: layoutKey)
         defaults.removeObject(forKey: paletteKey)
     }

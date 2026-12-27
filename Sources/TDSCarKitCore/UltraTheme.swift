@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 import Compression
 import CryptoKit
 
@@ -51,6 +52,43 @@ struct UltraTheme: Codable, Sendable {
     }
     var digits: Digits? = nil
     var modules: Int? = nil
+    // Older imports have only the static layout, colors and glyphs.
+    var archiveID: String? = nil
+
+    private static func archiveURL(_ id: String) throws -> URL {
+        guard allowed.contains(id) else { throw ImportError.unsupported }
+        let fm = FileManager.default
+        var dir = try fm.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                             appropriateFor: nil, create: true).appendingPathComponent("UltraScenes", isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try dir.setResourceValues(values)
+        return dir.appendingPathComponent(id + ".zip")
+    }
+
+    static func removeArchive(_ id: String?) {
+        guard let id, let url = try? archiveURL(id) else { return }
+        try? FileManager.default.removeItem(at: url)
+    }
+
+    func openScene(_ choice: UltraSelection) throws -> UltraScene {
+        guard let archiveID, let layout = layouts.first(where: { $0.id == choice.layout.id }),
+              layout.palettes.contains(where: { $0.id == choice.palette.id }) else { throw ImportError.unsupported }
+        let url = try Self.archiveURL(archiveID)
+        let length = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+        guard (1...60_000_000).contains(length) else { throw ImportError.tooLarge }
+        let data = try Data(contentsOf: url)
+        guard SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined() == archiveID
+        else { throw ImportError.unsupported }
+        let inner = try ThemeZip(data: data).member("AssetData/CarPlayAccessory.assets.zip")
+        let scene = try UltraScene()
+        try ThemeZip(data: inner).visit { name, bytes in
+            try scene.add(name, bytes)
+        }
+        try scene.start(display: cluster, selection: choice)
+        return scene
+    }
     private static let allowed: Set<String> = [
         "3b3e9bd67245c48a05f280adbd70851e9ef5ef5bfdb78c7e3b15e3df0cffe78f",
         "88c71460b95efae30076f7df10a1d822c0c9afd18a2ce565d2906e2b7b460168",
@@ -105,7 +143,12 @@ struct UltraTheme: Codable, Sendable {
         guard data.count >= 4 else { throw ImportError.notArchive }
         let hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
         guard allowed.contains(hash) else { throw ImportError.unsupported }
-        do { return try parseVerified(data) }
+        do {
+            var theme = try parseVerified(data)
+            try data.write(to: archiveURL(hash), options: .atomic)
+            theme.archiveID = hash
+            return theme
+        }
         catch { throw ImportError.malformed }
     }
 
@@ -191,6 +234,14 @@ struct UltraTheme: Codable, Sendable {
 private struct ThemeZip {
     let data: Data
     func member(_ path: String) throws -> Data {
+        var result: Data?
+        try visit(path: path) { _, bytes in result = bytes }
+        guard let result else { throw ProtocolError.malformed("CarDDP member") }
+        return result
+    }
+
+    // Walk once for the full scene, never extract paths to the filesystem.
+    func visit(path: String? = nil, _ body: (String, Data) throws -> Void) throws {
         let invalid = ProtocolError.malformed("CarDDP ZIP")
         func int(_ offset: Int, _ count: Int = 4) throws -> Int {
             guard offset >= 0, offset + count <= data.count else { throw invalid }
@@ -203,26 +254,60 @@ private struct ThemeZip {
             guard try int(record) == 0x02014b50 else { throw invalid }
             let name = record + 46, last = try name + int(record+28, 2)
             guard last <= data.count else { throw invalid }
-            if data[name..<last].elementsEqual(path.utf8) {
+            let key = String(decoding: data[name..<last], as: UTF8.self)
+            if path.map({ $0 == key }) ?? (key.hasSuffix(".lua") || key.hasSuffix(".png")) {
                 let local = try int(record+42), size = try int(record+24), compressed = try int(record+20)
                 let offset = try local + 30 + int(local+26, 2) + int(local+28, 2)
                 guard try int(local) == 0x04034b50, offset + compressed <= data.count,
                       (1...48_000_000).contains(size), compressed > 0 else { throw invalid }
                 let method = try int(record+10, 2)
-                if method == 0 && compressed == size { return Data(data[offset..<offset+size]) }
-                guard method == 8 else { throw invalid }
-                var output = Data(count: size)
-                let written = output.withUnsafeMutableBytes { dest in
-                    data.withUnsafeBytes { source in
-                        compression_decode_buffer(dest.bindMemory(to: UInt8.self).baseAddress!, size,
-                            source.bindMemory(to: UInt8.self).baseAddress! + offset, compressed, nil, COMPRESSION_ZLIB)
+                if method == 0 && compressed == size {
+                    try body(key, Data(data[offset..<offset+size]))
+                } else {
+                    guard method == 8 else { throw invalid }
+                    var output = Data(count: size)
+                    let written = output.withUnsafeMutableBytes { dest in
+                        data.withUnsafeBytes { source in
+                            compression_decode_buffer(dest.bindMemory(to: UInt8.self).baseAddress!, size,
+                                source.bindMemory(to: UInt8.self).baseAddress! + offset, compressed, nil, COMPRESSION_ZLIB)
+                        }
                     }
+                    guard written == size else { throw invalid }
+                    try body(key, output)
                 }
-                guard written == size else { throw invalid }
-                return output
+                if path != nil { return }
             }
             record = try last + int(record+30, 2) + int(record+32, 2)
         }
-        throw invalid
+    }
+}
+
+/// Single-owner VM. Runtime failures never propagate onto the projection queue.
+final class UltraScene {
+    private let vm: OpaquePointer
+    enum Failure: Error { case resources, startup, tick, paint }
+    init() throws {
+        guard let ptr = cw_scene_create() else { throw Failure.resources }
+        vm = ptr
+    }
+    deinit { cw_scene_free(vm) }
+
+    func add(_ path: String, _ data: Data) throws {
+        let ok = data.withUnsafeBytes { bytes in
+            cw_scene_add(vm, path, bytes.bindMemory(to: UInt8.self).baseAddress, data.count)
+        }
+        guard ok == 1 else { throw Failure.resources }
+    }
+    func start(display: String, selection: UltraSelection) throws {
+        guard cw_scene_start(vm, display, selection.layout.id.uppercased(), selection.palette.id,
+                             selection.dark ? 1 : 0) == 1 else { throw Failure.startup }
+    }
+    func tick(_ time: Double, _ values: UltraReadings) throws -> Int {
+        let n = cw_scene_tick(vm, time, Double(values.kmh ?? -1), Double(values.charge ?? -1))
+        guard n >= 0 else { throw Failure.tick }
+        return Int(n)
+    }
+    func draw(in context: CGContext) throws {
+        guard cw_scene_draw(vm, Unmanaged.passUnretained(context).toOpaque()) > 0 else { throw Failure.paint }
     }
 }

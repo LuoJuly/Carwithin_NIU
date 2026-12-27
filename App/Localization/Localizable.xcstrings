@@ -1,6 +1,50 @@
 {
   "sourceLanguage": "zh-Hans",
   "strings": {
+    "DPManaged 自绘回退（{1}）。请检查原始 ZIP 和主题版本。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "DPManaged switched to the built-in dashboard ({1}). Check the original ZIP and theme version."
+          }
+        }
+      }
+    },
+    "DPManaged 原厂 Luau 场景已出画，布局 {1}，配色 {2}，可见图层 {3}。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "DPManaged rendered the OEM Luau scene with layout {1}, palette {2} and {3} visible layers."
+          }
+        }
+      }
+    },
+    "旧主题仅含静态资源。请重新导入原始 ZIP，启用 DPManaged 原厂仪表。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This older import only contains static resources. Reimport the original ZIP to enable the DPManaged OEM cluster."
+          }
+        }
+      }
+    },
+    "浏览器、本机预览、小牛 Wi-Fi 和蓝牙投屏支持 Ultra 画面。车速来自已授权的定位，电量、续航和胎压沿用骑行仪表设置。DPManaged 布局同步后在本机运行已校验的原厂 Luau 场景，失败时使用自绘仪表。车况只读。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra supports browser, local preview and NIU Wi-Fi and Bluetooth projection. Speed uses authorized location. Battery, range and tire pressure follow ride dashboard settings. After layout sync, DPManaged runs the verified OEM Luau scene locally and falls back to the built-in dashboard on failure. Vehicle data is read-only."
+          }
+        }
+      }
+    },
     "Ultra 0x4301 已发送：传输组 {1}，SDK {2}，主题 {3}，版本 {4}。": {
       "extractionState": "manual",
       "localizations": {
@@ -569,17 +613,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Reimport the original ZIP for layout, palette and speed glyphs. Missing items keep the fallback style."
-          }
-        }
-      }
-    },
-    "浏览器、本机预览、小牛 Wi-Fi 和蓝牙投屏支持 Ultra 画面。车速来自已授权的定位，电量、续航和胎压沿用骑行仪表设置。仅在导入时运行已校验的 Luau 数据模块，车况只读。": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ultra supports the browser, local preview and NIU Wi-Fi and Bluetooth projection. Speed uses existing location access. Battery, range and tire pressure follow ride dashboard settings. Verified Luau data modules run only on import. Vehicle data is read-only."
           }
         }
       }
