@@ -39,8 +39,8 @@ struct UltraMusicCard {
                 context.drawLinearGradient(gradient, start: .zero, end: CGPoint(x: 0, y: height),
                                            options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
             }
-            let side = height - 268
-            let art = CGRect(x: (600 - side) / 2, y: 26, width: side, height: side)
+            let side = height - 356
+            let art = CGRect(x: (600 - side) / 2, y: 18, width: side, height: side)
             context.saveGState()
             UIBezierPath(roundedRect: art, cornerRadius: 24).addClip()
             if let artwork {
@@ -50,8 +50,7 @@ struct UltraMusicCard {
             } else {
                 UIColor.white.withAlphaComponent(0.06).setFill()
                 context.fill(art)
-                let symbol = track.status == 2 ? "pause.fill" : "music.note"
-                let icon = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 100))
+                let icon = UIImage(systemName: "music.note", withConfiguration: UIImage.SymbolConfiguration(pointSize: min(100, side * 0.54)))
                 if let icon {
                     icon.withTintColor(tint, renderingMode: .alwaysOriginal).draw(
                         at: CGPoint(x: art.midX - icon.size.width / 2, y: art.midY - icon.size.height / 2))
@@ -67,12 +66,12 @@ struct UltraMusicCard {
                                          withAttributes: [.paragraphStyle: style, .font: font,
                                                           .foregroundColor: UIColor.white.withAlphaComponent(alpha)])
             }
-            line(track.title, y: height - 224, font: .systemFont(ofSize: 46, weight: .bold), alpha: 1)
+            line(track.title, y: height - 326, font: .systemFont(ofSize: 44, weight: .bold), alpha: 1)
             let detail = [track.artist, track.album, track.player].first { !$0.isEmpty } ?? ""
-            line(detail, y: height - 162, font: .systemFont(ofSize: 34, weight: .medium), alpha: 0.76)
+            line(detail, y: height - 271, font: .systemFont(ofSize: 34, weight: .medium), alpha: 0.76)
             if let duration = track.duration, duration > 0, let position = track.position {
                 let elapsed = min(position, duration)
-                let bar = CGRect(x: 36, y: height - 92, width: 528, height: 9)
+                let bar = CGRect(x: 36, y: height - 216, width: 528, height: 9)
                 UIColor.white.withAlphaComponent(0.2).setFill()
                 UIBezierPath(roundedRect: bar, cornerRadius: 4.5).fill()
                 var fill = bar
@@ -81,8 +80,34 @@ struct UltraMusicCard {
                 UIBezierPath(roundedRect: fill, cornerRadius: 4.5).fill()
                 func time(_ ms: Int) -> String { String(format: "%d:%02d", ms / 60000, ms / 1000 % 60) }
                 let font = UIFont.monospacedDigitSystemFont(ofSize: 28, weight: .medium)
-                line(time(elapsed), y: height - 68, font: font, alpha: 0.85, alignment: .left)
-                line(time(duration), y: height - 68, font: font, alpha: 0.85, alignment: .right)
+                line(time(elapsed), y: height - 200, font: font, alpha: 0.85, alignment: .left)
+                line(time(duration), y: height - 200, font: font, alpha: 0.85, alignment: .right)
+            }
+            for button in UltraMusicPanel.Button.allCases {
+                let slot = button.bounds(height: height)
+                let primary = button == .playPause
+                let symbol: String
+                switch button {
+                case .previous: symbol = "backward.end.fill"
+                case .next: symbol = "forward.end.fill"
+                case .playPause:
+                    switch track.status {
+                    case 2: symbol = "play.fill"
+                    case 1, 3, 4: symbol = "pause.fill"
+                    default: symbol = "playpause.fill"
+                    }
+                }
+                let diameter: CGFloat = primary ? 124 : 108
+                let disc = CGRect(x: slot.midX - diameter / 2, y: slot.midY - diameter / 2,
+                                  width: diameter, height: diameter)
+                (primary ? tint : UIColor.white.withAlphaComponent(0.11)).setFill()
+                UIBezierPath(ovalIn: disc).fill()
+                let config = UIImage.SymbolConfiguration(pointSize: primary ? 54 : 46, weight: .semibold)
+                if let icon = UIImage(systemName: symbol, withConfiguration: config) {
+                    let x = slot.midX + (symbol == "play.fill" ? 4 : 0)
+                    icon.withTintColor(primary ? .black : .white, renderingMode: .alwaysOriginal)
+                        .draw(at: CGPoint(x: x - icon.size.width / 2, y: slot.midY - icon.size.height / 2))
+                }
             }
         }
         guard let cg = bitmap.cgImage else { cached = nil; return nil }

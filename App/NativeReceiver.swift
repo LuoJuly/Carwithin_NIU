@@ -1282,8 +1282,25 @@ final class NativeReceiver {
                 let selected = media.cluster?.ultra?.view
                 let output: UltraView? = selected == .separate ? .separate : media.presentedView
                 guard let view = output?.touchTarget(local: source == "local") else { return }
+                let padded = media.browserScreens?.compositor?.browser == true
+                var hit: UltraMusicPanel.Button?
+                if let panel = media.presentedMusicPanel, let point = points.first,
+                   output == media.presentedView,
+                   let button = panel.button(x: point.x, y: point.y, view: view, browser: padded),
+                   media.cluster?.currentTrack() != nil {
+                    hit = button
+                }
+                let gesture = media.musicTouches.update(source: source, count: points.count, hit: hit)
+                if gesture.consume {
+                    switch gesture.press {
+                    case .previous: self.pressOnQueue(.previous)
+                    case .playPause: self.pressOnQueue(.playPause)
+                    case .next: self.pressOnQueue(.next)
+                    case nil: break
+                    }
+                    return
+                }
                 routed = points.compactMap { point in
-                    let padded = media.browserScreens?.compositor?.browser == true
                     guard let x = view.mainX(point.x, browserCanvas: padded), let y = view.mainY(point.y) else { return nil }
                     return TouchPoint(id: point.id, x: x, y: y)
                 }
@@ -1738,7 +1755,7 @@ final class NativeReceiver {
                                 self.previewUltra(image, dashboard: dashboard, separate: true)
                             }
                         }
-                        compositor.onFrame = { [weak self, weak media, weak state, run = generation] image, view, themed in
+                        compositor.onFrame = { [weak self, weak media, weak state, run = generation] image, view, themed, musicPanel in
                             guard let queue = self?.queue, pendingFrames.wait(timeout: .now()) == .success else { return }
                             queue.async { [weak self, weak media, weak state] in
                                 defer { pendingFrames.signal() }
@@ -1760,6 +1777,7 @@ final class NativeReceiver {
                                     self.dashboardSource.video = ProcessInfo.processInfo.systemUptime
                                 }
                                 if view != .main { media.lastInstrumentOutput = ProcessInfo.processInfo.systemUptime }
+                                media.presentedMusicPanel = musicPanel
                                 if media.presentedView != view || media.showingTheme != themed {
                                     media.presentedView = view
                                     media.showingTheme = themed

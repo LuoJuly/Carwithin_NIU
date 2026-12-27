@@ -9,6 +9,53 @@ enum UltraCenterContent: String, Sendable {
     }
 }
 
+/// Button geometry is shared by the bitmap renderer and touch routing.
+/// The presented card extent uses Core Image coordinates on the 1920×720 cluster.
+struct UltraMusicPanel: Equatable, Sendable {
+    enum Button: Int, CaseIterable, Sendable {
+        case previous, playPause, next
+
+        func bounds(height: CGFloat) -> CGRect {
+            CGRect(x: 30 + CGFloat(rawValue) * 180, y: height - 144, width: 180, height: 136)
+        }
+    }
+
+    let extent: CGRect
+
+    func button(x: Double, y: Double, view: UltraView, browser: Bool) -> Button? {
+        guard view == .cluster || view == .pair, extent.width > 0, extent.height > 0,
+              (0...1).contains(x), (0...1).contains(y) else { return nil }
+        // In a stacked browser stream the instruments occupy the middle half
+        // of the upper row. The compact non-browser stream has no side bars.
+        let u = view == .pair && browser ? (x - 0.25) * 2 : x
+        let v = view == .pair ? y * 2 : y
+        guard (0...1).contains(u), (0..<1).contains(v) else { return nil }
+        let scale = 600 / extent.width
+        let point = CGPoint(x: (CGFloat(u) * 1920 - extent.minX) * scale,
+                            y: (CGFloat(v) * 720 - (720 - extent.maxY)) * scale)
+        return Button.allCases.first { $0.bounds(height: extent.height * scale).contains(point) }
+    }
+}
+
+/// Each input snapshot contains all fingers still down from one source.
+/// Fire once on contact and capture that gesture until all fingers lift.
+struct UltraMusicTouches {
+    private var active = Set<String>()
+    private var captured = Set<String>()
+
+    mutating func update(source: String, count: Int, hit: UltraMusicPanel.Button?) -> (consume: Bool, press: UltraMusicPanel.Button?) {
+        guard count > 0 else {
+            active.remove(source)
+            return (captured.remove(source) != nil, nil)
+        }
+        if active.insert(source).inserted, count == 1, let hit {
+            captured.insert(source)
+            return (true, hit)
+        }
+        return (captured.contains(source), nil)
+    }
+}
+
 /// The phone sends independent item and playback deltas. Commit them together
 /// so a malformed optional field cannot mix two tracks or interrupt CarPlay.
 struct UltraTrack: Equatable, Sendable {

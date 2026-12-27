@@ -305,7 +305,7 @@ final class UltraDashboard: @unchecked Sendable {
         settings.wheelTemperature = hasOutside
         let values = NiuDashData.ultraSnapshot(settings)
         let kmh = speed.current()
-        let useWeather = layout?.name == "MapsMedia" || (hasOutside && (options.ambient == .weather ||
+        let useWeather = layout?.weatherSlot != nil || (hasOutside && (options.ambient == .weather ||
             (values.frontTemperatureC == nil && values.ultraPreviousFrontC == nil)))
         let enabled = useWeather && NiuDashWeatherSettings.isEnabled()
         let weatherReport = weather.read(enabled ? speed.weatherFix : nil, enabled: enabled)
@@ -400,25 +400,11 @@ final class UltraDashboard: @unchecked Sendable {
         ctx.saveGState()
         defer { ctx.restoreGState() }
 
-        if native && layout.name == "MapsMedia" {
-            // The five factory packages place the unused gear platter here,
-            // relative to the right panel. Clear just that slot on the overlay.
-            let right = layout.dial(left: false)
-            let slot = CGRect(x: right.minX + 32, y: right.minY + 468, width: 72, height: 106)
-            ctx.clear(slot.insetBy(dx: -1, dy: 0))
-            let night = drawing.selection.dark
-            if let name = values.weatherSymbol(night: night),
-               let icon = UIImage(systemName: name, withConfiguration: UIImage.SymbolConfiguration(pointSize: 58, weight: .medium)) {
-                let bounds = slot.insetBy(dx: 4, dy: 21)
-                let rect = AVMakeRect(aspectRatio: icon.size, insideRect: bounds)
-                let ink = niuDashColor(NiuMapInfoBoxColors.palette(night: night).text)
-                icon.withTintColor(ink, renderingMode: .alwaysOriginal).draw(in: rect)
-            }
-        }
         if let box {
             if !native { drawFallbackTrack(drawing, in: box, context: ctx) }
             drawFactoryValue(drawing, in: box, context: ctx, native: native)
         }
+        drawWeather(drawing, in: ctx, native: native)
         let rows = values.displayRows
         if !native, let range = values.range {
             let left = layout.dial(left: true)
@@ -441,6 +427,21 @@ final class UltraDashboard: @unchecked Sendable {
         UIBezierPath(roundedRect: CGRect(x: 930 - size.width / 2, y: 638, width: size.width + 60, height: 74),
                      cornerRadius: 37).fill()
         text.draw(at: CGPoint(x: 960 - size.width / 2, y: 675 - size.height / 2), withAttributes: attrs)
+    }
+
+    private static func drawWeather(_ drawing: Drawing, in ctx: CGContext, native: Bool) {
+        let layout = drawing.selection.layout
+        guard let slot = layout.weatherSlot else { return }
+        let gear = layout.name == "MapsMedia" || layout.name == "Modular"
+        if native && gear { ctx.clear(slot.insetBy(dx: -1, dy: 0)) }
+        let night = drawing.selection.dark || layout.name == "Cobranded"
+        guard let name = drawing.values.weatherSymbol(night: drawing.selection.dark),
+              let icon = UIImage(systemName: name, withConfiguration: UIImage.SymbolConfiguration(pointSize: 58, weight: .medium))
+        else { return }
+        let bounds = gear ? CGRect(x: slot.midX - 32, y: slot.midY - 32, width: 64, height: 64) : slot
+        let ink = niuDashColor(NiuMapInfoBoxColors.palette(night: night).text)
+        icon.withTintColor(ink, renderingMode: .alwaysOriginal)
+            .draw(in: AVMakeRect(aspectRatio: icon.size, insideRect: bounds))
     }
 
     private static func label(_ string: String, at point: CGPoint, size: CGFloat,
@@ -740,8 +741,9 @@ final class UltraDashboard: @unchecked Sendable {
                 drawInstruments(drawing, in: rendererContext.cgContext, native: false)
                 return
             }
+            if maps { drawWeather(drawing, in: rendererContext.cgContext, native: false) }
             for i in rows.indices where i < 2 || drawing.options.bottomPressure {
-                let x = maps ? right.minX + 20 + CGFloat(i % 2) * 290 : right.midX - 178
+                let x = maps ? right.minX + 128 + CGFloat(i % 2) * 230 : right.midX - 178
                 let y = maps ? right.maxY - 130 + CGFloat(i / 2) * 80 : right.midY - 148 + CGFloat(i) * 100
                 let side: CGFloat = maps ? 42 : 58
                 // Keep the same column center for both cards and dials. Wide
@@ -752,8 +754,8 @@ final class UltraDashboard: @unchecked Sendable {
                     let rect = AVMakeRect(aspectRatio: symbol.size, insideRect: slot)
                     symbol.withTintColor(color, renderingMode: .alwaysOriginal).draw(in: rect)
                 }
-                text(rows[i], x + (maps ? 165 : 225), y, maps ? 38 : 56,
-                     maxWidth: maps ? 210 : 300)
+                text(rows[i], x + (maps ? 136 : 225), y, maps ? 35 : 56,
+                     maxWidth: maps ? 164 : 300)
             }
         }
         return image.cgImage.map { CIImage(cgImage: $0) }

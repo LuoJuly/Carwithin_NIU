@@ -113,7 +113,7 @@ final class UltraCompositor: @unchecked Sendable {
     private var failed = false
     // Set once before start. Output callbacks run off the media queue.
     var onPhoneFrame: ((CVPixelBuffer) -> Void)?
-    var onFrame: ((CVPixelBuffer, UltraView, Bool) -> Void)?
+    var onFrame: ((CVPixelBuffer, UltraView, Bool, UltraMusicPanel?) -> Void)?
     var onPacket: ((Data) -> Void)?
     var onFailure: (() -> Void)?
     var requestKey: ((Bool) -> Void)?
@@ -264,6 +264,7 @@ final class UltraCompositor: @unchecked Sendable {
             previousSource = source
             previousScene = native
         }
+        var musicPanel: UltraMusicPanel?
         if view != .main, clusterVideo != nil || fallback || local {
             var map = clusterVideo.map { CIImage(cvPixelBuffer: $0) } ?? CIImage(color: .black).cropped(to: full)
             if local, panel != nil, let drawing {
@@ -281,6 +282,7 @@ final class UltraCompositor: @unchecked Sendable {
             var picture = fit(map, in: target).composited(over: CIImage(color: .black)).cropped(to: full)
             if let overlay { picture = overlay.composited(over: picture) }
             if let music = musicCard.image(for: track, in: video) {
+                musicPanel = UltraMusicPanel(extent: music.extent)
                 picture = music.composited(over: picture)
             } else if let card {
                 picture = card.composite(over: picture, in: video)
@@ -300,7 +302,7 @@ final class UltraCompositor: @unchecked Sendable {
         let renderer = softwareRendering ? softwareContext : context
         renderer.render(canvas.cropped(to: bounds), to: result)
         guard dashboard.view == requested else { force = true; return }
-        onFrame?(result, view, drawing != nil && overlay != nil)
+        onFrame?(result, view, drawing != nil && overlay != nil, musicPanel)
         if browser {
             let key = force || view != previousView || now - lastKey >= 1
             encode(result, width: width, height: height, key: key, now: now)

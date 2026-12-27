@@ -219,6 +219,25 @@ struct UltraLayout: Codable, Equatable, Sendable {
         return box
     }
 
+    // CarDDP panel-local coordinates shared by the five factory packages.
+    // Use the drive-mode row on round dials so the center readout stays free.
+    var weatherSlot: CGRect? {
+        let right = dial(left: false)
+        let slot: CGRect
+        switch name {
+        case "Cobranded", "DigiRing", "DigiBand", "DigiBandTicks":
+            slot = CGRect(x: 205, y: name == "Cobranded" ? 372.5 : 380.5, width: 190, height: 43)
+        case "Modular":
+            slot = CGRect(x: 32, y: 221.1953125, width: 72, height: 72)
+        case "MapsMedia":
+            slot = CGRect(x: 32, y: 468, width: 72, height: 106)
+        default: return nil
+        }
+        let frame = slot.offsetBy(dx: right.minX, dy: right.minY)
+        guard right.contains(frame), name == "MapsMedia" || rightInstrument != nil else { return nil }
+        return frame
+    }
+
     func dial(left: Bool) -> CGRect {
         if name.hasPrefix("Single") {
             return CGRect(x: left ? 660 : 30, y: 30, width: 600, height: 600)

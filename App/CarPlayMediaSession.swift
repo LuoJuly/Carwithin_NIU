@@ -81,6 +81,8 @@ final class CarPlayMediaSession {
     private var mapRetry: (epoch: UInt64, timer: DispatchSourceTimer)?
     var browserScreens: BrowserScreenRouter?
     var presentedView: UltraView?
+    var presentedMusicPanel: UltraMusicPanel?
+    var musicTouches = UltraMusicTouches()
     var showingTheme = false
     private var ultraMapBytes = 0
     private var ultraMapOpened = false

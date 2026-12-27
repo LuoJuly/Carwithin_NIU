@@ -18,6 +18,63 @@ final class UltraTests: XCTestCase {
         }
     }
 
+    func testMusicButtonsFollowRenderedCluster() {
+        let panel = UltraMusicPanel(extent: CGRect(x: 660, y: 120, width: 600, height: 480))
+        for (index, button) in UltraMusicPanel.Button.allCases.enumerated() {
+            let x = Double(780 + index * 180) / 1920
+            let y = 524.0 / 720
+            XCTAssertEqual(panel.button(x: x, y: y, view: .cluster, browser: false), button)
+            XCTAssertEqual(panel.button(x: x / 2 + 0.25, y: y / 2, view: .pair, browser: true), button)
+            XCTAssertEqual(panel.button(x: x, y: y / 2, view: .pair, browser: false), button)
+            XCTAssertNil(panel.button(x: x, y: y, view: .pair, browser: false))
+            XCTAssertNil(panel.button(x: x, y: y, view: .main, browser: false))
+        }
+        let single = UltraMusicPanel(extent: CGRect(x: 1290, y: 90, width: 600, height: 600))
+        let center = 1590.0 / 1920
+        let y = 554.0 / 720
+        XCTAssertEqual(single.button(x: center, y: y, view: UltraView.separate.touchTarget(local: false), browser: true), .playPause)
+        XCTAssertNil(single.button(x: center, y: y, view: UltraView.separate.touchTarget(local: true), browser: true))
+        XCTAssertNil(single.button(x: 0.82, y: y / 2, view: .pair, browser: true))
+        XCTAssertNil(single.button(x: center, y: 0.2, view: .cluster, browser: false))
+        // MapsMedia fits a 600×480 card in 600×462, leaving the lower strip free.
+        let maps = UltraMusicPanel(extent: CGRect(x: 671.25, y: 234, width: 577.5, height: 462))
+        XCTAssertEqual(maps.button(x: 0.5, y: 0.57, view: .cluster, browser: true), .playPause)
+        XCTAssertNil(maps.button(x: 0.5, y: 0.8, view: .cluster, browser: true))
+    }
+
+    func testMusicTouchIsCapturedOnlyAtInitialContact() {
+        var touches = UltraMusicTouches()
+        XCTAssertEqual(touches.update(source: "local", count: 1, hit: .next).press, .next)
+        XCTAssertNil(touches.update(source: "local", count: 1, hit: .next).press)
+        XCTAssertTrue(touches.update(source: "local", count: 1, hit: nil).consume)
+        XCTAssertFalse(touches.update(source: "remote", count: 1, hit: nil).consume)
+        XCTAssertNil(touches.update(source: "remote", count: 1, hit: .previous).press)
+        XCTAssertTrue(touches.update(source: "local", count: 0, hit: nil).consume)
+        XCTAssertFalse(touches.update(source: "remote", count: 0, hit: nil).consume)
+        XCTAssertNil(touches.update(source: "remote", count: 2, hit: .previous).press)
+        XCTAssertEqual(touches.update(source: "local", count: 1, hit: .playPause).press, .playPause)
+    }
+
+    func testFactoryWeatherPositions() throws {
+        for name in ["Cobranded", "DigiRing", "DigiBandTicks", "DigiBand", "Modular", "MapsMedia"] {
+            let layout = UltraLayout(id: "1", name: name, active: [:], palettes: [])
+            let slot = try XCTUnwrap(layout.weatherSlot)
+            let panel = layout.dial(left: false)
+            XCTAssertTrue(panel.contains(slot))
+            if name == "Modular" || name == "MapsMedia" {
+                XCTAssertEqual(slot.midX, panel.minX + 68)
+                XCTAssertLessThan(slot.maxX, panel.minX + 150)
+            } else {
+                XCTAssertEqual(slot.midX, panel.midX)
+                XCTAssertGreaterThan(slot.minY, panel.midY + 50)
+                XCTAssertLessThan(slot.maxY, panel.midY + 140)
+            }
+        }
+        for name in ["SingleDigiBand", "SingleDigiRing", "SingleDigiBandTicks", "unknown"] {
+            XCTAssertNil(UltraLayout(id: "1", name: name, active: [:], palettes: []).weatherSlot)
+        }
+    }
+
     func testAutomaticMusicAndNavigationPriority() throws {
         func field(_ id: UInt16, _ bytes: [UInt8]) throws -> Data {
             try IAP2Parameter(id: id, value: Data(bytes)).encoded()
