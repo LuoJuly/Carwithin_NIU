@@ -457,12 +457,18 @@ struct Runtime::Impl {
       case 3: if (kmh >= 0) { lua_pushnumber(L, kmh / 1.609344); return; } break;
       case 4: lua_pushnumber(L, 300); return;
       case 5: lua_pushnumber(L, 186); return;
-      // Static dial scale only. No RPM, gear, fuel or assistance readings are simulated.
+      // Static dial scale only. No RPM, gear or assistance readings are simulated.
       case 20: lua_pushnumber(L, 8000); return;
       case 6: lua_pushnumber(L, 1032); return;
       case 13: lua_pushnumber(L, 2); return; // UISceneState.DRIVE (presentation, not gear)
       case 7: lua_pushboolean(L, dark); return;
-      case 8: if (charge >= 0) { lua_pushnumber(L, charge); return; } break;
+      // All five verified ICE layouts bind their level gauge to fuelLevel.
+      // Both domains use 0...100. This alias is local to the drawing VM,
+      // never a fuel reading, warning state or write on the vehicle channel.
+      case 8:  // batteryLevel
+      case 22: // fuelLevel
+        if (charge >= 0) { lua_pushnumber(L, charge); return; }
+        break;
     }
     lua_getref(L, invalid_ref);
   }
@@ -474,7 +480,7 @@ struct Runtime::Impl {
         lua_pushinteger(L, id); lua_setfield(L, -2, "iid");
         lua_pushboolean(L, true); lua_setfield(L, -2, "supportsInvalid");
         if (unit) { lua_pushinteger(L, unit); lua_setfield(L, -2, "units"); }
-        if (id == 8) {
+        if (id == 8 || id == 22) {
           lua_pushnumber(L, 0); lua_setfield(L, -2, "minimumValue");
           lua_pushnumber(L, 100); lua_setfield(L, -2, "maximumValue");
         }

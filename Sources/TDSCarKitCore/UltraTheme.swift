@@ -77,9 +77,10 @@ struct UltraTheme: Codable, Sendable {
         return dir.appendingPathComponent(id + ".zip")
     }
 
-    static func removeArchive(_ id: String?) {
-        guard let id, let url = try? archiveURL(id) else { return }
-        try? FileManager.default.removeItem(at: url)
+    static func removeArchive(_ id: String?) throws {
+        guard let id else { return }
+        let url = try archiveURL(id)
+        if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
     }
 
     func openScene(_ choice: UltraSelection) throws -> UltraScene {
@@ -108,7 +109,24 @@ struct UltraTheme: Codable, Sendable {
         let url: URL
         var id: String { sha256 }
 
+        // A size match is only a hint for the picker. Recheck the pinned digest
+        // and metadata before every activation, including offline switches.
+        var isSaved: Bool {
+            guard let file = try? UltraTheme.archiveURL(id),
+                  let info = try? file.resourceValues(forKeys: [.fileSizeKey]) else { return false }
+            return info.fileSize == bytes
+        }
+
         func download() async throws -> UltraTheme {
+            try Task.checkCancellation()
+            if isSaved {
+                let file = try UltraTheme.archiveURL(id)
+                do { return try UltraTheme.read(file, expected: self) }
+                catch let error as ImportError where error == .unsupported || error == .notArchive {
+                    // Replace damaged data only after the new copy passes validation.
+                }
+            }
+            try Task.checkCancellation()
             let configuration = URLSessionConfiguration.ephemeral
             configuration.timeoutIntervalForRequest = 45
             configuration.timeoutIntervalForResource = 600
@@ -219,7 +237,10 @@ struct UltraTheme: Codable, Sendable {
                 else { throw ImportError.unsupported }
                 try Task.checkCancellation()
             }
-            try data.write(to: archiveURL(hash), options: .atomic)
+            let destination = try archiveURL(hash)
+            if url.standardizedFileURL != destination.standardizedFileURL {
+                try data.write(to: destination, options: .atomic)
+            }
             theme.archiveID = hash
             return theme
         }

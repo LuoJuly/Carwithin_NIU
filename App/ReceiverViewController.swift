@@ -21311,13 +21311,23 @@ private struct UltraInstrumentPreview: View {
                   managed ? "managed" : "local"].joined(separator: "/")
         VStack(alignment: .leading, spacing: 8) {
             ZStack {
-                Color.black
+                LinearGradient(colors: [Color(white: 0.14), .black], startPoint: .top, endPoint: .bottom)
                 if let snapshot {
+                    if layout.mapRect.width < 1920 {
+                        GeometryReader { proxy in
+                            let zone = layout.mapRect
+                            let scale = proxy.size.width / 1920
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(.white.opacity(0.06))
+                                .frame(width: zone.width * scale, height: zone.height * scale)
+                                .overlay {
+                                    Image(systemName: "map").font(.title3).foregroundStyle(.white.opacity(0.4))
+                                }
+                                .position(x: zone.midX * scale, y: zone.midY * scale)
+                        }
+                    }
                     Image(decorative: snapshot, scale: 1)
                         .resizable().scaledToFit()
-                    if layout.mapRect.width < 1920 {
-                        Image(systemName: "map").font(.title2).foregroundStyle(.white.opacity(0.55))
-                    }
                 } else if finished {
                     Text(CWL("暂时无法生成预览")).foregroundStyle(.white)
                 } else {
@@ -21344,7 +21354,55 @@ private struct UltraInstrumentPreview: View {
     }
 }
 
+private extension UltraLayout {
+    var pickerTitle: String {
+        switch name {
+        case "SingleDigiRing": return CWL("单表盘 · 圆环")
+        case "SingleDigiBand": return CWL("单表盘 · 光带")
+        case "SingleDigiBandTicks": return CWL("单表盘 · 刻度")
+        case "DigiRing": return CWL("双表盘 · 圆环")
+        case "DigiBand": return CWL("双表盘 · 光带")
+        case "DigiBandTicks": return CWL("双表盘 · 刻度")
+        case "Modular": return CWL("模块仪表")
+        case "MapsMedia": return CWL("地图与媒体")
+        case "Cobranded": return CWL("经典仪表")
+        default: return name
+        }
+    }
+}
+
+private extension UltraLayout.Palette {
+    var pickerTitle: String {
+        switch id {
+        case "blue": return CWL("蓝色")
+        case "green": return CWL("绿色")
+        case "midnight": return CWL("午夜色")
+        case "orange": return CWL("橙色")
+        case "red": return CWL("红色")
+        case "rose": return CWL("玫瑰色")
+        case "starlight": return CWL("星光色")
+        case "yellow": return CWL("黄色")
+        case "multicolor": return CWL("多彩")
+        case "vibrant": return CWL("鲜明")
+        case "custom": return CWL("原厂配色")
+        default: return id
+        }
+    }
+
+    func swatch(darkMode: Bool) -> Color {
+        let hex = darkMode ? dark : light
+        guard hex.count == 9, let rgba = UInt32(hex.dropFirst(), radix: 16) else { return .teal }
+        return Color(red: Double(rgba >> 24) / 255, green: Double((rgba >> 16) & 255) / 255,
+                     blue: Double((rgba >> 8) & 255) / 255)
+    }
+}
+
 private struct CarPlayModePicker: View {
+    @Environment(\.colorScheme) private var themeScheme
+    @State private var saved = Set(UltraTheme.assets.filter(\.isSaved).map(\.id))
+    @State private var libraryOpen = UltraPreferences.load() == nil
+    @State private var removalID: String?
+    @State private var confirmRemoval = false
     @State private var transfer: Task<Void, Never>?
     @State private var transferID: UUID?
     @State private var downloading: UltraTheme.Asset?
@@ -21365,86 +21423,166 @@ private struct CarPlayModePicker: View {
         theme?.layouts.first(where: { $0.id == layoutID }) ?? theme?.layouts.first
     }
 
-    @ViewBuilder private var themeSection: some View {
-        Section {
-            if let theme, let layout {
-                Text(verbatim: theme.identifier + " · " + String(theme.version))
-                    .font(.footnote.monospacedDigit())
-                Text(CWL("Luau 主题模块：{1}/3", [String(theme.modules ?? 0)]))
-                    .font(.footnote).foregroundStyle(.secondary)
-                if theme.archiveID == nil {
-                    Text(CWL("旧主题仅含静态资源。请重新导入原始 ZIP，启用 DPManaged 原厂仪表。"))
-                        .font(.footnote).foregroundStyle(.secondary)
-                } else if theme.modules != 3 {
-                    Text(CWL("可重新导入原始 ZIP 以加载布局、配色和速度字形。未加载的部分沿用兼容样式。"))
-                        .font(.footnote).foregroundStyle(.secondary)
+    private func packageTitle(_ identifier: String, _ version: UInt32) -> String {
+        let name: String
+        switch identifier {
+        case "44C9FA31EC": name = CWL("标准版")
+        case "44C9FA31EC-Single": name = CWL("单表盘版")
+        case "44C9FA31ECCN": name = CWL("中国版")
+        case "44C9FA31ECCN-Single": name = CWL("中国单表盘版")
+        default: name = identifier
+        }
+        return name + " · " + String(version)
+    }
+
+    private func styleControls(_ theme: UltraTheme, _ layout: UltraLayout, _ palette: UltraLayout.Palette) -> some View {
+        Group {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text(packageTitle(theme.identifier, theme.version)).font(.headline)
+                    Spacer()
+                    Text(CWL("{1} 个布局", [String(theme.layouts.count)]))
+                        .font(.caption).foregroundStyle(.secondary)
                 }
-                if let palette = layout.palettes.first(where: { $0.id == paletteID }) ?? layout.palettes.first {
-                    UltraInstrumentPreview(theme: theme, layout: layout, palette: palette,
-                                           managed: startup == UltraAttempt.managed.rawValue)
+                UltraInstrumentPreview(theme: theme, layout: layout, palette: palette,
+                                       managed: startup == UltraAttempt.managed.rawValue)
+            }
+            .padding(.vertical, 6)
+            Picker(CWL("仪表布局"), selection: Binding(get: { layout.id }, set: { id in
+                layoutID = id
+                paletteID = ""
+            })) {
+                ForEach(theme.layouts, id: \.id) { item in Text(item.pickerTitle).tag(item.id) }
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text(CWL("仪表配色"))
+                    Spacer()
+                    Text(palette.pickerTitle).foregroundStyle(.secondary)
                 }
-                Picker(CWL("仪表布局"), selection: Binding(get: { layout.id }, set: { id in
-                    layoutID = id
-                    paletteID = ""
-                })) {
-                    ForEach(theme.layouts, id: \.id) { item in Text(verbatim: item.name).tag(item.id) }
-                }
-                Picker(CWL("仪表配色"), selection: Binding(get: {
-                    layout.palettes.first(where: { $0.id == paletteID })?.id ?? layout.palettes.first?.id ?? ""
-                }, set: { paletteID = $0 })) {
-                    ForEach(layout.palettes, id: \.id) { palette in Text(verbatim: palette.id).tag(palette.id) }
-                }
-                Button(CWL("移除本机主题"), role: .destructive) {
-                    try? UltraPreferences.store(nil)
-                    self.theme = nil
-                    resetNotice()
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 40), spacing: 4)], alignment: .leading, spacing: 4) {
+                    ForEach(layout.palettes, id: \.id) { option in
+                        let active = option.id == palette.id
+                        Button { paletteID = option.id } label: {
+                            Circle().fill(option.swatch(darkMode: themeScheme == .dark))
+                                .frame(width: 28, height: 28)
+                                .overlay(Circle().stroke(.primary.opacity(0.14)))
+                                .padding(4)
+                                .overlay(Circle().stroke(active ? Color.accentColor : .clear, lineWidth: 2))
+                                .frame(height: 44).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(option.pickerTitle)
+                        .accessibilityAddTraits(active ? .isSelected : [])
+                    }
                 }
             }
+            .padding(.vertical, 4)
+            if theme.archiveID == nil || theme.modules != 3 {
+                Text(CWL("可重新导入原始 ZIP 以加载布局、配色和速度字形。未加载的部分沿用兼容样式。"))
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func packageRow(_ asset: UltraTheme.Asset) -> some View {
+        let local = saved.contains(asset.id)
+        let active = theme?.archiveID == asset.id && local
+        let title = packageTitle(asset.identifier, asset.version)
+        let size = String(format: "%.1f MB", Double(asset.bytes) / 1_000_000)
+        return HStack {
+            Button { download(asset) } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: active ? "checkmark.circle.fill" : (local ? "internaldrive" : "icloud.and.arrow.down"))
+                        .foregroundStyle(Color.accentColor).frame(width: 24)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(title).foregroundStyle(.primary)
+                        Text((active ? CWL("已选用") : (local ? CWL("已保存") : CWL("从 Apple 下载"))) + " · " + size)
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint(asset.identifier)
+            if local {
+                Button {
+                    removalID = asset.id
+                    confirmRemoval = true
+                } label: {
+                    Image(systemName: "trash").foregroundStyle(.secondary).frame(width: 40, height: 44)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(CWL("移除本机主题") + " " + title)
+            }
+        }
+    }
+
+    @ViewBuilder private var themeSection: some View {
+        Section {
+            if let theme, let layout,
+               let palette = layout.palettes.first(where: { $0.id == paletteID }) ?? layout.palettes.first {
+                styleControls(theme, layout, palette)
+            }
             if let downloading {
-                ProgressView(CWL("正在下载并校验 {1}…", [downloading.identifier + " · " + String(downloading.version)]))
+                ProgressView(saved.contains(downloading.id) ? CWL("正在校验主题包…") :
+                    CWL("正在下载并校验 {1}…", [packageTitle(downloading.identifier, downloading.version)]))
             } else if loading {
                 ProgressView(CWL("正在校验主题包…"))
             } else {
-                Menu {
-                    ForEach(UltraTheme.assets) { asset in
-                        Button {
-                            download(asset)
-                        } label: {
-                            let size = String(format: "%.1f MB", Double(asset.bytes) / 1_000_000)
-                            let title = asset.identifier + " · " + String(asset.version) + " · " + size
-                            if theme?.archiveID == asset.id {
-                                Label(title, systemImage: "checkmark")
-                            } else { Text(verbatim: title) }
+                DisclosureGroup(isExpanded: $libraryOpen) {
+                    ForEach(UltraTheme.assets) { asset in packageRow(asset) }
+                    if let theme, !saved.contains(theme.archiveID ?? "") {
+                        Button(CWL("移除本机主题"), role: .destructive) {
+                            removalID = theme.archiveID
+                            confirmRemoval = true
                         }
                     }
                 } label: {
-                    Label(CWL("从 Apple 下载主题包"), systemImage: "icloud.and.arrow.down")
-                }
-                Button(CWL("导入 CarDDP 主题包")) {
-                    resetNotice()
-                    importing = true
+                    HStack {
+                        Label(CWL("主题库"), systemImage: "square.grid.2x2")
+                        Spacer()
+                        Text(CWL("已保存 {1}/{2}", [String(saved.count), String(UltraTheme.assets.count)]))
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }
                 }
                 HStack {
-                    Text(CWL("粘贴主题包"))
+                    Button { resetNotice(); importing = true } label: {
+                        Label(CWL("导入 ZIP"), systemImage: "folder")
+                    }.buttonStyle(.borderless)
                     Spacer()
                     PasteButton(supportedContentTypes: [.zip, .archive, .fileURL, .data]) { providers in
                         paste(providers)
                     }
-                    .labelStyle(.iconOnly)
+                    .controlSize(.small)
                 }
             }
             if let importError {
                 Text(importError).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
-            } else if imported, let theme {
-                Label(CWL("已导入 {1} 个布局，下次启动 CarPlay 时生效。", [String(theme.layouts.count)]),
-                      systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+            } else if imported {
+                Label(CWL("已选用，下次启动 CarPlay 时生效。"), systemImage: "checkmark.circle.fill")
+                    .font(.footnote).foregroundStyle(.secondary)
             }
         } header: {
             Text(CWL("Ultra 仪表主题"))
         } footer: {
-            Text(CWL("主题包可选。请轻点原始 ZIP 文件，不用解压。也可在「文件」中拷贝 ZIP，再回到这里粘贴。主题仅保存在本机。"))
+            Text(CWL("主题库可从 Apple 下载并保存到本机。也可导入或粘贴原始 ZIP，无需解压。更换主题后请重新启动 CarPlay。"))
         }
-        .disabled(loading)
+        .confirmationDialog(CWL("移除本机主题"), isPresented: $confirmRemoval, titleVisibility: .visible) {
+            Button(CWL("移除本机主题"), role: .destructive) {
+                resetNotice()
+                do {
+                    try UltraPreferences.remove(removalID)
+                    if let removalID { saved.remove(removalID) }
+                    theme = UltraPreferences.load()
+                } catch { importError = CWL("无法移除主题，请稍后再试。") }
+            }
+        } message: {
+            if let asset = UltraTheme.assets.first(where: { $0.id == removalID }) {
+                Text(packageTitle(asset.identifier, asset.version))
+            }
+        }
     }
 
     private func resetNotice() {
@@ -21526,6 +21664,8 @@ private struct CarPlayModePicker: View {
         do {
             let value = try result.get()
             try UltraPreferences.store(value)
+            if let id = value.archiveID { saved.insert(id) }
+            libraryOpen = false
             theme = value
             imported = true
         } catch is URLError {
@@ -21586,7 +21726,7 @@ private struct CarPlayModePicker: View {
                 Label(CWL("Ultra 实验说明"), systemImage: "info.circle")
                     .font(.subheadline.weight(.semibold))
                 Text(CWL("使用原厂模式时，是否显示 Ultra 选项由 iOS 决定，已配对的设备可能沿用上次选择。"))
-                Text(CWL("浏览器、本机预览、小牛 Wi-Fi 和蓝牙投屏支持 Ultra 画面。车速来自已授权的定位，电量、续航和胎压沿用骑行仪表设置。DPManaged 布局同步后在本机运行已校验的原厂 Luau 场景，失败时使用自绘仪表。车况只读。"))
+                Text(CWL("浏览器、本机预览、小牛 Wi-Fi 和蓝牙投屏支持 Ultra 画面。车速来自已授权的定位，电量、续航和胎压沿用骑行仪表设置。DPManaged 在本机渲染原厂仪表，等待手机同步时可先显示表盘。油量刻度表示电量，前后轮胎压显示在下方。车况只读。"))
             }
             .font(.subheadline)
             .foregroundStyle(.secondary)

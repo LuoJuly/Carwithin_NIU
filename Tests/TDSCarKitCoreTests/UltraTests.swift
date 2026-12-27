@@ -15,6 +15,15 @@ final class UltraTests: XCTestCase {
         assert(io == nil and os == nil)
         assert(CP.getVehicleData({2})[2] == CP.INVALIDVALUE)
         assert(next(CP.setVehicleData({[2] = 42})) == nil)
+        local task = CP.DPLuaTask.create()
+        task:run(function()
+            for _, expected in ipairs({CP.INVALIDVALUE, 0, 85, CP.INVALIDVALUE}) do
+                coroutine.yield()
+                local values = CP.getVehicleData({2, 8, 22})
+                assert(values[8] == expected and values[22] == expected)
+                if expected == 85 then assert(values[2] == 42) end
+            end
+        end)
         """.utf8)
         XCTAssertThrowsError(try scene.add("../main.lua", source))
         XCTAssertThrowsError(try scene.add("main.luac", source))
@@ -30,6 +39,9 @@ final class UltraTests: XCTestCase {
         try scene.draw(in: ctx)
         let bytes = try XCTUnwrap(ctx.data).assumingMemoryBound(to: UInt8.self)
         XCTAssertEqual(Array(UnsafeBufferPointer(start: bytes, count: 4)), [255, 0, 0, 255])
+        XCTAssertEqual(try scene.tick(0.1, UltraReadings(charge: 0)), 1)
+        XCTAssertEqual(try scene.tick(0.2, UltraReadings(kmh: 42, charge: 85)), 1)
+        XCTAssertEqual(try scene.tick(0.3, UltraReadings()), 1)
         XCTAssertThrowsError(try scene.tick(-1, UltraReadings()))
         XCTAssertThrowsError(try scene.draw(in: ctx))
 
@@ -441,6 +453,58 @@ final class UltraTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(transport.receive(frame).first).isUICommand)
         frame[31] = 1
         XCTAssertFalse(try XCTUnwrap(transport.receive(frame).first).isUICommand)
+    }
+
+    func testManagedPeerResetPreservesSessionAndRetries() throws {
+        let palette = UltraLayout.Palette(id: "blue", light: "", dark: "")
+        let layout = UltraLayout(id: "ring", name: "SingleDigiRing", active: [:], palettes: [palette],
+                                 zones: ["DCA_Map": CGRect(x: 1290, y: 30, width: 600, height: 600)])
+        XCTAssertFalse(layout.mapRect.intersects(layout.dial(left: false)))
+        XCTAssertEqual(layout.dial(left: true).midX, 960)
+        let choice = UltraSelection(layout: layout, palette: palette, dark: false)
+        let display = "Cluster_Display"
+        func message(_ kind: Int, _ session: Int, _ sequence: Int) throws -> UltraPack.Map {
+            let head = ["type": kind, "ssn": session, "psn": sequence, "version": 2]
+            let data = try PropertyListSerialization.data(fromPropertyList: head, format: .binary, options: 0)
+            return ["displayUUID": display, "data": data]
+        }
+        for session in [1, 9] {
+            var sync = UltraSync(layouts: [layout], selection: choice, acceptPeerReset: true)
+            _ = try sync.begin(display: display)
+            let reset = try message(0, session, 4)
+            let answer = try XCTUnwrap(sync.receive(panel: reset).first)
+            let body = try XCTUnwrap(UltraPack.decode(answer)["data"] as? Data)
+            let header = try XCTUnwrap(PropertyListSerialization.propertyList(from: body, format: nil) as? [String: Int])
+            XCTAssertEqual(header["ssn"], session)
+            XCTAssertEqual(header["asn"], 4)
+            XCTAssertEqual(header["psn"], session == 1 ? 2 : 1)
+            XCTAssertEqual(header["type"], 1)
+            XCTAssertEqual(try sync.receive(panel: reset), [answer])
+            XCTAssertEqual(try sync.begin(display: display), answer)
+            XCTAssertTrue(try sync.receive(panel: message(1, 3, 5)).isEmpty)
+            XCTAssertFalse(sync.ready)
+            XCTAssertEqual(try sync.receive(panel: message(1, session, 5)).count, 3)
+            XCTAssertTrue(sync.ready)
+            XCTAssertFalse(sync.awaitingPeerConfirmation)
+        }
+    }
+
+    func testManagedFallbackWaitsForVideoAndYieldsToSync() {
+        var state = UltraManagedFallback()
+        func active(_ t: Double, _ eligible: Bool, _ ready: Bool, _ main: Bool, _ cluster: Bool) -> Bool {
+            state.active(at: t, eligible: eligible, synchronized: ready, main: main, cluster: cluster)
+        }
+        XCTAssertFalse(active(0, true, false, false, false))
+        XCTAssertFalse(active(2, true, false, true, true))
+        XCTAssertFalse(active(3, true, false, true, true))
+        XCTAssertTrue(active(3.5, true, false, true, true))
+        XCTAssertFalse(active(4, true, true, true, true))
+        XCTAssertFalse(active(5, true, true, true, false))
+        XCTAssertTrue(active(7, true, true, true, false))
+        XCTAssertFalse(active(8, false, false, true, true))
+        XCTAssertFalse(active(9, true, false, false, true))
+        XCTAssertTrue(active(11, true, false, false, true))
+        XCTAssertFalse(active(12, true, false, false, false))
     }
 
     func testProjectionFallbackAndTouchRouting() {

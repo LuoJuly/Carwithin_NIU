@@ -189,11 +189,13 @@ Android 首次启动会请求把省电策略设为「无限制」，用于避免
 
 本地合成使用普通 CarPlay 的实时视频和已导入的仪表样式，不依赖原厂布局同步。未收到副屏视频时使用主屏视频。日志中显示「本地合成」不能作为原厂 Ultra 启动成功的依据。iOS 普通和完整日志文件名在日期后附加六位本地时间，例如 CarWithin-full-diagnostics-2026-12-27-100608.txt。同秒重名时再附加序号。
 
-在「CarPlay 模式 → Ultra 仪表主题」选择「从 Apple 下载主题包」，按标识、版本和大小选择一份。应用直接从 Apple CDN 下载并核对文件大小、SHA-256、标识和版本。也可以导入或粘贴原始 ZIP。切换布局或配色时，预览使用示例数据，不会连接车辆。预览标签会标明原厂仪表或自绘仪表。
+打开「CarPlay 模式 → Ultra 仪表主题 → 主题库」，选择标准版、单表盘版或中国版。首次选择从 Apple CDN 下载，应用会核对文件大小、SHA-256、标识和版本。也可导入或粘贴原始 ZIP。各版本独立保存在本机，切换时优先校验并使用已保存的包，可离线使用。重新导入同一份 ZIP 会保留布局和配色。点主题旁的垃圾桶并确认，可单独移除。主题不参与系统备份。
 
 DPManaged 主屏 110 单独请求 Wallpaper 布局和配色。诊断里的 center=1 表示主屏握手完成，confirmed=1 表示收到并应用布局确认。Y 是合成前抽样亮度范围，flat 表示画面接近纯色。若画面持续单色，应用会有限次重试主屏，不重置仪表 111。已在上一版保存原始 ZIP 的用户无需重新导入。
 
-**只有静态资源的旧主题请重新导入一次原始 ZIP**。应用将校验通过的 ZIP 保存在本机并排除备份。移除主题时会删除该副本。选择 DPManaged 和仪表屏或双屏组合，等到仪表视频和 uiSync 布局就绪。日志出现「DPManaged 原厂 Luau 场景已出画」表示原包 main.lua 和 LayoutController 已生成仪表图层。「Luau 主题模块 3/3」只反映导入结果。
+**只有静态资源的旧主题请重新导入一次原始 ZIP**。预览使用示例数据。选好主题、布局和配色后，停止并重新启动 CarPlay。选择 DPManaged 和仪表屏或双屏组合后，若有视频但仪表同步或视频 111 仍未就绪，本机会在等待 1.5 秒后先绘制仪表。地图仍需手机视频。日志里的「DPManaged 原厂 Luau 场景已出画」表示本机已生成原厂图层，cluster=1 表示手机完成了仪表同步。
+
+这五个包的油量刻度显示车辆电量百分比。车速使用已授权的定位数据。前后轮胎压以 bar 为单位显示在表盘下方。缺失或过期的车况不补零，油量映射仅用于本机绘制。
 
 本机渲染器基于 [Linux Head Unit](https://github.com/gautch29/linux-headunit/tree/4a159beb24e368040e1f3943147c48bda16967c9/src/theme)，参考 [xcertplay 的 iAP2-rewrite 场景规划](https://github.com/shilapi/xcertplay/blob/iAP2-rewrite/common/src/main/java/com/shilapi/xcertplay/CarPlayOemScenePlan.kt) 保留手机地图区域。布局和配色变化会重新加载场景。脚本只能读取经过校验的包内资源和只读数据，缺少的车辆信号保持不可用。部分图层效果和原车控件仍有限制。加载中、校验或渲染失败时沿用自绘仪表。普通 CarPlay 不启动该运行环境。
 
@@ -715,7 +717,8 @@ SHA-256: cd8bc5d8ccae077a3e8dceeb6d4192ea4ba02de0ee7f556be07e2969068346f7
 - 感谢 [gautch29/linux-headunit](https://github.com/gautch29/linux-headunit) 公开 CarPlay Ultra 双屏测试记录，为主题包校验、主屏与仪表屏的布局提供了参考。
 - 感谢 Lasse Heitgres 和 [f-io/LIVI](https://github.com/f-io/LIVI) 的贡献者公开车辆状态协议和界面同步实现，帮助我们接入只读车况和仪表布局同步。
 - 感谢 [Altair571/Tarmac](https://github.com/Altair571/tarmac/blob/main/docs/CARPLAY_ULTRA.md) 分享 iPhone 车辆设置页的实测结果，感谢 [mbt28/LEHU](https://github.com/mbt28/lehu) 记录有无主题包时的 Ultra 协商流程。
-- 感谢 [rPlayAI/iCarCast](https://github.com/rPlayAI/carcast-public/blob/main/docs/icarcast-user-guide.md) 提供双屏尺寸与交互示例，感谢 [harman-f/MHI2 AltScreen](https://github.com/harman-f/mhi2_altscreen_carplay)、[DiPlay](https://github.com/shihabal3amri/DiPlay) 和 [xcertplay](https://github.com/shilapi/xcertplay) 为副屏导航、显示区域和配件能力声明提供参考。
+- 感谢 [rPlayAI/iCarCast](https://github.com/rPlayAI/carcast-public/blob/main/docs/icarcast-user-guide.md) 提供双屏尺寸与交互示例，感谢 [harman-f/MHI2 AltScreen](https://github.com/harman-f/mhi2_altscreen_carplay) 和 [DiPlay](https://github.com/shihabal3amri/DiPlay) 为副屏导航、显示区域和配件能力声明提供参考。
+- 感谢 [shilapi/xcertplay 的 iAP2-rewrite 分支](https://github.com/shilapi/xcertplay/tree/iAP2-rewrite) 提供仪表布局、主题偏好保存及 uiSync 会话重置与重试的实现参考。
 - 感谢 CarWithin 的所有贡献者与提交 issue / 测试反馈的机友。
 
 ## 许可证

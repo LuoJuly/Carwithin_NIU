@@ -26,6 +26,8 @@ final class UltraCompositor: @unchecked Sendable {
     private var overlay: CIImage?
     private var scene: ManagedInstrumentScene?
     private var previousScene: CIImage?
+    private var recovery = UltraManagedFallback()
+    private var recovering = false
     var onSceneStatus: ((String) -> Void)?
     var onCenterFrame: ((Double?, UltraCenterSample?) -> Void)? {
         didSet {
@@ -125,13 +127,28 @@ final class UltraCompositor: @unchecked Sendable {
     private func render() {
         let center = main.frame, panel = instruments.frame
         let requested = dashboard.view
-        let drawing = requested == .main ? nil : dashboard.drawing
+        let now = ProcessInfo.processInfo.systemUptime
+        var drawing = requested == .main ? nil : dashboard.drawing
+        let candidate = requested != .main && dashboard.attempt == .managed ? dashboard.selection : nil
+        let fallback = recovery.active(at: now, eligible: candidate != nil, synchronized: drawing != nil,
+                                       main: center != nil, cluster: panel != nil)
+        if fallback != recovering {
+            recovering = fallback
+            if fallback, let candidate {
+                onSceneStatus?(CWL("DPManaged 本机接管仪表，布局 {1}，同步 {2}，视频 111 {3}。继续等待手机。",
+                                   [candidate.layout.name, drawing == nil ? "0" : "1", panel == nil ? "0" : "1"]))
+            } else if drawing != nil && panel != nil && candidate != nil {
+                onSceneStatus?(CWL("DPManaged 仪表同步和视频已就绪，结束本机接管。"))
+            }
+        }
+        if fallback, drawing == nil, let candidate {
+            drawing = UltraDashboard.Drawing(selection: candidate, values: dashboard.readings)
+        }
         let local = dashboard.attempt == .local && drawing != nil
-        guard let view = dashboard.attempt.resolvedView(requested, main: center != nil, cluster: panel != nil,
+        guard let view = dashboard.attempt.resolvedView(requested, main: center != nil, cluster: panel != nil || fallback,
                                                         hasLayout: drawing != nil) else { return }
         let clusterVideo = panel ?? (local ? center : nil)
         let card = view == .main ? nil : cluster.layer()
-        let now = ProcessInfo.processInfo.systemUptime
         var native: CIImage?
         if dashboard.attempt == .managed, view != .main, let drawing, let theme = dashboard.theme {
             if scene == nil { scene = ManagedInstrumentScene(theme: theme) }
@@ -159,8 +176,8 @@ final class UltraCompositor: @unchecked Sendable {
             overlay = native ?? drawing.flatMap { dashboard.render($0) }
             previousScene = native
         }
-        if view != .main, let panel = clusterVideo {
-            let map = CIImage(cvPixelBuffer: panel)
+        if view != .main, clusterVideo != nil || fallback {
+            let map = clusterVideo.map { CIImage(cvPixelBuffer: $0) } ?? CIImage(color: .black).cropped(to: full)
             var video = full
             if let drawing {
                 let zone = drawing.selection.layout.mapRect
@@ -244,7 +261,7 @@ final class UltraCompositor: @unchecked Sendable {
 }
 
 
-/// Only a synchronized DPManaged cluster owns a scene. At most one render is
+/// Only the DPManaged cluster owns a scene. At most one render is
 /// outstanding. A late result can never be shown for a different layout.
 private final class ManagedInstrumentScene: @unchecked Sendable {
     private let queue = DispatchQueue(label: "CarWithin.ultra.scene", qos: .userInitiated)
@@ -262,6 +279,8 @@ private final class ManagedInstrumentScene: @unchecked Sendable {
     private var began = 0.0
     private var published = false
     private var lastValues: UltraReadings?
+    private var reportedInputs: [String]?
+    private var lastReport = -Double.infinity
     private var refreshUntil = 0.0
     private var lastDraw = 0.0
     private var emptySince: Double?
@@ -306,7 +325,8 @@ private final class ManagedInstrumentScene: @unchecked Sendable {
         }
     }
 
-    fileprivate func render(_ drawing: UltraDashboard.Drawing, log: ((String) -> Void)?) throws -> CIImage? {
+    fileprivate func render(_ drawing: UltraDashboard.Drawing, log: ((String) -> Void)?,
+                            warmup: Bool = false) throws -> CIImage? {
         let selection = drawing.selection
         if current != selection {
             vm = nil
@@ -320,6 +340,7 @@ private final class ManagedInstrumentScene: @unchecked Sendable {
         guard let vm else { throw UltraScene.Failure.startup }
         let now = ProcessInfo.processInfo.systemUptime
         let layers = try vm.tick(now - began, drawing.values)
+        if warmup { return nil }
         // Startup initially produces only backing layers. Never replace a
         // usable dashboard with an empty or stalled animation.
         guard layers >= 8 else {
@@ -359,6 +380,16 @@ private final class ManagedInstrumentScene: @unchecked Sendable {
             if now - began < 2 { return nil }
             throw UltraScene.Failure.paint
         }
+        UltraDashboard.drawTelemetry(drawing.values, in: ctx)
+        if let log, now - lastReport >= 3 {
+            let v = drawing.values
+            let flags = [v.kmh != nil, v.charge != nil, v.front != nil, v.rear != nil].map { $0 ? "1" : "0" }
+            if flags != reportedInputs {
+                reportedInputs = flags
+                lastReport = now
+                log(CWL("DPManaged 实时数据可用性，速度 {1}，电量映射油量 {2}，前轮胎压 {3}，后轮胎压 {4}。", flags))
+            }
+        }
         guard let cg = ctx.makeImage() else { throw UltraScene.Failure.paint }
         lastDraw = now
         if !published {
@@ -384,11 +415,11 @@ actor UltraThemePreviewRenderer {
         if managed && theme.archiveID != nil {
             let instrument = ManagedInstrumentScene(theme: theme)
             do {
-                // Advance startup tasks until the first nonempty gauge frame.
-                for step in 0..<18 {
+                // Run the opening fade without rasterizing each intermediate frame.
+                for step in 0..<36 {
                     if step > 0 { try await Task.sleep(nanoseconds: 33_000_000) }
                     try Task.checkCancellation()
-                    if let frame = try instrument.render(drawing, log: nil), step >= 6,
+                    if let frame = try instrument.render(drawing, log: nil, warmup: step < 21),
                        let image = frame.cgImage ?? context.createCGImage(frame, from: frame.extent) {
                         return (image, true)
                     }

@@ -153,10 +153,15 @@ struct UltraLayout: Codable, Equatable, Sendable {
     }
 
     var mapRect: CGRect {
-        zones?["DCA_Map"] ?? (name == "MapsMedia" ? CGRect(x: 0, y: 0, width: 1920, height: 720)
-            : CGRect(x: 660, y: 120, width: 600, height: 480))
+        if let map = zones?["DCA_Map"] { return map }
+        if name.hasPrefix("Single") { return CGRect(x: 1290, y: 30, width: 600, height: 600) }
+        return name == "MapsMedia" ? CGRect(x: 0, y: 0, width: 1920, height: 720)
+            : CGRect(x: 660, y: 120, width: 600, height: 480)
     }
     func dial(left: Bool) -> CGRect {
+        if name.hasPrefix("Single") {
+            return CGRect(x: left ? 660 : 30, y: 30, width: 600, height: 600)
+        }
         if let frame = zones?[left ? "Speedometer" : "Tachometer"] ?? zones?[left ? "Left" : "Right"] {
             return frame
         }
@@ -356,12 +361,32 @@ struct UltraConsole {
     }
 }
 
-/// A fresh state machine is required for each UI synchronization connection.
+struct UltraManagedFallback {
+    private var waitingSince: TimeInterval?
+
+    // Never advance protocol state here. This only authorizes local paint
+    // while the independent display handshake continues in the background.
+    mutating func active(at now: TimeInterval, eligible: Bool, synchronized: Bool,
+                         main: Bool, cluster: Bool) -> Bool {
+        guard eligible, main || cluster, !synchronized || !cluster else {
+            waitingSince = nil
+            return false
+        }
+        let start = waitingSince ?? now
+        waitingSince = start
+        return now - start >= 1.5
+    }
+}
+
+/// Each physical display has a fresh state machine per UI connection.
 struct UltraSync {
     private typealias Fields = [String: Any]
     private var session = 0, tx = 1, rx = 0
     private var phoneID: Any?
     private var waiting = false
+    private let acceptPeerReset: Bool
+    private var peerAnswer: Data?
+    var awaitingPeerConfirmation: Bool { peerAnswer != nil }
     private(set) var ready = false
     private let layouts: [UltraLayout]
     private(set) var selected: UltraSelection
@@ -392,7 +417,9 @@ struct UltraSync {
         return try encode(replies, display: display)
     }
 
-    init(layouts: [UltraLayout], selection: UltraSelection, drivesCluster: Bool = true) {
+    init(layouts: [UltraLayout], selection: UltraSelection, drivesCluster: Bool = true,
+         acceptPeerReset: Bool = false) {
+        self.acceptPeerReset = acceptPeerReset && drivesCluster
         self.drivesCluster = drivesCluster
         self.layouts = layouts
         selected = selection
@@ -428,7 +455,8 @@ struct UltraSync {
     mutating func begin(display: String) throws -> Data {
         let dark = automaticDark
         console?.reset(dark: dark)
-        session += 1
+        if let peerAnswer { return peerAnswer }
+        session = session == Int.max ? 1 : session + 1
         tx = 1
         rx = 0
         waiting = true
@@ -447,7 +475,25 @@ struct UltraSync {
         let panel: UltraPack.Map = ["displayUUID": display]
         let header = try Self.plist(body)
         guard let type = header["type"] as? Int else { return [] }
+        if acceptPeerReset, type == 0 || type == 1, (header["version"] as? Int ?? 1) >= 2,
+           let known = phoneID as? NSObject, !known.isEqual(header["id"]) { return [] }
         if type == 0 {
+            // Like xcertplay iAP2-rewrite, keep a peer-initiated exchange in
+            // the peer's session. Retries must not invalidate a late completion.
+            if acceptPeerReset, session > 0, let ssn = header["ssn"] as? Int, ssn > 0,
+               let psn = header["psn"] as? Int, psn > 0, psn < Int.max {
+                if session == ssn, rx == psn, let peerAnswer { return [peerAnswer] }
+                if session != ssn { tx = 1 }
+                session = ssn
+                rx = psn
+                ready = false
+                waiting = true
+                phoneID = header["id"] ?? phoneID
+                let version = min(2, max(1, header["version"] as? Int ?? 1))
+                let answer = try packet(panel, 1, version: version)
+                peerAnswer = answer
+                return [answer]
+            }
             if waiting { return [] }
             phoneID = header["id"]
             return [try begin(display: display)]
@@ -469,7 +515,9 @@ struct UltraSync {
             let layout: Fields = ["layoutID": selected.layout.id, "paletteID": selected.palette.id,
                                   "activeComponents": selected.layout.active, "appearanceMode": selected.dark ? 1 : 0,
                                   "fadeInNewLayout": true, "fadeOutOldLayout": true]
-            return try [packet(panel, 1, version: version), packet(panel, 2, command: 17, content: ["allow": true]),
+            let confirmation = peerAnswer == nil ? [try packet(panel, 1, version: version)] : []
+            peerAnswer = nil
+            return try confirmation + [packet(panel, 2, command: 17, content: ["allow": true]),
                         packet(panel, 2, command: 5, content: layout), packet(panel, 2, command: 7, content: ["tokenID": 4711])]
         }
         guard ready, type == 2 || type == 3 else { return [] }

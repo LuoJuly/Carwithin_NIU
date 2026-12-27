@@ -277,7 +277,11 @@ final class UltraSession {
             if sync?.ready != true, let reset = try sync?.begin(display: theme.cluster) {
                 try lane.send(UltraFrames.pack(reset))
             }
-            log?(CWL("Ultra 130 已发送 RESET，第 {1} 次，{2}。", [String(attempt), uiStatus]))
+            if sync?.awaitingPeerConfirmation == true {
+                log?(CWL("Ultra 130 重发仪表 RESET_COMPLETE，等待手机确认。"))
+            } else {
+                log?(CWL("Ultra 130 已发送 RESET，第 {1} 次，{2}。", [String(attempt), uiStatus]))
+            }
             queue.asyncAfter(deadline: .now() + .seconds(attempt)) { [weak self, weak lane] in
                 guard let lane else { return }
                 self?.beginUI(lane, attempt: attempt + 1)
@@ -303,7 +307,11 @@ final class UltraSession {
             do { replies = try centerSync?.receive(panel: panel) ?? [] }
             catch { reportConsole("invalid-message"); return }
         } else {
+            let pending = sync?.awaitingPeerConfirmation == true
             replies = try sync?.receive(panel: panel) ?? []
+            if !pending && sync?.awaitingPeerConfirmation == true {
+                log?(CWL("Ultra 130 已响应手机发起的仪表 RESET，保留手机会话序号。"))
+            }
         }
         for reply in replies { try lane.send(UltraFrames.pack(reply)) }
         let ready = center ? centerSync?.ready == true : sync?.ready == true
@@ -395,7 +403,8 @@ final class UltraSession {
                 }
             }
             if kind == .ui, let selection = self.dashboard.selection, let theme = self.dashboard.negotiated {
-                self.sync = UltraSync(layouts: theme.layouts, selection: selection)
+                self.sync = UltraSync(layouts: theme.layouts, selection: selection,
+                                      acceptPeerReset: self.dashboard.attempt == .managed)
                 if self.usesConsole, let profile = theme.consoleProfile {
                     self.centerSync = UltraSync(console: profile, selection: selection)
                 } else {

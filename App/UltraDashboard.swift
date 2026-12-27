@@ -37,11 +37,29 @@ enum UltraPreferences {
     static func store(_ theme: UltraTheme?) throws {
         let defaults = UserDefaults.standard
         let previous = load()?.archiveID
-        if let theme { defaults.set(try PropertyListEncoder().encode(theme), forKey: key) }
-        else { defaults.removeObject(forKey: key) }
-        if previous != theme?.archiveID { UltraTheme.removeArchive(previous) }
-        defaults.removeObject(forKey: layoutKey)
-        defaults.removeObject(forKey: paletteKey)
+        let data = try theme.map { try PropertyListEncoder().encode($0) }
+        // Layout UUIDs may recur across regional packages. Scope each choice
+        // to its digest and preserve the active choice on same-ZIP reimport.
+        if previous != theme?.archiveID || theme == nil {
+            for setting in [layoutKey, paletteKey] {
+                if let previous {
+                    defaults.set(defaults.string(forKey: setting), forKey: setting + "." + previous)
+                }
+                let restored = (theme?.archiveID).flatMap { defaults.string(forKey: setting + "." + $0) }
+                defaults.set(restored, forKey: setting)
+            }
+        }
+        defaults.set(data, forKey: key)
+    }
+
+    static func remove(_ id: String?) throws {
+        try UltraTheme.removeArchive(id)
+        if load()?.archiveID == id { try store(nil) }
+        if let id {
+            for setting in [layoutKey, paletteKey] {
+                UserDefaults.standard.removeObject(forKey: setting + "." + id)
+            }
+        }
     }
 
     static func selection(_ theme: UltraTheme?, dark: Bool) -> UltraSelection? {
@@ -137,6 +155,31 @@ final class UltraDashboard: @unchecked Sendable {
         return Drawing(selection: active, values: readings)
     }
 
+    // The verified packages have no two-wheel pressure components. Keep
+    // supplemental readings outside the dials and the inset map window.
+    static func drawTelemetry(_ values: UltraReadings, in ctx: CGContext) {
+        let rows = values.rows
+        var fields: [String] = []
+        if let level = values.charge, (0...100).contains(level) { fields.append(CWL("电量") + " " + rows[0]) }
+        if rows[2] != "—" { fields.append(CWL("前轮") + " " + rows[2]) }
+        if rows[3] != "—" { fields.append(CWL("后轮") + " " + rows[3]) }
+        guard !fields.isEmpty else { return }
+        let text = fields.joined(separator: "     ") as NSString
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: UIFont.monospacedDigitSystemFont(ofSize: 42, weight: .semibold),
+            .foregroundColor: UIColor.white
+        ]
+        let size = text.size(withAttributes: attrs)
+        UIGraphicsPushContext(ctx)
+        defer { UIGraphicsPopContext() }
+        ctx.saveGState()
+        defer { ctx.restoreGState() }
+        UIColor(white: 0.08, alpha: 0.88).setFill()
+        UIBezierPath(roundedRect: CGRect(x: 930 - size.width / 2, y: 638, width: size.width + 60, height: 74),
+                     cornerRadius: 37).fill()
+        text.draw(at: CGPoint(x: 960 - size.width / 2, y: 675 - size.height / 2), withAttributes: attrs)
+    }
+
     private static func drawSpeed(_ text: String, at point: CGPoint, ink: UIColor, theme: UltraTheme?) -> Bool {
         guard let font = theme?.digits, let atlas = UIImage(data: font.atlas)?.cgImage else { return false }
         var pieces: [(UIImage, CGFloat)] = []
@@ -208,7 +251,7 @@ final class UltraDashboard: @unchecked Sendable {
                     let y = panel.minY + 42
                     path.move(to: CGPoint(x: panel.minX + 52, y: y))
                     path.addLine(to: CGPoint(x: panel.maxX - 52, y: y))
-                    if layout.name == "DigiBandTicks" {
+                    if layout.name.hasSuffix("BandTicks") {
                         for index in 0...20 {
                             let x = panel.minX + 60 + CGFloat(index) * 24
                             path.move(to: CGPoint(x: x, y: y))
