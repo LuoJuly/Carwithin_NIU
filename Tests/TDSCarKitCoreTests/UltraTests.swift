@@ -29,7 +29,10 @@ final class UltraTests: XCTestCase {
         XCTAssertEqual(try normal.encoded(), try legacy.encoded())
         let ultra = try AccessoryMessages.identification(name: "Test", deviceID: id, requestUltra: true, themeID: "example")
         let transport = try XCTUnwrap(ultra.parameters.first { $0.id == 24 })
-        XCTAssertEqual(try IAP2Parameter.parse(transport.value).last?.value, Data("example\0".utf8))
+        let fields = try IAP2Parameter.parse(transport.value)
+        XCTAssertEqual(fields.last?.id, 5)
+        XCTAssertEqual(fields.last?.value, Data())
+        XCTAssertFalse(fields.contains { $0.id == 6 })
         let start = try AccessoryMessages.startSession(address: "::1", port: 7000, deviceID: id, theme: ("example", 985, "19.0"))
         let asset = try XCTUnwrap(start.parameters.first { $0.id == 7 })
         XCTAssertEqual(try IAP2Parameter.parse(asset.value).last?.value, Data([0, 0, 3, 217]))
@@ -41,14 +44,25 @@ final class UltraTests: XCTestCase {
         var frames = UltraFrames()
         var sync = UltraFrames.pack(Data([1, 2]))
         sync.replaceSubrange(4..<8, with: "sync".utf8)
+        sync[12] = 42
         sync[27] = 99
         XCTAssertTrue(try frames.receive(sync.prefix(19)).isEmpty)
         let packets = try frames.receive(Data(sync.dropFirst(19)) + UltraFrames.pack(Data([3])))
         XCTAssertEqual(packets.map(\.message), [Data([1, 2]), Data([3])])
         let reply = try XCTUnwrap(packets.first?.receipt)
+        XCTAssertEqual(reply[12], 42)
         XCTAssertEqual(reply[27], 99)
         XCTAssertTrue(try frames.receive(reply).isEmpty)
         XCTAssertThrowsError(try frames.receive(Data(count: 32)))
+    }
+
+    func testStreamNumberNormalization() {
+        XCTAssertEqual(UltraFrames.streamID(NSNumber(value: Int64(-1))), UInt64.max)
+        XCTAssertEqual(UltraFrames.streamID(String(UInt64.max)), UltraFrames.streamID("-1"))
+        XCTAssertEqual(UltraFrames.streamID(NSNumber(value: 123)), 123)
+        XCTAssertNil(UltraFrames.streamID(true))
+        XCTAssertNil(UltraFrames.streamID(1.5))
+        XCTAssertNil(UltraFrames.streamID("01"))
     }
 
     func testNumericKeysReferencesAndBounds() throws {
@@ -77,6 +91,11 @@ final class UltraTests: XCTestCase {
             return try inner(XCTUnwrap(vehicle.receive(message)))
         }
         XCTAssertEqual(try ask("configRequest", [Int]())["command"] as? String, "configResponse")
+        let config = try UltraPack.encode(["command": "configRequest"] as Fields)
+        let request = try UltraPack.encode(["pluginID": 0, "pluginData": config] as Fields)
+        let pushed = try inner(XCTUnwrap(vehicle.receive(request)))
+        XCTAssertEqual(pushed["command"] as? String, "configNotify")
+        XCTAssertNil(pushed["transactionID"])
         let subscribed = try ask("registerRequest", [3842, 3843, 1304, 9999])
         XCTAssertEqual(subscribed["transactionID"] as? Int, 17)
         let values = try XCTUnwrap(subscribed["values"] as? UltraPack.Map)
@@ -90,6 +109,15 @@ final class UltraTests: XCTestCase {
         XCTAssertEqual((expired["errors"] as? [Int: Int])?[3842], -6727)
         XCTAssertEqual(expired["command"] as? String, "updateNotify")
         XCTAssertNil(try vehicle.update(UltraReadings()))
+        XCTAssertEqual(try ask("unregisterRequest", "*")["command"] as? String, "unregisterResponse")
+        XCTAssertNil(try vehicle.update(sample))
+        let all = try ask("registerRequest", "*")
+        XCTAssertEqual((all["values"] as? UltraPack.Map)?[3842] as? Int, 50)
+        _ = try ask("unregisterRequest", [3842])
+        let change = try inner(XCTUnwrap(vehicle.update(UltraReadings(kmh: 60))))
+        XCTAssertNil((change["values"] as? UltraPack.Map)?[3842])
+        vehicle.resetSubscriptions()
+        XCTAssertNil(try vehicle.update(sample))
     }
 
     func testPinnedModuleInterpreterAndSandbox() throws {
@@ -119,6 +147,38 @@ final class UltraTests: XCTestCase {
         XCTAssertEqual(panels.compactMap { $0["properties"] as? [String] },
                        [["DPManaged"], ["DPManaged", "showsInstruments"]])
         XCTAssertTrue(UltraProfile.panels([streams[0]], center: "center", cluster: "cluster").isEmpty)
+    }
+
+    func testUltraProfilesKeepPanelContractsSeparate() throws {
+        let main = UUID().uuidString, alt = UUID().uuidString
+        let streams: [Fields] = [["type": 110, "uuid": main], ["type": 111, "uuid": alt]]
+        let panels = UltraProfile.panels(streams, center: "C", cluster: "D", attempt: .plugin)
+        XCTAssertEqual(panels.compactMap { $0["properties"] as? [String] }, [[], ["showsInstruments"]])
+        XCTAssertNil(panels.first?["displayPlugins"])
+        let plugin = try XCTUnwrap((panels.last?["displayPlugins"] as? [Fields])?.first)
+        XCTAssertEqual(plugin["uid"] as? String, "D")
+        XCTAssertEqual(plugin["videoStreams"] as? [String], [alt])
+        let base: Fields = ["resources": [["resourceID": 1]], "appStates": [["appStateID": 1]]]
+        let managed = UltraProfile.modes(base, attempt: .managed)
+        XCTAssertEqual((managed["resources"] as? [Fields])?.count, 0)
+        let alternate = UltraProfile.modes(base, attempt: .plugin)
+        XCTAssertEqual((alternate["initialPermanentEntity"] as? [Fields])?.count, 1)
+        XCTAssertNil(UltraProfile.modes(base, attempt: .standard)["initialPermanentEntity"])
+        XCTAssertTrue(PropertyListSerialization.propertyList(alternate, isValidFor: .binary))
+    }
+
+    func testUltraIdleRecoveryIsBoundedAndRequiresOnlyEmptyRecords() {
+        XCTAssertEqual(UltraAttempt.managed.next, .plugin)
+        XCTAssertEqual(UltraAttempt.plugin.next, .standard)
+        XCTAssertNil(UltraAttempt.standard.next)
+        func idle(_ bytes: Int, main: Bool = false, ui: Bool = false, visible: Bool = false) -> Bool {
+            UltraAttempt.stalled(mapBytes: bytes, emptyRecords: 7, mainStarted: main, uiRequested: ui, presented: visible)
+        }
+        XCTAssertTrue(idle(896))
+        XCTAssertFalse(idle(897))
+        XCTAssertFalse(idle(896, main: true))
+        XCTAssertFalse(idle(896, ui: true))
+        XCTAssertFalse(idle(896, visible: true))
     }
 
     func testActiveUiSyncResetAndLateReplies() throws {

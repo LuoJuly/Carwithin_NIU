@@ -65,8 +65,8 @@ final class UltraVehicle {
     }
 
     var info: Fields {
-        let config: Fields = ["name": "CarWithin", "pluginID": 0, "accessories": accessories]
-        return ["protocolVersion": "1.0", "pluginCount": 1, "pluginMapping": ["CarWithin": 0], "pluginConfigs": [config]]
+        let config: Fields = ["name": "Communication Plug-in", "pluginID": 0, "accessories": accessories]
+        return ["protocolVersion": "1.0", "pluginCount": 1, "pluginMapping": ["Communication Plug-in": 0], "pluginConfigs": [config]]
     }
 
     private func readings(_ sample: UltraReadings) -> [Int: AnyHashable] {
@@ -83,18 +83,34 @@ final class UltraVehicle {
         try UltraPack.encode(["pluginID": 0, "pluginData": try UltraPack.encode(inner)] as Fields)
     }
 
+    func resetSubscriptions() { subscriptions.removeAll() }
+
     func receive(_ data: Data) throws -> Data? {
         let outer = try UltraPack.decode(data)
         guard outer["pluginID"] as? Int == 0, let payload = outer["pluginData"] as? Data else { return nil }
         let request = try UltraPack.decode(payload)
         guard let command = request["command"] as? String else { return nil }
-        var reply: Fields = ["transactionID": request["transactionID"] ?? NSNull()]
+        var reply = Fields()
+        reply["transactionID"] = request["transactionID"]
         var errors = [Int: Int]()
         switch command {
         case "configRequest":
             reply["values"] = ["accessories": accessories]
-        case "readRequest", "registerRequest":
-            guard let ids = request["values"] as? [Int], ids.count <= 512 else { return nil }
+            if request["transactionID"] == nil {
+                reply["command"] = "configNotify"
+                return try envelope(reply)
+            }
+        case "readRequest", "registerRequest", "unregisterRequest":
+            let ids: [Int]
+            if command != "readRequest", request["values"] as? String == "*" {
+                ids = command == "registerRequest" ? Set(values.keys).union(live).sorted() : subscriptions.sorted()
+            } else if let requested = request["values"] as? [Int], requested.count <= 512 {
+                ids = requested
+            } else { return nil }
+            if command == "unregisterRequest" {
+                subscriptions.subtract(ids)
+                break
+            }
             var result = [Int: Any]()
             for id in ids {
                 if command == "registerRequest", live.contains(id) { subscriptions.insert(id) }

@@ -355,7 +355,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let videoOutputSwitch = UISwitch()
     private weak var activeCluster: CarPlayClusterSession?
     private var supportsUltra: Bool { (outputMode == .browser || isNiuProjection) && modeControl.selectedSegmentIndex == 1 }
-    private var usesUltra: Bool { supportsUltra && CarPlayConnectionMode.load() == .ultra }
+    private var ultraAttempt: UltraAttempt = .managed
+    private var usesUltra: Bool { supportsUltra && ultraAttempt != .standard && CarPlayConnectionMode.load() == .ultra }
     private var supportsClusterCard: Bool { (isNiuProjection && modeControl.selectedSegmentIndex == 1) || usesUltra }
     private var clusterSelection: CarPlayClusterMode {
         let selected = CarPlayClusterMode.load()
@@ -3953,9 +3954,24 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         config.viewArea = loadViewArea(output: outputMode.rawValue)
         config.browserPerformance = selectedPerformance
         config.showTouches = showTouchesSwitch.isOn
+        let fallback = outputMode == .browser && ultraAttempt == .standard && config.carPlayMode == .ultra
+        if fallback { config.carPlayMode = .standard }
         let ultra = supportsUltra && config.carPlayMode == .ultra
-            ? UltraDashboard(theme: UltraPreferences.load(), dark: traitCollection.userInterfaceStyle == .dark) : nil
-        let selected: CarPlayClusterMode = ultra != nil && clusterSelection == .main ? .map : clusterSelection
+            ? UltraDashboard(theme: UltraPreferences.load(), dark: traitCollection.userInterfaceStyle == .dark,
+                             attempt: ultraAttempt) : nil
+        if outputMode == .browser, let ultra {
+            ultra.onStartupStall = { [weak self, weak ultra] in
+                guard let self, let ultra, self.activeCluster?.ultra === ultra, self.running, self.usesUltra,
+                      self.outputMode == .browser, self.ultraAttempt == ultra.attempt, !self.displayedVideo,
+                      ultra.frame == nil, UIApplication.shared.applicationState == .active,
+                      let next = ultra.attempt.next else { return }
+                let message = next == .plugin
+                    ? CWL("Ultra 只收到副屏空记录，改用 displayPlugins 重试。")
+                    : CWL("两次 Ultra 均未出画，本次临时切回普通 CarPlay 主屏。")
+                self.restartCarPlay(reason: message, retryUltra: next)
+            }
+        }
+        let selected: CarPlayClusterMode = fallback ? .main : (ultra != nil && clusterSelection == .main ? .map : clusterSelection)
         if ultra != nil || (selected != .main && (outputMode != .browser || config.videoOutputPort != nil)) {
             config.cluster = CarPlayClusterSession(mode: selected, supportsGuidance: supportsClusterCard,
                                                  bluetooth: outputMode == .niuBLE && ultra == nil, ultra: ultra)
@@ -5008,6 +5024,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         Self.niuColdStart.cancel()
         invalidateInstrumentScan()
         if running || waitingForNetwork { stop(holdDashboard: true); return }
+        if !restartingAutomatically { ultraAttempt = .managed }
         pendingWiFiStop.reset()
         if openNiuModelSelectionIfNeeded() { return }
         if outputMode == .niu { persistNiuValidationInputs() }
@@ -9906,6 +9923,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         running = false
         activeCluster?.ultra?.stop()
         activeCluster = nil
+        ultraAttempt = .managed
         refreshNiuIdleStatus()
         syncNiuLocationKeepAlive()
         autoCurrentWiFiRequestToken = nil
@@ -11430,7 +11448,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         restartCarPlay(reason: reason, forPerformance: true)
     }
-    private func restartCarPlay(reason: String, forPerformance: Bool = false, preservingBackgroundAudio: Bool = false, recoveringInstrument: NativeReceiver.ReconnectingInstrument? = nil) {
+    private func restartCarPlay(reason: String, forPerformance: Bool = false, preservingBackgroundAudio: Bool = false, recoveringInstrument: NativeReceiver.ReconnectingInstrument? = nil,
+                                 retryUltra: UltraAttempt? = nil) {
         guard running, modeControl.selectedSegmentIndex == 1 else { return }
         if forPerformance {
             guard autoRestarts < 2 else { return }
@@ -11439,6 +11458,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         log(CWL("自动重启 CarPlay：{1}", [String(describing: reason)]))
         let keepScreen = reportedScreen, keepViewer = primaryViewer, level = lightLevel, count = autoRestarts
         let recoveryOutput = outputMode
+        let nextAttempt = retryUltra ?? ultraAttempt
         let recoveringNinebot = recoveringInstrument == .ninebot
         updateProjectionActivity("reconnecting")
         stop(keepVehicleNavigation: recoveringNinebot, preservingBackgroundAudio: preservingBackgroundAudio,
@@ -11446,9 +11466,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let restartID = UUID()
         localStartupID = restartID
         if preservingBackgroundAudio && recoveringInstrument == nil { log(CWL("浏览器已连回，保留后台保持并尝试恢复 CarPlay")) }
-        statusLabel.text = CWL("正在按新的画面设置重启 CarPlay…")
+        statusLabel.text = retryUltra == nil ? CWL("正在按新的画面设置重启 CarPlay…") : reason
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
             guard let self, !self.running, !self.waitingForNetwork, self.localStartupID == restartID else { return }
+            if retryUltra != nil && (self.outputMode != .browser || !self.usesUltra ||
+                                     UIApplication.shared.applicationState != .active) {
+                self.endProjectionActivity()
+                return
+            }
             if (preservingBackgroundAudio || recoveringInstrument != nil), self.outputMode != recoveryOutput {
                 if recoveringNinebot { self.stopVehicleProjection() }
                 self.keepAlive.stop()
@@ -11457,6 +11482,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             }
             self.reportedScreen = keepScreen; self.primaryViewer = keepViewer
             self.lightLevel = level; self.autoRestarts = count
+            if self.outputMode == .browser { self.ultraAttempt = nextAttempt }
             self.restartingAutomatically = true
             self.toggleReceiver()
             self.restartingAutomatically = false

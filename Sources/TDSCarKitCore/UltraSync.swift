@@ -27,10 +27,32 @@ enum UltraView: String, CaseIterable, Sendable {
     }
 }
 
+/// Scoped to a single manual start. Never replace the saved CarPlay preference.
+enum UltraAttempt: Sendable {
+    case managed, plugin, standard
+
+    var next: Self? {
+        switch self {
+        case .managed: return .plugin
+        case .plugin: return .standard
+        case .standard: return nil
+        }
+    }
+
+    static func stalled(mapBytes: Int, emptyRecords: Int, mainStarted: Bool, uiRequested: Bool,
+                        presented: Bool) -> Bool {
+        // Only the observed idle 111 stream. Partial headers, configuration
+        // payloads and any progress on 110 or uiSync must prevent a restart.
+        emptyRecords >= 2 && mapBytes == emptyRecords * 128 && !mainStarted && !uiRequested && !presented
+    }
+}
+
 /// Physical panel names belong to the installed theme. Video streams and HID
 /// use stable receiver UUIDs even when a theme has the same display names.
 enum UltraProfile {
-    static func enabled(_ offer: [String], installed: Bool, canDecodeHEVC: Bool) -> [String] {
+    static func enabled(_ offer: [String], installed: Bool, canDecodeHEVC: Bool,
+                        attempt: UltraAttempt = .managed) -> [String] {
+        guard attempt != .standard else { return [] }
         var result = [String]()
         let native = installed && canDecodeHEVC && offer.contains("uiSync") && offer.contains("hevc")
         if native { result += ["uiSync", "hevc"] }
@@ -38,7 +60,26 @@ enum UltraProfile {
         return result
     }
 
-    static func panels(_ displays: [[String: Any]], center: String, cluster: String) -> [[String: Any]] {
+    static func modes(_ original: [String: Any], attempt: UltraAttempt) -> [String: Any] {
+        switch attempt {
+        case .managed:
+            return ["resources": [[String: Int]](), "appStates": [[String: Int]]()]
+        case .plugin:
+            var result = original
+            var owners = [["resourceID": 1, "permanentEntity": 2, "takeConstraint": 100, "borrowConstraint": 100]]
+            if let resources = original["resources"] as? [[String: Any]],
+               resources.contains(where: { $0["resourceID"] as? Int == 2 }) {
+                owners.append(["resourceID": 2, "permanentEntity": 1])
+            }
+            result["initialPermanentEntity"] = owners
+            return result
+        case .standard: return original
+        }
+    }
+
+    static func panels(_ displays: [[String: Any]], center: String, cluster: String,
+                       attempt: UltraAttempt = .managed) -> [[String: Any]] {
+        guard attempt != .standard else { return [] }
         guard !center.isEmpty, !cluster.isEmpty, center != cluster else { return [] }
         var result = [[String: Any]]()
         var ids = Set<UUID>()
@@ -48,7 +89,15 @@ enum UltraProfile {
                   ids.insert(uuid).inserted else { return [] }
             var panel = display.filter { ["widthPixels", "heightPixels", "widthPhysical", "heightPhysical"].contains($0.key) }
             panel["uid"] = type == 110 ? center : cluster
-            panel["properties"] = type == 110 ? ["DPManaged"] : ["DPManaged", "showsInstruments"]
+            var properties = attempt == .managed ? ["DPManaged"] : []
+            if type == 111 {
+                properties.append("showsInstruments")
+                if attempt == .plugin {
+                    let plugin: [String: Any] = ["uid": cluster, "videoStreams": [id]]
+                    panel["displayPlugins"] = [plugin]
+                }
+            }
+            panel["properties"] = properties
             let stream: [String: Any] = ["uuid": id, "originXPixels": 0, "originYPixels": 0, "zIndex": 0]
             panel["initialVideoStreams"] = [stream]
             result.append(panel)

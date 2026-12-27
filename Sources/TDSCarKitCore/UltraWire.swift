@@ -4,6 +4,19 @@ import CoreFoundation
 /// Framing inside a verified CarPlay type-130 stream. Every lane has an
 /// independent buffer. Never share the control channel's frame counters.
 struct UltraFrames {
+    /// Binary plists may expose an unsigned 64-bit stream ID as a signed
+    /// NSNumber. Match the screen stream's unsigned decimal representation.
+    static func streamID(_ value: Any?) -> UInt64? {
+        if let number = value as? NSNumber {
+            guard CFGetTypeID(number) == CFNumberGetTypeID(), !CFNumberIsFloatType(number) else { return nil }
+            return number.uint64Value
+        }
+        guard let text = value as? String else { return nil }
+        if let number = UInt64(text), String(number) == text { return number }
+        guard let signed = Int64(text), String(signed) == text else { return nil }
+        return UInt64(bitPattern: signed)
+    }
+
     private var buffer = Data()
     private static let limit = 4 * 1024 * 1024
     struct Frame {
@@ -12,11 +25,11 @@ struct UltraFrames {
         let isUICommand: Bool
     }
 
-    static func pack(_ body: Data, reply: Data? = nil) -> Data {
+    static func pack(_ body: Data, reply: Data? = nil, group: Data? = nil) -> Data {
         var size = UInt32(body.count + 32).bigEndian
         var result = withUnsafeBytes(of: &size) { Data($0) }
         result.append(contentsOf: (reply == nil ? "asyn" : "rply").utf8)
-        result.append(Data(count: 8))
+        result.append(group ?? Data(count: 8))
         result.append(reply == nil ? Data("cmnd".utf8) : Data(count: 4))
         result.append(reply ?? Data(count: 8))
         result.append(Data(count: 4))
@@ -37,7 +50,8 @@ struct UltraFrames {
             defer { buffer.removeFirst(length) }
             if kind == "rply" { continue }
             guard kind == "asyn" || kind == "sync", frames.count < 512 else { throw ProtocolError.malformed("DataStream package") }
-            let receipt = kind == "sync" ? Self.pack(Data(), reply: Data(buffer[start+20..<start+28])) : nil
+            let receipt = kind == "sync" ? Self.pack(Data(), reply: Data(buffer[start+20..<start+28]),
+                                                      group: Data(buffer[start+8..<start+16])) : nil
             let ui = kind == "asyn" && buffer[start+16..<start+20].elementsEqual("comm".utf8)
                 && buffer[start+28..<start+32].allSatisfy { $0 == 0 }
             frames.append(Frame(message: Data(buffer[start+32..<start+length]), receipt: receipt, isUICommand: ui))

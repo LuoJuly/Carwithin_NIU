@@ -1,6 +1,72 @@
 {
   "sourceLanguage": "zh-Hans",
   "strings": {
+    "Ultra 111 检查：{1} 秒，空记录 {2}，最近类型 {3}，视频单元 {4}。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra 111 at {1}s, empty records {2}, last type {3}, video units {4}."
+          }
+        }
+      }
+    },
+    "Ultra 130 断开：{1}，原因 {2}，阶段 {3}。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra 130 disconnected on {1}, reason {2}, stage {3}."
+          }
+        }
+      }
+    },
+    "Ultra 只收到副屏空记录，改用 displayPlugins 重试。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra received only empty cluster records. Retrying with displayPlugins."
+          }
+        }
+      }
+    },
+    "Ultra 屏幕声明：{1}，110 → {2}，111 → {3}，已声明 hevcInfo 和 uiSyncInfo。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra displays {1}, 110 → {2}, 111 → {3}, hevcInfo and uiSyncInfo advertised."
+          }
+        }
+      }
+    },
+    "Ultra 未收到主屏或布局，已发送 requestUI：{1}。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra is waiting for the main screen and layout. Sent requestUI = {1}."
+          }
+        }
+      }
+    },
+    "两次 Ultra 均未出画，本次临时切回普通 CarPlay 主屏。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Both Ultra attempts stalled. Switching to the standard CarPlay main screen for this session."
+          }
+        }
+      }
+    },
     "Luau 主题模块：{1}/3": {
       "extractionState": "manual",
       "localizations": {

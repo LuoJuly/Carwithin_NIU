@@ -24,6 +24,7 @@ final class UltraSession {
         let cipher: ControlCipher
         var connection: MediaTCPConnection?
         var frames = UltraFrames()
+        var stage = "TCP"
         init(id: Int, listener: MediaTCPListener, secret: SymmetricKey, seed: String) {
             self.id = id
             self.listener = listener
@@ -52,7 +53,7 @@ final class UltraSession {
     private var centerSync: UltraSync?
     private var features = Set<String>()
     private var lanes = [Kind: Lane]()
-    private var seeds = Set<String>()
+    private var seeds = Set<UInt64>()
     private var timer: DispatchSourceTimer?
     private var loggedVehicle = false
     var log: ((String) -> Void)?
@@ -68,9 +69,11 @@ final class UltraSession {
 
     var managesPanels: Bool { features.contains("uiSync") }
     var onUIConnected: (() -> Void)?
+    private(set) var uiRequested = false
 
     func negotiate(_ proposed: [String], canDecodeHEVC: Bool) -> [String] {
-        let enabled = UltraProfile.enabled(proposed, installed: dashboard.selection != nil, canDecodeHEVC: canDecodeHEVC)
+        let enabled = UltraProfile.enabled(proposed, installed: dashboard.selection != nil,
+                                           canDecodeHEVC: canDecodeHEVC, attempt: dashboard.attempt)
         features = Set(enabled)
         log?(CWL("Ultra 协商结果：{1}", [enabled.isEmpty ? "—" : enabled.joined(separator: ", ")]))
         if !managesPanels {
@@ -87,8 +90,10 @@ final class UltraSession {
         guard managesPanels, let theme = dashboard.negotiated,
               var displays = info["displays"] as? [[String: Any]],
               let alt = displays.firstIndex(where: { $0["type"] as? Int == 111 }) else { return }
-        let panels = UltraProfile.panels(displays, center: theme.center, cluster: theme.cluster)
+        let panels = UltraProfile.panels(displays, center: theme.center, cluster: theme.cluster,
+                                         attempt: dashboard.attempt)
         guard panels.count == 2 else { return }
+        info["modes"] = UltraProfile.modes(info["modes"] as? [String: Any] ?? [:], attempt: dashboard.attempt)
         displays[alt]["primaryInputDevice"] = 3
         displays[alt]["features"] = 10
         // DPManaged controls the initial cluster scene. A standard map URL
@@ -100,8 +105,8 @@ final class UltraSession {
         info["hevcInfo"] = [String: Any]()
         info["displayPanels"] = panels
         log?(CWL("Ultra 原厂 Luau 数据模块：{1}/3，速度字形：{2}。", [String(theme.modules ?? 0), flag(theme.digits != nil)]))
-        log?(CWL("Ultra 屏幕声明：DPManaged，110 → {1}，111 → {2}，已声明 hevcInfo 和 uiSyncInfo。",
-                 [theme.center, theme.cluster]))
+        log?(CWL("Ultra 屏幕声明：{1}，110 → {2}，111 → {3}，已声明 hevcInfo 和 uiSyncInfo。",
+                 [dashboard.attempt == .managed ? "DPManaged" : "displayPlugins", theme.center, theme.cluster]))
     }
 
     var uiStatus: String {
@@ -160,17 +165,18 @@ final class UltraSession {
         }
     }
 
-    func open(_ request: [String: Any]) throws -> [String: Any]? {
+    func open(_ request: [String: Any], verified: CarPlayMediaSession.VerifiedMediaStreams?) throws -> [String: Any]? {
         guard let uuid = request["clientTypeUUID"] as? String, let kind = Kind(rawValue: uuid.uppercased()),
               features.contains(kind == .ui ? "uiSync" : "vehicleStateProtocol"),
               lanes[kind] == nil, seeds.count < 64 else { return nil }
-        let seed = (request["seed"] as? NSNumber)?.stringValue ?? (request["seed"] as? String ?? "")
-        guard (UInt64(seed).map { String($0) } ?? Int64(seed).map { String($0) }) == seed,
-              !seeds.contains(seed) else { return nil }
+        guard let seed = UltraFrames.streamID(request["seed"]), !seeds.contains(seed) else { return nil }
+        try verified?.checkScreenID(seed)
         let listener = try MediaTCPListener(queue: queue, peerAddress: peer)
+        verified?.rememberScreenID(seed)
         seeds.insert(seed)
-        let lane = Lane(id: seeds.count, listener: listener, secret: secret, seed: seed)
+        let lane = Lane(id: seeds.count, listener: listener, secret: secret, seed: String(seed))
         lanes[kind] = lane
+        if kind == .ui { uiRequested = true }
         log?(CWL("Ultra 已接受 130 请求：{1}", [kind.label]))
         listener.onConnection = { [weak self, weak lane] client in
             guard let self, let lane, self.lanes[kind] === lane, lane.connection == nil else { client.stop(); return }
@@ -178,17 +184,27 @@ final class UltraSession {
             lane.connection = client
             self.log?(CWL("Ultra 通道 130 已连接：{1}", [kind.label]))
             client.reportsTerminalState = true
-            client.onClose = { [weak self, weak lane] _ in
+            client.onClose = { [weak self, weak lane] end in
                 guard let self, let lane, self.lanes[kind] === lane else { return }
                 self.close(lane.id)
-                self.log?(CWL("Ultra 130 已断开：{1}，保留视频会话。", [kind.label]))
+                let reason: String
+                switch end {
+                case .eof: reason = "EOF"
+                case .ioError(let code): reason = "IO " + String(code)
+                case .rejectedInput: reason = "rejectedInput"
+                }
+                self.log?(CWL("Ultra 130 断开：{1}，原因 {2}，阶段 {3}。", [kind.label, reason, lane.stage]))
             }
             client.onBytes = { [weak self, weak lane] bytes in
                 guard let self, let lane, self.lanes[kind] === lane else { return }
+                lane.stage = "transport"
                 let plain = try lane.cipher.receive(bytes)
+                lane.stage = "framing"
                 for frame in try lane.frames.receive(plain) {
+                    lane.stage = "ack"
                     if let receipt = frame.receipt { try lane.send(receipt) }
                     guard !frame.message.isEmpty else { continue }
+                    lane.stage = kind == .ui ? "uiSync" : "vehicle"
                     if kind == .ui {
                         do { try self.receiveUI(frame, lane: lane) }
                         catch {
@@ -196,6 +212,7 @@ final class UltraSession {
                             throw error
                         }
                     } else if let reply = try self.vehicle.receive(frame.message) {
+                        lane.stage = "reply"
                         try lane.send(UltraFrames.pack(reply))
                         if !self.loggedVehicle {
                             self.loggedVehicle = true
@@ -222,7 +239,7 @@ final class UltraSession {
         let source = DispatchSource.makeTimerSource(queue: queue)
         source.schedule(deadline: .now(), repeating: .milliseconds(500))
         source.setEventHandler { [weak self] in
-            guard let self, let lane = self.lanes[.high]?.connection != nil ? self.lanes[.high] : self.lanes[.normal],
+            guard let self, let lane = self.lanes[.normal]?.connection != nil ? self.lanes[.normal] : self.lanes[.high],
                   lane.connection != nil else { return }
             do {
                 if let update = try self.vehicle.update(self.dashboard.readings) {
@@ -238,7 +255,10 @@ final class UltraSession {
         guard let kind = lanes.first(where: { $0.value.id == id })?.key else { return }
         lanes.removeValue(forKey: kind)?.stop()
         if kind == .ui { sync = nil; centerSync = nil; dashboard.sync(nil, ready: false) }
-        if lanes[.high] == nil && lanes[.normal] == nil { timer?.cancel(); timer = nil }
+        if lanes[.high] == nil && lanes[.normal] == nil {
+            timer?.cancel(); timer = nil
+            vehicle.resetSubscriptions()
+        }
     }
 
     func stop() {

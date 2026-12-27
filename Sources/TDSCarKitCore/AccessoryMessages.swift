@@ -57,7 +57,7 @@ public enum AccessoryMessages {
     }
 
     public static func identification(name: String, deviceID: String, routeGuidance: Bool = false,
-                                      requestUltra: Bool = false, themeID: String? = nil) throws -> IAP2Message {
+                                      requestUltra: Bool = false, themeID _: String? = nil) throws -> IAP2Message {
         let mac = deviceID.split(separator: ":").compactMap { UInt8($0, radix: 16) }
         guard mac.count == 6 else { throw ProtocolError.malformed("accessory device ID") }
         var fields = [string(0, name), string(1, "CP-Receiver-1"), string(2, "OEM"), string(3, "SN000001"),
@@ -74,10 +74,8 @@ public enum AccessoryMessages {
             IAP2Parameter(id: 2, value: Data()), IAP2Parameter(id: 4, value: Data())]
         // WirelessCarPlayTransport 24/5 is presence-only (linux-headunit
         // src/iap2_identity.cpp, xcertplay Iap2IdentificationClient).
-        if requestUltra {
-            wireless.append(IAP2Parameter(id: 5, value: Data()))
-            if let themeID { wireless.append(string(6, themeID)) }
-        }
+        // The installed identifier belongs only in StartSession group 7.
+        if requestUltra { wireless.append(IAP2Parameter(id: 5, value: Data())) }
         fields.append(try group(24, wireless))
         if routeGuidance {
             fields.append(try group(30, [routeField(0, 42), string(1, "RouteGuidance"),

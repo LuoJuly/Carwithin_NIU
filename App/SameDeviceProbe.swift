@@ -334,7 +334,7 @@ final class SameDeviceProbe {
         case 0x1d00:
             let ultra = configuration.carPlayMode == .ultra
             try send(AccessoryMessages.identification(name: configuration.name, deviceID: configuration.deviceID,
-                routeGuidance: configuration.cluster?.supportsGuidance == true, requestUltra: ultra, themeID: configuration.cluster?.ultra?.theme?.identifier))
+                routeGuidance: configuration.cluster?.supportsGuidance == true, requestUltra: ultra))
             if ultra { onLog?(CWL("CarPlay Ultra 实验模式已发送无线主题能力标记（24/5）。")) }
         case 0x1d02: identified = true; stage(CWL("iOS 已接受配件识别，正在等待 CarPlay 可用通知"))
         case 0x1d03:

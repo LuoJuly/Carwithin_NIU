@@ -51,6 +51,8 @@ enum UltraPreferences {
 final class UltraDashboard: @unchecked Sendable {
     private let lock = NSLock()
     let theme: UltraTheme?
+    let attempt: UltraAttempt
+    @MainActor var onStartupStall: (() -> Void)?
     private let speed = NiuMapSpeed()
     private var available = false
     private var sample = UltraReadings()
@@ -65,7 +67,8 @@ final class UltraDashboard: @unchecked Sendable {
     func publish(_ image: CVPixelBuffer?) { lock.withLock { latest = image } }
     @MainActor private var timer: Timer?
 
-    init(theme: UltraTheme?, dark: Bool) {
+    init(theme: UltraTheme?, dark: Bool, attempt: UltraAttempt) {
+        self.attempt = attempt
         self.theme = theme
         choice = UltraPreferences.selection(theme, dark: dark)
     }
