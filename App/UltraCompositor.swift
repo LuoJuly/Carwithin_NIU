@@ -242,30 +242,32 @@ private final class ManagedInstrumentScene: @unchecked Sendable {
         lastRequest = now
         queue.async { [weak self] in
             guard let self else { return }
-            autoreleasepool {
-                do {
-                    let result = try render(drawing, log: log)
-                    lock.withLock {
-                        if latestChoice != drawing.selection || result != nil { image = result }
-                        latestChoice = drawing.selection
-                        failed = false
-                        pending = false
-                    }
-                } catch {
-                    vm = nil
-                    current = nil
-                    let reason = (error as? UltraScene.Failure).map { String(describing: $0) } ?? "archive"
-                    log?(CWL("DPManaged 自绘回退（{1}）。请检查原始 ZIP 和主题版本。", [reason]))
-                    lock.withLock {
-                        latestChoice = drawing.selection
-                        image = nil
-                        failed = true
-                        pending = false
-                    }
-                }
-            }
+            autoreleasepool { self.update(drawing, log: log) }
         }
         return cached
+    }
+
+    private func update(_ drawing: UltraDashboard.Drawing, log: ((String) -> Void)?) {
+        do {
+            let result = try render(drawing, log: log)
+            lock.withLock {
+                if latestChoice != drawing.selection || result != nil { image = result }
+                latestChoice = drawing.selection
+                failed = false
+                pending = false
+            }
+        } catch {
+            vm = nil
+            current = nil
+            let reason = (error as? UltraScene.Failure).map { String(describing: $0) } ?? "archive"
+            log?(CWL("DPManaged 自绘回退（{1}）。请检查原始 ZIP 和主题版本。", [reason]))
+            lock.withLock {
+                latestChoice = drawing.selection
+                image = nil
+                failed = true
+                pending = false
+            }
+        }
     }
 
     private func render(_ drawing: UltraDashboard.Drawing, log: ((String) -> Void)?) throws -> CIImage? {
@@ -305,6 +307,22 @@ private final class ManagedInstrumentScene: @unchecked Sendable {
         let window = selection.layout.mapRect
         // MapsMedia uses the entire video as a background under persistent gauges.
         if window.width < 1920 || window.height < 720 { ctx.clear(window) }
+        // A nonempty layer tree can still be clipped down to a transparent
+        // canvas. Check the BGRA alpha channel before replacing the fallback.
+        ctx.flush()
+        guard let pixels = ctx.data?.assumingMemoryBound(to: UInt8.self) else { throw UltraScene.Failure.paint }
+        var coverage = 0
+        for y in stride(from: 4, to: 720, by: 8) {
+            let row = pixels.advanced(by: y * ctx.bytesPerRow)
+            for x in stride(from: 4, to: 1920, by: 8) where row[x * 4 + 3] > 16 {
+                coverage += 1
+            }
+            if coverage >= 32 { break }
+        }
+        guard coverage >= 32 else {
+            if now - began < 2 { return nil }
+            throw UltraScene.Failure.paint
+        }
         guard let cg = ctx.makeImage() else { throw UltraScene.Failure.paint }
         lastDraw = now
         if !published {
