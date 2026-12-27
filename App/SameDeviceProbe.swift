@@ -11,6 +11,9 @@ final class SameDeviceProbe {
     private var authenticated = false
     private var identified = false
     private var guidanceStarted = false
+    private var musicStarted = false
+    private var receivedMusic = false
+    private var artworkSession: UInt8?
     private var sequence: UInt8 = 0x10
     private var acknowledgement: UInt8 = 0
     private var lastPayloadSequence: UInt8?
@@ -99,8 +102,11 @@ final class SameDeviceProbe {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
                 guard let self, self.active, self.generation == run else { return }
                 do {
+                    var offer = Data([1, 5, 8, 0, 7, 0xd0, 0, 0xfa, 3, 3, 1, 0, 1])
+                    // Session 12, File Transfer (type 1), version 2. Optional.
+                    if configuration.cluster?.ultra != nil { offer.append(contentsOf: [12, 1, 2]) }
                     let syn = IAP2Packet(control: 0x80, sequence: self.sequence, acknowledgement: 0, session: 0,
-                        payload: Data([1, 5, 8, 0, 7, 0xd0, 0, 0xfa, 3, 3, 1, 0, 1]))
+                        payload: offer)
                     try self.transport.send(syn.encoded())
                 } catch { self.finish(CWL("本机传输写入失败：{1}", [String(describing: error.localizedDescription)])) }
             }
@@ -151,6 +157,9 @@ final class SameDeviceProbe {
         active = false; generation = UUID(); transport.stop(); transport.onData = nil; parser = IAP2Parser()
         configuration?.cluster?.clearRoute()
         guidanceStarted = false
+        musicStarted = false
+        receivedMusic = false
+        artworkSession = nil
         identity = nil; configuration = nil; messageBytes = Data(); sequence = 0x10; acknowledgement = 0
         session = 1; lastPayloadSequence = nil; linked = false; authenticated = false; identified = false; requested = false; controlVerified = false; receivedVideo = false
         milestone = nil
@@ -172,9 +181,35 @@ final class SameDeviceProbe {
         startGuidanceIfNeeded()
     }
 
+    private func updateMusicSubscription() {
+        guard active, authenticated, identified, receivedVideo, let cluster = configuration?.cluster,
+              cluster.ultra != nil else { return }
+        if UltraCenterContent.load() == .map {
+            if musicStarted { try? send(IAP2Message(id: 0x5002)) }
+            musicStarted = false
+            receivedMusic = false
+            cluster.clearMusic()
+            return
+        }
+        guard !musicStarted else { return }
+        do {
+            try send(AccessoryMessages.startNowPlaying(artwork: artworkSession != nil))
+            musicStarted = true
+            let run = generation
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+                guard let self, self.active, self.generation == run, self.musicStarted, !self.receivedMusic else { return }
+                self.onLog?(CWL("Ultra 尚未收到歌曲信息，重试一次，继续显示地图。"))
+                try? self.send(AccessoryMessages.startNowPlaying(artwork: self.artworkSession != nil))
+            }
+        } catch {
+            onLog?(CWL("Ultra 未能订阅歌曲信息，继续显示地图。"))
+        }
+    }
+
     func startGuidanceIfNeeded() {
+        updateMusicSubscription()
         guard active, authenticated, identified, receivedVideo, !guidanceStarted,
-              let cluster = configuration?.cluster, cluster.supportsGuidance, cluster.mode == .custom else { return }
+              let cluster = configuration?.cluster, cluster.supportsGuidance, cluster.mode == .custom || cluster.ultra != nil else { return }
         do {
             try send(AccessoryMessages.startRouteGuidance())
             guidanceStarted = true
@@ -298,13 +333,31 @@ final class SameDeviceProbe {
                     if packet.control & 0x80 != 0 {
                         guard packet.payload.count >= 13 else { throw ProtocolError.malformed(CWL("iAP2 SYN 长度不足")) }
                         session = packet.payload[packet.payload.startIndex + 10]
+                        if configuration?.cluster?.ultra != nil {
+                            let offer = Array(packet.payload)
+                            artworkSession = nil
+                            for i in stride(from: 10, through: offer.count - 3, by: 3) {
+                                if offer[i + 1] == 0 { session = offer[i] }
+                                if offer[i] == 12, offer[i + 1] == 1, offer[i + 2] == 2 { artworkSession = 12 }
+                            }
+                            if session == artworkSession { artworkSession = nil }
+                        }
                         linked = true; try ack(); stage(CWL("本机 iAP2 链路已连接，正在等待配件认证"))
                         continue
                     }
-                    guard linked, packet.session == session, !packet.payload.isEmpty else { continue }
+                    guard linked, packet.session == session || packet.session == artworkSession, !packet.payload.isEmpty else { continue }
                     try ack()
                     if lastPayloadSequence == packet.sequence { continue }
                     lastPayloadSequence = packet.sequence
+                    if packet.session == artworkSession {
+                        if musicStarted, let reply = configuration?.cluster?.receiveCover(packet.payload) {
+                            sequence &+= 1
+                            let response = IAP2Packet(control: 0x40, sequence: sequence, acknowledgement: acknowledgement,
+                                                      session: packet.session, payload: reply)
+                            try? transport.send(response.encoded())
+                        }
+                        continue
+                    }
                     guard messageBytes.count + packet.payload.count <= 65535 else { throw ProtocolError.limitExceeded(CWL("iAP2 控制消息重组")) }
                     messageBytes.append(packet.payload)
                     while messageBytes.count >= 6 {
@@ -313,6 +366,16 @@ final class SameDeviceProbe {
                         guard messageBytes.count >= count else { break }
                         let bytes = Data(messageBytes.prefix(count))
                         messageBytes = Data(messageBytes.dropFirst(count))
+                        if bytes[4] == 0x50, bytes[5] == 1 {
+                            if musicStarted, let update = try? IAP2Message.parse(bytes) {
+                                configuration?.cluster?.receive(update)
+                                if !receivedMusic {
+                                    receivedMusic = true
+                                    onLog?(CWL("Ultra 已收到歌曲信息，封面通道 {1}。", [artworkSession == nil ? "0" : "1"]))
+                                }
+                            }
+                            continue
+                        }
                         // A malformed optional guidance TLV must not end CarPlay.
                         if bytes[4] == 0x52, bytes[5] == 1 || bytes[5] == 2 {
                             if guidanceStarted, let update = try? IAP2Message.parse(bytes) {
@@ -340,12 +403,11 @@ final class SameDeviceProbe {
         case 0xaa05: authenticated = true; stage(CWL("iOS 已接受配件认证"))
         case 0x1d00:
             let ultra = configuration.carPlayMode == .ultra
-            let dashboard = configuration.cluster?.ultra
-            let pluginID = dashboard?.attempt == .plugin ? dashboard?.theme?.identifier : nil
             try send(AccessoryMessages.identification(name: configuration.name, deviceID: configuration.deviceID,
-                routeGuidance: configuration.cluster?.supportsGuidance == true, requestUltra: ultra, themeID: pluginID))
+                routeGuidance: configuration.cluster?.supportsGuidance == true, requestUltra: ultra,
+                nowPlaying: configuration.cluster?.ultra != nil))
             if ultra {
-                onLog?(CWL("Ultra 无线主题识别字段：{1}。", [pluginID == nil ? "24/5" : "24/6"]))
+                onLog?(CWL("Ultra 无线主题识别字段：{1}。", ["24/5"]))
             }
         case 0x1d02: identified = true; stage(CWL("iOS 已接受配件识别，正在等待 CarPlay 可用通知"))
         case 0x1d03:
@@ -356,16 +418,13 @@ final class SameDeviceProbe {
             let ultra = configuration.carPlayMode == .ultra
             if ultra {
                 let status = AccessoryMessages.themeStatus(message)
-                if !hasControlOrVideo, let dashboard = configuration.cluster?.ultra,
-                   !requested || (dashboard.attempt == .plugin && status == .unavailable) {
-                    // LIVI names the installed theme at both discovery and start.
-                    // An omitted optional flag is distinct from an explicit refusal.
+                if !hasControlOrVideo, !requested, let dashboard = configuration.cluster?.ultra {
                     dashboard.setAvailable(status.allowsTheme(for: dashboard.attempt))
                 }
                 switch status {
                 case .available: onLog?(CWL("CarPlay Ultra：iPhone 报告主题可用（themeAssets=1）。"))
                 case .unavailable: onLog?(CWL("CarPlay Ultra：iPhone 报告主题不可用（themeAssets=0）。"))
-                case .omitted: onLog?(CWL("Ultra 0x4300 未提供 themeAssets，按启动方式决定是否发送主题。"))
+                case .omitted: onLog?(CWL("Ultra 0x4300 未提供 themeAssets，使用兼容视频。"))
                 case .invalid: onLog?(CWL("Ultra 0x4300 的主题状态格式无效。"))
                 }
             }

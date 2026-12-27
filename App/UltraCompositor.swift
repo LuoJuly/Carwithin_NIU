@@ -22,10 +22,13 @@ final class UltraCompositor: @unchecked Sendable {
     private var previousCluster: CVPixelBuffer?
     private var previousView: UltraView?
     private var previousCard: UInt64?
+    private var previousTrack: UltraTrack?
+    private var musicCard = UltraMusicCard()
     private var previousDrawing: UltraDashboard.Drawing?
     private var overlay: CIImage?
     private var scene: ManagedInstrumentScene?
     private var previousScene: CIImage?
+    private var previousSource: UltraOverlaySource?
     private var recovery = UltraManagedFallback()
     private var recovering = false
     var onSceneStatus: ((String) -> Void)?
@@ -47,7 +50,7 @@ final class UltraCompositor: @unchecked Sendable {
     private var lastProbe = -Double.infinity
 
     // Sparse luma statistics before compositing. Never copy or log pixels.
-    private static func sample(_ buffer: CVPixelBuffer) -> UltraCenterSample? {
+    private static func sample(_ buffer: CVPixelBuffer, region: CGRect? = nil) -> UltraCenterSample? {
         guard CVPixelBufferGetPixelFormatType(buffer) == kCVPixelFormatType_32BGRA,
               CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess else { return nil }
         defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
@@ -55,9 +58,13 @@ final class UltraCompositor: @unchecked Sendable {
         let width = CVPixelBufferGetWidth(buffer), height = CVPixelBufferGetHeight(buffer)
         let pitch = CVPixelBufferGetBytesPerRow(buffer)
         var sample = UltraCenterSample()
-        for y in stride(from: height / 36, to: height, by: max(1, height / 18)) {
+        let full = CGRect(x: 0, y: 0, width: width, height: height)
+        let box = full.intersection(region ?? full)
+        guard !box.isEmpty else { return nil }
+        let dx = max(1, Int(box.width) / 48), dy = max(1, Int(box.height) / 18)
+        for y in stride(from: Int(box.minY) + dy / 2, to: Int(box.maxY), by: dy) {
             let row = base.advanced(by: y * pitch)
-            for x in stride(from: width / 96, to: width, by: max(1, width / 48)) {
+            for x in stride(from: Int(box.minX) + dx / 2, to: Int(box.maxX), by: dx) {
                 let p = row.advanced(by: x * 4)
                 let weighted = 29 * Int(p[0]) + 150 * Int(p[1]) + 77 * Int(p[2])
                 sample.add(weighted >> 8)
@@ -65,6 +72,35 @@ final class UltraCompositor: @unchecked Sendable {
         }
         return sample
     }
+    private var nextMapProbe: TimeInterval = 0
+    private var lastMapReport: String?
+
+    // Sample pre-composition video 111 only. Never replace map pixels or request
+    // another stream based on brightness. Flat video is not proof of a missing map.
+    private func inspectMap(_ panel: CVPixelBuffer?, layout: UltraLayout, now: TimeInterval) {
+        guard now >= nextMapProbe else { return }
+        nextMapProbe = now + 2
+        let zone = layout.mapRect
+        let size = "\(Int(zone.minX)),\(Int(zone.minY)) \(Int(zone.width))×\(Int(zone.height))"
+        var source = "—", luminance = "—", condition = "no-frame"
+        if let panel {
+            let w = CVPixelBufferGetWidth(panel), h = CVPixelBufferGetHeight(panel)
+            source = "\(w)×\(h)"
+            let region: CGRect? = w == 1920 && h == 720 ? zone : nil
+            if let probe = Self.sample(panel, region: region) {
+                luminance = "\(probe.minimum)…\(probe.maximum)"
+                condition = probe.blank ? "flat" : "varied"
+            } else {
+                condition = "unmeasured"
+            }
+        }
+        let key = [layout.name, size, source, condition].joined(separator: "/")
+        guard lastMapReport != key else { return }
+        lastMapReport = key
+        onSceneStatus?(CWL("Ultra 111 地图采样，布局 {1}，窗口 {2}，视频 {3}，亮度 {4}，状态 {5}。",
+                           [layout.name, size, source, luminance, condition]))
+    }
+
     private var force = true
     private var failed = false
     // Set once before start. Output callbacks run off the media queue.
@@ -94,6 +130,8 @@ final class UltraCompositor: @unchecked Sendable {
             resetEncoder()
             previousMain = nil
             previousCluster = nil
+            previousTrack = nil
+            musicCard = UltraMusicCard()
             overlay = nil
             scene = nil
             previousScene = nil
@@ -130,6 +168,7 @@ final class UltraCompositor: @unchecked Sendable {
         let now = ProcessInfo.processInfo.systemUptime
         var drawing = requested == .main ? nil : dashboard.drawing
         let candidate = requested != .main && dashboard.attempt == .managed ? dashboard.selection : nil
+        if let candidate { inspectMap(panel, layout: candidate.layout, now: now) }
         let fallback = recovery.active(at: now, eligible: candidate != nil, synchronized: drawing != nil,
                                        main: center != nil, cluster: panel != nil)
         if fallback != recovering {
@@ -142,22 +181,34 @@ final class UltraCompositor: @unchecked Sendable {
             }
         }
         if fallback, drawing == nil, let candidate {
-            drawing = UltraDashboard.Drawing(selection: candidate, values: dashboard.readings)
+            drawing = dashboard.drawing(for: candidate)
         }
-        let local = dashboard.attempt == .local && drawing != nil
-        guard let view = dashboard.attempt.resolvedView(requested, main: center != nil, cluster: panel != nil || fallback,
-                                                        hasLayout: drawing != nil) else { return }
-        let clusterVideo = panel ?? (local ? center : nil)
-        let card = view == .main ? nil : cluster.layer()
+        // Warm the scene in parallel with the phone handshake. Keep live video
+        // visible, but do not publish the warmup as a synchronized instrument.
         var native: CIImage?
-        if dashboard.attempt == .managed, view != .main, let drawing, let theme = dashboard.theme {
+        var failedScene = false
+        if let candidate, let theme = dashboard.theme {
             if scene == nil { scene = ManagedInstrumentScene(theme: theme) }
-            native = scene?.latest(drawing, now: now, log: onSceneStatus)
+            let input = drawing ?? dashboard.drawing(for: candidate)
+            if let result = scene?.latest(input, now: now, log: onSceneStatus) {
+                native = result.frame
+                failedScene = result.failed
+            }
         } else if scene != nil {
             scene = nil
         }
-        let changed = previousView != view || drawing != previousDrawing || previousScene !== native
-        guard force || changed || previousCard != card?.revision ||
+        let source = UltraOverlaySource.resolve(managed: dashboard.attempt == .managed,
+                                                frame: native != nil, failed: failedScene)
+        let local = dashboard.attempt == .local && drawing != nil
+        let hasPanel = panel != nil || (fallback && source != .waiting)
+        guard let view = dashboard.attempt.resolvedView(requested, main: center != nil, cluster: hasPanel,
+                                                        hasLayout: drawing != nil) else { return }
+        let clusterVideo = panel ?? (local ? center : nil)
+        let track = view == .main || drawing == nil ? nil : cluster.currentTrack()
+        let card = view == .main || track != nil ? nil : cluster.layer()
+        let changed = previousView != view || drawing != previousDrawing ||
+                      previousScene !== native || previousSource != source
+        guard force || changed || track != previousTrack || previousCard != card?.revision ||
               (view != .cluster && previousMain !== center) || (view != .main && previousCluster !== clusterVideo) ||
               now - lastOutput >= 1 else { return }
 
@@ -173,7 +224,12 @@ final class UltraCompositor: @unchecked Sendable {
             canvas = fit(CIImage(cvPixelBuffer: center), in: box).composited(over: canvas)
         }
         if changed {
-            overlay = native ?? drawing.flatMap { dashboard.render($0) }
+            switch source {
+            case .factory: overlay = drawing == nil ? nil : native
+            case .local: overlay = drawing.flatMap { dashboard.render($0) }
+            case .waiting: overlay = nil
+            }
+            previousSource = source
             previousScene = native
         }
         if view != .main, clusterVideo != nil || fallback {
@@ -192,7 +248,11 @@ final class UltraCompositor: @unchecked Sendable {
             let target = !local && map.extent.size == full.size ? full : video
             var picture = fit(map, in: target).composited(over: CIImage(color: .black)).cropped(to: full)
             if let overlay { picture = overlay.composited(over: picture) }
-            if let card { picture = card.composite(over: picture, in: video) }
+            if let music = musicCard.image(for: track, in: video) {
+                picture = music.composited(over: picture)
+            } else if let card {
+                picture = card.composite(over: picture, in: video)
+            }
             let box = view == .pair ? lower.offsetBy(dx: 0, dy: lower.height) : bounds
             canvas = fit(picture, in: box).composited(over: canvas)
         }
@@ -212,6 +272,7 @@ final class UltraCompositor: @unchecked Sendable {
             encode(result, width: width, height: height, key: key, now: now)
         }
         previousView = view
+        previousTrack = track
         previousCard = card?.revision
         previousDrawing = drawing
         previousMain = center
@@ -282,7 +343,7 @@ private final class ManagedInstrumentScene: @unchecked Sendable {
     private var vm: UltraScene?
     private var began = 0.0
     private var published = false
-    private var lastValues: UltraReadings?
+    private var lastDrawing: UltraDashboard.Drawing?
     private var reportedInputs: [String]?
     private var lastReport = -Double.infinity
     private var refreshUntil = 0.0
@@ -291,11 +352,12 @@ private final class ManagedInstrumentScene: @unchecked Sendable {
 
     init(theme: UltraTheme) { self.theme = theme }
 
-    func latest(_ drawing: UltraDashboard.Drawing, now: Double, log: ((String) -> Void)?) -> CIImage? {
+    func latest(_ drawing: UltraDashboard.Drawing, now: Double,
+                log: ((String) -> Void)?) -> (frame: CIImage?, failed: Bool) {
         lock.lock()
         defer { lock.unlock() }
         let same = latestChoice == drawing.selection
-        let cached = same ? image : nil
+        let cached = (frame: same ? image : nil, failed: same && failed)
         guard !pending, !same || (!failed && now - lastRequest >= 0.075) else { return cached }
         pending = true
         lastRequest = now
@@ -334,7 +396,7 @@ private final class ManagedInstrumentScene: @unchecked Sendable {
         let selection = drawing.selection
         if current != selection {
             vm = nil
-            vm = try theme.openScene(selection)
+            vm = try theme.openScene(selection, speedScale: drawing.speedScale)
             current = selection
             published = false
             emptySince = nil
@@ -343,7 +405,7 @@ private final class ManagedInstrumentScene: @unchecked Sendable {
         }
         guard let vm else { throw UltraScene.Failure.startup }
         let now = ProcessInfo.processInfo.systemUptime
-        let layers = try vm.tick(now - began, drawing.values)
+        let layers = try vm.tick(now - began, drawing.values, dial: drawing.rightGauge, options: drawing.options)
         if warmup { return nil }
         // Startup initially produces only backing layers. Never replace a
         // usable dashboard with an empty or stalled animation.
@@ -353,8 +415,8 @@ private final class ManagedInstrumentScene: @unchecked Sendable {
             return nil
         }
         emptySince = nil
-        if lastValues != drawing.values {
-            lastValues = drawing.values
+        if lastDrawing != drawing {
+            lastDrawing = drawing
             refreshUntil = max(refreshUntil, now + 0.6)
         }
         if published && now > refreshUntil && now - lastDraw < 0.5 { return nil }
@@ -384,7 +446,7 @@ private final class ManagedInstrumentScene: @unchecked Sendable {
             if now - began < 2 { return nil }
             throw UltraScene.Failure.paint
         }
-        UltraDashboard.drawTelemetry(drawing.values, in: ctx)
+        UltraDashboard.drawInstruments(drawing, in: ctx, native: true)
         if let log, now - lastReport >= 3 {
             let v = drawing.values
             let flags = [v.kmh != nil, v.charge != nil, v.front != nil, v.rear != nil].map { $0 ? "1" : "0" }
@@ -412,10 +474,12 @@ actor UltraThemePreviewRenderer {
     static let shared = UltraThemePreviewRenderer()
     private let context = CIContext(options: [.cacheIntermediates: false])
 
-    func snapshot(theme: UltraTheme, selection: UltraSelection, managed: Bool) async -> (CGImage, Bool)? {
+    func snapshot(theme: UltraTheme, selection: UltraSelection, managed: Bool,
+                  options: UltraDisplayOptions, speedScale: UltraSpeedScale) async -> (CGImage, Bool)? {
         guard !Task.isCancelled else { return nil }
-        let values = UltraReadings(kmh: 42, charge: 86, range: 98, front: 2.3, rear: 2.4)
-        let drawing = UltraDashboard.Drawing(selection: selection, values: values)
+        let values = UltraReadings(kmh: 42, charge: 86, range: 98, front: 2.3, rear: 2.4, powerWatts: 950,
+                                    frontC: 24, rearC: 32, batteryC: 34, mosC: 38, weatherC: 17)
+        let drawing = UltraDashboard.Drawing(selection: selection, values: values, options: options, speedScale: speedScale)
         if managed && theme.archiveID != nil {
             let instrument = ManagedInstrumentScene(theme: theme)
             do {

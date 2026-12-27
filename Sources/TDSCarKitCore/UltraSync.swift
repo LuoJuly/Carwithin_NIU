@@ -5,6 +5,11 @@ import CoreFoundation
 enum UltraView: String, CaseIterable, Sendable {
     case main, cluster, pair
 
+    static let preference = "ultraPresentation"
+    static func load(_ defaults: UserDefaults = .standard) -> Self {
+        Self(rawValue: defaults.string(forKey: preference) ?? "") ?? .cluster
+    }
+
     func resolved(main: Bool, cluster: Bool) -> Self? {
         guard main else { return cluster && self != .main ? .cluster : nil }
         return cluster ? self : .main
@@ -30,11 +35,21 @@ enum UltraView: String, CaseIterable, Sendable {
 
 /// Scoped to a single manual start. Never replace the saved CarPlay preference.
 enum UltraAttempt: String, Sendable {
-    case managed, plugin, local
+    case managed, local
+
+    static let preference = "ultraStartupProfile"
+
+    static func load(_ defaults: UserDefaults = .standard) -> Self {
+        guard let raw = defaults.string(forKey: preference) else { return .managed }
+        if let current = Self(rawValue: raw) { return current }
+        // Normalize a retired choice before the settings picker reads it.
+        defaults.set(Self.managed.rawValue, forKey: preference)
+        return .managed
+    }
 
     var next: Self? {
         switch self {
-        case .managed, .plugin: return .local
+        case .managed: return .local
         case .local: return nil
         }
     }
@@ -70,12 +85,8 @@ enum UltraProfile {
         guard attempt != .local else { return [] }
         var result = [String]()
         let native = installed && canDecodeHEVC && offer.contains("uiSync") && offer.contains("hevc")
-        if attempt == .plugin && installed && offer.contains("iAPChannel") {
-            result.append("iAPChannel")
-        }
         if native { result += ["uiSync", "hevc"] }
-        // A plugin session may still have vehicle data without a native UI.
-        if (!installed || attempt == .plugin) && offer.contains("vehicleStateProtocol") {
+        if !installed && offer.contains("vehicleStateProtocol") {
             result.append("vehicleStateProtocol")
         }
         return result
@@ -89,15 +100,6 @@ enum UltraProfile {
         switch attempt {
         case .managed:
             return ["resources": [[String: Int]](), "appStates": [[String: Int]]()]
-        case .plugin:
-            var result = original
-            var owners = [["resourceID": 1, "permanentEntity": 2, "takeConstraint": 100, "borrowConstraint": 100]]
-            if let resources = original["resources"] as? [[String: Any]],
-               resources.contains(where: { $0["resourceID"] as? Int == 2 }) {
-                owners.append(["resourceID": 2, "permanentEntity": 1])
-            }
-            result["initialPermanentEntity"] = owners
-            return result
         case .local: return original
         }
     }
@@ -114,15 +116,7 @@ enum UltraProfile {
                   ids.insert(uuid).inserted else { return [] }
             var panel = display.filter { ["widthPixels", "heightPixels", "widthPhysical", "heightPhysical"].contains($0.key) }
             panel["uid"] = type == 110 ? center : cluster
-            var properties = attempt == .managed ? ["DPManaged"] : []
-            if type == 111 {
-                properties.append("showsInstruments")
-                if attempt == .plugin {
-                    let plugin: [String: Any] = ["uid": cluster, "videoStreams": [id]]
-                    panel["displayPlugins"] = [plugin]
-                }
-            }
-            panel["properties"] = properties
+            panel["properties"] = type == 111 ? ["DPManaged", "showsInstruments"] : ["DPManaged"]
             let stream: [String: Any] = ["uuid": id, "originXPixels": 0, "originYPixels": 0, "zIndex": 0]
             panel["initialVideoStreams"] = [stream]
             result.append(panel)
@@ -152,6 +146,24 @@ struct UltraLayout: Codable, Equatable, Sendable {
         return CGRect(x: x, y: y, width: w, height: h)
     }
 
+    // Imports saved before the remote/local split retained all component IDs.
+    // The five verified packages share these nine DCA_Map zone IDs.
+    private static let legacyMapZones: Set<String> = [
+        "0B64D0E5-D130-5269-A668-DBF46FEBB017",
+        "1839387C-CF95-5D87-B686-7E8501ECE674",
+        "1C412727-9AB4-5CAF-BD97-A216D01A1E8D",
+        "3CCC25DD-EC03-58C7-AAB2-2CFAA8FC2994",
+        "9A37CE0F-197C-5087-8734-466801532847",
+        "BC653D68-76F1-5FC2-B2D5-2F1B78E72C90",
+        "D6E7BC4C-744C-5944-BA96-8F578A31ED6D",
+        "DB170A70-866D-5F17-BAC4-3804C5DCB470",
+        "F0786093-7DEF-5F93-A171-2839E58C7EB4"
+    ]
+    var remoteComponents: [String: String] {
+        if active.count <= 1 { return active }
+        return active.filter { Self.legacyMapZones.contains($0.key) }
+    }
+
     var mapRect: CGRect {
         if let map = zones?["DCA_Map"] { return map }
         if name.hasPrefix("Single") { return CGRect(x: 1290, y: 30, width: 600, height: 600) }
@@ -175,6 +187,15 @@ struct UltraLayout: Codable, Equatable, Sendable {
         let width = frame.height * mapRect.width / mapRect.height
         guard width < frame.width else { return frame }
         return CGRect(x: frame.midX - width / 2, y: frame.minY, width: width, height: frame.height)
+    }
+
+    // Only replace the right instrument in the known two-dial layouts.
+    // A Single layout uses that same space for navigation.
+    var rightInstrument: CGRect? {
+        guard ["Cobranded", "DigiRing", "DigiBand", "DigiBandTicks", "Modular"].contains(name) else { return nil }
+        let box = dial(left: false)
+        guard box.width >= 500, box.height >= 500, !box.intersects(mapRect) else { return nil }
+        return box
     }
 
     func dial(left: Bool) -> CGRect {
@@ -380,6 +401,18 @@ struct UltraConsole {
     }
 }
 
+/// Loading the first scene frame and failing to render it are distinct.
+/// A delayed transport handshake does not imply a failed theme renderer.
+enum UltraOverlaySource: Equatable {
+    case waiting, factory, local
+
+    static func resolve(managed: Bool, frame: Bool, failed: Bool) -> Self {
+        guard managed else { return .local }
+        if frame { return .factory }
+        return failed ? .local : .waiting
+    }
+}
+
 struct UltraManagedFallback {
     private var waitingSince: TimeInterval?
 
@@ -404,7 +437,13 @@ struct UltraSync {
     private var phoneID: Any?
     private var waiting = false
     private let acceptPeerReset: Bool
+    private let requiresDark: Bool
     private var peerAnswer: Data?
+    private var pendingReset: Data?
+    private(set) var mapConfirmed = false
+    private(set) var mapRequestID = 0
+    private var pendingMap: (sequence: Int, packet: Data)?
+    private var mapRetried = false
     var awaitingPeerConfirmation: Bool { peerAnswer != nil }
     private(set) var ready = false
     private let layouts: [UltraLayout]
@@ -413,6 +452,9 @@ struct UltraSync {
     private let drivesCluster: Bool
     private(set) var console: UltraConsole?
     private(set) var lastConsoleCommand: Int?
+    // Optional trace only. No peer identifiers or message bodies leave the parser.
+    private(set) var clusterTrace: String?
+    var sessionNumber: Int { session }
 
     init(console profile: UltraConsoleProfile, selection: UltraSelection) {
         self.init(layouts: [], selection: selection, drivesCluster: false)
@@ -437,12 +479,14 @@ struct UltraSync {
     }
 
     init(layouts: [UltraLayout], selection: UltraSelection, drivesCluster: Bool = true,
-         acceptPeerReset: Bool = false) {
+         acceptPeerReset: Bool = false, requiresDark: Bool = false) {
+        self.requiresDark = requiresDark && drivesCluster
         self.acceptPeerReset = acceptPeerReset && drivesCluster
         self.drivesCluster = drivesCluster
         self.layouts = layouts
         selected = selection
         automaticDark = selection.dark
+        if self.requiresDark { selected.dark = true }
     }
 
     private static func plist(_ data: Data) throws -> Fields {
@@ -469,6 +513,34 @@ struct UltraSync {
         return try UltraPack.encode(frame)
     }
 
+    // A retry after a short delay should not discard a late phone response.
+    mutating func retryClusterReset(display: String, renew: Bool) throws -> Data {
+        if let peerAnswer { return peerAnswer }
+        if !renew, waiting, let pendingReset { return pendingReset }
+        return try begin(display: display)
+    }
+
+    private mutating func mapRequest(_ panel: UltraPack.Map) throws -> Data {
+        let layout: Fields = ["layoutID": selected.layout.id, "paletteID": selected.palette.id,
+                              "activeComponents": selected.layout.remoteComponents,
+                              "appearanceMode": selected.dark ? 1 : 0,
+                              "fadeInNewLayout": true, "fadeOutOldLayout": true]
+        let sequence = tx
+        let request = try packet(panel, 2, command: 5, content: layout)
+        pendingMap = (sequence, request)
+        mapConfirmed = false
+        mapRetried = false
+        mapRequestID &+= 1
+        return request
+    }
+
+    mutating func retryMapIfNeeded(_ requestID: Int) -> Data? {
+        guard drivesCluster, ready, requestID == mapRequestID, !mapConfirmed,
+              !mapRetried, let pendingMap else { return nil }
+        mapRetried = true
+        return pendingMap.packet
+    }
+
     /// A channel brings up each display independently. Retries advance the
     /// session number so a delayed completion cannot acknowledge a new reset.
     mutating func begin(display: String) throws -> Data {
@@ -480,7 +552,11 @@ struct UltraSync {
         rx = 0
         waiting = true
         ready = false
-        return try packet(["displayUUID": display], 0, version: 2)
+        pendingMap = nil
+        mapConfirmed = false
+        let reset = try packet(["displayUUID": display], 0, version: 2)
+        pendingReset = reset
+        return reset
     }
 
     mutating func receive(_ message: Data) throws -> [Data] {
@@ -489,11 +565,18 @@ struct UltraSync {
 
     mutating func receive(panel envelope: UltraPack.Map) throws -> [Data] {
         lastConsoleCommand = nil
+        clusterTrace = nil
         guard let display = envelope["displayUUID"] as? String, !display.isEmpty,
               let body = envelope["data"] as? Data else { return [] }
         let panel: UltraPack.Map = ["displayUUID": display]
         let header = try Self.plist(body)
         guard let type = header["type"] as? Int else { return [] }
+        if drivesCluster && (type == 0 || type == 1 || !ready) {
+            let ssn = header["ssn"] as? Int ?? -1
+            let psn = header["psn"] as? Int ?? -1
+            let version = header["version"] as? Int ?? 1
+            clusterTrace = "type=\(type) ssn=\(ssn) expected=\(session) psn=\(psn) v=\(version)"
+        }
         if acceptPeerReset, type == 0 || type == 1, (header["version"] as? Int ?? 1) >= 2,
            let known = phoneID as? NSObject, !known.isEqual(header["id"]) { return [] }
         if type == 0 {
@@ -503,6 +586,9 @@ struct UltraSync {
                let psn = header["psn"] as? Int, psn > 0, psn < Int.max {
                 if session == ssn, rx == psn, let peerAnswer { return [peerAnswer] }
                 if session != ssn { tx = 1 }
+                pendingMap = nil
+                mapConfirmed = false
+                pendingReset = nil
                 session = ssn
                 rx = psn
                 ready = false
@@ -531,17 +617,21 @@ struct UltraSync {
                 let initial = console?.request(allow: true) ?? []
                 return try [ack] + encode(initial, display: display)
             }
-            let layout: Fields = ["layoutID": selected.layout.id, "paletteID": selected.palette.id,
-                                  "activeComponents": selected.layout.active, "appearanceMode": selected.dark ? 1 : 0,
-                                  "fadeInNewLayout": true, "fadeOutOldLayout": true]
+            pendingReset = nil
             let confirmation = peerAnswer == nil ? [try packet(panel, 1, version: version)] : []
             peerAnswer = nil
-            return try confirmation + [packet(panel, 2, command: 17, content: ["allow": true]),
-                        packet(panel, 2, command: 5, content: layout), packet(panel, 2, command: 7, content: ["tokenID": 4711])]
+            let request = try mapRequest(panel)
+            let allow = try packet(panel, 2, command: 17, content: ["allow": true])
+            let focus = try packet(panel, 2, command: 7, content: ["tokenID": 4711])
+            return confirmation + [request, allow, focus]
         }
         guard ready, type == 2 || type == 3 else { return [] }
         guard sequence > 0, sequence < Int.max else { return [] }
         if sequence > rx && sequence - rx > 1 { return [try begin(display: display)] }
+        if let pendingMap, let asn = header["asn"] as? Int,
+           asn >= pendingMap.sequence, asn < tx {
+            self.pendingMap = nil
+        }
         let duplicate = sequence <= rx
         rx = max(rx, sequence)
         guard type == 2 else { return [] }
@@ -558,8 +648,24 @@ struct UltraSync {
         }
         let command = try Self.plist(bytes)
         let values = command["data"] as? Fields ?? [:]
+        if let code = command["type"] as? Int, [3, 5, 6, 16, 19].contains(code) || values["activeComponents"] != nil || values["targetComponents"] != nil {
+            let components = (values["activeComponents"] ?? values["targetComponents"]) as? Fields
+            let layoutID = (values["layoutID"] ?? values["layoutIdentifier"]) as? String
+            let choice = layouts.first { $0.id == (layoutID ?? selected.layout.id) }
+            let matches = components?.filter { key, item in
+                guard let id = item as? String else { return false }
+                return choice?.remoteComponents[key] == id
+            }.count ?? 0
+            if (code == 3 || code == 6), choice != nil {
+                pendingMap = nil
+                mapConfirmed = code == 6 && matches > 0
+            }
+            clusterTrace = "cmd=\(code) layout=\(choice?.name ?? "?") components=\(components?.count ?? -1) matches=\(matches) mapConfirmed=\(mapConfirmed)"
+        }
         switch command["type"] as? Int {
-        case 3, 16:
+        case 5:
+            replies.append(try mapRequest(panel))
+        case 3, 6, 16:
             let id = (values["layoutID"] ?? values["layoutIdentifier"]) as? String
             let palette = (values["paletteID"] ?? values["paletteIdentifier"]) as? String
             if id != nil || palette != nil,
@@ -570,7 +676,7 @@ struct UltraSync {
             }
         case 19:
             if let mode = values["preference"] as? Int, (0...2).contains(mode) {
-                selected.dark = mode == 0 ? automaticDark : mode == 2
+                selected.dark = requiresDark || (mode == 0 ? automaticDark : mode == 2)
             }
         case 8: replies.append(try packet(panel, 2, command: 7, content: ["tokenID": 4711]))
         default: break

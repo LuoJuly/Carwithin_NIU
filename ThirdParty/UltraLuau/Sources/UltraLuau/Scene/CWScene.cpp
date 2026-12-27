@@ -43,6 +43,7 @@ std::shared_ptr<g::Image> g::decode_png(std::span<const std::uint8_t> data) {
 struct CWScene {
     std::map<std::string, std::string, std::less<>> assets;
     size_t bytes = 0;
+    bool custom_dial = false;
     std::string error;
     std::unique_ptr<host::Runtime> vm;
     std::string read(std::string_view name) {
@@ -80,13 +81,19 @@ int cw_scene_add(CWScene *s, const char *name, const uint8_t *bytes, size_t size
 }
 
 int cw_scene_start(CWScene *s, const char *display, const char *layout, const char *palette, int dark) {
-    if (!s || !display || !layout || !palette || s->vm) return -1;
+    return cw_scene_start_scaled(s, display, layout, palette, dark, 300, 186);
+}
+
+int cw_scene_start_scaled(CWScene *s, const char *display, const char *layout, const char *palette,
+                          int dark, int speed_max_kmh, int speed_max_mph) {
+    if (!s || !display || !layout || !palette || s->vm ||
+        speed_max_kmh < 1 || speed_max_kmh > 300 || speed_max_mph < 1 || speed_max_mph > 186) return -1;
     return s->run([&]{
         host::Limits limits;
         limits.startup_ms = 5000;
         limits.frame_ms = 100;
         s->vm = std::make_unique<host::Runtime>([s](std::string_view path){return s->read(path);},
-            host::Display{display, 1920, 720, 1./30}, limits);
+            host::Display{display, 1920, 720, 1./30, speed_max_kmh, speed_max_mph}, limits);
         auto &vm = *s->vm;
         vm.select_startup_layout(layout);
         vm.set_appearance(palette, dark);
@@ -113,9 +120,25 @@ static int visible(const g::Layer& l, int depth) {
     return n;
 }
 int cw_scene_tick(CWScene *s, double seconds, double kmh, double charge) {
-    if (!s || !s->vm || !std::isfinite(seconds)) return -1;
+    return cw_scene_tick_dial(s, seconds, kmh, charge, 0, 0, -1);
+}
+
+int cw_scene_tick_dial(CWScene *s, double seconds, double kmh, double charge,
+                       double maximum, double fraction, double power_fraction) {
+    return cw_scene_tick_instruments(s, seconds, kmh, charge, maximum, fraction, power_fraction,
+                                     -1, -273.15, -273.15);
+}
+
+int cw_scene_tick_instruments(struct CWScene *s, double seconds, double kmh, double charge,
+                              double maximum, double fraction, double power_fraction,
+                              double range_km, double temperature, double outside) {
+    if (!s || !s->vm || !std::isfinite(seconds) || !std::isfinite(maximum) || maximum < 0 ||
+        !std::isfinite(fraction) || fraction < 0 || fraction > 1 ||
+        !std::isfinite(power_fraction) || (power_fraction < 0 && power_fraction != -1) ||
+        power_fraction > 1) return -1;
     return s->run([&]{
-        s->vm->set_readings(kmh, charge);
+        s->custom_dial = maximum > 0;
+        s->vm->set_readings(kmh, charge, maximum, fraction, power_fraction, range_km, temperature, outside);
         s->vm->tick(seconds);
         auto root = s->vm->scene_root();
         return root ? visible(*root, 0) : 0;
@@ -243,7 +266,7 @@ CGBlendMode blendMode(Blend b) {
     return modes[static_cast<unsigned>(b)];
 }
 
-void paint(Context c, const Layer& l, int depth, int& count) {
+void paint(Context c, const Layer& l, int depth, int& count, bool customDial) {
     if (depth > 64 || ++count > 4096) throw std::runtime_error("scene too complex");
     if (l.hidden || l.opacity <= .001) return;
     auto t=l.local_transform();
@@ -279,9 +302,20 @@ void paint(Context c, const Layer& l, int depth, int& count) {
         }
     }
     if (!l.stops.empty()) gradient(c,l,r);
-    if (l.image && l.image->native && !CGRectIsEmpty(r)) {
+    if (l.image && l.image->native && !CGRectIsEmpty(r) &&
+        !(customDial && l.image->dial_art == Image::DialArt::rpmOnly)) {
         auto image = static_cast<CGImageRef>(l.image->native.get());
         CGContextSaveGState(c);
+        // The classic 600×600 ornament includes the printed RPM unit at
+        // lower left. Exclude only that gap in the ring, before the image flip.
+        if (customDial && l.image->dial_art == Image::DialArt::ringWithRPM &&
+            l.image->width == 600 && l.image->height == 600) {
+            auto x = CGRectGetMinX(r), y = CGRectGetMinY(r);
+            auto w = CGRectGetWidth(r), h = CGRectGetHeight(r);
+            const CGRect keep[] = {CGRectMake(x,y,w,h*414/600),
+                                   CGRectMake(x+w*104/600,y,w*496/600,h)};
+            CGContextClipToRects(c,keep,2);
+        }
         CGContextTranslateCTM(c,0,CGRectGetMinY(r)+CGRectGetMaxY(r));
         CGContextScaleCTM(c,1,-1);
         if (l.tint.r == 1 && l.tint.g == 1 && l.tint.b == 1 && l.tint.a == 1)
@@ -293,7 +327,7 @@ void paint(Context c, const Layer& l, int depth, int& count) {
         }
         CGContextRestoreGState(c);
     }
-    for (auto& child:l.children) paint(c,*child,depth+1,count);
+    for (auto& child:l.children) paint(c,*child,depth+1,count,customDial);
     if (l.border_width > 0 && l.border.a > 0) {
         stroke(c,l.border);
         CGContextSetLineWidth(c,l.border_width);
@@ -303,7 +337,7 @@ void paint(Context c, const Layer& l, int depth, int& count) {
     if (l.mask) {
         CGContextSetBlendMode(c,kCGBlendModeDestinationIn);
         CGContextBeginTransparencyLayer(c,nullptr);
-        paint(c,*l.mask,depth+1,count);
+        paint(c,*l.mask,depth+1,count,customDial);
         CGContextEndTransparencyLayer(c);
     }
     if (group) CGContextEndTransparencyLayer(c);
@@ -319,7 +353,7 @@ int cw_scene_draw(CWScene *s, void *context) {
         auto root=s->vm->scene_root();
         if (!root) return 0;
         int count=0;
-        paint(static_cast<CGContextRef>(context),*root,0,count);
+        paint(static_cast<CGContextRef>(context),*root,0,count,s->custom_dial);
         return count;
     });
 #else

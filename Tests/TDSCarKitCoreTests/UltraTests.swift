@@ -5,6 +5,57 @@ import CoreGraphics
 final class UltraTests: XCTestCase {
     typealias Fields = [String: Any]
 
+    func testUltraMediaSubscriptionAndArtworkNegotiation() throws {
+        let address = "00:11:22:33:44:55"
+        let basic = try AccessoryMessages.identification(name: "test", deviceID: address)
+        XCTAssertEqual(basic, try AccessoryMessages.identification(name: "test", deviceID: address, nowPlaying: true))
+        let ultra = try AccessoryMessages.identification(name: "test", deviceID: address, requestUltra: true, nowPlaying: true)
+        XCTAssertEqual(ultra.parameters.first { $0.id == 6 }?.value, Data([0x43, 1, 0x50, 0, 0x50, 2]))
+        for artwork in [false, true] {
+            let request = try AccessoryMessages.startNowPlaying(artwork: artwork)
+            XCTAssertEqual(request.id, 0x5000)
+            XCTAssertEqual(try IAP2Parameter.parse(request.parameters[0].value).contains { $0.id == 26 }, artwork)
+        }
+    }
+
+    func testAutomaticMusicAndNavigationPriority() throws {
+        func field(_ id: UInt16, _ bytes: [UInt8]) throws -> Data {
+            try IAP2Parameter(id: id, value: Data(bytes)).encoded()
+        }
+        var media = UltraMusic()
+        let item = try field(1, [65, 0]) + field(26, [7]) + field(12, [67])
+        let playing = try field(0, [1]) + field(1, [0, 0, 3, 232])
+        media.update(IAP2Message(id: 0x5001, parameters: [
+            IAP2Parameter(id: 1, value: playing), IAP2Parameter(id: 0, value: item)]))
+        XCTAssertEqual(media.track.position, 1000)
+        XCTAssertEqual(media.track.artist, "C")
+        XCTAssertFalse(media.track.visible(in: .map, navigating: false))
+        XCTAssertTrue(media.track.visible(in: .automatic, navigating: false))
+        var route = ClusterRoute()
+        route.receive(IAP2Message(id: 0x5201, parameters: [IAP2Parameter(id: 1, value: Data([1]))]), now: 1)
+        XCTAssertFalse(media.track.visible(in: .automatic, navigating: route.isNavigating))
+        XCTAssertTrue(media.track.visible(in: .music, navigating: route.isNavigating))
+        route.receive(IAP2Message(id: 0x5201, parameters: [IAP2Parameter(id: 1, value: Data([2]))]), now: 2)
+        XCTAssertTrue(media.track.visible(in: .automatic, navigating: route.isNavigating))
+        XCTAssertNil(media.transfer(Data([8, 4])))
+        XCTAssertEqual(media.transfer(Data([7, 4])), Data([7, 1]))
+        XCTAssertNil(media.transfer(Data([7, 0x80, 0xff, 0xd8])))
+        XCTAssertEqual(media.transfer(Data([7, 0x40, 0xff])), Data([7, 5]))
+        XCTAssertNotNil(media.track.artwork)
+        let old = media.track
+        media.update(IAP2Message(id: 0x5001, parameters: [IAP2Parameter(id: 0, value: try field(4, [1]))]))
+        XCTAssertEqual(media.track, old)
+        media.update(IAP2Message(id: 0x5001, parameters: [IAP2Parameter(id: 0, value: try field(1, [66]))]))
+        XCTAssertEqual(media.track.title, "B")
+        XCTAssertEqual(media.track.artist, "")
+        XCTAssertNil(media.track.artwork)
+        XCTAssertNil(media.track.position)
+        XCTAssertNil(media.transfer(Data([7, 0xc0, 0xff, 0xd8, 0xff])))
+        media.update(IAP2Message(id: 0x5001, parameters: [IAP2Parameter(id: 1, value: try field(0, [2]))]))
+        XCTAssertFalse(media.track.visible(in: .automatic, navigating: false))
+        XCTAssertTrue(media.track.visible(in: .music, navigating: false))
+    }
+
     func testIsolatedClusterSceneDrawsAndRejectsInvalidResources() throws {
         let scene = try UltraScene()
         let source = Data("""
@@ -14,6 +65,8 @@ final class UltraTests: XCTestCase {
         CP.setRootLayer("Cluster_Display", layer)
         assert(io == nil and os == nil)
         assert(CP.getVehicleData({2})[2] == CP.INVALIDVALUE)
+        local limits = CP.getVehicleData({4, 5})
+        assert(limits[4] == 80 and limits[5] == 50)
         assert(next(CP.setVehicleData({[2] = 42})) == nil)
         local task = CP.DPLuaTask.create()
         task:run(function()
@@ -21,7 +74,15 @@ final class UltraTests: XCTestCase {
                 coroutine.yield()
                 local values = CP.getVehicleData({2, 8, 22})
                 assert(values[8] == expected and values[22] == expected)
-                if expected == 85 then assert(values[2] == 42) end
+                local dial = CP.getVehicleData({18, 21})
+                if expected == 85 then
+                    assert(values[2] == 42 and dial[18] == 6800 and dial[21] == CP.INVALIDVALUE)
+                    local t = CP.getVehicleData({26, 28, 29, 30, 31, 37})
+                    assert(t[26] == 98 and t[28] == 151 and t[29] == false)
+                    assert(t[30] == 1082 and t[31] == 32 and t[37] == 0)
+                else
+                    assert(dial[18] == CP.INVALIDVALUE and dial[21] == CP.INVALIDVALUE)
+                end
             end
         end)
         """.utf8)
@@ -31,7 +92,7 @@ final class UltraTests: XCTestCase {
         let color = UltraLayout.Palette(id: "custom", light: "", dark: "")
         let layout = UltraLayout(id: "6C45CC47-EC01-527A-B40D-1316AA9C936F", name: "test", active: [:], palettes: [color])
         let choice = UltraSelection(layout: layout, palette: color, dark: true)
-        try scene.start(display: "Cluster_Display", selection: choice)
+        try scene.start(display: "Cluster_Display", selection: choice, speedScale: .urban)
         XCTAssertEqual(try scene.tick(0, UltraReadings()), 1)
         let ctx = try XCTUnwrap(CGContext(data: nil, width: 10, height: 10, bitsPerComponent: 8,
                                           bytesPerRow: 40, space: CGColorSpaceCreateDeviceRGB(),
@@ -40,7 +101,8 @@ final class UltraTests: XCTestCase {
         let bytes = try XCTUnwrap(ctx.data).assumingMemoryBound(to: UInt8.self)
         XCTAssertEqual(Array(UnsafeBufferPointer(start: bytes, count: 4)), [255, 0, 0, 255])
         XCTAssertEqual(try scene.tick(0.1, UltraReadings(charge: 0)), 1)
-        XCTAssertEqual(try scene.tick(0.2, UltraReadings(kmh: 42, charge: 85)), 1)
+        XCTAssertEqual(try scene.tick(0.2, UltraReadings(kmh: 42, charge: 85, range: 98, frontC: 0, rearC: 32),
+                                     dial: UltraRightInstrument(.init(charge: 85, powerWatts: 3250), dual: true)), 1)
         XCTAssertEqual(try scene.tick(0.3, UltraReadings()), 1)
         XCTAssertThrowsError(try scene.tick(-1, UltraReadings()))
         XCTAssertThrowsError(try scene.draw(in: ctx))
@@ -70,7 +132,7 @@ final class UltraTests: XCTestCase {
 
     func testThemeHandshakeAndFallback() throws {
         let id = "02:03:04:05:06:07"
-        let normal = try AccessoryMessages.identification(name: "Test", deviceID: id, themeID: "example")
+        let normal = try AccessoryMessages.identification(name: "Test", deviceID: id, requestUltra: false)
         let legacy = try AccessoryMessages.identification(name: "Test", deviceID: id)
         XCTAssertEqual(try normal.encoded(), try legacy.encoded())
         let ultra = try AccessoryMessages.identification(name: "Test", deviceID: id, requestUltra: true)
@@ -79,9 +141,6 @@ final class UltraTests: XCTestCase {
         XCTAssertEqual(fields.last?.id, 5)
         XCTAssertEqual(fields.last?.value, Data())
         XCTAssertFalse(fields.contains { $0.id == 6 })
-        let plugin = try AccessoryMessages.identification(name: "Test", deviceID: id, requestUltra: true, themeID: "example")
-        let component = try XCTUnwrap(plugin.parameters.first { $0.id == 24 })
-        XCTAssertEqual(try IAP2Parameter.parse(component.value).last?.id, 6)
         let start = try AccessoryMessages.startSession(address: "::1", port: 7000, deviceID: id, theme: ("example", 985, "19.0"))
         let asset = try XCTUnwrap(start.parameters.first { $0.id == 7 })
         XCTAssertEqual(try IAP2Parameter.parse(asset.value).last?.value, Data([0, 0, 3, 217]))
@@ -150,8 +209,112 @@ final class UltraTests: XCTestCase {
         XCTAssertThrowsError(try UltraPack.decode(Data([0xe0, 0])))
     }
 
+    func testSpeedScaleKeepsLiveSpeedIndependentOfDialRange() throws {
+        XCTAssertEqual(UltraSpeedScale.allCases.map { $0.rawValue }, [300, 40, 60, 80, 100, 120])
+        XCTAssertEqual(UltraSpeedScale.allCases.map { $0.mph }, [186, 25, 37, 50, 62, 75])
+        XCTAssertNil(UltraSpeedScale.city.fraction(nil))
+        XCTAssertEqual(UltraSpeedScale.city.fraction(30), 0.5)
+        XCTAssertEqual(UltraSpeedScale.city.fraction(85), 1)
+        for scale in UltraSpeedScale.allCases {
+            let sample = UltraReadings(kmh: 85)
+            let vehicle = UltraVehicle(labels: [], sample: sample, speedScale: scale)
+            let plugins = try XCTUnwrap(vehicle.info["pluginConfigs"] as? [Fields])
+            let accessories = try XCTUnwrap(plugins.first?["accessories"] as? [Fields])
+            let services = try XCTUnwrap(accessories.first?["services"] as? [Fields])
+            let fields = try XCTUnwrap(services.first?["characteristics"] as? [Fields])
+            func initial(_ id: Int) -> Int? {
+                fields.first { $0["iid"] as? Int == id }?["initialValue"] as? Int
+            }
+            XCTAssertEqual(initial(3842), 85)
+            XCTAssertEqual(initial(3844), scale.rawValue)
+            XCTAssertEqual(initial(3845), scale.mph)
+        }
+    }
+
+    func testRightDialAvailabilityRespectsNavigation() throws {
+        let dual = ["Cobranded", "DigiRing", "DigiBand", "DigiBandTicks", "Modular"]
+        let other = ["SingleDigiRing", "SingleDigiBand", "SingleDigiBandTicks", "MapsMedia"]
+        for name in dual + other {
+            var layout = UltraLayout(id: name, name: name, active: [:], palettes: [])
+            if dual.contains(name) {
+                let rect = try XCTUnwrap(layout.rightInstrument)
+                XCTAssertFalse(rect.intersects(layout.mapRect))
+                layout.zones = ["DCA_Map": rect]
+                XCTAssertNil(layout.rightInstrument)
+            } else {
+                XCTAssertNil(layout.rightInstrument)
+            }
+        }
+    }
+
+    func testUltraReadoutFallbackAndTemperatureSources() {
+        var sample = UltraReadings(front: 2.1, previousRear: 2.5, frontC: 0, rearC: 31,
+                                   batteryC: 36, mosC: 42, weatherC: 17)
+        XCTAssertEqual(sample.outside(.front), 0)
+        XCTAssertEqual(sample.outside(.weather), 17)
+        XCTAssertEqual(sample.temperature(.rear), 31)
+        XCTAssertEqual(sample.temperature(.battery), 36)
+        XCTAssertEqual(sample.temperature(.mos), 42)
+        sample.frontC = nil
+        XCTAssertEqual(sample.outside(.front), 17)
+        XCTAssertEqual(UltraRightInstrument(sample, dual: false).center(.power), .pressure)
+        sample.charge = 90
+        sample.powerWatts = -600
+        for scale in UltraDisplayOptions.Limit.allCases {
+            let gauge = UltraRightInstrument(sample, dual: false, options: .init(track: .power, limit: scale))
+            XCTAssertEqual(gauge.center(.pressure), .pressure)
+            XCTAssertEqual(gauge.trackFraction ?? -1, 600 / Double(scale.rawValue), accuracy: 0.0001)
+            XCTAssertEqual(gauge.powerKW, -0.6)
+        }
+        sample.front = nil
+        sample.previousRear = nil
+        XCTAssertEqual(UltraRightInstrument(sample, dual: false).center(.pressure), .battery)
+    }
+
+    func testRightTracksStayIndependentOfTextAndEachOther() {
+        let both = UltraRightInstrument(.init(charge: 86, powerWatts: 3250), dual: true)
+        XCTAssertEqual(both.trackFraction, 0.86)
+        XCTAssertEqual(both.bandFraction, 1)
+        XCTAssertEqual(both.maximum, 2)
+        XCTAssertEqual(both.center(.power), .power)
+        XCTAssertEqual(both.center(.battery), .battery)
+        let battery = UltraRightInstrument(.init(charge: 86), dual: true)
+        XCTAssertEqual(battery.trackFraction, 0.86)
+        XCTAssertNil(battery.bandFraction)
+        XCTAssertEqual(battery.center(.power), .battery)
+        XCTAssertEqual(battery.maximum, 2)
+        let power = UltraRightInstrument(.init(powerWatts: -1250), dual: true)
+        XCTAssertEqual(power.powerKW, -1.25)
+        XCTAssertEqual(power.bandFraction, 0.625)
+        XCTAssertNil(power.trackFraction)
+        XCTAssertEqual(power.center(.battery), .power)
+        let invalid = UltraRightInstrument(.init(charge: 101, powerWatts: .nan), dual: true)
+        XCTAssertNil(invalid.trackFraction)
+        XCTAssertNil(invalid.bandFraction)
+        let zero = UltraRightInstrument(.init(charge: 0, powerWatts: 0), dual: true)
+        XCTAssertEqual(zero.bandFraction, 0)
+        XCTAssertEqual(zero.trackFraction, 0)
+        let single = UltraRightInstrument(.init(charge: 90, powerWatts: 3250), dual: false)
+        XCTAssertNil(single.bandFraction)
+        XCTAssertEqual(single.trackFraction, 0.9)
+        XCTAssertEqual(single.maximum, 100)
+    }
+
+    func testPreviousPressureIsDisplayOnlyAndIndependentPerWheel() {
+        var sample = UltraReadings(previousFront: 2.25, previousRear: 2.5)
+        XCTAssertEqual(Array(sample.displayRows(lastLabel: "上次").suffix(2)), ["上次 2.25 bar", "上次 2.50 bar"])
+        XCTAssertEqual(Array(sample.rows.suffix(2)), ["—", "—"])
+        sample.front = 2.35
+        XCTAssertEqual(Array(sample.displayRows(lastLabel: "Last").suffix(2)), ["2.35 bar", "Last 2.50 bar"])
+        XCTAssertEqual(Array(sample.rows.suffix(2)), ["2.35 bar", "—"])
+        sample.rear = 2.6
+        XCTAssertEqual(sample.displayRows(lastLabel: "Last"), sample.rows)
+        let invalid = UltraReadings(previousFront: .nan, previousRear: -1)
+        XCTAssertEqual(invalid.displayRows(lastLabel: "Last"), UltraReadings().rows)
+    }
+
     func testReadSubscribeExpireAndRejectControl() throws {
-        let sample = UltraReadings(kmh: 50, charge: 63, front: 2.4)
+        let sample = UltraReadings(kmh: 50, charge: 63, front: 2.4, previousRear: 2.6)
         let vehicle = UltraVehicle(labels: ["SOC", "km", "F", "R"], sample: sample)
         XCTAssertTrue(PropertyListSerialization.propertyList(vehicle.info, isValidFor: .binary))
         func inner(_ packet: Data) throws -> UltraPack.Map {
@@ -168,11 +331,13 @@ final class UltraTests: XCTestCase {
         let pushed = try inner(XCTUnwrap(vehicle.receive(request)))
         XCTAssertEqual(pushed["command"] as? String, "configNotify")
         XCTAssertNil(pushed["transactionID"])
-        let subscribed = try ask("registerRequest", [3842, 3843, 1304, 9999])
+        let subscribed = try ask("registerRequest", [3842, 3843, 1304, 1320, 1328, 9999])
         XCTAssertEqual(subscribed["transactionID"] as? Int, 17)
         let values = try XCTUnwrap(subscribed["values"] as? UltraPack.Map)
         XCTAssertEqual(values[3843] as? Int, 31)
         XCTAssertEqual(values[1304] as? String, "63%")
+        XCTAssertEqual(values[1320] as? String, "2.40 bar")
+        XCTAssertEqual(values[1328] as? String, "—")
         XCTAssertEqual((subscribed["errors"] as? [Int: Int])?[9999], -6727)
         XCTAssertEqual((try ask("writeRequest", [3842: 11])["errors"] as? [Int: Int])?[3842], -6727)
         XCTAssertEqual((try ask("controlRequest", [1: 11])["errors"] as? [Int: Int])?[1], -6735)
@@ -204,15 +369,25 @@ final class UltraTests: XCTestCase {
         XCTAssertNil(UltraModule(Data([0, 1, 2, 3])))
     }
 
-    func testPluginNegotiationAndIndependentLanes() throws {
+    func testRetiredStartupSelectionMigratesWithoutChangingLocalPreference() throws {
+        let suite = "UltraTests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        XCTAssertEqual(UltraAttempt.load(defaults), .managed)
+        defaults.set("plugin", forKey: UltraAttempt.preference)
+        XCTAssertEqual(UltraAttempt.load(defaults), .managed)
+        XCTAssertEqual(defaults.string(forKey: UltraAttempt.preference), "managed")
+        defaults.set("local", forKey: UltraAttempt.preference)
+        XCTAssertEqual(UltraAttempt.load(defaults), .local)
+        XCTAssertEqual(defaults.string(forKey: UltraAttempt.preference), "local")
+    }
+
+    func testManagedNegotiationAndIndependentLanes() {
         let offer = ["hevc", "iAPChannel", "uiSync", "vehicleStateProtocol"]
-        let enabled = UltraProfile.enabled(offer, installed: true, canDecodeHEVC: true, attempt: .plugin)
-        XCTAssertEqual(enabled, ["iAPChannel", "uiSync", "hevc", "vehicleStateProtocol"])
         XCTAssertEqual(UltraProfile.enabled(offer, installed: true, canDecodeHEVC: true), ["uiSync", "hevc"])
-        XCTAssertEqual(UltraProfile.enabled(offer, installed: false, canDecodeHEVC: true, attempt: .plugin),
-                       ["vehicleStateProtocol"])
-        XCTAssertEqual(UltraProfile.enabled(["iAPChannel", "vehicleStateProtocol"], installed: true,
-                                            canDecodeHEVC: true, attempt: .plugin), ["iAPChannel", "vehicleStateProtocol"])
+        XCTAssertEqual(UltraProfile.enabled(offer, installed: false, canDecodeHEVC: true), ["vehicleStateProtocol"])
+        XCTAssertTrue(UltraProfile.enabled(["iAPChannel", "vehicleStateProtocol"], installed: true,
+                                           canDecodeHEVC: true).isEmpty)
         XCTAssertTrue(UltraProfile.enabled(offer, installed: true, canDecodeHEVC: true, attempt: .local).isEmpty)
         for index in 1...4 {
             let ids = (1...4).map { UltraProfile.streamID(isIAP: $0 == index, reserved: true, ordinal: $0) }
@@ -248,8 +423,6 @@ final class UltraTests: XCTestCase {
     func testUltraDisplayAndFeatureContract() throws {
         let offer = ["hevc", "uiSync", "vehicleStateProtocol"]
         XCTAssertEqual(UltraProfile.enabled(offer, installed: true, canDecodeHEVC: true), ["uiSync", "hevc"])
-        XCTAssertEqual(UltraProfile.enabled(offer, installed: true, canDecodeHEVC: true, attempt: .plugin),
-                       ["uiSync", "hevc", "vehicleStateProtocol"])
         XCTAssertTrue(UltraProfile.enabled(offer, installed: true, canDecodeHEVC: true, attempt: .local).isEmpty)
         XCTAssertTrue(UltraProfile.enabled(["uiSync"], installed: true, canDecodeHEVC: true).isEmpty)
         XCTAssertTrue(UltraProfile.enabled(offer, installed: true, canDecodeHEVC: false).isEmpty)
@@ -267,24 +440,44 @@ final class UltraTests: XCTestCase {
     func testUltraProfilesKeepPanelContractsSeparate() throws {
         let main = UUID().uuidString, alt = UUID().uuidString
         let streams: [Fields] = [["type": 110, "uuid": main], ["type": 111, "uuid": alt]]
-        let panels = UltraProfile.panels(streams, center: "C", cluster: "D", attempt: .plugin)
-        XCTAssertEqual(panels.compactMap { $0["properties"] as? [String] }, [[], ["showsInstruments"]])
-        XCTAssertNil(panels.first?["displayPlugins"])
-        let plugin = try XCTUnwrap((panels.last?["displayPlugins"] as? [Fields])?.first)
-        XCTAssertEqual(plugin["uid"] as? String, "D")
-        XCTAssertEqual(plugin["videoStreams"] as? [String], [alt])
+        let panels = UltraProfile.panels(streams, center: "C", cluster: "D", attempt: .managed)
+        XCTAssertEqual(panels.count, 2)
+        for panel in panels {
+            XCTAssertEqual(Set(panel.keys), Set(["uid", "properties", "initialVideoStreams"]))
+        }
+        XCTAssertTrue(UltraProfile.panels(streams, center: "C", cluster: "D", attempt: .local).isEmpty)
         let base: Fields = ["resources": [["resourceID": 1]], "appStates": [["appStateID": 1]]]
         let managed = UltraProfile.modes(base, attempt: .managed)
         XCTAssertEqual((managed["resources"] as? [Fields])?.count, 0)
-        let alternate = UltraProfile.modes(base, attempt: .plugin)
-        XCTAssertEqual((alternate["initialPermanentEntity"] as? [Fields])?.count, 1)
-        XCTAssertNil(UltraProfile.modes(base, attempt: .local)["initialPermanentEntity"])
-        XCTAssertTrue(PropertyListSerialization.propertyList(alternate, isValidFor: .binary))
+        XCTAssertNil(managed["initialPermanentEntity"])
+        let local = UltraProfile.modes(base, attempt: .local)
+        XCTAssertEqual(local["resources"] as? [[String: Int]], [["resourceID": 1]])
+        XCTAssertNil(local["initialPermanentEntity"])
+        XCTAssertTrue(PropertyListSerialization.propertyList(managed, isValidFor: .binary))
+    }
+
+    func testUltraScreenDoesNotChangeSecondaryNavigation() throws {
+        let name = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        XCTAssertEqual(UltraView.load(defaults), .cluster)
+        defaults.set(CarPlayClusterMode.combined.rawValue, forKey: CarPlayClusterMode.preference)
+        for view in UltraView.allCases {
+            defaults.set(view.rawValue, forKey: UltraView.preference)
+            XCTAssertEqual(UltraView.load(defaults), view)
+            XCTAssertEqual(CarPlayClusterMode.load(defaults), .combined)
+        }
+    }
+
+    func testManagedWarmupNeverFlashesLocalInstruments() {
+        XCTAssertEqual(UltraOverlaySource.resolve(managed: true, frame: false, failed: false), .waiting)
+        XCTAssertEqual(UltraOverlaySource.resolve(managed: true, frame: true, failed: false), .factory)
+        XCTAssertEqual(UltraOverlaySource.resolve(managed: true, frame: false, failed: true), .local)
+        XCTAssertEqual(UltraOverlaySource.resolve(managed: false, frame: false, failed: false), .local)
     }
 
     func testUltraIdleRecoveryIsBoundedAndRequiresOnlyEmptyRecords() {
         XCTAssertEqual(UltraAttempt.managed.next, .local)
-        XCTAssertEqual(UltraAttempt.plugin.next, .local)
         XCTAssertNil(UltraAttempt.local.next)
         func idle(_ bytes: Int, main: Bool = false, ui: Bool = false, visible: Bool = false) -> Bool {
             UltraAttempt.stalled(mapBytes: bytes, emptyRecords: 7, mainStarted: main, uiRequested: ui, presented: visible)
@@ -411,6 +604,8 @@ final class UltraTests: XCTestCase {
                                  center: "Center_Display", layouts: [], ring: Data())
             XCTAssertNil(old.consoleProfile)
             old.archiveID = asset.sha256
+            XCTAssertTrue(old.requiresDarkCluster)
+            XCTAssertEqual(old.consoleProfile?.requiresDark, false)
             XCTAssertEqual(old.consoleProfile?.name, "Wallpaper")
             XCTAssertEqual(old.consoleProfile?.palette, "blue")
         }
@@ -473,6 +668,7 @@ final class UltraTests: XCTestCase {
             _ = try sync.begin(display: display)
             let reset = try message(0, session, 4)
             let answer = try XCTUnwrap(sync.receive(panel: reset).first)
+            XCTAssertTrue(sync.clusterTrace?.contains("type=0") == true)
             let body = try XCTUnwrap(UltraPack.decode(answer)["data"] as? Data)
             let header = try XCTUnwrap(PropertyListSerialization.propertyList(from: body, format: nil) as? [String: Int])
             XCTAssertEqual(header["ssn"], session)
@@ -556,6 +752,45 @@ final class UltraTests: XCTestCase {
         layout.zones = ["DCA_Map": frame]
         let data = try PropertyListEncoder().encode(layout)
         XCTAssertEqual(try PropertyListDecoder().decode(UltraLayout.self, from: data).mapRect, frame)
+    }
+
+    func testClusterRequestsOnlyRemoteMapAndRetriesUntilAcknowledged() throws {
+        let zone = "D6E7BC4C-744C-5944-BA96-8F578A31ED6D"
+        let palette = UltraLayout.Palette(id: "custom", light: "", dark: "")
+        let legacy = UltraLayout(id: "demo", name: "Cobranded",
+                                 active: [zone: "map", "local": "speed"], palettes: [palette])
+        XCTAssertEqual(legacy.remoteComponents, [zone: "map"])
+        let display = "Cluster_Display"
+        var sync = UltraSync(layouts: [legacy], selection: .init(layout: legacy, palette: palette, dark: false),
+                             acceptPeerReset: true, requiresDark: true)
+        func message(_ fields: Fields) throws -> UltraPack.Map {
+            let data = try PropertyListSerialization.data(fromPropertyList: fields, format: .binary, options: 0)
+            return ["displayUUID": display, "data": data]
+        }
+        func parse(_ data: Data?) throws -> Fields {
+            let bytes = try XCTUnwrap(data)
+            return try XCTUnwrap(PropertyListSerialization.propertyList(from: bytes, format: nil) as? Fields)
+        }
+        let reset = try sync.begin(display: display)
+        XCTAssertEqual(try sync.retryClusterReset(display: display, renew: false), reset)
+        let start = try sync.receive(panel: message(["type": 1, "ssn": 1, "psn": 1, "version": 2]))
+        XCTAssertEqual(start.count, 4)
+        let head = try parse(UltraPack.decode(start[1])["data"] as? Data)
+        let request = try parse(head["data"] as? Data)
+        XCTAssertEqual(request["type"] as? Int, 5)
+        let layout = try XCTUnwrap(request["data"] as? Fields)
+        XCTAssertEqual(layout["activeComponents"] as? [String:String], [zone:"map"])
+        XCTAssertEqual(layout["appearanceMode"] as? Int, 1)
+        let token = sync.mapRequestID
+        XCTAssertEqual(sync.retryMapIfNeeded(token), start[1])
+        XCTAssertNil(sync.retryMapIfNeeded(token))
+        let complete = try PropertyListSerialization.data(fromPropertyList: ["type": 6, "data": layout] as Fields,
+                                                          format: .binary, options: 0)
+        _ = try sync.receive(panel: message(["type": 2, "psn": 2, "ssn": 1, "data": complete]))
+        XCTAssertTrue(sync.mapConfirmed)
+        _ = try sync.begin(display: display)
+        XCTAssertFalse(sync.mapConfirmed)
+        XCTAssertNil(sync.retryMapIfNeeded(token))
     }
 
     func testUiSyncSessionAndPhoneChoice() throws {

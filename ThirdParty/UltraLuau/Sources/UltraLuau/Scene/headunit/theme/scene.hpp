@@ -80,6 +80,8 @@ struct Stop {
 };
 struct Image {
   std::uint32_t width = 0, height = 0;
+  enum class DialArt { none, ringWithRPM, rpmOnly };
+  DialArt dial_art = DialArt::none;
   // Cairo ARGB32: native-endian uint32_t 0xAARRGGBB, premultiplied components.
   std::shared_ptr<void> native;
 };

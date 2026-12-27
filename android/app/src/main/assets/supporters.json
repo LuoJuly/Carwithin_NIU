@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "revision": 2026122701,
+  "revision": 2026122702,
   "updated_at": "2026-12-27",
   "supporters": [
     {
@@ -1662,6 +1662,11 @@
       "id": "s0404",
       "name": "*桃",
       "color": "standard"
+    },
+    {
+      "id": "s0405",
+      "name": "睚睚眦",
+      "color": "standard"
     }
   ],
   "contributors": [
@@ -1690,7 +1695,7 @@
       "github": "SDDW007"
     }
   ],
-  "updated_through": "2026-12-27T13:56:00+08:00",
+  "updated_through": "2026-12-27T17:56:00+08:00",
   "ember_supporter_ids": [
     "s0173",
     "s0200",

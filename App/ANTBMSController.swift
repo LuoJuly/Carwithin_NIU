@@ -858,6 +858,9 @@ struct NiuDashValues {
     var frontWheelHistorical: Bool
     var backWheelHistorical: Bool
     var bmsFresh: Bool
+    var ultraPowerWatts: Double?
+    var ultraBatteryC: Double?
+    var ultraMosC: Double?
     var cloudNote: String
     var wheelNote: String
 
@@ -901,11 +904,7 @@ struct NiuDashValues {
 @MainActor
 enum NiuDashData {
     static func ultraSnapshot(_ options: NiuDashOptions) -> NiuDashValues {
-        // Wheel history is aggregated across requested sensors. Ultra only
-        // displays pressure, so an old temperature must not hide fresh pressure.
-        var requested = options
-        requested.wheelTemperature = false
-        return NiuDashRuntime.shared.ultraSnapshot(requested)
+        NiuDashRuntime.shared.ultraSnapshot(options)
     }
 
     static func read(_ stats: NiuRideSnapshot, _ options: NiuDashOptions) -> NiuDashValues {
@@ -1158,7 +1157,14 @@ private final class NiuDashRuntime: @unchecked Sendable {
         let now = ProcessInfo.processInfo.systemUptime
         lock.lock()
         var values = baseValuesLocked(options, now: now)
-        let plan = updateCloudLocked(&values, options: options, now: now)
+        // Use the selected board and the same signed power as the ride computer.
+        // This does not depend on whether its separate current tile is visible.
+        if let reading = freshBMSLocked(now: now)?.reading {
+            values.ultraPowerWatts = Self.dischargePowerWatts(reading)
+            values.ultraBatteryC = reading.maximumTemperature
+            values.ultraMosC = reading.mosTemperature
+        }
+        let plan = updateCloudLocked(&values, options: options, now: now, ultra: true)
         lock.unlock()
         if let plan { launchCloudFetch(plan) }
         return values
@@ -1291,7 +1297,7 @@ private final class NiuDashRuntime: @unchecked Sendable {
     // MARK: Cloud snapshot and throttled fetch
 
     private func updateCloudLocked(_ values: inout NiuDashValues, options: NiuDashOptions,
-                                   now: TimeInterval) -> CloudFetchPlan? {
+                                   now: TimeInterval, ultra: Bool = false) -> CloudFetchPlan? {
         let batteryRequested = NiuDashSourceMask.cloudRequested(storedMask: options.mask,
                                                                  cloudSoc: options.cloudSoc,
                                                                  cloudRange: options.cloudRange)
@@ -1366,6 +1372,17 @@ private final class NiuDashRuntime: @unchecked Sendable {
                 values.backTemperatureC = state.backTemperatureC
                 values.frontWheelHistorical = state.frontHistorical
                 values.backWheelHistorical = state.backHistorical
+                if ultra {
+                    // Never classify pressure using a different sensor's timestamp.
+                    let p = NiuKqiCloud.wheelDisplayState(info, pressureRequested: pressureVisible,
+                                                         temperatureRequested: false, nowMilliseconds: nowMs)
+                    let t = NiuKqiCloud.wheelDisplayState(info, pressureRequested: false,
+                                                         temperatureRequested: temperatureVisible, nowMilliseconds: nowMs)
+                    values.frontWheelHistorical = p.frontHistorical
+                    values.backWheelHistorical = p.backHistorical
+                    if t.frontHistorical { values.frontTemperatureC = nil }
+                    if t.backHistorical { values.backTemperatureC = nil }
+                }
             }
         } else {
             values.wheelNote = ""

@@ -23,6 +23,7 @@ final class CarPlayClusterSession: @unchecked Sendable {
     private var changedDestination = false
     private var secondary = false
     private var route = ClusterRoute()
+    private var music = UltraMusic()
     private var corner = ClusterCardCorner.load()
     private var cachedCard: ClusterRoute.Card?
     private var cachedCorner: ClusterCardCorner?
@@ -59,12 +60,34 @@ final class CarPlayClusterSession: @unchecked Sendable {
     func clearRoute() {
         lock.withLock {
             route = ClusterRoute()
+            music = UltraMusic()
             cachedCard = nil
             cachedLayer = nil
         }
     }
     func receive(_ message: IAP2Message) {
-        lock.withLock { route.receive(message, now: ProcessInfo.processInfo.systemUptime) }
+        lock.withLock {
+            if message.id == 0x5001, ultra != nil {
+                music.update(message)
+            } else {
+                route.receive(message, now: ProcessInfo.processInfo.systemUptime)
+            }
+        }
+    }
+
+    func receiveCover(_ packet: Data) -> Data? {
+        lock.withLock { music.transfer(packet) }
+    }
+
+    func clearMusic() {
+        lock.withLock { music = UltraMusic() }
+    }
+
+    func currentTrack() -> UltraTrack? {
+        let mode = UltraCenterContent.load()
+        return lock.withLock {
+            music.track.visible(in: mode, navigating: route.isNavigating) ? music.track : nil
+        }
     }
 
     // Rasterize only when guidance changes. Neither the receiver queue nor the

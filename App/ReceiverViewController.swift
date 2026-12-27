@@ -13227,7 +13227,7 @@ extension ReceiverViewController {
             }
             return [
                 SettingsSection(CWL("连接与输出"), footer: CWL("打开 App 或切换 Wi-Fi 时自动识别仪表。发现匹配的预设后，确认才会切换。"), connection),
-                SettingsSection("CarPlay", footer: self.usesUltra ? CWL("在「CarPlay 模式」中切换 Ultra 画面。「副屏画面」控制仪表里的导航内容。") : CWL("副屏只影响外接画面，请在手机上操作。等待副屏或副屏断开时显示主屏。"), carPlayModeRows + [
+                SettingsSection("CarPlay", footer: self.usesUltra ? CWL("在「副屏画面」中切换 Ultra 画面和仪表导航内容。") : CWL("副屏只影响外接画面，请在手机上操作。等待副屏或副屏断开时显示主屏。"), carPlayModeRows + [
                     .page(CWL("画面"), icon: ("rectangle.on.rectangle", .systemGreen), detail: { [unowned self] in
                         if self.outputMode.isZXMoto { return "800×400 · H.264 · 30 FPS" }
                         if self.outputMode.zeehoProfile.map({ $0 != .zeeho62 }) == true || (self.outputMode.motorcycleProfile != nil && self.outputMode.motorcycleProfile?.transport != .thinkerRide) { return CWL("跟随仪表上报尺寸") }
@@ -13235,7 +13235,7 @@ extension ReceiverViewController {
                     }) { [unowned self] in self.displayPage() },
                     autoStartDisclosureRow(),
                     .page(CWL("副屏画面"), icon: ("rectangle.on.rectangle", .systemTeal), detail: { [unowned self] in
-                        self.clusterSelection.title
+                        self.usesUltra ? UltraView.load().title : self.clusterSelection.title
                     }) { [unowned self] in self.clusterPage() },
                     .control(CWL("CarPlay 外观"), icon: ("circle.lefthalf.filled", .systemBlue), appearanceControl),
                     .page(CWL("声音"), icon: ("speaker.wave.2.fill", .systemOrange), detail: { [unowned self] in
@@ -13456,7 +13456,9 @@ extension ReceiverViewController {
         return [.page(CWL("CarPlay 模式"), icon: ("car.2.fill", .systemBlue), detail: {
             CarPlayConnectionMode.load().title
         }) { [unowned self] in
-            let controller = UIHostingController(rootView: CarPlayModePicker(supportsUltra: self.supportsUltra) { [weak self] view in
+            let controller = UIHostingController(rootView: CarPlayModePicker(supportsUltra: self.supportsUltra, onContentChange: { [weak self] in
+                self?.sameDevice.startGuidanceIfNeeded()
+            }) { [weak self] view in
                 self?.activeCluster?.ultra?.select(view)
             })
             controller.title = CWL("CarPlay 模式")
@@ -13467,7 +13469,26 @@ extension ReceiverViewController {
 
     private func clusterPage() -> SettingsPageController {
         page(CWL("副屏画面")) { [unowned self] in
-            let modes = CarPlayClusterMode.allCases.filter { $0 != .custom || self.supportsClusterCard }
+            let ultra = self.usesUltra
+            var sections = [SettingsSection]()
+            if ultra {
+                let screens = UltraView.allCases.map { view -> SettingsRow in
+                    var row = SettingsRow.action(view.title, icon: (view.symbol, .systemTeal)) { [unowned self] in
+                        UserDefaults.standard.set(view.rawValue, forKey: UltraView.preference)
+                        self.activeCluster?.ultra?.select(view)
+                        self.reloadVisibleSettings()
+                    }
+                    row.checked = { UltraView.load() == view }
+                    return row
+                }
+                sections.append(SettingsSection(CWL("Ultra 画面"), footer: CWL("连接中可直接切换。双屏上方为仪表，下方为可触控的主屏。本地合成在副屏视频到达前使用主屏视频。"), screens))
+            }
+            // The Ultra presentation and the map content are independent.
+            // Follow Main is a standard-session option. Ultra already starts
+            // with the map when that preference is saved.
+            let modes = CarPlayClusterMode.allCases.filter {
+                (!ultra || $0 != .main) && ($0 != .custom || self.supportsClusterCard)
+            }
             let rows = modes.map { mode -> SettingsRow in
                 var row = SettingsRow.action(mode.title, icon: (mode.symbol, .systemTeal)) { [unowned self] in
                     UserDefaults.standard.set(mode.rawValue, forKey: CarPlayClusterMode.preference)
@@ -13479,11 +13500,16 @@ extension ReceiverViewController {
                     }
                     self.reloadVisibleSettings()
                 }
-                row.checked = { [unowned self] in self.clusterSelection == mode }
+                row.checked = { [unowned self] in
+                    let selected = self.clusterSelection
+                    return (ultra && selected == .main ? .map : selected) == mode
+                }
                 return row
             }
-            let footer = CWL("主屏与副屏之间的切换在下次投屏时生效。使用副屏时可直接切换内容，实际画面取决于 iOS 和导航 App 的支持。")
-            var sections = [SettingsSection(footer: footer, rows)]
+            let footer = ultra
+                ? CWL("导航内容用于仪表屏和双屏组合，实际画面取决于 iOS 和导航 App 的支持。")
+                : CWL("主屏与副屏之间的切换在下次投屏时生效。使用副屏时可直接切换内容，实际画面取决于 iOS 和导航 App 的支持。")
+            sections.append(SettingsSection(ultra ? CWL("仪表导航内容") : nil, footer: footer, rows))
             if self.clusterSelection == .custom {
                 let positions = ClusterCardCorner.allCases.map { corner -> SettingsRow in
                     var row = SettingsRow.action(corner.title) { [unowned self] in
@@ -21300,16 +21326,18 @@ private struct UltraInstrumentPreview: View {
     let layout: UltraLayout
     let palette: UltraLayout.Palette
     let managed: Bool
+    let options: UltraDisplayOptions
+    let speedScale: UltraSpeedScale
     @Environment(\.colorScheme) private var colorScheme
     @State private var snapshot: CGImage?
     @State private var native = false
     @State private var finished = false
 
     var body: some View {
-        let dark = colorScheme == .dark
+        let dark = (managed && theme.requiresDarkCluster) || colorScheme == .dark
         let choice = UltraSelection(layout: layout, palette: palette, dark: dark)
         let id = [theme.archiveID ?? theme.identifier, layout.id, palette.id, dark ? "D" : "L",
-                  managed ? "managed" : "local"].joined(separator: "/")
+                  managed ? "managed" : "local", String(describing: options), String(speedScale.rawValue)].joined(separator: "/")
         VStack(alignment: .leading, spacing: 8) {
             ZStack {
                 LinearGradient(colors: [Color(white: 0.14), .black], startPoint: .top, endPoint: .bottom)
@@ -21346,7 +21374,8 @@ private struct UltraInstrumentPreview: View {
             snapshot = nil
             finished = false
             do { try await Task.sleep(nanoseconds: 200_000_000) } catch { return }
-            let result = await UltraThemePreviewRenderer.shared.snapshot(theme: theme, selection: choice, managed: managed)
+            let result = await UltraThemePreviewRenderer.shared.snapshot(
+                theme: theme, selection: choice, managed: managed, options: options, speedScale: speedScale)
             guard !Task.isCancelled else { return }
             snapshot = result?.0
             native = result?.1 ?? false
@@ -21402,16 +21431,29 @@ private struct CarPlayModePicker: View {
     @Environment(\.colorScheme) private var themeScheme
     @State private var saved = Set(UltraTheme.assets.filter(\.isSaved).map(\.id))
     @State private var libraryOpen = UltraPreferences.load() == nil
-    @AppStorage(NiuDashWheelPreferences.pressureKey) private var showPressure = false
+    @AppStorage(UltraDisplayOptions.bottomKey) private var showPressure = true
+    @AppStorage(UltraDisplayOptions.limitKey) private var limit: UltraDisplayOptions.Limit = .medium
+    @AppStorage(UltraDisplayOptions.trackKey) private var track: UltraDisplayOptions.Track = .battery
+    @AppStorage(UltraDisplayOptions.temperatureKey) private var temperature: UltraDisplayOptions.Temperature = .rear
+    @AppStorage(UltraDisplayOptions.ambientKey) private var ambient: UltraDisplayOptions.Ambient = .front
+
+    private var displayOptions: UltraDisplayOptions {
+        .init(center: centerReading, track: track, limit: limit, temperature: temperature,
+              ambient: ambient, bottomPressure: showPressure)
+    }
     @State private var removalID: String?
     @State private var confirmRemoval = false
     @State private var transfer: Task<Void, Never>?
     @State private var transferID: UUID?
     @State private var downloading: UltraTheme.Asset?
     let supportsUltra: Bool
+    let onContentChange: () -> Void
     let onViewChange: (UltraView) -> Void
-    @AppStorage(UltraPreferences.attemptKey) private var startup = UltraAttempt.managed.rawValue
-    @AppStorage(UltraPreferences.viewKey) private var screen = UltraView.cluster.rawValue
+    @AppStorage(UltraCenterContent.preference) private var centerContent: UltraCenterContent = .map
+    @AppStorage(UltraSpeedScale.preference) private var speedScale: UltraSpeedScale = .original
+    @AppStorage(UltraCenterReading.preference) private var centerReading: UltraCenterReading = .battery
+    @AppStorage(UltraAttempt.preference) private var startup = UltraAttempt.managed.rawValue
+    @AppStorage(UltraView.preference) private var screen = UltraView.cluster
     @State private var selection = CarPlayConnectionMode.load()
     @State private var theme = UltraPreferences.load()
     @State private var importing = false
@@ -21437,6 +21479,48 @@ private struct CarPlayModePicker: View {
         return name + " · " + String(version)
     }
 
+    @ViewBuilder
+    private func centerReadingControl(_ layout: UltraLayout) -> some View {
+        let classic = layout.name == "Cobranded"
+        let dial = layout.rightInstrument != nil
+        if dial || layout.name == "MapsMedia" {
+            if classic {
+                Text(CWL("青绿色细圈显示电量，白色宽带显示实时功率。没有功率数据时隐藏白带。"))
+                    .font(.footnote).foregroundStyle(.secondary)
+            } else {
+                Picker(CWL("右侧进度条"), selection: $track) {
+                    Text(CWL("电量")).tag(UltraDisplayOptions.Track.battery)
+                    Text(CWL("功率")).tag(UltraDisplayOptions.Track.power)
+                }
+            }
+            if classic || track == .power {
+                Picker(CWL("功率量程"), selection: $limit) {
+                    ForEach(UltraDisplayOptions.Limit.allCases, id: \.self) { value in
+                        Text(value == .low ? "1.2 kW" : value == .medium ? "2 kW" : "3 kW").tag(value)
+                    }
+                }
+            }
+            if dial {
+                Picker(layout.name == "Modular" ? CWL("右上读数") : CWL("右表中央读数"), selection: $centerReading) {
+                    Text(CWL("电量")).tag(UltraCenterReading.battery)
+                    Text(CWL("功率")).tag(UltraCenterReading.power)
+                    Text(CWL("前后胎压")).tag(UltraCenterReading.pressure)
+                }
+                Picker(CWL("温度进度条"), selection: $temperature) {
+                    Text(CWL("后轮胎温")).tag(UltraDisplayOptions.Temperature.rear)
+                    Text(CWL("电池最高温度")).tag(UltraDisplayOptions.Temperature.battery)
+                    Text(CWL("BMS 控制器温度")).tag(UltraDisplayOptions.Temperature.mos)
+                }
+            }
+            Picker(CWL("上方温度优先显示"), selection: $ambient) {
+                Text(CWL("前轮胎温")).tag(UltraDisplayOptions.Ambient.front)
+                Text(CWL("天气温度")).tag(UltraDisplayOptions.Ambient.weather)
+            }
+            Text(CWL("胎温来自已选车辆。天气沿用骑行仪表的 Open-Meteo 设置，需要定位授权。"))
+                .font(.footnote).foregroundStyle(.secondary)
+        }
+    }
+
     private func styleControls(_ theme: UltraTheme, _ layout: UltraLayout, _ palette: UltraLayout.Palette) -> some View {
         Group {
             VStack(alignment: .leading, spacing: 12) {
@@ -21447,7 +21531,8 @@ private struct CarPlayModePicker: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 UltraInstrumentPreview(theme: theme, layout: layout, palette: palette,
-                                       managed: startup == UltraAttempt.managed.rawValue)
+                                       managed: startup == UltraAttempt.managed.rawValue, options: displayOptions,
+                                       speedScale: speedScale)
             }
             .padding(.vertical, 6)
             Picker(CWL("仪表布局"), selection: Binding(get: { layout.id }, set: { id in
@@ -21456,6 +21541,17 @@ private struct CarPlayModePicker: View {
             })) {
                 ForEach(theme.layouts, id: \.id) { item in Text(item.pickerTitle).tag(item.id) }
             }
+            VStack(alignment: .leading, spacing: 5) {
+                Picker(CWL("速度表量程"), selection: $speedScale) {
+                    ForEach(UltraSpeedScale.allCases, id: \.self) { scale in
+                        Text(scale == .original ? CWL("原厂 · 300 km/h") : "\(scale.rawValue) km/h").tag(scale)
+                    }
+                }
+                .pickerStyle(.menu)
+                Text(CWL("下次启动 CarPlay 时生效。只调整刻度和进度，数字仍显示实际车速。"))
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            centerReadingControl(layout)
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
                     Text(CWL("仪表配色"))
@@ -21697,7 +21793,6 @@ private struct CarPlayModePicker: View {
                 Section {
                     Picker(CWL("启动方式"), selection: $startup) {
                         Text(verbatim: "DPManaged").tag(UltraAttempt.managed.rawValue)
-                        Text(verbatim: "displayPlugins").tag(UltraAttempt.plugin.rawValue)
                         Text(CWL("本地合成")).tag(UltraAttempt.local.rawValue)
                     }
                 } footer: {
@@ -21706,29 +21801,39 @@ private struct CarPlayModePicker: View {
                 Section {
                     ForEach(UltraView.allCases, id: \.rawValue) { view in
                         Button {
-                            screen = view.rawValue
+                            screen = view
                             onViewChange(view)
                         } label: {
                             HStack {
                                 Label(view.title, systemImage: view.symbol).foregroundStyle(.primary)
                                 Spacer()
-                                if view.rawValue == screen { Image(systemName: "checkmark") }
+                                if view == screen { Image(systemName: "checkmark") }
                             }
                         }
-                        .accessibilityAddTraits(view.rawValue == screen ? .isSelected : [])
+                        .accessibilityAddTraits(view == screen ? .isSelected : [])
                     }
                 } header: {
                     Text(CWL("Ultra 画面"))
                 } footer: {
                     Text(CWL("连接中可直接切换。双屏上方为仪表，下方为可触控的主屏。本地合成在副屏视频到达前使用主屏视频。"))
                 }
+                Section {
+                    Picker(CWL("仪表中间内容"), selection: $centerContent) {
+                        Text(CWL("原厂地图")).tag(UltraCenterContent.map)
+                        Text(CWL("音乐卡片")).tag(UltraCenterContent.music)
+                        Text(CWL("自动切换")).tag(UltraCenterContent.automatic)
+                    }
+                    .onChange(of: centerContent) { _ in onContentChange() }
+                } footer: {
+                    Text(CWL("音乐卡片显示在主题的地图区域。自动切换时导航优先，未导航且正在播放时显示音乐。无歌曲信息时保留原厂地图。"))
+                }
                 themeSection
                 Section {
                     Toggle(isOn: $showPressure) {
-                        Label(CWL("显示胎压"), systemImage: "gauge.with.dots.needle.50percent")
+                        Label(CWL("底部显示胎压"), systemImage: "gauge.with.dots.needle.50percent")
                     }
                 } footer: {
-                    Text(CWL("与骑行仪表共用开关。请登录小牛账号并选择车辆。仅显示最近 60 秒内的云端胎压，缺少实时读数时显示横线或隐藏该项。"))
+                    Text(CWL("请登录小牛账号并选择车辆。右表显示胎压时，底部不重复显示。「上次」表示历史读数。"))
                 }
             }
             Section {

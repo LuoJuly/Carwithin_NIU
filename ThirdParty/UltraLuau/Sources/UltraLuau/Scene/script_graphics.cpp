@@ -848,9 +848,14 @@ struct Graphics::Impl {
   }
   static int image_load(lua_State* L) {
     return boundary(L, [&](Impl& h) {
-      const auto bytes = h.read(string(L, 1));
+      const auto path = string(L, 1);
+      const auto bytes = h.read(path);
       auto image =
           g::decode_png({reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size()});
+      if (path.ends_with("/Images/decorative_tachometer.png"))
+        image->dial_art = g::Image::DialArt::ringWithRPM;
+      else if (path.ends_with("/Images/decorative_rpm.png"))
+        image->dial_art = g::Image::DialArt::rpmOnly;
       const auto size = (std::size_t(image->width) * image->height) * sizeof(std::uint32_t);
       if (size > 128 * 1024 * 1024 - h.budget->image_bytes || h.budget->objects >= 4096)
         fail("native image budget exceeded");

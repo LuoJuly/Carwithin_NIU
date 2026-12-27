@@ -40,6 +40,14 @@ public enum AccessoryMessages {
         IAP2Parameter(id: id, value: Data([0, value]))
     }
 
+    static func startNowPlaying(artwork: Bool) throws -> IAP2Message {
+        func request(_ groupID: UInt16, _ ids: [UInt16]) throws -> IAP2Parameter {
+            try group(groupID, ids.map { IAP2Parameter(id: $0, value: Data()) })
+        }
+        let item: [UInt16] = [0, 1, 4, 6, 12] + (artwork ? [26] : [])
+        return try IAP2Message(id: 0x5000, parameters: [request(0, item), request(1, [0, 1, 7])])
+    }
+
     static func startRouteGuidance() -> IAP2Message {
         IAP2Message(id: 0x5200, parameters: [routeField(0, 42),
             IAP2Parameter(id: 1, value: Data()), IAP2Parameter(id: 2, value: Data())])
@@ -51,11 +59,7 @@ public enum AccessoryMessages {
         case available, unavailable, omitted, invalid
 
         func allowsTheme(for attempt: UltraAttempt) -> Bool {
-            switch self {
-            case .available: return attempt != .local
-            case .omitted: return attempt == .plugin
-            case .unavailable, .invalid: return false
-            }
+            self == .available && attempt == .managed
         }
     }
 
@@ -71,13 +75,19 @@ public enum AccessoryMessages {
     }
 
     public static func identification(name: String, deviceID: String, routeGuidance: Bool = false,
-                                      requestUltra: Bool = false, themeID: String? = nil) throws -> IAP2Message {
+                                      requestUltra: Bool = false, nowPlaying: Bool = false) throws -> IAP2Message {
         let mac = deviceID.split(separator: ":").compactMap { UInt8($0, radix: 16) }
         guard mac.count == 6 else { throw ProtocolError.malformed("accessory device ID") }
+        var sent = routeGuidance ? Data([0x43, 1, 0x52, 0, 0x52, 3]) : Data([0x43, 1])
+        var received = routeGuidance ? Data([0x43, 0, 0x52, 1, 0x52, 2]) : Data([0x43, 0])
+        if requestUltra && nowPlaying {
+            sent.append(contentsOf: [0x50, 0, 0x50, 2])
+            received.append(contentsOf: [0x50, 1])
+        }
         var fields = [string(0, name), string(1, "CP-Receiver-1"), string(2, "OEM"), string(3, "SN000001"),
             string(4, "1.0.0"), string(5, "1.0.0"),
-            IAP2Parameter(id: 6, value: routeGuidance ? Data([0x43, 1, 0x52, 0, 0x52, 3]) : Data([0x43, 1])),
-            IAP2Parameter(id: 7, value: routeGuidance ? Data([0x43, 0, 0x52, 1, 0x52, 2]) : Data([0x43, 0])),
+            IAP2Parameter(id: 6, value: sent),
+            IAP2Parameter(id: 7, value: received),
             IAP2Parameter(id: 8, value: Data([0])), IAP2Parameter(id: 9, value: Data([0, 0])),
             string(12, "en"), string(13, "en")]
         fields.append(try group(16, [IAP2Parameter(id: 0, value: Data([0, 1])), string(1, "USBHost"),
@@ -88,12 +98,8 @@ public enum AccessoryMessages {
             IAP2Parameter(id: 2, value: Data()), IAP2Parameter(id: 4, value: Data())]
         // WirelessCarPlayTransport 24/5 is presence-only (linux-headunit
         // src/iap2_identity.cpp, xcertplay Iap2IdentificationClient).
-        // The alternative plugin profile identifies the theme at discovery.
         // The managed profile uses the presence flag and StartSession group 7.
-        if requestUltra {
-            if let themeID { wireless.append(string(6, themeID)) }
-            else { wireless.append(IAP2Parameter(id: 5, value: Data())) }
-        }
+        if requestUltra { wireless.append(IAP2Parameter(id: 5, value: Data())) }
         fields.append(try group(24, wireless))
         if routeGuidance {
             fields.append(try group(30, [routeField(0, 42), string(1, "RouteGuidance"),

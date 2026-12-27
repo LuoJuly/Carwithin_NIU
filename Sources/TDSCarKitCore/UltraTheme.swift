@@ -55,6 +55,11 @@ struct UltraTheme: Codable, Sendable {
     // Older imports have only the static layout, colors and glyphs.
     var archiveID: String? = nil
     var console: UltraConsoleProfile? = nil
+    var clusterDarkRequired: Bool? = nil
+    var requiresDarkCluster: Bool {
+        // Older verified imports omit this flag. All five pinned clusters require it.
+        clusterDarkRequired ?? (archiveID.map { Self.allowed.contains($0) } ?? false)
+    }
 
     var consoleProfile: UltraConsoleProfile? {
         if let console { return console }
@@ -83,7 +88,7 @@ struct UltraTheme: Codable, Sendable {
         if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
     }
 
-    func openScene(_ choice: UltraSelection) throws -> UltraScene {
+    func openScene(_ choice: UltraSelection, speedScale: UltraSpeedScale = .original) throws -> UltraScene {
         guard let archiveID, let layout = layouts.first(where: { $0.id == choice.layout.id }),
               layout.palettes.contains(where: { $0.id == choice.palette.id }) else { throw ImportError.unsupported }
         let url = try Self.archiveURL(archiveID)
@@ -97,7 +102,7 @@ struct UltraTheme: Codable, Sendable {
         try ThemeZip(data: inner).visit { name, bytes in
             try scene.add(name, bytes)
         }
-        try scene.start(display: cluster, selection: choice)
+        try scene.start(display: cluster, selection: choice, speedScale: speedScale)
         return scene
     }
 
@@ -285,6 +290,12 @@ struct UltraTheme: Codable, Sendable {
                         fills[key + "." + mode] = script?.text(path)
                     }
                 }
+                // Keep the factory's constant colors as well as appearance
+                // variants for a right dial drawn without a running scene.
+                for key in ["radial.primaryRedlineTicks", "radial.secondaryRedlineTicks",
+                            "partner.cobranded.innerRingActive", "partner.cobranded.decorativeRing"] {
+                    fills[key] = script?.text(root + "colors/" + key + "/single/value/stops/0.0")
+                }
                 return .init(id: id, light: script?.text(root + "accentColor/lightMode") ?? accent?["lightMode"] ?? "#009b88ff",
                              dark: script?.text(root + "accentColor/darkMode") ?? accent?["darkMode"] ?? "#54eedaff",
                              fills: fills.isEmpty ? nil : fills)
@@ -295,7 +306,9 @@ struct UltraTheme: Codable, Sendable {
             for (i, zone) in item.zones.enumerated() {
                 let options = zone.components.filter { !$0.name.contains("ADAS") }
                 if let component = options.first(where: { $0.name == "DCA_Map" }) ?? options.first {
-                    active[zone.id] = component.id
+                    // Only the phone's navigation surface participates in uiSync.
+                    // Keep every local instrument frame for rendering.
+                    if component.name == "DCA_Map" { active[zone.id] = component.id }
                     let root = base + "/zones/#" + String(i + 1)
                     var frame = UltraLayout.zone(zone.frame)
                     if matches, package?.text(root + "/id") == zone.id,
@@ -329,7 +342,8 @@ struct UltraTheme: Codable, Sendable {
         let count = [package, script, typography].compactMap { $0 }.count
         let ring = try inner.member("r/Cluster_Display/Images/decorative_speedometer.png")
         return UltraTheme(identifier: pkg.identifier, version: pkg.version, minimumSDKVersion: pkg.minimumSDKVersion,
-                          cluster: cluster.id, center: center.id, layouts: layouts, ring: ring, digits: digits, modules: count, console: console)
+                          cluster: cluster.id, center: center.id, layouts: layouts, ring: ring, digits: digits, modules: count, console: console,
+                          clusterDarkRequired: cluster.requiresDarkAppearance)
     }
 }
 
@@ -402,12 +416,17 @@ final class UltraScene {
         }
         guard ok == 1 else { throw Failure.resources }
     }
-    func start(display: String, selection: UltraSelection) throws {
-        guard cw_scene_start(vm, display, selection.layout.id.uppercased(), selection.palette.id,
-                             selection.dark ? 1 : 0) == 1 else { throw Failure.startup }
+    func start(display: String, selection: UltraSelection, speedScale: UltraSpeedScale = .original) throws {
+        guard cw_scene_start_scaled(vm, display, selection.layout.id.uppercased(), selection.palette.id,
+                                  selection.dark ? 1 : 0, Int32(speedScale.rawValue), Int32(speedScale.mph)) == 1
+        else { throw Failure.startup }
     }
-    func tick(_ time: Double, _ values: UltraReadings) throws -> Int {
-        let n = cw_scene_tick(vm, time, Double(values.kmh ?? -1), Double(values.charge ?? -1))
+    func tick(_ time: Double, _ values: UltraReadings, dial: UltraRightInstrument? = nil,
+              options: UltraDisplayOptions = .init()) throws -> Int {
+        let n = cw_scene_tick_instruments(vm, time, Double(values.kmh ?? -1), Double(values.charge ?? -1),
+                                   dial?.maximum ?? 0, dial?.trackFraction ?? 0, dial?.bandFraction ?? -1,
+                                   Double(values.range ?? -1), values.temperature(options.temperature) ?? -273.15,
+                                   values.outside(options.ambient) ?? -273.15)
         guard n >= 0 else { throw Failure.tick }
         return Int(n)
     }

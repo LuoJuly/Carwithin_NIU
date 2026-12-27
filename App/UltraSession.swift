@@ -59,6 +59,7 @@ final class UltraSession {
     private let dashboard: UltraDashboard
     private let vehicle: UltraVehicle
     private var sync: UltraSync?
+    private var clusterTraceCount = 0
     private var centerSync: UltraSync?
     private var features = Set<String>()
     private var lanes = [Kind: Lane]()
@@ -80,7 +81,7 @@ final class UltraSession {
         self.secret = secret
         self.dashboard = dashboard
         vehicle = UltraVehicle(labels: [CWL("电量"), CWL("续航里程"), CWL("前轮胎压"), CWL("后轮胎压")],
-                               sample: dashboard.readings)
+                               sample: dashboard.readings, speedScale: dashboard.speedScale)
     }
 
     var managesPanels: Bool { features.contains("uiSync") }
@@ -95,11 +96,6 @@ final class UltraSession {
         let enabled = UltraProfile.enabled(proposed, installed: dashboard.selection != nil,
                                            canDecodeHEVC: canDecodeHEVC, attempt: dashboard.attempt)
         features = Set(enabled)
-        if dashboard.attempt == .plugin {
-            log?(CWL("Ultra displayPlugins：iAPChannel 提议 {1}，启用 {2}，uiSync 提议 {3}，启用 {4}，HEVC 解码 {5}。",
-                     [flag(proposed.contains("iAPChannel")), flag(features.contains("iAPChannel")),
-                      flag(proposed.contains("uiSync")), flag(managesPanels), flag(canDecodeHEVC)]))
-        }
         log?(CWL("Ultra 协商结果：{1}", [enabled.isEmpty ? "—" : enabled.joined(separator: ", ")]))
         if !managesPanels {
             log?(CWL("Ultra 使用兼容视频：主题可用 {1}，手机支持 uiSync {2}、HEVC {3}。",
@@ -131,7 +127,7 @@ final class UltraSession {
         info["displayPanels"] = panels
         log?(CWL("Ultra 原厂 Luau 数据模块：{1}/3，速度字形：{2}。", [String(theme.modules ?? 0), flag(theme.digits != nil)]))
         log?(CWL("Ultra 屏幕声明：{1}，110 → {2}，111 → {3}，已声明 hevcInfo 和 uiSyncInfo。",
-                 [dashboard.attempt == .managed ? "DPManaged" : "displayPlugins", theme.center, theme.cluster]))
+                 ["DPManaged", theme.center, theme.cluster]))
     }
 
     var uiStatus: String {
@@ -266,7 +262,7 @@ final class UltraSession {
     private func beginUI(_ lane: Lane, attempt: Int) {
         guard lanes[.ui] === lane, let theme = dashboard.negotiated else { return }
         if sync?.ready == true && centerSync?.ready == true { return }
-        guard attempt <= 3 else {
+        guard attempt <= 4 else {
             log?(CWL("Ultra 130 布局握手超时：{1}，继续等待手机响应。", [uiStatus]))
             return
         }
@@ -274,8 +270,12 @@ final class UltraSession {
             if centerSync?.ready != true, let reset = try centerSync?.begin(display: theme.center) {
                 try lane.send(UltraFrames.pack(reset))
             }
-            if sync?.ready != true, let reset = try sync?.begin(display: theme.cluster) {
+            if sync?.ready != true, let reset = try sync?.retryClusterReset(display: theme.cluster, renew: attempt == 3) {
                 try lane.send(UltraFrames.pack(reset))
+            }
+            if let state = sync, !state.ready {
+                log?(CWL("Ultra 130 仪表等待确认，序号 {1}，布局 {2}，尚未发送地图布局请求。",
+                         [String(state.sessionNumber), state.selected.layout.name]))
             }
             if sync?.awaitingPeerConfirmation == true {
                 log?(CWL("Ultra 130 重发仪表 RESET_COMPLETE，等待手机确认。"))
@@ -302,6 +302,8 @@ final class UltraSession {
         let center = id == theme.center
         let wasReady = center ? centerSync?.ready == true : sync?.ready == true
         let previous = sync?.selected
+        let previousRequest = sync?.mapRequestID
+        let mapWasConfirmed = sync?.mapConfirmed == true
         let replies: [Data]
         if center {
             do { replies = try centerSync?.receive(panel: panel) ?? [] }
@@ -326,9 +328,36 @@ final class UltraSession {
             }
             checkConfirmation()
         } else {
+            if let trace = sync?.clusterTrace, clusterTraceCount < 24 {
+                clusterTraceCount += 1
+                log?(CWL("Ultra 130 仪表接收 {1}，应答 {2}，同步 {3}。",
+                         [trace, String(replies.count), flag(ready)]))
+            }
+            if ready, let state = sync, state.mapRequestID != previousRequest {
+                let request = state.mapRequestID
+                let choice = state.selected
+                let layout = choice.layout
+                queue.asyncAfter(deadline: .now() + .seconds(2)) { [weak self, weak lane] in
+                    guard let self, let lane, self.lanes[.ui] === lane,
+                          let packet = self.sync?.retryMapIfNeeded(request) else { return }
+                    do {
+                        try lane.send(UltraFrames.pack(packet))
+                        self.log?(CWL("Ultra 130 地图请求未收到确认，已按原序号重发一次。"))
+                    } catch {
+                        self.log?(CWL("Ultra 130 地图请求重发失败，保留视频会话。"))
+                    }
+                }
+                log?(CWL("Ultra 130 已发送布局请求（命令 5），布局 {1}，配色 {2}，深色 {3}，组件数 {4}，DCA_Map 区域 {5}。",
+                         [layout.name, choice.palette.id, flag(choice.dark), String(layout.remoteComponents.count),
+                          flag(layout.zones?["DCA_Map"] != nil)]))
+            }
             dashboard.sync(sync?.selected, ready: ready)
             if ready, let choice = sync?.selected, !wasReady || previous != choice {
-                log?(CWL("Ultra 布局同步完成：{1} · {2}", [choice.layout.name, choice.palette.id]))
+                log?(CWL("Ultra 130 仪表握手就绪，当前布局 {1} · {2}。地图视频请查看 111 采样。",
+                         [choice.layout.name, choice.palette.id]))
+            }
+            if !mapWasConfirmed, sync?.mapConfirmed == true {
+                log?(CWL("Ultra 130 手机已确认仪表地图组件，等待 111 视频。"))
             }
         }
     }
@@ -404,11 +433,14 @@ final class UltraSession {
             }
             if kind == .ui, let selection = self.dashboard.selection, let theme = self.dashboard.negotiated {
                 self.sync = UltraSync(layouts: theme.layouts, selection: selection,
-                                      acceptPeerReset: self.dashboard.attempt == .managed)
+                                      acceptPeerReset: self.dashboard.attempt == .managed,
+                                      requiresDark: theme.requiresDarkCluster)
+                var center = selection
+                center.dark = self.dashboard.consoleDark
                 if self.usesConsole, let profile = theme.consoleProfile {
-                    self.centerSync = UltraSync(console: profile, selection: selection)
+                    self.centerSync = UltraSync(console: profile, selection: center)
                 } else {
-                    self.centerSync = UltraSync(layouts: [], selection: selection, drivesCluster: false)
+                    self.centerSync = UltraSync(layouts: [], selection: center, drivesCluster: false)
                 }
             } else if kind == .normal || kind == .high { self.startNotifications() }
             client.start()
@@ -452,6 +484,7 @@ final class UltraSession {
             centerFrames = 0
             lastSample = nil
             sync = nil
+            clusterTraceCount = 0
             centerSync = nil
             dashboard.sync(nil, ready: false)
         }

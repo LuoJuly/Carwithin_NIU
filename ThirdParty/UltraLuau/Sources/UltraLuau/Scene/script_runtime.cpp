@@ -308,12 +308,124 @@ struct Runtime::Impl {
         lua_pop(L, 1);
         lua_pushboolean(L, 1);
       }
+      if (name == "Ticks") h.observe_dial_labels(L);
+      if (name == "DigiBarProgressGauge") h.observe_power_band(L);
       if (name == "APL.StableNumberLayer") h.observe_stable_number_constructor(L);
       const int reference = lua_ref(L, -1);
       h.modules.emplace(name, reference);
       return 1;
     });
   }
+  // Only the classic right-hand gradient has a second, independent track.
+  // Retain the theme's progress shader, frame, palette, and appearance updates.
+  // No changes to the theme files or to the phone's vehicle characteristics.
+  void observe_power_band(lua_State* L) {
+    const int original = lua_absindex(L, -1);
+    compile(L, R"(
+      return function(gauges)
+        local live = setmetatable({}, {__mode="k"})
+        local function gradient(config, source, appearance, state, name)
+          if name ~= "TachometerGradientProgressBar" then
+            return gauges.newDigiBandGradientProgressBar(config, source, appearance, state, name)
+          end
+          local controller = {fraction = -1}
+          function controller:getValue() return math.max(self.fraction, 0) end
+          function controller:setUpdateHandler(callback) self.changed = callback end
+          local gauge = gauges.newDigiBandGradientProgressBar(config, controller, appearance, state, name)
+          local band = gauge:getRootLayer()
+          band:setName(name)
+          band:setVisible(false)
+          live[band] = controller
+          return gauge
+        end
+        local function update(fraction)
+          for band, controller in pairs(live) do
+            if controller.fraction ~= fraction then
+              controller.fraction = fraction
+              controller.changed()
+            end
+            -- Don't show even the gradient's minimum glow at zero or offline.
+            band:setVisible(fraction > 0)
+          end
+        end
+        return setmetatable({newDigiBandGradientProgressBar=gradient},
+                            {__index=gauges, __metatable="right power band"}), update
+      end
+    )", "host-power-band");
+    check(lua_pcall(L, 0, 1, 0), L);
+    lua_pushvalue(L, original);
+    check(lua_pcall(L, 1, 2, 0), L);
+    power_band = lua_ref(L, -1);
+    lua_pop(L, 1);
+    lua_setreadonly(L, -1, 1);
+    lua_replace(L, original);
+  }
+
+  // Keep the original layout, fonts, masks, gradients and tick positions.
+  // The theme's own unit switch rebuilds only the right-hand label layers.
+  void observe_dial_labels(lua_State* L) {
+    const int original = lua_absindex(L, -1);
+    compile(L, R"(
+      return function(ticks)
+        local maximum = 0
+        local bindings = setmetatable({}, {__mode="k"})
+        local function labels(p, limit)
+          if limit == 0 then return p end
+          local values = {}
+          local count = #p.labelValues - 1
+          for i = 0, count do
+            local v = limit * i / count
+            -- The factory raster font reserves at most three digits.
+            local exact = math.abs(v * 10 - math.round(v * 10)) < 0.0001
+            values[i + 1] = (i % 2 == 0 and exact) and math.round(v * 10) / 10 or " "
+          end
+          return ticks.Parameters.new(p.ticksConfiguration, p.style,
+                                      p.ticksLayoutConfiguration, values, p.inset)
+        end
+        local function create(params, appearance, unit, mode)
+          local p = params[unit]
+          if not p or #p.labelValues ~= 9 or
+             p.ticksConfiguration.tickLabelsConfiguration.labelDivider ~= 1000 then
+            return ticks.create(params, appearance, unit, mode)
+          end
+          local numbered = mode == ticks.MODE.LABELS
+          local variants = numbered and {[maximum] = labels(p, maximum)} or params
+          local root, frame, value, state, selectUnit =
+            ticks.create(variants, appearance, numbered and maximum or unit, mode)
+          -- Progress has its own track. Retain the theme's resting color
+          -- stops on both the major/minor marks and the numbered mask.
+          local resting = ticks.Value.new(0, 0, 0)
+          local function updateValue(v)
+            value(maximum > 0 and resting or v)
+          end
+          bindings[root] = function(limit)
+            if numbered then
+              variants[limit] = labels(p, limit)
+              selectUnit(limit)
+              variants[maximum] = nil
+            end
+            value(resting)
+          end
+          return root, frame, updateValue, state, selectUnit
+        end
+        local function update(limit)
+          if maximum == limit then return end
+          for _, change in pairs(bindings) do change(limit) end
+          maximum = limit
+        end
+        return setmetatable({create=create}, {__index=ticks, __metatable="dial labels"}), update
+      end
+    )", "host-dial-labels");
+    check(lua_pcall(L, 0, 1, 0), L);
+    lua_pushvalue(L, original);
+    check(lua_pcall(L, 1, 2, 0), L);
+    dial_labels = lua_ref(L, -1);
+    lua_pop(L, 1);
+    lua_setreadonly(L, -1, 1);
+    lua_replace(L, original);
+    dial_dirty = true;
+  }
+
   void observe_stable_number_constructor(lua_State* L) {
     // Reserve the stable glyph container for the number actually displayed.
     // For example 19.6 formats as 20; reserving the pre-rounded tens bucket
@@ -448,18 +560,34 @@ struct Runtime::Impl {
   // Local IDs only. Unavailable channels return the theme's INVALID sentinel.
   std::string palette;
   bool dark = true;
-  double kmh = -1, charge = -1;
+  double kmh = -1, charge = -1, dial_max = 0, dial_fraction = 0;
+  double power_fraction = -1;
+  double range_km = -1, temperature = -273.15, outside = -273.15;
+  int dial_labels = LUA_NOREF, power_band = LUA_NOREF;
+  bool dial_dirty = false;
   bool changed = true;
   void value(lua_State* L, int id) const {
     switch (id) {
       case 1: if (kmh >= 0) { lua_pushnumber(L, kmh * 1000); return; } break;
       case 2: if (kmh >= 0) { lua_pushnumber(L, kmh); return; } break;
       case 3: if (kmh >= 0) { lua_pushnumber(L, kmh / 1.609344); return; } break;
-      case 4: lua_pushnumber(L, 300); return;
-      case 5: lua_pushnumber(L, 186); return;
-      // Static dial scale only. No RPM, gear or assistance readings are simulated.
+      case 4: lua_pushnumber(L, display.speed_max_kmh); return;
+      case 5: lua_pushnumber(L, display.speed_max_mph); return;
+      // The local ICE widget consumes an 8000-unit track. Never expose the
+      // projected fraction as a vehicle characteristic or a phone reading.
+      case 18: if (dial_max > 0) { lua_pushnumber(L, dial_fraction * 8000); return; } break;
       case 20: lua_pushnumber(L, 8000); return;
       case 6: lua_pushnumber(L, 1032); return;
+      case 26: if (range_km >= 0) { lua_pushnumber(L, range_km); return; } break;
+      case 27: if (range_km >= 0) { lua_pushnumber(L, std::round(range_km / 1.609344)); return; } break;
+      case 28: lua_pushnumber(L, 151); return;  // Units.Length.KILOMETERS
+      case 29: lua_pushboolean(L, range_km < 0); return;
+      case 30: lua_pushnumber(L, 1082); return; // Units.Temperature.CELSIUS
+      case 31: if (temperature > -273) { lua_pushnumber(L, temperature); return; } break;
+      case 32: lua_pushnumber(L, -20); return;
+      case 33: lua_pushnumber(L, 100); return;
+      case 34: lua_pushnumber(L, 0); return;
+      case 37: if (outside > -273) { lua_pushnumber(L, outside); return; } break;
       case 13: lua_pushnumber(L, 2); return; // UISceneState.DRIVE (presentation, not gear)
       case 7: lua_pushboolean(L, dark); return;
       // All five verified ICE layouts bind their level gauge to fuelLevel.
@@ -498,7 +626,13 @@ struct Runtime::Impl {
         field("speed", 1, 1034); field("speedKMH", 2, 1032); field("speedMPH", 3, 1033);
         field("speedMaxKMH", 4, 1032); field("speedMaxMPH", 5, 1033);
       });
-      group("vehicleUnits", "displayUnits", [&]{ field("speedUnit", 6); });
+      group("vehicleUnits", "displayUnits", [&]{
+        field("speedUnit", 6); field("distanceUnit", 28); field("temperatureUnit", 30);
+      });
+      group("tripComputer", "remainingRange", [&]{
+        field("distanceKM", 26, 151); field("distanceMiles", 27, 164); field("hidden", 29);
+      });
+      group("environmentalConditions", "exteriorConditions", [&]{ field("temperature", 37, 1082); });
       lua_newtable(L);
       lua_newtable(L); field("nightMode", 7); lua_setfield(L, -2, "uiAppearance");
       lua_newtable(L); field("uiSceneState", 13); field("uiSceneOptions", 14);
@@ -511,10 +645,16 @@ struct Runtime::Impl {
       lua_newtable(L); field("gearShiftRecommendation", 17);
       lua_setfield(L, -2, "gearRecommendation");
       lua_setfield(L, -2, "driveState");
-      group("internalCombustionEngine", "engineRPM", [&]{
+      lua_newtable(L);
+      lua_newtable(L);
+      field("temperature", 31, 1082); field("temperatureMin", 32, 1082); field("temperatureMax", 33, 1082);
+      field("temperatureState", 34); field("temperatureMarkerCold", 35); field("temperatureMarkerHot", 36);
+      lua_setfield(L, -2, "engineTemperature");
+      lua_newtable(L);
         field("rotationalSpeed", 18); field("rotationalSpeedState", 19);
         field("rotationalSpeedMax", 20); field("rotationalSpeedMarkerRedline", 21);
-      });
+      lua_setfield(L, -2, "engineRPM");
+      lua_setfield(L, -2, "internalCombustionEngine");
       group("fuel", "fuelLevel", [&]{
         field("fuelLevel", 22); field("fuelLevelState", 23);
         field("fuelLevelMarkerLow", 24); field("portSideIndicator", 25);
@@ -530,7 +670,7 @@ struct Runtime::Impl {
   static int vehicle_read(lua_State* L) {
     return boundary(L, [&](Impl& h) {
       lua_newtable(L);
-      for (int id = 1; id <= 25; ++id) { h.value(L, id); lua_rawseti(L, -2, id); }
+      for (int id = 1; id <= 37; ++id) { h.value(L, id); lua_rawseti(L, -2, id); }
       return 1;
     });
   }
@@ -985,11 +1125,23 @@ void Runtime::set_appearance(std::string palette, bool dark) {
   impl_->palette = std::move(palette);
   impl_->dark = dark;
 }
-void Runtime::set_readings(double kmh, double charge) {
+void Runtime::set_readings(double kmh, double charge, double dial_max, double fraction,
+                           double power_fraction, double range_km, double temperature, double outside) {
   auto& h = *impl_;
+  range_km = range_km >= 0 && range_km <= 9999 ? range_km : -1;
+  temperature = temperature >= -80 && temperature <= 200 ? temperature : -273.15;
+  outside = outside >= -80 && outside <= 200 ? outside : -273.15;
+  h.changed |= h.range_km != range_km || h.temperature != temperature || h.outside != outside;
+  h.range_km = range_km;
+  h.temperature = temperature;
+  h.outside = outside;
   kmh = kmh >= 0 && kmh <= 300 ? kmh : -1;
   charge = charge >= 0 && charge <= 100 ? charge : -1;
-  h.changed |= kmh != h.kmh || charge != h.charge;
+  h.dial_dirty |= h.dial_max != dial_max;
+  h.changed |= kmh != h.kmh || charge != h.charge || h.dial_dirty || fraction != h.dial_fraction;
+  h.dial_max = dial_max;
+  h.dial_fraction = fraction;
+  h.power_fraction = power_fraction;
   h.kmh = kmh;
   h.charge = charge;
 }
@@ -1044,6 +1196,12 @@ void Runtime::run_tasks(std::optional<double> pts, bool startup) {
   h.begin(startup ? h.limits.startup_ms : h.limits.frame_ms);
   const auto scheduled = h.scheduled;
   try {
+    if (h.dial_dirty && h.dial_labels != LUA_NOREF) {
+      lua_getref(h.script, h.dial_labels);
+      lua_pushnumber(h.script, h.dial_max);
+      h.check(lua_pcall(h.script, 1, 0, 0), h.script);
+      h.dial_dirty = false;
+    }
     for (const auto& entry : scheduled) {
       lua_getref(h.state, entry.reference);
       auto* t = static_cast<Impl::Task*>(test_userdata(h.state, -1, task_type));
@@ -1059,6 +1217,11 @@ void Runtime::run_tasks(std::optional<double> pts, bool startup) {
           lua_settop(t->thread, 0);
       }
       lua_pop(h.state, 1);
+    }
+    if (h.power_band != LUA_NOREF) {
+      lua_getref(h.script, h.power_band);
+      lua_pushnumber(h.script, h.power_fraction);
+      h.check(lua_pcall(h.script, 1, 0, 0), h.script);
     }
     h.deadline = Clock::time_point::max();
   } catch (const std::exception& error) {

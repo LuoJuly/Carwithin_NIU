@@ -94,9 +94,9 @@ final class AccessoryMessagesTests: XCTestCase {
         XCTAssertEqual(AccessoryMessages.themeStatus(.init(id: 0x4300, parameters: [.init(id: 2, value: Data([0]))])), .invalid)
         let duplicate = try reply(1).parameters + reply(0).parameters
         XCTAssertEqual(AccessoryMessages.themeStatus(.init(id: 0x4300, parameters: duplicate)), .invalid)
-        for attempt in [UltraAttempt.managed, .plugin, .local] {
+        for attempt in [UltraAttempt.managed, .local] {
             XCTAssertEqual(allowed.allowsTheme(for: attempt), attempt != .local)
-            XCTAssertEqual(omitted.allowsTheme(for: attempt), attempt == .plugin)
+            XCTAssertFalse(omitted.allowsTheme(for: attempt))
             XCTAssertFalse(denied.allowsTheme(for: attempt))
             XCTAssertFalse(invalid.allowsTheme(for: attempt))
         }

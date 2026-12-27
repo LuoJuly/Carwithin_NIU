@@ -15,6 +15,17 @@ final class NiuMapSpeed: NSObject, CLLocationManagerDelegate, @unchecked Sendabl
     private var sample: (Date, Double)?
     private var manager: CLLocationManager?
 
+    // Ultra may reuse a current foreground fix only when weather is enabled.
+    @MainActor var weatherFix: NiuWeatherFix? {
+        guard let manager, UIApplication.shared.applicationState == .active,
+              manager.authorizationStatus == .authorizedAlways || manager.authorizationStatus == .authorizedWhenInUse,
+              let fix = manager.location, fix.horizontalAccuracy >= 0,
+              (0...60).contains(-fix.timestamp.timeIntervalSinceNow),
+              CLLocationCoordinate2DIsValid(fix.coordinate) else { return nil }
+        return NiuWeatherFix(latitude: fix.coordinate.latitude, longitude: fix.coordinate.longitude,
+                             timestamp: fix.timestamp.timeIntervalSince1970)
+    }
+
     var kmh: Double? {
         lock.withLock {
             guard let (date, value) = sample, (0...5).contains(-date.timeIntervalSinceNow) else { return nil }

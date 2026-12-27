@@ -2768,6 +2768,54 @@ private struct NiuOpenMeteoClientError: Error {
     let message: String
 }
 
+@MainActor
+final class UltraWeather {
+    private let client = NiuOpenMeteoHTTPClient()
+    private var task: URLSessionDataTask?
+    private var last: (NiuWeatherFix, TimeInterval, Double)?
+    private var retry: TimeInterval = 0
+    private var failures = 0
+    private var generation = 0
+
+    func stop() {
+        generation &+= 1
+        task?.cancel()
+        task = nil
+        last = nil
+        failures = 0
+        retry = 0
+    }
+
+    func read(_ fix: NiuWeatherFix?) -> Double? {
+        guard NiuDashWeatherSettings.isEnabled(), let fix else {
+            if task != nil || last != nil { stop() }
+            return nil
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        if let last, !NiuOpenMeteoWeather.shouldRefresh(haveReport: true, fetchedAt: last.1,
+            fetchedLatitude: last.0.latitude, fetchedLongitude: last.0.longitude, fix: fix, now: now) {
+            return last.2
+        }
+        guard task == nil, now >= retry,
+              let url = NiuOpenMeteoWeather.url(latitude: fix.latitude, longitude: fix.longitude) else { return nil }
+        let token = generation
+        task = client.fetch(url) { [weak self] result in
+            guard let self, token == self.generation else { return }
+            self.task = nil
+            let clock = ProcessInfo.processInfo.systemUptime
+            if case .success(let data) = result, let report = try? NiuOpenMeteoWeather.parse(data: data) {
+                self.last = (fix, clock, Double(report.temperatureC))
+                self.failures = 0
+                self.retry = 0
+            } else {
+                self.failures += 1
+                self.retry = clock + NiuOpenMeteoWeather.failureBackoff(consecutiveFailures: self.failures)
+            }
+        }
+        return nil
+    }
+}
+
 private final class NiuOpenMeteoHTTPClient: NSObject, URLSessionDataDelegate {
     func fetch(_ url: URL, timeout: TimeInterval = 8,
                maximumBytes: Int = NiuOpenMeteoWeather.maximumResponseBytes,

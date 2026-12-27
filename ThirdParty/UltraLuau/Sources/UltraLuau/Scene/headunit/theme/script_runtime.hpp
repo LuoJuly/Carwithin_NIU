@@ -16,6 +16,7 @@ struct Display {
   std::string identifier;
   std::uint32_t width = 1280, height = 720;
   double frame_duration = 1.0 / 60;
+  int speed_max_kmh = 300, speed_max_mph = 186;
 };
 struct Limits {
   std::size_t memory_bytes = 64 * 1024 * 1024;
@@ -64,7 +65,9 @@ class Runtime {
   // Defaults false. The session supervisor must hide/fallback on VM failure.
   void set_foregrounded(bool);
   void set_appearance(std::string palette, bool dark);
-  void set_readings(double kmh, double charge);
+  void set_readings(double kmh, double charge, double dial_max = 0, double fraction = 0,
+                    double power_fraction = -1, double range_km = -1,
+                    double temperature = -273.15, double outside = -273.15);
   bool receive(Bytes session_plist);
   std::optional<Bytes> take_outgoing();
   // Changes when reset/disconnect/fault clears message queues. A transport must

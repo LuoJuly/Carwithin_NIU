@@ -1,6 +1,512 @@
 {
   "sourceLanguage": "zh-Hans",
   "strings": {
+    "仪表中间内容": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cluster Content"
+          }
+        }
+      }
+    },
+    "原厂地图": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Factory Map"
+          }
+        }
+      }
+    },
+    "音乐卡片": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Music Card"
+          }
+        }
+      }
+    },
+    "自动切换": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatic"
+          }
+        }
+      }
+    },
+    "音乐卡片显示在主题的地图区域。自动切换时导航优先，未导航且正在播放时显示音乐。无歌曲信息时保留原厂地图。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The music card uses the theme’s map area. Automatic prioritizes navigation and shows music during playback when no route is active. The factory map stays visible if song information is unavailable."
+          }
+        }
+      }
+    },
+    "Ultra 尚未收到歌曲信息，重试一次，继续显示地图。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra has not received track information. Retrying once while keeping the map visible."
+          }
+        }
+      }
+    },
+    "Ultra 未能订阅歌曲信息，继续显示地图。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra could not subscribe to track updates. Keeping the map visible."
+          }
+        }
+      }
+    },
+    "Ultra 已收到歌曲信息，封面通道 {1}。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra received track information. Artwork channel {1}."
+          }
+        }
+      }
+    },
+    "Ultra 130 仪表握手就绪，当前布局 {1} · {2}。地图视频请查看 111 采样。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra 130 cluster handshake ready. Layout {1} · {2}. Check the 111 samples for map video."
+          }
+        }
+      }
+    },
+    "Ultra 130 手机已确认仪表地图组件，等待 111 视频。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra 130 received confirmation of the cluster map component. Waiting for video on 111."
+          }
+        }
+      }
+    },
+    "Ultra 130 地图请求未收到确认，已按原序号重发一次。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra 130 received no acknowledgment for the map request. Retried once with the same sequence number."
+          }
+        }
+      }
+    },
+    "Ultra 130 地图请求重发失败，保留视频会话。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra 130 could not retry the map request. Video remains connected."
+          }
+        }
+      }
+    },
+    "青绿色细圈显示电量，白色宽带显示实时功率。没有功率数据时隐藏白带。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The thin teal ring shows battery charge. The white band appears when live power is available."
+          }
+        }
+      }
+    },
+    "右侧进度条": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Right gauge"
+          }
+        }
+      }
+    },
+    "功率量程": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Power scale"
+          }
+        }
+      }
+    },
+    "右上读数": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Upper right readout"
+          }
+        }
+      }
+    },
+    "前后胎压": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tire pressures"
+          }
+        }
+      }
+    },
+    "温度进度条": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Temperature gauge"
+          }
+        }
+      }
+    },
+    "后轮胎温": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rear tire temperature"
+          }
+        }
+      }
+    },
+    "电池最高温度": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Highest battery temperature"
+          }
+        }
+      }
+    },
+    "BMS 控制器温度": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BMS MOSFET temperature"
+          }
+        }
+      }
+    },
+    "上方温度优先显示": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preferred top temperature"
+          }
+        }
+      }
+    },
+    "前轮胎温": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Front tire temperature"
+          }
+        }
+      }
+    },
+    "天气温度": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local weather"
+          }
+        }
+      }
+    },
+    "胎温来自已选车辆。天气沿用骑行仪表的 Open-Meteo 设置，需要定位授权。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tire temperatures come from the selected vehicle. Weather uses the ride dashboard’s Open-Meteo setting and requires location access."
+          }
+        }
+      }
+    },
+    "底部显示胎压": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show tire pressures at the bottom"
+          }
+        }
+      }
+    },
+    "请登录小牛账号并选择车辆。右表显示胎压时，底部不重复显示。「上次」表示历史读数。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sign in to NIU and select a vehicle. Tire pressures shown in the right gauge are hidden at the bottom. “Last” marks a previous reading."
+          }
+        }
+      }
+    },
+    "右表中央读数": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Right dial readout"
+          }
+        }
+      }
+    },
+    "绿色细圈显示电量，白色宽带显示实时功率。只有一项数据时，中央自动显示该项。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The thin green ring shows battery charge and the white band shows live power. If only one reading is available, it appears in the center."
+          }
+        }
+      }
+    },
+    "原厂单条进度优先显示电量。中央优先显示所选读数，缺失时显示另一项。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The single track prioritizes battery charge. If the selected reading is missing, the center displays the other one."
+          }
+        }
+      }
+    },
+    "仪表导航内容": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cluster navigation"
+          }
+        }
+      }
+    },
+    "导航内容用于仪表屏和双屏组合，实际画面取决于 iOS 和导航 App 的支持。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Navigation content applies to Instrument cluster and Both displays. Availability depends on iOS and the navigation app."
+          }
+        }
+      }
+    },
+    "速度表量程": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Speedometer Scale"
+          }
+        }
+      }
+    },
+    "原厂 · 300 km/h": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Original · 300 km/h"
+          }
+        }
+      }
+    },
+    "下次启动 CarPlay 时生效。只调整刻度和进度，数字仍显示实际车速。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Applies the next time CarPlay starts. Only the scale and progress change. The number shows your actual speed."
+          }
+        }
+      }
+    },
+    "Ultra 111 地图采样，布局 {1}，窗口 {2}，视频 {3}，亮度 {4}，状态 {5}。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra 111 map sample, layout {1}, region {2}, video {3}, luminance {4}, status {5}."
+          }
+        }
+      }
+    },
+    "Ultra 130 仪表接收 {1}，应答 {2}，同步 {3}。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra 130 cluster received {1}, response {2}, sync {3}."
+          }
+        }
+      }
+    },
+    "Ultra 130 仪表等待确认，序号 {1}，布局 {2}，尚未发送地图布局请求。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra 130 cluster awaiting acknowledgment for session {1}, layout {2}. The map layout request is pending."
+          }
+        }
+      }
+    },
+    "Ultra 130 已发送布局请求（命令 5），布局 {1}，配色 {2}，深色 {3}，组件数 {4}，DCA_Map 区域 {5}。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra 130 sent layout request (command 5), layout {1}, palette {2}, dark {3}, component count {4}, DCA_Map region {5}."
+          }
+        }
+      }
+    },
+    "切换到双表盘或模块仪表后可设置右侧仪表。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose a dual-dial or modular layout to customize the right dial."
+          }
+        }
+      }
+    },
+    "功率表": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Power"
+          }
+        }
+      }
+    },
+    "功率表读取已连接的 BMS，按充放电功率自动调整量程。没有实时数据时显示横线。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The scale adjusts to the charging or discharging power reported by the connected BMS. A dash appears when live data is unavailable."
+          }
+        }
+      }
+    },
+    "原厂外观": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Original"
+          }
+        }
+      }
+    },
+    "右侧仪表": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Right Dial"
+          }
+        }
+      }
+    },
+    "电量表": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Battery"
+          }
+        }
+      }
+    },
+    "等待 BMS": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Waiting for BMS"
+          }
+        }
+      }
+    },
     "Ultra 胎压，前轮 {1}，后轮 {2}。{3}": {
       "extractionState": "manual",
       "localizations": {
@@ -12,13 +518,13 @@
         }
       }
     },
-    "与骑行仪表共用开关。请登录小牛账号并选择车辆。仅显示最近 60 秒内的云端胎压，缺少实时读数时显示横线或隐藏该项。": {
+    "与骑行仪表共用开关。请登录小牛账号并选择车辆。前后轮分别显示胎压，标有「上次」的是历史读数，仅供参考。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Shares the ride dashboard setting. Sign in to NIU and select a vehicle. Only cloud readings from the last 60 seconds are shown. Unavailable values appear as dashes or are hidden."
+            "value": "Shares the ride dashboard setting. Sign in to NIU and select a vehicle. Front and rear tire pressures are shown separately. “Last” marks a previous reading for reference only."
           }
         }
       }
@@ -661,13 +1167,13 @@
         }
       }
     },
-    "Ultra 0x4300 未提供 themeAssets，按启动方式决定是否发送主题。": {
+    "Ultra 0x4300 未提供 themeAssets，使用兼容视频。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ultra 0x4300 omitted themeAssets. The startup profile determines whether to send the theme."
+            "value": "Ultra 0x4300 omitted themeAssets. Using compatible video."
           }
         }
       }
@@ -679,17 +1185,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Ultra received an invalid theme status in 0x4300."
-          }
-        }
-      }
-    },
-    "Ultra displayPlugins：iAPChannel 提议 {1}，启用 {2}，uiSync 提议 {3}，启用 {4}，HEVC 解码 {5}。": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ultra displayPlugins, iAPChannel offered {1}, enabled {2}, uiSync offered {3}, enabled {4}, HEVC decoding {5}."
           }
         }
       }
@@ -965,17 +1460,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Ultra 130 disconnected on {1}, reason {2}, stage {3}."
-          }
-        }
-      }
-    },
-    "Ultra 只收到副屏空记录，改用 displayPlugins 重试。": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ultra received only empty cluster records. Retrying with displayPlugins."
           }
         }
       }
@@ -1299,13 +1783,13 @@
         }
       }
     },
-    "在「CarPlay 模式」中切换 Ultra 画面。「副屏画面」控制仪表里的导航内容。": {
+    "在「副屏画面」中切换 Ultra 画面和仪表导航内容。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Switch Ultra displays in CarPlay mode. Secondary display controls the navigation content on the cluster."
+            "value": "Use Secondary display to choose the Ultra display and navigation content for the cluster."
           }
         }
       }

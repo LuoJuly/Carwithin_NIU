@@ -172,7 +172,7 @@ final class CarPlayMediaSession {
             self?.sendCommand(["type": "iAPSendMessage", "params": ["data": data]], label: "iAPSendMessage") ?? false
         }
         ultra?.onGuidance = { [weak self] message in
-            guard let cluster = self?.cluster, cluster.supportsGuidance, cluster.mode == .custom else { return }
+            guard let cluster = self?.cluster, cluster.supportsGuidance, cluster.mode == .custom || cluster.ultra != nil else { return }
             cluster.receive(message)
         }
         ultra?.onConsoleRetry = { [weak self] blank in
