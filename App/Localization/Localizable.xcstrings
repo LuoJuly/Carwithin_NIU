@@ -1,6 +1,127 @@
 {
   "sourceLanguage": "zh-Hans",
   "strings": {
+    "主屏状态栏": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Main screen bar"
+          }
+        }
+      }
+    },
+    "原厂底栏": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Factory bottom bar"
+          }
+        }
+      }
+    },
+    "传统侧栏": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Classic sidebar"
+          }
+        }
+      }
+    },
+    "传统侧栏为实验选项，主屏请求普通 CarPlay 布局，仪表保留原厂同步。实际位置由 iOS 决定。重启 CarPlay 后生效。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Classic sidebar is experimental. It requests a standard CarPlay layout for the main screen and keeps factory cluster sync. iOS determines the bar position. Restart CarPlay to apply."
+          }
+        }
+      }
+    },
+    "Ultra 已请求传统侧栏，110 使用普通主屏，111 保留原厂仪表同步。栏位由 iOS 决定。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra requested the classic sidebar with standard main display 110 and factory cluster sync on 111. iOS determines the bar position."
+          }
+        }
+      }
+    },
+    "手机主屏 · 车端仪表": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Phone main · Vehicle cluster"
+          }
+        }
+      }
+    },
+    "连接中可直接切换。「手机主屏 · 车端仪表」让手机单独显示可触控的主屏，车端或浏览器只显示仪表。「双屏组合」在同一画面上下排列仪表和主屏。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Switch while connected. Phone main · Vehicle cluster keeps the interactive main screen on your phone and sends only the cluster to the vehicle or browser. Choose Both displays to stack the cluster above the main screen in one picture."
+          }
+        }
+      }
+    },
+    "这里只设置仪表里的导航区域。系统转向卡取决于 iOS 和导航 App，自定义转向卡由 CarWithin 收到导航提示后叠加。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "These settings apply only to the navigation area in the cluster. System turn cards depend on iOS and your navigation app. CarWithin overlays custom cards when it receives guidance."
+          }
+        }
+      }
+    },
+    "Ultra 130 仪表未应答，未发送地图请求。主题 {1}，版本 {2}，忽略帧数 {3}。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra 130 received no cluster reply. No map request was sent. Theme {1}, version {2}, ignored frames {3}."
+          }
+        }
+      }
+    },
+    "Ultra 130 忽略非标准布局帧，comm={1}，sync={2}，长度 {3}。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra 130 ignored an unsupported layout frame, comm={1}, sync={2}, length {3}."
+          }
+        }
+      }
+    },
+    "Ultra 胎温，前轮 {1}，后轮 {2}，温度条来源 {3}，可用 {4}。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra tire temperatures, front {1}, rear {2}, gauge source {3}, available {4}."
+          }
+        }
+      }
+    },
     "仪表中间内容": {
       "extractionState": "manual",
       "localizations": {
@@ -265,13 +386,13 @@
         }
       }
     },
-    "胎温来自已选车辆。天气沿用骑行仪表的 Open-Meteo 设置，需要定位授权。": {
+    "胎温来自已选车辆，无实时数据时可沿用最近 7 天内的有效读数。天气沿用骑行仪表的 Open-Meteo 设置，需要定位授权。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Tire temperatures come from the selected vehicle. Weather uses the ride dashboard’s Open-Meteo setting and requires location access."
+            "value": "Tire temperatures come from the selected vehicle. If live data is unavailable, readings from the past 7 days may be shown. Weather uses the ride dashboard’s Open-Meteo setting and requires location access."
           }
         }
       }
@@ -287,13 +408,13 @@
         }
       }
     },
-    "请登录小牛账号并选择车辆。右表显示胎压时，底部不重复显示。「上次」表示历史读数。": {
+    "请登录小牛账号并选择车辆。右表显示胎压时，底部不重复显示。无实时数据时可显示最近 7 天内的历史胎压。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Sign in to NIU and select a vehicle. Tire pressures shown in the right gauge are hidden at the bottom. “Last” marks a previous reading."
+            "value": "Sign in to NIU and select a vehicle. Tire pressures shown in the right gauge are hidden at the bottom. If live data is unavailable, tire pressures from the past 7 days may be shown."
           }
         }
       }

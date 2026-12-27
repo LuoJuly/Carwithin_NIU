@@ -9,6 +9,7 @@ extension UltraView {
         case .main: return CWL("主屏")
         case .cluster: return CWL("仪表屏")
         case .pair: return CWL("双屏组合")
+        case .separate: return CWL("手机主屏 · 车端仪表")
         }
     }
     var symbol: String {
@@ -16,6 +17,7 @@ extension UltraView {
         case .main: return "rectangle"
         case .cluster: return "speedometer"
         case .pair: return "rectangle.split.1x2"
+        case .separate: return "iphone.and.arrow.forward"
         }
     }
 }
@@ -73,6 +75,7 @@ final class UltraDashboard: @unchecked Sendable {
     private let lock = NSLock()
     let theme: UltraTheme?
     let attempt: UltraAttempt
+    let mainBar = UltraMainBar.load()
     let speedScale = UltraSpeedScale.load()
     let consoleDark: Bool
     @MainActor var onStartupStall: (() -> Void)?
@@ -90,8 +93,21 @@ final class UltraDashboard: @unchecked Sendable {
     private var latest: CVPixelBuffer?
     var frame: CVPixelBuffer? { lock.withLock { latest } }
     var view: UltraView { lock.withLock { requested } }
-    func select(_ view: UltraView) { lock.withLock { requested = view } }
-    func publish(_ image: CVPixelBuffer?) { lock.withLock { latest = image } }
+    func select(_ view: UltraView) {
+        lock.withLock {
+            if requested != view { latest = nil }
+            requested = view
+        }
+    }
+    // A queued mirror frame must not repopulate the BLE cache after switching outputs.
+    func publish(_ image: CVPixelBuffer, view: UltraView) -> Bool {
+        lock.withLock {
+            guard (requested == .separate) == (view == .separate) else { return false }
+            latest = image
+            return true
+        }
+    }
+    func clearFrame() { lock.withLock { latest = nil } }
     @MainActor private var timer: Timer?
 
     init(theme: UltraTheme?, dark: Bool, attempt: UltraAttempt) {
@@ -155,7 +171,7 @@ final class UltraDashboard: @unchecked Sendable {
         settings.wheelTemperature = hasOutside
         let values = NiuDashData.ultraSnapshot(settings)
         let kmh = speed.kmh.flatMap { $0.isFinite && (0...300).contains($0) ? Int($0.rounded()) : nil }
-        let useWeather = hasOutside && (options.ambient == .weather || values.frontTemperatureC == nil)
+        let useWeather = hasOutside && (options.ambient == .weather || (values.frontTemperatureC == nil && values.ultraPreviousFrontC == nil))
         let outside = weather.read(useWeather && NiuDashWeatherSettings.isEnabled() ? speed.weatherFix : nil)
         let snapshot = UltraReadings(kmh: kmh, charge: values.socIsLastKnown ? nil : values.soc,
             range: values.rangeKm,
@@ -165,7 +181,8 @@ final class UltraDashboard: @unchecked Sendable {
             previousRear: values.backWheelHistorical ? values.backPressureBar : nil,
             powerWatts: values.ultraPowerWatts,
             frontC: values.frontTemperatureC, rearC: values.backTemperatureC,
-            batteryC: values.ultraBatteryC, mosC: values.ultraMosC, weatherC: outside)
+            batteryC: values.ultraBatteryC, mosC: values.ultraMosC, weatherC: outside,
+            previousFrontC: values.ultraPreviousFrontC, previousRearC: values.ultraPreviousRearC)
         lock.withLock {
             updated = ProcessInfo.processInfo.systemUptime
             sample = snapshot
@@ -185,9 +202,28 @@ final class UltraDashboard: @unchecked Sendable {
                 status(snapshot.rear, values.backWheelHistorical), note
             ])
         }
-        if reason != lastPressureStatus {
-            lastPressureStatus = reason
-            onPressureStatus?(reason)
+        var report = reason
+        if hasOutside {
+            func freshness(_ live: Double?, _ previous: Double?) -> String {
+                if live != nil { return CWL("实时") }
+                return previous == nil ? CWL("无数据") : CWL("历史读数")
+            }
+            let source: String
+            switch options.temperature {
+            case .rear: source = CWL("后轮胎温")
+            case .battery: source = CWL("电池最高温度")
+            case .mos: source = CWL("BMS 控制器温度")
+            }
+            let input = hasCenter ? source : "—"
+            let available = hasCenter && snapshot.temperature(options.temperature) != nil
+            report += " " + CWL("Ultra 胎温，前轮 {1}，后轮 {2}，温度条来源 {3}，可用 {4}。", [
+                freshness(snapshot.frontC, snapshot.previousFrontC),
+                freshness(snapshot.rearC, snapshot.previousRearC), input, available ? "1" : "0"
+            ])
+        }
+        if report != lastPressureStatus {
+            lastPressureStatus = report
+            onPressureStatus?(report)
         }
     }
 
@@ -231,7 +267,7 @@ final class UltraDashboard: @unchecked Sendable {
             if !native { drawFallbackTrack(drawing, in: box, context: ctx) }
             drawFactoryValue(drawing, in: box, context: ctx, native: native)
         }
-        let rows = values.displayRows(lastLabel: CWL("上次"))
+        let rows = values.displayRows
         if !native, let range = values.range {
             let left = layout.dial(left: true)
             label("\(range) km", at: CGPoint(x: left.midX, y: left.maxY - 54),
@@ -256,9 +292,9 @@ final class UltraDashboard: @unchecked Sendable {
     }
 
     private static func label(_ string: String, at point: CGPoint, size: CGFloat,
-                              color: UIColor, limit: CGFloat) {
+                              color: UIColor, limit: CGFloat, weight: UIFont.Weight = .semibold) {
         let text = string as NSString
-        let font = UIFont.monospacedDigitSystemFont(ofSize: size, weight: .semibold)
+        let font = UIFont.monospacedDigitSystemFont(ofSize: size, weight: weight)
         var attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
         var bounds = text.size(withAttributes: attrs)
         if bounds.width > limit {
@@ -295,13 +331,15 @@ final class UltraDashboard: @unchecked Sendable {
             UIBezierPath(roundedRect: CGRect(x: center.x - 101, y: center.y - 50,
                                             width: 202, height: 100), cornerRadius: 18).fill()
         }
+        let classicWindow = native && name == "Cobranded"
+        let ink: UIColor = classicWindow ? .black : .white
         if reading == .pressure {
-            let rows = drawing.values.displayRows(lastLabel: CWL("上次"))
+            let rows = drawing.values.displayRows
             for i in 0...1 {
                 let prefix = i == 0 ? CWL("前轮") : CWL("后轮")
                 label(prefix + " " + rows[i + 2],
                       at: CGPoint(x: center.x, y: center.y + (i == 0 ? -21 : 21)),
-                      size: 31, color: .white, limit: 184)
+                      size: 31, color: ink, limit: 184, weight: classicWindow ? .bold : .semibold)
             }
             return
         }
@@ -311,7 +349,8 @@ final class UltraDashboard: @unchecked Sendable {
         } else {
             text = gauge.battery.map { "\($0)%" } ?? "—"
         }
-        label(text, at: center, size: power ? 46 : 63, color: .white, limit: 182)
+        label(text, at: center, size: power ? 46 : 63, color: ink, limit: 182,
+              weight: classicWindow ? .bold : .semibold)
     }
 
     private static func drawFallbackTrack(_ drawing: Drawing, in box: CGRect, context ctx: CGContext) {
@@ -500,7 +539,7 @@ final class UltraDashboard: @unchecked Sendable {
             let band = layout.name.contains("Band") || layout.name == "Modular"
             let left = layout.dial(left: true), right = layout.dial(left: false)
             let speed = drawing.values.kmh.map { String($0) } ?? "—"
-            let rows = drawing.values.displayRows(lastLabel: CWL("上次"))
+            let rows = drawing.values.displayRows
             let battery = drawing.values.charge.map { level in
                 "battery." + String(((min(100, max(0, level)) + 12) / 25) * 25)
             } ?? "bolt"

@@ -99,19 +99,22 @@ struct UltraReadings: Equatable, Sendable {
     var batteryC: Double?
     var mosC: Double?
     var weatherC: Double?
+    var previousFrontC: Double?
+    var previousRearC: Double?
 
     var hasPressure: Bool {
         [front, rear, previousFront, previousRear].contains { pressure($0) != nil }
     }
     func temperature(_ source: UltraDisplayOptions.Temperature) -> Double? {
         switch source {
-        case .rear: return rearC
+        case .rear: return rearC ?? previousRearC
         case .battery: return batteryC
         case .mos: return mosC
         }
     }
     func outside(_ source: UltraDisplayOptions.Ambient) -> Double? {
-        source == .front ? frontC ?? weatherC : weatherC ?? frontC
+        let tire = frontC ?? previousFrontC
+        return source == .front ? tire ?? weatherC : weatherC ?? tire
     }
 
     private func pressure(_ bar: Double?) -> String? {
@@ -124,10 +127,10 @@ struct UltraReadings: Equatable, Sendable {
                 pressure(front) ?? "—", pressure(rear) ?? "—"]
     }
 
-    func displayRows(lastLabel: String) -> [String] {
+    var displayRows: [String] {
         var result = rows
-        if front == nil, let value = pressure(previousFront) { result[2] = lastLabel + " " + value }
-        if rear == nil, let value = pressure(previousRear) { result[3] = lastLabel + " " + value }
+        if front == nil, let value = pressure(previousFront) { result[2] = value }
+        if rear == nil, let value = pressure(previousRear) { result[3] = value }
         return result
     }
 }

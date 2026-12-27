@@ -54,7 +54,8 @@ struct UltraFrames {
             let receipt = kind == "sync" ? Self.pack(Data(), reply: Data(buffer[start+20..<start+28]),
                                                       group: Data(buffer[start+8..<start+16])) : nil
             let comm = buffer[start+16..<start+20].elementsEqual("comm".utf8)
-            let ui = kind == "asyn" && comm && buffer[start+28..<start+32].allSatisfy { $0 == 0 }
+            // Both asynchronous and acknowledged comm messages can carry uiSync.
+            let ui = comm && buffer[start+28..<start+32].allSatisfy { $0 == 0 }
             frames.append(Frame(message: Data(buffer[start+32..<start+length]), receipt: receipt,
                                 isCommunication: comm, isUICommand: ui))
         }

@@ -103,7 +103,7 @@ final class CarPlayMediaSession {
     private var ultraMainRequested = false
     var ultraSourceIsMap: Bool {
         if cluster?.ultra?.attempt == .local && !ultraMapOpened { return false }
-        return presentedView == .cluster || presentedView == .pair
+        return presentedView == .cluster || presentedView == .pair || presentedView == .separate
     }
     var onResumeBrowserMain: (() -> Void)?
     weak var cluster: CarPlayClusterSession?
@@ -723,7 +723,7 @@ final class CarPlayMediaSession {
     func stop() {
         browserScreens?.compositor?.stop()
         browserScreens?.compositor = nil
-        cluster?.ultra?.publish(nil)
+        cluster?.ultra?.clearFrame()
         ultra?.stop()
         guard verifiedStreams == nil || eventListener != nil || timing != nil else { return }
         stopMap(resume: false)

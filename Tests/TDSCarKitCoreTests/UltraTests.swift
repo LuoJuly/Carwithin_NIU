@@ -300,17 +300,30 @@ final class UltraTests: XCTestCase {
         XCTAssertEqual(single.maximum, 100)
     }
 
+    func testHistoricalTemperaturesStayLocalAndRespectSourceSelection() {
+        var sample = UltraReadings(weatherC: 10, previousFrontC: 8, previousRearC: 0)
+        XCTAssertEqual(sample.temperature(.rear), 0)
+        XCTAssertNil(sample.temperature(.battery))
+        XCTAssertNil(sample.temperature(.mos))
+        XCTAssertEqual(sample.outside(.front), 8)
+        XCTAssertEqual(sample.outside(.weather), 10)
+        sample.rearC = 12
+        sample.frontC = 7
+        XCTAssertEqual(sample.temperature(.rear), 12)
+        XCTAssertEqual(sample.outside(.front), 7)
+    }
+
     func testPreviousPressureIsDisplayOnlyAndIndependentPerWheel() {
         var sample = UltraReadings(previousFront: 2.25, previousRear: 2.5)
-        XCTAssertEqual(Array(sample.displayRows(lastLabel: "上次").suffix(2)), ["上次 2.25 bar", "上次 2.50 bar"])
+        XCTAssertEqual(Array(sample.displayRows.suffix(2)), ["2.25 bar", "2.50 bar"])
         XCTAssertEqual(Array(sample.rows.suffix(2)), ["—", "—"])
         sample.front = 2.35
-        XCTAssertEqual(Array(sample.displayRows(lastLabel: "Last").suffix(2)), ["2.35 bar", "Last 2.50 bar"])
+        XCTAssertEqual(Array(sample.displayRows.suffix(2)), ["2.35 bar", "2.50 bar"])
         XCTAssertEqual(Array(sample.rows.suffix(2)), ["2.35 bar", "—"])
         sample.rear = 2.6
-        XCTAssertEqual(sample.displayRows(lastLabel: "Last"), sample.rows)
+        XCTAssertEqual(sample.displayRows, sample.rows)
         let invalid = UltraReadings(previousFront: .nan, previousRear: -1)
-        XCTAssertEqual(invalid.displayRows(lastLabel: "Last"), UltraReadings().rows)
+        XCTAssertEqual(invalid.displayRows, UltraReadings().rows)
     }
 
     func testReadSubscribeExpireAndRejectControl() throws {
@@ -456,6 +469,38 @@ final class UltraTests: XCTestCase {
         XCTAssertTrue(PropertyListSerialization.propertyList(managed, isValidFor: .binary))
     }
 
+    func testUltraMainBarOnlyChangesTheMainDisplayContract() throws {
+        let name = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        XCTAssertEqual(UltraMainBar.load(defaults), .factory)
+        defaults.set("unknown", forKey: UltraMainBar.preference)
+        XCTAssertEqual(UltraMainBar.load(defaults), .factory)
+        defaults.set(UltraView.separate.rawValue, forKey: UltraView.preference)
+        defaults.set(UltraMainBar.sidebar.rawValue, forKey: UltraMainBar.preference)
+        XCTAssertEqual(UltraMainBar.load(defaults), .sidebar)
+        XCTAssertEqual(UltraView.load(defaults), .separate)
+        let streams: [Fields] = [110, 111].map {
+            ["type": $0, "uuid": UUID().uuidString, "widthPixels": 1920, "heightPixels": 720]
+        }
+        let original = UltraProfile.panels(streams, center: "C", cluster: "D")
+        let side = UltraProfile.panels(streams, center: "C", cluster: "D", mainBar: .sidebar)
+        XCTAssertEqual(side.count, 2)
+        XCTAssertEqual(side.first?["properties"] as? [String], [])
+        XCTAssertEqual(original.first?["properties"] as? [String], ["DPManaged"])
+        var expected = original
+        guard expected.count == 2 else { return XCTFail("Missing factory panel") }
+        expected[0]["properties"] = [String]()
+        XCTAssertEqual(side as NSArray, expected as NSArray)
+        XCTAssertTrue(PropertyListSerialization.propertyList(side, isValidFor: .binary))
+        let modes: Fields = ["resources": [["resourceID": 1], ["resourceID": 2]],
+                             "appStates": [["appStateID": 1]]]
+        let standard = UltraProfile.modes(modes, attempt: .managed, mainBar: .sidebar)
+        XCTAssertEqual(standard as NSDictionary, modes as NSDictionary)
+        XCTAssertTrue(UltraProfile.panels(streams, center: "C", cluster: "D",
+                                          attempt: .local, mainBar: .sidebar).isEmpty)
+    }
+
     func testUltraScreenDoesNotChangeSecondaryNavigation() throws {
         let name = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
@@ -493,8 +538,9 @@ final class UltraTests: XCTestCase {
         for view in UltraView.allCases {
             XCTAssertNil(UltraAttempt.local.resolvedView(view, main: false, cluster: false, hasLayout: true))
             XCTAssertEqual(UltraAttempt.local.resolvedView(view, main: true, cluster: false, hasLayout: true), view)
-            XCTAssertEqual(UltraAttempt.local.resolvedView(view, main: true, cluster: false, hasLayout: false), .main)
-            XCTAssertEqual(UltraAttempt.managed.resolvedView(view, main: true, cluster: false, hasLayout: true), .main)
+            let fallback: UltraView? = view == .separate ? nil : .main
+            XCTAssertEqual(UltraAttempt.local.resolvedView(view, main: true, cluster: false, hasLayout: false), fallback)
+            XCTAssertEqual(UltraAttempt.managed.resolvedView(view, main: true, cluster: false, hasLayout: true), fallback)
         }
         XCTAssertEqual(UltraAttempt.local.resolvedView(.pair, main: false, cluster: true, hasLayout: true), .cluster)
         XCTAssertTrue(UltraProfile.panels([], center: "A", cluster: "B", attempt: .local).isEmpty)
@@ -626,8 +672,13 @@ final class UltraTests: XCTestCase {
         var b = UltraSync(layouts: [layout], selection: choice)
         let request = try UltraPack.decode(a.begin(display: "Center_Display"))
         XCTAssertEqual(request["displayUUID"] as? String, "Center_Display")
-        _ = try b.begin(display: "Cluster_Display")
-        _ = try b.begin(display: "Cluster_Display")
+        XCTAssertNil(try a.bootstrapCluster(display: "Center_Display", attempt: 1))
+        let first = try XCTUnwrap(b.bootstrapCluster(display: "Cluster_Display", attempt: 1))
+        let second = try XCTUnwrap(b.bootstrapCluster(display: "Cluster_Display", attempt: 2))
+        XCTAssertNotEqual(first, second)
+        XCTAssertEqual(try b.bootstrapCluster(display: "Cluster_Display", attempt: 3), second)
+        XCTAssertEqual(b.sessionNumber, 2)
+        XCTAssertNil(try b.bootstrapCluster(display: "Cluster_Display", attempt: 5))
         func message(_ display: String, _ sn: Int, kind: Int = 1, psn: Int = 1) throws -> UltraPack.Map {
             let head = ["type": kind, "ssn": sn, "psn": psn, "asn": 1, "version": 2]
             let body = try PropertyListSerialization.data(fromPropertyList: head, format: .binary, options: 0)
@@ -639,6 +690,7 @@ final class UltraTests: XCTestCase {
         XCTAssertFalse(b.ready)
         XCTAssertEqual(try b.receive(panel: message("Cluster_Display", 2)).count, 4)
         XCTAssertTrue(b.ready)
+        XCTAssertNil(try b.bootstrapCluster(display: "Cluster_Display", attempt: 4))
         XCTAssertEqual(try b.receive(panel: message("Cluster_Display", 2, kind: 2, psn: 5)).count, 1)
         XCTAssertFalse(b.ready)
         var transport = UltraFrames()
@@ -646,6 +698,10 @@ final class UltraTests: XCTestCase {
         XCTAssertFalse(try XCTUnwrap(transport.receive(frame).first).isUICommand)
         frame.replaceSubrange(16..<20, with: "comm".utf8)
         XCTAssertTrue(try XCTUnwrap(transport.receive(frame).first).isUICommand)
+        frame.replaceSubrange(4..<8, with: "sync".utf8)
+        let acknowledged = try XCTUnwrap(transport.receive(frame).first)
+        XCTAssertTrue(acknowledged.isUICommand)
+        XCTAssertNotNil(acknowledged.receipt)
         frame[31] = 1
         XCTAssertFalse(try XCTUnwrap(transport.receive(frame).first).isUICommand)
     }
@@ -677,6 +733,8 @@ final class UltraTests: XCTestCase {
             XCTAssertEqual(header["type"], 1)
             XCTAssertEqual(try sync.receive(panel: reset), [answer])
             XCTAssertEqual(try sync.begin(display: display), answer)
+            XCTAssertEqual(try sync.bootstrapCluster(display: display, attempt: 2), answer)
+            XCTAssertEqual(try sync.bootstrapCluster(display: display, attempt: 4), answer)
             XCTAssertTrue(try sync.receive(panel: message(1, 3, 5)).isEmpty)
             XCTAssertFalse(sync.ready)
             XCTAssertEqual(try sync.receive(panel: message(1, session, 5)).count, 3)
@@ -719,10 +777,24 @@ final class UltraTests: XCTestCase {
         XCTAssertFalse(active(12, true, false, false, false))
     }
 
+    func testSeparateKeepsPhoneInteractiveWithoutMirroringToCluster() {
+        let mode = UltraView.separate
+        XCTAssertNil(mode.resolved(main: true, cluster: false))
+        XCTAssertEqual(mode.resolved(main: false, cluster: true), .separate)
+        XCTAssertEqual(mode.resolved(main: true, cluster: true), .separate)
+        let phone = mode.touchTarget(local: true)
+        XCTAssertEqual(phone.mainX(0.1, browserCanvas: true), 0.1)
+        XCTAssertEqual(phone.mainY(0.2), 0.2)
+        let vehicle = mode.touchTarget(local: false)
+        XCTAssertNil(vehicle.mainX(0.5, browserCanvas: false))
+        XCTAssertNil(vehicle.mainY(0.8))
+        XCTAssertEqual(UltraView.pair.touchTarget(local: true), .pair)
+    }
+
     func testProjectionFallbackAndTouchRouting() {
         for mode in UltraView.allCases {
             XCTAssertNil(mode.resolved(main: false, cluster: false))
-            XCTAssertEqual(mode.resolved(main: true, cluster: false), .main)
+            XCTAssertEqual(mode.resolved(main: true, cluster: false), mode == .separate ? nil : .main)
             XCTAssertEqual(mode.resolved(main: true, cluster: true), mode)
         }
         XCTAssertEqual(UltraView.pair.resolved(main: false, cluster: true), .cluster)

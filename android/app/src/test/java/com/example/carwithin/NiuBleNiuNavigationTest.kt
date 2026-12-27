@@ -10,6 +10,13 @@ import org.junit.Test
 class NiuBleNiuNavigationTest {
     private val key = "0123456789abcdef"
 
+    @Test fun previewAndOutputShareBluetoothPromptVisibility() {
+        val nav = NiuNavigationState(useBleNiuNavigationPrompt = true)
+        assertTrue(nav.hideMapGuidanceCards(InstrumentModel.NIU_BLE))
+        assertTrue(!nav.hideMapGuidanceCards(InstrumentModel.NIU_NX_PRO_2025))
+        assertTrue(!nav.copy(useBleNiuNavigationPrompt = false).hideMapGuidanceCards(InstrumentModel.NIU_BLE))
+    }
+
     @Test fun payloadMatchesCapturedOfficialLayout() {
         val prompt = NiuBleNiuNavigationPrompt(
             turnCode = 2,

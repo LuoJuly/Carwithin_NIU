@@ -60,6 +60,7 @@ final class UltraSession {
     private let vehicle: UltraVehicle
     private var sync: UltraSync?
     private var clusterTraceCount = 0
+    private var ignoredUIFrames = 0
     private var centerSync: UltraSync?
     private var features = Set<String>()
     private var lanes = [Kind: Lane]()
@@ -112,9 +113,13 @@ final class UltraSession {
               var displays = info["displays"] as? [[String: Any]],
               let alt = displays.firstIndex(where: { $0["type"] as? Int == 111 }) else { return }
         let panels = UltraProfile.panels(displays, center: theme.center, cluster: theme.cluster,
-                                         attempt: dashboard.attempt)
+                                         attempt: dashboard.attempt, mainBar: dashboard.mainBar)
         guard panels.count == 2 else { return }
-        info["modes"] = UltraProfile.modes(info["modes"] as? [String: Any] ?? [:], attempt: dashboard.attempt)
+        info["modes"] = UltraProfile.modes(info["modes"] as? [String: Any] ?? [:],
+                                           attempt: dashboard.attempt, mainBar: dashboard.mainBar)
+        if dashboard.mainBar == .sidebar {
+            log?(CWL("Ultra 已请求传统侧栏，110 使用普通主屏，111 保留原厂仪表同步。栏位由 iOS 决定。"))
+        }
         displays[alt]["primaryInputDevice"] = 3
         displays[alt]["features"] = 10
         // DPManaged controls the initial cluster scene. A standard map URL
@@ -127,14 +132,15 @@ final class UltraSession {
         info["displayPanels"] = panels
         log?(CWL("Ultra 原厂 Luau 数据模块：{1}/3，速度字形：{2}。", [String(theme.modules ?? 0), flag(theme.digits != nil)]))
         log?(CWL("Ultra 屏幕声明：{1}，110 → {2}，111 → {3}，已声明 hevcInfo 和 uiSyncInfo。",
-                 ["DPManaged", theme.center, theme.cluster]))
+                 [dashboard.mainBar == .sidebar ? "110 CarPlay / 111 DPManaged" : "DPManaged", theme.center, theme.cluster]))
     }
 
     var uiStatus: String {
         guard managesPanels else { return "off" }
         guard let lane = lanes[.ui] else { return "no-SETUP" }
         guard lane.connection != nil else { return "no-TCP" }
-        return "center=" + flag(centerSync?.ready == true) + ",cluster=" + flag(sync?.ready == true)
+        let center = dashboard.mainBar == .sidebar ? "standard" : flag(centerSync?.ready == true)
+        return "center=" + center + ",cluster=" + flag(sync?.ready == true)
     }
 
     // Request the independent link only after RECORD and the event socket
@@ -180,7 +186,10 @@ final class UltraSession {
                   flag(iap.linked && !iapFailed), String(iapMessages)]))
     }
 
-    var usesConsole: Bool { dashboard.attempt == .managed && managesPanels && dashboard.negotiated?.consoleProfile != nil }
+    var usesConsole: Bool {
+        dashboard.mainBar == .factory && dashboard.attempt == .managed &&
+            managesPanels && dashboard.negotiated?.consoleProfile != nil
+    }
     var onConsoleRetry: ((Bool) -> Void)?
     private var centerFrames = 0
     private var lastSample: UltraCenterSample?
@@ -261,16 +270,34 @@ final class UltraSession {
 
     private func beginUI(_ lane: Lane, attempt: Int) {
         guard lanes[.ui] === lane, let theme = dashboard.negotiated else { return }
-        if sync?.ready == true && centerSync?.ready == true { return }
+        if sync?.ready == true && (dashboard.mainBar == .sidebar || centerSync?.ready == true) { return }
         guard attempt <= 4 else {
             log?(CWL("Ultra 130 布局握手超时：{1}，继续等待手机响应。", [uiStatus]))
+            if sync?.ready != true && clusterTraceCount == 0 {
+                log?(CWL("Ultra 130 仪表未应答，未发送地图请求。主题 {1}，版本 {2}，忽略帧数 {3}。",
+                         [theme.identifier, String(theme.version), String(ignoredUIFrames)]))
+            }
             return
         }
         do {
-            if centerSync?.ready != true, let reset = try centerSync?.begin(display: theme.center) {
+            if let reset = try sync?.bootstrapCluster(display: theme.cluster, attempt: attempt) {
                 try lane.send(UltraFrames.pack(reset))
             }
-            if sync?.ready != true, let reset = try sync?.retryClusterReset(display: theme.cluster, renew: attempt == 3) {
+            // Start the instrument panel first. Allow a phone-initiated center
+            // RESET before proactively starting the independent center session.
+            if attempt == 1, dashboard.mainBar == .factory {
+                let display = theme.center
+                queue.asyncAfter(deadline: .now() + .milliseconds(250)) { [weak self, weak lane] in
+                    guard let self, let lane, self.lanes[.ui] === lane,
+                          self.centerSync?.sessionNumber == 0 else { return }
+                    do {
+                        if let reset = try self.centerSync?.begin(display: display) {
+                            try lane.send(UltraFrames.pack(reset))
+                        }
+                    } catch { self.reportConsole("reset-failed") }
+                }
+            } else if dashboard.mainBar == .factory, centerSync?.ready != true,
+                      let reset = try centerSync?.begin(display: theme.center) {
                 try lane.send(UltraFrames.pack(reset))
             }
             if let state = sync, !state.ready {
@@ -293,13 +320,24 @@ final class UltraSession {
     }
 
     private func receiveUI(_ frame: UltraFrames.Frame, lane: Lane) throws {
-        guard frame.isUICommand, let theme = dashboard.negotiated else { return }
+        guard let theme = dashboard.negotiated else { return }
+        guard frame.isUICommand else {
+            ignoredUIFrames += 1
+            if ignoredUIFrames <= 2 {
+                log?(CWL("Ultra 130 忽略非标准布局帧，comm={1}，sync={2}，长度 {3}。",
+                         [flag(frame.isCommunication), flag(frame.receipt != nil), String(frame.message.count)]))
+            }
+            return
+        }
         let panel = try UltraPack.decode(frame.message)
         guard let id = panel["displayUUID"] as? String, id == theme.center || id == theme.cluster else {
             log?(CWL("Ultra 130 忽略未知的物理屏幕。"))
             return
         }
         let center = id == theme.center
+        // Standard main video has no Wallpaper session. In particular an
+        // unsolicited center RESET must not start a competing factory layout.
+        if center && dashboard.mainBar == .sidebar { return }
         let wasReady = center ? centerSync?.ready == true : sync?.ready == true
         let previous = sync?.selected
         let previousRequest = sync?.mapRequestID
@@ -437,7 +475,9 @@ final class UltraSession {
                                       requiresDark: theme.requiresDarkCluster)
                 var center = selection
                 center.dark = self.dashboard.consoleDark
-                if self.usesConsole, let profile = theme.consoleProfile {
+                if self.dashboard.mainBar == .sidebar {
+                    self.centerSync = nil
+                } else if self.usesConsole, let profile = theme.consoleProfile {
                     self.centerSync = UltraSync(console: profile, selection: center)
                 } else {
                     self.centerSync = UltraSync(layouts: [], selection: center, drivesCluster: false)
@@ -485,6 +525,7 @@ final class UltraSession {
             lastSample = nil
             sync = nil
             clusterTraceCount = 0
+            ignoredUIFrames = 0
             centerSync = nil
             dashboard.sync(nil, ready: false)
         }

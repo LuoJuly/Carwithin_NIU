@@ -34,6 +34,19 @@ final class NativeReceiver {
     private var localVideoEnabled = true
     private var backgroundVideoTimer: DispatchSourceTimer?
 
+    private func previewUltra(_ image: CVPixelBuffer, dashboard: UltraDashboard, separate: Bool) {
+        guard localVideoEnabled, localInFlight < 2 else { return }
+        localInFlight += 1
+        DispatchQueue.main.async { [weak self, weak dashboard] in
+            if let dashboard, (dashboard.view == .separate) == separate, separate || dashboard.frame != nil {
+                self?.onUltraVideo?(image)
+            }
+            self?.queue.async { [weak self] in
+                if let self { self.localInFlight = max(0, self.localInFlight - 1) }
+            }
+        }
+    }
+
     func monitorBackgroundVideo(_ enabled: Bool) {
         queue.async { [weak self] in
             guard let self else { return }
@@ -1264,7 +1277,9 @@ final class NativeReceiver {
             guard let self, run == nil || self.generation == run, let size = self.displaySize else { return }
             let routed: [TouchPoint]
             if let media = self.activeMedia, media.browserScreens?.compositor != nil {
-                guard let view = media.presentedView else { return }
+                let selected = media.cluster?.ultra?.view
+                let output: UltraView? = selected == .separate ? .separate : media.presentedView
+                guard let view = output?.touchTarget(local: source == "local") else { return }
                 routed = points.compactMap { point in
                     let padded = media.browserScreens?.compositor?.browser == true
                     guard let x = view.mainX(point.x, browserCanvas: padded), let y = view.mainY(point.y) else { return nil }
@@ -1711,12 +1726,23 @@ final class NativeReceiver {
                         }
                         // Never accumulate full-resolution raw frames behind a busy receiver queue.
                         let pendingFrames = DispatchSemaphore(value: 2)
+                        let pendingPhone = DispatchSemaphore(value: 2)
+                        compositor.onPhoneFrame = { [weak self, weak media, weak state, run = generation] image in
+                            guard let queue = self?.queue, pendingPhone.wait(timeout: .now()) == .success else { return }
+                            queue.async { [weak self, weak media, weak state] in
+                                defer { pendingPhone.signal() }
+                                guard let self, let media, self.generation == run, state?.media === media,
+                                      media.browserScreens?.compositor != nil, dashboard.view == .separate else { return }
+                                self.previewUltra(image, dashboard: dashboard, separate: true)
+                            }
+                        }
                         compositor.onFrame = { [weak self, weak media, weak state, run = generation] image, view, themed in
                             guard let queue = self?.queue, pendingFrames.wait(timeout: .now()) == .success else { return }
                             queue.async { [weak self, weak media, weak state] in
                                 defer { pendingFrames.signal() }
                                 guard let self, let media, self.generation == run, state?.media === media,
-                                      media.browserScreens?.compositor != nil else { return }
+                                      media.browserScreens?.compositor != nil,
+                                      dashboard.publish(image, view: view) else { return }
                                 if media.presentedView == nil {
                                     if let ready { DispatchQueue.main.async { ready() } }
                                     if self.dashboardSourceID != nil {
@@ -1737,15 +1763,9 @@ final class NativeReceiver {
                                     let style = dashboard.attempt == .local ? CWL("本地合成") : CWL("已叠加仪表主题")
                                     self.log(CWL("Ultra 正在显示：{1} · {2}", [view.title, themed ? style : CWL("系统视频")]))
                                 }
-                                dashboard.publish(image)
                                 if configuration.niuAddress != nil { self.niu.append(image) }
-                                guard self.localVideoEnabled, self.localInFlight < 2 else { return }
-                                self.localInFlight += 1
-                                DispatchQueue.main.async { [weak self, weak dashboard] in
-                                    if dashboard?.frame != nil { self?.onUltraVideo?(image) }
-                                    self?.queue.async { [weak self] in
-                                        if let self { self.localInFlight = max(0, self.localInFlight - 1) }
-                                    }
+                                if view != .separate {
+                                    self.previewUltra(image, dashboard: dashboard, separate: false)
                                 }
                             }
                         }

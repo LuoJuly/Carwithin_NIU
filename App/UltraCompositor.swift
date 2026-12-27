@@ -4,7 +4,7 @@ import CoreMedia
 import CoreVideo
 
 /// Two independent prediction chains feed a bounded, latest-frame compositor.
-/// Only the browser needs Annex B. Other sinks consume the same uncompressed frame.
+/// Only the browser needs Annex B. Separate mode reuses the decoded main frame for the phone.
 final class UltraCompositor: @unchecked Sendable {
     private let main = ClusterBluetoothDecoder()
     private let instruments = ClusterBluetoothDecoder()
@@ -16,8 +16,11 @@ final class UltraCompositor: @unchecked Sendable {
     private var timer: DispatchSourceTimer?
     private var encoder: H264Encoder?
     private var encoderEpoch = 0
+    private var separateOutput = false
     private var lastKey = -Double.infinity
     private var lastOutput = -Double.infinity
+    private var lastPhoneOutput = -Double.infinity
+    private var previousPhone: CVPixelBuffer?
     private var previousMain: CVPixelBuffer?
     private var previousCluster: CVPixelBuffer?
     private var previousView: UltraView?
@@ -104,6 +107,7 @@ final class UltraCompositor: @unchecked Sendable {
     private var force = true
     private var failed = false
     // Set once before start. Output callbacks run off the media queue.
+    var onPhoneFrame: ((CVPixelBuffer) -> Void)?
     var onFrame: ((CVPixelBuffer, UltraView, Bool) -> Void)?
     var onPacket: ((Data) -> Void)?
     var onFailure: (() -> Void)?
@@ -128,6 +132,7 @@ final class UltraCompositor: @unchecked Sendable {
         timer = nil
         worker.async { [self] in
             resetEncoder()
+            previousPhone = nil
             previousMain = nil
             previousCluster = nil
             previousTrack = nil
@@ -165,7 +170,23 @@ final class UltraCompositor: @unchecked Sendable {
     private func render() {
         let center = main.frame, panel = instruments.frame
         let requested = dashboard.view
+        if separateOutput != (requested == .separate) {
+            separateOutput = requested == .separate
+            if browser { resetEncoder() }
+            force = true
+        }
         let now = ProcessInfo.processInfo.systemUptime
+        // The phone is independent of instrument readiness and refresh rate.
+        // A main-only update must not trigger another encode of a static dial.
+        if requested == .separate {
+            if let center, previousPhone !== center || now - lastPhoneOutput >= 1 {
+                onPhoneFrame?(center)
+                previousPhone = center
+                lastPhoneOutput = now
+            }
+        } else {
+            previousPhone = nil
+        }
         var drawing = requested == .main ? nil : dashboard.drawing
         let candidate = requested != .main && dashboard.attempt == .managed ? dashboard.selection : nil
         if let candidate { inspectMap(panel, layout: candidate.layout, now: now) }
@@ -203,13 +224,13 @@ final class UltraCompositor: @unchecked Sendable {
         let hasPanel = panel != nil || (fallback && source != .waiting)
         guard let view = dashboard.attempt.resolvedView(requested, main: center != nil, cluster: hasPanel,
                                                         hasLayout: drawing != nil) else { return }
-        let clusterVideo = panel ?? (local ? center : nil)
+        let clusterVideo = panel ?? (local && view != .separate ? center : nil)
         let track = view == .main || drawing == nil ? nil : cluster.currentTrack()
         let card = view == .main || track != nil ? nil : cluster.layer()
         let changed = previousView != view || drawing != previousDrawing ||
                       previousScene !== native || previousSource != source
         guard force || changed || track != previousTrack || previousCard != card?.revision ||
-              (view != .cluster && previousMain !== center) || (view != .main && previousCluster !== clusterVideo) ||
+              ((view == .main || view == .pair) && previousMain !== center) || (view != .main && previousCluster !== clusterVideo) ||
               now - lastOutput >= 1 else { return }
 
         let compact = view == .pair && !browser
@@ -219,7 +240,7 @@ final class UltraCompositor: @unchecked Sendable {
         let lower = CGRect(x: bounds.midX - pairWidth / 2, y: 0, width: pairWidth, height: bounds.height / 2)
         let full = CGRect(x: 0, y: 0, width: 1920, height: 720)
         var canvas = CIImage(color: .black).cropped(to: bounds)
-        if view != .cluster, let center {
+        if view == .main || view == .pair, let center {
             let box = view == .pair ? lower : bounds
             canvas = fit(CIImage(cvPixelBuffer: center), in: box).composited(over: canvas)
         }
@@ -232,7 +253,7 @@ final class UltraCompositor: @unchecked Sendable {
             previousSource = source
             previousScene = native
         }
-        if view != .main, clusterVideo != nil || fallback {
+        if view != .main, clusterVideo != nil || fallback || local {
             var map = clusterVideo.map { CIImage(cvPixelBuffer: $0) } ?? CIImage(color: .black).cropped(to: full)
             if local, panel != nil, let drawing {
                 let crop = drawing.selection.layout.localMapCrop(map.extent, mode: cluster.mode)
@@ -266,6 +287,7 @@ final class UltraCompositor: @unchecked Sendable {
             return
         }
         context.render(canvas.cropped(to: bounds), to: result)
+        guard dashboard.view == requested else { force = true; return }
         onFrame?(result, view, drawing != nil && overlay != nil)
         if browser {
             let key = force || view != previousView || now - lastKey >= 1
@@ -299,7 +321,8 @@ final class UltraCompositor: @unchecked Sendable {
                 encoder = try H264Encoder(width: width, height: height, fps: 30, bitrate: 8_000_000,
                                           keyframeInterval: 30) { [weak self] result in
                     self?.worker.async { [weak self] in
-                        guard let self, self.encoderEpoch == epoch else { return }
+                        guard let self, self.encoderEpoch == epoch,
+                              (self.dashboard.view == .separate) == self.separateOutput else { return }
                         switch result {
                         case .success(let frame):
                             self.failed = false

@@ -324,13 +324,17 @@ struct Runtime::Impl {
     compile(L, R"(
       return function(gauges)
         local live = setmetatable({}, {__mode="k"})
+        local function powerController()
+          local controller = {fraction = -1}
+          function controller:getValue() return math.max(self.fraction, 0) end
+          function controller:setUpdateHandler(callback) self.changed = callback end
+          return controller
+        end
         local function gradient(config, source, appearance, state, name)
           if name ~= "TachometerGradientProgressBar" then
             return gauges.newDigiBandGradientProgressBar(config, source, appearance, state, name)
           end
-          local controller = {fraction = -1}
-          function controller:getValue() return math.max(self.fraction, 0) end
-          function controller:setUpdateHandler(callback) self.changed = callback end
+          local controller = powerController()
           local gauge = gauges.newDigiBandGradientProgressBar(config, controller, appearance, state, name)
           local band = gauge:getRootLayer()
           band:setName(name)
@@ -338,7 +342,25 @@ struct Runtime::Impl {
           live[band] = controller
           return gauge
         end
+        -- The classic dial's inner marks turn dark where a white band passes.
+        -- Using battery progress here would make them black on black at full charge.
+        local inner = setmetatable({}, {__mode="k"})
+        local function ticks(source, appearance, redline, unit, state, params, mode, name, modifier)
+          local config = params and params[1] and params[1].configuration
+          local primary = config and config.tickTypeConfigurations and config.tickTypeConfigurations.primary
+          if name == "TachometerTickmarks" and primary and primary.primaryColorID[0] == "partner.cobranded.innerTicksActive" then
+            source = powerController()
+            inner[source] = true
+          end
+          return gauges.newTicks(source, appearance, redline, unit, state, params, mode, name, modifier)
+        end
         local function update(fraction)
+          for controller in pairs(inner) do
+            if controller.fraction ~= fraction then
+              controller.fraction = fraction
+              controller.changed()
+            end
+          end
           for band, controller in pairs(live) do
             if controller.fraction ~= fraction then
               controller.fraction = fraction
@@ -348,7 +370,7 @@ struct Runtime::Impl {
             band:setVisible(fraction > 0)
           end
         end
-        return setmetatable({newDigiBandGradientProgressBar=gradient},
+        return setmetatable({newDigiBandGradientProgressBar=gradient, newTicks=ticks},
                             {__index=gauges, __metatable="right power band"}), update
       end
     )", "host-power-band");

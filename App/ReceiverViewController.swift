@@ -4286,9 +4286,16 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         bleStatsLabel.text = bleTransferStatsText(controller.transferStatsSnapshot(nowMilliseconds: now))
     }
 
+    private var carPlayBLEFrameReady: Bool {
+        if let dashboard = activeCluster?.ultra, dashboard.view == .separate {
+            return dashboard.frame != nil
+        }
+        return displayedVideo
+    }
+
     private func startCarPlayBLEIfReady() {
         guard let pending = pendingCarPlayBLEStart, pending == localStartupID,
-              running, outputMode == .niuBLE, displayedVideo,
+              running, outputMode == .niuBLE, carPlayBLEFrameReady,
               UIApplication.shared.applicationState == .active, presentedViewController == nil else { return }
         pendingCarPlayBLEStart = nil
         guard NiuBLEPreset.selected != nil else {
@@ -4326,14 +4333,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         startBLEStatsTimer()
         refreshBLEStats()
         let independentBLE = independentCoordinator.isCastingIndependent && independentCoordinator.channel == .ble
-        bleRefreshButton.isEnabled = running && (displayedVideo || independentBLE) && projectionBluetooth?.canRefreshOutput == true
+        bleRefreshButton.isEnabled = running && (carPlayBLEFrameReady || independentBLE) && projectionBluetooth?.canRefreshOutput == true
         let source: String
         if independentBLE {
             source = CWL("独立来源已就绪：") + independentCoordinator.activeMode.title
         } else if running && NiuIndependentSettings.sourceMode().isIndependent && outputMode == .niuBLE {
             source = CWL("等待独立来源画面")
         } else {
-            source = !running ? CWL("等待启动 CarPlay") : displayedVideo ? CWL("CarPlay 画面已就绪") : CWL("等待 CarPlay 首帧")
+            source = !running ? CWL("等待启动 CarPlay") : carPlayBLEFrameReady ? CWL("CarPlay 画面已就绪") : CWL("等待 CarPlay 首帧")
         }
         let size = "\(NiuPhotoField.width.read())×\(NiuPhotoField.height.read())"
         niuBLECardStatus.text = [photoModelDisplayTitle(NiuPhotoModel.current),
@@ -13481,7 +13488,7 @@ extension ReceiverViewController {
                     row.checked = { UltraView.load() == view }
                     return row
                 }
-                sections.append(SettingsSection(CWL("Ultra 画面"), footer: CWL("连接中可直接切换。双屏上方为仪表，下方为可触控的主屏。本地合成在副屏视频到达前使用主屏视频。"), screens))
+                sections.append(SettingsSection(CWL("Ultra 画面"), footer: CWL("连接中可直接切换。「手机主屏 · 车端仪表」让手机单独显示可触控的主屏，车端或浏览器只显示仪表。「双屏组合」在同一画面上下排列仪表和主屏。"), screens))
             }
             // The Ultra presentation and the map content are independent.
             // Follow Main is a standard-session option. Ultra already starts
@@ -13507,7 +13514,7 @@ extension ReceiverViewController {
                 return row
             }
             let footer = ultra
-                ? CWL("导航内容用于仪表屏和双屏组合，实际画面取决于 iOS 和导航 App 的支持。")
+                ? CWL("这里只设置仪表里的导航区域。系统转向卡取决于 iOS 和导航 App，自定义转向卡由 CarWithin 收到导航提示后叠加。")
                 : CWL("主屏与副屏之间的切换在下次投屏时生效。使用副屏时可直接切换内容，实际画面取决于 iOS 和导航 App 的支持。")
             sections.append(SettingsSection(ultra ? CWL("仪表导航内容") : nil, footer: footer, rows))
             if self.clusterSelection == .custom {
@@ -17409,7 +17416,12 @@ extension ReceiverViewController {
             controller.currentProjectionAvailabilityNote = CWL("独立来源未运行或暂无新帧：请在首页开始独立投屏并等待预览出现。")
         } else if #available(iOS 17.4, macCatalyst 17.4, *) {
             controller.currentProjectionFrameProvider = { [weak self] in
-                guard let self, self.running, self.displayedVideo else { return nil }
+                guard let self, self.running else { return nil }
+                // In separate mode the phone surface is private to the handset.
+                if let dashboard = self.activeCluster?.ultra, dashboard.view == .separate {
+                    return dashboard.frame
+                }
+                guard self.displayedVideo else { return nil }
                 if let frame = self.activeCluster?.bluetoothFrame() { return frame }
                 return self.videoSurface.pictureInPictureLayer.sampleBufferRenderer.displayedPixelBuffer()
             }
@@ -21453,6 +21465,7 @@ private struct CarPlayModePicker: View {
     @AppStorage(UltraSpeedScale.preference) private var speedScale: UltraSpeedScale = .original
     @AppStorage(UltraCenterReading.preference) private var centerReading: UltraCenterReading = .battery
     @AppStorage(UltraAttempt.preference) private var startup = UltraAttempt.managed.rawValue
+    @AppStorage(UltraMainBar.preference) private var mainBar: UltraMainBar = .factory
     @AppStorage(UltraView.preference) private var screen = UltraView.cluster
     @State private var selection = CarPlayConnectionMode.load()
     @State private var theme = UltraPreferences.load()
@@ -21516,7 +21529,7 @@ private struct CarPlayModePicker: View {
                 Text(CWL("前轮胎温")).tag(UltraDisplayOptions.Ambient.front)
                 Text(CWL("天气温度")).tag(UltraDisplayOptions.Ambient.weather)
             }
-            Text(CWL("胎温来自已选车辆。天气沿用骑行仪表的 Open-Meteo 设置，需要定位授权。"))
+            Text(CWL("胎温来自已选车辆，无实时数据时可沿用最近 7 天内的有效读数。天气沿用骑行仪表的 Open-Meteo 设置，需要定位授权。"))
                 .font(.footnote).foregroundStyle(.secondary)
         }
     }
@@ -21798,6 +21811,16 @@ private struct CarPlayModePicker: View {
                 } footer: {
                     Text(CWL("原厂模式由 iPhone 启动。选择本地合成可直接使用普通 CarPlay 视频和已导入的仪表样式，不依赖原厂布局同步。下次启动生效。"))
                 }
+                if startup == UltraAttempt.managed.rawValue {
+                    Section {
+                        Picker(CWL("主屏状态栏"), selection: $mainBar) {
+                            Text(CWL("原厂底栏")).tag(UltraMainBar.factory)
+                            Text(CWL("传统侧栏")).tag(UltraMainBar.sidebar)
+                        }
+                    } footer: {
+                        Text(CWL("传统侧栏为实验选项，主屏请求普通 CarPlay 布局，仪表保留原厂同步。实际位置由 iOS 决定。重启 CarPlay 后生效。"))
+                    }
+                }
                 Section {
                     ForEach(UltraView.allCases, id: \.rawValue) { view in
                         Button {
@@ -21815,7 +21838,7 @@ private struct CarPlayModePicker: View {
                 } header: {
                     Text(CWL("Ultra 画面"))
                 } footer: {
-                    Text(CWL("连接中可直接切换。双屏上方为仪表，下方为可触控的主屏。本地合成在副屏视频到达前使用主屏视频。"))
+                    Text(CWL("连接中可直接切换。「手机主屏 · 车端仪表」让手机单独显示可触控的主屏，车端或浏览器只显示仪表。「双屏组合」在同一画面上下排列仪表和主屏。"))
                 }
                 Section {
                     Picker(CWL("仪表中间内容"), selection: $centerContent) {
@@ -21833,7 +21856,7 @@ private struct CarPlayModePicker: View {
                         Label(CWL("底部显示胎压"), systemImage: "gauge.with.dots.needle.50percent")
                     }
                 } footer: {
-                    Text(CWL("请登录小牛账号并选择车辆。右表显示胎压时，底部不重复显示。「上次」表示历史读数。"))
+                    Text(CWL("请登录小牛账号并选择车辆。右表显示胎压时，底部不重复显示。无实时数据时可显示最近 7 天内的历史胎压。"))
                 }
             }
             Section {

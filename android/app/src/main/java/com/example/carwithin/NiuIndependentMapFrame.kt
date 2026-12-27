@@ -5,6 +5,9 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.SystemClock
 
+internal fun NiuNavigationState.hideMapGuidanceCards(model: InstrumentModel): Boolean =
+    model == InstrumentModel.NIU_BLE && useBleNiuNavigationPrompt
+
 internal fun renderIndependentMap(
     context: Context,
     canvas: Canvas,
@@ -35,7 +38,7 @@ internal fun renderIndependentMap(
         mapZoomStep = nav.mapZoomStep,
         showMapSpeed = nav.showMapSpeed,
         useInstrumentDot = model == InstrumentModel.NIU_BLE && nav.useBleWhiteDot,
-        hideNavigationGuidanceCards = model == InstrumentModel.NIU_BLE && nav.useBleNiuNavigationPrompt,
+        hideNavigationGuidanceCards = nav.hideMapGuidanceCards(model),
         weatherDownPx = nav.weatherDownPx[model] ?: NiuMapAppearancePrefs.defaultWeatherDownPx(model),
         weatherLeftPx = nav.weatherLeftPx[model] ?: 0,
     )

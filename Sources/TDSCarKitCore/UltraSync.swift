@@ -3,7 +3,7 @@ import CoreFoundation
 
 /// Normalized coordinates are relative to the composed picture, with the origin at the top left.
 enum UltraView: String, CaseIterable, Sendable {
-    case main, cluster, pair
+    case main, cluster, pair, separate
 
     static let preference = "ultraPresentation"
     static func load(_ defaults: UserDefaults = .standard) -> Self {
@@ -11,14 +11,20 @@ enum UltraView: String, CaseIterable, Sendable {
     }
 
     func resolved(main: Bool, cluster: Bool) -> Self? {
+        // Separate never routes the interactive phone screen to an external sink.
+        if self == .separate { return cluster ? .separate : nil }
         guard main else { return cluster && self != .main ? .cluster : nil }
         return cluster ? self : .main
+    }
+
+    func touchTarget(local: Bool) -> Self {
+        self == .separate ? (local ? .main : .cluster) : self
     }
 
     // Keep the browser's 1920 x 720 stream stable across live changes. A stacked
     // pair is 4:3, occupying the center half of that canvas.
     func mainX(_ x: Double, browserCanvas: Bool) -> Double? {
-        guard (0...1).contains(x), self != .cluster else { return nil }
+        guard (0...1).contains(x), self != .cluster, self != .separate else { return nil }
         guard self == .pair && browserCanvas else { return x }
         return (0.25...0.75).contains(x) ? (x - 0.25) * 2 : nil
     }
@@ -27,9 +33,20 @@ enum UltraView: String, CaseIterable, Sendable {
         guard (0...1).contains(y) else { return nil }
         switch self {
         case .main: return y
-        case .cluster: return nil
+        case .cluster, .separate: return nil
         case .pair: return y >= 0.5 ? 2 * y - 1 : nil
         }
+    }
+}
+
+/// Session preference for the main display only. The phone chooses the actual
+/// dock location. The instrument stream always keeps its original contract.
+enum UltraMainBar: String, Sendable {
+    case factory, sidebar
+
+    static let preference = "ultraMainBar"
+    static func load(_ defaults: UserDefaults = .standard) -> Self {
+        Self(rawValue: defaults.string(forKey: preference) ?? "") ?? .factory
     }
 }
 
@@ -96,7 +113,10 @@ enum UltraProfile {
         isIAP ? 1 : ordinal + (reserved ? 1 : 0)
     }
 
-    static func modes(_ original: [String: Any], attempt: UltraAttempt) -> [String: Any] {
+    static func modes(_ original: [String: Any], attempt: UltraAttempt,
+                      mainBar: UltraMainBar = .factory) -> [String: Any] {
+        // A standard main screen needs the normal screen and audio resources.
+        if mainBar == .sidebar { return original }
         switch attempt {
         case .managed:
             return ["resources": [[String: Int]](), "appStates": [[String: Int]]()]
@@ -105,7 +125,7 @@ enum UltraProfile {
     }
 
     static func panels(_ displays: [[String: Any]], center: String, cluster: String,
-                       attempt: UltraAttempt = .managed) -> [[String: Any]] {
+                       attempt: UltraAttempt = .managed, mainBar: UltraMainBar = .factory) -> [[String: Any]] {
         guard attempt != .local else { return [] }
         guard !center.isEmpty, !cluster.isEmpty, center != cluster else { return [] }
         var result = [[String: Any]]()
@@ -116,7 +136,8 @@ enum UltraProfile {
                   ids.insert(uuid).inserted else { return [] }
             var panel = display.filter { ["widthPixels", "heightPixels", "widthPhysical", "heightPhysical"].contains($0.key) }
             panel["uid"] = type == 110 ? center : cluster
-            panel["properties"] = type == 111 ? ["DPManaged", "showsInstruments"] : ["DPManaged"]
+            let mainProperties: [String] = mainBar == .factory ? ["DPManaged"] : []
+            panel["properties"] = type == 111 ? ["DPManaged", "showsInstruments"] : mainProperties
             let stream: [String: Any] = ["uuid": id, "originXPixels": 0, "originYPixels": 0, "zIndex": 0]
             panel["initialVideoStreams"] = [stream]
             result.append(panel)
@@ -511,6 +532,13 @@ struct UltraSync {
         }
         frame["data"] = try PropertyListSerialization.data(fromPropertyList: header, format: .binary, options: 0)
         return try UltraPack.encode(frame)
+    }
+
+    // Give a silent panel a fresh session at 1 s and 6 s. At 3 s replay the
+    // pending packet so a slow response to the second attempt remains valid.
+    mutating func bootstrapCluster(display: String, attempt: Int) throws -> Data? {
+        guard drivesCluster, !ready, (1...4).contains(attempt) else { return nil }
+        return try retryClusterReset(display: display, renew: attempt == 2 || attempt == 4)
     }
 
     // A retry after a short delay should not discard a late phone response.

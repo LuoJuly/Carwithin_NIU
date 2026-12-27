@@ -137,6 +137,7 @@ internal fun NiuSourcePreview(
             view.mapInfoBoxTransparencyPercent = nav.mapInfoBoxTransparencyPercent
             view.mapZoomStep = nav.mapZoomStep
             view.showMapSpeed = nav.showMapSpeed
+            view.hideNavigationGuidanceCards = nav.hideMapGuidanceCards(state.model)
             view.weatherDownPx = nav.weatherDownPx[state.model] ?: NiuMapAppearancePrefs.defaultWeatherDownPx(state.model)
             view.weatherLeftPx = nav.weatherLeftPx[state.model] ?: 0
             view.dashOptions = dashOptions
@@ -282,6 +283,7 @@ internal class NiuPreviewView(context: Context) : View(context) {
     var compensation = NiuAspectCompensation.NONE
     var mapZoomStep = 0
     var showMapSpeed = true
+    var hideNavigationGuidanceCards = false
     var weatherDownPx = 0
     var weatherLeftPx = 0
     var frameWidth = 800
@@ -306,6 +308,7 @@ internal class NiuPreviewView(context: Context) : View(context) {
                 weatherDownPx = weatherDownPx,
                 weatherLeftPx = weatherLeftPx, mapZoomStep = mapZoomStep,
                 showMapSpeed = showMapSpeed,
+                hideNavigationGuidanceCards = hideNavigationGuidanceCards,
             )
         } else {
             val values = NiuDashData.read(context.applicationContext, stats, dashOptions)

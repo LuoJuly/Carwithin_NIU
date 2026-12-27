@@ -861,6 +861,8 @@ struct NiuDashValues {
     var ultraPowerWatts: Double?
     var ultraBatteryC: Double?
     var ultraMosC: Double?
+    var ultraPreviousFrontC: Double?
+    var ultraPreviousRearC: Double?
     var cloudNote: String
     var wheelNote: String
 
@@ -1380,8 +1382,16 @@ private final class NiuDashRuntime: @unchecked Sendable {
                                                          temperatureRequested: temperatureVisible, nowMilliseconds: nowMs)
                     values.frontWheelHistorical = p.frontHistorical
                     values.backWheelHistorical = p.backHistorical
-                    if t.frontHistorical { values.frontTemperatureC = nil }
-                    if t.backHistorical { values.backTemperatureC = nil }
+                    // Preserve only readings admitted by the per-wheel cloud age policy.
+                    // Do not reuse a historical temperature as a live vehicle value.
+                    if t.frontHistorical {
+                        values.ultraPreviousFrontC = t.frontTemperatureC
+                        values.frontTemperatureC = nil
+                    }
+                    if t.backHistorical {
+                        values.ultraPreviousRearC = t.backTemperatureC
+                        values.backTemperatureC = nil
+                    }
                 }
             }
         } else {
