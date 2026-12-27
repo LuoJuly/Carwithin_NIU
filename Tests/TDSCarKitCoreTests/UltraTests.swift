@@ -92,9 +92,39 @@ final class UltraTests: XCTestCase {
         XCTAssertNil(try vehicle.update(UltraReadings()))
     }
 
+    func testProjectionFallbackAndTouchRouting() {
+        for mode in UltraView.allCases {
+            XCTAssertNil(mode.resolved(main: false, cluster: false))
+            XCTAssertEqual(mode.resolved(main: true, cluster: false), .main)
+            XCTAssertEqual(mode.resolved(main: true, cluster: true), mode)
+        }
+        XCTAssertNil(UltraView.pair.resolved(main: false, cluster: true))
+        XCTAssertEqual(UltraView.cluster.resolved(main: false, cluster: true), .cluster)
+        XCTAssertNil(UltraView.cluster.mainY(0.9))
+        XCTAssertNil(UltraView.pair.mainY(0.49))
+        XCTAssertEqual(UltraView.pair.mainY(0.5), 0)
+        XCTAssertEqual(UltraView.pair.mainY(0.75), 0.5)
+        XCTAssertEqual(UltraView.pair.mainY(1), 1)
+        XCTAssertEqual(UltraView.main.mainY(0.7), 0.7)
+    }
+
+    func testCarDDPZonesAndCachedLayout() throws {
+        let old = Data(#"{"name":"DigiRing","id":"1","active":{},"palettes":[]}"#.utf8)
+        var layout = try JSONDecoder().decode(UltraLayout.self, from: old)
+        XCTAssertEqual(layout.mapRect, CGRect(x: 660, y: 120, width: 600, height: 480))
+        XCTAssertEqual(layout.dial(left: true).width, 600)
+        XCTAssertNil(UltraLayout.zone([[1, 2], [1920, 721]]))
+        XCTAssertNil(UltraLayout.zone([[0], [1, 2]]))
+        let frame = try XCTUnwrap(UltraLayout.zone([[0, 0], [1920, 720]]))
+        layout.zones = ["DCA_Map": frame]
+        let data = try PropertyListEncoder().encode(layout)
+        XCTAssertEqual(try PropertyListDecoder().decode(UltraLayout.self, from: data).mapRect, frame)
+    }
+
     func testUiSyncSessionAndPhoneChoice() throws {
         let palette = UltraLayout.Palette(id: "green", light: "", dark: "")
-        let layout = UltraLayout(id: "test", name: "test", active: ["zone": "map"], palettes: [palette])
+        let second = UltraLayout.Palette(id: "blue", light: "", dark: "")
+        let layout = UltraLayout(id: "test", name: "test", active: ["zone": "map"], palettes: [palette, second])
         var sync = UltraSync(layouts: [layout], selection: .init(layout: layout, palette: palette, dark: false))
         func plist(_ fields: Fields) throws -> Data {
             try PropertyListSerialization.data(fromPropertyList: fields, format: .binary, options: 0)
@@ -115,6 +145,9 @@ final class UltraTests: XCTestCase {
         let appearance = try plist(["type": 19, "data": ["preference": 2]])
         XCTAssertEqual(try sync.receive(packet(["type": 2, "ssn": 1, "psn": 2, "data": appearance])).count, 1)
         XCTAssertTrue(sync.selected.dark)
+        let color = try plist(["type": 16, "data": ["paletteID": "blue"]])
+        _ = try sync.receive(packet(["type": 2, "ssn": 1, "psn": 3, "data": color]))
+        XCTAssertEqual(sync.selected.palette.id, "blue")
         _ = try sync.receive(packet(["type": 0]))
         XCTAssertFalse(sync.ready)
     }

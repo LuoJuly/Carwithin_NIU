@@ -80,6 +80,9 @@ final class CarPlayMediaSession {
     var koveMapInputEpoch: (() -> UInt64?)?
     private var mapRetry: (epoch: UInt64, timer: DispatchSourceTimer)?
     var browserScreens: BrowserScreenRouter?
+    var presentedView: UltraView?
+    var showingTheme = false
+    var ultraSourceIsMap: Bool { presentedView == .cluster || presentedView == .pair }
     var onResumeBrowserMain: (() -> Void)?
     weak var cluster: CarPlayClusterSession?
     private var pendingClusterURL: String?
@@ -245,6 +248,9 @@ final class CarPlayMediaSession {
             connection.onBytes = { [weak self, weak connection] bytes in
                 guard let self, let connection, self.mapConnection === connection else { return }
                 for unit in try screen.append(bytes) {
+                    if self.ultraSourceIsMap {
+                        _ = self.projectedVideo.received(map: true, now: ProcessInfo.processInfo.systemUptime)
+                    }
                     self.browserScreens?.receive(unit, codec: screen.codec, map: true)
                 }
                 if self.mapRetry != nil, self.browserScreens?.needsMapOpening == false { self.cancelMapRetry() }
@@ -592,6 +598,9 @@ final class CarPlayMediaSession {
         }
     }
     func stop() {
+        browserScreens?.compositor?.stop()
+        browserScreens?.compositor = nil
+        cluster?.ultra?.publish(nil)
         ultra?.stop()
         guard verifiedStreams == nil || eventListener != nil || timing != nil else { return }
         stopMap(resume: false)
@@ -643,6 +652,7 @@ final class CarPlayMediaSession {
 final class BrowserScreenRouter {
     typealias Output = (Data, VideoCodec, Bool, Bool) -> Void
     private let output: Output
+    var compositor: UltraCompositor?
     private var main = VideoParameterSets(codec: .h264)
     private var secondary = VideoParameterSets(codec: .h264)
     private var source: Bool?
@@ -658,12 +668,14 @@ final class BrowserScreenRouter {
     }
 
     func endMain() {
+        compositor?.end(map: false)
         pendingMapOpening = false
         main = VideoParameterSets(codec: .h264)
         if !showingMap { source = nil }
     }
 
     @discardableResult func endMap() -> Bool {
+        compositor?.end(map: true)
         pendingMapOpening = false
         secondary = VideoParameterSets(codec: .h264)
         guard showingMap else { return false }
@@ -673,6 +685,14 @@ final class BrowserScreenRouter {
 
     func receive(_ unit: Data, codec: VideoCodec, map: Bool) {
         guard let ranges = try? AnnexB.unitRanges(in: unit) else { return }
+        // Ultra needs both prediction chains, even when only one is visible.
+        if let compositor {
+            guard codec == .h264 else { return }
+            let key = ranges.contains { codec.isRandomAccess(firstByte: unit[$0.lowerBound]) }
+            if map && key { source = true; pendingMapOpening = false }
+            compositor.receive(unit, map: map, key: key)
+            return
+        }
         var sets = map ? secondary : main
         if sets.codec != codec { sets = VideoParameterSets(codec: codec) }
         var keyframe = false

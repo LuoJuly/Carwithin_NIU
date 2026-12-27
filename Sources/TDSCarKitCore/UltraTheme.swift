@@ -27,6 +27,7 @@ struct UltraTheme: Codable, Sendable {
                     struct Component: Decodable { let id, name: String }
                     let id: String
                     let components: [Component]
+                    let frame: [[Double]]
                 }
                 let id, displayName, layoutStyleID: String
                 let zones: [Zone]
@@ -89,12 +90,16 @@ struct UltraTheme: Codable, Sendable {
             }
             guard let first = colors.first(where: { $0.id == defaults[item.layoutStyleID] }) ?? colors.first else { return nil }
             var active = [String: String]()
+            var zones = [String: CGRect]()
             for zone in item.zones {
                 let options = zone.components.filter { !$0.name.contains("ADAS") }
-                active[zone.id] = (options.first(where: { $0.name == "DCA_Map" }) ?? options.first)?.id
+                if let component = options.first(where: { $0.name == "DCA_Map" }) ?? options.first {
+                    active[zone.id] = component.id
+                    zones[component.name] = UltraLayout.zone(zone.frame)
+                }
             }
             return UltraLayout(id: item.id, name: item.displayName, active: active,
-                               palettes: [first] + colors.filter { $0.id != first.id })
+                               palettes: [first] + colors.filter { $0.id != first.id }, zones: zones)
         }
         guard !layouts.isEmpty else { throw ProtocolError.malformed("CarDDP layouts") }
         let inner = try ThemeZip(data: zip.member("AssetData/CarPlayAccessory.assets.zip"))

@@ -53,7 +53,7 @@ final class NativeReceiver {
             timer.setEventHandler { [weak self] in
                 guard let self, let media = self.activeMedia else { return }
                 guard observed === media else { begin(media); return }
-                let map = media.browserScreens?.showingMap == true
+                let map = media.browserScreens?.compositor == nil ? media.browserScreens?.showingMap == true : media.ultraSourceIsMap
                 let now = ProcessInfo.processInfo.systemUptime
                 guard media.hasEventChannel, media.hasProjectedVideoConnection,
                       media.projectedVideo.needsKeyFrame(map: map, now: now) else { return }
@@ -197,6 +197,7 @@ final class NativeReceiver {
     var onStartupMilestone: ((CarPlayMediaSession.StartupMilestone) -> Void)?
     var onControlVerified: (() -> Void)?
     var onVideo: ((Data, VideoCodec) -> Void)?
+    var onUltraVideo: ((CVPixelBuffer) -> Void)?
     var onProjectionVideoReady: (() -> Void)?
     var onFirstBrowserVideo: (() -> Void)?
     private var receivedBrowserVideo = false
@@ -398,14 +399,16 @@ final class NativeReceiver {
             self.videoOutput.onKeyframeRequest = { [weak self] reason in
                 self?.queue.async { [weak self] in
                     guard let self else { return }
-                    if let media = self.activeMedia, media.browserScreens?.showingMap == true {
+                    if let compositor = self.activeMedia?.browserScreens?.compositor {
+                        compositor.refresh()
+                    } else if let media = self.activeMedia, media.browserScreens?.showingMap == true {
                         media.requestMapKeyFrame()
                     } else { self.requestKeyFrameOnQueue(reason: reason) }
                 }
             }
             self.displaySize = (configuration.width, configuration.height)
             self.videoOutput.onTouches = { [weak self] source, points in
-                if !configuration.externalMapEnabled { self?.touches(source: source, points) }
+                if !configuration.externalMapEnabled || configuration.cluster?.ultra != nil { self?.touches(source: source, points) }
             }
             self.videoOutput.onControl = { [weak self] in self?.press($0) }
             self.videoOutput.onDisplay = { [weak self] display, viewerID in
@@ -667,7 +670,7 @@ final class NativeReceiver {
                 self.videoOutput.start(port: port, securePort: configuration.secureVideoOutputPort,
                                        width: configuration.width, height: configuration.height, fps: configuration.maxFPS,
                                        performance: configuration.browserPerformance, showTouches: configuration.showTouches,
-                                       preferredViewer: preferredViewer, browserAudio: configuration.browserAudio, mapEnabled: configuration.externalMapEnabled,
+                                       preferredViewer: preferredViewer, browserAudio: configuration.browserAudio, mapEnabled: configuration.externalMapEnabled && configuration.cluster?.ultra == nil,
                                        airPlayStreamID: configuration.airPlayStreamID, airPlayAddress: configuration.address)
             }
             do { self.airPlayIdentity = advertise ? try AirPlayCredentials() : nil }
@@ -1258,8 +1261,18 @@ final class NativeReceiver {
     func touches(source: String, _ points: [TouchPoint], run: UUID? = nil) {
         queue.async { [weak self] in
             guard let self, run == nil || self.generation == run, let size = self.displaySize else { return }
-            guard source == "local" || self.activeMedia?.browserScreens == nil else { return }
-            let report = self.touchSlots.update(source: source, points: points)
+            let routed: [TouchPoint]
+            if let media = self.activeMedia, media.browserScreens?.compositor != nil {
+                guard let view = media.presentedView else { return }
+                routed = points.compactMap { point in
+                    guard let y = view.mainY(point.y) else { return nil }
+                    return TouchPoint(id: point.id, x: point.x, y: y)
+                }
+            } else {
+                guard source == "local" || self.activeMedia?.browserScreens == nil else { return }
+                routed = points
+            }
+            let report = self.touchSlots.update(source: source, points: routed)
             guard !report.isEmpty else { return }
             let contacts = report.map { entry in
                 CarPlayInfo.TouchContact(slot: entry.slot,
@@ -1651,6 +1664,54 @@ final class NativeReceiver {
                             DispatchQueue.main.async { [weak self] in self?.onFirstBrowserVideo?() }
                         }
                     }
+                    if let cluster = configuration.cluster, let dashboard = cluster.ultra {
+                        let compositor = UltraCompositor(cluster: cluster, dashboard: dashboard,
+                                                         browser: configuration.videoOutputPort != nil)
+                        media.browserScreens?.compositor = compositor
+                        compositor.requestKey = { [weak self, weak media, weak state] map in
+                            self?.queue.async { [weak self, weak media, weak state] in
+                                guard let self, let media, state?.media === media else { return }
+                                if map { media.requestMapKeyFrame() }
+                                else { self.requestKeyFrameOnQueue(reason: CWL("Ultra 主屏解码恢复")) }
+                            }
+                        }
+                        compositor.onFailure = { [weak self] in
+                            self?.queue.async { [weak self] in self?.log(CWL("Ultra 合成或浏览器编码失败，正在重试。")) }
+                        }
+                        compositor.onFrame = { [weak self, weak media, weak state, run = generation] image, view, themed in
+                            self?.queue.async { [weak self, weak media, weak state] in
+                                guard let self, let media, self.generation == run, state?.media === media,
+                                      media.browserScreens?.compositor != nil else { return }
+                                if media.presentedView != view || media.showingTheme != themed {
+                                    media.presentedView = view
+                                    media.showingTheme = themed
+                                    self.log(CWL("Ultra 正在显示：{1} · {2}", [view.title, themed ? CWL("已叠加仪表主题") : CWL("系统视频")]))
+                                }
+                                dashboard.publish(image)
+                                if configuration.niuAddress != nil { self.niu.append(image) }
+                                guard self.localVideoEnabled, self.localInFlight < 2 else { return }
+                                self.localInFlight += 1
+                                DispatchQueue.main.async { [weak self, weak dashboard] in
+                                    if dashboard?.frame != nil { self?.onUltraVideo?(image) }
+                                    self?.queue.async { [weak self] in
+                                        if let self { self.localInFlight = max(0, self.localInFlight - 1) }
+                                    }
+                                }
+                            }
+                        }
+                        compositor.onPacket = { [weak self, weak state, weak media, run = generation] data in
+                            self?.queue.async { [weak self, weak state, weak media] in
+                                guard let self, let media, self.generation == run, state?.media === media,
+                                      media.browserScreens?.compositor != nil else { return }
+                                self.videoOutput.append(data, codec: .h264)
+                                if !self.receivedBrowserVideo {
+                                    self.receivedBrowserVideo = true
+                                    DispatchQueue.main.async { [weak self] in self?.onFirstBrowserVideo?() }
+                                }
+                            }
+                        }
+                        compositor.start()
+                    }
                 }
                 if configuration.usesLocalIOS16Compatibility {
                     media.onStartupMilestone = { [weak self, weak media, weak state, run = generation] milestone in
@@ -1760,6 +1821,9 @@ final class NativeReceiver {
                         self.keyframeArrived()
                     }
                     if let router = media.browserScreens {
+                        if router.compositor != nil && !media.ultraSourceIsMap {
+                            _ = media.projectedVideo.received(map: false, now: ProcessInfo.processInfo.systemUptime)
+                        }
                         router.receive(data, codec: codec, map: false)
                     } else {
                         self.videoOutput.append(data, codec: codec)
@@ -1769,7 +1833,7 @@ final class NativeReceiver {
                         DispatchQueue.main.async { [weak self] in self?.onFirstBrowserVideo?() }
                     }
                     if media.browserScreens == nil { project(data, codec, keyframe) }
-                    guard self.localVideoEnabled else { return }
+                    guard media.browserScreens?.compositor == nil, self.localVideoEnabled else { return }
                     if self.localSkipping {
                         guard keyframe, self.localInFlight < self.maximumLocalInFlight / 2 else { return }
                         self.localSkipping = false

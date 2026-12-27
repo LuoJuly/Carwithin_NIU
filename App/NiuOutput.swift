@@ -2226,7 +2226,7 @@ final class NiuOutput: @unchecked Sendable {
 
         /// 只在编码队列上调用；raw CVPixelBuffer 入口合并且只保留最新帧，避免排队旧帧。
         func ingest(_ image: CVPixelBuffer) {
-            guard independentSource else { return }
+            guard independentSource || cluster?.ultra != nil else { return }
             noteSourceFrame(at: ProcessInfo.processInfo.systemUptime)
             let shouldSchedule: Bool = lock.withLock {
                 guard !cancelled, acceptingFrames else { return false }
@@ -2364,7 +2364,7 @@ final class NiuOutput: @unchecked Sendable {
 
         private func encode(at now: Double, pausedByDelay: Bool = false) -> H264EncodedFrame? {
             guard let image = latest else { return nil }
-            let card = cluster?.layer()
+            let card = cluster?.ultra == nil ? cluster?.layer() : nil
             // Refresh a changed or expired turn even when the map pixels have not moved.
             let hash = Self.fingerprint(image) ^ (card?.revision ?? 0)
             let staticInterval: NiuStaticRefreshInterval = advanced.staticRefreshInterval

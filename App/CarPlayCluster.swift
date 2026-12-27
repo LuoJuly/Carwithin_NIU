@@ -12,11 +12,9 @@ enum ClusterCardCorner: String, CaseIterable, Sendable {
     }
 }
 
-/// Shared only by copies of one receiver configuration. The phone always displays stream 110.
+/// Shared only by copies of one receiver configuration. Standard CarPlay keeps stream 110 on the phone.
 final class CarPlayClusterSession: @unchecked Sendable {
     let ultra: UltraDashboard?
-    private var cachedDrawing: UltraDashboard.Drawing?
-    private var cachedInstruments: ClusterCardLayer?
     let supportsGuidance: Bool
     let bluetooth: ClusterBluetoothDecoder?
     private let lock = NSLock()
@@ -72,17 +70,7 @@ final class CarPlayClusterSession: @unchecked Sendable {
     // iAP2 callback waits on drawing or video encoding.
     func layer() -> ClusterCardLayer? {
         let (card, position) = lock.withLock {
-            (secondary && selected == .custom ? route.card(at: ProcessInfo.processInfo.systemUptime) : nil, corner)
-        }
-        if card == nil, let ultra, lock.withLock({ secondary }), let drawing = ultra.drawing {
-            if let cached = lock.withLock({ cachedDrawing == drawing ? cachedInstruments : nil }) { return cached }
-            guard let image = ultra.render(drawing) else { return nil }
-            return lock.withLock {
-                revision &+= 1
-                cachedDrawing = drawing
-                cachedInstruments = ClusterCardLayer(image: image, corner: .bottomLeft, revision: revision)
-                return cachedInstruments
-            }
+            ((secondary || ultra != nil) && selected == .custom ? route.card(at: ProcessInfo.processInfo.systemUptime) : nil, corner)
         }
         guard let card else { return nil }
         if let layer = lock.withLock({ cachedCard == card && cachedCorner == position ? cachedLayer : nil }) {
@@ -99,6 +87,7 @@ final class CarPlayClusterSession: @unchecked Sendable {
     }
 
     func bluetoothFrame() -> CVPixelBuffer? {
+        if let ultra { return ultra.frame }
         guard lock.withLock({ secondary }), let bluetooth, let source = bluetooth.frame else { return nil }
         guard let layer = layer() else { return source }
         return bluetooth.composite(layer, over: source)
@@ -180,7 +169,7 @@ struct ClusterCardLayer {
     }
 }
 
-/// NIU Bluetooth uses H.264 for the CarPlay canvas. Decode only 111 here.
+/// One decoder per H.264 stream. Standard BLE needs only 111, Ultra uses one per display.
 /// Keep at most three compressed frames queued and one decoded frame for JPEG capture.
 final class ClusterBluetoothDecoder: @unchecked Sendable {
     private let worker = DispatchQueue(label: "CarWithin.cluster.ble", qos: .userInitiated)

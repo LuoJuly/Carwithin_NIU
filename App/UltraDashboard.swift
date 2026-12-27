@@ -2,7 +2,25 @@ import Foundation
 import UIKit
 import CoreImage
 
+extension UltraView {
+    var title: String {
+        switch self {
+        case .main: return CWL("主屏")
+        case .cluster: return CWL("仪表屏")
+        case .pair: return CWL("双屏组合")
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .main: return "rectangle"
+        case .cluster: return "speedometer"
+        case .pair: return "rectangle.split.1x2"
+        }
+    }
+}
+
 enum UltraPreferences {
+    static let viewKey = "ultraPresentation"
     static let layoutKey = "ultraLayout"
     static let paletteKey = "ultraPalette"
     private static let key = "ultraTheme.v1"
@@ -29,7 +47,7 @@ enum UltraPreferences {
     }
 }
 
-/// Shared by the probe, media session and NIU output of one local projection.
+/// Shared by the probe, media session and outputs of one local projection.
 final class UltraDashboard: @unchecked Sendable {
     private let lock = NSLock()
     let theme: UltraTheme?
@@ -39,6 +57,12 @@ final class UltraDashboard: @unchecked Sendable {
     private var updated: TimeInterval = 0
     private var choice: UltraSelection?
     private var synced = false
+    private var requested = UltraView(rawValue: UserDefaults.standard.string(forKey: UltraPreferences.viewKey) ?? "") ?? .cluster
+    private var latest: CVPixelBuffer?
+    var frame: CVPixelBuffer? { lock.withLock { latest } }
+    var view: UltraView { lock.withLock { requested } }
+    func select(_ view: UltraView) { lock.withLock { requested = view } }
+    func publish(_ image: CVPixelBuffer?) { lock.withLock { latest = image } }
     @MainActor private var timer: Timer?
 
     init(theme: UltraTheme?, dark: Bool) {
@@ -77,7 +101,7 @@ final class UltraDashboard: @unchecked Sendable {
         timer?.invalidate()
         timer = nil
         speed.stop()
-        lock.withLock { updated = 0; sample = UltraReadings(); synced = false }
+        lock.withLock { updated = 0; sample = UltraReadings(); synced = false; latest = nil }
     }
 
     @MainActor private func refresh() {
@@ -100,57 +124,78 @@ final class UltraDashboard: @unchecked Sendable {
         return Drawing(selection: active, values: readings)
     }
 
-    /// Compact companion overlay for the NIU display. Keep the center of the
-    /// phone's navigation video unobstructed and use only fresh sensor values.
+    /// Draw static accessory regions in CarDDP's 1920 x 720 upper-left coordinate system.
+    /// iOS supplies the navigation layer. No package code or vehicle controls are invoked.
     func render(_ drawing: Drawing) -> CIImage? {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         let selected = drawing.selection
+        let layout = selected.layout
         let accent = selected.dark ? selected.palette.dark : selected.palette.light
         let rgba = UInt32(accent.dropFirst(), radix: 16) ?? 0x54eedaff
         let color = UIColor(red: CGFloat(rgba >> 24) / 255, green: CGFloat(rgba >> 16 & 255) / 255,
                             blue: CGFloat(rgba >> 8 & 255) / 255, alpha: 1)
+        let ink: UIColor = selected.dark ? .white : .black
+        let backdrop = UIColor(white: selected.dark ? 0.055 : 0.96, alpha: 0.94)
         let ring = theme.flatMap { UIImage(data: $0.ring) }
-        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 500, height: 206), format: format)
-        let frame = renderer.image { _ in
-            let rect = CGRect(x: 0, y: 0, width: 500, height: 206)
-            UIColor(white: selected.dark ? 0.04 : 0.97, alpha: 0.94).setFill()
-            UIBezierPath(roundedRect: rect, cornerRadius: 40).fill()
-            let ink: UIColor = selected.dark ? .white : .black
-            func text(_ string: String, x: CGFloat, y: CGFloat, width: CGFloat, size: CGFloat, tint: UIColor) {
-                let style = NSMutableParagraphStyle()
-                style.alignment = .center
-                (string as NSString).draw(in: CGRect(x: x, y: y, width: width, height: size * 1.3),
-                    withAttributes: [.font: UIFont.monospacedDigitSystemFont(ofSize: size, weight: .semibold),
-                                     .foregroundColor: tint, .paragraphStyle: style])
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 1920, height: 720), format: format)
+        let image = renderer.image { _ in
+            func text(_ value: String, _ x: CGFloat, _ y: CGFloat, _ size: CGFloat) {
+                let font = UIFont.monospacedDigitSystemFont(ofSize: size, weight: .semibold)
+                let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: ink]
+                let bounds = (value as NSString).size(withAttributes: attributes)
+                (value as NSString).draw(at: CGPoint(x: x - bounds.width / 2, y: y - bounds.height / 2),
+                                         withAttributes: attributes)
             }
-            let speed = drawing.values.kmh
-            let band = selected.layout.name.contains("Band") || selected.layout.name == "Modular"
-            if !band { ring?.draw(in: CGRect(x: 12, y: 12, width: 182, height: 182)) }
-            color.setStroke()
-            let line = UIBezierPath()
-            line.lineWidth = 6
-            line.lineCapStyle = .round
-            if band {
-                line.move(to: CGPoint(x: 24, y: 24))
-                line.addLine(to: CGPoint(x: 182, y: 24))
-            } else {
-                line.addArc(withCenter: CGPoint(x: 103, y: 103), radius: 91, startAngle: .pi * 0.74,
-                            endAngle: .pi * 2.26, clockwise: true)
-            }
-            line.stroke()
-            text(speed.map { String($0) } ?? "—", x: 6, y: 42, width: 194, size: 78, tint: ink)
-            text("km/h", x: 6, y: 134, width: 194, size: 30, tint: ink)
+            let maps = layout.name == "MapsMedia"
+            let band = layout.name.contains("Band") || layout.name == "Modular"
+            let left = layout.dial(left: true), right = layout.dial(left: false)
+            let speed = drawing.values.kmh.map { String($0) } ?? "—"
             let rows = drawing.values.rows
             let icons = ["battery.75", "road.lanes", "arrow.up.circle", "arrow.down.circle"]
-            for i in 0..<4 {
-                let y = CGFloat(12 + 46 * i)
+            let radius: CGFloat = band ? 64 : 300
+            for panel in [left, right] {
+                let box = maps ? CGRect(x: panel.minX, y: panel.maxY - 180, width: panel.width, height: 180) : panel
+                backdrop.setFill()
+                UIBezierPath(roundedRect: box, cornerRadius: maps ? 52 : radius).fill()
+                guard !maps else { continue }
+                color.setStroke()
+                let path = UIBezierPath()
+                path.lineWidth = 12
+                path.lineCapStyle = .round
+                if band {
+                    let y = panel.minY + 42
+                    path.move(to: CGPoint(x: panel.minX + 52, y: y))
+                    path.addLine(to: CGPoint(x: panel.maxX - 52, y: y))
+                    if layout.name == "DigiBandTicks" {
+                        for index in 0...20 {
+                            let x = panel.minX + 60 + CGFloat(index) * 24
+                            path.move(to: CGPoint(x: x, y: y))
+                            path.addLine(to: CGPoint(x: x, y: y + (index % 5 == 0 ? 35 : 12)))
+                        }
+                    }
+                } else {
+                    ring?.draw(in: panel)
+                    path.addArc(withCenter: CGPoint(x: panel.midX, y: panel.midY), radius: panel.width / 2 - 14,
+                                startAngle: .pi * 0.74, endAngle: .pi * 2.26, clockwise: true)
+                }
+                path.stroke()
+            }
+            if maps {
+                text(speed + " km/h", left.midX, left.maxY - 90, 86)
+            } else {
+                text(speed, left.midX, left.midY - 20, 205)
+                text("km/h", left.midX, left.midY + 142, 57)
+            }
+            for i in rows.indices {
+                let x = maps ? right.minX + 20 + CGFloat(i % 2) * 290 : right.midX - 178
+                let y = maps ? right.maxY - 130 + CGFloat(i / 2) * 80 : right.midY - 148 + CGFloat(i) * 100
+                let side: CGFloat = maps ? 42 : 58
                 UIImage(systemName: icons[i])?.withTintColor(color, renderingMode: .alwaysOriginal)
-                    .draw(in: CGRect(x: 220, y: y + 6, width: 32, height: 32))
-                text(rows[i], x: 255, y: y, width: 239, size: 35, tint: ink)
+                    .draw(in: CGRect(x: x, y: y - side / 2, width: side, height: side))
+                text(rows[i], x + (maps ? 157 : 225), y, maps ? 38 : 56)
             }
         }
-        guard let cg = frame.cgImage else { return nil }
-        return CIImage(cgImage: cg)
+        return image.cgImage.map { CIImage(cgImage: $0) }
     }
 }

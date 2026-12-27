@@ -1,5 +1,24 @@
 import Foundation
 
+/// Normalized coordinates are relative to the composed picture, with the origin at the top left.
+enum UltraView: String, CaseIterable, Sendable {
+    case main, cluster, pair
+
+    func resolved(main: Bool, cluster: Bool) -> Self? {
+        guard main else { return cluster && self == .cluster ? .cluster : nil }
+        return cluster ? self : .main
+    }
+
+    func mainY(_ y: Double) -> Double? {
+        guard (0...1).contains(y) else { return nil }
+        switch self {
+        case .main: return y
+        case .cluster: return nil
+        case .pair: return y >= 0.5 ? 2 * y - 1 : nil
+        }
+    }
+}
+
 struct UltraLayout: Codable, Equatable, Sendable {
     struct Palette: Codable, Equatable, Sendable {
         let id: String
@@ -10,6 +29,27 @@ struct UltraLayout: Codable, Equatable, Sendable {
     let name: String
     let active: [String: String]
     let palettes: [Palette]
+    // Optional for themes cached before zone geometry was retained.
+    var zones: [String: CGRect]? = nil
+
+    static func zone(_ frame: [[Double]]) -> CGRect? {
+        guard frame.count == 2, frame[0].count == 2, frame[1].count == 2 else { return nil }
+        let x = frame[0][0], y = frame[0][1], w = frame[1][0], h = frame[1][1]
+        guard x >= 0, y >= 0, w > 0, h > 0, x + w <= 1920, y + h <= 720 else { return nil }
+        return CGRect(x: x, y: y, width: w, height: h)
+    }
+
+    var mapRect: CGRect {
+        zones?["DCA_Map"] ?? (name == "MapsMedia" ? CGRect(x: 0, y: 0, width: 1920, height: 720)
+            : CGRect(x: 660, y: 120, width: 600, height: 480))
+    }
+    func dial(left: Bool) -> CGRect {
+        if let frame = zones?[left ? "Speedometer" : "Tachometer"] ?? zones?[left ? "Left" : "Right"] {
+            return frame
+        }
+        let height = name == "Modular" ? 554 : name == "MapsMedia" ? 574 : 600
+        return CGRect(x: left ? 30 : 1290, y: height == 600 ? 30 : 46, width: 600, height: height)
+    }
 }
 
 struct UltraSelection: Equatable, Sendable {
@@ -107,7 +147,8 @@ struct UltraSync {
         case 3, 16:
             let id = (values["layoutID"] ?? values["layoutIdentifier"]) as? String
             let palette = (values["paletteID"] ?? values["paletteIdentifier"]) as? String
-            if let layout = layouts.first(where: { $0.id == id }),
+            if id != nil || palette != nil,
+               let layout = layouts.first(where: { $0.id == (id ?? selected.layout.id) }),
                let color = layout.palettes.first(where: { $0.id == (palette ?? selected.palette.id) }) ?? layout.palettes.first {
                 selected.layout = layout
                 selected.palette = color

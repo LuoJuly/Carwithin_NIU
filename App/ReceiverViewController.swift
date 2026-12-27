@@ -354,7 +354,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
     private let videoOutputSwitch = UISwitch()
     private weak var activeCluster: CarPlayClusterSession?
-    private var supportsClusterCard: Bool { isNiuProjection && modeControl.selectedSegmentIndex == 1 }
+    private var supportsUltra: Bool { (outputMode == .browser || isNiuProjection) && modeControl.selectedSegmentIndex == 1 }
+    private var usesUltra: Bool { supportsUltra && CarPlayConnectionMode.load() == .ultra }
+    private var supportsClusterCard: Bool { (isNiuProjection && modeControl.selectedSegmentIndex == 1) || usesUltra }
     private var clusterSelection: CarPlayClusterMode {
         let selected = CarPlayClusterMode.load()
         return selected == .custom && !supportsClusterCard ? .map : selected
@@ -3095,7 +3097,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 self.log("\(instrument.name)回连后等待 App 回到前台恢复画面")
             }
         }
-        receiver.onVideo = { [weak self] data, codec in
+        let showPreview: (Data?, VideoCodec, CVPixelBuffer?) -> Void = { [weak self] data, codec, image in
             guard let self, self.running else { return }
             if self.outputMode == .airPlay { self.airPlayLastVideoAt = ProcessInfo.processInfo.systemUptime }
             // Nothing local is visible in the background without PiP: save the decoding work.
@@ -3105,7 +3107,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 self.skippedLocalVideo = true; return
             }
             do {
-                try self.videoSurface.enqueue(accessUnit: data, codec: codec)
+                if let image { try self.videoSurface.enqueueUltra(image) }
+                else if let data { try self.videoSurface.enqueue(accessUnit: data, codec: codec) }
+                else { return }
                 if !self.displayedVideo {
                     self.inlineVideoContainer.isHidden = false
                     self.displayedVideo = true
@@ -3129,6 +3133,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 self.log(CWL("视频显示失败：{1}", [String(describing: error.localizedDescription)]))
             }
         }
+        receiver.onVideo = { showPreview($0, $1, nil) }
+        receiver.onUltraVideo = { showPreview(nil, .h264, $0) }
         handlebarBluetooth.onLog = { [weak self] message in self?.log(message) }
         handlebarBluetooth.onControl = { [weak self] control in
             guard let self, self.running, self.outputMode != .zeehoAE6 else { return }
@@ -3460,7 +3466,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             // CarPlay requires at least 30 FPS; the instrument sender paces output separately.
             return DisplayPlan(width: canvas.width, height: canvas.height, fps: 30, codec: .h264, iconWidthMM: icon)
         }
-        if supportsClusterCard, CarPlayConnectionMode.load() == .ultra, UltraPreferences.load() != nil {
+        if usesUltra {
             // All supported cluster/center pairs declare 1920×720 at 157 dpi.
             // NIU's final encode size and BLE JPEG limits are independent.
             return DisplayPlan(width: 1920, height: 720, fps: 30, codec: .h264, iconWidthMM: 311)
@@ -3947,12 +3953,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         config.viewArea = loadViewArea(output: outputMode.rawValue)
         config.browserPerformance = selectedPerformance
         config.showTouches = showTouchesSwitch.isOn
-        let ultra = supportsClusterCard && config.carPlayMode == .ultra
+        let ultra = supportsUltra && config.carPlayMode == .ultra
             ? UltraDashboard(theme: UltraPreferences.load(), dark: traitCollection.userInterfaceStyle == .dark) : nil
-        let selected: CarPlayClusterMode = ultra?.theme != nil && clusterSelection == .main ? .map : clusterSelection
-        if selected != .main || ultra != nil, outputMode != .browser || config.videoOutputPort != nil {
+        let selected: CarPlayClusterMode = ultra != nil && clusterSelection == .main ? .map : clusterSelection
+        if ultra != nil || (selected != .main && (outputMode != .browser || config.videoOutputPort != nil)) {
             config.cluster = CarPlayClusterSession(mode: selected, supportsGuidance: supportsClusterCard,
-                                                 bluetooth: outputMode == .niuBLE, ultra: ultra)
+                                                 bluetooth: outputMode == .niuBLE && ultra == nil, ultra: ultra)
         }
         config.instrumentTouchEnabled = supportsInstrumentTouch && instrumentTouchSwitch.isOn && !config.externalMapEnabled
         if carButtonSwitch.isOn {
@@ -13231,7 +13237,7 @@ extension ReceiverViewController {
             }
             return [
                 SettingsSection(CWL("连接与输出"), footer: CWL("打开 App 或切换 Wi-Fi 时自动识别仪表。发现匹配的预设后，确认才会切换。"), connection),
-                SettingsSection("CarPlay", footer: CWL("副屏只影响外接画面，请在手机上操作。等待副屏或副屏断开时显示主屏。"), carPlayModeRows + [
+                SettingsSection("CarPlay", footer: self.usesUltra ? CWL("在「CarPlay 模式」中切换 Ultra 画面。「副屏画面」控制仪表里的导航内容。") : CWL("副屏只影响外接画面，请在手机上操作。等待副屏或副屏断开时显示主屏。"), carPlayModeRows + [
                     .page(CWL("画面"), icon: ("rectangle.on.rectangle", .systemGreen), detail: { [unowned self] in
                         if self.outputMode.isZXMoto { return "800×400 · H.264 · 30 FPS" }
                         if self.outputMode.zeehoProfile.map({ $0 != .zeeho62 }) == true || (self.outputMode.motorcycleProfile != nil && self.outputMode.motorcycleProfile?.transport != .thinkerRide) { return CWL("跟随仪表上报尺寸") }
@@ -13459,8 +13465,10 @@ extension ReceiverViewController {
         guard modeControl.selectedSegmentIndex != 0 else { return [] }
         return [.page(CWL("CarPlay 模式"), icon: ("car.2.fill", .systemBlue), detail: {
             CarPlayConnectionMode.load().title
-        }) {
-            let controller = UIHostingController(rootView: CarPlayModePicker())
+        }) { [unowned self] in
+            let controller = UIHostingController(rootView: CarPlayModePicker(supportsUltra: self.supportsUltra) { [weak self] view in
+                self?.activeCluster?.ultra?.select(view)
+            })
             controller.title = CWL("CarPlay 模式")
             controller.navigationItem.largeTitleDisplayMode = .never
             return controller
@@ -21318,6 +21326,9 @@ private struct UltraDocumentPicker: UIViewControllerRepresentable {
 }
 
 private struct CarPlayModePicker: View {
+    let supportsUltra: Bool
+    let onViewChange: (UltraView) -> Void
+    @AppStorage(UltraPreferences.viewKey) private var screen = UltraView.cluster.rawValue
     @State private var selection = CarPlayConnectionMode.load()
     @State private var theme = UltraPreferences.load()
     @State private var importing = false
@@ -21376,7 +21387,7 @@ private struct CarPlayModePicker: View {
                       systemImage: "checkmark.circle.fill").foregroundStyle(.green)
             }
         } header: {
-            Text(CWL("小牛投屏仪表"))
+            Text(CWL("Ultra 仪表主题"))
         } footer: {
             Text(CWL("主题包可选。请轻点原始 ZIP 文件，不用解压。也可在「文件」中拷贝 ZIP，再回到这里粘贴。主题仅保存在本机。"))
         }
@@ -21457,12 +21468,33 @@ private struct CarPlayModePicker: View {
             } footer: {
                 Text(CWL("下次启动 CarPlay 时生效。普通模式沿用现有连接和副屏设置。"))
             }
-            if selection == .ultra { themeSection }
+            if selection == .ultra && supportsUltra {
+                Section {
+                    ForEach(UltraView.allCases, id: \.rawValue) { view in
+                        Button {
+                            screen = view.rawValue
+                            onViewChange(view)
+                        } label: {
+                            HStack {
+                                Label(view.title, systemImage: view.symbol).foregroundStyle(.primary)
+                                Spacer()
+                                if view.rawValue == screen { Image(systemName: "checkmark") }
+                            }
+                        }
+                        .accessibilityAddTraits(view.rawValue == screen ? .isSelected : [])
+                    }
+                } header: {
+                    Text(CWL("Ultra 画面"))
+                } footer: {
+                    Text(CWL("Ultra 连接中可直接切换。双屏上方为仪表，下方为可触控的主屏。未收到仪表视频时显示主屏。"))
+                }
+                themeSection
+            }
             Section {
                 Label(CWL("Ultra 实验说明"), systemImage: "info.circle")
                     .font(.subheadline.weight(.semibold))
                 Text(CWL("选择 Ultra 后，App 会在连接时请求 iOS 提供模式选择。是否显示选项由 iOS 决定，已配对的设备可能沿用上次选择。"))
-                Text(CWL("小牛投屏可共享只读车况。车速来自已授权的定位，电量、续航和胎压沿用骑行仪表设置。暂不执行主题脚本或车辆控制。连接异常时请切回「CarPlay 车载」。"))
+                Text(CWL("浏览器、本机预览、小牛 Wi-Fi 和蓝牙投屏支持 Ultra 画面。车速来自已授权的定位，电量、续航和胎压沿用骑行仪表设置。仅共享只读车况，不执行主题脚本或车辆控制。"))
             }
             .font(.subheadline)
             .foregroundStyle(.secondary)

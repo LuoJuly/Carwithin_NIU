@@ -114,6 +114,7 @@ final class UltraSession {
             guard let self, let lane, self.lanes[kind] === lane, lane.connection == nil else { client.stop(); return }
             lane.listener.stop()
             lane.connection = client
+            self.log?(CWL("Ultra 通道 130 已连接：{1}", [kind == .ui ? "uiSync" : "vehicleStateProtocol"]))
             client.reportsTerminalState = true
             client.onClose = { [weak self, weak lane] _ in
                 guard let self, let lane, self.lanes[kind] === lane else { return }
@@ -139,12 +140,15 @@ final class UltraSession {
                             }
                             guard id == theme.cluster else { continue }
                         }
+                        let previous = self.sync?.selected
                         let wasReady = self.sync?.ready == true
                         let replies = try self.sync?.receive(panel: panel) ?? []
                         for reply in replies { try lane.send(UltraFrames.pack(reply)) }
                         let ready = self.sync?.ready == true
                         self.dashboard.sync(self.sync?.selected, ready: ready)
-                        if ready && !wasReady { self.log?(CWL("Ultra 布局同步已握手，等待仪表画面。")) }
+                        if ready, let choice = self.sync?.selected, !wasReady || previous != choice {
+                            self.log?(CWL("Ultra 布局同步完成：{1} · {2}", [choice.layout.name, choice.palette.id]))
+                        }
                     } else if let reply = try self.vehicle.receive(frame.message) {
                         try lane.send(UltraFrames.pack(reply))
                         if !self.loggedVehicle {

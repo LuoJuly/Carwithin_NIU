@@ -1,6 +1,171 @@
 {
   "sourceLanguage": "zh-Hans",
   "strings": {
+    "主屏": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Main display"
+          }
+        }
+      }
+    },
+    "仪表屏": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Instrument cluster"
+          }
+        }
+      }
+    },
+    "双屏组合": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Both displays"
+          }
+        }
+      }
+    },
+    "Ultra 画面": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra display"
+          }
+        }
+      }
+    },
+    "Ultra 仪表主题": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra cluster theme"
+          }
+        }
+      }
+    },
+    "在「CarPlay 模式」中切换 Ultra 画面。「副屏画面」控制仪表里的导航内容。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Switch Ultra displays in CarPlay mode. Secondary display controls the navigation content on the cluster."
+          }
+        }
+      }
+    },
+    "Ultra 连接中可直接切换。双屏上方为仪表，下方为可触控的主屏。未收到仪表视频时显示主屏。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Switch during an Ultra session. In the combined view, the cluster appears above the interactive main screen. The main screen appears while waiting for cluster video."
+          }
+        }
+      }
+    },
+    "浏览器、本机预览、小牛 Wi-Fi 和蓝牙投屏支持 Ultra 画面。车速来自已授权的定位，电量、续航和胎压沿用骑行仪表设置。仅共享只读车况，不执行主题脚本或车辆控制。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra supports the browser, local preview, and NIU Wi-Fi and Bluetooth projection. Speed uses existing location access. Battery, range and tire pressure follow ride dashboard settings. Vehicle data is read-only. Theme scripts and vehicle controls are disabled."
+          }
+        }
+      }
+    },
+    "Ultra 通道 130 已连接：{1}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra stream 130 connected: {1}"
+          }
+        }
+      }
+    },
+    "Ultra 布局同步完成：{1} · {2}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra layout synchronized: {1} · {2}"
+          }
+        }
+      }
+    },
+    "Ultra 主屏解码恢复": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra main display decoder recovery"
+          }
+        }
+      }
+    },
+    "Ultra 合成或浏览器编码失败，正在重试。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra composition or browser encoding failed. Retrying."
+          }
+        }
+      }
+    },
+    "Ultra 正在显示：{1} · {2}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra showing: {1} · {2}"
+          }
+        }
+      }
+    },
+    "已叠加仪表主题": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cluster theme applied"
+          }
+        }
+      }
+    },
+    "系统视频": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "System video"
+          }
+        }
+      }
+    },
     "粘贴主题包": {
       "extractionState": "manual",
       "localizations": {
