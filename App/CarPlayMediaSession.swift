@@ -85,9 +85,20 @@ final class CarPlayMediaSession {
     private var ultraMapBytes = 0
     private var ultraMapOpened = false
     private var ultraMapPackets = 0
+    private var ultraRelease: [String: Any]?
+    private var ultraReleased = false
     private var ultraRequestedUI = false
+    private var ultraCommandIDs = [Int: String]()
+
+    func updateUltraOwner(_ resource: [String: Any]) {
+        guard ultra?.managesPanels == true else { return }
+        ultraRelease = UltraAttempt.releaseScreen(resource)
+    }
     private var ultraMainRequested = false
-    var ultraSourceIsMap: Bool { presentedView == .cluster || presentedView == .pair }
+    var ultraSourceIsMap: Bool {
+        if cluster?.ultra?.attempt == .local && !ultraMapOpened { return false }
+        return presentedView == .cluster || presentedView == .pair
+    }
     var onResumeBrowserMain: (() -> Void)?
     weak var cluster: CarPlayClusterSession?
     private var pendingClusterURL: String?
@@ -311,9 +322,9 @@ final class CarPlayMediaSession {
     }
 
     private func monitorUltraStartup(_ connection: MediaTCPConnection, screen: ScreenStream) {
-        // Tie both deadlines to this 111 socket. A replacement SETUP or a
-        // teardown must invalidate them even if the control session survives.
-        for delay in [3, 9] {
+        // Bound recovery to this exact 111 socket. Later checks cover a phone
+        // returning to the foreground after the first fallback deadline.
+        for delay in [2, 3, 6, 10, 20, 40] {
             queue.asyncAfter(deadline: .now() + .seconds(delay)) { [weak self, weak connection, weak screen] in
                 guard let self, let connection, let screen, self.mapConnection === connection,
                       let ultra = self.ultra, ultra.managesPanels, self.eventListener != nil,
@@ -324,7 +335,13 @@ final class CarPlayMediaSession {
                 guard UltraAttempt.stalled(mapBytes: self.ultraMapBytes, emptyRecords: screen.emptyRecordCount,
                                            mainStarted: self.ultraMainRequested || self.videoListener != nil,
                                            uiRequested: ultra.uiRequested, presented: dashboard.frame != nil) else { return }
-                if delay == 3 {
+                if delay == 2 {
+                    guard !self.ultraReleased, !self.defersPreVideoCommands,
+                          let release = self.ultraRelease else { return }
+                    self.ultraReleased = true
+                    let sent = self.sendCommand(release, label: "changeModes")
+                    self.onLog?(CWL("Ultra 尝试交还主屏资源，changeModes 已发送：{1}。", [sent ? "1" : "0"]))
+                } else if delay == 3 {
                     guard !self.ultraRequestedUI, !self.defersPreVideoCommands else { return }
                     self.ultraRequestedUI = true
                     let sent = self.sendCommand(["type": "requestUI"], label: "requestUI")
@@ -537,9 +554,11 @@ final class CarPlayMediaSession {
             guard let self, let connection, self.verifiedStreams == nil || self.event === connection, let cipher = self.eventCipher else { return }
             for request in try self.eventParser.append(cipher.receive(bytes)) {
                 if request.method.hasPrefix("RTSP/") || request.method.hasPrefix("HTTP/") {
-                    // Answer to one of our commands. Only the NIU dashboard route enables
-                    // bounded 408 diagnostics and command correlation; other routes keep
-                    // their previous logging behavior.
+                    if let raw = request.headers["cseq"], let number = Int(raw),
+                       let command = self.ultraCommandIDs.removeValue(forKey: number) {
+                        self.onLog?(CWL("Ultra 事件响应：{1}，状态 {2}。", [command, String(Int(request.target) ?? -1)]))
+                    }
+                    // Keep NIU dashboard timeout handling separate.
                     if self.defersPreVideoCommands {
                         let now = ProcessInfo.processInfo.systemUptime
                         let status = Int(request.target) ?? -1
@@ -659,6 +678,9 @@ final class CarPlayMediaSession {
             let header = "POST /command RTSP/1.0\r\nContent-Type: application/x-apple-binary-plist\r\nContent-Length: \(body.count)\r\nCSeq: \(sentCSeq)\r\n\r\n"
             let now = ProcessInfo.processInfo.systemUptime
             try event.send(eventCipher.encrypt(Data(header.utf8) + body))
+            if ultra?.managesPanels == true && (label == "changeModes" || label == "requestUI") {
+                ultraCommandIDs[sentCSeq] = label
+            }
             if defersPreVideoCommands {
                 sentCommands.append((sentCSeq, label, now))
                 if sentCommands.count > 16 { sentCommands.removeFirst(sentCommands.count - 16) }

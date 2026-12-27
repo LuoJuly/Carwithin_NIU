@@ -27,17 +27,43 @@ final class UltraTests: XCTestCase {
         let normal = try AccessoryMessages.identification(name: "Test", deviceID: id, themeID: "example")
         let legacy = try AccessoryMessages.identification(name: "Test", deviceID: id)
         XCTAssertEqual(try normal.encoded(), try legacy.encoded())
-        let ultra = try AccessoryMessages.identification(name: "Test", deviceID: id, requestUltra: true, themeID: "example")
+        let ultra = try AccessoryMessages.identification(name: "Test", deviceID: id, requestUltra: true)
         let transport = try XCTUnwrap(ultra.parameters.first { $0.id == 24 })
         let fields = try IAP2Parameter.parse(transport.value)
         XCTAssertEqual(fields.last?.id, 5)
         XCTAssertEqual(fields.last?.value, Data())
         XCTAssertFalse(fields.contains { $0.id == 6 })
+        let plugin = try AccessoryMessages.identification(name: "Test", deviceID: id, requestUltra: true, themeID: "example")
+        let component = try XCTUnwrap(plugin.parameters.first { $0.id == 24 })
+        XCTAssertEqual(try IAP2Parameter.parse(component.value).last?.id, 6)
         let start = try AccessoryMessages.startSession(address: "::1", port: 7000, deviceID: id, theme: ("example", 985, "19.0"))
         let asset = try XCTUnwrap(start.parameters.first { $0.id == 7 })
         XCTAssertEqual(try IAP2Parameter.parse(asset.value).last?.value, Data([0, 0, 3, 217]))
         let fallback = try AccessoryMessages.startSession(address: "::1", port: 7000, deviceID: id)
         XCTAssertFalse(fallback.parameters.contains { $0.id >= 6 })
+    }
+
+    func testThemedWirelessStartupChoosesOneTransport() throws {
+        let wifi = try AccessoryMessages.WiFi(ssid: "test", password: "", channel: 1)
+        let key = Data(repeating: 42, count: 32)
+        let id = "02:03:04:05:06:07"
+        let wireless = try AccessoryMessages.startSession(address: "10.0.0.1", port: 7000, deviceID: id,
+            wifi: wifi, airPlayPublicKey: key, theme: ("example", 985, "19.0"))
+        XCTAssertEqual(wireless.parameters.map(\.id), [1, 2, 3, 4, 5, 6, 7])
+        XCTAssertEqual(wireless.parameters.first { $0.id == 4 }?.value, Data((String(repeating: "2a", count: 32) + "\0").utf8))
+        let ordinary = try AccessoryMessages.startSession(address: "10.0.0.1", port: 7000, deviceID: id, wifi: wifi)
+        XCTAssertEqual(ordinary.parameters.map(\.id), [0, 1, 2, 3, 4, 5])
+    }
+
+    func testUltraOnlyReleasesPermanentAccessoryScreen() throws {
+        let request = try XCTUnwrap(UltraAttempt.releaseScreen(["resourceID": 1, "entity": 2, "permanentEntity": 2]))
+        XCTAssertEqual(request["type"] as? String, "changeModes")
+        let params = try XCTUnwrap(request["params"] as? Fields)
+        XCTAssertEqual(params["resources"] as? [[String: Int]], [["resourceID": 1, "transferType": 2]])
+        for (id, owner, permanent) in [(2, 2, 2), (1, 1, 1), (1, 2, 1), (1, 1, 2)] {
+            XCTAssertNil(UltraAttempt.releaseScreen(["resourceID": id, "entity": owner, "permanentEntity": permanent]))
+        }
+        XCTAssertNil(UltraAttempt.releaseScreen([:]))
     }
 
     func testFragmentedAndCoalescedData() throws {
@@ -134,8 +160,10 @@ final class UltraTests: XCTestCase {
 
     func testUltraDisplayAndFeatureContract() throws {
         let offer = ["hevc", "uiSync", "vehicleStateProtocol"]
-        XCTAssertEqual(UltraProfile.enabled(offer, installed: true, canDecodeHEVC: true),
+        XCTAssertEqual(UltraProfile.enabled(offer, installed: true, canDecodeHEVC: true), ["uiSync", "hevc"])
+        XCTAssertEqual(UltraProfile.enabled(offer, installed: true, canDecodeHEVC: true, attempt: .plugin),
                        ["uiSync", "hevc", "vehicleStateProtocol"])
+        XCTAssertTrue(UltraProfile.enabled(offer, installed: true, canDecodeHEVC: true, attempt: .local).isEmpty)
         XCTAssertTrue(UltraProfile.enabled(["uiSync"], installed: true, canDecodeHEVC: true).isEmpty)
         XCTAssertTrue(UltraProfile.enabled(offer, installed: true, canDecodeHEVC: false).isEmpty)
         XCTAssertEqual(UltraProfile.enabled(offer, installed: false, canDecodeHEVC: true), ["vehicleStateProtocol"])
@@ -163,14 +191,14 @@ final class UltraTests: XCTestCase {
         XCTAssertEqual((managed["resources"] as? [Fields])?.count, 0)
         let alternate = UltraProfile.modes(base, attempt: .plugin)
         XCTAssertEqual((alternate["initialPermanentEntity"] as? [Fields])?.count, 1)
-        XCTAssertNil(UltraProfile.modes(base, attempt: .standard)["initialPermanentEntity"])
+        XCTAssertNil(UltraProfile.modes(base, attempt: .local)["initialPermanentEntity"])
         XCTAssertTrue(PropertyListSerialization.propertyList(alternate, isValidFor: .binary))
     }
 
     func testUltraIdleRecoveryIsBoundedAndRequiresOnlyEmptyRecords() {
-        XCTAssertEqual(UltraAttempt.managed.next, .plugin)
-        XCTAssertEqual(UltraAttempt.plugin.next, .standard)
-        XCTAssertNil(UltraAttempt.standard.next)
+        XCTAssertEqual(UltraAttempt.managed.next, .local)
+        XCTAssertEqual(UltraAttempt.plugin.next, .local)
+        XCTAssertNil(UltraAttempt.local.next)
         func idle(_ bytes: Int, main: Bool = false, ui: Bool = false, visible: Bool = false) -> Bool {
             UltraAttempt.stalled(mapBytes: bytes, emptyRecords: 7, mainStarted: main, uiRequested: ui, presented: visible)
         }
@@ -179,6 +207,17 @@ final class UltraTests: XCTestCase {
         XCTAssertFalse(idle(896, main: true))
         XCTAssertFalse(idle(896, ui: true))
         XCTAssertFalse(idle(896, visible: true))
+    }
+
+    func testLocalClusterNeedsLiveVideoAndNeverClaimsNativeSync() {
+        for view in UltraView.allCases {
+            XCTAssertNil(UltraAttempt.local.resolvedView(view, main: false, cluster: false, hasLayout: true))
+            XCTAssertEqual(UltraAttempt.local.resolvedView(view, main: true, cluster: false, hasLayout: true), view)
+            XCTAssertEqual(UltraAttempt.local.resolvedView(view, main: true, cluster: false, hasLayout: false), .main)
+            XCTAssertEqual(UltraAttempt.managed.resolvedView(view, main: true, cluster: false, hasLayout: true), .main)
+        }
+        XCTAssertEqual(UltraAttempt.local.resolvedView(.pair, main: false, cluster: true, hasLayout: true), .cluster)
+        XCTAssertTrue(UltraProfile.panels([], center: "A", cluster: "B", attempt: .local).isEmpty)
     }
 
     func testActiveUiSyncResetAndLateReplies() throws {

@@ -57,7 +57,7 @@ public enum AccessoryMessages {
     }
 
     public static func identification(name: String, deviceID: String, routeGuidance: Bool = false,
-                                      requestUltra: Bool = false, themeID _: String? = nil) throws -> IAP2Message {
+                                      requestUltra: Bool = false, themeID: String? = nil) throws -> IAP2Message {
         let mac = deviceID.split(separator: ":").compactMap { UInt8($0, radix: 16) }
         guard mac.count == 6 else { throw ProtocolError.malformed("accessory device ID") }
         var fields = [string(0, name), string(1, "CP-Receiver-1"), string(2, "OEM"), string(3, "SN000001"),
@@ -74,8 +74,12 @@ public enum AccessoryMessages {
             IAP2Parameter(id: 2, value: Data()), IAP2Parameter(id: 4, value: Data())]
         // WirelessCarPlayTransport 24/5 is presence-only (linux-headunit
         // src/iap2_identity.cpp, xcertplay Iap2IdentificationClient).
-        // The installed identifier belongs only in StartSession group 7.
-        if requestUltra { wireless.append(IAP2Parameter(id: 5, value: Data())) }
+        // The alternative plugin profile identifies the theme at discovery.
+        // The managed profile uses the presence flag and StartSession group 7.
+        if requestUltra {
+            if let themeID { wireless.append(string(6, themeID)) }
+            else { wireless.append(IAP2Parameter(id: 5, value: Data())) }
+        }
         fields.append(try group(24, wireless))
         if routeGuidance {
             fields.append(try group(30, [routeField(0, 42), string(1, "RouteGuidance"),
@@ -92,7 +96,10 @@ public enum AccessoryMessages {
         let publicKey = airPlayPublicKey?.map { String(format: "%02x", $0) }.joined() ?? ""
         // sendCarPlayStartSessionManual calls appendU32TLV for parameter 2.
         let portBytes = Data([0, 0, UInt8(truncatingIfNeeded: port >> 8), UInt8(truncatingIfNeeded: port)])
-        var fields = [try group(0, [string(0, address)])]
+        var fields = [IAP2Parameter]()
+        // A themed wireless session describes a single transport. Preserve the
+        // historical ordinary CarPlay request including its nested address.
+        if theme == nil || wifi == nil { fields.append(try group(0, [string(0, address)])) }
         if let wifi {
             // Wireless group with single-byte channel and security fields.
             fields.append(try group(1, [string(0, wifi.ssid), string(1, wifi.password),

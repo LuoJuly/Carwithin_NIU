@@ -21,6 +21,10 @@ extension UltraView {
 
 enum UltraPreferences {
     static let viewKey = "ultraPresentation"
+    static let attemptKey = "ultraStartupProfile"
+    static var attempt: UltraAttempt {
+        UltraAttempt(rawValue: UserDefaults.standard.string(forKey: attemptKey) ?? "") ?? .managed
+    }
     static let layoutKey = "ultraLayout"
     static let paletteKey = "ultraPalette"
     private static let key = "ultraTheme.v1"
@@ -123,7 +127,7 @@ final class UltraDashboard: @unchecked Sendable {
     }
 
     var drawing: Drawing? {
-        guard let active = lock.withLock({ available && synced ? choice : nil }) else { return nil }
+        guard let active = lock.withLock({ attempt == .local || (available && synced) ? choice : nil }) else { return nil }
         return Drawing(selection: active, values: readings)
     }
 

@@ -894,7 +894,8 @@ final class NativeReceiver {
         let generation = self.generation
         let route = input.niuControlRoute
         var resolved = input
-        resolved.controlPublicKey = nil
+        let nativeUltra = input.carPlayMode == .ultra && input.cluster?.ultra?.theme != nil
+        resolved.controlPublicKey = nativeUltra ? airPlayIdentity?.signingKey.publicKey.rawRepresentation : nil
         if route != .network {
             observeControlPath(input)
             if !route.loopback {
@@ -990,7 +991,7 @@ final class NativeReceiver {
                         setupFailed(CWL("读取端口"), nil, false)
                         return
                     }
-                    if route != .network {
+                    if route != .network || nativeUltra {
                         guard configuration.controlPublicKey == self.airPlayIdentity?.signingKey.publicKey.rawRepresentation else {
                             setupFailed(CWL("AirPlay 身份已变化"), nil, false)
                             return
@@ -1722,7 +1723,8 @@ final class NativeReceiver {
                                 if media.presentedView != view || media.showingTheme != themed {
                                     media.presentedView = view
                                     media.showingTheme = themed
-                                    self.log(CWL("Ultra 正在显示：{1} · {2}", [view.title, themed ? CWL("已叠加仪表主题") : CWL("系统视频")]))
+                                    let style = dashboard.attempt == .local ? CWL("本地合成") : CWL("已叠加仪表主题")
+                                    self.log(CWL("Ultra 正在显示：{1} · {2}", [view.title, themed ? style : CWL("系统视频")]))
                                 }
                                 dashboard.publish(image)
                                 if configuration.niuAddress != nil { self.niu.append(image) }
@@ -1968,6 +1970,9 @@ final class NativeReceiver {
                 }
                 if type == "modesChanged", let params = command["params"] as? [String: Any] {
                     for resource in params["resources"] as? [[String: Any]] ?? [] {
+                        if resource["resourceID"] as? Int == 1 {
+                            state.media?.updateUltraOwner(resource)
+                        }
                         let fields = ["resourceID", "entity", "permanentEntity"].compactMap { key -> String? in
                             guard let value = resource[key] as? NSNumber else { return nil }
                             return "\(key)=\(value)"

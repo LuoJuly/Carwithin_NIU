@@ -355,8 +355,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let videoOutputSwitch = UISwitch()
     private weak var activeCluster: CarPlayClusterSession?
     private var supportsUltra: Bool { (outputMode == .browser || isNiuProjection) && modeControl.selectedSegmentIndex == 1 }
-    private var ultraAttempt: UltraAttempt = .managed
-    private var usesUltra: Bool { supportsUltra && ultraAttempt != .standard && CarPlayConnectionMode.load() == .ultra }
+    private var ultraAttempt = UltraPreferences.attempt
+    private var usesUltra: Bool { supportsUltra && CarPlayConnectionMode.load() == .ultra }
     private var supportsClusterCard: Bool { (isNiuProjection && modeControl.selectedSegmentIndex == 1) || usesUltra }
     private var clusterSelection: CarPlayClusterMode {
         let selected = CarPlayClusterMode.load()
@@ -3470,7 +3470,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         if usesUltra {
             // All supported cluster/center pairs declare 1920×720 at 157 dpi.
             // NIU's final encode size and BLE JPEG limits are independent.
-            return DisplayPlan(width: 1920, height: 720, fps: 30, codec: UltraPreferences.load() == nil ? .h264 : .h265, iconWidthMM: 311)
+            return DisplayPlan(width: 1920, height: 720, fps: 30, codec: ultraAttempt == .local || UltraPreferences.load() == nil ? .h264 : .h265, iconWidthMM: 311)
         }
         if outputMode == .niuBLE {
             let source = NiuPhotoCanvas.sourceSize(for: NiuPhotoModel.current)
@@ -3954,24 +3954,25 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         config.viewArea = loadViewArea(output: outputMode.rawValue)
         config.browserPerformance = selectedPerformance
         config.showTouches = showTouchesSwitch.isOn
-        let fallback = outputMode == .browser && ultraAttempt == .standard && config.carPlayMode == .ultra
-        if fallback { config.carPlayMode = .standard }
         let ultra = supportsUltra && config.carPlayMode == .ultra
             ? UltraDashboard(theme: UltraPreferences.load(), dark: traitCollection.userInterfaceStyle == .dark,
                              attempt: ultraAttempt) : nil
-        if outputMode == .browser, let ultra {
+        if ultra?.attempt == .local {
+            // Keep the compositor and local preferences, omit native theme signalling.
+            config.carPlayMode = .standard
+            log(CWL("本地合成仪表已启用，等待 CarPlay 实时视频。"))
+        }
+        if outputMode == .browser, let ultra, ultra.attempt != .local {
             ultra.onStartupStall = { [weak self, weak ultra] in
                 guard let self, let ultra, self.activeCluster?.ultra === ultra, self.running, self.usesUltra,
                       self.outputMode == .browser, self.ultraAttempt == ultra.attempt, !self.displayedVideo,
                       ultra.frame == nil, UIApplication.shared.applicationState == .active,
                       let next = ultra.attempt.next else { return }
-                let message = next == .plugin
-                    ? CWL("Ultra 只收到副屏空记录，改用 displayPlugins 重试。")
-                    : CWL("两次 Ultra 均未出画，本次临时切回普通 CarPlay 主屏。")
+                let message = CWL("原厂 Ultra 只收到副屏空记录，本次改用普通 CarPlay 视频合成本地仪表。")
                 self.restartCarPlay(reason: message, retryUltra: next)
             }
         }
-        let selected: CarPlayClusterMode = fallback ? .main : (ultra != nil && clusterSelection == .main ? .map : clusterSelection)
+        let selected: CarPlayClusterMode = ultra != nil && clusterSelection == .main ? .map : clusterSelection
         if ultra != nil || (selected != .main && (outputMode != .browser || config.videoOutputPort != nil)) {
             config.cluster = CarPlayClusterSession(mode: selected, supportsGuidance: supportsClusterCard,
                                                  bluetooth: outputMode == .niuBLE && ultra == nil, ultra: ultra)
@@ -5024,7 +5025,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         Self.niuColdStart.cancel()
         invalidateInstrumentScan()
         if running || waitingForNetwork { stop(holdDashboard: true); return }
-        if !restartingAutomatically { ultraAttempt = .managed }
+        if !restartingAutomatically { ultraAttempt = UltraPreferences.attempt }
         pendingWiFiStop.reset()
         if openNiuModelSelectionIfNeeded() { return }
         if outputMode == .niu { persistNiuValidationInputs() }
@@ -9923,7 +9924,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         running = false
         activeCluster?.ultra?.stop()
         activeCluster = nil
-        ultraAttempt = .managed
+        ultraAttempt = UltraPreferences.attempt
         refreshNiuIdleStatus()
         syncNiuLocationKeepAlive()
         autoCurrentWiFiRequestToken = nil
@@ -11467,7 +11468,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         localStartupID = restartID
         if preservingBackgroundAudio && recoveringInstrument == nil { log(CWL("浏览器已连回，保留后台保持并尝试恢复 CarPlay")) }
         statusLabel.text = retryUltra == nil ? CWL("正在按新的画面设置重启 CarPlay…") : reason
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + (retryUltra == nil ? 1.5 : 0.75)) { [weak self] in
             guard let self, !self.running, !self.waitingForNetwork, self.localStartupID == restartID else { return }
             if retryUltra != nil && (self.outputMode != .browser || !self.usesUltra ||
                                      UIApplication.shared.applicationState != .active) {
@@ -18700,16 +18701,8 @@ extension ReceiverViewController {
             fallback()
             return
         }
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd-HHmmss"
-        let ext = sourceURL.pathExtension.isEmpty ? "txt" : sourceURL.pathExtension
-        let kind = full ? "CarWithin-full-diagnostics" : "CarWithin-diagnostics"
-        let destination = folder.appendingPathComponent("\(kind)-\(formatter.string(from: Date())).\(ext)")
+        let destination = DiagnosticLogStore.exportURL(in: folder, full: full)
         do {
-            if FileManager.default.fileExists(atPath: destination.path) {
-                try FileManager.default.removeItem(at: destination)
-            }
             try FileManager.default.copyItem(at: sourceURL, to: destination)
             alert(CWL("日志已导出"), destination.lastPathComponent + CWL(" 已保存到默认导出目录。"))
         } catch {
@@ -21354,6 +21347,7 @@ private struct UltraDocumentPicker: UIViewControllerRepresentable {
 private struct CarPlayModePicker: View {
     let supportsUltra: Bool
     let onViewChange: (UltraView) -> Void
+    @AppStorage(UltraPreferences.attemptKey) private var startup = UltraAttempt.managed.rawValue
     @AppStorage(UltraPreferences.viewKey) private var screen = UltraView.cluster.rawValue
     @State private var selection = CarPlayConnectionMode.load()
     @State private var theme = UltraPreferences.load()
@@ -21502,6 +21496,15 @@ private struct CarPlayModePicker: View {
             }
             if selection == .ultra && supportsUltra {
                 Section {
+                    Picker(CWL("启动方式"), selection: $startup) {
+                        Text(verbatim: "DPManaged").tag(UltraAttempt.managed.rawValue)
+                        Text(verbatim: "displayPlugins").tag(UltraAttempt.plugin.rawValue)
+                        Text(CWL("本地合成")).tag(UltraAttempt.local.rawValue)
+                    }
+                } footer: {
+                    Text(CWL("原厂模式由 iPhone 启动。选择本地合成可直接使用普通 CarPlay 视频和已导入的仪表样式，不依赖原厂布局同步。下次启动生效。"))
+                }
+                Section {
                     ForEach(UltraView.allCases, id: \.rawValue) { view in
                         Button {
                             screen = view.rawValue
@@ -21518,14 +21521,14 @@ private struct CarPlayModePicker: View {
                 } header: {
                     Text(CWL("Ultra 画面"))
                 } footer: {
-                    Text(CWL("Ultra 连接中可直接切换。双屏上方为仪表，下方为可触控的主屏。未收到仪表视频时显示主屏。"))
+                    Text(CWL("连接中可直接切换。双屏上方为仪表，下方为可触控的主屏。本地合成在副屏视频到达前使用主屏视频。"))
                 }
                 themeSection
             }
             Section {
                 Label(CWL("Ultra 实验说明"), systemImage: "info.circle")
                     .font(.subheadline.weight(.semibold))
-                Text(CWL("选择 Ultra 后，App 会在连接时请求 iOS 提供模式选择。是否显示选项由 iOS 决定，已配对的设备可能沿用上次选择。"))
+                Text(CWL("使用原厂模式时，是否显示 Ultra 选项由 iOS 决定，已配对的设备可能沿用上次选择。"))
                 Text(CWL("浏览器、本机预览、小牛 Wi-Fi 和蓝牙投屏支持 Ultra 画面。车速来自已授权的定位，电量、续航和胎压沿用骑行仪表设置。仅在导入时运行已校验的 Luau 数据模块，车况只读。"))
             }
             .font(.subheadline)

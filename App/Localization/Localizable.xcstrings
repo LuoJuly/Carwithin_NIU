@@ -1,6 +1,138 @@
 {
   "sourceLanguage": "zh-Hans",
   "strings": {
+    "Ultra 事件响应：{1}，状态 {2}。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra event response for {1}, status {2}."
+          }
+        }
+      }
+    },
+    "Ultra 启动参数：传输组 {1}，SDK {2}，主题版本 {3}。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra start parameters, transport group {1}, SDK {2}, theme version {3}."
+          }
+        }
+      }
+    },
+    "Ultra 尝试交还主屏资源，changeModes 已发送：{1}。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra requested a main screen release. Sent changeModes = {1}."
+          }
+        }
+      }
+    },
+    "Ultra 无线主题识别字段：{1}。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra wireless theme identification field {1}."
+          }
+        }
+      }
+    },
+    "使用原厂模式时，是否显示 Ultra 选项由 iOS 决定，已配对的设备可能沿用上次选择。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "In native mode, iOS decides whether to offer Ultra. Paired devices may reuse the previous choice."
+          }
+        }
+      }
+    },
+    "原厂 Ultra 只收到副屏空记录，本次改用普通 CarPlay 视频合成本地仪表。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Native Ultra received only empty cluster records. Switching to a local cluster with standard CarPlay video for this session."
+          }
+        }
+      }
+    },
+    "原厂模式由 iPhone 启动。选择本地合成可直接使用普通 CarPlay 视频和已导入的仪表样式，不依赖原厂布局同步。下次启动生效。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "iPhone starts native mode. Local composition combines standard CarPlay video with an imported cluster style without waiting for native layout sync. Applies on the next start."
+          }
+        }
+      }
+    },
+    "启动方式": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Startup mode"
+          }
+        }
+      }
+    },
+    "本地仪表使用普通 CarPlay 视频，不请求原厂 uiSync。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local cluster uses standard CarPlay video without native uiSync."
+          }
+        }
+      }
+    },
+    "本地合成": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local composition"
+          }
+        }
+      }
+    },
+    "本地合成仪表已启用，等待 CarPlay 实时视频。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local cluster enabled. Waiting for live CarPlay video."
+          }
+        }
+      }
+    },
+    "连接中可直接切换。双屏上方为仪表，下方为可触控的主屏。本地合成在副屏视频到达前使用主屏视频。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Switch views during a session. Dual view shows the cluster above the interactive main screen. Local composition uses main video until cluster video arrives."
+          }
+        }
+      }
+    },
     "Ultra 111 检查：{1} 秒，空记录 {2}，最近类型 {3}，视频单元 {4}。": {
       "extractionState": "manual",
       "localizations": {

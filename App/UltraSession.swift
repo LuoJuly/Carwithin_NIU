@@ -72,6 +72,10 @@ final class UltraSession {
     private(set) var uiRequested = false
 
     func negotiate(_ proposed: [String], canDecodeHEVC: Bool) -> [String] {
+        if dashboard.attempt == .local {
+            log?(CWL("本地仪表使用普通 CarPlay 视频，不请求原厂 uiSync。"))
+            return []
+        }
         let enabled = UltraProfile.enabled(proposed, installed: dashboard.selection != nil,
                                            canDecodeHEVC: canDecodeHEVC, attempt: dashboard.attempt)
         features = Set(enabled)

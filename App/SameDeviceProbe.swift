@@ -243,9 +243,14 @@ final class SameDeviceProbe {
                    [route.label, NiuLocalAddressDiagnostic.maskedIPv4(configuration.controlAddress),
                     interface, String(configuration.port), String(configuration.controlPublicKey?.count ?? 0),
                     wifi == nil ? CWL("不发送 Wi-Fi 配置") : CWL("附带 Wi-Fi 配置")]))
+        let installed = configuration.carPlayMode == .ultra ? configuration.cluster?.ultra?.negotiated : nil
+        if let installed {
+            onLog?(CWL("Ultra 启动参数：传输组 {1}，SDK {2}，主题版本 {3}。",
+                       [wifi == nil ? "0" : "1", installed.minimumSDKVersion, String(installed.version)]))
+        }
         try send(AccessoryMessages.startSession(address: configuration.controlAddress, port: configuration.port,
             deviceID: configuration.deviceID, wifi: wifi, airPlayPublicKey: configuration.controlPublicKey,
-            theme: configuration.cluster?.ultra?.negotiated.map { ($0.identifier, $0.version, $0.minimumSDKVersion) }))
+            theme: installed.map { ($0.identifier, $0.version, $0.minimumSDKVersion) }))
     }
     private func retryAfterNetworkHandoff(_ configuration: ReceiverConfiguration, includeWiFi: Bool) {
         let run = generation
@@ -333,9 +338,13 @@ final class SameDeviceProbe {
         case 0xaa05: authenticated = true; stage(CWL("iOS 已接受配件认证"))
         case 0x1d00:
             let ultra = configuration.carPlayMode == .ultra
+            let dashboard = configuration.cluster?.ultra
+            let pluginID = dashboard?.attempt == .plugin ? dashboard?.theme?.identifier : nil
             try send(AccessoryMessages.identification(name: configuration.name, deviceID: configuration.deviceID,
-                routeGuidance: configuration.cluster?.supportsGuidance == true, requestUltra: ultra))
-            if ultra { onLog?(CWL("CarPlay Ultra 实验模式已发送无线主题能力标记（24/5）。")) }
+                routeGuidance: configuration.cluster?.supportsGuidance == true, requestUltra: ultra, themeID: pluginID))
+            if ultra {
+                onLog?(CWL("Ultra 无线主题识别字段：{1}。", [pluginID == nil ? "24/5" : "24/6"]))
+            }
         case 0x1d02: identified = true; stage(CWL("iOS 已接受配件识别，正在等待 CarPlay 可用通知"))
         case 0x1d03:
             let rejected = message.parameters.map { String(format: "%04X:%@", $0.id, $0.value.prefix(32).map { String(format: "%02X", $0) }.joined()) }.joined(separator: ",")

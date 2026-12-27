@@ -28,15 +28,29 @@ enum UltraView: String, CaseIterable, Sendable {
 }
 
 /// Scoped to a single manual start. Never replace the saved CarPlay preference.
-enum UltraAttempt: Sendable {
-    case managed, plugin, standard
+enum UltraAttempt: String, Sendable {
+    case managed, plugin, local
 
     var next: Self? {
         switch self {
-        case .managed: return .plugin
-        case .plugin: return .standard
-        case .standard: return nil
+        case .managed, .plugin: return .local
+        case .local: return nil
         }
+    }
+
+    // Local composition can use a live main frame in the instrument map area
+    // while the phone has no secondary video. Never report a synthetic first frame.
+    func resolvedView(_ requested: UltraView, main: Bool, cluster: Bool, hasLayout: Bool) -> UltraView? {
+        let localPanel = self == .local && hasLayout && main
+        return requested.resolved(main: main, cluster: cluster || localPanel)
+    }
+
+    // 2 is the accessory. Return only its own permanent screen, never
+    // borrowed UI, audio, or a resource already handed to the controller.
+    static func releaseScreen(_ resource: [String: Any]) -> [String: Any]? {
+        guard resource["resourceID"] as? Int == 1, resource["entity"] as? Int == 2,
+              resource["permanentEntity"] as? Int == 2 else { return nil }
+        return ["type": "changeModes", "params": ["resources": [["resourceID": 1, "transferType": 2]]]]
     }
 
     static func stalled(mapBytes: Int, emptyRecords: Int, mainStarted: Bool, uiRequested: Bool,
@@ -52,11 +66,14 @@ enum UltraAttempt: Sendable {
 enum UltraProfile {
     static func enabled(_ offer: [String], installed: Bool, canDecodeHEVC: Bool,
                         attempt: UltraAttempt = .managed) -> [String] {
-        guard attempt != .standard else { return [] }
+        guard attempt != .local else { return [] }
         var result = [String]()
         let native = installed && canDecodeHEVC && offer.contains("uiSync") && offer.contains("hevc")
         if native { result += ["uiSync", "hevc"] }
-        if (native || !installed) && offer.contains("vehicleStateProtocol") { result.append("vehicleStateProtocol") }
+        // Test the display-only path independently of the optional vehicle service.
+        if (!installed || (native && attempt == .plugin)) && offer.contains("vehicleStateProtocol") {
+            result.append("vehicleStateProtocol")
+        }
         return result
     }
 
@@ -73,13 +90,13 @@ enum UltraProfile {
             }
             result["initialPermanentEntity"] = owners
             return result
-        case .standard: return original
+        case .local: return original
         }
     }
 
     static func panels(_ displays: [[String: Any]], center: String, cluster: String,
                        attempt: UltraAttempt = .managed) -> [[String: Any]] {
-        guard attempt != .standard else { return [] }
+        guard attempt != .local else { return [] }
         guard !center.isEmpty, !cluster.isEmpty, center != cluster else { return [] }
         var result = [[String: Any]]()
         var ids = Set<UUID>()

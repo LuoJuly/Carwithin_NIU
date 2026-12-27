@@ -83,13 +83,17 @@ final class UltraCompositor: @unchecked Sendable {
 
     private func render() {
         let center = main.frame, panel = instruments.frame
-        guard let view = dashboard.view.resolved(main: center != nil, cluster: panel != nil) else { return }
-        let drawing = view == .main ? nil : dashboard.drawing
+        let requested = dashboard.view
+        let drawing = requested == .main ? nil : dashboard.drawing
+        let local = dashboard.attempt == .local && drawing != nil
+        guard let view = dashboard.attempt.resolvedView(requested, main: center != nil, cluster: panel != nil,
+                                                        hasLayout: drawing != nil) else { return }
+        let clusterVideo = panel ?? (local ? center : nil)
         let card = view == .main ? nil : cluster.layer()
         let now = ProcessInfo.processInfo.systemUptime
         let changed = previousView != view || drawing != previousDrawing
         guard force || changed || previousCard != card?.revision ||
-              (view != .cluster && previousMain !== center) || (view != .main && previousCluster !== panel) ||
+              (view != .cluster && previousMain !== center) || (view != .main && previousCluster !== clusterVideo) ||
               now - lastOutput >= 1 else { return }
 
         let compact = view == .pair && !browser
@@ -104,7 +108,7 @@ final class UltraCompositor: @unchecked Sendable {
             canvas = fit(CIImage(cvPixelBuffer: center), in: box).composited(over: canvas)
         }
         if drawing != previousDrawing { overlay = drawing.flatMap { dashboard.render($0) } }
-        if view != .main, let panel {
+        if view != .main, let panel = clusterVideo {
             let map = CIImage(cvPixelBuffer: panel)
             var video = full
             if let drawing {
@@ -113,7 +117,7 @@ final class UltraCompositor: @unchecked Sendable {
             }
             // Full-size phone layers already have the map positioned by uiSync.
             // A zone-sized layer instead needs placement in the package's coordinates.
-            let target = map.extent.size == full.size ? full : video
+            let target = !local && map.extent.size == full.size ? full : video
             var picture = fit(map, in: target).composited(over: CIImage(color: .black)).cropped(to: full)
             if let overlay { picture = overlay.composited(over: picture) }
             if let card { picture = card.composite(over: picture, in: video) }
@@ -139,7 +143,7 @@ final class UltraCompositor: @unchecked Sendable {
         previousCard = card?.revision
         previousDrawing = drawing
         previousMain = center
-        previousCluster = panel
+        previousCluster = clusterVideo
         lastOutput = now
         force = false
     }
