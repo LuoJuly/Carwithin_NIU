@@ -803,11 +803,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let niuBLECard = UIStackView()
     private let niuBLECardStatus = UILabel()
     private let bleRefreshButton = UIButton(type: .system)
-    private let bleOutputPreview = UIImageView()
-    private let blePreviewCaption = UILabel()
     private let bleStatsLabel = UILabel()
     private var bleStatsTimer: Timer?
-    private var blePreviewRatio: NSLayoutConstraint?
     private let wifiPresetButton = UIButton(type: .system)
     private let blePresetButton = UIButton(type: .system)
     private weak var projectionBluetooth: NiuBluetoothViewController?
@@ -1913,7 +1910,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         if let p2pCompatibility = snap.p2pCompatibility {
             next.p2pCompatibility = p2pCompatibility
         }
-        // 快照只恢复发送参数；高级投屏选项保持当前车型独立保存，不被覆盖。
+        // 快照只恢复发送参数，保留当前车型独立保存的其他 Wi-Fi 输出参数。
         return next
     }
 
@@ -2955,17 +2952,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         bleStatsLabel.numberOfLines = 0
         bleStatsLabel.text = bleTransferStatsText(nil)
         niuBLECard.addArrangedSubview(bleStatsLabel)
-        blePreviewCaption.font = .preferredFont(forTextStyle: .footnote)
-        blePreviewCaption.textColor = .secondaryLabel
-        blePreviewCaption.numberOfLines = 0
-        bleOutputPreview.contentMode = .scaleAspectFit
-        bleOutputPreview.backgroundColor = .black
-        bleOutputPreview.layer.cornerRadius = 10
-        bleOutputPreview.clipsToBounds = true
-        bleOutputPreview.accessibilityLabel = CWL("最近获仪表回执的蓝牙图片")
-        niuBLECard.addArrangedSubview(blePreviewCaption)
-        niuBLECard.addArrangedSubview(bleOutputPreview)
-        showBLEOutput(nil)
         stack.addArrangedSubview(niuBLECard)
         configureIndependentPanel()
         independentPanel.isHidden = true
@@ -4253,23 +4239,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             } else { passwordStatus.text = CWL("无法读取已保存的密码，请重新输入。") }
         }
     }
-    private func showBLEOutput(_ jpeg: Data?) {
-        blePreviewRatio?.isActive = false
-        blePreviewRatio = nil
-        guard let jpeg, let image = UIImage(data: jpeg), let pixels = image.cgImage else {
-            bleOutputPreview.image = nil
-            bleOutputPreview.isHidden = true
-            blePreviewCaption.text = CWL("蓝牙输出预览 · 等待仪表确认首图")
-            return
-        }
-        bleOutputPreview.image = image
-        bleOutputPreview.isHidden = false
-        let ratio = CGFloat(pixels.height) / CGFloat(pixels.width)
-        blePreviewRatio = bleOutputPreview.heightAnchor.constraint(equalTo: bleOutputPreview.widthAnchor, multiplier: ratio)
-        blePreviewRatio?.isActive = true
-        blePreviewCaption.text = CWL("蓝牙输出预览 · 最近已确认 JPEG") + " · \(pixels.width)×\(pixels.height) · \(jpeg.count) " + CWL("字节")
-    }
-
     private func removeBLEConnection() {
         stopBLEStatsTimer()
         bleStatsLabel.text = bleTransferStatsText(nil)
@@ -4283,13 +4252,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         guard let controller = projectionBluetooth else { return }
         projectionBluetooth = nil
         controller.onProjectionChange = nil
-        controller.onConfirmedJPEG = nil
         controller.onWheelDirection = nil
         controller.willMove(toParent: nil)
         controller.closeProjection()
         controller.view.removeFromSuperview()
         controller.removeFromParent()
-        showBLEOutput(nil)
         bleRefreshButton.isEnabled = false
     }
 
@@ -13251,11 +13218,6 @@ extension ReceiverViewController {
                 self.vehiclePresetDetailTitle()
             }) { [unowned self] in self.vehiclePresetsPage() })
             connection.append(.page(outputSettingsTitle, icon: ("slider.horizontal.3", .systemGray)) { [unowned self] in self.headUnitPage() })
-            if outputMode == .niu {
-                connection.append(.page(CWL("高级投屏选项"), icon: ("slider.horizontal.3", .systemIndigo), detail: { [unowned self] in
-                    self.niuAdvancedSummary()
-                }) { [unowned self] in self.niuAdvancedProjectionPage() })
-            }
             connection.append(.page(CWL("MFi 身份"), icon: ("key.horizontal.fill", .systemIndigo), detail: { [unowned self] in
                 self.identityStatusShort()
             }) { [unowned self] in self.identityPage() })
@@ -14680,7 +14642,7 @@ extension ReceiverViewController {
     }
 
     /// 仪表互通开关：严格启动确认、周期心跳、心跳超时和回包日志互相独立。
-    private func niuTransportSection() -> SettingsSection {
+    private func niuTransportSection(linkRows: [SettingsRow]) -> SettingsSection {
         let link = NiuWifiLinkSettings.load()
         let settings = NiuVideoSettings.load().adapted(for: link.mode)
         let dashboardAP = NiuDashboardAP.selected()
@@ -14706,6 +14668,7 @@ extension ReceiverViewController {
                 self.saveNiuTransport { $0.strictStart = value }
             }
         ]
+        rows += linkRows
         if link.mode == .phoneHotspot {
             rows.append(niuToggleRow(CWL("空闲心跳"), icon: ("waveform.path.ecg", .systemTeal),
                                      value: settings.periodicHeartbeat) { [unowned self] value in
@@ -14808,148 +14771,182 @@ extension ReceiverViewController {
         refreshNiuIdleStatus()
     }
 
-    /// 高级投屏选项摘要（设置根页/输出页入口显示）。
-    private func niuAdvancedSummary() -> String {
-        let settings = NiuVideoSettings.load()
-        var parts: [String] = []
-        if settings.advanced.efficientVideo { parts.append(CWL("高效视频压缩")) }
-        if settings.advanced.adaptiveFragmentPacing { parts.append(CWL("自适应分片")) }
-        if settings.advanced.linkWatchdogReconnect { parts.append(CWL("卡顿重连")) }
-        if settings.advanced.activeDelayEnabled {
-            parts.append(CWL("延迟 ") + NiuActiveDelayPolicy.title(tenths: settings.advanced.activeDelayTenths))
+    private func niuWiFiVideoSections(_ settings: NiuVideoSettings, link: NiuWifiLinkSettings) -> [SettingsSection] {
+        let mode = link.mode
+        let editable = !self.running && !self.waitingForNetwork && !self.homePresetShortcutsLocked
+        let ap = mode == .instrumentWiFi && NiuDashboardAP.selected()
+        var encoding: [SettingsRow] = [
+            .page(CWL("仪表与分辨率"), icon: ("display", .systemTeal), detail: { NiuVideoSettings.load().resolution.title }) { [unowned self] in self.niuResolutionPage() },
+            .page(CWL("帧率"), icon: ("speedometer", .systemGreen), detail: { NiuVideoSettings.load().frameRate.summary }) { [unowned self] in self.niuFrameRatePage() },
+            .page(CWL("CarPlay 源帧率"), icon: ("car.fill", .systemBlue), detail: { NiuVideoSettings.load().sourceFrameRateSummary }) { [unowned self] in self.niuSourceFrameRatePage() },
+            .page(CWL("画质"), icon: ("photo.fill", .systemPurple), detail: { NiuVideoSettings.load().quality.title }) { [unowned self] in self.niuQualityPage() },
+            .page(CWL("码率"), icon: ("chart.bar.fill", .systemOrange), detail: { NiuVideoSettings.load().bitrateLimit.title }) { [unowned self] in self.niuBitratePage() },
+            self.niuToggleRow(CWL("高效视频压缩"), icon: ("speedometer", .systemTeal),
+                              value: settings.advanced.efficientVideo, enabled: editable) { [unowned self] value in
+                self.saveNiuAdvanced { $0.efficientVideo = value }
+            },
+            .page(CWL("关键帧间隔"), icon: ("timer", .systemBlue), detail: { NiuVideoSettings.load().keyframeInterval.title }) { [unowned self] in self.niuKeyframePage() },
+            .page(CWL("H.264 等级（SPS 声明）"), icon: ("checkmark.shield.fill", .systemIndigo), detail: { NiuVideoSettings.load().spsLevel.title }) { [unowned self] in self.niuSPSLevelPage() },
+            niuToggleRow(CWL("1.5.44 编码策略"), icon: ("film.fill", .systemPurple),
+                         value: settings.advanced.encodingStrategy1_5_44, enabled: editable) { [unowned self] value in
+                self.saveNiuAdvanced { $0.encodingStrategy1_5_44 = value }
+                self.log("小牛投屏：1.5.44 编码策略\(value ? "已开启" : "已关闭")，下次启动生效")
+            }
+        ]
+        if mode == .phoneHotspot {
+            encoding += [
+                niuToggleRow(CWL("低码率自适应"), icon: ("speedometer", .systemOrange),
+                             value: settings.phoneHotspotLowBitrateAdaptive) { [unowned self] value in
+                    self.saveNiuPhoneHotspotLowBitrate(value)
+                },
+                .note(CWL("低码率自适应（手机热点）：默认关；仅手机热点运行期生效：实际编码最高 1 Mbps、发送最高 15 FPS，依据近期写帧耗时/背压逐步降至约 5 FPS，稳定后缓慢恢复；不改用户保存参数或其他输出。"), icon: ("info.circle", .systemGray)),
+            ]
         }
-        if settings.advanced.staticRefreshInterval != .off {
-            parts.append(CWL("静止刷新 ") + settings.advanced.staticRefreshInterval.title)
-        }
-        if settings.advanced.encodingStrategy1_5_44 { parts.append(CWL("编码策略")) }
-        return parts.isEmpty ? CWL("新功能默认关闭") : parts.joined(separator: " · ")
-    }
 
-    /// 收拢的高级投屏选项页：适用于全部小牛 Wi-Fi 连接方式；按车型独立持久化；运行中禁改。
-    fileprivate func niuAdvancedProjectionPage() -> SettingsPageController {
-        page(CWL("高级投屏选项")) { [unowned self] in
-            let settings = NiuVideoSettings.load()
-            let mode = NiuWifiLinkSettings.load().mode
-            let editable = !self.running && !self.waitingForNetwork && !self.homePresetShortcutsLocked
-            let ap = mode == .instrumentWiFi && NiuDashboardAP.selected()
-            let scopeText = CWL("当前连接方式：{1}", [ap ? NiuDashboardAP.title : mode.title])
-            var linkRows: [SettingsRow] = [
-                niuToggleRow(CWL("自适应分片"), icon: ("square.stack.3d.up", .systemBlue),
-                             value: settings.advanced.adaptiveFragmentPacing, enabled: editable) { [unowned self] value in
-                    self.saveNiuAdvanced { $0.adaptiveFragmentPacing = value }
-                    self.log("小牛投屏：自适应分片\(value ? "已开启" : "已关闭（使用保存的固定分片间隔）")，下次启动生效")
-                },
-                niuToggleRow(CWL("链路卡顿重连"), icon: ("arrow.clockwise", .systemGreen),
-                             value: settings.advanced.linkWatchdogReconnect, enabled: editable) { [unowned self] value in
-                    self.saveNiuAdvanced { $0.linkWatchdogReconnect = value }
-                    self.log("小牛投屏：链路看门狗\(value ? "已开启" : "已关闭")，下次启动生效")
-                },
-                .info(CWL("BMS 悬浮窗"), CWL("保留合成，不提供关闭"), icon: ("battery.100", .systemGreen))
-            ]
-            if ap {
-                let tuning = settings.advanced.frames.bounded.latency
-                func option(_ title: String, _ icon: String, _ key: WritableKeyPath<NiuLatencyOptions, Bool>) -> SettingsRow {
-                    self.niuToggleRow(title, icon: (icon, .systemTeal), value: tuning[keyPath: key],
-                                      enabled: editable) { [unowned self] value in
-                        self.saveNiuAdvanced { advanced in
-                            var options = advanced.frames.latency
-                            options[keyPath: key] = value
-                            advanced.frames.compatible = options
-                        }
+        var fragments: [SettingsRow] = [
+            .page(CWL("分片格式"), icon: ("film.fill", .systemPurple), detail: { NiuVideoSettings.load().adapted(for: mode).format.title }) { [unowned self] in self.niuFragmentFormatPage() },
+            .page(CWL("分片校验"), icon: ("checkmark.seal.fill", .systemGreen), detail: {
+                let settings = NiuVideoSettings.load().adapted(for: mode)
+                return settings.format.checksumSummary(settings.checksum)
+            }) { [unowned self] in self.niuChecksumPage() },
+            .action(CWL("逐片发送（兼容模式）"), icon: ("square.stack.3d.up", .systemBlue), detail: { NiuVideoSettings.load().fragmentedWrite ? CWL("开") : CWL("关") }) { [unowned self] in
+                guard !self.running else { return }
+                var settings = NiuVideoSettings.load()
+                settings.fragmentedWrite.toggle()
+                _ = self.commitNiuManualSettings(&settings)
+                (self.settingsNavigation?.topViewController as? SettingsPageController)?.reload()
+            },
+            .page(CWL("逐片发送间隔"), icon: ("clock.fill", .systemTeal), detail: { "\(NiuVideoSettings.load().fragmentDelayMs) ms" }) { [unowned self] in self.niuFragmentDelayPage() },
+            niuToggleRow(CWL("自适应分片"), icon: ("square.stack.3d.up", .systemBlue),
+                         value: settings.advanced.adaptiveFragmentPacing, enabled: editable) { [unowned self] value in
+                self.saveNiuAdvanced { $0.adaptiveFragmentPacing = value }
+                self.log("小牛投屏：自适应分片\(value ? "已开启" : "已关闭（使用保存的固定分片间隔）")，下次启动生效")
+            },
+        ]
+        var refresh: [SettingsRow] = [
+            .page(CWL("自动刷新画面"), icon: ("arrow.triangle.2.circlepath", .systemIndigo), detail: { NiuVideoSettings.load().autoRefresh.title }) { [unowned self] in self.niuAutoRefreshPage() },
+            .control(CWL("大变化后刷新画面"), icon: ("waveform.path.ecg", .systemTeal), niuMotionRefreshSwitch),
+        ]
+        var transport: [SettingsRow] = [
+            niuToggleRow(CWL("链路卡顿重连"), icon: ("arrow.clockwise", .systemGreen),
+                         value: settings.advanced.linkWatchdogReconnect, enabled: editable) { [unowned self] value in
+                self.saveNiuAdvanced { $0.linkWatchdogReconnect = value }
+                self.log("小牛投屏：链路看门狗\(value ? "已开启" : "已关闭")，下次启动生效")
+            },
+        ]
+        if ap {
+            let tuning = settings.advanced.frames.bounded.latency
+            func option(_ title: String, _ icon: String, _ key: WritableKeyPath<NiuLatencyOptions, Bool>) -> SettingsRow {
+                self.niuToggleRow(title, icon: (icon, .systemTeal), value: tuning[keyPath: key],
+                                  enabled: editable) { [unowned self] value in
+                    self.saveNiuAdvanced { advanced in
+                        var options = advanced.frames.latency
+                        options[keyPath: key] = value
+                        advanced.frames.compatible = options
                     }
                 }
-                linkRows.append(option(CWL("动态码率和帧率"), "speedometer", \.adaptive))
-                linkRows.append(option(CWL("减少重复关键帧"), "rectangle.on.rectangle", \.coalesce))
-                linkRows.append(option(CWL("优先最新画面"), "bolt.fill", \.latest))
-                linkRows.append(option(CWL("连接保活"), "heart.fill", \.keepAlive))
             }
-            let frame = settings.advanced.frames.resolved(forDashboardAP: ap)
-            var compression = [niuToggleRow(CWL("大帧动态压缩"), icon: ("arrow.down.right.and.arrow.up.left", .systemTeal),
-                value: frame.enabled, enabled: editable) { [unowned self] value in
-                    self.saveNiuAdvanced { $0.frames.editProtection(forDashboardAP: ap) { $0.enabled = value } }
-                }]
-            if frame.enabled {
-                compression.append(self.frameChoice(CWL("触发阈值"), \.trigger, NiuFrameOptions.triggers, " KiB", ap: ap))
-                compression.append(self.frameChoice(CWL("压缩后目标"), \.target,
-                    NiuFrameOptions.targets.filter { $0 <= frame.trigger }, " KiB", ap: ap))
-                compression.append(self.frameChoice(CWL("最大重编码次数"), \.retries, [1, 2], CWL(" 次"), ap: ap))
+            encoding.append(option(CWL("动态码率和帧率"), "speedometer", \.adaptive))
+            refresh.append(option(CWL("减少重复关键帧"), "rectangle.on.rectangle", \.coalesce))
+            fragments.append(option(CWL("优先最新画面"), "bolt.fill", \.latest))
+            transport.append(option(CWL("连接保活"), "heart.fill", \.keepAlive))
+        }
+
+        fragments.append(
+            niuToggleRow(CWL("主动延迟"), icon: ("clock.arrow.circlepath", .systemBlue),
+                         value: settings.advanced.activeDelayEnabled, enabled: editable) { [unowned self] value in
+                self.saveNiuAdvanced { $0.activeDelayEnabled = value }
+                self.log("小牛投屏：主动延迟\(value ? "已开启" : "已关闭")，下次启动生效")
             }
-            var stickers = [niuToggleRow(CWL("自定义弹跳图案"), icon: ("photo", .systemPurple),
-                value: frame.sticker, enabled: editable) { [unowned self] value in
-                    self.saveNiuAdvanced {
-                        $0.frames.sticker = value
-                        if value && $0.staticRefreshInterval == .off { $0.staticRefreshInterval = .seconds5 }
-                    }
-                }]
-            if frame.sticker {
-                if self.processingSticker {
-                    stickers.append(.info(CWL("图案"), CWL("正在处理…"), icon: ("photo", .systemGray)))
-                } else if editable {
-                    stickers.append(.action(NiuLocalSticker.available ? CWL("更换图案") : CWL("导入 PNG 或 5 秒内绿幕视频"),
-                        icon: ("folder", .systemBlue)) { [unowned self] in
-                        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.png, .movie], asCopy: true)
-                        self.stickerPicker = picker
-                        picker.delegate = self
-                        (self.settingsNavigation?.topViewController ?? self).present(picker, animated: true)
-                    })
-                    if NiuLocalSticker.available {
-                        stickers.append(.action(CWL("删除本机图案"), icon: ("trash", .systemRed), destructive: true) { [unowned self] in
-                            do { try NiuLocalSticker.remove() }
-                            catch { self.alert(CWL("删除失败"), error.localizedDescription) }
-                            self.reloadVisibleSettings()
-                        })
-                    }
-                }
-                stickers.append(self.frameChoice(CWL("图案大小"), \.size, NiuFrameOptions.sizes, "%"))
-                stickers.append(self.frameChoice(CWL("反弹速度"), \.speed, NiuFrameOptions.speeds, CWL(" 像素/秒")))
-            }
-            var staticRows: [SettingsRow] = [
-                .page(CWL("静止刷新间隔"), icon: ("timer", .systemTeal), detail: {
-                    NiuVideoSettings.load().advanced.staticRefreshInterval.title
-                }) { [unowned self] in self.niuStaticRefreshIntervalPage() },
-                .page(CWL("刷新方式"), icon: ("sparkles", .systemIndigo), detail: {
-                    NiuVideoSettings.load().advanced.staticRefreshEffect.title
-                }) { [unowned self] in self.niuStaticRefreshEffectPage() },
-                niuToggleRow(CWL("显示独立白圈（柔光）"), icon: ("circle.circle", .systemOrange),
-                             value: settings.advanced.showBreathingRing, enabled: editable) { [unowned self] value in
-                    self.saveNiuAdvanced { $0.showBreathingRing = value }
-                }
-            ]
-            var delayRows: [SettingsRow] = [
-                niuToggleRow(CWL("主动延迟"), icon: ("clock.arrow.circlepath", .systemBlue),
-                             value: settings.advanced.activeDelayEnabled, enabled: editable) { [unowned self] value in
-                    self.saveNiuAdvanced { $0.activeDelayEnabled = value }
-                    self.log("小牛投屏：主动延迟\(value ? "已开启" : "已关闭")，下次启动生效")
-                },
+        )
+        if settings.advanced.activeDelayEnabled {
+            fragments.append(
                 .page(CWL("延迟时间"), icon: ("clock", .systemBlue), detail: {
                     NiuActiveDelayPolicy.title(tenths: NiuVideoSettings.load().advanced.activeDelayTenths)
                 }) { [unowned self] in self.niuActiveDelayPage() }
-            ]
-            var codingRows: [SettingsRow] = [
-                niuToggleRow(CWL("1.5.44 编码策略"), icon: ("film.fill", .systemPurple),
-                             value: settings.advanced.encodingStrategy1_5_44, enabled: editable) { [unowned self] value in
-                    self.saveNiuAdvanced { $0.encodingStrategy1_5_44 = value }
-                    self.log("小牛投屏：1.5.44 编码策略\(value ? "已开启" : "已关闭")，下次启动生效")
-                }
-            ]
-            return [
-                SettingsSection(CWL("适用范围"), footer: CWL("链路、刷新和编码参数适用于全部小牛 Wi-Fi 连接方式，并按车型独立保存；修改后下次启动生效。"), [
-                    .info(CWL("当前车型"), Self.niuPresetSummary(settings), icon: ("car.fill", .systemIndigo)),
-                    .info(CWL("当前会话"), scopeText, icon: ("info.circle", .systemGray))
-                ]),
-                SettingsSection(CWL("投屏链路"), footer: ap ? CWL("连续写入过慢时下调码率和帧率，稳定后逐步恢复。合并重复自动刷新，保留手动刷新。开启主动延迟时暂停最新画面优先。连接保活启用 TCP 保活和 3 秒周期心跳，关闭后仪表热点可能休眠。修改后下次投屏生效。") : CWL("自适应分片与链路卡顿重连默认开启，可分别关闭。关闭后仍保留明确拒绝/占用停发等安全行为。"), linkRows),
-                SettingsSection(CWL("视频编码"), footer: CWL("按画面变化调整码率和帧率，保留原始分辨率。关闭后使用原编码模式，下次投屏生效。"), [
-                    self.niuToggleRow(CWL("高效视频压缩"), icon: ("speedometer", .systemTeal),
-                                      value: settings.advanced.efficientVideo, enabled: editable) { [unowned self] value in
-                        self.saveNiuAdvanced { $0.efficientVideo = value }
-                    }
-                ]),
-                SettingsSection(CWL("大帧保护"), footer: CWL("适用于所有小牛 Wi-Fi 模式。超限时临时降码率重编当前画面，稳定 6 秒后逐步恢复。目标为尽力压缩，重编可能增加延迟。"), compression),
-                SettingsSection(CWL("弹跳图案"), footer: CWL("素材在本机共用，开启时替代静止刷新方式，未导入时使用呼吸光影。关闭静止刷新或启用主动延迟时暂停。"), stickers),
-                SettingsSection(CWL("静止动态刷新"), footer: CWL("关闭（默认）时不产生额外帧或内存负担。画面变化超过 18% 时重新计时，局部倒计时等小变化不会中断静止刷新。达到设定秒数后，呼吸和水波按 10 Hz 连续刷新（不重复绘制同一相位）：亮度 5 秒周期 ±3%，水波沿 8 秒环形轨迹，独立白圈为相反轨迹的淡白色径向柔光（0.06→0，半径短边 0.55），仅呼吸/水波绘制；暗场为 0.12 遮罩、黑场单帧后立即恢复原图并强制关键帧，二者不画光圈。开启静止动效时抑制周期软刷新（含等待静止期间），恢复运动立即退出并请求关键帧；主动延迟开启时暂停动效与自动刷新。保留 BMS 与原图方向比例。"), staticRows),
-                SettingsSection(CWL("编码与主动延迟"), footer: CWL("编码策略默认关：开启后按分辨率宏块数与帧率匹配 SPS level 2.2/3.0，动效期间按 60 秒长 GOP 抑制大 IDR，恢复运动/恢复原图强制关键帧；不影响其它输出。主动延迟默认关，0.1–2.0 秒步进 0.1（默认 0.5 秒），会缓冲压缩帧并严格保序，导航/操作反馈相应滞后；暂停周期/大变化刷新与静止动效，适用于 CarPlay 与独立地图/骑行仪表。"), codingRows + delayRows)
-            ]
+            )
         }
+
+        let frame = settings.advanced.frames.resolved(forDashboardAP: ap)
+        var compression = [niuToggleRow(CWL("大帧动态压缩"), icon: ("arrow.down.right.and.arrow.up.left", .systemTeal),
+            value: frame.enabled, enabled: editable) { [unowned self] value in
+                self.saveNiuAdvanced { $0.frames.editProtection(forDashboardAP: ap) { $0.enabled = value } }
+            }]
+        if frame.enabled {
+            compression.append(self.frameChoice(CWL("触发阈值"), \.trigger, NiuFrameOptions.triggers, " KiB", ap: ap))
+            compression.append(self.frameChoice(CWL("压缩后目标"), \.target,
+                NiuFrameOptions.targets.filter { $0 <= frame.trigger }, " KiB", ap: ap))
+            compression.append(self.frameChoice(CWL("最大重编码次数"), \.retries, [1, 2], CWL(" 次"), ap: ap))
+        }
+        refresh.append(
+            .page(CWL("静止刷新间隔"), icon: ("timer", .systemTeal), detail: {
+                NiuVideoSettings.load().advanced.staticRefreshInterval.title
+            }) { [unowned self] in self.niuStaticRefreshIntervalPage() }
+        )
+        let showEffects = settings.advanced.staticRefreshInterval != .off
+        if showEffects && !frame.sticker {
+            refresh.append(
+                .page(CWL("刷新方式"), icon: ("sparkles", .systemIndigo), detail: {
+                    NiuVideoSettings.load().advanced.staticRefreshEffect.title
+                }) { [unowned self] in self.niuStaticRefreshEffectPage() }
+            )
+            let effect = settings.advanced.staticRefreshEffect
+            if effect == .breathe || effect == .water {
+                refresh.append(
+                    niuToggleRow(CWL("显示独立白圈（柔光）"), icon: ("circle.circle", .systemOrange),
+                                 value: settings.advanced.showBreathingRing, enabled: editable) { [unowned self] value in
+                        self.saveNiuAdvanced { $0.showBreathingRing = value }
+                    }
+                )
+            }
+        }
+        var sections = [
+            SettingsSection(CWL("画质与编码"), footer: CWL("高效视频压缩按画面变化调整码率和帧率，保留原始分辨率。设置按车型保存，下次投屏生效。"), encoding)
+        ]
+        if let keyframe = niuFXProKeyframeSection(settings) { sections.append(keyframe) }
+        sections.append(
+            SettingsSection(CWL("大帧保护"), footer: CWL("适用于所有小牛 Wi-Fi 模式。超限时临时降码率重编当前画面，稳定 6 秒后逐步恢复。目标为尽力压缩，重编可能增加延迟。"), compression)
+        )
+        sections.append(SettingsSection(CWL("分片与延迟"), footer: CWL("自适应分片以逐片发送间隔为下限。主动延迟会使画面和导航提示滞后，并暂停自动刷新和静止动效。"), fragments))
+        sections.append(SettingsSection(CWL("画面刷新"), footer: CWL("开启静止刷新后可选择动效或弹跳图案。画面恢复运动时退出动效并请求关键帧。"), refresh))
+        if showEffects {
+            sections.append(niuStickerSection(frame, editable: editable))
+        }
+        sections.append(niuTransportSection(linkRows: transport))
+        return sections
+    }
+
+    private func niuStickerSection(_ frame: NiuFrameOptions, editable: Bool) -> SettingsSection {
+        var stickers = [niuToggleRow(CWL("自定义弹跳图案"), icon: ("photo", .systemPurple),
+            value: frame.sticker, enabled: editable) { [unowned self] value in
+                self.saveNiuAdvanced {
+                    $0.frames.sticker = value
+                    if value && $0.staticRefreshInterval == .off { $0.staticRefreshInterval = .seconds5 }
+                }
+            }]
+        if frame.sticker {
+            if self.processingSticker {
+                stickers.append(.info(CWL("图案"), CWL("正在处理…"), icon: ("photo", .systemGray)))
+            } else if editable {
+                stickers.append(.action(NiuLocalSticker.available ? CWL("更换图案") : CWL("导入 PNG 或 5 秒内绿幕视频"),
+                    icon: ("folder", .systemBlue)) { [unowned self] in
+                    let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.png, .movie], asCopy: true)
+                    self.stickerPicker = picker
+                    picker.delegate = self
+                    (self.settingsNavigation?.topViewController ?? self).present(picker, animated: true)
+                })
+                if NiuLocalSticker.available {
+                    stickers.append(.action(CWL("删除本机图案"), icon: ("trash", .systemRed), destructive: true) { [unowned self] in
+                        do { try NiuLocalSticker.remove() }
+                        catch { self.alert(CWL("删除失败"), error.localizedDescription) }
+                        self.reloadVisibleSettings()
+                    })
+                }
+            }
+            stickers.append(self.frameChoice(CWL("图案大小"), \.size, NiuFrameOptions.sizes, "%"))
+            stickers.append(self.frameChoice(CWL("反弹速度"), \.speed, NiuFrameOptions.speeds, CWL(" 像素/秒")))
+        }
+        return SettingsSection(CWL("弹跳图案"), footer: CWL("素材在本机共用，开启时替代静止刷新方式，未导入时使用呼吸光影。关闭静止刷新或启用主动延迟时暂停。"), stickers)
     }
 
     private static func niuLocationAuthorizationSummary(_ status: CLAuthorizationStatus) -> String {
@@ -16713,15 +16710,7 @@ extension ReceiverViewController {
 
     fileprivate func headUnitPage() -> SettingsPageController {
         page(outputSettingsTitle) { [unowned self] in
-            var sections = headUnitConnectionSections()
-            if outputMode == .niu {
-                sections.append(SettingsSection(footer: CWL("适用于全部小牛 Wi-Fi 连接方式，按车型独立保存，修改后下次启动生效。"), [
-                    .page(CWL("高级投屏选项"), icon: ("slider.horizontal.3", .systemIndigo), detail: { [unowned self] in
-                        self.niuAdvancedSummary()
-                    }) { [unowned self] in self.niuAdvancedProjectionPage() }
-                ]))
-            }
-            return sections
+            self.headUnitConnectionSections()
         }
     }
 
@@ -17345,7 +17334,6 @@ extension ReceiverViewController {
                 return self.canRunInBackground || self.independentCoordinator.producer.isProjectionBackgroundActive
             }
             controller.onProjectionChange = { [weak self] in self?.refreshNiuBLECard() }
-            controller.onConfirmedJPEG = { [weak self] jpeg in self?.showBLEOutput(jpeg) }
         }
         controller.windPhotoEnabled = outputMode == .niuBLE
         controller.wheelOutputIdentifier = outputMode == .niuBLE
@@ -17872,33 +17860,12 @@ extension ReceiverViewController {
                     .info(CWL("发送规格"), CWL("{1} · H.264 · {2} · {3} kbps · 源 {4} · {5}", [String(describing: (niuSendSummary(niuEffective))), String(describing: (niuEffective.frameRate.summary)), String(describing: (niuEffective.bitrate / 1000)), String(describing: (niuEffective.sourceFrameRateSummary)), String(describing: (niuEffective.format.title))]), icon: ("paperplane.fill", .systemGreen)),
                     .info(CWL("独立设置"), CWL("分片 {1} · 关键帧 {2} · SPS {3} · {4}{5}", [String(describing: (niuEffective.format.title)), String(describing: (niuEffective.keyframeInterval.title)), String(describing: (niuEffective.spsLevel.title)), String(describing: (niuEffective.format.checksumSummary(niuEffective.checksum))), String(describing: (niuSessionNote))]), icon: ("gearshape.fill", .systemGray)),
                     .info(CWL("仪表互通"), Self.niuTransportSummary(niuEffective), icon: ("antenna.radiowaves.left.and.right", .systemOrange)),
-                    .page(CWL("帧率"), icon: ("speedometer", .systemGreen), detail: { NiuVideoSettings.load().frameRate.summary }) { [unowned self] in self.niuFrameRatePage() },
-                    .page(CWL("仪表与分辨率"), icon: ("display", .systemTeal), detail: { NiuVideoSettings.load().resolution.title }) { [unowned self] in self.niuResolutionPage() },
-                    .page(CWL("画质"), icon: ("photo.fill", .systemPurple), detail: { NiuVideoSettings.load().quality.title }) { [unowned self] in self.niuQualityPage() },
-                    .page(CWL("码率"), icon: ("chart.bar.fill", .systemOrange), detail: { NiuVideoSettings.load().bitrateLimit.title }) { [unowned self] in self.niuBitratePage() },
-                    .page(CWL("关键帧间隔"), icon: ("timer", .systemBlue), detail: { NiuVideoSettings.load().keyframeInterval.title }) { [unowned self] in self.niuKeyframePage() },
-                    .page(CWL("H.264 等级（SPS 声明）"), icon: ("checkmark.shield.fill", .systemIndigo), detail: { NiuVideoSettings.load().spsLevel.title }) { [unowned self] in self.niuSPSLevelPage() },
-                    .page(CWL("分片格式"), icon: ("film.fill", .systemPurple), detail: { NiuVideoSettings.load().adapted(for: niuLink.mode).format.title }) { [unowned self] in self.niuFragmentFormatPage() },
-                    .page(CWL("分片校验"), icon: ("checkmark.seal.fill", .systemGreen), detail: {
-                        let settings = NiuVideoSettings.load().adapted(for: niuLink.mode)
-                        return settings.format.checksumSummary(settings.checksum)
-                    }) { [unowned self] in self.niuChecksumPage() },
-                    .page(CWL("CarPlay 源帧率"), icon: ("car.fill", .systemBlue), detail: { NiuVideoSettings.load().sourceFrameRateSummary }) { [unowned self] in self.niuSourceFrameRatePage() },
-                    .action(CWL("逐片发送（兼容模式）"), icon: ("square.stack.3d.up", .systemBlue), detail: { NiuVideoSettings.load().fragmentedWrite ? CWL("开") : CWL("关") }) { [unowned self] in
-                        guard !self.running else { return }
-                        var settings = NiuVideoSettings.load()
-                        settings.fragmentedWrite.toggle()
-                        _ = self.commitNiuManualSettings(&settings)
-                        (self.settingsNavigation?.topViewController as? SettingsPageController)?.reload()
-                    },
-                    .page(CWL("逐片发送间隔"), icon: ("clock.fill", .systemTeal), detail: { "\(NiuVideoSettings.load().fragmentDelayMs) ms" }) { [unowned self] in self.niuFragmentDelayPage() },
-                    .page(CWL("自动刷新画面"), icon: ("arrow.triangle.2.circlepath", .systemIndigo), detail: { NiuVideoSettings.load().autoRefresh.title }) { [unowned self] in self.niuAutoRefreshPage() },
-                    .control(CWL("大变化后刷新画面"), icon: ("waveform.path.ecg", .systemTeal), niuMotionRefreshSwitch),
-                    niuToggleRow(CWL("低码率自适应"), icon: ("speedometer", .systemOrange),
-                                 value: niuSettings.phoneHotspotLowBitrateAdaptive) { [unowned self] value in
-                        self.saveNiuPhoneHotspotLowBitrate(value)
-                    },
-                    .note(CWL("低码率自适应（手机热点）：默认关；仅手机热点运行期生效：实际编码最高 1 Mbps、发送最高 15 FPS，依据近期写帧耗时/背压逐步降至约 5 FPS，稳定后缓慢恢复；不改用户保存参数或其他输出。"), icon: ("info.circle", .systemGray)),
+                    .info(CWL("BMS 悬浮窗"), CWL("保留合成，不提供关闭"), icon: ("battery.100", .systemGreen))
+                ])
+            ]
+            sections += niuWiFiVideoSections(niuSettings, link: niuLink)
+            sections += [
+                SettingsSection(CWL("连接与诊断"), [
                     .action(CWL("刷新画面（不重连）"), icon: ("arrow.clockwise", .systemGreen), detail: { CWL("暂停 1 秒并重建，画面短暂停顿") }) { [unowned self] in
                         self.receiver.refreshNiuVideo()
                         self.log("小牛投屏：手动内部刷新画面")
@@ -17916,7 +17883,6 @@ extension ReceiverViewController {
                     .info(CWL("传输"), CWL("TCP 11119 · 4096 字节分片"), icon: ("wifi", .systemBlue)),
                     .note(niuStatus, icon: ("info.circle.fill", .systemGray))
                 ]),
-                niuTransportSection(),
                 niuAspectSection(),
                 viewAreaSection()
             ]
@@ -17927,9 +17893,6 @@ extension ReceiverViewController {
                     filtered.rows = section.rows.filter { !fixedRows.contains($0.title) }
                     return filtered
                 }
-            }
-            if let fxKeyframe = niuFXProKeyframeSection(niuSettings) {
-                sections.insert(fxKeyframe, at: min(1, sections.count))
             }
             return sections
         case .tailingSeven:

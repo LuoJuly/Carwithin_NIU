@@ -69,12 +69,19 @@ enum UltraProfile {
         guard attempt != .local else { return [] }
         var result = [String]()
         let native = installed && canDecodeHEVC && offer.contains("uiSync") && offer.contains("hevc")
+        if attempt == .plugin && installed && offer.contains("iAPChannel") {
+            result.append("iAPChannel")
+        }
         if native { result += ["uiSync", "hevc"] }
-        // Test the display-only path independently of the optional vehicle service.
-        if (!installed || (native && attempt == .plugin)) && offer.contains("vehicleStateProtocol") {
+        // A plugin session may still have vehicle data without a native UI.
+        if (!installed || attempt == .plugin) && offer.contains("vehicleStateProtocol") {
             result.append("vehicleStateProtocol")
         }
         return result
+    }
+
+    static func streamID(isIAP: Bool, reserved: Bool, ordinal: Int) -> Int {
+        isIAP ? 1 : ordinal + (reserved ? 1 : 0)
     }
 
     static func modes(_ original: [String: Any], attempt: UltraAttempt) -> [String: Any] {

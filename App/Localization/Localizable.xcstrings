@@ -1,6 +1,193 @@
 {
   "sourceLanguage": "zh-Hans",
   "strings": {
+    "Ultra 0x4301 已发送：传输组 {1}，SDK {2}，主题 {3}，版本 {4}。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra sent 0x4301 with transport group {1}, SDK {2}, theme {3}, version {4}."
+          }
+        }
+      }
+    },
+    "Ultra 0x4301 已发送，未附带主题或 SDK。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra sent 0x4301 without a theme or SDK."
+          }
+        }
+      }
+    },
+    "Ultra 0x4300 未提供 themeAssets，按启动方式决定是否发送主题。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra 0x4300 omitted themeAssets. The startup profile determines whether to send the theme."
+          }
+        }
+      }
+    },
+    "Ultra 0x4300 的主题状态格式无效。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra received an invalid theme status in 0x4300."
+          }
+        }
+      }
+    },
+    "Ultra displayPlugins：iAPChannel 提议 {1}，启用 {2}，uiSync 提议 {3}，启用 {4}，HEVC 解码 {5}。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra displayPlugins, iAPChannel offered {1}, enabled {2}, uiSync offered {3}, enabled {4}, HEVC decoding {5}."
+          }
+        }
+      }
+    },
+    "Ultra iAPChannel：已发送链路探测和 SYN {1}。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra iAPChannel, link probe and SYN sent {1}."
+          }
+        }
+      }
+    },
+    "Ultra iAPChannel：iAP2 链路协商完成。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra iAPChannel negotiated the iAP2 link."
+          }
+        }
+      }
+    },
+    "Ultra iAPChannel 收到控制消息 {1}。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra iAPChannel received control message {1}."
+          }
+        }
+      }
+    },
+    "Ultra iAPChannel 链路异常，暂停此通道，保留视频和布局同步。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra paused iAPChannel after a link error. Video and layout sync remain active."
+          }
+        }
+      }
+    },
+    "Ultra iAPChannel：130 请求 {1}，TCP {2}，链路 {3}，控制消息 {4}。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra iAPChannel, 130 requested {1}, TCP {2}, link {3}, control messages {4}."
+          }
+        }
+      }
+    },
+    "画质与编码": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quality & Encoding"
+          }
+        }
+      }
+    },
+    "分片与延迟": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Packet Pacing & Delay"
+          }
+        }
+      }
+    },
+    "画面刷新": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Screen Refresh"
+          }
+        }
+      }
+    },
+    "连接与诊断": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connection & Diagnostics"
+          }
+        }
+      }
+    },
+    "高效视频压缩按画面变化调整码率和帧率，保留原始分辨率。设置按车型保存，下次投屏生效。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Efficient compression adjusts the bitrate and frame rate as the picture changes, keeping the original resolution. Settings are saved per model and apply on the next start."
+          }
+        }
+      }
+    },
+    "自适应分片以逐片发送间隔为下限。主动延迟会使画面和导航提示滞后，并暂停自动刷新和静止动效。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Adaptive pacing uses the packet interval as a minimum. Active delay also delays navigation cues and pauses automatic refresh and idle effects."
+          }
+        }
+      }
+    },
+    "开启静止刷新后可选择动效或弹跳图案。画面恢复运动时退出动效并请求关键帧。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enable idle refresh to choose an effect or a bouncing image. Motion stops the effect and requests a keyframe."
+          }
+        }
+      }
+    },
     "Ultra 事件响应：{1}，状态 {2}。": {
       "extractionState": "manual",
       "localizations": {
@@ -8,17 +195,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Ultra event response for {1}, status {2}."
-          }
-        }
-      }
-    },
-    "Ultra 启动参数：传输组 {1}，SDK {2}，主题版本 {3}。": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ultra start parameters, transport group {1}, SDK {2}, theme version {3}."
           }
         }
       }
@@ -954,17 +1130,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "CarPlay Ultra: iPhone reported theme assets unavailable (themeAssets=0)."
-          }
-        }
-      }
-    },
-    "CarPlay Ultra：未收到有效主题状态，继续请求 CarPlay。": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "CarPlay Ultra: no valid theme status received. Continuing with CarPlay."
           }
         }
       }
@@ -57462,17 +57627,6 @@
         }
       }
     },
-    "最近获仪表回执的蓝牙图片": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Bluetooth image last acknowledged by dashboard"
-          }
-        }
-      }
-    },
     "最高温度": {
       "extractionState": "manual",
       "localizations": {
@@ -59456,17 +59610,6 @@
         }
       }
     },
-    "蓝牙输出预览 · 等待仪表确认首图": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Bluetooth output preview · waiting for dashboard to confirm first image"
-          }
-        }
-      }
-    },
     "蓝牙连接与调试": {
       "extractionState": "manual",
       "localizations": {
@@ -61278,17 +61421,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Amap"
-          }
-        }
-      }
-    },
-    "高级投屏选项": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Advanced projection options"
           }
         }
       }
@@ -89691,17 +89823,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Bluetooth state source released; pre-check aborted. Restart."
-          }
-        }
-      }
-    },
-    "蓝牙输出预览 · 最近已确认 JPEG": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Bluetooth output preview · Latest confirmed JPEG"
           }
         }
       }

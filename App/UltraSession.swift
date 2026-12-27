@@ -5,13 +5,22 @@ import CryptoKit
 /// listener nor the per-lane cipher is reused after the connection closes.
 final class UltraSession {
     private enum Kind: String {
+        case iap = "E9459FD0-BCAD-4C45-820F-1E72447EF2F2"
         case high = "FF4A6720-F2BE-4F56-A3E1-DB3B4E37D634"
         case normal = "3E2F3C61-AAD0-42CB-A8AA-BF22186DA62E"
         case ui = "07D9F906-8D64-4B54-A808-A20BCA2C51C2"
 
+        var feature: String {
+            switch self {
+            case .iap: return "iAPChannel"
+            case .ui: return "uiSync"
+            case .high, .normal: return "vehicleStateProtocol"
+            }
+        }
+
         var label: String {
             switch self {
-            case .ui: return "uiSync"
+            case .ui, .iap: return feature
             case .normal: return "vehicleStateProtocol/normal"
             case .high: return "vehicleStateProtocol/high"
             }
@@ -56,6 +65,13 @@ final class UltraSession {
     private var seeds = Set<UInt64>()
     private var timer: DispatchSourceTimer?
     private var loggedVehicle = false
+    private var iap = UltraIAPLink()
+    private var iapReady = false
+    private var iapOpened = false
+    private var iapFailed = false
+    private var iapMessages = 0
+    var sendIAP: ((Data) -> Bool)?
+    var onGuidance: ((IAP2Message) -> Void)?
     var log: ((String) -> Void)?
 
     init(queue: DispatchQueue, peer: String, secret: SymmetricKey, dashboard: UltraDashboard) {
@@ -79,6 +95,11 @@ final class UltraSession {
         let enabled = UltraProfile.enabled(proposed, installed: dashboard.selection != nil,
                                            canDecodeHEVC: canDecodeHEVC, attempt: dashboard.attempt)
         features = Set(enabled)
+        if dashboard.attempt == .plugin {
+            log?(CWL("Ultra displayPlugins：iAPChannel 提议 {1}，启用 {2}，uiSync 提议 {3}，启用 {4}，HEVC 解码 {5}。",
+                     [flag(proposed.contains("iAPChannel")), flag(features.contains("iAPChannel")),
+                      flag(proposed.contains("uiSync")), flag(managesPanels), flag(canDecodeHEVC)]))
+        }
         log?(CWL("Ultra 协商结果：{1}", [enabled.isEmpty ? "—" : enabled.joined(separator: ", ")]))
         if !managesPanels {
             log?(CWL("Ultra 使用兼容视频：主题可用 {1}，手机支持 uiSync {2}、HEVC {3}。",
@@ -118,6 +139,49 @@ final class UltraSession {
         guard let lane = lanes[.ui] else { return "no-SETUP" }
         guard lane.connection != nil else { return "no-TCP" }
         return "center=" + flag(centerSync?.ready == true) + ",cluster=" + flag(sync?.ready == true)
+    }
+
+    // Request the independent link only after RECORD and the event socket
+    // are both ready. Never feed accessory data to the vehicle or UI decoders.
+    func startIAP() {
+        guard features.contains("iAPChannel") else { return }
+        iapReady = true
+        guard !iapOpened, !iapFailed,
+              let packet = try? iap.opening(), let sendIAP else { return }
+        iapOpened = sendIAP(packet)
+        log?(CWL("Ultra iAPChannel：已发送链路探测和 SYN {1}。", [flag(iapOpened)]))
+    }
+
+    func receiveIAP(_ data: Data) {
+        guard features.contains("iAPChannel"), !iapFailed, !data.isEmpty else { return }
+        do {
+            let linked = iap.linked
+            let result = try iap.receive(data)
+            for reply in result.replies {
+                guard sendIAP?(reply) == true else { throw ProtocolError.malformed("iAPChannel ACK") }
+            }
+            if iap.linked && !linked {
+                log?(CWL("Ultra iAPChannel：iAP2 链路协商完成。"))
+            }
+            for message in result.messages {
+                iapMessages += 1
+                if iapMessages <= 6 {
+                    log?(CWL("Ultra iAPChannel 收到控制消息 {1}。", [String(format: "0x%04X", message.id)]))
+                }
+                if message.id == 0x5201 || message.id == 0x5202 { onGuidance?(message) }
+            }
+        } catch {
+            if let lane = lanes[.iap] { close(lane.id) }
+            iapFailed = true
+            log?(CWL("Ultra iAPChannel 链路异常，暂停此通道，保留视频和布局同步。"))
+        }
+    }
+
+    func logIAPStatus() {
+        guard features.contains("iAPChannel") else { return }
+        log?(CWL("Ultra iAPChannel：130 请求 {1}，TCP {2}，链路 {3}，控制消息 {4}。",
+                 [flag(lanes[.iap] != nil), flag(lanes[.iap]?.connection != nil),
+                  flag(iap.linked && !iapFailed), String(iapMessages)]))
     }
 
     private func beginUI(_ lane: Lane, attempt: Int) {
@@ -171,15 +235,22 @@ final class UltraSession {
 
     func open(_ request: [String: Any], verified: CarPlayMediaSession.VerifiedMediaStreams?) throws -> [String: Any]? {
         guard let uuid = request["clientTypeUUID"] as? String, let kind = Kind(rawValue: uuid.uppercased()),
-              features.contains(kind == .ui ? "uiSync" : "vehicleStateProtocol"),
-              lanes[kind] == nil, seeds.count < 64 else { return nil }
+              features.contains(kind.feature), lanes[kind] == nil, seeds.count < 64 else { return nil }
         guard let seed = UltraFrames.streamID(request["seed"]), !seeds.contains(seed) else { return nil }
         try verified?.checkScreenID(seed)
         let listener = try MediaTCPListener(queue: queue, peerAddress: peer)
         verified?.rememberScreenID(seed)
         seeds.insert(seed)
-        let lane = Lane(id: seeds.count, listener: listener, secret: secret, seed: String(seed))
+        // LIVI reserves streamID 1 for iAP even if another service opens first.
+        let id = UltraProfile.streamID(isIAP: kind == .iap, reserved: features.contains("iAPChannel"),
+                                       ordinal: seeds.count)
+        let lane = Lane(id: id, listener: listener, secret: secret, seed: String(seed))
         lanes[kind] = lane
+        if kind == .iap && iapFailed {
+            iap = UltraIAPLink()
+            iapFailed = false
+            iapOpened = false
+        }
         if kind == .ui { uiRequested = true }
         log?(CWL("Ultra 已接受 130 请求：{1}", [kind.label]))
         listener.onConnection = { [weak self, weak lane] client in
@@ -208,6 +279,12 @@ final class UltraSession {
                     lane.stage = "ack"
                     if let receipt = frame.receipt { try lane.send(receipt) }
                     guard !frame.message.isEmpty else { continue }
+                    if kind == .iap {
+                        lane.stage = "iAPChannel"
+                        if frame.isCommunication { self.receiveIAP(frame.message) }
+                        guard self.lanes[kind] === lane else { return }
+                        continue
+                    }
                     lane.stage = kind == .ui ? "uiSync" : "vehicle"
                     if kind == .ui {
                         do { try self.receiveUI(frame, lane: lane) }
@@ -228,8 +305,9 @@ final class UltraSession {
             if kind == .ui, let selection = self.dashboard.selection, let theme = self.dashboard.negotiated {
                 self.sync = UltraSync(layouts: theme.layouts, selection: selection)
                 self.centerSync = UltraSync(layouts: [], selection: selection, drivesCluster: false)
-            } else if kind != .ui { self.startNotifications() }
+            } else if kind == .normal || kind == .high { self.startNotifications() }
             client.start()
+            if kind == .iap && self.iapReady { self.startIAP() }
             if kind == .ui {
                 self.beginUI(lane, attempt: 1)
                 self.onUIConnected?()
@@ -258,6 +336,12 @@ final class UltraSession {
     func close(_ id: Int) {
         guard let kind = lanes.first(where: { $0.value.id == id })?.key else { return }
         lanes.removeValue(forKey: kind)?.stop()
+        if kind == .iap {
+            iap = UltraIAPLink()
+            iapOpened = false
+            iapFailed = false
+            iapMessages = 0
+        }
         if kind == .ui { sync = nil; centerSync = nil; dashboard.sync(nil, ready: false) }
         if lanes[.high] == nil && lanes[.normal] == nil {
             timer?.cancel(); timer = nil
@@ -266,6 +350,7 @@ final class UltraSession {
     }
 
     func stop() {
+        iapReady = false
         for lane in Array(lanes.values) { close(lane.id) }
     }
 }

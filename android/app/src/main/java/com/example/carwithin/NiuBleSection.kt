@@ -5,10 +5,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import android.graphics.BitmapFactory
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -659,7 +655,6 @@ internal fun NiuBleSection(
         currentVehicleDigest,
         if (selectingPreset) NiuBlePresets.selected(context)?.digest else target?.digest,
     )
-    var confirmed by remember(state.connectedAddress, liveAuthState.authorized) { mutableStateOf<ByteArray?>(null) }
     var previewOpen by remember { mutableStateOf(false) }
     var streamOpen by remember { mutableStateOf(false) }
     var navTestOpen by remember { mutableStateOf(false) }
@@ -1259,7 +1254,7 @@ internal fun NiuBleSection(
                 sendBlocked = versionGateBlocked,
                 blockedMessage = versionGateMessage,
                 capture = capture, onLog = logLive,
-                pictureReady = pictureReady, carLifeStream = carLifeStream, onConfirmed = { confirmed = it; onPhotoConfirmed() },
+                pictureReady = pictureReady, carLifeStream = carLifeStream, onConfirmed = onPhotoConfirmed,
                 independentMode = independentMode,
                 independentStreamEnded = independentStreamEnded,
                 autoBinding = liveAuthState.context?.takeIf { ready && homeStream != null },
@@ -1273,24 +1268,7 @@ internal fun NiuBleSection(
                 onStreamActiveChanged = onBlePhotoActiveChanged,
                 onProjectionStop = onBlePhotoStopped,
                 autoStopToken = autoStopToken,
-                reconnect = liveReconnect, preview = {
-                    val jpeg = confirmed
-                    val bitmap = remember(jpeg) { jpeg?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() } }
-                    Text("蓝牙输出预览 · ${settings.imageWidth}×${settings.imageHeight}",
-                        maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
-                    if (ready || bitmap != null) {
-                        androidx.compose.foundation.layout.Box(
-                            Modifier.fillMaxWidth().aspectRatio(settings.imageWidth.toFloat() / settings.imageHeight),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            if (bitmap != null) {
-                                Image(bitmap, "最近获仪表回执的蓝牙图片", Modifier.fillMaxWidth())
-                            } else {
-                                Text("等待仪表确认首图", style = MaterialTheme.typography.bodySmall)
-                            }
-                        }
-                    }
-                })
+                reconnect = liveReconnect, showRefreshButton = true)
             TextButton(onClick = close) { Text("断开并关闭") }
         }
         if (singleTest) {
@@ -2292,7 +2270,7 @@ internal fun NiuBleSection(
             observedMtu = state.observedMtu,
             onLog = logLocal,
             onLiveLog = logLive,
-            onConfirmed = { confirmed = it }, singleTest = singleTest,
+            singleTest = singleTest,
         ) { previewOpen = false }
     }
 

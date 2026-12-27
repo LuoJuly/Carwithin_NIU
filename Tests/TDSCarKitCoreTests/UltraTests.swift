@@ -158,6 +158,47 @@ final class UltraTests: XCTestCase {
         XCTAssertNil(UltraModule(Data([0, 1, 2, 3])))
     }
 
+    func testPluginNegotiationAndIndependentLanes() throws {
+        let offer = ["hevc", "iAPChannel", "uiSync", "vehicleStateProtocol"]
+        let enabled = UltraProfile.enabled(offer, installed: true, canDecodeHEVC: true, attempt: .plugin)
+        XCTAssertEqual(enabled, ["iAPChannel", "uiSync", "hevc", "vehicleStateProtocol"])
+        XCTAssertEqual(UltraProfile.enabled(offer, installed: true, canDecodeHEVC: true), ["uiSync", "hevc"])
+        XCTAssertEqual(UltraProfile.enabled(offer, installed: false, canDecodeHEVC: true, attempt: .plugin),
+                       ["vehicleStateProtocol"])
+        XCTAssertEqual(UltraProfile.enabled(["iAPChannel", "vehicleStateProtocol"], installed: true,
+                                            canDecodeHEVC: true, attempt: .plugin), ["iAPChannel", "vehicleStateProtocol"])
+        XCTAssertTrue(UltraProfile.enabled(offer, installed: true, canDecodeHEVC: true, attempt: .local).isEmpty)
+        for index in 1...4 {
+            let ids = (1...4).map { UltraProfile.streamID(isIAP: $0 == index, reserved: true, ordinal: $0) }
+            XCTAssertEqual(Set(ids).count, 4)
+            XCTAssertEqual(ids[index - 1], 1)
+        }
+        XCTAssertEqual(UltraProfile.streamID(isIAP: false, reserved: false, ordinal: 1), 1)
+    }
+
+    func testIAPLinkOverCommunicationFrames() throws {
+        var link = UltraIAPLink()
+        let handshake = try link.opening()
+        var stream = UltraFrames()
+        var packet = UltraFrames.pack(handshake)
+        packet.replaceSubrange(16..<20, with: "comm".utf8)
+        XCTAssertTrue(try stream.receive(packet.prefix(8)).isEmpty)
+        let frame = try XCTUnwrap(stream.receive(packet.dropFirst(8)).first)
+        XCTAssertTrue(frame.isCommunication)
+        XCTAssertTrue(try link.receive(frame.message.prefix(7)).replies.isEmpty)
+        XCTAssertEqual(try link.receive(frame.message.dropFirst(7)).replies.count, 1)
+        XCTAssertTrue(link.linked)
+        let update = IAP2Message(id: 0x5201)
+        let bytes = try update.encoded()
+        let first = try IAP2Packet(control: 0x40, sequence: 3, acknowledgement: 0, session: 10,
+                                   payload: bytes.prefix(4)).encoded()
+        let last = try IAP2Packet(control: 0x40, sequence: 4, acknowledgement: 0, session: 10,
+                                  payload: bytes.dropFirst(4)).encoded()
+        XCTAssertTrue(try link.receive(first).messages.isEmpty)
+        XCTAssertEqual(try link.receive(first + last).messages, [update])
+        XCTAssertThrowsError(try link.receive(Data([0, 0])))
+    }
+
     func testUltraDisplayAndFeatureContract() throws {
         let offer = ["hevc", "uiSync", "vehicleStateProtocol"]
         XCTAssertEqual(UltraProfile.enabled(offer, installed: true, canDecodeHEVC: true), ["uiSync", "hevc"])

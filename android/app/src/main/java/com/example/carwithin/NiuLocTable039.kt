@@ -16,7 +16,6 @@ internal object NiuLocTable039 {
         "等待仪表新 TCP 服务状态" to "Waiting for dashboard new TCP service state",
         "等待仪表确认导航启动" to "Waiting for dashboard to confirm navigation start",
         "等待仪表确认蓝牙速率状态" to "Waiting for dashboard to confirm Bluetooth rate state",
-        "等待仪表确认首图" to "Waiting for dashboard to confirm first image",
         "等待创建" to "Waiting to create",
         "等待刷新…" to "Waiting to refresh…",
         "等待 CarLife 画面就绪后启动投屏" to "Waiting for CarLife video before starting dashboard projection",

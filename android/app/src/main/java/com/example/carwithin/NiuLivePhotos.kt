@@ -45,11 +45,11 @@ internal fun NiuLivePhotos(
     capture: MutableState<NiuScreenCaptureService.Capture?>,
     onLog: (String) -> Unit,
     pictureReady: Boolean = false,
-    onConfirmed: (ByteArray) -> Unit = {},
+    onConfirmed: () -> Unit = {},
     independentMode: NiuWifiSourceMode? = null,
     independentStreamEnded: (() -> Unit)? = null,
     carLifeStream: MutableState<Boolean>? = null,
-    preview: (@Composable () -> Unit)? = null,
+    showRefreshButton: Boolean = false,
     reconnect: NiuBleLiveReconnectController? = null,
     autoBinding: NiuLiveConnectionContext? = null,
     autoSession: ((NiuLiveConnectionContext) -> NiuBleFileSession?)? = null,
@@ -382,7 +382,7 @@ internal fun NiuLivePhotos(
                         break
                     }
                     // Keep the last receipt visible until the next one arrives. Replacing
-                    // it with a shorter progress message moves the preview on every frame.
+                    // it with a shorter progress message would shift the buttons on every frame.
                     val v21Photo = activeSession.protocolVersion == 21 &&
                         activeSession.supportsGroupTailBusinessAcks
                     if (count == 0) status = if (v21Photo) {
@@ -451,7 +451,7 @@ internal fun NiuLivePhotos(
                         }
                         break
                     }
-                    if (!result.compatibility || result.businessConfirmed) onConfirmed(jpeg)
+                    if (!result.compatibility || result.businessConfirmed) onConfirmed()
                     previous = jpeg
                     count++
                     keepAliveTracker.recordSent()
@@ -643,7 +643,7 @@ internal fun NiuLivePhotos(
             if (!deferToReconnect) stop("授权或图片通道失效")
         }
     }
-    if (preview != null) {
+    if (showRefreshButton) {
         OutlinedButton(
             enabled = !sendBlocked && ready && pending == null && !single && !refreshPending &&
                 (sending != null || (!screenOnly && pictureReady && currentFrame != null)),
@@ -657,7 +657,6 @@ internal fun NiuLivePhotos(
                     else status = live.reason
                 }
             }) { Text(if (refreshPending) "等待刷新…" else "刷新画面") }
-        preview()
         if (!ready && sending == null) return
     }
     Text(
@@ -672,7 +671,7 @@ internal fun NiuLivePhotos(
             modifier = Modifier.fillMaxWidth()) { Text(if (single) "停止发送" else "停止连续发送") }
     } else {
         if (!screenOnly) {
-            OutlinedButton(enabled = !sendBlocked && ready && pending == null && currentFrame != null && (preview == null || pictureReady),
+            OutlinedButton(enabled = !sendBlocked && ready && pending == null && currentFrame != null && (!showRefreshButton || pictureReady),
                 modifier = Modifier.fillMaxWidth(), onClick = {
                     if (sendBlocked) return@OutlinedButton
                     val live = NiuAuthorizedIntegration.imageAvailability()

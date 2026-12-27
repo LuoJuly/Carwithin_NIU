@@ -449,7 +449,6 @@ internal fun NiuBleImagePreviewDialog(
     onLiveLog: (String) -> Unit,
     observedMtu: Int?,
     onLog: (String) -> Unit = {},
-    onConfirmed: (ByteArray) -> Unit = {},
     singleTest: Boolean = false,
     preparationStatus: String? = null,
     testConnectionValid: () -> Boolean = { false },
@@ -947,9 +946,6 @@ internal fun NiuBleImagePreviewDialog(
                                     isCancelled = { cancelRequested || !scope.isActive },
                                 )
                             }
-                            if (result.success && !result.skipped && result.ackGroups > 0 &&
-                                (!result.compatibility || result.businessConfirmed) &&
-                                session === NiuAuthorizedIntegration.imageAvailability().session) onConfirmed(jpeg)
                             transferStatus = when {
                                 result.skipped -> "已授权图片传输：已跳过（${result.reason}）"
                                 result.compatibility && result.success ->

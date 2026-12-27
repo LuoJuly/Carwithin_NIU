@@ -47,13 +47,27 @@ public enum AccessoryMessages {
 
     // CarPlayAvailability may omit the optional group. A reply is a capability
     // signal, not proof that iOS showed a prompt or loaded a dashboard theme.
-    static func themeAvailability(_ message: IAP2Message) -> Bool? {
-        guard message.id == 0x4300,
-              let group = message.parameters.first(where: { $0.id == 2 }),
-              let fields = try? IAP2Parameter.parse(group.value),
-              let value = fields.first(where: { $0.id == 0 })?.value,
-              value.count == 1, let flag = value.first, flag <= 1 else { return nil }
-        return flag == 1
+    enum ThemeStatus: String {
+        case available, unavailable, omitted, invalid
+
+        func allowsTheme(for attempt: UltraAttempt) -> Bool {
+            switch self {
+            case .available: return attempt != .local
+            case .omitted: return attempt == .plugin
+            case .unavailable, .invalid: return false
+            }
+        }
+    }
+
+    static func themeStatus(_ message: IAP2Message) -> ThemeStatus {
+        guard message.id == 0x4300 else { return .invalid }
+        let groups = message.parameters.filter { $0.id == 2 }
+        guard let group = groups.first else { return .omitted }
+        guard groups.count == 1, let fields = try? IAP2Parameter.parse(group.value) else { return .invalid }
+        let flags = fields.filter { $0.id == 0 }
+        guard let value = flags.first?.value else { return .omitted }
+        guard flags.count == 1, value.count == 1, let flag = value.first, flag <= 1 else { return .invalid }
+        return flag == 1 ? .available : .unavailable
     }
 
     public static func identification(name: String, deviceID: String, routeGuidance: Bool = false,

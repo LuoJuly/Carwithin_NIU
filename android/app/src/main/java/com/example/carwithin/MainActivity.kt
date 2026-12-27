@@ -1129,10 +1129,6 @@ class MainActivity : ComponentActivity() {
                 quickSetupStep--
                 return
             }
-            if (page == Page.NIU_VIDEO && niuPageActions.advanced) {
-                niuPageActions.advanced = false
-                return
-            }
             if (page == Page.FULLSCREEN) widgetOpenRequest = null
             page = when (page) {
                 Page.VEHICLES -> pairingParent
@@ -1453,7 +1449,7 @@ class MainActivity : ComponentActivity() {
                             Page.OUTPUT -> state.model.settingsTitle
                             Page.NIU_NETWORK -> "Wi-Fi 预设"
                             Page.NIU_BLE_PRESETS -> "蓝牙预设"
-                            Page.NIU_VIDEO -> if (niuPageActions.advanced) "高级投屏选项" else "Wi-Fi 输出设置"
+                            Page.NIU_VIDEO -> "Wi-Fi 输出设置"
                             Page.NIU_INDEPENDENT -> "小牛独立投屏"
                             Page.NIU_PRESETS -> "车型预设"
                             Page.VEHICLES -> "车辆配对"
@@ -1523,13 +1519,10 @@ class MainActivity : ComponentActivity() {
                             return@SaveableStateProvider
                         }
                         val mainScroll = rememberScrollState()
-                        val advancedScroll = rememberScrollState()
                         Column(
                             Modifier.fillMaxSize()
                                 .then(if (visiblePage == Page.NIU_ACCOUNT) Modifier.imePadding() else Modifier)
-                                .verticalScroll(
-                                    if (visiblePage == Page.NIU_VIDEO && niuPageActions.advanced) advancedScroll else mainScroll
-                                ).padding(horizontal = 20.dp, vertical = 18.dp),
+                            .verticalScroll(mainScroll).padding(horizontal = 20.dp, vertical = 18.dp),
                             verticalArrangement = Arrangement.spacedBy(22.dp),
                         ) {
                             when (visiblePage) {
@@ -2676,7 +2669,6 @@ class MainActivity : ComponentActivity() {
                         OutlinedButton(onClick = {}, enabled = false, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                             Text("刷新画面")
                         }
-                        Text("蓝牙输出预览 · 等待仪表确认首图", style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }

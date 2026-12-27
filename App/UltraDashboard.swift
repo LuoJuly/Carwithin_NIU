@@ -77,7 +77,11 @@ final class UltraDashboard: @unchecked Sendable {
         choice = UltraPreferences.selection(theme, dark: dark)
     }
 
-    func setAvailable(_ value: Bool) { lock.withLock { available = value } }
+    func setAvailable(_ value: Bool) {
+        lock.withLock {
+            available = value && (attempt != .plugin || choice != nil)
+        }
+    }
     var negotiated: UltraTheme? { lock.withLock { available ? theme : nil } }
     var selection: UltraSelection? { lock.withLock { available ? choice : nil } }
 

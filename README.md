@@ -183,6 +183,8 @@ Android 首次启动会请求把省电策略设为「无限制」，用于避免
 
 原厂主题模式需要手机同时提供 uiSync 和 HEVC。默认按 Linux Head Unit 的方式为两个 DPManaged 面板分别绑定视频 UUID，由手机分配初始屏幕资源。110 和 111 可分别解码 HEVC 或 H.264。130 通道的车况和界面同步分别记录，连接车况不代表布局已同步。启动六秒后的日志会列出两路视频字节数、同步状态与实际画面。
 
+使用 displayPlugins 时，若 iPhone 省略主题状态，App 仍会发送已导入主题的标识、版本和 SDK。明确拒绝、状态格式错误或无可用主题时使用兼容视频。日志中的 0x4301 记录实际发送的主题参数。手机提议 iAPChannel 时，可在日志中分别检查协商结果、130 连接和 iAP2 链路状态。判断原厂主题是否生效，请查看 uiSync 布局同步结果。
+
 在「CarPlay 模式 → 启动方式」选择 DPManaged（默认，仅协商原厂显示和布局）、displayPlugins（同时尝试只读车况）或本地合成。前两种模式在无线启动时使用接收端公钥和单一无线传输组。若 111 只有空记录且手机没有请求 110 或 uiSync，程序会尝试交还由接收端持有的主屏并请求界面。前台浏览器和本机预览持续约 6 秒仍无进展时，本次连接改用本地合成。小牛 Wi-Fi 和蓝牙不会自动重连，可手动选择本地合成后启动。
 
 本地合成使用普通 CarPlay 的实时视频和已导入的仪表样式，不依赖原厂布局同步。未收到副屏视频时使用主屏视频。日志中显示「本地合成」不能作为原厂 Ultra 启动成功的依据。iOS 普通和完整日志文件名在日期后附加六位本地时间，例如 CarWithin-full-diagnostics-2026-12-27-100608.txt。同秒重名时再附加序号。
@@ -281,7 +283,7 @@ iOS 和安卓选择小牛 Wi-Fi 投屏后，所有 Wi-Fi 车型都可以看到�
 
 以下按当前源码说明，已发布安装包可能缺少新功能。**首次测试请停车操作，先核对实际仪表，再选择投屏方式。**
 
-- iPhone 运行本机 CarPlay，Android 接收同机 CarLife。首页显示连接状态和输出预览，可进入对应的输出设置或刷新画面。Android 桌面小组件显示最近画面，点击回到应用操作。
+- iPhone 运行本机 CarPlay，Android 接收同机 CarLife。首页显示连接状态，可进入对应的输出设置或刷新画面。蓝牙投屏保留传输统计，不再显示最近确认的图片。单张图片测试仍可预览。Android 桌面小组件显示最近画面，点击回到应用操作。
 - iOS 在「添加小组件」中搜索 CarWithin，可选择静态地图、投屏或电源。每款都有小、中、大号，外观跟随系统切换。轻点小组件即可启动或返回本机 CarPlay，也可以用快捷指令启停。
 - iOS 快捷指令「按车辆启动投屏」的已保存启动配置在列表和选择器中显示 NXT Hyper 线条图标，顶层快捷指令磁贴仍使用系统 SF Symbol「scooter」，因为 Apple AppShortcut 仅支持系统符号。
 - 安卓下拉快捷设置，点编辑，将「启动 CarLife」和「停止 CarLife」拖到常用区域。两个按钮可单独添加。使用时按系统提示解锁，应用会沿用当前输出设置，首次连接仍需完成必要的授权。
@@ -428,7 +430,9 @@ iOS 和安卓选择小牛 Wi-Fi 投屏后，所有 Wi-Fi 车型都可以看到�
   `format, version, name, model, mode, width, height, fps, sourceFps, quality, mbps, gop, fragmented, fragmentDelayMs, autoRefreshMs, afterMotion, sps, packet, crc16, strict, heartbeat, heartbeatInterval, heartbeatTimeout, idleHeartbeat, mergeKeyframe, compatibility, adaptive, watchdog, staticSeconds, style, glow, encoding, delayEnabled, delayTenths`。
   `model` 为 `nxtHyper / nxWindPro2026 / nxHyper / nxPro2025 / fxPro2025 / nxtUltra / fxtUltra / u3Pro / generic`，`mode` 为 `instrument / p2p / hotspot / joined`，`style` 为 `breathe / water / dim / black`；`quality 0...4`、`mbps 0自动或1...6`、`gop 1/2/3/5`、`sourceFps 0/30/60`、`fps 0自动或应用支持的通用档位`、`packet 0倒计数/1时间戳偏移/2时间戳倒计数`、`delayTenths 1...20`。高级字段关闭时仍写完整有效值。文件只包含白名单画面/协议参数，不含 SSID、密码、IP、蓝牙信息、车辆/账户凭据、车架号、服务 Key、定位或权限/全局选项；本机记录另行保存底层内置预设、画面比例补偿、回包日志和 NX 直连启动策略等安全的平台专有参数。两侧以相同固定样例校验 JSON 字段与类型；`compatibility` 表示对应平台的兼容连接开关，不支持的跨平台组合保留原值并提示检查，不偷偷替换协议或连接方式。
 
-### 高级投屏选项（iOS / Android）
+### Wi-Fi 输出设置（iOS / Android）
+
+在「设置 → Wi-Fi 输出设置」直接调整参数。「画质与编码」包含高效视频压缩和编码策略。「大帧保护」开启后可调整阈值、目标和重编码次数。「分片与延迟」控制自适应分片和主动延迟。「画面刷新」可设置静止刷新间隔，再选择动效或自定义弹跳图案。「仪表互通」包含卡顿重连和当前连接方式支持的保活选项。
 
 - **高效视频压缩** 在所有小牛 Wi-Fi 车型上默认开启，旧配置缺少此项时也会开启。可按车型关闭，下次投屏恢复原编码模式。沿用 H.264 和所选分辨率，起始阶段使用原参数。画面持续小幅变化时最多 30 FPS，接近静止时最多 12 FPS，快速变化时恢复原有上限。用户设置、热点限速、网络反馈和大帧保护仍然有效。支持区域编码的 Android 15 及以上设备还会优先保留高对比度边缘。
 - **蓝牙图片投屏** 独立使用 JPEG。Android 手机共享、CarLife、独立地图和骑行仪表直接从像素快照生成仪表图片，iOS 继续使用原始像素帧。高清与普通编码共用原图，重试不再压缩上一次输出。

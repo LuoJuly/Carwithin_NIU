@@ -86,6 +86,12 @@ final class CarPlayMediaSession {
     private var ultraMapOpened = false
     private var ultraMapPackets = 0
     private var ultraRelease: [String: Any]?
+    private var ultraRecorded = false
+    func recordUltra() {
+        guard let ultra else { return }
+        ultraRecorded = true
+        if hasEventChannel { ultra.startIAP() }
+    }
     private var ultraReleased = false
     private var ultraRequestedUI = false
     private var ultraCommandIDs = [Int: String]()
@@ -161,6 +167,13 @@ final class CarPlayMediaSession {
         self.tracksOpeningPicture = verifiedStreams != nil || tracksOpeningPicture
         ultra = dashboard.map { UltraSession(queue: queue, peer: peerAddress, secret: secret, dashboard: $0) }
         ultra?.log = { [weak self] message in self?.onLog?(message) }
+        ultra?.sendIAP = { [weak self] data in
+            self?.sendCommand(["type": "iAPSendMessage", "params": ["data": data]], label: "iAPSendMessage") ?? false
+        }
+        ultra?.onGuidance = { [weak self] message in
+            guard let cluster = self?.cluster, cluster.supportsGuidance, cluster.mode == .custom else { return }
+            cluster.receive(message)
+        }
         ultra?.onUIConnected = { [weak self] in
             guard let self else { return }
             if self.video != nil { _ = self.requestKeyFrame() }
@@ -248,6 +261,7 @@ final class CarPlayMediaSession {
                                              canDecodeHEVC: hevc && browserScreens?.compositor != nil)
                 queue.asyncAfter(deadline: .now() + .seconds(6)) { [weak self, weak listener] in
                     guard let self, let listener, self.eventListener === listener, let active = self.ultra else { return }
+                    active.logIAPStatus()
                     self.onLog?(CWL("Ultra 启动检查：110 {1} 字节，111 {2} 字节，uiSync {3}，画面 {4}。",
                         [String(self.videoBytes), String(self.ultraMapBytes), active.uiStatus,
                          self.presentedView?.title ?? CWL("等待首帧")]))
@@ -594,6 +608,7 @@ final class CarPlayMediaSession {
             self.event = nil; self.eventCipher = nil; self.onLog?(CWL("事件通道已关闭"))
         }
         connection.start()
+        if ultraRecorded { ultra?.startIAP() }
         flushNightMode()
         flushClusterURL()
         if koveMapInputEpoch != nil { startMapRetryIfNeeded() }

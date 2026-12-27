@@ -244,13 +244,15 @@ final class SameDeviceProbe {
                     interface, String(configuration.port), String(configuration.controlPublicKey?.count ?? 0),
                     wifi == nil ? CWL("不发送 Wi-Fi 配置") : CWL("附带 Wi-Fi 配置")]))
         let installed = configuration.carPlayMode == .ultra ? configuration.cluster?.ultra?.negotiated : nil
-        if let installed {
-            onLog?(CWL("Ultra 启动参数：传输组 {1}，SDK {2}，主题版本 {3}。",
-                       [wifi == nil ? "0" : "1", installed.minimumSDKVersion, String(installed.version)]))
-        }
         try send(AccessoryMessages.startSession(address: configuration.controlAddress, port: configuration.port,
             deviceID: configuration.deviceID, wifi: wifi, airPlayPublicKey: configuration.controlPublicKey,
             theme: installed.map { ($0.identifier, $0.version, $0.minimumSDKVersion) }))
+        if let installed {
+            onLog?(CWL("Ultra 0x4301 已发送：传输组 {1}，SDK {2}，主题 {3}，版本 {4}。",
+                       [wifi == nil ? "0" : "1", installed.minimumSDKVersion, installed.identifier, String(installed.version)]))
+        } else if configuration.carPlayMode == .ultra {
+            onLog?(CWL("Ultra 0x4301 已发送，未附带主题或 SDK。"))
+        }
     }
     private func retryAfterNetworkHandoff(_ configuration: ReceiverConfiguration, includeWiFi: Bool) {
         let run = generation
@@ -353,13 +355,18 @@ final class SameDeviceProbe {
             guard authenticated, identified else { throw ProtocolError.malformed(CWL("认证或识别完成前收到 CarPlay 可用通知")) }
             let ultra = configuration.carPlayMode == .ultra
             if ultra {
-                if !requested && !hasControlOrVideo {
-                    configuration.cluster?.ultra?.setAvailable(AccessoryMessages.themeAvailability(message) == true)
+                let status = AccessoryMessages.themeStatus(message)
+                if !hasControlOrVideo, let dashboard = configuration.cluster?.ultra,
+                   !requested || (dashboard.attempt == .plugin && status == .unavailable) {
+                    // LIVI names the installed theme at both discovery and start.
+                    // An omitted optional flag is distinct from an explicit refusal.
+                    dashboard.setAvailable(status.allowsTheme(for: dashboard.attempt))
                 }
-                switch AccessoryMessages.themeAvailability(message) {
-                case .some(true): onLog?(CWL("CarPlay Ultra：iPhone 报告主题可用（themeAssets=1）。"))
-                case .some(false): onLog?(CWL("CarPlay Ultra：iPhone 报告主题不可用（themeAssets=0）。"))
-                case .none: onLog?(CWL("CarPlay Ultra：未收到有效主题状态，继续请求 CarPlay。"))
+                switch status {
+                case .available: onLog?(CWL("CarPlay Ultra：iPhone 报告主题可用（themeAssets=1）。"))
+                case .unavailable: onLog?(CWL("CarPlay Ultra：iPhone 报告主题不可用（themeAssets=0）。"))
+                case .omitted: onLog?(CWL("Ultra 0x4300 未提供 themeAssets，按启动方式决定是否发送主题。"))
+                case .invalid: onLog?(CWL("Ultra 0x4300 的主题状态格式无效。"))
                 }
             }
             for group in message.parameters {

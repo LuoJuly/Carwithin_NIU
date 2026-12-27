@@ -72,7 +72,6 @@ internal object NiuLocTable031 {
         "最近停止/失败：{1}" to "Last stop/failure: {1}",
         "最近有效回复：{1}（仅有效回包刷新；画面显示未知）" to "Last valid reply: {1} (refreshed only by valid replies; display state unknown)",
         "最近目的地" to "Recent destinations",
-        "最近获仪表回执的蓝牙图片" to "Bluetooth image last acknowledged by dashboard",
         "最高 {1} °C" to "Max {1} °C",
         "最高温度" to "Max temperature",
         "有效载荷预算为 0，已拒绝发送" to "Payload budget is 0; send rejected",

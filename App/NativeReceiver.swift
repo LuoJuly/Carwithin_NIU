@@ -1915,6 +1915,7 @@ final class NativeReceiver {
         case ("RECORD", _):
             guard state.media != nil else { throw ProtocolError.malformed(CWL("在 SETUP 前收到 RECORD")) }
             if configuration.usesLocalIOS16Compatibility { reportStartupMilestone(.record) }
+            state.media?.recordUltra()
             log(CWL("已接受 CarPlay RECORD，正在等待视频"))
             return RTSPResponse()
         case ("POST", "/pair-setup"):
@@ -1967,6 +1968,9 @@ final class NativeReceiver {
                     if url == nil || url?.hasPrefix("videoplayback") == false {
                         DispatchQueue.main.async { [weak self] in self?.onCarUIRequested?() }
                     }
+                }
+                if type == "iAPSendMessage", let data = (command["params"] as? [String: Any])?["data"] as? Data {
+                    state.media?.ultra?.receiveIAP(data)
                 }
                 if type == "modesChanged", let params = command["params"] as? [String: Any] {
                     for resource in params["resources"] as? [[String: Any]] ?? [] {

@@ -73,7 +73,6 @@ internal object NiuLocTable007 {
         "临时热点长时间未使用，已关闭；请重新创建或手动开启系统个人热点。" to "Temporary hotspot closed after prolonged inactivity; recreate it or enable system personal hotspot manually.",
         "主动延迟" to "Active delay",
         "主动延迟 {1} · " to "Active delay {1} · ",
-        "主动延迟、静止刷新、编码与重连" to "Active delay, static refresh, encoding & reconnect",
         "主动延迟需在 0.1–2.0 秒之间" to "Active delay must be between 0.1 and 2.0 seconds",
         "主动延迟需在 0.1–2.0 秒之间。" to "Active delay must be between 0.1 and 2.0 seconds.",
         "主动心跳 2s" to "Active heartbeat 2s",
