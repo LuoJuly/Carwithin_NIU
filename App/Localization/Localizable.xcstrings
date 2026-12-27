@@ -1,6 +1,248 @@
 {
   "sourceLanguage": "zh-Hans",
   "strings": {
+    "Luau 主题模块：{1}/3": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Luau theme modules: {1}/3"
+          }
+        }
+      }
+    },
+    "Ultra 111 已收到 {1}，累计 {2} 字节，关键帧 {3}。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra 111 received {1}, {2} bytes total, keyframe {3}."
+          }
+        }
+      }
+    },
+    "Ultra 111 视频记录无效，等待手机重新建立视频流。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invalid Ultra 111 video record. Waiting for the phone to reopen the stream."
+          }
+        }
+      }
+    },
+    "Ultra 130 屏幕同步：{1}，{2}。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra 130 panel sync: {1}, {2}."
+          }
+        }
+      }
+    },
+    "Ultra 130 已发送 RESET，第 {1} 次，{2}。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra 130 sent RESET, attempt {1}, {2}."
+          }
+        }
+      }
+    },
+    "Ultra 130 已断开：{1}，保留视频会话。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra 130 disconnected: {1}. Keeping video active."
+          }
+        }
+      }
+    },
+    "Ultra 130 布局握手发送失败，保留视频会话。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra 130 failed to send the layout handshake. Keeping video active."
+          }
+        }
+      }
+    },
+    "Ultra 130 布局握手超时：{1}，继续等待手机响应。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra 130 layout handshake timed out: {1}. Still listening for the phone."
+          }
+        }
+      }
+    },
+    "Ultra 130 布局消息处理失败，已停止本次布局同步。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra 130 layout message failed. Layout sync stopped for this connection."
+          }
+        }
+      }
+    },
+    "Ultra 130 忽略未知的物理屏幕。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra 130 ignored an unknown physical panel."
+          }
+        }
+      }
+    },
+    "Ultra 使用兼容视频：主题可用 {1}，手机支持 uiSync {2}、HEVC {3}。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra compatibility video: theme available {1}, phone offers uiSync {2}, HEVC {3}."
+          }
+        }
+      }
+    },
+    "Ultra 原厂 Luau 数据模块：{1}/3，速度字形：{2}。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra OEM Luau data modules: {1}/3, speed glyphs: {2}."
+          }
+        }
+      }
+    },
+    "Ultra 启动检查：110 {1} 字节，111 {2} 字节，uiSync {3}，画面 {4}。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra startup: 110 received {1} bytes, 111 received {2} bytes, uiSync {3}, view {4}."
+          }
+        }
+      }
+    },
+    "Ultra 屏幕声明：DPManaged，110 → {1}，111 → {2}，已声明 hevcInfo 和 uiSyncInfo。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra panels: DPManaged, 110 → {1}, 111 → {2}, hevcInfo and uiSyncInfo advertised."
+          }
+        }
+      }
+    },
+    "Ultra 已接受 130 请求：{1}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra accepted stream 130: {1}"
+          }
+        }
+      }
+    },
+    "Ultra 视频 {1}：{2}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra video {1}: {2}"
+          }
+        }
+      }
+    },
+    "仪表导航按键": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cluster navigation buttons"
+          }
+        }
+      }
+    },
+    "可重新导入原始 ZIP 以加载布局、配色和速度字形。未加载的部分沿用兼容样式。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reimport the original ZIP for layout, palette and speed glyphs. Missing items keep the fallback style."
+          }
+        }
+      }
+    },
+    "浏览器、本机预览、小牛 Wi-Fi 和蓝牙投屏支持 Ultra 画面。车速来自已授权的定位，电量、续航和胎压沿用骑行仪表设置。仅在导入时运行已校验的 Luau 数据模块，车况只读。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra supports the browser, local preview and NIU Wi-Fi and Bluetooth projection. Speed uses existing location access. Battery, range and tire pressure follow ride dashboard settings. Verified Luau data modules run only on import. Vehicle data is read-only."
+          }
+        }
+      }
+    },
+    "等待首帧": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Waiting for first frame"
+          }
+        }
+      }
+    },
+    "解码失败，等待关键帧：{1}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Decode failed. Waiting for a keyframe: {1}"
+          }
+        }
+      }
+    },
+    "首帧解码成功：{1}，{2}×{3}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "First frame decoded: {1}, {2}×{3}"
+          }
+        }
+      }
+    },
     "主屏": {
       "extractionState": "manual",
       "localizations": {

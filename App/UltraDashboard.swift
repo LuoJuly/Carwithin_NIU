@@ -124,19 +124,45 @@ final class UltraDashboard: @unchecked Sendable {
         return Drawing(selection: active, values: readings)
     }
 
+    private func drawSpeed(_ text: String, at point: CGPoint, ink: UIColor) -> Bool {
+        guard let font = theme?.digits, let atlas = UIImage(data: font.atlas)?.cgImage else { return false }
+        var pieces: [(UIImage, CGFloat)] = []
+        var width: CGFloat = 0
+        for character in text {
+            let key = String(character)
+            guard let rect = font.boxes[key], let advance = font.advances[key],
+                  let glyph = atlas.cropping(to: rect) else { return false }
+            pieces.append((UIImage(cgImage: glyph).withTintColor(ink, renderingMode: .alwaysOriginal), CGFloat(advance)))
+            width += CGFloat(advance)
+        }
+        var x = point.x - width / 2
+        for (glyph, advance) in pieces {
+            glyph.draw(at: CGPoint(x: x + (advance - glyph.size.width) / 2, y: point.y - glyph.size.height / 2))
+            x += advance
+        }
+        return !pieces.isEmpty
+    }
+
     /// Draw static accessory regions in CarDDP's 1920 x 720 upper-left coordinate system.
-    /// iOS supplies the navigation layer. No package code or vehicle controls are invoked.
+    /// Import-time Luau data feeds the overlay. The phone supplies navigation video.
     func render(_ drawing: Drawing) -> CIImage? {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         let selected = drawing.selection
         let layout = selected.layout
         let accent = selected.dark ? selected.palette.dark : selected.palette.light
-        let rgba = UInt32(accent.dropFirst(), radix: 16) ?? 0x54eedaff
-        let color = UIColor(red: CGFloat(rgba >> 24) / 255, green: CGFloat(rgba >> 16 & 255) / 255,
-                            blue: CGFloat(rgba >> 8 & 255) / 255, alpha: 1)
-        let ink: UIColor = selected.dark ? .white : .black
-        let backdrop = UIColor(white: selected.dark ? 0.055 : 0.96, alpha: 0.94)
+        func paint(_ string: String?) -> UIColor? {
+            guard let string, string.count == 9, string.first == "#",
+                  let rgba = UInt32(string.dropFirst(), radix: 16) else { return nil }
+            return UIColor(red: CGFloat(rgba >> 24) / 255, green: CGFloat(rgba >> 16 & 255) / 255,
+                           blue: CGFloat(rgba >> 8 & 255) / 255, alpha: CGFloat(rgba & 255) / 255)
+        }
+        func fill(_ name: String) -> UIColor? {
+            paint(selected.palette.fills?[name + (selected.dark ? ".darkMode" : ".lightMode")])
+        }
+        let color = (layout.name == "MapsMedia" ? fill("mapsMedia.primaryActive") : nil) ?? paint(accent) ?? .systemTeal
+        let ink = fill(layout.name == "Modular" ? "modular.largeText" : "radial.largeText") ?? (selected.dark ? .white : .black)
+        let backdrop = fill("radial.platter")?.withAlphaComponent(0.94) ?? UIColor(white: selected.dark ? 0.055 : 0.96, alpha: 0.94)
         let ring = theme.flatMap { UIImage(data: $0.ring) }
         let renderer = UIGraphicsImageRenderer(size: CGSize(width: 1920, height: 720), format: format)
         let image = renderer.image { _ in
@@ -184,7 +210,8 @@ final class UltraDashboard: @unchecked Sendable {
             if maps {
                 text(speed + " km/h", left.midX, left.maxY - 90, 86)
             } else {
-                text(speed, left.midX, left.midY - 20, 205)
+                let center = CGPoint(x: left.midX, y: left.midY - 20)
+                if !drawSpeed(speed, at: center, ink: ink) { text(speed, center.x, center.y, 205) }
                 text("km/h", left.midX, left.midY + 142, 57)
             }
             for i in rows.indices {

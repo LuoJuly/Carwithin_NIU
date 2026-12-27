@@ -92,13 +92,75 @@ final class UltraTests: XCTestCase {
         XCTAssertNil(try vehicle.update(UltraReadings()))
     }
 
+    func testPinnedModuleInterpreterAndSandbox() throws {
+        let source = Data(#"local v: number = 40; return {name="DigiRing", rect={{v+2,3},{600,480}}}"#.utf8)
+        let vm = try XCTUnwrap(UltraModule(source))
+        XCTAssertEqual(vm.text("name"), "DigiRing")
+        XCTAssertEqual(vm.frame("rect"), CGRect(x: 42, y: 3, width: 600, height: 480))
+        XCTAssertNil(vm.number("rect/#1/#9"))
+        XCTAssertNil(UltraModule(Data("return require('anything')".utf8)))
+        XCTAssertNil(UltraModule(Data("return os.time()".utf8)))
+        XCTAssertNil(UltraModule(Data("return false".utf8)))
+        XCTAssertNil(UltraModule(Data([0, 1, 2, 3])))
+    }
+
+    func testUltraDisplayAndFeatureContract() throws {
+        let offer = ["hevc", "uiSync", "vehicleStateProtocol"]
+        XCTAssertEqual(UltraProfile.enabled(offer, installed: true, canDecodeHEVC: true),
+                       ["uiSync", "hevc", "vehicleStateProtocol"])
+        XCTAssertTrue(UltraProfile.enabled(["uiSync"], installed: true, canDecodeHEVC: true).isEmpty)
+        XCTAssertTrue(UltraProfile.enabled(offer, installed: true, canDecodeHEVC: false).isEmpty)
+        XCTAssertEqual(UltraProfile.enabled(offer, installed: false, canDecodeHEVC: true), ["vehicleStateProtocol"])
+        let a = UUID().uuidString, b = UUID().uuidString
+        let streams: [Fields] = [["type": 110, "uuid": a], ["type": 111, "uuid": b]]
+        let panels = UltraProfile.panels(streams, center: "Center_Display", cluster: "Cluster_Display")
+        XCTAssertEqual(panels.compactMap { $0["uid"] as? String }, ["Center_Display", "Cluster_Display"])
+        XCTAssertEqual(panels.compactMap { ($0["initialVideoStreams"] as? [Fields])?.first?["uuid"] as? String }, [a, b])
+        XCTAssertEqual(panels.compactMap { $0["properties"] as? [String] },
+                       [["DPManaged"], ["DPManaged", "showsInstruments"]])
+        XCTAssertTrue(UltraProfile.panels([streams[0]], center: "center", cluster: "cluster").isEmpty)
+    }
+
+    func testActiveUiSyncResetAndLateReplies() throws {
+        let color = UltraLayout.Palette(id: "green", light: "", dark: "")
+        let layout = UltraLayout(id: "ring", name: "DigiRing", active: [:], palettes: [color])
+        let choice = UltraSelection(layout: layout, palette: color, dark: false)
+        var a = UltraSync(layouts: [], selection: choice, drivesCluster: false)
+        var b = UltraSync(layouts: [layout], selection: choice)
+        let request = try UltraPack.decode(a.begin(display: "Center_Display"))
+        XCTAssertEqual(request["displayUUID"] as? String, "Center_Display")
+        _ = try b.begin(display: "Cluster_Display")
+        _ = try b.begin(display: "Cluster_Display")
+        func message(_ display: String, _ sn: Int, kind: Int = 1, psn: Int = 1) throws -> UltraPack.Map {
+            let head = ["type": kind, "ssn": sn, "psn": psn, "asn": 1, "version": 2]
+            let body = try PropertyListSerialization.data(fromPropertyList: head, format: .binary, options: 0)
+            return ["displayUUID": display, "data": body]
+        }
+        XCTAssertTrue(try b.receive(panel: message("Cluster_Display", 1)).isEmpty)
+        XCTAssertEqual(try a.receive(panel: message("Center_Display", 1)).count, 1)
+        XCTAssertTrue(a.ready)
+        XCTAssertFalse(b.ready)
+        XCTAssertEqual(try b.receive(panel: message("Cluster_Display", 2)).count, 4)
+        XCTAssertTrue(b.ready)
+        XCTAssertEqual(try b.receive(panel: message("Cluster_Display", 2, kind: 2, psn: 5)).count, 1)
+        XCTAssertFalse(b.ready)
+        var transport = UltraFrames()
+        var frame = UltraFrames.pack(Data([1]))
+        XCTAssertFalse(try XCTUnwrap(transport.receive(frame).first).isUICommand)
+        frame.replaceSubrange(16..<20, with: "comm".utf8)
+        XCTAssertTrue(try XCTUnwrap(transport.receive(frame).first).isUICommand)
+        frame[31] = 1
+        XCTAssertFalse(try XCTUnwrap(transport.receive(frame).first).isUICommand)
+    }
+
     func testProjectionFallbackAndTouchRouting() {
         for mode in UltraView.allCases {
             XCTAssertNil(mode.resolved(main: false, cluster: false))
             XCTAssertEqual(mode.resolved(main: true, cluster: false), .main)
             XCTAssertEqual(mode.resolved(main: true, cluster: true), mode)
         }
-        XCTAssertNil(UltraView.pair.resolved(main: false, cluster: true))
+        XCTAssertEqual(UltraView.pair.resolved(main: false, cluster: true), .cluster)
+        XCTAssertNil(UltraView.main.resolved(main: false, cluster: true))
         XCTAssertEqual(UltraView.cluster.resolved(main: false, cluster: true), .cluster)
         XCTAssertNil(UltraView.cluster.mainY(0.9))
         XCTAssertNil(UltraView.pair.mainX(0.1, browserCanvas: true))

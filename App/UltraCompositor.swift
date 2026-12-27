@@ -59,9 +59,14 @@ final class UltraCompositor: @unchecked Sendable {
 
     func refresh() { worker.async { [weak self] in self?.force = true } }
 
-    func receive(_ data: Data, map: Bool, key: Bool) {
+    func setDiagnostics(_ log: @escaping (Int, String) -> Void) {
+        main.diagnostic = { log(110, $0) }
+        instruments.diagnostic = { log(111, $0) }
+    }
+
+    func receive(_ data: Data, codec: VideoCodec, map: Bool, key: Bool) {
         let decoder = map ? instruments : main
-        decoder.append(data, keyframe: key) { [weak self] in self?.requestKey?(map) }
+        decoder.append(data, keyframe: key, ultraCodec: codec) { [weak self] in self?.requestKey?(map) }
     }
 
     func end(map: Bool) {

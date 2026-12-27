@@ -169,7 +169,7 @@ struct ClusterCardLayer {
     }
 }
 
-/// One decoder per H.264 stream. Standard BLE needs only 111, Ultra uses one per display.
+/// One decoder per negotiated stream. Standard BLE needs only 111, Ultra uses one per display.
 /// Keep at most three compressed frames queued and one decoded frame for JPEG capture.
 final class ClusterBluetoothDecoder: @unchecked Sendable {
     private let worker = DispatchQueue(label: "CarWithin.cluster.ble", qos: .userInitiated)
@@ -178,13 +178,23 @@ final class ClusterBluetoothDecoder: @unchecked Sendable {
     private var latest: CVPixelBuffer?
     private var epoch = 0
     private var failed = false
+    private var reportedError = false
+    var diagnostic: ((String) -> Void)?
+
+    private func reportFailure(_ error: Error) {
+        let first = lock.withLock { () -> Bool in
+            defer { reportedError = true }
+            return !reportedError
+        }
+        if first { diagnostic?(CWL("解码失败，等待关键帧：{1}", [error.localizedDescription])) }
+    }
     private var parameters = VideoParameterSets(codec: .h264)
     private var decoder: TailingH264Decoder?
     private let context = CIContext(options: [.cacheIntermediates: false])
     var frame: CVPixelBuffer? { lock.withLock { latest } }
 
     func reset() {
-        lock.withLock { latest = nil; epoch &+= 1 }
+        lock.withLock { latest = nil; epoch &+= 1; failed = false; reportedError = false }
         worker.async { [self] in
             decoder?.invalidate()
             decoder = nil
@@ -192,7 +202,7 @@ final class ClusterBluetoothDecoder: @unchecked Sendable {
         }
     }
 
-    func append(_ data: Data, keyframe: Bool, request: @escaping () -> Void) {
+    func append(_ data: Data, keyframe: Bool, ultraCodec: VideoCodec? = nil, request: @escaping () -> Void) {
         guard slots.wait(timeout: .now()) == .success else {
             lock.withLock { failed = true }
             request()
@@ -208,23 +218,45 @@ final class ClusterBluetoothDecoder: @unchecked Sendable {
                     defer { failed = false }
                     return failed
                 }
+                let codec = ultraCodec ?? .h264
+                if parameters.codec != codec {
+                    parameters = VideoParameterSets(codec: codec)
+                    rebuild = true
+                    lock.withLock { latest = nil }
+                }
                 for unit in try AnnexB.units(in: data) {
-                    if VideoCodec.h264.parameterSet(unit) != nil {
+                    if codec.parameterSet(unit) != nil {
                         if parameters.absorb(unit) { rebuild = true }
                     } else { picture.append(unit) }
                 }
                 if rebuild { decoder?.invalidate(); decoder = nil }
+                if ultraCodec != nil && picture.isEmpty { return }
                 if decoder == nil {
                     guard keyframe, parameters.isComplete else { request(); return }
-                    decoder = try TailingH264Decoder(configuration: parameters.decoderConfigurationRecord(),
-                        output: { [weak self] buffer in
-                            guard let self else { return }
-                            self.lock.withLock { if self.epoch == run { self.latest = buffer } }
-                        }, failure: { [weak self] _ in
-                            guard let self else { return }
-                            self.lock.withLock { self.failed = true }
-                            request()
-                        })
+                    let output: (CVPixelBuffer) -> Void = { [weak self] buffer in
+                        guard let self else { return }
+                        let first = self.lock.withLock { () -> Bool in
+                            guard self.epoch == run else { return false }
+                            defer { self.latest = buffer; self.reportedError = false }
+                            return self.latest == nil || self.reportedError
+                        }
+                        if first {
+                            self.diagnostic?(CWL("首帧解码成功：{1}，{2}×{3}", [codec.displayName,
+                                String(CVPixelBufferGetWidth(buffer)), String(CVPixelBufferGetHeight(buffer))]))
+                        }
+                    }
+                    let failure: (Error) -> Void = { [weak self] error in
+                        guard let self, self.lock.withLock({ self.epoch == run }) else { return }
+                        self.lock.withLock { self.failed = true }
+                        self.reportFailure(error)
+                        request()
+                    }
+                    if ultraCodec != nil {
+                        decoder = try TailingH264Decoder(ultra: parameters, output: output, failure: failure)
+                    } else {
+                        decoder = try TailingH264Decoder(configuration: parameters.decoderConfigurationRecord(),
+                                                         output: output, failure: failure)
+                    }
                 }
                 guard let decoder, !picture.isEmpty else { return }
                 try decoder.decode(AnnexB.lengthPrefixed(picture),
@@ -232,6 +264,7 @@ final class ClusterBluetoothDecoder: @unchecked Sendable {
                     isKeyframe: keyframe)
                 decoder.waitForFrames()
             } catch {
+                reportFailure(error)
                 decoder?.invalidate()
                 decoder = nil
                 request()

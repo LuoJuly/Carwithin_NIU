@@ -8,6 +8,14 @@ final class UltraSession {
         case high = "FF4A6720-F2BE-4F56-A3E1-DB3B4E37D634"
         case normal = "3E2F3C61-AAD0-42CB-A8AA-BF22186DA62E"
         case ui = "07D9F906-8D64-4B54-A808-A20BCA2C51C2"
+
+        var label: String {
+            switch self {
+            case .ui: return "uiSync"
+            case .normal: return "vehicleStateProtocol/normal"
+            case .high: return "vehicleStateProtocol/high"
+            }
+        }
     }
 
     private final class Lane {
@@ -58,45 +66,98 @@ final class UltraSession {
                                sample: dashboard.readings)
     }
 
-    var mapID: String { dashboard.negotiated?.cluster ?? CarPlayMediaSession.mapUUID }
+    var managesPanels: Bool { features.contains("uiSync") }
+    var onUIConnected: (() -> Void)?
 
-    func negotiate(_ proposed: [String]) -> [String] {
-        var enabled = [String]()
-        if proposed.contains("vehicleStateProtocol") { enabled.append("vehicleStateProtocol") }
-        if proposed.contains("uiSync"), dashboard.selection != nil { enabled.append("uiSync") }
+    func negotiate(_ proposed: [String], canDecodeHEVC: Bool) -> [String] {
+        let enabled = UltraProfile.enabled(proposed, installed: dashboard.selection != nil, canDecodeHEVC: canDecodeHEVC)
         features = Set(enabled)
         log?(CWL("Ultra 协商结果：{1}", [enabled.isEmpty ? "—" : enabled.joined(separator: ", ")]))
+        if !managesPanels {
+            log?(CWL("Ultra 使用兼容视频：主题可用 {1}，手机支持 uiSync {2}、HEVC {3}。",
+                     [flag(dashboard.selection != nil), flag(proposed.contains("uiSync")), flag(proposed.contains("hevc"))]))
+        }
         return enabled
     }
 
+    private func flag(_ value: Bool) -> String { value ? "1" : "0" }
+
     func decorate(_ info: inout [String: Any]) {
-        guard !features.isEmpty, let displays = info["displays"] as? [[String: Any]] else { return }
         if features.contains("vehicleStateProtocol") { info["vehicleStateProtocolInfo"] = vehicle.info }
-        if features.contains("uiSync") { info["uiSyncInfo"] = [String: Any]() }
-        let theme = dashboard.negotiated
-        func panel(_ display: [String: Any], _ uid: String, stream: String?, instruments: Bool, plugin: String?) -> [String: Any] {
-            var fields = display.filter { ["widthPixels", "heightPixels", "widthPhysical", "heightPhysical"].contains($0.key) }
-            fields["uid"] = uid
-            fields["properties"] = instruments ? ["showsInstruments"] : [String]()
-            let video: [[String: Any]] = stream.map { [["uuid": $0, "originXPixels": 0, "originYPixels": 0, "zIndex": 0]] } ?? []
-            fields["initialVideoStreams"] = video
-            if let plugin {
-                fields["displayPlugins"] = [["uid": plugin, "videoStreams": stream.map { [$0] } ?? []] as [String: Any]]
-            }
-            return fields
-        }
-        var panels = [[String: Any]]()
-        for display in displays {
-            guard let id = display["uuid"] as? String else { continue }
-            let alt = display["type"] as? Int == 111
-            panels.append(panel(display, theme == nil ? id + "-panel" : id, stream: id, instruments: alt,
-                                plugin: alt && theme != nil ? id : nil))
-        }
-        if theme == nil, let display = displays.last {
-            let id = "b7e6c5a0-3333-4000-8000-000000000003"
-            panels.append(panel(display, id + "-panel", stream: nil, instruments: true, plugin: id + "-plugin"))
-        }
+        guard managesPanels, let theme = dashboard.negotiated,
+              var displays = info["displays"] as? [[String: Any]],
+              let alt = displays.firstIndex(where: { $0["type"] as? Int == 111 }) else { return }
+        let panels = UltraProfile.panels(displays, center: theme.center, cluster: theme.cluster)
+        guard panels.count == 2 else { return }
+        displays[alt]["primaryInputDevice"] = 3
+        displays[alt]["features"] = 10
+        // DPManaged controls the initial cluster scene. A standard map URL
+        // here would ask the phone to start a different UI on that stream.
+        displays[alt].removeValue(forKey: "initialURL")
+        info["displays"] = displays
+        info["hidDevices"] = (info["hidDevices"] as? [[String: Any]] ?? []) + [CarPlayInfo.clusterNavigationDevice()]
+        info["uiSyncInfo"] = [String: Any]()
+        info["hevcInfo"] = [String: Any]()
         info["displayPanels"] = panels
+        log?(CWL("Ultra 原厂 Luau 数据模块：{1}/3，速度字形：{2}。", [String(theme.modules ?? 0), flag(theme.digits != nil)]))
+        log?(CWL("Ultra 屏幕声明：DPManaged，110 → {1}，111 → {2}，已声明 hevcInfo 和 uiSyncInfo。",
+                 [theme.center, theme.cluster]))
+    }
+
+    var uiStatus: String {
+        guard managesPanels else { return "off" }
+        guard let lane = lanes[.ui] else { return "no-SETUP" }
+        guard lane.connection != nil else { return "no-TCP" }
+        return "center=" + flag(centerSync?.ready == true) + ",cluster=" + flag(sync?.ready == true)
+    }
+
+    private func beginUI(_ lane: Lane, attempt: Int) {
+        guard lanes[.ui] === lane, let theme = dashboard.negotiated else { return }
+        if sync?.ready == true && centerSync?.ready == true { return }
+        guard attempt <= 3 else {
+            log?(CWL("Ultra 130 布局握手超时：{1}，继续等待手机响应。", [uiStatus]))
+            return
+        }
+        do {
+            if centerSync?.ready != true, let reset = try centerSync?.begin(display: theme.center) {
+                try lane.send(UltraFrames.pack(reset))
+            }
+            if sync?.ready != true, let reset = try sync?.begin(display: theme.cluster) {
+                try lane.send(UltraFrames.pack(reset))
+            }
+            log?(CWL("Ultra 130 已发送 RESET，第 {1} 次，{2}。", [String(attempt), uiStatus]))
+            queue.asyncAfter(deadline: .now() + .seconds(attempt)) { [weak self, weak lane] in
+                guard let lane else { return }
+                self?.beginUI(lane, attempt: attempt + 1)
+            }
+        } catch {
+            log?(CWL("Ultra 130 布局握手发送失败，保留视频会话。"))
+            close(lane.id)
+        }
+    }
+
+    private func receiveUI(_ frame: UltraFrames.Frame, lane: Lane) throws {
+        guard frame.isUICommand, let theme = dashboard.negotiated else { return }
+        let panel = try UltraPack.decode(frame.message)
+        guard let id = panel["displayUUID"] as? String, id == theme.center || id == theme.cluster else {
+            log?(CWL("Ultra 130 忽略未知的物理屏幕。"))
+            return
+        }
+        let center = id == theme.center
+        let wasReady = center ? centerSync?.ready == true : sync?.ready == true
+        let previous = sync?.selected
+        let replies = try (center ? centerSync?.receive(panel: panel) : sync?.receive(panel: panel)) ?? []
+        for reply in replies { try lane.send(UltraFrames.pack(reply)) }
+        let ready = center ? centerSync?.ready == true : sync?.ready == true
+        if ready != wasReady {
+            log?(CWL("Ultra 130 屏幕同步：{1}，{2}。", [id, uiStatus]))
+        }
+        if !center {
+            dashboard.sync(sync?.selected, ready: ready)
+            if ready, let choice = sync?.selected, !wasReady || previous != choice {
+                log?(CWL("Ultra 布局同步完成：{1} · {2}", [choice.layout.name, choice.palette.id]))
+            }
+        }
     }
 
     func open(_ request: [String: Any]) throws -> [String: Any]? {
@@ -110,16 +171,17 @@ final class UltraSession {
         seeds.insert(seed)
         let lane = Lane(id: seeds.count, listener: listener, secret: secret, seed: seed)
         lanes[kind] = lane
+        log?(CWL("Ultra 已接受 130 请求：{1}", [kind.label]))
         listener.onConnection = { [weak self, weak lane] client in
             guard let self, let lane, self.lanes[kind] === lane, lane.connection == nil else { client.stop(); return }
             lane.listener.stop()
             lane.connection = client
-            self.log?(CWL("Ultra 通道 130 已连接：{1}", [kind == .ui ? "uiSync" : "vehicleStateProtocol"]))
+            self.log?(CWL("Ultra 通道 130 已连接：{1}", [kind.label]))
             client.reportsTerminalState = true
             client.onClose = { [weak self, weak lane] _ in
                 guard let self, let lane, self.lanes[kind] === lane else { return }
                 self.close(lane.id)
-                self.log?(CWL("Ultra 数据通道已断开，保留视频会话。"))
+                self.log?(CWL("Ultra 130 已断开：{1}，保留视频会话。", [kind.label]))
             }
             client.onBytes = { [weak self, weak lane] bytes in
                 guard let self, let lane, self.lanes[kind] === lane else { return }
@@ -128,26 +190,10 @@ final class UltraSession {
                     if let receipt = frame.receipt { try lane.send(receipt) }
                     guard !frame.message.isEmpty else { continue }
                     if kind == .ui {
-                        let panel = try UltraPack.decode(frame.message)
-                        // Both panels can share a DataStream. Never echo the cluster's
-                        // layout or its session and sequence numbers on the console.
-                        if let id = panel["displayUUID"] as? String, let theme = self.dashboard.negotiated {
-                            if id == theme.center {
-                                for reply in try self.centerSync?.receive(panel: panel) ?? [] {
-                                    try lane.send(UltraFrames.pack(reply))
-                                }
-                                continue
-                            }
-                            guard id == theme.cluster else { continue }
-                        }
-                        let previous = self.sync?.selected
-                        let wasReady = self.sync?.ready == true
-                        let replies = try self.sync?.receive(panel: panel) ?? []
-                        for reply in replies { try lane.send(UltraFrames.pack(reply)) }
-                        let ready = self.sync?.ready == true
-                        self.dashboard.sync(self.sync?.selected, ready: ready)
-                        if ready, let choice = self.sync?.selected, !wasReady || previous != choice {
-                            self.log?(CWL("Ultra 布局同步完成：{1} · {2}", [choice.layout.name, choice.palette.id]))
+                        do { try self.receiveUI(frame, lane: lane) }
+                        catch {
+                            self.log?(CWL("Ultra 130 布局消息处理失败，已停止本次布局同步。"))
+                            throw error
                         }
                     } else if let reply = try self.vehicle.receive(frame.message) {
                         try lane.send(UltraFrames.pack(reply))
@@ -163,6 +209,10 @@ final class UltraSession {
                 self.centerSync = UltraSync(layouts: [], selection: selection, drivesCluster: false)
             } else if kind != .ui { self.startNotifications() }
             client.start()
+            if kind == .ui {
+                self.beginUI(lane, attempt: 1)
+                self.onUIConnected?()
+            }
         }
         return ["type": 130, "streamID": lane.id, "dataPort": listener.port]
     }

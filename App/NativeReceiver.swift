@@ -1319,6 +1319,20 @@ final class NativeReceiver {
             log(CWL("CarPlay 尚未连接，无法发送「{1}」", [control.title]))
             return
         }
+        if media.presentedView == .cluster, media.ultra?.managesPanels == true {
+            let key: UInt8?
+            switch control {
+            case .select: key = 1
+            case .knobPrevious: key = 2
+            case .knobNext: key = 4
+            case .back: key = 32
+            default: key = nil
+            }
+            if let key {
+                media.pressHID(CarPlayInfo.HID.cluster, Data([key]), release: Data([0]))
+                return
+            }
+        }
         let knobUp = CarPlayInfo.knobReport()
         switch control {
         case .home: media.pressHID(CarPlayInfo.HID.knob, CarPlayInfo.knobReport(home: true), release: knobUp)
@@ -1669,6 +1683,10 @@ final class NativeReceiver {
                         let compositor = UltraCompositor(cluster: cluster, dashboard: dashboard,
                                                          browser: configuration.videoOutputPort != nil)
                         media.browserScreens?.compositor = compositor
+                        compositor.setDiagnostics { [weak self] stream, message in
+                            self?.log(CWL("Ultra 视频 {1}：{2}", [String(stream), message]))
+                        }
+                        let ready = self.onProjectionVideoReady
                         compositor.requestKey = { [weak self, weak media, weak state] map in
                             self?.queue.async { [weak self, weak media, weak state] in
                                 guard let self, let media, state?.media === media else { return }
@@ -1687,6 +1705,20 @@ final class NativeReceiver {
                                 defer { pendingFrames.signal() }
                                 guard let self, let media, self.generation == run, state?.media === media,
                                       media.browserScreens?.compositor != nil else { return }
+                                if media.presentedView == nil {
+                                    if let ready { DispatchQueue.main.async { ready() } }
+                                    if self.dashboardSourceID != nil {
+                                        self.dashboardVideoSeen = true
+                                        self.preVideoRecovery.disarm()
+                                        self.preVideoSession = nil
+                                        self.preVideoSessionID = nil
+                                        self.preVideoMedia = nil
+                                        self.clearDashboardRecovery()
+                                    }
+                                }
+                                if self.dashboardSourceID != nil {
+                                    self.dashboardSource.video = ProcessInfo.processInfo.systemUptime
+                                }
                                 if media.presentedView != view || media.showingTheme != themed {
                                     media.presentedView = view
                                     media.showingTheme = themed
@@ -1818,7 +1850,7 @@ final class NativeReceiver {
                         }
                         self.clearDashboardRecovery()
                     }
-                    if keyframe, !reportedProjectionVideo, let projectionVideoReady {
+                    if media.ultra == nil, keyframe, !reportedProjectionVideo, let projectionVideoReady {
                         reportedProjectionVideo = true
                         DispatchQueue.main.async { projectionVideoReady() }
                     }

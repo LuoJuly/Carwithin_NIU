@@ -3469,7 +3469,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         if usesUltra {
             // All supported cluster/center pairs declare 1920×720 at 157 dpi.
             // NIU's final encode size and BLE JPEG limits are independent.
-            return DisplayPlan(width: 1920, height: 720, fps: 30, codec: .h264, iconWidthMM: 311)
+            return DisplayPlan(width: 1920, height: 720, fps: 30, codec: UltraPreferences.load() == nil ? .h264 : .h265, iconWidthMM: 311)
         }
         if outputMode == .niuBLE {
             let source = NiuPhotoCanvas.sourceSize(for: NiuPhotoModel.current)
@@ -21347,6 +21347,12 @@ private struct CarPlayModePicker: View {
             if let theme, let layout {
                 Text(verbatim: theme.identifier + " · " + String(theme.version))
                     .font(.footnote.monospacedDigit())
+                Text(CWL("Luau 主题模块：{1}/3", [String(theme.modules ?? 0)]))
+                    .font(.footnote).foregroundStyle(.secondary)
+                if theme.modules != 3 {
+                    Text(CWL("可重新导入原始 ZIP 以加载布局、配色和速度字形。未加载的部分沿用兼容样式。"))
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
                 Picker(CWL("仪表布局"), selection: Binding(get: { layout.id }, set: { id in
                     layoutID = id
                     paletteID = ""
@@ -21494,7 +21500,7 @@ private struct CarPlayModePicker: View {
                 Label(CWL("Ultra 实验说明"), systemImage: "info.circle")
                     .font(.subheadline.weight(.semibold))
                 Text(CWL("选择 Ultra 后，App 会在连接时请求 iOS 提供模式选择。是否显示选项由 iOS 决定，已配对的设备可能沿用上次选择。"))
-                Text(CWL("浏览器、本机预览、小牛 Wi-Fi 和蓝牙投屏支持 Ultra 画面。车速来自已授权的定位，电量、续航和胎压沿用骑行仪表设置。仅共享只读车况，不执行主题脚本或车辆控制。"))
+                Text(CWL("浏览器、本机预览、小牛 Wi-Fi 和蓝牙投屏支持 Ultra 画面。车速来自已授权的定位，电量、续航和胎压沿用骑行仪表设置。仅在导入时运行已校验的 Luau 数据模块，车况只读。"))
             }
             .font(.subheadline)
             .foregroundStyle(.secondary)

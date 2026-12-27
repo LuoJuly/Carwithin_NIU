@@ -5,7 +5,7 @@ enum UltraView: String, CaseIterable, Sendable {
     case main, cluster, pair
 
     func resolved(main: Bool, cluster: Bool) -> Self? {
-        guard main else { return cluster && self == .cluster ? .cluster : nil }
+        guard main else { return cluster && self != .main ? .cluster : nil }
         return cluster ? self : .main
     }
 
@@ -27,11 +27,42 @@ enum UltraView: String, CaseIterable, Sendable {
     }
 }
 
+/// Physical panel names belong to the installed theme. Video streams and HID
+/// use stable receiver UUIDs even when a theme has the same display names.
+enum UltraProfile {
+    static func enabled(_ offer: [String], installed: Bool, canDecodeHEVC: Bool) -> [String] {
+        var result = [String]()
+        let native = installed && canDecodeHEVC && offer.contains("uiSync") && offer.contains("hevc")
+        if native { result += ["uiSync", "hevc"] }
+        if (native || !installed) && offer.contains("vehicleStateProtocol") { result.append("vehicleStateProtocol") }
+        return result
+    }
+
+    static func panels(_ displays: [[String: Any]], center: String, cluster: String) -> [[String: Any]] {
+        guard !center.isEmpty, !cluster.isEmpty, center != cluster else { return [] }
+        var result = [[String: Any]]()
+        var ids = Set<UUID>()
+        for type in [110, 111] {
+            guard let display = displays.first(where: { $0["type"] as? Int == type }),
+                  let id = display["uuid"] as? String, let uuid = UUID(uuidString: id),
+                  ids.insert(uuid).inserted else { return [] }
+            var panel = display.filter { ["widthPixels", "heightPixels", "widthPhysical", "heightPhysical"].contains($0.key) }
+            panel["uid"] = type == 110 ? center : cluster
+            panel["properties"] = type == 110 ? ["DPManaged"] : ["DPManaged", "showsInstruments"]
+            let stream: [String: Any] = ["uuid": id, "originXPixels": 0, "originYPixels": 0, "zIndex": 0]
+            panel["initialVideoStreams"] = [stream]
+            result.append(panel)
+        }
+        return result
+    }
+}
+
 struct UltraLayout: Codable, Equatable, Sendable {
     struct Palette: Codable, Equatable, Sendable {
         let id: String
         let light: String
         let dark: String
+        var fills: [String: String]? = nil
     }
     let id: String
     let name: String
@@ -109,32 +140,41 @@ struct UltraSync {
         return try UltraPack.encode(frame)
     }
 
+    /// A channel brings up each display independently. Retries advance the
+    /// session number so a delayed completion cannot acknowledge a new reset.
+    mutating func begin(display: String) throws -> Data {
+        session += 1
+        tx = 1
+        rx = 0
+        waiting = true
+        ready = false
+        return try packet(["displayUUID": display], 0, version: 2)
+    }
+
     mutating func receive(_ message: Data) throws -> [Data] {
         try receive(panel: UltraPack.decode(message))
     }
 
     mutating func receive(panel envelope: UltraPack.Map) throws -> [Data] {
-        var panel = envelope
-        guard let body = panel.removeValue(forKey: "data") as? Data else { return [] }
+        guard let display = envelope["displayUUID"] as? String, !display.isEmpty,
+              let body = envelope["data"] as? Data else { return [] }
+        let panel: UltraPack.Map = ["displayUUID": display]
         let header = try Self.plist(body)
         guard let type = header["type"] as? Int else { return [] }
         if type == 0 {
             if waiting { return [] }
-            session += 1
-            tx = 1
-            rx = 0
-            waiting = true
-            ready = false
             phoneID = header["id"]
-            return [try packet(panel, 0, version: 2)]
+            return [try begin(display: display)]
         }
         guard header["ssn"] as? Int == session, session > 0 else { return [] }
         let sequence = header["psn"] as? Int ?? 0
         if type == 1 && waiting {
+            guard sequence >= 0, sequence < Int.max else { return [] }
             ready = true
             waiting = false
             rx = sequence
             let version = min(2, max(1, header["version"] as? Int ?? 1))
+            phoneID = header["id"] ?? phoneID
             if !drivesCluster { return [try packet(panel, 1, version: version)] }
             let layout: Fields = ["layoutID": selected.layout.id, "paletteID": selected.palette.id,
                                   "activeComponents": selected.layout.active, "appearanceMode": selected.dark ? 1 : 0,
@@ -143,7 +183,9 @@ struct UltraSync {
                         packet(panel, 2, command: 5, content: layout), packet(panel, 2, command: 7, content: ["tokenID": 4711])]
         }
         guard ready, type == 2 || type == 3 else { return [] }
-        let duplicate = sequence > 0 && sequence <= rx
+        guard sequence > 0, sequence < Int.max else { return [] }
+        if sequence > rx && sequence - rx > 1 { return [try begin(display: display)] }
+        let duplicate = sequence <= rx
         rx = max(rx, sequence)
         guard type == 2 else { return [] }
         var replies = [Data]()
