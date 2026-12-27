@@ -158,6 +158,25 @@ struct UltraLayout: Codable, Equatable, Sendable {
         return name == "MapsMedia" ? CGRect(x: 0, y: 0, width: 1920, height: 720)
             : CGRect(x: 660, y: 120, width: 600, height: 480)
     }
+    // Only the locally composed secondary stream can negotiate its own
+    // aspect ratio. The main video and the final canvas stay 1920 × 720.
+    var localMapSize: CGSize? {
+        let zone = mapRect
+        guard zone.width == 600 else { return nil }
+        if zone.height == 480 { return CGSize(width: 800, height: 640) }
+        if zone.height == 600 { return CGSize(width: 800, height: 800) }
+        return nil
+    }
+
+    func localMapCrop(_ frame: CGRect, mode: CarPlayClusterMode) -> CGRect {
+        // Some senders reuse the main canvas. Keep its entire height and
+        // trim the sides only for a dedicated, map-only secondary feed.
+        guard localMapSize != nil, mode == .map || mode == .custom, frame.height > 0 else { return frame }
+        let width = frame.height * mapRect.width / mapRect.height
+        guard width < frame.width else { return frame }
+        return CGRect(x: frame.midX - width / 2, y: frame.minY, width: width, height: frame.height)
+    }
+
     func dial(left: Bool) -> CGRect {
         if name.hasPrefix("Single") {
             return CGRect(x: left ? 660 : 30, y: 30, width: 600, height: 600)

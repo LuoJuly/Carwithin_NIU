@@ -489,6 +489,22 @@ final class UltraTests: XCTestCase {
         }
     }
 
+    func testLocalMapFillsInsetWithoutStretchingCards() {
+        let wide = CGRect(x: 0, y: 0, width: 1920, height: 720)
+        let ring = UltraLayout(id: "a", name: "DigiRing", active: [:], palettes: [])
+        let single = UltraLayout(id: "b", name: "SingleDigiRing", active: [:], palettes: [])
+        let maps = UltraLayout(id: "c", name: "MapsMedia", active: [:], palettes: [])
+        XCTAssertEqual(ring.localMapSize, CGSize(width: 800, height: 640))
+        XCTAssertEqual(single.localMapSize, CGSize(width: 800, height: 800))
+        XCTAssertNil(maps.localMapSize)
+        XCTAssertEqual(ring.localMapCrop(wide, mode: .map), CGRect(x: 510, y: 0, width: 900, height: 720))
+        XCTAssertEqual(single.localMapCrop(wide, mode: .custom), CGRect(x: 600, y: 0, width: 720, height: 720))
+        XCTAssertEqual(maps.localMapCrop(wide, mode: .map), wide)
+        XCTAssertEqual(ring.localMapCrop(wide, mode: .combined), wide)
+        XCTAssertEqual(ring.localMapCrop(wide, mode: .turn), wide)
+        XCTAssertEqual(ring.localMapCrop(ring.mapRect, mode: .map), ring.mapRect)
+    }
+
     func testManagedFallbackWaitsForVideoAndYieldsToSync() {
         var state = UltraManagedFallback()
         func active(_ t: Double, _ eligible: Bool, _ ready: Bool, _ main: Bool, _ cluster: Bool) -> Bool {

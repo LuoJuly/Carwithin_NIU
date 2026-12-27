@@ -900,8 +900,12 @@ struct NiuDashValues {
 /// Feeding is driven by the existing ANTBMSController refresh; no new timer or BLE link.
 @MainActor
 enum NiuDashData {
-    static func ultraSnapshot() -> NiuDashValues {
-        NiuDashRuntime.shared.ultraSnapshot(NiuDashOptions.load())
+    static func ultraSnapshot(_ options: NiuDashOptions) -> NiuDashValues {
+        // Wheel history is aggregated across requested sensors. Ultra only
+        // displays pressure, so an old temperature must not hide fresh pressure.
+        var requested = options
+        requested.wheelTemperature = false
+        return NiuDashRuntime.shared.ultraSnapshot(requested)
     }
 
     static func read(_ stats: NiuRideSnapshot, _ options: NiuDashOptions) -> NiuDashValues {

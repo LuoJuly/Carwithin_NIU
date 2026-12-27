@@ -195,7 +195,7 @@ DPManaged 主屏 110 单独请求 Wallpaper 布局和配色。诊断里的 cente
 
 **只有静态资源的旧主题请重新导入一次原始 ZIP**。预览使用示例数据。选好主题、布局和配色后，停止并重新启动 CarPlay。选择 DPManaged 和仪表屏或双屏组合后，若有视频但仪表同步或视频 111 仍未就绪，本机会在等待 1.5 秒后先绘制仪表。地图仍需手机视频。日志里的「DPManaged 原厂 Luau 场景已出画」表示本机已生成原厂图层，cluster=1 表示手机完成了仪表同步。
 
-这五个包的油量刻度显示车辆电量百分比。车速使用已授权的定位数据。前后轮胎压以 bar 为单位显示在表盘下方。缺失或过期的车况不补零，油量映射仅用于本机绘制。
+这五个包的油量刻度显示车辆电量百分比。车速使用已授权的定位数据。在「CarPlay 模式」开启「显示胎压」，该开关与骑行仪表共用。登录小牛账号并选车后，前后轮分别使用 60 秒内的云端读数，单位为 bar。诊断中搜索「Ultra 胎压」可查看未显示的原因。本地合成按仪表的地图窗口比例请求副屏。手机仍返回宽屏纯地图时，只裁去地图两侧，保留完整高度。缺失或过期的车况不补零，油量映射仅用于本机绘制。
 
 本机渲染器基于 [Linux Head Unit](https://github.com/gautch29/linux-headunit/tree/4a159beb24e368040e1f3943147c48bda16967c9/src/theme)，参考 [xcertplay 的 iAP2-rewrite 场景规划](https://github.com/shilapi/xcertplay/blob/iAP2-rewrite/common/src/main/java/com/shilapi/xcertplay/CarPlayOemScenePlan.kt) 保留手机地图区域。布局和配色变化会重新加载场景。脚本只能读取经过校验的包内资源和只读数据，缺少的车辆信号保持不可用。部分图层效果和原车控件仍有限制。加载中、校验或渲染失败时沿用自绘仪表。普通 CarPlay 不启动该运行环境。
 

@@ -3943,6 +3943,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let ultra = supportsUltra && config.carPlayMode == .ultra
             ? UltraDashboard(theme: UltraPreferences.load(), dark: traitCollection.userInterfaceStyle == .dark,
                              attempt: ultraAttempt) : nil
+        ultra?.onPressureStatus = { [weak self] message in self?.log(message) }
         if ultra?.attempt == .local {
             // Keep the compositor and local preferences, omit native theme signalling.
             config.carPlayMode = .standard
@@ -21401,6 +21402,7 @@ private struct CarPlayModePicker: View {
     @Environment(\.colorScheme) private var themeScheme
     @State private var saved = Set(UltraTheme.assets.filter(\.isSaved).map(\.id))
     @State private var libraryOpen = UltraPreferences.load() == nil
+    @AppStorage(NiuDashWheelPreferences.pressureKey) private var showPressure = false
     @State private var removalID: String?
     @State private var confirmRemoval = false
     @State private var transfer: Task<Void, Never>?
@@ -21721,6 +21723,13 @@ private struct CarPlayModePicker: View {
                     Text(CWL("连接中可直接切换。双屏上方为仪表，下方为可触控的主屏。本地合成在副屏视频到达前使用主屏视频。"))
                 }
                 themeSection
+                Section {
+                    Toggle(isOn: $showPressure) {
+                        Label(CWL("显示胎压"), systemImage: "gauge.with.dots.needle.50percent")
+                    }
+                } footer: {
+                    Text(CWL("与骑行仪表共用开关。请登录小牛账号并选择车辆。仅显示最近 60 秒内的云端胎压，缺少实时读数时显示横线或隐藏该项。"))
+                }
             }
             Section {
                 Label(CWL("Ultra 实验说明"), systemImage: "info.circle")

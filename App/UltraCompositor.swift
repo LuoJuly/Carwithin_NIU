@@ -177,7 +177,11 @@ final class UltraCompositor: @unchecked Sendable {
             previousScene = native
         }
         if view != .main, clusterVideo != nil || fallback {
-            let map = clusterVideo.map { CIImage(cvPixelBuffer: $0) } ?? CIImage(color: .black).cropped(to: full)
+            var map = clusterVideo.map { CIImage(cvPixelBuffer: $0) } ?? CIImage(color: .black).cropped(to: full)
+            if local, panel != nil, let drawing {
+                let crop = drawing.selection.layout.localMapCrop(map.extent, mode: cluster.mode)
+                if crop != map.extent { map = map.cropped(to: crop) }
+            }
             var video = full
             if let drawing {
                 let zone = drawing.selection.layout.mapRect

@@ -1,6 +1,61 @@
 {
   "sourceLanguage": "zh-Hans",
   "strings": {
+    "Ultra 胎压，前轮 {1}，后轮 {2}。{3}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra tire pressure. Front {1}, rear {2}. {3}"
+          }
+        }
+      }
+    },
+    "与骑行仪表共用开关。请登录小牛账号并选择车辆。仅显示最近 60 秒内的云端胎压，缺少实时读数时显示横线或隐藏该项。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Shares the ride dashboard setting. Sign in to NIU and select a vehicle. Only cloud readings from the last 60 seconds are shown. Unavailable values appear as dashes or are hidden."
+          }
+        }
+      }
+    },
+    "Ultra 胎压开关已关闭，可在「CarPlay 模式」开启。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra tire pressure is off. Enable it in CarPlay Mode."
+          }
+        }
+      }
+    },
+    "显示胎压": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show Tire Pressure"
+          }
+        }
+      }
+    },
+    "历史读数": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Last known"
+          }
+        }
+      }
+    },
     "DPManaged 仪表同步和视频已就绪，结束本机接管。": {
       "extractionState": "manual",
       "localizations": {

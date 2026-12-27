@@ -1,6 +1,7 @@
 import Foundation
 import UIKit
 import CoreImage
+import AVFoundation
 
 extension UltraView {
     var title: String {
@@ -77,6 +78,8 @@ final class UltraDashboard: @unchecked Sendable {
     let theme: UltraTheme?
     let attempt: UltraAttempt
     @MainActor var onStartupStall: (() -> Void)?
+    @MainActor var onPressureStatus: ((String) -> Void)?
+    @MainActor private var lastPressureStatus: String?
     private let speed = NiuMapSpeed()
     private var available = false
     private var sample = UltraReadings()
@@ -101,6 +104,9 @@ final class UltraDashboard: @unchecked Sendable {
         lock.withLock {
             available = value && (attempt != .plugin || choice != nil)
         }
+    }
+    var localMapSize: CGSize? {
+        lock.withLock { attempt == .local ? choice?.layout.localMapSize : nil }
     }
     var negotiated: UltraTheme? { lock.withLock { available ? theme : nil } }
     var selection: UltraSelection? { lock.withLock { available ? choice : nil } }
@@ -132,17 +138,37 @@ final class UltraDashboard: @unchecked Sendable {
         timer?.invalidate()
         timer = nil
         speed.stop()
+        lastPressureStatus = nil
         lock.withLock { updated = 0; sample = UltraReadings(); synced = false; latest = nil }
     }
 
     @MainActor private func refresh() {
-        let values = NiuDashData.ultraSnapshot()
+        let settings = NiuDashOptions.load()
+        let values = NiuDashData.ultraSnapshot(settings)
         let kmh = speed.kmh.flatMap { $0.isFinite && (0...300).contains($0) ? Int($0.rounded()) : nil }
         let snapshot = UltraReadings(kmh: kmh, charge: values.socIsLastKnown ? nil : values.soc,
             range: values.socIsLastKnown ? nil : values.rangeKm,
             front: values.frontWheelHistorical ? nil : values.frontPressureBar,
             rear: values.backWheelHistorical ? nil : values.backPressureBar)
         lock.withLock { updated = ProcessInfo.processInfo.systemUptime; sample = snapshot }
+        let reason: String
+        if !settings.wheelPressure {
+            reason = CWL("Ultra 胎压开关已关闭，可在「CarPlay 模式」开启。")
+        } else {
+            func status(_ value: Double?, _ historical: Bool) -> String {
+                if historical { return CWL("历史读数") }
+                return value == nil ? CWL("无数据") : CWL("实时")
+            }
+            let note = snapshot.front == nil || snapshot.rear == nil ? values.wheelNote : ""
+            reason = CWL("Ultra 胎压，前轮 {1}，后轮 {2}。{3}", [
+                status(snapshot.front, values.frontWheelHistorical),
+                status(snapshot.rear, values.backWheelHistorical), note
+            ])
+        }
+        if reason != lastPressureStatus {
+            lastPressureStatus = reason
+            onPressureStatus?(reason)
+        }
     }
 
     struct Drawing: Equatable {
@@ -236,7 +262,10 @@ final class UltraDashboard: @unchecked Sendable {
             let left = layout.dial(left: true), right = layout.dial(left: false)
             let speed = drawing.values.kmh.map { String($0) } ?? "—"
             let rows = drawing.values.rows
-            let icons = ["battery.75", "road.lanes", "arrow.up.circle", "arrow.down.circle"]
+            let battery = drawing.values.charge.map { level in
+                "battery." + String(((min(100, max(0, level)) + 12) / 25) * 25)
+            } ?? "bolt"
+            let icons = [battery, "road.lanes", "arrow.up.circle", "arrow.down.circle"]
             let radius: CGFloat = band ? 64 : 300
             for panel in [left, right] {
                 let box = maps ? CGRect(x: panel.minX, y: panel.maxY - 180, width: panel.width, height: 180) : panel
@@ -276,8 +305,14 @@ final class UltraDashboard: @unchecked Sendable {
                 let x = maps ? right.minX + 20 + CGFloat(i % 2) * 290 : right.midX - 178
                 let y = maps ? right.maxY - 130 + CGFloat(i / 2) * 80 : right.midY - 148 + CGFloat(i) * 100
                 let side: CGFloat = maps ? 42 : 58
-                UIImage(systemName: icons[i])?.withTintColor(color, renderingMode: .alwaysOriginal)
-                    .draw(in: CGRect(x: x, y: y - side / 2, width: side, height: side))
+                // Keep the same column center for both cards and dials. Wide
+                // battery symbols need extra horizontal space, never a stretch.
+                let slot = CGRect(x: x - side * 0.2, y: y - side / 2, width: side * 1.4, height: side)
+                let config = UIImage.SymbolConfiguration(pointSize: side, weight: .medium)
+                if let symbol = UIImage(systemName: icons[i], withConfiguration: config) {
+                    let rect = AVMakeRect(aspectRatio: symbol.size, insideRect: slot)
+                    symbol.withTintColor(color, renderingMode: .alwaysOriginal).draw(in: rect)
+                }
                 text(rows[i], x + (maps ? 157 : 225), y, maps ? 38 : 56)
             }
         }
