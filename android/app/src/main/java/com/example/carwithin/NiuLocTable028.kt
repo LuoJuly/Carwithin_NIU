@@ -48,7 +48,7 @@ internal object NiuLocTable028 {
         "按原比例显示完整画面。" to "Show full frame at original aspect ratio.",
         "按实际视频比例自动校正，保留四角并模糊填边。微调 100% 表示保持自动校正结果，下次启动生效。" to "Auto-corrects to actual video aspect, keeps corners and fills edges with blur. Fine-tune 100% keeps auto-corrected result; takes effect next start.",
         "按年款选择档位，打开仪表手机互联页。24 款标准档无画面时，停止后再试 24 款测试 2。" to "Select profile by year and open dashboard phone connectivity page. If 2024 standard shows no video, stop and try 2024 Test 2.",
-        "按当前 Wi-Fi 名称匹配保存的预设，不切换连接方式或更改手机热点和直连组。" to "Matches saved preset by current Wi-Fi name without switching connection mode or changing phone hotspot/direct group.",
+        "按当前 Wi-Fi 名称匹配已保存的预设。手选优先，本次运行不会自动替换。重新开启可恢复匹配。不更改热点或直连组。" to "Match saved presets by Wi-Fi name. Manual picks take priority for this session. Re-enable to resume matching. Hotspots and direct groups are unchanged.",
         "按手机屏幕比例自动适配" to "Auto-fit to phone screen aspect ratio",
         "按片数调整间隔" to "Adjust interval by chunk count",
         "按确认耗时、补发与实际字节动态调整后续质量、间隔和单图目标（1024 字节至用户上限），连续健康后逐步恢复；首图、单图和强制刷新保持原设。" to "Dynamically adjusts subsequent quality, interval, and per-image target (1024 bytes to user limit) by ack latency, resends, and actual bytes, recovering gradually when healthy; first image, single image, and forced refresh keep original settings.",

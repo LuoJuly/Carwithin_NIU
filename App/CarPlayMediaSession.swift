@@ -698,6 +698,7 @@ final class CarPlayMediaSession {
     /// Latest wanted day/night state; kept until the event channel can carry it.
     private var pendingNightMode: Bool?
     func setNightMode(_ night: Bool) {
+        cluster?.setNightMode(night)
         pendingNightMode = night
         flushNightMode()
     }

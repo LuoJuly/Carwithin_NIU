@@ -308,6 +308,7 @@ struct Runtime::Impl {
         lua_pop(L, 1);
         lua_pushboolean(L, 1);
       }
+      if (name == "MeasurementLabelGauge") h.match_temperature_font(L);
       if (name == "Ticks") h.observe_dial_labels(L);
       if (name == "DigiBarProgressGauge") h.observe_power_band(L);
       if (name == "APL.StableNumberLayer") h.observe_stable_number_constructor(L);
@@ -316,6 +317,34 @@ struct Runtime::Impl {
       return 1;
     });
   }
+  // Match the lower thermometer with the theme's own atlas. Keep signed
+  // resources untouched and fit a negative two-digit value in the 96 pt slot.
+  void match_temperature_font(lua_State* L) {
+    const int original = lua_absindex(L, -1);
+    compile(L, R"(
+      return function(labels)
+        local function outside(configuration, controller, appearance)
+          local font = configuration.font
+          if font and font.getName and font:getName() == "System-Medium-32" then
+            local ok, larger = pcall(function()
+              return require("APL.RasterFont").new("System-Medium-36")
+            end)
+            if ok and larger then
+              configuration = setmetatable({font=larger, unitFont=larger, valueTracking=-1.5}, {__index=configuration})
+            end
+          end
+          return labels.newOutsideTemperature(configuration, controller, appearance)
+        end
+        return setmetatable({newOutsideTemperature=outside}, {__index=labels, __metatable="outside temperature"})
+      end
+    )", "host-outside-temperature");
+    check(lua_pcall(L, 0, 1, 0), L);
+    lua_pushvalue(L, original);
+    check(lua_pcall(L, 1, 1, 0), L);
+    lua_setreadonly(L, -1, 1);
+    lua_replace(L, original);
+  }
+
   // Only the classic right-hand gradient has a second, independent track.
   // Retain the theme's progress shader, frame, palette, and appearance updates.
   // No changes to the theme files or to the phone's vehicle characteristics.

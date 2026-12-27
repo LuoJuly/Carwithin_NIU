@@ -632,7 +632,7 @@ internal fun NiuNetworkSettingsPage(
             }
             NiuSwitchRow(
                 "自动匹配当前 Wi-Fi",
-                "按当前 Wi-Fi 名称匹配保存的预设，不切换连接方式或更改手机热点和直连组。",
+                "按当前 Wi-Fi 名称匹配已保存的预设。手选优先，本次运行不会自动替换。重新开启可恢复匹配。不更改热点或直连组。",
                 icon = SettingsSymbols.Wifi,
                 accent = IconGreen,
                 checked = currentGlobalAuto,

@@ -211,7 +211,7 @@ enum NiuPixelBufferRenderer {
 
 // MARK: - 骑行仪表原生渲染器（UIKit / CoreGraphics，无 WebView）
 
-private func niuDashColor(_ hex: String, alpha: CGFloat = 1) -> UIColor {
+func niuDashColor(_ hex: String, alpha: CGFloat = 1) -> UIColor {
     var text = hex.trimmingCharacters(in: .whitespacesAndNewlines)
     if text.hasPrefix("#") { text.removeFirst() }
     var value: UInt64 = 0
@@ -2775,7 +2775,7 @@ private struct NiuOpenMeteoClientError: Error {
 final class UltraWeather {
     private let client = NiuOpenMeteoHTTPClient()
     private var task: URLSessionDataTask?
-    private var last: (NiuWeatherFix, TimeInterval, Double)?
+    private var last: (NiuWeatherFix, TimeInterval, NiuOpenMeteoWeather)?
     private var retry: TimeInterval = 0
     private var failures = 0
     private var generation = 0
@@ -2789,12 +2789,17 @@ final class UltraWeather {
         retry = 0
     }
 
-    func read(_ fix: NiuWeatherFix?) -> Double? {
-        guard NiuDashWeatherSettings.isEnabled(), let fix else {
+    func read(_ fix: NiuWeatherFix?, enabled: Bool) -> NiuOpenMeteoWeather? {
+        guard enabled, NiuDashWeatherSettings.isEnabled() else {
             if task != nil || last != nil { stop() }
             return nil
         }
         let now = ProcessInfo.processInfo.systemUptime
+        guard let fix else {
+            // No new weather requests in the background. Keep only a fresh report.
+            guard let last, now - last.1 < NiuOpenMeteoWeather.refreshInterval else { return nil }
+            return last.2
+        }
         if let last, !NiuOpenMeteoWeather.shouldRefresh(haveReport: true, fetchedAt: last.1,
             fetchedLatitude: last.0.latitude, fetchedLongitude: last.0.longitude, fix: fix, now: now) {
             return last.2
@@ -2807,7 +2812,7 @@ final class UltraWeather {
             self.task = nil
             let clock = ProcessInfo.processInfo.systemUptime
             if case .success(let data) = result, let report = try? NiuOpenMeteoWeather.parse(data: data) {
-                self.last = (fix, clock, Double(report.temperatureC))
+                self.last = (fix, clock, report)
                 self.failures = 0
                 self.retry = 0
             } else {

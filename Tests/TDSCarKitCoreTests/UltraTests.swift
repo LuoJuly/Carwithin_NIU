@@ -433,6 +433,19 @@ final class UltraTests: XCTestCase {
         XCTAssertThrowsError(try link.receive(Data([0, 0])))
     }
 
+    func testUltraWeatherSlotUsesConditionsNotTireTemperature() {
+        var values = UltraReadings(frontC: 6, weatherC: 18)
+        XCTAssertNil(values.weatherSymbol(night: false))
+        values.weatherCode = 0
+        XCTAssertEqual(values.weatherSymbol(night: false), "sun.max.fill")
+        XCTAssertEqual(values.weatherSymbol(night: true), "moon.stars.fill")
+        values.weatherCode = 61
+        XCTAssertEqual(values.weatherSymbol(night: true), "cloud.rain.fill")
+        XCTAssertEqual(values.outside(.front), 6)
+        values.weatherCode = -1
+        XCTAssertNil(values.weatherSymbol(night: false))
+    }
+
     func testUltraSpeedRequiresPermissionAndForegroundOrBackgroundOptIn() {
         for foreground in [false, true] {
             for allow in [false, true] {

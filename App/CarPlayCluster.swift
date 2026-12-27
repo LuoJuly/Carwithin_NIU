@@ -27,6 +27,10 @@ final class CarPlayClusterSession: @unchecked Sendable {
     private var corner = ClusterCardCorner.load()
     private var cachedCard: ClusterRoute.Card?
     private var cachedCorner: ClusterCardCorner?
+    private var nightMode = true
+    private var cachedNight: Bool?
+    private var cachedTransparency: Double?
+    func setNightMode(_ night: Bool) { lock.withLock { nightMode = night } }
     private var cachedLayer: ClusterCardLayer?
     private var revision: UInt64 = 0
 
@@ -93,18 +97,25 @@ final class CarPlayClusterSession: @unchecked Sendable {
     // Rasterize only when guidance changes. Neither the receiver queue nor the
     // iAP2 callback waits on drawing or video encoding.
     func layer() -> ClusterCardLayer? {
-        let (card, position) = lock.withLock {
-            ((secondary || ultra != nil) && selected == .custom ? route.card(at: ProcessInfo.processInfo.systemUptime) : nil, corner)
+        let (card, position, night) = lock.withLock {
+            ((secondary || ultra != nil) && selected == .custom ? route.card(at: ProcessInfo.processInfo.systemUptime) : nil,
+             corner, nightMode)
         }
         guard let card else { return nil }
-        if let layer = lock.withLock({ cachedCard == card && cachedCorner == position ? cachedLayer : nil }) {
+        let transparency = NiuMapInfoBoxSettings.transparencyPercent()
+        if let layer = lock.withLock({
+            cachedCard == card && cachedCorner == position && cachedNight == night &&
+                cachedTransparency == transparency ? cachedLayer : nil
+        }) {
             return layer
         }
-        guard let image = ClusterCardLayer.draw(card) else { return nil }
+        guard let image = ClusterCardLayer.draw(card, night: night, transparency: transparency) else { return nil }
         return lock.withLock {
             revision &+= 1
             cachedCard = card
             cachedCorner = position
+            cachedNight = night
+            cachedTransparency = transparency
             cachedLayer = ClusterCardLayer(image: image, corner: position, revision: revision)
             return cachedLayer
         }
@@ -149,7 +160,7 @@ struct ClusterCardLayer {
         }
     }
 
-    static func draw(_ card: ClusterRoute.Card) -> CIImage? {
+    static func draw(_ card: ClusterRoute.Card, night: Bool, transparency: Double) -> CIImage? {
         func distance(_ meters: Int) -> String {
             meters < 1000 ? String(format: CWL("%d 米"), meters) :
                 String(format: CWL("%.1f 公里"), Double(meters) / 1000)
@@ -169,11 +180,22 @@ struct ClusterCardLayer {
         format.scale = 1
         let bitmap = UIGraphicsImageRenderer(size: size, format: format).image { _ in
             let bounds = CGRect(origin: .zero, size: size)
-            UIColor(red: 0.04, green: 0.10, blue: 0.16, alpha: 0.95).setFill()
-            UIBezierPath(roundedRect: bounds, cornerRadius: 28).fill()
-            let mint = UIColor(red: 0.38, green: 0.97, blue: 0.82, alpha: 1)
-            let icon = UIImage(systemName: glyph(card), withConfiguration: UIImage.SymbolConfiguration(weight: .bold))
-            icon?.withTintColor(mint, renderingMode: .alwaysOriginal).draw(in: CGRect(x: 22, y: 16, width: 64, height: 64))
+            let colors = NiuMapInfoBoxColors.palette(night: night)
+            let alpha = CGFloat(NiuMapInfoBoxSettings.backgroundAlpha(forTransparencyPercent: transparency))
+            let textColor = niuDashColor(colors.text)
+            let accent = niuDashColor(colors.accent)
+            let path = UIBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), cornerRadius: 32)
+            niuDashColor(colors.background, alpha: alpha).setFill()
+            path.fill()
+            textColor.withAlphaComponent(min(0.22, alpha)).setStroke()
+            path.lineWidth = 2
+            path.stroke()
+            if let icon = UIImage(systemName: glyph(card), withConfiguration: UIImage.SymbolConfiguration(weight: .bold)) {
+                let scale = 64 / max(1, max(icon.size.width, icon.size.height))
+                let width = icon.size.width * scale, height = icon.size.height * scale
+                icon.withTintColor(accent, renderingMode: .alwaysOriginal)
+                    .draw(in: CGRect(x: 54 - width / 2, y: 48 - height / 2, width: width, height: height))
+            }
             let style = NSMutableParagraphStyle()
             style.lineBreakMode = .byTruncatingTail
             func line(_ text: String, _ x: CGFloat, _ y: CGFloat, _ font: CGFloat, _ color: UIColor) {
@@ -185,9 +207,9 @@ struct ClusterCardLayer {
                     withAttributes: [.font: preferred.withSize(fitted),
                                      .foregroundColor: color, .paragraphStyle: style])
             }
-            line(distance(card.meters), 104, 10, 56, .white)
-            line(card.road, 22, 84, 42, .white)
-            line(details.joined(separator: " · "), 22, 143, 32, mint)
+            line(distance(card.meters), 104, 10, 56, textColor)
+            line(card.road, 22, 84, 42, textColor)
+            line(details.joined(separator: " · "), 22, 143, 32, accent)
         }
         return bitmap.cgImage.map { CIImage(cgImage: $0) }
     }

@@ -382,6 +382,27 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var fetchingNetwork = false
     /// 全局“自动匹配当前 Wi-Fi”异步令牌；每次触发/取消都使旧回调失效。
     private var globalAutoWiFiRequestToken: UUID?
+    private var manualWiFiSSID: String?
+    private var hasManualWiFiSelection: Bool {
+        NiuGlobalWiFiAutoMatch.keepsManualSelection(manualWiFiSSID, selected: WiFiPresetStore.selected()?.ssid)
+    }
+
+    private func invalidateWiFiMatching() {
+        globalAutoWiFiRequestToken = nil
+        if manualCurrentWiFiRequestToken != nil {
+            manualCurrentWiFiRequestToken = nil
+            fetchingNetwork = false
+        }
+    }
+
+    private func selectManualWiFi(_ preset: WiFiPreset) {
+        invalidateWiFiMatching()
+        manualWiFiSSID = preset.ssid
+        // A pushed editor owns the fields until it closes and restores the selected record.
+        if activeWiFiForm == nil { applyWiFiPreset(preset) }
+        else { WiFiPresetStore.select(preset.ssid) }
+        log(CWL("Wi-Fi 预设：已手动选定网络，本次运行优先使用。"))
+    }
     private var skipGlobalAutoMatchOnce = false
     private var globalAutoMatchContinuing = false
     /// 手动“使用当前 Wi-Fi”异步令牌；只更新全局选择/显示或预填编辑页，不自动连接或保存密码。
@@ -5089,7 +5110,16 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             statusLabel.text = CWL("请先在 Wi-Fi 预设的「外部 Wi-Fi（手机连外部热点）」填写热点名称和密码；开始投屏时会自动配网。")
             return
         }
-        let channel: UInt8 = omitWiFi || localHotspot ? 36 : (carLinkHandoff?.bootstrap.compatibleWiFiChannel ?? UInt8(channelField.text ?? "") ?? 36)
+        // Use the dashboard binding for this launch only. Applying it to the
+        // shared form would also overwrite the browser's manual selection.
+        var dashboardPreset: WiFiPreset?
+        if outputMode == .niu, modeControl.selectedSegmentIndex == 1, identity != nil,
+           NiuWifiLinkSettings.load().mode == .instrumentWiFi,
+           case .valid(let name) = niuAutoJoinSelection(for: .instrumentWiFi) {
+            dashboardPreset = WiFiPresetStore.preset(matchingSSID: name)
+        }
+        let savedChannel = dashboardPreset?.channel ?? UInt8(channelField.text ?? "") ?? 36
+        let channel: UInt8 = omitWiFi || localHotspot ? 36 : (carLinkHandoff?.bootstrap.compatibleWiFiChannel ?? savedChannel)
         guard (1...196).contains(channel) else {
             revealSettings(); statusLabel.text = CWL("兼容信道请输入 1–196，或留空使用默认值 36。"); return
         }
@@ -5114,13 +5144,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             outputPort = nil
             httpsPort = nil
         }
-        // The preset is only local CarPlay configuration. The phone stays on its current network.
-        if outputMode == .niu, modeControl.selectedSegmentIndex == 1, identity != nil,
-           NiuWifiLinkSettings.load().mode == .instrumentWiFi,
-           case .valid(let ssid) = niuAutoJoinSelection(for: .instrumentWiFi),
-           let preset = WiFiPresetStore.preset(matchingSSID: ssid) {
-            applyWiFiPreset(preset)
-        }
         if outputMode == .niu, modeControl.selectedSegmentIndex == 1,
            let token = activeNiuSetupDiagnosticToken() {
             updateNiuSetupDiagnostic(token: token) { diagnostic in
@@ -5128,10 +5151,17 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             }
         }
         let requiresWiFiCredentials = needsNetworkDetails && !omitWiFi
-        let ssid = carLinkHandoff?.bootstrap.ssid ?? phoneProfile?.name ?? (omitWiFi ? "" : (ssidField.text ?? ""))
-        let password = carLinkHandoff?.bootstrap.passphrase ?? phoneProfile?.password ??
-            (!requiresWiFiCredentials || openNetworkSwitch.isOn ? "" : (passwordField.text ?? ""))
-        guard carLinkHandoff != nil || !requiresWiFiCredentials || !password.isEmpty || openNetworkSwitch.isOn else {
+        let ssid = carLinkHandoff?.bootstrap.ssid ?? phoneProfile?.name ?? dashboardPreset?.ssid ??
+            (omitWiFi ? "" : (ssidField.text ?? ""))
+        let isOpen = dashboardPreset?.isOpen ?? openNetworkSwitch.isOn
+        let password: String
+        if let dashboardPreset {
+            password = isOpen ? "" : ((try? WiFiCredentials.password(for: dashboardPreset.ssid)) ?? "")
+        } else {
+            password = carLinkHandoff?.bootstrap.passphrase ?? phoneProfile?.password ??
+                (!requiresWiFiCredentials || isOpen ? "" : (passwordField.text ?? ""))
+        }
+        guard carLinkHandoff != nil || !requiresWiFiCredentials || !password.isEmpty || isOpen else {
             if outputMode == .niu {
                 failActiveNiuSetupDiagnostic(token: activeNiuSetupDiagnosticToken(), stage: .firstFrame,
                                             detail: CWL("启动前未载入 Wi-Fi 密码"))
@@ -5299,7 +5329,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             liveDisplay = DisplayPlan(width: config.width, height: config.height, fps: config.maxFPS,
                                       codec: config.videoCodec, iconWidthMM: config.widthPhysicalMM)
             updateVideoAspect()
-            guard saveSettings(config, persistWiFi: !localHotspot) else {
+            guard saveSettings(config, persistWiFi: !localHotspot && dashboardPreset == nil) else {
                 if outputMode == .niu {
                     failActiveNiuSetupDiagnostic(token: activeNiuSetupDiagnosticToken(), stage: .firstFrame,
                                                 detail: CWL("Wi-Fi 配置保存失败"))
@@ -9480,6 +9510,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     /// 全局“自动匹配当前 Wi-Fi”（Wi-Fi 预设页底部）：只匹配已有预设并更新全局选择/显示，
     /// 不自动连接或创建网络、不改连接方式，也不覆盖手机热点或按车绑定。
     private func autoMatchGlobalWiFiIfNeeded() {
+        guard !hasManualWiFiSelection else { return }
         let authorized = locationManager.authorizationStatus == .authorizedWhenInUse ||
             locationManager.authorizationStatus == .authorizedAlways
         guard NiuGlobalWiFiAutoMatch.canAutoSelect(
@@ -9528,6 +9559,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     private func setGlobalAutoMatchCurrentWiFi(_ enabled: Bool) {
+        manualWiFiSSID = nil
         WiFiPresetStore.autoMatchCurrentWiFi = enabled
         if !enabled {
             globalAutoWiFiRequestToken = nil
@@ -9546,7 +9578,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             return false
         }
         if outputMode == .niu, NiuWifiLinkSettings.load().mode == .instrumentWiFi { return false }
-        guard WiFiPresetStore.autoMatchCurrentWiFi,
+        guard WiFiPresetStore.autoMatchCurrentWiFi, !hasManualWiFiSelection,
               !continuingNiuJoin, !globalAutoMatchContinuing else { return false }
         let authorized = locationManager.authorizationStatus == .authorizedWhenInUse ||
             locationManager.authorizationStatus == .authorizedAlways
@@ -9663,7 +9695,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             let host = self.settingsNavigation?.topViewController ?? self
             guard host.viewIfLoaded?.window != nil, host.presentedViewController == nil else { return }
             if let preset = WiFiPresetStore.preset(matchingSSID: ssid) {
-                self.applyWiFiPreset(preset)
+                self.selectManualWiFi(preset)
                 self.alert(CWL("已选择当前 Wi-Fi"),
                            CWL("已选用「{1}」；密码仅从本应用已保存的钥匙串读取（如有），未读取系统密码。", [ssid]))
                 return
@@ -16256,6 +16288,8 @@ extension ReceiverViewController {
         try? WiFiCredentials.forget(preset.ssid)
         NiuPhoneHotspotStore.deleteNamed(preset.ssid)
         NiuWLANHistory.forget(ssid: preset.ssid)
+        invalidateWiFiMatching()
+        if manualWiFiSSID == preset.ssid { manualWiFiSSID = nil }
         WiFiPresetStore.remove(preset.ssid)
         if activeWiFiForm == nil && self.ssidField.text == preset.ssid {
             self.ssidField.text = ""; self.passwordField.text = ""
@@ -16298,9 +16332,10 @@ extension ReceiverViewController {
                 bindExplicitWiFi(preset, mode: .instrumentWiFi)
                 log(CWL("已选用保存的网络，未发送配网信息。"))
             }
+            invalidateWiFiMatching()
             clearNiuTransientAddress(cancelAutoJoin: true)
         } else {
-            WiFiPresetStore.select(preset.ssid)
+            selectManualWiFi(preset)
         }
         refreshWiFiPresetMenu()
         refreshNetworkSummary()
@@ -16392,6 +16427,12 @@ extension ReceiverViewController {
             NiuPhoneHotspotStore.syncNamed(original.ssid, to: profile, isOpen: isOpen)
             if original.ssid != ssid { NiuPhoneHotspotStore.syncNamed(ssid, to: profile, isOpen: isOpen) }
             NiuWLANHistory.invalidateConfirmed(ssid: ssid)
+            invalidateWiFiMatching()
+            if manualWiFiSSID == original.ssid { manualWiFiSSID = ssid }
+            if activeWiFiForm == nil, let selected = WiFiPresetStore.selected(),
+               selected.ssid.utf8.elementsEqual(ssid.utf8) {
+                applyWiFiPreset(selected)
+            }
             refreshWiFiPresetMenu()
             refreshNetworkSummary()
             reloadVisibleSettings()
@@ -16577,7 +16618,7 @@ extension ReceiverViewController {
         }
         return SettingsSection(
             CWL("当前 Wi-Fi"),
-            footer: CWL("全局设置，适用于所有车型。开启后在进入 Wi-Fi 预设、回到前台或启动投屏前，按当前 Wi-Fi 名称匹配已保存的预设。需允许精确定位。未匹配时保留原选择，不覆盖已指定的仪表网络、外部 Wi-Fi 或直连绑定。"),
+            footer: CWL("开启后按当前 Wi-Fi 名称匹配已保存的预设，需要精确定位。手动选择优先，本次运行期间不会被自动替换。重新开启自动匹配可恢复。不会切换系统网络或修改车辆绑定。"),
             [manualRow, autoRow])
     }
 

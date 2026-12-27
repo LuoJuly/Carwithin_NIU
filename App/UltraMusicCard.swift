@@ -23,19 +23,21 @@ struct UltraMusicCard {
         let size = CGSize(width: 600, height: height)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
+        format.opaque = false
         let artwork = cover
         let bitmap = UIGraphicsImageRenderer(size: size, format: format).image { canvas in
             let context = canvas.cgContext
             let bounds = CGRect(origin: .zero, size: size)
-            UIColor.black.setFill()
-            context.fill(bounds)
+            // The underlying instrument map should remain visible at all four corners.
             UIBezierPath(roundedRect: bounds, cornerRadius: 36).addClip()
             let tint = UIColor(red: 0.31, green: 0.91, blue: 0.79, alpha: 1)
             let colors = [UIColor(red: 0.09, green: 0.19, blue: 0.22, alpha: 1).cgColor,
-                          UIColor(white: 0.045, alpha: 1).cgColor]
+                          UIColor(red: 0.045, green: 0.085, blue: 0.115, alpha: 1).cgColor]
             if let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
                                          colors: colors as CFArray, locations: nil) {
-                context.drawLinearGradient(gradient, start: .zero, end: CGPoint(x: 120, y: height), options: [])
+                // A short diagonal leaves a triangular strip beyond the last stop.
+                context.drawLinearGradient(gradient, start: .zero, end: CGPoint(x: 0, y: height),
+                                           options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
             }
             let side = height - 268
             let art = CGRect(x: (600 - side) / 2, y: 26, width: side, height: side)

@@ -8221,6 +8221,11 @@ enum NiuGlobalWiFiAutoMatch {
         defaults.set(enabled, forKey: defaultsKey)
     }
 
+    static func keepsManualSelection(_ manual: String?, selected: String?) -> Bool {
+        guard let manual, !manual.isEmpty, let selected else { return false }
+        return manual.utf8.elementsEqual(selected.utf8)
+    }
+
     /// 当前真实 SSID 与应用内已有预设精确同名（逐字节，区分大小写）才返回匹配。
     static func matchedPresetSSID(currentSSID: String?, presetSSIDs: [String]) -> String? {
         guard let current = currentSSID, !current.isEmpty else { return nil }

@@ -305,8 +305,10 @@ final class UltraDashboard: @unchecked Sendable {
         settings.wheelTemperature = hasOutside
         let values = NiuDashData.ultraSnapshot(settings)
         let kmh = speed.current()
-        let useWeather = hasOutside && (options.ambient == .weather || (values.frontTemperatureC == nil && values.ultraPreviousFrontC == nil))
-        let outside = weather.read(useWeather && NiuDashWeatherSettings.isEnabled() ? speed.weatherFix : nil)
+        let useWeather = layout?.name == "MapsMedia" || (hasOutside && (options.ambient == .weather ||
+            (values.frontTemperatureC == nil && values.ultraPreviousFrontC == nil)))
+        let enabled = useWeather && NiuDashWeatherSettings.isEnabled()
+        let weatherReport = weather.read(enabled ? speed.weatherFix : nil, enabled: enabled)
         let snapshot = UltraReadings(kmh: kmh, charge: values.socIsLastKnown ? nil : values.soc,
             range: values.rangeKm,
             front: values.frontWheelHistorical ? nil : values.frontPressureBar,
@@ -315,7 +317,8 @@ final class UltraDashboard: @unchecked Sendable {
             previousRear: values.backWheelHistorical ? values.backPressureBar : nil,
             powerWatts: values.ultraPowerWatts,
             frontC: values.frontTemperatureC, rearC: values.backTemperatureC,
-            batteryC: values.ultraBatteryC, mosC: values.ultraMosC, weatherC: outside,
+            batteryC: values.ultraBatteryC, mosC: values.ultraMosC, weatherC: weatherReport.map { Double($0.temperatureC) },
+            weatherCode: weatherReport?.weatherCode,
             previousFrontC: values.ultraPreviousFrontC, previousRearC: values.ultraPreviousRearC)
         lock.withLock {
             updated = ProcessInfo.processInfo.systemUptime
@@ -397,6 +400,21 @@ final class UltraDashboard: @unchecked Sendable {
         ctx.saveGState()
         defer { ctx.restoreGState() }
 
+        if native && layout.name == "MapsMedia" {
+            // The five factory packages place the unused gear platter here,
+            // relative to the right panel. Clear just that slot on the overlay.
+            let right = layout.dial(left: false)
+            let slot = CGRect(x: right.minX + 32, y: right.minY + 468, width: 72, height: 106)
+            ctx.clear(slot.insetBy(dx: -1, dy: 0))
+            let night = drawing.selection.dark
+            if let name = values.weatherSymbol(night: night),
+               let icon = UIImage(systemName: name, withConfiguration: UIImage.SymbolConfiguration(pointSize: 58, weight: .medium)) {
+                let bounds = slot.insetBy(dx: 4, dy: 21)
+                let rect = AVMakeRect(aspectRatio: icon.size, insideRect: bounds)
+                let ink = niuDashColor(NiuMapInfoBoxColors.palette(night: night).text)
+                icon.withTintColor(ink, renderingMode: .alwaysOriginal).draw(in: rect)
+            }
+        }
         if let box {
             if !native { drawFallbackTrack(drawing, in: box, context: ctx) }
             drawFactoryValue(drawing, in: box, context: ctx, native: native)

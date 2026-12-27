@@ -1,6 +1,28 @@
 {
   "sourceLanguage": "zh-Hans",
   "strings": {
+    "开启后按当前 Wi-Fi 名称匹配已保存的预设，需要精确定位。手动选择优先，本次运行期间不会被自动替换。重新开启自动匹配可恢复。不会切换系统网络或修改车辆绑定。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Matches saved presets by Wi-Fi name with Precise Location enabled. Manual selection takes priority for this session. Turn auto-match off and back on to resume it. This does not switch system networks or change vehicle bindings."
+          }
+        }
+      }
+    },
+    "Wi-Fi 预设：已手动选定网络，本次运行优先使用。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wi-Fi Presets: manual selection takes priority for this session."
+          }
+        }
+      }
+    },
     "Ultra 已切换后台软件合成。": {
       "extractionState": "manual",
       "localizations": {

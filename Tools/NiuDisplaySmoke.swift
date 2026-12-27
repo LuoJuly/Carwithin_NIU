@@ -2682,6 +2682,10 @@ struct NiuDisplaySmoke {
             precondition(NiuGlobalWiFiAutoMatch.isEnabled(defaults: globalDefaults))
             NiuGlobalWiFiAutoMatch.setEnabled(false, defaults: globalDefaults)
             precondition(!NiuGlobalWiFiAutoMatch.isEnabled(defaults: globalDefaults))
+            precondition(NiuGlobalWiFiAutoMatch.keepsManualSelection("B", selected: "B"))
+            precondition(!NiuGlobalWiFiAutoMatch.keepsManualSelection("B", selected: nil))
+            precondition(!NiuGlobalWiFiAutoMatch.keepsManualSelection(nil, selected: "B"))
+            precondition(!NiuGlobalWiFiAutoMatch.keepsManualSelection("B", selected: "A"))
             // 精确匹配（区分大小写/空白，不模糊或按前缀）。
             precondition(NiuGlobalWiFiAutoMatch.matchedPresetSSID(
                 currentSSID: "Lab", presetSSIDs: ["Other", "Lab"]) == "Lab")
