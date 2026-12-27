@@ -369,7 +369,6 @@ struct UltraSync {
     private let drivesCluster: Bool
     private(set) var console: UltraConsole?
     private(set) var lastConsoleCommand: Int?
-    private(set) var generation = 0
 
     init(console profile: UltraConsoleProfile, selection: UltraSelection) {
         self.init(layouts: [], selection: selection, drivesCluster: false)
@@ -427,8 +426,8 @@ struct UltraSync {
     /// A channel brings up each display independently. Retries advance the
     /// session number so a delayed completion cannot acknowledge a new reset.
     mutating func begin(display: String) throws -> Data {
-        generation += 1
-        console?.reset(dark: automaticDark)
+        let dark = automaticDark
+        console?.reset(dark: dark)
         session += 1
         tx = 1
         rx = 0
