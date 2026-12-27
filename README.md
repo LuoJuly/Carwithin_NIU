@@ -189,7 +189,11 @@ Android 首次启动会请求把省电策略设为「无限制」，用于避免
 
 本地合成使用普通 CarPlay 的实时视频和已导入的仪表样式，不依赖原厂布局同步。未收到副屏视频时使用主屏视频。日志中显示「本地合成」不能作为原厂 Ultra 启动成功的依据。iOS 普通和完整日志文件名在日期后附加六位本地时间，例如 CarWithin-full-diagnostics-2026-12-27-100608.txt。同秒重名时再附加序号。
 
-**旧主题请重新导入一次原始 ZIP**。应用将校验通过的 ZIP 保存在本机并排除备份。移除主题时会删除该副本。选择 DPManaged 和仪表屏或双屏组合，等到仪表视频和 uiSync 布局就绪。日志出现「DPManaged 原厂 Luau 场景已出画」表示原包 main.lua 和 LayoutController 已生成仪表图层。「Luau 主题模块 3/3」只反映导入结果。
+在「CarPlay 模式 → Ultra 仪表主题」选择「从 Apple 下载主题包」，按标识、版本和大小选择一份。应用直接从 Apple CDN 下载并核对文件大小、SHA-256、标识和版本。也可以导入或粘贴原始 ZIP。切换布局或配色时，预览使用示例数据，不会连接车辆。预览标签会标明原厂仪表或自绘仪表。
+
+DPManaged 主屏 110 单独请求 Wallpaper 布局和配色。诊断里的 center=1 表示主屏握手完成，confirmed=1 表示收到并应用布局确认。Y 是合成前抽样亮度范围，flat 表示画面接近纯色。若画面持续单色，应用会有限次重试主屏，不重置仪表 111。已在上一版保存原始 ZIP 的用户无需重新导入。
+
+**只有静态资源的旧主题请重新导入一次原始 ZIP**。应用将校验通过的 ZIP 保存在本机并排除备份。移除主题时会删除该副本。选择 DPManaged 和仪表屏或双屏组合，等到仪表视频和 uiSync 布局就绪。日志出现「DPManaged 原厂 Luau 场景已出画」表示原包 main.lua 和 LayoutController 已生成仪表图层。「Luau 主题模块 3/3」只反映导入结果。
 
 本机渲染器基于 [Linux Head Unit](https://github.com/gautch29/linux-headunit/tree/4a159beb24e368040e1f3943147c48bda16967c9/src/theme)，参考 [xcertplay 的 iAP2-rewrite 场景规划](https://github.com/shilapi/xcertplay/blob/iAP2-rewrite/common/src/main/java/com/shilapi/xcertplay/CarPlayOemScenePlan.kt) 保留手机地图区域。布局和配色变化会重新加载场景。脚本只能读取经过校验的包内资源和只读数据，缺少的车辆信号保持不可用。部分图层效果和原车控件仍有限制。加载中、校验或渲染失败时沿用自绘仪表。普通 CarPlay 不启动该运行环境。
 

@@ -137,7 +137,7 @@ final class UltraDashboard: @unchecked Sendable {
         return Drawing(selection: active, values: readings)
     }
 
-    private func drawSpeed(_ text: String, at point: CGPoint, ink: UIColor) -> Bool {
+    private static func drawSpeed(_ text: String, at point: CGPoint, ink: UIColor, theme: UltraTheme?) -> Bool {
         guard let font = theme?.digits, let atlas = UIImage(data: font.atlas)?.cgImage else { return false }
         var pieces: [(UIImage, CGFloat)] = []
         var width: CGFloat = 0
@@ -158,7 +158,9 @@ final class UltraDashboard: @unchecked Sendable {
 
     /// Draw static accessory regions in CarDDP's 1920 x 720 upper-left coordinate system.
     /// Import-time Luau data feeds the overlay. The phone supplies navigation video.
-    func render(_ drawing: Drawing) -> CIImage? {
+    func render(_ drawing: Drawing) -> CIImage? { Self.render(drawing, theme: theme) }
+
+    static func render(_ drawing: Drawing, theme: UltraTheme?) -> CIImage? {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         let selected = drawing.selection
@@ -224,7 +226,7 @@ final class UltraDashboard: @unchecked Sendable {
                 text(speed + " km/h", left.midX, left.maxY - 90, 86)
             } else {
                 let center = CGPoint(x: left.midX, y: left.midY - 20)
-                if !drawSpeed(speed, at: center, ink: ink) { text(speed, center.x, center.y, 205) }
+                if !drawSpeed(speed, at: center, ink: ink, theme: theme) { text(speed, center.x, center.y, 205) }
                 text("km/h", left.midX, left.midY + 142, 57)
             }
             for i in rows.indices {

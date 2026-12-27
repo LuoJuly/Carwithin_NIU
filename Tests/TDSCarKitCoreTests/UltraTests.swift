@@ -295,6 +295,122 @@ final class UltraTests: XCTestCase {
         XCTAssertTrue(UltraProfile.panels([], center: "A", cluster: "B", attempt: .local).isEmpty)
     }
 
+    private var consoleProfile: UltraConsoleProfile {
+        .init(id: "primary", name: "Wallpaper", palette: "blue", palettes: ["blue", "green"], requiresDark: false)
+    }
+
+    func testManagedCenterRequestsItsOwnLayoutAndConfirmsAtVideoPTS() throws {
+        let color = UltraLayout.Palette(id: "custom", light: "", dark: "")
+        let cluster = UltraLayout(id: "ring", name: "Cobranded", active: ["zone": "map"], palettes: [color])
+        let choice = UltraSelection(layout: cluster, palette: color, dark: false)
+        var center = UltraSync(console: consoleProfile, selection: choice)
+        let display = "Center_Display"
+        func plist(_ fields: Fields) throws -> Data {
+            try PropertyListSerialization.data(fromPropertyList: fields, format: .binary, options: 0)
+        }
+        func unpack(_ value: Any?) throws -> Fields {
+            let bytes = try XCTUnwrap(value as? Data)
+            return try XCTUnwrap(PropertyListSerialization.propertyList(from: bytes, format: nil) as? Fields)
+        }
+        func command(_ frame: Data) throws -> Fields {
+            let packet = try UltraPack.decode(frame)
+            XCTAssertEqual(packet["displayUUID"] as? String, display)
+            let body = try unpack(packet["data"])
+            return try unpack(body["data"])
+        }
+        _ = try center.begin(display: display)
+        let ack = try plist(["type": 1, "ssn": 1, "psn": 1, "version": 2])
+        let replies = try center.receive(panel: ["displayUUID": display, "data": ack])
+        XCTAssertEqual(replies.count, 3)
+        guard replies.count == 3 else { return }
+        let request = try command(replies[1])
+        XCTAssertEqual(request["type"] as? Int, 5)
+        var fields = try XCTUnwrap(request["data"] as? Fields)
+        XCTAssertEqual(fields["layoutID"] as? String, "primary")
+        XCTAssertEqual(fields["paletteID"] as? String, "blue")
+        XCTAssertEqual((fields["activeComponents"] as? Fields)?.count, 0)
+        let allow = try command(replies[2])
+        XCTAssertEqual(allow["type"] as? Int, 17)
+        XCTAssertEqual((allow["data"] as? Fields)?["allow"] as? Bool, true)
+        XCTAssertEqual(center.console?.confirmed, false)
+        XCTAssertTrue(try center.receive(panel: ["displayUUID": display, "data": ack]).isEmpty)
+
+        fields["pts"] = 8.5
+        let completion = try plist(["type": 6, "data": fields])
+        let payload = try plist(["type": 2, "ssn": 1, "psn": 2, "data": completion])
+        XCTAssertEqual(try center.receive(panel: ["displayUUID": display, "data": payload]).count, 1)
+        center.consoleFrame(8.3)
+        XCTAssertEqual(center.console?.confirmed, false)
+        center.consoleFrame(8.48)
+        XCTAssertEqual(center.console?.confirmed, true)
+        XCTAssertEqual(center.selected, choice)
+        let focus = try center.refreshConsole(display: display, layout: false)
+        let transfer = try command(XCTUnwrap(focus.first))
+        XCTAssertEqual(transfer["type"] as? Int, 7)
+        let token = try XCTUnwrap(center.console?.token)
+        XCTAssertEqual((transfer["data"] as? Fields)?["tokenID"] as? Int, token)
+        XCTAssertTrue(try center.refreshConsole(display: display, layout: false).isEmpty)
+        _ = try center.begin(display: display)
+        XCTAssertEqual(center.console?.confirmed, false)
+        XCTAssertNotEqual(center.console?.token, token)
+        XCTAssertFalse(center.ready)
+    }
+
+    func testConsoleRejectsStaleFocusAndOrdersTransitions() {
+        var console = UltraConsole(profile: consoleProfile, dark: false)
+        let token = console.token
+        XCTAssertTrue(console.receive(8, ["tokenID": token + 1]).isEmpty)
+        XCTAssertTrue(console.ownsFocus)
+        XCTAssertEqual(console.receive(8, ["tokenID": token]).first?.type, 7)
+        XCTAssertFalse(console.ownsFocus)
+        _ = console.receive(7, ["tokenID": token])
+        XCTAssertTrue(console.ownsFocus)
+        _ = console.receive(9, ["isTransitioning": true])
+        _ = console.receive(3, ["layoutID": "primary", "paletteID": "green"])
+        _ = console.receive(2, ["pts": 10.0, "regions": ["home"]])
+        _ = console.receive(2, ["pts": 9.0, "regions": ["bad"]])
+        _ = console.receive(6, ["layoutID": "ring"])
+        _ = console.receive(6, ["layoutID": "primary", "pts": 10.1])
+        console.frame(9.8)
+        XCTAssertTrue(console.transitioning)
+        XCTAssertEqual(console.regions, 0)
+        console.frame(10)
+        XCTAssertEqual(console.regions, 1)
+        XCTAssertFalse(console.confirmed)
+        console.frame(10.1)
+        XCTAssertTrue(console.confirmed)
+        XCTAssertEqual(console.rejected, 3)
+        XCTAssertEqual(console.palette, "green")
+        _ = console.receive(19, ["preference": 2])
+        XCTAssertTrue(console.dark)
+        _ = console.receive(19, ["preference": 0])
+        XCTAssertFalse(console.dark)
+    }
+
+    func testPinnedDownloadsAndOlderCenterCache() throws {
+        XCTAssertEqual(Set(UltraTheme.assets.map(\.sha256)).count, 5)
+        for asset in UltraTheme.assets {
+            XCTAssertEqual(asset.url.host, "updates.cdn-apple.com")
+            XCTAssertEqual(asset.url.scheme, "https")
+            XCTAssertEqual(asset.sha256.count, 64)
+            XCTAssertTrue((1...60_000_000).contains(asset.bytes))
+            var old = UltraTheme(identifier: asset.identifier, version: asset.version,
+                                 minimumSDKVersion: "19.0", cluster: "Cluster_Display",
+                                 center: "Center_Display", layouts: [], ring: Data())
+            XCTAssertNil(old.consoleProfile)
+            old.archiveID = asset.sha256
+            XCTAssertEqual(old.consoleProfile?.name, "Wallpaper")
+            XCTAssertEqual(old.consoleProfile?.palette, "blue")
+        }
+        var sample = UltraCenterSample()
+        XCTAssertFalse(sample.blank)
+        sample.add(255)
+        sample.add(252)
+        XCTAssertTrue(sample.blank)
+        sample.add(70)
+        XCTAssertFalse(sample.blank)
+    }
+
     func testActiveUiSyncResetAndLateReplies() throws {
         let color = UltraLayout.Palette(id: "green", light: "", dark: "")
         let layout = UltraLayout(id: "ring", name: "DigiRing", active: [:], palettes: [color])

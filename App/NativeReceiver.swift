@@ -1695,6 +1695,11 @@ final class NativeReceiver {
                                 else { self.requestKeyFrameOnQueue(reason: CWL("Ultra 主屏解码恢复")) }
                             }
                         }
+                        if dashboard.attempt == .managed {
+                            compositor.onCenterFrame = { [weak media] seconds, sample in
+                                media?.ultra?.decodedCenter(seconds, sample: sample)
+                            }
+                        }
                         compositor.onSceneStatus = { [weak self, weak media, weak state] status in
                             self?.queue.async { [weak self, weak media, weak state] in
                                 guard let media, state?.media === media else { return }
@@ -1869,7 +1874,7 @@ final class NativeReceiver {
                         if router.compositor != nil && !media.ultraSourceIsMap {
                             _ = media.projectedVideo.received(map: false, now: ProcessInfo.processInfo.systemUptime)
                         }
-                        router.receive(data, codec: codec, map: false)
+                        router.receive(data, codec: codec, map: false, senderTime: media.centerTime)
                     } else {
                         self.videoOutput.append(data, codec: codec)
                     }

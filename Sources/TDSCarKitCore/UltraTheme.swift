@@ -54,6 +54,16 @@ struct UltraTheme: Codable, Sendable {
     var modules: Int? = nil
     // Older imports have only the static layout, colors and glyphs.
     var archiveID: String? = nil
+    var console: UltraConsoleProfile? = nil
+
+    var consoleProfile: UltraConsoleProfile? {
+        if let console { return console }
+        // Pre-migration imports store the verified archive digest but no
+        // center metadata. All five pinned packages share this exact profile.
+        guard center == "Center_Display", let archiveID, Self.allowed.contains(archiveID) else { return nil }
+        return .init(id: "9E19BC4E-5251-5821-A0BA-26479A79F722", name: "Wallpaper",
+                     palette: "blue", palettes: ["blue"], requiresDark: false)
+    }
 
     private static func archiveURL(_ id: String) throws -> URL {
         guard allowed.contains(id) else { throw ImportError.unsupported }
@@ -89,13 +99,70 @@ struct UltraTheme: Codable, Sendable {
         try scene.start(display: cluster, selection: choice)
         return scene
     }
-    private static let allowed: Set<String> = [
-        "3b3e9bd67245c48a05f280adbd70851e9ef5ef5bfdb78c7e3b15e3df0cffe78f",
-        "88c71460b95efae30076f7df10a1d822c0c9afd18a2ce565d2906e2b7b460168",
-        "04818644c0c36a0d38d995f7d1a6d75ed979ce06f6dddd27ebe48c4b3f59ba76",
-        "1a8cde71883f0f0ec16d9acbff970597d286d698d6cb6dddd90329efb62891ad",
-        "a2f48ecc5281c264b0a5557e78d485f417cb82cbceccf4fb9da0a1026328fa15"
+
+    struct Asset: Identifiable, Sendable {
+        let identifier: String
+        let version: UInt32
+        let bytes: Int
+        let sha256: String
+        let url: URL
+        var id: String { sha256 }
+
+        func download() async throws -> UltraTheme {
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.timeoutIntervalForRequest = 45
+            configuration.timeoutIntervalForResource = 600
+            configuration.httpCookieStorage = nil
+            configuration.urlCredentialStorage = nil
+            let session = URLSession(configuration: configuration)
+            defer { session.invalidateAndCancel() }
+            let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+            let (file, response) = try await session.download(for: request, delegate: AssetTransfer(limit: bytes))
+            defer { try? FileManager.default.removeItem(at: file) }
+            try Task.checkCancellation()
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+                  http.url == url else { throw URLError(.badServerResponse) }
+            guard try file.resourceValues(forKeys: [.fileSizeKey]).fileSize == bytes
+            else { throw ImportError.unsupported }
+            return try UltraTheme.read(file, expected: self)
+        }
+    }
+
+    private final class AssetTransfer: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+        let limit: Int
+        init(limit: Int) { self.limit = limit }
+        func urlSession(_ session: URLSession, task: URLSessionTask,
+                        willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+                        completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
+        func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
+                        didWriteData bytesWritten: Int64, totalBytesWritten: Int64,
+                        totalBytesExpectedToWrite: Int64) {
+            if totalBytesWritten > Int64(limit) { downloadTask.cancel() }
+        }
+        func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
+                        didFinishDownloadingTo location: URL) {}
+    }
+
+    // Apple MobileAsset CarDDPAssets. Only explicitly selected, pinned ZIPs
+    // are downloaded. No device identity, account or vehicle data is sent.
+    static let assets = [
+        Asset(identifier: "44C9FA31EC", version: 985, bytes: 50870863,
+              sha256: "3b3e9bd67245c48a05f280adbd70851e9ef5ef5bfdb78c7e3b15e3df0cffe78f",
+              url: URL(string: "https://updates.cdn-apple.com/MobileAssets2026/mobileassets/142-80075/E2CE6966-E7DD-4A7F-BCF8-6E79A0F7C961/com_apple_MobileAsset_CarDDPAssets/f4fc62e99c26e2f6d77fcb95d5020a369d863bcb.zip")!),
+        Asset(identifier: "44C9FA31EC", version: 986, bytes: 55326685,
+              sha256: "88c71460b95efae30076f7df10a1d822c0c9afd18a2ce565d2906e2b7b460168",
+              url: URL(string: "https://updates.cdn-apple.com/MobileAssets2026/mobileassets/142-80075/E2CE6966-E7DD-4A7F-BCF8-6E79A0F7C961/com_apple_MobileAsset_CarDDPAssets/815205c945181c7a51af2b60126561bdf0ce8b7b.zip")!),
+        Asset(identifier: "44C9FA31EC-Single", version: 547, bytes: 46351909,
+              sha256: "04818644c0c36a0d38d995f7d1a6d75ed979ce06f6dddd27ebe48c4b3f59ba76",
+              url: URL(string: "https://updates.cdn-apple.com/MobileAssets2026/mobileassets/142-80075/E2CE6966-E7DD-4A7F-BCF8-6E79A0F7C961/com_apple_MobileAsset_CarDDPAssets/5326cd56baa97a5c01bddd3c478988985f33cf3a.zip")!),
+        Asset(identifier: "44C9FA31ECCN", version: 985, bytes: 50870841,
+              sha256: "1a8cde71883f0f0ec16d9acbff970597d286d698d6cb6dddd90329efb62891ad",
+              url: URL(string: "https://updates.cdn-apple.com/MobileAssets2026/mobileassets/142-80075/E2CE6966-E7DD-4A7F-BCF8-6E79A0F7C961/com_apple_MobileAsset_CarDDPAssets/9c21446508c54a40d0ad79ee843ee132cd3c07a8.zip")!),
+        Asset(identifier: "44C9FA31ECCN-Single", version: 547, bytes: 46348453,
+              sha256: "a2f48ecc5281c264b0a5557e78d485f417cb82cbceccf4fb9da0a1026328fa15",
+              url: URL(string: "https://updates.cdn-apple.com/MobileAssets2026/mobileassets/142-80075/E2CE6966-E7DD-4A7F-BCF8-6E79A0F7C961/com_apple_MobileAsset_CarDDPAssets/6a85ea2ec4ea353c8cd5d61ed319283e503789fa.zip")!)
     ]
+    private static let allowed = Set(assets.map(\.sha256))
 
     private struct Package: Decodable {
         struct Display: Decodable {
@@ -107,10 +174,12 @@ struct UltraTheme: Codable, Sendable {
                     let frame: [[Double]]
                 }
                 let id, displayName, layoutStyleID: String
+                let layoutType: String?
                 let zones: [Zone]
             }
             let id, type: String
             let layouts: [Layout]?
+            let requiresDarkAppearance: Bool?
         }
         let identifier, minimumSDKVersion: String
         let version: UInt32
@@ -123,7 +192,7 @@ struct UltraTheme: Codable, Sendable {
 
     // File providers can supply short reads. Bound the entire stream, then
     // verify the exact original bytes before exposing anything to the parser.
-    static func read(_ url: URL) throws -> UltraTheme {
+    static func read(_ url: URL, expected: Asset? = nil) throws -> UltraTheme {
         guard url.isFileURL else { throw ImportError.unreadable }
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
@@ -142,13 +211,20 @@ struct UltraTheme: Codable, Sendable {
         catch { throw ImportError.unreadable }
         guard data.count >= 4 else { throw ImportError.notArchive }
         let hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-        guard allowed.contains(hash) else { throw ImportError.unsupported }
+        guard allowed.contains(hash), expected == nil || expected?.sha256 == hash else { throw ImportError.unsupported }
         do {
             var theme = try parseVerified(data)
+            if let expected {
+                guard theme.identifier == expected.identifier, theme.version == expected.version
+                else { throw ImportError.unsupported }
+                try Task.checkCancellation()
+            }
             try data.write(to: archiveURL(hash), options: .atomic)
             theme.archiveID = hash
             return theme
         }
+        catch let error as ImportError { throw error }
+        catch is CancellationError { throw CancellationError() }
         catch { throw ImportError.malformed }
     }
 
@@ -222,10 +298,17 @@ struct UltraTheme: Codable, Sendable {
             }
             if boxes.count == 10 { digits = Digits(atlas: atlas, boxes: boxes, advances: advances) }
         }
+        var console: UltraConsoleProfile?
+        if let item = center.layouts?.first(where: { $0.layoutType == "primary" }),
+           let palette = defaults[item.layoutStyleID], let choices = styles[item.layoutStyleID],
+           choices[palette] != nil {
+            console = .init(id: item.id, name: item.displayName, palette: palette,
+                            palettes: choices.keys.sorted(), requiresDark: center.requiresDarkAppearance == true)
+        }
         let count = [package, script, typography].compactMap { $0 }.count
         let ring = try inner.member("r/Cluster_Display/Images/decorative_speedometer.png")
         return UltraTheme(identifier: pkg.identifier, version: pkg.version, minimumSDKVersion: pkg.minimumSDKVersion,
-                          cluster: cluster.id, center: center.id, layouts: layouts, ring: ring, digits: digits, modules: count)
+                          cluster: cluster.id, center: center.id, layouts: layouts, ring: ring, digits: digits, modules: count, console: console)
     }
 }
 

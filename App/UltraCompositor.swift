@@ -27,6 +27,42 @@ final class UltraCompositor: @unchecked Sendable {
     private var scene: ManagedInstrumentScene?
     private var previousScene: CIImage?
     var onSceneStatus: ((String) -> Void)?
+    var onCenterFrame: ((Double?, UltraCenterSample?) -> Void)? {
+        didSet {
+            main.centerPicture = { [weak self] buffer, seconds in
+                guard let self else { return }
+                let now = ProcessInfo.processInfo.systemUptime
+                let measure = self.probeLock.withLock { () -> Bool in
+                    guard now - self.lastProbe >= 0.6 else { return false }
+                    self.lastProbe = now
+                    return true
+                }
+                self.onCenterFrame?(seconds, measure ? Self.sample(buffer) : nil)
+            }
+        }
+    }
+    private let probeLock = NSLock()
+    private var lastProbe = -Double.infinity
+
+    // Sparse luma statistics before compositing. Never copy or log pixels.
+    private static func sample(_ buffer: CVPixelBuffer) -> UltraCenterSample? {
+        guard CVPixelBufferGetPixelFormatType(buffer) == kCVPixelFormatType_32BGRA,
+              CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess else { return nil }
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(buffer)?.assumingMemoryBound(to: UInt8.self) else { return nil }
+        let width = CVPixelBufferGetWidth(buffer), height = CVPixelBufferGetHeight(buffer)
+        let pitch = CVPixelBufferGetBytesPerRow(buffer)
+        var sample = UltraCenterSample()
+        for y in stride(from: height / 36, to: height, by: max(1, height / 18)) {
+            let row = base.advanced(by: y * pitch)
+            for x in stride(from: width / 96, to: width, by: max(1, width / 48)) {
+                let p = row.advanced(by: x * 4)
+                let weighted = 29 * Int(p[0]) + 150 * Int(p[1]) + 77 * Int(p[2])
+                sample.add(weighted >> 8)
+            }
+        }
+        return sample
+    }
     private var force = true
     private var failed = false
     // Set once before start. Output callbacks run off the media queue.
@@ -69,9 +105,9 @@ final class UltraCompositor: @unchecked Sendable {
         instruments.diagnostic = { log(111, $0) }
     }
 
-    func receive(_ data: Data, codec: VideoCodec, map: Bool, key: Bool) {
+    func receive(_ data: Data, codec: VideoCodec, map: Bool, key: Bool, senderTime: Int64?) {
         let decoder = map ? instruments : main
-        decoder.append(data, keyframe: key, ultraCodec: codec) { [weak self] in self?.requestKey?(map) }
+        decoder.append(data, keyframe: key, ultraCodec: codec, senderTime: senderTime) { [weak self] in self?.requestKey?(map) }
     }
 
     func end(map: Bool) {
@@ -270,7 +306,7 @@ private final class ManagedInstrumentScene: @unchecked Sendable {
         }
     }
 
-    private func render(_ drawing: UltraDashboard.Drawing, log: ((String) -> Void)?) throws -> CIImage? {
+    fileprivate func render(_ drawing: UltraDashboard.Drawing, log: ((String) -> Void)?) throws -> CIImage? {
         let selection = drawing.selection
         if current != selection {
             vm = nil
@@ -331,5 +367,36 @@ private final class ManagedInstrumentScene: @unchecked Sendable {
             published = true
         }
         return CIImage(cgImage: cg)
+    }
+}
+
+
+/// A preview has a short-lived VM and synthetic readings. It never starts
+/// location services, opens a projection, or sends a command to the phone.
+actor UltraThemePreviewRenderer {
+    static let shared = UltraThemePreviewRenderer()
+    private let context = CIContext(options: [.cacheIntermediates: false])
+
+    func snapshot(theme: UltraTheme, selection: UltraSelection, managed: Bool) async -> (CGImage, Bool)? {
+        guard !Task.isCancelled else { return nil }
+        let values = UltraReadings(kmh: 42, charge: 86, range: 98, front: 2.3, rear: 2.4)
+        let drawing = UltraDashboard.Drawing(selection: selection, values: values)
+        if managed && theme.archiveID != nil {
+            let instrument = ManagedInstrumentScene(theme: theme)
+            do {
+                // Advance startup tasks until the first nonempty gauge frame.
+                for step in 0..<18 {
+                    if step > 0 { try await Task.sleep(nanoseconds: 33_000_000) }
+                    try Task.checkCancellation()
+                    if let frame = try instrument.render(drawing, log: nil), step >= 6,
+                       let image = frame.cgImage ?? context.createCGImage(frame, from: frame.extent) {
+                        return (image, true)
+                    }
+                }
+            } catch { /* Use the same fallback as the live compositor. */ }
+        }
+        guard !Task.isCancelled, let frame = UltraDashboard.render(drawing, theme: theme),
+              let image = frame.cgImage ?? context.createCGImage(frame, from: frame.extent) else { return nil }
+        return (image, false)
     }
 }

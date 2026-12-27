@@ -2,6 +2,7 @@ import Foundation
 import UIKit
 import CoreImage
 import CoreVideo
+import CoreMedia
 
 enum ClusterCardCorner: String, CaseIterable, Sendable {
     case topLeft, topRight, bottomLeft, bottomRight
@@ -180,6 +181,7 @@ final class ClusterBluetoothDecoder: @unchecked Sendable {
     private var failed = false
     private var reportedError = false
     var diagnostic: ((String) -> Void)?
+    var centerPicture: ((CVPixelBuffer, Double?) -> Void)?
 
     private func reportFailure(_ error: Error) {
         let first = lock.withLock { () -> Bool in
@@ -202,7 +204,7 @@ final class ClusterBluetoothDecoder: @unchecked Sendable {
         }
     }
 
-    func append(_ data: Data, keyframe: Bool, ultraCodec: VideoCodec? = nil, request: @escaping () -> Void) {
+    func append(_ data: Data, keyframe: Bool, ultraCodec: VideoCodec? = nil, senderTime: Int64? = nil, request: @escaping () -> Void) {
         guard slots.wait(timeout: .now()) == .success else {
             lock.withLock { failed = true }
             request()
@@ -252,7 +254,12 @@ final class ClusterBluetoothDecoder: @unchecked Sendable {
                         request()
                     }
                     if ultraCodec != nil {
-                        decoder = try TailingH264Decoder(ultra: parameters, output: output, failure: failure)
+                        decoder = try TailingH264Decoder(ultra: parameters, output: { [weak self] image, pts in
+                            output(image)
+                            guard let self, let callback = self.centerPicture,
+                                  self.lock.withLock({ self.epoch == run }) else { return }
+                            callback(image, pts.isNumeric && pts.seconds > 0 ? pts.seconds : nil)
+                        }, failure: failure)
                     } else {
                         decoder = try TailingH264Decoder(configuration: parameters.decoderConfigurationRecord(),
                                                          output: output, failure: failure)
@@ -260,7 +267,8 @@ final class ClusterBluetoothDecoder: @unchecked Sendable {
                 }
                 guard let decoder, !picture.isEmpty else { return }
                 try decoder.decode(AnnexB.lengthPrefixed(picture),
-                    presentationTimeMicroseconds: Int64(ProcessInfo.processInfo.systemUptime * 1_000_000),
+                    presentationTimeMicroseconds: centerPicture == nil
+                        ? Int64(ProcessInfo.processInfo.systemUptime * 1_000_000) : (senderTime ?? 0),
                     isKeyframe: keyframe)
                 decoder.waitForFrames()
             } catch {

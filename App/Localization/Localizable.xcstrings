@@ -1,6 +1,94 @@
 {
   "sourceLanguage": "zh-Hans",
   "strings": {
+    "Ultra 主屏 110 诊断（{1}） {2}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra main screen 110 diagnostics ({1}) {2}"
+          }
+        }
+      }
+    },
+    "暂时无法生成预览": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preview unavailable"
+          }
+        }
+      }
+    },
+    "原厂仪表预览 · 示例数据": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OEM cluster preview · Sample data"
+          }
+        }
+      }
+    },
+    "自绘仪表预览 · 示例数据": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Built-in cluster preview · Sample data"
+          }
+        }
+      }
+    },
+    "正在下载并校验 {1}…": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Downloading and verifying {1}…"
+          }
+        }
+      }
+    },
+    "从 Apple 下载主题包": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Download theme from Apple"
+          }
+        }
+      }
+    },
+    "主题下载失败。请检查网络，或手动导入原始 ZIP。原有主题保持不变。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Theme download failed. Check your connection or import the original ZIP manually. Your current theme is unchanged."
+          }
+        }
+      }
+    },
+    "取消主题下载": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancel theme download"
+          }
+        }
+      }
+    },
     "DPManaged 自绘回退（{1}）。请检查原始 ZIP 和主题版本。": {
       "extractionState": "manual",
       "localizations": {

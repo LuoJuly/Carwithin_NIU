@@ -184,6 +184,85 @@ final class UltraSession {
                   flag(iap.linked && !iapFailed), String(iapMessages)]))
     }
 
+    var usesConsole: Bool { dashboard.attempt == .managed && managesPanels && dashboard.negotiated?.consoleProfile != nil }
+    var onConsoleRetry: ((Bool) -> Void)?
+    private var centerFrames = 0
+    private var lastSample: UltraCenterSample?
+    private var centerLogs = 0
+    private var confirmedLogged = false
+    private var retryCount = 0
+    private var probeID = 0
+
+    // VT delivers on its own callback thread. Keep only the timestamp and
+    // aggregate luma, and route all protocol work to the owning media queue.
+    func decodedCenter(_ seconds: Double?, sample: UltraCenterSample?) {
+        queue.async { [weak self] in
+            guard let self, self.centerSync?.console != nil else { return }
+            self.centerFrames += 1
+            self.centerSync?.consoleFrame(seconds)
+            if let sample {
+                let changed = self.lastSample?.blank != sample.blank
+                self.lastSample = sample
+                if changed {
+                    self.reportConsole(sample.blank ? "flat" : "content", pts: seconds != nil)
+                }
+            }
+            self.checkConfirmation()
+        }
+    }
+
+    private func checkConfirmation() {
+        guard let console = centerSync?.console else { return }
+        if console.confirmed && !confirmedLogged { reportConsole("confirmed") }
+        confirmedLogged = console.confirmed
+    }
+
+    private func reportConsole(_ event: String, pts: Bool? = nil) {
+        guard let console = centerSync?.console else { return }
+        let sample = lastSample.map { "\($0.minimum)–\($0.maximum)" } ?? "—"
+        let time = pts.map { " pts=" + flag($0) } ?? ""
+        let detail = console.status + " frames=\(centerFrames) Y=\(sample)" + time
+        guard centerLogs < 32 || event == "confirmed" || event == "retry" else { return }
+        centerLogs += 1
+        log?(CWL("Ultra 主屏 110 诊断（{1}） {2}", [event, detail]))
+    }
+
+    private func armConsole(_ lane: Lane) {
+        guard centerSync?.console != nil else { return }
+        probeID &+= 1
+        let run = probeID
+        centerLogs = 0
+        retryCount = 0
+        confirmedLogged = false
+        reportConsole("REQUEST_LAYOUT+ALLOW_LAYOUT_CHANGE")
+        // A static placeholder may be the only frame the phone ever sends.
+        // Recheck on a timer independent of packet arrivals, without restarting
+        // either stream, releasing resources, or resetting the cluster.
+        for delay in [1, 3, 6, 10] {
+            queue.asyncAfter(deadline: .now() + .seconds(delay)) { [weak self, weak lane] in
+                guard let self, let lane, self.lanes[.ui] === lane, self.probeID == run,
+                      self.centerSync?.ready == true, let console = self.centerSync?.console,
+                      let display = self.dashboard.negotiated?.center else { return }
+                let blank = self.lastSample?.blank == true || self.centerFrames == 0
+                let retry = delay >= 3 && delay < 10 && self.retryCount < 2 &&
+                    (blank || (!console.confirmed && self.retryCount == 0))
+                do {
+                    if delay == 1 || retry {
+                        let packets = try self.centerSync?.refreshConsole(display: display, layout: retry) ?? []
+                        for packet in packets { try lane.send(UltraFrames.pack(packet)) }
+                    }
+                    if retry {
+                        self.retryCount += 1
+                        self.onConsoleRetry?(blank && self.dashboard.view != .cluster && delay >= 6)
+                    }
+                    self.reportConsole(retry ? "retry" : "check")
+                } catch {
+                    self.reportConsole("send-failed")
+                }
+            }
+        }
+    }
+
     private func beginUI(_ lane: Lane, attempt: Int) {
         guard lanes[.ui] === lane, let theme = dashboard.negotiated else { return }
         if sync?.ready == true && centerSync?.ready == true { return }
@@ -219,13 +298,26 @@ final class UltraSession {
         let center = id == theme.center
         let wasReady = center ? centerSync?.ready == true : sync?.ready == true
         let previous = sync?.selected
-        let replies = try (center ? centerSync?.receive(panel: panel) : sync?.receive(panel: panel)) ?? []
+        let replies: [Data]
+        if center {
+            do { replies = try centerSync?.receive(panel: panel) ?? [] }
+            catch { reportConsole("invalid-message"); return }
+        } else {
+            replies = try sync?.receive(panel: panel) ?? []
+        }
         for reply in replies { try lane.send(UltraFrames.pack(reply)) }
         let ready = center ? centerSync?.ready == true : sync?.ready == true
         if ready != wasReady {
             log?(CWL("Ultra 130 屏幕同步：{1}，{2}。", [id, uiStatus]))
         }
-        if !center {
+        if center {
+            if ready && !wasReady { armConsole(lane) }
+            if !ready && wasReady { probeID &+= 1 }
+            if let code = centerSync?.lastConsoleCommand, code != 2 && code != 9 {
+                reportConsole("RX " + String(code))
+            }
+            checkConfirmation()
+        } else {
             dashboard.sync(sync?.selected, ready: ready)
             if ready, let choice = sync?.selected, !wasReady || previous != choice {
                 log?(CWL("Ultra 布局同步完成：{1} · {2}", [choice.layout.name, choice.palette.id]))
@@ -304,7 +396,11 @@ final class UltraSession {
             }
             if kind == .ui, let selection = self.dashboard.selection, let theme = self.dashboard.negotiated {
                 self.sync = UltraSync(layouts: theme.layouts, selection: selection)
-                self.centerSync = UltraSync(layouts: [], selection: selection, drivesCluster: false)
+                if self.usesConsole, let profile = theme.consoleProfile {
+                    self.centerSync = UltraSync(console: profile, selection: selection)
+                } else {
+                    self.centerSync = UltraSync(layouts: [], selection: selection, drivesCluster: false)
+                }
             } else if kind == .normal || kind == .high { self.startNotifications() }
             client.start()
             if kind == .iap && self.iapReady { self.startIAP() }
@@ -342,7 +438,14 @@ final class UltraSession {
             iapFailed = false
             iapMessages = 0
         }
-        if kind == .ui { sync = nil; centerSync = nil; dashboard.sync(nil, ready: false) }
+        if kind == .ui {
+            probeID &+= 1
+            centerFrames = 0
+            lastSample = nil
+            sync = nil
+            centerSync = nil
+            dashboard.sync(nil, ready: false)
+        }
         if lanes[.high] == nil && lanes[.normal] == nil {
             timer?.cancel(); timer = nil
             vehicle.resetSubscriptions()

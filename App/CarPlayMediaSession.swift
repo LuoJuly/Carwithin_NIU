@@ -153,6 +153,7 @@ final class CarPlayMediaSession {
     var onVideoStreamStarted: (() -> Void)?
     var onBrowserAudio: ((Int, AVAudioPCMBuffer, UInt64) -> Void)?
     var onVideo: ((Data, VideoCodec) -> Void)?
+    private(set) var centerTime: Int64?
     /// Queue-confined source lifecycle. No timer: a quiet TCP stream can be a static page.
     /// Consumers opt in; existing output transports keep their current stop policies.
     var onVideoSourceState: ((UUID, Bool) -> Void)?
@@ -173,6 +174,13 @@ final class CarPlayMediaSession {
         ultra?.onGuidance = { [weak self] message in
             guard let cluster = self?.cluster, cluster.supportsGuidance, cluster.mode == .custom else { return }
             cluster.receive(message)
+        }
+        ultra?.onConsoleRetry = { [weak self] blank in
+            guard let self, self.video != nil else { return }
+            if blank && !self.ultraRequestedUI && !self.defersPreVideoCommands {
+                self.ultraRequestedUI = self.sendCommand(["type": "requestUI"], label: "requestUI")
+            }
+            _ = self.requestKeyFrame()
         }
         ultra?.onUIConnected = { [weak self] in
             guard let self else { return }
@@ -465,6 +473,7 @@ final class CarPlayMediaSession {
     private func setupLegacyScreen(_ id: UInt64) throws -> UInt16 {
         video?.stop(); video = nil; videoListener?.stop()
         screen = ScreenStream(secret: secret, connectionID: id, tracksOpeningPicture: tracksOpeningPicture)
+        screen?.trackSenderTime = ultra?.usesConsole == true
         videoPackets = 0
         videoBytes = 0
         let listener = try MediaTCPListener(queue: queue, peerAddress: peerAddress); videoListener = listener
@@ -478,11 +487,12 @@ final class CarPlayMediaSession {
                 guard let self, let screen = self.screen else { return }
                 self.videoBytes += bytes.count
                 do {
-                    for unit in try screen.append(bytes) {
+                    for (index, unit) in try screen.append(bytes).enumerated() {
                         self.videoPackets += 1
                         if self.videoPackets <= 2 {
                             self.onLog?(CWL("已解码 {1} 访问单元 {2}（{3} 字节）", [String(describing: screen.codec.displayName), String(describing: self.videoPackets), String(describing: unit.count)]))
                         }
+                        self.centerTime = screen.trackSenderTime ? screen.senderTimes[index] : nil
                         self.onVideo?(unit, screen.codec)
                     }
                 } catch { self.onLog?(CWL("视频数据被拒绝：{1}", [String(describing: error)])); throw error }
@@ -499,6 +509,7 @@ final class CarPlayMediaSession {
 
     private func acceptVideo(_ connection: MediaTCPConnection, id: UInt64, sourceID: UUID) {
         let screen = ScreenStream(secret: secret, connectionID: id)
+        screen.trackSenderTime = ultra?.usesConsole == true
         self.screen = screen; video = connection
         connection.reportsTerminalState = true
         videoBytes = 0; videoPackets = 0
@@ -511,11 +522,12 @@ final class CarPlayMediaSession {
             guard let self, let connection, self.video === connection else { return }
             self.videoBytes += bytes.count
             do {
-                for unit in try screen.append(bytes) {
+                for (index, unit) in try screen.append(bytes).enumerated() {
                     self.videoPackets += 1
                     if self.videoPackets <= 2 {
                         self.onLog?(CWL("已解码 {1} 访问单元 {2}（{3} 字节）", [screen.codec.displayName, String(self.videoPackets), String(unit.count)]))
                     }
+                    self.centerTime = screen.trackSenderTime ? screen.senderTimes[index] : nil
                     self.onVideo?(unit, screen.codec)
                 }
             } catch { self.onLog?(CWL("视频数据被拒绝：{1}", [String(describing: error)])); throw error }
@@ -794,13 +806,13 @@ final class BrowserScreenRouter {
         return true
     }
 
-    func receive(_ unit: Data, codec: VideoCodec, map: Bool) {
+    func receive(_ unit: Data, codec: VideoCodec, map: Bool, senderTime: Int64? = nil) {
         guard let ranges = try? AnnexB.unitRanges(in: unit) else { return }
         // Ultra needs both prediction chains, even when only one is visible.
         if let compositor {
             let key = ranges.contains { codec.isRandomAccess(firstByte: unit[$0.lowerBound]) }
             if map && key { source = true; pendingMapOpening = false }
-            compositor.receive(unit, codec: codec, map: map, key: key)
+            compositor.receive(unit, codec: codec, map: map, key: key, senderTime: senderTime)
             return
         }
         var sets = map ? secondary : main

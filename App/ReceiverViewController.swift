@@ -21294,7 +21294,60 @@ private struct UltraDocumentPicker: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: UIDocumentPickerViewController, context: Context) {}
 }
 
+private struct UltraInstrumentPreview: View {
+    let theme: UltraTheme
+    let layout: UltraLayout
+    let palette: UltraLayout.Palette
+    let managed: Bool
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var snapshot: CGImage?
+    @State private var native = false
+    @State private var finished = false
+
+    var body: some View {
+        let dark = colorScheme == .dark
+        let choice = UltraSelection(layout: layout, palette: palette, dark: dark)
+        let id = [theme.archiveID ?? theme.identifier, layout.id, palette.id, dark ? "D" : "L",
+                  managed ? "managed" : "local"].joined(separator: "/")
+        VStack(alignment: .leading, spacing: 8) {
+            ZStack {
+                Color.black
+                if let snapshot {
+                    Image(decorative: snapshot, scale: 1)
+                        .resizable().scaledToFit()
+                    if layout.mapRect.width < 1920 {
+                        Image(systemName: "map").font(.title2).foregroundStyle(.white.opacity(0.55))
+                    }
+                } else if finished {
+                    Text(CWL("暂时无法生成预览")).foregroundStyle(.white)
+                } else {
+                    ProgressView().tint(.white)
+                }
+            }
+            .aspectRatio(1920.0 / 720.0, contentMode: .fit)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            if snapshot != nil {
+                Text(native ? CWL("原厂仪表预览 · 示例数据") : CWL("自绘仪表预览 · 示例数据"))
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+        .task(id: id) {
+            snapshot = nil
+            finished = false
+            do { try await Task.sleep(nanoseconds: 200_000_000) } catch { return }
+            let result = await UltraThemePreviewRenderer.shared.snapshot(theme: theme, selection: choice, managed: managed)
+            guard !Task.isCancelled else { return }
+            snapshot = result?.0
+            native = result?.1 ?? false
+            finished = true
+        }
+    }
+}
+
 private struct CarPlayModePicker: View {
+    @State private var transfer: Task<Void, Never>?
+    @State private var transferID: UUID?
+    @State private var downloading: UltraTheme.Asset?
     let supportsUltra: Bool
     let onViewChange: (UltraView) -> Void
     @AppStorage(UltraPreferences.attemptKey) private var startup = UltraAttempt.managed.rawValue
@@ -21326,6 +21379,10 @@ private struct CarPlayModePicker: View {
                     Text(CWL("可重新导入原始 ZIP 以加载布局、配色和速度字形。未加载的部分沿用兼容样式。"))
                         .font(.footnote).foregroundStyle(.secondary)
                 }
+                if let palette = layout.palettes.first(where: { $0.id == paletteID }) ?? layout.palettes.first {
+                    UltraInstrumentPreview(theme: theme, layout: layout, palette: palette,
+                                           managed: startup == UltraAttempt.managed.rawValue)
+                }
                 Picker(CWL("仪表布局"), selection: Binding(get: { layout.id }, set: { id in
                     layoutID = id
                     paletteID = ""
@@ -21343,9 +21400,26 @@ private struct CarPlayModePicker: View {
                     resetNotice()
                 }
             }
-            if loading {
+            if let downloading {
+                ProgressView(CWL("正在下载并校验 {1}…", [downloading.identifier + " · " + String(downloading.version)]))
+            } else if loading {
                 ProgressView(CWL("正在校验主题包…"))
             } else {
+                Menu {
+                    ForEach(UltraTheme.assets) { asset in
+                        Button {
+                            download(asset)
+                        } label: {
+                            let size = String(format: "%.1f MB", Double(asset.bytes) / 1_000_000)
+                            let title = asset.identifier + " · " + String(asset.version) + " · " + size
+                            if theme?.archiveID == asset.id {
+                                Label(title, systemImage: "checkmark")
+                            } else { Text(verbatim: title) }
+                        }
+                    }
+                } label: {
+                    Label(CWL("从 Apple 下载主题包"), systemImage: "icloud.and.arrow.down")
+                }
                 Button(CWL("导入 CarDDP 主题包")) {
                     resetNotice()
                     importing = true
@@ -21376,6 +21450,34 @@ private struct CarPlayModePicker: View {
     private func resetNotice() {
         imported = false
         importError = nil
+    }
+
+    private func cancelDownload() {
+        guard transferID != nil else { return }
+        transferID = nil
+        transfer?.cancel()
+        transfer = nil
+        downloading = nil
+        loading = false
+    }
+
+    private func download(_ asset: UltraTheme.Asset) {
+        guard !loading else { return }
+        resetNotice()
+        let id = UUID()
+        transferID = id
+        downloading = asset
+        loading = true
+        transfer = Task { @MainActor in
+            let result: Result<UltraTheme, Error>
+            do { result = .success(try await asset.download()) }
+            catch { result = .failure(error) }
+            guard !Task.isCancelled, transferID == id else { return }
+            transferID = nil
+            transfer = nil
+            downloading = nil
+            finish(result)
+        }
     }
 
     private func readFile(_ url: URL) {
@@ -21426,6 +21528,8 @@ private struct CarPlayModePicker: View {
             try UltraPreferences.store(value)
             theme = value
             imported = true
+        } catch is URLError {
+            importError = CWL("主题下载失败。请检查网络，或手动导入原始 ZIP。原有主题保持不变。")
         } catch UltraTheme.ImportError.notArchive {
             importError = CWL("选中的文件不是 ZIP。请直接选择下载的原始压缩包。")
         } catch UltraTheme.ImportError.tooLarge {
@@ -21489,6 +21593,14 @@ private struct CarPlayModePicker: View {
         }
         .listStyle(.insetGrouped)
         .disabled(loading)
+        .safeAreaInset(edge: .bottom) {
+            if downloading != nil {
+                Button(CWL("取消主题下载")) { cancelDownload() }
+                    .buttonStyle(.borderedProminent)
+                    .padding(.bottom, 8)
+            }
+        }
+        .onDisappear { cancelDownload() }
         .sheet(isPresented: $importing) {
             UltraDocumentPicker { url in
                 importing = false

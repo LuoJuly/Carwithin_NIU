@@ -1,4 +1,5 @@
 import Foundation
+import CoreFoundation
 
 /// Normalized coordinates are relative to the composed picture, with the origin at the top left.
 enum UltraView: String, CaseIterable, Sendable {
@@ -170,6 +171,191 @@ struct UltraSelection: Equatable, Sendable {
     var dark: Bool
 }
 
+
+struct UltraCenterSample {
+    private(set) var minimum = 255
+    private(set) var maximum = 0
+    mutating func add(_ value: Int) {
+        minimum = min(minimum, value)
+        maximum = max(maximum, value)
+    }
+    var blank: Bool { maximum >= minimum && maximum - minimum <= 6 }
+}
+
+/// Only the primary center-console layout is a home screen. The other
+/// declaration in these packages is a temporary settings/camera overlay.
+struct UltraConsoleProfile: Codable, Equatable, Sendable {
+    let id, name, palette: String
+    let palettes: [String]
+    let requiresDark: Bool
+}
+
+/// State for Center_Display only. A transport ACK does not confirm the layout.
+/// The phone paints this screen into 110. Its metadata must never update 111.
+struct UltraConsole {
+    typealias Fields = [String: Any]
+    struct Reply {
+        let type: Int
+        let fields: Fields
+    }
+    private struct Event {
+        let type: Int
+        let pts: Double?
+        let palette: String?
+        let mode: Int?
+        let marker: Bool?
+        let regions: Int?
+    }
+    let profile: UltraConsoleProfile
+    private(set) var palette: String
+    private var targetDark: Bool
+    private var preference = 0
+    private(set) var confirmed = false
+    private(set) var transitioning = false
+    private(set) var token: Int
+    private(set) var ownsFocus = true
+    private var marker = false
+    private var pending = [Event]()
+    private var lastPTS: Double?
+    private var lastMetadataPTS: Double?
+    private(set) var regions = 0
+    private(set) var rejected = 0
+    private(set) var requests = 0
+    private var requested = false
+    var dark: Bool { profile.requiresDark || preference == 2 || (preference == 0 && targetDark) }
+    var status: String {
+        "layout=\(profile.name)/\(palette) dark=\(dark ? 1 : 0) confirmed=\(confirmed ? 1 : 0) " +
+        "focus=\(ownsFocus ? "local" : "phone") transition=\(transitioning ? 1 : 0) " +
+        "regions=\(regions) queued=\(pending.count) requests=\(requests) rejected=\(rejected)"
+    }
+
+    init(profile: UltraConsoleProfile, dark: Bool) {
+        self.profile = profile
+        palette = profile.palette
+        targetDark = dark
+        token = Int.random(in: 1...10_000)
+    }
+
+    mutating func reset(dark: Bool) {
+        let old = token
+        self = Self(profile: profile, dark: dark)
+        if old == token { token = old % 10_000 + 1 }
+    }
+
+    mutating func request(allow: Bool) -> [Reply] {
+        requests += 1
+        requested = true
+        var replies = [Reply(type: 5, fields: [
+            "layoutID": profile.id, "paletteID": palette, "appearanceMode": dark ? 1 : 0,
+            "activeComponents": [String: String](), "fadeInNewLayout": true, "fadeOutOldLayout": true
+        ])]
+        if allow { replies.append(Reply(type: 17, fields: ["allow": true])) }
+        return replies
+    }
+
+    mutating func giveFocus() -> [Reply] {
+        guard ownsFocus else { return [] }
+        ownsFocus = false
+        return [Reply(type: 7, fields: ["tokenID": token])]
+    }
+
+    private mutating func reject() -> [Reply] {
+        rejected += 1
+        return []
+    }
+
+    // PropertyListSerialization bridges booleans and numbers through NSNumber.
+    private func integer(_ item: Any?) -> Int? {
+        guard let n = item as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
+              !["f", "d"].contains(String(cString: n.objCType)) else { return nil }
+        return item as? Int
+    }
+
+    mutating func receive(_ type: Int, _ data: Fields) -> [Reply] {
+        switch type {
+        case 5:
+            return request(allow: false)
+        case 7, 8:
+            guard integer(data["tokenID"]) == token else { return reject() }
+            if type == 8 { return ownsFocus ? giveFocus() : reject() }
+            guard !ownsFocus else { return reject() }
+            ownsFocus = true
+        case 16:
+            guard data["layoutIdentifier"] as? String == profile.id,
+                  let id = data["paletteIdentifier"] as? String, profile.palettes.contains(id)
+            else { return reject() }
+            palette = id
+        case 18:
+            guard let mode = integer(data["appearanceMode"]), (0...1).contains(mode) else { return reject() }
+            targetDark = mode == 1
+        case 19:
+            guard let value = integer(data["preference"]), (0...2).contains(value) else { return reject() }
+            preference = value
+        case 1, 2, 3, 4, 6, 9:
+            guard pending.count < 512 else { return reject() }
+            let pts = (data["pts"] as? NSNumber)?.doubleValue
+            if data["pts"] != nil {
+                guard let pts, pts.isFinite, pts >= 0, pts < 9e12 else { return reject() }
+            }
+            let mode = integer(data["appearanceMode"])
+            let color = data["paletteID"] as? String
+            if type == 3 || type == 6 {
+                guard data["layoutID"] as? String == profile.id else { return reject() }
+                if data["paletteID"] != nil && !profile.palettes.contains(color ?? "") { return reject() }
+                if data["appearanceMode"] != nil && !(0...1).contains(mode ?? -1) { return reject() }
+                if type == 6 && !transitioning && !pending.contains(where: { $0.type == 3 }) {
+                    guard requested, data["activeComponents"] != nil, color != nil, mode != nil
+                    else { return reject() }
+                }
+            }
+            // The verified Wallpaper layout has no remote component zones.
+            for key in ["activeComponents", "targetComponents"] where data[key] != nil {
+                guard (data[key] as? Fields)?.isEmpty == true else { return reject() }
+            }
+            let count = (data["regions"] as? Fields)?.count ?? (data["regions"] as? [Any])?.count
+            if type == 2 {
+                guard let pts, pts > 0, pts >= (lastMetadataPTS ?? 0), count != nil else { return reject() }
+                lastMetadataPTS = pts
+            }
+            let flag = data["isTransitioning"] as? Bool
+            if type == 9 {
+                guard let value = data["isTransitioning"] as? NSNumber,
+                      CFGetTypeID(value) == CFBooleanGetTypeID() else { return reject() }
+                if flag == false { lastMetadataPTS = nil }
+            }
+            pending.append(Event(type: type, pts: pts, palette: color, mode: mode, marker: flag, regions: count))
+            // Late messages can refer to the last picture of a static screen.
+            if let lastPTS { frame(lastPTS) }
+        default: break
+        }
+        return []
+    }
+
+    mutating func frame(_ seconds: Double?) {
+        if let seconds {
+            guard seconds.isFinite, seconds >= 0 else { return }
+            lastPTS = seconds
+        }
+        while let next = pending.first {
+            if let pts = next.pts {
+                guard let seconds, pts < seconds + 1.0 / 30 else { break }
+            }
+            pending.removeFirst()
+            if next.type == 9 { marker = next.marker == true; continue }
+            guard marker || next.type == 6 else { rejected += 1; continue }
+            if let count = next.regions { regions = count }
+            if next.type == 3 || next.type == 6 {
+                if next.type == 6 && !transitioning && !requested { rejected += 1; continue }
+                if let color = next.palette { palette = color }
+                if let mode = next.mode { targetDark = mode == 1 }
+                transitioning = next.type == 3
+                confirmed = next.type == 6
+                if confirmed { requested = false }
+            }
+        }
+    }
+}
+
 /// A fresh state machine is required for each UI synchronization connection.
 struct UltraSync {
     private typealias Fields = [String: Any]
@@ -181,6 +367,31 @@ struct UltraSync {
     private(set) var selected: UltraSelection
     private let automaticDark: Bool
     private let drivesCluster: Bool
+    private(set) var console: UltraConsole?
+    private(set) var lastConsoleCommand: Int?
+    private(set) var generation = 0
+
+    init(console profile: UltraConsoleProfile, selection: UltraSelection) {
+        self.init(layouts: [], selection: selection, drivesCluster: false)
+        console = UltraConsole(profile: profile, dark: selection.dark)
+    }
+
+    private mutating func encode(_ replies: [UltraConsole.Reply], display: String) throws -> [Data] {
+        var result = [Data]()
+        for reply in replies {
+            result.append(try packet(["displayUUID": display], 2, command: reply.type, content: reply.fields))
+        }
+        return result
+    }
+
+    mutating func consoleFrame(_ seconds: Double?) { console?.frame(seconds) }
+
+    mutating func refreshConsole(display: String, layout: Bool) throws -> [Data] {
+        guard ready, console != nil else { return [] }
+        var replies = layout ? console?.request(allow: true) ?? [] : []
+        replies += console?.giveFocus() ?? []
+        return try encode(replies, display: display)
+    }
 
     init(layouts: [UltraLayout], selection: UltraSelection, drivesCluster: Bool = true) {
         self.drivesCluster = drivesCluster
@@ -216,6 +427,8 @@ struct UltraSync {
     /// A channel brings up each display independently. Retries advance the
     /// session number so a delayed completion cannot acknowledge a new reset.
     mutating func begin(display: String) throws -> Data {
+        generation += 1
+        console?.reset(dark: automaticDark)
         session += 1
         tx = 1
         rx = 0
@@ -229,6 +442,7 @@ struct UltraSync {
     }
 
     mutating func receive(panel envelope: UltraPack.Map) throws -> [Data] {
+        lastConsoleCommand = nil
         guard let display = envelope["displayUUID"] as? String, !display.isEmpty,
               let body = envelope["data"] as? Data else { return [] }
         let panel: UltraPack.Map = ["displayUUID": display]
@@ -248,7 +462,11 @@ struct UltraSync {
             rx = sequence
             let version = min(2, max(1, header["version"] as? Int ?? 1))
             phoneID = header["id"] ?? phoneID
-            if !drivesCluster { return [try packet(panel, 1, version: version)] }
+            if !drivesCluster {
+                let ack = try packet(panel, 1, version: version)
+                let initial = console?.request(allow: true) ?? []
+                return try [ack] + encode(initial, display: display)
+            }
             let layout: Fields = ["layoutID": selected.layout.id, "paletteID": selected.palette.id,
                                   "activeComponents": selected.layout.active, "appearanceMode": selected.dark ? 1 : 0,
                                   "fadeInNewLayout": true, "fadeOutOldLayout": true]
@@ -263,7 +481,15 @@ struct UltraSync {
         guard type == 2 else { return [] }
         var replies = [Data]()
         if header["noAck"] as? Bool != true { replies.append(try packet(panel, 3)) }
-        guard drivesCluster, !duplicate, let bytes = header["data"] as? Data else { return replies }
+        guard !duplicate, let bytes = header["data"] as? Data else { return replies }
+        if !drivesCluster {
+            // An unsupported console command cannot tear down the cluster lane.
+            guard console != nil, let command = try? Self.plist(bytes), let code = command["type"] as? Int
+            else { return replies }
+            lastConsoleCommand = code
+            let response = console?.receive(code, command["data"] as? Fields ?? [:]) ?? []
+            return try replies + encode(response, display: display)
+        }
         let command = try Self.plist(bytes)
         let values = command["data"] as? Fields ?? [:]
         switch command["type"] as? Int {
