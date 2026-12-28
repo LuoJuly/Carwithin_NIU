@@ -105,6 +105,119 @@ struct UltraRightInstrument: Equatable, Sendable {
         if powerKW != nil { return .power }
         return pressureAvailable ? .pressure : .battery
     }
+
+    var rightWarning: UltraRightGaugeWarning {
+        UltraRightGaugeWarning(track: options.track, fraction: trackFraction)
+    }
+}
+
+enum UltraRightGaugeLayout: String, CaseIterable, Sendable {
+    case digiRing = "DigiRing"
+    case digiBand = "DigiBand"
+    case modular = "Modular"
+
+    init?(layoutName: String) { self.init(rawValue: layoutName) }
+
+    var isBand: Bool { self == .digiBand }
+
+    struct Geometry: Equatable, Sendable {
+        enum Shape: Equatable, Sendable { case arc, line }
+        enum Cap: Equatable, Sendable { case butt, round }
+        let shape: Shape
+        let radius: Double
+        let startAngle: Double
+        let endAngle: Double
+        let clockwise: Bool
+        let lineStartX: Double
+        let lineStartY: Double
+        let lineEndX: Double
+        let lineEndY: Double
+        let trackWidth: Double
+        let warningWidth: Double
+        let cap: Cap
+    }
+
+    var geometry: Geometry {
+        switch self {
+        case .digiRing:
+            return Geometry(shape: .arc, radius: 265, startAngle: 2.4127379,
+                            endAngle: 0.72885472, clockwise: true,
+                            lineStartX: 0, lineStartY: 0, lineEndX: 0, lineEndY: 0,
+                            trackWidth: 30, warningWidth: 10, cap: .round)
+        case .digiBand:
+            return Geometry(shape: .arc, radius: 233, startAngle: 2.356194490192345,
+                            endAngle: 0.7853981633974483, clockwise: true,
+                            lineStartX: 0, lineStartY: 0, lineEndX: 0, lineEndY: 0,
+                            trackWidth: 94, warningWidth: 94, cap: .butt)
+        case .modular:
+            return Geometry(shape: .line, radius: 0, startAngle: 0, endAngle: 0, clockwise: false,
+                            lineStartX: 43, lineStartY: 325, lineEndX: 557, lineEndY: 325,
+                            trackWidth: 22, warningWidth: 7, cap: .round)
+        }
+    }
+}
+
+struct UltraRightGaugeRanges: Equatable, Sendable {
+    let reserveStart: Double
+    let reserveEnd: Double
+    let crossedStart: Double
+    let crossedEnd: Double
+
+    static let none = UltraRightGaugeRanges(reserveStart: 0, reserveEnd: 0,
+                                            crossedStart: 0, crossedEnd: 0)
+}
+
+struct UltraRightGaugeWarning: Equatable, Sendable {
+    struct Segment: Equatable, Sendable {
+        let start: Double
+        let end: Double
+        static let empty = Segment(start: 0, end: 0)
+        var isEmpty: Bool { !(end > start) }
+    }
+
+    enum Kind: Equatable, Sendable { case none, battery, power }
+
+    let kind: Kind
+    let fraction: Double?
+    let reserve: Segment
+    var crossed: Segment { reserve }
+
+    init(track: UltraDisplayOptions.Track, fraction: Double?) {
+        guard let fraction, fraction.isFinite else {
+            kind = .none
+            self.fraction = nil
+            reserve = .empty
+            return
+        }
+        let p = min(1, max(0, fraction))
+        self.fraction = p
+        switch track {
+        case .power:
+            kind = .power
+            reserve = Segment(start: 0.8, end: 1)
+        case .battery:
+            if p <= 0.2 {
+                kind = .battery
+                reserve = Segment(start: 0, end: 0.2)
+            } else {
+                kind = .none
+                reserve = .empty
+            }
+        }
+    }
+
+    // Drawing overlay: only the portion of the reserved zone already covered by progress.
+    var visibleCrossed: Segment {
+        guard !crossed.isEmpty, let fraction else { return .empty }
+        let end = min(crossed.end, fraction)
+        return end > crossed.start ? Segment(start: crossed.start, end: end) : .empty
+    }
+
+    func ranges(for layout: UltraRightGaugeLayout) -> UltraRightGaugeRanges {
+        let crossing = layout.isBand ? Segment.empty : crossed
+        return UltraRightGaugeRanges(reserveStart: reserve.start, reserveEnd: reserve.end,
+                                     crossedStart: crossing.start, crossedEnd: crossing.end)
+    }
 }
 
 struct UltraReadings: Equatable, Sendable {

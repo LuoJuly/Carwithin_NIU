@@ -9,27 +9,42 @@ struct UltraMusicCard {
     private var cached: CIImage?
     private var cover: UIImage?
     private var lastZone = CGRect.zero
+    private var lastRadius: CGFloat = 36
+    private var lastOpaqueFill = false
 
-    mutating func image(for track: UltraTrack?, in zone: CGRect) -> CIImage? {
+    mutating func image(for track: UltraTrack?, in zone: CGRect, outerRadius: CGFloat = 0,
+                        opaqueFill: Bool = false) -> CIImage? {
         guard let track else { self = Self(); return nil }
-        if last == track, lastZone == zone { return cached }
+        let radius = outerRadius > 0 ? outerRadius : 36
+        if last == track, lastZone == zone, lastRadius == radius, lastOpaqueFill == opaqueFill { return cached }
         if last?.artwork != track.artwork { cover = track.artwork.flatMap(Self.thumbnail) }
         last = track
         lastZone = zone
+        lastRadius = radius
+        lastOpaqueFill = opaqueFill
         // MapsMedia shares its lower strip with the speed and range widgets.
         let box = zone.width > 1000 ? zone.intersection(CGRect(x: 660, y: 234, width: 600, height: 462)) : zone
         guard !box.isEmpty else { cached = nil; return nil }
         let height: CGFloat = box.height >= box.width ? 600 : 480
         let size = CGSize(width: 600, height: height)
+        let scale = min(box.width / size.width, box.height / size.height)
+        let fitted = CGRect(x: box.midX - size.width * scale / 2,
+                            y: box.midY - size.height * scale / 2,
+                            width: size.width * scale, height: size.height * scale)
+        // Only a bounded local card that exactly fills its window drops the outer
+        // clip; the compositor applies the shared rounded mask once.
+        let fillsWindow = opaqueFill && outerRadius > 0 && fitted == zone
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
-        format.opaque = false
+        format.opaque = fillsWindow
         let artwork = cover
         let bitmap = UIGraphicsImageRenderer(size: size, format: format).image { canvas in
             let context = canvas.cgContext
             let bounds = CGRect(origin: .zero, size: size)
-            // The underlying instrument map should remain visible at all four corners.
-            UIBezierPath(roundedRect: bounds, cornerRadius: 36).addClip()
+            if !fillsWindow {
+                // The underlying instrument map should remain visible at all four corners.
+                UIBezierPath(roundedRect: bounds, cornerRadius: radius).addClip()
+            }
             let tint = UIColor(red: 0.31, green: 0.91, blue: 0.79, alpha: 1)
             let colors = [UIColor(red: 0.09, green: 0.19, blue: 0.22, alpha: 1).cgColor,
                           UIColor(red: 0.045, green: 0.085, blue: 0.115, alpha: 1).cgColor]
@@ -112,10 +127,8 @@ struct UltraMusicCard {
         }
         guard let cg = bitmap.cgImage else { cached = nil; return nil }
         let image = CIImage(cgImage: cg)
-        let scale = min(box.width / size.width, box.height / size.height)
         cached = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-            .transformed(by: CGAffineTransform(translationX: box.midX - size.width * scale / 2,
-                                               y: box.midY - size.height * scale / 2))
+            .transformed(by: CGAffineTransform(translationX: fitted.minX, y: fitted.minY))
         return cached
     }
 

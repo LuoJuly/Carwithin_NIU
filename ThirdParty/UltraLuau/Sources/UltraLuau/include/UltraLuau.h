@@ -20,6 +20,13 @@ int cw_scene_tick_dial(struct CWScene *, double seconds, double kmh, double char
 int cw_scene_tick_instruments(struct CWScene *s, double seconds, double kmh, double charge,
                               double maximum, double fraction, double power_fraction,
                               double range_km, double temperature, double outside);
+// Explicit warning reserve and crossed ranges for DigiRing, DigiBand and Modular.
+// Values are fractions in [0, 1]; an empty range hides that layer.
+int cw_scene_tick_instruments_ranges(struct CWScene *s, double seconds, double kmh, double charge,
+                                     double maximum, double fraction, double power_fraction,
+                                     double range_km, double temperature, double outside,
+                                     double reserve_start, double reserve_end,
+                                     double crossed_start, double crossed_end);
 const char *cw_scene_error(struct CWScene *);
 int cw_scene_draw(struct CWScene *, void *context);
 struct CWThemeVM *cw_theme_load(const uint8_t *source, size_t size);

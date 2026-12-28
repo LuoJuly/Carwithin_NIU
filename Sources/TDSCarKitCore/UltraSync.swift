@@ -241,12 +241,16 @@ struct UltraLayout: Codable, Equatable, Sendable {
         return name == "MapsMedia" ? CGRect(x: 0, y: 0, width: 1920, height: 720)
             : CGRect(x: 660, y: 120, width: 600, height: 480)
     }
-    struct MapBottomScrim: Equatable, Sendable {
+    struct LocalMapsMedia: Equatable, Sendable {
         /// CoreImage coordinates: y = 0 is the bottom of the 1920 × 720 canvas.
-        let extent: CGRect
-        let solidY: CGFloat
-        let fadeStartY: CGFloat
-        let opacity: CGFloat
+        let mapBox: CGRect
+        let strip: CGRect
+        /// Opaque neutral charcoal (#242528) sampled from native DPManaged.
+        let stripColor: UInt32
+        /// Subdued non-black fill for aspect-fit gaps inside the map box.
+        let paddingColor: UInt32
+        /// Negotiated secondary display size for the local map stream.
+        let secondarySize: CGSize
     }
 
     // CarDDP 986 bounded map zones (600×480 carousel, 600×600 single) use
@@ -258,16 +262,20 @@ struct UltraLayout: Codable, Equatable, Sendable {
     }
 
     // Local composition only. Native DPManaged keeps the package's own
-    // MapsMedia treatment.
-    var mapBottomScrim: MapBottomScrim? {
+    // MapsMedia treatment; the full mapRect is unchanged for that path.
+    var localMapsMedia: LocalMapsMedia? {
         guard name == "MapsMedia" else { return nil }
-        return MapBottomScrim(extent: CGRect(x: 0, y: 0, width: 1920, height: 220),
-                              solidY: 150, fadeStartY: 220, opacity: 0.88)
+        return LocalMapsMedia(mapBox: CGRect(x: 0, y: 204, width: 1920, height: 516),
+                              strip: CGRect(x: 0, y: 0, width: 1920, height: 204),
+                              stripColor: 0x242528,
+                              paddingColor: 0x2A2E32,
+                              secondarySize: CGSize(width: 1920, height: 512))
     }
 
     // Only the locally composed secondary stream can negotiate its own
     // aspect ratio. The main video and the final canvas stay 1920 × 720.
     var localMapSize: CGSize? {
+        if let media = localMapsMedia { return media.secondarySize }
         let zone = mapRect
         guard zone.width == 600 else { return nil }
         if zone.height == 480 { return CGSize(width: 800, height: 640) }
@@ -276,9 +284,10 @@ struct UltraLayout: Codable, Equatable, Sendable {
     }
 
     func localMapCrop(_ frame: CGRect, mode: CarPlayClusterMode) -> CGRect {
-        // Some senders reuse the main canvas. Keep its entire height and
-        // trim the sides only for a dedicated, map-only secondary feed.
-        guard localMapSize != nil, mode == .map || mode == .custom, frame.height > 0 else { return frame }
+        // MapsMedia fits the whole stream into its upper box, including when
+        // the sender reuses the 1920 × 720 main canvas.
+        guard localMapsMedia == nil,
+              localMapSize != nil, mode == .map || mode == .custom, frame.height > 0 else { return frame }
         let width = frame.height * mapRect.width / mapRect.height
         guard width < frame.width else { return frame }
         return CGRect(x: frame.midX - width / 2, y: frame.minY, width: width, height: frame.height)

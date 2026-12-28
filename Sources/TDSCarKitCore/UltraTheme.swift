@@ -320,6 +320,18 @@ struct UltraTheme: Codable, Sendable {
                         fills[key + "." + mode] = script?.text(path)
                     }
                 }
+                // Right-gauge active and warning colors with layout-style overrides.
+                for key in ["modular.rightTopActive", "radial.redline", "radial.redlineCrossed",
+                            "modular.redline", "modular.redlineCrossed"] {
+                    for mode in ["lightMode", "darkMode"] {
+                        let override = "layoutStyles/" + item.layoutStyleID + "/" + id + "/" + key +
+                            "/dynamic/value/" + mode + "/stops/0.0"
+                        let base = root + "colors/" + key + "/dynamic/value/" + mode + "/stops/0.0"
+                        if let color = script?.text(override) ?? script?.text(base) {
+                            fills[key + "." + mode] = color
+                        }
+                    }
+                }
                 // Keep the factory's constant colors as well as appearance
                 // variants for a right dial drawn without a running scene.
                 for key in ["radial.primaryRedlineTicks", "radial.secondaryRedlineTicks",
@@ -482,6 +494,7 @@ final class UltraScriptSession {
 /// Single-owner VM. Runtime failures never propagate onto the projection queue.
 final class UltraScene {
     private let vm: OpaquePointer
+    private var layoutName = ""
     enum Failure: Error { case resources, startup, tick, paint }
     init() throws {
         guard let ptr = cw_scene_create() else { throw Failure.resources }
@@ -499,13 +512,25 @@ final class UltraScene {
         guard cw_scene_start_scaled(vm, display, selection.layout.id.uppercased(), selection.palette.id,
                                   selection.dark ? 1 : 0, Int32(speedScale.rawValue), Int32(speedScale.mph)) == 1
         else { throw Failure.startup }
+        layoutName = selection.layout.name
     }
     func tick(_ time: Double, _ values: UltraReadings, dial: UltraRightInstrument? = nil,
               options: UltraDisplayOptions = .init()) throws -> Int {
-        let n = cw_scene_tick_instruments(vm, time, Double(values.kmh ?? 0), Double(values.charge ?? -1),
-                                   dial?.maximum ?? 0, dial?.trackFraction ?? 0, dial?.bandFraction ?? -1,
-                                   Double(values.range ?? -1), values.temperature(options.temperature) ?? -273.15,
-                                   values.outside(options.ambient) ?? -273.15)
+        let n: Int32
+        if let dial, let layout = UltraRightGaugeLayout(layoutName: layoutName) {
+            let ranges = dial.rightWarning.ranges(for: layout)
+            n = cw_scene_tick_instruments_ranges(vm, time, Double(values.kmh ?? 0), Double(values.charge ?? -1),
+                                                 dial.maximum, dial.trackFraction ?? 0, dial.bandFraction ?? -1,
+                                                 Double(values.range ?? -1), values.temperature(options.temperature) ?? -273.15,
+                                                 values.outside(options.ambient) ?? -273.15,
+                                                 ranges.reserveStart, ranges.reserveEnd,
+                                                 ranges.crossedStart, ranges.crossedEnd)
+        } else {
+            n = cw_scene_tick_instruments(vm, time, Double(values.kmh ?? 0), Double(values.charge ?? -1),
+                                          dial?.maximum ?? 0, dial?.trackFraction ?? 0, dial?.bandFraction ?? -1,
+                                          Double(values.range ?? -1), values.temperature(options.temperature) ?? -273.15,
+                                          values.outside(options.ambient) ?? -273.15)
+        }
         guard n >= 0 else { throw Failure.tick }
         return Int(n)
     }

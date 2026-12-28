@@ -5,6 +5,7 @@
 #include <map>
 #include <stdexcept>
 #include <cstring>
+#include <vector>
 #ifdef __APPLE__
 #include <CoreGraphics/CoreGraphics.h>
 #include <ImageIO/ImageIO.h>
@@ -45,6 +46,12 @@ struct CWScene {
     size_t bytes = 0;
     bool custom_dial = false;
     std::string error;
+    struct SavedRightRange {
+        std::weak_ptr<g::Layer> layer;
+        double stroke_start = 0;
+        double stroke_end = 1;
+    };
+    std::vector<SavedRightRange> right_ranges;
     std::unique_ptr<host::Runtime> vm;
     std::string read(std::string_view name) {
         auto i = assets.find(name);
@@ -120,6 +127,85 @@ static int visible(const g::Layer& l, int depth) {
     for (auto& child : l.children) n += visible(*child, depth+1);
     return n;
 }
+static void restore_right_ranges(CWScene *s) {
+    for (auto &saved : s->right_ranges) {
+        if (auto layer = saved.layer.lock()) {
+            layer->stroke_start = saved.stroke_start;
+            layer->stroke_end = saved.stroke_end;
+        }
+    }
+    s->right_ranges.clear();
+}
+
+static void save_right_range(CWScene *s, const std::shared_ptr<g::Layer> &layer) {
+    for (auto &saved : s->right_ranges) {
+        if (auto existing = saved.layer.lock(); existing && existing.get() == layer.get()) return;
+    }
+    s->right_ranges.push_back({layer, layer->stroke_start, layer->stroke_end});
+}
+
+static void apply_right_ranges(CWScene *s, const std::shared_ptr<g::Layer> &layer,
+                               double reserve_start, double reserve_end,
+                               double crossed_start, double crossed_end, int depth) {
+    if (!layer || depth > 96) return;
+    if (layer->name == "TachometerRedline") {
+        for (auto &child : layer->children) {
+            if (!child || child->name != "TachometerRedline") continue;
+            bool hasDestOutMask = false;
+            for (auto &mask : child->children) {
+                if (mask && mask->name == "TachometerRedline" && mask->blend == g::Blend::dest_out) {
+                    hasDestOutMask = true;
+                    break;
+                }
+            }
+            if (!hasDestOutMask) continue;
+            save_right_range(s, layer);
+            save_right_range(s, child);
+            layer->stroke_start = crossed_start;
+            layer->stroke_end = crossed_end;
+            child->stroke_start = reserve_start;
+            child->stroke_end = reserve_end;
+        }
+    }
+    for (auto &child : layer->children)
+        apply_right_ranges(s, child, reserve_start, reserve_end, crossed_start, crossed_end, depth + 1);
+}
+
+struct RightRangeOverride {
+    double reserve_start, reserve_end, crossed_start, crossed_end;
+};
+
+static int tick_instruments(CWScene *s, double seconds, double kmh, double charge,
+                            double maximum, double fraction, double power_fraction,
+                            double range_km, double temperature, double outside,
+                            const RightRangeOverride *override) {
+    if (!s || !s->vm || !std::isfinite(seconds) || !std::isfinite(maximum) || maximum < 0 ||
+        !std::isfinite(fraction) || fraction < 0 || fraction > 1 ||
+        !std::isfinite(power_fraction) || (power_fraction < 0 && power_fraction != -1) ||
+        power_fraction > 1) return -1;
+    if (override) {
+        auto valid = [](double start, double end) {
+            return std::isfinite(start) && std::isfinite(end) &&
+                   start >= 0 && start <= end && end <= 1;
+        };
+        if (!valid(override->reserve_start, override->reserve_end) ||
+            !valid(override->crossed_start, override->crossed_end)) return -1;
+    }
+    return s->run([&]{
+        restore_right_ranges(s);
+        s->custom_dial = maximum > 0;
+        s->vm->set_readings(kmh, charge, maximum, fraction, power_fraction, range_km, temperature, outside);
+        s->vm->tick(seconds);
+        auto root = s->vm->scene_root();
+        if (root && override) {
+            for (auto &child : root->children)
+                apply_right_ranges(s, child, override->reserve_start, override->reserve_end,
+                                   override->crossed_start, override->crossed_end, 1);
+        }
+        return root ? visible(*root, 0) : 0;
+    });
+}
+
 int cw_scene_tick(CWScene *s, double seconds, double kmh, double charge) {
     return cw_scene_tick_dial(s, seconds, kmh, charge, 0, 0, -1);
 }
@@ -133,17 +219,18 @@ int cw_scene_tick_dial(CWScene *s, double seconds, double kmh, double charge,
 int cw_scene_tick_instruments(struct CWScene *s, double seconds, double kmh, double charge,
                               double maximum, double fraction, double power_fraction,
                               double range_km, double temperature, double outside) {
-    if (!s || !s->vm || !std::isfinite(seconds) || !std::isfinite(maximum) || maximum < 0 ||
-        !std::isfinite(fraction) || fraction < 0 || fraction > 1 ||
-        !std::isfinite(power_fraction) || (power_fraction < 0 && power_fraction != -1) ||
-        power_fraction > 1) return -1;
-    return s->run([&]{
-        s->custom_dial = maximum > 0;
-        s->vm->set_readings(kmh, charge, maximum, fraction, power_fraction, range_km, temperature, outside);
-        s->vm->tick(seconds);
-        auto root = s->vm->scene_root();
-        return root ? visible(*root, 0) : 0;
-    });
+    return tick_instruments(s, seconds, kmh, charge, maximum, fraction, power_fraction,
+                            range_km, temperature, outside, nullptr);
+}
+
+int cw_scene_tick_instruments_ranges(struct CWScene *s, double seconds, double kmh, double charge,
+                                     double maximum, double fraction, double power_fraction,
+                                     double range_km, double temperature, double outside,
+                                     double reserve_start, double reserve_end,
+                                     double crossed_start, double crossed_end) {
+    RightRangeOverride ranges{reserve_start, reserve_end, crossed_start, crossed_end};
+    return tick_instruments(s, seconds, kmh, charge, maximum, fraction, power_fraction,
+                            range_km, temperature, outside, &ranges);
 }
 
 

@@ -173,39 +173,64 @@ final class UltraCompositor: @unchecked Sendable {
                                                         y: box.midY - scaled.extent.midY))
     }
 
-    // Local composition only: antialiased rounded map window in final scene coordinates.
+    // Local bounded windows: aspect-fit the clamped map with deliberate
+    // letterboxing; sub-pixel matches extend to the exact window to avoid a seam.
+    private static func localWindowMap(_ map: CIImage, in video: CGRect, canvas: CGRect) -> CIImage {
+        let extent = map.extent
+        guard extent.width > 0, extent.height > 0, video.width > 0, video.height > 0 else {
+            return CIImage(color: .black).cropped(to: canvas)
+        }
+        let scale = min(video.width / extent.width, video.height / extent.height)
+        let width = extent.width * scale, height = extent.height * scale
+        let fitted = CGRect(x: video.midX - width / 2, y: video.midY - height / 2,
+                            width: width, height: height)
+        let crop = abs(width - video.width) <= 1 && abs(height - video.height) <= 1 ? video : fitted
+        let scaled = map.clampedToExtent()
+            .transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+            .transformed(by: CGAffineTransform(translationX: video.midX - extent.midX * scale,
+                                               y: video.midY - extent.midY * scale))
+        return scaled.cropped(to: crop).composited(over: CIImage(color: .black)).cropped(to: canvas)
+    }
+
+    // Local composition only: one antialiased rounded window in final scene
+    // coordinates, blended over the intact theme scene (or transparent full).
     private static func roundedMap(_ picture: CIImage, rect: CGRect, radius: CGFloat,
-                                   canvas: CGRect) -> CIImage {
+                                   canvas: CGRect, over scene: CIImage?) -> CIImage {
+        let clear = CIImage(color: .clear).cropped(to: canvas)
+        let background = scene?.cropped(to: canvas) ?? clear
+        let source = picture.extent == canvas ? picture : picture.composited(over: clear).cropped(to: canvas)
         guard let shape = CIFilter(name: "CIRoundedRectangleGenerator", parameters: [
             "inputExtent": CIVector(cgRect: CGRect(origin: .zero, size: rect.size)),
             "inputRadius": radius,
             "inputColor": CIColor(red: 1, green: 1, blue: 1, alpha: 1)
-        ])?.outputImage else { return picture }
+        ])?.outputImage else {
+            return source.cropped(to: rect).composited(over: background).cropped(to: canvas)
+        }
         let mask = shape.transformed(by: CGAffineTransform(translationX: rect.minX, y: rect.minY))
-        let clear = CIImage(color: .clear).cropped(to: canvas)
         let padded = mask.composited(over: clear).cropped(to: canvas)
-        return picture.applyingFilter("CIBlendWithAlphaMask", parameters: [
-            kCIInputBackgroundImageKey: clear,
+        return source.applyingFilter("CIBlendWithAlphaMask", parameters: [
+            kCIInputBackgroundImageKey: background,
             kCIInputMaskImageKey: padded
         ]).cropped(to: canvas)
     }
 
-    // Local composition only: near-black scrim behind the MapsMedia bottom gauges.
-    private static func bottomScrim(_ scrim: UltraLayout.MapBottomScrim) -> CIImage? {
-        let tint = CIColor(red: 0.02, green: 0.02, blue: 0.03, alpha: scrim.opacity)
-        let clear = CIColor(red: 0.02, green: 0.02, blue: 0.03, alpha: 0)
-        let solidRect = CGRect(x: scrim.extent.minX, y: scrim.extent.minY,
-                               width: scrim.extent.width, height: scrim.solidY)
-        let solid = CIImage(color: tint).cropped(to: solidRect)
-        let fadeRect = CGRect(x: scrim.extent.minX, y: scrim.extent.minY + scrim.solidY,
-                              width: scrim.extent.width, height: scrim.fadeStartY - scrim.solidY)
-        guard let fade = CIFilter(name: "CILinearGradient", parameters: [
-            "inputPoint0": CIVector(x: scrim.extent.midX, y: scrim.solidY),
-            "inputPoint1": CIVector(x: scrim.extent.midX, y: scrim.fadeStartY),
-            "inputColor0": tint,
-            "inputColor1": clear
-        ])?.outputImage?.cropped(to: fadeRect) else { return nil }
-        return fade.composited(over: solid)
+    private static func color(_ hex: UInt32) -> CIColor {
+        CIColor(red: CGFloat((hex >> 16) & 0xff) / 255,
+                green: CGFloat((hex >> 8) & 0xff) / 255,
+                blue: CGFloat(hex & 0xff) / 255,
+                alpha: 1)
+    }
+
+    // Local composition only: MapsMedia reserves the opaque bottom strip for
+    // gauges and fits the whole map into the upper box without stretching or
+    // cropping, filling any aspect-fit gaps with subdued non-black padding.
+    private func localMapsMediaPicture(_ map: CIImage, geometry: UltraLayout.LocalMapsMedia,
+                                       canvas: CGRect) -> CIImage {
+        let fitted = fit(map, in: geometry.mapBox)
+        let mapArea = CIImage(color: Self.color(geometry.paddingColor)).cropped(to: geometry.mapBox)
+        let mapPicture = fitted.composited(over: mapArea).cropped(to: geometry.mapBox)
+        let strip = CIImage(color: Self.color(geometry.stripColor)).cropped(to: geometry.strip)
+        return mapPicture.composited(over: strip).cropped(to: canvas)
     }
 
     private func render() {
@@ -316,25 +341,36 @@ final class UltraCompositor: @unchecked Sendable {
                 let zone = drawing.selection.layout.mapRect
                 video = CGRect(x: zone.minX, y: 720 - zone.maxY, width: zone.width, height: zone.height)
             }
+            let localMaps = local ? drawing?.selection.layout.localMapsMedia : nil
+            let mapRadius = drawing?.selection.layout.mapCornerRadius ?? 0
+            if let localMaps { video = localMaps.mapBox }
             // Full-size phone layers already have the map positioned by uiSync.
             // A zone-sized layer instead needs placement in the package's coordinates.
             let target = !local && map.extent.size == full.size ? full : video
-            var picture = fit(map, in: target).composited(over: CIImage(color: .black)).cropped(to: full)
-            // Local composition rounds the fitted map window and protects the
-            // MapsMedia bottom readouts; native DPManaged keeps the package shape.
-            if local, view != .main, let drawing {
-                let layout = drawing.selection.layout
-                if layout.mapCornerRadius > 0 {
-                    picture = Self.roundedMap(picture, rect: video, radius: layout.mapCornerRadius,
-                                              canvas: full)
+            // Local bounded windows use one rounded mask over the intact scene;
+            // music that fills the window becomes that mask's opaque source.
+            let localBounded = local && mapRadius > 0
+            let music = musicCard.image(for: track, in: video, outerRadius: mapRadius,
+                                        opaqueFill: localBounded)
+            if let music { musicPanel = UltraMusicPanel(extent: music.extent) }
+            let musicFillsWindow = localBounded && music?.extent == video
+            var picture: CIImage
+            if let localMaps {
+                picture = localMapsMediaPicture(map, geometry: localMaps, canvas: full)
+            } else if localBounded {
+                let source: CIImage
+                if musicFillsWindow, let music {
+                    source = music
+                } else {
+                    source = Self.localWindowMap(map, in: video, canvas: full)
                 }
-                if let scrim = layout.mapBottomScrim, let layer = Self.bottomScrim(scrim) {
-                    picture = layer.composited(over: picture)
-                }
+                picture = Self.roundedMap(source, rect: video, radius: mapRadius, canvas: full,
+                                          over: overlay)
+            } else {
+                picture = fit(map, in: target).composited(over: CIImage(color: .black)).cropped(to: full)
             }
-            if let overlay { picture = overlay.composited(over: picture) }
-            if let music = musicCard.image(for: track, in: video) {
-                musicPanel = UltraMusicPanel(extent: music.extent)
+            if !localBounded, let overlay { picture = overlay.composited(over: picture) }
+            if let music, !musicFillsWindow {
                 picture = music.composited(over: picture)
             } else if let card {
                 picture = card.composite(over: picture, in: video)
@@ -529,18 +565,11 @@ private final class ManagedInstrumentScene: @unchecked Sendable {
         let window = selection.layout.mapRect
         // MapsMedia uses the entire video as a background under persistent gauges.
         if window.width < 1920 || window.height < 720 {
-            let radius = attempt == .local ? selection.layout.mapCornerRadius : 0
-            if radius > 0 {
-                // Keep the scene's corner background outside the local map window.
-                ctx.saveGState()
-                ctx.setBlendMode(.clear)
-                ctx.addPath(CGPath(roundedRect: window, cornerWidth: radius,
-                                   cornerHeight: radius, transform: nil))
-                ctx.fillPath()
-                ctx.restoreGState()
-            } else {
-                ctx.clear(window)
-            }
+            // Local bounded windows keep the theme scene intact as the backdrop
+            // for the compositor's one rounded mask. Native DPManaged and other
+            // windows keep their rectangular clear.
+            let localBounded = attempt == .local && selection.layout.mapCornerRadius > 0
+            if !localBounded { ctx.clear(window) }
         }
         // A nonempty layer tree can still be clipped down to a transparent
         // canvas. Check the BGRA alpha channel before replacing the fallback.

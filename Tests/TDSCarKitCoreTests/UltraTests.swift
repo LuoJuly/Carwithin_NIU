@@ -1297,40 +1297,51 @@ final class UltraTests: XCTestCase {
         let maps = UltraLayout(id: "c", name: "MapsMedia", active: [:], palettes: [])
         XCTAssertEqual(ring.localMapSize, CGSize(width: 800, height: 640))
         XCTAssertEqual(single.localMapSize, CGSize(width: 800, height: 800))
-        XCTAssertNil(maps.localMapSize)
+        XCTAssertEqual(maps.localMapSize, CGSize(width: 1920, height: 512))
         XCTAssertEqual(ring.localMapCrop(wide, mode: .map), CGRect(x: 510, y: 0, width: 900, height: 720))
         XCTAssertEqual(single.localMapCrop(wide, mode: .custom), CGRect(x: 600, y: 0, width: 720, height: 720))
         XCTAssertEqual(maps.localMapCrop(wide, mode: .map), wide)
+        let negotiated = CGRect(x: 0, y: 0, width: 1920, height: 512)
+        XCTAssertEqual(maps.localMapCrop(negotiated, mode: .map), negotiated)
+        XCTAssertEqual(maps.localMapCrop(negotiated, mode: .combined), negotiated)
+        XCTAssertEqual(maps.localMapCrop(wide, mode: .combined), wide)
         XCTAssertEqual(ring.localMapCrop(wide, mode: .combined), wide)
         XCTAssertEqual(ring.localMapCrop(wide, mode: .turn), wide)
         XCTAssertEqual(ring.localMapCrop(ring.mapRect, mode: .map), ring.mapRect)
     }
 
-    func testLocalMapCornerRadiusAndMapsMediaScrim() throws {
+    func testLocalMapCornerRadiusAndMapsMediaGeometry() throws {
         let ring = UltraLayout(id: "a", name: "DigiRing", active: [:], palettes: [])
         XCTAssertEqual(ring.mapCornerRadius, 56)
         let single = UltraLayout(id: "b", name: "SingleDigiRing", active: [:], palettes: [])
         XCTAssertEqual(single.mapCornerRadius, 56)
         let maps = UltraLayout(id: "c", name: "MapsMedia", active: [:], palettes: [])
+        XCTAssertEqual(maps.mapRect, CGRect(x: 0, y: 0, width: 1920, height: 720))
         XCTAssertEqual(maps.mapCornerRadius, 0)
-        XCTAssertNil(ring.mapBottomScrim)
-        XCTAssertNil(single.mapBottomScrim)
-        let scrim = try XCTUnwrap(maps.mapBottomScrim)
-        XCTAssertEqual(scrim.extent, CGRect(x: 0, y: 0, width: 1920, height: 220))
-        XCTAssertEqual(scrim.solidY, 150)
-        XCTAssertEqual(scrim.fadeStartY, 220)
-        XCTAssertEqual(scrim.opacity, 0.88, accuracy: 0.0001)
+        XCTAssertNil(ring.localMapsMedia)
+        XCTAssertNil(single.localMapsMedia)
+        let media = try XCTUnwrap(maps.localMapsMedia)
+        XCTAssertEqual(media.mapBox, CGRect(x: 0, y: 204, width: 1920, height: 516))
+        XCTAssertEqual(media.strip, CGRect(x: 0, y: 0, width: 1920, height: 204))
+        XCTAssertEqual(media.strip.maxY, media.mapBox.minY)
+        XCTAssertEqual(media.mapBox.maxY, 720)
+        XCTAssertEqual(media.stripColor, 0x242528)
+        XCTAssertEqual(media.paddingColor, 0x2A2E32)
+        XCTAssertNotEqual(media.paddingColor, 0)
+        XCTAssertEqual(media.secondarySize, CGSize(width: 1920, height: 512))
+        XCTAssertEqual(maps.localMapSize, media.secondarySize)
         var odd = UltraLayout(id: "d", name: "DigiRing", active: [:], palettes: [])
         odd.zones = ["DCA_Map": CGRect(x: 100, y: 100, width: 600, height: 500)]
         XCTAssertEqual(odd.mapCornerRadius, 0)
-        XCTAssertNil(odd.mapBottomScrim)
+        XCTAssertNil(odd.localMapsMedia)
         var zoneSingle = UltraLayout(id: "e", name: "SingleDigiBand", active: [:], palettes: [])
         zoneSingle.zones = ["DCA_Map": CGRect(x: 100, y: 100, width: 600, height: 600)]
         XCTAssertEqual(zoneSingle.mapCornerRadius, 56)
+        XCTAssertNil(zoneSingle.localMapsMedia)
         var fullCustom = UltraLayout(id: "f", name: "DigiRing", active: [:], palettes: [])
         fullCustom.zones = ["DCA_Map": CGRect(x: 0, y: 0, width: 1920, height: 720)]
         XCTAssertEqual(fullCustom.mapCornerRadius, 0)
-        XCTAssertNil(fullCustom.mapBottomScrim)
+        XCTAssertNil(fullCustom.localMapsMedia)
     }
 
     func testManagedFallbackWaitsForVideoAndYieldsToSync() {
@@ -1508,5 +1519,217 @@ final class UltraTests: XCTestCase {
         ]])
         _ = try sync.receive(packet(["type": 2, "ssn": 1, "psn": 4, "data": confirmed]), at: 0.4)
         XCTAssertTrue(sync.mapConfirmed)
+    }
+
+    func testRightGaugeWarningRangesAndThresholds() {
+        let layouts: [UltraRightGaugeLayout] = [.digiRing, .digiBand, .modular]
+        func assertEmpty(_ warning: UltraRightGaugeWarning, layout: UltraRightGaugeLayout,
+                         file: StaticString = #filePath, line: UInt = #line) {
+            XCTAssertEqual(warning.kind, .none, file: file, line: line)
+            XCTAssertTrue(warning.reserve.isEmpty, file: file, line: line)
+            XCTAssertTrue(warning.crossed.isEmpty, file: file, line: line)
+            XCTAssertTrue(warning.visibleCrossed.isEmpty, file: file, line: line)
+            XCTAssertEqual(warning.ranges(for: layout), UltraRightGaugeRanges.none, file: file, line: line)
+        }
+        for layout in layouts {
+            for percent in [0, 16, 20] {
+                let gauge = UltraRightInstrument(UltraReadings(charge: percent), dual: false,
+                                                 options: .init(track: .battery))
+                let warning = gauge.rightWarning
+                XCTAssertEqual(warning.kind, .battery)
+                XCTAssertEqual(warning.fraction ?? -1, Double(percent) / 100, accuracy: 1e-9)
+                XCTAssertEqual(warning.reserve, .init(start: 0, end: 0.2))
+                XCTAssertEqual(warning.crossed, .init(start: 0, end: 0.2))
+                let ranges = warning.ranges(for: layout)
+                XCTAssertEqual(ranges.reserveStart, 0)
+                XCTAssertEqual(ranges.reserveEnd, 0.2, accuracy: 1e-9)
+                XCTAssertEqual(ranges.crossedStart, 0)
+                XCTAssertEqual(ranges.crossedEnd, layout.isBand ? 0 : 0.2, accuracy: 1e-9)
+                if percent == 0 {
+                    XCTAssertTrue(warning.visibleCrossed.isEmpty)
+                } else {
+                    XCTAssertEqual(warning.visibleCrossed.start, 0, accuracy: 1e-9)
+                    XCTAssertEqual(warning.visibleCrossed.end, Double(percent) / 100, accuracy: 1e-9)
+                }
+            }
+            for percent in [21, 70, 79, 80, 87, 100] {
+                let gauge = UltraRightInstrument(UltraReadings(charge: percent), dual: false,
+                                                 options: .init(track: .battery))
+                assertEmpty(gauge.rightWarning, layout: layout)
+                XCTAssertEqual(gauge.rightWarning.fraction ?? -1, Double(percent) / 100, accuracy: 1e-9)
+            }
+            for limit in UltraDisplayOptions.Limit.allCases {
+                for percent in [0, 16, 20, 21, 70, 79, 80, 87, 100] {
+                    let watts = Double(limit.rawValue) * Double(percent) / 100
+                    let options = UltraDisplayOptions(center: .pressure, track: .power, limit: limit)
+                    let gauge = UltraRightInstrument(UltraReadings(charge: 21, powerWatts: watts),
+                                                     dual: false, options: options)
+                    let warning = gauge.rightWarning
+                    XCTAssertEqual(warning.kind, .power)
+                    XCTAssertEqual(warning.fraction ?? -1, Double(percent) / 100, accuracy: 1e-9)
+                    XCTAssertEqual(warning.reserve, .init(start: 0.8, end: 1))
+                    XCTAssertEqual(warning.crossed, .init(start: 0.8, end: 1))
+                    let ranges = warning.ranges(for: layout)
+                    XCTAssertEqual(ranges.reserveStart, 0.8)
+                    XCTAssertEqual(ranges.reserveEnd, 1)
+                    XCTAssertEqual(ranges.crossedStart, 0.8)
+                    XCTAssertEqual(ranges.crossedEnd, layout.isBand ? 0 : 1)
+                    let p = Double(percent) / 100
+                    if p > 0.8 {
+                        XCTAssertEqual(warning.visibleCrossed.start, 0.8, accuracy: 1e-9)
+                        XCTAssertEqual(warning.visibleCrossed.end, p, accuracy: 1e-9)
+                    } else {
+                        XCTAssertTrue(warning.visibleCrossed.isEmpty)
+                    }
+                }
+                for percent in [0, 16, 79, 80, 87, 100] {
+                    let watts = Double(limit.rawValue) * Double(percent) / 100
+                    let options = UltraDisplayOptions(track: .power, limit: limit)
+                    let positive = UltraRightInstrument(UltraReadings(powerWatts: watts),
+                                                        dual: false, options: options).rightWarning
+                    let negative = UltraRightInstrument(UltraReadings(powerWatts: -watts),
+                                                        dual: false, options: options).rightWarning
+                    XCTAssertEqual(positive, negative)
+                }
+            }
+            let powerMissing = UltraRightInstrument(UltraReadings(), dual: false,
+                                                    options: .init(track: .power)).rightWarning
+            assertEmpty(powerMissing, layout: layout)
+            XCTAssertNil(powerMissing.fraction)
+            let batteryMissing = UltraRightInstrument(UltraReadings(), dual: false,
+                                                      options: .init(track: .battery)).rightWarning
+            assertEmpty(batteryMissing, layout: layout)
+            XCTAssertNil(batteryMissing.fraction)
+        }
+        // Center reading changes and power-limit switches do not leak into warning ranges.
+        let pressure = UltraRightInstrument(UltraReadings(charge: 16, front: 2.1, powerWatts: 700),
+                                            dual: false,
+                                            options: .init(center: .pressure, track: .power, limit: .medium))
+        XCTAssertEqual(pressure.center(.pressure), .pressure)
+        XCTAssertEqual(pressure.rightWarning.kind, .power)
+        XCTAssertEqual(pressure.rightWarning.fraction ?? -1, 0.35, accuracy: 1e-9)
+        XCTAssertEqual(pressure.rightWarning.reserve, .init(start: 0.8, end: 1))
+    }
+
+    func testRightGaugeLayoutGeometryAndScope() throws {
+        XCTAssertNil(UltraRightGaugeLayout(layoutName: "Cobranded"))
+        XCTAssertNil(UltraRightGaugeLayout(layoutName: "DigiBandTicks"))
+        XCTAssertNil(UltraRightGaugeLayout(layoutName: "MapsMedia"))
+        XCTAssertNil(UltraRightGaugeLayout(layoutName: "SingleDigiRing"))
+        XCTAssertNil(UltraRightGaugeLayout(layoutName: "SingleDigiBand"))
+
+        let ring = UltraRightGaugeLayout.digiRing
+        XCTAssertEqual(ring.geometry.shape, .arc)
+        XCTAssertEqual(ring.geometry.radius, 265)
+        XCTAssertEqual(ring.geometry.startAngle, 2.4127379, accuracy: 1e-7)
+        XCTAssertEqual(ring.geometry.endAngle, 0.72885472, accuracy: 1e-7)
+        XCTAssertTrue(ring.geometry.clockwise)
+        XCTAssertEqual(ring.geometry.trackWidth, 30)
+        XCTAssertEqual(ring.geometry.warningWidth, 10)
+        XCTAssertEqual(ring.geometry.cap, .round)
+
+        let band = UltraRightGaugeLayout.digiBand
+        XCTAssertTrue(band.isBand)
+        XCTAssertEqual(band.geometry.shape, .arc)
+        XCTAssertEqual(band.geometry.radius, 233)
+        XCTAssertEqual(band.geometry.startAngle * 180 / .pi, 135, accuracy: 1e-6)
+        XCTAssertEqual(band.geometry.endAngle * 180 / .pi, 45, accuracy: 1e-6)
+        XCTAssertTrue(band.geometry.clockwise)
+        XCTAssertEqual(band.geometry.trackWidth, 94)
+        XCTAssertEqual(band.geometry.warningWidth, 94)
+        XCTAssertEqual(band.geometry.cap, .butt)
+
+        let modular = UltraRightGaugeLayout.modular
+        XCTAssertEqual(modular.geometry.shape, .line)
+        XCTAssertEqual(modular.geometry.lineStartX, 43)
+        XCTAssertEqual(modular.geometry.lineStartY, 325)
+        XCTAssertEqual(modular.geometry.lineEndX, 557)
+        XCTAssertEqual(modular.geometry.lineEndY, 325)
+        XCTAssertEqual(modular.geometry.trackWidth, 22)
+        XCTAssertEqual(modular.geometry.warningWidth, 7)
+        XCTAssertEqual(modular.geometry.cap, .round)
+
+        let layout = UltraLayout(id: "ring", name: "DigiRing", active: [:], palettes: [])
+        let rect = try XCTUnwrap(layout.rightInstrument)
+        var disabled = layout
+        disabled.zones = ["DCA_Map": rect]
+        XCTAssertNil(disabled.rightInstrument)
+
+        let battery = UltraRightInstrument(UltraReadings(charge: 16), dual: false,
+                                           options: .init(track: .battery))
+        let power = UltraRightInstrument(UltraReadings(charge: 16, powerWatts: 2400), dual: false,
+                                         options: .init(track: .power, limit: .high))
+        XCTAssertEqual(battery.rightWarning.kind, .battery)
+        XCTAssertEqual(power.rightWarning.kind, .power)
+        XCTAssertEqual(power.rightWarning.ranges(for: .digiRing),
+                       .init(reserveStart: 0.8, reserveEnd: 1, crossedStart: 0.8, crossedEnd: 1))
+        XCTAssertEqual(power.rightWarning.ranges(for: .digiBand),
+                       .init(reserveStart: 0.8, reserveEnd: 1, crossedStart: 0, crossedEnd: 0))
+    }
+
+    func testNativeSceneOverridesOnlyRightRedlineRangesWithoutStaleState() throws {
+        let scene = try UltraScene()
+        let source = Data("""
+        local root = CP.DPLayer.create()
+        root.frame = CP.DPRect(0, 0, 10, 10)
+        local function line(name, r, g, b, endFraction, blend)
+            local path = CP.DPPath.create()
+            path:moveTo(CP.DPPoint(0, 5))
+            path:lineTo(CP.DPPoint(10, 5))
+            local layer = CP.DPShapeLayer.create()
+            layer.name = name
+            layer.frame = CP.DPRect(0, 0, 10, 10)
+            layer.path = path
+            layer.strokeColor = CP.DPColor(r, g, b, 1)
+            layer.lineWidth = 4
+            layer.lineCap = CP.DPShapeLayer.LINECAP.BUTT
+            layer.strokeStart = 0
+            layer.strokeEnd = endFraction
+            if blend then layer.blendMode = blend end
+            return layer
+        end
+        local outer = line("TachometerRedline", 1, 0, 0, 1)
+        local warning = line("TachometerRedline", 0, 1, 0, 1)
+        local mask = line("TachometerRedline", 1, 1, 1, 0.5, CP.DPLayer.BLEND.DESTOUT)
+        warning:addSublayer(mask)
+        outer:addSublayer(warning)
+        root:addSublayer(outer)
+        CP.setRootLayer("Cluster_Display", root)
+        """.utf8)
+        try scene.add("main.lua", source)
+        let palette = UltraLayout.Palette(id: "custom", light: "", dark: "")
+        let layout = UltraLayout(id: "8BC9ABB1-CB20-595E-92BF-D8F099BF3515", name: "DigiRing",
+                                 active: [:], palettes: [palette])
+        try scene.start(display: "Cluster_Display",
+                        selection: .init(layout: layout, palette: palette, dark: true))
+        func pixels(at points: [(Int, Int)]) throws -> [[UInt8]] {
+            let ctx = try XCTUnwrap(CGContext(data: nil, width: 10, height: 10, bitsPerComponent: 8,
+                                              bytesPerRow: 40, space: CGColorSpaceCreateDeviceRGB(),
+                                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            try scene.draw(in: ctx)
+            let bytes = try XCTUnwrap(ctx.data).assumingMemoryBound(to: UInt8.self)
+            return points.map { point in
+                let (x, y) = point
+                return Array(UnsafeBufferPointer(start: bytes + (y * 10 + x) * 4, count: 4))
+            }
+        }
+        XCTAssertGreaterThan(try scene.tick(0, UltraReadings()), 0)
+        var result = try pixels(at: [(2, 5), (7, 5)])
+        XCTAssertEqual(result[0], [255, 0, 0, 255])
+        XCTAssertEqual(result[1], [0, 255, 0, 255])
+
+        let options = UltraDisplayOptions(track: .power, limit: .medium)
+        let values = UltraReadings(powerWatts: 1740)
+        let gauge = UltraRightInstrument(values, dual: false, options: options)
+        XCTAssertGreaterThan(try scene.tick(0.1, values, dial: gauge, options: options), 0)
+        result = try pixels(at: [(2, 5), (9, 5)])
+        XCTAssertEqual(result[0], [0, 0, 0, 0])
+        XCTAssertEqual(result[1], [0, 255, 0, 255])
+
+        // The legacy tick restores original ranges so no frame keeps stale overrides.
+        XCTAssertGreaterThan(try scene.tick(0.2, UltraReadings()), 0)
+        result = try pixels(at: [(2, 5), (9, 5)])
+        XCTAssertEqual(result[0], [255, 0, 0, 255])
+        XCTAssertEqual(result[1], [0, 255, 0, 255])
     }
 }

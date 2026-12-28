@@ -551,6 +551,53 @@ final class UltraDashboard: @unchecked Sendable {
             plate.lineWidth = 5
             plate.stroke()
         }
+        if let style = UltraRightGaugeLayout(layoutName: name) {
+            let geometry = style.geometry
+            let warning = gauge.rightWarning
+            let normalKey = style == .modular ? "modular.rightTopActive" : "radial.primaryActive"
+            let themeActive = paint(colors?[normalKey + mode])
+                ?? paint(colors?["radial.primaryActive" + mode]) ?? accent
+            let warningColor = targetWarningColor(style, colors: colors, mode: mode)
+            let crossedColor = targetCrossedColor(style, colors: colors, mode: mode)
+            let start = geometry.startAngle
+            let end = geometry.endAngle
+            let sweep = end > start ? end - start : end - start + 2 * .pi
+            func segment(_ from: Double, _ to: Double, width: Double, color: UIColor) {
+                guard to > from else { return }
+                let path = UIBezierPath()
+                path.lineWidth = CGFloat(width)
+                path.lineCapStyle = geometry.cap == .round ? .round : .butt
+                if geometry.shape == .line {
+                    let dx = geometry.lineEndX - geometry.lineStartX
+                    let dy = geometry.lineEndY - geometry.lineStartY
+                    path.move(to: CGPoint(x: box.minX + CGFloat(geometry.lineStartX + dx * from),
+                                          y: box.minY + CGFloat(geometry.lineStartY + dy * from)))
+                    path.addLine(to: CGPoint(x: box.minX + CGFloat(geometry.lineStartX + dx * to),
+                                             y: box.minY + CGFloat(geometry.lineStartY + dy * to)))
+                } else {
+                    path.addArc(withCenter: CGPoint(x: box.midX, y: box.midY),
+                                radius: CGFloat(geometry.radius),
+                                startAngle: CGFloat(start + sweep * from),
+                                endAngle: CGFloat(start + sweep * to),
+                                clockwise: geometry.clockwise)
+                }
+                color.setStroke()
+                path.stroke()
+            }
+            segment(0, 1, width: geometry.trackWidth, color: themeActive.withAlphaComponent(0.30))
+            if !warning.reserve.isEmpty {
+                segment(warning.reserve.start, warning.reserve.end,
+                        width: geometry.warningWidth, color: warningColor)
+            }
+            if let fraction = warning.fraction, fraction > 0 {
+                segment(0, fraction, width: geometry.trackWidth, color: themeActive)
+            }
+            if style != .digiBand, !warning.visibleCrossed.isEmpty {
+                segment(warning.visibleCrossed.start, warning.visibleCrossed.end,
+                        width: geometry.warningWidth, color: crossedColor)
+            }
+            return
+        }
         let start = CGFloat.pi * 0.75, sweep = CGFloat.pi * 1.5
         func track(_ t: CGFloat, _ color: UIColor) {
             let path = UIBezierPath()
@@ -607,6 +654,28 @@ final class UltraDashboard: @unchecked Sendable {
             label(String(format: v == v.rounded() ? "%.0f" : "%.1f", v),
                   at: point(221), size: 32, color: ink, limit: 86)
         }
+    }
+
+    private static func targetWarningColor(_ style: UltraRightGaugeLayout,
+                                           colors: [String: String]?, mode: String) -> UIColor {
+        let key = style == .modular ? "modular.redline" : "radial.redline"
+        if let color = paint(colors?[key + mode]) ?? paint(colors?["radial.redline" + mode]) {
+            return color
+        }
+        switch style {
+        case .digiRing:
+            return UIColor(red: 1, green: 117 / 255, blue: 60 / 255, alpha: 1)
+        case .digiBand:
+            return UIColor(red: 57 / 255, green: 7 / 255, blue: 3 / 255, alpha: 1)
+        case .modular:
+            return UIColor(red: 1, green: 132 / 255, blue: 83 / 255, alpha: 1)
+        }
+    }
+
+    private static func targetCrossedColor(_ style: UltraRightGaugeLayout,
+                                           colors: [String: String]?, mode: String) -> UIColor {
+        let key = style == .modular ? "modular.redlineCrossed" : "radial.redlineCrossed"
+        return paint(colors?[key + mode]) ?? paint(colors?["radial.redlineCrossed" + mode]) ?? .black
     }
 
     private static func paint(_ string: String?) -> UIColor? {
