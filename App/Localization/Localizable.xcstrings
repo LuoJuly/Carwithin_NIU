@@ -105473,6 +105473,116 @@
           }
         }
       }
+    },
+    "Ultra 130 布局握手超时，已换用新会话 {1}（{2}）。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra 130 layout handshake timed out. Started fresh session {1} ({2})."
+          }
+        }
+      }
+    },
+    "Ultra 130 原厂脚本布局消息发送失败，保留视频会话。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra 130 failed to send a native script layout message. Keeping video active."
+          }
+        }
+      }
+    },
+    "Ultra 130 原厂脚本同步已启用：{1}、{2}。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra 130 native script sync enabled: {1}, {2}."
+          }
+        }
+      }
+    },
+    "Ultra 130 主屏原厂脚本不可用（{1}），本屏改用 Swift 回退。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra 130 native script unavailable for the main display ({1}). Falling back to Swift for this display."
+          }
+        }
+      }
+    },
+    "Ultra 130 仪表原厂脚本不可用（{1}），保留主屏会话并回退本屏。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra 130 native script unavailable for the cluster ({1}). Keeping the main session and falling back for this display."
+          }
+        }
+      }
+    },
+    "Ultra 130 收到手机发起的仪表 RESET，已启用新会话 {1}。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra 130 received a phone-initiated cluster RESET. Started fresh session {1}."
+          }
+        }
+      }
+    },
+    "Ultra 130 忽略同时到达的仪表 RESET，继续等待手机会话 {1}。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra 130 ignored a simultaneous cluster RESET. Still waiting for the phone session {1}."
+          }
+        }
+      }
+    },
+    "Ultra 130 忽略原厂脚本的空或无效布局载荷。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra 130 ignored an empty or invalid native script layout payload."
+          }
+        }
+      }
+    },
+    "Ultra 130 仪表布局消息处理失败，已隔离并重建本屏同步。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra 130 cluster layout message failed. Isolated the failure and rebuilt this display's sync."
+          }
+        }
+      }
+    },
+    "Ultra 130 主屏原厂脚本已确认布局 {1} · {2}。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra 130 main-display native script confirmed layout {1} · {2}."
+          }
+        }
+      }
     }
   },
   "version": "1.0"

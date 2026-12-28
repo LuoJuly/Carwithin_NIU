@@ -566,12 +566,19 @@ struct UltraManagedFallback {
     }
 }
 
-/// Each physical display has a fresh state machine per UI connection.
+/// Each physical display has a fresh state machine per UI connection. The
+/// reset rules mirror the signed ClusterControlSession: a crossing peer RESET
+/// while our initial RESET is outstanding is ignored, the reset watchdog
+/// renews the session number after one second, and confirmations for an older
+/// session are never applied.
 struct UltraSync {
     private typealias Fields = [String: Any]
-    private var session = 0, tx = 1, rx = 0
+    static let resetWatchdogTimeout: TimeInterval = 1
+    private var session = 0, tx = 1, rx = 0, lastAck = 0
     private var phoneID: Any?
     private var waiting = false
+    private var resetDeadline: TimeInterval?
+    private let resetTimeout: TimeInterval
     private let acceptPeerReset: Bool
     private let requiresDark: Bool
     private var peerAnswer: Data?
@@ -580,10 +587,15 @@ struct UltraSync {
     private(set) var mapRequestID = 0
     private var pendingMap: (sequence: Int, packet: Data)?
     private var mapRetried = false
-    var awaitingPeerConfirmation: Bool { peerAnswer != nil }
+    private var mapAwaitingConfirmation = false
+    private var transitionLayoutID: String?
+    private var transitionMapMatched = false
+    var awaitingPeerConfirmation: Bool {
+        acceptPeerReset ? peerAnswer != nil : (waiting && !ready)
+    }
     var pendingClusterHandshake: Data? {
         guard drivesCluster, waiting, !ready else { return nil }
-        return peerAnswer ?? pendingReset
+        return acceptPeerReset ? (peerAnswer ?? pendingReset) : pendingReset
     }
     private(set) var ready = false
     private let layouts: [UltraLayout]
@@ -594,10 +606,13 @@ struct UltraSync {
     private(set) var lastConsoleCommand: Int?
     // Optional trace only. No peer identifiers or message bodies leave the parser.
     private(set) var clusterTrace: String?
+    private(set) var ignoredPeerResets = 0
+    private(set) var ignoredConfirmations = 0
     var sessionNumber: Int { session }
 
-    init(console profile: UltraConsoleProfile, selection: UltraSelection) {
-        self.init(layouts: [], selection: selection, drivesCluster: false)
+    init(console profile: UltraConsoleProfile, selection: UltraSelection, initialSession: Int = 0) {
+        self.init(layouts: [], selection: selection, drivesCluster: false,
+                  initialSession: initialSession)
         console = UltraConsole(profile: profile, dark: selection.dark)
     }
 
@@ -619,21 +634,41 @@ struct UltraSync {
     }
 
     init(layouts: [UltraLayout], selection: UltraSelection, drivesCluster: Bool = true,
-         acceptPeerReset: Bool = false, requiresDark: Bool = false) {
-        self.requiresDark = requiresDark && drivesCluster
+         acceptPeerReset: Bool = false, requiresDark: Bool = false,
+         resetTimeout: TimeInterval = UltraSync.resetWatchdogTimeout,
+         initialSession: Int = 0) {
         self.acceptPeerReset = acceptPeerReset && drivesCluster
+        self.requiresDark = requiresDark && drivesCluster
+        self.resetTimeout = max(0.05, resetTimeout)
         self.drivesCluster = drivesCluster
         self.layouts = layouts
         selected = selection
         automaticDark = selection.dark
+        session = max(0, min(initialSession, Int.max - 1))
         if self.requiresDark { selected.dark = true }
     }
 
+    private static func integer(_ value: Any?) -> Int? {
+        guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
+              !["f", "d"].contains(String(cString: n.objCType)) else { return nil }
+        return n.intValue
+    }
+
     private static func plist(_ data: Data) throws -> Fields {
-        guard data.count < 131072, data.starts(with: "bplist00".utf8),
+        guard data.count < 512 * 1024, data.starts(with: "bplist00".utf8),
               let fields = try PropertyListSerialization.propertyList(from: data, format: nil) as? Fields
         else { throw ProtocolError.malformed("UI sync plist") }
         return fields
+    }
+
+    private static func sameIdentity(_ lhs: Any?, _ rhs: Any?) -> Bool {
+        guard let lhs else {
+            if case .none = rhs { return true }
+            return false
+        }
+        guard let rhs else { return false }
+        if let a = lhs as? NSObject, let b = rhs as? NSObject { return a.isEqual(b) }
+        return String(describing: lhs) == String(describing: rhs)
     }
 
     private mutating func packet(_ panel: UltraPack.Map, _ kind: Int, version: Int? = nil,
@@ -643,7 +678,7 @@ struct UltraSync {
         tx += 1
         if let version {
             header["version"] = version
-            if version == 2 { header["id"] = phoneID }
+            if version == 2, let phoneID { header["id"] = phoneID }
         }
         if let command {
             let payload: Fields = ["type": command, "data": content]
@@ -656,15 +691,34 @@ struct UltraSync {
     // Give a silent panel a fresh session at 1 s and 6 s. At 3 s replay the
     // pending packet so a slow response to the second attempt remains valid.
     mutating func bootstrapCluster(display: String, attempt: Int) throws -> Data? {
+        try bootstrapCluster(display: display, attempt: attempt, at: ProcessInfo.processInfo.systemUptime)
+    }
+
+    mutating func bootstrapCluster(display: String, attempt: Int, at now: TimeInterval) throws -> Data? {
         guard drivesCluster, !ready, (1...4).contains(attempt) else { return nil }
-        return try retryClusterReset(display: display, renew: attempt == 2 || attempt == 4)
+        if acceptPeerReset {
+            return try retryLegacyReset(display: display, renew: attempt == 2 || attempt == 4)
+        }
+        if attempt == 1, pendingReset != nil, waiting { return pendingReset }
+        if attempt == 3, waiting, let pendingReset { return pendingReset }
+        return try startReset(display: display, at: now)
     }
 
     // A retry after a short delay should not discard a late phone response.
     mutating func retryClusterReset(display: String, renew: Bool) throws -> Data {
+        try retryClusterReset(display: display, renew: renew, at: ProcessInfo.processInfo.systemUptime)
+    }
+
+    mutating func retryClusterReset(display: String, renew: Bool, at now: TimeInterval) throws -> Data {
+        if acceptPeerReset { return try retryLegacyReset(display: display, renew: renew) }
+        if !renew, waiting, let pendingReset { return pendingReset }
+        return try startReset(display: display, at: now)
+    }
+
+    private mutating func retryLegacyReset(display: String, renew: Bool) throws -> Data {
         if let peerAnswer { return peerAnswer }
         if !renew, waiting, let pendingReset { return pendingReset }
-        return try begin(display: display)
+        return try beginLegacy(display: display)
     }
 
     private mutating func mapRequest(_ panel: UltraPack.Map) throws -> Data {
@@ -677,6 +731,9 @@ struct UltraSync {
         pendingMap = (sequence, request)
         mapConfirmed = false
         mapRetried = false
+        mapAwaitingConfirmation = true
+        transitionLayoutID = nil
+        transitionMapMatched = false
         mapRequestID &+= 1
         return request
     }
@@ -688,29 +745,240 @@ struct UltraSync {
         return pendingMap.packet
     }
 
+    private mutating func startReset(display: String, at now: TimeInterval) throws -> Data {
+        console?.reset(dark: automaticDark)
+        session = session == Int.max ? 1 : session + 1
+        tx = 1
+        rx = 0
+        lastAck = 0
+        waiting = true
+        ready = false
+        pendingReset = nil
+        pendingMap = nil
+        mapConfirmed = false
+        mapRetried = false
+        mapAwaitingConfirmation = false
+        transitionLayoutID = nil
+        transitionMapMatched = false
+        lastConsoleCommand = nil
+        mapRequestID &+= 1
+        let reset = try packet(["displayUUID": display], 0, version: 2)
+        pendingReset = reset
+        resetDeadline = now + resetTimeout
+        return reset
+    }
+
     /// A channel brings up each display independently. Retries advance the
     /// session number so a delayed completion cannot acknowledge a new reset.
     mutating func begin(display: String) throws -> Data {
-        let dark = automaticDark
-        console?.reset(dark: dark)
+        try begin(display: display, at: ProcessInfo.processInfo.systemUptime)
+    }
+
+    mutating func begin(display: String, at now: TimeInterval) throws -> Data {
+        if acceptPeerReset { return try beginLegacy(display: display) }
+        return try startReset(display: display, at: now)
+    }
+
+    private mutating func beginLegacy(display: String) throws -> Data {
+        console?.reset(dark: automaticDark)
         if let peerAnswer { return peerAnswer }
         session = session == Int.max ? 1 : session + 1
         tx = 1
         rx = 0
+        lastAck = 0
         waiting = true
         ready = false
+        pendingReset = nil
         pendingMap = nil
         mapConfirmed = false
+        mapRetried = false
+        mapAwaitingConfirmation = false
+        transitionLayoutID = nil
+        transitionMapMatched = false
+        resetDeadline = nil
         let reset = try packet(["displayUUID": display], 0, version: 2)
         pendingReset = reset
         return reset
     }
 
+    /// Watchdog expiry starts a fresh session number and resets sequence state.
+    /// A late RESET_COMPLETE from the expired session is ignored. Managed
+    /// sidebar mode keeps the legacy retry cadence and has no watchdog.
+    mutating func watchdog(display: String, now: TimeInterval) throws -> Data? {
+        guard !acceptPeerReset, waiting, !ready, let deadline = resetDeadline, now >= deadline
+        else { return nil }
+        let packet = try startReset(display: display, at: now)
+        clusterTrace = "watchdog ssn=\(session)"
+        return packet
+    }
+
     mutating func receive(_ message: Data) throws -> [Data] {
-        try receive(panel: UltraPack.decode(message))
+        try receive(panel: UltraPack.decode(message), at: ProcessInfo.processInfo.systemUptime)
+    }
+
+    mutating func receive(_ message: Data, at now: TimeInterval) throws -> [Data] {
+        try receive(panel: UltraPack.decode(message), at: now)
     }
 
     mutating func receive(panel envelope: UltraPack.Map) throws -> [Data] {
+        try receive(panel: envelope, at: ProcessInfo.processInfo.systemUptime)
+    }
+
+    mutating func receive(panel envelope: UltraPack.Map, at now: TimeInterval) throws -> [Data] {
+        if acceptPeerReset { return try receiveLegacy(panel: envelope) }
+        lastConsoleCommand = nil
+        clusterTrace = nil
+        guard let display = envelope["displayUUID"] as? String, !display.isEmpty,
+              let body = envelope["data"] as? Data else { return [] }
+        let panel: UltraPack.Map = ["displayUUID": display]
+        let header = try Self.plist(body)
+        guard let type = Self.integer(header["type"]) else { return [] }
+        let headerSession = Self.integer(header["ssn"]) ?? -1
+        let headerSequence = Self.integer(header["psn"]) ?? -1
+        let version = min(2, max(1, Self.integer(header["version"]) ?? 1))
+        if drivesCluster && (type == 0 || type == 1 || !ready) {
+            clusterTrace = "type=\(type) ssn=\(headerSession) expected=\(session) psn=\(headerSequence) v=\(version)"
+        }
+        if type == 0 {
+            if version >= 2, let phoneID {
+                guard let id = header["id"], Self.sameIdentity(phoneID, id) else { return [] }
+            }
+            // A crossing peer RESET while our initial RESET is still waiting
+            // for RESET_COMPLETE is ignored, matching the signed controller.
+            if waiting && tx == 2 && pendingReset != nil {
+                ignoredPeerResets += 1
+                if drivesCluster { clusterTrace = (clusterTrace ?? "") + " ignored-reset=1" }
+                return []
+            }
+            if case .none = phoneID { phoneID = header["id"] }
+            return [try startReset(display: display, at: now)]
+        }
+        guard headerSession == session, session > 0 else {
+            if type == 1 { ignoredConfirmations += 1 }
+            return []
+        }
+        if type == 1 && waiting {
+            if version >= 2, let phoneID {
+                guard let id = header["id"], Self.sameIdentity(phoneID, id) else {
+                    ignoredConfirmations += 1
+                    return []
+                }
+            }
+            let sequence = Self.integer(header["psn"]) ?? 0
+            guard sequence >= 0 else { return [] }
+            ready = true
+            waiting = false
+            resetDeadline = nil
+            rx = sequence
+            lastAck = Self.integer(header["asn"]) ?? 0
+            if let id = header["id"] { phoneID = id }
+            pendingReset = nil
+            let confirmation = try packet(panel, 1, version: version)
+            if !drivesCluster {
+                let initial = console?.request(allow: true) ?? []
+                return try [confirmation] + encode(initial, display: display)
+            }
+            let request = try mapRequest(panel)
+            let allow = try packet(panel, 2, command: 17, content: ["allow": true])
+            let focus = try packet(panel, 2, command: 7, content: ["tokenID": 4711])
+            return [confirmation, request, allow, focus]
+        }
+        guard ready, type == 2 || type == 3 else { return [] }
+        guard let sequence = Self.integer(header["psn"]), sequence > 0, sequence < Int.max else { return [] }
+        if sequence > rx && sequence - rx > 1 {
+            return [try startReset(display: display, at: now)]
+        }
+        // Old/duplicate sequence numbers are ignored; do not reply or re-apply.
+        guard sequence > rx else { return [] }
+        rx = sequence
+        if let asn = Self.integer(header["asn"]) {
+            guard asn >= lastAck, asn < tx else { return [] }
+            lastAck = asn
+            if let pendingMap, asn >= pendingMap.sequence { self.pendingMap = nil }
+        }
+        guard type == 2 else { return [] }
+        var replies = [Data]()
+        if header["noAck"] as? Bool != true { replies.append(try packet(panel, 3)) }
+        guard let bytes = header["data"] as? Data else { return replies }
+        if !drivesCluster {
+            // An unsupported console command cannot tear down the cluster lane.
+            guard console != nil, let command = try? Self.plist(bytes),
+                  let code = Self.integer(command["type"]) else { return replies }
+            lastConsoleCommand = code
+            let response = console?.receive(code, command["data"] as? Fields ?? [:]) ?? []
+            return try replies + encode(response, display: display)
+        }
+        let command = try Self.plist(bytes)
+        let values = command["data"] as? Fields ?? [:]
+        let code = Self.integer(command["type"])
+        let components = (values["activeComponents"] ?? values["targetComponents"]) as? Fields
+        if let code, [3, 5, 6, 16, 19].contains(code) || components != nil {
+            let layoutID = (values["layoutID"] ?? values["layoutIdentifier"]) as? String
+            let choice = layouts.first { $0.id == (layoutID ?? selected.layout.id) }
+            let matches = components?.filter { key, item in
+                guard let id = item as? String else { return false }
+                return choice?.remoteComponents[key] == id
+            }.count ?? 0
+            if code == 3 || code == 6, let layoutID, let choice, layoutID == choice.id {
+                let matched = matches > 0 && !choice.remoteComponents.isEmpty
+                if code == 3 {
+                    pendingMap = nil
+                    transitionLayoutID = choice.id
+                    transitionMapMatched = matched
+                } else {
+                    let verified = matched || (transitionLayoutID == choice.id && transitionMapMatched)
+                    mapConfirmed = mapAwaitingConfirmation && verified && !choice.remoteComponents.isEmpty
+                    if mapConfirmed {
+                        mapAwaitingConfirmation = false
+                        pendingMap = nil
+                        mapRetried = false
+                    }
+                    var updated = selected
+                    updated.layout = choice
+                    let paletteID = (values["paletteID"] ?? values["paletteIdentifier"]) as? String
+                    if let color = choice.palettes.first(where: { $0.id == paletteID })
+                        ?? choice.palettes.first(where: { $0.id == selected.palette.id })
+                        ?? choice.palettes.first {
+                        updated.palette = color
+                    }
+                    if let mode = Self.integer(values["appearanceMode"]), (0...1).contains(mode) {
+                        updated.dark = requiresDark || mode == 1
+                    }
+                    selected = updated
+                    transitionLayoutID = nil
+                    transitionMapMatched = false
+                }
+            }
+            clusterTrace = "cmd=\(code ?? -1) layout=\(choice?.name ?? "?") components=\(components?.count ?? -1) matches=\(matches) mapConfirmed=\(mapConfirmed)"
+        }
+        switch code {
+        case 5:
+            // The signed controller acknowledges a peer REQUEST_LAYOUT without
+            // emitting a competing request.
+            break
+        case 16:
+            let id = (values["layoutIdentifier"] ?? values["layoutID"]) as? String
+            let palette = (values["paletteIdentifier"] ?? values["paletteID"]) as? String
+            if let id, id != selected.layout.id { break }
+            if let palette, let layout = layouts.first(where: { $0.id == (id ?? selected.layout.id) }),
+               let color = layout.palettes.first(where: { $0.id == palette }) {
+                selected.layout = layout
+                selected.palette = color
+            }
+        case 19:
+            if let mode = Self.integer(values["preference"]), (0...2).contains(mode) {
+                selected.dark = requiresDark || (mode == 0 ? automaticDark : mode == 2)
+            }
+        case 8:
+            replies.append(try packet(panel, 2, command: 7, content: ["tokenID": 4711]))
+        default: break
+        }
+        return replies
+    }
+
+    // Managed sidebar keeps the original HEAD peer-answer session behavior.
+    // Factory fallback uses the signed controller rules above instead.
+    private mutating func receiveLegacy(panel envelope: UltraPack.Map) throws -> [Data] {
         lastConsoleCommand = nil
         clusterTrace = nil
         guard let display = envelope["displayUUID"] as? String, !display.isEmpty,
@@ -748,7 +1016,7 @@ struct UltraSync {
             }
             if waiting { return [] }
             phoneID = header["id"]
-            return [try begin(display: display)]
+            return [try beginLegacy(display: display)]
         }
         guard header["ssn"] as? Int == session, session > 0 else { return [] }
         let sequence = header["psn"] as? Int ?? 0
@@ -774,7 +1042,7 @@ struct UltraSync {
         }
         guard ready, type == 2 || type == 3 else { return [] }
         guard sequence > 0, sequence < Int.max else { return [] }
-        if sequence > rx && sequence - rx > 1 { return [try begin(display: display)] }
+        if sequence > rx && sequence - rx > 1 { return [try beginLegacy(display: display)] }
         if let pendingMap, let asn = header["asn"] as? Int,
            asn >= pendingMap.sequence, asn < tx {
             self.pendingMap = nil
@@ -787,15 +1055,17 @@ struct UltraSync {
         guard !duplicate, let bytes = header["data"] as? Data else { return replies }
         if !drivesCluster {
             // An unsupported console command cannot tear down the cluster lane.
-            guard console != nil, let command = try? Self.plist(bytes), let code = command["type"] as? Int
-            else { return replies }
+            guard console != nil, let command = try? Self.plist(bytes),
+                  let code = command["type"] as? Int else { return replies }
             lastConsoleCommand = code
             let response = console?.receive(code, command["data"] as? Fields ?? [:]) ?? []
             return try replies + encode(response, display: display)
         }
         let command = try Self.plist(bytes)
         let values = command["data"] as? Fields ?? [:]
-        if let code = command["type"] as? Int, [3, 5, 6, 16, 19].contains(code) || values["activeComponents"] != nil || values["targetComponents"] != nil {
+        if let code = command["type"] as? Int,
+           [3, 5, 6, 16, 19].contains(code) || values["activeComponents"] != nil ||
+               values["targetComponents"] != nil {
             let components = (values["activeComponents"] ?? values["targetComponents"]) as? Fields
             let layoutID = (values["layoutID"] ?? values["layoutIdentifier"]) as? String
             let choice = layouts.first { $0.id == (layoutID ?? selected.layout.id) }
@@ -817,7 +1087,8 @@ struct UltraSync {
             let palette = (values["paletteID"] ?? values["paletteIdentifier"]) as? String
             if id != nil || palette != nil,
                let layout = layouts.first(where: { $0.id == (id ?? selected.layout.id) }),
-               let color = layout.palettes.first(where: { $0.id == (palette ?? selected.palette.id) }) ?? layout.palettes.first {
+               let color = layout.palettes.first(where: { $0.id == (palette ?? selected.palette.id) }) ??
+                   layout.palettes.first {
                 selected.layout = layout
                 selected.palette = color
             }
@@ -829,5 +1100,260 @@ struct UltraSync {
         default: break
         }
         return replies
+    }
+}
+
+/// Read-only wire observer for the native script UI session. It never emits
+/// commands; it derives ready/layout/map confirmation only from real incoming
+/// and outgoing messages so the compositor and diagnostics match the phone.
+struct UltraWireObserver {
+    typealias Fields = [String: Any]
+    struct Snapshot: Equatable, Sendable {
+        var ready = false
+        var session: Int?
+        var selected: UltraSelection
+        var layoutConfirmed = false
+        var mapConfirmed = false
+        var layoutRequests = 0
+        var resets = 0
+        var peerResets = 0
+        var commands = 0
+        var ignoredConfirmations = 0
+        var allowLayoutChange = false
+    }
+    let display: String
+    let drivesCluster: Bool
+    let layouts: [UltraLayout]
+    let requiresDark: Bool
+    let automaticDark: Bool
+    private(set) var state: Snapshot
+    private var lastResetSession: Int?
+    private var awaitingReset = false
+    private var pendingLayoutID: String?
+    private var transitionLayoutID: String?
+    private var transitionMapMatched = false
+
+    init(display: String, drivesCluster: Bool, layouts: [UltraLayout],
+         selection: UltraSelection, requiresDark: Bool = false, automaticDark: Bool? = nil) {
+        self.display = display
+        self.drivesCluster = drivesCluster
+        self.layouts = layouts
+        self.requiresDark = drivesCluster && requiresDark
+        self.automaticDark = automaticDark ?? selection.dark
+        var initial = selection
+        if self.requiresDark { initial.dark = true }
+        state = Snapshot(selected: initial)
+        pendingLayoutID = nil
+        transitionLayoutID = nil
+        transitionMapMatched = false
+    }
+
+    private static func integer(_ value: Any?) -> Int? {
+        guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
+              !["f", "d"].contains(String(cString: n.objCType)) else { return nil }
+        return n.intValue
+    }
+
+    private static func plist(_ data: Data) -> Fields? {
+        guard data.count < 512 * 1024, data.starts(with: "bplist00".utf8),
+              let value = try? PropertyListSerialization.propertyList(from: data, format: nil) as? Fields
+        else { return nil }
+        return value
+    }
+
+    private static func componentsMatch(_ values: Fields, layout: UltraLayout) -> Bool {
+        guard let components = (values["activeComponents"] ?? values["targetComponents"]) as? Fields,
+              !components.isEmpty, !layout.remoteComponents.isEmpty else { return false }
+        return layout.remoteComponents.contains { zone, id in
+            (components[zone] as? String) == id
+        }
+    }
+
+    mutating func observeOutgoing(_ payload: Data) {
+        guard let header = Self.plist(payload), let type = Self.integer(header["type"]) else { return }
+        if type == 0 {
+            state.resets += 1
+            if let ssn = Self.integer(header["ssn"]) {
+                lastResetSession = ssn
+                state.session = ssn
+            }
+            state.ready = false
+            state.layoutConfirmed = false
+            state.mapConfirmed = false
+            state.allowLayoutChange = false
+            awaitingReset = true
+            pendingLayoutID = nil
+            transitionLayoutID = nil
+            transitionMapMatched = false
+            return
+        }
+        if type == 1 {
+            if let ssn = Self.integer(header["ssn"]), ssn == lastResetSession,
+               awaitingReset || !state.ready {
+                state.ready = true
+                state.session = ssn
+                awaitingReset = false
+            }
+            return
+        }
+        guard type == 2, let commandData = header["data"] as? Data,
+              let command = Self.plist(commandData), let code = Self.integer(command["type"]) else { return }
+        let values = command["data"] as? Fields ?? [:]
+        if code == 5 {
+            state.layoutRequests += 1
+            state.layoutConfirmed = false
+            state.mapConfirmed = false
+            pendingLayoutID = values["layoutID"] as? String
+            transitionLayoutID = nil
+            transitionMapMatched = false
+        } else if code == 17 {
+            state.allowLayoutChange = values["allow"] as? Bool == true
+        }
+    }
+
+    mutating func observeIncoming(_ payload: Data) {
+        guard let header = Self.plist(payload), let type = Self.integer(header["type"]) else { return }
+        if type == 0 {
+            state.peerResets += 1
+            return
+        }
+        if type == 1 {
+            guard let ssn = Self.integer(header["ssn"]), let expected = lastResetSession,
+                  ssn == expected else {
+                state.ignoredConfirmations += 1
+                return
+            }
+            // Ready follows the Lua-accepted RESET_COMPLETE observed on the
+            // outgoing queue, not merely an unmatched incoming packet.
+            return
+        }
+        guard type == 2, state.ready, let ssn = Self.integer(header["ssn"]), ssn == state.session,
+              let commandData = header["data"] as? Data,
+              let command = Self.plist(commandData), let code = Self.integer(command["type"]) else { return }
+        let values = command["data"] as? Fields ?? [:]
+        state.commands += 1
+        switch code {
+        case 3:
+            guard let layoutID = (values["layoutID"] as? String) ?? (values["layoutIdentifier"] as? String),
+                  let layout = layouts.first(where: { $0.id == layoutID }) else { break }
+            transitionLayoutID = layout.id
+            transitionMapMatched = Self.componentsMatch(values, layout: layout)
+        case 6:
+            guard let layoutID = (values["layoutID"] as? String) ?? (values["layoutIdentifier"] as? String),
+                  let layout = layouts.first(where: { $0.id == layoutID }) else { break }
+            guard pendingLayoutID == layout.id || transitionLayoutID == layout.id else {
+                state.ignoredConfirmations += 1
+                break
+            }
+            let direct = Self.componentsMatch(values, layout: layout)
+            let verifiedMap = direct || (transitionLayoutID == layout.id && transitionMapMatched)
+            state.layoutConfirmed = true
+            var updated = state.selected
+            updated.layout = layout
+            let paletteID = (values["paletteID"] as? String) ?? (values["paletteIdentifier"] as? String)
+            if let color = layout.palettes.first(where: { $0.id == paletteID })
+                ?? layout.palettes.first(where: { $0.id == state.selected.palette.id })
+                ?? layout.palettes.first {
+                updated.palette = color
+            }
+            if let mode = Self.integer(values["appearanceMode"]), (0...1).contains(mode) {
+                updated.dark = requiresDark || mode == 1
+            }
+            if drivesCluster {
+                state.mapConfirmed = !layout.remoteComponents.isEmpty && verifiedMap
+            }
+            state.selected = updated
+            pendingLayoutID = nil
+            transitionLayoutID = nil
+            transitionMapMatched = false
+        case 16:
+            guard let layoutID = (values["layoutIdentifier"] as? String) ?? (values["layoutID"] as? String),
+                  layoutID == state.selected.layout.id,
+                  let paletteID = (values["paletteIdentifier"] as? String) ?? (values["paletteID"] as? String),
+                  let layout = layouts.first(where: { $0.id == layoutID }),
+                  let color = layout.palettes.first(where: { $0.id == paletteID }) else { break }
+            var updated = state.selected
+            updated.layout = layout
+            updated.palette = color
+            state.selected = updated
+        case 19:
+            guard let preference = Self.integer(values["preference"]), (0...2).contains(preference) else {
+                break
+            }
+            state.selected.dark = requiresDark || (preference == 0 ? automaticDark : preference == 2)
+        default:
+            break
+        }
+    }
+}
+
+/// Native signed-script UI ownership is limited to managed factory mode with a
+/// complete, digest-verified import. Sidebar, local composition and partial
+/// imports keep the existing Swift session fallback.
+enum UltraNativeScriptPolicy {
+    static func enabled(attempt: UltraAttempt, mainBar: UltraMainBar, theme: UltraTheme?) -> Bool {
+        guard attempt == .managed, mainBar == .factory, let theme else { return false }
+        return theme.supportsNativeScriptUI
+    }
+}
+
+/// Normalizes authenticated incoming transition commands 1...3 that carry
+/// `current_ntp_time`; the consumed source timestamp is removed so only an
+/// accurate double `pts` reaches the bounded Lua plist bridge.
+enum UltraIncomingPlist {
+    static func normalize(_ data: Data) -> Data? {
+        guard data.count > 8, data.count <= 512 * 1024, data.starts(with: "bplist00".utf8),
+              let header = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+              let type = integer(header["type"]), type == 2,
+              let innerData = header["data"] as? Data,
+              innerData.count <= 512 * 1024, innerData.starts(with: "bplist00".utf8),
+              let inner = try? PropertyListSerialization.propertyList(from: innerData, format: nil) as? [String: Any],
+              let code = integer(inner["type"]), (1...3).contains(code),
+              var fields = inner["data"] as? [String: Any],
+              let source = fields["current_ntp_time"] else { return nil }
+        let existingPts = fields["pts"]
+        fields.removeValue(forKey: "current_ntp_time")
+        if existingPts == nil {
+            guard let ntp = unsignedInteger(source), ntp > 0 else { return nil }
+            let pts = Double(ntp >> 32) + Double(ntp & 0xffff_ffff) / 4_294_967_296.0
+            fields["pts"] = pts
+        }
+        var updatedInner = inner
+        updatedInner["data"] = fields
+        guard let newInner = try? PropertyListSerialization.data(fromPropertyList: updatedInner,
+                                                                 format: .binary, options: 0),
+              newInner.count <= 512 * 1024 else { return nil }
+        var updatedHeader = header
+        updatedHeader["data"] = newInner
+        guard let result = try? PropertyListSerialization.data(fromPropertyList: updatedHeader,
+                                                               format: .binary, options: 0),
+              result.count <= 512 * 1024 else { return nil }
+        return result
+    }
+
+    private static func integer(_ value: Any?) -> Int? {
+        guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
+              !["f", "d"].contains(String(cString: n.objCType)) else { return nil }
+        return n.intValue
+    }
+
+    private static func unsignedInteger(_ value: Any?) -> UInt64? {
+        if let decimal = value as? NSDecimalNumber {
+            return UInt64(decimal.stringValue)
+        }
+        guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
+              !["f", "d"].contains(String(cString: n.objCType)) else { return nil }
+        let type = String(cString: n.objCType)
+        if ["Q", "L", "I", "S", "C"].contains(type) {
+            let value = n.uint64Value
+            return value > 0 ? value : nil
+        }
+        let signed = n.int64Value
+        if signed > 0 { return UInt64(signed) }
+        if signed < 0 {
+            let bits = UInt64(bitPattern: signed)
+            return bits > 0 ? bits : nil
+        }
+        return nil
     }
 }

@@ -1030,6 +1030,230 @@ final class UltraTests: XCTestCase {
         }
     }
 
+    func testFactoryCrossingResetWatchdogAndStaleConfirmation() throws {
+        let palette = UltraLayout.Palette(id: "blue", light: "", dark: "")
+        let layout = UltraLayout(id: "ring", name: "SingleDigiRing", active: [:], palettes: [palette],
+                                 zones: ["DCA_Map": CGRect(x: 1290, y: 30, width: 600, height: 600)])
+        let choice = UltraSelection(layout: layout, palette: palette, dark: false)
+        let display = "Cluster_Display"
+        func message(_ kind: Int, _ session: Int, _ sequence: Int, id: Any? = 55) throws -> UltraPack.Map {
+            var head: Fields = ["type": kind, "ssn": session, "psn": sequence, "version": 2]
+            if let id { head["id"] = id }
+            let data = try PropertyListSerialization.data(fromPropertyList: head, format: .binary, options: 0)
+            return ["displayUUID": display, "data": data]
+        }
+        func header(_ packet: Data) throws -> Fields {
+            let body = try XCTUnwrap(UltraPack.decode(packet)["data"] as? Data)
+            return try XCTUnwrap(PropertyListSerialization.propertyList(from: body, format: nil) as? Fields)
+        }
+        var sync = UltraSync(layouts: [layout], selection: choice, acceptPeerReset: false,
+                             resetTimeout: 1)
+        let initial = try sync.begin(display: display, at: 0)
+        XCTAssertEqual(try header(initial)["ssn"] as? Int, 1)
+        // A peer RESET crossing our outstanding initial RESET is ignored.
+        XCTAssertTrue(try sync.receive(panel: try message(0, 9, 1), at: 0.1).isEmpty)
+        XCTAssertEqual(sync.sessionNumber, 1)
+        XCTAssertTrue(sync.awaitingPeerConfirmation)
+        XCTAssertEqual(sync.ignoredPeerResets, 1)
+        XCTAssertNil(try sync.watchdog(display: display, now: 0.5))
+        // Watchdog expiry renews the session and ignores stale confirmation.
+        let renewed = try XCTUnwrap(sync.watchdog(display: display, now: 1.1))
+        XCTAssertEqual(try header(renewed)["ssn"] as? Int, 2)
+        XCTAssertEqual(try header(renewed)["type"] as? Int, 0)
+        XCTAssertEqual(sync.sessionNumber, 2)
+        XCTAssertTrue(try sync.receive(panel: try message(1, 1, 1), at: 1.2).isEmpty)
+        XCTAssertFalse(sync.ready)
+        XCTAssertEqual(sync.ignoredConfirmations, 1)
+        let replies = try sync.receive(panel: try message(1, 2, 1), at: 1.3)
+        XCTAssertEqual(replies.count, 4)
+        XCTAssertTrue(sync.ready)
+        XCTAssertFalse(sync.awaitingPeerConfirmation)
+        XCTAssertEqual(try header(replies[0])["ssn"] as? Int, 2)
+        XCTAssertEqual(try header(replies[0])["type"] as? Int, 1)
+        // A peer RESET after ready starts a fresh own session, retaining identity.
+        let peerAfterReady = try sync.receive(panel: try message(0, 77, 4), at: 2)
+        XCTAssertEqual(peerAfterReady.count, 1)
+        XCTAssertFalse(sync.ready)
+        XCTAssertEqual(sync.sessionNumber, 3)
+        let peerHeader = try header(XCTUnwrap(peerAfterReady.first))
+        XCTAssertEqual(peerHeader["type"] as? Int, 0)
+        XCTAssertEqual(peerHeader["ssn"] as? Int, 3)
+        XCTAssertEqual(peerHeader["id"] as? Int, 55)
+        // A confirmation without the established identity is rejected.
+        XCTAssertTrue(try sync.receive(panel: try message(1, 3, 1, id: nil), at: 2.1).isEmpty)
+        XCTAssertFalse(sync.ready)
+        XCTAssertEqual(try sync.receive(panel: try message(1, 3, 1), at: 2.2).count, 4)
+        XCTAssertTrue(sync.ready)
+        // Native-to-Swift fallback starts above the last native session number.
+        var fallback = UltraSync(layouts: [layout], selection: choice, initialSession: 2)
+        let fallbackReset = try fallback.begin(display: display, at: 0)
+        XCTAssertEqual(try header(fallbackReset)["ssn"] as? Int, 3)
+    }
+
+    func testUltraWireObserverPublishesOnlyWireConfirmations() throws {
+        let palette = UltraLayout.Palette(id: "green", light: "", dark: "")
+        let blue = UltraLayout.Palette(id: "blue", light: "", dark: "")
+        let zone = "D6E7BC4C-744C-5944-BA96-8F578A31ED6D"
+        let layout = UltraLayout(id: "8BC9ABB1-CB20-595E-92BF-D8F099BF3515", name: "DigiRing",
+                                 active: [zone: "map"], palettes: [palette, blue])
+        let selection = UltraSelection(layout: layout, palette: palette, dark: true)
+        func plist(_ value: Fields) throws -> Data {
+            try PropertyListSerialization.data(fromPropertyList: value, format: .binary, options: 0)
+        }
+        func outer(_ header: Fields) throws -> Data {
+            try plist(header)
+        }
+        func command(_ code: Int, fields: Fields) throws -> Data {
+            try plist(["type": 2, "ssn": 3, "psn": 2,
+                       "data": try plist(["type": code, "data": fields])])
+        }
+        var observer = UltraWireObserver(display: "Cluster_Display", drivesCluster: true,
+                                         layouts: [layout], selection: selection,
+                                         requiresDark: false, automaticDark: false)
+        observer.observeOutgoing(try outer(["type": 0, "ssn": 3, "psn": 1, "asn": 0, "version": 2]))
+        XCTAssertFalse(observer.state.ready)
+        // Stale session confirmation must be ignored.
+        observer.observeIncoming(try outer(["type": 1, "ssn": 2, "psn": 1, "version": 2]))
+        XCTAssertFalse(observer.state.ready)
+        XCTAssertEqual(observer.state.ignoredConfirmations, 1)
+        // Incoming matching confirmation alone is not ready until Lua accepts it.
+        observer.observeIncoming(try outer(["type": 1, "ssn": 3, "psn": 1, "version": 2]))
+        XCTAssertFalse(observer.state.ready)
+        observer.observeOutgoing(try outer(["type": 1, "ssn": 3, "psn": 2, "asn": 1, "version": 2]))
+        XCTAssertTrue(observer.state.ready)
+        observer.observeOutgoing(try plist(["type": 2, "ssn": 3, "psn": 3,
+                                            "data": try plist(["type": 5, "data": [
+                                                "layoutID": layout.id, "paletteID": "green",
+                                                "activeComponents": [zone: "map"]]])]))
+        XCTAssertEqual(observer.state.layoutRequests, 1)
+        XCTAssertFalse(observer.state.layoutConfirmed)
+        XCTAssertFalse(observer.state.mapConfirmed)
+        // Empty confirmation frames never invent success.
+        observer.observeIncoming(try command(6, fields: ["layoutID": layout.id, "activeComponents": [:]]))
+        XCTAssertFalse(observer.state.mapConfirmed)
+        XCTAssertTrue(observer.state.layoutConfirmed)
+        observer.observeIncoming(try command(3, fields: ["layoutIdentifier": layout.id,
+                                                          "activeComponents": [zone: "map"]]))
+        observer.observeIncoming(try command(6, fields: ["layoutIdentifier": layout.id,
+                                                          "paletteIdentifier": "blue",
+                                                          "appearanceMode": 0]))
+        XCTAssertTrue(observer.state.mapConfirmed)
+        XCTAssertEqual(observer.state.selected.layout.id, layout.id)
+        XCTAssertEqual(observer.state.selected.palette.id, "blue")
+        XCTAssertFalse(observer.state.selected.dark)
+        observer.observeIncoming(try command(19, fields: ["preference": 2]))
+        XCTAssertTrue(observer.state.selected.dark)
+        // A later reset clears ready and confirmations.
+        observer.observeOutgoing(try outer(["type": 0, "ssn": 4, "psn": 1, "asn": 0, "version": 2]))
+        XCTAssertFalse(observer.state.ready)
+        XCTAssertFalse(observer.state.layoutConfirmed)
+        XCTAssertFalse(observer.state.mapConfirmed)
+    }
+
+    func testUltraIncomingNtpTimestampNormalization() throws {
+        // Real 32.32 NTP timestamp above 2^53 and above Int64.max.
+        let ntp: UInt64 = (0xE57A_5680 << 32) | 0x8000_0000
+        XCTAssertGreaterThan(ntp, UInt64(Int64.max))
+        // Binary plists store signed 64-bit integers; preserve the high bit pattern.
+        let stored: Any = Int64(bitPattern: ntp)
+        let inner = try PropertyListSerialization.data(fromPropertyList:
+            ["type": 2, "data": ["current_ntp_time": stored]] as Fields,
+            format: .binary, options: 0)
+        let outer = try PropertyListSerialization.data(fromPropertyList:
+            ["type": 2, "ssn": 1, "psn": 2, "data": inner] as Fields, format: .binary, options: 0)
+        let normalized = try XCTUnwrap(UltraIncomingPlist.normalize(outer))
+        let header = try XCTUnwrap(PropertyListSerialization.propertyList(from: normalized, format: nil) as? Fields)
+        let commandData = try XCTUnwrap(header["data"] as? Data)
+        let command = try XCTUnwrap(PropertyListSerialization.propertyList(from: commandData, format: nil) as? Fields)
+        let fields = try XCTUnwrap(command["data"] as? Fields)
+        XCTAssertNil(fields["current_ntp_time"])
+        let expected = Double(ntp >> 32) + Double(ntp & 0xffff_ffff) / 4_294_967_296.0
+        XCTAssertEqual(try XCTUnwrap(fields["pts"] as? Double), expected, accuracy: 0.000001)
+        // Existing pts is preserved, and only the consumed source timestamp is removed.
+        let existingInner = try PropertyListSerialization.data(fromPropertyList:
+            ["type": 2, "data": ["pts": 3.0, "current_ntp_time": stored]] as Fields,
+            format: .binary, options: 0)
+        let existing = try PropertyListSerialization.data(fromPropertyList:
+            ["type": 2, "ssn": 1, "psn": 2, "data": existingInner] as Fields, format: .binary, options: 0)
+        let preservedOuter = try XCTUnwrap(UltraIncomingPlist.normalize(existing))
+        let preservedHeader = try XCTUnwrap(PropertyListSerialization.propertyList(from: preservedOuter, format: nil) as? Fields)
+        let preservedData = try XCTUnwrap(preservedHeader["data"] as? Data)
+        let preservedCommand = try XCTUnwrap(PropertyListSerialization.propertyList(from: preservedData, format: nil) as? Fields)
+        let preservedFields = try XCTUnwrap(preservedCommand["data"] as? Fields)
+        XCTAssertEqual(try XCTUnwrap(preservedFields["pts"] as? Double), 3.0, accuracy: 0.000001)
+        XCTAssertNil(preservedFields["current_ntp_time"])
+        XCTAssertNil(UltraIncomingPlist.normalize(Data("notplist".utf8)))
+    }
+
+    func testUltraNativeScriptPolicyRequiresManagedFactoryVerifiedTheme() {
+        let palette = UltraLayout.Palette(id: "green", light: "", dark: "")
+        let layout = UltraLayout(id: "8BC9ABB1-CB20-595E-92BF-D8F099BF3515", name: "DigiRing",
+                                 active: [:], palettes: [palette])
+        let profile = UltraConsoleProfile(id: "9E19BC4E-5251-5821-A0BA-26479A79F722", name: "Wallpaper",
+                                          palette: "blue", palettes: ["blue"], requiresDark: false)
+        let digits = UltraTheme.Digits(atlas: Data(), boxes: [:], advances: [:])
+        var theme = UltraTheme(identifier: "44C9FA31EC", version: 985, minimumSDKVersion: "19.0",
+                               cluster: "Cluster_Display", center: "Center_Display", layouts: [layout],
+                               ring: Data(), digits: digits, modules: 3)
+        theme.archiveID = UltraTheme.assets[0].sha256
+        theme.console = profile
+        XCTAssertTrue(theme.supportsNativeScriptUI)
+        XCTAssertTrue(UltraNativeScriptPolicy.enabled(attempt: .managed, mainBar: .factory, theme: theme))
+        XCTAssertFalse(UltraNativeScriptPolicy.enabled(attempt: .local, mainBar: .factory, theme: theme))
+        XCTAssertFalse(UltraNativeScriptPolicy.enabled(attempt: .managed, mainBar: .sidebar, theme: theme))
+        XCTAssertFalse(UltraNativeScriptPolicy.enabled(attempt: .managed, mainBar: .factory, theme: nil))
+        var missingArchive = theme
+        missingArchive.archiveID = nil
+        XCTAssertFalse(missingArchive.supportsNativeScriptUI)
+        XCTAssertFalse(UltraNativeScriptPolicy.enabled(attempt: .managed, mainBar: .factory,
+                                                       theme: missingArchive))
+        var missingModules = theme
+        missingModules.modules = 2
+        XCTAssertFalse(missingModules.supportsNativeScriptUI)
+    }
+
+    func testPlistRoundTripThroughScriptRuntime() throws {
+        let input: Fields = [
+            "number": 42, "text": "hello", "flag": true, "no": false,
+            "emptyArray": [Any](), "emptyDict": [String: Any](),
+            "data": Data([1, 2, 3, 4]),
+            "nested": [["deeper": "中文"]]
+        ]
+        let plistData = try PropertyListSerialization.data(fromPropertyList: input,
+                                                           format: .binary, options: 0)
+        let scene = try UltraScene()
+        let source = Data("""
+        local raw = CP.createAssetRAW("input.plist")
+        assert(raw ~= nil)
+        local value = CP.parsePlist(raw)
+        assert(value ~= nil)
+        assert(value.number == 42 and value.text == "hello")
+        assert(value.flag == true and value.no == false)
+        assert(#value.emptyArray == 0 and getmetatable(value.emptyArray) ~= nil)
+        assert(getmetatable(value.emptyDict) == nil)
+        assert(type(value.data) == "userdata" and #value.data == 4)
+        assert(value.nested[1].deeper == "中文")
+        local encoded = CP.createPlist(value)
+        assert(encoded ~= nil and #encoded > 0)
+        local decoded = CP.parsePlist(encoded)
+        assert(decoded.number == 42 and decoded.text == "hello")
+        assert(decoded.flag == true and decoded.no == false)
+        assert(#decoded.emptyArray == 0 and getmetatable(decoded.emptyArray) ~= nil)
+        assert(getmetatable(decoded.emptyDict) == nil)
+        assert(#decoded.data == 4 and decoded.nested[1].deeper == "中文")
+        assert(CP.parsePlist("not a plist") == nil)
+        assert(CP.createPlist({ bad = function() end }) == nil)
+        """.utf8)
+        try scene.add("main.lua", source)
+        try scene.add("input.plist", plistData)
+        let color = UltraLayout.Palette(id: "custom", light: "", dark: "")
+        let layout = UltraLayout(id: "6C45CC47-EC01-527A-B40D-1316AA9C936F", name: "test",
+                                 active: [:], palettes: [color])
+        try scene.start(display: "Cluster_Display",
+                        selection: .init(layout: layout, palette: color, dark: true))
+        XCTAssertGreaterThanOrEqual(try scene.tick(0, UltraReadings()), 0)
+    }
+
     func testLocalMapFillsInsetWithoutStretchingCards() {
         let wide = CGRect(x: 0, y: 0, width: 1920, height: 720)
         let ring = UltraLayout(id: "a", name: "DigiRing", active: [:], palettes: [])
@@ -1165,12 +1389,12 @@ final class UltraTests: XCTestCase {
         }
         var console = UltraSync(layouts: [], selection: sync.selected, drivesCluster: false)
         _ = try console.receive(packet(["type": 0, "id": 7]))
-        XCTAssertEqual(try console.receive(packet(["type": 1, "ssn": 1, "version": 2])).count, 1)
+        XCTAssertEqual(try console.receive(packet(["type": 1, "ssn": 1, "version": 2, "id": 7])).count, 1)
         XCTAssertFalse(sync.ready)
         let reset = try sync.receive(packet(["type": 0, "id": 12]))
         XCTAssertEqual(reset.count, 1)
         XCTAssertTrue(try sync.receive(packet(["type": 1, "ssn": 3])).isEmpty)
-        let replies = try sync.receive(packet(["type": 1, "ssn": 1, "psn": 1, "version": 2]))
+        let replies = try sync.receive(packet(["type": 1, "ssn": 1, "psn": 1, "version": 2, "id": 12]))
         XCTAssertEqual(replies.count, 4)
         XCTAssertTrue(sync.ready)
         let appearance = try plist(["type": 19, "data": ["preference": 2]])
@@ -1181,5 +1405,45 @@ final class UltraTests: XCTestCase {
         XCTAssertEqual(sync.selected.palette.id, "blue")
         _ = try sync.receive(packet(["type": 0]))
         XCTAssertFalse(sync.ready)
+    }
+
+    func testUltraSyncMapConfirmationRequiresComponentsAndIgnoresPeerLayoutRequest() throws {
+        let palette = UltraLayout.Palette(id: "green", light: "", dark: "")
+        let layout = UltraLayout(id: "ring", name: "DigiRing", active: ["zone": "map"],
+                                 palettes: [palette])
+        let selection = UltraSelection(layout: layout, palette: palette, dark: false)
+        var sync = UltraSync(layouts: [layout], selection: selection)
+        func plist(_ fields: Fields) throws -> Data {
+            try PropertyListSerialization.data(fromPropertyList: fields, format: .binary, options: 0)
+        }
+        func packet(_ fields: Fields) throws -> Data {
+            try UltraPack.encode(["displayUUID": "Cluster_Display", "data": try plist(fields)] as Fields)
+        }
+        _ = try sync.begin(display: "Cluster_Display", at: 0)
+        let started = try sync.receive(packet(["type": 1, "ssn": 1, "psn": 1, "version": 2, "id": 7]),
+                                       at: 0.1)
+        XCTAssertEqual(started.count, 4)
+        XCTAssertTrue(sync.ready)
+        let requestID = sync.mapRequestID
+        // A peer REQUEST_LAYOUT is acknowledged without emitting a competing layout request.
+        let peerRequest = try plist(["type": 2, "data": [
+            "layoutID": layout.id, "paletteID": palette.id, "activeComponents": ["zone": "map"]
+        ]])
+        let acknowledged = try sync.receive(packet(["type": 2, "ssn": 1, "psn": 2, "data": peerRequest]),
+                                            at: 0.2)
+        XCTAssertEqual(acknowledged.count, 1)
+        XCTAssertEqual(sync.mapRequestID, requestID)
+        XCTAssertFalse(sync.mapConfirmed)
+        // An END_LAYOUT_TRANSITION without matching components cannot confirm the map.
+        let empty = try plist(["type": 6, "data": [
+            "layoutID": layout.id, "paletteID": palette.id, "activeComponents": Fields()
+        ]])
+        _ = try sync.receive(packet(["type": 2, "ssn": 1, "psn": 3, "data": empty]), at: 0.3)
+        XCTAssertFalse(sync.mapConfirmed)
+        let confirmed = try plist(["type": 6, "data": [
+            "layoutID": layout.id, "paletteID": palette.id, "activeComponents": ["zone": "map"]
+        ]])
+        _ = try sync.receive(packet(["type": 2, "ssn": 1, "psn": 4, "data": confirmed]), at: 0.4)
+        XCTAssertTrue(sync.mapConfirmed)
     }
 }

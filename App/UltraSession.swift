@@ -59,6 +59,15 @@ final class UltraSession {
     private let dashboard: UltraDashboard
     private let vehicle: UltraVehicle
     private var sync: UltraSync?
+    private var clusterSyncGeneration = 0
+    private var watchdogTimer: DispatchSourceTimer?
+    private var watchdogRenewals: [String: Int] = [:]
+    private var nativeUI: UltraNativeUI?
+    private var nativeRun = 0
+    private var nativeCenterOwned = false
+    private var nativeClusterOwned = false
+    private var nativeCenterSnapshot: UltraWireObserver.Snapshot?
+    private var nativeClusterSnapshot: UltraWireObserver.Snapshot?
     private var clusterTraceCount = 0
     private var ignoredUIFrames = 0
     private var centerSync: UltraSync?
@@ -139,8 +148,21 @@ final class UltraSession {
         guard managesPanels else { return "off" }
         guard let lane = lanes[.ui] else { return "no-SETUP" }
         guard lane.connection != nil else { return "no-TCP" }
-        let center = dashboard.mainBar == .sidebar ? "standard" : flag(centerSync?.ready == true)
-        return "center=" + center + ",cluster=" + flag(sync?.ready == true)
+        let center: String
+        if dashboard.mainBar == .sidebar {
+            center = "standard"
+        } else if nativeCenterOwned {
+            center = flag(nativeCenterSnapshot?.ready == true)
+        } else {
+            center = flag(centerSync?.ready == true)
+        }
+        let cluster: String
+        if nativeClusterOwned {
+            cluster = flag(nativeClusterSnapshot?.ready == true)
+        } else {
+            cluster = flag(sync?.ready == true)
+        }
+        return "center=" + center + ",cluster=" + cluster
     }
 
     // Request the independent link only after RECORD and the event socket
@@ -202,7 +224,12 @@ final class UltraSession {
     // aggregate luma, and route all protocol work to the owning media queue.
     func decodedCenter(_ seconds: Double?, sample: UltraCenterSample?) {
         queue.async { [weak self] in
-            guard let self, self.centerSync?.console != nil else { return }
+            guard let self else { return }
+            if self.nativeUI != nil && self.nativeCenterOwned {
+                self.centerFrames += 1
+                return
+            }
+            guard self.centerSync?.console != nil else { return }
             self.centerFrames += 1
             self.centerSync?.consoleFrame(seconds)
             if let sample {
@@ -246,7 +273,8 @@ final class UltraSession {
         for delay in [1, 3, 6, 10] {
             queue.asyncAfter(deadline: .now() + .seconds(delay)) { [weak self, weak lane] in
                 guard let self, let lane, self.lanes[.ui] === lane, self.probeID == run,
-                      self.centerSync?.ready == true, let console = self.centerSync?.console,
+                      !self.nativeCenterOwned, self.centerSync?.ready == true,
+                      let console = self.centerSync?.console,
                       let display = self.dashboard.negotiated?.center else { return }
                 let blank = self.lastSample?.blank == true || self.centerFrames == 0
                 let retry = delay >= 3 && delay < 10 && self.retryCount < 2 &&
@@ -268,23 +296,105 @@ final class UltraSession {
         }
     }
 
+    private func logWatchdogRenewal(display: String, session: Int) {
+        let count = (watchdogRenewals[display] ?? 0) + 1
+        watchdogRenewals[display] = count
+        guard count <= 4 else { return }
+        log?(CWL("Ultra 130 布局握手超时，已换用新会话 {1}（{2}）。", [String(session), display]))
+    }
+
+    private func ensureWatchdogTimer(_ lane: Lane) {
+        guard watchdogTimer == nil, !managedSidebar else { return }
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + .milliseconds(250), repeating: .milliseconds(250),
+                       leeway: .milliseconds(50))
+        timer.setEventHandler { [weak self, weak lane] in
+            guard let self, let lane, self.lanes[.ui] === lane else { return }
+            self.checkWatchdogs(lane)
+        }
+        watchdogTimer = timer
+        timer.resume()
+    }
+
+    private func checkWatchdogs(_ lane: Lane) {
+        guard !managedSidebar, let theme = dashboard.negotiated else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if !nativeClusterOwned, let current = sync {
+            var state = current
+            do {
+                let packet = try state.watchdog(display: theme.cluster, now: now)
+                sync = state
+                if let packet {
+                    try lane.send(UltraFrames.pack(packet))
+                    logWatchdogRenewal(display: theme.cluster, session: state.sessionNumber)
+                }
+            } catch {
+                sync = state
+                log?(CWL("Ultra 130 布局握手发送失败，保留视频会话。"))
+            }
+        }
+        if dashboard.mainBar == .factory, !nativeCenterOwned, let current = centerSync {
+            var state = current
+            do {
+                let packet = try state.watchdog(display: theme.center, now: now)
+                centerSync = state
+                if let packet {
+                    try lane.send(UltraFrames.pack(packet))
+                    logWatchdogRenewal(display: theme.center, session: state.sessionNumber)
+                }
+            } catch {
+                centerSync = state
+                log?(CWL("Ultra 130 布局握手发送失败，保留视频会话。"))
+            }
+        }
+    }
+
+    private var managedSidebar: Bool {
+        dashboard.attempt == .managed && dashboard.mainBar == .sidebar
+    }
+
+    private func createCenterSync(theme: UltraTheme, selection: UltraSelection,
+                                  initialSession: Int = 0) -> UltraSync {
+        var center = selection
+        center.dark = dashboard.consoleDark
+        if usesConsole, let profile = theme.consoleProfile {
+            return UltraSync(console: profile, selection: center,
+                             initialSession: initialSession)
+        }
+        return UltraSync(layouts: [], selection: center, drivesCluster: false,
+                         initialSession: initialSession)
+    }
+
     private func beginUI(_ lane: Lane, attempt: Int) {
+        if managedSidebar {
+            beginSidebarUI(lane, attempt: attempt)
+        } else {
+            beginFactoryUI(lane, attempt: attempt)
+        }
+    }
+
+    // Managed sidebar preserves HEAD's original retry cadence: attempts at
+    // 0, 1, 3 and 6 seconds, then delayed replay of the pending handshake.
+    private func beginSidebarUI(_ lane: Lane, attempt: Int) {
         guard lanes[.ui] === lane, let theme = dashboard.negotiated else { return }
         if sync?.ready == true && (dashboard.mainBar == .sidebar || centerSync?.ready == true) { return }
         guard attempt <= 4 else {
             log?(CWL("Ultra 130 布局握手超时：{1}，继续等待手机响应。", [uiStatus]))
             if let current = sync, let packet = current.pendingClusterHandshake {
-                // A phone can start the instrument plugin late after backgrounding.
-                // Replay only this unanswered packet, never restart the center.
                 let session = current.sessionNumber
                 for seconds in [10, 40] {
                     queue.asyncAfter(deadline: .now() + .seconds(seconds)) { [weak self, weak lane] in
-                        guard let self, let lane, self.lanes[.ui] === lane, self.dashboard.view != .main,
-                              self.sync?.sessionNumber == session, self.sync?.pendingClusterHandshake == packet else { return }
+                        guard let self, let lane, self.lanes[.ui] === lane,
+                              self.dashboard.view != .main,
+                              self.sync?.sessionNumber == session,
+                              self.sync?.pendingClusterHandshake == packet else { return }
                         do {
                             try lane.send(UltraFrames.pack(packet))
-                            self.log?(CWL("Ultra 130 仪表仍未同步，按原会话序号 {1} 补发握手。", [String(session)]))
-                        } catch { self.log?(CWL("Ultra 130 布局握手发送失败，保留视频会话。")) }
+                            self.log?(CWL("Ultra 130 仪表仍未同步，按原会话序号 {1} 补发握手。",
+                                          [String(session)]))
+                        } catch {
+                            self.log?(CWL("Ultra 130 布局握手发送失败，保留视频会话。"))
+                        }
                     }
                 }
             }
@@ -298,23 +408,6 @@ final class UltraSession {
             if let reset = try sync?.bootstrapCluster(display: theme.cluster, attempt: attempt) {
                 try lane.send(UltraFrames.pack(reset))
             }
-            // Start the instrument panel first. Allow a phone-initiated center
-            // RESET before proactively starting the independent center session.
-            if attempt == 1, dashboard.mainBar == .factory {
-                let display = theme.center
-                queue.asyncAfter(deadline: .now() + .milliseconds(250)) { [weak self, weak lane] in
-                    guard let self, let lane, self.lanes[.ui] === lane,
-                          self.centerSync?.sessionNumber == 0 else { return }
-                    do {
-                        if let reset = try self.centerSync?.begin(display: display) {
-                            try lane.send(UltraFrames.pack(reset))
-                        }
-                    } catch { self.reportConsole("reset-failed") }
-                }
-            } else if dashboard.mainBar == .factory, centerSync?.ready != true,
-                      let reset = try centerSync?.begin(display: theme.center) {
-                try lane.send(UltraFrames.pack(reset))
-            }
             if let state = sync, !state.ready {
                 log?(CWL("Ultra 130 仪表等待确认，序号 {1}，布局 {2}，尚未发送地图布局请求。",
                          [String(state.sessionNumber), state.selected.layout.name]))
@@ -326,12 +419,331 @@ final class UltraSession {
             }
             queue.asyncAfter(deadline: .now() + .seconds(attempt)) { [weak self, weak lane] in
                 guard let lane else { return }
-                self?.beginUI(lane, attempt: attempt + 1)
+                self?.beginSidebarUI(lane, attempt: attempt + 1)
             }
         } catch {
             log?(CWL("Ultra 130 布局握手发送失败，保留视频会话。"))
             close(lane.id)
         }
+    }
+
+    private func beginFactoryUI(_ lane: Lane, attempt: Int) {
+        guard lanes[.ui] === lane, let theme = dashboard.negotiated, nativeUI == nil,
+              !managedSidebar, attempt == 1 else { return }
+        if sync?.ready == true && centerSync?.ready == true { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        do {
+            if let reset = try sync?.bootstrapCluster(display: theme.cluster, attempt: 1, at: now) {
+                try lane.send(UltraFrames.pack(reset))
+            }
+            if let state = sync, !state.ready {
+                log?(CWL("Ultra 130 仪表等待确认，序号 {1}，布局 {2}，尚未发送地图布局请求。",
+                         [String(state.sessionNumber), state.selected.layout.name]))
+                log?(CWL("Ultra 130 已发送 RESET，第 {1} 次，{2}。", ["1", uiStatus]))
+            }
+            // Start the instrument panel first. Allow a phone-initiated center
+            // RESET before proactively starting the independent center session.
+            if dashboard.mainBar == .factory, centerSync?.sessionNumber == 0 {
+                let display = theme.center
+                queue.asyncAfter(deadline: .now() + .milliseconds(250)) { [weak self, weak lane] in
+                    guard let self, let lane, self.lanes[.ui] === lane, self.nativeUI == nil,
+                          !self.managedSidebar, self.centerSync?.sessionNumber == 0 else { return }
+                    do {
+                        if var state = self.centerSync {
+                            let reset = try state.begin(display: display,
+                                                        at: ProcessInfo.processInfo.systemUptime)
+                            self.centerSync = state
+                            try lane.send(UltraFrames.pack(reset))
+                        }
+                    } catch { self.reportConsole("reset-failed") }
+                }
+            }
+            ensureWatchdogTimer(lane)
+        } catch {
+            log?(CWL("Ultra 130 布局握手发送失败，保留视频会话。"))
+        }
+    }
+
+    private func configureSwiftUI(_ lane: Lane, theme: UltraTheme, selection: UltraSelection) {
+        sync = UltraSync(layouts: theme.layouts, selection: selection,
+                         acceptPeerReset: managedSidebar,
+                         requiresDark: theme.requiresDarkCluster)
+        clusterSyncGeneration &+= 1
+        if dashboard.mainBar == .sidebar {
+            centerSync = nil
+        } else {
+            centerSync = createCenterSync(theme: theme, selection: selection)
+        }
+        if managedSidebar {
+            beginSidebarUI(lane, attempt: 1)
+        } else {
+            beginFactoryUI(lane, attempt: 1)
+        }
+    }
+
+    private func startSwiftFallback(_ lane: Lane, display: String,
+                                    afterNativeSession: Int = 0) {
+        guard lanes[.ui] === lane, let theme = dashboard.negotiated,
+              let selection = dashboard.selection else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        let snapshotSession: Int
+        if display == theme.center {
+            snapshotSession = nativeCenterSnapshot?.session ?? 0
+        } else {
+            snapshotSession = nativeClusterSnapshot?.session ?? 0
+        }
+        let initialSession = max(afterNativeSession, snapshotSession)
+        do {
+            if display == theme.cluster {
+                sync = UltraSync(layouts: theme.layouts, selection: selection,
+                                 acceptPeerReset: managedSidebar,
+                                 requiresDark: theme.requiresDarkCluster,
+                                 initialSession: initialSession)
+                clusterSyncGeneration &+= 1
+                dashboard.sync(nil, ready: false)
+                if managedSidebar {
+                    beginSidebarUI(lane, attempt: 1)
+                } else if let reset = try sync?.begin(display: display, at: now) {
+                    try lane.send(UltraFrames.pack(reset))
+                }
+            } else if display == theme.center, dashboard.mainBar == .factory {
+                centerSync = createCenterSync(theme: theme, selection: selection,
+                                              initialSession: initialSession)
+                if let reset = try centerSync?.begin(display: display, at: now) {
+                    try lane.send(UltraFrames.pack(reset))
+                }
+            }
+            if !managedSidebar { ensureWatchdogTimer(lane) }
+        } catch {
+            log?(CWL("Ultra 130 布局握手发送失败，保留视频会话。"))
+        }
+    }
+
+    private func nativeOwns(_ display: String, theme: UltraTheme) -> Bool {
+        if display == theme.center { return nativeCenterOwned }
+        if display == theme.cluster { return nativeClusterOwned }
+        return false
+    }
+
+    private func startNativeUI(_ lane: Lane, theme: UltraTheme, selection: UltraSelection,
+                               profile: UltraConsoleProfile) {
+        nativeRun &+= 1
+        let run = nativeRun
+        var center = selection
+        center.dark = dashboard.consoleDark
+        let worker = UltraNativeUI(theme: theme, clusterClock: selection, clusterDisplay: theme.cluster,
+                                   centerSelection: center, centerDisplay: theme.center,
+                                   centerProfile: profile, speedScale: dashboard.speedScale)
+        nativeUI = worker
+        nativeCenterOwned = true
+        nativeClusterOwned = true
+        nativeCenterSnapshot = nil
+        nativeClusterSnapshot = nil
+        sync = nil
+        centerSync = nil
+        clusterSyncGeneration &+= 1
+        worker.onOutgoing = { [weak self, weak lane, weak worker] display, data, generation in
+            guard let self, let lane, let worker else { return }
+            self.queue.async { [weak self, weak lane] in
+                defer { worker.sendFinished() }
+                guard let self, let lane, self.lanes[.ui] === lane, self.nativeRun == run,
+                      self.nativeUI === worker,
+                      self.nativeOwns(display, theme: theme),
+                      worker.isCurrent(display: display, generation: generation) else { return }
+                do {
+                    let envelope = try UltraPack.encode(["displayUUID": display, "data": data] as [String: Any])
+                    try lane.send(UltraFrames.pack(envelope))
+                } catch {
+                    self.log?(CWL("Ultra 130 原厂脚本布局消息发送失败，保留视频会话。"))
+                }
+            }
+        }
+        worker.onUpdate = { [weak self, weak lane] display, snapshot, faulted in
+            guard let self, let lane else { return }
+            self.queue.async { [weak self, weak lane] in
+                guard let self, let lane, self.lanes[.ui] === lane, self.nativeRun == run,
+                      self.nativeUI != nil,
+                      self.nativeOwns(display, theme: theme) else { return }
+                self.handleNativeUpdate(display: display, snapshot: snapshot, faulted: faulted,
+                                        theme: theme)
+            }
+        }
+        worker.onFailure = { [weak self, weak lane] display, reason, lastSession in
+            guard let self, let lane else { return }
+            self.queue.async { [weak self, weak lane] in
+                guard let self, let lane, self.lanes[.ui] === lane, self.nativeRun == run,
+                      self.nativeUI != nil,
+                      self.nativeOwns(display, theme: theme) else { return }
+                self.handleNativeFailure(display: display, reason: reason, lane: lane,
+                                         afterNativeSession: lastSession)
+            }
+        }
+        worker.start()
+        log?(CWL("Ultra 130 原厂脚本同步已启用：{1}、{2}。", [theme.center, theme.cluster]))
+    }
+
+    private func handleNativeUpdate(display: String, snapshot: UltraWireObserver.Snapshot,
+                                    faulted: Bool, theme: UltraTheme) {
+        let isCenter = display == theme.center
+        if isCenter {
+            guard nativeCenterOwned else { return }
+        } else if display == theme.cluster {
+            guard nativeClusterOwned else { return }
+        } else {
+            return
+        }
+        let previous: UltraWireObserver.Snapshot?
+        if isCenter {
+            previous = nativeCenterSnapshot
+            nativeCenterSnapshot = snapshot
+        } else {
+            previous = nativeClusterSnapshot
+            nativeClusterSnapshot = snapshot
+            dashboard.sync(snapshot.selected, ready: snapshot.ready && !faulted)
+        }
+        guard !faulted else { return }
+        let wasReady = previous?.ready == true
+        if snapshot.ready != wasReady {
+            log?(CWL("Ultra 130 屏幕同步：{1}，{2}。", [display, uiStatus]))
+        }
+        if isCenter {
+            if snapshot.ready, snapshot.layoutConfirmed, previous?.layoutConfirmed != true {
+                log?(CWL("Ultra 130 主屏原厂脚本已确认布局 {1} · {2}。",
+                         [snapshot.selected.layout.name, snapshot.selected.palette.id]))
+            }
+        } else {
+            if snapshot.layoutRequests > (previous?.layoutRequests ?? 0) {
+                let choice = snapshot.selected
+                log?(CWL("Ultra 130 已发送布局请求（命令 5），布局 {1}，配色 {2}，深色 {3}，组件数 {4}，DCA_Map 区域 {5}。",
+                         [choice.layout.name, choice.palette.id, flag(choice.dark),
+                          String(choice.layout.remoteComponents.count),
+                          flag(choice.layout.zones?["DCA_Map"] != nil)]))
+            }
+            if snapshot.ready, snapshot.layoutConfirmed,
+               (!wasReady || previous?.selected != snapshot.selected ||
+                previous?.layoutConfirmed != snapshot.layoutConfirmed) {
+                let choice = snapshot.selected
+                log?(CWL("Ultra 130 仪表握手就绪，当前布局 {1} · {2}。地图视频请查看 111 采样。",
+                         [choice.layout.name, choice.palette.id]))
+            }
+            if !(previous?.mapConfirmed ?? false), snapshot.mapConfirmed {
+                log?(CWL("Ultra 130 手机已确认仪表地图组件，等待 111 视频。"))
+            }
+        }
+    }
+
+    private func handleNativeFailure(display: String, reason: String, lane: Lane,
+                                     afterNativeSession: Int) {
+        guard let theme = dashboard.negotiated else { return }
+        if display == theme.center {
+            guard nativeCenterOwned else { return }
+            nativeCenterOwned = false
+            log?(CWL("Ultra 130 主屏原厂脚本不可用（{1}），本屏改用 Swift 回退。", [reason]))
+        } else if display == theme.cluster {
+            guard nativeClusterOwned else { return }
+            nativeClusterOwned = false
+            log?(CWL("Ultra 130 仪表原厂脚本不可用（{1}），保留主屏会话并回退本屏。", [reason]))
+        } else {
+            return
+        }
+        startSwiftFallback(lane, display: display, afterNativeSession: afterNativeSession)
+        if !nativeCenterOwned && !nativeClusterOwned {
+            let worker = nativeUI
+            nativeUI = nil
+            nativeRun &+= 1
+            worker?.stop()
+        }
+    }
+
+    private func receiveClusterSwift(_ panel: UltraPack.Map, lane: Lane, theme: UltraTheme) throws {
+        let id = theme.cluster
+        let wasReady = sync?.ready == true
+        let previous = sync?.selected
+        let previousRequest = sync?.mapRequestID
+        let mapWasConfirmed = sync?.mapConfirmed == true
+        let ignoredBefore = sync?.ignoredPeerResets ?? 0
+        let waitingBefore = sync?.awaitingPeerConfirmation == true
+        let replies = try sync?.receive(panel: panel, at: ProcessInfo.processInfo.systemUptime) ?? []
+        if managedSidebar {
+            if !waitingBefore, sync?.awaitingPeerConfirmation == true {
+                log?(CWL("Ultra 130 已响应手机发起的仪表 RESET，保留手机会话序号。"))
+            }
+        } else {
+            if !waitingBefore, sync?.awaitingPeerConfirmation == true {
+                log?(CWL("Ultra 130 收到手机发起的仪表 RESET，已启用新会话 {1}。",
+                         [String(sync?.sessionNumber ?? 0)]))
+            }
+            if (sync?.ignoredPeerResets ?? 0) > ignoredBefore {
+                log?(CWL("Ultra 130 忽略同时到达的仪表 RESET，继续等待手机会话 {1}。",
+                         [String(sync?.sessionNumber ?? 0)]))
+            }
+        }
+        for reply in replies { try lane.send(UltraFrames.pack(reply)) }
+        let ready = sync?.ready == true
+        if ready != wasReady {
+            log?(CWL("Ultra 130 屏幕同步：{1}，{2}。", [id, uiStatus]))
+        }
+        if let trace = sync?.clusterTrace, clusterTraceCount < 24 {
+            clusterTraceCount += 1
+            log?(CWL("Ultra 130 仪表接收 {1}，应答 {2}，同步 {3}。",
+                     [trace, String(replies.count), flag(ready)]))
+        }
+        if ready, let state = sync, state.mapRequestID != previousRequest {
+            let request = state.mapRequestID
+            let generation = clusterSyncGeneration
+            let choice = state.selected
+            let layout = choice.layout
+            queue.asyncAfter(deadline: .now() + .seconds(2)) { [weak self, weak lane] in
+                guard let self, let lane, self.lanes[.ui] === lane, !self.nativeClusterOwned,
+                      self.clusterSyncGeneration == generation,
+                      let packet = self.sync?.retryMapIfNeeded(request) else { return }
+                do {
+                    try lane.send(UltraFrames.pack(packet))
+                    self.log?(CWL("Ultra 130 地图请求未收到确认，已按原序号重发一次。"))
+                } catch {
+                    self.log?(CWL("Ultra 130 地图请求重发失败，保留视频会话。"))
+                }
+            }
+            log?(CWL("Ultra 130 已发送布局请求（命令 5），布局 {1}，配色 {2}，深色 {3}，组件数 {4}，DCA_Map 区域 {5}。",
+                     [layout.name, choice.palette.id, flag(choice.dark), String(layout.remoteComponents.count),
+                      flag(layout.zones?["DCA_Map"] != nil)]))
+        }
+        dashboard.sync(sync?.selected, ready: ready)
+        if ready, let choice = sync?.selected, !wasReady || previous != choice {
+            log?(CWL("Ultra 130 仪表握手就绪，当前布局 {1} · {2}。地图视频请查看 111 采样。",
+                     [choice.layout.name, choice.palette.id]))
+        }
+        if !mapWasConfirmed, sync?.mapConfirmed == true {
+            log?(CWL("Ultra 130 手机已确认仪表地图组件，等待 111 视频。"))
+        }
+    }
+
+    private func receiveCenterSwift(_ panel: UltraPack.Map, lane: Lane, theme: UltraTheme) {
+        let id = theme.center
+        let wasReady = centerSync?.ready == true
+        let replies: [Data]
+        do {
+            replies = try centerSync?.receive(panel: panel, at: ProcessInfo.processInfo.systemUptime) ?? []
+        } catch {
+            reportConsole("invalid-message")
+            return
+        }
+        do {
+            for reply in replies { try lane.send(UltraFrames.pack(reply)) }
+        } catch {
+            reportConsole("send-failed")
+            return
+        }
+        let ready = centerSync?.ready == true
+        if ready != wasReady {
+            log?(CWL("Ultra 130 屏幕同步：{1}，{2}。", [id, uiStatus]))
+        }
+        if ready && !wasReady { armConsole(lane) }
+        if !ready && wasReady { probeID &+= 1 }
+        if let code = centerSync?.lastConsoleCommand, code != 2 && code != 9 {
+            reportConsole("RX " + String(code))
+        }
+        checkConfirmation()
     }
 
     private func receiveUI(_ frame: UltraFrames.Frame, lane: Lane) throws {
@@ -353,64 +765,34 @@ final class UltraSession {
         // Standard main video has no Wallpaper session. In particular an
         // unsolicited center RESET must not start a competing factory layout.
         if center && dashboard.mainBar == .sidebar { return }
-        let wasReady = center ? centerSync?.ready == true : sync?.ready == true
-        let previous = sync?.selected
-        let previousRequest = sync?.mapRequestID
-        let mapWasConfirmed = sync?.mapConfirmed == true
-        let replies: [Data]
-        if center {
-            do { replies = try centerSync?.receive(panel: panel) ?? [] }
-            catch { reportConsole("invalid-message"); return }
-        } else {
-            let pending = sync?.awaitingPeerConfirmation == true
-            replies = try sync?.receive(panel: panel) ?? []
-            if !pending && sync?.awaitingPeerConfirmation == true {
-                log?(CWL("Ultra 130 已响应手机发起的仪表 RESET，保留手机会话序号。"))
-            }
-        }
-        for reply in replies { try lane.send(UltraFrames.pack(reply)) }
-        let ready = center ? centerSync?.ready == true : sync?.ready == true
-        if ready != wasReady {
-            log?(CWL("Ultra 130 屏幕同步：{1}，{2}。", [id, uiStatus]))
-        }
-        if center {
-            if ready && !wasReady { armConsole(lane) }
-            if !ready && wasReady { probeID &+= 1 }
-            if let code = centerSync?.lastConsoleCommand, code != 2 && code != 9 {
-                reportConsole("RX " + String(code))
-            }
-            checkConfirmation()
-        } else {
-            if let trace = sync?.clusterTrace, clusterTraceCount < 24 {
-                clusterTraceCount += 1
-                log?(CWL("Ultra 130 仪表接收 {1}，应答 {2}，同步 {3}。",
-                         [trace, String(replies.count), flag(ready)]))
-            }
-            if ready, let state = sync, state.mapRequestID != previousRequest {
-                let request = state.mapRequestID
-                let choice = state.selected
-                let layout = choice.layout
-                queue.asyncAfter(deadline: .now() + .seconds(2)) { [weak self, weak lane] in
-                    guard let self, let lane, self.lanes[.ui] === lane,
-                          let packet = self.sync?.retryMapIfNeeded(request) else { return }
-                    do {
-                        try lane.send(UltraFrames.pack(packet))
-                        self.log?(CWL("Ultra 130 地图请求未收到确认，已按原序号重发一次。"))
-                    } catch {
-                        self.log?(CWL("Ultra 130 地图请求重发失败，保留视频会话。"))
-                    }
+        if let worker = nativeUI, (center ? nativeCenterOwned : nativeClusterOwned) {
+            guard let body = panel["data"] as? Data, !body.isEmpty, body.count <= 512 * 1024,
+                  body.starts(with: "bplist00".utf8) else {
+                ignoredUIFrames += 1
+                if ignoredUIFrames <= 2 {
+                    log?(CWL("Ultra 130 忽略原厂脚本的空或无效布局载荷。"))
                 }
-                log?(CWL("Ultra 130 已发送布局请求（命令 5），布局 {1}，配色 {2}，深色 {3}，组件数 {4}，DCA_Map 区域 {5}。",
-                         [layout.name, choice.palette.id, flag(choice.dark), String(layout.remoteComponents.count),
-                          flag(layout.zones?["DCA_Map"] != nil)]))
+                return
             }
-            dashboard.sync(sync?.selected, ready: ready)
-            if ready, let choice = sync?.selected, !wasReady || previous != choice {
-                log?(CWL("Ultra 130 仪表握手就绪，当前布局 {1} · {2}。地图视频请查看 111 采样。",
-                         [choice.layout.name, choice.palette.id]))
-            }
-            if !mapWasConfirmed, sync?.mapConfirmed == true {
-                log?(CWL("Ultra 130 手机已确认仪表地图组件，等待 111 视频。"))
+            let normalized = UltraIncomingPlist.normalize(body) ?? body
+            worker.receive(display: id, data: normalized)
+            return
+        }
+        var routed = panel
+        if let body = panel["data"] as? Data, let normalized = UltraIncomingPlist.normalize(body) {
+            routed["data"] = normalized
+        }
+        if center {
+            receiveCenterSwift(routed, lane: lane, theme: theme)
+        } else {
+            do {
+                try receiveClusterSwift(routed, lane: lane, theme: theme)
+            } catch {
+                // Keep the healthy center session and video lane alive. Only
+                // this display restarts its independent Swift session.
+                log?(CWL("Ultra 130 仪表布局消息处理失败，已隔离并重建本屏同步。"))
+                startSwiftFallback(lane, display: theme.cluster,
+                                   afterNativeSession: sync?.sessionNumber ?? 0)
             }
         }
     }
@@ -485,25 +867,17 @@ final class UltraSession {
                 }
             }
             if kind == .ui, let selection = self.dashboard.selection, let theme = self.dashboard.negotiated {
-                self.sync = UltraSync(layouts: theme.layouts, selection: selection,
-                                      acceptPeerReset: self.dashboard.attempt == .managed,
-                                      requiresDark: theme.requiresDarkCluster)
-                var center = selection
-                center.dark = self.dashboard.consoleDark
-                if self.dashboard.mainBar == .sidebar {
-                    self.centerSync = nil
-                } else if self.usesConsole, let profile = theme.consoleProfile {
-                    self.centerSync = UltraSync(console: profile, selection: center)
+                if UltraNativeScriptPolicy.enabled(attempt: self.dashboard.attempt,
+                                                   mainBar: self.dashboard.mainBar, theme: theme),
+                   let console = theme.consoleProfile {
+                    self.startNativeUI(lane, theme: theme, selection: selection, profile: console)
                 } else {
-                    self.centerSync = UltraSync(layouts: [], selection: center, drivesCluster: false)
+                    self.configureSwiftUI(lane, theme: theme, selection: selection)
                 }
             } else if kind == .normal || kind == .high { self.startNotifications() }
             client.start()
             if kind == .iap && self.iapReady { self.startIAP() }
-            if kind == .ui {
-                self.beginUI(lane, attempt: 1)
-                self.onUIConnected?()
-            }
+            if kind == .ui { self.onUIConnected?() }
         }
         return ["type": 130, "streamID": lane.id, "dataPort": listener.port]
     }
@@ -539,9 +913,20 @@ final class UltraSession {
             centerFrames = 0
             lastSample = nil
             sync = nil
+            centerSync = nil
+            clusterSyncGeneration &+= 1
+            watchdogTimer?.cancel(); watchdogTimer = nil
+            watchdogRenewals.removeAll()
+            let worker = nativeUI
+            nativeUI = nil
+            nativeRun &+= 1
+            nativeCenterOwned = false
+            nativeClusterOwned = false
+            nativeCenterSnapshot = nil
+            nativeClusterSnapshot = nil
+            worker?.stop()
             clusterTraceCount = 0
             ignoredUIFrames = 0
-            centerSync = nil
             dashboard.sync(nil, ready: false)
         }
         if lanes[.high] == nil && lanes[.normal] == nil {
@@ -553,5 +938,291 @@ final class UltraSession {
     func stop() {
         iapReady = false
         for lane in Array(lanes.values) { close(lane.id) }
+    }
+}
+
+/// Serialized owner of the two signed Luau UI VMs. Network callbacks only
+/// enqueue bounded inputs and outgoing sends; VM work stays on this queue.
+private final class UltraNativeUI: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "CarWithin.ultra.native-ui", qos: .userInitiated)
+    private let theme: UltraTheme
+    private let clusterDisplay: String
+    private let centerDisplay: String
+    private let clusterSelection: UltraSelection
+    private let centerSelection: UltraSelection
+    private let centerProfile: UltraConsoleProfile
+    private let speedScale: UltraSpeedScale
+    private var session: UltraScriptSession?
+    private var timer: DispatchSourceTimer?
+    private var observers: [String: UltraWireObserver] = [:]
+    private var published: [String: UltraWireObserver.Snapshot] = [:]
+    private var publishedFault: [String: Bool] = [:]
+    private var active = Set<String>()
+    private var failedReported = Set<String>()
+    private var incoming: [(display: String, data: Data)] = []
+    private var incomingBytes = 0
+    private var pendingOut = 0
+    private var stopped = false
+    private var startedAt = 0.0
+    private var lastClock = -Double.infinity
+    private var lock = NSLock()
+    private var generations: [String: UInt64] = [:]
+    private var alive = true
+    private let maxIncoming = 64
+    private let maxIncomingBytes = 2 * 1024 * 1024
+    private let maxPendingOut = 48
+    private let maxOutPerTick = 8
+    var onOutgoing: ((String, Data, UInt64) -> Void)?
+    var onUpdate: ((String, UltraWireObserver.Snapshot, Bool) -> Void)?
+    var onFailure: ((String, String, Int) -> Void)?
+
+    init(theme: UltraTheme, clusterClock: UltraSelection, clusterDisplay: String,
+         centerSelection: UltraSelection, centerDisplay: String,
+         centerProfile: UltraConsoleProfile, speedScale: UltraSpeedScale) {
+        self.theme = theme
+        self.clusterSelection = clusterClock
+        self.clusterDisplay = clusterDisplay
+        self.centerSelection = centerSelection
+        self.centerDisplay = centerDisplay
+        self.centerProfile = centerProfile
+        self.speedScale = speedScale
+    }
+
+    func start() {
+        queue.async { [weak self] in
+            guard let self, self.isAlive() else { return }
+            self.begin()
+        }
+    }
+
+    func stop() {
+        lock.lock()
+        alive = false
+        lock.unlock()
+        // Keep the worker alive until teardown runs on its owning queue.
+        queue.async { self.shutdown() }
+    }
+
+    func receive(display: String, data: Data) {
+        queue.async { [weak self] in
+            guard let self, !self.stopped, self.observers[display] != nil else { return }
+            guard data.count > 0, data.count <= 512 * 1024 else { return }
+            guard self.incoming.count < self.maxIncoming,
+                  self.incomingBytes <= self.maxIncomingBytes - data.count else { return }
+            self.incoming.append((display, data))
+            self.incomingBytes += data.count
+        }
+    }
+
+    func sendFinished() {
+        queue.async { [weak self] in
+            guard let self else { return }
+            if self.pendingOut > 0 { self.pendingOut -= 1 }
+        }
+    }
+
+    private func isAlive() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return alive
+    }
+
+    func isCurrent(display: String, generation: UInt64) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return alive && generations[display] == generation
+    }
+
+    private func failureCategory(_ text: String) -> String {
+        if text.contains("budget") || text.contains("timed out") { return "timeout" }
+        if text.contains("missing resource") { return "resource" }
+        if text.contains("allocation") || text.contains("memory") { return "memory" }
+        if text.contains("archive") || text.contains("ZIP") { return "archive" }
+        return "script"
+    }
+
+    private func begin() {
+        guard !stopped, isAlive() else { return }
+        do {
+            let session = try theme.openScriptUI()
+            self.session = session
+            let centerLayouts = [UltraLayout(
+                id: centerProfile.id, name: centerProfile.name, active: [:],
+                palettes: centerProfile.palettes.map {
+                    UltraLayout.Palette(id: $0, light: "", dark: "")
+                })]
+            observers[centerDisplay] = UltraWireObserver(
+                display: centerDisplay, drivesCluster: false, layouts: centerLayouts,
+                selection: centerSelection, requiresDark: centerProfile.requiresDark,
+                automaticDark: centerSelection.dark)
+            observers[clusterDisplay] = UltraWireObserver(
+                display: clusterDisplay, drivesCluster: true, layouts: theme.layouts,
+                selection: clusterSelection, requiresDark: theme.requiresDarkCluster,
+                automaticDark: clusterSelection.dark)
+            _ = session.setConnected(true)
+            let centerStarted = session.start(display: centerDisplay, layout: centerProfile.id,
+                                              palette: centerProfile.palette,
+                                              dark: centerSelection.dark, speedScale: speedScale)
+            let clusterStarted = session.start(display: clusterDisplay,
+                                               layout: clusterSelection.layout.id,
+                                               palette: clusterSelection.palette.id,
+                                               dark: clusterSelection.dark, speedScale: speedScale)
+            if centerStarted {
+                active.insert(centerDisplay)
+            } else {
+                reportFailure(centerDisplay, reason: failureCategory(session.error(centerDisplay)))
+            }
+            if clusterStarted {
+                active.insert(clusterDisplay)
+            } else {
+                reportFailure(clusterDisplay, reason: failureCategory(session.error(clusterDisplay)))
+            }
+            if active.isEmpty {
+                flushUpdates(force: true)
+                shutdown()
+                return
+            }
+            updateGenerations(session)
+            flushUpdates(force: true)
+            startedAt = ProcessInfo.processInfo.systemUptime
+            lastClock = 0
+            let timer = DispatchSource.makeTimerSource(queue: queue)
+            timer.schedule(deadline: .now(), repeating: .milliseconds(33), leeway: .milliseconds(4))
+            timer.setEventHandler { [weak self] in self?.step() }
+            self.timer = timer
+            timer.resume()
+        } catch {
+            reportFailure(centerDisplay, reason: "archive")
+            reportFailure(clusterDisplay, reason: "archive")
+            flushUpdates(force: true)
+            shutdown()
+        }
+    }
+
+    private func reportFailure(_ display: String, reason: String) {
+        guard !failedReported.contains(display) else { return }
+        failedReported.insert(display)
+        active.remove(display)
+        onFailure?(display, reason, observers[display]?.state.session ?? 0)
+    }
+
+    private func updateGenerations(_ session: UltraScriptSession) {
+        var map: [String: UInt64] = [:]
+        map[centerDisplay] = session.messageGeneration(centerDisplay)
+        map[clusterDisplay] = session.messageGeneration(clusterDisplay)
+        lock.lock()
+        if alive { generations = map }
+        lock.unlock()
+    }
+
+    private func flushUpdates(force: Bool) {
+        for display in [centerDisplay, clusterDisplay] {
+            guard let observer = observers[display] else { continue }
+            let snapshot = observer.state
+            let faulted = failedReported.contains(display)
+            if !force && published[display] == snapshot && publishedFault[display] == faulted {
+                continue
+            }
+            published[display] = snapshot
+            publishedFault[display] = faulted
+            onUpdate?(display, snapshot, faulted)
+        }
+    }
+
+    private func checkFaults(_ session: UltraScriptSession) {
+        for display in Array(active) {
+            if session.faulted(display) {
+                reportFailure(display, reason: failureCategory(session.error(display)))
+            }
+        }
+    }
+
+    private func step() {
+        guard !stopped, let session else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        let seconds = max(0, now - startedAt)
+        if seconds < lastClock { return }
+        lastClock = seconds
+        // Deliver received phone commands before any script timer resumes.
+        var processed = 0
+        while processed < 32, let item = incoming.first {
+            if failedReported.contains(item.display) || session.faulted(item.display) {
+                if !failedReported.contains(item.display) {
+                    reportFailure(item.display, reason: failureCategory(session.error(item.display)))
+                }
+                incoming.removeFirst()
+                incomingBytes -= item.data.count
+                continue
+            }
+            if session.receive(item.data, display: item.display) {
+                incoming.removeFirst()
+                incomingBytes -= item.data.count
+                processed += 1
+                if var observer = observers[item.display] {
+                    observer.observeIncoming(item.data)
+                    observers[item.display] = observer
+                }
+            } else if session.faulted(item.display) {
+                reportFailure(item.display, reason: failureCategory(session.error(item.display)))
+                incoming.removeFirst()
+                incomingBytes -= item.data.count
+            } else {
+                break
+            }
+        }
+        let healthy = session.tick(seconds)
+        if healthy < 0 {
+            // A backwards clock cannot happen with monotonic uptime; skip this
+            // turn instead of faulting both display VMs.
+            return
+        }
+        checkFaults(session)
+        if active.isEmpty {
+            flushUpdates(force: true)
+            shutdown()
+            return
+        }
+        updateGenerations(session)
+        var taken = 0
+        while taken < maxOutPerTick, pendingOut < maxPendingOut,
+              let outgoing = session.takeOutgoing() {
+            if failedReported.contains(outgoing.display) ||
+                session.faulted(outgoing.display) ||
+                session.messageGeneration(outgoing.display) != outgoing.generation {
+                continue
+            }
+            if var observer = observers[outgoing.display] {
+                observer.observeOutgoing(outgoing.data)
+                observers[outgoing.display] = observer
+            }
+            pendingOut += 1
+            onOutgoing?(outgoing.display, outgoing.data, outgoing.generation)
+            taken += 1
+        }
+        updateGenerations(session)
+        flushUpdates(force: false)
+    }
+
+    private func shutdown() {
+        guard !stopped else { return }
+        stopped = true
+        timer?.cancel()
+        timer = nil
+        lock.lock()
+        alive = false
+        lock.unlock()
+        if let session {
+            _ = session.setConnected(false)
+            self.session = nil
+        }
+        incoming.removeAll()
+        incomingBytes = 0
+        observers.removeAll()
+        published.removeAll()
+        publishedFault.removeAll()
+        active.removeAll()
+        onOutgoing = nil
+        onUpdate = nil
+        onFailure = nil
     }
 }

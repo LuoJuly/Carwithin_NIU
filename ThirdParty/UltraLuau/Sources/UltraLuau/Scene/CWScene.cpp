@@ -70,8 +70,9 @@ int cw_scene_add(CWScene *s, const char *name, const uint8_t *bytes, size_t size
         s->bytes + size > 48000000) return -1;
     return s->run([&]{
         std::string path(name);
-        if (!(path.ends_with(".lua") || path.ends_with(".png")) || path.size() > 1024 ||
-            path.starts_with("/") || path.find("..") != path.npos || path.find('\\') != path.npos)
+        if (!(path.ends_with(".lua") || path.ends_with(".png") || path.ends_with(".plist")) ||
+            path.size() > 1024 || path.starts_with("/") || path.find("..") != path.npos ||
+            path.find('\\') != path.npos)
             return -1;
         if (!s->assets.emplace(path, std::string(reinterpret_cast<const char*>(bytes), size)).second)
             return -1;

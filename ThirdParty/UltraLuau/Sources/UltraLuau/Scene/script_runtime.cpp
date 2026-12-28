@@ -90,6 +90,653 @@ std::span<const std::uint8_t> binary_arg(lua_State* L, int index) {
   const auto s = string_arg(L, index);
   return {reinterpret_cast<const std::uint8_t*>(s.data()), s.size()};
 }
+
+// Bounded binary property list conversion for CP.parsePlist/createPlist.
+// Only the basic types used by the signed UI session are accepted. Binary
+// blobs become protected PlistData userdata; arrays carry the PlistArray
+// metatable so empty arrays round-trip as arrays rather than dictionaries.
+constexpr std::size_t max_plist_bytes = 512 * 1024;
+constexpr std::size_t max_plist_nodes = 16384;
+constexpr unsigned max_plist_depth = 32;
+constexpr double max_exact_integer = 9007199254740991.0;
+
+bool plist_uint(const std::uint8_t* p, std::size_t n, std::uint64_t& out) {
+  if (!p || n == 0 || n > 8) return false;
+  out = 0;
+  for (std::size_t i = 0; i < n; ++i) out = (out << 8) | p[i];
+  return true;
+}
+
+void append_u8(std::string& out, std::uint32_t value) {
+  if (value <= 0x7f) out.push_back(static_cast<char>(value));
+  else if (value <= 0x7ff) {
+    out.push_back(static_cast<char>(0xc0 | (value >> 6)));
+    out.push_back(static_cast<char>(0x80 | (value & 0x3f)));
+  } else if (value <= 0xffff) {
+    out.push_back(static_cast<char>(0xe0 | (value >> 12)));
+    out.push_back(static_cast<char>(0x80 | ((value >> 6) & 0x3f)));
+    out.push_back(static_cast<char>(0x80 | (value & 0x3f)));
+  } else {
+    out.push_back(static_cast<char>(0xf0 | (value >> 18)));
+    out.push_back(static_cast<char>(0x80 | ((value >> 12) & 0x3f)));
+    out.push_back(static_cast<char>(0x80 | ((value >> 6) & 0x3f)));
+    out.push_back(static_cast<char>(0x80 | (value & 0x3f)));
+  }
+}
+
+bool utf16be_to_utf8(const std::uint8_t* p, std::size_t units, std::string& out) {
+  if (units > max_plist_bytes / 2) return false;
+  out.clear();
+  for (std::size_t i = 0; i < units; ++i) {
+    std::uint32_t high = (std::uint32_t(p[i * 2]) << 8) | p[i * 2 + 1];
+    std::uint32_t cp = high;
+    if (high >= 0xd800 && high <= 0xdbff) {
+      if (++i >= units) return false;
+      const std::uint32_t low = (std::uint32_t(p[i * 2]) << 8) | p[i * 2 + 1];
+      if (low < 0xdc00 || low > 0xdfff) return false;
+      cp = 0x10000 + ((high - 0xd800) << 10) + (low - 0xdc00);
+    } else if (high >= 0xdc00 && high <= 0xdfff) {
+      return false;
+    }
+    if (cp == 0) return false;
+    append_u8(out, cp);
+    if (out.size() > max_plist_bytes) return false;
+  }
+  return true;
+}
+
+bool utf8_to_utf16be(std::string_view text, std::string& out) {
+  out.clear();
+  if (out.size() > max_plist_bytes) return false;
+  std::size_t i = 0;
+  while (i < text.size()) {
+    const auto first = static_cast<unsigned char>(text[i++]);
+    std::uint32_t cp = first < 0x80 ? first : 0;
+    if (first >= 0x80) {
+      const unsigned n = first >= 0xc2 && first <= 0xdf   ? 1
+                         : first >= 0xe0 && first <= 0xef ? 2
+                         : first >= 0xf0 && first <= 0xf4 ? 3
+                                                          : 0;
+      if (!n || n > text.size() - i) return false;
+      cp = first & (0x7f >> (n + 1));
+      for (unsigned j = 0; j < n; ++j) {
+        const auto c = static_cast<unsigned char>(text[i++]);
+        if ((c & 0xc0) != 0x80) return false;
+        cp = (cp << 6) | (c & 0x3f);
+      }
+      if ((n == 1 && cp < 0x80) || (n == 2 && cp < 0x800) || (n == 3 && cp < 0x10000) ||
+          cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff) || cp == 0)
+        return false;
+    } else if (cp == 0) {
+      return false;
+    }
+    auto unit = [&](std::uint32_t value) {
+      out.push_back(static_cast<char>(value >> 8));
+      out.push_back(static_cast<char>(value & 0xff));
+    };
+    if (cp <= 0xffff) unit(cp);
+    else {
+      cp -= 0x10000;
+      unit(0xd800 + (cp >> 10));
+      unit(0xdc00 + (cp & 0x3ff));
+    }
+    if (out.size() > max_plist_bytes) return false;
+  }
+  return true;
+}
+
+struct PlistReader {
+  std::span<const std::uint8_t> bytes;
+  std::uint32_t offset_size = 0, ref_size = 0, object_count = 0, top_object = 0;
+  std::uint64_t offset_table = 0;
+  std::size_t nodes = 0, expanded = 0;
+
+  bool init(std::span<const std::uint8_t> input) {
+    bytes = input;
+    if (bytes.size() < 8 + 32 || bytes.size() > max_plist_bytes ||
+        std::memcmp(bytes.data(), "bplist00", 8) != 0)
+      return false;
+    const auto *trailer = bytes.data() + bytes.size() - 32;
+    offset_size = trailer[6];
+    ref_size = trailer[7];
+    if (offset_size < 1 || offset_size > 8 || ref_size < 1 || ref_size > 8) return false;
+    std::uint64_t count = 0, top = 0, table = 0;
+    if (!plist_uint(trailer + 8, 8, count) || !plist_uint(trailer + 16, 8, top) ||
+        !plist_uint(trailer + 24, 8, table))
+      return false;
+    const std::uint64_t limit = bytes.size() - 32;
+    if (!count || count > max_plist_nodes || top >= count || table < 8 || table > limit ||
+        count > (limit - table) / offset_size)
+      return false;
+    object_count = static_cast<std::uint32_t>(count);
+    top_object = static_cast<std::uint32_t>(top);
+    offset_table = table;
+    return true;
+  }
+  std::uint64_t limit() const { return offset_table; }
+  bool slice(std::uint64_t offset, std::size_t length, const std::uint8_t*& out) const {
+    if (offset > limit() || length > limit() - offset) return false;
+    out = bytes.data() + offset;
+    return true;
+  }
+  bool read_be(std::uint64_t offset, std::uint32_t width, std::uint64_t& out) const {
+    const std::uint8_t *p = nullptr;
+    if (!slice(offset, width, p) || !plist_uint(p, width, out)) return false;
+    return true;
+  }
+  bool object_offset(std::uint32_t index, std::uint64_t& out) const {
+    if (index >= object_count) return false;
+    const auto position = offset_table + std::uint64_t(index) * offset_size;
+    if (position + offset_size > bytes.size() - 32) return false;
+    std::uint64_t value = 0;
+    if (!plist_uint(bytes.data() + position, offset_size, value)) return false;
+    if (value < 8 || value >= offset_table) return false;
+    out = value;
+    return true;
+  }
+  bool read_length(std::uint8_t low, std::uint64_t& position, std::uint64_t& length) const {
+    if (low != 0x0f) {
+      length = low;
+      return true;
+    }
+    const std::uint8_t *p = nullptr;
+    if (!slice(position, 1, p)) return false;
+    const std::uint8_t marker = p[0];
+    if ((marker & 0xf0) != 0x10) return false;
+    const unsigned power = marker & 0x0f;
+    if (power > 3) return false;
+    const std::uint32_t width = 1u << power;
+    ++position;
+    std::uint64_t value = 0;
+    if (!read_be(position, width, value)) return false;
+    position += width;
+    length = value;
+    return true;
+  }
+  bool parse(lua_State *L, std::uint32_t index, unsigned depth) {
+    if (depth >= max_plist_depth || nodes >= max_plist_nodes) return false;
+    if (!lua_checkstack(L, 8)) return false;
+    ++nodes;
+    std::uint64_t position = 0;
+    if (!object_offset(index, position)) return false;
+    const std::uint8_t *marker_ptr = nullptr;
+    if (!slice(position, 1, marker_ptr)) return false;
+    const std::uint8_t marker = *marker_ptr++;
+    ++position;
+    const std::uint8_t high = marker >> 4, low = marker & 0x0f;
+    switch (high) {
+      case 0x0:
+        if (marker == 0x08) lua_pushboolean(L, 0);
+        else if (marker == 0x09) lua_pushboolean(L, 1);
+        else return false;
+        return true;
+      case 0x1: {
+        if (low > 3) return false;
+        const std::uint32_t width = 1u << low;
+        const std::uint8_t *p = nullptr;
+        if (!slice(position, width, p)) return false;
+        std::uint64_t raw = 0;
+        if (!plist_uint(p, width, raw)) return false;
+        double number = 0;
+        if (width == 8) {
+          const auto signed_value = static_cast<std::int64_t>(raw);
+          if (signed_value < -max_exact_integer || signed_value > max_exact_integer) return false;
+          number = static_cast<double>(signed_value);
+        } else {
+          if (raw > static_cast<std::uint64_t>(max_exact_integer)) return false;
+          number = static_cast<double>(raw);
+        }
+        lua_pushnumber(L, number);
+        return true;
+      }
+      case 0x2: {
+        if (low != 2 && low != 3) return false;
+        const std::uint32_t width = low == 2 ? 4 : 8;
+        const std::uint8_t *p = nullptr;
+        if (!slice(position, width, p)) return false;
+        const std::uint64_t raw = width == 4
+            ? (std::uint64_t(p[0]) << 24) | (std::uint64_t(p[1]) << 16) |
+                  (std::uint64_t(p[2]) << 8) | p[3]
+            : ([&] {
+                std::uint64_t value = 0;
+                plist_uint(p, 8, value);
+                return value;
+              }());
+        double number = 0;
+        if (width == 4) {
+          const std::uint32_t bits = static_cast<std::uint32_t>(raw);
+          std::memcpy(&number, &bits, 4);
+        } else {
+          std::memcpy(&number, &raw, 8);
+        }
+        if (!std::isfinite(number)) return false;
+        lua_pushnumber(L, number);
+        return true;
+      }
+      case 0x4: {
+        std::uint64_t length = 0;
+        if (!read_length(low, position, length) || length > max_plist_bytes ||
+            length > max_plist_bytes - expanded)
+          return false;
+        const std::uint8_t *p = nullptr;
+        if (!slice(position, static_cast<std::size_t>(length), p)) return false;
+        expanded += static_cast<std::size_t>(length);
+        push_blob(L, {p, static_cast<std::size_t>(length)});
+        return true;
+      }
+      case 0x5: {
+        std::uint64_t length = 0;
+        if (!read_length(low, position, length) || length > max_plist_bytes ||
+            length > max_plist_bytes - expanded)
+          return false;
+        const std::uint8_t *p = nullptr;
+        if (!slice(position, static_cast<std::size_t>(length), p)) return false;
+        for (std::uint64_t i = 0; i < length; ++i)
+          if (p[i] == 0 || p[i] >= 0x80) return false;
+        expanded += static_cast<std::size_t>(length);
+        lua_pushlstring(L, reinterpret_cast<const char *>(p), static_cast<std::size_t>(length));
+        return true;
+      }
+      case 0x6: {
+        std::uint64_t units = 0;
+        if (!read_length(low, position, units) || units > max_plist_bytes / 2 ||
+            units * 2 > max_plist_bytes - expanded)
+          return false;
+        const std::uint8_t *p = nullptr;
+        if (!slice(position, static_cast<std::size_t>(units * 2), p)) return false;
+        std::string text;
+        if (!utf16be_to_utf8(p, static_cast<std::size_t>(units), text)) return false;
+        if (text.size() > max_plist_bytes - expanded) return false;
+        expanded += text.size();
+        lua_pushlstring(L, text.data(), text.size());
+        return true;
+      }
+      case 0xa: {
+        std::uint64_t count = 0;
+        if (!read_length(low, position, count) || count > max_plist_nodes) return false;
+        lua_createtable(L, static_cast<int>(count), 0);
+        const int table = lua_gettop(L);
+        for (std::uint64_t i = 0; i < count; ++i) {
+          std::uint64_t ref = 0;
+          if (!read_be(position, ref_size, ref))
+            return false;
+          position += ref_size;
+          if (ref >= object_count || !parse(L, static_cast<std::uint32_t>(ref), depth + 1))
+            return false;
+          lua_rawseti(L, table, static_cast<int>(i + 1));
+        }
+        luaL_getmetatable(L, array_type);
+        lua_setmetatable(L, table);
+        return true;
+      }
+      case 0xd: {
+        std::uint64_t count = 0;
+        if (!read_length(low, position, count) || count > max_plist_nodes) return false;
+        // Binary plist dictionaries store all key references, then all value references.
+        const std::uint64_t base = position;
+        lua_createtable(L, 0, static_cast<int>(count));
+        const int table = lua_gettop(L);
+        for (std::uint64_t i = 0; i < count; ++i) {
+          std::uint64_t key_ref = 0, value_ref = 0;
+          if (!read_be(base + i * ref_size, ref_size, key_ref)) return false;
+          if (!read_be(base + (count + i) * ref_size, ref_size, value_ref)) return false;
+          if (key_ref >= object_count || value_ref >= object_count) return false;
+          if (!parse(L, static_cast<std::uint32_t>(key_ref), depth + 1)) return false;
+          if (lua_type(L, -1) != LUA_TSTRING) return false;
+          if (!parse(L, static_cast<std::uint32_t>(value_ref), depth + 1)) return false;
+          lua_rawset(L, table);
+        }
+        return true;
+      }
+      default:
+        return false;
+    }
+  }
+};
+
+int lua_parse_plist(lua_State *L) {
+  const int top = lua_gettop(L);
+  try {
+    if (top < 1) {
+      lua_pushnil(L);
+      return 1;
+    }
+    const std::uint8_t *data = nullptr;
+    std::size_t size = 0;
+    if (lua_type(L, 1) == LUA_TSTRING) {
+      const char *text = lua_tolstring(L, 1, &size);
+      data = reinterpret_cast<const std::uint8_t *>(text);
+    } else if (const auto *blob = static_cast<Blob *>(test_userdata(L, 1, blob_type))) {
+      data = reinterpret_cast<const std::uint8_t *>(blob + 1);
+      size = blob->size;
+    }
+    PlistReader reader;
+    const bool init = data && reader.init({data, size});
+    const bool parsed = init && reader.parse(L, reader.top_object, 0);
+    if (!data || !init || !parsed) {
+      lua_settop(L, top);
+      lua_pushnil(L);
+    }
+    return 1;
+  } catch (...) {
+    lua_settop(L, top);
+    lua_pushnil(L);
+    return 1;
+  }
+}
+
+struct PlistNode {
+  enum class Kind { boolean, integer, real, text, data, array, dictionary } kind = Kind::dictionary;
+  bool boolean = false;
+  std::int64_t integer = 0;
+  double real = 0;
+  std::string text;
+  std::vector<std::uint8_t> data;
+  std::vector<std::uint32_t> items;
+  std::vector<std::pair<std::uint32_t, std::uint32_t>> pairs;
+};
+
+struct PlistBuilder {
+  lua_State *L = nullptr;
+  std::vector<PlistNode> nodes;
+  std::set<const void *> tables;
+  std::size_t bytes = 0;
+
+  bool add(std::uint32_t &index, int value, unsigned depth) {
+    if (nodes.size() >= max_plist_nodes || depth > max_plist_depth) return false;
+    if (!lua_checkstack(L, 8)) return false;
+    index = static_cast<std::uint32_t>(nodes.size());
+    nodes.emplace_back();
+    switch (lua_type(L, value)) {
+      case LUA_TBOOLEAN:
+        nodes[index].kind = PlistNode::Kind::boolean;
+        nodes[index].boolean = lua_toboolean(L, value) != 0;
+        return true;
+      case LUA_TNUMBER: {
+        const double number = lua_tonumber(L, value);
+        if (!std::isfinite(number)) return false;
+        if (std::floor(number) == number && std::abs(number) <= max_exact_integer) {
+          nodes[index].kind = PlistNode::Kind::integer;
+          nodes[index].integer = static_cast<std::int64_t>(number);
+        } else {
+          nodes[index].kind = PlistNode::Kind::real;
+          nodes[index].real = number;
+        }
+        return true;
+      }
+      case LUA_TSTRING: {
+        std::size_t length = 0;
+        const char *text = lua_tolstring(L, value, &length);
+        if (!text || length > max_plist_bytes - bytes ||
+            !valid_text({text, length}))
+          return false;
+        bytes += length;
+        nodes[index].kind = PlistNode::Kind::text;
+        nodes[index].text.assign(text, length);
+        return true;
+      }
+      case LUA_TUSERDATA: {
+        const auto *blob = static_cast<Blob *>(test_userdata(L, value, blob_type));
+        if (!blob || blob->size > max_plist_bytes - bytes) return false;
+        bytes += blob->size;
+        nodes[index].kind = PlistNode::Kind::data;
+        const auto *start = reinterpret_cast<const std::uint8_t *>(blob + 1);
+        nodes[index].data.assign(start, start + blob->size);
+        return true;
+      }
+      case LUA_TTABLE:
+        break;
+      default:
+        return false;
+    }
+    const void *identity = lua_topointer(L, value);
+    if (!tables.insert(identity).second) return false;
+    struct Guard {
+      std::set<const void *> &tables;
+      const void *identity;
+      ~Guard() { tables.erase(identity); }
+    } guard{tables, identity};
+    std::size_t numbers = 0, strings = 0, highest = 0, entries = 0;
+    lua_pushnil(L);
+    while (lua_next(L, value)) {
+      const int key_type = lua_type(L, -2);
+      if (key_type == LUA_TSTRING) {
+        std::size_t length = 0;
+        const char *key = lua_tolstring(L, -2, &length);
+        if (!key || length > 1024 || length > max_plist_bytes - bytes ||
+            !valid_text({key, length})) {
+          lua_pop(L, 2);
+          return false;
+        }
+        bytes += length;
+        ++strings;
+      } else if (key_type == LUA_TNUMBER) {
+        const double number = lua_tonumber(L, -2);
+        if (!std::isfinite(number) || number < 1 || number > max_plist_nodes ||
+            std::floor(number) != number) {
+          lua_pop(L, 2);
+          return false;
+        }
+        ++numbers;
+        highest = std::max(highest, static_cast<std::size_t>(number));
+      } else {
+        lua_pop(L, 2);
+        return false;
+      }
+      lua_pop(L, 1);
+      if (++entries > max_plist_nodes || numbers + strings > max_plist_nodes) {
+        lua_pop(L, 1);
+        return false;
+      }
+    }
+    bool tagged_array = false;
+    if (lua_getmetatable(L, value)) {
+      luaL_getmetatable(L, array_type);
+      tagged_array = lua_rawequal(L, -1, -2) != 0;
+      lua_pop(L, 2);
+    }
+    if ((numbers && strings) || numbers != highest || (tagged_array && strings)) return false;
+    if (numbers || tagged_array) {
+      nodes[index].kind = PlistNode::Kind::array;
+      nodes[index].items.reserve(highest);
+      for (std::size_t i = 1; i <= highest; ++i) {
+        lua_rawgeti(L, value, static_cast<int>(i));
+        std::uint32_t child = 0;
+        if (!add(child, lua_gettop(L), depth + 1)) {
+          lua_pop(L, 1);
+          return false;
+        }
+        lua_pop(L, 1);
+        nodes[index].items.push_back(child);
+      }
+      return true;
+    }
+    nodes[index].kind = PlistNode::Kind::dictionary;
+    nodes[index].pairs.reserve(strings);
+    lua_pushnil(L);
+    while (lua_next(L, value)) {
+      std::size_t length = 0;
+      const char *key = lua_tolstring(L, -2, &length);
+      if (!key || lua_type(L, -2) != LUA_TSTRING) {
+        lua_pop(L, 2);
+        return false;
+      }
+      if (nodes.size() >= max_plist_nodes) {
+        lua_pop(L, 2);
+        return false;
+      }
+      const auto key_index = static_cast<std::uint32_t>(nodes.size());
+      nodes.emplace_back();
+      nodes[key_index].kind = PlistNode::Kind::text;
+      nodes[key_index].text.assign(key, length);
+      std::uint32_t child = 0;
+      if (!add(child, lua_gettop(L), depth + 1)) {
+        lua_pop(L, 2);
+        return false;
+      }
+      lua_pop(L, 1);
+      nodes[index].pairs.emplace_back(key_index, child);
+    }
+    return true;
+  }
+};
+
+bool write_plist(const std::vector<PlistNode> &nodes, std::vector<std::uint8_t> &out) {
+  if (nodes.empty() || nodes.size() > max_plist_nodes) return false;
+  out.clear();
+  out.insert(out.end(), {'b', 'p', 'l', 'i', 's', 't', '0', '0'});
+  const std::uint8_t ref_size = nodes.size() <= 0xff ? 1 : nodes.size() <= 0xffff ? 2 : 4;
+  constexpr std::uint8_t offset_size = 4;
+  auto put = [&](std::uint32_t value, unsigned width) {
+    for (unsigned i = width; i > 0; --i)
+      out.push_back(static_cast<std::uint8_t>((value >> (8 * (i - 1))) & 0xff));
+  };
+  auto put64 = [&](std::uint64_t value, unsigned width) {
+    for (unsigned i = width; i > 0; --i)
+      out.push_back(static_cast<std::uint8_t>((value >> (8 * (i - 1))) & 0xff));
+  };
+  auto put_length = [&](std::uint8_t base, std::size_t length) -> bool {
+    if (length < 15) {
+      out.push_back(static_cast<std::uint8_t>(base + length));
+      return true;
+    }
+    out.push_back(static_cast<std::uint8_t>(base + 0x0f));
+    if (length <= 0xff) {
+      out.push_back(0x10);
+      out.push_back(static_cast<std::uint8_t>(length));
+    } else if (length <= 0xffff) {
+      out.push_back(0x11);
+      put(static_cast<std::uint32_t>(length), 2);
+    } else if (length <= 0xffffffffu) {
+      out.push_back(0x12);
+      put(static_cast<std::uint32_t>(length), 4);
+    } else {
+      return false;
+    }
+    return out.size() <= max_plist_bytes;
+  };
+  std::vector<std::uint32_t> offsets;
+  offsets.reserve(nodes.size());
+  for (const auto &node : nodes) {
+    if (out.size() > max_plist_bytes) return false;
+    offsets.push_back(static_cast<std::uint32_t>(out.size()));
+    switch (node.kind) {
+      case PlistNode::Kind::boolean:
+        out.push_back(node.boolean ? 0x09 : 0x08);
+        break;
+      case PlistNode::Kind::integer: {
+        const std::int64_t value = node.integer;
+        if (value < 0) {
+          const auto bits = static_cast<std::uint64_t>(value);
+          out.push_back(0x13);
+          put64(bits, 8);
+        } else if (static_cast<std::uint64_t>(value) <= 0xff) {
+          out.push_back(0x10);
+          put(static_cast<std::uint32_t>(value), 1);
+        } else if (static_cast<std::uint64_t>(value) <= 0xffff) {
+          out.push_back(0x11);
+          put(static_cast<std::uint32_t>(value), 2);
+        } else if (static_cast<std::uint64_t>(value) <= 0xffffffffull) {
+          out.push_back(0x12);
+          put(static_cast<std::uint32_t>(value), 4);
+        } else {
+          out.push_back(0x13);
+          put64(static_cast<std::uint64_t>(value), 8);
+        }
+        break;
+      }
+      case PlistNode::Kind::real: {
+        std::uint64_t bits = 0;
+        std::memcpy(&bits, &node.real, sizeof(bits));
+        out.push_back(0x23);
+        put64(bits, 8);
+        break;
+      }
+      case PlistNode::Kind::data: {
+        if (!put_length(0x40, node.data.size())) return false;
+        out.insert(out.end(), node.data.begin(), node.data.end());
+        break;
+      }
+      case PlistNode::Kind::text: {
+        bool ascii = true;
+        for (const unsigned char c : node.text)
+          if (c >= 0x80) {
+            ascii = false;
+            break;
+          }
+        if (ascii) {
+          if (!put_length(0x50, node.text.size())) return false;
+          out.insert(out.end(), node.text.begin(), node.text.end());
+        } else {
+          std::string utf16;
+          if (!utf8_to_utf16be(node.text, utf16)) return false;
+          if (!put_length(0x60, utf16.size() / 2)) return false;
+          out.insert(out.end(), utf16.begin(), utf16.end());
+        }
+        break;
+      }
+      case PlistNode::Kind::array: {
+        if (!put_length(0xa0, node.items.size())) return false;
+        for (const auto child : node.items) {
+          if (child >= nodes.size()) return false;
+          put(child, ref_size);
+        }
+        break;
+      }
+      case PlistNode::Kind::dictionary: {
+        if (!put_length(0xd0, node.pairs.size())) return false;
+        for (const auto &[key, value] : node.pairs) {
+          if (key >= nodes.size() || value >= nodes.size()) return false;
+          put(key, ref_size);
+        }
+        for (const auto &[key, value] : node.pairs) put(value, ref_size);
+        break;
+      }
+    }
+    if (out.size() > max_plist_bytes) return false;
+  }
+  const auto table_offset = static_cast<std::uint64_t>(out.size());
+  if (table_offset + nodes.size() * offset_size + 32 > max_plist_bytes) return false;
+  for (const auto offset : offsets) put(offset, offset_size);
+  for (int i = 0; i < 6; ++i) out.push_back(0);
+  out.push_back(offset_size);
+  out.push_back(ref_size);
+  put64(nodes.size(), 8);
+  put64(0, 8);
+  put64(table_offset, 8);
+  return out.size() <= max_plist_bytes;
+}
+
+int lua_create_plist(lua_State *L) {
+  const int top = lua_gettop(L);
+  try {
+    if (top < 1) {
+      lua_pushnil(L);
+      return 1;
+    }
+    PlistBuilder builder;
+    builder.L = L;
+    std::uint32_t root = 0;
+    if (!builder.add(root, 1, 0) || root != 0) {
+      lua_settop(L, top);
+      lua_pushnil(L);
+      return 1;
+    }
+    std::vector<std::uint8_t> bytes;
+    if (!write_plist(builder.nodes, bytes)) {
+      lua_settop(L, top);
+      lua_pushnil(L);
+      return 1;
+    }
+    lua_settop(L, top);
+    push_blob(L, {bytes.data(), bytes.size()});
+    return 1;
+  } catch (...) {
+    lua_settop(L, top);
+    lua_pushnil(L);
+    return 1;
+  }
+}
 }  // namespace
 
 struct Runtime::Impl {
@@ -110,7 +757,7 @@ struct Runtime::Impl {
   ResourceReader resource_reader;
   std::unique_ptr<Graphics> graphics;
   int invalid_ref = LUA_NOREF;
-  bool evaluated = false;
+  bool evaluated = false, remote_map_selection = false;
   std::optional<std::string> startup_layout_id;
   std::function<void(const VerificationReport&)> verification_reporter;
   lua_State* state = nullptr;
@@ -222,12 +869,168 @@ struct Runtime::Impl {
     return 1;
   }
 
-  // The Swift session owns all wire plists. No inbound payloads reach this VM.
-  static int parse(lua_State* L) { lua_pushnil(L); return 1; }
+  // Session wire payloads and Info.plist are bounded binary plists. Invalid
+  // input returns nil so script session threads can reject a bad packet
+  // without faulting the whole display VM.
+  static int parse(lua_State* L) { return lua_parse_plist(L); }
   // Session UI sync and preferences are managed by the Swift owner.
   static int storage_load(lua_State* L) { lua_pushnil(L); return 1; }
   static int storage_save(lua_State*) { return 0; }
-  static int serialize(lua_State* L) { lua_pushliteral(L, ""); return 1; }
+
+  std::optional<std::pair<std::string, std::string>> declared_remote_map(
+      lua_State* L, std::string_view layout_id) {
+    const auto module = modules.find("r/PackageData");
+    if (module == modules.end()) return {};
+    const int top = lua_gettop(L);
+    struct Restore {
+      lua_State* state;
+      int top;
+      ~Restore() { lua_settop(state, top); }
+    } restore{L, top};
+    const auto field_is = [&](int table, const char* field, std::string_view expected) {
+      lua_getfield(L, table, field);
+      std::size_t size = 0;
+      const char* value = lua_tolstring(L, -1, &size);
+      const bool matches = value && std::string_view(value, size) == expected;
+      lua_pop(L, 1);
+      return matches;
+    };
+    const auto field_id = [&](int table, const char* field) -> std::optional<std::string> {
+      lua_getfield(L, table, field);
+      std::size_t size = 0;
+      const char* value = lua_tolstring(L, -1, &size);
+      std::optional<std::string> result;
+      if (value && size > 0 && size <= 128 && !std::memchr(value, 0, size))
+        result = std::string(value, size);
+      lua_pop(L, 1);
+      return result;
+    };
+    lua_getref(L, module->second);
+    const int module_index = lua_gettop(L);
+    if (!lua_istable(L, module_index)) return {};
+    lua_getfield(L, module_index, "displays");
+    const int displays = lua_gettop(L);
+    if (!lua_istable(L, displays) || lua_objlen(L, displays) > 8) return {};
+    std::optional<std::pair<std::string, std::string>> found;
+    for (int d = 1; d <= int(lua_objlen(L, displays)); ++d) {
+      lua_rawgeti(L, displays, d);
+      const int display_index = lua_gettop(L);
+      if (!lua_istable(L, display_index) || !field_is(display_index, "id", display.identifier)) {
+        lua_pop(L, 1);
+        continue;
+      }
+      lua_getfield(L, display_index, "layouts");
+      const int layouts = lua_gettop(L);
+      if (lua_istable(L, layouts) && lua_objlen(L, layouts) <= 64) {
+        for (int l = 1; l <= int(lua_objlen(L, layouts)); ++l) {
+          lua_rawgeti(L, layouts, l);
+          const int layout = lua_gettop(L);
+          if (!lua_istable(L, layout) || !field_is(layout, "id", layout_id)) {
+            lua_pop(L, 1);
+            continue;
+          }
+          lua_getfield(L, layout, "zones");
+          const int zones = lua_gettop(L);
+          if (lua_istable(L, zones) && lua_objlen(L, zones) <= 64) {
+            for (int z = 1; z <= int(lua_objlen(L, zones)); ++z) {
+              lua_rawgeti(L, zones, z);
+              const int zone = lua_gettop(L);
+              if (!lua_istable(L, zone)) {
+                lua_pop(L, 1);
+                continue;
+              }
+              lua_getfield(L, zone, "type");
+              bool dca = false;
+              if (lua_istable(L, -1)) {
+                lua_getfield(L, -1, "dca");
+                dca = lua_istable(L, -1);
+                lua_pop(L, 1);
+              }
+              lua_pop(L, 1);
+              const auto zone_id = dca ? field_id(zone, "id") : std::nullopt;
+              if (zone_id) {
+                lua_getfield(L, zone, "components");
+                const int components = lua_gettop(L);
+                if (lua_istable(L, components) && lua_objlen(L, components) <= 64) {
+                  for (int c = 1; c <= int(lua_objlen(L, components)); ++c) {
+                    lua_rawgeti(L, components, c);
+                    const int component = lua_gettop(L);
+                    if (lua_istable(L, component) && field_is(component, "name", "DCA_Map") &&
+                        field_is(component, "type", "primary")) {
+                      lua_getfield(L, component, "slots");
+                      const bool remote_only = lua_istable(L, -1) && lua_objlen(L, -1) == 0;
+                      lua_pop(L, 1);
+                      if (remote_only) {
+                        if (const auto id = field_id(component, "id")) {
+                          if (found) return {};
+                          found = std::pair{*zone_id, *id};
+                        }
+                      }
+                    }
+                    lua_pop(L, 1);
+                  }
+                }
+                lua_pop(L, 1);
+              }
+              lua_pop(L, 1);
+            }
+          }
+          lua_pop(L, 1);
+          lua_pop(L, 1);
+        }
+      }
+      lua_pop(L, 1);
+      lua_pop(L, 1);
+    }
+    return found;
+  }
+
+  void select_remote_map(lua_State* L) {
+    if (!lua_istable(L, 1)) return;
+    lua_getfield(L, 1, "type");
+    const bool request_layout = lua_isnumber(L, -1) && lua_tointeger(L, -1) == 5;
+    lua_pop(L, 1);
+    if (!request_layout) return;
+    lua_getfield(L, 1, "data");
+    const int data = lua_gettop(L);
+    if (!lua_istable(L, data)) {
+      lua_pop(L, 1);
+      return;
+    }
+    lua_getfield(L, data, "layoutID");
+    std::size_t size = 0;
+    const char* id = lua_tolstring(L, -1, &size);
+    const std::optional<std::pair<std::string, std::string>> map =
+        id && size ? declared_remote_map(L, std::string_view(id, size)) : std::nullopt;
+    lua_pop(L, 1);
+    if (map) {
+      lua_getfield(L, data, "activeComponents");
+      if (lua_isnil(L, -1)) {
+        lua_pop(L, 1);
+        lua_newtable(L);
+        lua_pushvalue(L, -1);
+        lua_setfield(L, data, "activeComponents");
+      }
+      if (lua_istable(L, -1)) {
+        lua_getfield(L, -1, map->first.c_str());
+        const bool unset = lua_isnil(L, -1);
+        lua_pop(L, 1);
+        if (unset) {
+          lua_pushlstring(L, map->second.data(), map->second.size());
+          lua_setfield(L, -2, map->first.c_str());
+        }
+      }
+      lua_pop(L, 1);
+    }
+    lua_pop(L, 1);
+  }
+
+  static int serialize(lua_State* L) {
+    return boundary(L, [&](Impl& h) {
+      if (h.remote_map_selection) h.select_remote_map(L);
+      return lua_create_plist(L);
+    });
+  }
   std::string read(std::string_view path) {
     if (path.empty() || path.size() > 1024 || path.front() == '/' || path.find('\0') != path.npos ||
         path.find('\\') != path.npos)
@@ -1195,6 +1998,11 @@ void Runtime::set_readings(double kmh, double charge, double dial_max, double fr
   h.power_fraction = power_fraction;
   h.kmh = kmh;
   h.charge = charge;
+}
+void Runtime::select_remote_map_component() {
+  auto& h = *impl_;
+  if (h.faulted || h.evaluated) fail("remote map selection must precede asset evaluation");
+  h.remote_map_selection = true;
 }
 void Runtime::select_startup_layout(std::string layout_id) {
   auto& h = *impl_;

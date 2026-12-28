@@ -82,6 +82,9 @@ class Runtime {
   // Local startup selection for a layout declared by this signed
   // asset. Supplies the asset's optional Config.json, never rewrites the pack.
   void select_startup_layout(std::string layout_id);
+  // Fill an omitted remote-only DCA_Map component in outgoing layout requests
+  // from the loaded signed PackageData. Must precede asset evaluation.
+  void select_remote_map_component();
   // Required before an asset can report verified-UI regions. Invoked on the VM
   // owner thread; must not reenter this Runtime. Throw to reject a report.
   // A monitor must independently check the actual output and stale/missing data;
