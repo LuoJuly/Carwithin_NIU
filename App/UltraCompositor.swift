@@ -217,11 +217,15 @@ final class UltraCompositor: @unchecked Sendable {
         }
         // Warm the scene in parallel with the phone handshake. Keep live video
         // visible, but do not publish the warmup as a synchronized instrument.
+        // Local composition uses the same worker with its own selection.
+        let sceneChoice = dashboard.attempt.sceneSelection(
+            requested, managed: candidate, local: drawing?.selection,
+            hasArchive: dashboard.theme?.archiveID != nil)
         var native: CIImage?
         var failedScene = false
-        if let candidate, let theme = dashboard.theme {
-            if scene == nil { scene = ManagedInstrumentScene(theme: theme) }
-            let input = drawing ?? dashboard.drawing(for: candidate)
+        if let sceneChoice, let theme = dashboard.theme {
+            if scene == nil { scene = ManagedInstrumentScene(theme: theme, attempt: dashboard.attempt) }
+            let input = drawing ?? dashboard.drawing(for: sceneChoice)
             if let result = scene?.latest(input, now: now, log: onSceneStatus) {
                 native = result.frame
                 failedScene = result.failed
@@ -229,7 +233,7 @@ final class UltraCompositor: @unchecked Sendable {
         } else if scene != nil {
             scene = nil
         }
-        let source = UltraOverlaySource.resolve(managed: dashboard.attempt == .managed,
+        let source = UltraOverlaySource.resolve(attempt: dashboard.attempt,
                                                 frame: native != nil, failed: failedScene)
         let local = dashboard.attempt == .local && drawing != nil
         let hasPanel = panel != nil || (fallback && source != .waiting)
@@ -363,12 +367,13 @@ final class UltraCompositor: @unchecked Sendable {
 }
 
 
-/// Only the DPManaged cluster owns a scene. At most one render is
-/// outstanding. A late result can never be shown for a different layout.
+/// The live compositor's single scene worker. At most one render is outstanding
+/// and a late result can never be shown for a different layout.
 private final class ManagedInstrumentScene: @unchecked Sendable {
     private let queue = DispatchQueue(label: "CarWithin.ultra.scene", qos: .userInitiated)
     private let lock = NSLock()
     private let theme: UltraTheme
+    private let attempt: UltraAttempt
     private var pending = false
     private var latestChoice: UltraSelection?
     private var image: CIImage?
@@ -387,7 +392,10 @@ private final class ManagedInstrumentScene: @unchecked Sendable {
     private var lastDraw = 0.0
     private var emptySince: Double?
 
-    init(theme: UltraTheme) { self.theme = theme }
+    init(theme: UltraTheme, attempt: UltraAttempt) {
+        self.theme = theme
+        self.attempt = attempt
+    }
 
     func latest(_ drawing: UltraDashboard.Drawing, now: Double,
                 log: ((String) -> Void)?) -> (frame: CIImage?, failed: Bool) {
@@ -418,7 +426,13 @@ private final class ManagedInstrumentScene: @unchecked Sendable {
             vm = nil
             current = nil
             let reason = (error as? UltraScene.Failure).map { String(describing: $0) } ?? "archive"
-            log?(CWL("DPManaged 自绘回退（{1}）。请检查原始 ZIP 和主题版本。", [reason]))
+            let message: String
+            if attempt == .local {
+                message = CWL("本地合成自绘回退（{1}）。请检查原始 ZIP 和主题版本。", [reason])
+            } else {
+                message = CWL("DPManaged 自绘回退（{1}）。请检查原始 ZIP 和主题版本。", [reason])
+            }
+            log?(message)
             lock.withLock {
                 latestChoice = drawing.selection
                 image = nil
@@ -490,14 +504,23 @@ private final class ManagedInstrumentScene: @unchecked Sendable {
             if flags != reportedInputs {
                 reportedInputs = flags
                 lastReport = now
-                log(CWL("DPManaged 实时数据可用性，速度 {1}，电量映射油量 {2}，前轮胎压 {3}，后轮胎压 {4}。", flags))
+                if attempt == .local {
+                    log(CWL("本地合成实时数据可用性，速度 {1}，电量映射油量 {2}，前轮胎压 {3}，后轮胎压 {4}。", flags))
+                } else {
+                    log(CWL("DPManaged 实时数据可用性，速度 {1}，电量映射油量 {2}，前轮胎压 {3}，后轮胎压 {4}。", flags))
+                }
             }
         }
         guard let cg = ctx.makeImage() else { throw UltraScene.Failure.paint }
         lastDraw = now
         if !published {
-            log?(CWL("DPManaged 原厂 Luau 场景已出画，布局 {1}，配色 {2}，可见图层 {3}。",
-                     [selection.layout.name, selection.palette.id, String(layers)]))
+            if attempt == .local {
+                log?(CWL("本地合成原厂 Luau 场景已出画，布局 {1}，配色 {2}，可见图层 {3}。",
+                         [selection.layout.name, selection.palette.id, String(layers)]))
+            } else {
+                log?(CWL("DPManaged 原厂 Luau 场景已出画，布局 {1}，配色 {2}，可见图层 {3}。",
+                         [selection.layout.name, selection.palette.id, String(layers)]))
+            }
             published = true
         }
         return CIImage(cgImage: cg)
@@ -511,7 +534,7 @@ actor UltraThemePreviewRenderer {
     static let shared = UltraThemePreviewRenderer()
     private let context = CIContext(options: [.cacheIntermediates: false])
 
-    func snapshot(theme: UltraTheme, selection: UltraSelection, managed: Bool,
+    func snapshot(theme: UltraTheme, selection: UltraSelection,
                   options: UltraDisplayOptions, speedScale: UltraSpeedScale) async -> (CGImage, Bool)? {
         guard !Task.isCancelled else { return nil }
         // Synthetic previews keep a fixed daytime icon; weather daylight never follows the theme.
@@ -519,8 +542,9 @@ actor UltraThemePreviewRenderer {
                                     frontC: 24, rearC: 32, batteryC: 34, mosC: 38, weatherC: 17, weatherCode: 2,
                                     weatherIsDay: true)
         let drawing = UltraDashboard.Drawing(selection: selection, values: values, options: options, speedScale: speedScale)
-        if managed && theme.archiveID != nil {
-            let instrument = ManagedInstrumentScene(theme: theme)
+        if theme.archiveID != nil {
+            // Preview never emits live diagnostics; the verified scene is shared by both startup modes.
+            let instrument = ManagedInstrumentScene(theme: theme, attempt: .local)
             do {
                 // Run the opening fade without rasterizing each intermediate frame.
                 for step in 0..<36 {

@@ -1145,13 +1145,13 @@
         }
       }
     },
-    "浏览器、本机预览、小牛 Wi-Fi 和蓝牙投屏支持 Ultra 画面。车速来自已授权的定位，电量、续航和胎压沿用骑行仪表设置。DPManaged 在本机渲染原厂仪表，等待手机同步时可先显示表盘。油量刻度表示电量，前后轮胎压显示在下方。车况只读。": {
+    "浏览器、本机预览、小牛 Wi-Fi 和蓝牙投屏支持 Ultra 画面。车速来自已授权的定位，电量、续航和胎压沿用骑行仪表设置。DPManaged 和本地合成均在本机渲染原厂 Luau 场景；本地合成在缺少原始 ZIP、预热或渲染失败时使用自绘仪表，DPManaged 等待手机同步时可先显示表盘。油量刻度表示电量，前后轮胎压显示在下方。车况只读。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ultra works in the browser, local preview and NIU Wi-Fi and Bluetooth projection. Speed uses authorized location data. Battery, range and tire pressure follow your ride dashboard settings. DPManaged can draw the OEM gauges locally while waiting for phone sync. The fuel gauge shows battery charge. Front and rear pressures appear below. Vehicle data is read-only."
+            "value": "Ultra works in the browser, local preview and NIU Wi-Fi and Bluetooth projection. Speed uses authorized location data. Battery, range and tire pressure follow your ride dashboard settings. Both DPManaged and Local composition render the OEM Luau scene on this device; Local composition uses the built-in dashboard without an original ZIP, during warmup or on rendering failure, and DPManaged can show gauges locally while waiting for phone sync. The fuel gauge shows battery charge. Front and rear pressures appear below. Vehicle data is read-only."
           }
         }
       }
@@ -1596,13 +1596,13 @@
         }
       }
     },
-    "原厂模式由 iPhone 启动。选择本地合成可直接使用普通 CarPlay 视频和已导入的仪表样式，不依赖原厂布局同步。下次启动生效。": {
+    "原厂模式由 iPhone 启动。选择本地合成可使用普通 CarPlay 视频和已导入的原厂主题，不依赖原厂布局同步。下次启动生效。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "iPhone starts native mode. Local composition combines standard CarPlay video with an imported cluster style without waiting for native layout sync. Applies on the next start."
+            "value": "iPhone starts native mode. Local composition uses standard CarPlay video and the imported OEM theme without waiting for native layout sync. Applies on the next start."
           }
         }
       }
@@ -1658,6 +1658,39 @@
           "stringUnit": {
             "state": "translated",
             "value": "Local cluster enabled. Waiting for live CarPlay video."
+          }
+        }
+      }
+    },
+    "本地合成原厂 Luau 场景已出画，布局 {1}，配色 {2}，可见图层 {3}。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local composition rendered the OEM Luau scene with layout {1}, palette {2} and {3} visible layers."
+          }
+        }
+      }
+    },
+    "本地合成实时数据可用性，速度 {1}，电量映射油量 {2}，前轮胎压 {3}，后轮胎压 {4}。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local composition live inputs available. Speed {1}, battery on fuel gauge {2}, front pressure {3}, rear pressure {4}."
+          }
+        }
+      }
+    },
+    "本地合成自绘回退（{1}）。请检查原始 ZIP 和主题版本。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local composition switched to the built-in dashboard ({1}). Check the original ZIP and theme version."
           }
         }
       }

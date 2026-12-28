@@ -423,7 +423,7 @@ final class UltraScene {
     }
     func tick(_ time: Double, _ values: UltraReadings, dial: UltraRightInstrument? = nil,
               options: UltraDisplayOptions = .init()) throws -> Int {
-        let n = cw_scene_tick_instruments(vm, time, Double(values.kmh ?? -1), Double(values.charge ?? -1),
+        let n = cw_scene_tick_instruments(vm, time, Double(values.kmh ?? 0), Double(values.charge ?? -1),
                                    dial?.maximum ?? 0, dial?.trackFraction ?? 0, dial?.bandFraction ?? -1,
                                    Double(values.range ?? -1), values.temperature(options.temperature) ?? -273.15,
                                    values.outside(options.ambient) ?? -273.15)

@@ -21383,7 +21383,6 @@ private struct UltraInstrumentPreview: View {
     let theme: UltraTheme
     let layout: UltraLayout
     let palette: UltraLayout.Palette
-    let managed: Bool
     let options: UltraDisplayOptions
     let speedScale: UltraSpeedScale
     @Environment(\.colorScheme) private var colorScheme
@@ -21392,10 +21391,10 @@ private struct UltraInstrumentPreview: View {
     @State private var finished = false
 
     var body: some View {
-        let dark = (managed && theme.requiresDarkCluster) || colorScheme == .dark
+        let dark = theme.requiresDarkCluster || colorScheme == .dark
         let choice = UltraSelection(layout: layout, palette: palette, dark: dark)
         let id = [theme.archiveID ?? theme.identifier, layout.id, palette.id, dark ? "D" : "L",
-                  managed ? "managed" : "local", String(describing: options), String(speedScale.rawValue)].joined(separator: "/")
+                  String(describing: options), String(speedScale.rawValue)].joined(separator: "/")
         VStack(alignment: .leading, spacing: 8) {
             ZStack {
                 LinearGradient(colors: [Color(white: 0.14), .black], startPoint: .top, endPoint: .bottom)
@@ -21433,7 +21432,7 @@ private struct UltraInstrumentPreview: View {
             finished = false
             do { try await Task.sleep(nanoseconds: 200_000_000) } catch { return }
             let result = await UltraThemePreviewRenderer.shared.snapshot(
-                theme: theme, selection: choice, managed: managed, options: options, speedScale: speedScale)
+                theme: theme, selection: choice, options: options, speedScale: speedScale)
             guard !Task.isCancelled else { return }
             snapshot = result?.0
             native = result?.1 ?? false
@@ -21603,8 +21602,7 @@ private struct CarPlayModePicker: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 UltraInstrumentPreview(theme: theme, layout: layout, palette: palette,
-                                       managed: effectiveStartup == .managed, options: displayOptions,
-                                       speedScale: speedScale)
+                                       options: displayOptions, speedScale: speedScale)
             }
             .padding(.vertical, 6)
             Picker(CWL("仪表布局"), selection: Binding(get: { layout.id }, set: { id in
@@ -21870,7 +21868,7 @@ private struct CarPlayModePicker: View {
                     .disabled(!nativeUltraSupported)
                 } footer: {
                     if nativeUltraSupported {
-                        Text(CWL("原厂模式由 iPhone 启动。选择本地合成可直接使用普通 CarPlay 视频和已导入的仪表样式，不依赖原厂布局同步。下次启动生效。"))
+                        Text(CWL("原厂模式由 iPhone 启动。选择本地合成可使用普通 CarPlay 视频和已导入的原厂主题，不依赖原厂布局同步。下次启动生效。"))
                     } else {
                         Text(CWL("原厂 CarPlay Ultra 需要运行 iOS 18.5 或更高版本的 iPhone 12 或更新机型。当前设备会自动使用本地合成并锁定启动方式；Ultra 模式保持不变，已保存的启动偏好会保留到满足条件时。下次启动生效。"))
                     }
@@ -21927,7 +21925,7 @@ private struct CarPlayModePicker: View {
                 Label(CWL("Ultra 实验说明"), systemImage: "info.circle")
                     .font(.subheadline.weight(.semibold))
                 Text(CWL("使用原厂模式时，是否显示 Ultra 选项由 iOS 决定，已配对的设备可能沿用上次选择。"))
-                Text(CWL("浏览器、本机预览、小牛 Wi-Fi 和蓝牙投屏支持 Ultra 画面。车速来自已授权的定位，电量、续航和胎压沿用骑行仪表设置。DPManaged 在本机渲染原厂仪表，等待手机同步时可先显示表盘。油量刻度表示电量，前后轮胎压显示在下方。车况只读。"))
+                Text(CWL("浏览器、本机预览、小牛 Wi-Fi 和蓝牙投屏支持 Ultra 画面。车速来自已授权的定位，电量、续航和胎压沿用骑行仪表设置。DPManaged 和本地合成均在本机渲染原厂 Luau 场景；本地合成在缺少原始 ZIP、预热或渲染失败时使用自绘仪表，DPManaged 等待手机同步时可先显示表盘。油量刻度表示电量，前后轮胎压显示在下方。车况只读。"))
             }
             .font(.subheadline)
             .foregroundStyle(.secondary)

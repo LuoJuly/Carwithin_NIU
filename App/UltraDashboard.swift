@@ -254,7 +254,7 @@ final class UltraDashboard: @unchecked Sendable {
         self.attempt = attempt
         self.theme = theme
         consoleDark = dark
-        let forceDark = attempt == .managed && theme?.requiresDarkCluster == true
+        let forceDark = theme?.requiresDarkCluster == true
         choice = UltraPreferences.selection(theme, dark: forceDark || dark)
     }
 
@@ -707,7 +707,7 @@ final class UltraDashboard: @unchecked Sendable {
             let maps = layout.name == "MapsMedia"
             let band = layout.name.contains("Band") || layout.name == "Modular"
             let left = layout.dial(left: true), right = layout.dial(left: false)
-            let speed = drawing.values.kmh.map { String($0) } ?? "—"
+            let speed = String(drawing.values.kmh ?? 0)
             let rows = drawing.values.displayRows
             let battery = drawing.values.charge.map { level in
                 "battery." + String(((min(100, max(0, level)) + 12) / 25) * 25)

@@ -125,12 +125,15 @@ final class UltraTests: XCTestCase {
         local limits = CP.getVehicleData({4, 5})
         assert(limits[4] == 80 and limits[5] == 50)
         assert(next(CP.setVehicleData({[2] = 42})) == nil)
+        local speeds = {0, 0, 42, 0}
         local task = CP.DPLuaTask.create()
         task:run(function()
-            for _, expected in ipairs({CP.INVALIDVALUE, 0, 85, CP.INVALIDVALUE}) do
+            for index, expected in ipairs({CP.INVALIDVALUE, 0, 85, CP.INVALIDVALUE}) do
                 coroutine.yield()
-                local values = CP.getVehicleData({2, 8, 22})
+                local values = CP.getVehicleData({2, 3, 8, 22})
                 assert(values[8] == expected and values[22] == expected)
+                assert(math.abs(values[2] - speeds[index]) < 1e-6 and
+                       math.abs(values[3] - speeds[index] / 1.609344) < 1e-6)
                 local dial = CP.getVehicleData({18, 21})
                 if expected == 85 then
                     assert(values[2] == 42 and dial[18] == 6800 and dial[21] == CP.INVALIDVALUE)
@@ -167,6 +170,48 @@ final class UltraTests: XCTestCase {
         let bad = try UltraScene()
         try bad.add("main.lua", Data("require('../escape')".utf8))
         XCTAssertThrowsError(try bad.start(display: "Cluster_Display", selection: choice))
+    }
+
+    func testDestOutChildIsIsolatedToItsParentGroup() throws {
+        let scene = try UltraScene()
+        let source = Data("""
+        assert(CP.DPLayer.BLEND.DESTOUT == 8)
+        local root = CP.DPLayer.create()
+        root.frame = CP.DPRect(0, 0, 10, 10)
+        local base = CP.DPLayer.create()
+        base.frame = CP.DPRect(0, 0, 10, 10)
+        base.backgroundColor = CP.DPColor(0, 1, 0, 1)
+        root:addSublayer(base)
+        local parent = CP.DPLayer.create()
+        parent.frame = CP.DPRect(0, 0, 10, 10)
+        parent.backgroundColor = CP.DPColor(0, 0, 1, 1)
+        root:addSublayer(parent)
+        local cut = CP.DPLayer.create()
+        cut.frame = CP.DPRect(3, 3, 4, 4)
+        cut.backgroundColor = CP.DPColor(1, 1, 1, 1)
+        cut.blendMode = CP.DPLayer.BLEND.DESTOUT
+        parent:addSublayer(cut)
+        CP.setRootLayer("Cluster_Display", root)
+        """.utf8)
+        try scene.add("main.lua", source)
+        let color = UltraLayout.Palette(id: "custom", light: "", dark: "")
+        let layout = UltraLayout(id: "6C45CC47-EC01-527A-B40D-1316AA9C936F", name: "test", active: [:], palettes: [color])
+        let choice = UltraSelection(layout: layout, palette: color, dark: true)
+        try scene.start(display: "Cluster_Display", selection: choice)
+        XCTAssertGreaterThan(try scene.tick(0, UltraReadings()), 0)
+        let width = 10, height = 10
+        let ctx = try XCTUnwrap(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                          bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        try scene.draw(in: ctx)
+        let bytes = try XCTUnwrap(ctx.data).assumingMemoryBound(to: UInt8.self)
+        func pixel(_ x: Int, _ y: Int) -> [UInt8] {
+            let offset = (y * width + x) * 4
+            return Array(UnsafeBufferPointer(start: bytes + offset, count: 4))
+        }
+        XCTAssertEqual(pixel(5, 5), [0, 255, 0, 255], "DESTOUT must reveal the opaque base")
+        XCTAssertEqual(pixel(1, 1), [0, 0, 255, 255], "neighboring parent color must stay unchanged")
+        XCTAssertEqual(pixel(8, 8), [0, 0, 255, 255])
     }
 
     func testThemeImportRejectsWrongFileAndRepackedArchive() throws {
@@ -732,11 +777,31 @@ final class UltraTests: XCTestCase {
         }
     }
 
-    func testManagedWarmupNeverFlashesLocalInstruments() {
-        XCTAssertEqual(UltraOverlaySource.resolve(managed: true, frame: false, failed: false), .waiting)
-        XCTAssertEqual(UltraOverlaySource.resolve(managed: true, frame: true, failed: false), .factory)
-        XCTAssertEqual(UltraOverlaySource.resolve(managed: true, frame: false, failed: true), .local)
-        XCTAssertEqual(UltraOverlaySource.resolve(managed: false, frame: false, failed: false), .local)
+    func testManagedWarmupAndLocalFallbackOverlaySelection() {
+        XCTAssertEqual(UltraOverlaySource.resolve(attempt: .managed, frame: false, failed: false), .waiting)
+        XCTAssertEqual(UltraOverlaySource.resolve(attempt: .managed, frame: true, failed: false), .factory)
+        XCTAssertEqual(UltraOverlaySource.resolve(attempt: .managed, frame: false, failed: true), .local)
+        XCTAssertEqual(UltraOverlaySource.resolve(attempt: .managed, frame: true, failed: true), .factory)
+        XCTAssertEqual(UltraOverlaySource.resolve(attempt: .local, frame: false, failed: false), .local)
+        XCTAssertEqual(UltraOverlaySource.resolve(attempt: .local, frame: false, failed: true), .local)
+        XCTAssertEqual(UltraOverlaySource.resolve(attempt: .local, frame: true, failed: false), .factory)
+        XCTAssertEqual(UltraOverlaySource.resolve(attempt: .local, frame: true, failed: true), .factory)
+    }
+
+    func testSceneSelectionRequiresNonMainViewAndVerifiedArchiveForLocal() {
+        let color = UltraLayout.Palette(id: "custom", light: "", dark: "")
+        let layout = UltraLayout(id: "ring", name: "DigiRing", active: [:], palettes: [color])
+        let managed = UltraSelection(layout: layout, palette: color, dark: true)
+        let local = UltraSelection(layout: layout, palette: color, dark: false)
+        XCTAssertNil(UltraAttempt.managed.sceneSelection(.main, managed: managed, local: local, hasArchive: true))
+        XCTAssertEqual(UltraAttempt.managed.sceneSelection(.cluster, managed: managed, local: local, hasArchive: false), managed)
+        XCTAssertEqual(UltraAttempt.managed.sceneSelection(.pair, managed: managed, local: local, hasArchive: true), managed)
+        XCTAssertNil(UltraAttempt.managed.sceneSelection(.separate, managed: nil, local: local, hasArchive: true))
+        XCTAssertEqual(UltraAttempt.local.sceneSelection(.cluster, managed: nil, local: local, hasArchive: true), local)
+        XCTAssertEqual(UltraAttempt.local.sceneSelection(.separate, managed: managed, local: local, hasArchive: true), local)
+        XCTAssertNil(UltraAttempt.local.sceneSelection(.pair, managed: managed, local: local, hasArchive: false))
+        XCTAssertNil(UltraAttempt.local.sceneSelection(.main, managed: managed, local: local, hasArchive: true))
+        XCTAssertNil(UltraAttempt.local.sceneSelection(.cluster, managed: managed, local: nil, hasArchive: true))
     }
 
     func testUltraIdleRecoveryIsBoundedAndRequiresOnlyEmptyRecords() {

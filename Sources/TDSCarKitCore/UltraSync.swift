@@ -116,6 +116,18 @@ enum UltraAttempt: String, Sendable {
         return requested.resolved(main: main, cluster: cluster || localPanel)
     }
 
+    // Both attempts share the verified Luau scene once a compatible archive is
+    // available. Managed keeps its existing selection path so archive failures
+    // can still surface through the scene fallback while waiting for sync.
+    func sceneSelection(_ requested: UltraView, managed: UltraSelection?, local: UltraSelection?,
+                        hasArchive: Bool) -> UltraSelection? {
+        guard requested != .main else { return nil }
+        switch self {
+        case .managed: return managed
+        case .local: return hasArchive ? local : nil
+        }
+    }
+
     // 2 is the accessory. Return only its own permanent screen, never
     // borrowed UI, audio, or a resource already handed to the controller.
     static func releaseScreen(_ resource: [String: Any]) -> [String: Any]? {
@@ -525,12 +537,13 @@ struct UltraInstrumentProgress {
 }
 
 /// Loading the first scene frame and failing to render it are distinct.
-/// A delayed transport handshake does not imply a failed theme renderer.
+/// Local composition self-draws until a valid frame arrives and never waits;
+/// DPManaged preserves its waiting/fallback behavior for phone synchronization.
 enum UltraOverlaySource: Equatable {
     case waiting, factory, local
 
-    static func resolve(managed: Bool, frame: Bool, failed: Bool) -> Self {
-        guard managed else { return .local }
+    static func resolve(attempt: UltraAttempt, frame: Bool, failed: Bool) -> Self {
+        if attempt == .local { return frame ? .factory : .local }
         if frame { return .factory }
         return failed ? .local : .waiting
     }

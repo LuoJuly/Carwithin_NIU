@@ -281,7 +281,7 @@ void paint(Context c, const Layer& l, int depth, int& count, bool customDial) {
     if (l.clip) { boxPath(c,r,l.corner_radius); CGContextClip(c); }
     CGContextSetBlendMode(c,blendMode(l.blend));
     CGContextSetAlpha(c,l.opacity);
-    bool group = l.mask || l.opacity < 1 || l.blend != Blend::source_over;
+    bool group = l.needs_group(l.opacity);
     if (group) CGContextBeginTransparencyLayer(c,nullptr);
     // The fullscreen backing color belongs below the phone's remote map.
     if (l.background.a > 0 && !(depth <= 2 && r.size.width >= 1920 && r.size.height >= 720)) {
