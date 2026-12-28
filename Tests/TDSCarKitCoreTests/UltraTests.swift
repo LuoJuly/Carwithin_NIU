@@ -452,6 +452,68 @@ final class UltraTests: XCTestCase {
         XCTAssertEqual(defaults.string(forKey: UltraAttempt.preference), "local")
     }
 
+    func testNativeUltraDeviceRequirementIsConservative() {
+        for identifier in ["iPhone13,1", "iPhone13,2", "iPhone13,3", "iPhone13,4",
+                           "iPhone14,2", "iPhone14,6", "iPhone15,4", "iPhone16,1",
+                           "iPhone17,1", "iPhone20,2"] {
+            XCTAssertTrue(UltraAttempt.supportsNativeDevice(identifier), identifier)
+        }
+        for identifier in ["iPhone12,1", "iPhone12,8", "iPhone13,0", "iPhone13,5",
+                           "iPhone13", "iPhone13,1,2", "iPhone14", "iPhone14,0",
+                           "iPhone14,-1", "iPhone14,+1", "iPhone14,01", "iPhone014,1",
+                           "iPhone 14,1", "iPhone14,1 ", "iPhone14,1a", "iPhone14,",
+                           "iPhone,1", "iPhone", "ipad13,1", "iPad13,1", "iPod9,1",
+                           "arm64", "x86_64", "", "unknown"] {
+            XCTAssertFalse(UltraAttempt.supportsNativeDevice(identifier), identifier)
+        }
+    }
+
+    func testNativeUltraRequiresBothSupportedOSAndDevice() {
+        XCTAssertFalse(UltraAttempt.supportsNative(modelIdentifier: "iPhone15,2",
+                                                   operatingSystemSupportsUltra: false))
+        XCTAssertFalse(UltraAttempt.supportsNative(modelIdentifier: "iPhone13,1",
+                                                   operatingSystemSupportsUltra: false))
+        XCTAssertFalse(UltraAttempt.supportsNative(modelIdentifier: "iPhone12,1",
+                                                   operatingSystemSupportsUltra: true))
+        XCTAssertFalse(UltraAttempt.supportsNative(modelIdentifier: "iPad13,1",
+                                                   operatingSystemSupportsUltra: true))
+        XCTAssertFalse(UltraAttempt.supportsNative(modelIdentifier: "arm64",
+                                                   operatingSystemSupportsUltra: true))
+        XCTAssertTrue(UltraAttempt.supportsNative(modelIdentifier: "iPhone13,1",
+                                                  operatingSystemSupportsUltra: true))
+        XCTAssertTrue(UltraAttempt.supportsNative(modelIdentifier: "iPhone16,2",
+                                                  operatingSystemSupportsUltra: true))
+    }
+
+    func testUnsupportedDevicesUseLocalWithoutOverwritingSavedPreference() throws {
+        let suite = "UltraTests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        // A new device on an older iOS version has no saved preference.
+        XCTAssertEqual(UltraAttempt.effectiveLoad(defaults, nativeSupported: false), .local)
+        XCTAssertNil(defaults.string(forKey: UltraAttempt.preference))
+        XCTAssertEqual(UltraAttempt.effective(raw: nil, nativeSupported: false), .local)
+
+        // An existing managed choice takes effect as local and survives the fallback.
+        defaults.set(UltraAttempt.managed.rawValue, forKey: UltraAttempt.preference)
+        XCTAssertEqual(UltraAttempt.effectiveLoad(defaults, nativeSupported: false), .local)
+        XCTAssertEqual(defaults.string(forKey: UltraAttempt.preference), "managed")
+        XCTAssertEqual(UltraAttempt.effective(raw: "managed", nativeSupported: false), .local)
+
+        // Upgrading to a supported system or device restores the saved choice.
+        XCTAssertEqual(UltraAttempt.effectiveLoad(defaults, nativeSupported: true), .managed)
+        XCTAssertEqual(UltraAttempt.effective(raw: "managed", nativeSupported: true), .managed)
+
+        // A supported device keeps an explicit local choice.
+        defaults.set(UltraAttempt.local.rawValue, forKey: UltraAttempt.preference)
+        XCTAssertEqual(UltraAttempt.effectiveLoad(defaults, nativeSupported: true), .local)
+        XCTAssertEqual(UltraAttempt.effectiveLoad(defaults, nativeSupported: false), .local)
+        XCTAssertEqual(UltraAttempt.effective(raw: "local", nativeSupported: true), .local)
+        XCTAssertEqual(UltraAttempt.effective(raw: "local", nativeSupported: false), .local)
+        XCTAssertEqual(UltraAttempt.effective(raw: "plugin", nativeSupported: true), .managed)
+    }
+
     func testManagedNegotiationAndIndependentLanes() {
         let offer = ["hevc", "iAPChannel", "uiSync", "vehicleStateProtocol"]
         XCTAssertEqual(UltraProfile.enabled(offer, installed: true, canDecodeHEVC: true), ["uiSync", "hevc"])

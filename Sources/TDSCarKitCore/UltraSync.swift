@@ -57,12 +57,49 @@ enum UltraAttempt: String, Sendable {
 
     static let preference = "ultraStartupProfile"
 
+    /// Native CarPlay Ultra supports iPhone 12 (iPhone13,1...4) and newer.
+    static func supportsNativeDevice(_ modelIdentifier: String) -> Bool {
+        let prefix = "iPhone"
+        guard modelIdentifier.hasPrefix(prefix) else { return false }
+        let parts = modelIdentifier.dropFirst(prefix.count)
+            .split(separator: ",", omittingEmptySubsequences: false)
+        guard parts.count == 2, let major = identifierNumber(parts[0]),
+              let minor = identifierNumber(parts[1]) else { return false }
+        if major == 13 { return (1...4).contains(minor) }
+        return major >= 14
+    }
+
+    private static func identifierNumber(_ value: Substring) -> Int? {
+        guard !value.isEmpty, value.first != "0",
+              value.allSatisfy({ $0 >= "0" && $0 <= "9" }) else { return nil }
+        return Int(value)
+    }
+
+    /// The app supplies the `#available(iOS 18.5, *)` result so this policy stays pure.
+    static func supportsNative(modelIdentifier: String, operatingSystemSupportsUltra: Bool) -> Bool {
+        operatingSystemSupportsUltra && supportsNativeDevice(modelIdentifier)
+    }
+
+    /// Unsupported devices always use local composition without overwriting the saved preference.
+    static func effective(stored: UltraAttempt, nativeSupported: Bool) -> UltraAttempt {
+        nativeSupported ? stored : .local
+    }
+
+    static func effective(raw: String?, nativeSupported: Bool) -> UltraAttempt {
+        effective(stored: raw.flatMap(Self.init(rawValue:)) ?? .managed,
+                  nativeSupported: nativeSupported)
+    }
+
     static func load(_ defaults: UserDefaults = .standard) -> Self {
         guard let raw = defaults.string(forKey: preference) else { return .managed }
         if let current = Self(rawValue: raw) { return current }
         // Normalize a retired choice before the settings picker reads it.
         defaults.set(Self.managed.rawValue, forKey: preference)
         return .managed
+    }
+
+    static func effectiveLoad(_ defaults: UserDefaults = .standard, nativeSupported: Bool) -> Self {
+        effective(stored: load(defaults), nativeSupported: nativeSupported)
     }
 
     var next: Self? {

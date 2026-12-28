@@ -24,7 +24,17 @@ extension UltraView {
 }
 
 enum UltraPreferences {
-    static var attempt: UltraAttempt { UltraAttempt.load() }
+    static var nativeUltraAvailable: Bool {
+        if #available(iOS 18.5, *) { return true }
+        return false
+    }
+    static var nativeUltraSupported: Bool {
+        UltraAttempt.supportsNative(modelIdentifier: DiagnosticDeviceInfo.modelIdentifier,
+                                    operatingSystemSupportsUltra: nativeUltraAvailable)
+    }
+    static var attempt: UltraAttempt {
+        UltraAttempt.effectiveLoad(nativeSupported: nativeUltraSupported)
+    }
     static let layoutKey = "ultraLayout"
     static let paletteKey = "ultraPalette"
     private static let key = "ultraTheme.v1"

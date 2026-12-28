@@ -8,14 +8,23 @@ import Darwin
 
 /// Device identification included in standard and full diagnostic log exports.
 enum DiagnosticDeviceInfo {
-    static var lines: [String] {
+    /// Hardware identifier such as `iPhone13,1`, preferring the simulator override.
+    static var modelIdentifier: String {
         #if canImport(UIKit)
         var system = utsname()
         _ = uname(&system)
         let machine = withUnsafeBytes(of: &system.machine) { bytes in
             String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)
         }
-        let identifier = ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] ?? machine
+        return ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] ?? machine
+        #else
+        return ""
+        #endif
+    }
+
+    static var lines: [String] {
+        #if canImport(UIKit)
+        let identifier = modelIdentifier
         let device = UIDevice.current
         let model = device.model.trimmingCharacters(in: .whitespacesAndNewlines)
         let modelText: String

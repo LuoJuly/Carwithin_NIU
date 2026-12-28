@@ -11468,7 +11468,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         log(CWL("自动重启 CarPlay：{1}", [String(describing: reason)]))
         let keepScreen = reportedScreen, keepViewer = primaryViewer, level = lightLevel, count = autoRestarts
         let recoveryOutput = outputMode
-        let nextAttempt = retryUltra ?? ultraAttempt
+        let nextAttempt = UltraAttempt.effective(stored: retryUltra ?? ultraAttempt,
+                                                 nativeSupported: UltraPreferences.nativeUltraSupported)
         let recoveringNinebot = recoveringInstrument == .ninebot
         updateProjectionActivity("reconnecting")
         stop(keepVehicleNavigation: recoveringNinebot, preservingBackgroundAudio: preservingBackgroundAudio,
@@ -21499,9 +21500,15 @@ private struct CarPlayModePicker: View {
               ambient: ambient, bottomPressure: showPressure)
     }
 
-    private var nativeUltraAvailable: Bool {
-        if #available(iOS 18.5, *) { return true }
-        return false
+    private var nativeUltraSupported: Bool { UltraPreferences.nativeUltraSupported }
+    private var effectiveStartup: UltraAttempt {
+        UltraAttempt.effective(raw: startup, nativeSupported: nativeUltraSupported)
+    }
+    private var startupSelection: Binding<UltraAttempt> {
+        Binding(get: { effectiveStartup }, set: { value in
+            guard nativeUltraSupported else { return }
+            startup = value.rawValue
+        })
     }
 
     @State private var removalID: String?
@@ -21596,7 +21603,7 @@ private struct CarPlayModePicker: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 UltraInstrumentPreview(theme: theme, layout: layout, palette: palette,
-                                       managed: startup == UltraAttempt.managed.rawValue, options: displayOptions,
+                                       managed: effectiveStartup == .managed, options: displayOptions,
                                        speedScale: speedScale)
             }
             .padding(.vertical, 6)
@@ -21856,14 +21863,19 @@ private struct CarPlayModePicker: View {
             }
             if selection == .ultra && supportsUltra {
                 Section {
-                    Picker(CWL("启动方式"), selection: $startup) {
-                        Text(verbatim: "DPManaged").tag(UltraAttempt.managed.rawValue)
-                        Text(CWL("本地合成")).tag(UltraAttempt.local.rawValue)
+                    Picker(CWL("启动方式"), selection: startupSelection) {
+                        Text(verbatim: "DPManaged").tag(UltraAttempt.managed)
+                        Text(CWL("本地合成")).tag(UltraAttempt.local)
                     }
+                    .disabled(!nativeUltraSupported)
                 } footer: {
-                    Text(CWL("原厂模式由 iPhone 启动。选择本地合成可直接使用普通 CarPlay 视频和已导入的仪表样式，不依赖原厂布局同步。下次启动生效。"))
+                    if nativeUltraSupported {
+                        Text(CWL("原厂模式由 iPhone 启动。选择本地合成可直接使用普通 CarPlay 视频和已导入的仪表样式，不依赖原厂布局同步。下次启动生效。"))
+                    } else {
+                        Text(CWL("原厂 CarPlay Ultra 需要运行 iOS 18.5 或更高版本的 iPhone 12 或更新机型。当前设备会自动使用本地合成并锁定启动方式；Ultra 模式保持不变，已保存的启动偏好会保留到满足条件时。下次启动生效。"))
+                    }
                 }
-                if startup == UltraAttempt.managed.rawValue {
+                if effectiveStartup == .managed {
                     Section {
                         Picker(CWL("主屏状态栏"), selection: $mainBar) {
                             Text(CWL("原厂底栏")).tag(UltraMainBar.factory)
@@ -21936,10 +21948,10 @@ private struct CarPlayModePicker: View {
                 if let url { readFile(url) }
             }
         }
-        .alert(CWL("当前系统不支持原厂 CarPlay Ultra"), isPresented: $ultraCompatibilityAlert) {
+        .alert(CWL("已自动切换到本地合成"), isPresented: $ultraCompatibilityAlert) {
             Button(CWL("好"), role: .cancel) {}
         } message: {
-            Text(CWL("原厂 CarPlay Ultra 需要运行 iOS 18.5 或更高版本的 iPhone 12 或更新机型。你仍可选择「本地合成」或「CarPlay 车载」。"))
+            Text(CWL("原厂 CarPlay Ultra 需要运行 iOS 18.5 或更高版本的 iPhone 12 或更新机型。当前设备不符合要求，已自动使用本地合成并保持 Ultra 模式。"))
         }
     }
 
@@ -21948,7 +21960,7 @@ private struct CarPlayModePicker: View {
         return Button {
             mode.save()
             selection = mode
-            if mode == .ultra && !nativeUltraAvailable {
+            if mode == .ultra && !nativeUltraSupported {
                 ultraCompatibilityAlert = true
             }
         } label: {

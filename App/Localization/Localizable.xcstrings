@@ -1607,6 +1607,17 @@
         }
       }
     },
+    "原厂 CarPlay Ultra 需要运行 iOS 18.5 或更高版本的 iPhone 12 或更新机型。当前设备会自动使用本地合成并锁定启动方式；Ultra 模式保持不变，已保存的启动偏好会保留到满足条件时。下次启动生效。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Native CarPlay Ultra requires iPhone 12 or later running iOS 18.5 or later. On this device, Local composition is used automatically and the startup mode is locked; Ultra mode stays on, and the saved startup preference is kept for when the device meets the requirements. Applies on the next start."
+          }
+        }
+      }
+    },
     "启动方式": {
       "extractionState": "manual",
       "localizations": {
@@ -2388,24 +2399,24 @@
         }
       }
     },
-    "当前系统不支持原厂 CarPlay Ultra": {
+    "已自动切换到本地合成": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "This system does not support native CarPlay Ultra"
+            "value": "Switched to Local composition automatically"
           }
         }
       }
     },
-    "原厂 CarPlay Ultra 需要运行 iOS 18.5 或更高版本的 iPhone 12 或更新机型。你仍可选择「本地合成」或「CarPlay 车载」。": {
+    "原厂 CarPlay Ultra 需要运行 iOS 18.5 或更高版本的 iPhone 12 或更新机型。当前设备不符合要求，已自动使用本地合成并保持 Ultra 模式。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Native CarPlay Ultra requires iPhone 12 or later running iOS 18.5 or later. You can still choose Local composition or CarPlay."
+            "value": "Native CarPlay Ultra requires iPhone 12 or later running iOS 18.5 or later. This device does not meet the requirement, so Local composition is used automatically while Ultra mode stays on."
           }
         }
       }
