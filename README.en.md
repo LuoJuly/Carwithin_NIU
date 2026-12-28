@@ -94,14 +94,16 @@ Bluetooth image projection requests the dashboard aspect ratio from CarLife or C
 | 小牛 FS Citi 2026 4.3 寸 | Auto (Bluetooth 20) | Standard | 345×255 | 300 ms | 9216 bytes | 40% / 30% | Unverified |
 | 小牛 FXT Sport 2025 5 寸 | Auto (Bluetooth 20/21) | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 30% | iOS verified |
 | 小牛 NXT Sport 2025 5 寸 | Auto (Bluetooth 20/21) | Standard | 345×255 | v20 Standard ≥ 2200 ms, v21 default 300 ms | 9216 bytes | 50% / 30% | Unverified |
-| 小牛 NX 风速 Plus 2026 4.3 寸 | Auto (Bluetooth 20) | Compatibility | 345×255 | 300 ms | 3500 bytes | 50% / 30% | Unverified |
-| 小牛 FX 风速 Plus 2026 4.3 寸 | Auto (Bluetooth 20) | Compatibility | 345×255 | 300 ms | 3500 bytes | 50% / 30% | Unverified |
-| 小牛 NXT Play 2024 5 寸 | Auto (Bluetooth 20) | Compatibility | 345×255 | 300 ms | 3500 bytes | 50% / 30% | Android verified |
+| 小牛 NX 风速 Plus 2026 4.3 寸 | Auto (Bluetooth 20) | Compatibility | 345×255 | 450–650 ms | 3500 bytes | 50% / 30% | Unverified |
+| 小牛 FX 风速 Plus 2026 4.3 寸 | Auto (Bluetooth 20) | Compatibility | 345×255 | 450–650 ms | 3500 bytes | 50% / 30% | Unverified |
+| 小牛 NXT Play 2024 5 寸 | Auto (Bluetooth 20) | Compatibility | 345×255 | 450–650 ms | 3500 bytes | 50% / 30% | Android verified |
 | 小牛 NXT2 Citi 2026 5 寸 | Auto (Bluetooth 21) | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 70% | Unverified |
 | 小牛 NXT2 Sport 2026 5 寸 | Auto (Bluetooth 21) | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 70% | Unverified |
 | NIU NX Marathon 2026 5-inch | Auto (Bluetooth 21) | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 70% | Android verified |
 
 > The version in parentheses is the expected version. FXT Sport and NXT Sport accept either version. FXT Sport verification on iOS covers maps and the ride dashboard.
+
+In BLE 20 Compatibility, NXT Play and both Wind Plus presets use a minimum of 450 ms for up to 6 chunks, 550 ms for 7–8 chunks and 650 ms for 9 or more. Longer user intervals and queue delays still apply.
 
 With the built-in NXT Sport 2025 preset and a Bluetooth 20 dashboard, Standard sends data chunks at least 22 ms apart. Consecutive images start at least 2200 ms apart during continuous projection. Longer user intervals still apply. HD images default to on and retain your saved choice.
 
