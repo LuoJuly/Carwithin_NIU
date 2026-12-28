@@ -49,6 +49,8 @@ internal val niuSupporters = listOf(
     Supporter("niu-xiguan8g", "习惯疼爱你8G+", SupportColor.BLUE),
     Supporter("niu-star-su", "*速", SupportColor.BLUE),
     Supporter("niu-star-sheng", "**圣", SupportColor.BLUE),
+    Supporter("niu-lang-li-ge-lang", "浪里格浪", SupportColor.BLUE),
+    Supporter("niu-star-lei-2", "*磊", SupportColor.PURPLE),
 )
 
 internal val niuContributors = listOf(
