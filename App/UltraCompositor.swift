@@ -40,7 +40,9 @@ final class UltraCompositor: @unchecked Sendable {
     private var previousSource: UltraOverlaySource?
     private var recovery = UltraManagedFallback()
     private var recovering = false
+    private var mapRecovery = UltraManagedMapRecovery()
     var onSceneStatus: ((String) -> Void)?
+    var onMapRecovery: ((UltraManagedMapRecovery.Decision) -> Void)?
     var onCenterFrame: ((Double?, UltraCenterSample?) -> Void)? {
         didSet {
             main.centerPicture = { [weak self] buffer, seconds in
@@ -84,14 +86,17 @@ final class UltraCompositor: @unchecked Sendable {
     private var nextMapProbe: TimeInterval = 0
     private var lastMapReport: String?
 
-    // Sample pre-composition video 111 only. Never replace map pixels or request
-    // another stream based on brightness. Flat video is not proof of a missing map.
-    private func inspectMap(_ panel: CVPixelBuffer?, layout: UltraLayout, now: TimeInterval) {
+    // Sample pre-composition video 111 only. Never replace map pixels. The
+    // pure policy decides whether sustained measured near-black needs recovery.
+    private func inspectMap(_ panel: CVPixelBuffer?, layout: UltraLayout, view: UltraView,
+                            mode: CarPlayClusterMode, synchronized: Bool, active: Bool,
+                            musicVisible: Bool, now: TimeInterval) {
         guard now >= nextMapProbe else { return }
         nextMapProbe = now + 2
         let zone = layout.mapRect
         let size = "\(Int(zone.minX)),\(Int(zone.minY)) \(Int(zone.width))×\(Int(zone.height))"
         var source = "—", luminance = "—", condition = "no-frame"
+        var observation = UltraManagedMapRecovery.Observation.missing
         if let panel {
             let w = CVPixelBufferGetWidth(panel), h = CVPixelBufferGetHeight(panel)
             source = "\(w)×\(h)"
@@ -99,15 +104,30 @@ final class UltraCompositor: @unchecked Sendable {
             if let probe = Self.sample(panel, region: region) {
                 luminance = "\(probe.minimum)…\(probe.maximum)"
                 condition = probe.blank ? "flat" : "varied"
+                observation = probe.nearBlack ? .nearBlack : .other
             } else {
                 condition = "unmeasured"
             }
         }
+        let decision = mapRecovery.evaluate(at: now, attempt: dashboard.attempt, view: view,
+                                            mode: mode, layout: layout, synchronized: synchronized,
+                                            observation: observation, active: active,
+                                            musicVisible: musicVisible)
+        dashboard.updateManagedMapRecoveryGeneration(mapRecovery.generation)
+        if let decision { onMapRecovery?(decision) }
         let key = [layout.name, size, source, condition].joined(separator: "/")
         guard lastMapReport != key else { return }
         lastMapReport = key
         onSceneStatus?(CWL("Ultra 111 地图采样，布局 {1}，窗口 {2}，视频 {3}，亮度 {4}，状态 {5}。",
                            [layout.name, size, source, luminance, condition]))
+    }
+
+    private func cancelMapRecovery() {
+        let before = mapRecovery.generation
+        mapRecovery.cancel()
+        if mapRecovery.generation != before {
+            dashboard.updateManagedMapRecoveryGeneration(mapRecovery.generation)
+        }
     }
 
     private var force = true
@@ -261,7 +281,7 @@ final class UltraCompositor: @unchecked Sendable {
         }
         var drawing = requested == .main ? nil : dashboard.drawing
         let candidate = requested != .main && dashboard.attempt == .managed ? dashboard.selection : nil
-        if let candidate { inspectMap(panel, layout: candidate.layout, now: now) }
+        let synchronized = drawing != nil
         let fallback = recovery.active(at: now, eligible: candidate != nil, synchronized: drawing != nil,
                                        main: center != nil, cluster: panel != nil)
         if fallback != recovering {
@@ -299,9 +319,19 @@ final class UltraCompositor: @unchecked Sendable {
         let local = dashboard.attempt == .local && drawing != nil
         let hasPanel = panel != nil || (fallback && source != .waiting)
         guard let view = dashboard.attempt.resolvedView(requested, main: center != nil, cluster: hasPanel,
-                                                        hasLayout: drawing != nil) else { return }
-        let clusterVideo = panel ?? (local && view != .separate ? center : nil)
+                                                        hasLayout: drawing != nil) else {
+            cancelMapRecovery()
+            return
+        }
         let track = view == .main || drawing == nil ? nil : cluster.currentTrack()
+        let musicVisible = track != nil
+        if let candidate, view != .main, !musicVisible {
+            inspectMap(panel, layout: candidate.layout, view: view, mode: cluster.mode,
+                       synchronized: synchronized, active: !inactive, musicVisible: musicVisible, now: now)
+        } else {
+            cancelMapRecovery()
+        }
+        let clusterVideo = panel ?? (local && view != .separate ? center : nil)
         let card = view == .main || track != nil ? nil : cluster.layer()
         let changed = previousView != view || drawing != previousDrawing ||
                       previousScene !== native || previousSource != source

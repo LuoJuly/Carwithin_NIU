@@ -600,6 +600,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var restartingAutomatically = false
     private var suppressNiuPhoneAutoProvisioning = false
     private var pendingRestartReason: String?
+    private struct PendingManagedMapFallback {
+        let claim: UltraMapRecoveryClaim
+        let dashboard: UltraDashboard
+    }
+    private var pendingManagedMapFallback: PendingManagedMapFallback?
+    private var automaticLocalMapFallback = false
     private enum BrowserBackgroundRecovery { case ready, awaitingVideo, timedOut }
     private var instrumentSourceRecovery: NativeReceiver.ReconnectingInstrument?
     private var instrumentRecoveryDeferred = false
@@ -3293,6 +3299,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                   ((instrument == .zeeho62 || instrument == .zeeho) && self.outputMode.zeehoProfile != nil) else { return }
             self.stop(allowInstrumentAutoRestart: true)
         }
+        receiver.onUltraMapFallback = { [weak self] claim, dashboard in
+            self?.handleManagedMapFallback(claim, dashboard: dashboard)
+        }
         bluetooth.onFailure = { [weak self] message in
             self?.stop()
             self?.statusLabel.text = message
@@ -3987,7 +3996,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 self.restartCarPlay(reason: message, retryUltra: next)
             }
         }
-        let baseSelection = loadClusterSelection(localUltra: ultra?.attempt == .local)
+        let localUltra = ultra?.attempt == .local
+        var baseSelection = loadClusterSelection(localUltra: localUltra)
+        if localUltra, automaticLocalMapFallback {
+            baseSelection = UltraManagedMapRecovery.localFallbackMode(baseSelection)
+        }
+        automaticLocalMapFallback = false
         let selected: CarPlayClusterMode = ultra != nil && baseSelection == .main ? .map : baseSelection
         if ultra != nil || (selected != .main && (outputMode != .browser || config.videoOutputPort != nil)) {
             config.cluster = CarPlayClusterSession(mode: selected, supportsGuidance: supportsClusterCard,
@@ -5029,7 +5043,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         Self.niuColdStart.cancel()
         invalidateInstrumentScan()
         if running || waitingForNetwork { stop(holdDashboard: true); return }
-        if !restartingAutomatically { ultraAttempt = UltraPreferences.attempt }
+        if !restartingAutomatically && !automaticLocalMapFallback {
+            ultraAttempt = UltraPreferences.attempt
+        }
         pendingWiFiStop.reset()
         if openNiuModelSelectionIfNeeded() { return }
         if outputMode == .niu { persistNiuValidationInputs() }
@@ -5042,7 +5058,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             return
         }
         if modeControl.selectedSegmentIndex == 1, outputMode == .niuBLE, warnIfWifiOnly() { return }
-        if beginGlobalAutoMatchCurrentWiFiIfNeeded(onReady: { [weak self] in self?.toggleReceiver() }) { return }
+        // A session-only black-map restart reuses the current network without async WiFi rematching.
+        if !automaticLocalMapFallback,
+           beginGlobalAutoMatchCurrentWiFiIfNeeded(onReady: { [weak self] in self?.toggleReceiver() }) { return }
         if modeControl.selectedSegmentIndex == 1,
            (outputMode == .niu || outputMode == .niuBLE),
            NiuIndependentSettings.sourceMode().isIndependent {
@@ -9950,6 +9968,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         ae6MemoryTimer?.invalidate(); ae6MemoryTimer = nil
         screenAdaptation?.cancel(); screenAdaptation = nil
         reportedScreen = nil; primaryViewer = nil; pendingRestartReason = nil
+        pendingManagedMapFallback = nil
+        automaticLocalMapFallback = false
         instrumentRecoveryDeferred = false
         pictureInPicture.stop { [weak self] in
             guard let self, !self.running else { return }
@@ -11337,6 +11357,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     @objc private func becameActive() {
         activeCluster?.ultra?.setInactive(false)
+        resumePendingManagedMapFallback()
         wheelAuxiliaryBluetooth?.resumeWheelConfirmation()
         _ = stableBrowserAddress(browserAddress)
         requestInitialLocationPermission()
@@ -11458,6 +11479,41 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         lightLevel += 1
         requestRestart(reason: lightLevel == 1 ? CWL("画面卡顿，改用 30 FPS") : CWL("画面卡顿，改用 720P"))
     }
+    private func handleManagedMapFallback(_ claim: UltraMapRecoveryClaim, dashboard: UltraDashboard) {
+        guard managedMapFallbackEligible(claim, dashboard: dashboard) else { return }
+        guard UIApplication.shared.applicationState == .active else {
+            if pendingManagedMapFallback == nil {
+                pendingManagedMapFallback = PendingManagedMapFallback(claim: claim, dashboard: dashboard)
+                log(CWL("DPManaged 副屏地图回退已暂缓，回到前台后确认并改用本地合成。"))
+            }
+            return
+        }
+        pendingManagedMapFallback = nil
+        guard let next = dashboard.attempt.next else { return }
+        restartCarPlay(reason: CWL("DPManaged 副屏地图重试后仍为黑屏，本次连接改用本地合成。"),
+                       retryUltra: next, localMapFallback: true)
+    }
+    private func managedMapFallbackEligible(_ claim: UltraMapRecoveryClaim, dashboard: UltraDashboard) -> Bool {
+        guard running, usesUltra, modeControl.selectedSegmentIndex == 1,
+              outputMode == .browser || isNiuProjection,
+              let cluster = activeCluster, let ultra = cluster.ultra, ultra === dashboard,
+              ultra.attempt == .managed, !ultra.clusterLayoutSynchronized,
+              ultra.managedMapRecoveryGeneration == claim.generation,
+              ultra.view == claim.view, ultra.view != .main,
+              cluster.mode == claim.mode, UltraManagedMapRecovery.mapMode(cluster.mode),
+              cluster.currentTrack() == nil,
+              ultra.selection?.layout.id == claim.layoutID else { return false }
+        return true
+    }
+    private func resumePendingManagedMapFallback() {
+        guard let pending = pendingManagedMapFallback else { return }
+        pendingManagedMapFallback = nil
+        guard UIApplication.shared.applicationState == .active,
+              managedMapFallbackEligible(pending.claim, dashboard: pending.dashboard),
+              let next = pending.dashboard.attempt.next else { return }
+        restartCarPlay(reason: CWL("DPManaged 副屏地图重试后仍为黑屏，本次连接改用本地合成。"),
+                       retryUltra: next, localMapFallback: true)
+    }
     private func requestRestart(reason: String) {
         guard autoRestarts < 2 else { log(CWL("本次连接已自动重启 2 次，不再重启：{1}", [String(describing: reason)])); return }
         // Restarting off screen would drop the background keep-alive; wait until the app is back.
@@ -11467,7 +11523,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         restartCarPlay(reason: reason, forPerformance: true)
     }
     private func restartCarPlay(reason: String, forPerformance: Bool = false, preservingBackgroundAudio: Bool = false, recoveringInstrument: NativeReceiver.ReconnectingInstrument? = nil,
-                                 retryUltra: UltraAttempt? = nil) {
+                                 retryUltra: UltraAttempt? = nil, localMapFallback: Bool = false) {
         guard running, modeControl.selectedSegmentIndex == 1 else { return }
         if forPerformance {
             guard autoRestarts < 2 else { return }
@@ -11488,7 +11544,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         statusLabel.text = retryUltra == nil ? CWL("正在按新的画面设置重启 CarPlay…") : reason
         DispatchQueue.main.asyncAfter(deadline: .now() + (retryUltra == nil ? 1.5 : 0.75)) { [weak self] in
             guard let self, !self.running, !self.waitingForNetwork, self.localStartupID == restartID else { return }
-            if retryUltra != nil && (self.outputMode != .browser || !self.usesUltra ||
+            if retryUltra != nil && (!self.usesUltra || self.outputMode != recoveryOutput ||
                                      UIApplication.shared.applicationState != .active) {
                 self.endProjectionActivity()
                 return
@@ -11501,11 +11557,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             }
             self.reportedScreen = keepScreen; self.primaryViewer = keepViewer
             self.lightLevel = level; self.autoRestarts = count
-            if self.outputMode == .browser { self.ultraAttempt = nextAttempt }
+            if self.supportsUltra { self.ultraAttempt = nextAttempt }
+            self.automaticLocalMapFallback = localMapFallback && nextAttempt == .local
             self.restartingAutomatically = true
             self.toggleReceiver()
             self.restartingAutomatically = false
-            if !self.running, !self.waitingForNetwork { self.endProjectionActivity() }
+            if !self.running, !self.waitingForNetwork {
+                self.automaticLocalMapFallback = false
+                self.endProjectionActivity()
+            }
             guard preservingBackgroundAudio || recoveringInstrument != nil else { return }
             guard self.running, let attemptID = self.localStartupID, attemptID != restartID else {
                 if !self.waitingForNetwork { self.keepAlive.stop() }
@@ -13509,6 +13569,7 @@ extension ReceiverViewController {
             let controller = UIHostingController(rootView: CarPlayModePicker(supportsUltra: self.supportsUltra, onContentChange: { [weak self] in
                 self?.sameDevice.startGuidanceIfNeeded()
             }) { [weak self] view in
+                self?.pendingManagedMapFallback = nil
                 self?.activeCluster?.ultra?.select(view)
             })
             controller.title = CWL("CarPlay 模式")
@@ -13526,6 +13587,7 @@ extension ReceiverViewController {
                     var row = SettingsRow.action(view.title, icon: (view.symbol, .systemTeal)) { [unowned self] in
                         UserDefaults.standard.set(view.rawValue, forKey: UltraView.preference)
                         self.activeCluster?.ultra?.select(view)
+                        self.pendingManagedMapFallback = nil
                         self.reloadVisibleSettings()
                     }
                     row.checked = { UltraView.load() == view }
@@ -13547,6 +13609,7 @@ extension ReceiverViewController {
                     if self.running, let cluster = self.activeCluster, let url = mode.url {
                         let previous = cluster.mode
                         cluster.select(mode)
+                        self.pendingManagedMapFallback = nil
                         if previous.url != url { self.receiver.selectClusterURL(url, for: cluster) }
                         self.sameDevice.startGuidanceIfNeeded()
                     }

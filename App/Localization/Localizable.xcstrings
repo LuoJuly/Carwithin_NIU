@@ -815,6 +815,39 @@
         }
       }
     },
+    "DPManaged 副屏地图回退已暂缓，回到前台后确认并改用本地合成。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "DPManaged cluster map fallback deferred. Returning to the foreground will recheck and switch to Local composition."
+          }
+        }
+      }
+    },
+    "DPManaged 副屏地图持续黑屏，重试地图显示（{1}/2）：已发送 {2}。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "DPManaged cluster map stayed black. Retrying map display ({1}/2): sent {2}."
+          }
+        }
+      }
+    },
+    "DPManaged 副屏地图重试后仍为黑屏，本次连接改用本地合成。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "DPManaged cluster map remained black after retries. Switching this session to Local composition."
+          }
+        }
+      }
+    },
     "Ultra 130 已响应手机发起的仪表 RESET，保留手机会话序号。": {
       "extractionState": "manual",
       "localizations": {

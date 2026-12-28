@@ -1362,6 +1362,191 @@ final class UltraTests: XCTestCase {
         XCTAssertFalse(active(12, true, false, false, false))
     }
 
+    func testNearBlackSampleRequiresDarkMeasuredPicture() {
+        var sample = UltraCenterSample()
+        XCTAssertFalse(sample.nearBlack)
+        sample.add(0)
+        sample.add(0)
+        XCTAssertTrue(sample.blank)
+        XCTAssertTrue(sample.nearBlack)
+        sample.add(8)
+        XCTAssertTrue(sample.nearBlack)
+        sample.add(9)
+        XCTAssertFalse(sample.nearBlack)
+
+        var lowContrast = UltraCenterSample()
+        lowContrast.add(20)
+        lowContrast.add(26)
+        XCTAssertTrue(lowContrast.blank)
+        XCTAssertFalse(lowContrast.nearBlack)
+
+        var white = UltraCenterSample()
+        white.add(255)
+        white.add(255)
+        XCTAssertTrue(white.blank)
+        XCTAssertFalse(white.nearBlack)
+    }
+
+    func testManagedMapRecoveryIgnoresVisibleMusicCardAndLocalFallbackStaysMapCapable() {
+        let palette = UltraLayout.Palette(id: "custom", light: "", dark: "")
+        let layout = UltraLayout(id: "cobranded", name: "Cobranded", active: [:], palettes: [palette])
+        var policy = UltraManagedMapRecovery()
+        func step(_ t: Double, musicVisible: Bool) -> UltraManagedMapRecovery.Decision? {
+            policy.evaluate(at: t, attempt: .managed, view: .separate, mode: .combined,
+                            layout: layout, synchronized: false,
+                            observation: .nearBlack, active: true, musicVisible: musicVisible)
+        }
+        // Forced music or automatic music while not navigating must never retry or restart.
+        for t in stride(from: 0.0, through: 40.0, by: 2.0) {
+            XCTAssertNil(step(t, musicVisible: true))
+        }
+        XCTAssertNil(step(0, musicVisible: false))
+        let first = step(4, musicVisible: false)
+        XCTAssertEqual(first?.action, .retryMap(url: "maps:/car/instrumentcluster", attempt: 1))
+        let firstGeneration = first?.claim.generation ?? 0
+        // Showing the music card cancels an in-progress retry cycle.
+        XCTAssertNil(step(5, musicVisible: true))
+        XCTAssertGreaterThan(policy.generation, firstGeneration)
+        XCTAssertNil(step(6, musicVisible: false))
+        XCTAssertNil(step(8, musicVisible: false))
+        XCTAssertEqual(step(10, musicVisible: false)?.action,
+                       .retryMap(url: "maps:/car/instrumentcluster", attempt: 1))
+
+        XCTAssertEqual(UltraManagedMapRecovery.localFallbackMode(.turn), .combined)
+        XCTAssertEqual(UltraManagedMapRecovery.localFallbackMode(.main), .combined)
+        XCTAssertEqual(UltraManagedMapRecovery.localFallbackMode(.map), .map)
+        XCTAssertEqual(UltraManagedMapRecovery.localFallbackMode(.combined), .combined)
+        XCTAssertEqual(UltraManagedMapRecovery.localFallbackMode(.custom), .custom)
+    }
+
+    func testManagedMapRecoveryRetriesTwiceThenFallsBackOnce() {
+        let palette = UltraLayout.Palette(id: "custom", light: "", dark: "")
+        let layout = UltraLayout(id: "cobranded", name: "Cobranded", active: [:], palettes: [palette])
+        var policy = UltraManagedMapRecovery()
+        func step(_ t: Double) -> UltraManagedMapRecovery.Decision? {
+            policy.evaluate(at: t, attempt: .managed, view: .separate, mode: .map,
+                            layout: layout, synchronized: false,
+                            observation: .nearBlack, active: true)
+        }
+        XCTAssertNil(step(0))
+        XCTAssertNil(step(2))
+        let first = step(4)
+        XCTAssertEqual(first?.action, .retryMap(url: "maps:/car/instrumentcluster/map", attempt: 1))
+        XCTAssertEqual(first?.claim.layoutID, "cobranded")
+        XCTAssertEqual(first?.claim.mode, .map)
+        XCTAssertEqual(first?.claim.view, .separate)
+        XCTAssertNil(step(8))
+        let second = step(9)
+        XCTAssertEqual(second?.action, .retryMap(url: "maps:/car/instrumentcluster/map", attempt: 2))
+        XCTAssertEqual(second?.claim, first?.claim)
+        XCTAssertNil(step(13))
+        let fallback = step(14)
+        XCTAssertEqual(fallback?.action, .switchLocal)
+        XCTAssertEqual(fallback?.claim, first?.claim)
+        XCTAssertNil(step(19))
+        XCTAssertNil(step(40))
+    }
+
+    func testManagedMapRecoveryUsesCurrentMapURLAndResetsOnHealthyMap() {
+        let palette = UltraLayout.Palette(id: "custom", light: "", dark: "")
+        let layout = UltraLayout(id: "cobranded", name: "Cobranded", active: [:], palettes: [palette])
+        var policy = UltraManagedMapRecovery()
+        func step(_ t: Double, _ observation: UltraManagedMapRecovery.Observation,
+                  mode: CarPlayClusterMode = .combined) -> UltraManagedMapRecovery.Decision? {
+            policy.evaluate(at: t, attempt: .managed, view: .cluster, mode: mode,
+                            layout: layout, synchronized: false,
+                            observation: observation, active: true)
+        }
+        XCTAssertNil(step(0, .nearBlack))
+        XCTAssertNil(step(2, .nearBlack))
+        // A healthy varied map resets even while cluster sync is missing.
+        XCTAssertNil(step(3, .other))
+        XCTAssertNil(step(4, .nearBlack))
+        XCTAssertNil(step(6, .nearBlack))
+        let retry = step(8, .nearBlack)
+        XCTAssertEqual(retry?.action, .retryMap(url: "maps:/car/instrumentcluster", attempt: 1))
+        // Missing measurement is not proof and restarts the grace window.
+        XCTAssertNil(step(9, .missing))
+        XCTAssertNil(step(10, .nearBlack))
+        XCTAssertNil(step(12, .nearBlack))
+        XCTAssertEqual(step(14, .nearBlack)?.action,
+                       .retryMap(url: "maps:/car/instrumentcluster", attempt: 1))
+    }
+
+    func testManagedMapRecoveryIgnoresIneligibleModesSyncAndAttempt() {
+        let palette = UltraLayout.Palette(id: "custom", light: "", dark: "")
+        let layout = UltraLayout(id: "cobranded", name: "Cobranded", active: [:], palettes: [palette])
+        func assertIgnored(attempt: UltraAttempt = .managed, view: UltraView = .separate,
+                           mode: CarPlayClusterMode = .map, synchronized: Bool = false,
+                           observation: UltraManagedMapRecovery.Observation = .nearBlack) {
+            var policy = UltraManagedMapRecovery()
+            for t in stride(from: 0.0, through: 40.0, by: 2.0) {
+                XCTAssertNil(policy.evaluate(at: t, attempt: attempt, view: view, mode: mode,
+                                             layout: layout, synchronized: synchronized,
+                                             observation: observation, active: true))
+            }
+        }
+        assertIgnored(mode: .turn)
+        assertIgnored(mode: .main)
+        assertIgnored(view: .main)
+        assertIgnored(attempt: .local)
+        assertIgnored(synchronized: true)
+        assertIgnored(observation: .other)
+        assertIgnored(observation: .missing)
+        XCTAssertTrue(UltraManagedMapRecovery.mapMode(.map))
+        XCTAssertTrue(UltraManagedMapRecovery.mapMode(.combined))
+        XCTAssertTrue(UltraManagedMapRecovery.mapMode(.custom))
+    }
+
+    func testManagedMapRecoveryDefersInactiveFallbackAndResetsOnContextChange() {
+        let palette = UltraLayout.Palette(id: "custom", light: "", dark: "")
+        let layout = UltraLayout(id: "cobranded", name: "Cobranded", active: [:], palettes: [palette])
+        var policy = UltraManagedMapRecovery()
+        func step(_ t: Double, active: Bool = true,
+                  mode: CarPlayClusterMode = .map, layout: UltraLayout) -> UltraManagedMapRecovery.Decision? {
+            policy.evaluate(at: t, attempt: .managed, view: .separate, mode: mode,
+                            layout: layout, synchronized: false,
+                            observation: .nearBlack, active: active)
+        }
+        XCTAssertNil(step(0, layout: layout))
+        XCTAssertEqual(step(4, layout: layout)?.action,
+                       .retryMap(url: "maps:/car/instrumentcluster/map", attempt: 1))
+        XCTAssertEqual(step(9, layout: layout)?.action,
+                       .retryMap(url: "maps:/car/instrumentcluster/map", attempt: 2))
+        // Background deferral: no local restart until active with the same claim.
+        XCTAssertNil(step(14, active: false, layout: layout))
+        XCTAssertNil(step(16, active: false, layout: layout))
+        XCTAssertEqual(step(18, active: true, layout: layout)?.action, .switchLocal)
+        XCTAssertNil(step(20, active: true, layout: layout))
+
+        // Any mode, layout or session change restarts the grace window and invalidates old claims.
+        var changed = UltraManagedMapRecovery()
+        func next(_ t: Double, mode: CarPlayClusterMode, layout: UltraLayout) -> UltraManagedMapRecovery.Decision? {
+            changed.evaluate(at: t, attempt: .managed, view: .separate, mode: mode,
+                             layout: layout, synchronized: false,
+                             observation: .nearBlack, active: true)
+        }
+        XCTAssertNil(next(0, mode: .map, layout: layout))
+        let first = next(4, mode: .map, layout: layout)
+        XCTAssertEqual(first?.action, .retryMap(url: "maps:/car/instrumentcluster/map", attempt: 1))
+        let oldGeneration = first?.claim.generation
+        XCTAssertNil(next(5, mode: .combined, layout: layout))
+        XCTAssertEqual(changed.generation, (oldGeneration ?? 0) + 1)
+        XCTAssertNil(next(8, mode: .combined, layout: layout))
+        XCTAssertEqual(next(9, mode: .combined, layout: layout)?.action,
+                       .retryMap(url: "maps:/car/instrumentcluster", attempt: 1))
+        let otherLayout = UltraLayout(id: "other", name: "Cobranded", active: [:], palettes: [palette])
+        XCTAssertNil(next(10, mode: .combined, layout: otherLayout))
+        XCTAssertNil(next(13, mode: .combined, layout: otherLayout))
+        XCTAssertEqual(next(14, mode: .combined, layout: otherLayout)?.action,
+                       .retryMap(url: "maps:/car/instrumentcluster", attempt: 1))
+        changed.cancel()
+        XCTAssertNil(next(15, mode: .combined, layout: otherLayout))
+        XCTAssertNil(next(18, mode: .combined, layout: otherLayout))
+        XCTAssertEqual(next(19, mode: .combined, layout: otherLayout)?.action,
+                       .retryMap(url: "maps:/car/instrumentcluster", attempt: 1))
+    }
+
     func testSeparateKeepsPhoneInteractiveWithoutMirroringToCluster() {
         let mode = UltraView.separate
         XCTAssertNil(mode.resolved(main: true, cluster: false))

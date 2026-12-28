@@ -117,17 +117,27 @@ final class CarPlayMediaSession {
 
     func selectClusterURL(_ url: String) {
         pendingClusterURL = url
-        flushClusterURL()
+        _ = flushClusterURL()
     }
 
-    private func flushClusterURL() {
+    @discardableResult
+    private func flushClusterURL(label: String = CWL("切换副屏画面")) -> Bool {
         guard let url = pendingClusterURL, mapConnection != nil,
               sendCommand(["type": "showUI", "params": ["uuid": Self.mapUUID, "url": url]],
-                          label: CWL("切换副屏画面")) else { return }
+                          label: label) else { return false }
         pendingClusterURL = nil
         // A new destination needs its own opening frame even after a rapid selection.
         lastMapRequest = -.infinity
         requestMapKeyFrame()
+        return true
+    }
+
+    // Managed map recovery reuses the normal URL switch and 111 keyframe path.
+    @discardableResult
+    func retryMapContent(url: String) -> Bool {
+        guard mapConnection != nil, hasEventChannel else { return false }
+        pendingClusterURL = url
+        return flushClusterURL(label: CWL("切换副屏画面"))
     }
     private var videoListener: MediaTCPListener?
     private var event: MediaTCPConnection?

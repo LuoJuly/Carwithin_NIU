@@ -221,6 +221,8 @@ final class NativeReceiver {
     enum Failure { case defunctListener, other }
     var onFailure: ((Failure) -> Void)?
     var onInstrumentRecoveryExpired: ((ReconnectingInstrument) -> Void)?
+    /// Main thread: sustained managed cluster-map blackout requests local fallback.
+    var onUltraMapFallback: ((UltraMapRecoveryClaim, UltraDashboard) -> Void)?
 
     /// BMS updates are serialized with output startup; CoreGraphics images are
     /// immutable and reused by the instrument encoder until the next update.
@@ -1742,6 +1744,32 @@ final class NativeReceiver {
                         }
                         compositor.onFailure = { [weak self] in
                             self?.queue.async { [weak self] in self?.log(CWL("Ultra 合成或浏览器编码失败，正在重试。")) }
+                        }
+                        compositor.onMapRecovery = { [weak self, weak media, weak state, weak cluster, weak dashboard, run = generation] decision in
+                            self?.queue.async { [weak self, weak media, weak state, weak cluster, weak dashboard] in
+                                guard let self, let media, let state, self.generation == run,
+                                      state.media === media, let cluster, let dashboard,
+                                      media.cluster === cluster, media.browserScreens?.compositor != nil,
+                                      dashboard.attempt == .managed, !dashboard.clusterLayoutSynchronized,
+                                      dashboard.managedMapRecoveryGeneration == decision.claim.generation,
+                                      dashboard.view != .main, dashboard.view == decision.claim.view,
+                                      dashboard.selection?.layout.id == decision.claim.layoutID,
+                                      cluster.mode == decision.claim.mode,
+                                      UltraManagedMapRecovery.mapMode(cluster.mode),
+                                      cluster.currentTrack() == nil else { return }
+                                switch decision.action {
+                                case .retryMap(let url, let attempt):
+                                    guard cluster.mode.url == url else { return }
+                                    let sent = media.retryMapContent(url: url)
+                                    self.log(CWL("DPManaged 副屏地图持续黑屏，重试地图显示（{1}/2）：已发送 {2}。",
+                                                 [String(attempt), sent ? "1" : "0"]))
+                                case .switchLocal:
+                                    DispatchQueue.main.async { [weak self, weak dashboard] in
+                                        guard let self, let dashboard else { return }
+                                        self.onUltraMapFallback?(decision.claim, dashboard)
+                                    }
+                                }
+                            }
                         }
                         // Never accumulate full-resolution raw frames behind a busy receiver queue.
                         let pendingFrames = DispatchSemaphore(value: 2)

@@ -348,6 +348,9 @@ struct UltraCenterSample {
         maximum = max(maximum, value)
     }
     var blank: Bool { maximum >= minimum && maximum - minimum <= 6 }
+    // Decoded black can retain a few luma units. Low-contrast nonblack
+    // pictures (including dark map tiles) must remain above this limit.
+    var nearBlack: Bool { maximum >= minimum && maximum <= 8 }
 }
 
 /// Only the primary center-console layout is a home screen. The other
@@ -596,6 +599,113 @@ struct UltraManagedFallback {
         let start = waitingSince ?? now
         waitingSince = start
         return now - start >= 1.5
+    }
+}
+
+struct UltraMapRecoveryClaim: Equatable, Sendable {
+    let layoutID: String
+    let mode: CarPlayClusterMode
+    let view: UltraView
+    let generation: UInt64
+}
+
+/// Bounded recovery for a managed cluster map that decodes as sustained
+/// near-black while cluster layout sync is still missing. Healthy or
+/// unmeasured pictures reset progress; this policy never advances protocol
+/// state and never persists the startup preference.
+struct UltraManagedMapRecovery {
+    enum Observation: Equatable, Sendable {
+        case nearBlack, other, missing
+    }
+    enum Action: Equatable, Sendable {
+        case retryMap(url: String, attempt: Int)
+        case switchLocal
+    }
+    struct Decision: Equatable, Sendable {
+        let action: Action
+        let claim: UltraMapRecoveryClaim
+    }
+    static let sustainDuration: TimeInterval = 4
+    static let retrySpacing: TimeInterval = 5
+    static let fallbackDelay: TimeInterval = 5
+
+    private struct Context: Equatable {
+        let layout: UltraLayout
+        let mode: CarPlayClusterMode
+        let view: UltraView
+    }
+    private var context: Context?
+    private var startedAt: TimeInterval?
+    private var retries = 0
+    private var lastStepAt: TimeInterval?
+    private var fallbackIssued = false
+    private(set) var generation: UInt64 = 0
+
+    static func mapMode(_ mode: CarPlayClusterMode) -> Bool {
+        switch mode {
+        case .map, .combined, .custom: return true
+        case .main, .turn: return false
+        }
+    }
+
+    // Session-only override for an automatic black-map fallback into local
+    // composition. Manual local starts and saved preferences stay untouched.
+    static func localFallbackMode(_ stored: CarPlayClusterMode) -> CarPlayClusterMode {
+        mapMode(stored) ? stored : .combined
+    }
+
+    mutating func cancel() { reset() }
+
+    private mutating func reset() {
+        let wasActive = context != nil || startedAt != nil || retries != 0 || fallbackIssued
+        context = nil
+        startedAt = nil
+        retries = 0
+        lastStepAt = nil
+        fallbackIssued = false
+        if wasActive { generation &+= 1 }
+    }
+
+    mutating func evaluate(at now: TimeInterval, attempt: UltraAttempt, view: UltraView,
+                           mode: CarPlayClusterMode, layout: UltraLayout,
+                           synchronized: Bool, observation: Observation,
+                           active: Bool, musicVisible: Bool = false) -> Decision? {
+        guard attempt == .managed, view != .main, Self.mapMode(mode), !musicVisible,
+              !synchronized, observation == .nearBlack, let url = mode.url else {
+            reset()
+            return nil
+        }
+        let next = Context(layout: layout, mode: mode, view: view)
+        if context != next {
+            reset()
+            context = next
+        }
+        if startedAt == nil {
+            startedAt = now
+            retries = 0
+            lastStepAt = nil
+            fallbackIssued = false
+        }
+        guard !fallbackIssued else { return nil }
+        let claim = UltraMapRecoveryClaim(layoutID: next.layout.id, mode: mode,
+                                          view: view, generation: generation)
+        let start = startedAt ?? now
+        switch retries {
+        case 0:
+            guard now - start >= Self.sustainDuration else { return nil }
+            retries = 1
+            lastStepAt = now
+            return Decision(action: .retryMap(url: url, attempt: 1), claim: claim)
+        case 1:
+            guard let last = lastStepAt, now - last >= Self.retrySpacing else { return nil }
+            retries = 2
+            lastStepAt = now
+            return Decision(action: .retryMap(url: url, attempt: 2), claim: claim)
+        default:
+            guard active, let last = lastStepAt, now - last >= Self.fallbackDelay else { return nil }
+            fallbackIssued = true
+            return Decision(action: .switchLocal, claim: claim)
+        }
     }
 }
 

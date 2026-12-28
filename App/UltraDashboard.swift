@@ -229,6 +229,7 @@ final class UltraDashboard: @unchecked Sendable {
     private var updated: TimeInterval = 0
     private var choice: UltraSelection?
     private var synced = false
+    private var mapRecoveryGeneration: UInt64 = 0
     private var requested = UltraView.load()
     private var latest: CVPixelBuffer?
     var frame: CVPixelBuffer? { lock.withLock { latest } }
@@ -268,6 +269,11 @@ final class UltraDashboard: @unchecked Sendable {
     }
     var negotiated: UltraTheme? { lock.withLock { available ? theme : nil } }
     var selection: UltraSelection? { lock.withLock { available ? choice : nil } }
+    var clusterLayoutSynchronized: Bool { lock.withLock { available && synced } }
+    func updateManagedMapRecoveryGeneration(_ value: UInt64) {
+        lock.withLock { mapRecoveryGeneration = value }
+    }
+    var managedMapRecoveryGeneration: UInt64 { lock.withLock { mapRecoveryGeneration } }
 
     func sync(_ selection: UltraSelection?, ready: Bool) {
         lock.withLock {
