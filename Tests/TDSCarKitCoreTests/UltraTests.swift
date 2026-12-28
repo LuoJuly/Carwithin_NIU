@@ -633,7 +633,9 @@ final class UltraTests: XCTestCase {
         let name = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
-        XCTAssertEqual(UltraView.load(defaults), .cluster)
+        XCTAssertEqual(UltraView.load(defaults), .separate)
+        defaults.set("unknown", forKey: UltraView.preference)
+        XCTAssertEqual(UltraView.load(defaults), .separate)
         defaults.set(CarPlayClusterMode.combined.rawValue, forKey: CarPlayClusterMode.preference)
         for view in UltraView.allCases {
             defaults.set(view.rawValue, forKey: UltraView.preference)

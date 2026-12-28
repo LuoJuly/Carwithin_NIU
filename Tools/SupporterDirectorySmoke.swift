@@ -10,10 +10,12 @@ import Foundation
         for login in ["ZaNgVVB", "Margele"] {
             precondition(directory.appContributors.filter { $0.github == login }.count == 1)
         }
-        precondition(directory.supporters.count == 333)
-        precondition(directory.revision == 2026122702)
+        precondition(directory.supporters.count == 335)
+        precondition(directory.revision == 2026122703)
         precondition(directory.supporters.first { $0.id == "s0404" }?.name == "*桃")
         precondition(directory.supporters.first { $0.id == "s0405" }?.name == "睚睚眦")
+        precondition(directory.supporters.first { $0.id == "s0406" }?.name == "☒*@")
+        precondition(directory.supporters.first { $0.id == "s0407" }?.name == "🌈幸福. man")
         precondition(directory.supporters.first { $0.name == "出了名的好孩子" }?.color == .green)
         precondition(directory.supporters.first { $0.name == "橘纸柚" }?.color == .blue)
         precondition(directory.supporters.first { $0.id == "s0098" }?.name == "少睡觉")

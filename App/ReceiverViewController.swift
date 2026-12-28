@@ -21511,7 +21511,7 @@ private struct CarPlayModePicker: View {
     @AppStorage(UltraCenterReading.preference) private var centerReading: UltraCenterReading = .battery
     @AppStorage(UltraAttempt.preference) private var startup = UltraAttempt.managed.rawValue
     @AppStorage(UltraMainBar.preference) private var mainBar: UltraMainBar = .factory
-    @AppStorage(UltraView.preference) private var screen = UltraView.cluster
+    @AppStorage(UltraView.preference) private var screen = UltraView.defaultView
     @State private var selection = CarPlayConnectionMode.load()
     @State private var theme = UltraPreferences.load()
     @State private var importing = false

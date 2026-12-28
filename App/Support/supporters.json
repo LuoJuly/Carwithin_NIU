@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "revision": 2026122702,
+  "revision": 2026122703,
   "updated_at": "2026-12-27",
   "supporters": [
     {
@@ -1667,6 +1667,16 @@
       "id": "s0405",
       "name": "睚睚眦",
       "color": "standard"
+    },
+    {
+      "id": "s0406",
+      "name": "☒*@",
+      "color": "standard"
+    },
+    {
+      "id": "s0407",
+      "name": "🌈幸福. man",
+      "color": "standard"
     }
   ],
   "contributors": [
@@ -1695,7 +1705,7 @@
       "github": "SDDW007"
     }
   ],
-  "updated_through": "2026-12-27T17:56:00+08:00",
+  "updated_through": "2026-12-27T21:57:00+08:00",
   "ember_supporter_ids": [
     "s0173",
     "s0200",

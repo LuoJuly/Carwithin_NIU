@@ -6,8 +6,9 @@ enum UltraView: String, CaseIterable, Sendable {
     case main, cluster, pair, separate
 
     static let preference = "ultraPresentation"
+    static let defaultView: Self = .separate
     static func load(_ defaults: UserDefaults = .standard) -> Self {
-        Self(rawValue: defaults.string(forKey: preference) ?? "") ?? .cluster
+        Self(rawValue: defaults.string(forKey: preference) ?? "") ?? defaultView
     }
 
     func resolved(main: Bool, cluster: Bool) -> Self? {

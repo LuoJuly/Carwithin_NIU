@@ -485,7 +485,7 @@ final class UltraDashboard: @unchecked Sendable {
                                             width: 202, height: 100), cornerRadius: 18).fill()
         }
         let classicWindow = native && name == "Cobranded"
-        let ink: UIColor = classicWindow ? .black : .white
+        let ink: UIColor = classicWindow && reading != .battery ? .black : .white
         if reading == .pressure {
             let rows = drawing.values.displayRows
             for i in 0...1 {
