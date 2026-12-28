@@ -603,13 +603,13 @@ struct NiuDisplaySmoke {
         precondition(NiuBLEPresetMetadata.associatedModel(for: first, defaults: defaults) == "wind")
         precondition(NiuBLEPresetMetadata.associatedModel(for: second, defaults: defaults) == "nltCiti2025")
 
-        for raw in ["play", "nltCiti2025", "nstSport2025", "wind", "fxWind", "fsCiti2026"] {
+        for raw in ["play", "nltCiti2025", "nstSport2025", "nxtSport", "wind", "fxWind", "fsCiti2026"] {
             precondition(NiuBLEPresetMetadata.referenceProtocol(forModelRawValue: raw) == .v20)
         }
         for raw in ["mtSport2026", "nxt2Citi2026", "nxt2Sport2026", "nxMarathon2026", "nstCiti2026", "nlCiti2025"] {
             precondition(NiuBLEPresetMetadata.referenceProtocol(forModelRawValue: raw) == .v21)
         }
-        for raw in ["fxtSport", "nxtSport"] {
+        for raw in ["fxtSport"] {
             precondition(NiuBLEPresetMetadata.referenceProtocol(forModelRawValue: raw) == .uncertain)
         }
         precondition(NiuBLEPresetMetadata.referenceProtocol(forModelRawValue: "unknown") == nil)
@@ -640,6 +640,10 @@ struct NiuDisplaySmoke {
                                                              selectedDigest: nil,
                                                              defaults: defaults) ==
                      NiuBLEPresetProtocolReference.uncertain.label)
+        precondition(NiuBLEPresetMetadata.modelProtocolLabel(forModelRawValue: "nxtSport",
+                                                             selectedDigest: nil,
+                                                             defaults: defaults) ==
+                     NiuBLEPresetProtocolReference.v20.label)
         precondition(NiuBLEPresetMetadata.modelProtocolLabel(forModelRawValue: "unknown",
                                                              selectedDigest: nil,
                                                              defaults: defaults) ==

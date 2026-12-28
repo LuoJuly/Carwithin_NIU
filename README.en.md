@@ -93,7 +93,7 @@ Bluetooth image projection requests the dashboard aspect ratio from CarLife or C
 | 小牛 NST Citi 2026 4.3 寸 | Auto (Bluetooth 21) | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 70% | Unverified |
 | 小牛 FS Citi 2026 4.3 寸 | Auto (Bluetooth 20) | Standard | 345×255 | 300 ms | 9216 bytes | 40% / 30% | Unverified |
 | 小牛 FXT Sport 2025 5 寸 | Auto (Bluetooth 20/21) | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 30% | iOS verified |
-| 小牛 NXT Sport 2025 5 寸 | Auto (Bluetooth 20/21) | Standard | 345×255 | v20 Standard ≥ 2200 ms, v21 default 300 ms | 9216 bytes | 50% / 30% | Unverified |
+| 小牛 NXT Sport 2025 5 寸 | Auto (Bluetooth 20) | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 30% | Unverified |
 | 小牛 NX 风速 Plus 2026 4.3 寸 | Auto (Bluetooth 20) | Compatibility | 345×255 | 450–650 ms | 3500 bytes | 50% / 30% | Unverified |
 | 小牛 FX 风速 Plus 2026 4.3 寸 | Auto (Bluetooth 20) | Compatibility | 345×255 | 450–650 ms | 3500 bytes | 50% / 30% | Unverified |
 | 小牛 NXT Play 2024 5 寸 | Auto (Bluetooth 20) | Compatibility | 345×255 | 450–650 ms | 3500 bytes | 50% / 30% | Android verified |
@@ -101,13 +101,13 @@ Bluetooth image projection requests the dashboard aspect ratio from CarLife or C
 | 小牛 NXT2 Sport 2026 5 寸 | Auto (Bluetooth 21) | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 70% | Unverified |
 | NIU NX Marathon 2026 5-inch | Auto (Bluetooth 21) | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 70% | Android verified |
 
-> The version in parentheses is the expected version. FXT Sport and NXT Sport accept either version. FXT Sport verification on iOS covers maps and the ride dashboard.
+> The version in parentheses is the expected version. FXT Sport accepts either version. FXT Sport verification on iOS covers maps and the ride dashboard.
 
 In BLE 20 Compatibility, NXT Play and both Wind Plus presets use a minimum of 450 ms for up to 6 chunks, 550 ms for 7–8 chunks and 650 ms for 9 or more. Longer user intervals and queue delays still apply.
 
-With the built-in NXT Sport 2025 preset and a Bluetooth 20 dashboard, Standard sends data chunks at least 22 ms apart. Consecutive images start at least 2200 ms apart during continuous projection. Longer user intervals still apply. HD images default to on and retain your saved choice.
+The built-in NXT Sport 2025 preset supports Bluetooth 20 only. Standard sends data chunks at least 22 ms apart. Consecutive images start at least 300 ms apart during continuous projection. Longer user intervals still apply. HD images default to on and retain your saved choice.
 
-During continuous projection, if a system write succeeds but the dashboard times out on the start, image metadata or regular final chunk receipt, the app waits at least 500 ms and sends the latest complete image from the start. It keeps the frame interval and checks that the same authorized connection is still active. It retries once per failure streak and at most twice per projection. Stopping, disconnecting or a write failure cancels the retry. Custom presets, Compatibility and Bluetooth 21 keep their existing behavior.
+During continuous projection, if a system write succeeds but the dashboard times out on the start, image metadata or regular final chunk receipt, the app waits at least 500 ms and sends the latest complete image from the start. It keeps the frame interval and checks that the same authorized connection is still active. It retries once per failure streak and at most twice per projection. Stopping, disconnecting or a write failure cancels the retry. Custom presets and Compatibility keep their existing behavior.
 
 When you select a vehicle profile with its dashboard already connected, the app prompts you immediately if the detected Bluetooth version differs from your selection. Confirm to save a custom profile with the detected version and Auto, or choose **Keep current selection** to keep the profile you just selected. The app also checks before sending images. Declining at that point stops the current attempt.
 

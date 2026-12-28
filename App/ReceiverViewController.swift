@@ -1079,7 +1079,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     // MARK: - 车型级高级蓝牙参数（按车型+协议保存，设备覆盖优先）
 
     private func niuBLEModelAdvancedProtocols(for model: NiuPhotoModel) -> [Int] {
-        if model == .fxtSport || model == .nxtSport { return [20, 21] }
+        if model == .fxtSport { return [20, 21] }
         return [model.defaultBLEProtocolVersion()]
     }
 

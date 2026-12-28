@@ -378,7 +378,7 @@ internal data class NiuBleReceiptRecovery(
  * protocol 21 and every other model stay on their existing behavior.
  */
 internal object NiuBleNxtSportV20Policy {
-    const val MIN_FRAME_START_INTERVAL_MS = 2_200L
+    const val MIN_FRAME_START_INTERVAL_MS = 300L
     const val MIN_DATA_WRITE_INTERVAL_MS = 22L
     const val RECOVERY_COOLDOWN_MS = 500L
     const val MAX_RECOVERIES = 2

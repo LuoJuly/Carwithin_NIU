@@ -255,17 +255,19 @@ class NiuBleNxtSportV20Test {
         assertFalse(NiuBleNxtSportV20Policy.matches(NiuPhotoModel.NXT_SPORT, 20, false, true))
         assertFalse(NiuBleNxtSportV20Policy.matches(NiuPhotoModel.NXT_SPORT, 20, true, false))
         assertFalse(NiuBleNxtSportV20Policy.matches(null, 20, true, true))
-        assertEquals(2_200L, NiuBleNxtSportV20Policy.effectiveFrameIntervalMs(300L))
+        assertEquals(300L, NiuBleNxtSportV20Policy.effectiveFrameIntervalMs(300L))
+        assertEquals(300L, NiuBleNxtSportV20Policy.effectiveFrameIntervalMs(50L))
         assertEquals(5_000L, NiuBleNxtSportV20Policy.effectiveFrameIntervalMs(5_000L))
     }
 
     @Test fun frameSpacingCountsFromFrameStartAndRecoveryWaitsCooldownAndInterval() {
-        // Last frame START was at 1000; at 2500 a 300 ms user interval is already clamped to 2200.
-        assertEquals(700L, NiuBleNxtSportV20Policy.nextFrameDelayMs(1000L, 2500L, 300L))
+        // The enforced floor is 300ms from the previous frame START, not after completion.
+        assertEquals(200L, NiuBleNxtSportV20Policy.nextFrameDelayMs(1000L, 1100L, 300L))
+        assertEquals(200L, NiuBleNxtSportV20Policy.nextFrameDelayMs(1000L, 1100L, 50L))
         // A longer saved interval is respected from the previous START, not added after completion.
         assertEquals(3_500L, NiuBleNxtSportV20Policy.nextFrameDelayMs(1000L, 2500L, 5_000L))
+        assertEquals(0L, NiuBleNxtSportV20Policy.nextFrameDelayMs(1000L, 1_300L, 300L))
         assertEquals(0L, NiuBleNxtSportV20Policy.nextFrameDelayMs(null, 2500L, 5_000L))
-        assertEquals(0L, NiuBleNxtSportV20Policy.nextFrameDelayMs(1000L, 3_200L, 300L))
         // Recovery waits at least 500 ms after failure and still respects the frame interval.
         assertEquals(
             500L,
@@ -276,7 +278,7 @@ class NiuBleNxtSportV20Test {
             NiuBleNxtSportV20Policy.recoveryDelayMs(1_000L, 5_400L, 300L, failedAtMs = 5_000L),
         )
         assertEquals(
-            1_700L,
+            500L,
             NiuBleNxtSportV20Policy.recoveryDelayMs(4_500L, 5_000L, 300L, failedAtMs = 5_000L),
         )
         assertEquals(

@@ -2453,8 +2453,16 @@ struct NiuBLEProjectionSmoke {
         let fxtBuiltin = NiuBLEVersionSwitchPolicy.mismatch(
             model: .fxtSport, custom: nil, measuredVersion: 21,
             isCurrentVehicleSession: true)
-        let nxtBuiltin = NiuBLEVersionSwitchPolicy.mismatch(
+        let nxtBuiltinMeasured20 = NiuBLEVersionSwitchPolicy.mismatch(
             model: .nxtSport, custom: nil, measuredVersion: 20,
+            isCurrentVehicleSession: true)
+        let nxtBuiltinMeasured21 = NiuBLEVersionSwitchPolicy.mismatch(
+            model: .nxtSport, custom: nil, measuredVersion: 21,
+            isCurrentVehicleSession: true)
+        let nxtCustom21Measured20 = NiuBLEVersionSwitchPolicy.mismatch(
+            model: .nxtSport,
+            custom: NiuBLECustomPreset(baseModel: .nxtSport, protocolVersion: 21),
+            measuredVersion: 20,
             isCurrentVehicleSession: true)
         let windSelected20Measured21 = NiuBLEVersionSwitchPolicy.mismatch(
             model: .wind, custom: nil, measuredVersion: 21,
@@ -2484,14 +2492,20 @@ struct NiuBLEProjectionSmoke {
             custom: NiuBLECustomPreset(baseModel: .fxtSport, protocolVersion: 21),
             measuredVersion: 20,
             isCurrentVehicleSession: true)
-        check(fxtBuiltin == nil && nxtBuiltin == nil,
-              "dual-version built-in Sport models follow the measured version without prompting")
+        check(fxtBuiltin == nil && nxtBuiltinMeasured20 == nil &&
+                nxtBuiltinMeasured21?.selectedVersion == 20 &&
+                nxtBuiltinMeasured21?.measuredVersion == 21 &&
+                !(nxtBuiltinMeasured21?.isCustomPreset ?? true),
+              "FXT Sport dual follows measured version; built-in NXT Sport is fixed BLE20 and prompts on measured 21")
         check(windSelected20Measured21?.selectedVersion == 20 &&
                 windSelected20Measured21?.measuredVersion == 21 &&
                 !(windSelected20Measured21?.isCustomPreset ?? true) &&
                 mtSelected21Measured20?.selectedVersion == 21 &&
-                mtSelected21Measured20?.measuredVersion == 20,
-              "single-version built-in mismatch prompts in both 20/21 directions")
+                mtSelected21Measured20?.measuredVersion == 20 &&
+                nxtCustom21Measured20?.selectedVersion == 21 &&
+                nxtCustom21Measured20?.measuredVersion == 20 &&
+                nxtCustom21Measured20?.isCustomPreset == true,
+              "single-version built-in mismatch prompts in both 20/21 directions and custom NXT Sport override stays explicit")
         check(marathonMeasured21 == nil &&
                 marathonMeasured20?.selectedVersion == 21 &&
                 marathonMeasured20?.measuredVersion == 20,
@@ -2664,20 +2678,24 @@ struct NiuBLEProjectionSmoke {
                                                     strategy: .standard,
                                                     hasActiveCustomPreset: false),
               "NXT Sport v20 isolation excludes v21/v10, compatibility and active custom presets")
-        check(NiuBLENxtSportV20Schedule.startIntervalMilliseconds(baseMilliseconds: 300) == 2200 &&
+        check(NiuBLENxtSportV20Schedule.startIntervalMilliseconds(baseMilliseconds: 0) == 300 &&
+                NiuBLENxtSportV20Schedule.startIntervalMilliseconds(baseMilliseconds: 300) == 300 &&
                 NiuBLENxtSportV20Schedule.startIntervalMilliseconds(baseMilliseconds: 2200) == 2200 &&
                 NiuBLENxtSportV20Schedule.startIntervalMilliseconds(baseMilliseconds: 5000) == 5000,
-              "frame start floor is 2200ms and preserves longer saved intervals")
+              "frame start floor is 300ms and preserves longer saved intervals")
         check(abs(NiuBLENxtSportV20Schedule.remainingWriteSpacing(startedAt: 1, now: 1.010) - 0.012) < 0.0001 &&
                 NiuBLENxtSportV20Schedule.remainingWriteSpacing(startedAt: 1, now: 1.030) == 0,
               "write spacing is a minimum 22ms and deducts elapsed time")
         check(abs(NiuBLENxtSportV20Schedule.recoveryDelay(lastStartAt: 10,
-                                                          intervalMilliseconds: 2200,
-                                                          failureAt: 10.1) - 2.1) < 0.0001 &&
+                                                          intervalMilliseconds: 300,
+                                                          failureAt: 10.1) - 0.5) < 0.0001 &&
                 abs(NiuBLENxtSportV20Schedule.recoveryDelay(lastStartAt: 10,
                                                             intervalMilliseconds: 2200,
-                                                            failureAt: 12.5) - 0.5) < 0.0001,
-              "recovery respects both 500ms cooldown and the 2200ms frame start interval")
+                                                            failureAt: 10.1) - 2.1) < 0.0001 &&
+                abs(NiuBLENxtSportV20Schedule.recoveryDelay(lastStartAt: 10,
+                                                            intervalMilliseconds: 300,
+                                                            failureAt: 10.8) - 0.5) < 0.0001,
+              "recovery respects both 500ms cooldown and the 300ms minimum or longer frame start interval")
 
         func legacyCheckedFrame(_ body: Data) -> Data {
             var frame = body
@@ -3140,13 +3158,15 @@ struct NiuBLEProjectionSmoke {
               NiuPhotoModel.nxt2Citi2026.defaultBLEProtocolVersion() == 21 &&
               NiuPhotoModel.nxt2Sport2026.defaultBLEProtocolVersion() == 21 &&
               NiuPhotoModel.nxMarathon2026.defaultBLEProtocolVersion() == 21 &&
-              NiuPhotoModel.mtSport2026.defaultBLEProtocolVersion() == 21,
-              "model defaults map to BLE 20/21")
+              NiuPhotoModel.mtSport2026.defaultBLEProtocolVersion() == 21 &&
+              NiuPhotoModel.nxtSport.defaultBLEProtocolVersion() == 20,
+              "model defaults map to BLE 20/21 with NXT Sport fixed at BLE 20")
         check(NiuPhotoModel.fxtSport.defaultBLEProtocolVersion(observed: 20) == 20 &&
-              NiuPhotoModel.nxtSport.defaultBLEProtocolVersion(observed: 21) == 21 &&
+              NiuPhotoModel.fxtSport.defaultBLEProtocolVersion(observed: 21) == 21 &&
+              NiuPhotoModel.nxtSport.defaultBLEProtocolVersion(observed: 21) == 20 &&
               NiuPhotoModel.fxtSport.defaultBLEProtocolVersion() == 20 &&
               NiuPhotoModel.nxtSport.defaultBLEProtocolVersion(observed: 10) == 20,
-              "dual-protocol Sport models prefer same-device observation and fall back to 20")
+              "FXT Sport dual-protocol follows same-device observation; NXT Sport stays BLE 20")
 
         let suite = "CarWithin.NiuBLECustomPresetSmoke." + UUID().uuidString
         guard let defaults = UserDefaults(suiteName: suite) else {

@@ -148,8 +148,8 @@ class NiuBlePresetMetadataTest {
     @Test fun modelReferenceProtocolsAreExplicitAndNeverUsedForSending() {
         for (model in listOf(
             NiuPhotoModel.PLAY, NiuPhotoModel.NLT_CITI_2025, NiuPhotoModel.NST_SPORT_2025,
-            NiuPhotoModel.WIND, NiuPhotoModel.FX_WIND, NiuPhotoModel.FS_CITI_2026,
-            NiuPhotoModel.NX_WIND_PLUS, NiuPhotoModel.FX_WIND_PLUS,
+            NiuPhotoModel.NXT_SPORT, NiuPhotoModel.WIND, NiuPhotoModel.FX_WIND,
+            NiuPhotoModel.FS_CITI_2026, NiuPhotoModel.NX_WIND_PLUS, NiuPhotoModel.FX_WIND_PLUS,
         )) {
             assertEquals("20", niuPhotoModelReferenceProtocol(model))
             assertEquals(20, niuPhotoModelDefaultBleVersion(model))
@@ -165,9 +165,10 @@ class NiuBlePresetMetadataTest {
         }
         assertEquals(20, niuPhotoModelDefaultBleVersion(NiuPhotoModel.FXT_SPORT))
         assertEquals(21, niuPhotoModelDefaultBleVersion(NiuPhotoModel.FXT_SPORT, observedProtocol = 21))
+        assertEquals(20, niuPhotoModelDefaultBleVersion(NiuPhotoModel.NXT_SPORT, observedProtocol = 21))
         assertEquals(20, niuPhotoModelDefaultBleVersion(NiuPhotoModel.NXT_SPORT, observedProtocol = 99))
+        assertEquals("20", niuPhotoModelReferenceProtocol(NiuPhotoModel.NXT_SPORT))
         assertEquals("20/21", niuPhotoModelReferenceProtocol(NiuPhotoModel.FXT_SPORT))
-        assertEquals("20/21", niuPhotoModelReferenceProtocol(NiuPhotoModel.NXT_SPORT))
     }
 
     @Test fun customBleVehicleRoundTripsSeparatelyAndOnlyRealEditsCreateOne() {
@@ -362,13 +363,17 @@ class NiuBlePresetMetadataTest {
             NiuBlePresets.modelProtocolLabel(prefs, NiuPhotoModel.MT_SPORT_2026),
         )
         assertEquals(
-            NiuLoc.template("蓝牙 {1}", "20/21"),
+            NiuLoc.template("蓝牙 {1}", "20"),
             NiuBlePresets.modelProtocolLabel(prefs, NiuPhotoModel.NXT_SPORT),
+        )
+        assertEquals(
+            NiuLoc.template("蓝牙 {1}", "20/21"),
+            NiuBlePresets.modelProtocolLabel(prefs, NiuPhotoModel.FXT_SPORT),
         )
 
         NiuBlePresets.setAssociatedModel(prefs, secondDigest, NiuPhotoModel.NXT_SPORT)
         assertEquals(
-            NiuLoc.template("蓝牙 {1}", "20/21") + " · " + NiuLoc.tr("待识别"),
+            NiuLoc.template("蓝牙 {1}", "20") + " · " + NiuLoc.tr("待识别"),
             NiuBlePresets.displayProtocolLabel(prefs, secondDigest),
         )
         assertEquals(

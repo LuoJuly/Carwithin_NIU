@@ -17026,11 +17026,11 @@ extension NiuPhotoModel {
     /// protocol is always kept from the authorized GATT session.
     func defaultBLEProtocolVersion(observed: Int? = nil) -> Int {
         switch self {
-        case .play, .nxWindPlus, .fxWindPlus, .nltCiti2025, .nstSport2025, .wind, .fxWind, .fsCiti2026:
+        case .play, .nxWindPlus, .fxWindPlus, .nltCiti2025, .nstSport2025, .nxtSport, .wind, .fxWind, .fsCiti2026:
             return 20
         case .mtSport2026, .nlCiti2025, .nstCiti2026, .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026:
             return 21
-        case .fxtSport, .nxtSport:
+        case .fxtSport:
             if let observed, [20, 21].contains(observed) { return observed }
             return 20
         }
@@ -17693,8 +17693,8 @@ enum NiuBLEVersionSwitchPolicy {
     static let promptTitle = NiuBLECL("仪表蓝牙版本不一致")
     static let rejectButtonTitle = NiuBLECL("保持当前选项")
 
-    /// A built-in single-version model has an explicit version; the two
-    /// dual-version Sport models follow the measurement and never prompt.
+    /// A built-in single-version model has an explicit version; the
+    /// dual-version FXT Sport model follows the measurement and never prompts.
     /// An active custom preset explicitly stores its selected version.
     static func explicitlySelectedProtocolVersion(model: NiuPhotoModel,
                                                   custom: NiuBLECustomPreset?) -> Int? {
@@ -17702,7 +17702,7 @@ enum NiuBLEVersionSwitchPolicy {
             return [20, 21].contains(custom.protocolVersion) ? custom.protocolVersion : nil
         }
         switch model {
-        case .fxtSport, .nxtSport:
+        case .fxtSport:
             return nil
         default:
             let version = model.defaultBLEProtocolVersion()
@@ -17876,7 +17876,7 @@ enum NiuBLECompatOverlay21 {
 /// Independent from v21 slow pacing and Play compatibility timing.
 enum NiuBLENxtSportV20Schedule {
     static let protocolVersion = 20
-    static let minimumStartIntervalMilliseconds = 2200
+    static let minimumStartIntervalMilliseconds = 300
     static let writeSpacing: TimeInterval = 0.022
     static let recoveryCooldown: TimeInterval = 0.5
     static let maximumRecoveriesPerProjectionStart = 2

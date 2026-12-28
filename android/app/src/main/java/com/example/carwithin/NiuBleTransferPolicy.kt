@@ -157,7 +157,7 @@ internal enum class NiuBleTransferNumericField(
 internal fun niuBleTransferNumericValues(config: NiuBleTransferConfig): Map<NiuBleTransferNumericField, String> =
     NiuBleTransferNumericField.entries.associateWith { it.read(config).toString() }
 
-/** Explicit single version for built-in models; dual-version models return null and follow the live GATT protocol. */
+/** Explicit single version for built-in models; dual-version FXT Sport returns null and follows the live GATT protocol. */
 internal fun niuPhotoModelExplicitBleVersion(model: NiuPhotoModel?): Int? =
     when (model) {
         null -> null
@@ -195,7 +195,7 @@ internal fun niuBleAutoStrategyReason(
         (model == NiuPhotoModel.NXT2_CITI_2026 || model == NiuPhotoModel.NXT2_SPORT_2026) ->
         "自动 · NXT2 Citi/Sport 2026 + 蓝牙 21 标准优先"
     model == null -> "自动 · 蓝牙 $protocolVersion 标准优先"
-    model == NiuPhotoModel.FXT_SPORT || model == NiuPhotoModel.NXT_SPORT ->
+    model == NiuPhotoModel.FXT_SPORT ->
         "自动 · ${model.title} + 蓝牙 $protocolVersion 标准优先（双版本）"
     else -> "自动 · ${model.title} + 蓝牙 $protocolVersion 标准优先"
 }

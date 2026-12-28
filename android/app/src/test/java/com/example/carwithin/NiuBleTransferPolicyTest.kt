@@ -87,16 +87,24 @@ class NiuBleTransferPolicyTest {
             21,
         )
         assertTrue(nxt2.reason.contains("NXT2"))
-        // Dual-version models are standard-first on both live protocols.
-        for (model in listOf(NiuPhotoModel.FXT_SPORT, NiuPhotoModel.NXT_SPORT)) {
-            for (protocol in listOf(20, 21)) {
-                val decision = niuBleResolveTransferStrategy(
-                    niuBleDefaultTransferConfig(model, protocol), model, protocol,
-                )
-                assertEquals("${model.name} v$protocol", NiuBleTransferStrategy.STANDARD, decision.strategy)
-                assertTrue(decision.reason.contains("双版本"))
-            }
+        // FXT Sport remains dual-version standard-first; NXT Sport is a single BLE 20 model.
+        for (protocol in listOf(20, 21)) {
+            val decision = niuBleResolveTransferStrategy(
+                niuBleDefaultTransferConfig(NiuPhotoModel.FXT_SPORT, protocol),
+                NiuPhotoModel.FXT_SPORT,
+                protocol,
+            )
+            assertEquals("FXT_SPORT v$protocol", NiuBleTransferStrategy.STANDARD, decision.strategy)
+            assertTrue(decision.reason.contains("双版本"))
         }
+        val nxtSport20 = niuBleResolveTransferStrategy(
+            niuBleDefaultTransferConfig(NiuPhotoModel.NXT_SPORT, 20),
+            NiuPhotoModel.NXT_SPORT,
+            20,
+        )
+        assertEquals(NiuBleTransferStrategy.STANDARD, nxtSport20.strategy)
+        assertTrue(nxtSport20.reason.contains("标准优先"))
+        assertFalse(nxtSport20.reason.contains("双版本"))
         // Bluetooth 20 compatible-first models.
         for (model in listOf(NiuPhotoModel.NX_WIND_PLUS, NiuPhotoModel.FX_WIND_PLUS, NiuPhotoModel.PLAY)) {
             val decision = niuBleResolveTransferStrategy(niuBleDefaultTransferConfig(model, 20), model, 20)
@@ -274,8 +282,13 @@ class NiuBleTransferPolicyTest {
             niuBleVersionMismatch(NiuPhotoModel.NX_MARATHON_2026, null, 20),
         )
         assertNull(niuBleVersionMismatch(NiuPhotoModel.NX_MARATHON_2026, null, 21))
+        assertNull(niuBleVersionMismatch(NiuPhotoModel.FXT_SPORT, null, 20))
         assertNull(niuBleVersionMismatch(NiuPhotoModel.FXT_SPORT, null, 21))
         assertNull(niuBleVersionMismatch(NiuPhotoModel.NXT_SPORT, null, 20))
+        assertEquals(
+            NiuBleVersionMismatch(NiuPhotoModel.NXT_SPORT, 20, 21),
+            niuBleVersionMismatch(NiuPhotoModel.NXT_SPORT, null, 21),
+        )
         assertNull(niuBleVersionMismatch(null, null, 21))
         assertNull(niuBleVersionMismatch(NiuPhotoModel.WIND, null, 10))
 
@@ -295,6 +308,12 @@ class NiuBleTransferPolicyTest {
             NiuBleVersionMismatch(NiuPhotoModel.FXT_SPORT, 21, 20),
             niuBleVersionMismatch(NiuPhotoModel.FXT_SPORT, custom21.copy(baseModel = NiuPhotoModel.FXT_SPORT), 20),
         )
+        val nxtCustom21 = custom21.copy(baseModel = NiuPhotoModel.NXT_SPORT)
+        assertEquals(
+            NiuBleVersionMismatch(NiuPhotoModel.NXT_SPORT, 21, 20),
+            niuBleVersionMismatch(NiuPhotoModel.NXT_SPORT, nxtCustom21, 20),
+        )
+        assertNull(niuBleVersionMismatch(NiuPhotoModel.NXT_SPORT, nxtCustom21, 21))
         // A custom for another model or invalid version falls back to explicit built-in evidence only.
         assertNull(niuBleVersionMismatch(NiuPhotoModel.FXT_SPORT, custom21, 20))
 
