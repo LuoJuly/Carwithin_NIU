@@ -777,6 +777,42 @@ final class UltraTests: XCTestCase {
         }
     }
 
+    func testLocalUltraCombinedPreferenceIsIndependent() throws {
+        let name = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        XCTAssertEqual(CarPlayClusterMode.load(defaults), .main)
+        XCTAssertEqual(CarPlayClusterMode.loadLocalUltra(defaults), .combined)
+        defaults.set(CarPlayClusterMode.turn.rawValue, forKey: CarPlayClusterMode.preference)
+        XCTAssertEqual(CarPlayClusterMode.load(defaults), .turn)
+        XCTAssertEqual(CarPlayClusterMode.loadLocalUltra(defaults), .combined)
+        for mode in CarPlayClusterMode.allCases {
+            defaults.set(mode.rawValue, forKey: CarPlayClusterMode.localUltraPreference)
+            XCTAssertEqual(CarPlayClusterMode.loadLocalUltra(defaults), mode == .main ? .combined : mode)
+            XCTAssertEqual(CarPlayClusterMode.load(defaults), .turn)
+        }
+        defaults.set(CarPlayClusterMode.map.rawValue, forKey: CarPlayClusterMode.localUltraPreference)
+        XCTAssertEqual(CarPlayClusterMode.loadLocalUltra(defaults), .map)
+        XCTAssertEqual(CarPlayClusterMode.loadLocalUltra(try XCTUnwrap(UserDefaults(suiteName: name))), .map)
+        defaults.set("unknown", forKey: CarPlayClusterMode.localUltraPreference)
+        XCTAssertEqual(CarPlayClusterMode.loadLocalUltra(defaults), .combined)
+        defaults.set(CarPlayClusterMode.combined.rawValue, forKey: CarPlayClusterMode.localUltraPreference)
+        defaults.set(CarPlayClusterMode.custom.rawValue, forKey: CarPlayClusterMode.preference)
+        XCTAssertEqual(CarPlayClusterMode.loadLocalUltra(defaults), .combined)
+        XCTAssertEqual(CarPlayClusterMode.load(defaults), .custom)
+        defaults.set(CarPlayClusterMode.main.rawValue, forKey: CarPlayClusterMode.preference)
+        XCTAssertEqual(CarPlayClusterMode.load(defaults), .main)
+        XCTAssertEqual(CarPlayClusterMode.loadLocalUltra(defaults), .combined)
+        defaults.removeObject(forKey: CarPlayClusterMode.localUltraPreference)
+        XCTAssertEqual(CarPlayClusterMode.loadLocalUltra(defaults), .combined)
+        defaults.removeObject(forKey: CarPlayClusterMode.preference)
+        defaults.set(true, forKey: "browserInstrumentMap")
+        XCTAssertEqual(CarPlayClusterMode.load(defaults), .map)
+        XCTAssertEqual(CarPlayClusterMode.loadLocalUltra(defaults), .combined)
+        defaults.set(false, forKey: "browserInstrumentMap")
+        XCTAssertEqual(CarPlayClusterMode.load(defaults), .main)
+    }
+
     func testManagedWarmupAndLocalFallbackOverlaySelection() {
         XCTAssertEqual(UltraOverlaySource.resolve(attempt: .managed, frame: false, failed: false), .waiting)
         XCTAssertEqual(UltraOverlaySource.resolve(attempt: .managed, frame: true, failed: false), .factory)
@@ -1268,6 +1304,33 @@ final class UltraTests: XCTestCase {
         XCTAssertEqual(ring.localMapCrop(wide, mode: .combined), wide)
         XCTAssertEqual(ring.localMapCrop(wide, mode: .turn), wide)
         XCTAssertEqual(ring.localMapCrop(ring.mapRect, mode: .map), ring.mapRect)
+    }
+
+    func testLocalMapCornerRadiusAndMapsMediaScrim() throws {
+        let ring = UltraLayout(id: "a", name: "DigiRing", active: [:], palettes: [])
+        XCTAssertEqual(ring.mapCornerRadius, 56)
+        let single = UltraLayout(id: "b", name: "SingleDigiRing", active: [:], palettes: [])
+        XCTAssertEqual(single.mapCornerRadius, 56)
+        let maps = UltraLayout(id: "c", name: "MapsMedia", active: [:], palettes: [])
+        XCTAssertEqual(maps.mapCornerRadius, 0)
+        XCTAssertNil(ring.mapBottomScrim)
+        XCTAssertNil(single.mapBottomScrim)
+        let scrim = try XCTUnwrap(maps.mapBottomScrim)
+        XCTAssertEqual(scrim.extent, CGRect(x: 0, y: 0, width: 1920, height: 220))
+        XCTAssertEqual(scrim.solidY, 150)
+        XCTAssertEqual(scrim.fadeStartY, 220)
+        XCTAssertEqual(scrim.opacity, 0.88, accuracy: 0.0001)
+        var odd = UltraLayout(id: "d", name: "DigiRing", active: [:], palettes: [])
+        odd.zones = ["DCA_Map": CGRect(x: 100, y: 100, width: 600, height: 500)]
+        XCTAssertEqual(odd.mapCornerRadius, 0)
+        XCTAssertNil(odd.mapBottomScrim)
+        var zoneSingle = UltraLayout(id: "e", name: "SingleDigiBand", active: [:], palettes: [])
+        zoneSingle.zones = ["DCA_Map": CGRect(x: 100, y: 100, width: 600, height: 600)]
+        XCTAssertEqual(zoneSingle.mapCornerRadius, 56)
+        var fullCustom = UltraLayout(id: "f", name: "DigiRing", active: [:], palettes: [])
+        fullCustom.zones = ["DCA_Map": CGRect(x: 0, y: 0, width: 1920, height: 720)]
+        XCTAssertEqual(fullCustom.mapCornerRadius, 0)
+        XCTAssertNil(fullCustom.mapBottomScrim)
     }
 
     func testManagedFallbackWaitsForVideoAndYieldsToSync() {

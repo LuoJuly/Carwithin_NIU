@@ -241,6 +241,30 @@ struct UltraLayout: Codable, Equatable, Sendable {
         return name == "MapsMedia" ? CGRect(x: 0, y: 0, width: 1920, height: 720)
             : CGRect(x: 660, y: 120, width: 600, height: 480)
     }
+    struct MapBottomScrim: Equatable, Sendable {
+        /// CoreImage coordinates: y = 0 is the bottom of the 1920 × 720 canvas.
+        let extent: CGRect
+        let solidY: CGFloat
+        let fadeStartY: CGFloat
+        let opacity: CGFloat
+    }
+
+    // CarDDP 986 bounded map zones (600×480 carousel, 600×600 single) use
+    // 56 pt corners. Full-screen MapsMedia and unknown shapes stay square.
+    var mapCornerRadius: CGFloat {
+        guard name != "MapsMedia" else { return 0 }
+        let zone = mapRect
+        return zone.width == 600 && (zone.height == 480 || zone.height == 600) ? 56 : 0
+    }
+
+    // Local composition only. Native DPManaged keeps the package's own
+    // MapsMedia treatment.
+    var mapBottomScrim: MapBottomScrim? {
+        guard name == "MapsMedia" else { return nil }
+        return MapBottomScrim(extent: CGRect(x: 0, y: 0, width: 1920, height: 220),
+                              solidY: 150, fadeStartY: 220, opacity: 0.88)
+    }
+
     // Only the locally composed secondary stream can negotiate its own
     // aspect ratio. The main video and the final canvas stay 1920 × 720.
     var localMapSize: CGSize? {

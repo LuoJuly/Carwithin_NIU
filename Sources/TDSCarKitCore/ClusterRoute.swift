@@ -4,9 +4,17 @@ enum CarPlayClusterMode: String, CaseIterable, Sendable {
     case main, map, turn, combined, custom
 
     static let preference = "carPlayClusterMode"
+    static let localUltraPreference = "carPlayClusterModeLocalUltra"
     static func load(_ defaults: UserDefaults = .standard) -> Self {
         if let raw = defaults.string(forKey: preference), let mode = Self(rawValue: raw) { return mode }
         return defaults.bool(forKey: "browserInstrumentMap") ? .map : .main
+    }
+    // Local Ultra starts with the combined map and system turn card and
+    // remembers its own choice, independent of ordinary and DPManaged settings.
+    static func loadLocalUltra(_ defaults: UserDefaults = .standard) -> Self {
+        guard let raw = defaults.string(forKey: localUltraPreference),
+              let mode = Self(rawValue: raw), mode != .main else { return .combined }
+        return mode
     }
 
     var url: String? {

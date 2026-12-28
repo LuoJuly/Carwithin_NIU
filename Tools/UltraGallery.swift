@@ -81,7 +81,8 @@ enum UltraGallery {
                     throw GalleryError.message("\(spec.layoutName): snapshot \(snapshot.width)x\(snapshot.height), expected 1920x720")
                 }
 
-                let image = compose(snapshot: snapshot, mapRect: layout.mapRect)
+                let image = compose(snapshot: snapshot, mapRect: layout.mapRect,
+                                    cornerRadius: layout.mapCornerRadius)
                 guard let rendered = image.cgImage, rendered.width == 1920, rendered.height == 720 else {
                     throw GalleryError.message("\(spec.layoutName): composed image is not 1920x720")
                 }
@@ -113,7 +114,7 @@ enum UltraGallery {
     }
 
     @MainActor
-    private static func compose(snapshot: CGImage, mapRect: CGRect) -> UIImage {
+    private static func compose(snapshot: CGImage, mapRect: CGRect, cornerRadius: CGFloat) -> UIImage {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.opaque = true
@@ -126,8 +127,7 @@ enum UltraGallery {
             let window = mapRect.intersection(CGRect(origin: .zero, size: canvasSize))
             if !window.isNull, !window.isEmpty, window.width > 1, window.height > 1 {
                 context.saveGState()
-                let radius = min(window.width, window.height) * 0.055
-                let clip = UIBezierPath(roundedRect: window, cornerRadius: radius)
+                let clip = UIBezierPath(roundedRect: window, cornerRadius: cornerRadius)
                 context.addPath(clip.cgPath)
                 context.clip()
                 drawSchematicMap(in: context, rect: window)

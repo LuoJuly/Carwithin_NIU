@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 import CoreImage
 import CoreMedia
 import CoreVideo
@@ -172,6 +173,41 @@ final class UltraCompositor: @unchecked Sendable {
                                                         y: box.midY - scaled.extent.midY))
     }
 
+    // Local composition only: antialiased rounded map window in final scene coordinates.
+    private static func roundedMap(_ picture: CIImage, rect: CGRect, radius: CGFloat,
+                                   canvas: CGRect) -> CIImage {
+        guard let shape = CIFilter(name: "CIRoundedRectangleGenerator", parameters: [
+            "inputExtent": CIVector(cgRect: CGRect(origin: .zero, size: rect.size)),
+            "inputRadius": radius,
+            "inputColor": CIColor(red: 1, green: 1, blue: 1, alpha: 1)
+        ])?.outputImage else { return picture }
+        let mask = shape.transformed(by: CGAffineTransform(translationX: rect.minX, y: rect.minY))
+        let clear = CIImage(color: .clear).cropped(to: canvas)
+        let padded = mask.composited(over: clear).cropped(to: canvas)
+        return picture.applyingFilter("CIBlendWithAlphaMask", parameters: [
+            kCIInputBackgroundImageKey: clear,
+            kCIInputMaskImageKey: padded
+        ]).cropped(to: canvas)
+    }
+
+    // Local composition only: near-black scrim behind the MapsMedia bottom gauges.
+    private static func bottomScrim(_ scrim: UltraLayout.MapBottomScrim) -> CIImage? {
+        let tint = CIColor(red: 0.02, green: 0.02, blue: 0.03, alpha: scrim.opacity)
+        let clear = CIColor(red: 0.02, green: 0.02, blue: 0.03, alpha: 0)
+        let solidRect = CGRect(x: scrim.extent.minX, y: scrim.extent.minY,
+                               width: scrim.extent.width, height: scrim.solidY)
+        let solid = CIImage(color: tint).cropped(to: solidRect)
+        let fadeRect = CGRect(x: scrim.extent.minX, y: scrim.extent.minY + scrim.solidY,
+                              width: scrim.extent.width, height: scrim.fadeStartY - scrim.solidY)
+        guard let fade = CIFilter(name: "CILinearGradient", parameters: [
+            "inputPoint0": CIVector(x: scrim.extent.midX, y: scrim.solidY),
+            "inputPoint1": CIVector(x: scrim.extent.midX, y: scrim.fadeStartY),
+            "inputColor0": tint,
+            "inputColor1": clear
+        ])?.outputImage?.cropped(to: fadeRect) else { return nil }
+        return fade.composited(over: solid)
+    }
+
     private func render() {
         let center = main.frame, panel = instruments.frame
         let requested = dashboard.view
@@ -284,6 +320,18 @@ final class UltraCompositor: @unchecked Sendable {
             // A zone-sized layer instead needs placement in the package's coordinates.
             let target = !local && map.extent.size == full.size ? full : video
             var picture = fit(map, in: target).composited(over: CIImage(color: .black)).cropped(to: full)
+            // Local composition rounds the fitted map window and protects the
+            // MapsMedia bottom readouts; native DPManaged keeps the package shape.
+            if local, view != .main, let drawing {
+                let layout = drawing.selection.layout
+                if layout.mapCornerRadius > 0 {
+                    picture = Self.roundedMap(picture, rect: video, radius: layout.mapCornerRadius,
+                                              canvas: full)
+                }
+                if let scrim = layout.mapBottomScrim, let layer = Self.bottomScrim(scrim) {
+                    picture = layer.composited(over: picture)
+                }
+            }
             if let overlay { picture = overlay.composited(over: picture) }
             if let music = musicCard.image(for: track, in: video) {
                 musicPanel = UltraMusicPanel(extent: music.extent)
@@ -480,7 +528,20 @@ private final class ManagedInstrumentScene: @unchecked Sendable {
         try vm.draw(in: ctx)
         let window = selection.layout.mapRect
         // MapsMedia uses the entire video as a background under persistent gauges.
-        if window.width < 1920 || window.height < 720 { ctx.clear(window) }
+        if window.width < 1920 || window.height < 720 {
+            let radius = attempt == .local ? selection.layout.mapCornerRadius : 0
+            if radius > 0 {
+                // Keep the scene's corner background outside the local map window.
+                ctx.saveGState()
+                ctx.setBlendMode(.clear)
+                ctx.addPath(CGPath(roundedRect: window, cornerWidth: radius,
+                                   cornerHeight: radius, transform: nil))
+                ctx.fillPath()
+                ctx.restoreGState()
+            } else {
+                ctx.clear(window)
+            }
+        }
         // A nonempty layer tree can still be clipped down to a transparent
         // canvas. Check the BGRA alpha channel before replacing the fallback.
         ctx.flush()

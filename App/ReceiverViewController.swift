@@ -359,8 +359,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var usesUltra: Bool { supportsUltra && CarPlayConnectionMode.load() == .ultra }
     private var supportsClusterCard: Bool { (isNiuProjection && modeControl.selectedSegmentIndex == 1) || usesUltra }
     private var clusterSelection: CarPlayClusterMode {
-        let selected = CarPlayClusterMode.load()
+        loadClusterSelection(localUltra: false)
+    }
+    private func loadClusterSelection(localUltra: Bool) -> CarPlayClusterMode {
+        let selected = localUltra ? CarPlayClusterMode.loadLocalUltra() : CarPlayClusterMode.load()
         return selected == .custom && !supportsClusterCard ? .map : selected
+    }
+    private var localUltraActive: Bool {
+        guard usesUltra else { return false }
+        return (activeCluster?.ultra?.attempt ?? UltraPreferences.attempt) == .local
     }
     private let videoOutputPortField = UITextField()
     private let secureVideoOutputPortField = UITextField()
@@ -3980,7 +3987,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 self.restartCarPlay(reason: message, retryUltra: next)
             }
         }
-        let selected: CarPlayClusterMode = ultra != nil && clusterSelection == .main ? .map : clusterSelection
+        let baseSelection = loadClusterSelection(localUltra: ultra?.attempt == .local)
+        let selected: CarPlayClusterMode = ultra != nil && baseSelection == .main ? .map : baseSelection
         if ultra != nil || (selected != .main && (outputMode != .browser || config.videoOutputPort != nil)) {
             config.cluster = CarPlayClusterSession(mode: selected, supportsGuidance: supportsClusterCard,
                                                  bluetooth: outputMode == .niuBLE && ultra == nil, ultra: ultra)
@@ -13533,7 +13541,9 @@ extension ReceiverViewController {
             }
             let rows = modes.map { mode -> SettingsRow in
                 var row = SettingsRow.action(mode.title, icon: (mode.symbol, .systemTeal)) { [unowned self] in
-                    UserDefaults.standard.set(mode.rawValue, forKey: CarPlayClusterMode.preference)
+                    let key = self.localUltraActive
+                        ? CarPlayClusterMode.localUltraPreference : CarPlayClusterMode.preference
+                    UserDefaults.standard.set(mode.rawValue, forKey: key)
                     if self.running, let cluster = self.activeCluster, let url = mode.url {
                         let previous = cluster.mode
                         cluster.select(mode)
@@ -13543,8 +13553,8 @@ extension ReceiverViewController {
                     self.reloadVisibleSettings()
                 }
                 row.checked = { [unowned self] in
-                    let selected = self.clusterSelection
-                    return (ultra && selected == .main ? .map : selected) == mode
+                    let selected = self.loadClusterSelection(localUltra: self.localUltraActive)
+                    return (self.usesUltra && selected == .main ? .map : selected) == mode
                 }
                 return row
             }
@@ -13552,7 +13562,7 @@ extension ReceiverViewController {
                 ? CWL("这里只设置仪表里的导航区域。系统转向卡取决于 iOS 和导航 App，自定义转向卡由 CarWithin 收到导航提示后叠加。")
                 : CWL("主屏与副屏之间的切换在下次投屏时生效。使用副屏时可直接切换内容，实际画面取决于 iOS 和导航 App 的支持。")
             sections.append(SettingsSection(ultra ? CWL("仪表导航内容") : nil, footer: footer, rows))
-            if self.clusterSelection == .custom {
+            if self.loadClusterSelection(localUltra: self.localUltraActive) == .custom {
                 let positions = ClusterCardCorner.allCases.map { corner -> SettingsRow in
                     var row = SettingsRow.action(corner.title) { [unowned self] in
                         UserDefaults.standard.set(corner.rawValue, forKey: ClusterCardCorner.preference)
