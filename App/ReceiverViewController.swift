@@ -13869,6 +13869,7 @@ extension ReceiverViewController {
             updated.dashboardInterop = settings.transport.dashboard
             updated.dashboardAP = targetMode == .instrumentWiFi && NiuDashboardAP.selected()
             updated.frameOptions = settings.advanced.frames
+            updated.frameDefaultsRevision = NiuFrameOptions.defaultsRevision
             NiuCustomPresetStore.upsert(updated)
             persistNiuCustomActiveIdentity(settings)
             return true
@@ -14275,7 +14276,8 @@ extension ReceiverViewController {
             aspectHorizontalPercent: 100,
             aspectVerticalPercent: 100,
             responseLogging: false,
-            nxDirectStartupPolicyRaw: NiuNXDirectStartupPolicy.compatible.rawValue)
+            nxDirectStartupPolicyRaw: NiuNXDirectStartupPolicy.compatible.rawValue,
+            frameDefaultsRevision: NiuFrameOptions.defaultsRevision)
         NiuCustomPresetStore.upsert(record)
         selectNiuCustomPreset(id: record.id)
         alert(CWL("已导入自定义配置"), CWL("已新增并选中本地自定义配置；不会覆盖同名配置或改动本机网络绑定与私有权限。"))

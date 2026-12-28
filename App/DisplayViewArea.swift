@@ -8315,6 +8315,7 @@ struct NiuCustomPresetRecord: Codable, Equatable, Sendable {
     var frameOptions: NiuFrameOptions? = nil
     // Local only. Legacy and imported profiles leave the model's existing setting intact.
     var dashboardAP: Bool? = nil
+    var frameDefaultsRevision: Int? = nil
 
     var name: String {
         get { payload.name }
@@ -8779,9 +8780,9 @@ enum NiuActiveDelayPolicy {
 
 struct NiuLatencyOptions: Codable, Equatable, Sendable {
     var enabled = true
-    var trigger = 64
-    var target = 48
-    var retries = 1
+    var trigger = 60
+    var target = 32
+    var retries = 2
     var adaptive = true
     var coalesce = true
     var latest = true
@@ -8793,9 +8794,10 @@ struct NiuFrameOptions: Codable, Equatable, Sendable {
     static let targets = [24, 32, 40, 48, 60, 64, 80, 96, 128, 160, 192, 256]
     static let sizes = [10, 15, 20, 25, 30, 40, 50, 60, 70]
     static let speeds = [40, 60, 80, 100, 140, 180, 240, 320]
+    static let defaultsRevision = 1
     var enabled = true
-    var trigger = 128
-    var target = 60
+    var trigger = 60
+    var target = 32
     var retries = 2
     var sticker = false
     var size = 30
@@ -8803,17 +8805,33 @@ struct NiuFrameOptions: Codable, Equatable, Sendable {
     // Optional so existing model settings and .cwprofile snapshots still decode.
     var compatible: NiuLatencyOptions?
 
+    func migratedLegacyDefaults() -> NiuFrameOptions {
+        var result = self
+        if result.trigger == 128 && result.target == 60 && result.retries == 2 {
+            result.trigger = 60
+            result.target = 32
+            result.retries = 2
+        }
+        if var latencyOptions = result.compatible,
+           latencyOptions.trigger == 64 && latencyOptions.target == 48 && latencyOptions.retries == 1 {
+            latencyOptions.trigger = 60
+            latencyOptions.target = 32
+            latencyOptions.retries = 2
+            result.compatible = latencyOptions
+        }
+        return result.bounded
+    }
+
     var latency: NiuLatencyOptions {
         if var saved = compatible {
-            if !Self.triggers.contains(saved.trigger) { saved.trigger = 64 }
-            saved.target = min(saved.trigger, Self.targets.contains(saved.target) ? saved.target : 48)
-            if !(1...2).contains(saved.retries) { saved.retries = 1 }
+            if !Self.triggers.contains(saved.trigger) { saved.trigger = 60 }
+            saved.target = min(saved.trigger, Self.targets.contains(saved.target) ? saved.target : 32)
+            if !(1...2).contains(saved.retries) { saved.retries = 2 }
             return saved
         }
-        if trigger == 128 && target == 60 && retries == 2 {
-            return NiuLatencyOptions(enabled: enabled)
-        }
-        return NiuLatencyOptions(enabled: enabled, trigger: trigger, target: target, retries: retries)
+        let values = bounded
+        return NiuLatencyOptions(enabled: values.enabled, trigger: values.trigger,
+                                 target: values.target, retries: values.retries)
     }
 
     func resolved(forDashboardAP ap: Bool) -> Self {
@@ -8848,8 +8866,8 @@ struct NiuFrameOptions: Codable, Equatable, Sendable {
 
     var bounded: Self {
         var value = self
-        if !Self.triggers.contains(trigger) { value.trigger = 128 }
-        value.target = min(value.trigger, Self.targets.contains(target) ? target : 60)
+        if !Self.triggers.contains(trigger) { value.trigger = 60 }
+        value.target = min(value.trigger, Self.targets.contains(target) ? target : 32)
         if !(1...2).contains(retries) { value.retries = 2 }
         if !Self.sizes.contains(size) { value.size = 30 }
         if !Self.speeds.contains(speed) { value.speed = 80 }
@@ -8880,6 +8898,7 @@ struct NiuAdvancedProjectionSettings: Equatable, Sendable {
 /// 高级选项按车型（无车型身份时按预设）独立持久化；缺键保留各默认值。
 enum NiuAdvancedProjectionStore {
     static let keyPrefix = "niuVideo.advanced."
+    private static let frameDefaultsRevisionPrefix = "niuVideo.frameDefaultsRevision."
     private static let adaptivePacingSuffix = "adaptiveFragmentPacing"
     private static let watchdogSuffix = "linkWatchdogReconnect"
     private static let staticIntervalSuffix = "staticRefreshInterval"
@@ -8898,6 +8917,10 @@ enum NiuAdvancedProjectionStore {
 
     static func key(model: NiuModelIdentity?, preset: NiuPreset, suffix: String) -> String {
         keyPrefix + scopeKey(model: model, preset: preset) + "." + suffix
+    }
+
+    private static func frameDefaultsRevisionKey(model: NiuModelIdentity?, preset: NiuPreset) -> String {
+        frameDefaultsRevisionPrefix + scopeKey(model: model, preset: preset)
     }
 
     static func hasAnyStoredValue(defaults: UserDefaults = .standard) -> Bool {
@@ -8922,9 +8945,21 @@ enum NiuAdvancedProjectionStore {
            let value = NiuStaticRefreshEffect(rawValue: raw) {
             settings.staticRefreshEffect = value
         }
-        if let data = defaults.data(forKey: key(model: model, preset: preset, suffix: "frames")),
+        let framesKey = key(model: model, preset: preset, suffix: "frames")
+        if let data = defaults.data(forKey: framesKey),
            let frames = try? JSONDecoder().decode(NiuFrameOptions.self, from: data) {
             settings.frames = frames.bounded
+        }
+        let revisionKey = frameDefaultsRevisionKey(model: model, preset: preset)
+        if defaults.integer(forKey: revisionKey) < NiuFrameOptions.defaultsRevision {
+            let migrated = settings.frames.migratedLegacyDefaults()
+            if migrated != settings.frames {
+                settings.frames = migrated
+                if let data = try? JSONEncoder().encode(migrated) {
+                    defaults.set(data, forKey: framesKey)
+                }
+            }
+            defaults.set(NiuFrameOptions.defaultsRevision, forKey: revisionKey)
         }
         if let value = bool(ringSuffix) { settings.showBreathingRing = value }
         settings.efficientVideo = bool(efficientVideoSuffix) ?? true
@@ -8946,6 +8981,8 @@ enum NiuAdvancedProjectionStore {
         defaults.set(settings.staticRefreshInterval.rawValue, forKey: storageKey(staticIntervalSuffix))
         defaults.set(settings.staticRefreshEffect.rawValue, forKey: storageKey(staticEffectSuffix))
         defaults.set(try? JSONEncoder().encode(settings.frames), forKey: storageKey("frames"))
+        defaults.set(NiuFrameOptions.defaultsRevision,
+                     forKey: frameDefaultsRevisionKey(model: model, preset: preset))
         defaults.set(settings.showBreathingRing, forKey: storageKey(ringSuffix))
         defaults.set(settings.efficientVideo, forKey: storageKey(efficientVideoSuffix))
         defaults.set(settings.encodingStrategy1_5_44, forKey: storageKey(encodingStrategySuffix))

@@ -3100,7 +3100,8 @@ struct NiuVideoSettings: Equatable {
             responseLogging: responseLogging,
             nxDirectStartupPolicyRaw: transport.nxDirectStartupPolicy.rawValue,
             dashboardInterop: transport.dashboard, frameOptions: advanced.frames,
-            dashboardAP: mode == .instrumentWiFi && NiuDashboardAP.selected())
+            dashboardAP: mode == .instrumentWiFi && NiuDashboardAP.selected(),
+            frameDefaultsRevision: NiuFrameOptions.defaultsRevision)
     }
 
     /// 应用本机自定义配置：保留本机私有权限/绑定选项（背景定位保活、按车自动 Wi-Fi 等）。
@@ -3108,8 +3109,15 @@ struct NiuVideoSettings: Equatable {
                                     defaults: UserDefaults = .standard) {
         let payload = record.payload
         guard NiuCustomPresetFileCodec.isValid(payload) else { return }
-        advanced.frames = record.frameOptions?.bounded ?? NiuFrameOptions()
-        model = NiuCustomPresetModelMapping.modelIdentity(for: payload.model)
+        let targetModel = NiuCustomPresetModelMapping.modelIdentity(for: payload.model)
+        if let storedFrames = record.frameOptions?.bounded {
+            advanced.frames = (record.frameDefaultsRevision ?? 0) < NiuFrameOptions.defaultsRevision
+                ? storedFrames.migratedLegacyDefaults()
+                : storedFrames
+        } else {
+            advanced.frames = NiuFrameOptions()
+        }
+        model = targetModel
         preset = NiuCustomPresetModelMapping.preset(
             for: payload.model, width: payload.width, height: payload.height,
             basePresetRaw: record.basePresetRaw.isEmpty ? nil : record.basePresetRaw)

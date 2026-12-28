@@ -15,6 +15,7 @@ class NiuCustomPresetTest {
         val imported = niuLocalSettingsFromShare(file, model, local)
         assertEquals(local.ipOverride, imported.ipOverride)
         assertTrue(imported.replyLogging)
+        assertEquals(NiuFrameOptions(), imported.frames)
         assertEquals(NiuConnectionMode.WIFI_DIRECT_P2P, imported.connectionMode)
         val json = encodeNiuPresetShare(niuPresetShareFromLocal(file.name, model, imported).getOrThrow())
         assertEquals(file, decodeNiuPresetShare(json))

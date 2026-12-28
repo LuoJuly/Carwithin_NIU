@@ -4,9 +4,17 @@ import android.media.MediaCodec
 import android.os.Bundle
 import org.json.JSONObject
 
+private const val DEFAULT_TRIGGER_KIB = 60
+private const val DEFAULT_TARGET_KIB = 32
+private const val DEFAULT_RETRIES = 2
+private const val FRAME_DEFAULTS_REVISION = 1
+
 // Keep legacy controls independent from the two low-latency links.
 data class NiuLatencyOptions(
-    val enabled: Boolean = true, val trigger: Int = 64, val target: Int = 48, val retries: Int = 1,
+    val enabled: Boolean = true,
+    val trigger: Int = DEFAULT_TRIGGER_KIB,
+    val target: Int = DEFAULT_TARGET_KIB,
+    val retries: Int = DEFAULT_RETRIES,
     val adaptive: Boolean = true, val coalesce: Boolean = true, val latest: Boolean = true,
     val keepAlive: Boolean = true,
 ) {
@@ -16,10 +24,11 @@ data class NiuLatencyOptions(
 
     companion object {
         fun load(json: JSONObject): NiuLatencyOptions {
-            val trigger = json.optInt("trigger").takeIf { it in NiuFrameOptions.triggers } ?: 64
+            val trigger = json.optInt("trigger").takeIf { it in NiuFrameOptions.triggers } ?: DEFAULT_TRIGGER_KIB
             return NiuLatencyOptions(json.optBoolean("enabled", true), trigger,
-                minOf(trigger, json.optInt("target").takeIf { it in NiuFrameOptions.targets } ?: 48),
-                json.optInt("retries").takeIf { it in 1..2 } ?: 1, json.optBoolean("adaptive", true),
+                minOf(trigger, json.optInt("target").takeIf { it in NiuFrameOptions.targets } ?: DEFAULT_TARGET_KIB),
+                json.optInt("retries").takeIf { it in 1..2 } ?: DEFAULT_RETRIES,
+                json.optBoolean("adaptive", true),
                 json.optBoolean("coalesce", true), json.optBoolean("latest", true), json.optBoolean("keepAlive", true))
         }
     }
@@ -28,9 +37,9 @@ data class NiuLatencyOptions(
 // Local-only settings. Preset sharing never embeds a user's media.
 data class NiuFrameOptions(
     val enabled: Boolean = true,
-    val trigger: Int = 128,
-    val target: Int = 60,
-    val retries: Int = 2,
+    val trigger: Int = DEFAULT_TRIGGER_KIB,
+    val target: Int = DEFAULT_TARGET_KIB,
+    val retries: Int = DEFAULT_RETRIES,
     val sticker: Boolean = false,
     val size: Int = 30,
     val speed: Int = 80,
@@ -41,9 +50,7 @@ data class NiuFrameOptions(
     fun latency(ap: Boolean, hotspot: Boolean): NiuLatencyOptions? {
         if (!ap && !hotspot) return null
         val saved = if (ap) dashboard else phone
-        return saved ?: if (trigger == 128 && target == 60 && retries == 2)
-            NiuLatencyOptions(enabled = enabled)
-        else NiuLatencyOptions(enabled, trigger, target, retries)
+        return saved ?: NiuLatencyOptions(enabled, trigger, target, retries)
     }
 
     fun resolved(tuning: NiuLatencyOptions?) = if (tuning == null) this else
@@ -53,6 +60,7 @@ data class NiuFrameOptions(
         .put("target", target).put("retries", retries).put("sticker", sticker)
         .put("efficientVideo", efficientVideo)
         .put("size", size).put("speed", speed).put("dashboard", dashboard?.json()).put("phone", phone?.json())
+        .put("defaultsRevision", FRAME_DEFAULTS_REVISION)
 
     companion object {
         val triggers = listOf(32, 48, 60, 64, 80, 96, 128, 160, 192, 256)
@@ -61,17 +69,39 @@ data class NiuFrameOptions(
         val speeds = listOf(40, 60, 80, 100, 140, 180, 240, 320)
         fun load(json: JSONObject?): NiuFrameOptions {
             if (json == null) return NiuFrameOptions()
-            val trigger = json.optInt("trigger").takeIf { it in triggers } ?: 128
-            return NiuFrameOptions(json.optBoolean("enabled", true), trigger,
-                minOf(trigger, json.optInt("target").takeIf { it in targets } ?: 60),
-                json.optInt("retries").takeIf { it in 1..2 } ?: 2, json.optBoolean("sticker"),
+            val trigger = json.optInt("trigger").takeIf { it in triggers } ?: DEFAULT_TRIGGER_KIB
+            val loaded = NiuFrameOptions(json.optBoolean("enabled", true), trigger,
+                minOf(trigger, json.optInt("target").takeIf { it in targets } ?: DEFAULT_TARGET_KIB),
+                json.optInt("retries").takeIf { it in 1..2 } ?: DEFAULT_RETRIES, json.optBoolean("sticker"),
                 json.optInt("size").takeIf { it in sizes } ?: 30,
                 json.optInt("speed").takeIf { it in speeds } ?: 80,
                 json.optJSONObject("dashboard")?.let { NiuLatencyOptions.load(it) },
                 json.optJSONObject("phone")?.let { NiuLatencyOptions.load(it) },
                 json.optBoolean("efficientVideo", true))
+            return if (json.optInt("defaultsRevision", 0) < FRAME_DEFAULTS_REVISION)
+                migrateLegacyFrameDefaults(loaded) else loaded
         }
     }
+}
+
+private fun migrateLegacyFrameDefaults(frames: NiuFrameOptions): NiuFrameOptions {
+    val base = if (frames.trigger == 128 && frames.target == 60 && frames.retries == 2) {
+        frames.copy(trigger = DEFAULT_TRIGGER_KIB, target = DEFAULT_TARGET_KIB, retries = DEFAULT_RETRIES)
+    } else {
+        frames
+    }
+    fun migrateLatency(value: NiuLatencyOptions?): NiuLatencyOptions? =
+        value?.let {
+            if (it.trigger == 64 && it.target == 48 && it.retries == 1) it.copy(
+                trigger = DEFAULT_TRIGGER_KIB,
+                target = DEFAULT_TARGET_KIB,
+                retries = DEFAULT_RETRIES,
+            ) else it
+        }
+    return base.copy(
+        dashboard = migrateLatency(base.dashboard),
+        phone = migrateLatency(base.phone),
+    )
 }
 
 // One sample per complete write. Ignore handshake time and isolated spikes.

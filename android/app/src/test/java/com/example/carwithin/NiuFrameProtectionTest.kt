@@ -9,18 +9,19 @@ class NiuFrameProtectionTest {
         val base = NiuFrameOptions()
         assertTrue(64 in NiuFrameOptions.triggers && 64 in NiuFrameOptions.targets)
         assertNull(base.latency(false, false))
-        assertEquals(128, base.resolved(null).trigger)
+        assertEquals(60, base.resolved(null).trigger)
+        assertEquals(32, base.resolved(null).target)
         val defaults = NiuLatencyOptions()
         assertEquals(defaults, base.latency(true, false))
         assertEquals(defaults, base.latency(false, true))
-        assertEquals(64, defaults.trigger)
-        assertEquals(48, defaults.target)
-        assertEquals(1, defaults.retries)
+        assertEquals(60, defaults.trigger)
+        assertEquals(32, defaults.target)
+        assertEquals(2, defaults.retries)
         assertTrue(defaults.enabled && defaults.latest && defaults.adaptive && defaults.coalesce && defaults.keepAlive)
         val legacy = NiuFrameOptions(false, 80, 60, 2, true)
         assertEquals(legacy, legacy.resolved(legacy.latency(true, false)))
         val off = defaults.copy(enabled = false, adaptive = false, coalesce = false, latest = false,
-            keepAlive = false, target = 64)
+            keepAlive = false, target = 60)
         val choices = base.copy(dashboard = off, phone = defaults.copy(trigger = 96))
         assertEquals(choices, NiuFrameOptions.load(choices.json()))
         for (model in InstrumentModel.entries.filter { it.usesNiu && it.profile != null }) {
@@ -105,6 +106,176 @@ class NiuFrameProtectionTest {
         }
     }
 
+    @Test fun allWifiModelsDefaultTo60_32_2AcrossModesAndReset() {
+        val expected = NiuFrameOptions(enabled = true, trigger = 60, target = 32, retries = 2)
+        val expectedLatency = NiuLatencyOptions(enabled = true, trigger = 60, target = 32, retries = 2)
+        assertEquals(expectedLatency, NiuLatencyOptions())
+        for (model in InstrumentModel.entries.filter { it.usesNiu && it.profile != null }) {
+            val defaults = NiuSettings.defaultFor(model)
+            assertEquals("default frames for ${model.name}", expected, defaults.frames)
+            assertEquals("factory frames for ${model.name}", expected, niuFactoryCustomSettings(model).frames)
+            for (mode in NiuConnectionMode.entries) {
+                val settings = defaults.copy(
+                    connectionMode = mode,
+                    dashboardApRequested = mode == NiuConnectionMode.DASHBOARD_WIFI,
+                )
+                val frame = settings.toStreamOptions().frames()
+                assertEquals(expected, frame)
+                val tuned = frame.resolved(
+                    frame.latency(settings.dashboardCompatibility, mode == NiuConnectionMode.PHONE_HOTSPOT),
+                )
+                assertEquals(expected, tuned)
+                assertEquals(expectedLatency, frame.latency(true, false))
+                assertEquals(expectedLatency, frame.latency(false, true))
+            }
+            val custom = defaults.copy(
+                frames = NiuFrameOptions(enabled = false, trigger = 80, target = 40, retries = 1),
+                connectionMode = NiuConnectionMode.DASHBOARD_WIFI,
+                dashboardApRequested = true,
+            )
+            assertEquals("reset frames for ${model.name}", expected, NiuSettings.standardFor(model, custom).frames)
+        }
+        // A new explicit 128/60/2 choice keeps its own values on every route instead of reverting to 64/48/1.
+        val explicitLegacyValues = NiuFrameOptions(enabled = true, trigger = 128, target = 60, retries = 2)
+        for (ap in listOf(false, true)) {
+            for (hotspot in listOf(false, true)) {
+                if (!ap && !hotspot) continue
+                val latency = explicitLegacyValues.latency(ap, hotspot)
+                assertEquals(128, latency?.trigger)
+                assertEquals(60, latency?.target)
+                assertEquals(2, latency?.retries)
+                assertTrue(latency?.enabled == true)
+            }
+        }
+    }
+
+    @Test fun legacyFrameDefaultsMigrateOnceAndPreserveCustomization() {
+        val models = InstrumentModel.entries.filter { it.usesNiu && it.profile != null }
+        val expected = NiuFrameOptions(enabled = true, trigger = 60, target = 32, retries = 2)
+        val legacyFrames = NiuFrameOptions(
+            enabled = true,
+            trigger = 128,
+            target = 60,
+            retries = 2,
+            sticker = true,
+            size = 40,
+            speed = 100,
+            dashboard = NiuLatencyOptions(
+                enabled = true,
+                trigger = 64,
+                target = 48,
+                retries = 1,
+                adaptive = false,
+                coalesce = false,
+                latest = false,
+                keepAlive = false,
+            ),
+            phone = NiuLatencyOptions(
+                enabled = false,
+                trigger = 64,
+                target = 48,
+                retries = 1,
+                latest = false,
+            ),
+            efficientVideo = false,
+        )
+        val expectedMigrated = NiuFrameOptions(
+            enabled = true,
+            trigger = 60,
+            target = 32,
+            retries = 2,
+            sticker = true,
+            size = 40,
+            speed = 100,
+            dashboard = NiuLatencyOptions(
+                enabled = true,
+                trigger = 60,
+                target = 32,
+                retries = 2,
+                adaptive = false,
+                coalesce = false,
+                latest = false,
+                keepAlive = false,
+            ),
+            phone = NiuLatencyOptions(
+                enabled = false,
+                trigger = 60,
+                target = 32,
+                retries = 2,
+                latest = false,
+            ),
+            efficientVideo = false,
+        )
+        val disabledLegacy = NiuFrameOptions(
+            enabled = false,
+            trigger = 128,
+            target = 60,
+            retries = 2,
+            dashboard = NiuLatencyOptions(enabled = false, trigger = 64, target = 48, retries = 1),
+        )
+        val disabledExpected = NiuFrameOptions(
+            enabled = false,
+            trigger = 60,
+            target = 32,
+            retries = 2,
+            dashboard = NiuLatencyOptions(enabled = false, trigger = 60, target = 32, retries = 2),
+        )
+        val custom = NiuFrameOptions(
+            enabled = true,
+            trigger = 80,
+            target = 48,
+            retries = 1,
+            sticker = true,
+            dashboard = NiuLatencyOptions(enabled = true, trigger = 64, target = 48, retries = 2),
+            phone = NiuLatencyOptions(enabled = true, trigger = 80, target = 48, retries = 1),
+        )
+        fun legacyJson(defaults: NiuSettings, frames: NiuFrameOptions): String {
+            val json = JSONObject(NiuSettingsCodec.encode(defaults.copy(frames = frames)))
+            json.getJSONObject("frames").remove("defaultsRevision")
+            return json.toString()
+        }
+        for (model in models) {
+            val defaults = NiuSettings.defaultFor(model)
+            assertEquals("legacy migration for ${model.name}", expectedMigrated,
+                NiuSettingsCodec.decode(legacyJson(defaults, legacyFrames), defaults, model).frames)
+            assertEquals("disabled migration for ${model.name}", disabledExpected,
+                NiuSettingsCodec.decode(legacyJson(defaults, disabledLegacy), defaults, model).frames)
+            assertEquals("custom preserved for ${model.name}", custom,
+                NiuSettingsCodec.decode(legacyJson(defaults, custom), defaults, model).frames)
+            val missingFramesJson = JSONObject(NiuSettingsCodec.encode(defaults))
+                .apply { remove("frames") }.toString()
+            assertEquals(expected, NiuSettingsCodec.decode(missingFramesJson, defaults, model).frames)
+        }
+        // Snapshot and local preset decode use the same one-time migration.
+        val model = InstrumentModel.NIU_480
+        val defaults = NiuSettings.defaultFor(model)
+        val snapshot = NiuProfileSnapshotCodec.snapshot(defaults.copy(frames = legacyFrames))
+        val snapshotRaw = JSONObject(
+            requireNotNull(
+                NiuProfileSnapshotCodec.encodeWifi(snapshot, model, NiuConnectionMode.WIFI_DIRECT_P2P),
+            ),
+        ).apply { getJSONObject("frames").remove("defaultsRevision") }.toString()
+        assertEquals(
+            expectedMigrated,
+            requireNotNull(
+                NiuProfileSnapshotCodec.decodeWifi(snapshotRaw, model, NiuConnectionMode.WIFI_DIRECT_P2P),
+            ).frames,
+        )
+        val prefs = NiuAspectCompensationTest.MemoryPrefs()
+        prefs.edit().putString(NiuSettingsStore.key(model), legacyJson(defaults, legacyFrames)).apply()
+        assertEquals(expectedMigrated, NiuSettingsStore.load(prefs, model).frames)
+
+        // Once saved by this version, manually choosing old values again is preserved.
+        NiuSettingsStore.save(prefs, model, defaults.copy(frames = legacyFrames))
+        assertEquals(legacyFrames, NiuSettingsStore.load(prefs, model).frames)
+        val explicitValues = NiuFrameOptions(enabled = true, trigger = 128, target = 60, retries = 2)
+        NiuSettingsStore.save(prefs, model, defaults.copy(frames = explicitValues))
+        val reloaded = NiuSettingsStore.load(prefs, model).frames
+        assertEquals(explicitValues, reloaded)
+        assertEquals(128, reloaded.latency(true, false)?.trigger)
+        assertEquals(60, reloaded.latency(false, true)?.target)
+    }
+
     @Test fun sceneLimitsAreAbsoluteAndRecoverImmediately() {
         assertTrue(NiuFrameOptions.load(JSONObject()).efficientVideo)
         val scene = NiuSceneBudget(800, 480, 60)
@@ -129,7 +300,7 @@ class NiuFrameProtectionTest {
         policy.adjust(4_500_000)
         policy.adjust(requireNotNull(policy.sceneTarget(3_000_000)))
         assertEquals(3_000_000, policy.rate)
-        assertEquals(843_750, policy.lower(160 * 1024))
+        assertEquals(450_000, policy.lower(160 * 1024))
         assertEquals(4_500_000, policy.sceneTarget(Int.MAX_VALUE))
         policy.adjust(650_000)
         assertNull(policy.sceneTarget(1_200_000))
@@ -164,8 +335,8 @@ class NiuFrameProtectionTest {
         val off = NiuPeakRate(1000000, NiuFrameOptions(enabled = false))
         assertFalse(off.start(300 * 1024, 0L))
         val policy = NiuPeakRate(1000000, NiuFrameOptions())
-        assertFalse(policy.start(128 * 1024, 0))
-        assertTrue(policy.start(160 * 1024, 100))
+        assertFalse(policy.start(60 * 1024, 0))
+        assertTrue(policy.start(60 * 1024 + 1, 100))
         assertFalse(policy.start(160 * 1024, 599))
         policy.adjust(policy.lower(160 * 1024)!!)
         assertEquals(200000, policy.rate)

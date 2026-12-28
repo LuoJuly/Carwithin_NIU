@@ -7,7 +7,6 @@ import Security
 
 #if canImport(UIKit)
 import UIKit
-import NavigationJPEG
 #endif
 
 /// Self-contained localization for this reference module, which is also compiled
@@ -4056,6 +4055,53 @@ public enum NiuAdaptiveNavigationJPEG {
         return .failed(iterations: iterations, lastBytes: lastBytes)
     }
 
+    /// Bounded higher-quality search over the system JPEG encoder. The previous
+    /// frame quality is probed first when available; the range is capped at
+    /// start + 20 points (100 max) or the current adaptive quality, and every
+    /// accepted candidate must fit the byte budget and pass `accept`. At most
+    /// `maximumAttempts` encodes are made; failure lets the caller use the
+    /// unchanged ordinary system path.
+    public static func searchHD(maximumBytes: Int,
+                                initialQuality: Double,
+                                previousQuality: Int? = nil,
+                                adaptiveFrame: Bool = false,
+                                maximumAttempts: Int = 9,
+                                encoder: (Double) -> Data?,
+                                accept: (Data) -> Bool) -> NiuAdaptiveJPEGEncodeResult {
+        guard maximumBytes > 0, maximumAttempts > 0, initialQuality.isFinite else {
+            return .failed(iterations: 0, lastBytes: 0)
+        }
+        let start = Int((min(1, max(0.01, initialQuality)) * 100).rounded())
+        let ceiling = adaptiveFrame ? start : min(100, start + 20)
+        var low = 1
+        var high = ceiling
+        var quality = min(max(previousQuality ?? start, low), high)
+        var best: (data: Data, quality: Int)?
+        var lastBytes = 0
+        var iterations = 0
+
+        while low <= high && iterations < maximumAttempts {
+            iterations += 1
+            let data = encoder(Double(quality) / 100)
+            if let data { lastBytes = data.count }
+            let accepted = data.map {
+                !$0.isEmpty && $0.count <= maximumBytes && accept($0)
+            } ?? false
+            if accepted, let data {
+                best = (data, quality)
+                low = quality + 1
+                quality = iterations == 1 ? low : (low + high) / 2
+            } else {
+                high = quality - 1
+                quality = iterations == 1 ? high : (low + high) / 2
+            }
+        }
+        guard let best else {
+            return .failed(iterations: iterations, lastBytes: lastBytes)
+        }
+        return .encoded(best.data, quality: Double(best.quality) / 100, iterations: iterations)
+    }
+
     /// One bounded lower-quality retry: at most 80% of the current quality and
     /// strictly lower. Returns nil when no positive lower quality exists.
     public static func non420RetryQuality(current: Double) -> Double? {
@@ -6220,35 +6266,30 @@ public enum NiuAdaptiveNavigationImagePreparer {
                                   initialQuality: Double, previous: Int?,
                                   adaptiveFrame: Bool) -> NiuBLEPreparedNavigationImage? {
         let w = profile.width, h = profile.height, limit = profile.maximumFileBytes
-        guard let source = rendered.cgImage, source.width == w, source.height == h,
-              initialQuality.isFinite, (1...9216).contains(limit),
-              let space = CGColorSpace(name: CGColorSpace.sRGB),
-              let bitmap = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8,
-                                     bytesPerRow: w * 4, space: space,
-                                     bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue |
-                                         CGImageAlphaInfo.premultipliedLast.rawValue),
-              let pixels = bitmap.data else { return nil }
-        bitmap.draw(source, in: CGRect(x: 0, y: 0, width: w, height: h))
-        let start = Int((min(1, max(0.01, initialQuality)) * 100).rounded())
-        let ceiling = adaptiveFrame ? start : min(100, start + 20)
-        var output = Data(count: limit)
-        var quality: Int32 = 0, attempts: Int32 = 0
-        let count = withExtendedLifetime(bitmap) {
-            output.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) -> Int32 in
-                cw_navigation_jpeg(pixels.assumingMemoryBound(to: UInt8.self), Int32(w), Int32(h),
-                                   Int32(w * 4), Int32(clamping: previous ?? start), Int32(ceiling),
-                                   bytes.bindMemory(to: UInt8.self).baseAddress, Int32(limit),
-                                   &quality, &attempts)
-            }
-        }
-        guard count > 0, Int(count) <= limit else { return nil }
-        output.count = Int(count)
-        let image = NiuBLEPreparedNavigationImage(jpegData: output, width: w, height: h,
-            quality: Double(quality) / 100, searchIterations: Int(attempts))
-        let header = image.inspection
-        guard image.isValid, header.isCompatible, header.frame == .baseline,
-              header.precision == 8, header.sampling == .yuv420 else { return nil }
-        return image
+        guard initialQuality.isFinite, (1...9216).contains(limit) else { return nil }
+        let result = NiuAdaptiveNavigationJPEG.searchHD(
+            maximumBytes: limit,
+            initialQuality: initialQuality,
+            previousQuality: previous,
+            adaptiveFrame: adaptiveFrame,
+            encoder: { quality in
+                NiuBLEProjectionImageRenderer.jpegData(from: rendered, quality: quality)
+            },
+            accept: { data in
+                let header = NiuBLEJPEGInspector.inspect(data,
+                                                         expectedWidth: w,
+                                                         expectedHeight: h)
+                return !data.isEmpty && header.isHeaderValid && header.isCompatible
+                    && header.frame == .baseline && header.precision == 8
+                    && header.componentCount == 3 && header.sampling == .yuv420
+                    && header.width == w && header.height == h
+            })
+        guard case .encoded(let jpeg, let quality, let iterations) = result else { return nil }
+        return NiuBLEPreparedNavigationImage(jpegData: jpeg,
+                                             width: w,
+                                             height: h,
+                                             quality: quality,
+                                             searchIterations: iterations)
     }
 
     public static func prepare(data: Data,

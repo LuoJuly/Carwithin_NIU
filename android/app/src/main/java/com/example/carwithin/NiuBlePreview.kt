@@ -348,14 +348,7 @@ internal fun niuBlePrepareNavigationImage(
                 settings.photoOptions?.get(if (subsequent) NiuPhotoField.NEXT else NiuPhotoField.FIRST)
                     ?: NiuBleAdaptiveFirstQuality
             }
-            if (settings.photoOptions?.hdNavigation == true) {
-                NiuHdJpeg.prepare(output, sourceBytes, settings.photoMaxBytes, start,
-                    previousHdQuality, qualityOverride != null)?.let { return it }
-            }
-            val sized = niuBleAdaptiveJpeg(
-                maxBytes = settings.photoMaxBytes,
-                startQuality = start,
-            ) { quality ->
+            val encode: (Int) -> ByteArray? = { quality ->
                 ByteArrayOutputStream().use { stream ->
                     if (output.compress(Bitmap.CompressFormat.JPEG, quality, stream)) {
                         stream.toByteArray()
@@ -364,8 +357,32 @@ internal fun niuBlePrepareNavigationImage(
                     }
                 }
             }
+            val selected = niuBleSelectAdaptiveJpeg(
+                hdEnabled = settings.photoOptions?.hdNavigation == true,
+                maxBytes = settings.photoMaxBytes,
+                startQuality = start,
+                previousHdQuality = previousHdQuality,
+                adaptive = qualityOverride != null,
+                encode = encode,
+                accept = { NiuHdJpeg.compatible(it, targetWidth, targetHeight) },
+            )
+            val sized = selected.result
             val jpeg = sized.bytes
                 ?: return NiuBleImagePreparation.Failed(sized.reason ?: "JPEG 编码失败")
+            if (selected.hd) {
+                return NiuBleImagePreparation.Ready(
+                    NiuBlePreparedImage(
+                        jpeg = jpeg,
+                        width = targetWidth,
+                        height = targetHeight,
+                        quality = sized.quality ?: start,
+                        sourceBytes = sourceBytes,
+                        maxBytes = settings.photoMaxBytes,
+                        attempts = sized.attempts,
+                        inspection = niuBleInspectJpeg(jpeg),
+                    ),
+                )
+            }
             return niuBleFinalizePreparedImage(
                 jpeg = jpeg,
                 quality = sized.quality ?: NiuBleAdaptiveFirstQuality,
@@ -374,15 +391,7 @@ internal fun niuBlePrepareNavigationImage(
                 targetHeight = targetHeight,
                 sourceBytes = sourceBytes,
                 maxBytes = settings.photoMaxBytes,
-                encode = { retryQuality ->
-                    ByteArrayOutputStream().use { stream ->
-                        if (output.compress(Bitmap.CompressFormat.JPEG, retryQuality, stream)) {
-                            stream.toByteArray()
-                        } else {
-                            null
-                        }
-                    }
-                },
+                encode = encode,
             )
         }
         val quality = settings.subsequentQuality.coerceIn(1, 100)

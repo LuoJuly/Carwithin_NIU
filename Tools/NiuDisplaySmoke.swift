@@ -2458,27 +2458,106 @@ struct NiuDisplaySmoke {
         precondition(NiuStaticRefreshEffect.dim.isTransientDark && NiuStaticRefreshEffect.black.isTransientDark)
         precondition(!NiuStaticRefreshEffect.breathe.isTransientDark && !NiuStaticRefreshEffect.water.isTransientDark)
 
+        precondition(defaultsExpected.frames.enabled && defaultsExpected.frames.trigger == 60 &&
+                     defaultsExpected.frames.target == 32 && defaultsExpected.frames.retries == 2 &&
+                     !defaultsExpected.frames.sticker)
+        let apDefaults = defaultsExpected.frames.resolved(forDashboardAP: true)
+        precondition(apDefaults.enabled && apDefaults.trigger == 60 &&
+                     apDefaults.target == 32 && apDefaults.retries == 2)
+        let latencyDefaults = defaultsExpected.frames.latency
+        precondition(latencyDefaults.enabled && latencyDefaults.trigger == 60 &&
+                     latencyDefaults.target == 32 && latencyDefaults.retries == 2 &&
+                     latencyDefaults.keepAlive && latencyDefaults.adaptive &&
+                     latencyDefaults.latest && latencyDefaults.coalesce)
+        for model in NiuModelIdentity.allCases {
+            precondition(NiuAdvancedProjectionStore.load(
+                model: model, preset: model.preset, defaults: defaults) == defaultsExpected)
+        }
+        let explicitOldValues = NiuFrameOptions(enabled: true, trigger: 128, target: 60, retries: 2)
+        for ap in [false, true] {
+            let resolved = explicitOldValues.resolved(forDashboardAP: ap)
+            precondition(resolved.trigger == 128 && resolved.target == 60 && resolved.retries == 2)
+        }
+        let invalidLatency = NiuFrameOptions(
+            enabled: true, trigger: 60, target: 32, retries: 2,
+            compatible: NiuLatencyOptions(enabled: true, trigger: 999, target: 999, retries: 99)).latency
+        precondition(invalidLatency.trigger == 60 && invalidLatency.target == 32 &&
+                     invalidLatency.retries == 2)
+
+        let legacyFrames = NiuFrameOptions(
+            enabled: true, trigger: 128, target: 60, retries: 2,
+            sticker: true, size: 40, speed: 100,
+            compatible: NiuLatencyOptions(enabled: true, trigger: 64, target: 48, retries: 1,
+                                          adaptive: false, coalesce: false,
+                                          latest: false, keepAlive: false))
+        let migratedFrames = legacyFrames.migratedLegacyDefaults()
+        precondition(migratedFrames.enabled && migratedFrames.trigger == 60 &&
+                     migratedFrames.target == 32 && migratedFrames.retries == 2 &&
+                     migratedFrames.sticker && migratedFrames.size == 40 &&
+                     migratedFrames.speed == 100)
+        precondition(migratedFrames.compatible?.enabled == true &&
+                     migratedFrames.compatible?.trigger == 60 &&
+                     migratedFrames.compatible?.target == 32 &&
+                     migratedFrames.compatible?.retries == 2 &&
+                     migratedFrames.compatible?.adaptive == false &&
+                     migratedFrames.compatible?.coalesce == false &&
+                     migratedFrames.compatible?.latest == false &&
+                     migratedFrames.compatible?.keepAlive == false)
+        let disabledLegacy = NiuFrameOptions(
+            enabled: false, trigger: 128, target: 60, retries: 2,
+            compatible: NiuLatencyOptions(enabled: false, trigger: 64, target: 48, retries: 1))
+        let disabledMigrated = disabledLegacy.migratedLegacyDefaults()
+        precondition(!disabledMigrated.enabled &&
+                     disabledMigrated.compatible?.enabled == false &&
+                     disabledMigrated.trigger == 60 && disabledMigrated.target == 32 &&
+                     disabledMigrated.retries == 2 &&
+                     disabledMigrated.compatible?.trigger == 60 &&
+                     disabledMigrated.compatible?.target == 32 &&
+                     disabledMigrated.compatible?.retries == 2)
+        let customLegacy = NiuFrameOptions(
+            enabled: true, trigger: 80, target: 48, retries: 1,
+            sticker: true, size: 40, speed: 100,
+            compatible: NiuLatencyOptions(enabled: true, trigger: 64, target: 48, retries: 2))
+        precondition(customLegacy.migratedLegacyDefaults() == customLegacy)
+
+        // Legacy defaults migrate only once per model/preset scope; later explicit old values survive.
+        let migrationSuite = "CarWithin.NiuAdvancedProjectionSmoke.FrameMigration"
+        guard let migrationDefaults = UserDefaults(suiteName: migrationSuite) else {
+            preconditionFailure("frame migration defaults")
+        }
+        migrationDefaults.removePersistentDomain(forName: migrationSuite)
+        defer { migrationDefaults.removePersistentDomain(forName: migrationSuite) }
+        for model in NiuModelIdentity.allCases {
+            let preset = model.preset
+            migrationDefaults.set(
+                try? JSONEncoder().encode(legacyFrames),
+                forKey: NiuAdvancedProjectionStore.key(model: model, preset: preset, suffix: "frames"))
+            let migrated = NiuAdvancedProjectionStore.load(
+                model: model, preset: preset, defaults: migrationDefaults)
+            precondition(migrated.frames == migratedFrames)
+            var manualOld = NiuAdvancedProjectionSettings()
+            manualOld.frames = legacyFrames
+            NiuAdvancedProjectionStore.save(manualOld, model: model, preset: preset,
+                                            defaults: migrationDefaults)
+            precondition(NiuAdvancedProjectionStore.load(
+                model: model, preset: preset, defaults: migrationDefaults).frames == legacyFrames.bounded)
+        }
+
         let wind = NiuModelIdentity.nxWindPro2026
         let windPreset = NiuPreset.niuOS800x480
-        precondition(NiuAdvancedProjectionStore.load(model: wind, preset: windPreset, defaults: defaults) == defaultsExpected)
-        precondition(defaultsExpected.efficientVideo)
         var custom = NiuAdvancedProjectionSettings()
         custom.efficientVideo = false
         custom.adaptiveFragmentPacing = false
         custom.linkWatchdogReconnect = false
-        precondition(defaultsExpected.frames.enabled && defaultsExpected.frames.trigger == 128 &&
-                     defaultsExpected.frames.target == 60 && !defaultsExpected.frames.sticker)
         var compatibleFrames = NiuFrameOptions()
         precondition(NiuFrameOptions.triggers.contains(64) && NiuFrameOptions.targets.contains(64))
         let compatibleDefaults = compatibleFrames.resolved(forDashboardAP: true)
-        precondition(compatibleDefaults.trigger == 64 && compatibleDefaults.target == 48 &&
-                     compatibleDefaults.retries == 1 && compatibleDefaults.enabled)
-        let tuning = compatibleFrames.latency
-        precondition(tuning.keepAlive && tuning.adaptive && tuning.latest && tuning.coalesce)
-        compatibleFrames.editProtection(forDashboardAP: true) { $0.target = 64 }
+        precondition(compatibleDefaults.trigger == 60 && compatibleDefaults.target == 32 &&
+                     compatibleDefaults.retries == 2 && compatibleDefaults.enabled)
+        compatibleFrames.editProtection(forDashboardAP: true) { $0.target = 24 }
         compatibleFrames.compatible?.keepAlive = false
-        precondition(compatibleFrames.resolved(forDashboardAP: false).trigger == 128)
-        precondition(compatibleFrames.resolved(forDashboardAP: true).target == 64)
+        precondition(compatibleFrames.resolved(forDashboardAP: false).trigger == 60)
+        precondition(compatibleFrames.resolved(forDashboardAP: true).target == 24)
         custom.frames = compatibleFrames
         NiuAdvancedProjectionStore.save(custom, model: wind, preset: windPreset, defaults: defaults)
         precondition(NiuAdvancedProjectionStore.load(model: wind, preset: windPreset, defaults: defaults) == custom)

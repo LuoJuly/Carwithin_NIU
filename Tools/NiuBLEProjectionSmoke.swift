@@ -7305,6 +7305,179 @@ struct NiuBLEProjectionSmoke {
             check(false, "adaptive JPEG fails explicitly when the encoder returns nil")
         }
 
+        // MARK: Bounded HD system JPEG search (higher quality within budget)
+
+        let emptyScanJPEG = Self.makeSyntheticJPEG(width: 345, height: 255, trailingScanBytes: [])
+        let compsHD420: [(UInt8, UInt8, UInt8)] = [(1, 0x22, 0), (2, 0x11, 1), (3, 0x11, 1)]
+        let compsHD422: [(UInt8, UInt8, UInt8)] = [(1, 0x21, 0), (2, 0x11, 1), (3, 0x11, 1)]
+        func sizedSyntheticJPEG(_ size: Int,
+                                components: [(UInt8, UInt8, UInt8)] = compsHD420) -> Data {
+            let fill = max(0, size - emptyScanJPEG.count)
+            return Self.makeSyntheticJPEG(width: 345, height: 255,
+                                          components: components,
+                                          trailingScanBytes: [UInt8](repeating: 0x11, count: fill))
+        }
+        func acceptHD(_ data: Data) -> Bool {
+            let header = NiuBLEJPEGInspector.inspect(data, expectedWidth: 345, expectedHeight: 255)
+            return !data.isEmpty && header.isHeaderValid && header.isCompatible
+                && header.frame == .baseline && header.precision == 8
+                && header.componentCount == 3 && header.sampling == .yuv420
+                && header.width == 345 && header.height == 255
+        }
+
+        var hdRequested: [Int] = []
+        let hdRaised = NiuAdaptiveNavigationJPEG.searchHD(
+            maximumBytes: 9 * 1024,
+            initialQuality: 0.40
+        ) { quality in
+            let percent = Int((quality * 100).rounded())
+            hdRequested.append(percent)
+            return sizedSyntheticJPEG(percent * 100)
+        } accept: { acceptHD($0) }
+        if case .encoded(let data, let quality, let iterations) = hdRaised {
+            check(data.count == 6_000 && abs(quality - 0.60) < 0.0001,
+                  "HD search raises up to start + 20 points")
+            check(hdRequested.allSatisfy { $0 >= 1 && $0 <= 60 },
+                  "HD search never exceeds its upper ceiling")
+            check(iterations <= 9 && hdRequested.count == iterations,
+                  "HD search is bounded and reports actual attempts")
+        } else {
+            check(false, "HD search raises within budget")
+        }
+
+        let atTop = NiuAdaptiveNavigationJPEG.searchHD(
+            maximumBytes: 9 * 1024,
+            initialQuality: 0.90
+        ) { quality in
+            sizedSyntheticJPEG(Int((quality * 100).rounded()) * 50)
+        } accept: { acceptHD($0) }
+        if case .encoded(_, let quality, _) = atTop {
+            check(abs(quality - 1.0) < 0.0001, "HD search caps at 100 percent")
+        } else {
+            check(false, "HD search caps at 100 percent")
+        }
+
+        let hdLowered = NiuAdaptiveNavigationJPEG.searchHD(
+            maximumBytes: 5_000,
+            initialQuality: 0.60
+        ) { quality in
+            sizedSyntheticJPEG(Int((quality * 100).rounded()) * 100)
+        } accept: { acceptHD($0) }
+        if case .encoded(let data, let quality, let iterations) = hdLowered {
+            check(data.count == 5_000 && abs(quality - 0.50) < 0.0001,
+                  "HD search lowers below start when budget requires it")
+            check(iterations <= 9, "HD lowered search stays bounded")
+        } else {
+            check(false, "HD search lowers within budget")
+        }
+
+        var hintedCalls: [Int] = []
+        let hdHinted = NiuAdaptiveNavigationJPEG.searchHD(
+            maximumBytes: 5_000,
+            initialQuality: 0.40,
+            previousQuality: 50
+        ) { quality in
+            let percent = Int((quality * 100).rounded())
+            hintedCalls.append(percent)
+            return sizedSyntheticJPEG(percent * 100)
+        } accept: { acceptHD($0) }
+        let hdCold = NiuAdaptiveNavigationJPEG.searchHD(
+            maximumBytes: 5_000,
+            initialQuality: 0.40
+        ) { quality in
+            sizedSyntheticJPEG(Int((quality * 100).rounded()) * 100)
+        } accept: { acceptHD($0) }
+        if case .encoded(_, let hintedQuality, let hintedIterations) = hdHinted,
+           case .encoded(_, let coldQuality, let coldIterations) = hdCold {
+            check(abs(hintedQuality - 0.50) < 0.0001 && abs(coldQuality - 0.50) < 0.0001,
+                  "hinted and cold HD searches keep the same best quality")
+            check(hintedIterations == 2 && hintedCalls == [50, 51],
+                  "previous-frame quality hint reduces repeated encodes")
+            check(coldIterations > hintedIterations, "hint saves attempts versus a cold search")
+        } else {
+            check(false, "HD search hint comparison")
+        }
+
+        var adaptiveHDCalls: [Int] = []
+        let hdAdaptive = NiuAdaptiveNavigationJPEG.searchHD(
+            maximumBytes: 9 * 1024,
+            initialQuality: 0.50,
+            previousQuality: 90,
+            adaptiveFrame: true
+        ) { quality in
+            let percent = Int((quality * 100).rounded())
+            adaptiveHDCalls.append(percent)
+            return sizedSyntheticJPEG(percent * 40)
+        } accept: { acceptHD($0) }
+        if case .encoded(_, let quality, let iterations) = hdAdaptive {
+            check(abs(quality - 0.50) < 0.0001 && iterations == 1
+                    && adaptiveHDCalls == [50],
+                  "adaptive HD frame stays at its current quality ceiling")
+        } else {
+            check(false, "adaptive HD frame ceiling")
+        }
+
+        let hdFormatSkip = NiuAdaptiveNavigationJPEG.searchHD(
+            maximumBytes: 9 * 1024,
+            initialQuality: 0.40
+        ) { quality in
+            let percent = Int((quality * 100).rounded())
+            return sizedSyntheticJPEG(500, components: percent >= 45 ? compsHD422 : compsHD420)
+        } accept: { acceptHD($0) }
+        if case .encoded(let data, let quality, let iterations) = hdFormatSkip {
+            check(abs(quality - 0.44) < 0.0001 && acceptHD(data) && iterations <= 9,
+                  "HD search skips invalid 4:2:2 candidates downward")
+        } else {
+            check(false, "HD search skips invalid format candidates")
+        }
+
+        let hdOverBudget = NiuAdaptiveNavigationJPEG.searchHD(
+            maximumBytes: 499,
+            initialQuality: 0.40
+        ) { _ in sizedSyntheticJPEG(500) } accept: { acceptHD($0) }
+        if case .failed(let iterations, let lastBytes) = hdOverBudget {
+            check(iterations <= 9 && lastBytes == 500,
+                  "HD search fails boundedly when every frame exceeds budget")
+        } else {
+            check(false, "HD search respects byte budget")
+        }
+
+        let hdInvalid = NiuAdaptiveNavigationJPEG.searchHD(
+            maximumBytes: 9 * 1024,
+            initialQuality: 0.40
+        ) { _ in sizedSyntheticJPEG(500, components: compsHD422) } accept: { acceptHD($0) }
+        if case .failed(let iterations, _) = hdInvalid {
+            check(iterations <= 9, "all-invalid HD search fails boundedly")
+            let fallback = NiuAdaptiveNavigationJPEG.encode(
+                maximumBytes: 9 * 1024,
+                initialQuality: 0.40
+            ) { _ in sizedSyntheticJPEG(500, components: compsHD422) }
+            if case .encoded(let data, let quality, let fallbackIterations) = fallback {
+                check(data.count == 500 && abs(quality - 0.40) < 0.0001
+                        && fallbackIterations == 1,
+                      "failed HD search falls back to the ordinary system path")
+            } else {
+                check(false, "ordinary system path remains available after HD failure")
+            }
+        } else {
+            check(false, "all-invalid HD search fails")
+        }
+
+        let ordinarySystem = NiuAdaptiveNavigationJPEG.encode(
+            maximumBytes: 9 * 1024,
+            initialQuality: 0.40
+        ) { quality in
+            sizedSyntheticJPEG(Int((quality * 100).rounded()) * 100)
+        }
+        if case .encoded(_, let quality, let iterations) = ordinarySystem,
+           case .encoded(_, let hdQuality, _) = hdRaised {
+            check(abs(quality - 0.40) < 0.0001 && iterations == 1,
+                  "HD off keeps the ordinary start-quality path")
+            check(hdQuality > quality, "HD on is distinct from ordinary mode")
+        } else {
+            check(false, "HD and ordinary paths remain distinct")
+        }
+
         // MARK: JPEG header inspector and bounded non-4:2:0 retry
 
         let comps420: [(UInt8, UInt8, UInt8)] = [(1, 0x22, 0), (2, 0x11, 1), (3, 0x11, 1)]
