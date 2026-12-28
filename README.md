@@ -1,12 +1,12 @@
 ![CarWithin · iOS 与 Android](docs/images/carwithin-niu-banner.webp)
 
-[English](README.en.md) · **简体中文** · [支持的设备](#支持的设备) · [官网与车型查询](https://www.carwithin.top/) · [小牛仪表适配表](docs/小牛GO投屏与仪表适配.md)
+[English](README.en.md) · **简体中文** · [Ultra 表盘](#ultra-表盘) · [支持的设备](#支持的设备) · [官网与车型查询](https://www.carwithin.top/) · [小牛仪表适配表](docs/小牛GO投屏与仪表适配.md)
 
 [![iOS 16.0+](https://img.shields.io/badge/iOS-16.0%2B-blue)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/ios-v1.2.0-niu.8) [![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-brightgreen)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.5-niu.8) [![IPA 1.2.0](https://img.shields.io/badge/IPA-Releases-007ec6)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/ios-v1.2.0-niu.8) [![APK 1.1.5](https://img.shields.io/badge/APK-v1.1.5-007ec6)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.5-niu.8)
 
 CarWithin 可以在 iPhone 上运行 CarPlay，在 Android 手机上接收本机 CarLife。你可以在手机上操作导航和音乐，也能把画面投到兼容的车机或仪表。本分支在 [CarWithin 原版](https://github.com/xmz28/CarWithin/commit/9804af09a3f9492aaf2f56a34fdd76389f7b07d7) 的基础上增加了小牛 Wi-Fi 投屏、蓝牙连接检查和蓝牙图片投屏。小牛仪表只接收画面，操作仍在手机上完成。
 
-**快速入口**　[下载与安装](#下载与安装) · [车型参数](#支持的设备) · [地图导航](#第一次规划骑行路线) · [骑行仪表](#骑行仪表和天气) · [Wi-Fi 预设](#wi-fi-连接方式) · [蓝牙调节](#蓝牙参数怎么调) · [投屏排查](#投屏排查) · [日志导出](#调试日志)
+**快速入口**　[Ultra 表盘](#ultra-表盘) · [下载与安装](#下载与安装) · [车型参数](#支持的设备) · [地图导航](#第一次规划骑行路线) · [骑行仪表](#骑行仪表和天气) · [Wi-Fi 预设](#wi-fi-连接方式) · [蓝牙调节](#蓝牙参数怎么调) · [投屏排查](#投屏排查) · [日志导出](#调试日志)
 
 ## 投屏效果
 
@@ -34,6 +34,14 @@ CarPlay 和 CarLife 分别截自 iPhone 和安卓手机的本机预览。安卓�
     <td width="50%"><strong>安卓整屏投屏 · 实拍</strong><br><img src="docs/images/projection/android-mirror-gold.png" width="460" alt="安卓整屏投屏 · 实拍"></td>
   </tr>
 </table>
+
+## Ultra 表盘
+
+- 当前源码的 CarPlay Ultra 为 iOS 实验功能。原厂 CarPlay Ultra 需要 iPhone 12 或更新机型并运行 iOS 18.5 或更高版本。其他设备保持 Ultra 模式并自动改用本地合成，沿用同一份已验证主题。本地合成仪表默认显示「地图 + 系统转向卡」，不受普通 CarPlay 或 DPManaged 的转向卡设置影响，并单独记住本地合成的副屏画面选择；转向卡实际显示取决于 iOS 和导航 App。
+- 默认使用「手机主屏 · 车端仪表」，手机保留可触控主屏，车辆仪表只接收仪表画面。也可选择主屏、仪表屏或双屏组合，调整速度表量程，并在右表或模块仪表中切换电量、功率与前后胎压。
+- 启用时在「设置 → CarPlay → CarPlay 模式」选择「CarPlay Ultra」，再到「Ultra 仪表主题 → 主题库」选择主题或导入原始 ZIP，然后重新启动 CarPlay。仪表中间内容可选原厂地图、音乐卡片或自动切换。原厂底栏模式下两块屏幕分别独立处理，仪表重试或同步时保留主屏画面。
+
+完整说明见 [iOS · CarPlay 模式](#ios--carplay-模式)。
 
 ## 当前源码功能
 

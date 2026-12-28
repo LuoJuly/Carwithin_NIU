@@ -1,6 +1,6 @@
 ![CarWithin · iOS and Android](docs/images/carwithin-niu-banner.webp)
 
-**English** · [简体中文](README.md) · [Supported devices](#supported-devices) · [Website & Compatibility](https://www.carwithin.top/) · [NIU dashboard guide](docs/小牛GO投屏与仪表适配.md)
+**English** · [简体中文](README.md) · [Ultra cluster](#ultra-cluster) · [Supported devices](#supported-devices) · [Website & Compatibility](https://www.carwithin.top/) · [NIU dashboard guide](docs/小牛GO投屏与仪表适配.md)
 
 [![iOS 16.0+](https://img.shields.io/badge/iOS-16.0%2B-blue)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/ios-v1.2.0-niu.8) [![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-brightgreen)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.5-niu.8) [![IPA 1.2.0](https://img.shields.io/badge/IPA-Releases-007ec6)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/ios-v1.2.0-niu.8) [![APK 1.1.5](https://img.shields.io/badge/APK-v1.1.5-007ec6)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.5-niu.8)
 
@@ -36,6 +36,14 @@ CarPlay and CarLife show local previews on iOS and Android. The Android screen m
     <td width="50%"><strong>Android screen mirroring · Photo</strong><br><img src="docs/images/projection/android-mirror-gold.png" width="460" alt="Android screen mirroring"></td>
   </tr>
 </table>
+
+## Ultra cluster
+
+- CarPlay Ultra is experimental on iOS in the current source. Native CarPlay Ultra requires iPhone 12 or later running iOS 18.5 or later. Other devices keep Ultra mode and automatically use Local composition with the same verified theme. Local composition defaults the cluster to **Map + System Turn Card**, independently of turn-card settings in standard CarPlay or DPManaged, and remembers its own secondary-display choice; actual turn cards depend on iOS and the navigation app.
+- Phone main with vehicle cluster is the default, keeping touch input on the phone and sending only the cluster to the vehicle display. You can also choose the main display, instrument cluster or both displays, adjust the speedometer scale, and switch the right dial or Modular readout between battery, power and tire pressures.
+- To enable it, open Settings → CarPlay → CarPlay Mode, choose CarPlay Ultra, then pick a theme in Ultra Cluster Theme → Theme Library or import an original ZIP and restart CarPlay. Cluster content can show the factory map, music card or switch automatically. With the factory bottom bar, each display is handled independently so the main screen stays visible while the cluster retries.
+
+See [CarPlay mode on iOS](#carplay-mode-on-ios) for the full details.
 
 ## Supported devices
 
