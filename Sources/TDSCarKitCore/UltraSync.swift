@@ -746,7 +746,8 @@ struct UltraSync {
     }
 
     private mutating func startReset(display: String, at now: TimeInterval) throws -> Data {
-        console?.reset(dark: automaticDark)
+        let dark = automaticDark
+        console?.reset(dark: dark)
         session = session == Int.max ? 1 : session + 1
         tx = 1
         rx = 0
@@ -780,7 +781,8 @@ struct UltraSync {
     }
 
     private mutating func beginLegacy(display: String) throws -> Data {
-        console?.reset(dark: automaticDark)
+        let dark = automaticDark
+        console?.reset(dark: dark)
         if let peerAnswer { return peerAnswer }
         session = session == Int.max ? 1 : session + 1
         tx = 1
