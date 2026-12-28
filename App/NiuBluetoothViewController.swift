@@ -1729,6 +1729,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         livePhotoID = id
         photoSource = provider
         lastPhoto = nil
+        lastLoggedHdEncoderKey = nil
         armV21SlowPhotoSessionIfNeeded()
         updateImageTransferControls()
         capturePhoto(id)
@@ -2604,6 +2605,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private weak var photoSource: NiuBLEAuthorizedNavigationProvider?
     private var lastPhoto: Data?
     private var lastHdQuality: Int?
+    private var lastLoggedHdEncoderKey: String?
     private var lastCapture: TimeInterval = 0
     private var imageProfile = NiuAdaptiveNavigationImageProfile.load()
     private var preparedImage: NiuBLEPreparedNavigationImage?
@@ -8264,11 +8266,15 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         let initialQuality = windPhotoEnabled ? Double(quality.read()) / 100
             : (preparedImageCount == 0 ? NiuAdaptiveNavigationImageProfile.firstImageQuality
                 : NiuAdaptiveNavigationImageProfile.subsequentImageQuality)
+        let hdNavigation = NiuPhotoField.hdNavigation
+        let hdJpegEncoder = NiuPhotoField.hdJpegEncoder
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let result = Result {
                 try NiuAdaptiveNavigationImagePreparer.prepare(data: data,
                                                                profile: profile,
-                                                               initialQuality: initialQuality)
+                                                               initialQuality: initialQuality,
+                                                               hdNavigation: hdNavigation,
+                                                               hdJpegEncoder: hdJpegEncoder)
             }
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -8468,11 +8474,21 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         }
         do {
             let photo = try NiuAdaptiveNavigationImagePreparer.prepare(
-                image: rendered, profile: profile, initialQuality: quality)
+                image: rendered, profile: profile, initialQuality: quality,
+                hdNavigation: NiuPhotoField.hdNavigation,
+                hdJpegEncoder: NiuPhotoField.hdJpegEncoder)
             guard let preview = UIImage(data: photo.jpegData) else { throw NiuBLEImagePreparationError.decodeFailed }
             preparedImage = photo
             imagePreviewView.image = preview
-            appendDiagnosticLog(.photoStage("测试图已准备 · \(photo.width)×\(photo.height) · \(photo.byteCount)/\(profile.maximumFileBytes) 字节 · 尚未发送"))
+            var testNote = "测试图已准备 · \(photo.width)×\(photo.height) · \(photo.byteCount)/\(profile.maximumFileBytes) 字节 · 尚未发送"
+            if NiuPhotoField.hdNavigation {
+                let requested = NiuHDJPEGEncoder.normalized(photo.hdEncoderRequested?.rawValue ?? NiuPhotoField.hdJpegEncoder)
+                let actual = photo.hdEncoderActual ?? .system
+                testNote += " · " + NiuHDJPEGEncoder.diagnostic(requested: requested,
+                                                               actual: actual,
+                                                               fellBack: photo.hdEncoderFellBack)
+            }
+            appendDiagnosticLog(.photoStage(testNote))
         } catch {
             let reason: String
             if case NiuBLEImagePreparationError.tooLarge(let bytes) = error {
@@ -8572,6 +8588,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         livePhotoID = id
         photoSource = provider
         lastPhoto = nil
+        lastLoggedHdEncoderKey = nil
         singleFrame = false
         forceNextFrame = false
         resetLiveTransportSession(clearAutoSwitch: true)
@@ -8626,6 +8643,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         forceNextFrame = false
         photoSource = nil
         lastPhoto = nil
+        lastLoggedHdEncoderKey = nil
         liveTransferStartedAt = 0
         liveStats.reset()
         liveCompatibilityModel = nil
@@ -9703,6 +9721,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         }
         let quality = Double(qualityPercent) / 100
         let hdNavigation = NiuPhotoField.hdNavigation
+        let hdJpegEncoder = NiuPhotoField.hdJpegEncoder
         let previousHdQuality = lastPhoto == nil ? nil : lastHdQuality
         lastCapture = ProcessInfo.processInfo.systemUptime
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -9710,7 +9729,8 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                 guard let image = NiuContinuousNavigationTestViewController.image(from: frame) else { return nil }
                 return try? NiuAdaptiveNavigationImagePreparer.prepare(
                     image: image, profile: profile, initialQuality: quality, videoFit: videoFit,
-                    hdNavigation: hdNavigation, previousHdQuality: previousHdQuality,
+                    hdNavigation: hdNavigation, hdJpegEncoder: hdJpegEncoder,
+                    previousHdQuality: previousHdQuality,
                     adaptiveFrame: !forceFull
                 )
             }
@@ -9763,6 +9783,18 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                 self.imagePreviewView.isHidden = false
                 self.lastPhoto = photo.jpegData
                 self.lastHdQuality = hdNavigation ? Int((photo.quality * 100).rounded()) : nil
+                if hdNavigation {
+                    let requested = NiuHDJPEGEncoder.normalized(photo.hdEncoderRequested?.rawValue ?? hdJpegEncoder)
+                    let actual = photo.hdEncoderActual ?? .system
+                    let key = "\(requested.rawValue):\(actual.rawValue):\(photo.hdEncoderFellBack)"
+                    if self.lastLoggedHdEncoderKey != key {
+                        self.lastLoggedHdEncoderKey = key
+                        self.appendDiagnosticLog(.photoStage(
+                            NiuHDJPEGEncoder.diagnostic(requested: requested,
+                                                        actual: actual,
+                                                        fellBack: photo.hdEncoderFellBack)))
+                    }
+                }
                 self.sendPreparedImageOnce()
                 if !self.authorizedIntegration.isTransferActive && self.imagePreparationID == nil { self.endLivePhotos() }
             }
@@ -10392,6 +10424,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         preparedImage = nil
         lastPhoto = nil
         lastHdQuality = nil
+        lastLoggedHdEncoderKey = nil
         lastFrameWasStatic = false
         forceNextFrame = true
         imageTransferTimer?.cancel()
@@ -14035,6 +14068,8 @@ final class NiuContinuousNavigationTestViewController: UIViewController {
         let quality = frame.id == 1
             ? NiuAdaptiveNavigationImageProfile.firstImageQuality
             : NiuAdaptiveNavigationImageProfile.subsequentImageQuality
+        let hdNavigation = NiuPhotoField.hdNavigation
+        let hdJpegEncoder = NiuPhotoField.hdJpegEncoder
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let image: UIImage?
             let videoFit: NiuBLEVideoFit?
@@ -14054,7 +14089,9 @@ final class NiuContinuousNavigationTestViewController: UIViewController {
                         image: image,
                         profile: profile,
                         initialQuality: quality,
-                        videoFit: videoFit
+                        videoFit: videoFit,
+                        hdNavigation: hdNavigation,
+                        hdJpegEncoder: hdJpegEncoder
                     )
                     let result = NiuBLEProjectionLoopback.run(profile: profile,
                                                               image: prepared,

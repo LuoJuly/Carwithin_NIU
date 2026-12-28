@@ -7769,21 +7769,36 @@ struct NiuDisplaySmoke {
         // Measured BLE snapshot: per model, rejects invalid fields and cross-model decode.
         let ble = NiuBleSnapshot(fields: ["width": 345, "height": 255, "limit": 9216, "first": 40,
                                           "next": 30, "interval": 300, "payload": 501, "group": 30],
-                                 adaptive: true, adaptiveTransfer: true, hdNavigation: false, autoReconnect: false, skipSame: true, stretchVideo: false, aspectX: 105, aspectY: 95)
+                                 adaptive: true, adaptiveTransfer: true, hdNavigation: false, hdJpegEncoder: 2, autoReconnect: false, skipSame: true, stretchVideo: false, aspectX: 105, aspectY: 95)
         guard let bleData = NiuSnapshotCodec.encodeBle(ble, model: "wind") else {
             preconditionFailure("valid ble snapshot must encode")
         }
         precondition((try? NiuSnapshotCodec.decodeBle(bleData, model: "wind")) == ble)
         if var legacy = try? JSONSerialization.jsonObject(with: bleData) as? [String: Any] {
             legacy.removeValue(forKey: "hdNavigation")
+            legacy.removeValue(forKey: "hdJpegEncoder")
             legacy.removeValue(forKey: "stretchVideo")
             for key in ["aspectEnabled", "aspectX", "aspectY"] { legacy.removeValue(forKey: key) }
             let oldData = try! JSONSerialization.data(withJSONObject: legacy)
             let previous = try? NiuSnapshotCodec.decodeBle(oldData, model: "wind")
             precondition(previous?.hdNavigation == true)
+            precondition(previous?.hdJpegEncoder == 0)
             precondition(previous?.stretchVideo == true && previous?.aspectEnabled == true)
             precondition(previous?.aspectX == 100 && previous?.aspectY == 100)
         }
+        if var object = try? JSONSerialization.jsonObject(with: bleData) as? [String: Any] {
+            object["hdJpegEncoder"] = 4
+            let badEncoder = try? JSONSerialization.data(withJSONObject: object)
+            precondition((try? NiuSnapshotCodec.decodeBle(badEncoder ?? Data(), model: "wind")) == nil,
+                         "BLE snapshot rejects out-of-range HD encoder")
+            object["hdJpegEncoder"] = "2"
+            let wrongType = try? JSONSerialization.data(withJSONObject: object)
+            precondition((try? NiuSnapshotCodec.decodeBle(wrongType ?? Data(), model: "wind")) == nil,
+                         "BLE snapshot rejects wrong-type HD encoder")
+        }
+        var invalidEncoder = ble
+        invalidEncoder.hdJpegEncoder = 4
+        precondition(NiuSnapshotCodec.encodeBle(invalidEncoder, model: "wind") == nil)
         precondition((try? NiuSnapshotCodec.decodeBle(bleData, model: "play")) == nil)
         let badBle = NiuBleSnapshot(fields: ["width": 1], adaptive: false, adaptiveTransfer: false,
                                     autoReconnect: false, skipSame: false)

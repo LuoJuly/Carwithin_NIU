@@ -2217,6 +2217,7 @@ struct NiuBleSnapshot: Equatable, Sendable {
     var adaptive: Bool
     var adaptiveTransfer: Bool
     var hdNavigation: Bool = true
+    var hdJpegEncoder: Int = 0
     var autoReconnect: Bool
     var skipSame: Bool
     var stretchVideo: Bool = true
@@ -2350,6 +2351,7 @@ enum NiuSnapshotCodec {
             "v": version, "kind": "ble", "model": model,
             "fields": snapshot.fields,
             "adaptive": snapshot.adaptive, "adaptiveTransfer": snapshot.adaptiveTransfer, "hdNavigation": snapshot.hdNavigation,
+            "hdJpegEncoder": snapshot.hdJpegEncoder,
             "autoReconnect": snapshot.autoReconnect, "skipSame": snapshot.skipSame,
             "stretchVideo": snapshot.stretchVideo,
             "aspectEnabled": snapshot.aspectEnabled, "aspectX": snapshot.aspectX, "aspectY": snapshot.aspectY
@@ -2369,6 +2371,14 @@ enum NiuSnapshotCodec {
         let expectedScope = deviceScopeHash(deviceScope)
         let storedScope = string(object["deviceScope"]).flatMap { $0.isEmpty ? nil : $0 }
         guard expectedScope == storedScope else { throw NiuSnapshotError.wrongDevice }
+        let hdJpegEncoder: Int
+        if object["hdJpegEncoder"] == nil {
+            hdJpegEncoder = 0
+        } else if let value = int(object["hdJpegEncoder"]) {
+            hdJpegEncoder = value
+        } else {
+            throw NiuSnapshotError.corruptData
+        }
         guard let rawFields = object["fields"] as? [String: Any],
               let adaptive = bool(object["adaptive"]),
               let adaptiveTransfer = bool(object["adaptiveTransfer"]),
@@ -2389,6 +2399,7 @@ enum NiuSnapshotCodec {
         }
         let snapshot = NiuBleSnapshot(fields: fields, adaptive: adaptive,
                                       adaptiveTransfer: adaptiveTransfer, hdNavigation: hdNavigation,
+                                      hdJpegEncoder: hdJpegEncoder,
                                       autoReconnect: autoReconnect, skipSame: skipSame, stretchVideo: stretchVideo,
                                       aspectEnabled: aspectEnabled, aspectX: aspectX, aspectY: aspectY)
         guard validateBle(snapshot) else { throw NiuSnapshotError.outOfRange }
@@ -2415,6 +2426,7 @@ enum NiuSnapshotCodec {
 
     static func validateBle(_ s: NiuBleSnapshot) -> Bool {
         guard (50...150).contains(s.aspectX), (50...150).contains(s.aspectY),
+              (0...3).contains(s.hdJpegEncoder),
               Set(s.fields.keys) == Set(bleFieldRanges.keys) else { return false }
         for (key, value) in s.fields {
             guard let range = bleFieldRanges[key], range.contains(value) else { return false }

@@ -1,0 +1,1233 @@
+// Copyright 2017 Google Inc.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+//  RGB -> YUV conversion
+//
+// Y       = ( 19595 * r + 38469 * g +  7471 * b + HALF) >> FRAC
+// U - 128 = (-11059 * r - 21709 * g + 32768 * b + HALF) >> FRAC
+// V - 128 = ( 32768 * r - 27439 * g -  5329 * b + HALF) >> FRAC
+//
+// Author: Skal (pascal.massimino@gmail.com)
+
+#include <assert.h>
+#include <stdint.h>
+#include <string.h>
+
+#define SJPEG_NEED_ASM_HEADERS
+#include "common.h"
+#include "dsp.h"
+#include "sjpeg.h"
+
+namespace sjpeg {
+
+// global fixed-point precision
+enum {
+  FRAC = 16,
+  HALF = 1 << FRAC >> 1,
+  ROUND_UV = (HALF << 2),
+  ROUND_Y = HALF - (128 << FRAC)
+};
+
+#if defined(SJPEG_USE_SSE2)
+
+// Convert 8 packed RGB samples to r[], g[], b[]
+static inline void RGB24PackedToPlanar(const uint8_t* const rgb,
+                                       __m128i* const r, __m128i* const g,
+                                       __m128i* const b) {
+  const __m128i zero = _mm_setzero_si128();
+  // in0: r0 g0 b0 r1 | g1 b1 r2 g2 | b2 r3 g3 b3 | r4 g4 b4 r5
+  // in1: b2 r3 g3 b3 | r4 g4 b4 r5 | g5 b5 r6 g6 | b6 r7 g7 b7
+  const __m128i in0 = LOAD_16(rgb + 0);
+  const __m128i in1 = LOAD_16(rgb + 8);
+  // A0: | r2 g2 b2 r3 | g3 b3 r4 g4 | b4 r5 ...
+  // A1:                   ... b2 r3 | g3 b3 r4 g4 | b4 r5 g5 b5 |
+  const __m128i A0 = _mm_srli_si128(in0, 6);
+  const __m128i A1 = _mm_slli_si128(in1, 6);
+  // B0: r0 r2 g0 g2 | b0 b2 r1 r3 | g1 g3 b1 b3 | r2 r4 b2 b4
+  // B1: g3 g5 b3 b5 | r4 r6 g4 g6 | b4 b6 r5 r7 | g5 g7 b5 b7
+  const __m128i B0 = _mm_unpacklo_epi8(in0, A0);
+  const __m128i B1 = _mm_unpackhi_epi8(A1, in1);
+  // C0: r1 r3 g1 g3 | b1 b3 r2 r4 | b2 b4 ...
+  // C1:                 ... g3 g5 | b3 b5 r4 r6 | g4 g6 b4 b6
+  const __m128i C0 = _mm_srli_si128(B0, 6);
+  const __m128i C1 = _mm_slli_si128(B1, 6);
+  // D0: r0 r1 r2 r3 | g0 g1 g2 g3 | b0 b1 b2 b3 | r1 r2 r3 r4
+  // D1: b3 b4 b5 b6 | r4 r5 r6 r7 | g4 g5 g6 g7 | b4 b5 b6 b7 |
+  const __m128i D0 = _mm_unpacklo_epi8(B0, C0);
+  const __m128i D1 = _mm_unpackhi_epi8(C1, B1);
+  // r4 r5 r6 r7 | g4 g5 g6 g7 | b4 b5 b6 b7 | 0
+  const __m128i D2 = _mm_srli_si128(D1, 4);
+  // r0 r1 r2 r3 | r4 r5 r6 r7 | g0 g1 g2 g3 | g4 g5 g6 g7
+  const __m128i E0 = _mm_unpacklo_epi32(D0, D2);
+  // b0 b1 b2 b3 | b4 b5 b6 b7 | r1 r2 r3 r4 | 0
+  const __m128i E1 = _mm_unpackhi_epi32(D0, D2);
+  // g0 g1 g2 g3 | g4 g5 g6 g7 | 0
+  const __m128i E2 = _mm_srli_si128(E0, 8);
+  const __m128i F0 = _mm_unpacklo_epi8(E0, zero);  // -> R
+  const __m128i F1 = _mm_unpacklo_epi8(E1, zero);  // -> B
+  const __m128i F2 = _mm_unpacklo_epi8(E2, zero);  // -> G
+  *r = F0;
+  *b = F1;
+  *g = F2;
+}
+
+// This macro computes (RG * MULT_RG + GB * MULT_GB + ROUNDER) >> DESCALE_FIX
+// It's a macro and not a function because we need to use immediate values with
+// srai_epi32, e.g.
+#define TRANSFORM(RG_LO, RG_HI, GB_LO, GB_HI, MULT_RG, MULT_GB, ROUNDER, \
+                  DESCALE_FIX, ADD_OR_SUB, OUT)                          \
+  do {                                                                   \
+    const __m128i V0_lo = _mm_madd_epi16(RG_LO, MULT_RG);                \
+    const __m128i V0_hi = _mm_madd_epi16(RG_HI, MULT_RG);                \
+    const __m128i V1_lo = _mm_madd_epi16(GB_LO, MULT_GB);                \
+    const __m128i V1_hi = _mm_madd_epi16(GB_HI, MULT_GB);                \
+    const __m128i V2_lo = ADD_OR_SUB(V0_lo, V1_lo);                      \
+    const __m128i V2_hi = ADD_OR_SUB(V0_hi, V1_hi);                      \
+    const __m128i V3_lo = _mm_add_epi32(V2_lo, ROUNDER);                 \
+    const __m128i V3_hi = _mm_add_epi32(V2_hi, ROUNDER);                 \
+    const __m128i V5_lo = _mm_srai_epi32(V3_lo, DESCALE_FIX);            \
+    const __m128i V5_hi = _mm_srai_epi32(V3_hi, DESCALE_FIX);            \
+    (OUT) = _mm_packs_epi32(V5_lo, V5_hi);                               \
+  } while (0)
+
+#define MK_CST_16(A, B) _mm_set_epi16((B), (A), (B), (A), (B), (A), (B), (A))
+
+inline void ConvertRGBToY(const __m128i* const R, const __m128i* const G,
+                          const __m128i* const B, int offset,
+                          __m128i* const Y) {
+  const __m128i kRG_y = MK_CST_16(19595, 38469 - 16384);
+  const __m128i kGB_y = MK_CST_16(16384, 7471);
+  const __m128i kRound = _mm_set1_epi32(HALF + offset * (1 << FRAC));
+  const __m128i RG_lo = _mm_unpacklo_epi16(*R, *G);
+  const __m128i RG_hi = _mm_unpackhi_epi16(*R, *G);
+  const __m128i GB_lo = _mm_unpacklo_epi16(*G, *B);
+  const __m128i GB_hi = _mm_unpackhi_epi16(*G, *B);
+  TRANSFORM(RG_lo, RG_hi, GB_lo, GB_hi, kRG_y, kGB_y, kRound, FRAC,
+            _mm_add_epi32, *Y);
+}
+
+inline void ConvertRGBToUV(const __m128i* const R, const __m128i* const G,
+                           const __m128i* const B, int offset, __m128i* const U,
+                           __m128i* const V) {
+  // Warning! 32768 is overflowing int16, so we're actually multiplying
+  // by -32768 instead of 32768. We compensate by subtracting the result
+  // instead of adding, thus restoring the sign.
+  const __m128i kRG_u = MK_CST_16(-11059, -21709);
+  const __m128i kGB_u = MK_CST_16(0, -32768);
+  const __m128i kRG_v = MK_CST_16(-32768, 0);
+  const __m128i kGB_v = MK_CST_16(-27439, -5329);
+  const __m128i kRound = _mm_set1_epi32(HALF + offset * (1 << FRAC));
+
+  const __m128i RG_lo = _mm_unpacklo_epi16(*R, *G);
+  const __m128i RG_hi = _mm_unpackhi_epi16(*R, *G);
+  const __m128i GB_lo = _mm_unpacklo_epi16(*G, *B);
+  const __m128i GB_hi = _mm_unpackhi_epi16(*G, *B);
+
+  // _mm_sub_epi32 -> sign restore!
+  TRANSFORM(RG_lo, RG_hi, GB_lo, GB_hi, kRG_u, kGB_u, kRound, FRAC,
+            _mm_sub_epi32, *U);
+  // note! GB and RG are inverted, for sign-restoration
+  TRANSFORM(GB_lo, GB_hi, RG_lo, RG_hi, kGB_v, kRG_v, kRound, FRAC,
+            _mm_sub_epi32, *V);
+}
+
+// This version takes four accumulated R/G/B samples. Hence, the
+// descaling factor is FRAC + 2.
+inline void ConvertRGBToUVAccumulated(const __m128i* const R,
+                                      const __m128i* const G,
+                                      const __m128i* const B, __m128i* const U,
+                                      __m128i* const V) {
+  // Warning! 32768 is overflowing int16, so we're actually multiplying
+  // by -32768 instead of 32768. We compensate by subtracting the result
+  // instead of adding, thus restoring the sign.
+  const __m128i kRG_u = MK_CST_16(-11059, -21709);
+  const __m128i kGB_u = MK_CST_16(0, -32768);
+  const __m128i kRG_v = MK_CST_16(-32768, 0);
+  const __m128i kGB_v = MK_CST_16(-27439, -5329);
+  const __m128i kRound = _mm_set1_epi32(ROUND_UV);
+
+  const __m128i RG_lo = _mm_unpacklo_epi16(*R, *G);
+  const __m128i RG_hi = _mm_unpackhi_epi16(*R, *G);
+  const __m128i GB_lo = _mm_unpacklo_epi16(*G, *B);
+  const __m128i GB_hi = _mm_unpackhi_epi16(*G, *B);
+
+  // _mm_sub_epi32 -> sign restore!
+  TRANSFORM(RG_lo, RG_hi, GB_lo, GB_hi, kRG_u, kGB_u, kRound, FRAC + 2,
+            _mm_sub_epi32, *U);
+  // note! GB and RG are inverted, for sign-restoration
+  TRANSFORM(GB_lo, GB_hi, RG_lo, RG_hi, kGB_v, kRG_v, kRound, FRAC + 2,
+            _mm_sub_epi32, *V);
+}
+
+#undef MK_CST_16
+#undef TRANSFORM
+
+// Convert 8 RGB samples to YUV. out[] points to a 3*64 data block.
+static inline void ToYUV_8(const __m128i* const r, const __m128i* const g,
+                           const __m128i* const b, int16_t* const out) {
+  __m128i Y, U, V;
+  ConvertRGBToY(r, g, b, -128, &Y);
+  ConvertRGBToUV(r, g, b, 0, &U, &V);
+  STORE_16(Y, out + 0 * 64);
+  STORE_16(U, out + 1 * 64);
+  STORE_16(V, out + 2 * 64);
+}
+
+// Convert 8 RGB samples to Y only. out[] points to a 1*64 data block.
+static inline void ToY_8(const __m128i* const r, const __m128i* const g,
+                         const __m128i* const b, int16_t* const out) {
+  __m128i Y;
+  ConvertRGBToY(r, g, b, -128, &Y);
+  STORE_16(Y, out);
+}
+
+// Convert 16x16 RGB samples to YUV420
+static inline void ToY_16x16(const __m128i* const r, const __m128i* const g,
+                             const __m128i* const b, int16_t* const y_out,
+                             __m128i* const R_acc, __m128i* const G_acc,
+                             __m128i* const B_acc, bool do_add) {
+  __m128i Y;
+  ConvertRGBToY(r, g, b, -128, &Y);
+  STORE_16(Y, y_out);
+  if (do_add) {
+    *R_acc = _mm_add_epi16(*R_acc, *r);
+    *G_acc = _mm_add_epi16(*G_acc, *g);
+    *B_acc = _mm_add_epi16(*B_acc, *b);
+  } else {  // just store
+    *R_acc = *r;
+    *G_acc = *g;
+    *B_acc = *b;
+  }
+}
+
+static inline void ToUV_8x8(const __m128i* const R, const __m128i* const G,
+                            const __m128i* const B, int16_t* const uv_out) {
+  __m128i U, V;
+  ConvertRGBToUVAccumulated(R, G, B, &U, &V);
+  STORE_16(U, uv_out + 0 * 64);
+  STORE_16(V, uv_out + 1 * 64);
+}
+
+static void Condense16To8(const __m128i* const acc1, __m128i* const acc2) {
+  const __m128i one = _mm_set1_epi16(1);
+  const __m128i tmp1 = _mm_madd_epi16(*acc1, one);
+  const __m128i tmp2 = _mm_madd_epi16(*acc2, one);
+  *acc2 = _mm_packs_epi32(tmp1, tmp2);
+}
+
+// Convert 8 packed BGRA samples to r[], g[], b[] (alpha dropped, R/B swapped).
+// Produces exactly the same r/g/b registers as RGB24PackedToPlanar for the same
+// pixels, so all downstream YUV math is bit-identical.
+static inline void BGRA32PackedToPlanar(const uint8_t* const bgra,
+                                        __m128i* const r, __m128i* const g,
+                                        __m128i* const b) {
+  const __m128i zero = _mm_setzero_si128();
+  const __m128i in0 = LOAD_16(bgra + 0);   // B0 G0 R0 A0 ... B3 G3 R3 A3
+  const __m128i in1 = LOAD_16(bgra + 16);  // B4 G4 R4 A4 ... B7 G7 R7 A7
+#if defined(SJPEG_USE_SSSE3)
+  alignas(16) static const int8_t kShuf[16] = {0, 4, 8,  12, 1, 5, 9,  13,
+                                               2, 6, 10, 14, 3, 7, 11, 15};
+  const __m128i mask = LOAD_ALIGNED_16(kShuf);
+  const __m128i p0 = _mm_shuffle_epi8(in0, mask);
+  const __m128i p1 = _mm_shuffle_epi8(in1, mask);
+  const __m128i bg0 = _mm_unpacklo_epi32(p0, p1);
+  const __m128i ra0 = _mm_unpackhi_epi32(p0, p1);
+  *b = _mm_unpacklo_epi8(bg0, zero);
+  *g = _mm_unpackhi_epi8(bg0, zero);
+  *r = _mm_unpacklo_epi8(ra0, zero);
+#else
+  const __m128i t0 = _mm_unpacklo_epi8(in0, in1);
+  const __m128i t1 = _mm_unpackhi_epi8(in0, in1);
+  const __m128i t2 = _mm_unpacklo_epi8(t0, t1);
+  const __m128i t3 = _mm_unpackhi_epi8(t0, t1);
+  const __m128i t4 = _mm_unpacklo_epi8(t2, t3);  // B0..B7 | G0..G7
+  const __m128i t5 = _mm_unpackhi_epi8(t2, t3);  // R0..R7 | A0..A7
+  *b = _mm_unpacklo_epi8(t4, zero);
+  *g = _mm_unpackhi_epi8(t4, zero);
+  *r = _mm_unpacklo_epi8(t5, zero);
+#endif
+}
+
+// Convert 8 packed RGBA samples to r[], g[], b[] (alpha dropped).
+// Produces exactly the same r/g/b registers as RGB24PackedToPlanar for the same
+// pixels, so all downstream YUV math is bit-identical.
+static inline void RGBA32PackedToPlanar(const uint8_t* const rgba,
+                                        __m128i* const r, __m128i* const g,
+                                        __m128i* const b) {
+  const __m128i zero = _mm_setzero_si128();
+  const __m128i in0 = LOAD_16(rgba + 0);   // R0 G0 B0 A0 ... R3 G3 B3 A3
+  const __m128i in1 = LOAD_16(rgba + 16);  // R4 G4 B4 A4 ... R7 G7 B7 A7
+#if defined(SJPEG_USE_SSSE3)
+  alignas(16) static const int8_t kShuf[16] = {0, 4, 8,  12, 1, 5, 9,  13,
+                                               2, 6, 10, 14, 3, 7, 11, 15};
+  const __m128i mask = LOAD_ALIGNED_16(kShuf);
+  const __m128i p0 = _mm_shuffle_epi8(in0, mask);
+  const __m128i p1 = _mm_shuffle_epi8(in1, mask);
+  const __m128i rg0 = _mm_unpacklo_epi32(p0, p1);
+  const __m128i ba0 = _mm_unpackhi_epi32(p0, p1);
+  *r = _mm_unpacklo_epi8(rg0, zero);
+  *g = _mm_unpackhi_epi8(rg0, zero);
+  *b = _mm_unpacklo_epi8(ba0, zero);
+#else
+  const __m128i t0 = _mm_unpacklo_epi8(in0, in1);
+  const __m128i t1 = _mm_unpackhi_epi8(in0, in1);
+  const __m128i t2 = _mm_unpacklo_epi8(t0, t1);
+  const __m128i t3 = _mm_unpackhi_epi8(t0, t1);
+  const __m128i t4 = _mm_unpacklo_epi8(t2, t3);  // R0..R7 | G0..G7
+  const __m128i t5 = _mm_unpackhi_epi8(t2, t3);  // B0..B7 | A0..A7
+  *r = _mm_unpacklo_epi8(t4, zero);
+  *g = _mm_unpackhi_epi8(t4, zero);
+  *b = _mm_unpacklo_epi8(t5, zero);
+#endif
+}
+
+// Typedef for packed-to-planar 8-sample unpack function
+typedef void (*UnpackFuncSSE2)(const uint8_t*, __m128i*, __m128i*, __m128i*);
+
+template <UnpackFuncSSE2 PackedToPlanar>
+static inline void Get8x8Block_SSE2_Impl(const uint8_t* data, int step,
+                                         int16_t* out) {
+  for (int y = 8; y > 0; --y) {
+    __m128i r, g, b;
+    PackedToPlanar(data, &r, &g, &b);
+    ToYUV_8(&r, &g, &b, out);
+    out += 8;
+    data += step;
+  }
+}
+
+template <UnpackFuncSSE2 PackedToPlanar>
+static inline void Get8x8Block_Y_SSE2_Impl(const uint8_t* data, int step,
+                                           int16_t* out) {
+  for (int y = 8; y > 0; --y) {
+    __m128i r, g, b;
+    PackedToPlanar(data, &r, &g, &b);
+    ToY_8(&r, &g, &b, out);
+    out += 8;
+    data += step;
+  }
+}
+
+template <int kBytesPerPixel, UnpackFuncSSE2 PackedToPlanar>
+static void Get16x8_SSE2_Impl(const uint8_t* src1, int src_stride,
+                              int16_t y[4 * 64], int16_t uv[2 * 64]) {
+  enum { kOffset8 = 8 * kBytesPerPixel };
+  for (int i = 4; i > 0; --i, src1 += 2 * src_stride) {
+    __m128i r_acc1, r_acc2, g_acc1, g_acc2, b_acc1, b_acc2;
+    __m128i r, g, b;
+    const uint8_t* const src2 = src1 + src_stride;
+    PackedToPlanar(src1 + 0, &r, &g, &b);
+    ToY_16x16(&r, &g, &b, y + 0 * 64 + 0, &r_acc1, &g_acc1, &b_acc1, false);
+    PackedToPlanar(src1 + kOffset8, &r, &g, &b);
+    ToY_16x16(&r, &g, &b, y + 1 * 64 + 0, &r_acc2, &g_acc2, &b_acc2, false);
+    PackedToPlanar(src2 + 0, &r, &g, &b);
+    ToY_16x16(&r, &g, &b, y + 0 * 64 + 8, &r_acc1, &g_acc1, &b_acc1, true);
+    PackedToPlanar(src2 + kOffset8, &r, &g, &b);
+    ToY_16x16(&r, &g, &b, y + 1 * 64 + 8, &r_acc2, &g_acc2, &b_acc2, true);
+    Condense16To8(&r_acc1, &r_acc2);
+    Condense16To8(&g_acc1, &g_acc2);
+    Condense16To8(&b_acc1, &b_acc2);
+    ToUV_8x8(&r_acc2, &g_acc2, &b_acc2, uv);
+    y += 2 * 8;
+    uv += 8;
+  }
+}
+
+template <int kBytesPerPixel, UnpackFuncSSE2 PackedToPlanar>
+static inline void Get16x16Block_SSE2_Impl(const uint8_t* data, int step,
+                                           int16_t* blocks) {
+  Get16x8_SSE2_Impl<kBytesPerPixel, PackedToPlanar>(
+      data + 0 * step, step, blocks + 0 * 64, blocks + 4 * 64 + 0 * 8);
+  Get16x8_SSE2_Impl<kBytesPerPixel, PackedToPlanar>(
+      data + 8 * step, step, blocks + 2 * 64, blocks + 4 * 64 + 4 * 8);
+}
+
+// Convert 8x8 and 16x16 RGB samples
+static void Get8x8Block_SSE2(const uint8_t* data, int step, int16_t* out) {
+  Get8x8Block_SSE2_Impl<RGB24PackedToPlanar>(data, step, out);
+}
+static void Get8x8Block_Y_SSE2(const uint8_t* data, int step, int16_t* out) {
+  Get8x8Block_Y_SSE2_Impl<RGB24PackedToPlanar>(data, step, out);
+}
+static void Get16x16Block_SSE2(const uint8_t* data, int step, int16_t* blocks) {
+  Get16x16Block_SSE2_Impl<3, RGB24PackedToPlanar>(data, step, blocks);
+}
+
+// Convert 8x8 and 16x16 BGRA samples
+static void Get8x8Block_BGRA_SSE2(const uint8_t* data, int step, int16_t* out) {
+  Get8x8Block_SSE2_Impl<BGRA32PackedToPlanar>(data, step, out);
+}
+static void Get8x8Block_Y_BGRA_SSE2(const uint8_t* data, int step,
+                                    int16_t* out) {
+  Get8x8Block_Y_SSE2_Impl<BGRA32PackedToPlanar>(data, step, out);
+}
+static void Get16x16Block_BGRA_SSE2(const uint8_t* data, int step,
+                                    int16_t* blocks) {
+  Get16x16Block_SSE2_Impl<4, BGRA32PackedToPlanar>(data, step, blocks);
+}
+
+// Convert 8x8 and 16x16 RGBA samples
+static void Get8x8Block_RGBA_SSE2(const uint8_t* data, int step, int16_t* out) {
+  Get8x8Block_SSE2_Impl<RGBA32PackedToPlanar>(data, step, out);
+}
+static void Get8x8Block_Y_RGBA_SSE2(const uint8_t* data, int step,
+                                    int16_t* out) {
+  Get8x8Block_Y_SSE2_Impl<RGBA32PackedToPlanar>(data, step, out);
+}
+static void Get16x16Block_RGBA_SSE2(const uint8_t* data, int step,
+                                    int16_t* blocks) {
+  Get16x16Block_SSE2_Impl<4, RGBA32PackedToPlanar>(data, step, blocks);
+}
+
+#endif  // SJPEG_USE_SSE2
+
+///////////////////////////////////////////////////////////////////////////////
+// AVX2-version for 16x16 blocks
+
+#if defined(SJPEG_HAVE_AVX2)
+
+void Get16x16Block_AVX2(const uint8_t* data, int step, int16_t* blocks);
+void Get16x16Block_BGRA_AVX2(const uint8_t* data, int step, int16_t* blocks);
+void Get16x16Block_RGBA_AVX2(const uint8_t* data, int step, int16_t* blocks);
+void RowToIndexAVX2(const uint8_t* rgb, int width, uint16_t* dst);
+
+#endif  // SJPEG_HAVE_AVX2
+
+///////////////////////////////////////////////////////////////////////////////
+// NEON-version for 8x8 and 16x16 blocks
+
+#if defined(SJPEG_USE_NEON)
+
+static const int16_t kCoeff1[4] = {(int16_t)38469, 19595, 7471, 0};
+static const int16_t kCoeff2[4] = {21709, 11059, 27439, 5329};
+
+// Convert 8 packed RGB or BGR samples to r[], g[], b[]
+static void RGB24PackedToPlanar(const uint8_t* const rgb, int16x8_t* const r,
+                                int16x8_t* const g, int16x8_t* const b) {
+  const uint8x8x3_t in = vld3_u8(rgb);
+  *r = vreinterpretq_s16_u16(vmovl_u8(in.val[0]));
+  *g = vreinterpretq_s16_u16(vmovl_u8(in.val[1]));
+  *b = vreinterpretq_s16_u16(vmovl_u8(in.val[2]));
+}
+
+// s16->s32 widening multiply with large (>=32768) coeff requires special care:
+#define MULT_S32_S16_LARGE(S16, COEFF, LANE)                      \
+  vreinterpretq_s32_u32(vmull_lane_u16(vreinterpret_u16_s16(S16), \
+                                       vreinterpret_u16_s16(COEFF), (LANE)))
+
+static inline void ConvertRGBToY(const int16x8_t R, const int16x8_t G,
+                                 const int16x8_t B, const int16x4_t coeffs,
+                                 int16x8_t* const Y) {
+  int32x4_t lo = MULT_S32_S16_LARGE(vget_low_s16(G), coeffs, 0);
+  int32x4_t hi = MULT_S32_S16_LARGE(vget_high_s16(G), coeffs, 0);
+  lo = vmlal_lane_s16(lo, vget_low_s16(R), coeffs, 1);
+  hi = vmlal_lane_s16(hi, vget_high_s16(R), coeffs, 1);
+  lo = vmlal_lane_s16(lo, vget_low_s16(B), coeffs, 2);
+  hi = vmlal_lane_s16(hi, vget_high_s16(B), coeffs, 2);
+  const int16x8_t V0 = vcombine_s16(vqmovn_s32(vrshrq_n_s32(lo, FRAC)),
+                                    vqmovn_s32(vrshrq_n_s32(hi, FRAC)));
+  *Y = vsubq_s16(V0, vdupq_n_s16(128));
+}
+
+// Compute ((V0<<15) - V1 * C1 - V2 * C2 + round) >> SHIFT
+#define DOT_PROD_PREAMBLE(V0, V1, V2, COEFF, LANE1, LANE2)    \
+  int32x4_t lo, hi;                                           \
+  do {                                                        \
+    lo = vshll_n_s16(vget_low_s16(V0), 15);                   \
+    hi = vshll_n_s16(vget_high_s16(V0), 15);                  \
+    lo = vmlsl_lane_s16(lo, vget_low_s16(V1), COEFF, LANE1);  \
+    hi = vmlsl_lane_s16(hi, vget_high_s16(V1), COEFF, LANE1); \
+    lo = vmlsl_lane_s16(lo, vget_low_s16(V2), COEFF, LANE2);  \
+    hi = vmlsl_lane_s16(hi, vget_high_s16(V2), COEFF, LANE2); \
+  } while (0)
+
+// This version assumes SHIFT <= 16
+#define DOT_PROD1(V0, V1, V2, COEFF, LANE1, LANE2, SHIFT, OUT)              \
+  do {                                                                      \
+    assert(SHIFT <= 16);                                                    \
+    DOT_PROD_PREAMBLE(V0, V1, V2, COEFF, LANE1, LANE2);                     \
+    (OUT) = vcombine_s16(vrshrn_n_s32(lo, SHIFT), vrshrn_n_s32(hi, SHIFT)); \
+  } while (0)
+
+// alternate version for SHIFT > 16
+#define DOT_PROD2(V0, V1, V2, COEFF, LANE1, LANE2, SHIFT, OUT) \
+  do {                                                         \
+    assert(SHIFT > 16);                                        \
+    DOT_PROD_PREAMBLE(V0, V1, V2, COEFF, LANE1, LANE2);        \
+    (OUT) = vcombine_s16(vqmovn_s32(vrshrq_n_s32(lo, SHIFT)),  \
+                         vqmovn_s32(vrshrq_n_s32(hi, SHIFT))); \
+  } while (0)
+
+static inline void ConvertRGBToUV(const int16x8_t R, const int16x8_t G,
+                                  const int16x8_t B, const int16x4_t coeffs,
+                                  int16x8_t* const U, int16x8_t* const V) {
+  DOT_PROD1(B, G, R, coeffs, 0, 1, FRAC, *U);
+  DOT_PROD1(R, G, B, coeffs, 2, 3, FRAC, *V);
+}
+
+static inline void ConvertRGBToUVAccumulated(
+    const int16x8_t R, const int16x8_t G, const int16x8_t B,
+    const int16x4_t coeffs, int16x8_t* const U, int16x8_t* const V) {
+  DOT_PROD2(B, G, R, coeffs, 0, 1, FRAC + 2, *U);
+  DOT_PROD2(R, G, B, coeffs, 2, 3, FRAC + 2, *V);
+}
+
+// Convert 8 RGB samples to YUV. out[] points to a 3*64 data block.
+static void ToYUV_8(const int16x8_t r, const int16x8_t g, const int16x8_t b,
+                    const int16x4_t coeffs1, const int16x4_t coeffs2,
+                    int16_t* const out) {
+  int16x8_t Y, U, V;
+  ConvertRGBToY(r, g, b, coeffs1, &Y);
+  ConvertRGBToUV(r, g, b, coeffs2, &U, &V);
+  STORE_16(Y, out + 0 * 64);
+  STORE_16(U, out + 1 * 64);
+  STORE_16(V, out + 2 * 64);
+}
+
+// Convert 8 RGB samples to Y only. out[] points to a 1*64 data block.
+static void ToY_8(const int16x8_t r, const int16x8_t g, const int16x8_t b,
+                  const int16x4_t coeffs, int16_t* const out) {
+  int16x8_t Y;
+  ConvertRGBToY(r, g, b, coeffs, &Y);
+  STORE_16(Y, out);
+}
+
+// Convert 16x16 RGB samples to YUV420
+static inline void ToY_16x16(const int16x8_t r, const int16x8_t g,
+                             const int16x8_t b, int16_t* const y_out,
+                             int16x8_t* const R_acc, int16x8_t* const G_acc,
+                             int16x8_t* const B_acc, const int16x4_t coeffs,
+                             bool do_add) {
+  int16x8_t Y;
+  ConvertRGBToY(r, g, b, coeffs, &Y);
+  STORE_16(Y, y_out);
+  if (do_add) {
+    *R_acc = vaddq_s16(*R_acc, r);
+    *G_acc = vaddq_s16(*G_acc, g);
+    *B_acc = vaddq_s16(*B_acc, b);
+  } else {  // just store
+    *R_acc = r;
+    *G_acc = g;
+    *B_acc = b;
+  }
+}
+
+static inline void ToUV_8x8(const int16x8_t R, const int16x8_t G,
+                            const int16x8_t B, const int16x4_t coeffs,
+                            int16_t* const uv_out) {
+  int16x8_t U, V;
+  ConvertRGBToUVAccumulated(R, G, B, coeffs, &U, &V);
+  STORE_16(U, uv_out + 0 * 64);
+  STORE_16(V, uv_out + 1 * 64);
+}
+
+static void Condense16To8(const int16x8_t acc1, int16x8_t* const acc2) {
+  const int32x4_t lo = vpaddlq_s16(acc1);
+  const int32x4_t hi = vpaddlq_s16(*acc2);
+  *acc2 = vcombine_s16(vqmovn_s32(lo), vqmovn_s32(hi));  // pack-saturate
+}
+
+// 8 packed BGRA -> r/g/b (alpha dropped).
+// Produces the same r/g/b as RGB24PackedToPlanar, so YUV math is bit-identical.
+static void BGRA32PackedToPlanar(const uint8_t* const bgra, int16x8_t* const r,
+                                 int16x8_t* const g, int16x8_t* const b) {
+  const uint8x8x4_t in = vld4_u8(bgra);  // val[0]=B val[1]=G val[2]=R val[3]=A
+  *b = vreinterpretq_s16_u16(vmovl_u8(in.val[0]));
+  *g = vreinterpretq_s16_u16(vmovl_u8(in.val[1]));
+  *r = vreinterpretq_s16_u16(vmovl_u8(in.val[2]));
+}
+
+// 8 packed RGBA -> r/g/b (alpha dropped).
+// Produces the same r/g/b as RGB24PackedToPlanar, so YUV math is bit-identical.
+static void RGBA32PackedToPlanar(const uint8_t* const rgba, int16x8_t* const r,
+                                 int16x8_t* const g, int16x8_t* const b) {
+  const uint8x8x4_t in = vld4_u8(rgba);  // val[0]=R val[1]=G val[2]=B val[3]=A
+  *r = vreinterpretq_s16_u16(vmovl_u8(in.val[0]));
+  *g = vreinterpretq_s16_u16(vmovl_u8(in.val[1]));
+  *b = vreinterpretq_s16_u16(vmovl_u8(in.val[2]));
+}
+
+typedef void (*UnpackFuncNEON)(const uint8_t*, int16x8_t*, int16x8_t*,
+                               int16x8_t*);
+
+template <UnpackFuncNEON PackedToPlanar>
+static inline void Get8x8Block_NEON_Impl(const uint8_t* data, int step,
+                                         int16_t* out) {
+  const int16x4_t kC1 = vld1_s16(kCoeff1);
+  const int16x4_t kC2 = vld1_s16(kCoeff2);
+  for (int y = 8; y > 0; --y) {
+    int16x8_t r, g, b;
+    PackedToPlanar(data, &r, &g, &b);
+    ToYUV_8(r, g, b, kC1, kC2, out);
+    out += 8;
+    data += step;
+  }
+}
+
+template <UnpackFuncNEON PackedToPlanar>
+static inline void Get8x8Block_Y_NEON_Impl(const uint8_t* data, int step,
+                                           int16_t* out) {
+  const int16x4_t kC1 = vld1_s16(kCoeff1);
+  for (int y = 8; y > 0; --y) {
+    int16x8_t r, g, b;
+    PackedToPlanar(data, &r, &g, &b);
+    ToY_8(r, g, b, kC1, out);
+    out += 8;
+    data += step;
+  }
+}
+
+template <int kBytesPerPixel, UnpackFuncNEON PackedToPlanar>
+static void Get16x8_NEON_Impl(const uint8_t* src1, int src_stride,
+                              int16_t y[4 * 64], int16_t uv[2 * 64]) {
+  enum { kOffset8 = 8 * kBytesPerPixel };
+  const int16x4_t kC1 = vld1_s16(kCoeff1);
+  const int16x4_t kC2 = vld1_s16(kCoeff2);
+  for (int i = 4; i > 0; --i, src1 += 2 * src_stride) {
+    int16x8_t r_acc1, r_acc2, g_acc1, g_acc2, b_acc1, b_acc2;
+    int16x8_t r, g, b;
+    const uint8_t* const src2 = src1 + src_stride;
+    PackedToPlanar(src1 + 0, &r, &g, &b);
+    ToY_16x16(r, g, b, y + 0 * 64 + 0, &r_acc1, &g_acc1, &b_acc1, kC1, false);
+    PackedToPlanar(src1 + kOffset8, &r, &g, &b);
+    ToY_16x16(r, g, b, y + 1 * 64 + 0, &r_acc2, &g_acc2, &b_acc2, kC1, false);
+    PackedToPlanar(src2 + 0, &r, &g, &b);
+    ToY_16x16(r, g, b, y + 0 * 64 + 8, &r_acc1, &g_acc1, &b_acc1, kC1, true);
+    PackedToPlanar(src2 + kOffset8, &r, &g, &b);
+    ToY_16x16(r, g, b, y + 1 * 64 + 8, &r_acc2, &g_acc2, &b_acc2, kC1, true);
+    Condense16To8(r_acc1, &r_acc2);
+    Condense16To8(g_acc1, &g_acc2);
+    Condense16To8(b_acc1, &b_acc2);
+    ToUV_8x8(r_acc2, g_acc2, b_acc2, kC2, uv);
+    y += 2 * 8;
+    uv += 8;
+  }
+}
+
+template <int kBytesPerPixel, UnpackFuncNEON PackedToPlanar>
+static inline void Get16x16Block_NEON_Impl(const uint8_t* data, int step,
+                                           int16_t* yuv) {
+  int16_t* const uv = yuv + 4 * 64;
+  Get16x8_NEON_Impl<kBytesPerPixel, PackedToPlanar>(data + 0 * step, step,
+                                                    yuv + 0 * 64, uv + 0 * 8);
+  Get16x8_NEON_Impl<kBytesPerPixel, PackedToPlanar>(data + 8 * step, step,
+                                                    yuv + 2 * 64, uv + 4 * 8);
+}
+
+// Convert 8x8 and 16x16 RGB samples
+static void Get8x8Block_NEON(const uint8_t* data, int step, int16_t* out) {
+  Get8x8Block_NEON_Impl<RGB24PackedToPlanar>(data, step, out);
+}
+static void Get8x8Block_Y_NEON(const uint8_t* data, int step, int16_t* out) {
+  Get8x8Block_Y_NEON_Impl<RGB24PackedToPlanar>(data, step, out);
+}
+static void Get16x16Block_NEON(const uint8_t* data, int step, int16_t* yuv) {
+  Get16x16Block_NEON_Impl<3, RGB24PackedToPlanar>(data, step, yuv);
+}
+
+// Convert 8x8 and 16x16 BGRA samples
+static void Get8x8Block_BGRA_NEON(const uint8_t* data, int step, int16_t* out) {
+  Get8x8Block_NEON_Impl<BGRA32PackedToPlanar>(data, step, out);
+}
+static void Get8x8Block_Y_BGRA_NEON(const uint8_t* data, int step,
+                                    int16_t* out) {
+  Get8x8Block_Y_NEON_Impl<BGRA32PackedToPlanar>(data, step, out);
+}
+static void Get16x16Block_BGRA_NEON(const uint8_t* data, int step,
+                                    int16_t* yuv) {
+  Get16x16Block_NEON_Impl<4, BGRA32PackedToPlanar>(data, step, yuv);
+}
+
+// Convert 8x8 and 16x16 RGBA samples
+static void Get8x8Block_RGBA_NEON(const uint8_t* data, int step, int16_t* out) {
+  Get8x8Block_NEON_Impl<RGBA32PackedToPlanar>(data, step, out);
+}
+static void Get8x8Block_Y_RGBA_NEON(const uint8_t* data, int step,
+                                    int16_t* out) {
+  Get8x8Block_Y_NEON_Impl<RGBA32PackedToPlanar>(data, step, out);
+}
+static void Get16x16Block_RGBA_NEON(const uint8_t* data, int step,
+                                    int16_t* yuv) {
+  Get16x16Block_NEON_Impl<4, RGBA32PackedToPlanar>(data, step, yuv);
+}
+
+#undef MULT_S32_S16_LARGE
+#undef DOT_PROD_PREAMBLE
+#undef DOT_PROD1
+#undef DOT_PROD2
+
+#endif  // SJPEG_USE_NEON
+
+///////////////////////////////////////////////////////////////////////////////
+// C-version
+
+// convert rgb_in[3] RGB triplet to Y, and accumulate in *rgb_sum
+static inline int16_t ToY(const uint8_t* const rgb_in, int* const rgb_sum) {
+  const int r = rgb_in[0];
+  const int g = rgb_in[1];
+  const int b = rgb_in[2];
+  rgb_sum[0] += r;
+  rgb_sum[1] += g;
+  rgb_sum[2] += b;
+  const int y = 19595 * r + 38469 * g + 7471 * b + ROUND_Y;
+  return (int16_t)(y >> FRAC);
+}
+
+// convert sum of four rgb triplets to U
+static inline int16_t ToU(const int* const rgb) {
+  const int u = -11059 * rgb[0] - 21709 * rgb[1] + 32768 * rgb[2] + ROUND_UV;
+  return (int16_t)(u >> (FRAC + 2));
+}
+
+// convert sum of four rgb triplets to V
+static inline int16_t ToV(const int* const rgb) {
+  const int v = 32768 * rgb[0] - 27439 * rgb[1] - 5329 * rgb[2] + ROUND_UV;
+  return (int16_t)(v >> (FRAC + 2));
+}
+
+// for 4:4:4 conversion: convert rgb[3] to yuv
+static inline void ToYUV(const uint8_t* const rgb, int16_t* const out) {
+  const int r = rgb[0];
+  const int g = rgb[1];
+  const int b = rgb[2];
+  const int y = 19595 * r + 38469 * g + 7471 * b + ROUND_Y;
+  const int u = -11059 * r - 21709 * g + 32768 * b + HALF;
+  const int v = 32768 * r - 27439 * g - 5329 * b + HALF;
+  out[0 * 64] = (int16_t)(y >> FRAC);
+  out[1 * 64] = (int16_t)(u >> FRAC);
+  out[2 * 64] = (int16_t)(v >> FRAC);
+}
+
+// for 4:0:0 conversion: convert rgb[3] to y
+static inline int16_t ToY(const uint8_t* const rgb) {
+  const int r = rgb[0];
+  const int g = rgb[1];
+  const int b = rgb[2];
+  const int y = 19595 * r + 38469 * g + 7471 * b + ROUND_Y;
+  return (int16_t)(y >> FRAC);
+}
+
+static void Get8x8Block_C(const uint8_t* data, int step, int16_t* out) {
+  for (int y = 8; y > 0; --y) {
+    for (int x = 0; x < 8; ++x) {
+      ToYUV(data + 3 * x, out + x);
+    }
+    out += 8;
+    data += step;
+  }
+}
+
+static void Get8x8Block_Y_C(const uint8_t* data, int step, int16_t* out) {
+  for (int y = 8; y > 0; --y) {
+    for (int x = 0; x < 8; ++x) {
+      out[x] = ToY(data + 3 * x);
+    }
+    out += 8;
+    data += step;
+  }
+}
+
+void Get16x8Block_C(const uint8_t* src1, int src_stride, int16_t yblock[4 * 64],
+                    int16_t uvblock[2 * 64]) {
+  for (int y = 8; y > 0; y -= 2) {
+    const uint8_t* const src2 = src1 + src_stride;
+    for (int x = 0; x < 4; ++x) {
+      int rgb[2][3];
+      memset(rgb, 0, sizeof(rgb));
+      yblock[2 * x] = ToY(src1 + 6 * x, rgb[0]);
+      yblock[2 * x + 1] = ToY(src1 + 6 * x + 3, rgb[0]);
+      yblock[2 * x + 8] = ToY(src2 + 6 * x, rgb[0]);
+      yblock[2 * x + 9] = ToY(src2 + 6 * x + 3, rgb[0]);
+      uvblock[0 * 64 + x] = ToU(rgb[0]);
+      uvblock[1 * 64 + x] = ToV(rgb[0]);
+      yblock[2 * x + 64] = ToY(src1 + 3 * 8 + 6 * x, rgb[1]);
+      yblock[2 * x + 1 + 64] = ToY(src1 + 3 * 8 + 6 * x + 3, rgb[1]);
+      yblock[2 * x + 8 + 64] = ToY(src2 + 3 * 8 + 6 * x, rgb[1]);
+      yblock[2 * x + 9 + 64] = ToY(src2 + 3 * 8 + 6 * x + 3, rgb[1]);
+      uvblock[0 * 64 + x + 4] = ToU(rgb[1]);
+      uvblock[1 * 64 + x + 4] = ToV(rgb[1]);
+    }
+    yblock += 2 * 8;
+    uvblock += 8;
+    src1 += 2 * src_stride;
+  }
+}
+
+static void Get16x16Block_C(const uint8_t* rgb, int step, int16_t* yuv) {
+  Get16x8Block_C(rgb + 0 * step, step, yuv + 0 * 64, yuv + 4 * 64 + 0 * 8);
+  Get16x8Block_C(rgb + 8 * step, step, yuv + 2 * 64, yuv + 4 * 64 + 4 * 8);
+}
+
+// Copy a BGRA pixel into an RGB triplet (alpha dropped, R/B swapped).
+static inline void BgraToRgb(const uint8_t* p, uint8_t rgb[3]) {
+  rgb[0] = p[2];
+  rgb[1] = p[1];
+  rgb[2] = p[0];
+}
+
+static void Get8x8Block_BGRA_C(const uint8_t* data, int step, int16_t* out) {
+  for (int y = 8; y > 0; --y) {
+    for (int x = 0; x < 8; ++x) {
+      uint8_t rgb[3];
+      BgraToRgb(data + 4 * x, rgb);
+      ToYUV(rgb, out + x);
+    }
+    out += 8;
+    data += step;
+  }
+}
+
+static void Get8x8Block_Y_BGRA_C(const uint8_t* data, int step, int16_t* out) {
+  for (int y = 8; y > 0; --y) {
+    for (int x = 0; x < 8; ++x) {
+      uint8_t rgb[3];
+      BgraToRgb(data + 4 * x, rgb);
+      out[x] = ToY(rgb);
+    }
+    out += 8;
+    data += step;
+  }
+}
+
+// Mirror Get16x8Block_C but pixel stride is 4 (not 3): 2 px = 8 bytes (was 6),
+// and the second 8-wide half starts at 4*8 (was 3*8).
+static void Get16x8Block_BGRA_C(const uint8_t* src1, int src_stride,
+                                int16_t yblock[4 * 64],
+                                int16_t uvblock[2 * 64]) {
+  for (int yy = 8; yy > 0; yy -= 2) {
+    const uint8_t* const src2 = src1 + src_stride;
+    for (int x = 0; x < 4; ++x) {
+      int rgb[2][3];
+      memset(rgb, 0, sizeof(rgb));
+      uint8_t t[3];
+      BgraToRgb(src1 + 8 * x, t);
+      yblock[2 * x] = ToY(t, rgb[0]);
+      BgraToRgb(src1 + 8 * x + 4, t);
+      yblock[2 * x + 1] = ToY(t, rgb[0]);
+      BgraToRgb(src2 + 8 * x, t);
+      yblock[2 * x + 8] = ToY(t, rgb[0]);
+      BgraToRgb(src2 + 8 * x + 4, t);
+      yblock[2 * x + 9] = ToY(t, rgb[0]);
+      uvblock[0 * 64 + x] = ToU(rgb[0]);
+      uvblock[1 * 64 + x] = ToV(rgb[0]);
+      BgraToRgb(src1 + 4 * 8 + 8 * x, t);
+      yblock[2 * x + 64] = ToY(t, rgb[1]);
+      BgraToRgb(src1 + 4 * 8 + 8 * x + 4, t);
+      yblock[2 * x + 1 + 64] = ToY(t, rgb[1]);
+      BgraToRgb(src2 + 4 * 8 + 8 * x, t);
+      yblock[2 * x + 8 + 64] = ToY(t, rgb[1]);
+      BgraToRgb(src2 + 4 * 8 + 8 * x + 4, t);
+      yblock[2 * x + 9 + 64] = ToY(t, rgb[1]);
+      uvblock[0 * 64 + x + 4] = ToU(rgb[1]);
+      uvblock[1 * 64 + x + 4] = ToV(rgb[1]);
+    }
+    yblock += 2 * 8;
+    uvblock += 8;
+    src1 += 2 * src_stride;
+  }
+}
+
+static void Get16x16Block_BGRA_C(const uint8_t* rgb, int step, int16_t* yuv) {
+  Get16x8Block_BGRA_C(rgb + 0 * step, step, yuv + 0 * 64, yuv + 4 * 64 + 0 * 8);
+  Get16x8Block_BGRA_C(rgb + 8 * step, step, yuv + 2 * 64, yuv + 4 * 64 + 4 * 8);
+}
+
+// Copy an RGBA pixel into an RGB triplet (alpha dropped).
+static inline void RgbaToRgb(const uint8_t* p, uint8_t rgb[3]) {
+  rgb[0] = p[0];
+  rgb[1] = p[1];
+  rgb[2] = p[2];
+}
+
+static void Get8x8Block_RGBA_C(const uint8_t* data, int step, int16_t* out) {
+  for (int y = 8; y > 0; --y) {
+    for (int x = 0; x < 8; ++x) {
+      uint8_t rgb[3];
+      RgbaToRgb(data + 4 * x, rgb);
+      ToYUV(rgb, out + x);
+    }
+    out += 8;
+    data += step;
+  }
+}
+
+static void Get8x8Block_Y_RGBA_C(const uint8_t* data, int step, int16_t* out) {
+  for (int y = 8; y > 0; --y) {
+    for (int x = 0; x < 8; ++x) {
+      uint8_t rgb[3];
+      RgbaToRgb(data + 4 * x, rgb);
+      out[x] = ToY(rgb);
+    }
+    out += 8;
+    data += step;
+  }
+}
+
+static void Get16x8Block_RGBA_C(const uint8_t* src1, int src_stride,
+                                int16_t yblock[4 * 64],
+                                int16_t uvblock[2 * 64]) {
+  for (int yy = 8; yy > 0; yy -= 2) {
+    const uint8_t* const src2 = src1 + src_stride;
+    for (int x = 0; x < 4; ++x) {
+      int rgb[2][3];
+      memset(rgb, 0, sizeof(rgb));
+      uint8_t t[3];
+      RgbaToRgb(src1 + 8 * x, t);
+      yblock[2 * x] = ToY(t, rgb[0]);
+      RgbaToRgb(src1 + 8 * x + 4, t);
+      yblock[2 * x + 1] = ToY(t, rgb[0]);
+      RgbaToRgb(src2 + 8 * x, t);
+      yblock[2 * x + 8] = ToY(t, rgb[0]);
+      RgbaToRgb(src2 + 8 * x + 4, t);
+      yblock[2 * x + 9] = ToY(t, rgb[0]);
+      uvblock[0 * 64 + x] = ToU(rgb[0]);
+      uvblock[1 * 64 + x] = ToV(rgb[0]);
+      RgbaToRgb(src1 + 4 * 8 + 8 * x, t);
+      yblock[2 * x + 64] = ToY(t, rgb[1]);
+      RgbaToRgb(src1 + 4 * 8 + 8 * x + 4, t);
+      yblock[2 * x + 1 + 64] = ToY(t, rgb[1]);
+      RgbaToRgb(src2 + 4 * 8 + 8 * x, t);
+      yblock[2 * x + 8 + 64] = ToY(t, rgb[1]);
+      RgbaToRgb(src2 + 4 * 8 + 8 * x + 4, t);
+      yblock[2 * x + 9 + 64] = ToY(t, rgb[1]);
+      uvblock[0 * 64 + x + 4] = ToU(rgb[1]);
+      uvblock[1 * 64 + x + 4] = ToV(rgb[1]);
+    }
+    yblock += 2 * 8;
+    uvblock += 8;
+    src1 += 2 * src_stride;
+  }
+}
+
+static void Get16x16Block_RGBA_C(const uint8_t* rgb, int step, int16_t* yuv) {
+  Get16x8Block_RGBA_C(rgb + 0 * step, step, yuv + 0 * 64, yuv + 4 * 64 + 0 * 8);
+  Get16x8Block_RGBA_C(rgb + 8 * step, step, yuv + 2 * 64, yuv + 4 * 64 + 4 * 8);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+RGBToYUVBlockFunc GetBlockFunc(SjpegYUVMode yuv_mode, PixelFormat fmt) {
+  if (fmt == kBGRAInput) {
+#if defined(SJPEG_HAVE_AVX2)
+    if (SupportsAVX2() && yuv_mode == SJPEG_YUV_420) {
+      return Get16x16Block_BGRA_AVX2;
+    }
+#endif
+#if defined(SJPEG_USE_SSE2)
+    if (SupportsSSE2())
+      return (yuv_mode == SJPEG_YUV_444)   ? Get8x8Block_BGRA_SSE2
+             : (yuv_mode == SJPEG_YUV_420) ? Get16x16Block_BGRA_SSE2
+                                           : Get8x8Block_Y_BGRA_SSE2;
+#elif defined(SJPEG_USE_NEON)
+    if (SupportsNEON())
+      return (yuv_mode == SJPEG_YUV_444)   ? Get8x8Block_BGRA_NEON
+             : (yuv_mode == SJPEG_YUV_420) ? Get16x16Block_BGRA_NEON
+                                           : Get8x8Block_Y_BGRA_NEON;
+#endif
+    return (yuv_mode == SJPEG_YUV_444)   ? Get8x8Block_BGRA_C
+           : (yuv_mode == SJPEG_YUV_420) ? Get16x16Block_BGRA_C
+                                         : Get8x8Block_Y_BGRA_C;
+  }
+  if (fmt == kRGBAInput) {
+#if defined(SJPEG_HAVE_AVX2)
+    if (SupportsAVX2() && yuv_mode == SJPEG_YUV_420) {
+      return Get16x16Block_RGBA_AVX2;
+    }
+#endif
+#if defined(SJPEG_USE_SSE2)
+    if (SupportsSSE2())
+      return (yuv_mode == SJPEG_YUV_444)   ? Get8x8Block_RGBA_SSE2
+             : (yuv_mode == SJPEG_YUV_420) ? Get16x16Block_RGBA_SSE2
+                                           : Get8x8Block_Y_RGBA_SSE2;
+#elif defined(SJPEG_USE_NEON)
+    if (SupportsNEON())
+      return (yuv_mode == SJPEG_YUV_444)   ? Get8x8Block_RGBA_NEON
+             : (yuv_mode == SJPEG_YUV_420) ? Get16x16Block_RGBA_NEON
+                                           : Get8x8Block_Y_RGBA_NEON;
+#endif
+    return (yuv_mode == SJPEG_YUV_444)   ? Get8x8Block_RGBA_C
+           : (yuv_mode == SJPEG_YUV_420) ? Get16x16Block_RGBA_C
+                                         : Get8x8Block_Y_RGBA_C;
+  }
+#if defined(SJPEG_HAVE_AVX2)
+  if (SupportsAVX2() && yuv_mode == SJPEG_YUV_420) {
+    return Get16x16Block_AVX2;
+  }
+#endif
+#if defined(SJPEG_USE_SSE2)
+  if (SupportsSSE2())
+    return (yuv_mode == SJPEG_YUV_444)   ? Get8x8Block_SSE2
+           : (yuv_mode == SJPEG_YUV_420) ? Get16x16Block_SSE2
+                                         : Get8x8Block_Y_SSE2;
+#elif defined(SJPEG_USE_NEON)
+  if (SupportsNEON())
+    return (yuv_mode == SJPEG_YUV_444)   ? Get8x8Block_NEON
+           : (yuv_mode == SJPEG_YUV_420) ? Get16x16Block_NEON
+                                         : Get8x8Block_Y_NEON;
+#endif
+  return (yuv_mode == SJPEG_YUV_444)   ? Get8x8Block_C
+         : (yuv_mode == SJPEG_YUV_420) ? Get16x16Block_C
+                                       : Get8x8Block_Y_C;  // default
+}
+
+////////////////////////////////////////////////////////////////////////////////
+// RGB -> riskiness color index, for SjpegRiskiness()
+
+#if !defined(SJPEG_NO_RISKINESS)
+void RowToIndexC(const uint8_t* rgb, int width, uint16_t* dst);
+
+namespace {
+
+// rgb -> riskiness index: BT.601 yuv, 7 levels per channel, outer chroma
+// levels merged. No clipping: y is in [0, 255], u and v in [1, 256], and 256
+// lands in the same top level as 255.
+int RGBToRiskIndex(const uint8_t* const rgb) {
+  const int r = rgb[0], g = rgb[1], b = rgb[2];
+  const int kMult = 0x0101 * (sjpeg::kRiskYLevels - 1);
+  const int y = (19595 * r + 38469 * g + 7471 * b + HALF) >> FRAC;
+  const int u = 128 + ((-11059 * r - 21709 * g + 32768 * b + HALF) >> FRAC);
+  const int v = 128 + ((32768 * r - 27439 * g - 5329 * b + HALF) >> FRAC);
+  const int ly = (y * kMult) >> 16;
+  int lu = ((u * kMult) >> 16) - 1;
+  int lv = ((v * kMult) >> 16) - 1;
+  const int max_uv = sjpeg::kRiskUVLevels - 1;
+  lu = (lu < 0) ? 0 : (lu > max_uv) ? max_uv : lu;
+  lv = (lv < 0) ? 0 : (lv > max_uv) ? max_uv : lv;
+  return ly + sjpeg::kRiskYLevels * (lu + sjpeg::kRiskUVLevels * lv);
+}
+
+#if defined(SJPEG_USE_SSE2)
+void RowToIndexSSE2(const uint8_t* rgb, int width, uint16_t* dst) {
+  const __m128i mult = _mm_set1_epi16(0x0101u * (sjpeg::kRiskYLevels - 1));
+  const __m128i mult1 = _mm_set1_epi16(sjpeg::kRiskYLevels);
+  const __m128i mult2 =
+      _mm_set1_epi16(sjpeg::kRiskYLevels * sjpeg::kRiskUVLevels);
+  const __m128i one = _mm_set1_epi16(1);
+  const __m128i k4 = _mm_set1_epi16(sjpeg::kRiskUVLevels - 1);
+  // merge outer chroma levels: min(c - 1, 4), saturated at 0
+  const auto ToUV = [&](const __m128i c) {
+    return _mm_min_epi16(_mm_subs_epu16(c, one), k4);
+  };
+  while (width >= 16) {
+    __m128i r0, g0, b0, r1, g1, b1;
+    __m128i Y0, U0, V0, Y1, U1, V1;
+    RGB24PackedToPlanar(rgb + 0, &r0, &g0, &b0);
+    RGB24PackedToPlanar(rgb + 24, &r1, &g1, &b1);
+    ConvertRGBToY(&r0, &g0, &b0, 0, &Y0);
+    ConvertRGBToY(&r1, &g1, &b1, 0, &Y1);
+    ConvertRGBToUV(&r0, &g0, &b0, 128, &U0, &V0);
+    ConvertRGBToUV(&r1, &g1, &b1, 128, &U1, &V1);
+
+    // convert to idx, no clamping needed (see RGBToRiskIndex())
+    const __m128i y2_0 = _mm_mulhi_epi16(Y0, mult);
+    const __m128i u2_0 = ToUV(_mm_mulhi_epi16(U0, mult));
+    const __m128i v2_0 = ToUV(_mm_mulhi_epi16(V0, mult));
+    // store final idx
+    const __m128i u3_0 = _mm_mullo_epi16(u2_0, mult1);
+    const __m128i v3_0 = _mm_mullo_epi16(v2_0, mult2);
+    const __m128i tmp0 = _mm_add_epi16(y2_0, u3_0);
+    const __m128i idx0 = _mm_add_epi16(tmp0, v3_0);
+    STORE_16(idx0, dst);
+
+    // convert to idx, no clamping needed (see RGBToRiskIndex())
+    const __m128i y2_1 = _mm_mulhi_epi16(Y1, mult);
+    const __m128i u2_1 = ToUV(_mm_mulhi_epi16(U1, mult));
+    const __m128i v2_1 = ToUV(_mm_mulhi_epi16(V1, mult));
+    // store final idx
+    const __m128i u3_1 = _mm_mullo_epi16(u2_1, mult1);
+    const __m128i v3_1 = _mm_mullo_epi16(v2_1, mult2);
+    const __m128i tmp1 = _mm_add_epi16(y2_1, u3_1);
+    const __m128i idx1 = _mm_add_epi16(tmp1, v3_1);
+    STORE_16(idx1, dst + 8);
+
+    rgb += 3 * 16;
+    dst += 16;
+    width -= 16;
+  }
+  while (width >= 8) {
+    __m128i r, g, b;
+    __m128i Y, U, V;
+    RGB24PackedToPlanar(rgb, &r, &g, &b);
+    ConvertRGBToY(&r, &g, &b, 0, &Y);
+    ConvertRGBToUV(&r, &g, &b, 128, &U, &V);
+    // convert to idx, no clamping needed (see RGBToRiskIndex())
+    const __m128i y2 = _mm_mulhi_epi16(Y, mult);
+    const __m128i u2 = ToUV(_mm_mulhi_epi16(U, mult));
+    const __m128i v2 = ToUV(_mm_mulhi_epi16(V, mult));
+    // store final idx
+    const __m128i u3 = _mm_mullo_epi16(u2, mult1);
+    const __m128i v3 = _mm_mullo_epi16(v2, mult2);
+    const __m128i tmp = _mm_add_epi16(y2, u3);
+    const __m128i idx = _mm_add_epi16(tmp, v3);
+    STORE_16(idx, dst);
+
+    rgb += 3 * 8;
+    dst += 8;
+    width -= 8;
+  }
+  if (width > 0) RowToIndexC(rgb, width, dst);
+}
+#elif defined(SJPEG_USE_NEON)
+void RowToIndexNEON(const uint8_t* rgb, int width, uint16_t* dst) {
+  const int16x8_t k128 = vdupq_n_s16(128);
+  const uint8x8_t mult = vdup_n_u8(sjpeg::kRiskYLevels - 1);
+  const uint16x8_t mult1 = vdupq_n_u16(sjpeg::kRiskYLevels);
+  const uint16x8_t mult2 =
+      vdupq_n_u16(sjpeg::kRiskYLevels * sjpeg::kRiskUVLevels);
+  const uint16x8_t one = vdupq_n_u16(1);
+  const uint16x8_t k4 = vdupq_n_u16(sjpeg::kRiskUVLevels - 1);
+  const int16x4_t coeffs1 = vld1_s16(kCoeff1);
+  const int16x4_t coeffs2 = vld1_s16(kCoeff2);
+  while (width >= 8) {
+    int16x8_t r, g, b;
+    int16x8_t Y, U, V;
+    RGB24PackedToPlanar(rgb, &r, &g, &b);
+    ConvertRGBToY(r, g, b, coeffs1, &Y);
+    ConvertRGBToUV(r, g, b, coeffs2, &U, &V);
+    // clamping to [0, 255]
+    const uint8x8_t y1 = vqmovun_s16(vaddq_s16(Y, k128));
+    const uint8x8_t u1 = vqmovun_s16(vaddq_s16(U, k128));
+    const uint8x8_t v1 = vqmovun_s16(vaddq_s16(V, k128));
+    // convert to idx
+    const uint16x8_t y2 = vmull_u8(y1, mult);
+    const uint16x8_t u2 = vmull_u8(u1, mult);
+    const uint16x8_t v2 = vmull_u8(v1, mult);
+    // divide by 255 using v/255 = (v * 0x0101) >> 16
+    const uint16x8_t y3 = vshrq_n_u16(vsraq_n_u16(y2, y2, 8), 8);
+    // merge outer chroma levels
+    const uint16x8_t u3 =
+        vminq_u16(vqsubq_u16(vshrq_n_u16(vsraq_n_u16(u2, u2, 8), 8), one), k4);
+    const uint16x8_t v3 =
+        vminq_u16(vqsubq_u16(vshrq_n_u16(vsraq_n_u16(v2, v2, 8), 8), one), k4);
+    // store final idx
+    const uint16x8_t tmp = vmlaq_u16(y3, u3, mult1);
+    const uint16x8_t idx = vmlaq_u16(tmp, v3, mult2);
+    STORE_16(idx, dst);
+
+    rgb += 3 * 8;
+    dst += 8;
+    width -= 8;
+  }
+  if (width > 0) RowToIndexC(rgb, width, dst);
+}
+#endif  // SJPEG_USE_NEON
+
+}  // namespace
+
+void RowToIndexC(const uint8_t* rgb, int width, uint16_t* dst) {
+  for (int i = 0; i < width; ++i, rgb += 3) {
+    dst[i] = RGBToRiskIndex(rgb);
+  }
+}
+
+RGBToIndexRowFunc GetRowFunc() {
+#if defined(SJPEG_HAVE_AVX2)
+  if (SupportsAVX2()) return RowToIndexAVX2;
+#endif
+#if defined(SJPEG_USE_SSE2)
+  if (SupportsSSE2()) return RowToIndexSSE2;
+#elif defined(SJPEG_USE_NEON)
+  if (SupportsNEON()) return RowToIndexNEON;
+#endif
+  return RowToIndexC;
+}
+#endif  // SJPEG_NO_RISKINESS
+
+////////////////////////////////////////////////////////////////////////////////
+// Sample replication functions
+
+void Replicate8b(const uint8_t* src, int src_stride, uint8_t* dst,
+                 int dst_stride, int sub_w, int sub_h, int w, int h,
+                 int x_step) {
+  assert(sub_w > 0 && sub_h > 0);
+  if (sub_w > w) sub_w = w;
+  if (sub_h > h) sub_h = h;
+  for (int y = 0; y < sub_h; ++y) {
+    memcpy(dst, src, x_step * sub_w);
+    const uint8_t* const ref = &dst[x_step * (sub_w - 1)];
+    for (int x = sub_w; x < w; ++x) {
+      memcpy(dst + x * x_step, ref, x_step * sizeof(*dst));
+    }
+    dst += dst_stride;
+    src += src_stride;
+  }
+  const uint8_t* const ref = dst - dst_stride;
+  for (int y = sub_h; y < h; ++y) {
+    memcpy(dst, ref, x_step * w * sizeof(*dst));
+    dst += dst_stride;
+  }
+}
+
+void Convert8To16bClipped(const uint8_t* src, int src_step, int16_t* dst,
+                          int sub_w, int sub_h) {
+  assert(sub_w > 0 && sub_h > 0);
+  if (sub_w > 8) sub_w = 8;
+  if (sub_h > 8) sub_h = 8;
+  for (int y = 0; y < sub_h; ++y) {
+    for (int x = 0; x < sub_w; ++x) {
+      dst[x] = (int16_t)src[x] - 128;
+    }
+    const int16_t ref = dst[sub_w - 1];
+    for (int x = sub_w; x < 8; ++x) dst[x] = ref;
+    src += src_step;
+    dst += 8;
+  }
+  const int16_t* const ref = dst - 8;
+  for (int y = sub_h; y < 8; ++y) {
+    memcpy(dst, ref, 8 * sizeof(*dst));
+    dst += 8;
+  }
+}
+
+void Convert8To16b(const uint8_t* src, int src_step, int16_t* dst) {
+#if defined(SJPEG_USE_SSE2)
+  if (SupportsSSE2()) {
+    // Process two rows of 8 samples per iteration.
+    const __m128i k128 = _mm_set1_epi16(128);
+    for (int y = 0; y < 8; y += 2) {
+      const __m128i in0_16 = LOAD_U8_TO_U16(src);
+      const __m128i in1_16 = LOAD_U8_TO_U16(src + src_step);
+      const __m128i out0 = _mm_sub_epi16(in0_16, k128);
+      const __m128i out1 = _mm_sub_epi16(in1_16, k128);
+      STORE_16(out0, dst);
+      STORE_16(out1, dst + 8);
+      src += 2 * src_step;
+      dst += 16;
+    }
+    return;
+  }
+#elif defined(SJPEG_USE_NEON)
+  if (SupportsNEON()) {
+    // Process two rows of 8 samples per iteration.
+    const uint8x8_t k128 = vdup_n_u8(128);
+    for (int y = 0; y < 8; y += 2) {
+      const uint8x8_t in0 = LOAD_8(src);
+      const uint8x8_t in1 = LOAD_8(src + src_step);
+      const int16x8_t out0 = vreinterpretq_s16_u16(vsubl_u8(in0, k128));
+      const int16x8_t out1 = vreinterpretq_s16_u16(vsubl_u8(in1, k128));
+      STORE_16(out0, dst + 0);
+      STORE_16(out1, dst + 8);
+      src += 2 * src_step;
+      dst += 16;
+    }
+    return;
+  }
+#endif
+  for (int y = 0; y < 8; ++y) {
+    for (int x = 0; x < 8; ++x) *dst++ = (int16_t)src[x] - 128;
+    src += src_step;
+  }
+}
+
+}  // namespace sjpeg

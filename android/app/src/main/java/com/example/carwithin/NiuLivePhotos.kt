@@ -140,6 +140,7 @@ internal fun NiuLivePhotos(
             if (!once) NiuBleTransferStatsStore.reset()
             var previous: ByteArray? = null
             var previousHdQuality: Int? = null
+            var loggedHdEncoder: Triple<Int, Int, Boolean>? = null
             var count = 0
             var serial: Long? = null
             var missingSince = SystemClock.elapsedRealtime()
@@ -241,6 +242,7 @@ internal fun NiuLivePhotos(
                             NiuBleFileTransfer.resetNxt2PhotoStream(activeSession)
                             previous = null
                             previousHdQuality = null
+                            loggedHdEncoder = null
                             count = 0
                             serial = null
                             missingSince = SystemClock.elapsedRealtime()
@@ -401,7 +403,16 @@ internal fun NiuLivePhotos(
                             break
                         }
                         jpeg = image.image.jpeg
-                        if (options.hdNavigation) previousHdQuality = image.image.quality
+                        if (options.hdNavigation) {
+                            previousHdQuality = image.image.quality
+                            val requested = NiuHdJpeg.normalizeEncoder(options.hdJpegEncoder)
+                            val actual = NiuHdJpeg.normalizeEncoder(image.image.hdEncoderActual ?: NiuHdJpeg.systemEncoder)
+                            val encoderKey = Triple(requested, actual, image.image.hdEncoderFallback)
+                            if (loggedHdEncoder != encoderKey) {
+                                loggedHdEncoder = encoderKey
+                                onLog(NiuHdJpeg.encoderDiagnostic(requested, actual, image.image.hdEncoderFallback))
+                            }
+                        }
                         if (!forceFull && options.skipSame && jpeg.contentEquals(previous)) {
                             if (!once && keepAliveTracker.shouldRepeat(
                                     keepAliveEnabled,

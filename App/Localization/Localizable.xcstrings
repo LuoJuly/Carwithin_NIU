@@ -60776,6 +60776,50 @@
         }
       }
     },
+    "图片编码器": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Image encoder"
+          }
+        }
+      }
+    },
+    "系统 JPEG": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "System JPEG"
+          }
+        }
+      }
+    },
+    "高清图片编码器：选择 {1}，实际使用 {2}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "HD image encoder: selected {1}, actual {2}"
+          }
+        }
+      }
+    },
+    "高清图片编码器已回退：选择 {1}，实际使用 {2}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "HD image encoder fallback: selected {1}, actual {2}"
+          }
+        }
+      }
+    },
     "自适应传输": {
       "extractionState": "manual",
       "localizations": {

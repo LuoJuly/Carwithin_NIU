@@ -207,4 +207,101 @@ class NiuBleHdJpegTest {
         assertEquals(60, hd.result.quality)
         assertTrue(hd.result.quality!! > ordinary.result.quality!!)
     }
+
+    @Test fun hdSelectedNativeEncoderIsPassedThroughWithoutCallingSystem() {
+        for (codec in 1..3) {
+            val nativeCalls = mutableListOf<Pair<Int, Int>>()
+            var systemCalls = 0
+            val selection = niuBleSelectAdaptiveJpeg(
+                hdEnabled = true,
+                maxBytes = 9 * 1024,
+                startQuality = 40,
+                previousHdQuality = null,
+                adaptive = false,
+                encode = { systemCalls++; sizedJpeg(500, sampling = byteArrayOf(0x21, 0x11, 0x11)) },
+                accept = { NiuHdJpeg.compatible(it, 345, 255) },
+                hdEncoder = codec,
+                nativeEncode = { requested, quality ->
+                    nativeCalls += requested to quality
+                    sizedJpeg(quality * 100)
+                },
+            )
+            assertTrue(selection.hd)
+            assertEquals(codec, selection.requestedEncoder)
+            assertEquals(codec, selection.actualEncoder)
+            assertFalse(selection.encoderFallback)
+            assertTrue(nativeCalls.isNotEmpty())
+            assertTrue(nativeCalls.all { it.first == codec })
+            assertEquals(0, systemCalls)
+            assertEquals(60, selection.result.quality)
+            assertEquals(6000, selection.result.bytes!!.size)
+        }
+    }
+
+    @Test fun hdNativeFailureOrInvalidFallsBackToSystemAndMarksIt() {
+        for (nativeResult in listOf<(Int) -> ByteArray?>(
+            { _ -> null },
+            { _ -> sizedJpeg(10 * 1024) },
+            { _ -> sizedJpeg(500, byteArrayOf(0x21, 0x11, 0x11)) },
+        )) {
+            val nativeCalls = mutableListOf<Int>()
+            val systemCalls = mutableListOf<Int>()
+            val selection = niuBleSelectAdaptiveJpeg(
+                hdEnabled = true,
+                maxBytes = 9 * 1024,
+                startQuality = 40,
+                previousHdQuality = null,
+                adaptive = false,
+                encode = { quality ->
+                    systemCalls += quality
+                    sizedJpeg(quality * 100)
+                },
+                accept = { NiuHdJpeg.compatible(it, 345, 255) },
+                hdEncoder = 2,
+                nativeEncode = { _, quality ->
+                    nativeCalls += quality
+                    nativeResult(quality)
+                },
+            )
+            assertTrue(selection.hd)
+            assertEquals(2, selection.requestedEncoder)
+            assertEquals(0, selection.actualEncoder)
+            assertTrue(selection.encoderFallback)
+            assertEquals(60, selection.result.quality)
+            assertEquals(6000, selection.result.bytes!!.size)
+            assertTrue(nativeCalls.size <= NiuHdJpeg.maximumAttempts)
+            assertTrue(systemCalls.size <= NiuHdJpeg.maximumAttempts)
+        }
+    }
+
+    @Test fun hdOffIgnoresSelectedNativeEncoderAndUsesOrdinarySystem() {
+        var nativeCalls = 0
+        val systemCalls = mutableListOf<Int>()
+        val selection = niuBleSelectAdaptiveJpeg(
+            hdEnabled = false,
+            maxBytes = 9 * 1024,
+            startQuality = 40,
+            previousHdQuality = null,
+            adaptive = false,
+            encode = { quality ->
+                systemCalls += quality
+                sizedJpeg(quality * 100)
+            },
+            accept = { NiuHdJpeg.compatible(it, 345, 255) },
+            hdEncoder = 3,
+            nativeEncode = { _, quality ->
+                nativeCalls++
+                sizedJpeg(quality * 100)
+            },
+        )
+        assertFalse(selection.hd)
+        assertEquals(3, selection.requestedEncoder)
+        assertEquals(0, selection.actualEncoder)
+        assertFalse(selection.encoderFallback)
+        assertEquals(0, nativeCalls)
+        assertEquals(listOf(40), systemCalls)
+        assertEquals(40, selection.result.quality)
+        assertEquals(0, NiuHdJpeg.normalizeEncoder(99))
+        assertEquals("MozJPEG", NiuHdJpeg.encoderTitle(3))
+    }
 }

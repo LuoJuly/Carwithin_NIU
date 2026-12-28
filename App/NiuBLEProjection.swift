@@ -7,6 +7,7 @@ import Security
 
 #if canImport(UIKit)
 import UIKit
+import NavigationJPEG
 #endif
 
 /// Self-contained localization for this reference module, which is also compiled
@@ -4003,6 +4004,114 @@ public struct NiuBLEJPEGRetryOutcome: Equatable, Sendable {
     public let warning: String?
 }
 
+/// User-selectable encoder for the HD image search. Raw values are shared with
+/// the stored preference and Android: 0 system JPEG, 1 libjpeg-turbo, 2 sjpeg,
+/// 3 MozJPEG. JPEGli is intentionally not part of this list.
+public enum NiuHDJPEGEncoder: Int, CaseIterable, Equatable, Sendable {
+    case system = 0
+    case libjpegTurbo = 1
+    case sjpeg = 2
+    case mozjpeg = 3
+
+    public static func normalized(_ raw: Int?) -> NiuHDJPEGEncoder {
+        guard let raw, let encoder = NiuHDJPEGEncoder(rawValue: raw) else { return .system }
+        return encoder
+    }
+
+    public var title: String {
+        switch self {
+        case .system: return NiuBLECL("系统 JPEG")
+        case .libjpegTurbo: return "libjpeg-turbo"
+        case .sjpeg: return "sjpeg"
+        case .mozjpeg: return "MozJPEG"
+        }
+    }
+
+    public static func diagnostic(requested: NiuHDJPEGEncoder,
+                                  actual: NiuHDJPEGEncoder,
+                                  fellBack: Bool) -> String {
+        if fellBack {
+            return NiuBLECL("高清图片编码器已回退：选择 {1}，实际使用 {2}",
+                            [requested.title, actual.title])
+        }
+        return NiuBLECL("高清图片编码器：选择 {1}，实际使用 {2}",
+                        [requested.title, actual.title])
+    }
+}
+
+public struct NiuHDJPEGSearchSelection: Equatable, Sendable {
+    public let result: NiuAdaptiveJPEGEncodeResult
+    public let requestedEncoder: NiuHDJPEGEncoder
+    public let actualEncoder: NiuHDJPEGEncoder
+    public let fellBack: Bool
+
+    public init(result: NiuAdaptiveJPEGEncodeResult,
+                requestedEncoder: NiuHDJPEGEncoder,
+                actualEncoder: NiuHDJPEGEncoder,
+                fellBack: Bool) {
+        self.result = result
+        self.requestedEncoder = requestedEncoder
+        self.actualEncoder = actualEncoder
+        self.fellBack = fellBack
+    }
+}
+
+/// Runs the existing bounded HD search with the selected encoder. A failed
+/// native round falls back to the system HD search and marks `fellBack`; the
+/// selected encoder is never silently replaced without that flag.
+public enum NiuHDJPEGEncoderSearch {
+    public static func searchHD(maximumBytes: Int,
+                                initialQuality: Double,
+                                previousQuality: Int? = nil,
+                                adaptiveFrame: Bool = false,
+                                maximumAttempts: Int = 9,
+                                requested: NiuHDJPEGEncoder,
+                                systemEncoder: (Double) -> Data?,
+                                nativeEncoder: (NiuHDJPEGEncoder, Double) -> Data?,
+                                accept: (Data) -> Bool) -> NiuHDJPEGSearchSelection {
+        if requested == .system {
+            let result = NiuAdaptiveNavigationJPEG.searchHD(
+                maximumBytes: maximumBytes,
+                initialQuality: initialQuality,
+                previousQuality: previousQuality,
+                adaptiveFrame: adaptiveFrame,
+                maximumAttempts: maximumAttempts,
+                encoder: systemEncoder,
+                accept: accept)
+            return NiuHDJPEGSearchSelection(result: result,
+                                            requestedEncoder: .system,
+                                            actualEncoder: .system,
+                                            fellBack: false)
+        }
+        let native = NiuAdaptiveNavigationJPEG.searchHD(
+            maximumBytes: maximumBytes,
+            initialQuality: initialQuality,
+            previousQuality: previousQuality,
+            adaptiveFrame: adaptiveFrame,
+            maximumAttempts: maximumAttempts,
+            encoder: { quality in nativeEncoder(requested, quality) },
+            accept: accept)
+        if case .encoded = native {
+            return NiuHDJPEGSearchSelection(result: native,
+                                            requestedEncoder: requested,
+                                            actualEncoder: requested,
+                                            fellBack: false)
+        }
+        let system = NiuAdaptiveNavigationJPEG.searchHD(
+            maximumBytes: maximumBytes,
+            initialQuality: initialQuality,
+            previousQuality: previousQuality,
+            adaptiveFrame: adaptiveFrame,
+            maximumAttempts: maximumAttempts,
+            encoder: systemEncoder,
+            accept: accept)
+        return NiuHDJPEGSearchSelection(result: system,
+                                        requestedEncoder: requested,
+                                        actualEncoder: .system,
+                                        fellBack: true)
+    }
+}
+
 public enum NiuAdaptiveNavigationJPEG {
     public static func encode(maximumBytes: Int,
                               initialQuality: Double,
@@ -4817,13 +4926,22 @@ public struct NiuBLEPreparedNavigationImage: Equatable, Sendable {
     public let inspection: NiuBLEJPEGInspection
     /// Retry/advisory note from preparation; nil when no retry was needed.
     public let retryNote: String?
+    /// HD encoder requested by the held setting snapshot; nil when HD was off.
+    public let hdEncoderRequested: NiuHDJPEGEncoder?
+    /// Encoder that actually produced the bytes; nil when HD was off.
+    public let hdEncoderActual: NiuHDJPEGEncoder?
+    /// True when a selected native encoder failed and system JPEG produced the frame.
+    public let hdEncoderFellBack: Bool
 
     public init(jpegData: Data,
                 width: Int,
                 height: Int,
                 quality: Double = 0,
                 searchIterations: Int = 0,
-                retryNote: String? = nil) {
+                retryNote: String? = nil,
+                hdEncoderRequested: NiuHDJPEGEncoder? = nil,
+                hdEncoderActual: NiuHDJPEGEncoder? = nil,
+                hdEncoderFellBack: Bool = false) {
         self.jpegData = jpegData
         self.width = width
         self.height = height
@@ -4833,6 +4951,9 @@ public struct NiuBLEPreparedNavigationImage: Equatable, Sendable {
                                                       expectedWidth: width,
                                                       expectedHeight: height)
         self.retryNote = retryNote
+        self.hdEncoderRequested = hdEncoderRequested
+        self.hdEncoderActual = hdEncoderActual
+        self.hdEncoderFellBack = hdEncoderFellBack
     }
 
     public var byteCount: Int { jpegData.count }
@@ -6264,37 +6385,82 @@ public enum NiuAdaptiveNavigationImagePreparer {
     // Use the same fitted pixels as the system path. No map or video transformations here.
     private static func prepareHD(_ rendered: UIImage, profile: NiuAdaptiveNavigationImageProfile,
                                   initialQuality: Double, previous: Int?,
-                                  adaptiveFrame: Bool) -> NiuBLEPreparedNavigationImage? {
+                                  adaptiveFrame: Bool,
+                                  requestedEncoder: NiuHDJPEGEncoder) -> NiuHDJPEGSearchSelection? {
         let w = profile.width, h = profile.height, limit = profile.maximumFileBytes
         guard initialQuality.isFinite, (1...9216).contains(limit) else { return nil }
-        let result = NiuAdaptiveNavigationJPEG.searchHD(
-            maximumBytes: limit,
-            initialQuality: initialQuality,
-            previousQuality: previous,
-            adaptiveFrame: adaptiveFrame,
-            encoder: { quality in
-                NiuBLEProjectionImageRenderer.jpegData(from: rendered, quality: quality)
-            },
-            accept: { data in
-                let header = NiuBLEJPEGInspector.inspect(data,
-                                                         expectedWidth: w,
-                                                         expectedHeight: h)
-                return !data.isEmpty && header.isHeaderValid && header.isCompatible
-                    && header.frame == .baseline && header.precision == 8
-                    && header.componentCount == 3 && header.sampling == .yuv420
-                    && header.width == w && header.height == h
-            })
-        guard case .encoded(let jpeg, let quality, let iterations) = result else { return nil }
-        return NiuBLEPreparedNavigationImage(jpegData: jpeg,
-                                             width: w,
-                                             height: h,
-                                             quality: quality,
-                                             searchIterations: iterations)
+        let systemEncoder: (Double) -> Data? = { quality in
+            NiuBLEProjectionImageRenderer.jpegData(from: rendered, quality: quality)
+        }
+        let accept: (Data) -> Bool = { data in
+            let header = NiuBLEJPEGInspector.inspect(data,
+                                                     expectedWidth: w,
+                                                     expectedHeight: h)
+            return !data.isEmpty && header.isHeaderValid && header.isCompatible
+                && header.frame == .baseline && header.precision == 8
+                && header.componentCount == 3 && header.sampling == .yuv420
+                && header.width == w && header.height == h
+        }
+        func systemSearch() -> NiuHDJPEGSearchSelection {
+            let result = NiuAdaptiveNavigationJPEG.searchHD(
+                maximumBytes: limit,
+                initialQuality: initialQuality,
+                previousQuality: previous,
+                adaptiveFrame: adaptiveFrame,
+                encoder: systemEncoder,
+                accept: accept)
+            return NiuHDJPEGSearchSelection(result: result,
+                                            requestedEncoder: requestedEncoder,
+                                            actualEncoder: .system,
+                                            fellBack: requestedEncoder != .system)
+        }
+        if requestedEncoder == .system {
+            return systemSearch()
+        }
+        // Convert fitted pixels to RGBA8 once per frame, matching the original
+        // native renderer's byte order, alpha layout and draw orientation.
+        guard let source = rendered.cgImage, source.width == w, source.height == h,
+              let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let bitmap = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8,
+                                     bytesPerRow: w * 4, space: space,
+                                     bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue |
+                                         CGImageAlphaInfo.premultipliedLast.rawValue),
+              let pixels = bitmap.data else {
+            return systemSearch()
+        }
+        bitmap.draw(source, in: CGRect(x: 0, y: 0, width: w, height: h))
+        let pixelPointer = pixels.assumingMemoryBound(to: UInt8.self)
+        return withExtendedLifetime(bitmap) {
+            NiuHDJPEGEncoderSearch.searchHD(
+                maximumBytes: limit,
+                initialQuality: initialQuality,
+                previousQuality: previous,
+                adaptiveFrame: adaptiveFrame,
+                requested: requestedEncoder,
+                systemEncoder: systemEncoder,
+                nativeEncoder: { codec, quality in
+                    let q = Int32((min(1, max(0.01, quality)) * 100).rounded())
+                    var output = Data(count: limit)
+                    let count = output.withUnsafeMutableBytes {
+                        (bytes: UnsafeMutableRawBufferPointer) -> Int32 in
+                        guard let base = bytes.bindMemory(to: UInt8.self).baseAddress else { return 0 }
+                        return cw_encode_selected_jpeg(pixelPointer, Int32(w), Int32(h),
+                                                       Int32(w * 4), Int32(codec.rawValue), q,
+                                                       base, Int32(limit))
+                    }
+                    guard count > 0, Int(count) <= limit else { return nil }
+                    output.count = Int(count)
+                    return output
+                },
+                accept: accept)
+        }
     }
 
     public static func prepare(data: Data,
                                profile: NiuAdaptiveNavigationImageProfile,
-                               initialQuality: Double = NiuAdaptiveNavigationImageProfile.firstImageQuality) throws -> NiuBLEPreparedNavigationImage {
+                               initialQuality: Double = NiuAdaptiveNavigationImageProfile.firstImageQuality,
+                               hdNavigation: Bool? = nil,
+                               hdJpegEncoder: Int? = nil) throws -> NiuBLEPreparedNavigationImage {
         guard profile.isValid else { throw NiuBLEImagePreparationError.invalidProfile }
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
             throw NiuBLEImagePreparationError.unreadableSource
@@ -6309,7 +6475,9 @@ public enum NiuAdaptiveNavigationImagePreparer {
         }
         return try prepare(image: UIImage(cgImage: thumbnail),
                            profile: profile,
-                           initialQuality: initialQuality)
+                           initialQuality: initialQuality,
+                           hdNavigation: hdNavigation,
+                           hdJpegEncoder: hdJpegEncoder)
     }
 
     public static func prepare(image: UIImage,
@@ -6317,6 +6485,7 @@ public enum NiuAdaptiveNavigationImagePreparer {
                                initialQuality: Double = NiuAdaptiveNavigationImageProfile.firstImageQuality,
                                videoFit: NiuBLEVideoFit? = nil,
                                hdNavigation: Bool? = nil,
+                               hdJpegEncoder: Int? = nil,
                                previousHdQuality: Int? = nil,
                                adaptiveFrame: Bool = false) throws -> NiuBLEPreparedNavigationImage {
         guard profile.isValid else { throw NiuBLEImagePreparationError.invalidProfile }
@@ -6334,10 +6503,32 @@ public enum NiuAdaptiveNavigationImagePreparer {
         guard let rendered else {
             throw NiuBLEImagePreparationError.decodeFailed
         }
-        if hdNavigation ?? NiuPhotoField.hdNavigation,
-           let hd = prepareHD(rendered, profile: profile, initialQuality: initialQuality,
-                              previous: previousHdQuality, adaptiveFrame: adaptiveFrame) {
-            return hd
+        let hdEnabled = hdNavigation ?? NiuPhotoField.hdNavigation
+        let requestedEncoder = NiuHDJPEGEncoder.normalized(hdJpegEncoder ?? NiuPhotoField.hdJpegEncoder)
+        var hdRequestedForResult: NiuHDJPEGEncoder?
+        var hdActualForResult: NiuHDJPEGEncoder?
+        var hdFellBack = false
+        if hdEnabled {
+            hdRequestedForResult = requestedEncoder
+            if let selection = prepareHD(rendered, profile: profile, initialQuality: initialQuality,
+                                         previous: previousHdQuality, adaptiveFrame: adaptiveFrame,
+                                         requestedEncoder: requestedEncoder) {
+                if case .encoded(let jpeg, let quality, let iterations) = selection.result {
+                    return NiuBLEPreparedNavigationImage(jpegData: jpeg,
+                                                         width: profile.width,
+                                                         height: profile.height,
+                                                         quality: quality,
+                                                         searchIterations: iterations,
+                                                         hdEncoderRequested: selection.requestedEncoder,
+                                                         hdEncoderActual: selection.actualEncoder,
+                                                         hdEncoderFellBack: selection.fellBack)
+                }
+                hdActualForResult = selection.actualEncoder
+                hdFellBack = selection.fellBack
+            } else {
+                hdActualForResult = .system
+                hdFellBack = requestedEncoder != .system
+            }
         }
         let result = NiuAdaptiveNavigationJPEG.encode(
             maximumBytes: profile.maximumFileBytes,
@@ -6363,7 +6554,10 @@ public enum NiuAdaptiveNavigationImagePreparer {
                                                  height: profile.height,
                                                  quality: retry.quality,
                                                  searchIterations: retry.iterations,
-                                                 retryNote: retry.warning)
+                                                 retryNote: retry.warning,
+                                                 hdEncoderRequested: hdRequestedForResult,
+                                                 hdEncoderActual: hdActualForResult,
+                                                 hdEncoderFellBack: hdFellBack)
         case .failed(_, let lastBytes):
             throw NiuBLEImagePreparationError.tooLarge(lastBytes)
         }
@@ -15074,6 +15268,10 @@ enum NiuPhotoField: String, CaseIterable {
         get { (UserDefaults.standard.object(forKey: prefix + "hdNavigation") as? Bool) ?? true }
         set { UserDefaults.standard.set(newValue, forKey: prefix + "hdNavigation") }
     }
+    static var hdJpegEncoder: Int {
+        get { NiuHDJPEGEncoder.normalized(UserDefaults.standard.object(forKey: prefix + "hdJpegEncoder") as? Int).rawValue }
+        set { UserDefaults.standard.set(NiuHDJPEGEncoder.normalized(newValue).rawValue, forKey: prefix + "hdJpegEncoder") }
+    }
 
     static var adaptiveTransfer: Bool {
         get { (UserDefaults.standard.object(forKey: prefix + "adaptiveTransfer") as? Bool) ?? false }
@@ -15108,6 +15306,7 @@ enum NiuPhotoField: String, CaseIterable {
         if NiuPhotoModel.current == .wind { defaults.removeObject(forKey: "niu.photo.pace") }
         defaults.removeObject(forKey: prefix + "adaptive")
         defaults.removeObject(forKey: prefix + "hdNavigation")
+        defaults.removeObject(forKey: prefix + "hdJpegEncoder")
         defaults.removeObject(forKey: prefix + "adaptiveTransfer")
         defaults.removeObject(forKey: prefix + "stretchVideo")
         for key in ["aspectEnabled", "aspectX", "aspectY"] { defaults.removeObject(forKey: prefix + key) }
@@ -18221,6 +18420,12 @@ extension NiuPhotoField {
         defaults.set(value, forKey: modelPrefix(model) + name)
     }
 
+    static func modelHdJpegEncoder(for model: NiuPhotoModel, defaults: UserDefaults = .standard) -> Int {
+        NiuHDJPEGEncoder.normalized(
+            (defaults.object(forKey: modelPrefix(model) + "hdJpegEncoder") as? Int)
+        ).rawValue
+    }
+
     static func modelAdaptive(for model: NiuPhotoModel, defaults: UserDefaults = .standard) -> Bool {
         modelBool("adaptive", for: model, defaults: defaults)
     }
@@ -18250,7 +18455,7 @@ extension NiuPhotoField {
         let prefix = modelPrefix(model)
         if allCases.contains(where: { defaults.object(forKey: prefix + $0.rawValue) != nil }) { return true }
         if model == .wind, defaults.object(forKey: "niu.photo.pace") != nil { return true }
-        return ["adaptive", "adaptiveTransfer", "hdNavigation", "stretchVideo", "aspectEnabled", "aspectX",
+        return ["adaptive", "adaptiveTransfer", "hdNavigation", "hdJpegEncoder", "stretchVideo", "aspectEnabled", "aspectX",
                 "aspectY", "autoReconnect", "repeat"].contains {
             defaults.object(forKey: prefix + $0) != nil
         }
@@ -18262,7 +18467,7 @@ extension NiuPhotoField {
             defaults.removeObject(forKey: prefix + field.rawValue)
         }
         if model == .wind { defaults.removeObject(forKey: "niu.photo.pace") }
-        for key in ["adaptive", "adaptiveTransfer", "hdNavigation", "stretchVideo", "aspectEnabled", "aspectX",
+        for key in ["adaptive", "adaptiveTransfer", "hdNavigation", "hdJpegEncoder", "stretchVideo", "aspectEnabled", "aspectX",
                     "aspectY", "autoReconnect", "repeat"] {
             defaults.removeObject(forKey: prefix + key)
         }

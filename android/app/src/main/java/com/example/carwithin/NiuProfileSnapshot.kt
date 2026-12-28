@@ -296,6 +296,7 @@ internal object NiuProfileSnapshotCodec {
 
     fun encodePhoto(options: NiuPhotoOptions): String? {
         if (options.compensation.validationMessage() != null) return null
+        if (options.hdJpegEncoder !in NiuHdJpeg.encoderCodes) return null
         if (NiuPhotoField.entries.any { field -> options.values[field]?.let { it !in field.range } == true }) return null
         val values = JSONObject()
         for (field in NiuPhotoField.entries) values.put(field.name, options[field])
@@ -308,6 +309,7 @@ internal object NiuProfileSnapshotCodec {
             put("adaptive", options.adaptive)
             put("adaptiveTransfer", options.adaptiveTransfer)
             put("hdNavigation", options.hdNavigation)
+            put("hdJpegEncoder", options.hdJpegEncoder)
             put("autoReconnect", options.autoReconnect)
             put("stretchVideo", options.stretchVideo)
             put("aspectEnabled", options.compensation.enabled)
@@ -339,6 +341,11 @@ internal object NiuProfileSnapshotCodec {
             adaptive = optionalBool(json, "adaptive", false) ?: return null,
             adaptiveTransfer = optionalBool(json, "adaptiveTransfer", false) ?: return null,
             hdNavigation = optionalBool(json, "hdNavigation", true) ?: return null,
+            hdJpegEncoder = if (!json.has("hdJpegEncoder")) {
+                NiuHdJpeg.systemEncoder
+            } else {
+                int(json, "hdJpegEncoder")?.takeIf { it in NiuHdJpeg.encoderCodes } ?: return null
+            },
             autoReconnect = optionalBool(json, "autoReconnect", false) ?: return null,
             stretchVideo = optionalBool(json, "stretchVideo", true) ?: return null,
             compensation = NiuAspectCompensation(

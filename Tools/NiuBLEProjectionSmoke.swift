@@ -5188,11 +5188,22 @@ struct NiuBLEProjectionSmoke {
                 for model in NiuPhotoModel.allCases {
                     check(NiuPhotoField.modelBool("hdNavigation", for: model, defaults: store, initial: true),
                           "HD defaults on per model")
+                    check(NiuPhotoField.modelHdJpegEncoder(for: model, defaults: store) == 0,
+                          "HD encoder defaults to system per model")
+                    store.set(3, forKey: NiuPhotoField.modelPrefix(model) + "hdJpegEncoder")
+                    check(NiuPhotoField.modelHdJpegEncoder(for: model, defaults: store) == 3,
+                          "HD encoder persists per model")
                     NiuPhotoField.setModelBool("hdNavigation", value: false, for: model, defaults: store)
                     check(NiuPhotoField.hasStoredOverrides(for: model, defaults: store), "HD override")
                     NiuPhotoField.reset(for: model, defaults: store)
                     check(!NiuPhotoField.hasStoredOverrides(for: model, defaults: store), "HD reset")
+                    check(NiuPhotoField.modelHdJpegEncoder(for: model, defaults: store) == 0,
+                          "HD encoder reset to system")
                 }
+                store.set(99, forKey: NiuPhotoField.modelPrefix(.wind) + "hdJpegEncoder")
+                check(NiuPhotoField.modelHdJpegEncoder(for: .wind, defaults: store) == 0,
+                      "invalid stored HD encoder falls back to system")
+                store.removePersistentDomain(forName: hdSuite)
             } else { check(false, "local HD store") }
 
             // MARK: Adaptive transfer settings and pure feedback controller
@@ -7476,6 +7487,102 @@ struct NiuBLEProjectionSmoke {
             check(hdQuality > quality, "HD on is distinct from ordinary mode")
         } else {
             check(false, "HD and ordinary paths remain distinct")
+        }
+
+        // MARK: Selectable HD encoder routing and explicit system fallback
+
+        check(NiuHDJPEGEncoder.system.rawValue == 0 &&
+              NiuHDJPEGEncoder.libjpegTurbo.rawValue == 1 &&
+              NiuHDJPEGEncoder.sjpeg.rawValue == 2 &&
+              NiuHDJPEGEncoder.mozjpeg.rawValue == 3 &&
+              NiuHDJPEGEncoder.normalized(99) == .system &&
+              NiuHDJPEGEncoder.normalized(nil) == .system,
+              "HD encoder identifiers match shared 0...3 contract")
+
+        var systemCallsWhenNativeRequested = 0
+        for encoder in [NiuHDJPEGEncoder.libjpegTurbo, NiuHDJPEGEncoder.sjpeg, NiuHDJPEGEncoder.mozjpeg] {
+            var nativeRequests: [(NiuHDJPEGEncoder, Int)] = []
+            let selected = NiuHDJPEGEncoderSearch.searchHD(
+                maximumBytes: 9 * 1024,
+                initialQuality: 0.40,
+                requested: encoder,
+                systemEncoder: { _ in
+                    systemCallsWhenNativeRequested += 1
+                    return sizedSyntheticJPEG(500)
+                },
+                nativeEncoder: { codec, quality in
+                    let percent = Int((quality * 100).rounded())
+                    nativeRequests.append((codec, percent))
+                    return sizedSyntheticJPEG(percent * 100)
+                },
+                accept: { acceptHD($0) })
+            if case .encoded(let data, let quality, let iterations) = selected.result {
+                check(selected.actualEncoder == encoder && !selected.fellBack,
+                      "selected native encoder is reported as actual")
+                check(nativeRequests.allSatisfy { $0.0 == encoder },
+                      "selected native encoder is passed through unchanged")
+                check(data.count == 6_000 && abs(quality - 0.60) < 0.0001 && iterations <= 9,
+                      "native encoder uses the existing HD search")
+            } else {
+                check(false, "selected native encoder succeeds")
+            }
+        }
+        check(systemCallsWhenNativeRequested == 0,
+              "system encoder is not called when selected native encoder succeeds")
+
+        let failingNativeEncoders: [(NiuHDJPEGEncoder, Double) -> Data?] = [
+            { _, _ in nil },
+            { _, _ in sizedSyntheticJPEG(10 * 1024) },
+            { _, _ in sizedSyntheticJPEG(500, components: compsHD422) },
+        ]
+        for failingNative in failingNativeEncoders {
+            var nativeAttempts = 0
+            var systemAttempts = 0
+            let fallback = NiuHDJPEGEncoderSearch.searchHD(
+                maximumBytes: 9 * 1024,
+                initialQuality: 0.40,
+                requested: .sjpeg,
+                systemEncoder: { quality in
+                    systemAttempts += 1
+                    return sizedSyntheticJPEG(Int((quality * 100).rounded()) * 100)
+                },
+                nativeEncoder: { _, quality in
+                    nativeAttempts += 1
+                    return failingNative(.sjpeg, quality)
+                },
+                accept: { acceptHD($0) })
+            if case .encoded(let data, let quality, _) = fallback.result {
+                check(fallback.actualEncoder == .system && fallback.fellBack,
+                      "native failure reports system fallback")
+                check(data.count == 6_000 && abs(quality - 0.60) < 0.0001,
+                      "system HD search supplies fallback frame")
+                check(nativeAttempts > 0 && nativeAttempts <= 9 && systemAttempts <= 9,
+                      "native fallback remains bounded")
+            } else {
+                check(false, "failed native search falls back to system HD")
+            }
+        }
+
+        var nativeTapForSystem = 0
+        let systemSelected = NiuHDJPEGEncoderSearch.searchHD(
+            maximumBytes: 9 * 1024,
+            initialQuality: 0.40,
+            requested: .system,
+            systemEncoder: { quality in
+                sizedSyntheticJPEG(Int((quality * 100).rounded()) * 100)
+            },
+            nativeEncoder: { _, _ in
+                nativeTapForSystem += 1
+                return nil
+            },
+            accept: { acceptHD($0) })
+        if case .encoded(let data, let quality, _) = systemSelected.result {
+            check(data.count == 6_000 && abs(quality - 0.60) < 0.0001 &&
+                  systemSelected.actualEncoder == .system && !systemSelected.fellBack &&
+                  nativeTapForSystem == 0,
+                  "system selection uses only system JPEG")
+        } else {
+            check(false, "system selection succeeds")
         }
 
         // MARK: JPEG header inspector and bounded non-4:2:0 retry

@@ -115,7 +115,11 @@ While parked, select the Bluetooth preset and start projection. All Bluetooth pr
 
 Select your vehicle in Vehicle Presets and open Bluetooth Presets. The matching Bluetooth 20 or 21 group expands automatically. Tap Edit Bluetooth to manage dashboard devices. Changing the Bluetooth version or projection protocol switches to a custom vehicle profile and keeps the original preset intact. Under Wi-Fi projection, the Current Model row shows the current Wi-Fi vehicle or custom preset name; under Bluetooth photo projection it shows the current Bluetooth model.
 
-**HD images** is on by default for all Bluetooth projection models. Each model remembers your choice. Both modes use the system JPEG encoder. With HD on, the app can raise the first or subsequent frame quality by up to 20 percentage points within the image size limit. Adaptive transfer takes priority when active. With HD off, the app starts at the configured quality and lowers it as needed. Resolution, image size limits and Wi-Fi video settings stay unchanged.
+**HD images** is on by default for all Bluetooth projection models. Under **Bluetooth output settings**, turn it on to select an **Image encoder**. Each model remembers its own settings.
+
+- **System JPEG** is the default. Choose **libjpeg-turbo**, **sjpeg** or **MozJPEG** to compare the same scene on your dashboard. If an encoder cannot produce a compatible frame within the size limit, the app falls back to system JPEG.
+- HD can raise the first or subsequent frame quality by up to 20 percentage points. Adaptive transfer takes priority when active. With HD off, the app uses ordinary system JPEG at the configured quality or lower. Resolution, image size limits and Wi-Fi video settings stay unchanged.
+- For a useful comparison, keep the model, image source and size limit unchanged. Compare text, route edges, color blocks and update delays. Equal quality numbers across encoders do not guarantee equal file sizes or detail.
 
 Built-in profiles use Auto and try the first strategy listed above. On Bluetooth 20, NXT Play 2024, NX Wind Plus and FX Wind Plus try Compatibility first. The others try Standard first. Selecting Standard or Compatibility manually locks the strategy. NX Wind and FX Wind skip identical frames by default.
 

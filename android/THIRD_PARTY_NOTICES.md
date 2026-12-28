@@ -18,6 +18,7 @@
 
 - [ZXing Core](https://github.com/zxing/zxing/tree/zxing-3.5.3) 用于离线读取二维码图片，保留 [Apache-2.0 许可](app/src/main/assets/licenses/ZXing-LICENSE.txt)。二维码字段参考本仓库 [PR #92](https://github.com/xmz28/CarWithin/pull/92) 和 [PR #97](https://github.com/xmz28/CarWithin/pull/97)。
 
-Bluetooth image navigation uses JPEGli with Highway and libjpeg-turbo headers.
+Bluetooth HD image encoding options include libjpeg-turbo, sjpeg and MozJPEG.
 This software is based in part on the work of the Independent JPEG Group.
-See ../LICENSES/NavigationJPEG/NavigationJPEG-Notices.txt for revisions and licenses.
+See ../LICENSES/NavigationJPEG/SelectableJPEG-Notices.txt for the encoder licenses.
+Notices for the earlier source distribution are in ../LICENSES/NavigationJPEG/NavigationJPEG-Notices.txt.

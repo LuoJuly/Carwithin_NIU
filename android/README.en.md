@@ -176,7 +176,11 @@ The built-in NXT Sport 2025 preset supports Bluetooth 20 only. Standard sends da
 
 During continuous projection, if a system write succeeds but the dashboard times out on the start, image metadata or regular final chunk receipt, the app waits at least 500 ms and sends the latest complete image from the start. It keeps the frame interval and checks that the same authorized connection is still active. It retries once per failure streak and at most twice per projection. Stopping, disconnecting or a write failure cancels the retry. Custom presets and Compatibility keep their existing behavior.
 
-**HD images** is on by default for all Bluetooth projection models. Each model remembers your choice. Both modes use the system JPEG encoder. With HD on, the app can raise the first or subsequent frame quality by up to 20 percentage points within the image size limit. Adaptive transfer takes priority when active. With HD off, the app starts at the configured quality and lowers it as needed. Resolution, image size limits and Wi-Fi video settings stay unchanged.
+**HD images** is on by default for all Bluetooth projection models. Under **Bluetooth output settings**, turn it on to select an **Image encoder**. Each model remembers its own settings.
+
+- **System JPEG** is the default. Choose **libjpeg-turbo**, **sjpeg** or **MozJPEG** to compare the same scene on your dashboard. If an encoder cannot produce a compatible frame within the size limit, the app falls back to system JPEG.
+- HD can raise the first or subsequent frame quality by up to 20 percentage points. Adaptive transfer takes priority when active. With HD off, the app uses ordinary system JPEG at the configured quality or lower. Resolution, image size limits and Wi-Fi video settings stay unchanged.
+- For a useful comparison, keep the model, image source and size limit unchanged. Compare text, route edges, color blocks and update delays. Equal quality numbers across encoders do not guarantee equal file sizes or detail.
 
 Choose Auto, Standard or Compatibility under Bluetooth Presets → Projection Protocol. On BLE 20, Auto tries Compatibility first for NXT Play 2024 and both Wind Plus models. NX Marathon 2026 defaults to Bluetooth 21 Auto and tries Standard first. Standard waits for receipts. Compatibility writes alone do not confirm display.
 

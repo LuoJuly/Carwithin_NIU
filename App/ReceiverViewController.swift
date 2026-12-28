@@ -2050,6 +2050,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let skipSame = !((defaults.object(forKey: prefix + "repeat") as? Bool) ?? model.repeatsByDefault)
         return NiuBleSnapshot(fields: fields, adaptive: adaptive, adaptiveTransfer: adaptiveTransfer,
                               hdNavigation: NiuPhotoField.modelBool("hdNavigation", for: model, defaults: defaults, initial: true),
+                              hdJpegEncoder: NiuPhotoField.modelHdJpegEncoder(for: model, defaults: defaults),
                               autoReconnect: autoReconnect, skipSame: skipSame,
                               stretchVideo: (defaults.object(forKey: prefix + "stretchVideo") as? Bool) ?? true,
                               aspectEnabled: defaults.object(forKey: prefix + "aspectEnabled") as? Bool ?? true,
@@ -2113,6 +2114,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             defaults.set(snap.adaptive, forKey: prefix + "adaptive")
             defaults.set(snap.adaptiveTransfer, forKey: prefix + "adaptiveTransfer")
             defaults.set(snap.hdNavigation, forKey: prefix + "hdNavigation")
+            defaults.set(snap.hdJpegEncoder, forKey: prefix + "hdJpegEncoder")
             defaults.set(snap.autoReconnect, forKey: prefix + "autoReconnect")
             defaults.set(snap.stretchVideo, forKey: prefix + "stretchVideo")
             defaults.set(snap.aspectEnabled, forKey: prefix + "aspectEnabled")
@@ -17920,6 +17922,18 @@ extension ReceiverViewController {
                 CWL("投屏配置"),
                 footer: CWL("按当前蓝牙设备、车型和协议分别保存在本机；修改后下一次启动连续投屏或单张测试生效。"),
                 bleProtocolRows)
+            var hdEncoderRows: [SettingsRow] = []
+            if NiuPhotoField.hdNavigation {
+                let encoderMenu = ChoiceMenu(items: NiuHDJPEGEncoder.allCases.map(\.title))
+                encoderMenu.selectedSegmentIndex = NiuHDJPEGEncoder.normalized(NiuPhotoField.hdJpegEncoder).rawValue
+                encoderMenu.addAction(UIAction { [weak self, weak encoderMenu] _ in
+                    guard let encoderMenu,
+                          let encoder = NiuHDJPEGEncoder(rawValue: encoderMenu.selectedSegmentIndex) else { return }
+                    NiuPhotoField.hdJpegEncoder = encoder.rawValue
+                    self?.reloadVisibleSettings()
+                }, for: .valueChanged)
+                hdEncoderRows = [.control(CWL("图片编码器"), icon: ("photo", .systemBlue), encoderMenu)]
+            }
             return [
                 SettingsSection(outputMode.title, headerImage: "niu_nxt_hyper",
                     footer: modelNote + CWL("连接并授权仪表后可测试单张图片，无需启动 CarPlay。仅限停车测试。") + CWL("CarPlay 按实际视频比例自动校正，保留四角并模糊填边。微调 100% 表示保持自动校正结果。关闭补偿后可拉伸铺满。"), [
@@ -17942,6 +17956,7 @@ extension ReceiverViewController {
                         NiuPhotoField.hdNavigation.toggle()
                         self?.reloadVisibleSettings()
                     },
+                ] + hdEncoderRows + [
                     .action(CWL("按片数调整间隔"), icon: ("speedometer", .systemGreen), detail: {
                         NiuPhotoField.adaptive ? CWL("开") : CWL("关")
                     }) { [weak self] in

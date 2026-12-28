@@ -172,6 +172,9 @@ internal data class NiuBlePreparedImage(
     val attempts: Int,
     val inspection: NiuBleJpegInspection,
     val formatNote: String? = null,
+    val hdEncoderRequested: Int? = null,
+    val hdEncoderActual: Int? = null,
+    val hdEncoderFallback: Boolean = false,
 )
 
 internal sealed interface NiuBleImagePreparation {
@@ -194,6 +197,9 @@ private fun niuBleFinalizePreparedImage(
     sourceBytes: Int,
     maxBytes: Int,
     encode: (Int) -> ByteArray?,
+    hdEncoderRequested: Int? = null,
+    hdEncoderActual: Int? = null,
+    hdEncoderFallback: Boolean = false,
 ): NiuBleImagePreparation {
     val initial = niuBleInspectJpeg(jpeg)
     if (!initial.valid) {
@@ -237,6 +243,9 @@ private fun niuBleFinalizePreparedImage(
             attempts = finalAttempts,
             inspection = finalInspection,
             formatNote = formatNote,
+            hdEncoderRequested = hdEncoderRequested,
+            hdEncoderActual = hdEncoderActual,
+            hdEncoderFallback = hdEncoderFallback,
         ),
     )
 }
@@ -357,18 +366,34 @@ internal fun niuBlePrepareNavigationImage(
                     }
                 }
             }
+            val hdEnabled = settings.photoOptions?.hdNavigation == true
+            val hdEncoder = if (hdEnabled) {
+                NiuHdJpeg.normalizeEncoder(settings.photoOptions?.hdJpegEncoder ?: NiuHdJpeg.systemEncoder)
+            } else {
+                NiuHdJpeg.systemEncoder
+            }
             val selected = niuBleSelectAdaptiveJpeg(
-                hdEnabled = settings.photoOptions?.hdNavigation == true,
+                hdEnabled = hdEnabled,
                 maxBytes = settings.photoMaxBytes,
                 startQuality = start,
                 previousHdQuality = previousHdQuality,
                 adaptive = qualityOverride != null,
                 encode = encode,
                 accept = { NiuHdJpeg.compatible(it, targetWidth, targetHeight) },
+                hdEncoder = hdEncoder,
+                nativeEncode = if (hdEnabled && hdEncoder != NiuHdJpeg.systemEncoder) {
+                    { codec, quality ->
+                        NiuHdJpeg.encodeNative(output, codec, quality, settings.photoMaxBytes)
+                    }
+                } else {
+                    null
+                },
             )
             val sized = selected.result
             val jpeg = sized.bytes
                 ?: return NiuBleImagePreparation.Failed(sized.reason ?: "JPEG 编码失败")
+            val hdEncoderRequested = if (hdEnabled) selected.requestedEncoder else null
+            val hdEncoderActual = if (hdEnabled) selected.actualEncoder else null
             if (selected.hd) {
                 return NiuBleImagePreparation.Ready(
                     NiuBlePreparedImage(
@@ -380,6 +405,9 @@ internal fun niuBlePrepareNavigationImage(
                         maxBytes = settings.photoMaxBytes,
                         attempts = sized.attempts,
                         inspection = niuBleInspectJpeg(jpeg),
+                        hdEncoderRequested = hdEncoderRequested,
+                        hdEncoderActual = hdEncoderActual,
+                        hdEncoderFallback = selected.encoderFallback,
                     ),
                 )
             }
@@ -392,6 +420,9 @@ internal fun niuBlePrepareNavigationImage(
                 sourceBytes = sourceBytes,
                 maxBytes = settings.photoMaxBytes,
                 encode = encode,
+                hdEncoderRequested = hdEncoderRequested,
+                hdEncoderActual = hdEncoderActual,
+                hdEncoderFallback = selected.encoderFallback,
             )
         }
         val quality = settings.subsequentQuality.coerceIn(1, 100)
@@ -565,6 +596,11 @@ internal fun NiuBleImagePreviewDialog(
                 prepared = result.image
                 val photo = result.image
                 onLiveLog("测试图已准备 · ${photo.width}×${photo.height} · ${photo.jpeg.size}/${photo.maxBytes} 字节 · 尚未发送")
+                if (settings.photoOptions?.hdNavigation == true) {
+                    val requested = NiuHdJpeg.normalizeEncoder(photo.hdEncoderRequested ?: NiuHdJpeg.systemEncoder)
+                    val actual = NiuHdJpeg.normalizeEncoder(photo.hdEncoderActual ?: NiuHdJpeg.systemEncoder)
+                    onLiveLog(NiuHdJpeg.encoderDiagnostic(requested, actual, photo.hdEncoderFallback))
+                }
             }
             is NiuBleImagePreparation.Failed -> {
                 prepareFailure = result.reason
@@ -602,6 +638,11 @@ internal fun NiuBleImagePreviewDialog(
                             "Q${image.quality} · ${image.attempts} 次 · ${settings.imageProfile.title} · " +
                             image.inspection.detail,
                     )
+                    if (settings.photoOptions?.hdNavigation == true) {
+                        val requested = NiuHdJpeg.normalizeEncoder(image.hdEncoderRequested ?: NiuHdJpeg.systemEncoder)
+                        val actual = NiuHdJpeg.normalizeEncoder(image.hdEncoderActual ?: NiuHdJpeg.systemEncoder)
+                        onLog(NiuHdJpeg.encoderDiagnostic(requested, actual, image.hdEncoderFallback))
+                    }
                 }
                 is NiuBleImagePreparation.Failed -> {
                     prepared = null

@@ -185,6 +185,7 @@ NiuKqiCloud.kt, NiuKqiAuthSession.kt, NiuKqiAuthorizedSdk.kt and
 NiuKqiCredentialDialog.kt. Only the protocol and read-only credential
 retrieval were ported; no vehicle control commands are included.
 
-Bluetooth image navigation uses JPEGli with Highway and libjpeg-turbo headers.
+Bluetooth HD image encoding options include libjpeg-turbo, sjpeg and MozJPEG.
 This software is based in part on the work of the Independent JPEG Group.
-See LICENSES/NavigationJPEG/NavigationJPEG-Notices.txt for revisions and licenses.
+See LICENSES/NavigationJPEG/SelectableJPEG-Notices.txt for the encoder licenses.
+Notices for the earlier source distribution are in LICENSES/NavigationJPEG/NavigationJPEG-Notices.txt.

@@ -212,7 +212,8 @@ internal fun loadPhotoOptions(prefs: android.content.SharedPreferences, model: N
         NiuAspectCompensation(prefs.getBoolean(prefix + "aspectEnabled", true),
             prefs.getInt(prefix + "aspectX", 100).coerceIn(50, 150),
             prefs.getInt(prefix + "aspectY", 100).coerceIn(50, 150)),
-        hdNavigation = prefs.getBoolean(prefix + "hdNavigation", true))
+        hdNavigation = prefs.getBoolean(prefix + "hdNavigation", true),
+        hdJpegEncoder = NiuHdJpeg.normalizeEncoder(prefs.getInt(prefix + "hdJpegEncoder", NiuHdJpeg.systemEncoder)))
 }
 
 class MainActivity : ComponentActivity() {
@@ -4188,6 +4189,28 @@ class MainActivity : ComponentActivity() {
                     options = options.copy(hdNavigation = !options.hdNavigation)
                     prefs.edit().putBoolean(prefix + "hdNavigation", options.hdNavigation).apply()
                 }
+                if (options.hdNavigation) {
+                    Rule()
+                    var encoderOpen by remember(model) { mutableStateOf(false) }
+                    Box {
+                        Setting(SettingsSymbols.Photo, Blue, "图片编码器",
+                            NiuHdJpeg.encoderTitle(options.hdJpegEncoder), selector = true) {
+                            encoderOpen = true
+                        }
+                        DropdownMenu(expanded = encoderOpen, onDismissRequest = { encoderOpen = false }) {
+                            NiuHdJpeg.encoderCodes.forEach { codec ->
+                                DropdownMenuItem(
+                                    text = { Text(NiuHdJpeg.encoderTitle(codec)) },
+                                    onClick = {
+                                        encoderOpen = false
+                                        options = options.copy(hdJpegEncoder = codec)
+                                        prefs.edit().putInt(prefix + "hdJpegEncoder", codec).apply()
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
                 Rule()
                 Setting(SettingsSymbols.Speedometer, Green, "按片数调整间隔", if (options.adaptive) "开" else "关",
                     subtitle = "7–8 片增加 100 ms，超过 8 片增加 200 ms。", chevron = false) {
@@ -4271,7 +4294,8 @@ class MainActivity : ComponentActivity() {
                     subtitle = if (model == NiuPhotoModel.PLAY) "JPEG 质量越低压缩越强。单图最多 9 KiB，超限自动降质。BLE 2.0 兼容模式按兼容时序写入，业务确认独立记录。" else "JPEG 质量越低压缩越强。单图最多 9 KiB，超限自动降质。分片受 MTU 限制，等待完整回执。") {
                     options = NiuPhotoOptions(model)
                     val edit = prefs.edit().remove(prefix + "adaptive").remove(prefix + "skipSame")
-                        .remove(prefix + "hdNavigation").remove(prefix + "adaptiveTransfer").remove(prefix + "autoReconnect")
+                        .remove(prefix + "hdNavigation").remove(prefix + "hdJpegEncoder")
+                        .remove(prefix + "adaptiveTransfer").remove(prefix + "autoReconnect")
                         .remove(prefix + "stretchVideo")
                         .remove(prefix + "aspectEnabled").remove(prefix + "aspectX").remove(prefix + "aspectY")
                     if (model == NiuPhotoModel.WIND) edit.remove("fast")
@@ -4333,6 +4357,7 @@ class MainActivity : ComponentActivity() {
                                             .putBoolean(prefix + "adaptive", restored.adaptive)
                                             .putBoolean(prefix + "adaptiveTransfer", restored.adaptiveTransfer)
                                             .putBoolean(prefix + "hdNavigation", restored.hdNavigation)
+                                            .putInt(prefix + "hdJpegEncoder", restored.hdJpegEncoder)
                                             .putBoolean(prefix + "autoReconnect", restored.autoReconnect)
                                             .putBoolean(prefix + "stretchVideo", restored.stretchVideo)
                                             .putBoolean(prefix + "aspectEnabled", restored.compensation.enabled)

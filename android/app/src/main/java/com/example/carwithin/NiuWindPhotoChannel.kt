@@ -178,6 +178,7 @@ internal data class NiuPhotoOptions(
     val stretchVideo: Boolean = true,
     val compensation: NiuAspectCompensation = NiuAspectCompensation(enabled = true),
     val hdNavigation: Boolean = true,
+    val hdJpegEncoder: Int = NiuHdJpeg.systemEncoder,
 ) {
     operator fun get(field: NiuPhotoField): Int =
         values[field]?.takeIf { it in field.range } ?: model.initial(field)
@@ -213,7 +214,7 @@ internal fun niuPhotoOptionsHaveFactoryOverrides(prefs: SharedPreferences, model
     if (NiuPhotoField.entries.any { prefs.contains(prefix + it.name) }) return true
     if (model == NiuPhotoModel.WIND && prefs.contains("fast")) return true
     return listOf(
-        "skipSame", "adaptive", "adaptiveTransfer", "hdNavigation", "autoReconnect", "stretchVideo",
+        "skipSame", "adaptive", "adaptiveTransfer", "hdNavigation", "hdJpegEncoder", "autoReconnect", "stretchVideo",
         "aspectEnabled", "aspectX", "aspectY",
     ).any { prefs.contains(prefix + it) }
 }
@@ -224,7 +225,7 @@ internal fun niuResetPhotoOptionsToFactory(prefs: SharedPreferences, model: NiuP
     val edit = prefs.edit()
     NiuPhotoField.entries.forEach { edit.remove(prefix + it.name) }
     listOf(
-        "skipSame", "adaptive", "adaptiveTransfer", "hdNavigation", "autoReconnect", "stretchVideo",
+        "skipSame", "adaptive", "adaptiveTransfer", "hdNavigation", "hdJpegEncoder", "autoReconnect", "stretchVideo",
         "aspectEnabled", "aspectX", "aspectY",
     ).forEach { edit.remove(prefix + it) }
     if (model == NiuPhotoModel.WIND) edit.remove("fast")

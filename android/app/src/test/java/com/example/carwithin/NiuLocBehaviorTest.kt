@@ -24,6 +24,16 @@ class NiuLocBehaviorTest {
     @Test
     fun englishExactAndUnknownText() {
         assertEquals("HD images", NiuLoc.tr("高清图片"))
+        assertEquals("Image encoder", NiuLoc.tr("图片编码器"))
+        assertEquals("System JPEG", NiuLoc.tr("系统 JPEG"))
+        assertEquals(
+            "HD image encoder: selected libjpeg-turbo, actual System JPEG",
+            NiuHdJpeg.encoderDiagnostic(1, 0, false),
+        )
+        assertEquals(
+            "HD image encoder fallback: selected MozJPEG, actual System JPEG",
+            NiuHdJpeg.encoderDiagnostic(3, 0, true),
+        )
         assertEquals("Efficient video compression", NiuLoc.tr("高效视频压缩"))
         assertEquals("Cancel", NiuLoc.tr("取消"))
         assertEquals("用户自定内容 {2}", NiuLoc.tr("用户自定内容 {2}"))

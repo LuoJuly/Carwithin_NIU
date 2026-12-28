@@ -125,6 +125,38 @@ class NiuProfileSnapshotTest {
         }
     }
 
+    @Test fun hdJpegEncoderDefaultsToSystemPersistsPerModelAndRejectsInvalidSnapshots() {
+        val prefs = NiuAspectCompensationTest.MemoryPrefs()
+        for (model in NiuPhotoModel.entries) {
+            assertEquals(NiuHdJpeg.systemEncoder, NiuPhotoOptions(model).hdJpegEncoder)
+            assertEquals(NiuHdJpeg.systemEncoder, loadPhotoOptions(prefs, model).hdJpegEncoder)
+            val chosen = NiuPhotoOptions(model).copy(hdJpegEncoder = 3)
+            val json = org.json.JSONObject(requireNotNull(NiuProfileSnapshotCodec.encodePhoto(chosen)))
+            assertEquals(3, requireNotNull(NiuProfileSnapshotCodec.decodePhoto(json.toString(), model)).hdJpegEncoder)
+            json.remove("hdJpegEncoder")
+            assertEquals(NiuHdJpeg.systemEncoder, requireNotNull(NiuProfileSnapshotCodec.decodePhoto(json.toString(), model)).hdJpegEncoder)
+            json.put("hdJpegEncoder", 4)
+            assertNull(NiuProfileSnapshotCodec.decodePhoto(json.toString(), model))
+            json.put("hdJpegEncoder", "1")
+            assertNull(NiuProfileSnapshotCodec.decodePhoto(json.toString(), model))
+            assertNull(NiuProfileSnapshotCodec.encodePhoto(NiuPhotoOptions(model).copy(hdJpegEncoder = 4)))
+        }
+        val wind = NiuPhotoModel.WIND
+        val play = NiuPhotoModel.PLAY
+        prefs.edit()
+            .putInt(wind.name + ".hdJpegEncoder", 2)
+            .putInt(play.name + ".hdJpegEncoder", 1)
+            .apply()
+        assertEquals(2, loadPhotoOptions(prefs, wind).hdJpegEncoder)
+        assertEquals(1, loadPhotoOptions(prefs, play).hdJpegEncoder)
+        assertTrue(niuPhotoOptionsHaveFactoryOverrides(prefs, wind))
+        niuResetPhotoOptionsToFactory(prefs, wind)
+        assertEquals(NiuHdJpeg.systemEncoder, loadPhotoOptions(prefs, wind).hdJpegEncoder)
+        assertEquals(1, loadPhotoOptions(prefs, play).hdJpegEncoder)
+        prefs.edit().putInt(wind.name + ".hdJpegEncoder", 9).apply()
+        assertEquals(NiuHdJpeg.systemEncoder, loadPhotoOptions(prefs, wind).hdJpegEncoder)
+    }
+
     @Test fun photoOptionsSnapshotIsIsolatedPerModelAndRejectsCorruption() {
         val wind = NiuPhotoOptions(
             model = NiuPhotoModel.WIND,
