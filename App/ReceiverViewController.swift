@@ -21498,8 +21498,15 @@ private struct CarPlayModePicker: View {
         .init(center: centerReading, track: track, limit: limit, temperature: temperature,
               ambient: ambient, bottomPressure: showPressure)
     }
+
+    private var nativeUltraAvailable: Bool {
+        if #available(iOS 18.5, *) { return true }
+        return false
+    }
+
     @State private var removalID: String?
     @State private var confirmRemoval = false
+    @State private var ultraCompatibilityAlert = false
     @State private var transfer: Task<Void, Never>?
     @State private var transferID: UUID?
     @State private var downloading: UltraTheme.Asset?
@@ -21929,6 +21936,11 @@ private struct CarPlayModePicker: View {
                 if let url { readFile(url) }
             }
         }
+        .alert(CWL("当前系统不支持原厂 CarPlay Ultra"), isPresented: $ultraCompatibilityAlert) {
+            Button(CWL("好"), role: .cancel) {}
+        } message: {
+            Text(CWL("原厂 CarPlay Ultra 需要运行 iOS 18.5 或更高版本的 iPhone 12 或更新机型。你仍可选择「本地合成」或「CarPlay 车载」。"))
+        }
     }
 
     private func option(_ mode: CarPlayConnectionMode) -> some View {
@@ -21936,6 +21948,9 @@ private struct CarPlayModePicker: View {
         return Button {
             mode.save()
             selection = mode
+            if mode == .ultra && !nativeUltraAvailable {
+                ultraCompatibilityAlert = true
+            }
         } label: {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 10) {

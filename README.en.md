@@ -174,7 +174,7 @@ On Android, the first launch asks to set the battery policy to **Unrestricted** 
 
 ## CarPlay mode on iOS
 
-On iPhone, open **Settings → CarPlay → CarPlay mode** in the app. Choose **CarPlay** (default) or **CarPlay Ultra** (experimental). The choice is stored on this device and applies the next time CarPlay starts. Standard mode preserves the existing connection behavior. Both modes keep your secondary display settings.
+On iPhone, open **Settings → CarPlay → CarPlay mode** in the app. Choose **CarPlay** (default) or **CarPlay Ultra** (experimental). The choice is stored on this device and applies the next time CarPlay starts. Standard mode preserves the existing connection behavior. Both modes keep your secondary display settings. Native CarPlay Ultra requires iPhone 12 or later running iOS 18.5 or later. On earlier iOS versions, tapping the **CarPlay Ultra** option (title or illustration, including tapping it again when selected) shows a warning while keeping your choice.
 
 **Ultra background speed** uses iPhone location. To keep updating in Picture in Picture, while locked or after switching apps, enable Background location keep-alive in Settings → Background & PiP and grant CarWithin Always access. Continuous GPS updates can increase battery use. Turning the switch off or revoking access stops background speed updates. Ending projection releases the speed tracker. Speed changes to a dash after five seconds without a valid sample and resumes automatically. Speed tracking does not log or upload coordinates.
 

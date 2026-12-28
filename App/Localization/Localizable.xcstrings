@@ -2388,6 +2388,28 @@
         }
       }
     },
+    "当前系统不支持原厂 CarPlay Ultra": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This system does not support native CarPlay Ultra"
+          }
+        }
+      }
+    },
+    "原厂 CarPlay Ultra 需要运行 iOS 18.5 或更高版本的 iPhone 12 或更新机型。你仍可选择「本地合成」或「CarPlay 车载」。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Native CarPlay Ultra requires iPhone 12 or later running iOS 18.5 or later. You can still choose Local composition or CarPlay."
+          }
+        }
+      }
+    },
     "CarPlay 车载": {
       "extractionState": "manual",
       "localizations": {
