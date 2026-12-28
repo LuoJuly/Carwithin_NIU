@@ -6749,6 +6749,7 @@ struct NiuOpenMeteoWeather: Equatable, Sendable {
 
     let temperatureC: Int
     let weatherCode: Int
+    let isDay: Bool?
     let condition: String
     let dayMaxC: Int?
     let dayMinC: Int?
@@ -6793,7 +6794,7 @@ struct NiuOpenMeteoWeather: Equatable, Sendable {
         let lat = String(format: "%.4f", locale: posix, latitude)
         let lon = String(format: "%.4f", locale: posix, longitude)
         let text = "\(endpoint)?latitude=\(lat)&longitude=\(lon)" +
-            "&current=temperature_2m,weather_code" +
+            "&current=temperature_2m,weather_code,is_day" +
             "&daily=temperature_2m_max,temperature_2m_min" +
             "&timezone=auto&forecast_days=1"
         return URL(string: text)
@@ -6841,6 +6842,11 @@ struct NiuOpenMeteoWeather: Equatable, Sendable {
         }
         let code = number(current["weather_code"])
             .flatMap { roundedInt($0, minimum: -1_000, maximum: 1_000) } ?? -1
+        let isDay = number(current["is_day"]).flatMap { value -> Bool? in
+            if value == 1 { return true }
+            if value == 0 { return false }
+            return nil
+        }
         let daily = object["daily"] as? [String: Any]
         func firstRounded(_ key: String) -> Int? {
             guard let list = daily?[key] as? [Any],
@@ -6850,6 +6856,7 @@ struct NiuOpenMeteoWeather: Equatable, Sendable {
         return NiuOpenMeteoWeather(
             temperatureC: temperatureC,
             weatherCode: code,
+            isDay: isDay,
             condition: phrase(for: code),
             dayMaxC: firstRounded("temperature_2m_max"),
             dayMinC: firstRounded("temperature_2m_min")

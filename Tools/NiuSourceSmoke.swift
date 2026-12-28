@@ -1206,11 +1206,12 @@ struct NiuSourceSmoke {
     // 3i-2. Open-Meteo 独立天气 URL/解析（不依赖高德逆地理或 Key）。
     let openMeteoURL = NiuOpenMeteoWeather.url(latitude: 39.90874, longitude: 116.39751)!
     expect(openMeteoURL.absoluteString ==
-           "https://api.open-meteo.com/v1/forecast?latitude=39.9087&longitude=116.3975&current=temperature_2m,weather_code&daily=temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=1",
+           "https://api.open-meteo.com/v1/forecast?latitude=39.9087&longitude=116.3975&current=temperature_2m,weather_code,is_day&daily=temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=1",
            "Open-Meteo 天气 URL 必须使用 HTTPS、4 位 POSIX 坐标与指定参数")
     let negativeOpenMeteoURL = NiuOpenMeteoWeather.url(latitude: -12.34567, longitude: 98.76544)!
     expect(negativeOpenMeteoURL.absoluteString.contains("latitude=-12.3457") &&
            negativeOpenMeteoURL.absoluteString.contains("longitude=98.7654") &&
+           negativeOpenMeteoURL.absoluteString.contains("current=temperature_2m,weather_code,is_day") &&
            !negativeOpenMeteoURL.absoluteString.contains("key="),
            "Open-Meteo URL 使用 POSIX 负坐标且不需要 AMap Key")
     expect(NiuOpenMeteoWeather.url(latitude: 91, longitude: 0) == nil &&
@@ -1223,10 +1224,28 @@ struct NiuSourceSmoke {
     """
     let parsedOpenMeteo = try NiuOpenMeteoWeather.parse(data: Data(openMeteoJSON.utf8))
     expect(parsedOpenMeteo.temperatureC == 24 && parsedOpenMeteo.weatherCode == 2 &&
-           parsedOpenMeteo.condition == "多云" && parsedOpenMeteo.dayMaxC == 28 &&
-           parsedOpenMeteo.dayMinC == 18 &&
+           parsedOpenMeteo.isDay == nil && parsedOpenMeteo.condition == "多云" &&
+           parsedOpenMeteo.dayMaxC == 28 && parsedOpenMeteo.dayMinC == 18 &&
            parsedOpenMeteo.display.temperature == "24" && parsedOpenMeteo.display.condition == "多云",
-           "Open-Meteo 解析温度、WMO 中文天气与每日最高/最低")
+           "Open-Meteo 解析温度、WMO 中文天气与每日最高/最低，缺失 is_day 不影响天气")
+    let dayOpenMeteo = try NiuOpenMeteoWeather.parse(data: Data("""
+    {"current":{"temperature_2m":18,"weather_code":0,"is_day":1}}
+    """.utf8))
+    let nightOpenMeteo = try NiuOpenMeteoWeather.parse(data: Data("""
+    {"current":{"temperature_2m":18,"weather_code":0,"is_day":0}}
+    """.utf8))
+    expect(dayOpenMeteo.isDay == true && dayOpenMeteo.temperatureC == 18 && dayOpenMeteo.condition == "晴",
+           "is_day=1 应解析为白天并保留温度天气")
+    expect(nightOpenMeteo.isDay == false && nightOpenMeteo.temperatureC == 18 && nightOpenMeteo.condition == "晴",
+           "is_day=0 应解析为夜间并保留温度天气")
+    for invalidIsDay in ["2", "-1", "0.5", "true", "\"day\"", "null", "1e300"] {
+        let invalidOpenMeteo = try NiuOpenMeteoWeather.parse(data: Data("""
+        {"current":{"temperature_2m":20,"weather_code":61,"is_day":\(invalidIsDay)}}
+        """.utf8))
+        expect(invalidOpenMeteo.isDay == nil && invalidOpenMeteo.temperatureC == 20 &&
+               invalidOpenMeteo.weatherCode == 61 && invalidOpenMeteo.condition == "小雨",
+               "无效 is_day \(invalidIsDay) 应忽略且不影响温度天气")
+    }
     let wmoTable: [Int: String] = [
         0: "晴", 1: "大部晴", 2: "多云", 3: "阴", 45: "雾", 48: "雾",
         51: "毛毛雨", 53: "毛毛雨", 55: "毛毛雨", 56: "毛毛雨", 57: "毛毛雨",

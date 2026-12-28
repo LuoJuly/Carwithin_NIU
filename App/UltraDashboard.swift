@@ -319,6 +319,10 @@ final class UltraDashboard: @unchecked Sendable {
             (values.frontTemperatureC == nil && values.ultraPreviousFrontC == nil)))
         let enabled = useWeather && NiuDashWeatherSettings.isEnabled()
         let weatherReport = weather.read(enabled ? speed.weatherFix : nil, enabled: enabled)
+        let weatherIsDay = weatherReport.map {
+            UltraReadings.daylight(isDay: $0.isDay,
+                                   hour: Calendar.current.component(.hour, from: Date()))
+        }
         let snapshot = UltraReadings(kmh: kmh, charge: values.socIsLastKnown ? nil : values.soc,
             range: values.rangeKm,
             front: values.frontWheelHistorical ? nil : values.frontPressureBar,
@@ -329,6 +333,7 @@ final class UltraDashboard: @unchecked Sendable {
             frontC: values.frontTemperatureC, rearC: values.backTemperatureC,
             batteryC: values.ultraBatteryC, mosC: values.ultraMosC, weatherC: weatherReport.map { Double($0.temperatureC) },
             weatherCode: weatherReport?.weatherCode,
+            weatherIsDay: weatherIsDay,
             previousFrontC: values.ultraPreviousFrontC, previousRearC: values.ultraPreviousRearC)
         lock.withLock {
             updated = ProcessInfo.processInfo.systemUptime
@@ -444,12 +449,13 @@ final class UltraDashboard: @unchecked Sendable {
         guard let slot = layout.weatherSlot else { return }
         let gear = layout.name == "MapsMedia" || layout.name == "Modular"
         if native && gear { ctx.clear(slot.insetBy(dx: -1, dy: 0)) }
-        let night = drawing.selection.dark || layout.name == "Cobranded"
-        guard let name = drawing.values.weatherSymbol(night: drawing.selection.dark),
+        let darkPalette = drawing.selection.dark || layout.name == "Cobranded"
+        guard let isDay = drawing.values.weatherIsDay,
+              let name = drawing.values.weatherSymbol(isDay: isDay),
               let icon = UIImage(systemName: name, withConfiguration: UIImage.SymbolConfiguration(pointSize: 58, weight: .medium))
         else { return }
         let bounds = gear ? CGRect(x: slot.midX - 32, y: slot.midY - 32, width: 64, height: 64) : slot
-        let ink = niuDashColor(NiuMapInfoBoxColors.palette(night: night).text)
+        let ink = niuDashColor(NiuMapInfoBoxColors.palette(night: darkPalette).text)
         icon.withTintColor(ink, renderingMode: .alwaysOriginal)
             .draw(in: AVMakeRect(aspectRatio: icon.size, insideRect: bounds))
     }

@@ -126,12 +126,19 @@ struct UltraReadings: Equatable, Sendable {
     var mosC: Double?
     var weatherC: Double?
     var weatherCode: Int?
+    /// Parsed Open-Meteo current.is_day with the local-time fallback already applied.
+    var weatherIsDay: Bool?
 
-    func weatherSymbol(night: Bool) -> String? {
+    /// Phone local 06:00–17:59 is day when Open-Meteo omits or invalidates is_day.
+    static func daylight(isDay: Bool?, hour: @autoclosure () -> Int) -> Bool {
+        isDay ?? (6..<18).contains(hour())
+    }
+
+    func weatherSymbol(isDay: Bool) -> String? {
         guard let weatherCode else { return nil }
         switch weatherCode {
-        case 0, 1: return night ? "moon.stars.fill" : "sun.max.fill"
-        case 2: return night ? "cloud.moon.fill" : "cloud.sun.fill"
+        case 0, 1: return isDay ? "sun.max.fill" : "moon.stars.fill"
+        case 2: return isDay ? "cloud.sun.fill" : "cloud.moon.fill"
         case 3: return "cloud.fill"
         case 45, 48: return "cloud.fog.fill"
         case 51, 53, 55, 56, 57: return "cloud.drizzle.fill"

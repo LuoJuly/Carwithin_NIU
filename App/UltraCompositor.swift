@@ -514,8 +514,10 @@ actor UltraThemePreviewRenderer {
     func snapshot(theme: UltraTheme, selection: UltraSelection, managed: Bool,
                   options: UltraDisplayOptions, speedScale: UltraSpeedScale) async -> (CGImage, Bool)? {
         guard !Task.isCancelled else { return nil }
+        // Synthetic previews keep a fixed daytime icon; weather daylight never follows the theme.
         let values = UltraReadings(kmh: 42, charge: 86, range: 98, front: 2.3, rear: 2.4, powerWatts: 950,
-                                    frontC: 24, rearC: 32, batteryC: 34, mosC: 38, weatherC: 17, weatherCode: 2)
+                                    frontC: 24, rearC: 32, batteryC: 34, mosC: 38, weatherC: 17, weatherCode: 2,
+                                    weatherIsDay: true)
         let drawing = UltraDashboard.Drawing(selection: selection, values: values, options: options, speedScale: speedScale)
         if managed && theme.archiveID != nil {
             let instrument = ManagedInstrumentScene(theme: theme)

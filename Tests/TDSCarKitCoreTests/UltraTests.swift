@@ -554,15 +554,41 @@ final class UltraTests: XCTestCase {
 
     func testUltraWeatherSlotUsesConditionsNotTireTemperature() {
         var values = UltraReadings(frontC: 6, weatherC: 18)
-        XCTAssertNil(values.weatherSymbol(night: false))
+        XCTAssertNil(values.weatherSymbol(isDay: true))
         values.weatherCode = 0
-        XCTAssertEqual(values.weatherSymbol(night: false), "sun.max.fill")
-        XCTAssertEqual(values.weatherSymbol(night: true), "moon.stars.fill")
+        XCTAssertEqual(values.weatherSymbol(isDay: true), "sun.max.fill")
+        XCTAssertEqual(values.weatherSymbol(isDay: false), "moon.stars.fill")
+        values.weatherCode = 1
+        XCTAssertEqual(values.weatherSymbol(isDay: true), "sun.max.fill")
+        XCTAssertEqual(values.weatherSymbol(isDay: false), "moon.stars.fill")
+        values.weatherCode = 2
+        XCTAssertEqual(values.weatherSymbol(isDay: true), "cloud.sun.fill")
+        XCTAssertEqual(values.weatherSymbol(isDay: false), "cloud.moon.fill")
+        values.weatherCode = 3
+        XCTAssertEqual(values.weatherSymbol(isDay: true), "cloud.fill")
         values.weatherCode = 61
-        XCTAssertEqual(values.weatherSymbol(night: true), "cloud.rain.fill")
+        XCTAssertEqual(values.weatherSymbol(isDay: true), "cloud.rain.fill")
+        XCTAssertEqual(values.weatherSymbol(isDay: false), "cloud.rain.fill")
         XCTAssertEqual(values.outside(.front), 6)
         values.weatherCode = -1
-        XCTAssertNil(values.weatherSymbol(night: false))
+        XCTAssertNil(values.weatherSymbol(isDay: true))
+        XCTAssertNil(values.weatherSymbol(isDay: false))
+    }
+
+    func testUltraWeatherDaylightFallsBackToPhoneLocalHour() {
+        XCTAssertTrue(UltraReadings.daylight(isDay: true, hour: 23))
+        XCTAssertFalse(UltraReadings.daylight(isDay: false, hour: 12))
+        for hour in [0, 5, 18, 23] {
+            XCTAssertFalse(UltraReadings.daylight(isDay: nil, hour: hour))
+        }
+        for hour in [6, 12, 17] {
+            XCTAssertTrue(UltraReadings.daylight(isDay: nil, hour: hour))
+        }
+        let missing = UltraReadings(weatherCode: 0, weatherIsDay: nil)
+        XCTAssertEqual(missing.weatherSymbol(isDay: UltraReadings.daylight(isDay: missing.weatherIsDay, hour: 12)),
+                       "sun.max.fill")
+        XCTAssertEqual(missing.weatherSymbol(isDay: UltraReadings.daylight(isDay: missing.weatherIsDay, hour: 18)),
+                       "moon.stars.fill")
     }
 
     func testUltraSpeedRequiresPermissionAndForegroundOrBackgroundOptIn() {
