@@ -9,7 +9,7 @@ permissions:
 jobs:
   gallery:
     name: Ultra previews on iOS Simulator
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -180,6 +180,10 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
             COMPILER_INDEX_STORE_ENABLE=NO \
+            SWIFT_OPTIMIZATION_LEVEL=-Onone \
+            SWIFT_COMPILATION_MODE=incremental \
+            GCC_OPTIMIZATION_LEVEL=0 \
+            ONLY_ACTIVE_ARCH=YES \
             build
 
       - name: Run simulator gallery and export previews
