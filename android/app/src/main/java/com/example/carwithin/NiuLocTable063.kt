@@ -79,5 +79,7 @@ internal object NiuLocTable063 {
         "三阳哈士奇 150 车型适配与二维码配网参考" to "SYM Husky 150 support and QR setup reference",
         "Android 三阳巡弋 250 七寸仪表适配与实车验证" to "Android SYM Cruisym 250 7-inch support and vehicle testing",
         "极核 AE3／AE3i 五寸档位、协议验证与 Android 握手修复" to "ZEEHO AE3/AE3i 5-inch profiles, protocol validation and Android handshake fix",
+        "NXT Sport 蓝牙 20 · 正在恢复标准发送（第 {1}/{2} 次）…" to
+            "NXT Sport Bluetooth 20 · recovering standard send ({1}/{2})…",
     )
 }

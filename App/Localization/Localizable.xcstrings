@@ -59951,6 +59951,17 @@
         }
       }
     },
+    "与骑行仪表共用「电量来源」，切换后两端同步更新。选择「云端」会立即请求当前车辆数据。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Shares Battery level source with the ride dashboard, so both update together. Choosing Cloud immediately requests current vehicle data."
+          }
+        }
+      }
+    },
     "电量计": {
       "extractionState": "manual",
       "localizations": {

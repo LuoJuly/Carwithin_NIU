@@ -365,6 +365,9 @@ internal interface NiuBleAuthorizedNavigationSession {
     fun nextWrite(): NiuBleNavigationWrite? =
         nextEncodedFrame()?.let { NiuBleNavigationWrite(it, NiuBleWriteMode.ACKNOWLEDGED) }
 
+    /** Optional bound delay before [nextWrite] may submit the next queued data frame. */
+    fun nextNavigationWriteDelayMillis(): Long = 0L
+
     fun onNotification(payload: ByteArray)
 
     /**

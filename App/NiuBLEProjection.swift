@@ -732,6 +732,15 @@ enum NiuBLEProjectionNavigationTransportError: Error, Equatable, CustomStringCon
     }
 }
 
+/// Which business receipt was still missing when the transport photo deadline
+/// expired without a write in flight. Derived from the verified control gate
+/// stage and queue state, never from an ACK or link-write success alone.
+enum NiuBLEReceiptTimeoutStage: Equatable, Sendable {
+    case start
+    case info
+    case groupTail
+}
+
 /// Optional transport capability exposing the observed with-response GATT
 /// write capacity. It is used only to clamp the task-MTU budget further down;
 /// a missing or zero value keeps the existing transport-derived budget.
@@ -841,12 +850,16 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
     // A gated navigation photo owns one deadline, including both control replies.
     // Per-write timeouts remain independent and never extend this window.
     private var photo: (id: UUID, deadline: TimeInterval, extended: Bool)?
+    private enum SlowPacingMode { case v21, nxtSportV20 }
     private struct SlowPhotoPacing {
+        let mode: SlowPacingMode
         let startedAt: TimeInterval
         var lastChunkStartedAt: TimeInterval? = nil
         var startedChunk = false
     }
     private var slowPhotoPacing: SlowPhotoPacing?
+    private var failedReceiptStage: NiuBLEReceiptTimeoutStage?
+    private var photoTimedOutInWrite = false
     private var cancelSlowPacingWake: (() -> Void)?
     private var slowPacingWakeToken: UInt64 = 0
     private let slowPacingScheduler: (TimeInterval, @escaping () -> Void) -> (() -> Void)
@@ -865,6 +878,8 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
         }
         let id = UUID()
         photo = (id, clock() + 4, false)
+        failedReceiptStage = nil
+        photoTimedOutInWrite = false
         schedulePhotoTimeout(id, after: 4, extended: false)
         return id
     }
@@ -883,7 +898,13 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
         }
         slowPhotoPacing = nil
         cancelSlowPacingWakeLocked()
-        if success { photo = nil } else { failLocked(timeoutPhase != nil ? .timedOut : .closed) }
+        if success {
+            photo = nil
+            failedReceiptStage = nil
+            photoTimedOutInWrite = false
+        } else {
+            failLocked(timeoutPhase != nil ? .timedOut : .closed)
+        }
         lock.unlock()
         if !success { cancelPendingChannelWrite() }
     }
@@ -891,8 +912,72 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
     fileprivate func beginSlowV21Photo(at now: TimeInterval) {
         lock.lock()
         cancelSlowPacingWakeLocked()
-        slowPhotoPacing = protocolVersion == 21 ? SlowPhotoPacing(startedAt: now) : nil
+        slowPhotoPacing = protocolVersion == 21 ? SlowPhotoPacing(mode: .v21, startedAt: now) : nil
         lock.unlock()
+    }
+
+    fileprivate func beginSlowNxtSportV20Photo(at now: TimeInterval) {
+        lock.lock()
+        cancelSlowPacingWakeLocked()
+        slowPhotoPacing = protocolVersion == 20 ? SlowPhotoPacing(mode: .nxtSportV20, startedAt: now) : nil
+        lock.unlock()
+    }
+
+    /// Sender-facing typed transport failure. A photo deadline that expires
+    /// while idle (or polling before the watchdog callback runs) is classified
+    /// as a missing business receipt; an in-flight write deadline and all
+    /// system write failures remain write failures and are never recoverable.
+    enum SenderFailure: Equatable {
+        case receiptTimeout(NiuBLEReceiptTimeoutStage)
+        case writeFailure
+        case disconnected
+    }
+
+    func senderFailure() -> SenderFailure? {
+        var shouldCancelChannel = false
+        var failure: SenderFailure?
+        lock.lock()
+        switch currentState {
+        case .closed:
+            failure = .disconnected
+        case .failed(let error):
+            switch error {
+            case .timedOut:
+                let channelLive = channel.isReady && channel.connectionGeneration == boundGeneration
+                if !channelLive {
+                    failure = .disconnected
+                } else if photoTimedOutInWrite {
+                    failure = .writeFailure
+                } else if let stage = failedReceiptStage {
+                    failure = .receiptTimeout(stage)
+                } else {
+                    failure = .writeFailure
+                }
+            case .staleConnection, .closed:
+                failure = .disconnected
+            case .notReady, .invalidFrame, .writeLimitExceeded, .queueFull, .writeFailed:
+                failure = .writeFailure
+            }
+        case .idle, .writing:
+            if !(channel.isReady && channel.connectionGeneration == boundGeneration) {
+                failure = .disconnected
+            } else if photoExpiredLocked, photo != nil {
+                failLocked(.timedOut)
+                shouldCancelChannel = true
+                if photoTimedOutInWrite {
+                    failure = .writeFailure
+                } else if let stage = failedReceiptStage {
+                    failure = .receiptTimeout(stage)
+                } else {
+                    failure = .writeFailure
+                }
+            } else {
+                failure = nil
+            }
+        }
+        lock.unlock()
+        if shouldCancelChannel { cancelPendingChannelWrite() }
+        return failure
     }
 
     private func cancelSlowPacingWakeLocked() {
@@ -1391,6 +1476,8 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
         lock.lock()
         photo = nil
         slowPhotoPacing = nil
+        failedReceiptStage = nil
+        photoTimedOutInWrite = false
         cancelSlowPacingWakeLocked()
         currentState = .closed
         writeInFlight = false
@@ -1426,6 +1513,8 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
         let inFlightCompatibility = inFlightCompatibilityCompletion
         photo = nil
         slowPhotoPacing = nil
+        failedReceiptStage = nil
+        photoTimedOutInWrite = false
         cancelSlowPacingWakeLocked()
         pendingFrames.removeAll()
         writeInFlight = false
@@ -1494,7 +1583,31 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
         }
     }
 
+    private func receiptStageAtDeadlineLocked() -> NiuBLEReceiptTimeoutStage? {
+        guard let gate = controlGate else {
+            return pendingFrames.isEmpty ? .groupTail : nil
+        }
+        guard let stage = (gate as? NiuBLEProjectionControlStageSource)?.controlStage else {
+            return pendingFrames.isEmpty ? .groupTail : nil
+        }
+        switch stage {
+        case .awaitingStart: return .start
+        case .awaitingInfo: return .info
+        case .ready: return pendingFrames.isEmpty ? .groupTail : nil
+        case .idle, .invalidated: return nil
+        }
+    }
+
     private func failLocked(_ error: NiuBLEProjectionNavigationTransportError) {
+        if error == .timedOut, photo != nil {
+            if writeInFlight {
+                photoTimedOutInWrite = true
+                failedReceiptStage = nil
+            } else {
+                photoTimedOutInWrite = false
+                failedReceiptStage = receiptStageAtDeadlineLocked()
+            }
+        }
         if error == .timedOut, photo != nil,
            let provider = controlGate as? NiuBLEAuthorizedNavigationModuleProvider,
            let report = provider.onPhotoEvent {
@@ -1654,19 +1767,26 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
 
     private func slowPacingDelayLocked(for pending: PendingFrame, now: TimeInterval) -> TimeInterval? {
         guard let pacing = slowPhotoPacing, !pending.bypassControlGate else { return nil }
-        switch pending.message {
-        case .metadata:
-            return NiuBLEV21SlowSchedule.remaining(NiuBLEV21SlowSchedule.infoOffset,
-                                                    startedAt: pacing.startedAt, now: now)
-        case .dataChunk:
-            if pacing.startedChunk, let last = pacing.lastChunkStartedAt {
-                return NiuBLEV21SlowSchedule.remaining(NiuBLEV21SlowSchedule.chunkSpacing,
-                                                        startedAt: last, now: now)
+        switch pacing.mode {
+        case .v21:
+            switch pending.message {
+            case .metadata:
+                return NiuBLEV21SlowSchedule.remaining(NiuBLEV21SlowSchedule.infoOffset,
+                                                        startedAt: pacing.startedAt, now: now)
+            case .dataChunk:
+                if pacing.startedChunk, let last = pacing.lastChunkStartedAt {
+                    return NiuBLEV21SlowSchedule.remaining(NiuBLEV21SlowSchedule.chunkSpacing,
+                                                            startedAt: last, now: now)
+                }
+                return NiuBLEV21SlowSchedule.remaining(NiuBLEV21SlowSchedule.firstChunkOffset,
+                                                        startedAt: pacing.startedAt, now: now)
+            default:
+                return nil
             }
-            return NiuBLEV21SlowSchedule.remaining(NiuBLEV21SlowSchedule.firstChunkOffset,
-                                                    startedAt: pacing.startedAt, now: now)
-        default:
-            return nil
+        case .nxtSportV20:
+            guard case .dataChunk = pending.message else { return nil }
+            guard pacing.startedChunk, let last = pacing.lastChunkStartedAt else { return nil }
+            return NiuBLENxtSportV20Schedule.remainingWriteSpacing(startedAt: last, now: now)
         }
     }
 
@@ -1908,10 +2028,13 @@ public final class NiuBLEProjectionSender {
     private var boundSessionToken: UInt32?
     private var photoID: UUID?
     fileprivate var v21SlowPacing = false
+    var nxtSportV20Pacing = false
     private var startWriteCompleted = false
     private var metadataWriteCompleted = false
     private var groupTailWriteCompleted = false
     private var retransmitObserved = false
+    private var pendingTransportReceiptStage: NiuBLEReceiptTimeoutStage?
+    private var receiptStageAtFailure: NiuBLEReceiptTimeoutStage?
 
     var receiptTimeoutEvidence: NiuBLEReceiptTimeoutEvidence {
         var timedOut = false
@@ -1922,7 +2045,8 @@ public final class NiuBLEProjectionSender {
                                              startWriteCompleted: startWriteCompleted,
                                              infoWriteCompleted: metadataWriteCompleted,
                                              tailWriteCompleted: groupTailWriteCompleted,
-                                             retransmitObserved: retransmitObserved)
+                                             retransmitObserved: retransmitObserved,
+                                             missingReceipt: timedOut ? receiptStageAtFailure : nil)
     }
 
     private func endPhoto(success: Bool) {
@@ -2103,7 +2227,11 @@ public final class NiuBLEProjectionSender {
         photoID = try (transport as? NiuBLEProjectionNavigationTransport)?.reservePhoto()
         if v21SlowPacing {
             (transport as? NiuBLEProjectionNavigationTransport)?.beginSlowV21Photo(at: now)
+        } else if nxtSportV20Pacing {
+            (transport as? NiuBLEProjectionNavigationTransport)?.beginSlowNxtSportV20Photo(at: now)
         }
+        pendingTransportReceiptStage = nil
+        receiptStageAtFailure = nil
         self.boundSessionToken = transport.sessionToken
         self.fileData = normalizedData
         self.payloadBudget = effectiveBudget
@@ -2162,7 +2290,8 @@ public final class NiuBLEProjectionSender {
         guard now - groupSentAt >= replyWindow else {
             return state
         }
-        guard !v21Photo, currentAttempt < configuration.maxRetriesPerGroup else {
+        guard !v21Photo, !nxtSportV20Pacing,
+              currentAttempt < configuration.maxRetriesPerGroup else {
             fail(.acknowledgementTimeout(attempts: currentAttempt + 1))
             return state
         }
@@ -2387,6 +2516,8 @@ public final class NiuBLEProjectionSender {
         metadataWriteCompleted = false
         groupTailWriteCompleted = false
         retransmitObserved = false
+        pendingTransportReceiptStage = nil
+        receiptStageAtFailure = nil
     }
 
     /// Cancel one in-flight photo without scheduling a next transfer. The
@@ -2419,6 +2550,8 @@ public final class NiuBLEProjectionSender {
         metadataWriteCompleted = false
         groupTailWriteCompleted = false
         retransmitObserved = false
+        pendingTransportReceiptStage = nil
+        receiptStageAtFailure = nil
     }
 
     #if canImport(UIKit)
@@ -2781,7 +2914,23 @@ public final class NiuBLEProjectionSender {
         try emit(.confirmRequest(throughIndex: expectedIndex))
     }
 
+    private var currentAttemptNumber: Int {
+        if case .awaitingAcknowledgement(_, let attempt) = state { return attempt + 1 }
+        return 1
+    }
+
     private func currentSessionError() -> NiuBLEProjectionError? {
+        if nxtSportV20Pacing,
+           let nav = transport as? NiuBLEProjectionNavigationTransport,
+           let failure = nav.senderFailure() {
+            switch failure {
+            case .receiptTimeout(let stage):
+                pendingTransportReceiptStage = stage
+                return .acknowledgementTimeout(attempts: currentAttemptNumber)
+            case .writeFailure, .disconnected:
+                return .disconnected
+            }
+        }
         guard transport.isConnected else { return .disconnected }
         guard let boundSessionToken = boundSessionToken else { return .sessionNotBound }
         let current = transport.sessionToken
@@ -2875,9 +3024,32 @@ public final class NiuBLEProjectionSender {
         fileData = Data()
         selectiveRetry = nil
         bufferedAcknowledgement = nil
+        pendingTransportReceiptStage = nil
+        receiptStageAtFailure = nil
+    }
+
+    private func derivedReceiptStage() -> NiuBLEReceiptTimeoutStage? {
+        guard nxtSportV20Pacing, startWriteCompleted else { return nil }
+        if let nav = transport as? NiuBLEProjectionNavigationTransport {
+            switch nav.controlStage {
+            case .awaitingStart: return .start
+            case .awaitingInfo: return .info
+            case .ready: return tailWriteCompleted ? .groupTail : nil
+            case .idle, .invalidated: return nil
+            }
+        }
+        if !metadataWriteCompleted { return .start }
+        if tailWriteCompleted { return .groupTail }
+        return .info
     }
 
     private func fail(_ error: NiuBLEProjectionError) {
+        if case .acknowledgementTimeout = error {
+            receiptStageAtFailure = pendingTransportReceiptStage ?? derivedReceiptStage()
+        } else {
+            receiptStageAtFailure = nil
+        }
+        pendingTransportReceiptStage = nil
         if case .acknowledgementTimeout = error, v21Photo {
             let stage: String
             if let retry = selectiveRetry {
@@ -5140,6 +5312,11 @@ public final class NiuBLEAuthorizedIntegration {
             sender = try NiuBLEProjectionSender(transport: transport, configuration: configuration)
             sender.v21SlowPacing = NiuBLEV21SlowSchedule.supports(model: photoModel,
                                                                    protocolVersion: transport.protocolVersion)
+            sender.nxtSportV20Pacing = NiuBLENxtSportV20Schedule.isCandidate(
+                model: photoModel,
+                protocolVersion: transport.protocolVersion,
+                strategy: explicitStrategy ?? .standard)
+                && NiuBLECustomPresetStore.active(for: .nxtSport) == nil
             try sender.begin(fileData: image.jpegData,
                              width: UInt16(image.width),
                              height: UInt16(image.height),
@@ -8077,6 +8254,23 @@ final class NiuBLEAuthorizedNavigationModuleProvider:
               wind.canBus != nil,
               wind.isV21PhotoNavigationEntryConfirmed else { return }
         wind.requestPhotoNavigationExitIfNeeded()
+    }
+
+    /// Same-session receipt recovery after the transport proved a missing
+    /// business reply on a successful start/info write. Only resets control
+    /// sequencing on the same bound module; never fabricates an ACK or reuses
+    /// an invalidated binding. The next transfer must send fresh start/info.
+    func resetControlForReceiptRecovery() -> Bool {
+        guard isBound else { return false }
+        switch controlState {
+        case .idle, .awaitingStart, .awaitingInfo, .ready:
+            dispatchedControl = nil
+            activeDescriptor = nil
+            controlState = .idle
+            return true
+        case .invalidated:
+            return false
+        }
     }
 
     /// Normal stop of the active navigation image. A completed control handshake
@@ -17678,30 +17872,147 @@ enum NiuBLECompatOverlay21 {
     }
 }
 
-/// Structured evidence from one standard transfer used only by the automatic
-/// switch policy. A system write completion is never a business confirmation.
+/// Built-in NXT Sport 2025 only, actual live v20, built-in standard path.
+/// Independent from v21 slow pacing and Play compatibility timing.
+enum NiuBLENxtSportV20Schedule {
+    static let protocolVersion = 20
+    static let minimumStartIntervalMilliseconds = 2200
+    static let writeSpacing: TimeInterval = 0.022
+    static let recoveryCooldown: TimeInterval = 0.5
+    static let maximumRecoveriesPerProjectionStart = 2
+
+    static func isCandidate(model: NiuPhotoModel?,
+                            protocolVersion: Int,
+                            strategy: NiuBLETransportStrategy) -> Bool {
+        model == .nxtSport
+            && protocolVersion == Self.protocolVersion
+            && strategy == .standard
+    }
+
+    static func supports(model: NiuPhotoModel?,
+                         protocolVersion: Int,
+                         strategy: NiuBLETransportStrategy,
+                         hasActiveCustomPreset: Bool) -> Bool {
+        isCandidate(model: model, protocolVersion: protocolVersion, strategy: strategy)
+            && !hasActiveCustomPreset
+    }
+
+    static func startIntervalMilliseconds(baseMilliseconds: Int) -> Int {
+        max(max(0, baseMilliseconds), minimumStartIntervalMilliseconds)
+    }
+
+    static func remainingWriteSpacing(startedAt: TimeInterval, now: TimeInterval) -> TimeInterval {
+        max(0, startedAt + writeSpacing - now)
+    }
+
+    static func recoveryDelay(lastStartAt: TimeInterval,
+                              intervalMilliseconds: Int,
+                              failureAt: TimeInterval) -> TimeInterval {
+        let frameWait = max(0, lastStartAt + TimeInterval(max(0, intervalMilliseconds)) / 1000 - failureAt)
+        return max(recoveryCooldown, frameWait)
+    }
+}
+
+struct NiuBLENxtSportV20RecoveryTracker: Equatable, Sendable {
+    private(set) var recoveriesUsed = 0
+    private(set) var consecutiveFailures = 0
+
+    mutating func beginProjectionStart() {
+        recoveriesUsed = 0
+        consecutiveFailures = 0
+    }
+
+    mutating func recordConfirmedFullSuccess() {
+        consecutiveFailures = 0
+    }
+
+    mutating func recordFailure() {
+        consecutiveFailures += 1
+    }
+
+    mutating func consumeRecovery() -> Bool {
+        guard recoveriesUsed < NiuBLENxtSportV20Schedule.maximumRecoveriesPerProjectionStart else {
+            return false
+        }
+        recoveriesUsed += 1
+        return true
+    }
+}
+
+enum NiuBLENxtSportV20RecoveryPolicy {
+    static func canRecover(model: NiuPhotoModel?,
+                           protocolVersion: Int,
+                           strategy: NiuBLETransportStrategy,
+                           hasActiveCustomPreset: Bool,
+                           continuousProjection: Bool,
+                           singleImageTest: Bool,
+                           cancelled: Bool,
+                           manualStop: Bool,
+                           completed: Bool,
+                           error: NiuBLEProjectionError?,
+                           evidence: NiuBLEReceiptTimeoutEvidence?,
+                           liveAuthorizedAndConnected: Bool,
+                           unchangedIdentityAndSession: Bool,
+                           recoveriesUsed: Int,
+                           consecutiveFailures: Int) -> Bool {
+        guard continuousProjection, !singleImageTest, !cancelled, !manualStop, !completed,
+              liveAuthorizedAndConnected, unchangedIdentityAndSession,
+              recoveriesUsed < NiuBLENxtSportV20Schedule.maximumRecoveriesPerProjectionStart,
+              consecutiveFailures == 1,
+              NiuBLENxtSportV20Schedule.supports(model: model,
+                                                 protocolVersion: protocolVersion,
+                                                 strategy: strategy,
+                                                 hasActiveCustomPreset: hasActiveCustomPreset),
+              let error,
+              case .acknowledgementTimeout = error,
+              let evidence,
+              evidence.isRecoverableMissingReceipt else { return false }
+        return true
+    }
+}
+
+/// Structured evidence from one standard transfer. A system write completion
+/// is never a business confirmation. `missingReceipt` is set only at a typed
+/// receipt timeout with a successful corresponding OS write.
 struct NiuBLEReceiptTimeoutEvidence: Equatable, Sendable {
     let timedOut: Bool
     let startWriteCompleted: Bool
     let infoWriteCompleted: Bool
     let tailWriteCompleted: Bool
     let retransmitObserved: Bool
+    let missingReceipt: NiuBLEReceiptTimeoutStage?
 
     init(timedOut: Bool,
          startWriteCompleted: Bool,
          infoWriteCompleted: Bool,
          tailWriteCompleted: Bool,
-         retransmitObserved: Bool = false) {
+         retransmitObserved: Bool = false,
+         missingReceipt: NiuBLEReceiptTimeoutStage? = nil) {
         self.timedOut = timedOut
         self.startWriteCompleted = startWriteCompleted
         self.infoWriteCompleted = infoWriteCompleted
         self.tailWriteCompleted = tailWriteCompleted
         self.retransmitObserved = retransmitObserved
+        self.missingReceipt = missingReceipt
     }
 
     var isEligibleTimeout: Bool {
         timedOut && !retransmitObserved && startWriteCompleted && infoWriteCompleted && tailWriteCompleted
     }
+
+    var recoveryStage: NiuBLEReceiptTimeoutStage? {
+        guard timedOut, !retransmitObserved, startWriteCompleted, let missingReceipt else { return nil }
+        switch missingReceipt {
+        case .start:
+            return !infoWriteCompleted && !tailWriteCompleted ? .start : nil
+        case .info:
+            return infoWriteCompleted && !tailWriteCompleted ? .info : nil
+        case .groupTail:
+            return infoWriteCompleted && tailWriteCompleted ? .groupTail : nil
+        }
+    }
+
+    var isRecoverableMissingReceipt: Bool { recoveryStage != nil }
 
     var receiptSummary: String {
         if !timedOut { return NiuBLECL("非回执超时") }

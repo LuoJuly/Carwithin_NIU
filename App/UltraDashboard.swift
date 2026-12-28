@@ -313,6 +313,8 @@ final class UltraDashboard: @unchecked Sendable {
 
     @MainActor private func refresh() {
         var settings = NiuDashOptions.load()
+        // Keep Ultra battery available regardless of the ride dashboard mask. This copy is never saved.
+        settings.mask |= 1
         let options = UltraDisplayOptions.load()
         let layout = lock.withLock { choice?.layout }
         let hasCenter = layout?.rightInstrument != nil

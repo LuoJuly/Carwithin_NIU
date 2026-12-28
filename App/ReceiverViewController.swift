@@ -21562,6 +21562,7 @@ private struct CarPlayModePicker: View {
     @State private var saved = Set(UltraTheme.assets.filter(\.isSaved).map(\.id))
     @State private var libraryOpen = UltraPreferences.load() == nil
     @AppStorage(UltraDisplayOptions.bottomKey) private var showPressure = true
+    @AppStorage(NiuDashPreferences.cloudSocKey) private var cloudSoc: Bool = true
     @AppStorage(UltraDisplayOptions.limitKey) private var limit: UltraDisplayOptions.Limit = .medium
     @AppStorage(UltraDisplayOptions.trackKey) private var track: UltraDisplayOptions.Track = .battery
     @AppStorage(UltraDisplayOptions.temperatureKey) private var temperature: UltraDisplayOptions.Temperature = .rear
@@ -21986,6 +21987,23 @@ private struct CarPlayModePicker: View {
                     Text(CWL("音乐卡片显示在主题的地图区域。自动切换时导航优先，未导航且正在播放时显示音乐。无歌曲信息时保留原厂地图。"))
                 }
                 themeSection
+                Section {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(CWL("电量来源"))
+                            .accessibilityHidden(true)
+                        Picker(CWL("电量来源"), selection: $cloudSoc) {
+                            Text(verbatim: "BMS").tag(false)
+                            Text(CWL("云端")).tag(true)
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .onChange(of: cloudSoc) { isCloud in
+                            if isCloud { NiuDashData.requestCloudRefresh() }
+                        }
+                    }
+                } footer: {
+                    Text(CWL("与骑行仪表共用「电量来源」，切换后两端同步更新。选择「云端」会立即请求当前车辆数据。"))
+                }
                 Section {
                     Toggle(isOn: $showPressure) {
                         Label(CWL("底部显示胎压"), systemImage: "gauge.with.dots.needle.50percent")

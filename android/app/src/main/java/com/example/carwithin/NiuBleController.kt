@@ -117,6 +117,12 @@ internal class NiuBleController(
     private var txWriteInFlight = false
     private var txWriteMode = NiuBleWriteMode.ACKNOWLEDGED
     private var txWriteSession: NiuBleAuthorizedNavigationSession? = null
+    private var txPacingSession: NiuBleAuthorizedNavigationSession? = null
+    private val txPacing = Runnable {
+        val pending = txPacingSession ?: return@Runnable
+        txPacingSession = null
+        requestAuthorizedNavigationWrite(pending)
+    }
     private var exitTimeoutSession: NiuBleMixedWriteSession? = null
     private val captureStatusSourceId = System.identityHashCode(this)
     private var captureBusToken = -1L
@@ -1267,6 +1273,17 @@ internal class NiuBleController(
             }
             val exitWrite = (session as? NiuBleMixedWriteSession)?.hasQueuedNavigationExit() == true
             if (!ready && !exitWrite) return@post
+            val pacingDelay = try {
+                session.nextNavigationWriteDelayMillis()
+            } catch (_: RuntimeException) {
+                0L
+            }
+            if (pacingDelay > 0L) {
+                scheduleAuthorizedNavigationWriteAfter(session, pacingDelay)
+                return@post
+            }
+            main.removeCallbacks(txPacing)
+            txPacingSession = null
             val write = try {
                 session.nextWrite()
             } catch (_: RuntimeException) {
@@ -2219,8 +2236,20 @@ internal class NiuBleController(
         main.post { requestAuthorizedNavigationWrite(session) }
     }
 
+    private fun scheduleAuthorizedNavigationWriteAfter(
+        session: NiuBleAuthorizedNavigationSession,
+        delayMs: Long,
+    ) {
+        if (navigationSession !== session) return
+        main.removeCallbacks(txPacing)
+        txPacingSession = session
+        main.postDelayed(txPacing, delayMs.coerceAtLeast(1L))
+    }
+
     private fun invalidateTxOnMain() {
         main.removeCallbacks(txTimeout)
+        main.removeCallbacks(txPacing)
+        txPacingSession = null
         main.removeCallbacks(exitTimeout)
         exitTimeoutSession = null
         val active = txWriteInFlight
@@ -2661,6 +2690,8 @@ internal class NiuBleController(
         main.removeCallbacks(notifyTimeout)
         main.removeCallbacks(mtuTimeout)
         main.removeCallbacks(txTimeout)
+        main.removeCallbacks(txPacing)
+        txPacingSession = null
         main.removeCallbacks(exitTimeout)
         exitTimeoutSession = null
         notifyListeningAtMs = null

@@ -294,6 +294,15 @@ internal class NiuBleMixedWriteSession(
     private var nxt2Cancelled: () -> Boolean = { false }
     private var nxt2FirstPhotoPending = true
 
+    // Built-in NXT Sport 2025 live protocol 20 standard transfers only.
+    private var nxtSportV20Timing = false
+    private var nxtSportV20PreservedTimeout = false
+    private var nxtSportV20PreservedStage: String? = null
+    private var nxtSportV20PreservedReason: String? = null
+    private var nxtSportV20RecoveriesUsed = 0
+    private var nxtSportV20ConsecutiveFailures = 0
+    private var nxtSportV20LastDataWriteAt = -1L
+
     // Session-scoped NXT Play BLE20 compatibility state. Only explicit selected model
     // PLAY + authorized protocol 20 enters this path; the normal state machine above is
     // left untouched for every other model and protocol.
@@ -452,7 +461,8 @@ internal class NiuBleMixedWriteSession(
 
     internal fun armAutoFallback(allow: Boolean) {
         synchronized(lock) {
-            autoFallbackArmed = allow && !autoFallbackActivated &&
+            clearNxtSportV20PreservedLocked()
+            autoFallbackArmed = !nxtSportV20Timing && allow && !autoFallbackActivated &&
                 transferPolicy.mode == NiuBleTransferMode.AUTO &&
                 transferPolicy.autoFallbackOnAckTimeout &&
                 boundVersion in setOf(20, 21) &&
@@ -471,6 +481,10 @@ internal class NiuBleMixedWriteSession(
 
     internal fun resetAutoFallbackForNewStart() {
         synchronized(lock) {
+            nxtSportV20RecoveriesUsed = 0
+            nxtSportV20ConsecutiveFailures = 0
+            nxtSportV20LastDataWriteAt = -1L
+            clearNxtSportV20PreservedLocked()
             if (autoFallbackActivated) {
                 autoFallbackActivated = false
                 autoFallbackToStrategy = null
@@ -716,14 +730,23 @@ internal class NiuBleMixedWriteSession(
             transferPolicy.autoFallbackOnAckTimeout &&
             !groupAckRejected && !unmatchedReply &&
             providerOwnedLocked() && state == State.ACTIVE
+        val preserveNxtSport = kind == NiuBleStandardFailureKind.BUSINESS_RECEIPT_TIMEOUT &&
+            nxtSportV20Timing && !entryActive && (imageStartOrInfo || imageTail) &&
+            !groupAckRejected && !unmatchedReply &&
+            providerOwnedLocked() && state == State.ACTIVE
         standardFailureKind = kind
         standardFailureStage = stage
         standardFailureReason = reason
         standardBusinessTimeout = kind == NiuBleStandardFailureKind.BUSINESS_RECEIPT_TIMEOUT
-        if (!eligible) return false
-        autoFallbackDeferred = true
-        // Preserve the session for the worker's structured fallback decision. Clear only
-        // old transfer bookkeeping; never abort the authorized provider here.
+        if (!eligible && !preserveNxtSport) return false
+        if (eligible) autoFallbackDeferred = true
+        if (preserveNxtSport) {
+            nxtSportV20PreservedTimeout = true
+            nxtSportV20PreservedStage = stage
+            nxtSportV20PreservedReason = reason
+        }
+        // Preserve the session for the worker's structured fallback/recovery decision.
+        // Clear only old transfer bookkeeping; never abort the authorized provider here.
         starting = false
         queue.clear()
         inFlight = null
@@ -1660,6 +1683,69 @@ internal class NiuBleMixedWriteSession(
         true
     }
 
+    private fun clearNxtSportV20PreservedLocked() {
+        nxtSportV20PreservedTimeout = false
+        nxtSportV20PreservedStage = null
+        nxtSportV20PreservedReason = null
+    }
+
+    internal fun configureNxtSportV20Path(enabled: Boolean) {
+        synchronized(lock) {
+            nxtSportV20Timing = enabled
+            if (!enabled) clearNxtSportV20PreservedLocked()
+        }
+    }
+
+    internal fun isNxtSportV20Path(): Boolean = synchronized(lock) { nxtSportV20Timing }
+
+    internal fun nxtSportV20PreservedFailureReason(): String? = synchronized(lock) {
+        if (nxtSportV20PreservedTimeout) nxtSportV20PreservedReason else null
+    }
+
+    internal fun nxtSportV20PreservedFailureStage(): String? = synchronized(lock) {
+        if (nxtSportV20PreservedTimeout) nxtSportV20PreservedStage else null
+    }
+
+    internal fun claimNxtSportV20ReceiptRecovery(continuous: Boolean): NiuBleReceiptRecovery? =
+        synchronized(lock) {
+            if (!nxtSportV20Timing || !nxtSportV20PreservedTimeout) return@synchronized null
+            val stage = nxtSportV20PreservedStage ?: "组尾"
+            val reason = nxtSportV20PreservedReason ?: lastError ?: "业务回执超时"
+            if (!continuous) {
+                photoLog?.record(
+                    "NXT Sport 蓝牙 20 · 未恢复标准发送 · 原因 仅连续投屏支持回执恢复 · 阶段 $stage · $reason",
+                )
+                return@synchronized null
+            }
+            if (state != State.IDLE || !providerOwnedLocked()) {
+                photoLog?.record(
+                    "NXT Sport 蓝牙 20 · 未恢复标准发送 · 原因 授权会话或连接已变化 · 阶段 $stage · $reason",
+                )
+                return@synchronized null
+            }
+            if (nxtSportV20ConsecutiveFailures != 0 || nxtSportV20RecoveriesUsed >= NiuBleNxtSportV20Policy.MAX_RECOVERIES) {
+                val why = if (nxtSportV20ConsecutiveFailures != 0) "同一连续失败已恢复过一次"
+                else "已达到本次连续投屏恢复上限 ${NiuBleNxtSportV20Policy.MAX_RECOVERIES} 次"
+                photoLog?.record(
+                    "NXT Sport 蓝牙 20 · 未恢复标准发送 · 原因 $why · 阶段 $stage · $reason",
+                )
+                return@synchronized null
+            }
+            nxtSportV20RecoveriesUsed++
+            nxtSportV20ConsecutiveFailures = 1
+            val attempt = nxtSportV20RecoveriesUsed
+            photoLog?.record(
+                "NXT Sport 蓝牙 20 · 标准回执恢复 · 第 $attempt/${NiuBleNxtSportV20Policy.MAX_RECOVERIES} 次 · " +
+                    "阶段 $stage · 原因 $reason · 冷却 ${NiuBleNxtSportV20Policy.RECOVERY_COOLDOWN_MS} ms",
+            )
+            NiuBleReceiptRecovery(
+                stage = stage,
+                reason = reason,
+                attempt = attempt,
+                maxAttempts = NiuBleNxtSportV20Policy.MAX_RECOVERIES,
+            )
+        }
+
     internal fun resetNxt2PhotoStream() {
         synchronized(lock) { nxt2FirstPhotoPending = true }
     }
@@ -1685,14 +1771,28 @@ internal class NiuBleMixedWriteSession(
         businessConfirmed: Boolean = success,
         failureReason: String? = null,
         preserveForAutoFallback: Boolean = false,
+        preserveForReceiptRecovery: Boolean = false,
     ) {
         var record: (() -> Unit)? = null
         var abort = false
         var abortReason: String? = null
         synchronized(lock) {
+            if (success && businessConfirmed && nxtSportV20Timing) {
+                nxtSportV20ConsecutiveFailures = 0
+            }
             if (success && businessConfirmed && photoReserved && ready) {
                 record = onFirstPhotoConfirmed
                 onFirstPhotoConfirmed = null
+            }
+            if (!success && preserveForReceiptRecovery && nxtSportV20PreservedTimeout) {
+                photoStartedAt = null
+                photoReserved = false
+                photoLog = null
+                nxt2Pacing = null
+                nxt2Cancelled = { false }
+                photoTimedOut = false
+                clearNxtSportV20PreservedLocked()
+                return@synchronized
             }
             if (!success && preserveForAutoFallback && autoFallbackDeferred) {
                 photoStartedAt = null
@@ -1700,13 +1800,19 @@ internal class NiuBleMixedWriteSession(
                 photoLog = null
                 nxt2Pacing = null
                 nxt2Cancelled = { false }
+                clearNxtSportV20PreservedLocked()
                 return@synchronized
             }
+            val wasPreserved = !success && nxtSportV20PreservedTimeout
             val wasDeferred = !success && autoFallbackDeferred
             if (wasDeferred) autoFallbackDeferred = false
-            val cancel = !success && (wasDeferred || (photoStartedAt != null && state == State.ACTIVE))
+            if (wasPreserved) clearNxtSportV20PreservedLocked()
+            val cancel = !success && (wasDeferred || wasPreserved ||
+                (photoStartedAt != null && state == State.ACTIVE))
             if (cancel) {
-                failLocked(failureReason ?: "图片任务未完成")
+                if (state != State.CANCELLED && state != State.FAILED) {
+                    failLocked(failureReason ?: standardFailureReason ?: "图片任务未完成")
+                }
                 abort = true
                 abortReason = lastAckError ?: failureReason ?: "图片任务未完成"
             }
@@ -1715,6 +1821,7 @@ internal class NiuBleMixedWriteSession(
             photoLog = null
             nxt2Pacing = null
             nxt2Cancelled = { false }
+            if (success) clearNxtSportV20PreservedLocked()
             if (!abort) abort = cancel || photoTimedOut
         }
         if (abort) abortOnce(abortReason ?: lastAckError ?: "图片任务未完成")
@@ -1858,6 +1965,8 @@ internal class NiuBleMixedWriteSession(
             starting = true
             abortNotified = false
             photoBudgetMillis = 4_000L
+            clearNxtSportV20PreservedLocked()
+            nxtSportV20LastDataWriteAt = -1L
             if (photoReserved) photoStartedAt = clockMillis()
             state = State.ACTIVE
             totalChunks = start.chunkCount
@@ -1905,7 +2014,7 @@ internal class NiuBleMixedWriteSession(
                 return true
             }
         }
-        if (synchronized(lock) { autoFallbackDeferred }) {
+        if (synchronized(lock) { autoFallbackDeferred || nxtSportV20PreservedTimeout }) {
             return false
         }
         val failure = lastAckError ?: (controlLabel(control) + "未确认或已断线")
@@ -2580,6 +2689,21 @@ internal class NiuBleMixedWriteSession(
         if (wake) runCatching { provider.wake() }
     }
 
+    private fun nxtSportPacingDelayLocked(): Long {
+        if (!nxtSportV20Timing) return 0L
+        if (state != State.ACTIVE || inFlight != null || stdNaviFrames != null) return 0L
+        val head = queue.peekFirst() ?: return 0L
+        if (head.entryAction != null || head.index < 0) return 0L
+        val last = nxtSportV20LastDataWriteAt
+        if (last < 0L) return 0L
+        val elapsed = (clockMillis() - last).coerceAtLeast(0L)
+        return (NiuBleNxtSportV20Policy.MIN_DATA_WRITE_INTERVAL_MS - elapsed).coerceAtLeast(0L)
+    }
+
+    override fun nextNavigationWriteDelayMillis(): Long = synchronized(lock) {
+        nxtSportPacingDelayLocked()
+    }
+
     override fun nextWrite(): NiuBleNavigationWrite? {
         var exitFailure: String? = null
         var exitAbort = false
@@ -2627,8 +2751,12 @@ internal class NiuBleMixedWriteSession(
                 failLocked(blocker)
                 return@synchronized null
             }
+            if (nxtSportPacingDelayLocked() > 0L) return@synchronized null
             val next = queue.pollFirst() ?: return@synchronized null
             inFlight = next
+            if (nxtSportV20Timing && next.index >= 0) {
+                nxtSportV20LastDataWriteAt = clockMillis()
+            }
             if (next.isTargetedRetry) {
                 if (next.index != retryExpectedIndex ||
                     retryExpectedCommand != NiuBleLegacyRetransmitAckCommand
@@ -3579,11 +3707,13 @@ internal class NiuBleMixedWriteSession(
                 endCompatTimelineLocked()
                 state = State.CANCELLED
                 lastError = reason
+                clearNxtSportV20PreservedLocked()
                 photoLog?.record("兼容调度取消 · $reason")
                 lock.notifyAll()
             } else {
                 if (state == State.CANCELLED || state == State.FAILED) return
                 state = State.CANCELLED
+                clearNxtSportV20PreservedLocked()
                 starting = false
                 queue.clear()
                 inFlight = null
@@ -3648,7 +3778,7 @@ internal class NiuBleMixedWriteSession(
 
     private fun failLocked(reason: String) {
         if (control != 0 || entryActive) photoLog?.record("图片初始化 · " + reason)
-        if (state == State.ACTIVE) state = State.FAILED
+        if (state == State.ACTIVE || state == State.IDLE) state = State.FAILED
         lastError = reason
         starting = false
         queue.clear()
@@ -3673,6 +3803,7 @@ internal class NiuBleMixedWriteSession(
         entryWriteDeadline = -1L
         entryReplyDeadline = -1L
         navigationReplyReader.reset()
+        clearNxtSportV20PreservedLocked()
         autoFallbackDeferred = false
         compatIgnoreChunkAcks = false
         if (standardFailureKind == null) {

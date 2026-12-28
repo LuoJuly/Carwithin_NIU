@@ -2679,6 +2679,24 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private var liveAutoSwitchOverrideStrategy: NiuBLETransportStrategy?
     private var liveAutoSwitchOverrideProtocol: Int?
     private var lastFrameWasStatic = false
+    private var nxtSportRecovery = NiuBLENxtSportV20RecoveryTracker()
+    private var nxtSportRecoveryWork: DispatchWorkItem?
+    private var nxtSportRecoveryToken = 0
+
+    private struct NxtSportRecoveryPlan {
+        let token: Int
+        let generation: Int
+        let livePhotoID: UUID
+        let epoch: Int
+        let provider: NiuBLEAuthorizedNavigationModuleProvider
+        let binding: NiuLiveVehicleConnectionContext
+        let peerIdentifier: UUID
+        let deviceDigest: String
+        let model: NiuPhotoModel
+        let protocolVersion: Int
+        let strategy: NiuBLETransportStrategy
+        let recoveryNumber: Int
+    }
     private var versionMismatchPromptKey: String?
     private var versionMismatchPromptPresented = false
     private var versionMismatchRejectedKey: String?
@@ -8547,6 +8565,8 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private func beginLivePhotos(_ provider: NiuBLEAuthorizedNavigationProvider, firstFrame: CVPixelBuffer? = nil) {
         guard !photoSenderBusy, isNavigationProviderLive(provider) else { return }
         invalidatePhotoContinuity()
+        cancelNxtSportRecoveryWork()
+        nxtSportRecovery.beginProjectionStart()
         photoAutoStart.cancel()
         let id = UUID()
         livePhotoID = id
@@ -8595,6 +8615,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private func endLivePhotos(_ message: String? = nil) {
         stopBLENavigationPromptTimer()
         invalidatePhotoContinuity()
+        cancelNxtSportRecoveryWork()
         resetV21SlowPhotoSession()
         cancelLiveReconnect(cleanupConnection: true)
         imageTransferTimer?.cancel()
@@ -8663,6 +8684,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         // JPEG callback fails its id guard instead of touching the resumed session.
         // Keep it non-nil while waiting so the continuous-send intent stays armed.
         invalidatePhotoContinuity()
+        cancelNxtSportRecoveryWork()
         resetV21SlowPhotoSession()
         if livePhotoID != nil { livePhotoID = UUID() }
         imageTransferTimer?.cancel()
@@ -9610,26 +9632,40 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
 
     private func nextPhoto(_ id: UUID, chunks: Int, skipped: Bool = false) {
         guard livePhotoID == id, !liveReconnectActive else { return }
+        if NiuPhotoField.adaptiveTransfer {
+            liveAdaptive.updateUpperQuality(NiuPhotoField.next.read())
+        }
+        let selection = activeTransportSelection()
+        let intervalMs = effectiveStartIntervalMilliseconds(chunks: chunks,
+                                                           selection: selection,
+                                                           forceFull: forceNextFrame)
+        let interval = TimeInterval(intervalMs) / 1000
+        let wait = max(skipped ? 0.05 : 0, lastCapture + interval - ProcessInfo.processInfo.systemUptime)
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in self?.capturePhoto(id) }
+    }
+
+    private func effectiveStartIntervalMilliseconds(chunks: Int,
+                                                   selection: ActiveTransportSelection?,
+                                                   forceFull: Bool) -> Int {
         let minimum = NiuPhotoField.interval.read()
         let baseMs = NiuPhotoField.delayMilliseconds(chunks: chunks,
                                                      minimum: minimum,
                                                      adaptive: NiuPhotoField.adaptive)
         var intervalMs: Int
         if NiuPhotoField.adaptiveTransfer {
-            liveAdaptive.updateUpperQuality(NiuPhotoField.next.read())
             intervalMs = liveAdaptive.intervalMilliseconds(baseMilliseconds: baseMs,
-                                                          forceFull: forceNextFrame)
+                                                          forceFull: forceFull)
         } else {
             intervalMs = baseMs
         }
-        let selection = activeTransportSelection()
         let keepAliveInterval = selection?.profile.staticFrameKeepAliveIntervalMilliseconds ?? 2000
         if selection?.profile.staticFrameKeepAliveEnabled == true, lastFrameWasStatic {
             intervalMs = max(intervalMs, keepAliveInterval)
         }
-        let interval = TimeInterval(intervalMs) / 1000
-        let wait = max(skipped ? 0.05 : 0, lastCapture + interval - ProcessInfo.processInfo.systemUptime)
-        DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in self?.capturePhoto(id) }
+        if isNxtSportV20StandardPhotoPath(selection: selection) {
+            intervalMs = NiuBLENxtSportV20Schedule.startIntervalMilliseconds(baseMilliseconds: intervalMs)
+        }
+        return intervalMs
     }
 
     private func capturePhoto(_ id: UUID, firstFrame: CVPixelBuffer? = nil) {
@@ -9921,6 +9957,26 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                                               protocolVersion: provider.protocolVersion)
     }
 
+    private func isNxtSportV20StandardPhotoPath(selection: ActiveTransportSelection? = nil) -> Bool {
+        guard windPhotoEnabled,
+              let provider = navigationProvider as? NiuBLEAuthorizedNavigationModuleProvider,
+              isNavigationProviderLive(provider),
+              provider.usesWindChannel,
+              let resolved = selection ?? activeTransportSelection() else { return false }
+        let model = NiuPhotoModel.current
+        guard NiuBLENxtSportV20Schedule.isCandidate(
+            model: model,
+            protocolVersion: provider.protocolVersion,
+            strategy: resolved.effective) else { return false }
+        return NiuBLECustomPresetStore.active(for: model) == nil
+    }
+
+    private func cancelNxtSportRecoveryWork() {
+        nxtSportRecoveryToken &+= 1
+        nxtSportRecoveryWork?.cancel()
+        nxtSportRecoveryWork = nil
+    }
+
     private func armV21SlowPhotoSessionIfNeeded() {
         resetV21SlowPhotoSession()
         guard isV21SlowPhotoPath() else { return }
@@ -10167,6 +10223,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         imageTransferTimer?.cancel()
         imageTransferTimer = nil
         imageTransferGeneration += 1
+        cancelNxtSportRecoveryWork()
         pendingOutputByteCount = nil
         if authorizedIntegration.isTransferActive { authorizedIntegration.stop() }
         authorizedIntegration.endCompatibilitySession(reason: CWL("自动切换投屏方式"))
@@ -10195,6 +10252,168 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         updateImageTransferControls(preserveStatus: true)
         nextPhoto(id, chunks: result.chunkCount)
         return true
+    }
+
+    private func shouldBypassAutoSwitchForNxtSport(_ selection: ActiveTransportSelection?) -> Bool {
+        guard let selection else { return false }
+        let model = NiuPhotoModel.current
+        guard NiuBLENxtSportV20Schedule.isCandidate(
+            model: model,
+            protocolVersion: navigationProvider?.protocolVersion ?? 0,
+            strategy: selection.effective) else { return false }
+        return NiuBLECustomPresetStore.active(for: model) == nil
+    }
+
+    private func scheduleNxtSportV20ReceiptRecovery(result: NiuBLETransferResult,
+                                                    selection: ActiveTransportSelection?,
+                                                    session: LiveTransportSession?,
+                                                    evidence: NiuBLEReceiptTimeoutEvidence?) -> Bool {
+        guard let evidence,
+              let id = livePhotoID, !singleFrame,
+              let provider = navigationProvider as? NiuBLEAuthorizedNavigationModuleProvider,
+              let selection, selection.effective == .standard,
+              let binding = liveSessionController.context,
+              let boundSession = liveSessionController.session,
+              boundSession.boundContext == binding,
+              let peer = connectedPeripheral, peer.state == .connected,
+              let digest = connectedDeviceHash,
+              notificationPhase == .listening,
+              !liveReconnectActive,
+              !authorizedIntegration.isTransferActive,
+              imagePreparationID == nil,
+              isNxtSportV20StandardPhotoPath(selection: selection) else { return false }
+        let model = NiuPhotoModel.current
+        let hasCustom = NiuBLECustomPresetStore.active(for: model) != nil
+        let authorized = !isDisposed && viewIfLoaded?.window != nil &&
+            liveSessionController.state.isAuthorized && liveSessionBindingMatches() &&
+            imageSendRefusal() == nil
+        let unchanged = session?.protocolVersion == provider.protocolVersion &&
+            provider.protocolVersion == NiuBLENxtSportV20Schedule.protocolVersion &&
+            session?.model == model &&
+            session?.deviceDigest == digest &&
+            session?.peerIdentifier == peer.identifier &&
+            selection.profile.protocolVersion == provider.protocolVersion
+        guard NiuBLENxtSportV20RecoveryPolicy.canRecover(
+            model: model,
+            protocolVersion: provider.protocolVersion,
+            strategy: selection.effective,
+            hasActiveCustomPreset: hasCustom,
+            continuousProjection: livePhotoID != nil && !singleFrame,
+            singleImageTest: singleFrame || presentationMode == .singleImageTest,
+            cancelled: result.cancelled,
+            manualStop: result.cancelled,
+            completed: result.completed,
+            error: result.error,
+            evidence: evidence,
+            liveAuthorizedAndConnected: authorized,
+            unchangedIdentityAndSession: unchanged,
+            recoveriesUsed: nxtSportRecovery.recoveriesUsed,
+            consecutiveFailures: nxtSportRecovery.consecutiveFailures),
+              let stage = evidence.recoveryStage,
+              nxtSportRecovery.consumeRecovery() else { return false }
+        let failureAt = ProcessInfo.processInfo.systemUptime
+        let intervalMs = effectiveStartIntervalMilliseconds(chunks: result.chunkCount,
+                                                           selection: selection,
+                                                           forceFull: true)
+        let delay = NiuBLENxtSportV20Schedule.recoveryDelay(lastStartAt: lastCapture,
+                                                           intervalMilliseconds: intervalMs,
+                                                           failureAt: failureAt)
+        cancelNxtSportRecoveryWork()
+        nxtSportRecoveryToken &+= 1
+        let token = nxtSportRecoveryToken
+        let plan = NxtSportRecoveryPlan(token: token,
+                                        generation: imageTransferGeneration,
+                                        livePhotoID: id,
+                                        epoch: connectionEpoch,
+                                        provider: provider,
+                                        binding: binding,
+                                        peerIdentifier: peer.identifier,
+                                        deviceDigest: digest,
+                                        model: model,
+                                        protocolVersion: provider.protocolVersion,
+                                        strategy: selection.effective,
+                                        recoveryNumber: nxtSportRecovery.recoveriesUsed)
+        let work = DispatchWorkItem { [weak self] in self?.performNxtSportV20ReceiptRecovery(plan) }
+        nxtSportRecoveryWork = work
+        let stageLabel: String
+        switch stage {
+        case .start: stageLabel = "开始回执"
+        case .info: stageLabel = "图片信息回执"
+        case .groupTail: stageLabel = "组尾回执"
+        }
+        appendDiagnosticLog(.photoStage(
+            "NXT Sport v20 回执恢复 · 阶段 \(stageLabel) · 原因 业务回执超时（对应系统写入已成功且无补发） · 第 \(plan.recoveryNumber)/\(NiuBLENxtSportV20Schedule.maximumRecoveriesPerProjectionStart) 次 · 冷却 \(Int((delay * 1000).rounded())) ms · 帧间隔 \(intervalMs) ms · 将重建同会话通道并重发最新完整帧"))
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+        return true
+    }
+
+    private func performNxtSportV20ReceiptRecovery(_ plan: NxtSportRecoveryPlan) {
+        guard plan.token == nxtSportRecoveryToken else { return }
+        nxtSportRecoveryWork = nil
+        let stopMessage = CWL("当前 CarPlay 画面或授权通道不可用，已停止。")
+        guard imageTransferGeneration == plan.generation,
+              !isDisposed,
+              livePhotoID == plan.livePhotoID,
+              !singleFrame,
+              connectionEpoch == plan.epoch,
+              let provider = navigationProvider as? NiuBLEAuthorizedNavigationModuleProvider,
+              provider === plan.provider,
+              isNavigationProviderLive(provider),
+              provider.protocolVersion == plan.protocolVersion,
+              let binding = liveSessionController.context,
+              binding == plan.binding,
+              liveSessionController.session?.boundContext == binding,
+              liveSessionController.state.isAuthorized,
+              liveSessionBindingMatches(),
+              let peer = connectedPeripheral,
+              peer.identifier == plan.peerIdentifier,
+              peer.state == .connected,
+              notificationPhase == .listening,
+              connectedDeviceHash == plan.deviceDigest,
+              NiuPhotoModel.current == plan.model,
+              let selection = activeTransportSelection(),
+              selection.effective == plan.strategy,
+              !liveReconnectActive,
+              viewIfLoaded?.window != nil,
+              !authorizedIntegration.isTransferActive,
+              imagePreparationID == nil,
+              !v21SlowFirstPhotoPending,
+              NiuBLECustomPresetStore.active(for: plan.model) == nil,
+              isNxtSportV20StandardPhotoPath(selection: selection),
+              imageSendRefusal() == nil else {
+            endLivePhotos(stopMessage)
+            return
+        }
+        guard provider.resetControlForReceiptRecovery() else {
+            endLivePhotos(stopMessage)
+            return
+        }
+        pendingOutputByteCount = nil
+        preparedImage = nil
+        lastPhoto = nil
+        lastHdQuality = nil
+        lastFrameWasStatic = false
+        forceNextFrame = true
+        imageTransferTimer?.cancel()
+        imageTransferTimer = nil
+        imageTransferGeneration += 1
+        invalidateNavigationTransport()
+        rebuildNavigationTransport()
+        guard let transport = navigationTransport,
+              transport.isConnected,
+              transport.pendingWriteCount == 0,
+              let replacement = navigationProvider,
+              replacement === provider,
+              isNavigationProviderLive(replacement),
+              replacement.protocolVersion == plan.protocolVersion,
+              navigationGeneration != 0 else {
+            endLivePhotos(stopMessage)
+            return
+        }
+        appendDiagnosticLog(.photoStage(
+            "NXT Sport v20 回执恢复 · 第 \(plan.recoveryNumber)/\(NiuBLENxtSportV20Schedule.maximumRecoveriesPerProjectionStart) 次 · 同会话通道已重建，开始发送最新完整帧"))
+        updateImageTransferControls(preserveStatus: true)
+        capturePhoto(plan.livePhotoID)
     }
 
     private func finishImageTransfer() {
@@ -10228,6 +10447,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             appendDiagnosticLog(.photoStage(traceSummary))
         } else if result.completed {
             if !compatibility || result.businessConfirmed {
+                nxtSportRecovery.recordConfirmedFullSuccess()
                 if let sentBytes, sentBytes == result.byteCount, result.chunkCount > 0 { recordPhotoReceipt() }
             }
             let completedAt = ProcessInfo.processInfo.systemUptime
@@ -10292,9 +10512,13 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                                       packets: result.chunkCount, bytes: result.byteCount))
         } else {
             liveTransferStartedAt = 0
-            let switchDecision = evaluateAutoSwitchAfterFailure(result: result,
-                                                                selection: selectionAtFinish,
-                                                                session: sessionAtFinish)
+            let nxtSportStandardPath = shouldBypassAutoSwitchForNxtSport(selectionAtFinish)
+            if nxtSportStandardPath { nxtSportRecovery.recordFailure() }
+            let switchDecision: NiuBLEAutoSwitchDecision? = nxtSportStandardPath
+                ? nil
+                : evaluateAutoSwitchAfterFailure(result: result,
+                                                 selection: selectionAtFinish,
+                                                 session: sessionAtFinish)
             if let switchDecision, switchDecision.shouldSwitch,
                performAutoSwitch(decision: switchDecision, result: result) {
                 return
@@ -10326,6 +10550,16 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             appendDiagnosticLog(.photoStage(traceSummary))
             appendDiagnosticLog(.test(kind: .navigationImage, state: .failed,
                                       packets: result.chunkCount, bytes: result.byteCount))
+            if nxtSportStandardPath,
+               scheduleNxtSportV20ReceiptRecovery(
+                    result: result,
+                    selection: selectionAtFinish,
+                    session: sessionAtFinish,
+                    evidence: authorizedIntegration.lastReceiptTimeoutEvidence) {
+                imageStatusLabel.text = CWL("等待重试")
+                updateImageTransferControls(preserveStatus: true)
+                return
+            }
             let linkLost = connectedPeripheral == nil ||
                 connectedPeripheral?.state != .connected ||
                 notificationPhase != .listening
@@ -10362,6 +10596,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             authorizedIntegration.isTransferActive
         let shouldExitNavigation = allowNavigationExit && hadPhotoSession
         resetV21SlowPhotoSession()
+        cancelNxtSportRecoveryWork()
         photoAutoStart.cancel()
         imageTransferGeneration += 1
         imageTransferTimer?.cancel()
@@ -10986,6 +11221,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
 
     private func invalidateNavigationTransport() {
         precondition(Thread.isMainThread)
+        cancelNxtSportRecoveryWork()
         authorizedIntegration.endCompatibilitySession(reason: CWL("蓝牙连接或导航通道已变化"))
         navigationTransport?.invalidate()
         navigationChannel?.invalidate()

@@ -361,7 +361,60 @@ internal data class NiuBleTransferResult(
     val autoSwitchStrategy: NiuBleTransferStrategy? = null,
     /** Clear explanation when an auto-switch condition was not met. */
     val autoSwitchSkipReason: String? = null,
+    /** Typed bounded standard-path recovery decision for built-in NXT Sport v20 only. */
+    val receiptRecovery: NiuBleReceiptRecovery? = null,
 )
+
+internal data class NiuBleReceiptRecovery(
+    val stage: String,
+    val reason: String,
+    val attempt: Int,
+    val maxAttempts: Int,
+)
+
+/**
+ * Only the built-in NXT Sport 2025 on a live protocol 20 standard transfer uses this path.
+ * Auto resolves to standard for this model; explicit compatible, custom presets, NXT2/FXT,
+ * protocol 21 and every other model stay on their existing behavior.
+ */
+internal object NiuBleNxtSportV20Policy {
+    const val MIN_FRAME_START_INTERVAL_MS = 2_200L
+    const val MIN_DATA_WRITE_INTERVAL_MS = 22L
+    const val RECOVERY_COOLDOWN_MS = 500L
+    const val MAX_RECOVERIES = 2
+
+    fun matches(
+        model: NiuPhotoModel?,
+        protocolVersion: Int,
+        standardStrategy: Boolean,
+        builtInPreset: Boolean,
+    ): Boolean = model == NiuPhotoModel.NXT_SPORT &&
+        protocolVersion == 20 &&
+        standardStrategy &&
+        builtInPreset
+
+    fun effectiveFrameIntervalMs(userIntervalMs: Long): Long =
+        maxOf(userIntervalMs.coerceAtLeast(0L), MIN_FRAME_START_INTERVAL_MS)
+
+    /** Remaining wait from the previous frame START, never from frame completion. */
+    fun nextFrameDelayMs(lastFrameStartMs: Long?, nowMs: Long, userIntervalMs: Long): Long {
+        if (lastFrameStartMs == null || lastFrameStartMs < 0L) return 0L
+        val elapsed = (nowMs - lastFrameStartMs).coerceAtLeast(0L)
+        return (effectiveFrameIntervalMs(userIntervalMs) - elapsed).coerceAtLeast(0L)
+    }
+
+    /** Recovery waits at least the cooldown after failure and still respects frame spacing. */
+    fun recoveryDelayMs(
+        lastFrameStartMs: Long?,
+        nowMs: Long,
+        userIntervalMs: Long,
+        failedAtMs: Long,
+    ): Long {
+        val cooldown = (RECOVERY_COOLDOWN_MS - (nowMs - failedAtMs).coerceAtLeast(0L)).coerceAtLeast(0L)
+        val interval = nextFrameDelayMs(lastFrameStartMs, nowMs, userIntervalMs)
+        return maxOf(cooldown, interval)
+    }
+}
 
 /**
  * Phone-side, cancellable pacing for the explicitly selected NXT2 Citi/Sport 2026 on a
@@ -483,6 +536,7 @@ internal object NiuBleFileTransfer {
         persistentCompatibilitySession: Boolean = false,
         photoPacing: NiuBleNxt2PhotoPacing? = null,
         reencodeForCompat: ((Int) -> ByteArray?)? = null,
+        builtInPhotoPreset: Boolean = false,
         verifyReassembled: (() -> Boolean)? = null,
     ): NiuBleTransferResult {
         if (session !is NiuBleMixedWriteSession) {
@@ -492,8 +546,15 @@ internal object NiuBleFileTransfer {
         val policy = settings.transferPolicy?.sanitized(session.protocolVersion)
             ?: niuBleDefaultTransferConfig(explicitModel, session.protocolVersion)
         session.configureTransferPolicy(explicitModel, policy)
-        session.armAutoFallback(persistentCompatibilitySession)
         val decision = session.currentTransferDecision()
+        val nxtSportV20 = session.hasControlModule && NiuBleNxtSportV20Policy.matches(
+            model = explicitModel,
+            protocolVersion = session.protocolVersion,
+            standardStrategy = decision.strategy == NiuBleTransferStrategy.STANDARD,
+            builtInPreset = builtInPhotoPreset,
+        )
+        session.configureNxtSportV20Path(nxtSportV20)
+        session.armAutoFallback(persistentCompatibilitySession)
         val digestHint = session.deviceDigestHint() ?: "未识别"
         diagnostics?.record(
             "投屏策略 · 设备 $digestHint · 机型 ${explicitModel?.title ?: "未关联"} · 实连协议 v${session.protocolVersion} · " +
@@ -528,10 +589,38 @@ internal object NiuBleFileTransfer {
         var success = false
         var failureReason: String? = null
         var photoFinished = false
+        var preserveForReceiptRecovery = false
         try {
             val result = runTransfer(snapshot, settings, session, isCancelled, verifyReassembled, diagnostics, photoPacing)
             success = result.success
-            if (session.supportsGroupTailBusinessAcks) failureReason = result.reason
+            if (session.supportsGroupTailBusinessAcks || session.isNxtSportV20Path()) {
+                failureReason = result.reason
+            }
+            if (!result.success && session.isNxtSportV20Path()) {
+                if (!isCancelled()) {
+                    val recovery = session.claimNxtSportV20ReceiptRecovery(persistentCompatibilitySession)
+                    if (recovery != null) {
+                        preserveForReceiptRecovery = true
+                        val recoverable = result.copy(
+                            reason = recovery.reason,
+                            failureStage = recovery.stage,
+                            receiptRecovery = recovery,
+                        )
+                        failureReason = recoverable.reason
+                        return recoverable
+                    }
+                    val preservedReason = session.nxtSportV20PreservedFailureReason()
+                    if (preservedReason != null) {
+                        val failed = result.copy(
+                            reason = preservedReason,
+                            failureStage = session.nxtSportV20PreservedFailureStage(),
+                        )
+                        failureReason = failed.reason
+                        return failed
+                    }
+                }
+                return result
+            }
             if (!result.success) {
                 val eligible = session.autoSwitchEligibleFailure()
                 if (eligible != null) {
@@ -603,7 +692,11 @@ internal object NiuBleFileTransfer {
             return result
         } finally {
             if (!photoFinished) {
-                session.finishPhoto(success, failureReason = failureReason)
+                session.finishPhoto(
+                    success,
+                    failureReason = failureReason,
+                    preserveForReceiptRecovery = preserveForReceiptRecovery,
+                )
             }
         }
     }

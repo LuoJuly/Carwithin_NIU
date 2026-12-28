@@ -58,6 +58,7 @@ internal fun NiuLivePhotos(
     autoStopToken: Int = 0,
 ) {
     val options = settings.photoOptions ?: return
+    val latestSettings by rememberUpdatedState(settings)
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
@@ -146,6 +147,31 @@ internal fun NiuLivePhotos(
             keepAliveTracker.reset()
             var activeSession = session
             var reconnectAttempted = false
+            var lastFrameStartAt = -1L
+            var lastFrameChunks = 0
+            var recovering = false
+            fun verifiedBuiltInPreset(model: NiuPhotoModel): Boolean =
+                model == NiuPhotoModel.NXT_SPORT && runCatching {
+                    NiuBleCustomPresetStore.activeForModel(context, model) == null
+                }.getOrDefault(false)
+            fun recoveryStillAllowed(): Boolean {
+                if (!isActive || stopping) return false
+                val liveNow = NiuAuthorizedIntegration.imageAvailability()
+                if (!liveNow.available || liveNow.session !== activeSession || !activeSession.ready) return false
+                if (screen?.active == false) return false
+                val latest = latestSettings
+                val model = latest.photoOptions?.model
+                if (model != options.model || !verifiedBuiltInPreset(model)) return false
+                val policy = latest.transferPolicy?.sanitized(activeSession.protocolVersion)
+                    ?: niuBleDefaultTransferConfig(model, activeSession.protocolVersion)
+                val decision = niuBleResolveTransferStrategy(
+                    policy,
+                    model,
+                    activeSession.protocolVersion,
+                    autoSwitchedStrategy = (activeSession as? NiuBleMixedWriteSession)?.autoSwitchedStrategy(),
+                )
+                return decision.strategy == NiuBleTransferStrategy.STANDARD
+            }
             NiuBleFileTransfer.resetNxt2PhotoStream(activeSession)
             status = "等待首张画面…"
 
@@ -220,6 +246,9 @@ internal fun NiuLivePhotos(
                             missingSince = SystemClock.elapsedRealtime()
                             keepAliveTracker.reset()
                             refreshPending = false
+                            lastFrameStartAt = -1L
+                            lastFrameChunks = 0
+                            recovering = false
                             adaptive.reset(settings.subsequentQuality, settings.photoMaxBytes)
                             if (!once) NiuBleTransferStatsStore.reset()
                             status = "蓝牙已恢复并重新授权，从首图继续…"
@@ -264,6 +293,10 @@ internal fun NiuLivePhotos(
                         }
                         break
                     }
+                    if (recovering && !recoveryStillAllowed()) {
+                        status = "车辆会话已变化，已停止"
+                        break
+                    }
                     updateBleNiuNavigationPrompt(activeSession)
                     val frame = withContext(Dispatchers.Default) {
                         if (screen != null) screen.latest.get() else currentFrame?.invoke()
@@ -291,7 +324,15 @@ internal fun NiuLivePhotos(
                     val activeSettings = if (useCompatLimit) {
                         settings.withPhotoLimit(compatLimit)
                     } else settings
-                    val sameSerial = !force && serial == frame.serial
+                    val builtInPhotoPreset = verifiedBuiltInPreset(options.model)
+                    val nxtSportV20 = NiuBleNxtSportV20Policy.matches(
+                        model = options.model,
+                        protocolVersion = activeSession.protocolVersion,
+                        standardStrategy = sessionDecision.strategy == NiuBleTransferStrategy.STANDARD,
+                        builtInPreset = builtInPhotoPreset,
+                    )
+                    val forceFull = force || recovering
+                    val sameSerial = !forceFull && serial == frame.serial
                     var keepAliveSend = false
                     if (sameSerial) {
                         if (!once && keepAliveTracker.shouldRepeat(
@@ -314,7 +355,7 @@ internal fun NiuLivePhotos(
                         serial = frame.serial
                         adaptive.updateUpperQuality(activeSettings.subsequentQuality)
                         adaptive.updateUpperBytes(activeSettings.photoMaxBytes)
-                        val adaptiveFrame = options.adaptiveTransfer && count > 0 && !force && !once
+                        val adaptiveFrame = options.adaptiveTransfer && count > 0 && !forceFull && !once
                         val qualityOverride = if (adaptiveFrame) {
                             adaptive.qualityForNextFrame()
                         } else {
@@ -361,7 +402,7 @@ internal fun NiuLivePhotos(
                         }
                         jpeg = image.image.jpeg
                         if (options.hdNavigation) previousHdQuality = image.image.quality
-                        if (!force && options.skipSame && jpeg.contentEquals(previous)) {
+                        if (!forceFull && options.skipSame && jpeg.contentEquals(previous)) {
                             if (!once && keepAliveTracker.shouldRepeat(
                                     keepAliveEnabled,
                                     previous != null,
@@ -389,6 +430,8 @@ internal fun NiuLivePhotos(
                         "协议 21 · 正在发送首图，请确认仪表已进入图片导航"
                     } else "正在发送首图，等待仪表确认…"
                     transferringSession = activeSession
+                    val attemptStartedAt = SystemClock.elapsedRealtime()
+                    if (nxtSportV20) lastFrameStartAt = attemptStartedAt
                     val result = try {
                         withContext(Dispatchers.IO) {
                             val transfer = coroutineContext.job
@@ -403,11 +446,13 @@ internal fun NiuLivePhotos(
                                         fitEntireFrame = screen == null && !independent,
                                     )
                                     (prepared as? NiuBleImagePreparation.Ready)?.image?.jpeg
-                                })
+                                },
+                                builtInPhotoPreset = builtInPhotoPreset)
                         }
                     } finally {
                         if (transferringSession === activeSession) transferringSession = null
                     }
+                    val finishedAt = SystemClock.elapsedRealtime()
                     if (activeSession !== NiuAuthorizedIntegration.imageAvailability().session) {
                         val liveNow = NiuAuthorizedIntegration.imageAvailability()
                         if (!liveNow.available || liveNow.session !== activeSession) {
@@ -426,9 +471,46 @@ internal fun NiuLivePhotos(
                         status = "车辆会话已变化，已停止"
                         break
                     }
-                    if (!result.success || result.skipped ||
-                        (!result.compatibility && result.ackGroups < 1)
-                    ) {
+                    val fullConfirmed = result.success && !result.skipped &&
+                        (result.compatibility || result.ackGroups >= 1)
+                    if (!fullConfirmed && result.receiptRecovery != null && nxtSportV20 && !once) {
+                        val recovery = result.receiptRecovery
+                        if (recoveryStillAllowed()) {
+                            recovering = true
+                            val baseInterval = options.intervalMs(
+                                if (result.chunks > 0) result.chunks else lastFrameChunks,
+                            )
+                            val keepInterval = if (options.adaptiveTransfer) {
+                                adaptive.intervalMs(baseInterval, forceFull = refreshPending)
+                            } else {
+                                baseInterval
+                            }
+                            val now = SystemClock.elapsedRealtime()
+                            val waitMs = NiuBleNxtSportV20Policy.recoveryDelayMs(
+                                lastFrameStartMs = lastFrameStartAt,
+                                nowMs = now,
+                                userIntervalMs = keepInterval,
+                                failedAtMs = finishedAt,
+                            )
+                            status = NiuLoc.template(
+                                "NXT Sport 蓝牙 20 · 正在恢复标准发送（第 {1}/{2} 次）…",
+                                recovery.attempt,
+                                recovery.maxAttempts,
+                            )
+                            onLog(
+                                "NXT Sport 蓝牙 20 · 标准回执恢复 · 第 ${recovery.attempt}/${recovery.maxAttempts} 次 · " +
+                                    "阶段 ${recovery.stage} · 原因 ${recovery.reason} · 等待 $waitMs ms",
+                            )
+                            var remaining = waitMs
+                            while (remaining > 0L && isActive && !stopping) {
+                                val step = minOf(remaining, 250L)
+                                delay(step)
+                                remaining -= step
+                            }
+                            if (recoveryStillAllowed()) continue
+                        }
+                    }
+                    if (!fullConfirmed) {
                         val liveNow = NiuAuthorizedIntegration.imageAvailability()
                         val sessionLost = !liveNow.available || liveNow.session !== activeSession
                         // Non-skipped failures already fail/abort this exact mixed session in
@@ -452,8 +534,10 @@ internal fun NiuLivePhotos(
                         break
                     }
                     if (!result.compatibility || result.businessConfirmed) onConfirmed()
+                    recovering = false
                     previous = jpeg
                     count++
+                    lastFrameChunks = result.chunks
                     keepAliveTracker.recordSent()
                     val elapsed = SystemClock.elapsedRealtime() - start
                     val confirmDuration = result.durationMillis.takeIf { it > 0L } ?: elapsed
@@ -501,10 +585,15 @@ internal fun NiuLivePhotos(
                         status += "\n" + (entryHint ?: "首图回执完整，若未出图请检查仪表图片导航模式")
                     }
                     val baseInterval = options.intervalMs(result.chunks)
-                    val effectiveInterval = if (options.adaptiveTransfer) {
+                    val computedInterval = if (options.adaptiveTransfer) {
                         adaptive.intervalMs(baseInterval, forceFull = refreshPending)
                     } else {
                         baseInterval
+                    }
+                    val effectiveInterval = if (nxtSportV20) {
+                        NiuBleNxtSportV20Policy.effectiveFrameIntervalMs(computedInterval)
+                    } else {
+                        computedInterval
                     }
                     if (count == 1 || count % 10 == 0) {
                         val adaptiveNote = if (options.adaptiveTransfer) {
@@ -519,7 +608,13 @@ internal fun NiuLivePhotos(
                         break
                     }
                     if (once) break
-                    val delayMs = if (options.adaptiveTransfer) {
+                    val delayMs = if (nxtSportV20) {
+                        NiuBleNxtSportV20Policy.nextFrameDelayMs(
+                            lastFrameStartMs = lastFrameStartAt,
+                            nowMs = SystemClock.elapsedRealtime(),
+                            userIntervalMs = effectiveInterval,
+                        )
+                    } else if (options.adaptiveTransfer) {
                         adaptive.remainingDelayMs(
                             baseInterval,
                             SystemClock.elapsedRealtime() - start,

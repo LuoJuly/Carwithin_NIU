@@ -2634,6 +2634,445 @@ struct NiuBLEProjectionSmoke {
               "static keepalive does not fire for moving frames or before interval")
     }
 
+    static func nxtSportV20Checks() {
+        func check(_ condition: Bool, _ name: String) {
+            precondition(condition, name)
+        }
+        let supportsBase = NiuBLENxtSportV20Schedule.supports(
+            model: .nxtSport, protocolVersion: 20, strategy: .standard,
+            hasActiveCustomPreset: false)
+        check(supportsBase, "NXT Sport built-in live v20 standard path is selected")
+        for model in NiuPhotoModel.allCases where model != .nxtSport {
+            check(!NiuBLENxtSportV20Schedule.supports(model: model, protocolVersion: 20,
+                                                      strategy: .standard,
+                                                      hasActiveCustomPreset: false),
+                  "other models stay isolated from NXT Sport v20 pacing")
+        }
+        check(!NiuBLENxtSportV20Schedule.supports(model: .nxtSport, protocolVersion: 21,
+                                                  strategy: .standard,
+                                                  hasActiveCustomPreset: false) &&
+                !NiuBLENxtSportV20Schedule.supports(model: .nxtSport, protocolVersion: 10,
+                                                    strategy: .standard,
+                                                    hasActiveCustomPreset: false) &&
+                !NiuBLENxtSportV20Schedule.supports(model: .nxtSport, protocolVersion: 20,
+                                                    strategy: .compatible,
+                                                    hasActiveCustomPreset: false) &&
+                !NiuBLENxtSportV20Schedule.supports(model: .nxtSport, protocolVersion: 20,
+                                                    strategy: .standard,
+                                                    hasActiveCustomPreset: true) &&
+                !NiuBLENxtSportV20Schedule.supports(model: nil, protocolVersion: 20,
+                                                    strategy: .standard,
+                                                    hasActiveCustomPreset: false),
+              "NXT Sport v20 isolation excludes v21/v10, compatibility and active custom presets")
+        check(NiuBLENxtSportV20Schedule.startIntervalMilliseconds(baseMilliseconds: 300) == 2200 &&
+                NiuBLENxtSportV20Schedule.startIntervalMilliseconds(baseMilliseconds: 2200) == 2200 &&
+                NiuBLENxtSportV20Schedule.startIntervalMilliseconds(baseMilliseconds: 5000) == 5000,
+              "frame start floor is 2200ms and preserves longer saved intervals")
+        check(abs(NiuBLENxtSportV20Schedule.remainingWriteSpacing(startedAt: 1, now: 1.010) - 0.012) < 0.0001 &&
+                NiuBLENxtSportV20Schedule.remainingWriteSpacing(startedAt: 1, now: 1.030) == 0,
+              "write spacing is a minimum 22ms and deducts elapsed time")
+        check(abs(NiuBLENxtSportV20Schedule.recoveryDelay(lastStartAt: 10,
+                                                          intervalMilliseconds: 2200,
+                                                          failureAt: 10.1) - 2.1) < 0.0001 &&
+                abs(NiuBLENxtSportV20Schedule.recoveryDelay(lastStartAt: 10,
+                                                            intervalMilliseconds: 2200,
+                                                            failureAt: 12.5) - 0.5) < 0.0001,
+              "recovery respects both 500ms cooldown and the 2200ms frame start interval")
+
+        func legacyCheckedFrame(_ body: Data) -> Data {
+            var frame = body
+            let sum = body.reduce(0) { ($0 + Int($1)) & 0xFF }
+            frame.append(UInt8(sum))
+            return frame
+        }
+        func controlReply(module: MockNavigationControlModule, child: UInt8) -> Data {
+            var payload = Data(repeating: 0, count: 16)
+            payload[0] = UInt8(module.targetID)
+            payload[1] = child
+            let protected = MockNavigationControlModule.toyProtect(payload)!
+            return legacyCheckedFrame(Data([0x01, 0x8D, 0x00]) + protected)
+        }
+        let image = NiuBLEPreparedNavigationImage(
+            jpegData: Data([0xFF, 0xD8]) + Data(repeating: 0x33, count: 1200) + Data([0xFF, 0xD9]),
+            width: 345, height: 255)
+        let profile = NiuAdaptiveNavigationImageProfile(width: 345, height: 255,
+                                                        chunkGroupSize: 30,
+                                                        maximumFileBytes: 9216,
+                                                        userPayloadLimit: 501)
+        let policy = NiuBLEFileChecksumPolicy(versionTableV3: true, versionTableV4: false)
+
+        // Real integration/sender/transport/provider path: no initial delay,
+        // immediate metadata/first chunk, 22ms spacing including the tail.
+        let peer = UUID()
+        let context = NiuLiveVehicleConnectionContext(peerIdentifier: peer,
+                                                      connectionGeneration: 17,
+                                                      protocolVersion: 20)
+        let module = MockNavigationControlModule(context: context, mtu: 512, targetID: 0x12)
+        module.baudPreparation = .ready
+        module.navigationPreparation = .ready
+        let handoff = NiuBLEAuthorizedNavigationHandoff()
+        check(handoff.resolve(context: context, moduleFactory: { _ in module }) != nil,
+              "NXT Sport v20 real provider handoff binds")
+        guard let provider = handoff.provider else { preconditionFailure("v20 provider") }
+        let channel = MockGatedNavigationChannel()
+        channel.connectionGeneration = UInt32(context.connectionGeneration)
+        channel.protocolVersion = 20
+        channel.mtu = 512
+        channel.maximumWriteLength = 509
+        channel.navigationControlGate = provider
+        channel.provider = provider
+        var clock: TimeInterval = 0
+        var scheduled: [(delay: TimeInterval, action: () -> Void)] = []
+        var canceled = Set<Int>()
+        let transport = NiuBLEProjectionNavigationTransport(
+            channel: channel, timeout: 2, now: { clock },
+            slowPacingScheduler: { delay, action in
+                scheduled.append((delay, action))
+                let index = scheduled.count - 1
+                return { _ = canceled.insert(index) }
+            })
+        let integration = NiuBLEAuthorizedIntegration(transportProvider: { transport })
+        let transportProfile = NiuBLETransportProfile(protocolVersion: 20)
+        try! integration.sendImage(image, profile: profile, acknowledgementTimeout: 2,
+                                   requireCompatibleHeader: false,
+                                   fileChecksumPolicy: policy, now: clock,
+                                   photoModel: .nxtSport,
+                                   persistentCompatibilitySession: false,
+                                   compatibilityIntervalProvider: nil,
+                                   transportProfile: transportProfile,
+                                   transportStrategy: .standard)
+        check(channel.writtenFrames.count == 1 && transport.pendingWriteCount == 4 &&
+                scheduled.isEmpty,
+              "NXT Sport v20 start writes immediately with info/chunks gated and no v21 delay")
+        provider.receiveNavigationNotification(controlReply(module: module, child: 1))
+        check(channel.writtenFrames.count == 2 && transport.pendingWriteCount == 3 &&
+                scheduled.isEmpty,
+              "NXT Sport v20 metadata has no artificial delay")
+        provider.receiveNavigationNotification(controlReply(module: module, child: 2))
+        check(channel.writtenFrames.count == 3 && transport.pendingWriteCount == 2 &&
+                scheduled.count == 1 && abs(scheduled[0].delay - 0.022) < 0.0005,
+              "NXT Sport v20 first chunk starts immediately and paces the next by 22ms")
+        clock = 0.022
+        scheduled[0].action()
+        check(channel.writtenFrames.count == 4 && scheduled.count == 2 &&
+                abs(scheduled[1].delay - 0.022) < 0.0005,
+              "NXT Sport v20 middle chunks keep 22ms spacing from write start")
+        clock = 0.044
+        scheduled[1].action()
+        check(channel.writtenFrames.count == 5 && scheduled.count == 2,
+              "NXT Sport v20 tail chunk is paced and no delay is added after it")
+        try! integration.receive(NiuBLEProjectionAcknowledgement(
+            sessionToken: transport.sessionToken, confirmedThroughIndex: 2), now: clock)
+        check(integration.lastResult?.completed == true,
+              "NXT Sport v20 real path completes on final business ACK")
+
+        // Stop/cancel invalidates the pending paced tail write.
+        clock = 5
+        try! integration.sendImage(image, profile: profile, acknowledgementTimeout: 2,
+                                   requireCompatibleHeader: false,
+                                   fileChecksumPolicy: policy, now: clock,
+                                   photoModel: .nxtSport,
+                                   persistentCompatibilitySession: false,
+                                   compatibilityIntervalProvider: nil,
+                                   transportProfile: transportProfile,
+                                   transportStrategy: .standard)
+        provider.receiveNavigationNotification(controlReply(module: module, child: 1))
+        provider.receiveNavigationNotification(controlReply(module: module, child: 2))
+        check(channel.writtenFrames.count == 8 && scheduled.count == 3 &&
+                abs(scheduled[2].delay - 0.022) < 0.0005,
+              "second NXT Sport v20 transfer schedules paced continuation")
+        let writesBeforeStop = channel.writtenFrames.count
+        integration.stop()
+        check(!integration.isTransferActive && transport.pendingWriteCount == 0 &&
+                transport.state == .idle && canceled.contains(2),
+              "stop cancels NXT Sport v20 slow pacing and clears queued writes")
+        clock = 6
+        scheduled[2].action()
+        check(channel.writtenFrames.count == writesBeforeStop &&
+                transport.pendingWriteCount == 0 && transport.state == .idle,
+              "stale NXT Sport v20 pacing callback cannot write after stop")
+        handoff.invalidate()
+
+        // Typed receipt timeout evidence at the 4s photo deadline (poll path,
+        // before any watchdog callback): start, info and tail stages are distinct.
+        func makeFixture(acknowledgementTimeout: TimeInterval = 8,
+                         targeted: Bool = true) -> (module: MockNavigationControlModule,
+                                                    handoff: NiuBLEAuthorizedNavigationHandoff,
+                                                    provider: NiuBLEAuthorizedNavigationModuleProvider,
+                                                    channel: MockGatedNavigationChannel,
+                                                    transport: NiuBLEProjectionNavigationTransport,
+                                                    sender: NiuBLEProjectionSender,
+                                                    setClock: (TimeInterval) -> Void,
+                                                    reply: (UInt8) -> Data) {
+            let fixtureContext = NiuLiveVehicleConnectionContext(
+                peerIdentifier: UUID(), connectionGeneration: 23, protocolVersion: 20)
+            let fixtureModule = MockNavigationControlModule(context: fixtureContext,
+                                                            mtu: 512, targetID: 0x12)
+            fixtureModule.baudPreparation = .ready
+            fixtureModule.navigationPreparation = .ready
+            let fixtureHandoff = NiuBLEAuthorizedNavigationHandoff()
+            _ = fixtureHandoff.resolve(context: fixtureContext,
+                                       moduleFactory: { _ in fixtureModule })
+            let fixtureProvider = fixtureHandoff.provider!
+            let fixtureChannel = MockGatedNavigationChannel()
+            fixtureChannel.connectionGeneration = UInt32(fixtureContext.connectionGeneration)
+            fixtureChannel.protocolVersion = 20
+            fixtureChannel.mtu = 512
+            fixtureChannel.maximumWriteLength = 509
+            fixtureChannel.navigationControlGate = fixtureProvider
+            fixtureChannel.provider = fixtureProvider
+            var fixtureNow: TimeInterval = 1
+            let fixtureTransport = NiuBLEProjectionNavigationTransport(
+                channel: fixtureChannel, timeout: 2, now: { fixtureNow },
+                slowPacingScheduler: { _, _ in return {} })
+            let fixtureSender = try! NiuBLEProjectionSender(
+                transport: fixtureTransport,
+                configuration: NiuBLEProjectionConfiguration(
+                    minimumFileBytes: 1, maximumFileBytes: 65535,
+                    chunkGroupSize: 30, acknowledgementTimeout: acknowledgementTimeout))
+            fixtureSender.nxtSportV20Pacing = targeted
+            return (fixtureModule, fixtureHandoff, fixtureProvider, fixtureChannel,
+                    fixtureTransport, fixtureSender,
+                    { fixtureNow = $0 },
+                    { controlReply(module: fixtureModule, child: $0) })
+        }
+        let body = syntheticPayload(count: 500)
+
+        var missingStart = makeFixture()
+        try! missingStart.sender.begin(fileData: body, width: 345, height: 255,
+                                       speedKmh: nil, now: 1)
+        missingStart.setClock(5)
+        _ = missingStart.sender.tick(now: 5)
+        let startTimeoutEvidence = missingStart.sender.receiptTimeoutEvidence
+        check(missingStart.sender.state == .failed(.acknowledgementTimeout(attempts: 1)) &&
+                startTimeoutEvidence.timedOut && startTimeoutEvidence.recoveryStage == .start &&
+                startTimeoutEvidence.isRecoverableMissingReceipt &&
+                !startTimeoutEvidence.retransmitObserved &&
+                missingStart.transport.state == .failed(.timedOut) &&
+                missingStart.transport.pendingWriteCount == 0,
+              "missing start receipt is a typed timeout after successful start write, not fake disconnect")
+        check(missingStart.provider.resetControlForReceiptRecovery() &&
+                missingStart.provider.controlState == .idle,
+              "same-session provider reset returns control gate to idle without invalidating module")
+        missingStart.transport.invalidate()
+        let freshChannel = MockGatedNavigationChannel()
+        freshChannel.connectionGeneration = missingStart.channel.connectionGeneration
+        freshChannel.protocolVersion = 20
+        freshChannel.mtu = 512
+        freshChannel.maximumWriteLength = 509
+        freshChannel.navigationControlGate = missingStart.provider
+        freshChannel.provider = missingStart.provider
+        var freshClock: TimeInterval = 6
+        let freshTransport = NiuBLEProjectionNavigationTransport(
+            channel: freshChannel, timeout: 2, now: { freshClock },
+            slowPacingScheduler: { _, _ in return {} })
+        let freshSender = try! NiuBLEProjectionSender(
+            transport: freshTransport,
+            configuration: NiuBLEProjectionConfiguration(
+                minimumFileBytes: 1, maximumFileBytes: 65535,
+                chunkGroupSize: 30, acknowledgementTimeout: 8))
+        freshSender.nxtSportV20Pacing = true
+        try! freshSender.begin(fileData: body, width: 345, height: 255,
+                               speedKmh: nil, now: freshClock)
+        check(freshChannel.writtenFrames.count == 1 &&
+                missingStart.provider.controlState == .awaitingStart,
+              "fresh recovery attempt sends a new start and waits for a fresh reply")
+        missingStart.provider.receiveNavigationNotification(missingStart.reply(1))
+        missingStart.provider.receiveNavigationNotification(missingStart.reply(2))
+        check(freshChannel.writtenFrames.count == 3 &&
+                freshSender.state == .awaitingAcknowledgement(expectedIndex: 0, attempt: 0),
+              "fresh recovery attempt sends fresh info and single chunk")
+        try! freshSender.receive(NiuBLEProjectionAcknowledgement(
+            sessionToken: freshTransport.sessionToken, confirmedThroughIndex: 0),
+                                 now: freshClock)
+        check(freshSender.state == .completed,
+              "fresh recovery attempt completes after full business ACK")
+        missingStart.handoff.invalidate()
+
+        var missingInfo = makeFixture()
+        try! missingInfo.sender.begin(fileData: body, width: 345, height: 255,
+                                      speedKmh: nil, now: 1)
+        missingInfo.provider.receiveNavigationNotification(missingInfo.reply(1))
+        missingInfo.setClock(5)
+        _ = missingInfo.sender.tick(now: 5)
+        let infoTimeoutEvidence = missingInfo.sender.receiptTimeoutEvidence
+        check(missingInfo.sender.state == .failed(.acknowledgementTimeout(attempts: 1)) &&
+                infoTimeoutEvidence.recoveryStage == .info && infoTimeoutEvidence.infoWriteCompleted &&
+                !infoTimeoutEvidence.tailWriteCompleted && infoTimeoutEvidence.isRecoverableMissingReceipt,
+              "missing info receipt is typed after successful info write")
+        missingInfo.handoff.invalidate()
+
+        var missingTail = makeFixture()
+        try! missingTail.sender.begin(fileData: body, width: 345, height: 255,
+                                      speedKmh: nil, now: 1)
+        missingTail.provider.receiveNavigationNotification(missingTail.reply(1))
+        missingTail.provider.receiveNavigationNotification(missingTail.reply(2))
+        missingTail.setClock(5)
+        _ = missingTail.sender.tick(now: 5)
+        let tailTimeoutEvidence = missingTail.sender.receiptTimeoutEvidence
+        check(missingTail.sender.state == .failed(.acknowledgementTimeout(attempts: 1)) &&
+                tailTimeoutEvidence.recoveryStage == .groupTail &&
+                tailTimeoutEvidence.startWriteCompleted && tailTimeoutEvidence.infoWriteCompleted &&
+                tailTimeoutEvidence.tailWriteCompleted && tailTimeoutEvidence.isRecoverableMissingReceipt,
+              "missing group tail receipt is typed after successful tail write")
+        missingTail.handoff.invalidate()
+
+        var shortTimeout = makeFixture(acknowledgementTimeout: 0.2)
+        try! shortTimeout.sender.begin(fileData: body, width: 345, height: 255,
+                                       speedKmh: nil, now: 1)
+        shortTimeout.provider.receiveNavigationNotification(shortTimeout.reply(1))
+        shortTimeout.provider.receiveNavigationNotification(shortTimeout.reply(2))
+        check(shortTimeout.channel.writtenFrames.count == 3,
+              "short-timeout targeted fixture sends start, info and one chunk")
+        shortTimeout.setClock(1.3)
+        _ = shortTimeout.sender.tick(now: 1.3)
+        let shortEvidence = shortTimeout.sender.receiptTimeoutEvidence
+        check(shortTimeout.sender.state == .failed(.acknowledgementTimeout(attempts: 1)) &&
+                shortEvidence.recoveryStage == .groupTail &&
+                shortEvidence.isRecoverableMissingReceipt &&
+                shortTimeout.channel.writtenFrames.count == 3,
+              "targeted ordinary group timeout fails typed receipt without blind retry")
+        shortTimeout.handoff.invalidate()
+
+        var nonTargetTimeout = makeFixture(targeted: false)
+        try! nonTargetTimeout.sender.begin(fileData: body, width: 345, height: 255,
+                                           speedKmh: nil, now: 1)
+        nonTargetTimeout.setClock(5)
+        _ = nonTargetTimeout.sender.tick(now: 5)
+        let nonTargetEvidence = nonTargetTimeout.sender.receiptTimeoutEvidence
+        check(nonTargetTimeout.sender.state == .failed(.disconnected) &&
+                !nonTargetEvidence.timedOut &&
+                !nonTargetEvidence.isRecoverableMissingReceipt,
+              "non-target timeout keeps pre-existing disconnected classification")
+        nonTargetTimeout.handoff.invalidate()
+
+        var disconnected = makeFixture()
+        try! disconnected.sender.begin(fileData: body, width: 345, height: 255,
+                                       speedKmh: nil, now: 1)
+        disconnected.channel.isReady = false
+        _ = disconnected.sender.tick(now: 1.1)
+        let disconnectEvidence = disconnected.sender.receiptTimeoutEvidence
+        check(disconnected.sender.state == .failed(.disconnected) &&
+                !disconnectEvidence.timedOut &&
+                !disconnectEvidence.isRecoverableMissingReceipt,
+              "actual disconnect stays a non-recoverable disconnected failure")
+        disconnected.handoff.invalidate()
+
+        var writeTimeout = makeFixture()
+        writeTimeout.channel.autoComplete = false
+        try! writeTimeout.sender.begin(fileData: body, width: 345, height: 255,
+                                       speedKmh: nil, now: 1)
+        check(writeTimeout.transport.state == .writing,
+              "in-flight OS write fixture is pending")
+        writeTimeout.setClock(5)
+        _ = writeTimeout.sender.tick(now: 5)
+        let writeTimeoutEvidence = writeTimeout.sender.receiptTimeoutEvidence
+        check(writeTimeout.sender.state == .failed(.disconnected) &&
+                !writeTimeoutEvidence.timedOut &&
+                !writeTimeoutEvidence.isRecoverableMissingReceipt,
+              "in-flight write timeout is distinct and never receipt-recoverable")
+        writeTimeout.handoff.invalidate()
+
+        var writeFailure = makeFixture()
+        writeFailure.channel.autoComplete = false
+        try! writeFailure.sender.begin(fileData: body, width: 345, height: 255,
+                                       speedKmh: nil, now: 1)
+        writeFailure.channel.finishNext(.failure(MockPeerFailure()))
+        _ = writeFailure.sender.tick(now: 1.1)
+        check(writeFailure.sender.state == .failed(.disconnected) &&
+                !writeFailure.sender.receiptTimeoutEvidence.isRecoverableMissingReceipt,
+              "system write failure never becomes receipt-recoverable")
+        writeFailure.handoff.invalidate()
+
+        // Recovery policy and bounded consecutive-failure budget.
+        let startEvidence = NiuBLEReceiptTimeoutEvidence(
+            timedOut: true, startWriteCompleted: true, infoWriteCompleted: false,
+            tailWriteCompleted: false, missingReceipt: .start)
+        let infoEvidence = NiuBLEReceiptTimeoutEvidence(
+            timedOut: true, startWriteCompleted: true, infoWriteCompleted: true,
+            tailWriteCompleted: false, missingReceipt: .info)
+        let tailEvidence = NiuBLEReceiptTimeoutEvidence(
+            timedOut: true, startWriteCompleted: true, infoWriteCompleted: true,
+            tailWriteCompleted: true, missingReceipt: .groupTail)
+        check(startEvidence.isRecoverableMissingReceipt &&
+                infoEvidence.isRecoverableMissingReceipt &&
+                tailEvidence.isRecoverableMissingReceipt &&
+                !NiuBLEReceiptTimeoutEvidence(
+                    timedOut: true, startWriteCompleted: true, infoWriteCompleted: true,
+                    tailWriteCompleted: true, retransmitObserved: true,
+                    missingReceipt: .groupTail).isRecoverableMissingReceipt &&
+                !NiuBLEReceiptTimeoutEvidence(
+                    timedOut: false, startWriteCompleted: true, infoWriteCompleted: true,
+                    tailWriteCompleted: true, missingReceipt: .groupTail)
+                    .isRecoverableMissingReceipt,
+              "typed recovery evidence distinguishes stages, retransmit and non-receipt failures")
+        func canRecover(evidence: NiuBLEReceiptTimeoutEvidence? = tailEvidence,
+                        error: NiuBLEProjectionError? = .acknowledgementTimeout(attempts: 1),
+                        model: NiuPhotoModel? = .nxtSport,
+                        protocolVersion: Int = 20,
+                        strategy: NiuBLETransportStrategy = .standard,
+                        custom: Bool = false,
+                        continuous: Bool = true,
+                        single: Bool = false,
+                        cancelled: Bool = false,
+                        manualStop: Bool = false,
+                        completed: Bool = false,
+                        live: Bool = true,
+                        unchanged: Bool = true,
+                        used: Int = 0,
+                        consecutive: Int = 1) -> Bool {
+            NiuBLENxtSportV20RecoveryPolicy.canRecover(
+                model: model, protocolVersion: protocolVersion, strategy: strategy,
+                hasActiveCustomPreset: custom, continuousProjection: continuous,
+                singleImageTest: single, cancelled: cancelled, manualStop: manualStop,
+                completed: completed, error: error, evidence: evidence,
+                liveAuthorizedAndConnected: live,
+                unchangedIdentityAndSession: unchanged,
+                recoveriesUsed: used, consecutiveFailures: consecutive)
+        }
+        check(canRecover() && canRecover(evidence: startEvidence) && canRecover(evidence: infoEvidence),
+              "NXT Sport v20 standard continuous path recovers start/info/tail receipt timeout")
+        check(!canRecover(model: .fxtSport) && !canRecover(model: .nxt2Sport2026) &&
+                !canRecover(model: .nxt2Citi2026) && !canRecover(model: .play) &&
+                !canRecover(model: .wind) && !canRecover(model: nil) &&
+                !canRecover(protocolVersion: 21) && !canRecover(protocolVersion: 10) &&
+                !canRecover(strategy: .compatible) && !canRecover(custom: true),
+              "recovery isolation rejects other models, versions, compatibility and custom presets")
+        check(!canRecover(continuous: false) && !canRecover(single: true) &&
+                !canRecover(cancelled: true) && !canRecover(manualStop: true) &&
+                !canRecover(completed: true) && !canRecover(live: false) &&
+                !canRecover(unchanged: false) && !canRecover(used: 2) &&
+                !canRecover(consecutive: 0) && !canRecover(consecutive: 2),
+              "recovery rejects non-continuous, single, cancellation, disconnect, change, budget and consecutive failure")
+        check(!canRecover(error: .disconnected) && !canRecover(error: .transportFailure) &&
+                !canRecover(error: nil) && !canRecover(evidence: nil) &&
+                !canRecover(evidence: NiuBLEReceiptTimeoutEvidence(
+                    timedOut: true, startWriteCompleted: true, infoWriteCompleted: true,
+                    tailWriteCompleted: true, retransmitObserved: true,
+                    missingReceipt: .groupTail)),
+              "recovery rejects cancellation/disconnect/write failure/retransmit/missing evidence")
+        var tracker = NiuBLENxtSportV20RecoveryTracker()
+        tracker.beginProjectionStart()
+        check(tracker.recoveriesUsed == 0 && tracker.consecutiveFailures == 0,
+              "recovery budget starts at zero for each live projection start")
+        tracker.recordFailure()
+        check(tracker.consumeRecovery() && tracker.recoveriesUsed == 1 &&
+                tracker.consecutiveFailures == 1,
+              "first consecutive failure consumes one fresh attempt")
+        tracker.recordFailure()
+        check(!canRecover(used: tracker.recoveriesUsed,
+                          consecutive: tracker.consecutiveFailures),
+              "a second consecutive failure without confirmed success never loops")
+        tracker.recordConfirmedFullSuccess()
+        tracker.recordFailure()
+        check(tracker.consecutiveFailures == 1 && tracker.consumeRecovery() &&
+                tracker.recoveriesUsed == 2 && !tracker.consumeRecovery(),
+              "confirmed full success resets consecutive failures while total budget stays capped at two")
+        tracker.beginProjectionStart()
+        check(tracker.recoveriesUsed == 0 && tracker.consecutiveFailures == 0,
+              "new live projection start resets the per-start recovery budget")
+    }
+
     static func v21ConfiguredTimeoutChecks() {
         func check(_ condition: Bool, _ name: String) {
             precondition(condition, name)
@@ -3345,6 +3784,7 @@ struct NiuBLEProjectionSmoke {
         v21StandardWriteChecks()
         v21NavigationLifecycleChecks()
         v21ConfiguredTimeoutChecks()
+        nxtSportV20Checks()
         autoSwitchAndKeepAlivePolicyChecks()
         var autoPhotos = NiuBLEPhotoAutoStart()
         autoPhotos.arm(epoch: 1, projection: false, busy: false)

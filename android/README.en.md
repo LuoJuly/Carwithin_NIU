@@ -148,7 +148,7 @@ In Settings → Battery & BMS, scan for a device, configure the battery card, or
 | NIU U3 Pro 2026 | Dashboard-hotspot compatibility defaults/settings, keyframe 1/2/3/5 s, global Wi-Fi match/keepalive, fullscreen exit fade and additional projection settings provided; Android hardware verification pending |
 | NIU NX Pro 2025 5-inch | Verified on iOS and on Android with both phone hotspot and compatible Wi-Fi. Defaults to phone hotspot, 800×336 at 60 FPS and 6 Mbps. |
 | NIU FX Pro 2025 5-inch | Verified on iOS and Android. Defaults to phone hotspot, 800×336 at 60 FPS and 6 Mbps. |
-| NIU NXT Sport 2025 5-inch | Bluetooth images at 345×255, pending vehicle verification. |
+| NIU NXT Sport 2025 5-inch | Bluetooth images at 345×255, minimum 2200 ms for v20 Standard, 300 ms default for v21, pending vehicle verification. |
 | NIU NX Wind Plus | BLE 20 compatibility by default, 345×255, 3500 bytes, unverified |
 | NIU FX Wind Plus | BLE 20 compatibility by default, 345×255, 3500 bytes, unverified |
 | NIU NLT Citi 2025 4.3-inch | BLE 20 Standard, 345×255, 50% / 70% JPEG quality, 300 ms minimum interval. Verified on Android. |
@@ -168,6 +168,10 @@ In Settings → Battery & BMS, scan for a device, configure the battery card, or
 | Tailing 4.3-inch and ZEEHO 6.2-inch | Protocol presets included, CarWithin hardware verification pending |
 
 In Bluetooth Presets, the 2025 NX Pro, FX Pro and NXT Ultra default to Bluetooth 21. A saved custom choice or an observed version for the selected device takes priority. FXT Ultra keeps its existing settings pending verification. Connections use the services detected on the dashboard.
+
+With the built-in NXT Sport 2025 preset and a Bluetooth 20 dashboard, Standard sends data chunks at least 22 ms apart. Consecutive images start at least 2200 ms apart during continuous projection. Longer user intervals still apply. HD images default to on and retain your saved choice.
+
+During continuous projection, if a system write succeeds but the dashboard times out on the start, image metadata or regular final chunk receipt, the app waits at least 500 ms and sends the latest complete image from the start. It keeps the frame interval and checks that the same authorized connection is still active. It retries once per failure streak and at most twice per projection. Stopping, disconnecting or a write failure cancels the retry. Custom presets, Compatibility and Bluetooth 21 keep their existing behavior.
 
 HD images are on by default for each model under Bluetooth output settings. JPEGli keeps the current dimensions, byte limit and baseline 4:2:0 JPEG format. It starts from the first or subsequent frame quality and may raise it by up to 20 percentage points. Adaptive transfer takes priority when active. Encoding or format errors trigger a fallback to system JPEG. Turn the setting off to restore the original encoder. This applies to existing Bluetooth image sources only. Wi-Fi video is unchanged.
 
