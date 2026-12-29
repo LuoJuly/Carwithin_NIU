@@ -1451,6 +1451,20 @@ final class NativeReceiver {
         }
     }
 
+    func selectVehicleMain(_ main: Bool, for cluster: CarPlayClusterSession) {
+        queue.async { [weak self] in
+            guard let self, let media = self.activeMedia, media.cluster === cluster,
+                  let router = media.browserScreens, router.compositor == nil, router.vehicleMain != main else { return }
+            router.vehicleMain = main
+            if main {
+                cluster.setSecondary(false)
+                self.requestKeyFrameOnQueue(reason: CWL("主屏"))
+            } else {
+                media.requestMapKeyFrame()
+            }
+        }
+    }
+
     func refreshPhonePreview(_ cluster: CarPlayClusterSession) {
         queue.async { [weak self] in
             guard let self, let media = self.activeMedia, media.cluster === cluster else { return }

@@ -3759,13 +3759,13 @@
         }
       }
     },
-    "主屏与副屏之间的切换在下次投屏时生效。使用副屏时可直接切换内容，实际画面取决于 iOS 和导航 App 的支持。": {
+    "已接入副屏时可直接切换。首次启用副屏需重新连接，实际画面取决于 iOS 和导航 App 的支持。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Switching between main and secondary displays takes effect next session. You can change secondary content live if supported by iOS and your navigation app."
+            "value": "Switch live when the secondary stream is active. Reconnect to enable it for the first time. Availability depends on iOS and your navigation app."
           }
         }
       }

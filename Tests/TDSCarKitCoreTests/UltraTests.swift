@@ -14,12 +14,15 @@ final class UltraTests: XCTestCase {
         XCTAssertEqual(decoded, CGSize(width: 704, height: 648))
         let cut = try XCTUnwrap(UltraDockSettings().crop(size: decoded, zone: golden.map, detected: .left))
         let src = cut.crop(CGRect(origin: .zero, size: decoded))
-        let hit = UltraMapHit(canvas: size, window: golden.map, source: src, decoded: decoded, radius: 24)
+        var hit = UltraMapHit(canvas: size, window: golden.map, source: src, decoded: decoded, radius: 24)
         let point = try XCTUnwrap(hit.point(x: 0.5, y: 0.5, view: .cluster, browser: false))
         XCTAssertGreaterThan(point.0, 0.5)
         XCTAssertEqual(point.1, 0.5, accuracy: 0.0001)
         XCTAssertNil(hit.point(x: 0.1, y: 0.5, view: .cluster, browser: false))
         XCTAssertNil(hit.point(x: 0.5, y: 0.75, view: .pair, browser: true))
+        hit.blocked = CGRect(x: 385, y: 150, width: 30, height: 36)
+        XCTAssertNil(hit.point(x: 0.5, y: 0.5, view: .cluster, browser: false))
+        XCTAssertNotNil(hit.point(x: 0.5, y: 0.7, view: .cluster, browser: false))
         options.proportion = .large
         XCTAssertEqual(UltraPanel(layout, output: size, options: options).map,
                        CGRect(x: 268, y: 19, width: 264, height: 298))

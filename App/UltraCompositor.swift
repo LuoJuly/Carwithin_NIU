@@ -390,7 +390,7 @@ final class UltraCompositor: @unchecked Sendable {
             }
             let video = plan.ci(plan.map)
             let mapRadius: CGFloat = plan.media ? 0 : 0.092 * min(video.width, video.height)
-            if mirror, let center, card == nil, track == nil {
+            if mirror, let center, track == nil {
                 mapHit = UltraMapHit(canvas: full.size, window: plan.map, source: map.extent,
                                      decoded: CIImage(cvPixelBuffer: center).extent.size, radius: mapRadius)
             }
@@ -420,7 +420,9 @@ final class UltraCompositor: @unchecked Sendable {
             if let music, !musicFillsWindow {
                 picture = music.composited(over: picture)
             } else if let card {
-                picture = card.composite(over: picture, in: video)
+                let turn = card.positioned(in: video)
+                mapHit?.blocked = plan.ci(turn.extent)
+                picture = turn.composited(over: picture)
                 if !reportedCard {
                     onSceneStatus?(CWL("已叠加自定义转向卡"))
                     reportedCard = true

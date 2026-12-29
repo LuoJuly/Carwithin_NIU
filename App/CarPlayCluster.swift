@@ -146,6 +146,10 @@ struct ClusterCardLayer {
     let revision: UInt64
 
     func composite(over source: CIImage, in rect: CGRect) -> CIImage {
+        positioned(in: rect).composited(over: source)
+    }
+
+    func positioned(in rect: CGRect) -> CIImage {
         let margin = min(rect.width, rect.height) * 0.035
         let scale = min(rect.width * 0.47 / image.extent.width, rect.height * 0.36 / image.extent.height)
         let card = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
@@ -154,7 +158,6 @@ struct ClusterCardLayer {
         let x = left ? rect.minX + margin : rect.maxX - card.extent.width - margin
         let y = top ? rect.maxY - card.extent.height - margin : rect.minY + margin
         return card.transformed(by: CGAffineTransform(translationX: x.rounded(), y: y.rounded()))
-            .composited(over: source)
     }
 
     private static func glyph(_ card: ClusterRoute.Card) -> String {

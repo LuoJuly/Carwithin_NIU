@@ -2574,7 +2574,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let phoneSource = UISegmentedControl(items: [CWL("主屏"), CWL("仪表屏")])
 
     private func syncPhoneSource() {
-        phoneSource.isHidden = activeCluster == nil || !displayedVideo
+        phoneSource.isHidden = activeCluster == nil || (!displayedVideo && activeCluster?.previewCluster != true)
         guard let cluster = activeCluster else { return }
         phoneSource.setTitle(cluster.ultra == nil ? CWL("副屏") : CWL("仪表屏"), forSegmentAt: 1)
         phoneSource.selectedSegmentIndex = cluster.previewCluster ? 1 : 0
@@ -2588,6 +2588,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         cluster.previewCluster = secondary
         receiver.refreshPhonePreview(cluster)
         syncPhoneSource()
+        updateVideoAspect()
     }
     private let passwordStatus = StatusLabel()
     private var videoHeight: NSLayoutConstraint!
@@ -4014,8 +4015,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         guard videoHeight != nil else { return }
         let plan = running ? (liveDisplay ?? planDisplay(for: targetScreen)) : planDisplay(for: targetScreen)
-        let width = CGFloat(plan.width) * (inlineVideoCrop?.width ?? 1)
-        let height = CGFloat(plan.height) * (inlineVideoCrop?.height ?? 1)
+        // Main video can be almost square after negotiating the cropped map.
+        // The phone cluster has its own, usually much wider, output aspect.
+        let local = activeCluster?.previewCluster == true ? activeCluster?.ultra?.output : nil
+        let width = (local?.width ?? CGFloat(plan.width)) * (inlineVideoCrop?.width ?? 1)
+        let height = (local?.height ?? CGFloat(plan.height)) * (inlineVideoCrop?.height ?? 1)
         videoHeight.isActive = false
         videoHeight = inlineVideoContainer.heightAnchor.constraint(equalTo: inlineVideoContainer.widthAnchor,
                                                            multiplier: height / width)
@@ -5764,7 +5768,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 revealSettings(); statusLabel.text = error.localizedDescription; return
             }
             // Only the phone's inline preview crops the explicit NIU margins. No pixel scanning.
-            if outputMode == .niu, !config.viewArea.isFull {
+            if outputMode == .niu, config.cluster?.ultra == nil, !config.viewArea.isFull {
                 let visible = config.viewArea.rect(width: config.width, height: config.height)
                 let w = CGFloat(config.width), h = CGFloat(config.height)
                 inlineVideoCrop = CGRect(x: CGFloat(visible.x) / w, y: CGFloat(visible.y) / h,
@@ -5918,6 +5922,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 niuOutputDiagnosticToken = nil
             }
             activeCluster = config.cluster
+            syncPhoneSource()
+            updateVideoAspect()
             activeCluster?.ultra?.start()
             receiver.start(configuration: config, identity: identity, preferredViewer: primaryViewer,
                            dashboardSourceID: outputMode == .niu && NiuDashboardAP.selected() ? startupID : nil,
@@ -5970,6 +5976,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         prepareExternalOutput(configuration: config)
         activeCluster = config.cluster
+        syncPhoneSource()
+        updateVideoAspect()
         activeCluster?.ultra?.start()
         receiver.start(configuration: config, identity: identity)
         beginVehicleProjection()
@@ -14232,6 +14240,9 @@ extension ReceiverViewController {
                     let key = self.localUltraActive
                         ? CarPlayClusterMode.localUltraPreference : CarPlayClusterMode.preference
                     UserDefaults.standard.set(mode.rawValue, forKey: key)
+                    if self.running, let cluster = self.activeCluster, cluster.ultra == nil {
+                        self.receiver.selectVehicleMain(mode == .main, for: cluster)
+                    }
                     if self.running, let cluster = self.activeCluster, let url = mode.url {
                         let previous = cluster.mode
                         cluster.select(mode)
@@ -14248,7 +14259,7 @@ extension ReceiverViewController {
             }
             let footer = ultra
                 ? CWL("这里只设置仪表里的导航区域。系统转向卡取决于 iOS 和导航 App，自定义转向卡由 CarWithin 收到导航提示后叠加。")
-                : CWL("主屏与副屏之间的切换在下次投屏时生效。使用副屏时可直接切换内容，实际画面取决于 iOS 和导航 App 的支持。")
+                : CWL("已接入副屏时可直接切换。首次启用副屏需重新连接，实际画面取决于 iOS 和导航 App 的支持。")
             sections.append(SettingsSection(ultra ? CWL("仪表导航内容") : CWL("车机输出"), footer: footer, rows))
             if self.loadClusterSelection(localUltra: self.localUltraActive) == .custom {
                 let positions = ClusterCardCorner.allCases.map { corner -> SettingsRow in

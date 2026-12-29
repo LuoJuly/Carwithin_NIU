@@ -731,7 +731,14 @@ final class BrowserScreenRouter {
     private var main = VideoParameterSets(codec: .h264)
     private var secondary = VideoParameterSets(codec: .h264)
     private var source: Bool?
-    var vehicleMain = false
+    var vehicleMain = false {
+        didSet {
+            guard oldValue != vehicleMain else { return }
+            // A source switch must open on an IDR with the correct parameter sets.
+            source = nil
+            pendingMapOpening = false
+        }
+    }
     var phoneSecondary: ((Data, VideoCodec, Bool) -> Bool)?
     var previewOpening = true
     private var pendingMapOpening = false
