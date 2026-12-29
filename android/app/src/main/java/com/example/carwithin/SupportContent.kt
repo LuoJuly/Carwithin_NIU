@@ -199,6 +199,20 @@ internal fun SupportContent(
                         },
                     )
                 }
+            } else {
+                Group {
+                    SupportDescription("感谢每一位同行者", "一起让更多车型用上 CarPlay。感谢大家的代码、适配测试、资料与赞赏支持。")
+                }
+                ContributorGroup("小牛版开发与测试贡献", niuContributors, maxLines = Int.MAX_VALUE) { message = it }
+                val originalContributors = remember(directory) {
+                    (appContributors + directory?.contributors.orEmpty()).distinctBy { it.name }
+                        .distinctBy { it.github?.lowercase() ?: it.name }
+                }
+                ContributorGroup("Carwithin 原版开发与测试贡献", originalContributors, maxLines = 1) { message = it }
+            }
+
+            SupporterGroup("小牛版赞赏名单", niuSupporters, preserveOrder = true)
+            if (coffee) {
                 Group("CarWithin 原作者", titleStyle = MaterialTheme.typography.titleMedium) {
                     PaymentCards(
                         first = { modifier ->
@@ -220,19 +234,7 @@ internal fun SupportContent(
                         },
                     )
                 }
-            } else {
-                Group {
-                    SupportDescription("感谢每一位同行者", "一起让更多车型用上 CarPlay。感谢大家的代码、适配测试、资料与赞赏支持。")
-                }
-                ContributorGroup("小牛版开发与测试贡献", niuContributors, maxLines = Int.MAX_VALUE) { message = it }
-                val originalContributors = remember(directory) {
-                    (appContributors + directory?.contributors.orEmpty()).distinctBy { it.name }
-                        .distinctBy { it.github?.lowercase() ?: it.name }
-                }
-                ContributorGroup("Carwithin 原版开发与测试贡献", originalContributors, maxLines = 1) { message = it }
             }
-
-            SupporterGroup("小牛版赞赏名单", niuSupporters, preserveOrder = true)
             SupporterGroup("CarWithin 原作者 赞赏名单", directory?.people.orEmpty(), loading)
             SupportFooter(MAINTAINER_LIST_NOTE)
             if (!coffee) {

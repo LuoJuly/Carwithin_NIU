@@ -646,8 +646,8 @@ final class DeveloperSupportViewController: UITableViewController {
     private func sectionTitle(_ section: Int) -> String? {
         switch section {
         case 1: return CWL("小牛版作者 LuoJuly")
-        case 2: return CWL("CarWithin 原作者")
-        case 3: return CWL("小牛版赞赏名单")
+        case 2: return CWL("小牛版赞赏名单")
+        case 3: return CWL("CarWithin 原作者")
         case 4: return CWL("CarWithin 原作者 赞赏名单")
         default: return nil
         }
@@ -665,7 +665,7 @@ final class DeveloperSupportViewController: UITableViewController {
     }
     override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
         switch section {
-        case 2: return CWL("轻点收款码可查看大图，长按可保存；保存后可在微信「扫一扫」中从相册选择。")
+        case 3: return CWL("轻点收款码可查看大图，长按可保存；保存后可在微信「扫一扫」中从相册选择。")
         case 4: return CWL("这份赞赏名单属于 CarWithin 原作者，感谢大家对原作者的支持。")
         default: return nil
         }
@@ -697,19 +697,19 @@ final class DeveloperSupportViewController: UITableViewController {
             custom = cards
             cell.backgroundColor = .clear
         case 2:
+            custom = DeveloperSupport.niuNamesView()
+        case 3:
             let cards = UIStackView(arrangedSubviews: [paymentCard(wechat: true, role: .upstreamAuthor),
                                                        paymentCard(wechat: false, role: .upstreamAuthor)])
             cards.axis = .horizontal; cards.spacing = 12; cards.distribution = .fillEqually
             custom = cards
             cell.backgroundColor = .clear
-        case 3:
-            custom = DeveloperSupport.niuNamesView()
         default:
             custom = DeveloperSupport.namesView(DeveloperSupport.groups(in: store.directory))
         }
         custom.translatesAutoresizingMaskIntoConstraints = false
         cell.contentView.addSubview(custom)
-        let inset: CGFloat = (indexPath.section == 1 || indexPath.section == 2) ? 0 : 20
+        let inset: CGFloat = (indexPath.section == 1 || indexPath.section == 3) ? 0 : 20
         NSLayoutConstraint.activate([
             custom.leadingAnchor.constraint(equalTo: cell.contentView.leadingAnchor, constant: inset),
             custom.trailingAnchor.constraint(equalTo: cell.contentView.trailingAnchor, constant: -inset),
