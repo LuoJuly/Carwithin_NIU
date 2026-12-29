@@ -660,11 +660,12 @@ class MainActivity : ComponentActivity() {
         super.onPause()
     }
 
-    private enum class Page { HOME, SETTINGS, AUTO_START, NIU_GUIDE, NIU_QUICK_SETUP, NIU_ACCOUNT, OUTPUT, NIU_NETWORK, NIU_BLE_PRESETS, NIU_VIDEO, NIU_PRESETS, VEHICLES, VEHICLE_NAME, BATTERY, BATTERY_DEVICE, BATTERY_SUPPORT, BATTERY_CARD, BATTERY_FIELDS, BATTERY_RECORDS, BATTERY_DETAILS, HANDLEBAR, SOUND, ABOUT, HISTORY, FEEDBACK, HCI_GUIDE, WIFI_GUIDE, DIAGNOSTICS, LOGS, COFFEE, THANKS, SUPPORT_INFO, FULLSCREEN, NIU_INDEPENDENT }
+    private enum class Page { HOME, SETTINGS, AUTO_START, NIU_GUIDE, NIU_QUICK_SETUP, NIU_ACCOUNT, OUTPUT, NIU_NETWORK, NIU_BLE_PRESETS, NIU_VIDEO, NIU_PRESETS, VEHICLES, VEHICLE_NAME, BATTERY, BATTERY_DEVICE, BATTERY_SUPPORT, BATTERY_CARD, BATTERY_FIELDS, BATTERY_RECORDS, BATTERY_DETAILS, HANDLEBAR, SOUND, ABOUT, HISTORY, FEEDBACK, HCI_GUIDE, WIFI_GUIDE, DIAGNOSTICS, LOGS, COFFEE, THANKS, SUPPORT_INFO, FULLSCREEN, NIU_INDEPENDENT, CARLIFE_MODE, ULTRA_LIBRARY }
 
     @Composable
     private fun Interface() {
         var page by rememberSaveable { mutableStateOf(Page.HOME) }
+        var ultra by remember { mutableStateOf(UltraOptions.load(this)) }
         var accountBusy by remember(page) { mutableStateOf(false) }
         var pairingParent by rememberSaveable { mutableStateOf(Page.SETTINGS) }
         fun showPairing() {
@@ -709,6 +710,8 @@ class MainActivity : ComponentActivity() {
                 else -> 1
             }
             Page.SETTINGS, Page.FULLSCREEN -> 1
+            Page.CARLIFE_MODE -> 2
+            Page.ULTRA_LIBRARY -> 3
             Page.NIU_QUICK_SETUP -> 2
             Page.AUTO_START -> 2
             Page.FEEDBACK -> feedbackDepth()
@@ -1154,6 +1157,8 @@ class MainActivity : ComponentActivity() {
             if (page == Page.FULLSCREEN) widgetOpenRequest = null
             page = when (page) {
                 Page.VEHICLES -> pairingParent
+                Page.CARLIFE_MODE -> Page.SETTINGS
+                Page.ULTRA_LIBRARY -> Page.CARLIFE_MODE
                 Page.FEEDBACK -> feedbackParent
                 Page.HCI_GUIDE, Page.WIFI_GUIDE -> Page.FEEDBACK
                 Page.DIAGNOSTICS -> if (feedbackShortcut == Page.DIAGNOSTICS) Page.FEEDBACK else diagnosticsParent
@@ -1485,6 +1490,8 @@ class MainActivity : ComponentActivity() {
                             Page.BATTERY_RECORDS -> "本次统计与记录"
                             Page.BATTERY_DETAILS -> "电池详情"
                             Page.SOUND -> "声音"
+                            Page.CARLIFE_MODE -> "CarLife 模式"
+                            Page.ULTRA_LIBRARY -> "主题库"
                             Page.FEEDBACK -> "反馈和建议"
                             Page.HCI_GUIDE -> "蓝牙 HCI 抓包"
                             Page.WIFI_GUIDE -> "Wi-Fi 抓包"
@@ -1727,6 +1734,16 @@ class MainActivity : ComponentActivity() {
                                 }
                                 Page.BATTERY_DETAILS -> if (service != null) BatteryDetailSettings(service)
                                 Page.SOUND -> if (service != null) SoundSettings(service, state)
+                                Page.CARLIFE_MODE -> if (service != null) UltraSettings(
+                                    service, state, ultra, { ultra = it; service.changeUltra(it) },
+                                    { page = Page.ULTRA_LIBRARY },
+                                )
+                                Page.ULTRA_LIBRARY -> if (service != null) UltraLibrary(service, ultra.archive) { pack ->
+                                    val reload = ultra.archive == pack
+                                    ultra = ultra.select(pack)
+                                    service.changeUltra(ultra)
+                                    if (reload) service.reloadUltraTheme()
+                                }
                                 Page.NIU_QUICK_SETUP -> if (service != null) {
                                     NiuQuickSetupScreen(
                                         service = service,
@@ -1903,6 +1920,11 @@ class MainActivity : ComponentActivity() {
                                         }
                                     }
                                     Group("CarLife") {
+                                        if (state.model.isNiuProjection) {
+                                            Setting(SettingsSymbols.Speedometer, Blue, "CarLife 模式", ultra.title,
+                                                enabled = service != null) { page = Page.CARLIFE_MODE }
+                                            Rule()
+                                        }
                                         Box {
                                             var hostsExpanded by remember { mutableStateOf(false) }
                                             val hostLabel = if (preferredHost in installedHosts) selectedHost?.title

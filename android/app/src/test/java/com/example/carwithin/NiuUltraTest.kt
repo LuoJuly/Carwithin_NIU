@@ -1,0 +1,177 @@
+package com.example.carwithin
+
+import java.io.File
+import java.util.Locale
+import java.util.zip.ZipFile
+import org.json.JSONObject
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+
+class NiuUltraTest {
+    @Test fun stockModeAndSupportedOutputs() {
+        assertFalse(UltraOptions().enabled)
+        assertFalse(UltraOptions().fill)
+        assertTrue(InstrumentModel.NIU_BLE.isNiuProjection)
+        assertFalse(InstrumentModel.BROWSER.isNiuProjection)
+        assertTrue(InstrumentModel.entries.any { it.usesNiu && it.isNiuProjection })
+    }
+
+    @Test fun landscapeAndCompactLayout() {
+        for (w in listOf(64, 345, 480, 800, 1024, 1920)) for (h in listOf(64, 255, 336, 420, 480, 720)) {
+            for (pressure in listOf(true, false)) {
+                val layout = ultraLayout(w.toFloat(), h.toFloat(), pressure)
+                val boxes = listOfNotNull(layout.left, layout.map, layout.right, layout.footer)
+                assertEquals(pressure, layout.footer != null)
+                assertEquals(layout.left.w, layout.left.h, .001f)
+                for ((index, a) in boxes.withIndex()) {
+                    assertTrue(a.x >= 0 && a.y >= 0 && a.w > 0 && a.h > 0)
+                    assertTrue(a.x + a.w <= w + .01f && a.y + a.h <= h + .01f)
+                    for (b in boxes.drop(index + 1)) {
+                        assertTrue("$w × $h $a / $b", a.x + a.w <= b.x + .01f || a.y + a.h <= b.y + .01f ||
+                            b.x + b.w <= a.x + .01f || b.y + b.h <= a.y + .01f)
+                    }
+                }
+            }
+        }
+        val wide = ultraLayout(800f, 336f, true)
+        assertEquals(400f, wide.map.cx, .001f)
+        assertTrue(wide.left.cx < wide.map.x && wide.map.cx < wide.right.x)
+        for ((w, h) in listOf(800 to 480, 800 to 336, 480 to 192)) {
+            val panel = ultraLayout(w.toFloat(), h.toFloat(), false)
+            assertTrue(panel.left.cx < panel.map.x && panel.right.x > panel.map.cx)
+            assertEquals(w / 2f, panel.map.cx, .01f)
+            assertTrue(panel.map.w / panel.map.h >= 1.249f)
+        }
+        val narrow = ultraLayout(345f, 255f, false)
+        assertTrue(narrow.map.cy < narrow.left.y)
+    }
+
+    @Test fun fitKeepsEveryEdgeAndFillCropsSymmetrically() {
+        val map = ultraLayout(800f, 336f, false).map
+        for ((width, height) in listOf(848 to 480, 800 to 336, 720 to 1280, 345 to 255)) {
+            val fit = map.place(width, height, false)
+            val crop = map.place(width, height, true)
+            assertTrue(fit.w <= map.w + .001f && fit.h <= map.h + .001f)
+            assertTrue(crop.w >= map.w - .001f && crop.h >= map.h - .001f)
+            for (box in listOf(fit, crop)) {
+                assertEquals(width.toFloat() / height, box.w / box.h, .001f)
+                assertEquals(map.cx, box.cx, .001f)
+                assertEquals(map.cy, box.cy, .001f)
+            }
+        }
+    }
+
+    @Test fun telemetryAndEnglish() {
+        val previous = Locale.getDefault()
+        try {
+            Locale.setDefault(Locale.US)
+            assertEquals("CarLife mode", NiuLoc.tr("CarLife 模式"))
+            for (s in NiuLocTable064.entries.keys.filterNot { it.contains("{") })
+                assertEquals(NiuLocTable064.entries[s], NiuLoc.tr(s))
+            val stale = UltraReadings.from(NiuRideStats(speedKmh = 53.0), NiuDashValues(soc = 141), false)
+            assertNull(stale.speed)
+            assertNull(stale.charge)
+            assertNull(stale.pressure)
+            val fresh = UltraReadings.from(NiuRideStats(speedKmh = 28.7, hasRecentFix = true),
+                NiuDashValues(soc = 0, socIsLastKnown = true, frontPressureBar = 2.3, frontWheelHistorical = true), true)
+            assertEquals(29, fresh.speed)
+            assertEquals(0, fresh.charge)
+            assertTrue(fresh.lastKnown)
+            assertEquals("Front ~2.30   Rear — bar", fresh.pressure)
+            Locale.setDefault(Locale.SIMPLIFIED_CHINESE)
+            assertEquals("主题库", NiuLoc.tr("主题库"))
+        } finally { Locale.setDefault(previous) }
+    }
+
+    @Test fun catalogueAndLayoutSwitching() {
+        val all = UltraThemes.supported
+        assertEquals(5, all.size)
+        assertEquals(36, all.sumOf { it.styles.size })
+        assertEquals(9, all.flatMap { it.styles }.distinct().size)
+        val single = all.first { it.includesSingle }
+        val dual = all.first { !it.includesSingle }
+        for (style in single.styles) {
+            val options = UltraOptions(style = style).select(single)
+            assertEquals(style, options.style)
+            val switched = options.select(dual)
+            assertTrue(switched.style in switched.available)
+            assertFalse(switched.style.single)
+            for (width in listOf(345f, 800f, 1920f)) {
+                val layout = ultraLayout(width, 336f, true, style)
+                val map = layout.map
+                assertTrue(map.w > 0 && map.h > 0)
+                assertTrue(map.y + map.h <= layout.footer!!.y + .01f)
+                val d = layout.left
+                assertTrue(map.x >= d.x + d.w - .01f || map.y + map.h <= d.y + .01f)
+            }
+        }
+    }
+
+    @Test fun rejectsUnknownArchive() {
+        val bad = File.createTempFile("invalid-ultra", ".zip")
+        try {
+            assertTrue(runCatching { UltraThemes.verify(bad) }.isFailure)
+        } finally { bad.delete() }
+    }
+
+    // Optional local integration test. No assets are bundled in the APK or repository.
+    private fun verifyCatalogue(file: File, pack: UltraArchive) {
+        ZipFile(file).use { zip ->
+            fun read(name: String): JSONObject {
+                val entry = zip.getEntry("AssetData/CarPlayPhone.assets/$name.json")
+                return zip.getInputStream(entry).bufferedReader().use { JSONObject(it.readText()) }
+            }
+            val displays = read("package").getJSONArray("displays")
+            val cluster = (0 until displays.length()).map { displays.getJSONObject(it) }
+                .single { it.getString("type") == "cluster" }
+            val layouts = cluster.getJSONArray("layouts")
+            val theme = read("theme")
+            assertEquals(pack.styles.size, layouts.length())
+            for (index in 0 until layouts.length()) {
+                val layout = layouts.getJSONObject(index)
+                val key = layout.getString("layoutStyleID")
+                val style = pack.styles.single { it.layoutId == layout.getString("id") }
+                assertEquals(theme.getJSONObject("defaultPaletteIDs").getString(key), style.palette)
+                assertEquals(theme.getJSONObject("layoutStyles").getJSONObject(key).keys().asSequence().toSet(),
+                    style.colors.toSet())
+            }
+        }
+    }
+
+    @Test fun factoryArchivesOnHost() {
+        val directory = System.getenv("CARWITHIN_ULTRA_TEST_DIR")
+        assumeTrue(directory != null)
+        System.load(File("build/ultra-host/Release", System.mapLibraryName("ultraluau")).absolutePath)
+        val archives = File(checkNotNull(directory)).listFiles().orEmpty().filter { file ->
+            file.name.startsWith("Apple-CarDDP-") && file.extension == "zip" &&
+                UltraThemes.supported.any { it.size.toLong() == file.length() }
+        }
+        assertTrue(archives.isNotEmpty())
+        val verified = archives.associateWith { UltraThemes.verify(it) }
+        verified.forEach { (file, pack) -> verifyCatalogue(file, pack) }
+        runBlocking {
+            for ((archive, pack) in verified) for (theme in pack.styles) {
+                val vm = UltraBridge.create()
+                assertNotEquals(0L, vm)
+                try {
+                    UltraThemes.populate(archive) { name, bytes -> UltraBridge.add(vm, name, bytes) }
+                    val scale = UltraStyle.scales[theme.ordinal % UltraStyle.scales.size]
+                    assertTrue("${archive.name} $theme", UltraBridge.start(vm, theme.layoutId, theme.palette, scale))
+                    var before = byteArrayOf()
+                    var after = byteArrayOf()
+                    repeat(72) { tick ->
+                        val first = tick < 36
+                        val bytes = checkNotNull(UltraBridge.render(vm, tick / 30.0,
+                            if (first) 12 else 45, if (first) 87 else 12, 98))
+                        if (first) before = bytes else after = bytes
+                    }
+                    assertTrue("${archive.name} $theme", before.size > 1000 && after.size > 1000)
+                    assertFalse("${archive.name} $theme", before.contentEquals(after))
+                    println("${archive.name} ${theme.name} ${before.size} -> ${after.size}")
+                } finally { UltraBridge.destroy(vm) }
+            }
+        }
+    }
+}

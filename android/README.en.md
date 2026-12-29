@@ -4,6 +4,14 @@
 
 CarWithin receives the system CarLife interface on the same Android phone and provides local preview, touch input, and Wi-Fi Direct projection to compatible dashboards.
 
+## CarLife Ultra (experimental)
+
+1. Choose a NIU Wi-Fi or Bluetooth display and stop CarLife. Open Settings → CarLife → CarLife mode → CarLife Ultra (experimental). Standard CarLife remains the default.
+2. Open Ultra cluster theme → Theme library. Download from Apple or import an original ZIP from the list. Keep the page open. The app verifies size and SHA-256 before saving each package for offline switching. Standard 985 and 986 and China 985 include Classic, Twin rings, Twin bands, Twin bands with ticks, Modular and Maps and media. Single 547 and China single 547 add a single ring, band and band with ticks.
+3. Select a layout, speed scale and supported palette. The default scale of 80 km/h does not change measured speed. Start local CarLife and open navigation on the phone. The phone retains touch control. The cluster places navigation between the dials on wide displays and above them on narrow ones. Single-dial layouts place navigation on the right on wide screens. Maps and media reserves the bottom strip for instruments with CarLife above it. The full screen is visible by default. Cropping may hide turn directions. The center follows app changes and any 3D view available in the CarLife host.
+
+Luau runs the factory scripts locally and Android Canvas draws the scene. In dual-dial layouts, the right dial shows battery charge. Speed requires location access. Charge shares the ride dashboard source. Tire pressure is optional. ~ marks historical values and — means unavailable. Preview labels distinguish built-in fallback gauges during loading, missing themes or render failures. Sample data stays in preview. Independent maps and screen mirroring remain unchanged.
+
 The map overview shows travel times, the first route as suggested, and the fastest and shortest options when distinct. The chosen route is green with a blue outline and white arrows. Alternatives are light blue with a blue outline. Navigation hides the traveled section while on route. Speed is visible by default. Turn off “Show speed” to move the turn card to the speed badge’s position. Use − and + below the preview to zoom and tap the middle button to reset. Weather offsets are saved per model. The NX Wind Pro 2026 weather badge starts 96 px lower to clear the gear indicator.
 
 Bluetooth output automatically corrects the aspect ratio for all Bluetooth models. The full frame remains visible, with blurred padding when needed. Horizontal and vertical trim each default to 100% and range from 50% to 150%. Turn correction off to access Stretch to fill. These settings are saved per model and included in parameter snapshots.

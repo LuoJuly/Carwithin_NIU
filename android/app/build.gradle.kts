@@ -13,7 +13,7 @@ android {
     ndkVersion = "28.2.13676358"
     externalNativeBuild {
         cmake {
-            path = file("../../ThirdParty/NavigationJPEG/CMakeLists.txt")
+            path = file("src/main/cpp/CMakeLists.txt")
             version = "3.22.1"
         }
     }

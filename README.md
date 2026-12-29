@@ -37,6 +37,8 @@ CarPlay 和 CarLife 分别截自 iPhone 和安卓手机的本机预览。安卓�
 
 ## CarPlay Ultra 表盘
 
+安卓实验分支提供 [CarLife Ultra](android/README.md#carlife-ultra实验)。选择小牛 Wi-Fi 或蓝牙仪表后，进入「设置 → CarLife → CarLife 模式」启用。主题库支持下载或导入 5 个原厂 ZIP，合计 9 款布局。导航跟随 CarLife 主屏，手机保留触控。
+
 以下为 Luau 场景渲染示意图（1920 × 720），使用模拟导航地图和示例读数。实车画面会随仪表尺寸和显示设置变化。
 
 ![Ultra · 经典双表](docs/images/projection/ultra-classic.png)

@@ -1,0 +1,253 @@
+package com.example.carwithin
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Switch
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.unit.dp
+import com.example.carwithin.LocalizedText as Text
+import kotlinx.coroutines.*
+
+private val ultraBlue = Color(0xFF317BE6)
+private val ultraGreen = Color(0xFF357E46)
+
+@Composable
+private fun UltraNote(label: String) {
+    Text(label, Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+@Composable
+private fun UltraChoice(label: String, checked: Boolean, enabled: Boolean = true, select: () -> Unit) {
+    Setting(SettingsSymbols.Speedometer, ultraBlue, label, enabled = enabled, chevron = false,
+        trailing = { RadioButton(selected = checked, enabled = enabled, onClick = null) }, onClick = select)
+}
+
+@Composable
+private fun <T> UltraPicker(title: String, values: List<T>, selected: T,
+                            label: (T) -> String, change: (T) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        Setting(SettingsSymbols.Sliders, ultraBlue, title, label(selected),
+            selector = values.size > 1, chevron = values.size > 1) { expanded = values.size > 1 }
+        DropdownMenu(expanded, { expanded = false }) {
+            values.forEach { value ->
+                DropdownMenuItem(text = { Text(label(value)) }, onClick = {
+                    expanded = false
+                    change(value)
+                })
+            }
+        }
+    }
+}
+
+private val ultraColors = mapOf(
+    "custom" to "原厂配色", "green" to "绿色", "blue" to "蓝色", "red" to "红色",
+    "orange" to "橙色", "rose" to "玫瑰色", "starlight" to "星光色", "yellow" to "黄色",
+    "multicolor" to "多彩", "vibrant" to "鲜明", "midnight" to "午夜色",
+)
+
+@Composable
+internal fun UltraSettings(service: ProjectionService, state: ProjectionState, options: UltraOptions,
+                           change: (UltraOptions) -> Unit, library: () -> Unit) {
+    Group("CarLife 模式") {
+        UltraChoice("普通 CarLife", !options.enabled, !state.carLifeRunning) { change(options.copy(enabled = false)) }
+        Rule()
+        UltraChoice("CarLife Ultra（实验）", options.enabled, !state.carLifeRunning) { change(options.copy(enabled = true)) }
+        if (state.carLifeRunning) UltraNote("停止 CarLife 后可切换模式。")
+    }
+    if (!options.enabled) return
+    Group("Ultra 画面") {
+        UltraPreview(service, state, options)
+        Setting(SettingsSymbols.Layers, ultraBlue, "启动方式", "本地合成")
+        Rule()
+        Setting(SettingsSymbols.Monitor, ultraGreen, "仪表中间内容", "CarLife 主屏导航")
+        Rule()
+        Setting(SettingsSymbols.Sliders, ultraBlue, "裁切铺满地图窗口", trailing = {
+            Switch(options.fill, { change(options.copy(fill = it)) })
+        })
+        UltraNote(if (options.fill) "居中放大可能裁掉转向提示和边缘按钮。"
+            else "保留完整主屏。请在手机上打开导航，切换应用和 3D 视角会同步到仪表。")
+    }
+    Group("Ultra 仪表主题") {
+        Setting(SettingsSymbols.Cube, ultraBlue, "主题库",
+            subtitle = options.archive?.name ?: "下载原厂主题或导入 ZIP", onClick = library)
+        Rule()
+        UltraPicker("仪表布局", options.available, options.style, { it.title }) {
+            change(options.copy(style = it, color = null))
+        }
+        Rule()
+        UltraPicker("车速量程", UltraStyle.scales, options.scale, { "$it km/h" }) {
+            change(options.copy(scale = it))
+        }
+        if (options.archive != null) {
+            Rule()
+            UltraPicker("仪表配色", options.style.colors, options.palette, { ultraColors.getValue(it) }) {
+                change(options.copy(color = it))
+            }
+        }
+    }
+    val dash by NiuDashPrefs.options.collectAsState()
+    LaunchedEffect(service) { NiuDashPrefs.ensureLoaded(service) }
+    Group("车辆数据") {
+        Setting(SettingsSymbols.SignalBars, ultraGreen, "电量来源", if (dash.cloudSoc) "云端" else "BMS",
+            chevron = false, trailing = {
+                Switch(dash.cloudSoc, onCheckedChange = null)
+            }) {
+            val next = dash.copy(cloudSoc = !dash.cloudSoc)
+            NiuDashPrefs.update(service, next)
+            if (next.cloudSoc) NiuDashData.requestCloudRefresh(service)
+        }
+        Rule()
+        Setting(SettingsSymbols.Speedometer, ultraBlue, "底部显示胎压", trailing = {
+            Switch(options.pressure, { change(options.copy(pressure = it)) })
+        })
+        UltraNote("车速需要位置权限。电量与续航沿用骑行仪表设置。~ 表示历史值，— 表示暂无数据。")
+    }
+    Group("Ultra 实验说明") {
+        UltraNote("手机主屏可触控，小牛 Wi-Fi 和蓝牙仪表显示合成画面。未安装主题、加载中或渲染失败时使用自绘表盘。")
+    }
+}
+
+@Composable
+private fun UltraPreview(service: ProjectionService, state: ProjectionState, options: UltraOptions) {
+    val live = state.carLifeRunning
+    val size = remember(service, state.model, state.niuPresetRevision) { service.ultraPreviewSize() }
+    var frame by remember(live, options, size) { mutableStateOf<Bitmap?>(null) }
+    var caption by remember(live, options) { mutableStateOf("示例预览") }
+    val status = service.ultraStatus?.collectAsState()?.value
+    DisposableEffect(service, live) {
+        if (live) service.requestUltraPreview(true)
+        onDispose { if (live) service.requestUltraPreview(false) }
+    }
+    LaunchedEffect(service, live, options, size) {
+        if (live) {
+            while (isActive) {
+                frame = withContext(Dispatchers.Default) { service.currentPreviewFrame()?.bitmap }
+                delay(300)
+            }
+        } else {
+            val sample = UltraReadings.from(NiuRideStats(speedKmh = 42.0, hasRecentFix = true),
+                NiuDashValues(soc = 86, rangeKm = 98, frontPressureBar = 2.3, backPressureBar = 2.4), options.pressure)
+            val source = BitmapFactory.decodeResource(service.resources, R.drawable.carwithin_test_route)
+            val renderer = UltraRenderer().also { it.options = options; it.readings = sample }
+            fun sampleImage(): Bitmap {
+                val scale = minOf(960f / size.first, 600f / size.second)
+                val w = (size.first * scale).toInt().coerceAtLeast(1)
+                val h = (size.second * scale).toInt().coerceAtLeast(1)
+                return Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also {
+                    renderer.draw(Canvas(it), source, w, h)
+                }
+            }
+            frame = withContext(Dispatchers.Default) { sampleImage() }
+            caption = "示例预览 · 自绘回退"
+            val file = options.archive?.file(service) ?: return@LaunchedEffect
+            if (!file.isFile) return@LaunchedEffect
+            caption = "正在加载原厂主题"
+            try {
+                frame = withContext(Dispatchers.Default) {
+                    UltraFactory.load(file, options).use { vm ->
+                        repeat(32) {
+                            ensureActive()
+                            vm.tick(sample)?.let { renderer.factory = it }
+                        }
+                        checkNotNull(renderer.factory)
+                        sampleImage()
+                    }
+                }
+                caption = "示例预览 · 原厂 Luau"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                caption = "原厂主题加载失败，已使用自绘表盘"
+            }
+        }
+    }
+    frame?.let { image ->
+        Image(image.asImageBitmap(), NiuLoc.tr("Ultra 仪表预览"),
+            Modifier.fillMaxWidth().heightIn(max = 300.dp).aspectRatio(image.width.toFloat() / image.height))
+    }
+    UltraNote(if (!live) caption else if (frame == null) "等待 CarLife 主屏画面" else status ?: "自绘回退")
+}
+
+@Composable
+internal fun UltraLibrary(service: ProjectionService, current: UltraArchive?, select: (UltraArchive) -> Unit) {
+    val scope = rememberCoroutineScope()
+    var installed by remember { mutableStateOf(UltraThemes.supported.filter { it.file(service).length() == it.size.toLong() }.toSet()) }
+    var running by remember { mutableStateOf(false) }
+    var progress by remember { mutableFloatStateOf(0f) }
+    var notice by remember { mutableStateOf(if (current in installed) "已安装" else "未安装原厂主题") }
+    fun install(entry: UltraArchive?, uri: Uri? = null) {
+        if (running) return
+        running = true
+        progress = 0f
+        val local = entry != null && entry in installed
+        notice = if (!local && entry != null) "正在下载原厂主题" else "正在校验 ZIP"
+        scope.launch {
+            try {
+                val chosen = withContext(Dispatchers.IO) {
+                    if (entry != null && local) {
+                        UltraThemes.verify(entry.file(service)).also { check(it == entry) }
+                    } else if (entry != null) UltraThemes.download(service, entry) { progress = it }
+                    else checkNotNull(service.contentResolver.openInputStream(checkNotNull(uri))).use {
+                        UltraThemes.install(service, it)
+                    }
+                }
+                installed = installed + chosen
+                select(chosen)
+                notice = "已安装"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (entry != null && local) installed = installed - entry
+                notice = "下载或校验失败，请检查网络或选择受支持的原始 ZIP。"
+            } finally {
+                running = false
+            }
+        }
+    }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) install(null, uri)
+    }
+    Group("当前主题") {
+        Setting(SettingsSymbols.Layers, ultraGreen, current?.name ?: "Ultra", subtitle = notice)
+        if (running) {
+            if (progress > 0) LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+            else LinearProgressIndicator(Modifier.fillMaxWidth())
+        }
+    }
+    Group("从 Apple 下载") {
+        UltraThemes.supported.forEachIndexed { index, entry ->
+            if (index > 0) Rule()
+            val detail = when {
+                entry !in installed -> "↓ ${entry.size / 1000000} MB"
+                current == entry -> "使用中"
+                else -> "切换使用"
+            }
+            Setting(SettingsSymbols.Cube, if (entry == current) ultraGreen else ultraBlue,
+                entry.name, detail, subtitle = if (entry.includesSingle) "9 款布局，含单表" else "6 款布局",
+                enabled = !running, chevron = false) { install(entry) }
+        }
+        UltraNote("下载时请停留在此页。已下载的主题可离线切换，Single 包额外提供三款单表。")
+    }
+    Group {
+        Setting(SettingsSymbols.Document, ultraBlue, "导入原始 ZIP", enabled = !running) {
+            picker.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
+        }
+        UltraNote("仅支持上方列出的原始 ZIP，无需解压。")
+    }
+}

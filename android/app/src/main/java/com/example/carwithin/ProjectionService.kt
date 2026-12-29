@@ -988,6 +988,31 @@ class ProjectionService : Service() {
         niuAutoStopPolicy.reset()
     }
     private val preview = VideoPreview()
+    @Volatile private var ultraSession: NiuUltraSession? = null
+    private var ultraPreviewRequested = false
+    internal val ultraStatus get() = ultraSession?.status
+    internal fun reloadUltraTheme() = ultraSession?.loadTheme()
+
+    internal fun changeUltra(options: UltraOptions) {
+        options.save(this)
+        ultraSession?.change(options)
+    }
+
+    internal fun requestUltraPreview(enabled: Boolean) {
+        ultraPreviewRequested = enabled
+        source?.refreshDecoder()
+    }
+
+    internal fun ultraPreviewSize(): Pair<Int, Int> {
+        val model = state.value.model
+        if (model == InstrumentModel.NIU_BLE) {
+            val photo = niuBlePhotoOptions()
+            return photo.compensation.requestedSourceLayout(photo[NiuPhotoField.WIDTH], photo[NiuPhotoField.HEIGHT])
+        }
+        if (!model.usesNiu) return 800 to 336
+        val settings = niuSettings(model)
+        return settings.aspectCompensation.requestedSourceLayout(settings.width, settings.height)
+    }
     private val batteryPrefs by lazy { getSharedPreferences("bms_connection", MODE_PRIVATE) }
     private val batteryEnabledState by lazy { MutableStateFlow(batteryPrefs.getBoolean("enabled", false)) }
     internal val batteryEnabled get() = batteryEnabledState.asStateFlow()
@@ -5206,6 +5231,12 @@ class ProjectionService : Service() {
         promptedForInstrument = false
         val retryStarterRestart = (host == LocalCarLifeHost.BAIDU_CARLIFE || host == LocalCarLifeHost.SAMSUNG) &&
             SamsungCarLifeHost.isSamsungDevice(Build.MANUFACTURER, Build.BRAND)
+        if (startModel.isNiuProjection) {
+            val options = UltraOptions.load(this)
+            if (options.enabled) {
+                ultraSession = NiuUltraSession(this, preview, ::stopCarLife).also { it.start(options) }
+            }
+        }
         connectCarLifeSource(host, retryStarterRestart)
         if (autoOutput) beginInstrument(canReconnect)
         return true
@@ -5291,6 +5322,7 @@ class ProjectionService : Service() {
             it.copy(diagnostics = it.diagnostics.copy(sourceSize = null, media = NiuLoc.tr("未收到数据"), navigation = NiuLoc.tr("未收到数据")))
         }
         session.attach(previewSurface)
+        if (ultraSession != null && ultraPreviewRequested) session.refreshDecoder()
         val hostLabel = host?.title ?: "车联组件"
         val connectTimeout = if (host == LocalCarLifeHost.VIVO_JOVI) 60_000L else 45_000L
         mutableState.update { it.copy(carLifeRunning = true, testFinished = false, pictureReady = false, fullAmapPending = false, source = "等待 ${hostLabel} 的本机 CarLife 连接") }
@@ -5542,6 +5574,8 @@ class ProjectionService : Service() {
             mutableState.update { it.copy(output = "投屏已停止", outputFailure = null) }
         }
         session.close()
+        ultraSession?.close()
+        ultraSession = null
         mutableState.update { it.copy(carLifeRunning = false, pictureReady = false, fullAmapPending = false, source = message) }
         record(message)
         releaseForegroundIfIdle()
@@ -6136,7 +6170,8 @@ class ProjectionService : Service() {
         source?.refreshDecoder()
     }
 
-    internal fun currentPreviewFrame(): NiuBleFrame? = preview.bleFrame()
+    internal fun currentPreviewFrame(): NiuBleFrame? =
+        preview.bleFrame(if (ultraSession != null) ultraPreviewSize() else null)
 
     internal fun setVehicleLabel(value: String) {
         val label = value.trim().take(40)
@@ -6406,6 +6441,8 @@ class ProjectionService : Service() {
         NiuNavigationStore.cancelPending()
         NiuNavigationStore.forgetSessionKey()
         NiuWifiProjectionService.stop(this)
+        ultraSession?.close()
+        ultraSession = null
         backgroundKeepAlive.stop()
         NiuRideLocationService.stopRequest = null
         NiuRideLocationService.stop(this)
@@ -6746,8 +6783,11 @@ class ProjectionService : Service() {
                 lastInputTimeout = now
                 record("仪表解码输入超时，保留连接并重建解码器")
                 synchronized(this) {
-                    enableInstrument(false)
-                    enableInstrument(true)
+                    // A live Ultra settings preview may also hold the decoder.
+                    // Explicitly retire the failed codec even with that consumer attached.
+                    instrumentDecoder?.release()
+                    instrumentDecoder = null
+                    refreshDecoder()
                     awaitingRecovery = instrumentDecoder
                 }
                 val retry = instrumentDecoder ?: return@dispatch
@@ -6803,7 +6843,8 @@ class ProjectionService : Service() {
 
         @Synchronized
         fun refreshDecoder() {
-            val enabled = !closed && (instrumentRequested || niuFramesRequested)
+            val enabled = !closed && (instrumentRequested || niuFramesRequested ||
+                (ultraSession != null && ultraPreviewRequested))
             if ((instrumentDecoder != null) == enabled) return
             instrumentDecoder?.release()
             instrumentDecoder = if (enabled) {

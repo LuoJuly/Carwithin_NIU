@@ -13,6 +13,10 @@
 
 namespace g = headunit::theme::graphics;
 namespace host = headunit::theme::script;
+#ifdef CW_ANDROID_CANVAS
+void cw_android_png(g::Image&, std::span<const uint8_t>);
+int cw_android_draw(void*, const g::Layer&);
+#endif
 
 std::shared_ptr<g::Image> g::decode_png(std::span<const std::uint8_t> data) {
     if (data.size() < 24 || memcmp(data.data(), "\211PNG\r\n\032\n", 8))
@@ -37,6 +41,8 @@ std::shared_ptr<g::Image> g::decode_png(std::span<const std::uint8_t> data) {
     CFRelease(source);
     if (!cg) throw std::runtime_error("PNG decode");
     image->native.reset(cg, [](void *p){ CGImageRelease(static_cast<CGImageRef>(p)); });
+#elif defined(CW_ANDROID_CANVAS)
+    cw_android_png(*image, data);
 #endif
     return image;
 }
@@ -446,6 +452,12 @@ int cw_scene_draw(CWScene *s, void *context) {
         int count=0;
         paint(static_cast<CGContextRef>(context),*root,0,count,s->custom_dial);
         return count;
+    });
+#elif defined(CW_ANDROID_CANVAS)
+    if (!s || !s->vm || !context) return -1;
+    return s->run([&]{
+        auto root = s->vm->scene_root();
+        return root ? cw_android_draw(context, *root) : 0;
     });
 #else
     return -1;

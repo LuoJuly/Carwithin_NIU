@@ -204,6 +204,31 @@ internal class VideoPreview {
     private var previewGeneration = 0L
     private var browserJpeg: Pair<Long, ByteArray>? = null
     private var batteryCard: BatteryCardFrame? = null
+    private var ultra: UltraRenderer? = null
+
+    @Synchronized
+    fun setUltra(renderer: UltraRenderer?, options: UltraOptions) {
+        ultra = renderer
+        if (renderer != null && (renderer.options.style != options.style ||
+                renderer.options.archive != options.archive || renderer.options.scale != options.scale ||
+                renderer.options.palette != options.palette)) renderer.factory = null
+        renderer?.options = options
+        requestRedraw()
+    }
+
+    @Synchronized
+    fun publishFactory(owner: UltraRenderer, style: UltraStyle, frame: Bitmap?) {
+        if (ultra !== owner || owner.options.style != style) return
+        owner.factory = frame
+        requestRedraw()
+    }
+
+    @Synchronized
+    fun updateUltra(owner: UltraRenderer, options: UltraOptions, readings: UltraReadings) {
+        if (ultra !== owner || owner.options != options || owner.readings == readings) return
+        owner.readings = readings
+        requestRedraw()
+    }
 
     @Synchronized
     fun setBatteryCard(text: BatteryCardFrame) {
@@ -245,8 +270,15 @@ internal class VideoPreview {
 
     // Snapshot under the same lock as update/clear. Never expose the reusable preview canvas.
     @Synchronized
-    fun bleFrame(): NiuBleFrame? {
+    fun bleFrame(ultraSize: Pair<Int, Int>? = null): NiuBleFrame? {
         val source = bitmap ?: return null
+        val renderer = ultra
+        if (renderer != null && ultraSize != null) {
+            val (w, h) = ultraSize
+            val pixels = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            renderer.draw(Canvas(pixels), source, w, h)
+            return NiuBleFrame(serial, pixels)
+        }
         val pixels = source.copy(Bitmap.Config.ARGB_8888, false) ?: return null
         return NiuBleFrame(serial, pixels)
     }
@@ -292,6 +324,19 @@ internal class VideoPreview {
                 val displayArea = displayArea.bounded(canvas.width, canvas.height)
                 val usableWidth = canvas.width - displayArea.left - displayArea.right
                 val usableHeight = canvas.height - displayArea.top - displayArea.bottom
+                val renderer = ultra
+                if (renderer != null) {
+                    val (logicalW, _) = niuDashLogicalSize(usableWidth, usableHeight, aspectCompensation)
+                    canvas.drawColor(Color.BLACK)
+                    canvas.save()
+                    canvas.translate(displayArea.left.toFloat(), displayArea.top.toFloat())
+                    renderer.draw(canvas, picture, usableWidth, usableHeight, logicalW)
+                    canvas.restore()
+                    drawn = serial
+                    fresh = true
+                    updates++
+                    return@synchronized true
+                }
                 val bounds = if (aspectCompensation.hasEffect()) {
                     niuAspectFitRect(
                         picture.width, picture.height, usableWidth, usableHeight, aspectCompensation,
