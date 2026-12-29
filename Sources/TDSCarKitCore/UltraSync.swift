@@ -22,6 +22,17 @@ enum UltraView: String, CaseIterable, Sendable {
         self == .separate ? (local ? .main : .cluster) : self
     }
 
+    // Main is aspect-fit in an 8:3 slot in either composite. Separate phone
+    // preview receives the raw buffer and skips this extra inset.
+    func mainPoint(x: Double, y: Double, browser: Bool, aspect: Double) -> (Double, Double)? {
+        guard let u = mainX(x, browserCanvas: browser), let v = mainY(y), aspect > 0 else { return nil }
+        let ratio = aspect / (1920.0 / 720)
+        let px = (u - 0.5) / min(1, ratio) + 0.5
+        let py = (v - 0.5) * max(1, ratio) + 0.5
+        guard (0...1).contains(px), (0...1).contains(py) else { return nil }
+        return (px, py)
+    }
+
     // Keep the browser's 1920 x 720 stream stable across live changes. A stacked
     // pair is 4:3, occupying the center half of that canvas.
     func mainX(_ x: Double, browserCanvas: Bool) -> Double? {
@@ -48,6 +59,131 @@ enum UltraMainBar: String, Sendable {
     static let preference = "ultraMainBar"
     static func load(_ defaults: UserDefaults = .standard) -> Self {
         Self(rawValue: defaults.string(forKey: preference) ?? "") ?? .factory
+    }
+}
+
+/// Mirroring the interactive display to an instrument is opt-in, including in separate mode.
+enum UltraMapSource: String, Sendable {
+    case factory, main, smart
+    static let preference = "ultraMapSource"
+    static func load(_ defaults: UserDefaults = .standard) -> Self {
+        Self(rawValue: defaults.string(forKey: preference) ?? "") ?? .factory
+    }
+}
+
+enum UltraMapQuality: String, CaseIterable, Sendable {
+    case smooth = "2×", hd = "3×", high = "4×", maximum = "4.5×"
+    static let preference = "ultraMapQuality"
+    static func load(_ defaults: UserDefaults = .standard) -> Self {
+        Self(rawValue: defaults.string(forKey: preference) ?? "") ?? .hd
+    }
+    var factor: CGFloat {
+        switch self {
+        case .smooth: return 2
+        case .hd: return 3
+        case .high: return 4
+        case .maximum: return 4.5
+        }
+    }
+
+    // Only standard CarPlay can change the primary geometry. The cluster canvas
+    // and the two native DPManaged displays retain their original dimensions.
+    func request(layout: UltraLayout, output: CGSize) -> CGSize {
+        let zone = layout.localMapsMedia?.mapBox ?? layout.mapRect
+        let scale = min(output.width / 1920, output.height / 720)
+        let ratio = zone.width / zone.height + 2.0 / 15.0
+        let height = min(1080, 1920 / ratio, max(320, ceil(zone.height * scale * factor / 8) * 8))
+        return CGSize(width: (height * ratio / 8).rounded() * 8, height: (height / 8).rounded() * 8)
+    }
+}
+
+/// Called on the compositor queue. A black first keyframe is common even on
+/// healthy starts. Require sustained failure and a stable return before switching.
+struct UltraMapSwitch {
+    private var changedAt: TimeInterval?
+    private(set) var usingMain = false
+    mutating func observe(usable: Bool?, now: TimeInterval) {
+        guard let usable, usable == usingMain else { changedAt = nil; return }
+        let start = changedAt ?? now
+        changedAt = start
+        guard now - start >= (usingMain ? 1 : 2) else { return }
+        usingMain.toggle()
+        changedAt = nil
+    }
+}
+
+/// Detect a continuous toolbar boundary with intermittent icons. Samples use
+/// top-left video coordinates. Only a confirmed edge is converted to Core Image.
+struct UltraMainDock {
+    enum Edge { case left, right, bottom }
+    struct Match: Equatable {
+        let edge: Edge
+        let pixels: Int
+        func crop(_ frame: CGRect) -> CGRect {
+            let cut = CGFloat(pixels)
+            guard cut > 0, cut < min(frame.width, frame.height) else { return frame }
+            switch edge {
+            case .left: return frame.divided(atDistance: cut, from: .minXEdge).remainder
+            case .right: return frame.divided(atDistance: cut, from: .maxXEdge).remainder
+            case .bottom: return frame.divided(atDistance: cut, from: .minYEdge).remainder
+            }
+        }
+    }
+    private var last: Match?
+    private(set) var confirmed: Match?
+    private var resolution = CGSize.zero
+    mutating func sample(width: Int, height: Int, pixel: (Int, Int) -> UInt32) {
+        let size = CGSize(width: width, height: height)
+        if resolution != size { self = Self(); resolution = size }
+        let short = min(width, height)
+        guard short >= 64 else { return }
+        let step = max(1, short / 240)
+        func difference(_ a: UInt32, _ b: UInt32) -> Int {
+            let r = abs(Int(a >> 16 & 255) - Int(b >> 16 & 255))
+            let g = abs(Int(a >> 8 & 255) - Int(b >> 8 & 255))
+            return r + g + abs(Int(a & 255) - Int(b & 255))
+        }
+        var best = 0, second = 0
+        var candidate: Match?
+        for edge in [Edge.left, .right, .bottom] {
+            let length = edge == .bottom ? width : height
+            func color(_ depth: Int, _ along: Int) -> UInt32 {
+                switch edge {
+                case .left: return pixel(depth, along)
+                case .right: return pixel(width - 1 - depth, along)
+                case .bottom: return pixel(along, height - 1 - depth)
+                }
+            }
+            var score = 0, cut = 0
+            for depth in stride(from: max(4, short / 25), through: short * 28 / 100, by: step) {
+                var edges = 0, background = 0, icons = 0, strength = 0
+                for i in 1...48 {
+                    let t = length * i / 49
+                    let outer = color(step, t), inner = color(depth - 2 * step, t)
+                    let contrast = difference(inner, color(depth + step, t))
+                    if contrast >= 64 && difference(color(depth - 3 * step, t), inner) < contrast / 2 {
+                        edges += 1
+                        strength += min(360, contrast) + min(360, difference(color(depth - step, t), color(depth, t)))
+                    }
+                    if difference(outer, inner) < 90 { background += 1 }
+                    if difference(outer, color(depth / 2, t)) > 100 { icons += 1 }
+                }
+                if edges >= 33 && background >= 27 && (4...40).contains(icons) && strength > score {
+                    score = strength
+                    cut = depth
+                }
+            }
+            if score > best {
+                second = best
+                best = score
+                candidate = Match(edge: edge, pixels: cut)
+            } else { second = max(second, score) }
+        }
+        if best * 4 <= second * 5 { candidate = nil }
+        if let candidate, let last, candidate.edge == last.edge, abs(candidate.pixels - last.pixels) <= step * 2 {
+            confirmed = candidate
+        } else { confirmed = nil }
+        last = candidate
     }
 }
 
