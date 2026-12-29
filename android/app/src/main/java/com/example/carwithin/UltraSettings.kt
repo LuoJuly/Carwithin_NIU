@@ -77,11 +77,34 @@ internal fun UltraSettings(service: ProjectionService, state: ProjectionState, o
         Rule()
         Setting(SettingsSymbols.Monitor, ultraGreen, "仪表中间内容", "CarLife 主屏导航")
         Rule()
-        Setting(SettingsSymbols.Sliders, ultraBlue, "裁切铺满地图窗口", trailing = {
-            Switch(options.fill, { change(options.copy(fill = it)) })
-        })
-        UltraNote(if (options.fill) "居中放大可能裁掉转向提示和边缘按钮。"
-            else "保留完整主屏。请在手机上打开导航，切换应用和 3D 视角会同步到仪表。")
+        UltraPicker("仪表地图适配", UltraMapMode.entries, options.mapMode, { it.title }) {
+            change(options.copy(mapMode = it))
+        }
+        if (options.mapMode.adaptive) {
+            Rule()
+            UltraPicker("地图清晰度", UltraQuality.entries, options.quality, { it.title }) {
+                change(options.copy(quality = it))
+            }
+            if (options.mapMode.manual) {
+                Rule()
+                UltraPicker("菜单栏占短边比例", (4..28).toList(), options.menuPercent, { "$it%" }) {
+                    change(options.copy(menuPercent = it))
+                }
+            }
+            val revision by service.displayAreaRevision.collectAsState()
+            val target = remember(options, state.model, state.niuPresetRevision, revision) {
+                service.ultraTargets(options).firstOrNull()
+            }
+            if (target != null) {
+                UltraNote(if (state.pictureReady && state.carLifeRunning)
+                    NiuLoc.template("目标 {1}×{2}，实际 {3}×{4}", target.first, target.second, state.width, state.height)
+                else NiuLoc.template("目标画布 {1}×{2}", target.first, target.second))
+            }
+            if (options.mapMode == UltraMapMode.AUTO)
+                UltraNote("自动识别左侧、右侧或底部菜单栏。无法确认时保留全图，可改用手动裁切。")
+            UltraNote("按地图窗口请求高清画面，受车联组件限制时可能降档。修改布局或清晰度可能短暂重连。")
+        } else if (options.fill) UltraNote("居中放大可能裁掉转向提示和边缘按钮。")
+        UltraNote("仅裁切仪表画面。手机保留完整菜单栏和触控，切换应用或视角时仪表同步变化。")
     }
     Group("Ultra 仪表主题") {
         Setting(SettingsSymbols.Cube, ultraBlue, "主题库",
@@ -126,7 +149,8 @@ internal fun UltraSettings(service: ProjectionService, state: ProjectionState, o
 @Composable
 private fun UltraPreview(service: ProjectionService, state: ProjectionState, options: UltraOptions) {
     val live = state.carLifeRunning
-    val size = remember(service, state.model, state.niuPresetRevision) { service.ultraPreviewSize() }
+    val revision by service.displayAreaRevision.collectAsState()
+    val size = remember(service, state.model, state.niuPresetRevision, revision) { service.ultraPreviewSize() }
     var frame by remember(live, options, size) { mutableStateOf<Bitmap?>(null) }
     var caption by remember(live, options) { mutableStateOf("示例预览") }
     val status = service.ultraStatus?.collectAsState()?.value
@@ -144,7 +168,11 @@ private fun UltraPreview(service: ProjectionService, state: ProjectionState, opt
             val sample = UltraReadings.from(NiuRideStats(speedKmh = 42.0, hasRecentFix = true),
                 NiuDashValues(soc = 86, rangeKm = 98, frontPressureBar = 2.3, backPressureBar = 2.4), options.pressure)
             val source = BitmapFactory.decodeResource(service.resources, R.drawable.carwithin_test_route)
-            val renderer = UltraRenderer().also { it.options = options; it.readings = sample }
+            // This offline route image has no CarLife menu.
+            val renderer = UltraRenderer().also {
+                it.options = if (options.mapMode.manual) options.copy(mapMode = UltraMapMode.FULL) else options
+                it.readings = sample
+            }
             fun sampleImage(): Bitmap {
                 val scale = minOf(960f / size.first, 600f / size.second)
                 val w = (size.first * scale).toInt().coerceAtLeast(1)

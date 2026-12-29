@@ -212,9 +212,13 @@ internal class VideoPreview {
         if (renderer != null && (renderer.options.style != options.style ||
                 renderer.options.archive != options.archive || renderer.options.scale != options.scale ||
                 renderer.options.palette != options.palette)) renderer.factory = null
+        if (renderer != null && renderer.options.mapMode != options.mapMode) renderer.resetSource()
         renderer?.options = options
         requestRedraw()
     }
+
+    @Synchronized
+    fun ultraTouch(u: Float, v: Float) = ultra?.touch(u, v)
 
     @Synchronized
     fun publishFactory(owner: UltraRenderer, style: UltraStyle, frame: Bitmap?) {
@@ -240,6 +244,7 @@ internal class VideoPreview {
 
     @Synchronized
     fun update(frame: Bitmap) {
+        ultra?.observe(frame)
         val previous = bitmap
         val target = if (previous?.width == frame.width && previous.height == frame.height) {
             previous
@@ -254,6 +259,7 @@ internal class VideoPreview {
 
     @Synchronized
     fun clear() {
+        ultra?.resetSource()
         bitmap?.recycle()
         bitmap = null
         serial++

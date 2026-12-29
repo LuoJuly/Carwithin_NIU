@@ -1,12 +1,15 @@
 package com.example.carwithin
 
 import android.graphics.Bitmap
+import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
+import android.graphics.Matrix
 import android.graphics.Paint
-import android.graphics.Path
+import android.graphics.Rect
 import android.graphics.RectF
+import android.os.SystemClock
 import android.graphics.Shader
 import android.graphics.Typeface
 import kotlin.math.cos
@@ -25,12 +28,58 @@ internal class UltraRenderer {
     private var background: Bitmap? = null
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val video = Paint(Paint.FILTER_BITMAP_FLAG)
-    private val clip = Path()
+    private val mapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val mapMatrix = Matrix()
+    private val mapSource = RectF()
+    private val mapWindow = RectF()
+    private var shaderInput: Bitmap? = null
     private val target = RectF()
     private val videoRect = RectF()
-    private var sourceW = 0
-    private var sourceH = 0
+    private val crop = Rect()
+    private var viewport: UltraViewport? = null
+    private val detector = UltraDockDetector()
+    private var detected: UltraDock? = null
+    private var nextProbe = 0L
+    private var frameW = 0
+    private var frameH = 0
+    private val sample by lazy { Bitmap.createBitmap(320, 320, Bitmap.Config.ARGB_8888) }
+    private val pixels by lazy { IntArray(320 * 320) }
+    private val stages = arrayOfNulls<Bitmap>(3)
     private lateinit var layout: UltraLayout
+
+    fun resetSource() {
+        shaderInput = null
+        mapPaint.shader = null
+        detector.reset()
+        detected = null
+        viewport = null
+        nextProbe = 0L
+    }
+
+    // Probe only incoming video, never a gauge redraw or the offline example.
+    fun observe(frame: Bitmap) {
+        if (frame.width != frameW || frame.height != frameH) {
+            resetSource()
+            frameW = frame.width
+            frameH = frame.height
+        }
+        val now = SystemClock.elapsedRealtime()
+        if (options.mapMode != UltraMapMode.AUTO || now < nextProbe) return
+        nextProbe = now + 500
+        val factor = min(1f, 320f / maxOf(frameW, frameH))
+        val w = (frameW * factor).toInt()
+        val h = (frameH * factor).toInt()
+        if (min(w, h) < 32) return
+        Canvas(sample).drawBitmap(frame, null, Rect(0, 0, w, h), video)
+        sample.getPixels(pixels, 0, w, 0, 0, w, h)
+        val dock = detector.sample(pixels, w, h)
+        if (detected != dock) {
+            detected = dock
+            viewport = null
+        }
+    }
+
+    fun touch(u: Float, v: Float) = viewport?.touch(u * logicalWidth, v * (background?.height ?: 0))
 
     fun draw(canvas: Canvas, picture: Bitmap, width: Int, height: Int, logicalW: Float = width.toFloat()) {
         val cached = background
@@ -52,33 +101,66 @@ internal class UltraRenderer {
                 if (!options.style.single) gauge(base, layout.right, false)
             }
             layout.footer?.let { box ->
-                val h = min(box.h * .90f, box.w / 5.8f)
-                val w = min(box.w, h * 8.8f)
-                solid(0xff171719.toInt())
+                val scale = layout.twinScale
+                val label = readings.pressure ?: "—"
+                val h = if (scale != null) box.h else min(box.h * .90f, box.w / 5.8f)
+                val size = if (scale != null) 42f * scale else h * .62f
+                val w = if (scale != null) {
+                    paint.typeface = Typeface.DEFAULT_BOLD
+                    paint.textSize = size
+                    min(box.w, paint.measureText(label) + 60f * scale)
+                } else min(box.w, h * 8.8f)
+                solid(if (scale != null) 0xe0141414.toInt() else 0xff171719.toInt())
                 base.drawRoundRect(box.cx - w/2, box.cy - h/2, box.cx + w/2, box.cy + h/2, h/2, h/2, paint)
-                text(base, readings.pressure ?: "—", box.cx, box.cy, h * .62f, w * .91f, Color.WHITE, true)
+                val limit = if (scale != null) w - 60f * scale else w * .91f
+                text(base, label, box.cx, box.cy, size, limit, Color.WHITE, true)
             }
             cachedOptions = options
             cachedFactory = factory
             cachedReadings = readings
-            sourceW = 0
+            viewport = null
         }
         target.set(0f, 0f, width.toFloat(), height.toFloat())
         canvas.drawBitmap(layer, null, target, video)
-        if (sourceW != picture.width || sourceH != picture.height) {
-            sourceW = picture.width
-            sourceH = picture.height
+        if (viewport?.width != picture.width || viewport?.height != picture.height) {
             val map = layout.map
-            val box = map.place(sourceW, sourceH, options.fill)
+            val view = ultraViewport(map, picture.width, picture.height, options, detected)
+            viewport = view
+            val src = view.source
+            crop.set(src.x.toInt(), 0, (src.x + src.w).toInt(), src.h.toInt())
+            val box = view.destination
             videoRect.set(box.x, box.y, box.x + box.w, box.y + box.h)
-            val radius = if (options.style == UltraStyle.MEDIA) 0f else min(map.w, map.h) * .09f
-            clip.rewind()
-            clip.addRoundRect(map.x, map.y, map.x + map.w, map.y + map.h, radius, radius, Path.Direction.CW)
+            val window = view.window
+            mapWindow.set(window.x, window.y, window.x + window.w, window.y + window.h)
         }
         canvas.save()
         canvas.scale(width / logicalW, 1f)
-        if (options.fill) canvas.clipPath(clip)
-        canvas.drawBitmap(picture, null, videoRect, video)
+        // Downsample in filtered steps so a 3× or 4× source contributes more than four texels.
+        var input = picture
+        var region: Rect? = crop
+        var w = crop.width()
+        var h = crop.height()
+        for (i in stages.indices) {
+            if (!options.mapMode.adaptive || min(w / videoRect.width(), h / videoRect.height()) <= 2f) break
+            w = (w + 1) / 2
+            h = (h + 1) / 2
+            val stage = stages[i]?.takeIf { it.width == w && it.height == h }
+                ?: Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { stages[i] = it }
+            Canvas(stage).drawBitmap(input, region, Rect(0, 0, w, h), video)
+            input = stage
+            region = null
+        }
+        // A single AA mask in output coordinates keeps the radius independent of video quality.
+        if (shaderInput !== input) {
+            shaderInput = input
+            mapPaint.shader = BitmapShader(input, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+        }
+        if (region == null) mapSource.set(0f, 0f, input.width.toFloat(), input.height.toFloat())
+        else mapSource.set(region)
+        mapMatrix.setRectToRect(mapSource, videoRect, Matrix.ScaleToFit.FILL)
+        checkNotNull(mapPaint.shader).setLocalMatrix(mapMatrix)
+        val radius = checkNotNull(viewport).cornerRadius
+        canvas.drawRoundRect(mapWindow, radius, radius, mapPaint)
         canvas.restore()
     }
 

@@ -39,12 +39,15 @@ internal enum class UltraStyle(val title: String, val layoutId: String, val pale
 internal data class UltraOptions(
     val enabled: Boolean = false,
     val style: UltraStyle = UltraStyle.CLASSIC,
-    val fill: Boolean = false,
+    val mapMode: UltraMapMode = UltraMapMode.AUTO,
     val pressure: Boolean = false,
     val archive: UltraArchive? = null,
     val color: String? = null,
     val scale: Int = 80,
+    val quality: UltraQuality = UltraQuality.HD,
+    val menuPercent: Int = 14,
 ) {
+    val fill get() = mapMode == UltraMapMode.FILL
     val palette get() = color?.takeIf { it in style.colors } ?: style.palette
     val title get() = if (enabled) "CarLife Ultra" else "普通 CarLife"
     val available get() = archive?.styles ?: UltraStyle.entries.filterNot { it.single }
@@ -61,7 +64,8 @@ internal data class UltraOptions(
             .putBoolean("enabled", enabled).putString("theme", style.name)
             .putString("archive", archive?.sha)
             .putString("palette", palette).putInt("scale", scale)
-            .putBoolean("fill", fill).putBoolean("pressure", pressure).apply()
+            .putString("mapMode", mapMode.name).putString("quality", quality.name)
+            .putInt("menuPercent", menuPercent).putBoolean("pressure", pressure).apply()
     }
 
     companion object {
@@ -74,8 +78,12 @@ internal data class UltraOptions(
                 prefs.getBoolean("enabled", false),
                 UltraStyle.entries.firstOrNull { it.name == theme && (!it.single || archive?.includesSingle == true) }
                     ?: UltraStyle.CLASSIC,
-                prefs.getBoolean("fill", false), prefs.getBoolean("pressure", false), archive,
+                UltraMapMode.entries.find { it.name == prefs.getString("mapMode", null) }
+                    ?: if (prefs.getBoolean("fill", false)) UltraMapMode.FILL else UltraMapMode.AUTO,
+                prefs.getBoolean("pressure", false), archive,
                 prefs.getString("palette", null), prefs.getInt("scale", 80).takeIf { it in UltraStyle.scales } ?: 80,
+                UltraQuality.entries.find { it.name == prefs.getString("quality", null) } ?: UltraQuality.HD,
+                prefs.getInt("menuPercent", 14).coerceIn(4, 28),
             )
         }
     }
@@ -121,11 +129,27 @@ internal data class UltraBox(val x: Float, val y: Float, val w: Float, val h: Fl
 
 internal data class UltraLayout(
     val left: UltraBox, val map: UltraBox, val right: UltraBox, val footer: UltraBox?,
+    val twinScale: Float? = null,
 )
 
 // Keep the gauges circular in logical pixels. Narrow BLE panels need two rows.
 internal fun ultraLayout(w: Float, h: Float, pressure: Boolean, style: UltraStyle = UltraStyle.CLASSIC): UltraLayout {
-    val stacked = w < h * 1.5f
+    if (!style.single && style != UltraStyle.MEDIA && w >= h * 1.5f) {
+        // Fit the entire iOS Cluster_Display scene once. The 600-square crops include
+        // artwork padding (also for Modular). Pressure uses the reserved space below.
+        val scale = min(w / 1920f, h / 720f)
+        val dx = (w - 1920f * scale) / 2
+        val dy = (h - 720f * scale) / 2
+        fun zone(x: Float, y: Float, height: Float) =
+            UltraBox(dx + x * scale, dy + y * scale, 600f * scale, height * scale)
+        return UltraLayout(
+            left = zone(30f, 30f, 600f),
+            map = zone(660f, 120f, 480f),
+            right = zone(1290f, 30f, 600f),
+            footer = if (pressure) zone(660f, 638f, 74f) else null,
+            twinScale = scale,
+        )
+    }
     val footerH = if (pressure) min(h * .105f, w * .069f) else 0f
     val body = h - footerH
     if (style == UltraStyle.MEDIA) {
@@ -144,18 +168,13 @@ internal fun ultraLayout(w: Float, h: Float, pressure: Boolean, style: UltraStyl
             else UltraBox(d + gap * 2, gap, w - d - gap * 3, body - gap * 2)
         return UltraLayout(dial, map, dial, if (pressure) UltraBox(0f, body, w, footerH) else null)
     }
-    val d = if (stacked) min(w * .46f, body * .44f) else min(w * .282f, h * .88f)
+    val d = min(w * .46f, body * .44f)
     val gap = min(w * .016f, h * .04f)
-    val dialY = if (stacked) body - d - gap else (h - d) / 2
-    val left = UltraBox(if (stacked) w * .25f - d / 2 else gap, dialY, d, d)
+    val dialY = body - d - gap
+    val left = UltraBox(w * .25f - d / 2, dialY, d, d)
     val right = left.copy(x = w - left.x - d)
-    val inset = if (stacked) gap else d + gap * 2
-    val bottom = if (stacked) dialY else body
-    // Keep the factory 600:480 window when space permits, including on the 800×480 model.
-    val mapW = w - 2 * inset
-    val mapH = if (stacked) bottom - gap * 2 else min(bottom - gap * 2, mapW * .8f)
-    val map = UltraBox(inset, (bottom - mapH) / 2, mapW, mapH)
-    val footer = if (pressure) UltraBox(inset, if (stacked) body else map.y + map.h + gap, map.w, footerH) else null
+    val map = UltraBox(gap, gap, w - 2 * gap, dialY - 2 * gap)
+    val footer = if (pressure) UltraBox(gap, body, map.w, footerH) else null
     return UltraLayout(left, map, right, footer)
 }
 
@@ -170,7 +189,8 @@ internal class NiuUltraSession(
     @Volatile private var latest = UltraReadings()
     val status = MutableStateFlow("自绘回退")
     private var location = false
-    @Volatile private var options = UltraOptions()
+    @Volatile var options = UltraOptions()
+        private set
     private val renderer = UltraRenderer()
 
     fun start(initial: UltraOptions) {
