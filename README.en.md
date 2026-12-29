@@ -41,6 +41,8 @@ CarPlay and CarLife show local previews on iOS and Android. The Android screen m
 
 ## CarPlay Ultra cluster
 
+Android includes experimental [CarLife Ultra](android/README.en.md#carlife-ultra-experimental). Select a NIU Wi-Fi or Bluetooth display, then open Settings → CarLife → CarLife mode. The library supports downloading and importing five original ZIPs with nine layouts. By default, Ultra requests 3× HD video for the map window and crops the detected menu on the cluster only. The phone retains the full menu and touch controls. Switching apps also changes the cluster view.
+
 Luau scene previews at 1920 × 720 with sample readings and a simulated navigation map. Actual dashboard output depends on the vehicle and display settings.
 
 ![Ultra · Classic](docs/images/projection/ultra-classic.png)

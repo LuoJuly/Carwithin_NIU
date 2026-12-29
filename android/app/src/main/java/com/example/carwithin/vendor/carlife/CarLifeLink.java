@@ -116,6 +116,7 @@ public final class CarLifeLink {
         /** 状态变化（用于 UI 显示）。 */
         void onState(String state);
 
+        default void onVideoRequested() {}
         /** 手机端返回的实际画布尺寸与帧率。 */
         void onVideoInit(int width, int height, int fps);
 
@@ -693,6 +694,7 @@ public final class CarLifeLink {
                 }
                 mdEncryptReady = true;
                 videoInitSent = true;
+                callback.onVideoRequested();
                 sendCmd(MSG_VIDEO_INIT, new Proto.Writer()
                         .int32(1, reqWidth).int32(2, reqHeight).int32(3, reqFps).toByteArray());
                 state("请求画布 " + reqWidth + "x" + reqHeight + "@" + reqFps);

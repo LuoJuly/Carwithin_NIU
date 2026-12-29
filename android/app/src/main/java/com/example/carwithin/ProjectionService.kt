@@ -988,6 +988,48 @@ class ProjectionService : Service() {
         niuAutoStopPolicy.reset()
     }
     private val preview = VideoPreview()
+    @Volatile private var ultraSession: NiuUltraSession? = null
+    private var ultraPreviewRequested = false
+    internal val ultraStatus get() = ultraSession?.status
+    internal fun reloadUltraTheme() = ultraSession?.loadTheme()
+
+    internal fun changeUltra(options: UltraOptions) {
+        options.save(this)
+        val ultra = ultraSession ?: return
+        val old = ultraTargets(ultra.options)
+        ultra.change(options)
+        val sizes = ultraTargets(options)
+        if (old == sizes) return
+        val model = state.value.model
+        val size = sizes.firstOrNull() ?: resolvedCanvasFor(if (model == InstrumentModel.NIU_BLE)
+            CarLifeResolutionMode.INSTRUMENT_PROPORTIONAL else state.value.resolutionMode)
+        rejectedCanvas = null
+        scheduleCanvas(size)
+    }
+
+    internal fun ultraTargets(options: UltraOptions): List<Pair<Int, Int>> {
+        if (!options.enabled || !options.mapMode.adaptive) return emptyList()
+        val (w, h) = ultraPreviewSize()
+        return ultraCanvasSizes(ultraLayout(w.toFloat(), h.toFloat(), options.pressure, options.style).map, options)
+    }
+
+    internal fun requestUltraPreview(enabled: Boolean) {
+        ultraPreviewRequested = enabled
+        source?.refreshDecoder()
+    }
+
+    internal fun ultraPreviewSize(): Pair<Int, Int> {
+        val model = state.value.model
+        if (model == InstrumentModel.NIU_BLE) {
+            val photo = niuBlePhotoOptions()
+            return photo.compensation.requestedSourceLayout(photo[NiuPhotoField.WIDTH], photo[NiuPhotoField.HEIGHT])
+        }
+        if (!model.usesNiu) return 800 to 336
+        val settings = niuSettings(model)
+        val area = displayArea(model).bounded(settings.width, settings.height)
+        return settings.aspectCompensation.requestedSourceLayout(
+            settings.width - area.left - area.right, settings.height - area.top - area.bottom)
+    }
     private val batteryPrefs by lazy { getSharedPreferences("bms_connection", MODE_PRIVATE) }
     private val batteryEnabledState by lazy { MutableStateFlow(batteryPrefs.getBoolean("enabled", false)) }
     internal val batteryEnabled get() = batteryEnabledState.asStateFlow()
@@ -5137,6 +5179,8 @@ class ProjectionService : Service() {
     internal fun saveDisplayArea(model: InstrumentModel, area: OutputDisplayArea) {
         if (output != null || state.value.model != model) return
         val profile = effectiveProfile(model) ?: return
+        val ultra = ultraSession?.options
+        val previousTarget = ultra?.let { ultraTargets(it).firstOrNull() }
         val bounded = area.bounded(profile.width(), profile.height())
         val key = if (model.usesNiu) niuDisplayAreaKey(model, niuSettings(model))
         else "output_area_" + (if (model == InstrumentModel.IMPORTED) state.value.imported?.id else model.name)
@@ -5144,6 +5188,9 @@ class ProjectionService : Service() {
         if (model.usesNiu) {
             niuIndependent?.updateDisplayArea(key, bounded)
             areaRevision.update { it + 1 }
+            if (ultra != null) ultraTargets(ultra).firstOrNull()?.let { next ->
+                if (next != previousTarget) scheduleCanvas(next)
+            }
         }
     }
 
@@ -5206,6 +5253,12 @@ class ProjectionService : Service() {
         promptedForInstrument = false
         val retryStarterRestart = (host == LocalCarLifeHost.BAIDU_CARLIFE || host == LocalCarLifeHost.SAMSUNG) &&
             SamsungCarLifeHost.isSamsungDevice(Build.MANUFACTURER, Build.BRAND)
+        if (startModel.isNiuProjection) {
+            val options = UltraOptions.load(this)
+            if (options.enabled) {
+                ultraSession = NiuUltraSession(this, preview, ::stopCarLife).also { it.start(options) }
+            }
+        }
         connectCarLifeSource(host, retryStarterRestart)
         if (autoOutput) beginInstrument(canReconnect)
         return true
@@ -5235,7 +5288,7 @@ class ProjectionService : Service() {
 
     private fun canvasKey(host: LocalCarLifeHost?): String? {
         val model = state.value.model
-        if (model.usesNiu || model == InstrumentModel.IMPORTED || host != LocalCarLifeHost.BAIDU_CARLIFE || !model.isInstrument ||
+        if (ultraSession != null || model.usesNiu || model == InstrumentModel.IMPORTED || host != LocalCarLifeHost.BAIDU_CARLIFE || !model.isInstrument ||
             model == InstrumentModel.CFMOTO_800MTX ||
             getSharedPreferences("android_navigation", MODE_PRIVATE).getBoolean("full_amap", false)) return null
         return "instrument_canvas_" + model.name + "_" + displayArea(model).encode()
@@ -5244,6 +5297,8 @@ class ProjectionService : Service() {
     private fun connectCarLifeSource(
         host: LocalCarLifeHost?, retryStarterRestart: Boolean,
         target: Pair<Int, Int>? = null, fallback: Pair<Int, Int>? = null,
+        ultraAttempts: List<Pair<Int, Int>> = if (target == null)
+            ultraSession?.let { ultraTargets(it.options) }.orEmpty() else emptyList(),
     ) {
         val previous = source.takeIf { target != null }
         val browserSize = if (state.value.model == InstrumentModel.BROWSER) {
@@ -5271,10 +5326,10 @@ class ProjectionService : Service() {
             state.value.model.profile?.let { minOf(state.value.fps, it.fps()) } ?: state.value.fps
         } else state.value.fps
         val remembered = canvasKey(host)?.let { cachedInstrumentSize(settings.getString(it,null)) }
-        val size = target ?: browserSize ?: remembered ?: (preferredWidth to preferredHeight)
+        val size = target ?: ultraAttempts.firstOrNull() ?: browserSize ?: remembered ?: (preferredWidth to preferredHeight)
         val audio = if (state.value.model == InstrumentModel.BROWSER && state.value.browserSound)
             previous?.browserAudio ?: BrowserAudioFeed() else null
-        val recoverySize = fallback ?: if (target == null &&
+        val recoverySize = fallback ?: ultraAttempts.getOrNull(1) ?: if (target == null &&
             (host == LocalCarLifeHost.BAIDU_CARLIFE || state.value.model == InstrumentModel.NIU_BLE) &&
             size != (848 to 480) && (!fullAmap || model == InstrumentModel.NIU_BLE) && !usesPortraitDefault) {
             if (!model.usesNiu && remembered != null && remembered != (preferredWidth to preferredHeight)) preferredWidth to preferredHeight
@@ -5284,13 +5339,14 @@ class ProjectionService : Service() {
         if (niu != null) {
             record("小牛源帧率：${niu.sourceFrameRateLabel}；发送 ${niu.fpsLabel}（启动实际 ${niu.effectiveFps()} FPS）")
         }
-        val session = CarLifeSession(sourceFps, size.first, size.second, audio, host, retryStarterRestart, recoverySize)
+        val session = CarLifeSession(sourceFps, size.first, size.second, audio, host, retryStarterRestart, recoverySize, ultraAttempts)
         source = session
         previous?.close()
         if (previous != null) mutableState.update {
             it.copy(diagnostics = it.diagnostics.copy(sourceSize = null, media = NiuLoc.tr("未收到数据"), navigation = NiuLoc.tr("未收到数据")))
         }
         session.attach(previewSurface)
+        if (ultraSession != null && (ultraPreviewRequested || niuFramesRequested)) session.refreshDecoder()
         val hostLabel = host?.title ?: "车联组件"
         val connectTimeout = if (host == LocalCarLifeHost.VIVO_JOVI) 60_000L else 45_000L
         mutableState.update { it.copy(carLifeRunning = true, testFinished = false, pictureReady = false, fullAmapPending = false, source = "等待 ${hostLabel} 的本机 CarLife 连接") }
@@ -5542,6 +5598,8 @@ class ProjectionService : Service() {
             mutableState.update { it.copy(output = "投屏已停止", outputFailure = null) }
         }
         session.close()
+        ultraSession?.close()
+        ultraSession = null
         mutableState.update { it.copy(carLifeRunning = false, pictureReady = false, fullAmapPending = false, source = message) }
         record(message)
         releaseForegroundIfIdle()
@@ -5769,7 +5827,7 @@ class ProjectionService : Service() {
                 main.post {
                     canvasW = width
                     canvasH = height
-                    if (output === session && !testPattern && model != InstrumentModel.CFMOTO_800MTX &&
+                    if (output === session && ultraSession == null && !testPattern && model != InstrumentModel.CFMOTO_800MTX &&
                         !getSharedPreferences("android_navigation", MODE_PRIVATE).getBoolean("full_amap", false) &&
                         (width != profile.width() || height != profile.height())) {
                         scheduleCanvas(instrumentCanvas(profile, displayArea(model), width, height))
@@ -5842,6 +5900,9 @@ class ProjectionService : Service() {
                                 return@receive null
                             val live = state.value
                             if (live.width <= 0 || live.height <= 0) return@receive null
+                            if (ultraSession != null) return@receive preview.ultraTouch(
+                                (x - area.left).toFloat() / (canvasW - area.left - area.right),
+                                (y - area.top).toFloat() / (canvasH - area.top - area.bottom))
                             val r = profile.rect(live.width,live.height,
                                 canvasW-area.left-area.right,canvasH-area.top-area.bottom)
                             val u = (x-area.left-r[0]) / (r[2]-r[0])
@@ -6136,7 +6197,8 @@ class ProjectionService : Service() {
         source?.refreshDecoder()
     }
 
-    internal fun currentPreviewFrame(): NiuBleFrame? = preview.bleFrame()
+    internal fun currentPreviewFrame(): NiuBleFrame? =
+        preview.bleFrame(if (ultraSession != null) ultraPreviewSize() else null)
 
     internal fun setVehicleLabel(value: String) {
         val label = value.trim().take(40)
@@ -6155,6 +6217,15 @@ class ProjectionService : Service() {
         val task = Runnable {
             if (source !== current || !current.hasPicture || wantedCanvas != size) return@Runnable
             val actual = state.value.width to state.value.height
+            val ultra = ultraSession
+            if (ultra != null) {
+                wantedCanvas = null
+                if (size == actual || size == current.requested) return@Runnable
+                val attempts = ultraTargets(ultra.options)
+                lastResize = SystemClock.elapsedRealtime()
+                connectCarLifeSource(current.host, false, size, if (attempts.isEmpty()) actual else null, attempts)
+                return@Runnable
+            }
             if (size == rejectedCanvas || !needsCanvasChange(actual, size) || current.requested == size) return@Runnable
             if (current.host != LocalCarLifeHost.BAIDU_CARLIFE) {
                 record("当前车联组件保留原画面，按输出区域等比显示")
@@ -6406,6 +6477,8 @@ class ProjectionService : Service() {
         NiuNavigationStore.cancelPending()
         NiuNavigationStore.forgetSessionKey()
         NiuWifiProjectionService.stop(this)
+        ultraSession?.close()
+        ultraSession = null
         backgroundKeepAlive.stop()
         NiuRideLocationService.stopRequest = null
         NiuRideLocationService.stop(this)
@@ -6474,7 +6547,8 @@ class ProjectionService : Service() {
     private inner class CarLifeSession(fps: Int, requestedWidth: Int, requestedHeight: Int, val browserAudio: BrowserAudioFeed?,
                                        val host: LocalCarLifeHost?,
                                        private val retryStarterRestart: Boolean,
-                                       private val fallback: Pair<Int, Int>?) : CarLifeLink.Callback, H264Decoder.Listener {
+                                       private val fallback: Pair<Int, Int>?,
+                                       private val ultraAttempts: List<Pair<Int, Int>>) : CarLifeLink.Callback, H264Decoder.Listener {
         val requested = requestedWidth to requestedHeight
 
         fun restoreCanvas() {
@@ -6484,7 +6558,7 @@ class ProjectionService : Service() {
                 settings.edit().putString("browser_preferred_size", "${fallback.first}×${fallback.second}").apply()
             canvasKey(host)?.let { settings.edit().remove(it).apply() }
             rejectedCanvas = requested
-            connectCarLifeSource(host, false, fallback)
+            connectCarLifeSource(host, false, fallback, ultraAttempts = ultraAttempts.drop(1))
         }
         // CarWith routes USAGE_MEDIA to a privileged loopback mix even when capture is disabled.
         // Its navigation usage stays in the media volume group without feeding the replay back in.
@@ -6544,7 +6618,8 @@ class ProjectionService : Service() {
         val link = CarLifeLink(this, requestedWidth, requestedHeight, fps).apply {
             // Xiaomi CarWith announces 4.1 and keeps the media channels closed until the version
             // handshake; OPPO Car+ keeps the verified 4.0 / open-everything-first behaviour.
-            if (preferFixedCarLifeCanvas(host, this@ProjectionService.state.value.model, requested)) preferExactCanvas()
+            if ((ultraAttempts.isNotEmpty() && requested != (848 to 480)) ||
+                preferFixedCarLifeCanvas(host, this@ProjectionService.state.value.model, requested)) preferExactCanvas()
             host?.let { configureHost(it.protocolMinor, it.defersChannels, it.officialDeviceInfo) }
         }
         private val surfaceDecoder = SurfaceAvcDecoder(main)
@@ -6571,10 +6646,23 @@ class ProjectionService : Service() {
             record(message)
         }
 
+        private var requestedVideo = false
+        override fun onVideoRequested() {
+            if (ultraAttempts.isEmpty() || fallback == null) return
+            dispatch {
+                requestedVideo = true
+                // Start the fallback clock only after the host has connected.
+                main.postDelayed({ restoreCanvas() }, 10_000)
+            }
+        }
+
         @Synchronized
         override fun onVideoInit(width: Int, height: Int, fps: Int) {
             if (width !in 16..3840 || height !in 16..2160) {
-                dispatch { finishSource(this, "收到不支持的 CarLife 画布 " + width + "×" + height) }
+                dispatch {
+                    if (requestedVideo && !hasPicture) restoreCanvas()
+                    else finishSource(this, "收到不支持的 CarLife 画布 " + width + "×" + height)
+                }
                 return
             }
             initialized = true
@@ -6663,7 +6751,7 @@ class ProjectionService : Service() {
 
         private fun restoreDashboardSource() {
             record("兼容 Wi-Fi · 重建本机 CarLife，保留蓝牙和仪表连接")
-            connectCarLifeSource(host, false, target = requested)
+            connectCarLifeSource(host, false, target = requested, ultraAttempts = ultraAttempts)
         }
 
         override fun onClosed(reason: String) = dispatch {
@@ -6674,7 +6762,7 @@ class ProjectionService : Service() {
             }
             val starterRestarted = retryStarterRestart && SystemClock.elapsedRealtime() - startedAt < 15000 &&
                 reason.startsWith("视频通道断开")
-            if (fallback != null && !hasPicture && initialized) {
+            if (fallback != null && !hasPicture && (initialized || requestedVideo)) {
                 restoreCanvas()
             } else if (starterRestarted) {
                 record("三星 CarLife 启动后重置连接，正在重连一次")
@@ -6746,8 +6834,11 @@ class ProjectionService : Service() {
                 lastInputTimeout = now
                 record("仪表解码输入超时，保留连接并重建解码器")
                 synchronized(this) {
-                    enableInstrument(false)
-                    enableInstrument(true)
+                    // A live Ultra settings preview may also hold the decoder.
+                    // Explicitly retire the failed codec even with that consumer attached.
+                    instrumentDecoder?.release()
+                    instrumentDecoder = null
+                    refreshDecoder()
                     awaitingRecovery = instrumentDecoder
                 }
                 val retry = instrumentDecoder ?: return@dispatch
@@ -6803,12 +6894,14 @@ class ProjectionService : Service() {
 
         @Synchronized
         fun refreshDecoder() {
-            val enabled = !closed && (instrumentRequested || niuFramesRequested)
+            val enabled = !closed && (instrumentRequested || niuFramesRequested ||
+                (ultraSession != null && ultraPreviewRequested))
             if ((instrumentDecoder != null) == enabled) return
             instrumentDecoder?.release()
             instrumentDecoder = if (enabled) {
                 val profile = state.value.imported?.profile ?: state.value.model.profile
-                if (profile != null) H264Decoder(this, profile.width(), profile.height(), profile.fps() + 2)
+                if (ultraAttempts.isNotEmpty()) H264Decoder(this, 1920, 1920, (profile?.fps() ?: 30) + 2)
+                else if (profile != null) H264Decoder(this, profile.width(), profile.height(), profile.fps() + 2)
                 else H264Decoder(this, 960, 960, 30)
             } else null
             awaitingRecovery = null
