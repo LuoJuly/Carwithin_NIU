@@ -158,6 +158,7 @@ internal class NiuBleMixedWriteSession(
     // Protocol 21 navigation entry/exit lifecycle. State lives for this exact
     // authorized mixed session and is never retried after a timeout fallback.
     private var navigationState = PhotoNavigationState.NOT_STARTED
+    private var v21PhotoAcknowledged = false
     private var navigationReplyReader = NiuPhotoEntryReplyReader()
     private var entryActive = false
     private var entryWritten = false
@@ -174,6 +175,8 @@ internal class NiuBleMixedWriteSession(
     private var exitReplyDeadline = -1L
     private var exitCancelsSession = false
     private var exitFinished = true
+    private var exitAction: NiuPhotoEntryAction? = null
+    private var exitStopAfterEnd = false
     private var fragmentationModeLogged = false
     private var fragmentationFallbackLogged = false
 
@@ -1064,7 +1067,7 @@ internal class NiuBleMixedWriteSession(
             chunkFrames += frame
         }
         val policy = effectivePolicyFor(model)
-        if (boundVersion == 21 && policy.autoNavigationEntryExit &&
+        if (boundVersion == 21 && policy.autoNavigationEntry &&
             synchronized(lock) { navigationState != PhotoNavigationState.ENTERED &&
                 navigationState != PhotoNavigationState.MANUAL }
         ) {
@@ -1780,6 +1783,17 @@ internal class NiuBleMixedWriteSession(
             if (success && businessConfirmed && nxtSportV20Timing) {
                 nxtSportV20ConsecutiveFailures = 0
             }
+            if (success && businessConfirmed && boundVersion == 21 && v21Photo && providerReadyLocked() &&
+                state != State.EXITING && state != State.CANCELLED && state != State.FAILED
+            ) {
+                v21PhotoAcknowledged = true
+                if (!transferPolicy.autoNavigationEntry &&
+                    (transferPolicy.autoNavigationEnd || transferPolicy.autoNavigationExit) &&
+                    navigationState == PhotoNavigationState.STOPPED
+                ) {
+                    navigationState = PhotoNavigationState.NOT_STARTED
+                }
+            }
             if (success && businessConfirmed && photoReserved && ready) {
                 record = onFirstPhotoConfirmed
                 onFirstPhotoConfirmed = null
@@ -2091,7 +2105,7 @@ internal class NiuBleMixedWriteSession(
     ): Boolean {
         val wind = codec as? NiuWindPhotoChannel ?: return true
         if (boundVersion != 21) return true
-        if (!transferPolicy.autoNavigationEntryExit) return true
+        if (!transferPolicy.autoNavigationEntry) return true
         var canBus: Boolean? = null
         var savedPhotoStart: Long? = null
         var fallback = false
@@ -2850,6 +2864,7 @@ internal class NiuBleMixedWriteSession(
         var failure: String? = null
         var exitFinish: String? = null
         var exitAbort = false
+        var exitWake = false
         var exitWriteDone = false
         synchronized(lock) {
             if (state != State.EXITING && expiredLocked()) return
@@ -2870,16 +2885,18 @@ internal class NiuBleMixedWriteSession(
                 photoLog?.record("协议 21 · 分片回退 · 组内普通片改用有响应写入")
             }
             when {
-                current.entryAction == NiuPhotoEntryAction.STOP -> {
+                current.entryAction == NiuPhotoEntryAction.END ||
+                    current.entryAction == NiuPhotoEntryAction.STOP -> {
+                    val action = current.entryAction!!
                     if (!success) {
                         exitPendingReply = null
                         exitWriteDeadline = -1L
-                        exitFinish = "导航退出 · 系统写入失败"
+                        exitFinish = "${action.label} · 系统写入失败"
                         exitAbort = finishNavigationExitLocked(exitFinish)
                     } else if (!providerOwnedLocked()) {
                         exitPendingReply = null
                         exitWriteDeadline = -1L
-                        exitFinish = "导航退出 · 授权或会话所有权已失效"
+                        exitFinish = "${action.label} · 授权或会话所有权已失效"
                         exitAbort = finishNavigationExitLocked(exitFinish)
                     } else {
                         exitWritten = true
@@ -2888,12 +2905,16 @@ internal class NiuBleMixedWriteSession(
                         val pendingReply = exitPendingReply
                         exitPendingReply = null
                         if (pendingReply != null) {
-                            val failureMessage = exitReplyFailureMessage(pendingReply)
-                            exitFinish = failureMessage ?: "导航退出 · 仪表已确认"
-                            exitAbort = finishNavigationExitLocked(exitFinish)
+                            val outcome = applyExitReplyLocked(pendingReply, action)
+                            if (outcome.finished) {
+                                exitFinish = outcome.finishMessage ?: "${action.label} · 仪表已确认"
+                                exitAbort = outcome.abortReason != null
+                            } else if (outcome.wake) {
+                                exitWake = true
+                            }
                         } else {
                             photoLog?.record(
-                                "导航退出 · 写入完成，等待仪表回执（限时 $exitReplyTimeoutMillis ms）",
+                                "${action.label} · 写入完成，等待仪表回执（限时 $exitReplyTimeoutMillis ms）",
                             )
                             exitWriteDone = true
                         }
@@ -2965,7 +2986,7 @@ internal class NiuBleMixedWriteSession(
         }
         if (failure != null) {
             if (!synchronized(lock) { autoFallbackDeferred }) abortOnce(failure)
-        } else if (!exitWriteDone) {
+        } else if (!exitWriteDone || exitWake) {
             runCatching { provider.wake() }
         }
     }
@@ -3436,14 +3457,15 @@ internal class NiuBleMixedWriteSession(
         synchronized(lock) {
             if (state != State.EXITING || exitFinished) return
             val now = clockMillis()
+            val label = exitAction?.label ?: "导航退出"
             if (!exitWritten) {
                 if (exitWriteDeadline < 0L || now < exitWriteDeadline) return
-                val message = "导航退出 · 系统写入超时，已结束"
+                val message = "$label · 系统写入超时，已结束"
                 val cancel = finishNavigationExitLocked(message)
                 if (cancel) abortReason = lastError ?: "图片导航已退出"
             } else {
                 if (exitReplyDeadline < 0L || now < exitReplyDeadline) return
-                val message = "导航退出 · 未收到仪表回执（$exitReplyTimeoutMillis ms，已结束）"
+                val message = "$label · 未收到仪表回执（$exitReplyTimeoutMillis ms，已结束）"
                 val cancel = finishNavigationExitLocked(message)
                 if (cancel) abortReason = lastError ?: "图片导航已退出"
             }
@@ -3452,9 +3474,94 @@ internal class NiuBleMixedWriteSession(
     }
 
     /**
+     * Normal manual stop eligibility. Entry enabled keeps the confirmed-entry guard;
+     * otherwise a fully confirmed photo arms either END and/or STOP. Protocol 20 never writes.
+     */
+    private fun canSubmitV21PhotoNavigationExitLocked(): Boolean {
+        if (boundVersion != 21 || !v21Photo) return false
+        if (!transferPolicy.autoNavigationEnd && !transferPolicy.autoNavigationExit) return false
+        if (navigationState == PhotoNavigationState.STOPPED) return false
+        if (transferPolicy.autoNavigationEntry) {
+            return navigationState == PhotoNavigationState.ENTERED
+        }
+        return v21PhotoAcknowledged && navigationState != PhotoNavigationState.ENTERED
+    }
+
+    private data class ExitReplyOutcome(
+        val finished: Boolean,
+        val finishMessage: String?,
+        val abortReason: String?,
+        val wake: Boolean,
+    )
+
+    private fun applyExitReplyLocked(
+        reply: NiuPhotoEntryReply,
+        action: NiuPhotoEntryAction,
+    ): ExitReplyOutcome {
+        val failure = exitReplyFailureMessage(reply, action)
+        if (reply != NiuPhotoEntryReply.Accepted || failure != null) {
+            val message = failure ?: NiuPhotoEntryFrame.malformedMessage(action, "回执无效")
+            val cancel = finishNavigationExitLocked(message)
+            return ExitReplyOutcome(
+                finished = true,
+                finishMessage = message,
+                abortReason = if (cancel) message else null,
+                wake = false,
+            )
+        }
+        if (action == NiuPhotoEntryAction.END && exitStopAfterEnd) {
+            val codec = module as? NiuWindPhotoChannel
+            val frame = if (codec != null && providerOwnedLocked()) {
+                codec.navigationEntryFrame(NiuPhotoEntryAction.STOP)
+            } else null
+            if (frame == null || frame.size > mtu - 3) {
+                val message = if (frame == null) {
+                    "导航退出 · 授权或会话所有权已失效，未发送"
+                } else {
+                    "导航退出 · 停止帧超出当前 MTU，未发送"
+                }
+                photoLog?.record(message)
+                val cancel = finishNavigationExitLocked(message)
+                return ExitReplyOutcome(
+                    finished = true,
+                    finishMessage = message,
+                    abortReason = if (cancel) message else null,
+                    wake = false,
+                )
+            }
+            // Reset every reply/deadline/reader field before the serial STOP step.
+            exitAction = NiuPhotoEntryAction.STOP
+            exitStopAfterEnd = false
+            exitWritten = false
+            exitPendingReply = null
+            exitWriteDeadline = -1L
+            exitReplyDeadline = -1L
+            navigationReplyReader.reset()
+            exitPending = PendingWrite(
+                index = -1,
+                frame = frame,
+                mode = NiuBleWriteMode.ACKNOWLEDGED,
+                isTail = false,
+                entryAction = NiuPhotoEntryAction.STOP,
+            )
+            photoLog?.record("导航结束 · 仪表已确认 · 继续发送导航退出")
+            lock.notifyAll()
+            return ExitReplyOutcome(finished = false, finishMessage = null, abortReason = null, wake = true)
+        }
+        val message = "${action.label} · 仪表已确认"
+        val cancel = finishNavigationExitLocked(message)
+        return ExitReplyOutcome(
+            finished = true,
+            finishMessage = message,
+            abortReason = if (cancel) (lastError ?: "图片导航已退出") else null,
+            wake = false,
+        )
+    }
+
+    /**
      * Normal user-initiated exit: cancel the active photo and, when the grant and session
-     * ownership are still live and this session previously confirmed entry, submit one stop
-     * field write. Disconnect/revocation paths call [cancel] and never write.
+     * ownership are still live and entry/exit rules allow it, submit one stop field write.
+     * Disconnect/revocation paths call [cancel] and never write.
      */
     fun cancelForNormalExit(reason: String = "已取消") {
         var normalCancel = false
@@ -3462,20 +3569,25 @@ internal class NiuBleMixedWriteSession(
         synchronized(lock) {
             if (state == State.CANCELLED || state == State.FAILED || state == State.EXITING) return
             val codec = module as? NiuWindPhotoChannel
-            val canExit = boundVersion == 21 && v21Photo &&
-                navigationState == PhotoNavigationState.ENTERED
+            val canExit = canSubmitV21PhotoNavigationExitLocked()
+            val action = when {
+                transferPolicy.autoNavigationEnd -> NiuPhotoEntryAction.END
+                transferPolicy.autoNavigationExit -> NiuPhotoEntryAction.STOP
+                else -> null
+            }
+            val stopAfterEnd = transferPolicy.autoNavigationEnd && transferPolicy.autoNavigationExit
             if (!canExit) {
                 normalCancel = true
             } else {
-                val frame = if (codec != null && providerOwnedLocked()) {
-                    codec.navigationEntryFrame(NiuPhotoEntryAction.STOP)
+                val frame = if (action != null && codec != null && providerOwnedLocked()) {
+                    codec.navigationEntryFrame(action)
                 } else null
-                if (frame == null) {
-                    photoLog?.record("导航退出 · 授权或会话所有权已失效，未发送")
+                if (action == null || frame == null) {
+                    photoLog?.record("${action?.label ?: "导航退出"} · 授权或会话所有权已失效，未发送")
                     navigationState = PhotoNavigationState.STOPPED
                     normalCancel = true
                 } else if (frame.size > mtu - 3) {
-                    photoLog?.record("导航退出 · 停止帧超出当前 MTU，未发送")
+                    photoLog?.record("${action.label} · 停止帧超出当前 MTU，未发送")
                     navigationState = PhotoNavigationState.STOPPED
                     normalCancel = true
                 } else {
@@ -3495,7 +3607,10 @@ internal class NiuBleMixedWriteSession(
                         )
                     }
                     endCompatTimelineLocked()
+                    if (!transferPolicy.autoNavigationEntry) v21PhotoAcknowledged = false
                     state = State.EXITING
+                    exitAction = action
+                    exitStopAfterEnd = stopAfterEnd
                     exitCancelsSession = true
                     exitFinished = false
                     starting = false
@@ -3528,7 +3643,7 @@ internal class NiuBleMixedWriteSession(
                         frame = frame,
                         mode = NiuBleWriteMode.ACKNOWLEDGED,
                         isTail = false,
-                        entryAction = NiuPhotoEntryAction.STOP,
+                        entryAction = action,
                     )
                     exitWritten = false
                     exitPendingReply = null
@@ -3536,7 +3651,7 @@ internal class NiuBleMixedWriteSession(
                     exitReplyDeadline = -1L
                     navigationReplyReader.reset()
                     photoLog?.record(
-                        "导航退出 · 总线 ${NiuPhotoEntryFrame.busLabel(codec!!.navigationCanBus == true)} · " +
+                        "${action.label} · 总线 ${NiuPhotoEntryFrame.busLabel(codec!!.navigationCanBus == true)} · " +
                             "等待写入和仪表确认",
                     )
                     lock.notifyAll()
@@ -3555,29 +3670,36 @@ internal class NiuBleMixedWriteSession(
     fun requestPhotoNavigationExit() {
         var wake = false
         synchronized(lock) {
-            if (boundVersion != 21 || !v21Photo ||
-                navigationState != PhotoNavigationState.ENTERED
-            ) return
+            if (!canSubmitV21PhotoNavigationExitLocked()) return
             if (state != State.ACTIVE || starting || inFlight != null || queue.isNotEmpty()) return
             val codec = module as? NiuWindPhotoChannel ?: return
+            val action = when {
+                transferPolicy.autoNavigationEnd -> NiuPhotoEntryAction.END
+                transferPolicy.autoNavigationExit -> NiuPhotoEntryAction.STOP
+                else -> return
+            }
+            val stopAfterEnd = transferPolicy.autoNavigationEnd && transferPolicy.autoNavigationExit
             if (!providerOwnedLocked()) {
-                photoLog?.record("导航退出 · 授权或会话所有权已失效，未发送")
+                photoLog?.record("${action.label} · 授权或会话所有权已失效，未发送")
                 navigationState = PhotoNavigationState.STOPPED
                 return
             }
-            val frame = codec.navigationEntryFrame(NiuPhotoEntryAction.STOP)
+            val frame = codec.navigationEntryFrame(action)
             if (frame == null) {
-                photoLog?.record("导航退出 · 授权或会话所有权已失效，未发送")
+                photoLog?.record("${action.label} · 授权或会话所有权已失效，未发送")
                 navigationState = PhotoNavigationState.STOPPED
                 return
             }
             if (frame.size > mtu - 3) {
-                photoLog?.record("导航退出 · 停止帧超出当前 MTU，未发送")
+                photoLog?.record("${action.label} · 停止帧超出当前 MTU，未发送")
                 navigationState = PhotoNavigationState.STOPPED
                 return
             }
             endCompatTimelineLocked()
+            if (!transferPolicy.autoNavigationEntry) v21PhotoAcknowledged = false
             state = State.EXITING
+            exitAction = action
+            exitStopAfterEnd = stopAfterEnd
             exitCancelsSession = false
             exitFinished = false
             exitPending = PendingWrite(
@@ -3585,7 +3707,7 @@ internal class NiuBleMixedWriteSession(
                 frame = frame,
                 mode = NiuBleWriteMode.ACKNOWLEDGED,
                 isTail = false,
-                entryAction = NiuPhotoEntryAction.STOP,
+                entryAction = action,
             )
             exitWritten = false
             exitPendingReply = null
@@ -3593,7 +3715,7 @@ internal class NiuBleMixedWriteSession(
             exitReplyDeadline = -1L
             navigationReplyReader.reset()
             photoLog?.record(
-                "导航退出 · 总线 ${NiuPhotoEntryFrame.busLabel(codec.navigationCanBus == true)} · " +
+                "${action.label} · 总线 ${NiuPhotoEntryFrame.busLabel(codec.navigationCanBus == true)} · " +
                     "等待写入和仪表确认",
             )
             lock.notifyAll()
@@ -3602,24 +3724,29 @@ internal class NiuBleMixedWriteSession(
         if (wake) runCatching { provider.wake() }
     }
 
-    private fun exitReplyFailureMessage(reply: NiuPhotoEntryReply): String? = when (reply) {
+    private fun exitReplyFailureMessage(
+        reply: NiuPhotoEntryReply,
+        action: NiuPhotoEntryAction,
+    ): String? = when (reply) {
         NiuPhotoEntryReply.Accepted -> null
         is NiuPhotoEntryReply.BusinessRejected ->
-            NiuPhotoEntryFrame.rejectionMessage(NiuPhotoEntryAction.STOP, reply.status)
+            NiuPhotoEntryFrame.rejectionMessage(action, reply.status)
         is NiuPhotoEntryReply.Abnormal ->
-            NiuPhotoEntryFrame.abnormalMessage(NiuPhotoEntryAction.STOP, reply.code)
+            NiuPhotoEntryFrame.abnormalMessage(action, reply.code)
         is NiuPhotoEntryReply.Malformed ->
-            NiuPhotoEntryFrame.malformedMessage(NiuPhotoEntryAction.STOP, reply.reason)
-        else -> NiuPhotoEntryFrame.malformedMessage(NiuPhotoEntryAction.STOP, "回执无效")
+            NiuPhotoEntryFrame.malformedMessage(action, reply.reason)
+        else -> NiuPhotoEntryFrame.malformedMessage(action, "回执无效")
     }
 
     private fun onExitNotification(payload: ByteArray, generation: Long): Boolean {
         var abortReason: String? = null
         var result = false
+        var wake = false
         synchronized(lock) {
             if (generation != connectionId || state != State.EXITING || exitFinished) return false
+            val action = exitAction ?: return false
             if (!exitWritten) {
-                if (inFlight?.entryAction != NiuPhotoEntryAction.STOP) return false
+                if (inFlight?.entryAction != action) return false
                 if (exitPendingReply != null) return false
                 return when (val reply = navigationReplyReader.accept(payload)) {
                     NiuPhotoEntryReply.NeedMore, NiuPhotoEntryReply.Unrelated -> false
@@ -3636,7 +3763,7 @@ internal class NiuBleMixedWriteSession(
                 }
             }
             if (exitReplyDeadline >= 0L && clockMillis() >= exitReplyDeadline) {
-                val message = "导航退出 · 迟到的回执已忽略（超时，已结束）"
+                val message = "${action.label} · 迟到的回执已忽略（超时，已结束）"
                 val cancel = finishNavigationExitLocked(message)
                 if (cancel) abortReason = lastError ?: "图片导航已退出"
                 lock.notifyAll()
@@ -3646,33 +3773,39 @@ internal class NiuBleMixedWriteSession(
                 is NiuPhotoEntryReply.BusinessRejected,
                 is NiuPhotoEntryReply.Abnormal,
                 is NiuPhotoEntryReply.Malformed -> {
-                    val failureMessage = exitReplyFailureMessage(reply)
-                    val message = failureMessage ?: "导航退出 · 仪表已确认"
-                    val cancel = finishNavigationExitLocked(message)
-                    if (cancel) abortReason = failureMessage ?: (lastError ?: "图片导航已退出")
-                    result = reply == NiuPhotoEntryReply.Accepted
+                    val outcome = applyExitReplyLocked(reply, action)
+                    if (outcome.finished) {
+                        if (outcome.abortReason != null) abortReason = outcome.abortReason
+                        result = reply == NiuPhotoEntryReply.Accepted
+                    } else if (outcome.wake) {
+                        result = true
+                        wake = true
+                    }
                 }
             }
             lock.notifyAll()
         }
         if (abortReason != null) abortOnce(abortReason!!)
+        if (wake) runCatching { provider.wake() }
         return result
     }
 
     private fun finishNavigationExitLocked(logMessage: String? = null): Boolean {
         if (exitFinished) return false
         exitFinished = true
-        if (navigationState == PhotoNavigationState.ENTERED) {
-            navigationState = PhotoNavigationState.STOPPED
-        }
+        navigationState = PhotoNavigationState.STOPPED
         val cancelSession = exitCancelsSession
         exitPending = null
+        exitAction = null
+        exitStopAfterEnd = false
         exitWritten = false
         exitPendingReply = null
         exitWriteDeadline = -1L
         exitReplyDeadline = -1L
         navigationReplyReader.reset()
-        if (inFlight?.entryAction == NiuPhotoEntryAction.STOP) inFlight = null
+        if (inFlight?.entryAction == NiuPhotoEntryAction.END ||
+            inFlight?.entryAction == NiuPhotoEntryAction.STOP
+        ) inFlight = null
         if (logMessage != null) photoLog?.record(logMessage)
         if (cancelSession) {
             if (state == State.EXITING) state = State.CANCELLED
@@ -3737,6 +3870,8 @@ internal class NiuBleMixedWriteSession(
                 entryWriteDeadline = -1L
                 entryReplyDeadline = -1L
                 exitPending = null
+                exitAction = null
+                exitStopAfterEnd = false
                 exitWritten = false
                 exitPendingReply = null
                 exitWriteDeadline = -1L
@@ -3802,6 +3937,8 @@ internal class NiuBleMixedWriteSession(
         entryReply = null
         entryWriteDeadline = -1L
         entryReplyDeadline = -1L
+        exitAction = null
+        exitStopAfterEnd = false
         navigationReplyReader.reset()
         clearNxtSportV20PreservedLocked()
         autoFallbackDeferred = false

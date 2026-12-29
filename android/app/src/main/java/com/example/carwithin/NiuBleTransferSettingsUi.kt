@@ -224,18 +224,32 @@ internal fun NiuBleAdvancedTransferDialog(
                     }
 
                     if (protocol == 21) {
-                        Text("协议 21 导航（默认关闭）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Text("协议 21 图片导航", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                         NiuBleSwitchRow(
-                            title = "自动进出图片导航",
-                            subtitle = "按车辆总线类型发送一次入场；未知总线或写入成功但 1500 ms 未确认回执时回退提示手动，仪表拒绝则停止；仅本会话确认进入后正常停止时允许退出。",
-                            checked = draft.autoNavigationEntryExit,
+                            title = "自动进入图片导航",
+                            subtitle = "首次传图前按车辆总线发送一次入场请求；未知总线或写入成功后 1500 ms 未收到仪表回执时回退手动提示，仪表拒绝则停止；仅在实连蓝牙 21 生效。",
+                            checked = draft.autoNavigationEntry,
                             icon = SettingsSymbols.Compass,
-                            onChange = { draft = draft.copy(autoNavigationEntryExit = it) },
+                            onChange = { draft = draft.copy(autoNavigationEntry = it) },
                         )
-                        if (draft.autoNavigationEntryExit) {
+                        NiuBleSwitchRow(
+                            title = "自动结束普通导航",
+                            subtitle = "仅在正常手动停止且满足退出条件时发送一次普通导航结束字段（13）；若同时开启自动退出图片导航，须先收到仪表对 13 的成功回执后才发送 14；任一步被拒、超时、取消或授权失效均停止，不发送后续字段。",
+                            checked = draft.autoNavigationEnd,
+                            icon = SettingsSymbols.Repeat,
+                            onChange = { draft = draft.copy(autoNavigationEnd = it) },
+                        )
+                        NiuBleSwitchRow(
+                            title = "自动退出图片导航",
+                            subtitle = "仅在正常手动停止且连接、授权和本会话仍有效时发送一次退出；自动进入和自动退出同时开启时需本次已确认自动进入，仅开启自动退出时需本会话至少一张照片已获完整确认回执且总线已知；断开、失败或取消不写入。",
+                            checked = draft.autoNavigationExit,
+                            icon = SettingsSymbols.SkipNext,
+                            onChange = { draft = draft.copy(autoNavigationExit = it) },
+                        )
+                        if (draft.autoNavigationEntry) {
                             NiuBleSwitchRow(
                                 title = "导航覆盖层清理",
-                                subtitle = "仅在本会话已确认进入导航时启用；首次 900 ms 后按周期在图片批次之间发送，复用 Play 清理字段并以 21 普通导航字段格式发送，不伪造回执。",
+                                subtitle = "仅在本次自动进入已获仪表确认后启用；首次 900 ms 后按周期在图片批次之间发送，复用 Play 清理字段并以 21 普通导航字段格式发送，不伪造回执。",
                                 checked = draft.overlayCleanupEnabled,
                                 icon = SettingsSymbols.Layers,
                                 onChange = { draft = draft.copy(overlayCleanupEnabled = it) },
@@ -670,15 +684,29 @@ internal fun NiuBleModelAdvancedDialog(
                 }
                 if (protocol == 21) {
                     NiuBleSwitchRow(
-                        title = "自动进出图片导航",
-                        subtitle = "首次传图前按车辆总线请求进入；未知总线或 1500 ms 未确认时回退手动提示，拒绝则停止。",
-                        checked = draft.autoNavigationEntryExit,
+                        title = "自动进入图片导航",
+                        subtitle = "首次传图前按车辆总线发送一次入场请求；未知总线或写入成功后 1500 ms 未收到仪表回执时回退手动提示，仪表拒绝则停止；仅在实连蓝牙 21 生效。",
+                        checked = draft.autoNavigationEntry,
                         icon = SettingsSymbols.Compass,
-                        onChange = { draft = draft.copy(autoNavigationEntryExit = it) },
+                        onChange = { draft = draft.copy(autoNavigationEntry = it) },
+                    )
+                    NiuBleSwitchRow(
+                        title = "自动结束普通导航",
+                        subtitle = "仅在正常手动停止且满足退出条件时发送一次普通导航结束字段（13）；若同时开启自动退出图片导航，须先收到仪表对 13 的成功回执后才发送 14；任一步被拒、超时、取消或授权失效均停止，不发送后续字段。",
+                        checked = draft.autoNavigationEnd,
+                        icon = SettingsSymbols.Repeat,
+                        onChange = { draft = draft.copy(autoNavigationEnd = it) },
+                    )
+                    NiuBleSwitchRow(
+                        title = "自动退出图片导航",
+                        subtitle = "仅在正常手动停止且连接、授权和本会话仍有效时发送一次退出；自动进入和自动退出同时开启时需本次已确认自动进入，仅开启自动退出时需本会话至少一张照片已获完整确认回执且总线已知；断开、失败或取消不写入。",
+                        checked = draft.autoNavigationExit,
+                        icon = SettingsSymbols.SkipNext,
+                        onChange = { draft = draft.copy(autoNavigationExit = it) },
                     )
                     NiuBleSwitchRow(
                         title = "导航覆盖层清理",
-                        subtitle = "仅在本会话已确认进入导航后生效；首次 900 ms 后按周期发送清理字段。",
+                        subtitle = "仅在本次自动进入已获仪表确认后启用；首次 900 ms 后按周期在图片批次之间发送，复用 Play 清理字段并以 21 普通导航字段格式发送，不伪造回执。",
                         checked = draft.overlayCleanupEnabled,
                         icon = SettingsSymbols.Layers,
                         onChange = { draft = draft.copy(overlayCleanupEnabled = it) },

@@ -2794,8 +2794,11 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private func applyV21NavigationLifecycle(for profile: NiuBLETransportProfile,
                                              provider: NiuBLEAuthorizedNavigationProvider? = nil) {
         let current = provider ?? navigationProvider
-        let enabled = current?.protocolVersion == 21 && profile.v21AutoNavigationLifecycle
-        (current as? NiuBLEAuthorizedNavigationModuleProvider)?.setV21NavigationAutoEnabled(enabled)
+        let live21 = current?.protocolVersion == 21
+        (current as? NiuBLEAuthorizedNavigationModuleProvider)?.setV21NavigationPolicy(
+            autoEntry: live21 && profile.v21AutoNavigationEntry,
+            autoExit: live21 && profile.v21AutoNavigationExit,
+            autoEnd: live21 && profile.v21AutoNavigationEnd)
     }
 
     private func armLiveTransportSession() {
@@ -2804,7 +2807,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
               [20, 21].contains(provider.protocolVersion) else {
             liveTransportSession = nil
             (navigationProvider as? NiuBLEAuthorizedNavigationModuleProvider)?
-                .setV21NavigationAutoEnabled(false)
+                .setV21NavigationPolicy(autoEntry: false, autoExit: false, autoEnd: false)
             return
         }
         let model = NiuPhotoModel.current
@@ -8409,9 +8412,10 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                                                           selection.resolution.reason])
         }
         if previewProtocolResolution().version == 21 {
-            let entryNote = selection?.profile.v21AutoNavigationLifecycle == true
-                ? CWL("v2.1 图片导航：已开启自动进出图片导航（试验）；首次传图前按车辆总线请求进入，未知总线或写入成功 1500ms 未确认时回退手动，手动停止时仅在本次确认进入后退出一次。")
-                : CWL("v2.1 图片导航：请先在仪表进入图片导航；手机不发送旧版 v20 模式切换指令，仍按开始与图片信息两次确认。")
+            let autoEntry = selection?.profile.v21AutoNavigationEntry == true
+            let autoEnd = selection?.profile.v21AutoNavigationEnd == true
+            let autoExit = selection?.profile.v21AutoNavigationExit == true
+            let entryNote = CWL("v2.1 图片导航：自动进入图片导航 {1}、自动结束普通导航 {2}、自动退出图片导航 {3}；按当前设置执行，手动停止时仅发送已开启的结束/退出字段（两项均开启时 13 获成功回执后才发送 14），并按开始与图片信息两次确认。", [autoEntry ? CWL("开") : CWL("关"), autoEnd ? CWL("开") : CWL("关"), autoExit ? CWL("开") : CWL("关")])
             text += "\n" + entryNote
         }
         imageStatusLabel.text = text
@@ -8537,13 +8541,18 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             imageStatusLabel.text = CWL("图片发送不可用（发送通道问题，非文件格式）：{1} 未发送。", [String(describing: (readiness.detail))])
             return
         }
+        let navigationNote: String = {
+            guard navigationProvider?.protocolVersion == 21 else { return "" }
+            let autoEntry = selection?.profile.v21AutoNavigationEntry == true
+            let autoEnd = selection?.profile.v21AutoNavigationEnd == true
+            let autoExit = selection?.profile.v21AutoNavigationExit == true
+            return "\n" + CWL("v2.1 图片导航：自动进入图片导航 {1}、自动结束普通导航 {2}、自动退出图片导航 {3}；按当前设置执行，手动停止时仅发送已开启的结束/退出字段（两项均开启时 13 获成功回执后才发送 14），并按开始与图片信息两次确认。", [autoEntry ? CWL("开") : CWL("关"), autoEnd ? CWL("开") : CWL("关"), autoExit ? CWL("开") : CWL("关")])
+        }()
         let alert = UIAlertController(
             title: CWL("确认安全停车"),
             message: CWL("将通过已授权通道向当前仪表发送一次本地图片（{1} 字节，{2}×{3}，格式兼容）。仅发送这一次，不会自动重复；传输确认不代表仪表已显示。", [String(describing: (image.byteCount)), String(describing: (image.inspection.width ?? image.width)), String(describing: (image.inspection.height ?? image.height))]) +
                 (selection.map { CWL("\n当前投屏方式：{1}。", [String(describing: ($0.effective.title + " · " + $0.resolution.reason))]) } ?? "") +
-                ((navigationProvider?.protocolVersion == 21)
-                    ? "\n" + CWL("v2.1 图片导航：首次传图前按车辆总线请求进入图片导航（未知总线需手动进入），并按开始与图片信息两次确认。")
-                    : ""),
+                navigationNote,
             preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
         let epoch = connectionEpoch
@@ -10493,6 +10502,10 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             appendDiagnosticLog(.photoStage(traceSummary))
         } else if result.completed {
             if !compatibility || result.businessConfirmed {
+                if let provider = navigationProvider as? NiuBLEAuthorizedNavigationModuleProvider,
+                   isNavigationProviderLive(provider) {
+                    provider.markV21PhotoAcknowledged()
+                }
                 nxtSportRecovery.recordConfirmedFullSuccess()
                 if let sentBytes, sentBytes == result.byteCount, result.chunkCount > 0 { recordPhotoReceipt() }
             }

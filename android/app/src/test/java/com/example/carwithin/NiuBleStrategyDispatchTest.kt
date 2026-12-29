@@ -332,6 +332,403 @@ class NiuBleStrategyDispatchTest {
     private fun hex(bytes: ByteArray): String =
         bytes.joinToString("") { "%02x".format(it.toInt() and 0xFF) }
 
+    private fun v21CompatBusinessAck(
+        session: NiuBleMixedWriteSession,
+        chunks: Int,
+        acceptEntry: Boolean = true,
+    ): (Int, NiuBleNavigationWrite, MutableList<Record>) -> Boolean = { _, write, _ ->
+        val frame = write.frame
+        if (acceptEntry && isEntryOrOverlayField(frame)) {
+            assertTrue(
+                session.onNotificationForGeneration(
+                    NiuPhotoEntryFrame.bigFrame(0x82, byteArrayOf(0)),
+                    session.connectionId,
+                ),
+            )
+        } else if (frame.size >= 7 && (frame[0].toInt() and 0xFF) == 0x5A &&
+            (frame[1].toInt() and 0xFF) == 0xA5 && (frame[4].toInt() and 0xFF) == 0x0D &&
+            (frame[6].toInt() and 0xFF) == 3
+        ) {
+            val index = niuBleBeU32(frame, 7).toInt()
+            if (index == chunks - 1) {
+                assertTrue(
+                    session.onNotificationForGeneration(
+                        v21ChunkAckReply(index),
+                        session.connectionId,
+                    ),
+                )
+            }
+        }
+        true
+    }
+
+    @Test fun protocol21IndependentNavigationEntryAndExitLifecycle() {
+        val file = jpeg(entropy = ByteArray(500) { 1 })
+        fun v21Config(
+            entry: Boolean,
+            exit: Boolean,
+            end: Boolean = false,
+            model: NiuPhotoModel = NiuPhotoModel.WIND,
+        ): NiuBleTransferConfig = niuBleDefaultTransferConfig(model, 21).copy(
+            mode = NiuBleTransferMode.COMPATIBLE,
+            autoNavigationEntry = entry,
+            autoNavigationEnd = end,
+            autoNavigationExit = exit,
+            firstImageWaitMs = 0,
+            infoOffsetMs = 0,
+            firstChunkOffsetMs = 1,
+            chunkIntervalMs = 1,
+            refreshIntervalMs = 100,
+        )
+
+        fun transferBusinessConfirmed(
+            s: NiuBleMixedWriteSession,
+            clock: AtomicLong,
+            model: NiuPhotoModel,
+            config: NiuBleTransferConfig,
+            canBus: Boolean? = false,
+            businessAck: Boolean = true,
+            acceptEntry: Boolean = true,
+        ): Pair<NiuBleTransferResult, List<Record>> {
+            val chunks = chunkCount(file, 21)
+            val settings = settings(model, 21, config = config)
+            val ack = v21CompatBusinessAck(s, chunks, acceptEntry)
+            return driveTransfer(s, clock, settings, file, persistent = true) { index, write, records ->
+                if (businessAck) ack(index, write, records) else true
+            }
+        }
+
+        // Both off: no entry, no exit on either normal stop path.
+        run {
+            val clock = AtomicLong(0L)
+            val (p, _) = provider(21)
+            val s = session(p, clock)
+            val config = v21Config(entry = false, exit = false)
+            val (result, records) = transferBusinessConfirmed(s, clock, NiuPhotoModel.WIND, config)
+            assertTrue(result.reason ?: "success", result.success && result.businessConfirmed)
+            assertTrue(records.none { isEntryOrOverlayField(it.frame) })
+            s.requestPhotoNavigationExit()
+            assertNull(s.nextWrite())
+            s.cancelForNormalExit("用户停止")
+            assertNull(s.nextWrite())
+            assertFalse(s.ready)
+        }
+
+        // Entry only: entry once, never END/STOP.
+        run {
+            val clock = AtomicLong(0L)
+            val (p, _) = provider(21, canBus = true)
+            val s = session(p, clock)
+            val config = v21Config(entry = true, exit = false, end = false, model = NiuPhotoModel.NX_MARATHON_2026)
+            assertTrue(config.autoNavigationEntry)
+            assertFalse(config.autoNavigationEnd)
+            assertFalse(config.autoNavigationExit)
+            val (result, records) = transferBusinessConfirmed(
+                s, clock, NiuPhotoModel.NX_MARATHON_2026, config,
+            )
+            assertTrue(result.reason ?: "success", result.success && result.businessConfirmed)
+            val entryFrames = records.filter { isEntryOrOverlayField(it.frame) }
+            assertEquals(1, entryFrames.size)
+            assertEquals("0100830000000c", hex(fieldPayload(entryFrames[0].frame)))
+            s.requestPhotoNavigationExit()
+            assertNull(s.nextWrite())
+            s.cancelForNormalExit("用户停止")
+            assertNull(s.nextWrite())
+            assertFalse(s.ready)
+        }
+
+        // Exit only: no entry, requires at least one acknowledged photo on this valid session.
+        run {
+            val clock = AtomicLong(0L)
+            val (p, _) = provider(21, canBus = true)
+            val s = session(p, clock)
+            val config = v21Config(entry = false, exit = true)
+            val (result, records) = transferBusinessConfirmed(s, clock, NiuPhotoModel.WIND, config)
+            assertTrue(result.reason ?: "success", result.success && result.businessConfirmed)
+            assertTrue(records.none { isEntryOrOverlayField(it.frame) })
+            s.requestPhotoNavigationExit()
+            val exit = s.nextWrite() ?: error("missing manual-entry exit frame")
+            assertEquals(NiuBleWriteMode.ACKNOWLEDGED, exit.mode)
+            assertEquals("05000b0000000e", hex(fieldPayload(exit.frame)))
+            // Duplicate normal stop requests while exiting never queue a second stop.
+            s.requestPhotoNavigationExit()
+            assertNull(s.nextWrite())
+            assertTrue(
+                s.onNotificationForGeneration(
+                    NiuPhotoEntryFrame.bigFrame(0x82, byteArrayOf(0)),
+                    s.connectionId,
+                ),
+            )
+            s.onWriteCompleted(exit.mode, true)
+            s.requestPhotoNavigationExit()
+            assertNull(s.nextWrite())
+            // A fresh fully confirmed photo on this still valid session rearms exit-only.
+            val (secondResult, secondRecords) = transferBusinessConfirmed(
+                s, clock, NiuPhotoModel.WIND, config,
+            )
+            assertTrue(secondResult.reason ?: "success",
+                secondResult.success && secondResult.businessConfirmed)
+            assertTrue(secondRecords.none { isEntryOrOverlayField(it.frame) })
+            s.requestPhotoNavigationExit()
+            val secondExit = s.nextWrite() ?: error("missing second manual-entry exit frame")
+            assertEquals(NiuBleWriteMode.ACKNOWLEDGED, secondExit.mode)
+            assertEquals("05000b0000000e", hex(fieldPayload(secondExit.frame)))
+            s.requestPhotoNavigationExit()
+            assertNull(s.nextWrite())
+            assertTrue(
+                s.onNotificationForGeneration(
+                    NiuPhotoEntryFrame.bigFrame(0x82, byteArrayOf(0)),
+                    s.connectionId,
+                ),
+            )
+            s.onWriteCompleted(secondExit.mode, true)
+            s.requestPhotoNavigationExit()
+            assertNull(s.nextWrite())
+        }
+
+        // Exit only via active-transfer stop path (cancelForNormalExit) and duplicate prevention.
+        run {
+            val clock = AtomicLong(0L)
+            val (p, _) = provider(21, canBus = true)
+            val s = session(p, clock)
+            val config = v21Config(entry = false, exit = true)
+            val (result, _) = transferBusinessConfirmed(s, clock, NiuPhotoModel.WIND, config)
+            assertTrue(result.success && result.businessConfirmed)
+            s.cancelForNormalExit("用户停止")
+            val exit = s.nextWrite() ?: error("missing active-stop exit frame")
+            assertEquals("05000b0000000e", hex(fieldPayload(exit.frame)))
+            s.cancelForNormalExit("重复停止")
+            s.requestPhotoNavigationExit()
+            assertNull(s.nextWrite())
+            assertTrue(
+                s.onNotificationForGeneration(
+                    NiuPhotoEntryFrame.bigFrame(0x82, byteArrayOf(0)),
+                    s.connectionId,
+                ),
+            )
+            s.onWriteCompleted(exit.mode, true)
+            assertFalse(s.ready)
+            assertNull(s.nextWrite())
+        }
+
+        // Exit only never writes without a full business acknowledgement, unknown bus, or after cancel/failure.
+        run {
+            val clock = AtomicLong(0L)
+            val (p, _) = provider(21)
+            val s = session(p, clock)
+            val config = v21Config(entry = false, exit = true)
+            val (result, _) = transferBusinessConfirmed(
+                s, clock, NiuPhotoModel.WIND, config, businessAck = false,
+            )
+            assertTrue(result.success)
+            assertFalse(result.businessConfirmed)
+            s.requestPhotoNavigationExit()
+            assertNull(s.nextWrite())
+            s.cancelForNormalExit("用户停止")
+            assertNull(s.nextWrite())
+            assertFalse(s.ready)
+        }
+        run {
+            val clock = AtomicLong(0L)
+            val (p, _) = provider(21, canBus = null)
+            val s = session(p, clock)
+            val config = v21Config(entry = false, exit = true)
+            val (result, _) = transferBusinessConfirmed(s, clock, NiuPhotoModel.WIND, config)
+            assertTrue(result.success && result.businessConfirmed)
+            s.cancelForNormalExit("用户停止")
+            assertNull(s.nextWrite())
+            assertFalse(s.ready)
+        }
+        run {
+            val clock = AtomicLong(0L)
+            val (p, _) = provider(21)
+            val s = session(p, clock)
+            val config = v21Config(entry = false, exit = true)
+            val (result, _) = transferBusinessConfirmed(s, clock, NiuPhotoModel.WIND, config)
+            assertTrue(result.success && result.businessConfirmed)
+            s.cancel("蓝牙断开")
+            assertNull(s.nextWrite())
+        }
+        run {
+            val clock = AtomicLong(0L)
+            val (p, _) = provider(21)
+            val s = session(p, clock)
+            val config = v21Config(entry = false, exit = true)
+            val settings = settings(NiuPhotoModel.WIND, 21, config = config)
+            var failFirst = true
+            val (result, _) = driveTransfer(s, clock, settings, file, persistent = true) { _, _, _ ->
+                if (failFirst) {
+                    failFirst = false
+                    false
+                } else {
+                    true
+                }
+            }
+            assertFalse(result.success)
+            s.cancelForNormalExit("失败后停止")
+            assertNull(s.nextWrite())
+        }
+
+        // Both on keeps the confirmed-entry guard: manual fallback from timeout never allows exit.
+        run {
+            val clock = AtomicLong(0L)
+            val (p, _) = provider(21, canBus = false)
+            val s = session(p, clock, entryTimeout = 150L)
+            val config = v21Config(entry = true, exit = true)
+            val (result, _) = driveTransfer(
+                s, clock, settings(NiuPhotoModel.WIND, 21, config = config), file,
+                persistent = true, realTime = true,
+            ) { _, write, _ ->
+                if (isEntryOrOverlayField(write.frame)) return@driveTransfer true
+                val frame = write.frame
+                if (frame.size >= 7 && (frame[0].toInt() and 0xFF) == 0x5A &&
+                    (frame[1].toInt() and 0xFF) == 0xA5 && (frame[4].toInt() and 0xFF) == 0x0D &&
+                    (frame[6].toInt() and 0xFF) == 3
+                ) {
+                    val index = niuBleBeU32(frame, 7).toInt()
+                    if (index == chunkCount(file, 21) - 1) {
+                        assertTrue(
+                            s.onNotificationForGeneration(
+                                v21ChunkAckReply(index), s.connectionId,
+                            ),
+                        )
+                    }
+                }
+                true
+            }
+            assertTrue(result.reason ?: "success", result.success)
+            s.requestPhotoNavigationExit()
+            assertNull(s.nextWrite())
+            s.cancelForNormalExit("用户停止")
+            assertNull(s.nextWrite())
+        }
+
+        // END (13) frames: ordinary 440004 + U32 BE 13, CAN 010083 + U32 BE 13; STOP stays 14.
+        assertEquals("4400040000000d", hex(NiuPhotoEntryFrame.field(false, NiuPhotoEntryAction.END)))
+        assertEquals("0100830000000d", hex(NiuPhotoEntryFrame.field(true, NiuPhotoEntryAction.END)))
+        assertEquals("05000b0000000e", hex(NiuPhotoEntryFrame.field(true, NiuPhotoEntryAction.STOP)))
+        assertEquals("100052000e", hex(NiuPhotoEntryFrame.field(false, NiuPhotoEntryAction.STOP)))
+
+        // END only: sends 13 on normal stop, never 14, and repeated stops are ignored.
+        run {
+            val clock = AtomicLong(0L)
+            val (p, _) = provider(21, canBus = false)
+            val s = session(p, clock)
+            val config = v21Config(entry = false, exit = false, end = true)
+            val (result, _) = transferBusinessConfirmed(s, clock, NiuPhotoModel.WIND, config)
+            assertTrue(result.success && result.businessConfirmed)
+            s.requestPhotoNavigationExit()
+            val end = s.nextWrite() ?: error("missing END-only frame")
+            assertEquals(NiuBleWriteMode.ACKNOWLEDGED, end.mode)
+            assertEquals("4400040000000d", hex(fieldPayload(end.frame)))
+            s.requestPhotoNavigationExit()
+            assertNull(s.nextWrite())
+            assertTrue(s.onNotificationForGeneration(NiuPhotoEntryFrame.bigFrame(0x82, byteArrayOf(0)), s.connectionId))
+            s.onWriteCompleted(end.mode, true)
+            assertNull(s.nextWrite())
+            s.requestPhotoNavigationExit()
+            assertNull(s.nextWrite())
+        }
+
+        // END then STOP: strictly serial, STOP only after END accepted; failure/timeout/cancel suppress STOP.
+        run {
+            val clock = AtomicLong(0L)
+            val (p, _) = provider(21, canBus = true)
+            val s = session(p, clock)
+            val config = v21Config(entry = false, exit = true, end = true)
+            val (result, _) = transferBusinessConfirmed(s, clock, NiuPhotoModel.WIND, config)
+            assertTrue(result.success && result.businessConfirmed)
+            s.requestPhotoNavigationExit()
+            val end = s.nextWrite() ?: error("missing END first frame")
+            assertEquals("0100830000000d", hex(fieldPayload(end.frame)))
+            assertNull(s.nextWrite())
+            s.onWriteCompleted(end.mode, true)
+            s.requestPhotoNavigationExit()
+            assertNull(s.nextWrite())
+            assertTrue(s.onNotificationForGeneration(NiuPhotoEntryFrame.bigFrame(0x82, byteArrayOf(0)), s.connectionId))
+            val stop = s.nextWrite() ?: error("missing STOP after END ack")
+            assertEquals("05000b0000000e", hex(fieldPayload(stop.frame)))
+            s.requestPhotoNavigationExit()
+            assertNull(s.nextWrite())
+            s.onWriteCompleted(stop.mode, true)
+            assertTrue(s.onNotificationForGeneration(NiuPhotoEntryFrame.bigFrame(0x82, byteArrayOf(0)), s.connectionId))
+            assertNull(s.nextWrite())
+            assertFalse(s.isExitingNavigation)
+        }
+        run {
+            val clock = AtomicLong(0L)
+            val (p, _) = provider(21, canBus = false)
+            val s = session(p, clock)
+            val config = v21Config(entry = false, exit = true, end = true)
+            val (result, _) = transferBusinessConfirmed(s, clock, NiuPhotoModel.WIND, config)
+            assertTrue(result.success && result.businessConfirmed)
+            s.cancelForNormalExit("用户停止")
+            val end = s.nextWrite() ?: error("missing active-stop END first frame")
+            assertEquals("4400040000000d", hex(fieldPayload(end.frame)))
+            s.onWriteCompleted(end.mode, true)
+            assertFalse(s.onNotificationForGeneration(NiuPhotoEntryFrame.bigFrame(0x82, byteArrayOf(3)), s.connectionId))
+            assertNull(s.nextWrite())
+            assertFalse(s.ready)
+        }
+        run {
+            val clock = AtomicLong(0L)
+            val (p, _) = provider(21, canBus = false)
+            val s = session(p, clock, exitTimeout = 150L)
+            val config = v21Config(entry = false, exit = true, end = true)
+            val (result, _) = transferBusinessConfirmed(s, clock, NiuPhotoModel.WIND, config)
+            assertTrue(result.success && result.businessConfirmed)
+            s.requestPhotoNavigationExit()
+            val end = s.nextWrite() ?: error("missing timeout END first frame")
+            s.onWriteCompleted(end.mode, true)
+            clock.addAndGet(200L)
+            s.expireNavigationExitIfNeeded()
+            assertNull(s.nextWrite())
+            assertFalse(s.isExitingNavigation)
+            s.requestPhotoNavigationExit()
+            assertNull(s.nextWrite())
+        }
+        run {
+            val clock = AtomicLong(0L)
+            val (p, _) = provider(21, canBus = false)
+            val s = session(p, clock)
+            val config = v21Config(entry = false, exit = true, end = true)
+            val (result, _) = transferBusinessConfirmed(s, clock, NiuPhotoModel.WIND, config)
+            assertTrue(result.success && result.businessConfirmed)
+            s.requestPhotoNavigationExit()
+            val end = s.nextWrite() ?: error("missing cancel END first frame")
+            s.onWriteCompleted(end.mode, true)
+            p.ready = false
+            s.onNotificationForGeneration(NiuPhotoEntryFrame.bigFrame(0x82, byteArrayOf(0)), s.connectionId)
+            assertNull(s.nextWrite())
+            assertFalse(s.isExitingNavigation)
+        }
+
+        // Protocol 20 ignores all three flags completely.
+        run {
+            val clock = AtomicLong(0L)
+            val (p, _) = provider(20)
+            val s = session(p, clock)
+            val config = niuBleDefaultTransferConfig(NiuPhotoModel.WIND, 20).copy(
+                mode = NiuBleTransferMode.COMPATIBLE,
+                autoNavigationEntry = true,
+                autoNavigationEnd = true,
+                autoNavigationExit = true,
+                firstImageWaitMs = 0,
+                firstChunkOffsetMs = 1,
+                chunkIntervalMs = 1,
+            )
+            val settings = settings(NiuPhotoModel.WIND, 20, config = config)
+            val (result, records) = driveTransfer(s, clock, settings, file, persistent = true)
+            assertTrue(result.reason ?: "success", result.success)
+            assertTrue(records.none { isEntryOrOverlayField(it.frame) })
+            s.requestPhotoNavigationExit()
+            assertNull(s.nextWrite())
+            s.cancelForNormalExit("用户停止")
+            assertNull(s.nextWrite())
+            assertFalse(s.ready)
+        }
+    }
+
     @Test fun customVehicleStrategyIsAppliedPerNegotiatedProtocolInLiveSession() {
         val (provider, _) = provider(21)
         val live = session(provider, AtomicLong())
@@ -464,7 +861,11 @@ class NiuBleStrategyDispatchTest {
             val clock = AtomicLong(0L)
             val (p, module) = provider(21)
             val s = session(p, clock)
-            val config = niuBleDefaultTransferConfig(NiuPhotoModel.FX_WIND_PLUS, 21)
+            val config = niuBleDefaultTransferConfig(NiuPhotoModel.FX_WIND_PLUS, 21).copy(
+                autoNavigationEntry = false,
+                autoNavigationEnd = false,
+                autoNavigationExit = false,
+            )
             val settings = settings(NiuPhotoModel.FX_WIND_PLUS, 21, config = config)
             val base = standardHandler(s, module, 21, file)
             val (result, records) = driveTransfer(
@@ -495,7 +896,9 @@ class NiuBleStrategyDispatchTest {
         val s = session(p, clock)
         val config = niuBleDefaultTransferConfig(NiuPhotoModel.WIND, 21).copy(
             mode = NiuBleTransferMode.COMPATIBLE,
-            autoNavigationEntryExit = true,
+            autoNavigationEntry = true,
+            autoNavigationEnd = false,
+            autoNavigationExit = true,
             overlayCleanupEnabled = true,
             overlayCleanupIntervalMs = 5_000,
         )
@@ -590,7 +993,9 @@ class NiuBleStrategyDispatchTest {
             val s = session(p, clock)
             val config = niuBleDefaultTransferConfig(NiuPhotoModel.WIND, 21).copy(
                 mode = NiuBleTransferMode.COMPATIBLE,
-                autoNavigationEntryExit = true,
+                autoNavigationEntry = true,
+                autoNavigationEnd = false,
+                autoNavigationExit = true,
                 overlayCleanupEnabled = true,
             )
             val settings = settings(NiuPhotoModel.WIND, 21, config = config)
@@ -606,7 +1011,9 @@ class NiuBleStrategyDispatchTest {
             val s = session(p, clock)
             val config = niuBleDefaultTransferConfig(NiuPhotoModel.WIND, 21).copy(
                 mode = NiuBleTransferMode.COMPATIBLE,
-                autoNavigationEntryExit = true,
+                autoNavigationEntry = true,
+                autoNavigationEnd = false,
+                autoNavigationExit = true,
             )
             val settings = settings(NiuPhotoModel.WIND, 21, config = config)
             var sentReject = false
@@ -634,7 +1041,9 @@ class NiuBleStrategyDispatchTest {
             val s = session(p, clock, entryTimeout = 150L)
             val config = niuBleDefaultTransferConfig(NiuPhotoModel.WIND, 21).copy(
                 mode = NiuBleTransferMode.COMPATIBLE,
-                autoNavigationEntryExit = true,
+                autoNavigationEntry = true,
+                autoNavigationEnd = false,
+                autoNavigationExit = true,
                 overlayCleanupEnabled = true,
             )
             val settings = settings(NiuPhotoModel.WIND, 21, config = config)
@@ -658,6 +1067,9 @@ class NiuBleStrategyDispatchTest {
             val s = session(p, clock)
             val config = niuBleDefaultTransferConfig(NiuPhotoModel.WIND, 21).copy(
                 mode = NiuBleTransferMode.COMPATIBLE,
+                autoNavigationEntry = false,
+                autoNavigationEnd = false,
+                autoNavigationExit = false,
                 firstImageWaitMs = 0,
                 infoOffsetMs = 10,
                 firstChunkOffsetMs = 20,
@@ -700,6 +1112,9 @@ class NiuBleStrategyDispatchTest {
             val s = session(p, clock)
             val config = niuBleDefaultTransferConfig(NiuPhotoModel.WIND, 21).copy(
                 mode = NiuBleTransferMode.COMPATIBLE,
+                autoNavigationEntry = false,
+                autoNavigationEnd = false,
+                autoNavigationExit = false,
                 firstImageWaitMs = 0,
             )
             val settings = settings(NiuPhotoModel.WIND, 21, config = config)
@@ -1219,7 +1634,9 @@ class NiuBleStrategyDispatchTest {
             val s = session(p, clock)
             val config = niuBleDefaultTransferConfig(NiuPhotoModel.WIND, 21).copy(
                 mode = NiuBleTransferMode.COMPATIBLE,
-                autoNavigationEntryExit = true,
+                autoNavigationEntry = true,
+                autoNavigationEnd = false,
+                autoNavigationExit = true,
                 firstImageWaitMs = 0,
             )
             val settings = settings(NiuPhotoModel.WIND, 21, config = config)
@@ -1259,7 +1676,9 @@ class NiuBleStrategyDispatchTest {
             val s = session(p, clock)
             val config = niuBleDefaultTransferConfig(NiuPhotoModel.WIND, 21).copy(
                 mode = NiuBleTransferMode.COMPATIBLE,
-                autoNavigationEntryExit = true,
+                autoNavigationEntry = true,
+                autoNavigationEnd = false,
+                autoNavigationExit = true,
                 firstImageWaitMs = 0,
             )
             val settings = settings(NiuPhotoModel.WIND, 21, config = config)
@@ -1307,6 +1726,9 @@ class NiuBleStrategyDispatchTest {
         val file = jpeg(entropy = ByteArray(1_000) { 1 })
         fun config() = niuBleDefaultTransferConfig(NiuPhotoModel.WIND, 21).copy(
             autoFallbackOnAckTimeout = true,
+            autoNavigationEntry = false,
+            autoNavigationEnd = false,
+            autoNavigationExit = false,
             receiptTimeoutMs = 200,
             firstImageWaitMs = 0,
             infoOffsetMs = 0,
@@ -1387,6 +1809,9 @@ class NiuBleStrategyDispatchTest {
         val s = session(p, clock)
         val config = niuBleDefaultTransferConfig(NiuPhotoModel.WIND, 21).copy(
             mode = NiuBleTransferMode.COMPATIBLE,
+            autoNavigationEntry = false,
+            autoNavigationEnd = false,
+            autoNavigationExit = false,
             firstImageWaitMs = 0,
             infoOffsetMs = 0,
             firstChunkOffsetMs = 1,

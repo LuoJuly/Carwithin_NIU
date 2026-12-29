@@ -106030,6 +106030,182 @@
         }
       }
     },
+    "自动进入图片导航": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auto Image-Navigation Entry"
+          }
+        }
+      }
+    },
+    "自动退出图片导航": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auto Image-Navigation Exit"
+          }
+        }
+      }
+    },
+    "自动结束普通导航": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auto End Ordinary Navigation"
+          }
+        }
+      }
+    },
+    "仅在正常手动停止且满足退出条件时发送一次普通导航结束字段（13）；若同时开启自动退出图片导航，须先收到仪表对 13 的成功回执后才发送 14；任一步被拒、超时、取消或授权失效均停止，不发送后续字段。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sends one ordinary-navigation end field (13) only on a normal manual stop when the exit conditions are met. If automatic image-navigation exit is also on, field 14 is sent only after a successful dashboard business reply to field 13; any rejection, timeout, cancellation or invalidated authorization stops the sequence without sending later fields."
+          }
+        }
+      }
+    },
+    "蓝牙 21 所有车型默认开启自动进入图片导航、自动结束普通导航和自动退出图片导航三项；蓝牙 20 忽略。自动结束仅发送 13；自动退出仅发送 14；两项同时开启须先获 13 的成功回执再串行发送 14。覆盖层清理仅在本次自动进入确认进入图片导航后生效。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "All Bluetooth 21 models default all three options on: automatic image-navigation entry, automatic ordinary-navigation end, and automatic image-navigation exit; Bluetooth 20 ignores all three. End-only sends 13; exit-only sends 14; with both enabled, 14 is sent only after a successful reply to 13. Overlay cleanup applies only after confirmed automatic entry into image navigation in this session."
+          }
+        }
+      }
+    },
+    "v2.1 图片导航：自动进入图片导航 {1}、自动结束普通导航 {2}、自动退出图片导航 {3}；按当前设置执行，手动停止时仅发送已开启的结束/退出字段（两项均开启时 13 获成功回执后才发送 14），并按开始与图片信息两次确认。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "v2.1 image navigation: automatic image-navigation entry {1}, automatic ordinary-navigation end {2}, automatic image-navigation exit {3}; follows current settings, sends only enabled end/exit fields on manual stop (with both enabled, 14 follows only after a successful reply to 13), and acknowledges start and image info twice."
+          }
+        }
+      }
+    },
+    "21 自动进入图片导航、自动退出图片导航与覆盖层清理默认关闭；NX 马拉松 2026 实连蓝牙 21 默认开启自动进入、关闭自动退出；覆盖层清理仅在已授权且本次自动进入确认进入图片导航后生效。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "21 automatic image-navigation entry, automatic image-navigation exit, and overlay cleanup are off by default. NX Marathon 2026 on live Bluetooth 21 defaults automatic entry on and automatic exit off. Overlay cleanup applies only after authorization and confirmed automatic entry into image navigation in this session."
+          }
+        }
+      }
+    },
+    "首次传图前按车辆总线发送一次入场请求；未知总线或写入成功后 1500 ms 未收到仪表回执时回退手动提示，仪表拒绝则停止；仅在实连蓝牙 21 生效。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sends one entry request using the vehicle bus before the first image; falls back to a manual prompt if the bus is unknown or no dashboard reply arrives within 1500 ms after a successful write, and stops if rejected. Applies only to live Bluetooth 21."
+          }
+        }
+      }
+    },
+    "仅在正常手动停止且连接、授权和本会话仍有效时发送一次退出；自动进入和自动退出同时开启时需本次已确认自动进入，仅开启自动退出时需本会话至少一张照片已获完整确认回执且总线已知；断开、失败或取消不写入。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sends one exit request only on a normal manual stop while the connection, authorization, and this session remain valid. With both automatic entry and exit on, automatic entry must be confirmed in this session; with exit only, at least one photo in this session must have received a full confirmation receipt and the bus must be known. Disconnect, failure, and cancellation never write."
+          }
+        }
+      }
+    },
+    "仅在本次自动进入已获仪表确认后启用；首次 900 ms 后按周期在图片批次之间发送，复用 Play 清理字段并以 21 普通导航字段格式发送，不伪造回执。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Applies only after automatic entry has been confirmed by the dashboard in this session; sends cleanup fields periodically between image batches after the first 900 ms, reusing Play cleanup fields in the ordinary Protocol 21 navigation field format without fabricating receipts."
+          }
+        }
+      }
+    },
+    "v2.1 图片导航：自动进入和自动退出已开启；首次传图前按车辆总线请求进入（未知总线需手动进入），仅本次自动进入确认后正常停止才退出一次，并按开始与图片信息两次确认。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "v2.1 image navigation: automatic entry and exit are on; one entry request is sent using the vehicle bus before the first image (manual entry is required when the bus is unknown), a normal stop sends one exit only after this session's automatic entry is confirmed, and start plus image info are still acknowledged twice."
+          }
+        }
+      }
+    },
+    "v2.1 图片导航：自动进入已开启、自动退出关闭；首次传图前按车辆总线请求进入（未知总线需手动进入），正常停止不发送退出，并按开始与图片信息两次确认。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "v2.1 image navigation: automatic entry is on and automatic exit is off; one entry request is sent using the vehicle bus before the first image (manual entry is required when the bus is unknown), a normal stop never sends an exit, and start plus image info are still acknowledged twice."
+          }
+        }
+      }
+    },
+    "v2.1 图片导航：自动进入关闭、自动退出开启；请先在仪表手动进入图片导航，至少一张照片获完整确认回执后正常停止才按已知总线退出一次，并按开始与图片信息两次确认。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "v2.1 image navigation: automatic entry is off and automatic exit is on; enter image navigation manually on the dashboard first, a normal stop sends one exit using the known bus after at least one photo receives a full confirmation receipt, and start plus image info are still acknowledged twice."
+          }
+        }
+      }
+    },
+    "v2.1 图片导航：已开启自动进入和自动退出；首次传图前按总线发送一次进入请求，仅本次自动进入经仪表确认后，正常手动停止才退出一次。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "v2.1 image navigation: automatic entry and exit are on; one entry request is sent using the bus before the first image, and only a normal manual stop after this session's automatic entry is confirmed sends one exit."
+          }
+        }
+      }
+    },
+    "v2.1 图片导航：已开启自动进入、未开启自动退出；首次传图前按总线发送一次进入请求，正常手动停止时不发送退出。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "v2.1 image navigation: automatic entry is on and automatic exit is off; one entry request is sent using the bus before the first image, and a normal manual stop never sends an exit."
+          }
+        }
+      }
+    },
+    "v2.1 图片导航：已开启自动退出、未开启自动进入；请在仪表手动进入，至少一张照片获完整确认回执后正常手动停止时按已知总线退出一次。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "v2.1 image navigation: automatic exit is on and automatic entry is off; enter image navigation manually on the dashboard, and a normal manual stop sends one exit using the known bus after at least one photo receives a full confirmation receipt."
+          }
+        }
+      }
+    },
     "静止保活间隔": {
       "extractionState": "manual",
       "localizations": {

@@ -1188,7 +1188,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private func niuBLEModelProfile(for model: NiuPhotoModel,
                                     protocolVersion: Int) -> NiuBLETransportProfile {
         NiuBLETransportProfileStore().modelProfile(for: model, protocolVersion: protocolVersion)
-            ?? NiuBLETransportProfile(protocolVersion: protocolVersion)
+            ?? NiuBLETransportProfile.defaultProfile(for: model, protocolVersion: protocolVersion)
     }
 
     private func updateNiuBLEModelProfile(model: NiuPhotoModel,
@@ -1234,7 +1234,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     }) { [weak self] in
                         guard let self else { return }
                         let presenter = self.settingsNavigation?.topViewController ?? self
-                        let defaultValue = NiuBLETransportProfile(protocolVersion: version).value(for: field)
+                        let defaultValue = NiuBLETransportProfile.defaultProfile(
+                            for: model, protocolVersion: version).value(for: field)
                         self.promptNiuBLEModelProfileNumber(field: field,
                                                             current: current,
                                                             defaultValue: defaultValue,
@@ -1283,11 +1284,23 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                                            icon: "timer", color: .systemGreen))
                 }
                 if version == 21 {
-                    rows.append(toggleRow(CWL("21 自动进出图片导航（试验）"),
-                                          icon: "arrow.up.arrow.down.circle",
+                    rows.append(toggleRow(CWL("自动进入图片导航"),
+                                          icon: "arrow.down.right.circle",
                                           color: .systemPurple,
-                                          value: profile.v21AutoNavigationLifecycle) {
-                        $0.v21AutoNavigationLifecycle.toggle()
+                                          value: profile.v21AutoNavigationEntry) {
+                        $0.v21AutoNavigationEntry.toggle()
+                    })
+                    rows.append(toggleRow(CWL("自动结束普通导航"),
+                                          icon: "arrow.right.circle",
+                                          color: .systemPurple,
+                                          value: profile.v21AutoNavigationEnd) {
+                        $0.v21AutoNavigationEnd.toggle()
+                    })
+                    rows.append(toggleRow(CWL("自动退出图片导航"),
+                                          icon: "arrow.up.right.circle",
+                                          color: .systemPurple,
+                                          value: profile.v21AutoNavigationExit) {
+                        $0.v21AutoNavigationExit.toggle()
                     })
                     rows.append(toggleRow(CWL("导航覆盖层清理（兼容模式）"),
                                           icon: "eraser",
@@ -1302,7 +1315,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 }
                 sections.append(SettingsSection(CWL("蓝牙 {1} · 车型默认", [String(describing: (version))]),
                     footer: version == 21
-                        ? CWL("21 自动进出图片导航与覆盖层清理默认关闭；覆盖层清理仅在已授权且本会话确认进入图片导航后生效。")
+                        ? CWL("蓝牙 21 所有车型默认开启自动进入图片导航、自动结束普通导航和自动退出图片导航三项；蓝牙 20 忽略。自动结束仅发送 13；自动退出仅发送 14；两项同时开启须先获 13 的成功回执再串行发送 14。覆盖层清理仅在本次自动进入确认进入图片导航后生效。")
                         : CWL("其他 BLE 20 车型不发送 Play 专属初始化或清理，仅在进入图片导航后按兼容时序发图。"),
                     rows))
                 let compatRows: [SettingsRow] = [
@@ -1380,7 +1393,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let store = NiuBLETransportProfileStore()
         let deviceProfile = store.profile(for: digest, model: model, protocolVersion: protocolVersion)
         let modelDefault = store.modelProfile(for: model, protocolVersion: protocolVersion)
-            ?? NiuBLETransportProfile(protocolVersion: protocolVersion)
+            ?? NiuBLETransportProfile.defaultProfile(for: model, protocolVersion: protocolVersion)
         var draft = deviceProfile ?? modelDefault
         var notice: String?
         let title: String
@@ -1476,12 +1489,24 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     lifecycleRows.append(.note(CWL("自动失败同版本切换仅在自动模式生效；当前手动选择{1}。", [resolution.effective.title]), icon: ("info.circle", .systemGray)))
                 }
                 if protocolVersion == 21 {
-                    lifecycleRows.append(toggleRow(CWL("21 自动进出图片导航（试验）"),
-                                                   icon: ("arrow.up.arrow.down.circle", .systemPurple),
-                                                   value: draft.v21AutoNavigationLifecycle) { next in
-                        draft.v21AutoNavigationLifecycle = next
+                    lifecycleRows.append(toggleRow(CWL("自动进入图片导航"),
+                                                   icon: ("arrow.down.right.circle", .systemPurple),
+                                                   value: draft.v21AutoNavigationEntry) { next in
+                        draft.v21AutoNavigationEntry = next
                     })
-                    lifecycleRows.append(.note(CWL("实车未验证默认关闭；开启后按车辆总线类型在首次传图前请求进入图片导航，未知总线或写入成功 1500ms 未确认时回退手动提示，仪表拒绝则停止；仅本会话确认进入后允许在手动停止时退出一次。"), icon: ("info.circle", .systemGray)))
+                    lifecycleRows.append(toggleRow(CWL("自动结束普通导航"),
+                                                   icon: ("arrow.right.circle", .systemPurple),
+                                                   value: draft.v21AutoNavigationEnd) { next in
+                        draft.v21AutoNavigationEnd = next
+                    })
+                    lifecycleRows.append(toggleRow(CWL("自动退出图片导航"),
+                                                   icon: ("arrow.up.right.circle", .systemPurple),
+                                                   value: draft.v21AutoNavigationExit) { next in
+                        draft.v21AutoNavigationExit = next
+                    })
+                    lifecycleRows.append(.note(CWL("首次传图前按车辆总线发送一次入场请求；未知总线或写入成功后 1500 ms 未收到仪表回执时回退手动提示，仪表拒绝则停止；仅在实连蓝牙 21 生效。"), icon: ("info.circle", .systemGray)))
+                    lifecycleRows.append(.note(CWL("仅在正常手动停止且满足退出条件时发送一次普通导航结束字段（13）；若同时开启自动退出图片导航，须先收到仪表对 13 的成功回执后才发送 14；任一步被拒、超时、取消或授权失效均停止，不发送后续字段。"), icon: ("info.circle", .systemGray)))
+                    lifecycleRows.append(.note(CWL("仅在正常手动停止且连接、授权和本会话仍有效时发送一次退出；自动进入和自动退出同时开启时需本次已确认自动进入，仅开启自动退出时需本会话至少一张照片已获完整确认回执且总线已知；断开、失败或取消不写入。"), icon: ("info.circle", .systemGray)))
                 }
                 lifecycleRows.append(toggleRow(CWL("静止画面保活"),
                                                icon: ("pause.circle", .systemGreen),
@@ -1501,7 +1526,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     if draft.overlayCleanupEnabled {
                         lifecycleRows.append(numericRow(.overlayCleanupIntervalMilliseconds))
                     }
-                    lifecycleRows.append(.note(CWL("默认关闭；仅已授权、本会话确认进入图片导航且显式启用时，首次 900ms 后按周期复用 Play 清理数据以 21 普通导航字段发送，不伪造回执，避免影响图片和原生导航；取消后无写入。"), icon: ("info.circle", .systemGray)))
+                    lifecycleRows.append(.note(CWL("仅在本次自动进入已获仪表确认后启用；首次 900 ms 后按周期在图片批次之间发送，复用 Play 清理字段并以 21 普通导航字段格式发送，不伪造回执。"), icon: ("info.circle", .systemGray)))
                 } else {
                     lifecycleRows.append(.note(CWL("NXT Play BLE20 保持既有兼容调度与覆盖层清理；其他 20 兼容不发 Play 专属初始化或清理，仅在进入图片导航后按兼容时序发图。"), icon: ("info.circle", .systemGray)))
                 }
@@ -18407,7 +18432,7 @@ extension ReceiverViewController {
         let detail: String
         if let selected, !selected.digest.isEmpty, let known, [20, 21].contains(known) {
             let profile = NiuBLETransportProfileStore().effectiveProfile(for: selected.digest, model: model, protocolVersion: known)
-                ?? NiuBLETransportProfile(protocolVersion: known)
+                ?? NiuBLETransportProfile.defaultProfile(for: model, protocolVersion: known)
             switch panel {
             case .device: detail = CWL("蓝牙 {1}", [String(known)]) + " · " + profile.strategy.title
             case .timing: detail = profile.staticFrameKeepAliveEnabled ? CWL("保活已开") : CWL("保活已关")

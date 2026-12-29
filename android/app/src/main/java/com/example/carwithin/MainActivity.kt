@@ -4133,7 +4133,8 @@ class MainActivity : ComponentActivity() {
                 }
             }
             val modelAdvancedProtocols = remember(model) {
-                when (niuPhotoModelReferenceProtocol(model)) {
+                if (model == NiuPhotoModel.FXT_SPORT) listOf(20, 21)
+                else when (niuPhotoModelReferenceProtocol(model)) {
                     "20" -> listOf(20)
                     "21" -> listOf(21)
                     else -> listOf(20, 21)

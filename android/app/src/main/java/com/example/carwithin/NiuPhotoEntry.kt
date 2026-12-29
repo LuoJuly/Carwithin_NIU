@@ -8,6 +8,7 @@ package com.example.carwithin
  */
 internal enum class NiuPhotoEntryAction(val label: String) {
     START("导航入场"),
+    END("导航结束"),
     STOP("导航退出"),
 }
 
@@ -39,11 +40,18 @@ internal object NiuPhotoEntryFrame {
             // ecu_bt_cmd = 440004, U32 big-endian 12.
             byteArrayOf(0x44, 0x00, 0x04, 0x00, 0x00, 0x00, 0x0C)
         }
+        NiuPhotoEntryAction.END -> if (canBus) {
+            // ecu_ble_cmd = 010083, U32 big-endian 13.
+            byteArrayOf(0x01, 0x00, 0x83.toByte(), 0x00, 0x00, 0x00, 0x0D)
+        } else {
+            // ecu_bt_cmd = 440004, U32 big-endian 13.
+            byteArrayOf(0x44, 0x00, 0x04, 0x00, 0x00, 0x00, 0x0D)
+        }
         NiuPhotoEntryAction.STOP -> if (canBus) {
-            // db_cmd = 05000B, U32 big-endian 14. Never write 12 here.
+            // db_cmd = 05000B, U32 big-endian 14. Never write 12 or 13 here.
             byteArrayOf(0x05, 0x00, 0x0B, 0x00, 0x00, 0x00, 0x0E)
         } else {
-            // db_dbcmd = 100052, U16 big-endian 14. Never write 12 here.
+            // db_dbcmd = 100052, U16 big-endian 14. Never write 12 or 13 here.
             byteArrayOf(0x10, 0x00, 0x52, 0x00, 0x0E)
         }
     }

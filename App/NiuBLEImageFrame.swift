@@ -538,10 +538,15 @@ internal enum NiuBLEImageFrame {
 
 internal enum NiuBLEPhotoNavigationEntryAction: Equatable {
     case start
+    case end
     case stop
 
     var label: String {
-        self == .start ? NiuFrameCL("导航入场") : NiuFrameCL("导航退出")
+        switch self {
+        case .start: return NiuFrameCL("导航入场")
+        case .end: return NiuFrameCL("导航结束")
+        case .stop: return NiuFrameCL("导航退出")
+        }
     }
 }
 
@@ -555,8 +560,8 @@ internal enum NiuBLEPhotoNavigationEntryReply: Equatable {
 }
 
 /// Protocol 2.1 generic 0x02 reversible field writes for the image-navigation
-/// session lifecycle. Only the two explicit start fields (12) and two explicit
-/// stop fields (14) are representable. The CAN stop field is never written with 12.
+/// session lifecycle. Start (12), ordinary-navigation end (13) and stop (14)
+/// are distinct explicit fields; STOP never carries 12 or 13.
 internal enum NiuBLEPhotoNavigationEntryFrame {
     static let command: UInt8 = 0x02
     static let entryReplyTimeout: TimeInterval = 1.5
@@ -571,6 +576,10 @@ internal enum NiuBLEPhotoNavigationEntryFrame {
             return canBus
                 ? [0x01, 0x00, 0x83, 0x00, 0x00, 0x00, 0x0C]
                 : [0x44, 0x00, 0x04, 0x00, 0x00, 0x00, 0x0C]
+        case .end:
+            return canBus
+                ? [0x01, 0x00, 0x83, 0x00, 0x00, 0x00, 0x0D]
+                : [0x44, 0x00, 0x04, 0x00, 0x00, 0x00, 0x0D]
         case .stop:
             return canBus
                 ? [0x05, 0x00, 0x0B, 0x00, 0x00, 0x00, 0x0E]

@@ -31,8 +31,12 @@ internal data class NiuBleTransferConfig(
     val mode: NiuBleTransferMode = NiuBleTransferMode.AUTO,
     /** Default behavior: one reliable same-version fallback during continuous projection. */
     val autoFallbackOnAckTimeout: Boolean = true,
-    /** Protocol 21 standard: optional entry/exit field writes, default off. */
-    val autoNavigationEntryExit: Boolean = false,
+    /** Protocol 21: optional automatic entry field write before the first photo, default off. */
+    val autoNavigationEntry: Boolean = false,
+    /** Protocol 21: optional ordinary-navigation end (13) field write on normal manual stop, default off. */
+    val autoNavigationEnd: Boolean = false,
+    /** Protocol 21: optional one-shot exit (14) field write on normal manual stop, default off. */
+    val autoNavigationExit: Boolean = false,
     /** Continuous projection: repeat the latest real frame while the picture is static. */
     val staticKeepAlive: Boolean = false,
     val staticKeepAliveIntervalMs: Int = 2_000,
@@ -70,7 +74,12 @@ internal data class NiuBleTransferConfig(
             )
         }
         if (protocolVersion != 21) {
-            result = result.copy(autoNavigationEntryExit = false, overlayCleanupEnabled = false)
+            result = result.copy(
+                autoNavigationEntry = false,
+                autoNavigationEnd = false,
+                autoNavigationExit = false,
+                overlayCleanupEnabled = false,
+            )
         }
         return result
     }
@@ -88,7 +97,9 @@ internal fun niuBleDefaultTransferConfig(
     return NiuBleTransferConfig(
         mode = NiuBleTransferMode.AUTO,
         autoFallbackOnAckTimeout = true,
-        autoNavigationEntryExit = false,
+        autoNavigationEntry = is21,
+        autoNavigationEnd = is21,
+        autoNavigationExit = is21,
         staticKeepAlive = false,
         staticKeepAliveIntervalMs = 2_000,
         overlayCleanupEnabled = false,
@@ -160,7 +171,7 @@ internal fun niuBleTransferNumericValues(config: NiuBleTransferConfig): Map<NiuB
 /** Explicit single version for built-in models; dual-version FXT Sport returns null and follows the live GATT protocol. */
 internal fun niuPhotoModelExplicitBleVersion(model: NiuPhotoModel?): Int? =
     when (model) {
-        null -> null
+        null, NiuPhotoModel.FXT_SPORT -> null
         else -> when (niuPhotoModelReferenceProtocol(model)) {
             "20" -> 20
             "21" -> 21
@@ -410,7 +421,9 @@ internal object NiuBleTransferConfigCodec {
         add(FORMAT)
         add("mode=${config.mode.name}")
         add("autoFallback=${if (config.autoFallbackOnAckTimeout) 1 else 0}")
-        add("autoNav=${if (config.autoNavigationEntryExit) 1 else 0}")
+        add("autoNavEntry=${if (config.autoNavigationEntry) 1 else 0}")
+        add("autoNavEnd=${if (config.autoNavigationEnd) 1 else 0}")
+        add("autoNavExit=${if (config.autoNavigationExit) 1 else 0}")
         add("keepAlive=${if (config.staticKeepAlive) 1 else 0}")
         add("keepAliveInterval=${config.staticKeepAliveIntervalMs}")
         add("overlay=${if (config.overlayCleanupEnabled) 1 else 0}")
@@ -445,10 +458,35 @@ internal object NiuBleTransferConfigCodec {
         val confirmed = values["confirmed"]?.let { rawValue ->
             if (rawValue == "NONE") null else NiuBleTransferStrategy.entries.firstOrNull { it.name == rawValue }
         }
+        // Legacy v1 profiles stored one combined autoNav flag: explicit true/false migrate to both independent flags.
+        val legacyAutoNav: Boolean? = when (values["autoNav"]) {
+            "1" -> true
+            "0" -> false
+            else -> null
+        }
+        val autoNavigationEntry = if (values.containsKey("autoNavEntry")) {
+            bool("autoNavEntry", defaults.autoNavigationEntry)
+        } else {
+            legacyAutoNav ?: defaults.autoNavigationEntry
+        }
+        val autoNavigationExit = if (values.containsKey("autoNavExit")) {
+            bool("autoNavExit", defaults.autoNavigationExit)
+        } else {
+            legacyAutoNav ?: defaults.autoNavigationExit
+        }
+        val autoNavigationEnd = when {
+            values.containsKey("autoNavEnd") -> bool("autoNavEnd", defaults.autoNavigationEnd)
+            // Legacy combined autoNav migrates to all three; older split profiles missing 13 mirror saved exit.
+            values.containsKey("autoNavEntry") || values.containsKey("autoNavExit") -> autoNavigationExit
+            legacyAutoNav != null -> autoNavigationExit
+            else -> defaults.autoNavigationEnd
+        }
         return NiuBleTransferConfig(
             mode = mode,
             autoFallbackOnAckTimeout = bool("autoFallback", defaults.autoFallbackOnAckTimeout),
-            autoNavigationEntryExit = bool("autoNav", defaults.autoNavigationEntryExit),
+            autoNavigationEntry = autoNavigationEntry,
+            autoNavigationEnd = autoNavigationEnd,
+            autoNavigationExit = autoNavigationExit,
             staticKeepAlive = bool("keepAlive", defaults.staticKeepAlive),
             staticKeepAliveIntervalMs = int(
                 "keepAliveInterval",

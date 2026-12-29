@@ -16,7 +16,9 @@ class NiuBleTransferPolicyTest {
         val p20 = niuBleDefaultTransferConfig(NiuPhotoModel.PLAY, 20)
         assertEquals(NiuBleTransferMode.AUTO, p20.mode)
         assertTrue(p20.autoFallbackOnAckTimeout)
-        assertFalse(p20.autoNavigationEntryExit)
+        assertFalse(p20.autoNavigationEntry)
+        assertFalse(p20.autoNavigationEnd)
+        assertFalse(p20.autoNavigationExit)
         assertFalse(p20.staticKeepAlive)
         assertEquals(2_000, p20.staticKeepAliveIntervalMs)
         assertFalse(p20.overlayCleanupEnabled)
@@ -32,6 +34,9 @@ class NiuBleTransferPolicyTest {
 
         val p21 = niuBleDefaultTransferConfig(NiuPhotoModel.NXT2_CITI_2026, 21)
         assertTrue(p21.autoFallbackOnAckTimeout)
+        assertTrue(p21.autoNavigationEntry)
+        assertTrue(p21.autoNavigationEnd)
+        assertTrue(p21.autoNavigationExit)
         assertEquals(1_000, p21.firstImageWaitMs)
         assertEquals(160, p21.infoOffsetMs)
         assertEquals(260, p21.firstChunkOffsetMs)
@@ -41,6 +46,17 @@ class NiuBleTransferPolicyTest {
         assertEquals(3_500, p21.compatImageLimitBytes)
         assertFalse(p21.overlayCleanupEnabled)
         assertNull(p21.validationMessage())
+
+        for (model in NiuPhotoModel.entries) {
+            val v21 = niuBleDefaultTransferConfig(model, 21)
+            assertTrue("${model.name} v21 entry", v21.autoNavigationEntry)
+            assertTrue("${model.name} v21 end", v21.autoNavigationEnd)
+            assertTrue("${model.name} v21 exit", v21.autoNavigationExit)
+            val v20 = niuBleDefaultTransferConfig(model, 20)
+            assertFalse("${model.name} v20 entry", v20.autoNavigationEntry)
+            assertFalse("${model.name} v20 end", v20.autoNavigationEnd)
+            assertFalse("${model.name} v20 exit", v20.autoNavigationExit)
+        }
     }
 
     @Test fun autoResolverDefaultsFollowAllElevenModelsAndIgnoreLegacyConfirmedStrategy() {
@@ -53,7 +69,7 @@ class NiuBleTransferPolicyTest {
             }
         }
         // Bluetooth 20 standard-first models.
-        for (model in listOf(NiuPhotoModel.WIND, NiuPhotoModel.FX_WIND, NiuPhotoModel.FS_CITI_2026, NiuPhotoModel.NLT_CITI_2025, NiuPhotoModel.NST_SPORT_2025)) {
+        for (model in listOf(NiuPhotoModel.WIND, NiuPhotoModel.FX_WIND, NiuPhotoModel.FS_CITI_2026, NiuPhotoModel.NLT_CITI_2025, NiuPhotoModel.NST_SPORT_2025, NiuPhotoModel.MT_SPORT_2026)) {
             val decision = niuBleResolveTransferStrategy(niuBleDefaultTransferConfig(model, 20), model, 20)
             assertEquals(model.name, NiuBleTransferStrategy.STANDARD, decision.strategy)
             assertFalse(decision.manual)
@@ -282,6 +298,16 @@ class NiuBleTransferPolicyTest {
             niuBleVersionMismatch(NiuPhotoModel.NX_MARATHON_2026, null, 20),
         )
         assertNull(niuBleVersionMismatch(NiuPhotoModel.NX_MARATHON_2026, null, 21))
+        assertEquals(
+            NiuBleVersionMismatch(NiuPhotoModel.NX_WIND_PLUS, 21, 20),
+            niuBleVersionMismatch(NiuPhotoModel.NX_WIND_PLUS, null, 20),
+        )
+        assertNull(niuBleVersionMismatch(NiuPhotoModel.NX_WIND_PLUS, null, 21))
+        assertEquals(
+            NiuBleVersionMismatch(NiuPhotoModel.FX_WIND_PLUS, 21, 20),
+            niuBleVersionMismatch(NiuPhotoModel.FX_WIND_PLUS, null, 20),
+        )
+        assertNull(niuBleVersionMismatch(NiuPhotoModel.FX_WIND_PLUS, null, 21))
         assertNull(niuBleVersionMismatch(NiuPhotoModel.FXT_SPORT, null, 20))
         assertNull(niuBleVersionMismatch(NiuPhotoModel.FXT_SPORT, null, 21))
         assertNull(niuBleVersionMismatch(NiuPhotoModel.NXT_SPORT, null, 20))
@@ -356,6 +382,14 @@ class NiuBleTransferPolicyTest {
         assertEquals(NiuBleTransferMode.COMPATIBLE, edited.modeFor(20))
         assertEquals(NiuBleTransferMode.AUTO, edited.modeFor(21))
         assertNull(niuBleCustomPresetForLiveVersion(null, NiuPhotoModel.WIND, 10))
+    }
+
+    @Test fun mtSportReferenceDoesNotOverrideLiveGatt() {
+        val model = NiuPhotoModel.MT_SPORT_2026
+        assertNull(niuBleVersionMismatch(model, null, 20))
+        val mismatch = niuBleVersionMismatch(model, null, 21)!!
+        assertEquals(20, mismatch.selectedVersion)
+        assertEquals(21, mismatch.liveVersion)
     }
 
     @Test fun selectionVersionConfirmationRequiresLiveGattAndUnchangedSelection() {
@@ -551,35 +585,143 @@ class NiuBleTransferPolicyTest {
     }
 
     @Test fun codecRoundTripsAndRejectsCorruptOrInapplicableFields() {
-            val config = NiuBleTransferConfig(
-            mode = NiuBleTransferMode.COMPATIBLE,
-            autoFallbackOnAckTimeout = true,
-            autoNavigationEntryExit = true,
-            staticKeepAlive = true,
-            staticKeepAliveIntervalMs = 2_500,
-            overlayCleanupEnabled = true,
-            overlayCleanupIntervalMs = 6_000,
-            compatImageLimitBytes = 6_144,
-            firstImageWaitMs = 1_200,
-            infoOffsetMs = 170,
-            firstChunkOffsetMs = 280,
-            chunkIntervalMs = 20,
-            refreshIntervalMs = 2_200,
-            receiptTimeoutMs = 3_500,
-            confirmedStrategy = NiuBleTransferStrategy.COMPATIBLE,
+        for (entry in listOf(true, false)) {
+            for (end in listOf(true, false)) {
+                for (exit in listOf(true, false)) {
+                    val config = NiuBleTransferConfig(
+                        mode = NiuBleTransferMode.COMPATIBLE,
+                        autoFallbackOnAckTimeout = true,
+                        autoNavigationEntry = entry,
+                        autoNavigationEnd = end,
+                        autoNavigationExit = exit,
+                        staticKeepAlive = true,
+                        staticKeepAliveIntervalMs = 2_500,
+                        overlayCleanupEnabled = true,
+                        overlayCleanupIntervalMs = 6_000,
+                        compatImageLimitBytes = 6_144,
+                        firstImageWaitMs = 1_200,
+                        infoOffsetMs = 170,
+                        firstChunkOffsetMs = 280,
+                        chunkIntervalMs = 20,
+                        refreshIntervalMs = 2_200,
+                        receiptTimeoutMs = 3_500,
+                        confirmedStrategy = NiuBleTransferStrategy.COMPATIBLE,
+                    )
+                    val raw = NiuBleTransferConfigCodec.encode(config)
+                    assertEquals("entry=$entry end=$end exit=$exit",
+                        config, NiuBleTransferConfigCodec.decode(raw, 21))
+                    val decoded20 = NiuBleTransferConfigCodec.decode(raw, 20)
+                    assertFalse("entry=$entry v20 entry ignored", decoded20.autoNavigationEntry)
+                    assertFalse("end=$end v20 end ignored", decoded20.autoNavigationEnd)
+                    assertFalse("exit=$exit v20 exit ignored", decoded20.autoNavigationExit)
+                    assertFalse(decoded20.overlayCleanupEnabled)
+                    assertEquals(1_200, decoded20.firstImageWaitMs)
+                }
+            }
+        }
+
+        val factory21 = niuBleDefaultTransferConfig(null, 21)
+        val legacyBase = NiuBleTransferConfigCodec.encode(factory21)
+            .replace("autoNavEntry=1", "autoNav=1")
+            .replace(";autoNavEnd=1", "")
+            .replace(";autoNavExit=1", "")
+        val legacyTrue = NiuBleTransferConfigCodec.decode(legacyBase, 21)
+        assertTrue(legacyTrue.autoNavigationEntry)
+        assertTrue(legacyTrue.autoNavigationEnd)
+        assertTrue(legacyTrue.autoNavigationExit)
+        val legacyFalse = NiuBleTransferConfigCodec.decode(legacyBase.replace("autoNav=1", "autoNav=0"), 21)
+        assertFalse(legacyFalse.autoNavigationEntry)
+        assertFalse(legacyFalse.autoNavigationEnd)
+        assertFalse(legacyFalse.autoNavigationExit)
+        assertFalse(NiuBleTransferConfigCodec.decode(legacyBase, 20).autoNavigationEntry)
+        assertFalse(NiuBleTransferConfigCodec.decode(legacyBase, 20).autoNavigationEnd)
+        assertFalse(NiuBleTransferConfigCodec.decode(legacyBase, 20).autoNavigationExit)
+
+        // Older split profile missing END mirrors the saved exit value.
+        val splitExitOn = NiuBleTransferConfigCodec.encode(factory21.copy(
+            autoNavigationEntry = false,
+            autoNavigationEnd = false,
+            autoNavigationExit = true,
+        )).replace(";autoNavEnd=0", "")
+        val migratedExitOn = NiuBleTransferConfigCodec.decode(splitExitOn, 21)
+        assertFalse(migratedExitOn.autoNavigationEntry)
+        assertTrue(migratedExitOn.autoNavigationExit)
+        assertTrue(migratedExitOn.autoNavigationEnd)
+        val splitExitOff = NiuBleTransferConfigCodec.encode(factory21.copy(
+            autoNavigationEntry = true,
+            autoNavigationEnd = true,
+            autoNavigationExit = false,
+        )).replace(";autoNavEnd=1", "")
+        val migratedExitOff = NiuBleTransferConfigCodec.decode(splitExitOff, 21)
+        assertTrue(migratedExitOff.autoNavigationEntry)
+        assertFalse(migratedExitOff.autoNavigationExit)
+        assertFalse(migratedExitOff.autoNavigationEnd)
+
+        // New independent fields win over any legacy key.
+        val independent = NiuBleTransferConfigCodec.decode(
+            "${NiuBleTransferConfigCodec.encode(factory21.copy(
+                autoNavigationEntry = true,
+                autoNavigationEnd = false,
+                autoNavigationExit = false,
+            ))};autoNav=1",
+            21,
         )
-        val raw = NiuBleTransferConfigCodec.encode(config)
-        assertEquals(config, NiuBleTransferConfigCodec.decode(raw, 21))
+        assertTrue(independent.autoNavigationEntry)
+        assertFalse(independent.autoNavigationEnd)
+        assertFalse(independent.autoNavigationExit)
 
-        val decoded20 = NiuBleTransferConfigCodec.decode(raw, 20)
-        assertFalse(decoded20.autoNavigationEntryExit)
-        assertFalse(decoded20.overlayCleanupEnabled)
-        assertEquals(1_200, decoded20.firstImageWaitMs)
-
-        assertEquals(niuBleDefaultTransferConfig(null, 21), NiuBleTransferConfigCodec.decode("bad", 21))
-        val corrupt = raw.replace("compatLimit=6144", "compatLimit=1")
+        assertEquals(factory21, NiuBleTransferConfigCodec.decode("bad", 21))
+        val corrupt = NiuBleTransferConfigCodec.encode(factory21.copy(infoOffsetMs = 170))
+            .replace("compatLimit=3500", "compatLimit=1")
         val safe = NiuBleTransferConfigCodec.decode(corrupt, 21)
         assertEquals(3_500, safe.compatImageLimitBytes)
+    }
+
+    @Test fun v21ModelDefaultAndResetEnableAllThreeNavigationFlags() {
+        val prefs = MemoryPrefs()
+        val model = NiuPhotoModel.NX_MARATHON_2026
+        val defaults = NiuBleTransferConfigStore.loadModelOrDefault(prefs, model, 21)
+        assertTrue(defaults.autoNavigationEntry)
+        assertTrue(defaults.autoNavigationEnd)
+        assertTrue(defaults.autoNavigationExit)
+        for (candidate in NiuPhotoModel.entries) {
+            val resolved = NiuBleTransferConfigStore.loadModelOrDefault(prefs, candidate, 21)
+            assertTrue(candidate.name, resolved.autoNavigationEntry)
+            assertTrue(candidate.name, resolved.autoNavigationEnd)
+            assertTrue(candidate.name, resolved.autoNavigationExit)
+        }
+
+        // Saved model and device profiles can independently override every flag.
+        val saved = defaults.copy(
+            autoNavigationEntry = false,
+            autoNavigationEnd = true,
+            autoNavigationExit = false,
+        )
+        assertTrue(NiuBleTransferConfigStore.saveModel(prefs, model, 21, saved))
+        assertEquals(saved, NiuBleTransferConfigStore.loadModelOrDefault(prefs, model, 21))
+        assertEquals(saved, NiuBleTransferConfigStore.load(prefs, firstDigest, model, 21))
+        val customDevice = saved.copy(
+            autoNavigationEntry = true,
+            autoNavigationEnd = false,
+            autoNavigationExit = true,
+        )
+        assertTrue(NiuBleTransferConfigStore.save(prefs, firstDigest, model, 21, customDevice))
+        assertEquals(customDevice, NiuBleTransferConfigStore.load(prefs, firstDigest, model, 21))
+        assertEquals(saved, NiuBleTransferConfigStore.load(prefs, secondDigest, model, 21))
+
+        // Reset restores all three v21 defaults; v20 remains off/off/off.
+        NiuBleTransferConfigStore.clearModel(prefs, model, 21)
+        assertEquals(defaults, NiuBleTransferConfigStore.loadModelOrDefault(prefs, model, 21))
+        NiuBleTransferConfigStore.clearDeviceOverride(prefs, firstDigest, model, 21)
+        assertEquals(defaults, NiuBleTransferConfigStore.load(prefs, firstDigest, model, 21))
+        val wind21 = NiuBleTransferConfigStore.loadModelOrDefault(prefs, NiuPhotoModel.WIND, 21)
+        assertTrue(wind21.autoNavigationEntry)
+        assertTrue(wind21.autoNavigationEnd)
+        assertTrue(wind21.autoNavigationExit)
+        val marathon20 = NiuBleTransferConfigStore.loadModelOrDefault(prefs, model, 20)
+        assertFalse(marathon20.autoNavigationEntry)
+        assertFalse(marathon20.autoNavigationEnd)
+        assertFalse(marathon20.autoNavigationExit)
     }
 
     @Test fun storeIsolatesDigestModelAndProtocolAndForgetClearsOnlyThatDevice() {
@@ -640,7 +782,8 @@ class NiuBleTransferPolicyTest {
         val modelDefault = NiuBleTransferConfig(
             mode = NiuBleTransferMode.COMPATIBLE,
             autoFallbackOnAckTimeout = false,
-            autoNavigationEntryExit = true,
+            autoNavigationEntry = true,
+            autoNavigationExit = false,
             staticKeepAlive = true,
             staticKeepAliveIntervalMs = 3_200,
             overlayCleanupEnabled = true,

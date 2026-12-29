@@ -482,13 +482,15 @@ internal fun niuDashboardBlePreference(model: InstrumentModel, observed: Int?): 
     else -> null
 }
 
-/** Default BLE version hint from the standard vehicle model; unknown models fall back to a preference or 20. */
+/** Default BLE version hint; FXT Sport keeps reference 20 but follows a live 20/21 observation. */
 internal fun niuPhotoModelDefaultBleVersion(
     model: NiuPhotoModel,
     observedProtocol: Int? = null,
-): Int = when (niuPhotoModelReferenceProtocol(model)) {
-    "21" -> NiuBleCustomPresetVersion21
-    "20" -> NiuBleCustomPresetVersion20
+): Int = when {
+    model == NiuPhotoModel.FXT_SPORT ->
+        observedProtocol?.takeIf { it in setOf(20, 21) } ?: NiuBleCustomPresetVersion20
+    niuPhotoModelReferenceProtocol(model) == "21" -> NiuBleCustomPresetVersion21
+    niuPhotoModelReferenceProtocol(model) == "20" -> NiuBleCustomPresetVersion20
     else -> observedProtocol?.takeIf { it in setOf(20, 21) } ?: NiuBleCustomPresetVersion20
 }
 

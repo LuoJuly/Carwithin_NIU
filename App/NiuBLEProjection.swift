@@ -8460,6 +8460,15 @@ final class NiuBLEAuthorizedNavigationModuleProvider:
         (module as? NiuWindPhotoChannel)?.isV21PhotoNavigationEntryConfirmed == true
     }
 
+    var isV21PhotoNavigationExitEligible: Bool {
+        (module as? NiuWindPhotoChannel)?.isV21PhotoNavigationExitEligible == true
+    }
+
+    func markV21PhotoAcknowledged() {
+        guard isBound else { return }
+        (module as? NiuWindPhotoChannel)?.markV21PhotoAcknowledged()
+    }
+
     func bindPhotoPreparation(_ write: @escaping (Data, @escaping (Bool) -> Void) -> Void) {
         (module as? NiuWindPhotoChannel)?.writePreparation = write
     }
@@ -8468,9 +8477,13 @@ final class NiuBLEAuthorizedNavigationModuleProvider:
         (module as? NiuWindPhotoChannel)?.cancelPreparationWrite = cancel
     }
 
-    func setV21NavigationAutoEnabled(_ enabled: Bool) {
-        (module as? NiuWindPhotoChannel)?.setV21AutoNavigationEnabled(enabled)
-        if !enabled { v21PreparationPending = false }
+    func setV21NavigationPolicy(autoEntry: Bool, autoExit: Bool, autoEnd: Bool = false) {
+        (module as? NiuWindPhotoChannel)?.setV21AutoNavigationPolicy(
+            autoEntry: autoEntry,
+            autoExit: autoExit,
+            autoEnd: autoEnd
+        )
+        if !autoEntry { v21PreparationPending = false }
     }
 
     func cancelPhotoPreparation() {
@@ -8487,7 +8500,7 @@ final class NiuBLEAuthorizedNavigationModuleProvider:
         guard isBound else { return }
         guard let wind = module as? NiuWindPhotoChannel,
               wind.canBus != nil,
-              wind.isV21PhotoNavigationEntryConfirmed else { return }
+              wind.isV21PhotoNavigationExitEligible else { return }
         wind.requestPhotoNavigationExitIfNeeded()
     }
 
@@ -8531,7 +8544,7 @@ final class NiuBLEAuthorizedNavigationModuleProvider:
     func pollPhotoPreparation() -> String? {
         guard isBound else { return NiuBLECL("车辆授权会话已变化") }
         let wind = module as? NiuWindPhotoChannel
-        if module.protocolVersion == 21, let wind, wind.v21AutoNavigationEnabled {
+        if module.protocolVersion == 21, let wind, wind.v21AutoNavigationEntryEnabled {
             switch wind.advanceV21Preparation() {
             case .pending(let message):
                 v21PreparationPending = true
@@ -8565,7 +8578,7 @@ final class NiuBLEAuthorizedNavigationModuleProvider:
         guard isBound else { return false }
         if module.protocolVersion == 21,
            let wind = module as? NiuWindPhotoChannel,
-           wind.v21AutoNavigationEnabled {
+           wind.v21AutoNavigationEntryEnabled {
             switch wind.advanceV21Preparation() {
             case .ready:
                 v21PreparationPending = false
@@ -8756,7 +8769,7 @@ final class NiuBLEAuthorizedNavigationModuleProvider:
             return
         }
         if let wind = module as? NiuWindPhotoChannel {
-            if module.protocolVersion == 21, wind.v21AutoNavigationEnabled,
+            if module.protocolVersion == 21, wind.v21NavigationReplyEnabled,
                wind.receiveV21NavigationReply(data) {
                 return
             }
@@ -14692,13 +14705,18 @@ final class NiuWindPhotoChannel: NiuBLEAuthorizedNavigationModule,
         case idle, entering, entered, manual, failed, stopping, stopped
     }
 
-    private(set) var v21AutoNavigationEnabled = false
+    private(set) var v21AutoNavigationEntryEnabled = false
+    private(set) var v21AutoNavigationEndEnabled = false
+    private(set) var v21AutoNavigationExitEnabled = false
+    private var v21PhotoAcknowledged = false
     private var v21State: V21State = .idle
     private var v21EntrySubmitted = false
     private var v21EntryWritten = false
     private var v21EntryPendingReply: NiuBLEPhotoNavigationEntryReply?
     private var v21EntryDeadline: TimeInterval?
     private var v21EntryReader = NiuBLEPhotoNavigationReplyReader()
+    private var v21ExitAction: NiuBLEPhotoNavigationEntryAction = .stop
+    private var v21StopAfterEnd = false
     private var v21ExitWritten = false
     private var v21ExitPendingReply: NiuBLEPhotoNavigationEntryReply?
     private var v21ExitDeadline: TimeInterval?
@@ -14716,31 +14734,112 @@ final class NiuWindPhotoChannel: NiuBLEAuthorizedNavigationModule,
     var v21Clock: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
 
     var isV21PhotoNavigationEntryConfirmed: Bool {
-        protocolVersion == 21 && v21AutoNavigationEnabled && v21State == .entered
+        protocolVersion == 21 && v21AutoNavigationEntryEnabled && v21State == .entered
     }
 
-    func setV21AutoNavigationEnabled(_ enabled: Bool) {
+    var v21NavigationReplyEnabled: Bool {
+        protocolVersion == 21 && (v21AutoNavigationEntryEnabled ||
+            v21AutoNavigationEndEnabled || v21AutoNavigationExitEnabled)
+    }
+
+    var isV21PhotoNavigationExitEligible: Bool {
+        guard protocolVersion == 21, isReady, canBus != nil,
+              v21AutoNavigationEndEnabled || v21AutoNavigationExitEnabled else {
+            return false
+        }
+        if v21AutoNavigationEntryEnabled {
+            return v21State == .entered
+        }
+        return v21PhotoAcknowledged && (v21State == .idle || v21State == .manual)
+    }
+
+    func markV21PhotoAcknowledged() {
+        guard protocolVersion == 21, isReady, v21State != .stopping else { return }
+        v21PhotoAcknowledged = true
+        if !v21AutoNavigationEntryEnabled &&
+            (v21AutoNavigationEndEnabled || v21AutoNavigationExitEnabled) &&
+            v21State == .stopped {
+            v21State = .idle
+        }
+    }
+
+    func setV21AutoNavigationPolicy(autoEntry: Bool, autoExit: Bool, autoEnd: Bool = false) {
         guard protocolVersion == 21 else {
-            v21AutoNavigationEnabled = false
+            v21AutoNavigationEntryEnabled = false
+            v21AutoNavigationEndEnabled = false
+            v21AutoNavigationExitEnabled = false
             return
         }
-        guard v21AutoNavigationEnabled != enabled else { return }
-        if !enabled {
-            cancelV21PreparationIfPending()
-            v21Token &+= 1
-            v21State = .idle
-            v21EntrySubmitted = false
-            v21EntryWritten = false
-            v21EntryPendingReply = nil
-            v21EntryDeadline = nil
-            v21EntryReader.reset()
-            v21ExitWritten = false
-            v21ExitPendingReply = nil
-            v21ExitDeadline = nil
-            v21ExitReader.reset()
-            photoNavigationHint = nil
+        guard v21AutoNavigationEntryEnabled != autoEntry ||
+                v21AutoNavigationEndEnabled != autoEnd ||
+                v21AutoNavigationExitEnabled != autoExit else { return }
+        if !autoEntry && !autoExit && !autoEnd {
+            resetV21LifecycleState()
+        } else {
+            if v21AutoNavigationEntryEnabled && !autoEntry {
+                cancelV21EntryState()
+            }
+            if v21State == .stopping && !autoExit && !autoEnd {
+                cancelV21ExitStateIfPending()
+            }
         }
-        v21AutoNavigationEnabled = enabled
+        v21AutoNavigationEntryEnabled = autoEntry
+        v21AutoNavigationEndEnabled = autoEnd
+        v21AutoNavigationExitEnabled = autoExit
+        if !autoExit && !autoEnd { v21PhotoAcknowledged = false }
+    }
+
+    private func resetV21LifecycleState() {
+        if v21State == .entering || (v21State == .stopping && !v21ExitWritten) {
+            cancelPreparationWrite?()
+        }
+        v21Token &+= 1
+        v21State = .idle
+        v21EntrySubmitted = false
+        v21EntryWritten = false
+        v21EntryPendingReply = nil
+        v21EntryDeadline = nil
+        v21EntryReader.reset()
+        v21ExitAction = .stop
+        v21StopAfterEnd = false
+        v21ExitWritten = false
+        v21ExitPendingReply = nil
+        v21ExitDeadline = nil
+        v21ExitReader.reset()
+        v21ExitTimedOut = false
+        timedOutV21Entry = false
+        lateV21EntryReplyLogged = false
+        lateV21ExitReplyLogged = false
+        photoNavigationHint = nil
+        v21PhotoAcknowledged = false
+    }
+
+    private func cancelV21EntryState() {
+        let wasEntering = v21State == .entering
+        if v21State != .stopping && v21State != .stopped {
+            v21Token &+= 1
+            if wasEntering { cancelPreparationWrite?() }
+            v21State = .idle
+        }
+        v21EntrySubmitted = false
+        v21EntryWritten = false
+        v21EntryPendingReply = nil
+        v21EntryDeadline = nil
+        v21EntryReader.reset()
+        timedOutV21Entry = false
+        lateV21EntryReplyLogged = false
+        photoNavigationHint = nil
+    }
+
+    private func cancelV21ExitStateIfPending() {
+        guard v21State == .stopping, !v21ExitWritten else { return }
+        v21Token &+= 1
+        v21ExitPendingReply = nil
+        v21StopAfterEnd = false
+        cancelPreparationWrite?()
+        v21State = .stopped
+        v21ExitDeadline = nil
+        v21ExitReader.reset()
     }
 
     private func emitV21(_ message: String) {
@@ -14748,7 +14847,7 @@ final class NiuWindPhotoChannel: NiuBLEAuthorizedNavigationModule,
     }
 
     func advanceV21Preparation() -> V21PreparationResult {
-        guard protocolVersion == 21, v21AutoNavigationEnabled, isReady else { return .ready }
+        guard protocolVersion == 21, v21AutoNavigationEntryEnabled, isReady else { return .ready }
         switch v21State {
         case .entering:
             if let deadline = v21EntryDeadline, v21Clock() >= deadline {
@@ -14852,72 +14951,98 @@ final class NiuWindPhotoChannel: NiuBLEAuthorizedNavigationModule,
         emitV21(message)
     }
 
-    /// Normal user exit. The caller verifies the grant and live ownership first; this
-    /// submits at most one stop frame and never retries or writes after invalidation.
+    /// Normal manual exit. Sends END (13), STOP (14), or serial END then STOP only
+    /// after a successful matching business reply; never retries after rejection,
+    /// timeout, cancellation or invalidation.
     func requestPhotoNavigationExitIfNeeded() {
-        guard protocolVersion == 21, v21AutoNavigationEnabled, isReady, v21State == .entered,
+        guard isV21PhotoNavigationExitEligible,
               let bus = canBus, let writePreparation else { return }
+        let exitOnly = !v21AutoNavigationEntryEnabled
+        if exitOnly { v21PhotoAcknowledged = false }
+        let action: NiuBLEPhotoNavigationEntryAction =
+            v21AutoNavigationEndEnabled ? .end : .stop
+        let stopAfterEnd = v21AutoNavigationEndEnabled && v21AutoNavigationExitEnabled
+        beginV21ExitStep(action: action, stopAfterEnd: stopAfterEnd,
+                         bus: bus, writePreparation: writePreparation)
+    }
+
+    private func beginV21ExitStep(action: NiuBLEPhotoNavigationEntryAction,
+                                  stopAfterEnd: Bool,
+                                  bus: Bool,
+                                  writePreparation: @escaping (Data, @escaping (Bool) -> Void) -> Void) {
         v21Token &+= 1
         let token = v21Token
         v21State = .stopping
+        v21ExitAction = action
+        v21StopAfterEnd = stopAfterEnd
         v21ExitWritten = false
         v21ExitPendingReply = nil
         v21ExitDeadline = nil
         v21ExitTimedOut = false
         lateV21ExitReplyLogged = false
         v21ExitReader.reset()
-        emitV21("导航退出 · 总线 \(NiuBLEPhotoNavigationEntryFrame.busLabel(bus)) · 等待写入和仪表确认")
-        let frame = NiuBLEPhotoNavigationEntryFrame.frame(canBus: bus, action: .stop)
+        emitV21("\(action.label) · 总线 \(NiuBLEPhotoNavigationEntryFrame.busLabel(bus)) · 等待写入和仪表确认")
+        let frame = NiuBLEPhotoNavigationEntryFrame.frame(canBus: bus, action: action)
         writePreparation(frame) { [weak self] success in
-            guard let self, self.v21Token == token, self.v21State == .stopping, self.isReady else { return }
+            guard let self, self.v21Token == token, self.v21State == .stopping,
+                  self.v21ExitAction == action, self.isReady else { return }
             if !success {
                 self.v21ExitPendingReply = nil
+                self.v21StopAfterEnd = false
                 self.v21State = .stopped
                 self.v21ExitWritten = false
                 self.v21ExitDeadline = nil
-                self.emitV21("导航退出 · 系统写入失败，未重试")
+                self.v21ExitReader.reset()
+                self.emitV21("\(action.label) · 系统写入失败，未重试")
                 return
             }
             self.v21ExitWritten = true
             self.v21ExitDeadline = self.v21Clock() + NiuBLEPhotoNavigationEntryFrame.exitReplyTimeout
-            self.emitV21("导航退出 · 写入完成，等待仪表回执（限时 \(Int(NiuBLEPhotoNavigationEntryFrame.exitReplyTimeout * 1000)) ms）")
+            self.emitV21("\(action.label) · 写入完成，等待仪表回执（限时 \(Int(NiuBLEPhotoNavigationEntryFrame.exitReplyTimeout * 1000)) ms）")
             if let pendingReply = self.v21ExitPendingReply {
                 self.v21ExitPendingReply = nil
-                self.applyV21ExitReply(pendingReply)
+                self.applyV21ExitReply(pendingReply, action: action)
             } else {
                 DispatchQueue.main.asyncAfter(deadline: .now() + NiuBLEPhotoNavigationEntryFrame.exitReplyTimeout) { [weak self] in
-                    self?.expireV21ExitIfNeeded()
+                    guard let self, self.v21Token == token, self.v21State == .stopping,
+                          self.v21ExitAction == action, self.isReady else { return }
+                    self.expireV21ExitIfNeeded()
                 }
             }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
             guard let self, self.v21Token == token, self.v21State == .stopping,
-                  !self.v21ExitWritten, self.isReady else { return }
+                  self.v21ExitAction == action, !self.v21ExitWritten, self.isReady else { return }
+            self.v21StopAfterEnd = false
             self.v21State = .stopped
             self.v21ExitPendingReply = nil
             self.v21ExitDeadline = nil
             self.v21ExitReader.reset()
             self.cancelPreparationWrite?()
-            self.emitV21("导航退出 · 系统写入超时，已结束")
+            self.emitV21("\(action.label) · 系统写入超时，已结束")
         }
     }
 
     func expireV21ExitIfNeeded() {
         guard protocolVersion == 21, v21State == .stopping, v21ExitWritten,
               let deadline = v21ExitDeadline, v21Clock() >= deadline else { return }
+        let action = v21ExitAction
+        v21StopAfterEnd = false
         v21State = .stopped
         v21ExitTimedOut = true
         v21ExitWritten = false
         v21ExitPendingReply = nil
         v21ExitDeadline = nil
         v21ExitReader.reset()
-        emitV21("导航退出 · 未收到仪表回执（\(Int(NiuBLEPhotoNavigationEntryFrame.exitReplyTimeout * 1000)) ms，已结束）")
+        emitV21("\(action.label) · 未收到仪表回执（\(Int(NiuBLEPhotoNavigationEntryFrame.exitReplyTimeout * 1000)) ms，已结束）")
     }
 
     /// Cancels an unfinished entry preparation without sending an exit or retrying.
     /// If the entry frame may already be on the wire, remain in manual fallback.
     func cancelV21PreparationIfPending() {
-        guard protocolVersion == 21, v21AutoNavigationEnabled else { return }
+        guard protocolVersion == 21,
+              v21AutoNavigationEntryEnabled || v21AutoNavigationEndEnabled ||
+                v21AutoNavigationExitEnabled else { return }
         switch v21State {
         case .entering:
             v21Token &+= 1
@@ -14937,15 +15062,18 @@ final class NiuWindPhotoChannel: NiuBLEAuthorizedNavigationModule,
             v21EntryDeadline = nil
             v21EntryReader.reset()
         case .stopping:
+            let action = v21ExitAction
+            let wasWritten = v21ExitWritten
             v21Token &+= 1
             v21ExitPendingReply = nil
-            if !v21ExitWritten {
+            v21StopAfterEnd = false
+            if !wasWritten {
                 cancelPreparationWrite?()
-                v21State = .stopped
-                v21ExitDeadline = nil
-                v21ExitReader.reset()
-                emitV21("导航退出 · 已取消等待系统写入")
+                emitV21("\(action.label) · 已取消等待系统写入")
             }
+            v21State = .stopped
+            v21ExitDeadline = nil
+            v21ExitReader.reset()
         default:
             break
         }
@@ -14954,7 +15082,7 @@ final class NiuWindPhotoChannel: NiuBLEAuthorizedNavigationModule,
     /// Returns true only when this notification belonged to the current entry/exit
     /// exchange (including a discarded late reply). Other frames return false.
     func receiveV21NavigationReply(_ data: Data) -> Bool {
-        guard protocolVersion == 21, v21AutoNavigationEnabled, isReady else { return false }
+        guard protocolVersion == 21, v21NavigationReplyEnabled, isReady else { return false }
         switch v21State {
         case .entering:
             guard v21EntrySubmitted else { return false }
@@ -14991,12 +15119,13 @@ final class NiuWindPhotoChannel: NiuBLEAuthorizedNavigationModule,
             }
             return false
         case .stopping:
+            let action = v21ExitAction
             if v21ExitWritten {
                 if let deadline = v21ExitDeadline, v21Clock() >= deadline {
                     expireV21ExitIfNeeded()
                     if isCompleteEntryReplyFrame(data) {
                         lateV21ExitReplyLogged = true
-                        emitV21("导航退出 · 迟到回执已忽略（未重试、未再发送）")
+                        emitV21("\(action.label) · 迟到回执已忽略（未重试、未再发送）")
                     }
                     return true
                 }
@@ -15007,7 +15136,7 @@ final class NiuWindPhotoChannel: NiuBLEAuthorizedNavigationModule,
                 case .unrelated:
                     return false
                 case .accepted, .businessRejected(_), .abnormal(_), .malformed(_):
-                    applyV21ExitReply(reply)
+                    applyV21ExitReply(reply, action: action)
                     return true
                 }
             }
@@ -15026,7 +15155,7 @@ final class NiuWindPhotoChannel: NiuBLEAuthorizedNavigationModule,
             guard v21ExitTimedOut, !lateV21ExitReplyLogged else { return false }
             if isCompleteEntryReplyFrame(data) {
                 lateV21ExitReplyLogged = true
-                emitV21("导航退出 · 迟到回执已忽略（未重试、未再发送）")
+                emitV21("\(v21ExitAction.label) · 迟到回执已忽略（未重试、未再发送）")
                 return true
             }
             return false
@@ -15045,23 +15174,37 @@ final class NiuWindPhotoChannel: NiuBLEAuthorizedNavigationModule,
         }
     }
 
-    private func applyV21ExitReply(_ reply: NiuBLEPhotoNavigationEntryReply) {
+    private func applyV21ExitReply(_ reply: NiuBLEPhotoNavigationEntryReply,
+                                   action: NiuBLEPhotoNavigationEntryAction) {
         switch reply {
         case .accepted:
-            finishV21Exit("导航退出 · 仪表已确认")
+            if action == .end && v21StopAfterEnd {
+                guard v21AutoNavigationExitEnabled, isReady,
+                      let bus = canBus,
+                      let writePreparation = writePreparation else {
+                    finishV21Exit("导航退出 · 授权或会话所有权已失效，未发送")
+                    return
+                }
+                emitV21("导航结束 · 仪表已确认")
+                beginV21ExitStep(action: .stop, stopAfterEnd: false,
+                                 bus: bus, writePreparation: writePreparation)
+                return
+            }
+            finishV21Exit("\(action.label) · 仪表已确认")
         case .businessRejected(let status):
-            finishV21Exit(NiuBLEPhotoNavigationEntryFrame.rejectionMessage(.stop, status: status))
+            finishV21Exit(NiuBLEPhotoNavigationEntryFrame.rejectionMessage(action, status: status))
         case .abnormal(let code):
-            finishV21Exit(NiuBLEPhotoNavigationEntryFrame.abnormalMessage(.stop, code: code))
+            finishV21Exit(NiuBLEPhotoNavigationEntryFrame.abnormalMessage(action, code: code))
         case .malformed(let reason):
-            finishV21Exit(NiuBLEPhotoNavigationEntryFrame.malformedMessage(.stop, reason: reason))
+            finishV21Exit(NiuBLEPhotoNavigationEntryFrame.malformedMessage(action, reason: reason))
         default:
-            finishV21Exit(NiuBLEPhotoNavigationEntryFrame.malformedMessage(.stop, reason: NiuBLECL("回执无效")))
+            finishV21Exit(NiuBLEPhotoNavigationEntryFrame.malformedMessage(action, reason: NiuBLECL("回执无效")))
         }
     }
 
     private func finishV21Exit(_ message: String) {
         v21State = .stopped
+        v21StopAfterEnd = false
         v21ExitWritten = false
         v21ExitPendingReply = nil
         v21ExitDeadline = nil
@@ -15139,6 +15282,8 @@ final class NiuWindPhotoChannel: NiuBLEAuthorizedNavigationModule,
         if v21State == .entering || v21State == .stopping || v21State == .entered {
             v21State = .stopped
         }
+        v21StopAfterEnd = false
+        v21PhotoAcknowledged = false
         v21EntrySubmitted = false
         v21EntryWritten = false
         v21EntryPendingReply = nil
@@ -16991,7 +17136,9 @@ struct NiuBLETransportProfile: Codable, Equatable, Sendable {
     var rememberedStrategy: NiuBLETransportStrategy?
     var compatibilityConfirmedUsable: Bool
     var autoSwitchOnReceiptTimeout: Bool
-    var v21AutoNavigationLifecycle: Bool
+    var v21AutoNavigationEntry: Bool
+    var v21AutoNavigationEnd: Bool
+    var v21AutoNavigationExit: Bool
     var staticFrameKeepAliveEnabled: Bool
     var staticFrameKeepAliveIntervalMilliseconds: Int
     var overlayCleanupEnabled: Bool
@@ -17010,7 +17157,9 @@ struct NiuBLETransportProfile: Codable, Equatable, Sendable {
         self.rememberedStrategy = nil
         self.compatibilityConfirmedUsable = false
         self.autoSwitchOnReceiptTimeout = true
-        self.v21AutoNavigationLifecycle = false
+        self.v21AutoNavigationEntry = protocolVersion == 21
+        self.v21AutoNavigationEnd = protocolVersion == 21
+        self.v21AutoNavigationExit = protocolVersion == 21
         self.staticFrameKeepAliveEnabled = false
         self.staticFrameKeepAliveIntervalMilliseconds = 2000
         self.overlayCleanupEnabled = false
@@ -17030,6 +17179,132 @@ struct NiuBLETransportProfile: Codable, Equatable, Sendable {
             self.compatibilityChunkSpacingMilliseconds = 16
             self.compatibilityRefreshIntervalMilliseconds = 450
         }
+    }
+
+    /// All BLE v21 models default all three independent navigation flags (12/13/14) on.
+    static func defaultProfile(for model: NiuPhotoModel,
+                               protocolVersion: Int) -> NiuBLETransportProfile {
+        NiuBLETransportProfile(protocolVersion: protocolVersion)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case protocolVersion
+        case strategy
+        case rememberedStrategy
+        case compatibilityConfirmedUsable
+        case autoSwitchOnReceiptTimeout
+        case v21AutoNavigationLifecycle
+        case v21AutoNavigationEntry
+        case v21AutoNavigationEnd
+        case v21AutoNavigationExit
+        case staticFrameKeepAliveEnabled
+        case staticFrameKeepAliveIntervalMilliseconds
+        case overlayCleanupEnabled
+        case overlayCleanupIntervalMilliseconds
+        case compatibilityMaximumJPEGBytes
+        case compatibilityFirstImageWaitMilliseconds
+        case compatibilityInfoOffsetMilliseconds
+        case compatibilityFirstChunkOffsetMilliseconds
+        case compatibilityChunkSpacingMilliseconds
+        case compatibilityRefreshIntervalMilliseconds
+        case businessReceiptTimeoutMilliseconds
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let protocolVersion = try container.decode(Int.self, forKey: .protocolVersion)
+        let defaults = NiuBLETransportProfile(protocolVersion: protocolVersion)
+        self.protocolVersion = protocolVersion
+        self.strategy = try container.decodeIfPresent(
+            NiuBLETransportStrategy.self, forKey: .strategy) ?? defaults.strategy
+        self.rememberedStrategy = try container.decodeIfPresent(
+            NiuBLETransportStrategy.self, forKey: .rememberedStrategy)
+        self.compatibilityConfirmedUsable = try container.decodeIfPresent(
+            Bool.self, forKey: .compatibilityConfirmedUsable) ?? defaults.compatibilityConfirmedUsable
+        self.autoSwitchOnReceiptTimeout = try container.decodeIfPresent(
+            Bool.self, forKey: .autoSwitchOnReceiptTimeout) ?? defaults.autoSwitchOnReceiptTimeout
+        // Legacy combined lifecycle migrates to all three; split profiles missing END mirror saved exit.
+        let legacyLifecycle = try container.decodeIfPresent(
+            Bool.self, forKey: .v21AutoNavigationLifecycle)
+        let hasSplitNavigation = container.contains(.v21AutoNavigationEntry) ||
+            container.contains(.v21AutoNavigationExit)
+        self.v21AutoNavigationEntry = try container.decodeIfPresent(
+            Bool.self, forKey: .v21AutoNavigationEntry)
+            ?? legacyLifecycle ?? defaults.v21AutoNavigationEntry
+        self.v21AutoNavigationExit = try container.decodeIfPresent(
+            Bool.self, forKey: .v21AutoNavigationExit)
+            ?? legacyLifecycle ?? defaults.v21AutoNavigationExit
+        if let explicitEnd = try container.decodeIfPresent(
+            Bool.self, forKey: .v21AutoNavigationEnd) {
+            self.v21AutoNavigationEnd = explicitEnd
+        } else if hasSplitNavigation || legacyLifecycle != nil {
+            self.v21AutoNavigationEnd = self.v21AutoNavigationExit
+        } else {
+            self.v21AutoNavigationEnd = defaults.v21AutoNavigationEnd
+        }
+        self.staticFrameKeepAliveEnabled = try container.decodeIfPresent(
+            Bool.self, forKey: .staticFrameKeepAliveEnabled) ?? defaults.staticFrameKeepAliveEnabled
+        self.staticFrameKeepAliveIntervalMilliseconds = try container.decodeIfPresent(
+            Int.self, forKey: .staticFrameKeepAliveIntervalMilliseconds)
+            ?? defaults.staticFrameKeepAliveIntervalMilliseconds
+        self.overlayCleanupEnabled = try container.decodeIfPresent(
+            Bool.self, forKey: .overlayCleanupEnabled) ?? defaults.overlayCleanupEnabled
+        self.overlayCleanupIntervalMilliseconds = try container.decodeIfPresent(
+            Int.self, forKey: .overlayCleanupIntervalMilliseconds)
+            ?? defaults.overlayCleanupIntervalMilliseconds
+        self.compatibilityMaximumJPEGBytes = try container.decodeIfPresent(
+            Int.self, forKey: .compatibilityMaximumJPEGBytes)
+            ?? defaults.compatibilityMaximumJPEGBytes
+        self.compatibilityFirstImageWaitMilliseconds = try container.decodeIfPresent(
+            Int.self, forKey: .compatibilityFirstImageWaitMilliseconds)
+            ?? defaults.compatibilityFirstImageWaitMilliseconds
+        self.compatibilityInfoOffsetMilliseconds = try container.decodeIfPresent(
+            Int.self, forKey: .compatibilityInfoOffsetMilliseconds)
+            ?? defaults.compatibilityInfoOffsetMilliseconds
+        self.compatibilityFirstChunkOffsetMilliseconds = try container.decodeIfPresent(
+            Int.self, forKey: .compatibilityFirstChunkOffsetMilliseconds)
+            ?? defaults.compatibilityFirstChunkOffsetMilliseconds
+        self.compatibilityChunkSpacingMilliseconds = try container.decodeIfPresent(
+            Int.self, forKey: .compatibilityChunkSpacingMilliseconds)
+            ?? defaults.compatibilityChunkSpacingMilliseconds
+        self.compatibilityRefreshIntervalMilliseconds = try container.decodeIfPresent(
+            Int.self, forKey: .compatibilityRefreshIntervalMilliseconds)
+            ?? defaults.compatibilityRefreshIntervalMilliseconds
+        self.businessReceiptTimeoutMilliseconds = try container.decodeIfPresent(
+            Int.self, forKey: .businessReceiptTimeoutMilliseconds)
+            ?? defaults.businessReceiptTimeoutMilliseconds
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(protocolVersion, forKey: .protocolVersion)
+        try container.encode(strategy, forKey: .strategy)
+        try container.encodeIfPresent(rememberedStrategy, forKey: .rememberedStrategy)
+        try container.encode(compatibilityConfirmedUsable, forKey: .compatibilityConfirmedUsable)
+        try container.encode(autoSwitchOnReceiptTimeout, forKey: .autoSwitchOnReceiptTimeout)
+        try container.encode(v21AutoNavigationEntry, forKey: .v21AutoNavigationEntry)
+        try container.encode(v21AutoNavigationEnd, forKey: .v21AutoNavigationEnd)
+        try container.encode(v21AutoNavigationExit, forKey: .v21AutoNavigationExit)
+        try container.encode(staticFrameKeepAliveEnabled, forKey: .staticFrameKeepAliveEnabled)
+        try container.encode(staticFrameKeepAliveIntervalMilliseconds,
+                             forKey: .staticFrameKeepAliveIntervalMilliseconds)
+        try container.encode(overlayCleanupEnabled, forKey: .overlayCleanupEnabled)
+        try container.encode(overlayCleanupIntervalMilliseconds,
+                             forKey: .overlayCleanupIntervalMilliseconds)
+        try container.encode(compatibilityMaximumJPEGBytes,
+                             forKey: .compatibilityMaximumJPEGBytes)
+        try container.encode(compatibilityFirstImageWaitMilliseconds,
+                             forKey: .compatibilityFirstImageWaitMilliseconds)
+        try container.encode(compatibilityInfoOffsetMilliseconds,
+                             forKey: .compatibilityInfoOffsetMilliseconds)
+        try container.encode(compatibilityFirstChunkOffsetMilliseconds,
+                             forKey: .compatibilityFirstChunkOffsetMilliseconds)
+        try container.encode(compatibilityChunkSpacingMilliseconds,
+                             forKey: .compatibilityChunkSpacingMilliseconds)
+        try container.encode(compatibilityRefreshIntervalMilliseconds,
+                             forKey: .compatibilityRefreshIntervalMilliseconds)
+        try container.encode(businessReceiptTimeoutMilliseconds,
+                             forKey: .businessReceiptTimeoutMilliseconds)
     }
 
     func value(for field: NiuBLETransportProfileField) -> Int {
@@ -17276,9 +17551,9 @@ extension NiuPhotoModel {
     /// protocol is always kept from the authorized GATT session.
     func defaultBLEProtocolVersion(observed: Int? = nil) -> Int {
         switch self {
-        case .play, .nxWindPlus, .fxWindPlus, .nltCiti2025, .nstSport2025, .nxtSport, .wind, .fxWind, .fsCiti2026:
+        case .play, .nltCiti2025, .nstSport2025, .nxtSport, .wind, .fxWind, .mtSport2026:
             return 20
-        case .mtSport2026, .nlCiti2025, .nstCiti2026, .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026:
+        case .nlCiti2025, .nstCiti2026, .fsCiti2026, .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026, .nxWindPlus, .fxWindPlus:
             return 21
         case .fxtSport:
             if let observed, [20, 21].contains(observed) { return observed }
@@ -17881,7 +18156,9 @@ enum NiuBLETransportStrategyResolver {
                   savedProfile.isValid else { return nil }
             return savedProfile
         }()
-        let base = stored ?? NiuBLETransportProfile(protocolVersion: supported ? liveProtocolVersion : 20)
+        let base = stored ?? NiuBLETransportProfile.defaultProfile(
+            for: model,
+            protocolVersion: supported ? liveProtocolVersion : 20)
         guard supported else {
             return NiuBLETransportResolution(
                 requested: .automatic,

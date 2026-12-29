@@ -360,11 +360,12 @@ internal object NiuBlePresets {
 internal fun niuPhotoModelReferenceProtocol(model: NiuPhotoModel): String = when (model) {
     NiuPhotoModel.PLAY, NiuPhotoModel.NLT_CITI_2025, NiuPhotoModel.NST_SPORT_2025,
     NiuPhotoModel.NXT_SPORT, NiuPhotoModel.WIND, NiuPhotoModel.FX_WIND,
-    NiuPhotoModel.FS_CITI_2026, NiuPhotoModel.NX_WIND_PLUS, NiuPhotoModel.FX_WIND_PLUS -> "20"
-    NiuPhotoModel.MT_SPORT_2026, NiuPhotoModel.NXT2_CITI_2026,
+    NiuPhotoModel.FXT_SPORT, NiuPhotoModel.MT_SPORT_2026 -> "20"
+    NiuPhotoModel.NXT2_CITI_2026,
     NiuPhotoModel.NXT2_SPORT_2026, NiuPhotoModel.NX_MARATHON_2026,
-    NiuPhotoModel.NST_CITI_2026, NiuPhotoModel.NL_CITI_2025 -> "21"
-    else -> "20/21"
+    NiuPhotoModel.NST_CITI_2026, NiuPhotoModel.NL_CITI_2025,
+    NiuPhotoModel.FS_CITI_2026, NiuPhotoModel.NX_WIND_PLUS,
+    NiuPhotoModel.FX_WIND_PLUS -> "21"
 }
 
 /** The settings sheet can disappear before TCP connects. Retain only the authenticated
@@ -881,7 +882,7 @@ internal fun NiuBleSection(
             if (next.status != previous.status || next.image != previous.image) {
                 val detail = if (next.authorized) " · " + next.imageChannelSummary(controller.liveObservedMtu()) else ""
                 val v21Note = if (next.authorized && next.context?.protocolVersion == 21) {
-                    " · v2.1 图片按投屏策略发送；可选自动进出图片导航（默认关闭，未知总线需手动进入）"
+                    " · " + NiuLoc.tr("v2.1 图片按投屏策略发送；可分别设置自动进入图片导航、自动结束普通导航和自动退出图片导航（蓝牙 21 默认开启，未知总线需手动进入）")
                 } else ""
                 latestOnLog("车辆授权会话：state=${next.status.text} · reason=${next.reason}$detail$v21Note")
             }
@@ -2116,7 +2117,7 @@ internal fun NiuBleSection(
                                 )
                                 if (liveAuthState.context?.protocolVersion == 21) {
                                     Text(
-                                        "协议 v2.1 图片：按投屏策略使用无旧版 AES 的图片帧与严格回执；标准模式组内普通片优先无响应，开始/信息/组尾/补发保持有响应。可选自动进出图片导航默认关闭：未知总线或入场 1500 ms 未确认回执会回退提示手动，仪表拒绝则停止；仅本会话确认进入后正常停止时允许退出。",
+                                        "协议 v2.1 图片：按投屏策略使用无旧版 AES 的图片帧与严格回执；标准模式组内普通片优先无响应，开始/信息/组尾/补发保持有响应。蓝牙 21 车型默认开启自动进入图片导航、自动结束普通导航和自动退出图片导航三项（蓝牙 20 忽略）：未知总线或入场 1500 ms 未确认回执会回退手动提示，仪表拒绝则停止；自动进入开启时需本次已确认进入，否则需本会话至少一张照片获完整确认回执且总线已知；仅开启结束发送 13，仅开启退出发送 14，同时开启则 13 获成功回执后才串行发送 14，任一步被拒、超时、取消或失效均停止，断开、失败或取消不写入。",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )

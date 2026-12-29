@@ -1512,6 +1512,9 @@ struct NiuBLEProjectionSmoke {
         let defaults21 = NiuBLETransportProfile(protocolVersion: 21)
         check(defaults20.strategy == .automatic && defaults21.strategy == .automatic,
               "strategy defaults to automatic")
+        check(!defaults20.v21AutoNavigationEntry && !defaults20.v21AutoNavigationEnd &&
+                !defaults20.v21AutoNavigationExit,
+              "v20 defaults ignore all three navigation flags")
         check(defaults20.compatibilityMaximumJPEGBytes == 3500 &&
                 defaults20.compatibilityFirstImageWaitMilliseconds == 1300 &&
                 defaults20.compatibilityInfoOffsetMilliseconds == 150 &&
@@ -1527,11 +1530,101 @@ struct NiuBLEProjectionSmoke {
                 defaults21.compatibilityRefreshIntervalMilliseconds == 2000 &&
                 defaults21.staticFrameKeepAliveIntervalMilliseconds == 2000 &&
                 defaults21.overlayCleanupIntervalMilliseconds == 5000 &&
-                defaults21.autoSwitchOnReceiptTimeout && !defaults21.v21AutoNavigationLifecycle &&
+                defaults21.autoSwitchOnReceiptTimeout &&
+                defaults21.v21AutoNavigationEntry && defaults21.v21AutoNavigationEnd &&
+                defaults21.v21AutoNavigationExit &&
                 !defaults21.staticFrameKeepAliveEnabled && !defaults21.overlayCleanupEnabled,
-              "v21 compatibility, enabled-by-default same-version fallback and optional feature defaults are safe")
+              "v21 compatibility, enabled-by-default navigation flags and optional feature defaults are safe")
         check(defaults20.validate().isValid && defaults21.validate().isValid,
               "default profiles validate")
+        for model in NiuPhotoModel.allCases {
+            let profile21 = NiuBLETransportProfile.defaultProfile(for: model, protocolVersion: 21)
+            check(profile21.v21AutoNavigationEntry && profile21.v21AutoNavigationEnd &&
+                    profile21.v21AutoNavigationExit,
+                  "all v21 models default all three navigation flags on: \(model)")
+            let profile20 = NiuBLETransportProfile.defaultProfile(for: model, protocolVersion: 20)
+            check(!profile20.v21AutoNavigationEntry && !profile20.v21AutoNavigationEnd &&
+                    !profile20.v21AutoNavigationExit,
+                  "all v20 models default all three navigation flags off: \(model)")
+        }
+        let resolved21 = NiuBLETransportStrategyResolver.resolve(profile: nil,
+                                                                 model: .fsCiti2026,
+                                                                 liveProtocolVersion: 21)
+        check(resolved21.profile.v21AutoNavigationEntry &&
+                resolved21.profile.v21AutoNavigationEnd &&
+                resolved21.profile.v21AutoNavigationExit,
+              "resolver uses v21 factory defaults for all three navigation flags")
+        let resolved20 = NiuBLETransportStrategyResolver.resolve(profile: nil,
+                                                                 model: .fsCiti2026,
+                                                                 liveProtocolVersion: 20)
+        check(!resolved20.profile.v21AutoNavigationEntry &&
+                !resolved20.profile.v21AutoNavigationEnd &&
+                !resolved20.profile.v21AutoNavigationExit,
+              "resolver keeps v20 navigation flags off")
+        for entry in [true, false] {
+            for end in [true, false] {
+                for exit in [true, false] {
+                    var profile = defaults21
+                    profile.v21AutoNavigationEntry = entry
+                    profile.v21AutoNavigationEnd = end
+                    profile.v21AutoNavigationExit = exit
+                    let decoded = try! JSONDecoder().decode(
+                        NiuBLETransportProfile.self,
+                        from: JSONEncoder().encode(profile))
+                    check(decoded == profile,
+                          "independent navigation flags round-trip: entry=\(entry) end=\(end) exit=\(exit)")
+                }
+            }
+        }
+        var legacyJSON = try! JSONSerialization.jsonObject(
+            with: JSONEncoder().encode(defaults21)) as! [String: Any]
+        legacyJSON.removeValue(forKey: "v21AutoNavigationEntry")
+        legacyJSON.removeValue(forKey: "v21AutoNavigationEnd")
+        legacyJSON.removeValue(forKey: "v21AutoNavigationExit")
+        legacyJSON["v21AutoNavigationLifecycle"] = true
+        let legacyTrue = try! JSONDecoder().decode(
+            NiuBLETransportProfile.self,
+            from: JSONSerialization.data(withJSONObject: legacyJSON))
+        check(legacyTrue.v21AutoNavigationEntry && legacyTrue.v21AutoNavigationEnd &&
+                legacyTrue.v21AutoNavigationExit,
+              "legacy combined v21AutoNavigationLifecycle=true migrates to all three on")
+        legacyJSON["v21AutoNavigationLifecycle"] = false
+        let legacyFalse = try! JSONDecoder().decode(
+            NiuBLETransportProfile.self,
+            from: JSONSerialization.data(withJSONObject: legacyJSON))
+        check(!legacyFalse.v21AutoNavigationEntry && !legacyFalse.v21AutoNavigationEnd &&
+                !legacyFalse.v21AutoNavigationExit,
+              "legacy combined v21AutoNavigationLifecycle=false migrates to all three off")
+        var splitJSON = try! JSONSerialization.jsonObject(
+            with: JSONEncoder().encode(defaults21)) as! [String: Any]
+        splitJSON.removeValue(forKey: "v21AutoNavigationEnd")
+        splitJSON.removeValue(forKey: "v21AutoNavigationLifecycle")
+        splitJSON["v21AutoNavigationEntry"] = false
+        splitJSON["v21AutoNavigationExit"] = false
+        let splitMissingEnd = try! JSONDecoder().decode(
+            NiuBLETransportProfile.self,
+            from: JSONSerialization.data(withJSONObject: splitJSON))
+        check(!splitMissingEnd.v21AutoNavigationEnd &&
+                !splitMissingEnd.v21AutoNavigationExit,
+              "split profile missing END mirrors saved exit off")
+        splitJSON["v21AutoNavigationExit"] = true
+        let splitMissingEndOn = try! JSONDecoder().decode(
+            NiuBLETransportProfile.self,
+            from: JSONSerialization.data(withJSONObject: splitJSON))
+        check(splitMissingEndOn.v21AutoNavigationEnd &&
+                splitMissingEndOn.v21AutoNavigationExit,
+              "split profile missing END mirrors saved exit on")
+        legacyJSON["v21AutoNavigationLifecycle"] = true
+        legacyJSON["v21AutoNavigationEntry"] = true
+        legacyJSON["v21AutoNavigationEnd"] = false
+        legacyJSON["v21AutoNavigationExit"] = false
+        let independentDecoded = try! JSONDecoder().decode(
+            NiuBLETransportProfile.self,
+            from: JSONSerialization.data(withJSONObject: legacyJSON))
+        check(independentDecoded.v21AutoNavigationEntry &&
+                !independentDecoded.v21AutoNavigationEnd &&
+                !independentDecoded.v21AutoNavigationExit,
+              "new independent navigation flags win over legacy key")
 
         func resolved(_ profile: NiuBLETransportProfile?, _ model: NiuPhotoModel,
                       _ version: Int) -> NiuBLETransportResolution {
@@ -1588,6 +1681,7 @@ struct NiuBLEProjectionSmoke {
         check(NiuBLETransportStrategyResolver.defaultAutomaticStrategy(model: .wind, liveProtocolVersion: 20) == .standard &&
                 NiuBLETransportStrategyResolver.defaultAutomaticStrategy(model: .fxWind, liveProtocolVersion: 20) == .standard &&
                 NiuBLETransportStrategyResolver.defaultAutomaticStrategy(model: .nltCiti2025, liveProtocolVersion: 20) == .standard &&
+                NiuBLETransportStrategyResolver.defaultAutomaticStrategy(model: .mtSport2026, liveProtocolVersion: 20) == .standard &&
                 NiuBLETransportStrategyResolver.defaultAutomaticStrategy(model: .mtSport2026, liveProtocolVersion: 21) == .standard &&
                 NiuBLETransportStrategyResolver.defaultAutomaticStrategy(model: .nxt2Citi2026, liveProtocolVersion: 21) == .standard &&
                 NiuBLETransportStrategyResolver.defaultAutomaticStrategy(model: .nxt2Sport2026, liveProtocolVersion: 21) == .standard &&
@@ -1920,7 +2014,9 @@ struct NiuBLEProjectionSmoke {
         modelDefault.autoSwitchOnReceiptTimeout = false
         modelDefault.staticFrameKeepAliveEnabled = true
         modelDefault.staticFrameKeepAliveIntervalMilliseconds = 3_200
-        modelDefault.v21AutoNavigationLifecycle = true
+        modelDefault.v21AutoNavigationEntry = true
+        modelDefault.v21AutoNavigationEnd = false
+        modelDefault.v21AutoNavigationExit = false
         modelDefault.overlayCleanupEnabled = true
         modelDefault.overlayCleanupIntervalMilliseconds = 7_000
         modelDefault.compatibilityMaximumJPEGBytes = 4_096
@@ -1938,6 +2034,9 @@ struct NiuBLEProjectionSmoke {
               "model-level advanced defaults apply across devices and stay isolated by model/protocol")
         var deviceOverride = defaults21
         deviceOverride.strategy = .standard
+        deviceOverride.v21AutoNavigationEntry = false
+        deviceOverride.v21AutoNavigationEnd = true
+        deviceOverride.v21AutoNavigationExit = true
         deviceOverride.businessReceiptTimeoutMilliseconds = 1_500
         check(store.save(deviceOverride, for: digestA, model: .mtSport2026, protocolVersion: 21) &&
                 store.effectiveProfile(for: digestA, model: .mtSport2026, protocolVersion: 21) == deviceOverride &&
@@ -1956,6 +2055,43 @@ struct NiuBLEProjectionSmoke {
         check(store.modelProfile(for: .mtSport2026, protocolVersion: 21) == nil &&
                 store.effectiveProfile(for: digestA, model: .mtSport2026, protocolVersion: 21) == nil,
               "removing model defaults falls back to built-in defaults")
+        let resetProfile = NiuBLETransportProfile.defaultProfile(for: .nxMarathon2026,
+                                                                  protocolVersion: 21)
+        check(resetProfile.v21AutoNavigationEntry && resetProfile.v21AutoNavigationEnd &&
+                resetProfile.v21AutoNavigationExit,
+              "model reset fallback for v21 restores all three navigation flags on")
+        // Legacy persisted profile dictionary migrates autoNavLifecycle true/false to all three flags.
+        var legacyStoredJSON = try! JSONSerialization.jsonObject(
+            with: JSONEncoder().encode(defaults21)) as! [String: Any]
+        legacyStoredJSON["protocolVersion"] = 21
+        legacyStoredJSON.removeValue(forKey: "v21AutoNavigationEntry")
+        legacyStoredJSON.removeValue(forKey: "v21AutoNavigationEnd")
+        legacyStoredJSON.removeValue(forKey: "v21AutoNavigationExit")
+        legacyStoredJSON["v21AutoNavigationLifecycle"] = true
+        let legacyStoredKey = NiuBLETransportProfileStore.key(digest: digestA,
+                                                              model: .nxMarathon2026,
+                                                              protocolVersion: 21)!
+        isolatedDefaults.set(
+            try! JSONSerialization.data(withJSONObject: [legacyStoredKey: legacyStoredJSON]),
+            forKey: NiuBLETransportProfileStore.storageKey)
+        let migratedProfile = store.profile(for: digestA,
+                                            model: .nxMarathon2026,
+                                            protocolVersion: 21)
+        check(migratedProfile?.v21AutoNavigationEntry == true &&
+                migratedProfile?.v21AutoNavigationEnd == true &&
+                migratedProfile?.v21AutoNavigationExit == true,
+              "legacy stored profile true migration keeps all three flags on")
+        legacyStoredJSON["v21AutoNavigationLifecycle"] = false
+        isolatedDefaults.set(
+            try! JSONSerialization.data(withJSONObject: [legacyStoredKey: legacyStoredJSON]),
+            forKey: NiuBLETransportProfileStore.storageKey)
+        let migratedFalse = store.profile(for: digestA,
+                                          model: .nxMarathon2026,
+                                          protocolVersion: 21)
+        check(migratedFalse?.v21AutoNavigationEntry == false &&
+                migratedFalse?.v21AutoNavigationEnd == false &&
+                migratedFalse?.v21AutoNavigationExit == false,
+              "legacy stored profile false migration keeps all three flags off")
         isolatedDefaults.set(Data([0x00, 0x01, 0x02]), forKey: NiuBLETransportProfileStore.storageKey)
         check(store.profile(for: digestB, model: .play, protocolVersion: 20) == nil,
               "corrupt storage fails closed")
@@ -2236,7 +2372,7 @@ struct NiuBLEProjectionSmoke {
               "v21 auto navigation entry/exit is disabled by default")
         provider.requestPhotoNavigationExit()
         check(writes.isEmpty, "disabled lifecycle never writes an exit frame")
-        provider.setV21NavigationAutoEnabled(true)
+        provider.setV21NavigationPolicy(autoEntry: true, autoExit: true)
         check(provider.pollPhotoPreparation() != nil && provider.isPreparingPhoto &&
                 writes.count == 1 &&
                 writes[0] == NiuBLEPhotoNavigationEntryFrame.frame(canBus: true, action: .start),
@@ -2265,7 +2401,7 @@ struct NiuBLEProjectionSmoke {
         }
         var acceptedClock: TimeInterval = 10
         acceptedWind.v21Clock = { acceptedClock }
-        acceptedProvider.setV21NavigationAutoEnabled(true)
+        acceptedProvider.setV21NavigationPolicy(autoEntry: true, autoExit: true)
         check(acceptedProvider.pollPhotoPreparation() != nil && acceptedWrites.count == 1 &&
                 acceptedWrites[0] == NiuBLEPhotoNavigationEntryFrame.frame(canBus: false, action: .start),
               "v21 lifecycle uses the ordinary-bus entry field")
@@ -2277,10 +2413,14 @@ struct NiuBLEProjectionSmoke {
         check(acceptedWrites.count == 2 &&
                 acceptedWrites[1] == NiuBLEPhotoNavigationEntryFrame.frame(canBus: false, action: .stop),
               "confirmed entry allows exactly one exit frame on explicit stop")
+        acceptedProvider.requestPhotoNavigationExit()
+        check(acceptedWrites.count == 2, "duplicate normal stop never sends a second exit frame")
         acceptedProvider.receiveNavigationNotification(acceptedEntryReply())
         acceptedClock += 2
         check(acceptedWrites.count == 2 && !acceptedProvider.isV21PhotoNavigationEntryConfirmed,
               "exit writes at most once and late replies cannot revive entry")
+        acceptedProvider.requestPhotoNavigationExit()
+        check(acceptedWrites.count == 2, "finished exit cannot be repeated on the same session")
         acceptedProvider.cancelPhotoPreparation()
         check(acceptedWrites.count == 2, "cancel sends no further lifecycle write")
 
@@ -2291,10 +2431,13 @@ struct NiuBLEProjectionSmoke {
                                                                        module: unknownWind)
         var unknownWrites = 0
         unknownWind.writePreparation = { _, done in unknownWrites += 1; done(true) }
-        unknownProvider.setV21NavigationAutoEnabled(true)
+        unknownProvider.setV21NavigationPolicy(autoEntry: true, autoExit: true)
         check(unknownProvider.pollPhotoPreparation() == nil && unknownWrites == 0 &&
                 unknownProvider.photoNavigationHint?.contains("总线") == true,
               "unknown bus skips entry writes and prompts manual entry")
+        unknownProvider.markV21PhotoAcknowledged()
+        unknownProvider.requestPhotoNavigationExit()
+        check(unknownWrites == 0, "unknown bus never sends an exit write")
 
         guard let rejectedWind = NiuWindPhotoChannel(context: context, mtu: 512, key: "", canBus: true) else {
             preconditionFailure("real v21 wind for rejected entry")
@@ -2303,14 +2446,260 @@ struct NiuBLEProjectionSmoke {
                                                                         module: rejectedWind)
         var rejectedWrites: [Data] = []
         rejectedWind.writePreparation = { frame, done in rejectedWrites.append(frame); done(true) }
-        rejectedProvider.setV21NavigationAutoEnabled(true)
+        rejectedProvider.setV21NavigationPolicy(autoEntry: true, autoExit: true)
         _ = rejectedProvider.pollPhotoPreparation()
         rejectedProvider.receiveNavigationNotification(rejectedEntryReply())
         check(rejectedProvider.pollPhotoPreparation() != nil && rejectedWrites.count == 1 &&
                 !rejectedProvider.isV21PhotoNavigationEntryConfirmed,
               "explicit entry rejection stops preparation without retry")
+        rejectedProvider.markV21PhotoAcknowledged()
         rejectedProvider.requestPhotoNavigationExit()
         check(rejectedWrites.count == 1, "rejected entry never allows an exit write")
+
+        // Entry only: never submits a stop even after a photo is acknowledged.
+        guard let entryOnlyWind = NiuWindPhotoChannel(context: context, mtu: 512, key: "",
+                                                      canBus: true) else {
+            preconditionFailure("real v21 wind for entry only")
+        }
+        let entryOnlyProvider = NiuBLEAuthorizedNavigationModuleProvider(context: context,
+                                                                         module: entryOnlyWind)
+        var entryOnlyWrites: [Data] = []
+        entryOnlyWind.writePreparation = { frame, done in
+            entryOnlyWrites.append(frame)
+            done(true)
+        }
+        entryOnlyProvider.setV21NavigationPolicy(autoEntry: true, autoExit: false)
+        _ = entryOnlyProvider.pollPhotoPreparation()
+        entryOnlyProvider.receiveNavigationNotification(acceptedEntryReply())
+        check(entryOnlyProvider.isV21PhotoNavigationEntryConfirmed, "entry-only confirms entry")
+        entryOnlyProvider.markV21PhotoAcknowledged()
+        entryOnlyProvider.requestPhotoNavigationExit()
+        check(entryOnlyWrites.count == 1 &&
+                entryOnlyWrites[0] == NiuBLEPhotoNavigationEntryFrame.frame(canBus: true, action: .start),
+              "entry-only lifecycle never submits an exit frame")
+
+        // Exit only (manual entry): no entry write; one stop only after an acknowledged photo.
+        guard let exitOnlyWind = NiuWindPhotoChannel(context: context, mtu: 512, key: "",
+                                                     canBus: false) else {
+            preconditionFailure("real v21 wind for exit only")
+        }
+        let exitOnlyProvider = NiuBLEAuthorizedNavigationModuleProvider(context: context,
+                                                                        module: exitOnlyWind)
+        var exitOnlyWrites: [Data] = []
+        exitOnlyWind.writePreparation = { frame, done in
+            exitOnlyWrites.append(frame)
+            done(true)
+        }
+        var exitOnlyClock: TimeInterval = 20
+        exitOnlyWind.v21Clock = { exitOnlyClock }
+        exitOnlyProvider.setV21NavigationPolicy(autoEntry: false, autoExit: true)
+        check(exitOnlyProvider.pollPhotoPreparation() == nil && exitOnlyWrites.isEmpty,
+              "exit-only lifecycle sends no entry request")
+        exitOnlyProvider.requestPhotoNavigationExit()
+        check(exitOnlyWrites.isEmpty, "exit-only lifecycle never writes before an acknowledged photo")
+        exitOnlyProvider.markV21PhotoAcknowledged()
+        exitOnlyProvider.requestPhotoNavigationExit()
+        check(exitOnlyWrites.count == 1 &&
+                exitOnlyWrites[0] == NiuBLEPhotoNavigationEntryFrame.frame(canBus: false, action: .stop),
+              "exit-only lifecycle sends one stop frame after an acknowledged photo and known bus")
+        exitOnlyProvider.requestPhotoNavigationExit()
+        check(exitOnlyWrites.count == 1, "exit-only duplicate stop is suppressed while waiting")
+        exitOnlyProvider.markV21PhotoAcknowledged()
+        exitOnlyProvider.receiveNavigationNotification(acceptedEntryReply())
+        exitOnlyClock += 2
+        exitOnlyProvider.requestPhotoNavigationExit()
+        check(exitOnlyWrites.count == 1 && !exitOnlyProvider.isV21PhotoNavigationEntryConfirmed,
+              "exit-only repeated stop after completion is ignored without a fresh acknowledged photo")
+        exitOnlyProvider.markV21PhotoAcknowledged()
+        exitOnlyProvider.requestPhotoNavigationExit()
+        check(exitOnlyWrites.count == 2 &&
+                exitOnlyWrites[1] == NiuBLEPhotoNavigationEntryFrame.frame(canBus: false, action: .stop),
+              "exit-only rearms on a fresh acknowledged photo and submits the second stop")
+        exitOnlyProvider.requestPhotoNavigationExit()
+        check(exitOnlyWrites.count == 2, "exit-only second stop is also single-shot")
+        exitOnlyProvider.receiveNavigationNotification(acceptedEntryReply())
+        exitOnlyClock += 2
+        exitOnlyProvider.requestPhotoNavigationExit()
+        check(exitOnlyWrites.count == 2, "exit-only second stop completes without repeats")
+        exitOnlyProvider.cancelPhotoPreparation()
+        check(exitOnlyWrites.count == 2, "exit-only cancel after stop sends nothing more")
+
+        // Both on retains confirmed-entry guard even after a later acknowledged photo.
+        guard let bothWind = NiuWindPhotoChannel(context: context, mtu: 512, key: "",
+                                                 canBus: true) else {
+            preconditionFailure("real v21 wind for both on")
+        }
+        let bothProvider = NiuBLEAuthorizedNavigationModuleProvider(context: context,
+                                                                    module: bothWind)
+        var bothWrites: [Data] = []
+        bothWind.writePreparation = { frame, done in bothWrites.append(frame); done(true) }
+        var bothClock: TimeInterval = 30
+        bothWind.v21Clock = { bothClock }
+        bothProvider.setV21NavigationPolicy(autoEntry: true, autoExit: true)
+        _ = bothProvider.pollPhotoPreparation()
+        bothClock += 2
+        _ = bothProvider.pollPhotoPreparation()
+        bothProvider.markV21PhotoAcknowledged()
+        bothProvider.requestPhotoNavigationExit()
+        check(bothWrites.count == 1, "both-on without confirmed entry never submits exit")
+
+        // END (13) fields: ordinary 440004 BE 13, CAN 010083 BE 13; STOP keeps 14.
+        check(NiuBLEPhotoNavigationEntryFrame.field(canBus: false, action: .end) ==
+                [0x44, 0x00, 0x04, 0x00, 0x00, 0x00, 0x0D] &&
+                NiuBLEPhotoNavigationEntryFrame.field(canBus: true, action: .end) ==
+                [0x01, 0x00, 0x83, 0x00, 0x00, 0x00, 0x0D] &&
+                NiuBLEPhotoNavigationEntryFrame.field(canBus: false, action: .stop) ==
+                [0x10, 0x00, 0x52, 0x00, 0x0E] &&
+                NiuBLEPhotoNavigationEntryFrame.field(canBus: true, action: .stop) ==
+                [0x05, 0x00, 0x0B, 0x00, 0x00, 0x00, 0x0E],
+              "END and STOP field encodings stay distinct (13 vs 14)")
+
+        // END only: 13 on normal stop, never 14; repeated stop ignored.
+        guard let endOnlyWind = NiuWindPhotoChannel(context: context, mtu: 512, key: "",
+                                                    canBus: false) else {
+            preconditionFailure("real v21 wind for END only")
+        }
+        let endOnlyProvider = NiuBLEAuthorizedNavigationModuleProvider(context: context,
+                                                                       module: endOnlyWind)
+        var endOnlyWrites: [Data] = []
+        endOnlyWind.writePreparation = { frame, done in endOnlyWrites.append(frame); done(true) }
+        var endOnlyClock: TimeInterval = 40
+        endOnlyWind.v21Clock = { endOnlyClock }
+        endOnlyProvider.setV21NavigationPolicy(autoEntry: false, autoExit: false, autoEnd: true)
+        endOnlyProvider.markV21PhotoAcknowledged()
+        endOnlyProvider.requestPhotoNavigationExit()
+        check(endOnlyWrites.count == 1 &&
+                endOnlyWrites[0] == NiuBLEPhotoNavigationEntryFrame.frame(canBus: false, action: .end),
+              "END-only lifecycle sends field 13 on normal stop")
+        endOnlyProvider.requestPhotoNavigationExit()
+        check(endOnlyWrites.count == 1, "END-only repeated stop while waiting is suppressed")
+        endOnlyProvider.receiveNavigationNotification(acceptedEntryReply())
+        endOnlyClock += 2
+        endOnlyProvider.requestPhotoNavigationExit()
+        check(endOnlyWrites.count == 1, "END-only repeat after completion requires fresh photo")
+        endOnlyProvider.markV21PhotoAcknowledged()
+        endOnlyProvider.requestPhotoNavigationExit()
+        endOnlyProvider.receiveNavigationNotification(acceptedEntryReply())
+        check(endOnlyWrites.count == 2 &&
+                endOnlyWrites[1] == NiuBLEPhotoNavigationEntryFrame.frame(canBus: false, action: .end),
+              "END-only rearms on fresh acknowledged photo")
+        endOnlyProvider.requestPhotoNavigationExit()
+        check(endOnlyWrites.count == 2, "END-only second cycle is single-shot")
+
+        // END then STOP: serial 13 then 14 only after successful reply to 13.
+        guard let serialWind = NiuWindPhotoChannel(context: context, mtu: 512, key: "",
+                                                   canBus: true) else {
+            preconditionFailure("real v21 wind for END+STOP")
+        }
+        let serialProvider = NiuBLEAuthorizedNavigationModuleProvider(context: context,
+                                                                      module: serialWind)
+        var serialWrites: [Data] = []
+        serialWind.writePreparation = { frame, done in serialWrites.append(frame); done(true) }
+        var serialClock: TimeInterval = 50
+        serialWind.v21Clock = { serialClock }
+        serialProvider.setV21NavigationPolicy(autoEntry: false, autoExit: true, autoEnd: true)
+        serialProvider.markV21PhotoAcknowledged()
+        serialProvider.requestPhotoNavigationExit()
+        check(serialWrites.count == 1 &&
+                serialWrites[0] == NiuBLEPhotoNavigationEntryFrame.frame(canBus: true, action: .end),
+              "serial lifecycle sends END first without STOP")
+        serialProvider.requestPhotoNavigationExit()
+        check(serialWrites.count == 1, "serial duplicate stop sends nothing while waiting for END")
+        serialProvider.receiveNavigationNotification(acceptedEntryReply())
+        check(serialWrites.count == 2 &&
+                serialWrites[1] == NiuBLEPhotoNavigationEntryFrame.frame(canBus: true, action: .stop),
+              "serial lifecycle sends STOP only after END reply")
+        serialProvider.requestPhotoNavigationExit()
+        check(serialWrites.count == 2, "serial duplicate stop sends nothing while waiting for STOP")
+        serialProvider.receiveNavigationNotification(acceptedEntryReply())
+        serialClock += 2
+        serialProvider.requestPhotoNavigationExit()
+        check(serialWrites.count == 2, "serial lifecycle finishes with no duplicate writes")
+
+        // END rejection suppresses STOP; a fresh acknowledged photo starts a new cycle.
+        guard let rejectSerialWind = NiuWindPhotoChannel(context: context, mtu: 512, key: "",
+                                                         canBus: false) else {
+            preconditionFailure("real v21 wind for rejected END")
+        }
+        let rejectSerialProvider = NiuBLEAuthorizedNavigationModuleProvider(context: context,
+                                                                            module: rejectSerialWind)
+        var rejectSerialWrites: [Data] = []
+        rejectSerialWind.writePreparation = { frame, done in
+            rejectSerialWrites.append(frame)
+            done(true)
+        }
+        var rejectClock: TimeInterval = 60
+        rejectSerialWind.v21Clock = { rejectClock }
+        rejectSerialProvider.setV21NavigationPolicy(autoEntry: false, autoExit: true, autoEnd: true)
+        rejectSerialProvider.markV21PhotoAcknowledged()
+        rejectSerialProvider.requestPhotoNavigationExit()
+        rejectSerialProvider.receiveNavigationNotification(rejectedEntryReply())
+        check(rejectSerialWrites.count == 1 &&
+                rejectSerialWrites[0] == NiuBLEPhotoNavigationEntryFrame.frame(canBus: false, action: .end),
+              "rejected END suppresses serial STOP")
+        rejectSerialProvider.requestPhotoNavigationExit()
+        check(rejectSerialWrites.count == 1, "rejected END does not send STOP on repeated stop")
+        rejectSerialProvider.markV21PhotoAcknowledged()
+        rejectSerialProvider.requestPhotoNavigationExit()
+        rejectSerialProvider.receiveNavigationNotification(acceptedEntryReply())
+        check(rejectSerialWrites.count == 3 &&
+                rejectSerialWrites[1] == NiuBLEPhotoNavigationEntryFrame.frame(canBus: false, action: .end) &&
+                rejectSerialWrites[2] == NiuBLEPhotoNavigationEntryFrame.frame(canBus: false, action: .stop),
+              "fresh confirmed photo rearms serial END then STOP cycle")
+        rejectSerialProvider.receiveNavigationNotification(acceptedEntryReply())
+        rejectClock += 2
+        rejectSerialProvider.requestPhotoNavigationExit()
+        check(rejectSerialWrites.count == 3, "serial fresh cycle completes without repeats")
+
+        // END timeout suppresses STOP; cancel while stopping also never sends STOP.
+        guard let timeoutWind = NiuWindPhotoChannel(context: context, mtu: 512, key: "",
+                                                    canBus: false) else {
+            preconditionFailure("real v21 wind for END timeout")
+        }
+        let timeoutProvider = NiuBLEAuthorizedNavigationModuleProvider(context: context,
+                                                                       module: timeoutWind)
+        var timeoutWrites: [Data] = []
+        timeoutWind.writePreparation = { frame, done in timeoutWrites.append(frame); done(true) }
+        var timeoutClock: TimeInterval = 70
+        timeoutWind.v21Clock = { timeoutClock }
+        timeoutProvider.setV21NavigationPolicy(autoEntry: false, autoExit: true, autoEnd: true)
+        timeoutProvider.markV21PhotoAcknowledged()
+        timeoutProvider.requestPhotoNavigationExit()
+        timeoutClock += 2
+        timeoutProvider.receiveNavigationNotification(acceptedEntryReply())
+        check(timeoutWrites.count == 1,
+              "timed out END reply suppresses serial STOP")
+        timeoutClock += 10
+        timeoutProvider.receiveNavigationNotification(acceptedEntryReply())
+        check(timeoutWrites.count == 1, "late END reply cannot trigger STOP after timeout")
+        timeoutProvider.markV21PhotoAcknowledged()
+        timeoutProvider.requestPhotoNavigationExit()
+        check(timeoutWrites.count == 2,
+              "fresh photo after END timeout rearms serial sequence")
+        timeoutProvider.cancelPhotoPreparation()
+        timeoutProvider.receiveNavigationNotification(acceptedEntryReply())
+        check(timeoutWrites.count == 2 && !timeoutProvider.isV21PhotoNavigationEntryConfirmed,
+              "cancelled END waiting never sends STOP on late reply")
+
+        // Protocol 20 ignores all three navigation flags.
+        let context20 = NiuLiveVehicleConnectionContext(peerIdentifier: peer,
+                                                        connectionGeneration: 32,
+                                                        protocolVersion: 20)
+        guard let wind20 = NiuWindPhotoChannel(context: context20, mtu: 512,
+                                               key: "0123456789abcdef0123456789abcdef",
+                                               canBus: true) else {
+            preconditionFailure("real v20 wind for ignored flags")
+        }
+        let provider20 = NiuBLEAuthorizedNavigationModuleProvider(context: context20, module: wind20)
+        var writes20 = 0
+        wind20.writePreparation = { _, done in writes20 += 1; done(true) }
+        provider20.setV21NavigationPolicy(autoEntry: true, autoExit: true, autoEnd: true)
+        check(!wind20.v21AutoNavigationEntryEnabled && !wind20.v21AutoNavigationEndEnabled &&
+                !wind20.v21AutoNavigationExitEnabled,
+              "protocol 20 ignores v21 navigation entry/end/exit flags")
+        provider20.markV21PhotoAcknowledged()
+        provider20.requestPhotoNavigationExit()
+        check(writes20 == 0, "protocol 20 never writes v21 navigation END or STOP")
     }
 
     static func autoSwitchAndKeepAlivePolicyChecks() {
@@ -2467,8 +2856,11 @@ struct NiuBLEProjectionSmoke {
         let windSelected20Measured21 = NiuBLEVersionSwitchPolicy.mismatch(
             model: .wind, custom: nil, measuredVersion: 21,
             isCurrentVehicleSession: true)
-        let mtSelected21Measured20 = NiuBLEVersionSwitchPolicy.mismatch(
+        let mtMeasured20 = NiuBLEVersionSwitchPolicy.mismatch(
             model: .mtSport2026, custom: nil, measuredVersion: 20,
+            isCurrentVehicleSession: true)
+        let mtMeasured21 = NiuBLEVersionSwitchPolicy.mismatch(
+            model: .mtSport2026, custom: nil, measuredVersion: 21,
             isCurrentVehicleSession: true)
         let marathonMeasured20 = NiuBLEVersionSwitchPolicy.mismatch(
             model: .nxMarathon2026, custom: nil, measuredVersion: 20,
@@ -2500,12 +2892,13 @@ struct NiuBLEProjectionSmoke {
         check(windSelected20Measured21?.selectedVersion == 20 &&
                 windSelected20Measured21?.measuredVersion == 21 &&
                 !(windSelected20Measured21?.isCustomPreset ?? true) &&
-                mtSelected21Measured20?.selectedVersion == 21 &&
-                mtSelected21Measured20?.measuredVersion == 20 &&
+                mtMeasured20 == nil &&
+                mtMeasured21?.selectedVersion == 20 &&
+                mtMeasured21?.measuredVersion == 21 &&
                 nxtCustom21Measured20?.selectedVersion == 21 &&
                 nxtCustom21Measured20?.measuredVersion == 20 &&
                 nxtCustom21Measured20?.isCustomPreset == true,
-              "single-version built-in mismatch prompts in both 20/21 directions and custom NXT Sport override stays explicit")
+              "Wind and MT Sport prompt on measured 21 and custom NXT Sport override stays explicit")
         check(marathonMeasured21 == nil &&
                 marathonMeasured20?.selectedVersion == 21 &&
                 marathonMeasured20?.measuredVersion == 20,
@@ -3148,17 +3541,17 @@ struct NiuBLEProjectionSmoke {
             precondition(condition, name)
         }
         check(NiuPhotoModel.play.defaultBLEProtocolVersion() == 20 &&
-              NiuPhotoModel.nxWindPlus.defaultBLEProtocolVersion() == 20 &&
-              NiuPhotoModel.fxWindPlus.defaultBLEProtocolVersion() == 20 &&
+              NiuPhotoModel.nxWindPlus.defaultBLEProtocolVersion() == 21 &&
+              NiuPhotoModel.fxWindPlus.defaultBLEProtocolVersion() == 21 &&
               NiuPhotoModel.nltCiti2025.defaultBLEProtocolVersion() == 20 &&
               NiuPhotoModel.nstSport2025.defaultBLEProtocolVersion() == 20 &&
               NiuPhotoModel.nstCiti2026.defaultBLEProtocolVersion() == 21 &&
               NiuPhotoModel.nlCiti2025.defaultBLEProtocolVersion() == 21 &&
-              NiuPhotoModel.fsCiti2026.defaultBLEProtocolVersion() == 20 &&
+              NiuPhotoModel.fsCiti2026.defaultBLEProtocolVersion() == 21 &&
               NiuPhotoModel.nxt2Citi2026.defaultBLEProtocolVersion() == 21 &&
               NiuPhotoModel.nxt2Sport2026.defaultBLEProtocolVersion() == 21 &&
               NiuPhotoModel.nxMarathon2026.defaultBLEProtocolVersion() == 21 &&
-              NiuPhotoModel.mtSport2026.defaultBLEProtocolVersion() == 21 &&
+              NiuPhotoModel.mtSport2026.defaultBLEProtocolVersion() == 20 &&
               NiuPhotoModel.nxtSport.defaultBLEProtocolVersion() == 20,
               "model defaults map to BLE 20/21 with NXT Sport fixed at BLE 20")
         check(NiuPhotoModel.fxtSport.defaultBLEProtocolVersion(observed: 20) == 20 &&
@@ -3185,7 +3578,9 @@ struct NiuBLEProjectionSmoke {
               marathonFactory?.strategy(for: 21) == .automatic &&
               marathonFactory?.strategy(for: 20) == nil,
               "Marathon factory custom uses Bluetooth 21 and automatic strategy")
-        check(NiuBLECustomPreset.factoryDefaults(for: .fxtSport)?.protocolVersion == 20 &&
+        check(NiuBLECustomPreset.factoryDefaults(for: .nxWindPlus)?.protocolVersion == 21 &&
+              NiuBLECustomPreset.factoryDefaults(for: .fxWindPlus)?.protocolVersion == 21 &&
+              NiuBLECustomPreset.factoryDefaults(for: .fxtSport)?.protocolVersion == 20 &&
               NiuBLECustomPreset.factoryDefaults(for: .nxt2Citi2026)?.protocolVersion == 21,
               "factory custom keeps model default generation")
         let replacedFactory = NiuBLECustomPresetStore.replaceWithFactoryDefaults(
