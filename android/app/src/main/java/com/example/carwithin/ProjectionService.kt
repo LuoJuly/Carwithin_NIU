@@ -991,6 +991,7 @@ class ProjectionService : Service() {
     @Volatile private var ultraSession: NiuUltraSession? = null
     private var ultraPreviewRequested = false
     internal val ultraStatus get() = ultraSession?.status
+    internal val ultraCropReport get() = ultraSession?.cropReport
     internal fun reloadUltraTheme() = ultraSession?.loadTheme()
 
     internal fun changeUltra(options: UltraOptions) {
@@ -1009,7 +1010,9 @@ class ProjectionService : Service() {
 
     internal fun ultraIndependentSize(options: UltraOptions): Pair<Int, Int> {
         val (w, h) = ultraPreviewSize()
-        val map = ultraLayout(w.toFloat(), h.toFloat(), options.pressure, options.style, options.proportion).map
+        val map = if (options.vehicle == UltraOutput.MAIN && (state.value.model.usesNiu || state.value.model == InstrumentModel.NIU_BLE))
+            UltraBox(0f, 0f, w.toFloat(), h.toFloat())
+        else ultraLayout(w.toFloat(), h.toFloat(), options.pressure, options.style, options.proportion).map
         return ultraCanvasSizes(map, options).first()
     }
 

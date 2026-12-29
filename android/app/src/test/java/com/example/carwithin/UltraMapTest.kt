@@ -8,6 +8,17 @@ class UltraMapTest {
     private val defaults = UltraOptions(enabled = true, quality = UltraQuality.HD)
     private val map = UltraBox(275f, 68f, 250f, 200f) // Fixed decoder fixture.
 
+    @Test fun actualCropMatchesTheVisibleEdge() {
+        val frame = UltraBox(0f, 0f, 1280f, 528f)
+        val left = ultraMapSource(map, 1280, 528, defaults, UltraMapMode.LEFT, 96)
+        assertEquals(UltraCropReport(1280, 528, UltraMapMode.LEFT, 96), UltraCropReport.from(1280, 528, left))
+        assertEquals(UltraMapMode.RIGHT, UltraCropReport.from(1280, 528, frame.copy(w=1184f)).edge)
+        assertEquals(UltraMapMode.BOTTOM, UltraCropReport.from(1280, 528, frame.copy(h=432f)).edge)
+        assertEquals(UltraMapMode.FULL, UltraCropReport.from(1280, 528, frame).edge)
+        val full = ultraCanvasSizes(UltraBox(0f,0f,640f,260f), UltraOptions(independentMap=true)).first()
+        assertEquals(1280 to 520, full)
+    }
+
     @Test fun defaultAndRecoveryOrder() {
         assertEquals(UltraMapMode.AUTO, defaults.mapMode)
         assertEquals(UltraQuality.SMOOTH, UltraOptions().quality)

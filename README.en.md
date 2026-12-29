@@ -226,6 +226,8 @@ In CarPlay Mode, select a single gauge, then open Scale and gauge readings. Set 
 
 On NIU, choose **Independent Map** under **Navigation → Cluster Map Source** in Ultra Output Settings. Home switches to Map automatically. Select Cluster for the vehicle to keep the dials and tire pressure around the map. The map uses the actual panel dimensions at the selected quality (2× by default), without a menu crop. Choosing CarPlay again on Home restores main screen navigation.
 
+The map uses the full display or the dial window as appropriate. The crop controls show the last frame size, edge and pixel count. Reset to Auto Crop clears both manual overrides. If a new secondary stream is needed, tap **Reconnect CarPlay** in Output Settings. During a live switch, the previous view stays visible until a secondary frame arrives.
+
 Main screen navigation is the default. Smart switching, Factory cluster and Independent Map are also available. The phone keeps its full menu and touch area. The cluster requests a sidebar by default. Auto crop uses the inner menu edge confirmed by two consecutive samples. Until a stable edge is available at the current resolution, it uses the decoded dimensions and map aspect ratio. Choose left, right, bottom, or no crop and optionally specify 4–28% of the shorter side. Touch inside the mirrored map maps back to the full video. Factory secondary video is read-only.
 
 Smart switching prefers the cluster map. About two seconds of black frames or missing video trigger mirroring. A previously decoded frame is considered stale after eight seconds. A healthy map for about one second restores the cluster. Music and turn-only cards are excluded.

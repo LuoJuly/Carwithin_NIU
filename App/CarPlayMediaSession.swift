@@ -293,6 +293,9 @@ final class CarPlayMediaSession {
                         _ = self.projectedVideo.received(map: true, now: ProcessInfo.processInfo.systemUptime)
                     }
                     self.browserScreens?.receive(unit, codec: screen.codec, map: true)
+                    if self.cluster?.ultra == nil && screen.hasOpeningPicture {
+                        self.cluster?.markSecondaryReady(true)
+                    }
                 }
                 if self.mapRetry != nil, self.browserScreens?.needsMapOpening == false { self.cancelMapRetry() }
             }
@@ -413,6 +416,7 @@ final class CarPlayMediaSession {
         let connection = mapConnection, listener = mapListener
         mapConnection = nil; mapListener = nil; mapID = nil; lastMapRequest = -.infinity
         connection?.stop(); listener?.stop()
+        cluster?.markSecondaryReady(false)
         if browserScreens?.endMap() == true {
             cluster?.setSecondary(false)
             guard resume else { return }

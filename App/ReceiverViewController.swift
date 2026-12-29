@@ -2599,8 +2599,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             return
         }
         source.save(ultra: ultra)
+        if source == .secondary, let cluster = activeCluster, cluster.negotiatedSecondary, !cluster.hasSecondaryFrame {
+            receiver.requestSecondaryFrame(cluster)
+        }
         guard let cluster = activeCluster, (cluster.ultra != nil) == ultra,
-              source != .secondary || cluster.negotiatedSecondary,
+              source != .secondary || cluster.hasSecondaryFrame,
               cluster.phoneSource != source else { return }
         videoSurface.reset()
         cluster.phoneSource = source
@@ -3364,6 +3367,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             let index = self.phoneSource.selectedSegmentIndex
             guard choices.indices.contains(index) else { return }
             self.selectPhoneSource(choices[index], ultra: cluster.ultra != nil)
+            if choices[index] == .secondary && !cluster.hasSecondaryFrame {
+                self.syncPhoneSource()
+                self.statusLabel.text = CWL("正在等待副屏画面，收到首帧后自动切换。")
+            }
         }, for: .valueChanged)
         stack.addArrangedSubview(phoneSource)
         videoActions.addArrangedSubview(fullscreenButton)
@@ -4435,6 +4442,25 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             config.cluster = CarPlayClusterSession(mode: selected, supportsGuidance: supportsClusterCard,
                                                  bluetooth: outputMode == .niuBLE && ultra == nil, ultra: ultra)
             config.cluster?.vehicleMain = ultra == nil && vehicleMain
+            if let cluster = config.cluster {
+                cluster.onSecondaryReady = { [weak self, weak cluster] ready in
+                    DispatchQueue.main.async { [weak self, weak cluster] in
+                        guard let self, let cluster, self.activeCluster === cluster,
+                              ready == cluster.hasSecondaryFrame else { return }
+                        if ready && (cluster.ultra != nil) == self.usesUltra && !self.standaloneUltraMap {
+                            if PhoneSource.saved(ultra: self.usesUltra, secondary: true) == .secondary {
+                                self.selectPhoneSource(.secondary, ultra: self.usesUltra)
+                            }
+                            if self.outputSelection == .secondary {
+                                if let dashboard = cluster.ultra { dashboard.select(.secondary) }
+                                else { self.receiver.selectVehicleMain(false, for: cluster) }
+                            }
+                        }
+                        self.syncPhoneSource()
+                        self.reloadVisibleSettings()
+                    }
+                }
+            }
         }
         config.instrumentTouchEnabled = supportsInstrumentTouch && instrumentTouchSwitch.isOn && !config.externalMapEnabled
         if carButtonSwitch.isOn {
@@ -14286,13 +14312,16 @@ extension ReceiverViewController {
                         phone.save(ultra: true)
                     }
                     defaults.set(view.rawValue, forKey: UltraView.preference)
-                    if let cluster = self.activeCluster, view != .secondary || cluster.negotiatedSecondary {
-                        cluster.ultra?.select(view)
+                    if let cluster = self.activeCluster, cluster.ultra != nil {
+                        if view != .secondary || cluster.hasSecondaryFrame { cluster.ultra?.select(view) }
+                        else if cluster.negotiatedSecondary { self.receiver.requestSecondaryFrame(cluster) }
                     }
                 } else {
                     defaults.set(view == .main, forKey: CarPlayClusterMode.vehicleMainKey)
                     if let cluster = self.activeCluster, cluster.ultra == nil, cluster.negotiatedSecondary {
-                        self.receiver.selectVehicleMain(view == .main, for: cluster)
+                        if view == .main || cluster.hasSecondaryFrame {
+                            self.receiver.selectVehicleMain(view == .main, for: cluster)
+                        } else { self.receiver.requestSecondaryFrame(cluster) }
                     }
                 }
             }
@@ -14317,6 +14346,25 @@ extension ReceiverViewController {
                 }
             }
             let secondary = !local && (phone == .secondary || vehicle == .secondary || (ultra && source.needsSecondaryVideo))
+            if secondary && self.running && !self.usesLocalIndependentNiuSource &&
+                self.modeControl.selectedSegmentIndex == 1 && self.activeCluster?.hasSecondaryFrame != true {
+                let negotiated = self.activeCluster?.negotiatedSecondary == true
+                let currentPhone = self.activeCluster?.phoneSource.screen ?? .main
+                let currentVehicle = self.activeCluster?.ultra?.view ??
+                    (self.activeCluster?.vehicleMain == false ? UltraView.secondary : .main)
+                let current = currentPhone == .secondary || currentVehicle == .secondary
+                    ? CWL("等待原厂副屏首帧")
+                    : CWL("当前手机 {1} · 车机 {2}", [currentPhone.title, currentVehicle.title])
+                let note = negotiated ? CWL("正在等待副屏画面，收到首帧后自动切换。") : CWL("副屏已选，重新连接 CarPlay 后生效。")
+                sections.append(SettingsSection(CWL("连接状态"), footer: note, [
+                    .info(CWL("当前画面"), current),
+                    .action(CWL("重新连接 CarPlay"), icon: ("arrow.clockwise", .systemBlue)) { [weak self] in
+                        guard let self, self.running, !self.usesLocalIndependentNiuSource else { return }
+                        self.restartCarPlay(reason: CWL("应用副屏设置"), preservingBackgroundAudio: self.keepAlive.isRunning)
+                        self.reloadVisibleSettings()
+                    }
+                ]))
+            }
             if secondary {
                 let selected = ultra ? CarPlayClusterMode.loadLocalUltra() : CarPlayClusterMode.navigation()
                 rows.append(self.outputPicker(CWL("副屏导航内容"), icon: "arrow.turn.up.right",
@@ -18034,12 +18082,29 @@ extension ReceiverViewController {
         let compositor = UltraCompositor(cluster: cluster, dashboard: dashboard, browser: false)
         independentUltra = dashboard
         independentCompositor = compositor
-        dashboard.resizeExternalMap = { [weak self] size in
-            guard let self, self.localStartupID == token else { return }
-            self.independentCoordinator.producer.updateTargetSize(size)
+        var surfaces = dashboard.surfaces(window: dashboard.localMapSize)
+        let publish: (CVPixelBuffer) -> Void = { [weak self, weak dashboard] frame in
+            guard let self, let dashboard, self.localStartupID == token else { return }
+            let producer = self.independentCoordinator.producer
+            dashboard.receiveExternalMap(full: producer.ultraSurface(surfaces.full, fallback: frame),
+                                         dial: producer.ultraSurface(surfaces.dial, fallback: frame))
         }
-        independentCoordinator.onFrame = { [weak dashboard] in dashboard?.receiveExternalMap($0) }
-        if let frame = independentCoordinator.latestFrame() { dashboard.receiveExternalMap(frame) }
+        dashboard.resizeExternalMap = { [weak self] next in
+            guard let self, self.localStartupID == token, surfaces != next else { return }
+            surfaces = next
+            self.independentCoordinator.producer.updateTargetSize(next.canvas)
+            if let frame = self.independentCoordinator.latestFrame() { publish(frame) }
+        }
+        independentCoordinator.onFrame = publish
+        if let frame = independentCoordinator.latestFrame() { publish(frame) }
+        compositor.onPhoneFrame = { [weak self, weak dashboard] frame, source in
+            DispatchQueue.main.async {
+                guard let self, let dashboard, self.independentUltra === dashboard,
+                      self.localStartupID == token, !dashboard.useSoftwareRendering,
+                      source == .main, self.independentCluster?.phoneSource == .main else { return }
+                self.independentPanel.updatePreview(UIImage(ciImage: CIImage(cvPixelBuffer: frame)))
+            }
+        }
         compositor.onFrame = { [weak self, weak dashboard] frame, view, _, _, _, _, phone in
             DispatchQueue.main.async {
                 guard let self, let dashboard, self.independentUltra === dashboard,
@@ -18095,7 +18160,7 @@ extension ReceiverViewController {
         let dashboard = mode == .liveMap && usesUltra && UltraMapSource.load() == .independent
             ? UltraDashboard(theme: UltraPreferences.load(), dark: traitCollection.userInterfaceStyle == .dark,
                              output: outputSize, externalMap: true) : nil
-        let targetSize = dashboard?.localMapSize ?? outputSize
+        let targetSize = dashboard.map { $0.surfaces(window: $0.localMapSize).canvas } ?? outputSize
         let dashboardFPS = min(60, max(5, NiuVideoSettings.load().effectiveFrameRate))
         switch output {
         case .niu:
@@ -18167,7 +18232,7 @@ extension ReceiverViewController {
             }
             independentCoordinator.onPreview = { [weak self] image, message in
                 guard let self, self.localStartupID == token else { return }
-                if self.independentCluster?.phoneSource != .instrument { self.independentPanel.updatePreview(image, status: message) }
+                if self.independentUltra == nil { self.independentPanel.updatePreview(image, status: message) }
             }
             running = true
             ensureNiuAutoStopTimer()
@@ -18236,7 +18301,7 @@ extension ReceiverViewController {
             }
             independentCoordinator.onPreview = { [weak self] image, message in
                 guard let self, self.localStartupID == token else { return }
-                if self.independentCluster?.phoneSource != .instrument { self.independentPanel.updatePreview(image, status: message) }
+                if self.independentUltra == nil { self.independentPanel.updatePreview(image, status: message) }
             }
             running = true
             ensureNiuAutoStopTimer()
@@ -22834,6 +22899,20 @@ private struct CarPlayModePicker: View {
               ambient: ambient, bottomPressure: showPressure, proportion: proportion, singlePower: singlePower)
     }
 
+    @AppStorage("ultra.lastActualCrop") private var actualCrop = ""
+    private var cropSummary: String? {
+        let fields = actualCrop.components(separatedBy: "|")
+        guard fields.count == 3 else { return nil }
+        let side: String
+        switch fields[1] {
+        case "left": side = CWL("左侧")
+        case "right": side = CWL("右侧")
+        case "bottom": side = CWL("底部")
+        default: side = CWL("不裁切")
+        }
+        return CWL("最近回传 {1} · {2} · 裁切 {3} px", [fields[0], side, fields[2]])
+    }
+
     @ViewBuilder private var dockControls: some View {
         Picker(CWL("仪表菜单栏裁切"), selection: $dockMode) {
             Text(CWL("自动")).tag(UltraDockSettings.Mode.auto)
@@ -22848,6 +22927,15 @@ private struct CarPlayModePicker: View {
                 ForEach(4...28, id: \.self) { value in
                     Text(verbatim: "\(value)%").tag(value)
                 }
+            }
+        }
+        if let cropSummary {
+            Text(verbatim: cropSummary).font(.footnote).foregroundStyle(.secondary)
+        }
+        if dockMode != .auto || dockPercent != 0 {
+            Button(CWL("恢复自动裁切")) {
+                dockMode = .auto
+                dockPercent = 0
             }
         }
     }

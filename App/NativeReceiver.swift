@@ -1466,6 +1466,13 @@ final class NativeReceiver {
         }
     }
 
+    func requestSecondaryFrame(_ cluster: CarPlayClusterSession) {
+        queue.async { [weak self] in
+            guard let media = self?.activeMedia, media.cluster === cluster, cluster.negotiatedSecondary else { return }
+            media.requestMapKeyFrame()
+        }
+    }
+
     func refreshPhonePreview(_ cluster: CarPlayClusterSession) {
         queue.async { [weak self] in
             guard let self, let media = self.activeMedia, media.cluster === cluster else { return }

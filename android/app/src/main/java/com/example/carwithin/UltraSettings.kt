@@ -124,6 +124,15 @@ internal fun UltraSettings(service: ProjectionService, state: ProjectionState, o
                     change(options.copy(menuPercent = it))
                 }
             }
+            service.ultraCropReport?.collectAsState()?.value?.let { report ->
+                UltraNote(NiuLoc.template("最近回传 {1} · {2} · 裁切 {3} px",
+                    "${report.width}×${report.height}", NiuLoc.tr(report.edge.title), report.pixels))
+            }
+            if (options.mapMode != UltraMapMode.AUTO || options.menuPercent != 0) {
+                Setting(SettingsSymbols.Sliders, ultraBlue, "恢复自动裁切", onClick = {
+                    change(options.copy(mapMode = UltraMapMode.AUTO, menuPercent = 0))
+                })
+            }
             if (!options.fill) {
                 Rule()
                 UltraPicker("地图清晰度", UltraQuality.entries, options.quality, { it.title }) {

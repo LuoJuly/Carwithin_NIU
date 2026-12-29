@@ -7250,6 +7250,30 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
 
     /// Draws overview info boxes separately from the cached basemap so opacity changes can
     /// redraw instantly without requesting a new basemap.
+    // Share one route, GPS fix and basemap. Crop the map before placing HUD elements
+    // so the smaller dial never clips the full-screen turn card or attribution.
+    func ultraSurface(_ size: CGSize?, fallback: CVPixelBuffer) -> CVPixelBuffer? {
+        guard let size else { return nil }
+        guard size != targetSize, let base = lastNavigationBaseImage ?? lastInfoBoxBaseImage,
+              let cg = base.cgImage, cg.width >= Int(size.width), cg.height >= Int(size.height) else { return fallback }
+        let deltaX = CGFloat(cg.width) - size.width
+        let deltaY = CGFloat(cg.height) - size.height
+        let y = lastNavigationBaseImage == nil ? deltaY / 2 :
+            CGFloat(NiuAmapStaticMapProjection.followingAnchor(width: Double(deltaX), height: Double(deltaY)).y)
+        let rect = CGRect(x: (deltaX / 2).rounded(), y: y.rounded(),
+                          width: size.width, height: size.height)
+        guard let tile = cg.cropping(to: rect) else { return fallback }
+        let image = UIImage(cgImage: tile)
+        let painted: UIImage
+        if let model = lastNavigationHUDModel, lastNavigationBaseImage != nil {
+            painted = drawNavigationHUD(on: image, model: model, size: size)
+        } else {
+            painted = drawOverviewInfoBoxes(on: image, size: size)
+        }
+        guard let result = painted.cgImage else { return fallback }
+        return NiuPixelBufferRenderer.render(image: result, width: Int(size.width), height: Int(size.height)) ?? fallback
+    }
+
     private func drawOverviewInfoBoxes(on baseImage: UIImage, size: CGSize) -> UIImage {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
@@ -7431,8 +7455,8 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         }
     }
 
-    private func drawNavigationHUD(on baseImage: UIImage, model: NiuNavigationHUDModel) -> UIImage {
-        let output = targetSize
+    private func drawNavigationHUD(on baseImage: UIImage, model: NiuNavigationHUDModel, size target: CGSize? = nil) -> UIImage {
+        let output = target ?? targetSize
         let hideNiuPromptCards = self.hideNiuPromptCards
         let hudScale = NiuNavigationHUDLayout.renderScale(for: output)
         let size = CGSize(width: output.width / hudScale, height: output.height / hudScale)

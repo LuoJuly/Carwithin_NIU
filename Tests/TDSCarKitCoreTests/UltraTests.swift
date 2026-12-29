@@ -499,6 +499,21 @@ final class UltraTests: XCTestCase {
         XCTAssertEqual(UltraView.secondary.resolved(main: false, cluster: true), .secondary)
     }
 
+    func testIndependentMapTargetsUseOutputOrDialAndKeepBothAspects() {
+        let output = CGSize(width: 640, height: 260)
+        let window = CGSize(width: 480, height: 560)
+        for phone in [true, false] {
+            for vehicle in [true, false] {
+                let plan = UltraMapSurfaces(output: output, window: window, quality: .smooth,
+                                            phoneMap: phone, vehicleMap: vehicle)
+                XCTAssertEqual(plan.full, phone || vehicle ? CGSize(width: 1280, height: 520) : nil)
+                XCTAssertEqual(plan.dial, phone && vehicle ? nil : window)
+                XCTAssertEqual(plan.canvas.width, phone || vehicle ? 1280 : 480)
+                XCTAssertEqual(plan.canvas.height, phone && vehicle ? 520 : 560)
+            }
+        }
+    }
+
     func testVehicleSelectionAndLegacyCustomCard() throws {
         let name = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))

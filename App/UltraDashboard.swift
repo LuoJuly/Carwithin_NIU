@@ -256,21 +256,30 @@ final class UltraDashboard: @unchecked Sendable {
     // without changing the CarPlay streams or the selected phone/vehicle views.
     let requestsSecondary: Bool
     let externalMap: Bool
-    @MainActor var resizeExternalMap: ((CGSize) -> Void)?
-    func receiveExternalMap(_ frame: CVPixelBuffer) {
+    @MainActor var resizeExternalMap: ((UltraMapSurfaces) -> Void)?
+    @MainActor func surfaces(window: CGSize) -> UltraMapSurfaces {
+        UltraMapSurfaces(output: output, window: window, quality: .load(),
+                         phoneMap: CarPlayClusterSession.PhoneSource.local == .main, vehicleMap: view == .main)
+    }
+    private var fullFrame: CVPixelBuffer?
+    func receiveExternalMap(full: CVPixelBuffer?, dial: CVPixelBuffer?) {
         guard externalMap else { return }
-        lock.withLock { localFrame = frame }
+        lock.withLock {
+            fullFrame = full
+            localFrame = dial
+        }
     }
     private var activeSource: UltraMapSource
     private var localFrame: CVPixelBuffer?
     var mapSource: UltraMapSource { lock.withLock { activeSource } }
-    var mapInput: (source: UltraMapSource, frame: CVPixelBuffer?) {
-        lock.withLock { (activeSource, localFrame) }
+    var mapInput: (source: UltraMapSource, frame: CVPixelBuffer?, full: CVPixelBuffer?) {
+        lock.withLock { (activeSource, localFrame, fullFrame) }
     }
     @MainActor private var localProducer: NiuIndependentSourceProducer?
     @MainActor private var waitingMap: CVPixelBuffer?
     @MainActor private var waitingText = ""
-    let dockSettings = UltraDockSettings.load()
+    private var liveDockSettings = UltraDockSettings.load()
+    var dockSettings: UltraDockSettings { lock.withLock { liveDockSettings } }
     let speedScale = UltraSpeedScale.load()
     @MainActor var onDiagnostic: ((String) -> Void)?
     @MainActor private var lastPressureStatus: String?
@@ -365,14 +374,15 @@ final class UltraDashboard: @unchecked Sendable {
         localProducer = nil
         waitingMap = nil
         waitingText = ""
-        lock.withLock { localFrame = nil }
+        lock.withLock { localFrame = nil; fullFrame = nil }
     }
 
     @MainActor private func updateLocalMap(_ options: UltraDisplayOptions) {
         // The standalone navigation coordinator owns the route and GPS feed.
         if externalMap {
-            resizeExternalMap?(UltraMapQuality.load().request(layout: choice.layout, output: output,
-                dock: UltraDockSettings(mode: .full), options: options))
+            let window = UltraMapQuality.load().request(layout: choice.layout, output: output,
+                dock: UltraDockSettings(mode: .full), options: options)
+            resizeExternalMap?(surfaces(window: window))
             return
         }
         let selected = UltraMapSource.load()
@@ -425,6 +435,8 @@ final class UltraDashboard: @unchecked Sendable {
         // Keep Ultra battery available regardless of the ride dashboard mask. This copy is never saved.
         settings.mask |= 1
         let options = UltraDisplayOptions.load()
+        let dock = UltraDockSettings.load()
+        lock.withLock { liveDockSettings = dock }
         updateLocalMap(options)
         let layout = choice.layout
         let hasCenter = layout.rightInstrument != nil

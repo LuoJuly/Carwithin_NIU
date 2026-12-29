@@ -328,7 +328,8 @@ internal class NiuStandaloneUltra private constructor(
         val options = renderer.options
         val logical = niuDashLogicalSize(width, height, compensation).first
         val zone = ultraLayout(logical, height.toFloat(), options.pressure, options.style, options.proportion).map
-        val size = ultraCanvasSizes(zone, options).first()
+        val full = previewMap == null && options.vehicle == UltraOutput.MAIN
+        val size = ultraCanvasSizes(if (full) UltraBox(0f, 0f, logical, height.toFloat()) else zone, options).first()
         var map = renderer.localMap
         if (map == null || map.width != size.first || map.height != size.second) {
             if (previewMap == null) NiuNavigationStore.setUltraMapCanvas(size)
@@ -370,7 +371,10 @@ internal class NiuUltraSession(
     private var location = false
     @Volatile var options = UltraOptions()
         private set
-    private val renderer = UltraRenderer { UltraOptions.rememberDock(context, it) }
+    val cropReport = MutableStateFlow<UltraCropReport?>(null)
+    private val renderer = UltraRenderer { UltraOptions.rememberDock(context, it) }.apply {
+        onCrop = { cropReport.value = it }
+    }
 
     fun start(initial: UltraOptions) {
         options = initial

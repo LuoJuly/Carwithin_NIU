@@ -31,6 +31,7 @@ final class UltraCompositor: @unchecked Sendable {
     private var lastKey = -Double.infinity
     private var lastOutput = -Double.infinity
     private var lastPhoneOutput = -Double.infinity
+    private var reportedCrop = ""
     private var previousPhone: CVPixelBuffer?
     private var previousMain: CVPixelBuffer?
     private var previousCluster: CVPixelBuffer?
@@ -270,8 +271,9 @@ final class UltraCompositor: @unchecked Sendable {
 
     private func render() {
         let input = dashboard.mapInput
-        let center = dashboard.externalMap ? input.frame : main.frame
+        let center = dashboard.externalMap ? input.full : main.frame
         let panel = instruments.frame
+        if cluster.negotiatedSecondary { cluster.markSecondaryReady(panel != nil) }
         let requested = dashboard.view
         let inactive = dashboard.useSoftwareRendering
         if softwareRendering != inactive {
@@ -352,6 +354,12 @@ final class UltraCompositor: @unchecked Sendable {
             let zone = plan.map
             let cut = settings.crop(size: size, zone: zone, detected: dock.confirmed,
                                     innerBoundary: dock.boundary?.pixels ?? 0)
+            let edge = cut?.edge.rawValue ?? "full"
+            let report = "\(Int(size.width))×\(Int(size.height))|\(edge)|\(cut?.pixels ?? 0)"
+            if report != reportedCrop {
+                reportedCrop = report
+                UserDefaults.standard.set(report, forKey: "ultra.lastActualCrop")
+            }
             if lastDock != cut {
                 lastDock = cut
                 force = true

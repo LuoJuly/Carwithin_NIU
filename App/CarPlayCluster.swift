@@ -27,6 +27,17 @@ final class CarPlayClusterSession: @unchecked Sendable {
         UserDefaults.standard.object(forKey: phoneKey(ultra)) as? Bool ?? (ultra && UltraView.load() == .cluster)
     }
     let negotiatedSecondary: Bool
+    private var secondaryReady = false
+    var hasSecondaryFrame: Bool { lock.withLock { secondaryReady } }
+    var onSecondaryReady: ((Bool) -> Void)?
+    func markSecondaryReady(_ ready: Bool) {
+        let changed = lock.withLock {
+            guard secondaryReady != ready else { return false }
+            secondaryReady = ready
+            return true
+        }
+        if changed { onSecondaryReady?(ready) }
+    }
     var vehicleMain = false
     enum PhoneSource: String {
         case main, secondary, instrument

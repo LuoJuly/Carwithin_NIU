@@ -1,6 +1,105 @@
 {
   "sourceLanguage": "zh-Hans",
   "strings": {
+    "等待原厂副屏首帧": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Waiting for the first secondary frame"
+          }
+        }
+      }
+    },
+    "当前手机 {1} · 车机 {2}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Phone {1} · Vehicle {2}"
+          }
+        }
+      }
+    },
+    "正在等待副屏画面，收到首帧后自动切换。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Waiting for the secondary display. The view will switch when the first frame arrives."
+          }
+        }
+      }
+    },
+    "副屏已选，重新连接 CarPlay 后生效。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Secondary display selected. Reconnect CarPlay to apply."
+          }
+        }
+      }
+    },
+    "当前画面": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Current View"
+          }
+        }
+      }
+    },
+    "重新连接 CarPlay": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reconnect CarPlay"
+          }
+        }
+      }
+    },
+    "应用副屏设置": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apply secondary display settings"
+          }
+        }
+      }
+    },
+    "最近回传 {1} · {2} · 裁切 {3} px": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Last frame {1} · {2} · cropped {3} px"
+          }
+        }
+      }
+    },
+    "恢复自动裁切": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reset to Auto Crop"
+          }
+        }
+      }
+    },
     "原厂副屏只读，首次启用需重新连接 CarPlay。": {
       "extractionState": "manual",
       "localizations": {

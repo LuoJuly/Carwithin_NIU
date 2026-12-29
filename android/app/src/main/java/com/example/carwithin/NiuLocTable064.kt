@@ -71,6 +71,8 @@ internal object NiuLocTable064 {
         "主屏" to "Main Screen",
         "仪表屏" to "Cluster",
         "车机输出" to "Vehicle Output",
+        "最近回传 {1} · {2} · 裁切 {3} px" to "Last frame {1} · {2} · cropped {3} px",
+        "恢复自动裁切" to "Reset to Auto Crop",
         "显示画面" to "Displays",
         "仪表地图来源" to "Cluster Map Source",
         "手机和车机可以独立切换。" to "Switch the phone and vehicle displays independently.",

@@ -78,6 +78,7 @@ internal class UltraRenderer(private val onDock: (UltraMapMode) -> Unit = {}) {
     private val crop = Rect()
     private var viewport: UltraViewport? = null
     private val detector = UltraDockDetector()
+    var onCrop: ((UltraCropReport) -> Unit)? = null
     private var detected: UltraMapMode? = null
     private var innerBoundary = 0
     private var nextProbe = 0L
@@ -215,6 +216,7 @@ internal class UltraRenderer(private val onDock: (UltraMapMode) -> Unit = {}) {
             val view = ultraViewport(map, picture.width, picture.height, options, detected, innerBoundary)
             viewport = view
             val src = view.source
+            if (!options.independentMap) onCrop?.invoke(UltraCropReport.from(picture.width, picture.height, src))
             crop.set(src.x.toInt(), 0, (src.x + src.w).toInt(), src.h.toInt())
             val box = view.destination
             videoRect.set(box.x, box.y, box.x + box.w, box.y + box.h)

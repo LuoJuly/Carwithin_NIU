@@ -228,6 +228,10 @@ enum UltraMapQuality: String, CaseIterable, Sendable {
         let zone = options.map { UltraPanel(layout, output: output, options: $0).map }
             ?? layout.localMapsMedia?.mapBox ?? layout.mapRect
         let scale: CGFloat = options == nil ? min(output.width / 1920, output.height / 720) : 1
+        return request(zone: zone.size, scale: scale, dock: dock)
+    }
+
+    func request(zone: CGSize, scale: CGFloat = 1, dock: UltraDockSettings = .init(mode: .full)) -> CGSize {
         let aspect = zone.width / zone.height
         let f = dock.fraction
         let bottom = dock.prefersBottom
@@ -237,6 +241,20 @@ enum UltraMapQuality: String, CaseIterable, Sendable {
         let height = min(1080 / y, 1920 / x, ceil(desired / 8) * 8)
         return CGSize(width: max(320, (height * x / 8).rounded() * 8),
                       height: max(320, (height * y / 8).rounded() * 8))
+    }
+}
+
+/// Render one shared basemap and lay out navigation labels for each destination.
+struct UltraMapSurfaces: Equatable {
+    let full: CGSize?
+    let dial: CGSize?
+    var canvas: CGSize {
+        CGSize(width: max(full?.width ?? 0, dial?.width ?? 0),
+               height: max(full?.height ?? 0, dial?.height ?? 0))
+    }
+    init(output: CGSize, window: CGSize, quality: UltraMapQuality, phoneMap: Bool, vehicleMap: Bool) {
+        full = phoneMap || vehicleMap ? quality.request(zone: output) : nil
+        dial = phoneMap && vehicleMap ? nil : window
     }
 }
 

@@ -108,6 +108,20 @@ internal data class UltraHit(
     }
 }
 
+internal data class UltraCropReport(val width: Int, val height: Int, val edge: UltraMapMode, val pixels: Int) {
+    companion object {
+        fun from(width: Int, height: Int, source: UltraBox): UltraCropReport {
+            val edge = when {
+                source.x > 0 -> UltraMapMode.LEFT
+                source.w < width -> UltraMapMode.RIGHT
+                source.h < height -> UltraMapMode.BOTTOM
+                else -> UltraMapMode.FULL
+            }
+            return UltraCropReport(width, height, edge, max(width - source.w, height - source.h).roundToInt())
+        }
+    }
+}
+
 internal data class UltraViewport(
     val window: UltraBox, val source: UltraBox, val destination: UltraBox, val width: Int, val height: Int,
     val cornerRadius: Float,
