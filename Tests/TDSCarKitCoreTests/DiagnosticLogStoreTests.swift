@@ -264,7 +264,7 @@ final class DiagnosticLogStoreTests: XCTestCase {
         XCTAssertTrue(fullName.hasSuffix(".txt"))
         XCTAssertTrue(try String(contentsOf: XCTUnwrap(fullURL), encoding: .utf8).contains("===== packet log ====="))
 
-        let transient = expectation(description: "full transient")
+        let fullTransient = expectation(description: "full transient")
         store.exportTransientLines(
             ["transient line"],
             fullPacketLog: "===== packet log =====",
@@ -272,8 +272,8 @@ final class DiagnosticLogStoreTests: XCTestCase {
             temporaryDirectory: tempRoot
         ) { url in
             XCTAssertTrue(url?.lastPathComponent.hasPrefix("CarWithin-full-diagnostics-") == true)
-            transient.fulfill()
+            fullTransient.fulfill()
         }
-        wait(for: [transient], timeout: 2)
+        wait(for: [fullTransient], timeout: 2)
     }
 }
