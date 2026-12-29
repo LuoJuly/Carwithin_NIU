@@ -3,6 +3,7 @@ import CoreGraphics
 import CoreImage
 import CoreMedia
 import CoreVideo
+import UIKit
 
 /// Two independent prediction chains feed a bounded, latest-frame compositor.
 /// Only the browser needs Annex B. Separate mode reuses the decoded main frame for the phone.
@@ -33,6 +34,7 @@ final class UltraCompositor: @unchecked Sendable {
     private var previousPhone: CVPixelBuffer?
     private var previousMain: CVPixelBuffer?
     private var previousCluster: CVPixelBuffer?
+    private var previousPanel: CVPixelBuffer?
     private var previousView: UltraView?
     private var reportedCard = false
     private var previousCard: UInt64?
@@ -77,7 +79,7 @@ final class UltraCompositor: @unchecked Sendable {
     private var force = true
     private var failed = false
     // Set once before start. Output callbacks run off the media queue.
-    var onPhoneFrame: ((CVPixelBuffer) -> Void)?
+    var onPhoneFrame: ((CVPixelBuffer, CarPlayClusterSession.PhoneSource) -> Void)?
     var onFrame: ((CVPixelBuffer, UltraView, Bool, UltraMusicPanel?, Bool, UltraMapHit?, CVPixelBuffer?) -> Void)?
     private var previousPreview = false
     var onPacket: ((Data) -> Void)?
@@ -106,6 +108,7 @@ final class UltraCompositor: @unchecked Sendable {
             previousPhone = nil
             previousMain = nil
             previousCluster = nil
+            previousPanel = nil
             previousTrack = nil
             musicCard = UltraMusicCard()
             overlay = nil
@@ -131,7 +134,7 @@ final class UltraCompositor: @unchecked Sendable {
         refresh()
     }
 
-    private func fit(_ image: CIImage, in box: CGRect) -> CIImage {
+    private static func fit(_ image: CIImage, in box: CGRect) -> CIImage {
         let scale = min(box.width / image.extent.width, box.height / image.extent.height)
         let scaled = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
         return scaled.transformed(by: CGAffineTransform(translationX: box.midX - scaled.extent.midX,
@@ -159,7 +162,7 @@ final class UltraCompositor: @unchecked Sendable {
 
     // Local composition only: one antialiased rounded window in final scene
     // coordinates, blended over the intact theme scene (or transparent full).
-    private static func roundedMap(_ picture: CIImage, rect: CGRect, radius: CGFloat,
+    fileprivate static func roundedMap(_ picture: CIImage, rect: CGRect, radius: CGFloat,
                                    canvas: CGRect, over scene: CIImage?) -> CIImage {
         let clear = CIImage(color: .clear).cropped(to: canvas)
         let background = scene?.cropped(to: canvas) ?? clear
@@ -223,9 +226,9 @@ final class UltraCompositor: @unchecked Sendable {
         return result.cropped(to: plan.canvas)
     }
 
-    private func localMapsMediaPicture(_ map: CIImage, plan: UltraPanel) -> CIImage {
+    fileprivate static func localMapsMediaPicture(_ map: CIImage, plan: UltraPanel) -> CIImage {
         let area = plan.ci(plan.map)
-        let fitted = fit(map, in: area)
+        let fitted = Self.fit(map, in: area)
         let strip = plan.ci(plan.left)
         let sample = CGRect(x: fitted.extent.minX, y: fitted.extent.minY, width: fitted.extent.width,
                             height: min(fitted.extent.height, max(1, strip.height/2)))
@@ -266,7 +269,9 @@ final class UltraCompositor: @unchecked Sendable {
     }
 
     private func render() {
-        let center = main.frame, panel = instruments.frame
+        let input = dashboard.mapInput
+        let center = dashboard.externalMap ? input.frame : main.frame
+        let panel = instruments.frame
         let requested = dashboard.view
         let inactive = dashboard.useSoftwareRendering
         if softwareRendering != inactive {
@@ -282,21 +287,23 @@ final class UltraCompositor: @unchecked Sendable {
         let now = ProcessInfo.processInfo.systemUptime
         // The phone is independent of instrument readiness and refresh rate.
         // A main-only update must not trigger another encode of a static dial.
-        let preview = cluster.previewCluster
+        let phoneSource = cluster.phoneSource
+        let preview = phoneSource == .instrument
         if preview != previousPreview {
             previousPreview = preview
             force = true
         }
         if !preview {
-            if let center, previousPhone !== center || now - lastPhoneOutput >= 1 {
-                onPhoneFrame?(center)
-                previousPhone = center
+            let raw = phoneSource == .secondary ? panel : center
+            if let raw, force || previousPhone !== raw || now - lastPhoneOutput >= 1 {
+                onPhoneFrame?(raw, phoneSource)
+                previousPhone = raw
                 lastPhoneOutput = now
             }
         } else {
             previousPhone = nil
         }
-        let drawing = requested == .main && !preview ? nil : dashboard.drawing
+        let drawing = (requested == .main || requested == .secondary) && !preview ? nil : dashboard.drawing
         let plan = drawing.map { UltraPanel($0.selection.layout, output: dashboard.output, options: $0.options) }
         var native: CIImage?
         if let drawing, let theme = dashboard.theme, theme.archiveID != nil {
@@ -305,7 +312,6 @@ final class UltraCompositor: @unchecked Sendable {
         } else if scene != nil {
             scene = nil
         }
-        let input = dashboard.mapInput
         let independent = input.source == .independent
         let currentTrack = drawing == nil || independent ? nil : cluster.currentTrack()
         let mayMirror = input.source.usesMainVideo && center != nil && drawing != nil &&
@@ -352,30 +358,39 @@ final class UltraCompositor: @unchecked Sendable {
                 onSceneStatus?(CWL("Ultra 主屏导航裁切宽度或高度为 {1} 像素。", [String(lastDock?.pixels ?? 0)]))
             }
         }
-        let hasPanel = panel != nil || (drawing != nil && (center != nil || input.frame != nil))
-        guard let view = requested.resolved(main: center != nil, cluster: hasPanel) else { return }
+        let hasPanel = panel != nil || (requested != .secondary && drawing != nil && (center != nil || input.frame != nil))
+        // A vehicle waiting for its first 111 frame must not stall the phone's gauges.
+        let phoneOnly = requested == .secondary && panel == nil && preview && drawing != nil
+        guard let view = phoneOnly ? UltraView.cluster : requested.resolved(main: center != nil, cluster: hasPanel) else { return }
         let track = currentTrack
         let clusterVideo = independent ? input.frame : (mirror ? center : panel)
         let card = independent || drawing == nil || track != nil ? nil : cluster.layer()
         let changed = previousView != view || drawing != previousDrawing ||
                       previousScene !== native
         guard force || changed || track != previousTrack || previousCard != card?.revision ||
+              (view == .secondary && previousPanel !== panel) ||
               ((view == .main || view == .pair) && previousMain !== center) || (drawing != nil && previousCluster !== clusterVideo) ||
               now - lastOutput >= 1 else { return }
 
         let compact = view == .pair && !browser
         let solo = view == .cluster || view == .separate
-        let width = solo ? Int(plan?.size.width ?? 1920) : (compact ? 1280 : 1920)
-        let height = solo ? Int(plan?.size.height ?? 720) : (compact ? 960 : 720)
-        if browser && previousView != view { resetEncoder() }
+        let output = UltraPanel.canvasSize(for: dashboard.output)
+        let rawPanel = view == .secondary ? panel : nil
+        let width = rawPanel.map { CVPixelBufferGetWidth($0) } ?? (solo || dashboard.externalMap ? Int(output.width) : (compact ? 1280 : 1920))
+        let height = rawPanel.map { CVPixelBufferGetHeight($0) } ?? (solo || dashboard.externalMap ? Int(output.height) : (compact ? 960 : 720))
+        if browser && (previousView != view || (rawPanel != nil && previousPanel.map {
+            CVPixelBufferGetWidth($0) != width || CVPixelBufferGetHeight($0) != height
+        } == true)) { resetEncoder() }
         let bounds = CGRect(x: 0, y: 0, width: width, height: height)
-        let pairWidth: CGFloat = browser ? 960 : 1280
+        let pairWidth: CGFloat = dashboard.externalMap ? bounds.width : (browser ? 960 : 1280)
         let lower = CGRect(x: bounds.midX - pairWidth / 2, y: 0, width: pairWidth, height: bounds.height / 2)
         let full = plan?.canvas ?? bounds
         var canvas = CIImage(color: .black).cropped(to: bounds)
-        if view == .main || view == .pair, let center {
+        if let rawPanel {
+            canvas = CIImage(cvPixelBuffer: rawPanel)
+        } else if view == .main || view == .pair, let center {
             let box = view == .pair ? lower : bounds
-            canvas = fit(CIImage(cvPixelBuffer: center), in: box).composited(over: canvas)
+            canvas = Self.fit(CIImage(cvPixelBuffer: center), in: box).composited(over: canvas)
         }
         if changed {
             if let drawing, let plan, let raw = native ?? dashboard.render(drawing) {
@@ -419,7 +434,7 @@ final class UltraCompositor: @unchecked Sendable {
             let musicFillsWindow = localBounded && music?.extent == video
             var picture: CIImage
             if plan.media {
-                picture = localMapsMediaPicture(map, plan: plan)
+                picture = Self.localMapsMediaPicture(map, plan: plan)
             } else if localBounded {
                 let source: CIImage
                 if musicFillsWindow, let music {
@@ -430,7 +445,7 @@ final class UltraCompositor: @unchecked Sendable {
                 picture = Self.roundedMap(source, rect: video, radius: mapRadius, canvas: full,
                                           over: overlay)
             } else {
-                picture = fit(map, in: video).composited(over: CIImage(color: .black)).cropped(to: full)
+                picture = Self.fit(map, in: video).composited(over: CIImage(color: .black)).cropped(to: full)
             }
             if !localBounded, let overlay { picture = overlay.composited(over: picture) }
             if let music, !musicFillsWindow {
@@ -447,7 +462,7 @@ final class UltraCompositor: @unchecked Sendable {
                 reportedCard = false
             }
             let box = view == .pair ? lower.offsetBy(dx: 0, dy: lower.height) : bounds
-            if view != .main { canvas = fit(picture, in: box).composited(over: canvas) }
+            if view != .main && view != .secondary { canvas = Self.fit(picture, in: box).composited(over: canvas) }
             if preview && !solo { phone = picture }
         }
 
@@ -468,9 +483,13 @@ final class UltraCompositor: @unchecked Sendable {
            let local {
             renderer.render(phone.cropped(to: full), to: local)
         }
-        onFrame?(result, view, drawing != nil && overlay != nil, musicPanel, mirror, mapHit,
-                 preview ? (solo ? result : local) : nil)
-        if browser {
+        if phoneOnly {
+            onPhoneFrame?(result, .instrument)
+        } else {
+            onFrame?(result, view, solo && overlay != nil, musicPanel, mirror, mapHit,
+                     preview ? (solo ? result : local) : nil)
+        }
+        if browser && !phoneOnly {
             let key = force || view != previousView || now - lastKey >= 1
             encode(result, width: width, height: height, key: key, now: now)
         }
@@ -480,6 +499,7 @@ final class UltraCompositor: @unchecked Sendable {
         previousDrawing = drawing
         previousMain = center
         previousCluster = clusterVideo
+        previousPanel = rawPanel
         lastOutput = now
         force = false
     }
@@ -698,7 +718,21 @@ actor UltraThemePreviewRenderer {
         let drawing = UltraDashboard.Drawing(selection: selection, values: values, options: options, speedScale: speedScale)
         let plan = UltraPanel(selection.layout, output: output, options: options)
         func snapshotImage(_ frame: CIImage) -> CGImage? {
-            context.createCGImage(UltraCompositor.arranged(frame, drawing: drawing, plan: plan), from: plan.canvas)
+            let dials = UltraCompositor.arranged(frame, drawing: drawing, plan: plan)
+            let rect = plan.ci(plan.map)
+            guard !rect.isEmpty, let route = UIImage(named: "carwithin_test_route")?.cgImage else {
+                return context.createCGImage(dials, from: plan.canvas)
+            }
+            let image = CIImage(cgImage: route)
+            let scale = max(rect.width / image.extent.width, rect.height / image.extent.height)
+            let map = image.transformed(by: CGAffineTransform(a: scale, b: 0, c: 0, d: scale,
+                tx: rect.midX - image.extent.midX * scale, ty: rect.midY - image.extent.midY * scale))
+                .cropped(to: rect)
+            let picture = plan.media
+                ? dials.composited(over: UltraCompositor.localMapsMediaPicture(map, plan: plan))
+                : UltraCompositor.roundedMap(map, rect: rect, radius: 0.092 * min(rect.width, rect.height),
+                                             canvas: plan.canvas, over: dials)
+            return context.createCGImage(picture, from: plan.canvas)
         }
         if theme.archiveID != nil {
             let instrument = LocalInstrumentScene(theme: theme)

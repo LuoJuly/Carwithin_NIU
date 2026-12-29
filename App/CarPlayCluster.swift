@@ -26,12 +26,38 @@ final class CarPlayClusterSession: @unchecked Sendable {
     static func phoneSelection(_ ultra: Bool) -> Bool {
         UserDefaults.standard.object(forKey: phoneKey(ultra)) as? Bool ?? (ultra && UltraView.load() == .cluster)
     }
+    let negotiatedSecondary: Bool
     var vehicleMain = false
-    private var phoneShowsCluster = false
-    var previewCluster: Bool {
-        get { lock.withLock { phoneShowsCluster } }
-        set { lock.withLock { phoneShowsCluster = newValue } }
+    enum PhoneSource: String {
+        case main, secondary, instrument
+
+        static func choices(ultra: Bool, secondary: Bool) -> [Self] {
+            if !ultra { return [.main, .secondary] }
+            return secondary ? [.main, .secondary, .instrument] : [.main, .instrument]
+        }
+
+        static var local: Self {
+            get { UserDefaults.standard.bool(forKey: "ultra.independent.phoneInstrument") ? .instrument : .main }
+            set { UserDefaults.standard.set(newValue == .instrument, forKey: "ultra.independent.phoneInstrument") }
+        }
+
+        static func saved(ultra: Bool, secondary: Bool) -> Self {
+            if ultra, secondary, UserDefaults.standard.bool(forKey: "ultra.phoneSecondary") { return .secondary }
+            return CarPlayClusterSession.phoneSelection(ultra) ? (ultra ? .instrument : .secondary) : .main
+        }
+
+        func save(ultra: Bool) {
+            if ultra { UserDefaults.standard.set(self == .secondary, forKey: "ultra.phoneSecondary") }
+            UserDefaults.standard.set(self != .main && (!ultra || self == .instrument),
+                                      forKey: CarPlayClusterSession.phoneKey(ultra))
+        }
     }
+    private var selectedPhone: PhoneSource
+    var phoneSource: PhoneSource {
+        get { lock.withLock { selectedPhone } }
+        set { lock.withLock { selectedPhone = newValue } }
+    }
+    var previewCluster: Bool { phoneSource != .main }
     private var route = ClusterRoute()
     private var music = UltraMusic()
     private var corner = ClusterCardCorner.load()
@@ -46,7 +72,8 @@ final class CarPlayClusterSession: @unchecked Sendable {
 
     init(mode: CarPlayClusterMode, supportsGuidance: Bool, bluetooth: Bool, ultra: UltraDashboard? = nil) {
         self.ultra = ultra
-        phoneShowsCluster = Self.phoneSelection(ultra != nil)
+        negotiatedSecondary = mode != .main
+        selectedPhone = PhoneSource.saved(ultra: ultra != nil, secondary: ultra?.requestsSecondary == true)
         selected = mode
         self.supportsGuidance = supportsGuidance
         self.bluetooth = bluetooth ? ClusterBluetoothDecoder() : nil
@@ -69,7 +96,7 @@ final class CarPlayClusterSession: @unchecked Sendable {
 
     func setSecondary(_ value: Bool) {
         lock.withLock { secondary = value }
-        if !value { bluetooth?.reset() }
+        bluetooth?.reset()
     }
 
     func clearRoute() {
@@ -134,7 +161,8 @@ final class CarPlayClusterSession: @unchecked Sendable {
 
     func bluetoothFrame() -> CVPixelBuffer? {
         if let ultra { return ultra.frame }
-        guard lock.withLock({ secondary }), let bluetooth, let source = bluetooth.frame else { return nil }
+        guard let bluetooth, let source = bluetooth.frame else { return nil }
+        guard lock.withLock({ secondary }) else { return source }
         guard let layer = layer() else { return source }
         return bluetooth.composite(layer, over: source)
     }

@@ -874,7 +874,23 @@ struct Runtime::Impl {
   // without faulting the whole display VM.
   static int parse(lua_State* L) { return lua_parse_plist(L); }
   // Session UI sync and preferences are managed by the Swift owner.
-  static int storage_load(lua_State* L) { lua_pushnil(L); return 1; }
+  static int storage_load(lua_State* L) {
+    return boundary(L, [&](Impl& h) {
+      // LayoutController reads State before applying Config.json. Supply the
+      // per-scene selection on that first read, without writing persistent data.
+      if (h.startup_layout_id && !h.palette.empty() && lua_isstring(L, 1) &&
+          string_arg(L, 1, 1024) == "state") {
+        lua_newtable(L);
+        lua_newtable(L);
+        lua_pushlstring(L, h.palette.data(), h.palette.size());
+        lua_setfield(L, -2, h.startup_layout_id->c_str());
+        lua_setfield(L, -2, "PALETTE_SELECTIONS");
+      } else {
+        lua_pushnil(L);
+      }
+      return 1;
+    });
+  }
   static int storage_save(lua_State*) { return 0; }
 
   std::optional<std::pair<std::string, std::string>> declared_remote_map(

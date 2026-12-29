@@ -136,16 +136,10 @@ internal class UltraRenderer(private val onDock: (UltraMapMode) -> Unit = {}) {
     fun drawOutput(canvas: Canvas, picture: Bitmap, width: Int, height: Int, logicalW: Float = width.toFloat(),
                    phone: Boolean = false): UltraHit {
         val output = if (phone) UltraOutput.CLUSTER else options.vehicle
-        val pair = output == UltraOutput.PAIR
-        val cluster = when (output) {
-            UltraOutput.CLUSTER -> UltraBox(0f,0f,1f,1f)
-            UltraOutput.PAIR -> UltraBox(.25f,0f,.5f,.5f)
-            UltraOutput.MAIN -> null
-        }
+        val cluster = if (output == UltraOutput.CLUSTER) UltraBox(0f,0f,1f,1f) else null
         val main = if (output == UltraOutput.CLUSTER) null else {
             canvas.drawColor(Color.BLACK)
-            val box = UltraBox(0f, if (pair) height*.5f else 0f, logicalW,
-                if (pair) height*.5f else height.toFloat()).place(picture.width,picture.height,false)
+            val box = UltraBox(0f, 0f, logicalW, height.toFloat()).place(picture.width,picture.height,false)
             canvas.save()
             canvas.scale(width/logicalW,1f)
             canvas.drawBitmap(picture,null,RectF(box.x,box.y,box.x+box.w,box.y+box.h),video)

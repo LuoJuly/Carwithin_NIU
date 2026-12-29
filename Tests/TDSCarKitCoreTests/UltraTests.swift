@@ -489,6 +489,30 @@ final class UltraTests: XCTestCase {
         }
     }
 
+    func testRawSecondaryIsReadOnlyAndIndependentOfGaugeMap() {
+        XCTAssertEqual(UltraMapSource.main.clusterMode(.turn, phoneSecondary: true), .turn)
+        XCTAssertEqual(UltraMapSource.main.clusterMode(.combined, vehicleSecondary: true), .combined)
+        XCTAssertEqual(UltraMapSource.main.clusterMode(.main, vehicleSecondary: true), .map)
+        XCTAssertEqual(UltraMapSource.main.clusterMode(.combined), .main)
+        XCTAssertNil(UltraView.secondary.mainPoint(x: 0.5, y: 0.5, browser: true, aspect: 2))
+        XCTAssertNil(UltraView.secondary.resolved(main: true, cluster: false))
+        XCTAssertEqual(UltraView.secondary.resolved(main: false, cluster: true), .secondary)
+    }
+
+    func testVehicleSelectionAndLegacyCustomCard() throws {
+        let name = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        XCTAssertTrue(CarPlayClusterMode.vehicleMain(defaults))
+        defaults.set("custom", forKey: CarPlayClusterMode.preference)
+        XCTAssertFalse(CarPlayClusterMode.vehicleMain(defaults))
+        XCTAssertEqual(CarPlayClusterMode.navigation(defaults), .map)
+        defaults.set(true, forKey: CarPlayClusterMode.vehicleMainKey)
+        defaults.set("turn", forKey: CarPlayClusterMode.preference)
+        XCTAssertTrue(CarPlayClusterMode.vehicleMain(defaults))
+        XCTAssertEqual(CarPlayClusterMode.navigation(defaults), .turn)
+    }
+
     func testSpeedScaleKeepsLiveSpeedIndependentOfDialRange() throws {
         XCTAssertEqual(UltraSpeedScale.allCases.map { $0.rawValue }, [300, 40, 60, 80, 100, 120])
         XCTAssertEqual(UltraSpeedScale.allCases.map { $0.mph }, [186, 25, 37, 50, 62, 75])
@@ -732,7 +756,7 @@ final class UltraTests: XCTestCase {
         XCTAssertEqual(CarPlayClusterMode.loadLocalUltra(defaults), .combined)
         for mode in CarPlayClusterMode.allCases {
             defaults.set(mode.rawValue, forKey: CarPlayClusterMode.localUltraPreference)
-            XCTAssertEqual(CarPlayClusterMode.loadLocalUltra(defaults), mode == .main ? .combined : mode)
+            XCTAssertEqual(CarPlayClusterMode.loadLocalUltra(defaults), mode == .main ? .combined : (mode == .custom ? .map : mode))
             XCTAssertEqual(CarPlayClusterMode.load(defaults), .turn)
         }
         defaults.set(CarPlayClusterMode.map.rawValue, forKey: CarPlayClusterMode.localUltraPreference)
@@ -875,7 +899,7 @@ final class UltraTests: XCTestCase {
     func testProjectionFallbackAndTouchRouting() {
         for mode in UltraView.allCases {
             XCTAssertNil(mode.resolved(main: false, cluster: false))
-            XCTAssertEqual(mode.resolved(main: true, cluster: false), mode == .separate ? nil : .main)
+            XCTAssertEqual(mode.resolved(main: true, cluster: false), (mode == .separate || mode == .secondary) ? nil : .main)
             XCTAssertEqual(mode.resolved(main: true, cluster: true), mode)
         }
         XCTAssertEqual(UltraView.pair.resolved(main: false, cluster: true), .cluster)

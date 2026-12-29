@@ -75,6 +75,7 @@ internal class NiuIndependentSession(
     }
 
     private fun runLoop() {
+        val ultra = NiuStandaloneUltra.create(context, mode, model)
         var finalStatus = "已停止"
         var finalDetail = ""
         var connected = false
@@ -441,7 +442,8 @@ internal class NiuIndependentSession(
                                 } else waitLogged = false
                             }
                             NiuWifiSourceMode.NAVIGATION -> {
-                                renderIndependentMap(context, canvas, contentWidth, contentHeight, model)
+                                if (ultra != null) ultra.draw(canvas, contentWidth, contentHeight, settings.aspectCompensation)
+                                else renderIndependentMap(context, canvas, contentWidth, contentHeight, model)
                             }
                             NiuWifiSourceMode.DASHBOARD -> {
                                 renderIndependentDashboard(context, canvas, contentWidth, contentHeight,
@@ -551,6 +553,8 @@ internal class NiuIndependentSession(
             finalStatus = reason
             finalDetail = if (startupFailed) "投屏已停止，可重新启动" else "未确认仪表已恢复；未自动重试，须手动重新启动"
         } finally {
+            ultra?.close()
+            if (ultra != null) NiuNavigationStore.setUltraMapCanvas(null)
             runCatching { delayQueue?.clear() }
             running.set(false)
             connection = null

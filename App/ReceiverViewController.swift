@@ -358,14 +358,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var supportsUltra: Bool { (outputMode == .browser || isNiuProjection) && modeControl.selectedSegmentIndex == 1 }
     private var usesUltra: Bool { supportsUltra && CarPlayConnectionMode.load() == .ultra }
     private var supportsClusterCard: Bool { (isNiuProjection && modeControl.selectedSegmentIndex == 1) || usesUltra }
-    private var clusterSelection: CarPlayClusterMode {
-        loadClusterSelection(localUltra: false)
+    private var standaloneUltraMap: Bool { usesUltra && isNiuProjection && UltraMapSource.load() == .independent }
+    private var outputSelection: UltraView {
+        if standaloneUltraMap { return .localVehicle }
+        if usesUltra { return .vehicle }
+        return CarPlayClusterMode.vehicleMain() ? .main : .secondary
     }
-    private func loadClusterSelection(localUltra: Bool) -> CarPlayClusterMode {
-        let selected = localUltra ? CarPlayClusterMode.loadLocalUltra() : CarPlayClusterMode.load()
-        return selected == .custom && !supportsClusterCard ? .map : selected
-    }
-    private var localUltraActive: Bool { activeCluster?.ultra != nil || usesUltra }
     private let projectionMenu = ChoiceMenu(items: ["CarPlay", CWL("混合模式"), CWL("兼容模式")])
     private let dashboardMenu = ChoiceMenu(items: [CWL("GPS 数字仪表"), CWL("动态测试画面")])
     private let ratioMenu = ChoiceMenu(items: ["2 ∶ 1", "3 ∶ 1"])
@@ -902,6 +900,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private weak var projectionBluetooth: NiuBluetoothViewController?
     // 小牛独立投屏（独立地图/骑行仪表）与 CarPlay 互斥；默认来源保持 CarPlay。
     private let independentCoordinator = NiuIndependentCoordinator()
+    private var independentCluster: CarPlayClusterSession?
+    private var independentUltra: UltraDashboard?
+    private var independentCompositor: UltraCompositor?
+    private var lastUltraPreview: TimeInterval = 0
     private let independentPanel = NiuIndependentPanelView()
     private weak var independentDetailsController: NiuIndependentProjectionViewController?
     private var independentWifiSessionID: UUID?
@@ -2573,19 +2575,35 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let videoActions = UIStackView()
     private let phoneSource = UISegmentedControl(items: [CWL("主屏"), CWL("仪表屏")])
 
+    private typealias PhoneSource = CarPlayClusterSession.PhoneSource
+
     private func syncPhoneSource() {
         phoneSource.isHidden = activeCluster == nil || (!displayedVideo && activeCluster?.previewCluster != true)
         guard let cluster = activeCluster else { return }
-        phoneSource.setTitle(cluster.ultra == nil ? CWL("副屏") : CWL("仪表屏"), forSegmentAt: 1)
-        phoneSource.selectedSegmentIndex = cluster.previewCluster ? 1 : 0
+        let sources = PhoneSource.choices(ultra: cluster.ultra != nil, secondary: cluster.negotiatedSecondary)
+        if phoneSource.numberOfSegments != sources.count {
+            phoneSource.removeAllSegments()
+            for index in sources.indices { phoneSource.insertSegment(withTitle: "", at: index, animated: false) }
+        }
+        for (index, source) in sources.enumerated() {
+            phoneSource.setTitle(source.screen.outputTitle(local: false), forSegmentAt: index)
+        }
+        phoneSource.selectedSegmentIndex = sources.firstIndex(of: cluster.phoneSource) ?? 0
     }
 
-    private func selectPhoneSource(_ secondary: Bool, ultra: Bool) {
-        UserDefaults.standard.set(secondary, forKey: CarPlayClusterSession.phoneKey(ultra))
+    private func selectPhoneSource(_ source: PhoneSource, ultra: Bool, local: Bool = false) {
+        if local {
+            PhoneSource.local = source
+            independentCluster?.phoneSource = source
+            independentCompositor?.refresh()
+            return
+        }
+        source.save(ultra: ultra)
         guard let cluster = activeCluster, (cluster.ultra != nil) == ultra,
-              cluster.previewCluster != secondary else { return }
+              source != .secondary || cluster.negotiatedSecondary,
+              cluster.phoneSource != source else { return }
         videoSurface.reset()
-        cluster.previewCluster = secondary
+        cluster.phoneSource = source
         receiver.refreshPhonePreview(cluster)
         syncPhoneSource()
         updateVideoAspect()
@@ -3337,10 +3355,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         videoHeight.isActive = true
         stack.addArrangedSubview(inlineVideoContainer)
         phoneSource.isHidden = true
+        phoneSource.apportionsSegmentWidthsByContent = true
+        phoneSource.setTitleTextAttributes([.font: UIFont.systemFont(ofSize: 12)], for: .normal)
         phoneSource.accessibilityLabel = CWL("手机画面")
         phoneSource.addAction(UIAction { [weak self] _ in
             guard let self, let cluster = self.activeCluster else { return }
-            self.selectPhoneSource(self.phoneSource.selectedSegmentIndex == 1, ultra: cluster.ultra != nil)
+            let choices = PhoneSource.choices(ultra: cluster.ultra != nil, secondary: cluster.negotiatedSecondary)
+            let index = self.phoneSource.selectedSegmentIndex
+            guard choices.indices.contains(index) else { return }
+            self.selectPhoneSource(choices[index], ultra: cluster.ultra != nil)
         }, for: .valueChanged)
         stack.addArrangedSubview(phoneSource)
         videoActions.addArrangedSubview(fullscreenButton)
@@ -3752,6 +3775,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
     }
     deinit {
+        independentCompositor?.stop()
+        if let dashboard = independentUltra { Task { @MainActor in dashboard.stop() } }
         independentCoordinator.stop(reason: nil)
         fullscreenFadeTimer?.invalidate()
         ae6MemoryTimer?.invalidate()
@@ -4022,7 +4047,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         // first frame, then keep the actual aspect through rotation and relayout.
         if let cluster = activeCluster {
             if let size = videoSurface.frameSize { return updateInlineHeight(for: size) }
-            if cluster.previewCluster, let ultra = cluster.ultra {
+            if cluster.phoneSource == .instrument, let ultra = cluster.ultra {
                 return updateInlineHeight(for: UltraPanel.canvasSize(for: ultra.output))
             }
         }
@@ -4400,14 +4425,16 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                              output: instrumentOutputSize(screen)) : nil
         ultra?.onDiagnostic = { [weak self] message in self?.log(message) }
         if ultra != nil { log(CWL("本地合成仪表已启用，等待 CarPlay 实时视频。")) }
-        let baseSelection = loadClusterSelection(localUltra: ultra != nil)
-        let phoneMap = ultra == nil && CarPlayClusterSession.phoneSelection(false)
-        let selected = ultra?.mapSource.clusterMode(baseSelection) ?? (phoneMap && baseSelection == .main ? .map : baseSelection)
+        let vehicleMain = CarPlayClusterMode.vehicleMain()
+        let phoneMap = PhoneSource.saved(ultra: ultra != nil, secondary: true) == .secondary
+        let selected = ultra?.mapSource.clusterMode(CarPlayClusterMode.loadLocalUltra(),
+            phoneSecondary: phoneMap, vehicleSecondary: UltraView.vehicle == .secondary)
+            ?? (phoneMap || !vehicleMain ? CarPlayClusterMode.navigation() : .main)
         if !projectionStyle.standalone,
            ultra != nil || (selected != .main && (outputMode != .browser || config.videoOutputPort != nil)) {
             config.cluster = CarPlayClusterSession(mode: selected, supportsGuidance: supportsClusterCard,
                                                  bluetooth: outputMode == .niuBLE && ultra == nil, ultra: ultra)
-            config.cluster?.vehicleMain = ultra == nil && baseSelection == .main
+            config.cluster?.vehicleMain = ultra == nil && vehicleMain
         }
         config.instrumentTouchEnabled = supportsInstrumentTouch && instrumentTouchSwitch.isOn && !config.externalMapEnabled
         if carButtonSwitch.isOn {
@@ -10393,6 +10420,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private func stop(keepVehicleNavigation: Bool = false, preservingBackgroundAudio: Bool = false,
                       preservingProjectionActivity: Bool = false, allowInstrumentAutoRestart: Bool = false,
                       preserveIndependentPreview: Bool = true, holdDashboard: Bool = false) {
+        stopIndependentUltra()
         activeHTTPPort = nil
         refreshLocalAlias()
         dashboardLocation.stop()
@@ -10861,11 +10889,19 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
     }
 
+    private func saveNiuProjectionSource(_ mode: NiuProjectionSourceMode) {
+        if mode == .carPlay, UltraMapSource.load() == .independent {
+            UserDefaults.standard.set(UltraMapSource.main.rawValue, forKey: UltraMapSource.preference)
+            UserDefaults.standard.set(UltraCenterContent.map.rawValue, forKey: UltraCenterContent.preference)
+        }
+        NiuIndependentSettings.setSourceMode(mode)
+    }
+
     private func selectNiuProjectionSource(_ mode: NiuProjectionSourceMode) {
         guard niuSourceSelectionEditable, isNiuProjection,
               NiuIndependentSettings.sourceMode() != mode else { return }
         if mode == .rideDashboard { refreshBoundVehicle() }
-        NiuIndependentSettings.setSourceMode(mode)
+        saveNiuProjectionSource(mode)
         resetNiuAutoStop()
         if mode.isIndependent { independentCoordinator.stop(reason: nil) }
         refreshHomePresentation()
@@ -11877,6 +11913,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
     @objc private func willResignActive() {
         activeCluster?.ultra?.setInactive(true)
+        independentUltra?.setInactive(true)
         Self.niuColdStart.cancel()
         dashboardPreflightID = nil
         networkAttempt?.pause()
@@ -11942,6 +11979,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     @objc private func becameActive() {
         activeCluster?.ultra?.setInactive(false)
+        independentUltra?.setInactive(false)
         wheelAuxiliaryBluetooth?.resumeWheelConfirmation()
         if calls.hasCall != audioGate.callActive {
             audioEvent(.call(calls.hasCall), label: "回到前台，重新检查通话状态")
@@ -13969,8 +14007,8 @@ extension ReceiverViewController {
             } else {
                 sections.append(SettingsSection("CarPlay", carPlayModeRows + [autoStartDisclosureRow()]))
                 display.append(
-                    .page(CWL("副屏画面"), icon: ("rectangle.on.rectangle", .systemTeal), detail: { [unowned self] in
-                        self.usesUltra ? UltraView.vehicle.title : self.clusterSelection.title
+                    .page(CWL("输出设置"), icon: ("rectangle.on.rectangle", .systemTeal), detail: { [unowned self] in
+                        self.outputSelection.outputTitle(local: self.standaloneUltraMap)
                     }) { [unowned self] in self.clusterPage() })
                 display.append(.control(CWL("CarPlay 外观"), icon: ("circle.lefthalf.filled", .systemBlue), appearanceControl))
                 sections.append(SettingsSection(CWL("画面与外观"), display))
@@ -14199,6 +14237,11 @@ extension ReceiverViewController {
         }) { [unowned self] in
             let controller = UIHostingController(rootView: CarPlayModePicker(supportsUltra: self.supportsUltra, output: self.instrumentOutputSize(nil), onContentChange: { [weak self] in
                 self?.sameDevice.startGuidanceIfNeeded()
+            }, sourceLocked: self.isNiuProjection && !self.niuSourceSelectionEditable, onSourceChange: { [weak self] source in
+                self?.selectNiuProjectionSource(source == .independent ? .liveMap : .carPlay)
+            }, openOutput: { [weak self] in
+                guard let self else { return }
+                self.settingsNavigation?.pushViewController(self.clusterPage(), animated: true)
             }))
             controller.title = CWL("CarPlay 模式")
             controller.navigationItem.largeTitleDisplayMode = .never
@@ -14206,85 +14249,100 @@ extension ReceiverViewController {
         }]
     }
 
+    private func outputPicker<T: Equatable>(_ title: String, icon: String, values: [T],
+                                             selected: T, label: (T) -> String,
+                                             change: @escaping (T) -> Void) -> SettingsRow {
+        let menu = ChoiceMenu(items: values.map(label), wrapsTitle: true)
+        menu.selectedSegmentIndex = values.firstIndex(of: selected) ?? 0
+        menu.addAction(UIAction { [weak self, weak menu] _ in
+            guard let index = menu?.selectedSegmentIndex, values.indices.contains(index) else { return }
+            change(values[index])
+            self?.reloadVisibleSettings()
+        }, for: .valueChanged)
+        return .control(title, icon: (icon, .systemTeal), menu)
+    }
+
     private func clusterPage() -> SettingsPageController {
-        page(CWL("副屏画面")) { [unowned self] in
+        page(CWL("输出设置")) { [unowned self] in
             let ultra = self.usesUltra
-            var sections = [SettingsSection]()
-            let phoneRows = [false, true].map { secondary -> SettingsRow in
-                let title = secondary ? (ultra ? CWL("仪表屏") : CWL("副屏")) : CWL("主屏")
-                var row = SettingsRow.action(title, icon: (secondary ? "speedometer" : "iphone", .systemTeal)) { [unowned self] in
-                    self.selectPhoneSource(secondary, ultra: ultra)
-                    self.reloadVisibleSettings()
-                }
-                row.checked = { CarPlayClusterSession.phoneSelection(ultra) == secondary }
-                return row
+            let local = self.standaloneUltraMap
+            let sources = PhoneSource.choices(ultra: ultra, secondary: !local)
+            let phone = local ? PhoneSource.local : PhoneSource.saved(ultra: ultra, secondary: true)
+            let vehicle = self.outputSelection
+            let phoneRow = self.outputPicker(CWL("手机画面"), icon: "iphone", values: sources,
+                selected: phone, label: { $0.screen.outputTitle(local: local) }) { [unowned self] source in
+                self.selectPhoneSource(source, ultra: ultra, local: local)
             }
-            sections.append(SettingsSection(CWL("手机画面"), phoneRows))
+            let vehicleRow = self.outputPicker(CWL("车机输出"), icon: "car", values: sources.map { $0.screen },
+                selected: vehicle, label: { $0.outputTitle(local: local) }) { [unowned self] view in
+                let defaults = UserDefaults.standard
+                if local {
+                    defaults.set(view.rawValue, forKey: UltraView.localVehicleKey)
+                    self.independentUltra?.select(view)
+                    self.independentCompositor?.refresh()
+                } else if ultra {
+                    // Freeze the phone default before replacing the legacy shared value.
+                    if defaults.object(forKey: CarPlayClusterSession.phoneKey(true)) == nil {
+                        phone.save(ultra: true)
+                    }
+                    defaults.set(view.rawValue, forKey: UltraView.preference)
+                    if let cluster = self.activeCluster, view != .secondary || cluster.negotiatedSecondary {
+                        cluster.ultra?.select(view)
+                    }
+                } else {
+                    defaults.set(view == .main, forKey: CarPlayClusterMode.vehicleMainKey)
+                    if let cluster = self.activeCluster, cluster.ultra == nil, cluster.negotiatedSecondary {
+                        self.receiver.selectVehicleMain(view == .main, for: cluster)
+                    }
+                }
+            }
+            var sections = [SettingsSection(CWL("显示画面"), footer: CWL("手机和车机可以独立切换。"), [phoneRow, vehicleRow])]
+            let source = UltraMapSource.load()
+            var rows = [SettingsRow]()
+            // Keep the map selector reachable even when both outputs show a standalone map.
             if ultra {
-                let screens = [UltraView.main, .cluster, .pair].map { view -> SettingsRow in
-                    var row = SettingsRow.action(view.title, icon: (view.symbol, .systemTeal)) { [unowned self] in
-                        // Migrate the old combined setting before changing the vehicle.
-                        let key = CarPlayClusterSession.phoneKey(true)
-                        let defaults = UserDefaults.standard
-                        if defaults.object(forKey: key) == nil {
-                            defaults.set(CarPlayClusterSession.phoneSelection(true), forKey: key)
+                if self.isNiuProjection && !self.niuSourceSelectionEditable {
+                    rows.append(.info(CWL("仪表地图来源"), source.outputTitle, icon: ("map", .systemTeal)))
+                } else {
+                    rows.append(self.outputPicker(CWL("仪表地图来源"), icon: "map",
+                        values: [UltraMapSource.main, .smart, .factory, .independent],
+                        selected: source, label: { $0.outputTitle }) { [unowned self] value in
+                        guard !self.isNiuProjection || self.niuSourceSelectionEditable else { return }
+                        UserDefaults.standard.set(value.rawValue, forKey: UltraMapSource.preference)
+                        if value == .independent {
+                            UserDefaults.standard.set(UltraCenterContent.map.rawValue, forKey: UltraCenterContent.preference)
                         }
-                        defaults.set(view.rawValue, forKey: UltraView.preference)
-                        self.activeCluster?.ultra?.select(view)
-                        self.reloadVisibleSettings()
-                    }
-                    row.checked = { UltraView.vehicle == view }
-                    return row
+                        self.selectNiuProjectionSource(value == .independent ? .liveMap : .carPlay)
+                    })
                 }
-                sections.append(SettingsSection(CWL("车机输出"), footer: CWL("手机和车机独立切换。双屏组合上方显示仪表，下方显示主屏。"), screens))
             }
-            // The mirrored source already includes the main app's maneuver UI.
-            if ultra && !(self.activeCluster?.ultra?.mapSource ?? UltraMapSource.load()).needsSecondaryVideo {
-                return sections
-            }
-            // The Ultra presentation and the map content are independent.
-            // Follow Main is a standard-session option. Ultra already starts
-            // with the map when that preference is saved.
-            let modes = CarPlayClusterMode.allCases.filter {
-                (!ultra || $0 != .main) && ($0 != .custom || self.supportsClusterCard)
-            }
-            let rows = modes.map { mode -> SettingsRow in
-                var row = SettingsRow.action(mode.title, icon: (mode.symbol, .systemTeal)) { [unowned self] in
-                    let key = self.localUltraActive
-                        ? CarPlayClusterMode.localUltraPreference : CarPlayClusterMode.preference
-                    UserDefaults.standard.set(mode.rawValue, forKey: key)
-                    if self.running, let cluster = self.activeCluster, cluster.ultra == nil {
-                        self.receiver.selectVehicleMain(mode == .main, for: cluster)
+            let secondary = !local && (phone == .secondary || vehicle == .secondary || (ultra && source.needsSecondaryVideo))
+            if secondary {
+                let selected = ultra ? CarPlayClusterMode.loadLocalUltra() : CarPlayClusterMode.navigation()
+                rows.append(self.outputPicker(CWL("副屏导航内容"), icon: "arrow.turn.up.right",
+                    values: [CarPlayClusterMode.map, .turn, .combined], selected: selected, label: { $0.title }) { [unowned self] mode in
+                    let defaults = UserDefaults.standard
+                    if !ultra && defaults.object(forKey: CarPlayClusterMode.vehicleMainKey) == nil {
+                        defaults.set(CarPlayClusterMode.vehicleMain(), forKey: CarPlayClusterMode.vehicleMainKey)
                     }
-                    if self.running, let cluster = self.activeCluster, let url = mode.url {
+                    let key = ultra ? CarPlayClusterMode.localUltraPreference : CarPlayClusterMode.preference
+                    defaults.set(mode.rawValue, forKey: key)
+                    if self.running, let cluster = self.activeCluster, (cluster.ultra != nil) == ultra,
+                       cluster.negotiatedSecondary, let url = mode.url {
                         let previous = cluster.mode
                         cluster.select(mode)
                         if previous.url != url { self.receiver.selectClusterURL(url, for: cluster) }
                         self.sameDevice.startGuidanceIfNeeded()
                     }
-                    self.reloadVisibleSettings()
-                }
-                row.checked = { [unowned self] in
-                    let selected = self.loadClusterSelection(localUltra: self.localUltraActive)
-                    return (self.usesUltra && selected == .main ? .map : selected) == mode
-                }
-                return row
+                })
             }
-            let footer = ultra
-                ? CWL("这里只设置仪表里的导航区域。系统转向卡取决于 iOS 和导航 App，自定义转向卡由 CarWithin 收到导航提示后叠加。")
-                : CWL("已接入副屏时可直接切换。首次启用副屏需重新连接，实际画面取决于 iOS 和导航 App 的支持。")
-            sections.append(SettingsSection(ultra ? CWL("仪表导航内容") : CWL("车机输出"), footer: footer, rows))
-            if self.loadClusterSelection(localUltra: self.localUltraActive) == .custom {
-                let positions = ClusterCardCorner.allCases.map { corner -> SettingsRow in
-                    var row = SettingsRow.action(corner.title) { [unowned self] in
-                        UserDefaults.standard.set(corner.rawValue, forKey: ClusterCardCorner.preference)
-                        self.activeCluster?.setCorner(corner)
-                        self.reloadVisibleSettings()
-                    }
-                    row.checked = { ClusterCardCorner.load() == corner }
-                    return row
-                }
-                sections.append(SettingsSection(CWL("转向卡位置"), footer: CWL("本机 CarPlay 向小牛仪表投屏时，在地图上叠加转向提示。没有实时引导数据时只显示地图。"), positions))
+            if !rows.isEmpty {
+                let footer: String?
+                if local { footer = CWL("首页自动切换到地图，无需启动 CarPlay。") }
+                else if secondary { footer = CWL("原厂副屏只读，首次启用需重新连接 CarPlay。") }
+                else if source == .main { footer = CWL("仪表只显示裁切后的地图，手机主屏保留菜单和触控。") }
+                else { footer = nil }
+                sections.append(SettingsSection(CWL("导航"), footer: footer, rows))
             }
             return sections
         }
@@ -17752,6 +17810,11 @@ extension ReceiverViewController {
     }
 
     private func configureIndependentPanel() {
+        // Migrate a previously embedded NIU map, without replacing a ride dashboard.
+        if isNiuProjection, CarPlayConnectionMode.load() == .ultra,
+           UltraMapSource.load() == .independent, NiuIndependentSettings.sourceMode() == .carPlay {
+            NiuIndependentSettings.setSourceMode(.liveMap)
+        }
         independentCoordinator.producer.onAmapMapDiagnostic = { [weak self] event in
             guard let self else { return }
             self.log("高德地图 · \(event) · \(self.independentCoordinator.producer.mapDiagnosticSummary)")
@@ -17764,7 +17827,7 @@ extension ReceiverViewController {
         independentPanel.onModeChange = { [weak self] mode in
             guard let self, !self.running, !self.waitingForNetwork else { return }
             if mode == .rideDashboard { self.refreshBoundVehicle() }
-            NiuIndependentSettings.setSourceMode(mode)
+            self.saveNiuProjectionSource(mode)
             if mode.isIndependent {
                 self.independentCoordinator.stop(reason: nil)
             }
@@ -17862,6 +17925,7 @@ extension ReceiverViewController {
         guard independentCoordinator.isCastingIndependent else {
             return independentCoordinator.isPreviewOnly
         }
+        stopIndependentUltra()
         let mode = independentCoordinator.activeMode
         let previewable = independentDetailsVisible && (mode == .liveMap || mode == .rideDashboard)
         independentCoordinator.producer.setProjectionBackgroundEnabled(false)
@@ -17902,7 +17966,7 @@ extension ReceiverViewController {
         controller.onModeChange = { [weak self] mode in
             guard let self, !self.running, !self.waitingForNetwork else { return }
             if mode == .rideDashboard { self.refreshBoundVehicle() }
-            NiuIndependentSettings.setSourceMode(mode)
+            self.saveNiuProjectionSource(mode)
             self.refreshHomePresentation()
         }
         controller.onRequestStart = { [weak self] in
@@ -17945,6 +18009,55 @@ extension ReceiverViewController {
         return CGSize(width: max(64, logical.width), height: max(64, logical.height))
     }
 
+    private func stopIndependentUltra() {
+        independentCompositor?.stop()
+        independentCompositor = nil
+        independentUltra?.stop()
+        independentUltra = nil
+        independentCluster = nil
+    }
+
+    private func bindIndependentOutput(_ dashboard: UltraDashboard?, token: UUID, wifi: Bool) {
+        guard let dashboard else {
+            independentCoordinator.onFrame = { [weak self] buffer in
+                guard wifi, let self, self.running, self.localStartupID == token,
+                      self.independentCoordinator.isCastingIndependent else { return }
+                self.receiver.appendNiuIndependentFrame(buffer)
+            }
+            return
+        }
+        // The raw map and composed instruments share the standalone map producer.
+        dashboard.select(.localVehicle)
+        let cluster = CarPlayClusterSession(mode: .map, supportsGuidance: false, bluetooth: false, ultra: dashboard)
+        cluster.phoneSource = .local
+        independentCluster = cluster
+        let compositor = UltraCompositor(cluster: cluster, dashboard: dashboard, browser: false)
+        independentUltra = dashboard
+        independentCompositor = compositor
+        dashboard.resizeExternalMap = { [weak self] size in
+            guard let self, self.localStartupID == token else { return }
+            self.independentCoordinator.producer.updateTargetSize(size)
+        }
+        independentCoordinator.onFrame = { [weak dashboard] in dashboard?.receiveExternalMap($0) }
+        if let frame = independentCoordinator.latestFrame() { dashboard.receiveExternalMap(frame) }
+        compositor.onFrame = { [weak self, weak dashboard] frame, view, _, _, _, _, phone in
+            DispatchQueue.main.async {
+                guard let self, let dashboard, self.independentUltra === dashboard,
+                      self.localStartupID == token, self.running, self.independentCoordinator.isCastingIndependent,
+                      dashboard.publish(frame, view: view) else { return }
+                if wifi { self.receiver.appendNiuIndependentFrame(frame) }
+                let now = ProcessInfo.processInfo.systemUptime
+                if let phone, self.independentCluster?.phoneSource == .instrument,
+                   !dashboard.useSoftwareRendering, now - self.lastUltraPreview >= 0.2 {
+                    self.lastUltraPreview = now
+                    self.independentPanel.updatePreview(UIImage(ciImage: CIImage(cvPixelBuffer: phone)))
+                }
+            }
+        }
+        dashboard.start()
+        compositor.start()
+    }
+
     private func startIndependentProjection(mode: NiuProjectionSourceMode,
                                             allowGlobalAutoMatch: Bool = true) {
         guard !running, !waitingForNetwork, mode.isIndependent else { return }
@@ -17978,7 +18091,11 @@ extension ReceiverViewController {
            beginNiuPhoneHotspotAutoProvisioningIfNeeded(kind: .independent(mode)) { return }
         view.endEditing(true)
         resetNiuAutoStop()
-        let targetSize = independentTargetSize(for: output, sourceMode: mode)
+        let outputSize = independentTargetSize(for: output, sourceMode: mode)
+        let dashboard = mode == .liveMap && usesUltra && UltraMapSource.load() == .independent
+            ? UltraDashboard(theme: UltraPreferences.load(), dark: traitCollection.userInterfaceStyle == .dark,
+                             output: outputSize, externalMap: true) : nil
+        let targetSize = dashboard?.localMapSize ?? outputSize
         let dashboardFPS = min(60, max(5, NiuVideoSettings.load().effectiveFrameRate))
         switch output {
         case .niu:
@@ -18041,11 +18158,7 @@ extension ReceiverViewController {
                 updateIndependentPanelState(status: message)
                 return
             }
-            independentCoordinator.onFrame = { [weak self] buffer in
-                guard let self, self.running, self.localStartupID == token,
-                      self.independentCoordinator.isCastingIndependent else { return }
-                self.receiver.appendNiuIndependentFrame(buffer)
-            }
+            bindIndependentOutput(dashboard, token: token, wifi: true)
             independentCoordinator.onStatus = { [weak self] message in
                 guard let self, self.localStartupID == token, self.outputMode == .niu else { return }
                 self.updateNiuStatus(message)
@@ -18054,7 +18167,7 @@ extension ReceiverViewController {
             }
             independentCoordinator.onPreview = { [weak self] image, message in
                 guard let self, self.localStartupID == token else { return }
-                self.independentPanel.updatePreview(image, status: message)
+                if self.independentCluster?.phoneSource != .instrument { self.independentPanel.updatePreview(image, status: message) }
             }
             running = true
             ensureNiuAutoStopTimer()
@@ -18114,7 +18227,7 @@ extension ReceiverViewController {
                 updateIndependentPanelState(status: message)
                 return
             }
-            independentCoordinator.onFrame = nil
+            bindIndependentOutput(dashboard, token: token, wifi: false)
             independentCoordinator.onStatus = { [weak self] message in
                 guard let self, self.localStartupID == token else { return }
                 self.statusLabel.text = message
@@ -18123,7 +18236,7 @@ extension ReceiverViewController {
             }
             independentCoordinator.onPreview = { [weak self] image, message in
                 guard let self, self.localStartupID == token else { return }
-                self.independentPanel.updatePreview(image, status: message)
+                if self.independentCluster?.phoneSource != .instrument { self.independentPanel.updatePreview(image, status: message) }
             }
             running = true
             ensureNiuAutoStopTimer()
@@ -18275,7 +18388,9 @@ extension ReceiverViewController {
             controller.currentProjectionFrameProvider = { [weak self] in
                 guard let self, self.usesLocalIndependentNiuSource,
                       self.independentCoordinator.channel == .ble else { return nil }
-                return self.independentCoordinator.freshFrameForBLE()
+                guard let source = self.independentCoordinator.freshFrameForBLE() else { return nil }
+                if let dashboard = self.independentUltra { return dashboard.frame }
+                return source
             }
             controller.currentBLENavigationPromptProvider = { [weak self] in
                 guard let self, self.usesLocalIndependentNiuSource,
@@ -18286,12 +18401,9 @@ extension ReceiverViewController {
         } else if #available(iOS 17.4, macCatalyst 17.4, *) {
             controller.currentProjectionFrameProvider = { [weak self] in
                 guard let self, self.running else { return nil }
-                // In separate mode the phone surface is private to the handset.
-                if let dashboard = self.activeCluster?.ultra, dashboard.view == .separate {
-                    return dashboard.frame
-                }
+                // A missing vehicle frame must never fall through to the private phone preview.
+                if let cluster = self.activeCluster { return cluster.bluetoothFrame() }
                 guard self.displayedVideo else { return nil }
-                if let frame = self.activeCluster?.bluetoothFrame() { return frame }
                 return self.videoSurface.pictureInPictureLayer.sampleBufferRenderer.displayedPixelBuffer()
             }
             controller.currentBLENavigationPromptProvider = nil
@@ -22442,6 +22554,34 @@ private extension NiuVideoSettings {
     }
 }
 
+private extension UltraView {
+    func outputTitle(local: Bool) -> String {
+        if local && self == .main { return CWL("纯地图") }
+        return self == .secondary ? CWL("原厂副屏") : title
+    }
+}
+
+private extension CarPlayClusterSession.PhoneSource {
+    var screen: UltraView {
+        switch self {
+        case .main: return .main
+        case .secondary: return .secondary
+        case .instrument: return .cluster
+        }
+    }
+}
+
+private extension UltraMapSource {
+    var outputTitle: String {
+        switch self {
+        case .main: return CWL("主屏导航")
+        case .smart: return CWL("智能切换")
+        case .factory: return CWL("原厂副屏")
+        case .independent: return CWL("独立地图")
+        }
+    }
+}
+
 private extension CarPlayClusterMode {
     var title: String {
         switch self {
@@ -22449,7 +22589,7 @@ private extension CarPlayClusterMode {
         case .map: return CWL("纯地图")
         case .turn: return CWL("转向卡")
         case .combined: return CWL("地图 + 系统转向卡")
-        case .custom: return CWL("地图 + 自定义转向卡")
+        case .custom: return CWL("纯地图")
         }
     }
 
@@ -22532,19 +22672,6 @@ private struct UltraInstrumentPreview: View {
             ZStack {
                 LinearGradient(colors: [Color(white: 0.14), .black], startPoint: .top, endPoint: .bottom)
                 if let snapshot {
-                    if !plan.map.isEmpty {
-                        GeometryReader { proxy in
-                            let zone = plan.map
-                            let scale = proxy.size.width / plan.size.width
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(.white.opacity(0.06))
-                                .frame(width: zone.width * scale, height: zone.height * scale)
-                                .overlay {
-                                    Image(systemName: "map").font(.title3).foregroundStyle(.white.opacity(0.4))
-                                }
-                                .position(x: zone.midX * scale, y: zone.midY * scale)
-                        }
-                    }
                     Image(decorative: snapshot, scale: 1)
                         .resizable().scaledToFit()
                 } else if finished {
@@ -22726,15 +22853,6 @@ private struct CarPlayModePicker: View {
     }
     private var mapSourceSection: some View {
         Section {
-            Picker(CWL("地图来源"), selection: $mapSource) {
-                Text(CWL("智能切换")).tag(UltraMapSource.smart)
-                Text(CWL("主屏导航")).tag(UltraMapSource.main)
-                Text(CWL("原厂副屏")).tag(UltraMapSource.factory)
-                Text(CWL("独立地图")).tag(UltraMapSource.independent)
-            }
-            .onChange(of: mapSource) { source in
-                if source == .independent { centerContent = .map }
-            }
             if mapSource != .independent {
                 Picker(CWL("主屏状态栏"), selection: $dockLayout) {
                     Text(CWL("自动")).tag(UltraDockSettings.Layout.auto)
@@ -22750,10 +22868,10 @@ private struct CarPlayModePicker: View {
             }
         } footer: {
             if mapSource == .independent {
-                Text(CWL("独立地图只替换仪表地图区域，使用手机定位和所选清晰度，无需裁切。主屏保持完整。"))
+                Text(CWL("独立地图使用手机定位，保留仪表表盘。小牛独立投屏无需启动 CarPlay。"))
             } else {
                 Text(CWL("主屏状态栏通过申请画面比例调整，实际位置由 CarPlay 决定。"))
-                Text(CWL("智能切换优先显示副屏地图，持续黑屏或缺帧时显示主屏，副屏恢复后自动切回。主屏导航只申请主屏视频。"))
+                Text(CWL("智能切换优先显示副屏地图，持续黑屏或缺帧时显示主屏，副屏恢复后自动切回。手机或车机选择副屏时，会单独申请副屏视频。"))
                 if mapSource != .factory {
                     if dockMode != .full {
                         Text(CWL("自动裁切优先识别菜单内边界，未确认时按实际视频尺寸和地图比例计算。手动比例按视频短边计算。"))
@@ -22772,6 +22890,9 @@ private struct CarPlayModePicker: View {
     let supportsUltra: Bool
     let output: CGSize
     let onContentChange: () -> Void
+    let sourceLocked: Bool
+    let onSourceChange: (UltraMapSource) -> Void
+    let openOutput: () -> Void
     @AppStorage(UltraCenterContent.preference) private var centerContent: UltraCenterContent = .map
     @AppStorage(UltraSpeedScale.preference) private var speedScale: UltraSpeedScale = .original
     @AppStorage(UltraCenterReading.preference) private var centerReading: UltraCenterReading = .battery
@@ -23142,6 +23263,17 @@ private struct CarPlayModePicker: View {
             } footer: {
                 Text(CWL("两种模式均使用普通 CarPlay 连接。CarPlay Ultra 在本机合成表盘，无需手机支持原厂 Ultra。下次启动生效。"))
             }
+            if supportsUltra {
+                Section {
+                    Button(action: openOutput) {
+                        HStack {
+                            Label(CWL("输出设置"), systemImage: "rectangle.on.rectangle")
+                            Spacer()
+                            Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
             if selection == .ultra && supportsUltra {
                 mapSourceSection
                 Section {
@@ -23216,8 +23348,12 @@ private struct CarPlayModePicker: View {
     private func option(_ mode: CarPlayConnectionMode) -> some View {
         let selected = selection == mode
         return Button {
+            guard !sourceLocked || mode == selection else { return }
             mode.save()
             selection = mode
+            if mapSource == .independent {
+                onSourceChange(mode == .ultra ? .independent : .main)
+            }
         } label: {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 10) {
@@ -23232,6 +23368,7 @@ private struct CarPlayModePicker: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .disabled(sourceLocked)
         .accessibilityLabel(Text(mode.title))
         .accessibilityAddTraits(selected ? .isSelected : [])
     }

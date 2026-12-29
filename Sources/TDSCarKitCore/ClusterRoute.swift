@@ -9,12 +9,23 @@ enum CarPlayClusterMode: String, CaseIterable, Sendable {
         if let raw = defaults.string(forKey: preference), let mode = Self(rawValue: raw) { return mode }
         return defaults.bool(forKey: "browserInstrumentMap") ? .map : .main
     }
+    // Legacy main meant both "main output" and "no secondary content".
+    // Keep the last content selection when the vehicle returns to main.
+    static let vehicleMainKey = "carPlayVehicleMain"
+    static func vehicleMain(_ defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: vehicleMainKey) as? Bool ?? (load(defaults) == .main)
+    }
+    static func navigation(_ defaults: UserDefaults = .standard) -> Self {
+        let value = load(defaults)
+        return value == .main || value == .custom ? .map : value
+    }
+
     // Local Ultra starts with the combined map and system turn card and
     // remembers its own choice, independent of ordinary CarPlay settings.
     static func loadLocalUltra(_ defaults: UserDefaults = .standard) -> Self {
         guard let raw = defaults.string(forKey: localUltraPreference),
               let mode = Self(rawValue: raw), mode != .main else { return .combined }
-        return mode
+        return mode == .custom ? .map : mode
     }
 
     var url: String? {

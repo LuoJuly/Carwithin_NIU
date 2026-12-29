@@ -52,7 +52,7 @@ Luau scene previews at 1920 × 720 with sample readings and a simulated navigati
 ![Ultra · Modular](docs/images/projection/ultra-modular.png)
 
 - CarPlay Ultra uses standard CarPlay video and renders gauges locally on iOS. It does not require native Ultra support.
-- Phone main with vehicle cluster is the default, keeping touch input on the phone and sending only the cluster to the vehicle display. You can also choose the main display, instrument cluster or both displays, adjust the speedometer scale, and switch the right dial or Modular readout between battery, power and tire pressures. The battery level source can be set to BMS or Cloud and is shared with the ride dashboard.
+- Phone main with vehicle cluster is the default, keeping touch input on the phone and sending only the cluster to the vehicle display. You can also choose the main display, secondary display or instrument cluster, adjust the speedometer scale, and switch the right dial or Modular readout between battery, power and tire pressures. The battery level source can be set to BMS or Cloud and is shared with the ride dashboard.
 - To enable it, open Settings → CarPlay → CarPlay Mode, choose CarPlay Ultra, then pick a theme in Ultra Cluster Theme → Theme Library or import an original ZIP and restart CarPlay. Cluster content can show the factory map, music card or switch automatically. With the factory bottom bar, each display is handled independently so the main screen stays visible while the cluster retries.
 
 See [CarPlay mode on iOS](#carplay-mode-on-ios) for the full details.
@@ -218,13 +218,13 @@ On iPhone, open **Settings → CarPlay → CarPlay Mode**. Both CarPlay (default
 
 Search diagnostics for “Ultra GPS speed” to check background permission, sample age and count. “Ultra 111 monitor” reports time since video input, decoding and composite output separately. The receiver spaces out keyframe requests and only schedules a cluster decoder rebuild if input continues while decoding stalls. A static map may legitimately stay unchanged.
 
-Open Settings → Display and Appearance → Secondary Display. Phone Display switches the local preview between the full main screen and the cluster. Vehicle Output independently selects Main Screen, Cluster or Both Screens (cluster above main). The shortcut below the preview affects the phone only. In regular CarPlay, a secondary preview requires an active secondary stream.
+Open **Settings → Display and Appearance → Output Settings**. In Ultra, Phone Display and Vehicle Output independently select Main Screen, Secondary Display or Cluster. The shortcut below the preview only changes the phone. A secondary stream is requested when either screen needs it, or when the gauges use Smart Switching or the factory map.
 
 In CarPlay Mode, choose Factory Map (default), Music Card or Automatic under Cluster Content. The local music card uses the theme’s map area, on the right for single-dial layouts. Tap previous, play/pause or next on the card in the phone preview, browser or a cluster with touch input. For display-only clusters, use the phone controls. Automatic gives active route guidance priority and shows music during playback when no route is active. The iPhone supplies metadata, artwork and progress. A missing title keeps the factory map visible and missing artwork uses a music icon. Switching is live and leaves the main screen unchanged.
 
 In CarPlay Mode, select a single gauge, then open Scale and gauge readings. Set Single gauge reading to Speed (default) or Power. Power replaces both speed rows with live BMS battery power in kW. Discharge is positive, charging or regeneration is negative, and a dash indicates missing data. The 1.2, 2 or 3 kW scale limits only the progress indicator.
 
-Keep CarPlay selected on Home. In Ultra, choose **Map source → Independent Map** to show a location-based map inside the existing gauges. The map uses the actual window and quality setting (2× by default), without menu padding or cropping. The main screen remains interactive. Choose main screen navigation to restore mirroring.
+On NIU, choose **Independent Map** under **Navigation → Cluster Map Source** in Ultra Output Settings. Home switches to Map automatically. Select Cluster for the vehicle to keep the dials and tire pressure around the map. The map uses the actual panel dimensions at the selected quality (2× by default), without a menu crop. Choosing CarPlay again on Home restores main screen navigation.
 
 Main screen navigation is the default. Smart switching, Factory cluster and Independent Map are also available. The phone keeps its full menu and touch area. The cluster requests a sidebar by default. Auto crop uses the inner menu edge confirmed by two consecutive samples. Until a stable edge is available at the current resolution, it uses the decoded dimensions and map aspect ratio. Choose left, right, bottom, or no crop and optionally specify 4–28% of the shorter side. Touch inside the mirrored map maps back to the full video. Factory secondary video is read-only.
 
@@ -254,16 +254,15 @@ The app verifies the original ZIP against the pinned SHA-256. The IPA contains n
 
 ## CarPlay secondary display on iOS
 
-For standard CarPlay, open **Settings → Display and appearance → Secondary display**. The default is **Mirror main screen**. If the old map-only switch was on, **Map only** stays selected. Switching between the main and secondary displays takes effect on the next session. You can change the content during a secondary display session. Use the full CarPlay interface on your phone for touch input.
+In standard CarPlay, choose Main Screen or Secondary Display for each device under **Output Settings**. Reconnect the first time you enable the secondary stream. Once connected, you can change its navigation content directly.
 
 | Secondary display | Dashboard content |
 | --- | --- |
 | Map only | CarPlay navigation map |
 | Turn card | Native next-turn instructions |
 | Map + system card | Combined layout provided by iOS and the navigation app |
-| Map + custom card | Local CarPlay on NIU Wi-Fi and Bluetooth dashboards only. Choose a corner for the turn, distance, road and available remaining time and distance. Custom cards use the independent map palette and box transparency, following CarPlay day and night mode. The iPhone draws system cards. |
 
-Content depends on iOS and the navigation app. The main screen appears while waiting for the secondary stream or if it disconnects. The custom card hides when live guidance is unavailable. If a live change has no effect, restart projection. Standalone maps, ride dashboards and Android CarLife are unchanged.
+Content depends on iOS and the navigation app. The secondary display is read-only. Use the main screen for touch input.
 
 ## NIU features
 

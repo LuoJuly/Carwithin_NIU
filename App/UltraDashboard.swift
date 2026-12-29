@@ -38,10 +38,17 @@ enum NiuTirePressureIcon {
 extension UltraView {
     static var vehicle: Self {
         let saved = load()
-        return saved == .separate ? .cluster : saved
+        return saved == .separate || saved == .pair ? .cluster : saved
+    }
+    static let localVehicleKey = "ultra.independent.vehicle"
+    static var localVehicle: Self {
+        guard let raw = UserDefaults.standard.string(forKey: localVehicleKey),
+              let value = Self(rawValue: raw), value == .main else { return .cluster }
+        return value
     }
     var title: String {
         switch self {
+        case .secondary: return CWL("副屏")
         case .main: return CWL("主屏")
         case .cluster: return CWL("仪表屏")
         case .pair: return CWL("双屏组合")
@@ -50,6 +57,7 @@ extension UltraView {
     }
     var symbol: String {
         switch self {
+        case .secondary: return "rectangle.inset.filled"
         case .main: return "rectangle"
         case .cluster: return "speedometer"
         case .pair: return "rectangle.split.1x2"
@@ -246,7 +254,13 @@ final class UltraDashboard: @unchecked Sendable {
     let output: CGSize
     // Negotiation is fixed for the session. Local map and main navigation can swap
     // without changing the CarPlay streams or the selected phone/vehicle views.
-    private let negotiatedSource: UltraMapSource
+    let requestsSecondary: Bool
+    let externalMap: Bool
+    @MainActor var resizeExternalMap: ((CGSize) -> Void)?
+    func receiveExternalMap(_ frame: CVPixelBuffer) {
+        guard externalMap else { return }
+        lock.withLock { localFrame = frame }
+    }
     private var activeSource: UltraMapSource
     private var localFrame: CVPixelBuffer?
     var mapSource: UltraMapSource { lock.withLock { activeSource } }
@@ -273,6 +287,7 @@ final class UltraDashboard: @unchecked Sendable {
     @MainActor private lazy var weather = UltraWeather()
     private var updated: TimeInterval = 0
     private let choice: UltraSelection
+    private var activeChoice: UltraSelection
     private var requested = UltraView.vehicle
     private var latest: CVPixelBuffer?
     var frame: CVPixelBuffer? { lock.withLock { latest } }
@@ -294,15 +309,19 @@ final class UltraDashboard: @unchecked Sendable {
     func clearFrame() { lock.withLock { latest = nil } }
     @MainActor private var timer: Timer?
 
-    init(theme: UltraTheme?, dark: Bool, output: CGSize) {
+    init(theme: UltraTheme?, dark: Bool, output: CGSize, externalMap: Bool = false) {
+        self.externalMap = externalMap
         self.theme = theme
         self.output = output
-        let source = UltraMapSource.load()
-        negotiatedSource = source
+        let source = externalMap ? UltraMapSource.independent : UltraMapSource.load()
+        requestsSecondary = !externalMap && (source.needsSecondaryVideo ||
+            CarPlayClusterSession.PhoneSource.saved(ultra: true, secondary: true) == .secondary ||
+            UltraView.vehicle == .secondary)
         activeSource = source
         let forceDark = theme?.requiresDarkCluster == true
         let selected = UltraPreferences.localSelection(theme, dark: forceDark || dark)
         choice = selected
+        activeChoice = selected
         // 111 is an independent navigation surface, with no main-screen dock.
         localMapSize = UltraMapQuality.load().request(layout: selected.layout, output: output,
                                                      dock: UltraDockSettings(mode: .full), options: .load())
@@ -350,8 +369,14 @@ final class UltraDashboard: @unchecked Sendable {
     }
 
     @MainActor private func updateLocalMap(_ options: UltraDisplayOptions) {
+        // The standalone navigation coordinator owns the route and GPS feed.
+        if externalMap {
+            resizeExternalMap?(UltraMapQuality.load().request(layout: choice.layout, output: output,
+                dock: UltraDockSettings(mode: .full), options: options))
+            return
+        }
         let selected = UltraMapSource.load()
-        let source = selected.needsSecondaryVideo && !negotiatedSource.needsSecondaryVideo
+        let source = selected.needsSecondaryVideo && !requestsSecondary
             ? UltraMapSource.main : selected
         guard source == .independent else {
             if localProducer != nil { stopLocalMap() }
@@ -428,7 +453,9 @@ final class UltraDashboard: @unchecked Sendable {
             weatherCode: weatherReport?.weatherCode,
             weatherIsDay: weatherIsDay,
             previousFrontC: values.ultraPreviousFrontC, previousRearC: values.ultraPreviousRearC)
+        let selected = UltraPreferences.selection(theme, dark: choice.dark)
         lock.withLock {
+            if let selected, selected.layout.id == choice.layout.id { activeChoice = selected }
             updated = ProcessInfo.processInfo.systemUptime
             sample = snapshot
             displayOptions = options
@@ -493,7 +520,7 @@ final class UltraDashboard: @unchecked Sendable {
     }
 
     var drawing: Drawing? {
-        drawing(for: choice)
+        drawing(for: lock.withLock { activeChoice })
     }
 
     // Only the receiver's rendering is modified. No synthetic engine speed

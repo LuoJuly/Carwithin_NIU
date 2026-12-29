@@ -3,7 +3,7 @@ import CoreFoundation
 
 /// Normalized coordinates are relative to the composed picture, with the origin at the top left.
 enum UltraView: String, CaseIterable, Sendable {
-    case main, cluster, pair, separate
+    case main, secondary, cluster, pair, separate
 
     static let preference = "ultraPresentation"
     static let defaultView: Self = .separate
@@ -13,7 +13,7 @@ enum UltraView: String, CaseIterable, Sendable {
 
     func resolved(main: Bool, cluster: Bool) -> Self? {
         // Separate never routes the interactive phone screen to an external sink.
-        if self == .separate { return cluster ? .separate : nil }
+        if self == .separate || self == .secondary { return cluster ? self : nil }
         guard main else { return cluster && self != .main ? .cluster : nil }
         return cluster ? self : .main
     }
@@ -36,7 +36,7 @@ enum UltraView: String, CaseIterable, Sendable {
     // Keep the browser's 1920 x 720 stream stable across live changes. A stacked
     // pair is 4:3, occupying the center half of that canvas.
     func mainX(_ x: Double, browserCanvas: Bool) -> Double? {
-        guard (0...1).contains(x), self != .cluster, self != .separate else { return nil }
+        guard (0...1).contains(x), self != .cluster, self != .secondary, self != .separate else { return nil }
         guard self == .pair && browserCanvas else { return x }
         return (0.25...0.75).contains(x) ? (x - 0.25) * 2 : nil
     }
@@ -45,7 +45,7 @@ enum UltraView: String, CaseIterable, Sendable {
         guard (0...1).contains(y) else { return nil }
         switch self {
         case .main: return y
-        case .cluster, .separate: return nil
+        case .cluster, .secondary, .separate: return nil
         case .pair: return y >= 0.5 ? 2 * y - 1 : nil
         }
     }
@@ -61,9 +61,10 @@ enum UltraMapSource: String, Sendable {
     var needsSecondaryVideo: Bool { self == .factory || self == .smart }
     var usesMainVideo: Bool { self == .main || self == .smart }
 
-    // Only the dedicated and automatic modes need an independent 111 video stream.
-    func clusterMode(_ mode: CarPlayClusterMode) -> CarPlayClusterMode {
-        if !needsSecondaryVideo { return .main }
+    // A raw phone or vehicle feed also needs 111 when the dial mirrors 110.
+    func clusterMode(_ mode: CarPlayClusterMode, phoneSecondary: Bool = false,
+                     vehicleSecondary: Bool = false) -> CarPlayClusterMode {
+        if !needsSecondaryVideo && !phoneSecondary && !vehicleSecondary { return .main }
         return mode == .main ? .map : mode
     }
 }

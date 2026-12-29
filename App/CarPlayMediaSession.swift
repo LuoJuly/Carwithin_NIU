@@ -93,6 +93,7 @@ final class CarPlayMediaSession {
     private var nextInstrumentReport = -Double.infinity
     var presentedMainNavigation = false
     var ultraSourceIsMap: Bool {
+        if presentedView == .secondary { return ultraMapOpened }
         if presentedMainNavigation { return false }
         if !ultraMapOpened { return false }
         return presentedView == .cluster || presentedView == .pair || presentedView == .separate

@@ -43,7 +43,7 @@ internal enum class UltraProportion(val label: String) {
 }
 
 internal enum class UltraOutput(val title: String) {
-    MAIN("主屏"), CLUSTER("仪表屏"), PAIR("双屏组合")
+    MAIN("主屏"), CLUSTER("仪表屏")
 }
 
 internal data class UltraOptions(
@@ -67,6 +67,11 @@ internal data class UltraOptions(
     val independentMap: Boolean = false,
 ) {
     fun withMapSource(independent: Boolean) = copy(independentMap = independent, music = false)
+
+    val standaloneMap get() = enabled && independentMap
+    fun projectionSource() = if (standaloneMap) NiuWifiSourceMode.NAVIGATION else NiuWifiSourceMode.CARLIFE
+    fun onProjectionSelected(mode: NiuWifiSourceMode) =
+        if (mode == NiuWifiSourceMode.CARLIFE && independentMap) withMapSource(false) else this
 
     val showsPower get() = style.single && singlePower
     val dialScale get() = if (showsPower) 100 else scale
@@ -258,6 +263,97 @@ internal fun ultraLayout(w: Float, h: Float, pressure: Boolean, style: UltraStyl
     val map = UltraBox(gap, gap, w - 2 * gap, dialY - 2 * gap)
     val footer = if (pressure) UltraBox(gap, body, map.w, footerH) else null
     return UltraLayout(left, map, right, footer)
+}
+
+/** Standalone GPS navigation owns positioning and transport. This layer only
+ * produces the dial overlay and requests the map window at the selected scale. */
+internal class NiuStandaloneUltra private constructor(
+    private val context: Context, private val model: InstrumentModel, initial: UltraOptions,
+) : AutoCloseable {
+    companion object {
+        fun create(context: Context, mode: NiuWifiSourceMode, model: InstrumentModel): NiuStandaloneUltra? {
+            if (mode != NiuWifiSourceMode.NAVIGATION) return null
+            val options = UltraOptions.load(context)
+            return if (options.standaloneMap) NiuStandaloneUltra(context, model, options) else null
+        }
+    }
+
+    private val renderer = UltraRenderer().apply { options = initial }
+    private var nextUpdate = 0L
+    private var nextMap = 0L
+    private var factoryJob: Job? = null
+    @Volatile private var native: Pair<UltraOptions, Bitmap>? = null
+    @Volatile private var values = UltraReadings()
+    private var closed = false
+
+    private fun loadScene(options: UltraOptions) {
+        factoryJob?.cancel()
+        native = null
+        val file = options.archive?.file(context)?.takeIf { it.isFile } ?: return
+        factoryJob = CoroutineScope(Dispatchers.Default).launch {
+            try {
+                UltraFactory.load(file, options).use { scene ->
+                    while (isActive) {
+                        val image = scene.tick(values)
+                        if (isActive && image != null) native = options to image
+                        delay(85)
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (isActive) native = null // keep the local gauge fallback
+            }
+        }
+    }
+
+    @Synchronized
+    fun draw(canvas: Canvas, width: Int, height: Int, compensation: NiuAspectCompensation,
+             previewMap: ((Canvas, Int, Int) -> Unit)? = null) {
+        if (closed) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now >= nextUpdate) {
+            val options = UltraOptions.load(context).withMapSource(true)
+            val stats = NiuRideTracker.stats.value
+            val prefs = NiuDashPrefs.load(context).copy(mask = NIU_DASH_MASK_SOC or NIU_DASH_MASK_RANGE,
+                wheelPressure = options.pressure, wheelTemperature = !options.style.single)
+            val nav = NiuNavigationStore.state.value
+            values = UltraReadings.from(stats, NiuDashData.read(context, stats, prefs), options.pressure)
+                .copy(weather = nav.weather)
+            if (nextUpdate == 0L || !renderer.options.sameScene(options)) loadScene(options)
+            renderer.options = options
+            renderer.readings = values
+            nextUpdate = now + 500
+        }
+        val options = renderer.options
+        val logical = niuDashLogicalSize(width, height, compensation).first
+        val zone = ultraLayout(logical, height.toFloat(), options.pressure, options.style, options.proportion).map
+        val size = ultraCanvasSizes(zone, options).first()
+        var map = renderer.localMap
+        if (map == null || map.width != size.first || map.height != size.second) {
+            if (previewMap == null) NiuNavigationStore.setUltraMapCanvas(size)
+            map = Bitmap.createBitmap(size.first, size.second, Bitmap.Config.ARGB_8888)
+            renderer.localMap = map
+            nextMap = 0L
+        }
+        if (previewMap != null) {
+            previewMap(Canvas(map), map.width, map.height)
+        } else if (now >= nextMap) {
+            renderIndependentMap(context, Canvas(map), map.width, map.height, model)
+            nextMap = now + 100
+        }
+        renderer.factory = native?.takeIf { it.first.sameScene(options) }?.second
+        if (previewMap != null) renderer.draw(canvas, map, width, height, logical)
+        else renderer.drawOutput(canvas, map, width, height, logical)
+    }
+
+    @Synchronized
+    override fun close() {
+        closed = true
+        factoryJob?.cancel()
+        native = null
+        renderer.localMap = null
+    }
 }
 
 /** Same lifetime as the user's CarLife run, including video renegotiations. */

@@ -67,25 +67,28 @@ private val ultraColors = mapOf(
 
 @Composable
 internal fun UltraSettings(service: ProjectionService, state: ProjectionState, options: UltraOptions,
-                           change: (UltraOptions) -> Unit, library: () -> Unit) {
+                           change: (UltraOptions) -> Unit, library: () -> Unit, sourceLocked: Boolean) {
     Group("CarLife 模式") {
-        UltraChoice("普通 CarLife", !options.enabled, !state.carLifeRunning) { change(options.copy(enabled = false)) }
+        UltraChoice("普通 CarLife", !options.enabled, !state.carLifeRunning && !sourceLocked) { change(options.copy(enabled = false)) }
         Rule()
-        UltraChoice("CarLife Ultra（实验）", options.enabled, !state.carLifeRunning) { change(options.copy(enabled = true)) }
+        UltraChoice("CarLife Ultra（实验）", options.enabled, !state.carLifeRunning && !sourceLocked) { change(options.copy(enabled = true)) }
         if (state.carLifeRunning) UltraNote("停止 CarLife 后可切换模式。")
     }
     if (!options.enabled) return
-    Group("Ultra 画面") {
+    val localMap = options.independentMap && (state.model.usesNiu || state.model == InstrumentModel.NIU_BLE)
+    Group("显示画面") {
         UltraPreview(service, state, options)
-        UltraPicker("手机画面", listOf(false,true), options.phoneCluster, { if (it) "仪表屏" else "主屏" }) {
+        UltraPicker("手机画面", listOf(false,true), options.phoneCluster, { if (it) "仪表屏" else if (localMap) "纯地图" else "主屏" }) {
             change(options.copy(phoneCluster = it))
         }
         Rule()
-        UltraPicker("车机输出", UltraOutput.entries, options.vehicle, { it.title }) {
+        UltraPicker("车机输出", UltraOutput.entries, options.vehicle, { if (localMap && it == UltraOutput.MAIN) "纯地图" else it.title }) {
             change(options.copy(vehicle = it))
         }
-        Rule()
-        UltraPicker("地图来源", listOf(false, true), options.independentMap,
+        UltraNote("手机和车机可以独立切换。")
+    }
+    Group("导航") {
+        UltraPicker("仪表地图来源", if (sourceLocked) listOf(options.independentMap) else listOf(false, true), options.independentMap,
             { if (it) "独立地图" else "CarLife 主屏导航" }) {
             change(options.withMapSource(it))
         }
@@ -99,7 +102,8 @@ internal fun UltraSettings(service: ProjectionService, state: ProjectionState, o
                 service.ultraIndependentSize(options)
             }
             UltraNote(NiuLoc.template("目标画布 {1}×{2}", size.first, size.second))
-            UltraNote("独立地图只替换仪表地图区域，使用手机定位和所选清晰度，无需裁切。主屏保持完整。")
+            if (localMap) UltraNote("首页自动切换到地图，无需启动 CarLife。选择仪表屏可保留 Ultra 表盘。")
+            else UltraNote("独立地图只替换仪表地图区域，使用手机定位和所选清晰度，无需裁切。主屏保持完整。")
         } else {
             UltraPicker("仪表中间内容", listOf(false,true), options.music, { if (it) "音乐控制" else "CarLife 主屏导航" }) {
                 change(options.copy(music = it))

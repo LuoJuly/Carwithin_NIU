@@ -2382,6 +2382,7 @@ class ProjectionService : Service() {
         stopNiuWheelAuxiliaryLink("独立投屏已停止")
         bleIndependentSource?.let { session ->
             bleIndependentSource = null
+            session.close()
             if (session.mode != NiuWifiSourceMode.SCREEN) {
                 NiuRideLocationService.stopRequest = null
                 NiuRideLocationService.stop(this)

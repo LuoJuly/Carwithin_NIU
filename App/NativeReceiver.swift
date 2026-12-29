@@ -34,11 +34,11 @@ final class NativeReceiver {
     private var localVideoEnabled = true
     private var backgroundVideoTimer: DispatchSourceTimer?
 
-    private func previewUltra(_ image: CVPixelBuffer, cluster: CarPlayClusterSession, instrument: Bool) {
+    private func previewUltra(_ image: CVPixelBuffer, cluster: CarPlayClusterSession, source: CarPlayClusterSession.PhoneSource) {
         guard localVideoEnabled, localInFlight < 2 else { return }
         localInFlight += 1
         DispatchQueue.main.async { [weak self, weak cluster] in
-            if let cluster, cluster.previewCluster == instrument {
+            if let cluster, cluster.phoneSource == source {
                 self?.onUltraVideo?(image)
             }
             self?.queue.async { [weak self] in
@@ -1455,6 +1455,7 @@ final class NativeReceiver {
         queue.async { [weak self] in
             guard let self, let media = self.activeMedia, media.cluster === cluster,
                   let router = media.browserScreens, router.compositor == nil, router.vehicleMain != main else { return }
+            cluster.vehicleMain = main
             router.vehicleMain = main
             if main {
                 cluster.setSecondary(false)
@@ -1470,6 +1471,7 @@ final class NativeReceiver {
             guard let self, let media = self.activeMedia, media.cluster === cluster else { return }
             if let compositor = media.browserScreens?.compositor {
                 compositor.refresh()
+                if cluster.phoneSource == .secondary { media.requestMapKeyFrame() }
             } else if cluster.previewCluster {
                 media.browserScreens?.previewOpening = true
                 media.requestMapKeyFrame()
@@ -1504,6 +1506,7 @@ final class NativeReceiver {
             let routed: [TouchPoint]
             if let media = self.activeMedia, media.browserScreens?.compositor != nil {
                 let local = source == "local"
+                if local && media.cluster?.phoneSource == .secondary { return }
                 let rawMain = local && media.cluster?.previewCluster == false
                 guard let view = local ? (rawMain ? UltraView.main : .cluster) : media.presentedView?.touchTarget(local: false) else { return }
                 let padded = !local && media.browserScreens?.compositor?.browser == true
@@ -1889,9 +1892,12 @@ final class NativeReceiver {
                             if configuration.videoOutputPort != nil { self.videoOutput.switchBrowserScreen(codec: codec, map: map) }
                         }
                         let keyframe = changed || Self.containsRandomAccess(data, codec: codec)
-                        if map, codec == .h264, let decoder = configuration.cluster?.bluetooth {
+                        if codec == .h264, let decoder = configuration.cluster?.bluetooth {
                             decoder.append(data, keyframe: keyframe) { [weak self, weak media] in
-                                self?.queue.async { [weak media] in media?.requestMapKeyFrame() }
+                                self?.queue.async { [weak self, weak media] in
+                                    if map { media?.requestMapKeyFrame() }
+                                    else { self?.requestKeyFrameOnQueue(reason: CWL("主屏")) }
+                                }
                             }
                         }
                         project(data, codec, keyframe)
@@ -1947,13 +1953,13 @@ final class NativeReceiver {
                         // Never accumulate full-resolution raw frames behind a busy receiver queue.
                         let pendingFrames = DispatchSemaphore(value: 2)
                         let pendingPhone = DispatchSemaphore(value: 2)
-                        compositor.onPhoneFrame = { [weak self, weak media, weak state, run = generation] image in
+                        compositor.onPhoneFrame = { [weak self, weak media, weak state, run = generation] image, source in
                             guard let queue = self?.queue, pendingPhone.wait(timeout: .now()) == .success else { return }
                             queue.async { [weak self, weak media, weak state] in
                                 defer { pendingPhone.signal() }
                                 guard let self, let media, self.generation == run, state?.media === media,
-                                      media.browserScreens?.compositor != nil, !cluster.previewCluster else { return }
-                                self.previewUltra(image, cluster: cluster, instrument: false)
+                                      media.browserScreens?.compositor != nil, cluster.phoneSource == source else { return }
+                                self.previewUltra(image, cluster: cluster, source: source)
                             }
                         }
                         compositor.onFrame = { [weak self, weak media, weak state, run = generation] image, view, themed, musicPanel, mirror, mapHit, phone in
@@ -1989,7 +1995,7 @@ final class NativeReceiver {
                                 }
                                 if configuration.niuAddress != nil { self.niu.append(image) }
                                 if let phone {
-                                    self.previewUltra(phone, cluster: cluster, instrument: true)
+                                    self.previewUltra(phone, cluster: cluster, source: .instrument)
                                 }
                             }
                         }

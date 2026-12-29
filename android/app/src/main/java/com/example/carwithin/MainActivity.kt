@@ -148,6 +148,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -809,6 +810,22 @@ class MainActivity : ComponentActivity() {
             onStopCarLife = { service?.stopCarLife() },
             loadSavedKey = niuIndependentModelEligible(state.model) || state.model == InstrumentModel.NIU_BLE,
         )
+        val niuOutput = state.model.usesNiu || state.model == InstrumentModel.NIU_BLE
+        SideEffect {
+            niuControl.onSourceSelected = { source ->
+                val next = ultra.onProjectionSelected(source)
+                if (niuOutput && next != ultra) {
+                    ultra = next
+                    service?.changeUltra(next)
+                }
+            }
+        }
+        LaunchedEffect(niuControl, service, niuOutput) {
+            if (service != null && niuOutput && ultra.standaloneMap &&
+                niuControl.selected == NiuWifiSourceMode.CARLIFE) {
+                niuControl.selectMode(NiuWifiSourceMode.NAVIGATION)
+            }
+        }
         var editingArea by remember(state.model) { mutableStateOf(false) }
         val niuPageActions = remember(page, state.model) { NiuSettingsPageActions() }
         LaunchedEffect(page, service, state.model) {
@@ -1744,8 +1761,16 @@ class MainActivity : ComponentActivity() {
                                 Page.BATTERY_DETAILS -> if (service != null) BatteryDetailSettings(service)
                                 Page.SOUND -> if (service != null) SoundSettings(service, state)
                                 Page.CARLIFE_MODE -> if (service != null) UltraSettings(
-                                    service, state, ultra, { ultra = it; service.changeUltra(it) },
-                                    { page = Page.ULTRA_LIBRARY },
+                                    service, state, ultra, { next ->
+                                        val switchSource = niuOutput && (next.independentMap != ultra.independentMap ||
+                                            (next.enabled != ultra.enabled && next.independentMap))
+                                        if (!switchSource || !niuControl.selectingLocked) {
+                                            ultra = next
+                                            service.changeUltra(next)
+                                            if (switchSource) niuControl.selectMode(next.projectionSource())
+                                        }
+                                    },
+                                    { page = Page.ULTRA_LIBRARY }, sourceLocked = niuOutput && niuControl.selectingLocked,
                                 )
                                 Page.ULTRA_LIBRARY -> if (service != null) UltraLibrary(service, ultra.archive) { pack ->
                                     val reload = ultra.archive == pack

@@ -1,6 +1,116 @@
 {
   "sourceLanguage": "zh-Hans",
   "strings": {
+    "原厂副屏只读，首次启用需重新连接 CarPlay。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The factory secondary display is read-only. Reconnect CarPlay the first time you enable it."
+          }
+        }
+      }
+    },
+    "仪表只显示裁切后的地图，手机主屏保留菜单和触控。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The cluster shows a cropped map. The main screen retains its menu and touch controls."
+          }
+        }
+      }
+    },
+    "显示画面": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Displays"
+          }
+        }
+      }
+    },
+    "独立地图使用手机定位，保留仪表表盘。小牛独立投屏无需启动 CarPlay。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Independent Map uses the phone’s location and keeps the gauges. Standalone NIU projection does not require CarPlay."
+          }
+        }
+      }
+    },
+    "首页自动切换到地图，无需启动 CarPlay。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Home switches to Map automatically. No CarPlay session is needed."
+          }
+        }
+      }
+    },
+    "仪表地图来源": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cluster Map Source"
+          }
+        }
+      }
+    },
+    "手机或车机选择副屏时，会单独申请副屏视频。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Selecting the secondary display on either device requests its video stream."
+          }
+        }
+      }
+    },
+    "副屏导航内容": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Secondary Display Navigation"
+          }
+        }
+      }
+    },
+    "手机和车机可以独立切换。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Switch the phone and vehicle displays independently."
+          }
+        }
+      }
+    },
+    "智能切换优先显示副屏地图，持续黑屏或缺帧时显示主屏，副屏恢复后自动切回。手机或车机选择副屏时，会单独申请副屏视频。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Smart Switching uses the secondary map when available. It switches to the main screen if the map stays blank or stops updating, then switches back when it recovers. Selecting the secondary display on either device requests its video stream."
+          }
+        }
+      }
+    },
     "独立地图只替换仪表地图区域，使用手机定位和所选清晰度，无需裁切。主屏保持完整。": {
       "extractionState": "manual",
       "localizations": {
@@ -381,7 +491,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Factory cluster"
+            "value": "Secondary display"
           }
         }
       }

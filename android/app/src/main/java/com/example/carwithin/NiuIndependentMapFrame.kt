@@ -67,6 +67,12 @@ internal class NiuBleIndependentSource(
     val mode: NiuWifiSourceMode,
     private val options: NiuPhotoOptions,
 ) {
+    private val ultra = NiuStandaloneUltra.create(context, mode, InstrumentModel.NIU_BLE)
+    fun close() {
+        ultra?.close()
+        if (ultra != null) NiuNavigationStore.setUltraMapCanvas(null)
+    }
+
     fun frame(): NiuBleFrame? {
         // Screen frames belong exclusively to the consent-bound capture service.
         if (mode != NiuWifiSourceMode.NAVIGATION && mode != NiuWifiSourceMode.DASHBOARD) return null
@@ -77,7 +83,8 @@ internal class NiuBleIndependentSource(
             renderIndependentDashboard(context, Canvas(bitmap), width, height,
                 SystemClock.elapsedRealtime(), options.compensation)
         } else {
-            renderIndependentMap(context, Canvas(bitmap), width, height, InstrumentModel.NIU_BLE)
+            if (ultra != null) ultra.draw(Canvas(bitmap), width, height, options.compensation)
+            else renderIndependentMap(context, Canvas(bitmap), width, height, InstrumentModel.NIU_BLE)
         }
         return NiuBleFrame(SystemClock.elapsedRealtimeNanos(), bitmap)
     }

@@ -12,10 +12,21 @@ import org.junit.Test
 class NiuUltraTest {
     @Test fun independentMapChangesOnlyTheMapSlot() {
         val options = UltraOptions(enabled = true, music = true, phoneCluster = true,
-            vehicle = UltraOutput.PAIR, mapMode = UltraMapMode.RIGHT, menuPercent = 12)
+            vehicle = UltraOutput.MAIN, mapMode = UltraMapMode.RIGHT, menuPercent = 12)
         val local = options.withMapSource(true)
         assertEquals(options.copy(independentMap = true, music = false), local)
         assertEquals(options.copy(music = false), local.withMapSource(false))
+    }
+
+    @Test fun independentNiuSourceRoundTrip() {
+        val cluster = UltraOptions(enabled = true, style = UltraStyle.SINGLE_RING,
+            singlePower = true, color = "blue", pressure = true)
+        val map = cluster.withMapSource(true)
+        assertEquals(NiuWifiSourceMode.NAVIGATION, map.projectionSource())
+        assertEquals(cluster, map.onProjectionSelected(NiuWifiSourceMode.CARLIFE))
+        assertEquals(map, map.onProjectionSelected(NiuWifiSourceMode.DASHBOARD))
+        assertEquals(NiuWifiSourceMode.CARLIFE, map.copy(enabled = false).projectionSource())
+        assertEquals(NiuWifiSourceMode.CARLIFE, cluster.projectionSource())
     }
 
     @Test fun stockModeAndSupportedOutputs() {

@@ -254,9 +254,12 @@ internal class NiuIndependentControl(
             return independent.running || independent.pending || busyOther
         }
 
+    var onSourceSelected: (NiuWifiSourceMode) -> Unit = {}
+
     fun selectMode(mode: NiuWifiSourceMode) {
         if (selectingLocked) return
         if (mode == NiuWifiSourceMode.DASHBOARD) NiuKqiCredentialVault.refreshBoundVehicle(appContext)
+        onSourceSelected(mode)
         if (selected == mode) return
         if (selected == NiuWifiSourceMode.NAVIGATION && mode != NiuWifiSourceMode.NAVIGATION) {
             NiuNavigationStore.stopNavigation()

@@ -3,6 +3,8 @@ package com.example.carwithin
 internal object NiuLocTable064 {
     val entries = mapOf(
         "地图来源" to "Map source",
+        "纯地图" to "Map Only",
+        "首页自动切换到地图，无需启动 CarLife。选择仪表屏可保留 Ultra 表盘。" to "Home switches to Map without starting CarLife. Choose Cluster to keep the Ultra gauges.",
         "独立地图只替换仪表地图区域，使用手机定位和所选清晰度，无需裁切。主屏保持完整。" to "Independent Map uses the phone’s location and selected resolution in the cluster map area only. No menu is cropped. The main screen stays intact.",
         "等待定位和地图，请确认定位权限已开启" to "Waiting for map. Check location access.",
         "单表盘读数" to "Single gauge reading",
@@ -69,7 +71,9 @@ internal object NiuLocTable064 {
         "主屏" to "Main Screen",
         "仪表屏" to "Cluster",
         "车机输出" to "Vehicle Output",
-        "双屏组合" to "Both Screens",
+        "显示画面" to "Displays",
+        "仪表地图来源" to "Cluster Map Source",
+        "手机和车机可以独立切换。" to "Switch the phone and vehicle displays independently.",
         "音乐控制" to "Music Controls",
         "Ultra 画面" to "Ultra display",
         "启动方式" to "Startup",

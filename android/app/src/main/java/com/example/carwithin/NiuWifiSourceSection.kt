@@ -108,7 +108,12 @@ internal fun NiuSourcePreview(
     // Preview the usable content only. The encoder adds the instrument's black margins.
     val contentWidth = settings.width - area.left - area.right
     val contentHeight = settings.height - area.top - area.bottom
-    val ratio = if (mode == NiuWifiSourceMode.DASHBOARD) {
+    val ultra = remember(mode, state.model) {
+        val options = UltraOptions.load(context)
+        if (options.phoneCluster) NiuStandaloneUltra.create(context.applicationContext, mode, state.model) else null
+    }
+    androidx.compose.runtime.DisposableEffect(ultra) { onDispose { ultra?.close() } }
+    val ratio = if (mode == NiuWifiSourceMode.DASHBOARD || ultra != null) {
         niuDashPreviewAspectRatio(contentWidth, contentHeight, settings.aspectCompensation)
     } else {
         contentWidth.toFloat() / contentHeight
@@ -117,6 +122,7 @@ internal fun NiuSourcePreview(
         modifier = modifier.fillMaxWidth().aspectRatio(ratio).clip(RoundedCornerShape(12.dp)),
         factory = { ctx -> NiuPreviewView(ctx) },
         update = { view ->
+            view.ultra = ultra
             view.mode = mode
             view.stats = stats
             view.heading = heading
@@ -288,11 +294,15 @@ internal class NiuPreviewView(context: Context) : View(context) {
     var weatherLeftPx = 0
     var frameWidth = 800
     var frameHeight = 260
+    var ultra: NiuStandaloneUltra? = null
 
     override fun onDraw(target: Canvas) {
         val saved = target.save()
         target.scale(width.toFloat() / frameWidth, height.toFloat() / frameHeight)
-        drawContent(target, frameWidth, frameHeight)
+        val gauges = ultra
+        if (gauges != null && mode == NiuWifiSourceMode.NAVIGATION) {
+            gauges.draw(target, frameWidth, frameHeight, compensation, ::drawContent)
+        } else drawContent(target, frameWidth, frameHeight)
         target.restoreToCount(saved)
     }
 
