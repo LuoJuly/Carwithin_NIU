@@ -58,8 +58,12 @@ internal fun niuSetupBleAddress(credentials: NiuKqiCredentials?): String? {
 internal fun niuCurrentVehicleDigest(credentials: NiuKqiCredentials?): String? =
     niuSetupBleAddress(credentials)?.let(::niuBleDeviceDigest)
 
-internal fun niuSetupBleTargetAddress(context: Context): String? =
-    niuSetupBleAddress(NiuKqiCredentialVault.current())
+internal fun niuSetupBleTargetAddress(context: Context): String? {
+    val credentials = NiuKqiCredentialVault.current()
+    val selected = NiuBlePresets.selected(context)?.digest
+    if (selected != null && selected != niuCurrentVehicleDigest(credentials)) return null
+    return niuSetupBleAddress(credentials)
+}
 
 internal fun niuPresetIsCurrentVehicle(preset: NiuBlePreset, credentials: NiuKqiCredentials?): Boolean =
     niuCurrentVehicleDigest(credentials)?.let { it == preset.digest } == true

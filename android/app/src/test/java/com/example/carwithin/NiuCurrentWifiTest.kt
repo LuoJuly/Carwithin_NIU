@@ -13,10 +13,13 @@ class NiuCurrentWifiTest {
 
     @Test fun autoCurrentWifiMatchesOnlySavedSameNetworkProfile() {
         val saved = listOf(a, b)
+        // The current network cannot replace the checkmark, regardless of list order.
+        assertNull(niuCurrentWifiPresetFor(true, true, NiuConnectionMode.DASHBOARD_WIFI, b.name, saved, a))
+        assertNull(niuCurrentWifiPresetFor(true, true, NiuConnectionMode.DASHBOARD_WIFI, a.name, saved.reversed(), b))
         val match = niuCurrentWifiPresetFor(
             autoEnabled = true, permissionGranted = true,
             mode = NiuConnectionMode.DASHBOARD_WIFI,
-            currentSsid = "NIU Link+ B", savedProfiles = saved, currentPrimary = a,
+            currentSsid = "NIU Link+ B", savedProfiles = saved, currentPrimary = null,
         )
         assertEquals("NIU Link+ B", match?.name)
         assertEquals("test-only", match?.password)
@@ -43,6 +46,23 @@ class NiuCurrentWifiTest {
         // Invalid/example saved profiles are never selected.
         assertNull(niuCurrentWifiPresetFor(true, true, NiuConnectionMode.DASHBOARD_WIFI, "NIU Link+ A",
             listOf(NiuJoinProfile(NIU_SSID_EXAMPLE, "test-only")), null))
+    }
+
+    @Test fun sameModelDashboardChoicesAreIndependentAndDiscoverableForEditAndDelete() {
+        val model = InstrumentModel.NIU_NXT_HYPER
+        val mode = NiuConnectionMode.DASHBOARD_WIFI
+        val carA = requireNotNull(niuJoinKey(model, mode, "a".repeat(64)))
+        val carB = requireNotNull(niuJoinKey(model, mode, "b".repeat(64)))
+        assertNotEquals(carA, carB)
+        assertNotEquals(carA, niuJoinKey(model, mode))
+        assertEquals(carA, niuJoinKey(model, mode, "a".repeat(64)))
+        assertEquals(mode, niuJoinModeForKey(carB))
+        assertTrue(niuVehicleDashboardKey(carA))
+        assertFalse(niuVehicleDashboardKey("$carA.history"))
+        assertFalse(niuVehicleDashboardKey("$carB.hideExample"))
+        assertFalse(niuHistorySaveAllowed(carA))
+        assertEquals(niuJoinKey(model, NiuConnectionMode.CONFIGURED_NETWORK),
+            niuJoinKey(model, NiuConnectionMode.CONFIGURED_NETWORK, "a".repeat(64)))
     }
 
     @Test fun currentWifiPresetStoreIsPerModelAndModeKey() {

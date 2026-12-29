@@ -136,7 +136,7 @@ internal fun NiuNetworkSettingsPage(
         val unmatched = result.unmatchedSsid
         if (unmatched != null) {
             val savedMode = service.niuSettings(model).connectionMode
-            val id = niuJoinKey(model, savedMode)
+            val id = service.niuActiveJoinKey(model, savedMode)
             if (id != null && niuGlobalCurrentWifiModeSupported(savedMode)) {
                 currentEditId = id
                 currentEditInitialSsid = unmatched
@@ -179,8 +179,8 @@ internal fun NiuNetworkSettingsPage(
     val tempProfile = if (appHotspot && tempHotspot is NiuTempHotspotStatus.Ready) service.niuTempHotspotProfile() else null
     val locked = state.carLifeRunning || state.outputRunning || state.connecting ||
         independent.running || independent.pending
-    val dashboardJoinId = niuJoinKey(model, NiuConnectionMode.DASHBOARD_WIFI)
-    val dashboardPresetName = remember(model, sharedNetworkVersion, state.niuPresetRevision) {
+    val dashboardJoinId = service.niuActiveJoinKey(model, NiuConnectionMode.DASHBOARD_WIFI)
+    val dashboardPresetName = remember(dashboardJoinId, sharedNetworkVersion, state.niuPresetRevision) {
         dashboardJoinId?.let { runCatching { service.niuJoinStore.read(it) }.getOrNull()?.name }
     }
     val phoneDisplayName = remember(model, sharedNetworkVersion, appHotspot, tempProfile?.name) {
@@ -617,7 +617,7 @@ internal fun NiuNetworkSettingsPage(
             val currentWifiModeSupported = niuGlobalCurrentWifiModeSupported(savedMode)
             val selectedPresetName = remember(model, state.niuPresetRevision, savedMode) {
                 if (!currentWifiModeSupported) null else {
-                    niuJoinKey(model, savedMode)?.let { id ->
+                    service.niuActiveJoinKey(model, savedMode)?.let { id ->
                         runCatching { service.niuJoinStore.read(id)?.name }.getOrNull()
                     }
                 }

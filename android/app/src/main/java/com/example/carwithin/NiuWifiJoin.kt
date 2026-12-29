@@ -214,7 +214,8 @@ internal fun niuCurrentWifiPresetFor(
     if (mode != NiuConnectionMode.DASHBOARD_WIFI && mode != NiuConnectionMode.CONFIGURED_NETWORK) return null
     val ssid = currentSsid?.trim().orEmpty()
     if (ssid.isEmpty() || ssid == NIU_SSID_EXAMPLE) return null
-    if (currentPrimary != null && currentPrimary.valid() && currentPrimary.name == ssid) return null
+    if (currentPrimary != null && (mode == NiuConnectionMode.DASHBOARD_WIFI ||
+            currentPrimary.name == ssid)) return null
     return savedProfiles.firstOrNull { it.valid() && it.name == ssid }
 }
 
@@ -302,10 +303,22 @@ internal sealed interface NiuDashboardJoinOutcome {
     data object Stale : NiuDashboardJoinOutcome
 }
 
-internal fun niuJoinKey(model: InstrumentModel, mode: NiuConnectionMode): String? =
-    if (model.usesNiu && (mode == NiuConnectionMode.DASHBOARD_WIFI || mode == NiuConnectionMode.CONFIGURED_NETWORK))
-        "niu.join." + model.name + "." + mode.name
-    else null
+// Retain the original model key for local use and for listing legacy saved networks.
+// Dashboard choices with an account are independent even for identical models.
+internal fun niuJoinKey(model: InstrumentModel, mode: NiuConnectionMode, vehicle: String? = null): String? {
+    if (!model.usesNiu || !niuGlobalCurrentWifiModeSupported(mode)) return null
+    val owner = if (mode == NiuConnectionMode.DASHBOARD_WIFI && niuConfirmedVehicleDigestValid(vehicle))
+        "vehicle.$vehicle." else ""
+    return "niu.join.$owner" + model.name + "." + mode.name
+}
+
+internal fun niuVehicleDashboardKey(id: String): Boolean {
+    if (!id.startsWith("niu.join.vehicle.")) return false
+    val parts = id.split('.')
+    return parts.size == 6 && niuConfirmedVehicleDigestValid(parts[3]) &&
+        parts.last() == NiuConnectionMode.DASHBOARD_WIFI.name &&
+        InstrumentModel.entries.any { it.usesNiu && it.name == parts[4] }
+}
 
 /** Phone hotspot manual profile is scoped per vehicle/model and isolated from instrument Wi-Fi presets. */
 internal fun niuPhoneHotspotKey(model: InstrumentModel): String = "niu.phonehotspot." + model.name
@@ -503,7 +516,7 @@ internal class NiuJoinStore(private val prefs: SharedPreferences) {
         }.orEmpty()
     private fun bindingIds() = InstrumentModel.entries.filter { it.usesNiu }.flatMap { model ->
         NiuConnectionMode.entries.mapNotNull { niuJoinKey(model, it) } + niuPhoneHotspotKey(model)
-    }
+    } + prefs.all.keys.filter(::niuVehicleDashboardKey)
 
     /** Legacy passwords remain scoped until an explicit edit. Merely opening the list never writes. */
     @Synchronized fun sharedNetworks(): List<NiuJoinProfile> {
@@ -616,6 +629,7 @@ internal class NiuJoinStore(private val prefs: SharedPreferences) {
                 if (id !in ids) ids += id
             }
         }
+        ids += prefs.all.keys.filter { niuVehicleDashboardKey(it) && it != preferredId }
         val result = mutableListOf<NiuJoinProfile>()
         for (id in ids) {
             val primary = runCatching { read(id) }.getOrNull()
@@ -628,6 +642,17 @@ internal class NiuJoinStore(private val prefs: SharedPreferences) {
             }
         }
         return result
+    }
+
+    // Keep manual selection across the shared library available. Background
+    // matching must not bind a new dashboard to another vehicle's checked SSID.
+    fun autoMatchProfiles(id: String): List<NiuJoinProfile> {
+        val candidates = allSavedWifiProfiles(id)
+        if (niuJoinModeForKey(id) != NiuConnectionMode.DASHBOARD_WIFI) return candidates
+        val otherDashboards = prefs.all.keys.asSequence()
+            .filter { it != id && niuVehicleDashboardKey(it) }
+            .mapNotNull { read(it)?.name }.toSet()
+        return candidates.filterNot { it.name in otherDashboards }
     }
 
     private fun confirmedEntries(id: String): List<NiuConfirmedEntry> = runCatching {
@@ -2397,7 +2422,7 @@ internal fun NiuNetworkSetupDialog(
     }
     val dashboard = mode == NiuConnectionMode.DASHBOARD_WIFI
     val fxPhone = niuPhoneHotspotCompatibility(model, mode)
-    val joinId = niuJoinKey(model, mode)
+    val joinId = service.niuActiveJoinKey(model, mode)
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
     val lifecycle = lifecycleOwner.lifecycle
@@ -4258,7 +4283,7 @@ internal fun NiuNetworkSetupDialog(
             }
             if (!busy) ap?.let { network ->
                 TextButton(onClick = {
-                    val id = niuJoinKey(model, mode)
+                    val id = service.niuActiveJoinKey(model, mode)
                     val setupNow = attempt
                     if (id == null || setupNow == null || !setupNow.live(service.setupSession(setupNow)) ||
                         service.hasNiuJoinProfile(id)) {

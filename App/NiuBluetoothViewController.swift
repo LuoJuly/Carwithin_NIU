@@ -1540,6 +1540,7 @@ struct NiuBLEPreset: Codable {
             selections[previousIdentity] = previousDigest
         }
         UserDefaults.standard.set(selections, forKey: key)
+        guard selected == nil else { return }
         let digest = NiuKqiCredentialVault.shared.savedCloudSOCIdentity().flatMap { selections[$0] }
         select(presets.first { $0.digest == digest })
     }
@@ -1746,6 +1747,18 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         }
         startedHomeScan = true
         scanTarget = NiuBLEPreset.selected
+        if let target = scanTarget, let vehicle = NiuKqiCredentialVault.shared.projectionSummary(),
+           NiuPresetTargetPolicy.checkedPeerConflicts(selected: target.digest, vehicle: vehicle.vehicleDigest,
+                bound: vehicle.boundPeerDigest, history: NiuBLEPreset.previousBindings) {
+            scanTarget = nil
+            let message = CWL("预设仪表与车辆凭据不匹配，请检查蓝牙预设和小牛账户。")
+            if presentationMode == .networkProvisioning, let gate = provisioningGate, gate.isActive {
+                gate.fail(message, reason: .vehicleMismatch)
+                reportProvisioningState(gate.state)
+            }
+            setStatus(message)
+            return
+        }
         if presentationMode == .networkProvisioning {
             guard let gate = provisioningGate, gate.isActive,
                   !gate.presetDigest.isEmpty,

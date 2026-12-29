@@ -1812,6 +1812,8 @@ class MainActivity : ComponentActivity() {
                                     onDismiss = ::back,
                                     onLoaded = {},
                                     onVehicleSwitched = {
+                                        service?.cancelNiuCurrentWifiAutoMatch()
+                                        service?.notifyNiuPresetSelectionChanged()
                                         service?.niuWifiOwner?.stop()
                                         service?.releaseNiuSetupBleLink()
                                     },
@@ -2496,7 +2498,7 @@ class MainActivity : ComponentActivity() {
         val independentEligible = niuIndependentModelEligible(state.model) || state.model == InstrumentModel.NIU_BLE
         val selectedSource = niuControl.selected
         val homeNiu = if (state.model.usesNiu) service.niuSettings(state.model) else null
-        val homeJoinId = homeNiu?.let { niuJoinKey(state.model, it.connectionMode) }
+        val homeJoinId = homeNiu?.let { service.niuActiveJoinKey(state.model, it.connectionMode) }
         val homeBoundName = if (homeJoinId != null &&
             (homeNiu?.connectionMode == NiuConnectionMode.DASHBOARD_WIFI ||
                 homeNiu?.connectionMode == NiuConnectionMode.CONFIGURED_NETWORK)) {
@@ -4536,7 +4538,7 @@ class MainActivity : ComponentActivity() {
         val independent by service.niuIndependentState.collectAsState()
         val niu = if (state.model.usesNiu) service.niuSettings(state.model) else null
         val niuP2p = niu?.connectionMode == NiuConnectionMode.WIFI_DIRECT_P2P
-        val joinId = niu?.let { niuJoinKey(state.model, it.connectionMode) }
+        val joinId = niu?.let { service.niuActiveJoinKey(state.model, it.connectionMode) }
         val independentActive = independent.running || independent.pending
         LaunchedEffect(state.model, resumed, state.connected, state.connecting) {
             if (resumed && !state.connected && !state.connecting) service.inspectConnections()

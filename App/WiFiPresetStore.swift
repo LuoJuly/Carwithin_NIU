@@ -76,6 +76,7 @@ enum WiFiPresetStore {
             defaults.set(new, forKey: "wifiSSID")
             defaults.set(Int(channel), forKey: "wifiChannel")
         }
+        NiuWiFiJoin.updateDashboardChoices(old, to: new)
         for mode in NiuWifiLinkMode.allCases where NiuWiFiJoin.name(mode) == old {
             NiuWiFiJoin.bind(new, to: mode, localModel: NiuWiFiJoin.localModel(for: mode))
         }

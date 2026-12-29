@@ -1223,6 +1223,17 @@ class ProjectionService : Service() {
     private var pendingVehicleTarget: Target? = null
     private val settings by lazy { getSharedPreferences("projection", MODE_PRIVATE) }
     internal val niuJoinStore by lazy { NiuJoinStore(settings) }
+    // A cold start (including a shortcut) can precede the account screen.
+    // Resolve the same vehicle at selection and launch, never cache its digest.
+    private val niuJoinVault by lazy {
+        NiuKqiCredentialVault.apply { install(applicationContext) }
+    }
+
+    internal fun niuActiveJoinKey(model: InstrumentModel, mode: NiuConnectionMode): String? {
+        val vehicle = if (model.usesNiu && mode == NiuConnectionMode.DASHBOARD_WIFI)
+            niuCurrentVehicleDigest(niuJoinVault.current()) else null
+        return niuJoinKey(model, mode, vehicle)
+    }
     internal fun hasNiuJoinProfile(id: String) = settings.contains(id)
     private val niuJoin by lazy { NiuWifiJoin(getSystemService(ConnectivityManager::class.java), main) }
     internal val niuWifiConfirmation get() = niuJoin.confirmation
@@ -1272,7 +1283,7 @@ class ProjectionService : Service() {
     internal fun niuSharedNetworks(): List<NiuJoinProfile> = runCatching { niuJoinStore.sharedNetworks() }.getOrDefault(emptyList())
     internal fun niuSelectedNetworkSsid(model: InstrumentModel, mode: NiuConnectionMode): String? {
         if (mode == NiuConnectionMode.PHONE_HOTSPOT) return niuPhoneHotspotDisplayProfile(model)?.name
-        val key = niuJoinKey(model, mode) ?: return null
+        val key = niuActiveJoinKey(model, mode) ?: return null
         return runCatching { niuJoinStore.read(key)?.name }.getOrNull()
     }
 
@@ -1300,7 +1311,7 @@ class ProjectionService : Service() {
             selectNiuAppHotspot(model, false)
             return true
         }
-        val id = niuJoinKey(model, mode) ?: return false
+        val id = niuActiveJoinKey(model, mode) ?: return false
         return runCatching {
             niuJoinStore.save(id, profile)
             retainManualWifi(id, profile.name)
@@ -1416,7 +1427,7 @@ class ProjectionService : Service() {
         if (!niu.dashboardCompatibility) return false
         if (niuManualLocalOverride(niu) != null) return false
         if (shouldRecheckDashboard(model)) return true
-        val key = niuJoinKey(model, niu.connectionMode) ?: return true
+        val key = niuActiveJoinKey(model, niu.connectionMode) ?: return true
         val bound = runCatching { niuJoinStore.read(key) }.getOrNull() ?: return true
         return niuReadCurrentWifiSsid(this) != bound.name || niuDashboardWifiRoute(niu).route == null
     }
@@ -1626,7 +1637,7 @@ class ProjectionService : Service() {
     }
 
     private fun requestNiuWifi(model: InstrumentModel, mode: NiuConnectionMode): Boolean {
-        val id = niuJoinKey(model, mode) ?: return false
+        val id = niuActiveJoinKey(model, mode) ?: return false
         if (model.usesNiu) {
             autoMatchNiuCurrentWifiNow(model)
         }
@@ -1652,7 +1663,10 @@ class ProjectionService : Service() {
         mutableState.update { it.copy(connecting = true, connection = "正在请求指定 Wi-Fi，请留意系统确认…") }
         niuJoin.start(profile, dashboard = mode == NiuConnectionMode.DASHBOARD_WIFI, ready = {
             if (requestToken != niuSetupJoinToken) return@start
-            if (state.value.model != model || niuSettings(model).connectionMode != mode) {
+            val checked = runCatching { niuJoinStore.read(id) }.getOrNull()
+            if (state.value.model != model || niuSettings(model).connectionMode != mode ||
+                niuActiveJoinKey(model, mode) != id || checked == null || checked.name != profile.name ||
+                checked.password != profile.password) {
                 endNiuJoin("车型或连接方式已变化，已取消入网")
             } else {
                 mutableState.update { it.copy(connecting = false, connection = "已加入指定 Wi-Fi，正在核对仪表地址…") }
@@ -3285,7 +3299,7 @@ class ProjectionService : Service() {
         expectedSsid: String,
     ): NiuDashboardJoinSnapshot? {
         if (attempt.mode != NiuConnectionMode.DASHBOARD_WIFI || !attempt.live(setupSession(attempt))) return null
-        val id = niuJoinKey(attempt.model, attempt.mode) ?: return null
+        val id = niuActiveJoinKey(attempt.model, attempt.mode) ?: return null
         val profile = runCatching { niuJoinStore.read(id) }.getOrNull() ?: return null
         val usable = niuDashboardJoinProfileForAutoJoin(expectedSsid, profile) ?: return null
         if (!niuDashboardAutoJoinAllowed(
@@ -3408,7 +3422,7 @@ class ProjectionService : Service() {
     ): NiuDashboardJoinOutcome {
         fun live() = if (recovering == null) attempt.live(setupSession(attempt))
             else recovering() && attempt.live(niuValidatedProvider())
-        val id = niuJoinKey(attempt.model, attempt.mode) ?: return NiuDashboardJoinOutcome.Stale
+        val id = niuActiveJoinKey(attempt.model, attempt.mode) ?: return NiuDashboardJoinOutcome.Stale
         if (attempt.mode != NiuConnectionMode.DASHBOARD_WIFI || snapshot.id != id) {
             return NiuDashboardJoinOutcome.Stale
         }
@@ -3429,7 +3443,7 @@ class ProjectionService : Service() {
         var joinGeneration = 0L
         fun stillCurrent(): Boolean {
             if (token != niuSetupJoinToken || attempt.mode != NiuConnectionMode.DASHBOARD_WIFI ||
-                niuJoinKey(attempt.model, attempt.mode) != snapshot.id ||
+                niuActiveJoinKey(attempt.model, attempt.mode) != snapshot.id ||
                 !live()) return false
             val latest = runCatching { niuJoinStore.read(snapshot.id) }.getOrNull()
             return snapshot.sameAs(latest)
@@ -3548,7 +3562,7 @@ class ProjectionService : Service() {
         }
         val session = setupSession(attempt) ?: return false
         val setup = networkSetupFor(session) ?: return false
-        val id = niuJoinKey(attempt.model, attempt.mode) ?: return false
+        val id = niuActiveJoinKey(attempt.model, attempt.mode) ?: return false
         if (!niuHistorySaveAllowed(id)) return false
         val identity = niuSetupSendIdentity(
             NiuKqiCredentialVault.current(),
@@ -3741,7 +3755,7 @@ class ProjectionService : Service() {
         if (mode == NiuConnectionMode.CONFIGURED_NETWORK && startTestPattern == null && !setupActive &&
             requestNiuWifi(state.value.model, mode)) return true
         if (niuJoin.pending) return true
-        val binding = niuJoinKey(state.value.model, mode)
+        val binding = niuActiveJoinKey(state.value.model, mode)
         if ((mode == NiuConnectionMode.CONFIGURED_NETWORK || dashboardSetupActive) &&
             binding != null && settings.contains(binding) && niuJoin.network == null && !setupActive) {
             val message = if (dashboardSetupActive) "已加入的仪表热点已断开，未启动投屏；请重新配网或手动加入。"
@@ -4457,7 +4471,7 @@ class ProjectionService : Service() {
         if (!niuWifiReadPermissionGranted()) {
             return NiuCurrentWifiResult(false, "未授权读取当前 Wi-Fi；请允许附近设备或位置权限后重试。")
         }
-        val id = niuJoinKey(model, mode) ?: return NiuCurrentWifiResult(false, "当前连接方式没有 Wi-Fi 预设。")
+        val id = niuActiveJoinKey(model, mode) ?: return NiuCurrentWifiResult(false, "当前连接方式没有 Wi-Fi 预设。")
         val ssid = niuReadCurrentWifiSsid(this)
             ?: return NiuCurrentWifiResult(false, "未读取到当前 Wi-Fi 名称；请确认已连接 Wi-Fi 并开启定位。")
         val primary = runCatching { niuJoinStore.read(id) }.getOrNull()
@@ -4503,7 +4517,7 @@ class ProjectionService : Service() {
         val niu = niuSettings(model)
         val mode = niu.connectionMode
         if (!niuGlobalCurrentWifiModeSupported(mode)) return false
-        val id = niuJoinKey(model, mode) ?: return false
+        val id = niuActiveJoinKey(model, mode) ?: return false
         if (niuAutoMatchPending) return false
         val before = runCatching { niuJoinStore.read(id) }.getOrNull()
         if (keepSelectedWifi(id, mode, before)) return false
@@ -4519,7 +4533,7 @@ class ProjectionService : Service() {
                     if (ssid == null) {
                         NiuAutoMatchOutcome(NiuCurrentWifiResult(false, "未读取到当前 Wi-Fi 名称，保留原选择。"))
                     } else {
-                        val profiles = niuJoinStore.allSavedWifiProfiles(id)
+                        val profiles = niuJoinStore.autoMatchProfiles(id)
                         val match = niuGlobalCurrentWifiMatch(true, true, ssid, profiles)
                         if (match == null) {
                             NiuAutoMatchOutcome(
@@ -4554,7 +4568,7 @@ class ProjectionService : Service() {
                     editing = niuPresetEditingActive,
                     busy = niuCurrentWifiBusy(),
                 )
-                if (!valid) return@post
+                if (!valid || niuActiveJoinKey(model, mode) != id || keepSelectedWifi(id, mode, current)) return@post
                 val match = outcome.match
                 if (match == null) {
                     onResult?.invoke(outcome.result)
@@ -4587,13 +4601,13 @@ class ProjectionService : Service() {
         val niu = niuSettings(model)
         val mode = niu.connectionMode
         if (!niuGlobalCurrentWifiModeSupported(mode)) return false
-        val id = niuJoinKey(model, mode) ?: return false
+        val id = niuActiveJoinKey(model, mode) ?: return false
         val ssid = niuReadCurrentWifiSsid(this) ?: return false
         val before = runCatching { niuJoinStore.read(id) }.getOrNull()
         if (keepSelectedWifi(id, mode, before)) return false
-        val profiles = runCatching { niuJoinStore.allSavedWifiProfiles(id) }.getOrDefault(emptyList())
-        val match = niuGlobalCurrentWifiMatch(true, true, ssid, profiles) ?: return false
-        if (before?.name == match.name && before.password == match.password) return true
+        val profiles = runCatching { niuJoinStore.autoMatchProfiles(id) }.getOrDefault(emptyList())
+        val match = niuCurrentWifiPresetFor(true, true, mode, ssid, profiles, before) ?: return false
+        if (niuActiveJoinKey(model, mode) != id) return false
         val saved = runCatching { niuJoinStore.save(id, match) }.isSuccess
         if (saved) notifyNiuPresetSelectionChanged()
         return saved

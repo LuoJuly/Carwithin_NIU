@@ -164,8 +164,12 @@ internal fun NiuKqiCredentialScreen(
                     listRequest++
                     return@launch
                 }
-                val target = niuCurrentVehicleDigest(value)
-                NiuBlePresets.select(loginContext, NiuBlePresets.all(loginContext).firstOrNull { it.digest == target })
+                // A vehicle switch must not silently replace a checked device. The
+                // setup identity gate rejects a mismatch before connecting or writing.
+                if (NiuBlePresets.selected(loginContext) == null) {
+                    val target = niuCurrentVehicleDigest(value)
+                    NiuBlePresets.select(loginContext, NiuBlePresets.all(loginContext).firstOrNull { it.digest == target })
+                }
                 saved = value
                 onVehicleSwitched()
                 onLoaded(value)

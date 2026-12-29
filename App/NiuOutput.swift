@@ -341,29 +341,29 @@ final class NiuOutput: @unchecked Sendable {
         session?.setBMSOverlay(image, configuration: configuration)
     }
 
-    func start(localAddress: String, targetAddress: String, linkMode: NiuWifiLinkMode = .instrumentWiFi, phoneStartup: NiuPhoneStartup? = nil,
+    func start(localAddress: String, targetAddress: String, linkMode: NiuWifiLinkMode = .instrumentWiFi, dashboardSSID: String? = nil, phoneStartup: NiuPhoneStartup? = nil,
                cluster: CarPlayClusterSession? = nil,
                onState: @escaping (String) -> Void,
                onLog: @escaping (String) -> Void,
                onStatus: ((NiuOutputRuntimeStatus) -> Void)? = nil,
                requestKeyframe: @escaping () -> Void) {
-        start(localAddress: localAddress, targetAddress: targetAddress, linkMode: linkMode, phoneStartup: phoneStartup,
+        start(localAddress: localAddress, targetAddress: targetAddress, linkMode: linkMode, dashboardSSID: dashboardSSID, phoneStartup: phoneStartup,
               independent: false, cluster: cluster, onState: onState, onLog: onLog, onStatus: onStatus,
               requestKeyframe: requestKeyframe)
     }
 
     /// 独立来源（地图/仪表）：不依赖本机 CarPlay 解码，直接向编码队列送入原始 CVPixelBuffer。
-    func startIndependent(localAddress: String, targetAddress: String, linkMode: NiuWifiLinkMode = .instrumentWiFi, phoneStartup: NiuPhoneStartup? = nil,
+    func startIndependent(localAddress: String, targetAddress: String, linkMode: NiuWifiLinkMode = .instrumentWiFi, dashboardSSID: String? = nil, phoneStartup: NiuPhoneStartup? = nil,
                           onState: @escaping (String) -> Void,
                           onLog: @escaping (String) -> Void,
                           onStatus: ((NiuOutputRuntimeStatus) -> Void)? = nil,
                           requestKeyframe: @escaping () -> Void) {
-        start(localAddress: localAddress, targetAddress: targetAddress, linkMode: linkMode, phoneStartup: phoneStartup,
+        start(localAddress: localAddress, targetAddress: targetAddress, linkMode: linkMode, dashboardSSID: dashboardSSID, phoneStartup: phoneStartup,
               independent: true, onState: onState, onLog: onLog, onStatus: onStatus,
               requestKeyframe: requestKeyframe)
     }
 
-    private func start(localAddress: String, targetAddress: String, linkMode: NiuWifiLinkMode, phoneStartup: NiuPhoneStartup?,
+    private func start(localAddress: String, targetAddress: String, linkMode: NiuWifiLinkMode, dashboardSSID: String?, phoneStartup: NiuPhoneStartup?,
                        independent: Bool, cluster: CarPlayClusterSession? = nil, onState: @escaping (String) -> Void,
                        onLog: @escaping (String) -> Void,
                        onStatus: ((NiuOutputRuntimeStatus) -> Void)?,
@@ -375,7 +375,7 @@ final class NiuOutput: @unchecked Sendable {
                 ?? NiuWifiLinkSettings.defaultDashboardTarget)
             : targetAddress
         let next = Session(queue: queue, localAddress: localAddress, targetAddress: effectiveTarget,
-                           linkMode: linkMode, independent: independent,
+                           linkMode: linkMode, dashboardSSID: dashboardSSID, independent: independent,
                            settings: NiuVideoSettings.load(), onState: onState, onLog: onLog,
                            onStatus: onStatus, requestKeyframe: requestKeyframe)
         next.cluster = cluster
@@ -597,6 +597,7 @@ final class NiuOutput: @unchecked Sendable {
 
         init(queue: DispatchQueue, localAddress: String, targetAddress: String,
              linkMode: NiuWifiLinkMode,
+             dashboardSSID: String?,
              independent: Bool,
              settings: NiuVideoSettings, onState: @escaping (String) -> Void,
              onLog: @escaping (String) -> Void,
@@ -610,7 +611,7 @@ final class NiuOutput: @unchecked Sendable {
             self.independentSource = independent
             let useAP = linkMode == .instrumentWiFi && NiuDashboardAP.selected()
             self.dashboardAP = useAP
-            self.dashboardSSID = useAP ? NiuWiFiJoin.name(.instrumentWiFi) : nil
+            self.dashboardSSID = useAP ? dashboardSSID : nil
             let adaptedSettings = settings.adapted(for: linkMode, dashboardAP: useAP)
             self.settings = adaptedSettings
             self.adaptivePolicy = NiuPhoneHotspotAdaptivePolicy(

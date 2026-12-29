@@ -3223,6 +3223,46 @@ enum NiuHomeWiFiPresetSummary {
 enum NiuWiFiJoin {
     private static func key(_ mode: NiuWifiLinkMode) -> String { "niu.joinSSID.\(mode.rawValue)" }
 
+    // A checkmark is an explicit choice, not proof of a BLE pairing. The account
+    // identity survives first BLE authorization and a switch back to the same car.
+    private static let dashboardChoicesKey = "niu.dashboardChoices.v1"
+
+    static func dashboardOwner(vehicle: String?, model: String) -> String {
+        let owner = vehicle.flatMap { $0.isEmpty ? nil : $0 }.map { "vehicle:" + $0 } ?? "local"
+        return owner + "\u{1F}" + model
+    }
+
+    private static func dashboardChoices(_ defaults: UserDefaults) -> [String: String] {
+        defaults.dictionary(forKey: dashboardChoicesKey) as? [String: String] ?? [:]
+    }
+
+    static func chooseDashboard(_ ssid: String, owner: String, defaults: UserDefaults = .standard) {
+        guard !owner.isEmpty, (1...32).contains(ssid.utf8.count) else { return }
+        var choices = dashboardChoices(defaults)
+        choices[owner] = ssid
+        defaults.set(choices, forKey: dashboardChoicesKey)
+    }
+
+    static func updateDashboardChoices(_ old: String, to new: String?, defaults: UserDefaults = .standard) {
+        let choices = dashboardChoices(defaults)
+        // An empty choice prevents an older per-mode selection resurfacing after deletion.
+        let updated = choices.mapValues { $0.utf8.elementsEqual(old.utf8) ? (new ?? "") : $0 }
+        defaults.set(updated, forKey: dashboardChoicesKey)
+    }
+
+    static func dashboardSelection(owner: String, saved: [String], legacy: AutoJoinSelectionState,
+                                   defaults: UserDefaults = .standard) -> AutoJoinSelectionState {
+        let chosen = dashboardChoices(defaults)[owner]
+        let name: String
+        if let chosen {
+            guard !chosen.isEmpty else { return .unbound }
+            name = chosen
+        }
+        else if case .valid(let previous) = legacy { name = previous }
+        else { return legacy }
+        return saved.contains { $0.utf8.elementsEqual(name.utf8) } ? .valid(name) : .invalid(name)
+    }
+
     static func name(_ mode: NiuWifiLinkMode, defaults: UserDefaults = .standard) -> String? {
         guard mode != .phoneHotspot else { return nil }
         return defaults.string(forKey: key(mode))
@@ -3247,6 +3287,7 @@ enum NiuWiFiJoin {
     }
 
     static func forget(_ ssid: String, defaults: UserDefaults = .standard) {
+        updateDashboardChoices(ssid, to: nil, defaults: defaults)
         for mode in [NiuWifiLinkMode.instrumentWiFi, .joinedNetwork, .wifiDirectP2P] where name(mode, defaults: defaults) == ssid {
             bind(nil, to: mode, defaults: defaults)
         }
@@ -3321,7 +3362,7 @@ enum NiuWiFiJoin {
                                   mode: NiuWifiLinkMode) -> AutoJoinSelectionState {
         guard mode == .instrumentWiFi || mode == .joinedNetwork else { return .unsupported }
         guard let stored = storedSSID, !stored.isEmpty else { return .unbound }
-        return scopedEntrySSIDs.contains(stored) ? .valid(stored) : .invalid(stored)
+        return scopedEntrySSIDs.contains { $0.utf8.elementsEqual(stored.utf8) } ? .valid(stored) : .invalid(stored)
     }
 }
 
@@ -5224,6 +5265,14 @@ enum NiuPresetTargetResolution: Equatable, Sendable {
 /// credential never identify the current vehicle; a full bleName match is only
 /// an explicitly unverified same-name hint.
 enum NiuPresetTargetPolicy {
+    // A saved checkmark outranks an automatic suggestion. History never grants
+    // authorization. A known foreign peer must not start an unbound session.
+    static func checkedPeerConflicts(selected: String, vehicle: String, bound: String?,
+                                     history: [String: String]) -> Bool {
+        if let bound, !bound.isEmpty { return selected != bound }
+        return history.contains { $0.key != vehicle && $0.value == selected }
+    }
+
     /// True when the current vehicle is exactly bound to another peer digest.
     /// This is only a UI warning/negative gate; it never switches vehicle.
     static func isBoundConflict(digest: String, vehicle: NiuPresetVehicleIdentity?) -> Bool {

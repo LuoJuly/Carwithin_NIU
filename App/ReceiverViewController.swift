@@ -4720,13 +4720,17 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         } else {
             target = nil
         }
-        let conflict = target != nil && bound != nil && bound != selected?.digest
+        let conflict = selected.flatMap { preset in
+            summary.map { vehicle in
+                NiuPresetTargetPolicy.checkedPeerConflicts(selected: preset.digest, vehicle: vehicle.vehicleDigest,
+                    bound: bound, history: NiuBLEPreset.previousBindings)
+            }
+        } ?? false
         if conflict && !loggedWheelConflict {
             NiuBluetoothViewController.recordDiagnosticEvent(.wheelPairing(.conflict))
         }
         loggedWheelConflict = conflict
-        let exactPreset = selected != nil && summary != nil &&
-            (bound == nil || bound == selected?.digest)
+        let exactPreset = selected != nil && summary != nil && !conflict
         let otherManualController = NiuBluetoothViewController.hasActiveController(otherThan: wheelAuxiliaryBluetooth)
         guard exactPreset, !otherManualController else {
             stopNiuWheelAuxiliaryBluetooth(reason: CWL("投屏或魔术轮条件已结束"))
@@ -5446,16 +5450,26 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             statusLabel.text = CWL("请先在 Wi-Fi 预设的「外部 Wi-Fi（手机连外部热点）」填写热点名称和密码；开始投屏时会自动配网。")
             return
         }
-        // Use the dashboard binding for this launch only. Applying it to the
-        // shared form would also overwrite the browser's manual selection.
+        // The Wi-Fi editor restores the browser form on dismissal. Never mix its
+        // password, security flag or channel into the checked dashboard profile.
         var dashboardPreset: WiFiPreset?
-        if outputMode == .niu, modeControl.selectedSegmentIndex == 1, identity != nil,
-           NiuWifiLinkSettings.load().mode == .instrumentWiFi,
-           case .valid(let name) = niuAutoJoinSelection(for: .instrumentWiFi) {
-            dashboardPreset = WiFiPresetStore.preset(matchingSSID: name)
+        if outputMode == .niu, modeControl.selectedSegmentIndex == 1, needsNetworkDetails,
+           NiuWifiLinkSettings.load().mode == .instrumentWiFi {
+            let selection = niuAutoJoinSelection(for: .instrumentWiFi)
+            if case .valid(let name) = selection {
+                dashboardPreset = WiFiPresetStore.preset(matchingSSID: name)
+            }
+            if dashboardPreset == nil {
+                let message = CWL("尚未绑定当前车型的仪表 Wi-Fi，请在「Wi-Fi 预设」绑定仪表网络。")
+                failActiveNiuSetupDiagnostic(token: activeNiuSetupDiagnosticToken(), stage: .firstFrame, detail: message)
+                stopVehicleProjection()
+                statusLabel.text = message
+                log(message)
+                return
+            }
         }
-        let savedChannel = dashboardPreset?.channel ?? UInt8(channelField.text ?? "") ?? 36
-        let channel: UInt8 = omitWiFi || localHotspot ? 36 : (carLinkHandoff?.bootstrap.compatibleWiFiChannel ?? savedChannel)
+        let savedChannel = carLinkHandoff?.bootstrap.compatibleWiFiChannel ?? UInt8(channelField.text ?? "") ?? 36
+        let channel: UInt8 = omitWiFi || localHotspot ? 36 : (dashboardPreset?.channel ?? savedChannel)
         guard (1...196).contains(channel) else {
             revealSettings(); statusLabel.text = CWL("兼容信道请输入 1–196，或留空使用默认值 36。"); return
         }
@@ -5487,7 +5501,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             }
         }
         let requiresWiFiCredentials = needsNetworkDetails && !omitWiFi
-        let ssid = carLinkHandoff?.bootstrap.ssid ?? phoneProfile?.name ?? dashboardPreset?.ssid ??
+        let ssid = dashboardPreset?.ssid ?? carLinkHandoff?.bootstrap.ssid ?? phoneProfile?.name ??
             (omitWiFi ? "" : (ssidField.text ?? ""))
         let isOpen = dashboardPreset?.isOpen ?? openNetworkSwitch.isOn
         let password: String
@@ -5753,11 +5767,27 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 self.receiver.retryControl(from: route)
             }
             var probeStarted = false
+            let checkedDashboard = dashboardPreset
             receiver.onListening = { [weak self] port, prepared in
                 guard let self, self.running, self.localStartupID == startupID, let identity = self.identity else { return }
                 let elapsed = Int((ProcessInfo.processInfo.systemUptime - startupAt) * 1000)
                 self.journal.mark(.listening)
                 self.log("本机 CarPlay 启动计时：控制监听就绪，累计 \(elapsed) ms")
+                // Recheck after the asynchronous listen, before starting or resuming
+                // CarPlay. A changed selection must not reuse the prepared credentials.
+                if let checkedDashboard {
+                    guard let checked = self.niuScopedJoinName(for: .instrumentWiFi),
+                          checked.utf8.elementsEqual(checkedDashboard.ssid.utf8),
+                          prepared.ssid.utf8.elementsEqual(checked.utf8),
+                          prepared.wifiChannel == checkedDashboard.channel,
+                          prepared.password.utf8.elementsEqual(password.utf8) else {
+                        self.stop()
+                        let message = CWL("网络设置或应用状态已变化，请重试。")
+                        self.statusLabel.text = message
+                        self.log(message)
+                        return
+                    }
+                }
                 var live = prepared; live.port = port
                 if prepared.declaredProtocolOutput?.negotiatesCanvas == true {
                     self.liveDisplay = DisplayPlan(width: live.width, height: live.height, fps: live.maxFPS,
@@ -6028,7 +6058,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
               setup.setupVehicleName == target.vehicle,
               setup.networkStatusRevision == target.revision,
               setup.supportsSetup(mode),
-              NiuWiFiJoin.name(mode) == target.binding else { return nil }
+              self.niuBindingName(mode) == target.binding else { return nil }
         if mode == .instrumentWiFi {
             guard let adapter = setup as? NiuHotspotAdapter, adapter.dashboardTCPReady else { return nil }
             if let local = target.discoveredLocal {
@@ -6415,7 +6445,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         } else {
             beginNiuProvisioningAutoAuth(
                 action: action, mode: mode,
-                bindingSnapshot: NiuWiFiJoin.name(mode),
+                bindingSnapshot: self.niuBindingName(mode),
                 modelSnapshot: headUnitOutput.selectedTitle,
                 importedVehicleSnapshot: importedVehicle?.id,
                 autoContext: context)
@@ -6592,7 +6622,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let digest = NiuKqiCredentialVault.shared.boundPeerDigest()
         let isOpen = preset.isOpen
         let temporary = WiFiCredentials.isTemporary(for: ssid)
-        let boundSSID = NiuWiFiJoin.name(mode)
+        let boundSSID = self.niuBindingName(mode)
         let historyContains = NiuWLANHistory.entries(scope: scope).contains { $0.ssid == ssid }
         func allowed(_ currentNetworkSSID: String?) -> Bool {
             NiuWLANHistory.canRecordSuccess(mode: mode, boundPeerDigest: digest, ssid: ssid,
@@ -6609,7 +6639,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         Task { @MainActor [weak self] in
             let current = await NEHotspotNetwork.fetchCurrent()
             guard let self, NiuWifiLinkSettings.load().mode == mode,
-                  NiuWiFiJoin.name(mode) == ssid,
+                  self.niuBindingName(mode) == ssid,
                   self.niuScopedJoinName(for: mode) == ssid,
                   let scopeNow = self.niuWLANScope(for: mode),
                   let presetNow = WiFiPresetStore.presets().first(where: { $0.ssid == ssid }),
@@ -6629,7 +6659,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     mode: mode, boundPeerDigest: NiuKqiCredentialVault.shared.boundPeerDigest(),
                     ssid: ssid, presetExists: true,
                     isTemporary: WiFiCredentials.isTemporary(for: ssid),
-                    boundSSID: NiuWiFiJoin.name(mode),
+                    boundSSID: self.niuBindingName(mode),
                     scopedHistoryContains: NiuWLANHistory.entries(scope: scopeNow).contains { $0.ssid == ssid },
                     currentNetworkSSID: current?.ssid) else { return }
             NiuWLANHistory.recordConfirmedSuccess(ssid: ssid, isOpen: presetNow.isOpen, scope: scopeNow)
@@ -6644,15 +6674,35 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     /// A saved join choice is usable only for the current vehicle/model/mode
     /// scope; a legacy or foreign-vehicle binding is not silently reused.
     private func bindExplicitWiFi(_ preset: WiFiPreset, mode: NiuWifiLinkMode) {
-        let scope = niuWLANScope(for: mode)
-        NiuWiFiJoin.bind(preset.ssid, to: mode, localModel: scope == nil ? niuWLANModelKey : nil)
-        if let scope {
-            NiuWLANHistory.recordSaved(ssid: preset.ssid, isOpen: preset.isOpen, scope: scope)
+        if mode == .instrumentWiFi {
+            NiuWiFiJoin.chooseDashboard(preset.ssid, owner: niuDashboardOwner)
+        } else {
+            NiuWiFiJoin.bind(preset.ssid, to: mode, localModel: niuWLANScope(for: mode) == nil ? niuWLANModelKey : nil)
         }
+        recordNiuWLANSaved(ssid: preset.ssid, mode: mode)
+    }
+
+    private var niuDashboardOwner: String {
+        NiuWiFiJoin.dashboardOwner(vehicle: NiuKqiCredentialVault.shared.savedCloudSOCIdentity(),
+                                   model: niuWLANModelKey)
+    }
+
+    // Use the checkmark's resolver for display, provisioning, retries and CarPlay.
+    // The old per-mode key remains readable only through its original scope checks.
+    private func niuBindingName(_ mode: NiuWifiLinkMode) -> String? {
+        mode == .instrumentWiFi ? niuScopedJoinName(for: mode) : NiuWiFiJoin.name(mode)
     }
 
     private func niuAutoJoinSelection(for mode: NiuWifiLinkMode) -> NiuWiFiJoin.AutoJoinSelectionState {
+        let legacy = legacyNiuJoinSelection(for: mode)
+        guard mode == .instrumentWiFi else { return legacy }
+        return NiuWiFiJoin.dashboardSelection(owner: niuDashboardOwner,
+            saved: WiFiPresetStore.presets().map(\.ssid), legacy: legacy)
+    }
+
+    private func legacyNiuJoinSelection(for mode: NiuWifiLinkMode) -> NiuWiFiJoin.AutoJoinSelectionState {
         if (mode == .instrumentWiFi || mode == .joinedNetwork), niuWLANScope(for: mode) == nil,
+           (mode != .instrumentWiFi || NiuKqiCredentialVault.shared.savedCloudSOCIdentity() == nil),
            NiuWiFiJoin.localModel(for: mode) == niuWLANModelKey, let ssid = NiuWiFiJoin.name(mode),
            WiFiPresetStore.preset(matchingSSID: ssid) != nil {
             return .valid(ssid)
@@ -6729,7 +6779,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     private func applyNiuWLANFallback(failedSSID: String, mode: NiuWifiLinkMode, reason: String) -> Bool {
-        guard mode == .instrumentWiFi || mode == .joinedNetwork else { return false }
+        // Never change a dashboard checkmark in response to a network failure.
+        guard mode == .joinedNetwork else { return false }
         let entries = niuWLANHistoryEntries(for: mode)
         let fallback = NiuWLANHistory.fallback(entries: entries, failedSSID: failedSSID) { entry in
             guard let preset = WiFiPresetStore.presets().first(where: { $0.ssid == entry.ssid }),
@@ -7737,7 +7788,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 submitTarget = nil
             }
             let presenter = settingsNavigation?.topViewController ?? niuStartPresenter
-            let bindingSnapshot = NiuWiFiJoin.name(mode)
+            let bindingSnapshot = self.niuBindingName(mode)
             let modelSnapshot = headUnitOutput.selectedTitle
             let modelIdentityAtSubmit = modelIdentitySnapshot
             let presetIdentityAtSubmit = NiuVideoSettings.load().preset
@@ -7758,7 +7809,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                        current.1 != nil,
                        NiuWiFiJoin.automaticJoinAllowed(
                         requested: true, requestedSSID: joinSsid,
-                        currentBinding: NiuWiFiJoin.name(mode), boundSSID: bound,
+                        currentBinding: self.niuBindingName(mode), boundSSID: bound,
                         presetExists: true, isOpen: false, passwordValid: true,
                         requestConfirmed: true, tcpReady: true, live: true
                        ) {
@@ -7807,7 +7858,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     settings.preset == presetIdentityAtSubmit &&
                     owner.importedVehicle?.id == importedVehicleSnapshot &&
                     (owner.settingsNavigation != nil || autoContext != nil) && autoLive &&
-                    NiuWiFiJoin.name(mode) == bindingSnapshot
+                    owner.niuBindingName(mode) == bindingSnapshot
             }
             @MainActor func live(_ owner: ReceiverViewController) -> Bool {
                 guard contextMatches(owner) else { return false }
@@ -7893,7 +7944,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                    let password = current.1,
                    NiuWiFiJoin.automaticJoinAllowed(
                     requested: true, requestedSSID: joinSsid,
-                    currentBinding: NiuWiFiJoin.name(mode), boundSSID: bound,
+                    currentBinding: self.niuBindingName(mode), boundSSID: bound,
                     presetExists: true, isOpen: false, passwordValid: true,
                     requestConfirmed: true, tcpReady: true, live: true
                    ) {
@@ -7964,7 +8015,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                       settings.preset == presetIdentityAtSubmit,
                       self.importedVehicle?.id == importedVehicleSnapshot,
                       (self.settingsNavigation != nil || autoContext != nil), autoLive,
-                      NiuWiFiJoin.name(mode) == bindingSnapshot,
+                      self.niuBindingName(mode) == bindingSnapshot,
                       attempt.rebindSameDevice(to: coordinator.projectionConnectionGeneration,
                                                activeGeneration: attempt.generation) else {
                     return false
@@ -8285,8 +8336,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                                     try WiFiCredentials.save(ap.password, for: ap.ssid)
                                     WiFiPresetStore.upsert(ssid: ap.ssid, channel: 36, isOpen: false)
                                     NiuWLANHistory.invalidateConfirmed(ssid: ap.ssid)
-                                    NiuWiFiJoin.bind(ap.ssid, to: mode)
-                                    self.recordNiuWLANSaved(ssid: ap.ssid, mode: mode)
+                                    self.bindExplicitWiFi(WiFiPreset(ssid: ap.ssid, channel: 36, isOpen: false), mode: mode)
                                     self.clearNiuTransientAddress(cancelAutoJoin: true)
                                     self.reloadVisibleSettings()
                                     if WiFiCredentials.isTemporary(for: ap.ssid) { self.niuSetupNote(WiFiCredentials.temporaryNotice) }
@@ -8542,7 +8592,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                                         if case .ready(let bound) = current.0, let currentPassword = current.1,
                                            NiuWiFiJoin.automaticJoinAllowed(
                                             requested: true, requestedSSID: joinSSID,
-                                            currentBinding: NiuWiFiJoin.name(mode), boundSSID: bound,
+                                            currentBinding: owner.niuBindingName(mode), boundSSID: bound,
                                             presetExists: true, isOpen: false,
                                             passwordValid: currentPassword == passwordSnapshot,
                                             requestConfirmed: true, tcpReady: true, live: live(owner)
@@ -8573,12 +8623,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                                                 let current = owner.niuDashboardPresetSnapshot(for: mode)
                                                 guard case .ready(let bound) = current.0,
                                                       bound.utf8.elementsEqual(joinSSID.utf8),
-                                                      NiuWiFiJoin.name(mode)?.utf8.elementsEqual(joinSSID.utf8) == true,
+                                                      owner.niuBindingName(mode)?.utf8.elementsEqual(joinSSID.utf8) == true,
                                                       let currentPassword = current.1,
                                                       currentPassword == passwordSnapshot else { return false }
                                                 return NiuWiFiJoin.automaticJoinAllowed(
                                                     requested: true, requestedSSID: joinSSID,
-                                                    currentBinding: NiuWiFiJoin.name(mode), boundSSID: bound,
+                                                    currentBinding: owner.niuBindingName(mode), boundSSID: bound,
                                                     presetExists: true, isOpen: false, passwordValid: true,
                                                     requestConfirmed: true, tcpReady: true, live: true
                                                 )
@@ -8632,7 +8682,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                                                     let freshTCP = adapter.dashboardTCPReady == true &&
                                                         setup.networkStatusRevision != previousRevision
                                                     let confirmedLocal = ReceiverConfiguration.wifiIPv4Address()
-                                                    let currentBinding = NiuWiFiJoin.name(mode)
+                                                    let currentBinding = owner.niuBindingName(mode)
                                                     let result = NiuProvisioningStartGate.dashboardTarget(
                                                         decision: decision, freshTCP: freshTCP,
                                                         providerReady: true,
@@ -8901,7 +8951,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                                             }
                                             startOnce(owner, address: address,
                                                       revision: setup.networkStatusRevision,
-                                                      binding: NiuWiFiJoin.name(mode))
+                                                      binding: owner.niuBindingName(mode))
                                         case .failure(let block):
                                             owner.failActiveNiuSetupDiagnostic(token: diagnosticToken,
                                                                               stage: .tcp,
@@ -9225,7 +9275,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         guard self.pendingNiuProvisioning?.gate === gate,
               self.pendingNiuProvisioning?.token == token else { return false }
         if let auto = activeNiuAutoProvisioning, !niuStartSelectionMatches(auto) { return false }
-        let currentBinding = NiuWiFiJoin.name(environment.mode)
+        let currentBinding = self.niuBindingName(environment.mode)
         let currentModel = headUnitOutput.selectedTitle
         let currentImported = importedVehicle?.id
         let phoneProfileUnchanged: Bool = {
@@ -9660,7 +9710,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         controller: NiuBluetoothViewController
     ) -> Bool {
         let settings = NiuVideoSettings.load()
-        let currentBinding = NiuWiFiJoin.name(environment.mode)
+        let currentBinding = self.niuBindingName(environment.mode)
         let currentModel = headUnitOutput.selectedTitle
         let currentImported = importedVehicle?.id
         let phoneProfileUnchanged: Bool = {
@@ -9966,7 +10016,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let modeSnapshot = outputSnapshot == .niu ? NiuWifiLinkSettings.load().mode : nil
         let settingsSnapshot = NiuVideoSettings.load()
         let customSnapshot = NiuCustomPresetStore.selectedID()
-        let instrumentBindingSnapshot = NiuWiFiJoin.name(.instrumentWiFi)
+        let instrumentBindingSnapshot = self.niuBindingName(.instrumentWiFi)
         let joinedBindingSnapshot = NiuWiFiJoin.name(.joinedNetwork)
         let independentSourceSnapshot = NiuIndependentSettings.sourceMode()
         let modeControlSnapshot = modeControl.selectedSegmentIndex
@@ -9982,7 +10032,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                   self.outputMode != .niu || NiuWifiLinkSettings.load().mode == modeSnapshot,
                   NiuVideoSettings.load() == settingsSnapshot,
                   NiuCustomPresetStore.selectedID() == customSnapshot,
-                  NiuWiFiJoin.name(.instrumentWiFi) == instrumentBindingSnapshot,
+                  self.niuBindingName(.instrumentWiFi) == instrumentBindingSnapshot,
                   NiuWiFiJoin.name(.joinedNetwork) == joinedBindingSnapshot,
                   NiuIndependentSettings.sourceMode() == independentSourceSnapshot,
                   !self.isEditingAnyWiFiField else { return }
@@ -12619,7 +12669,7 @@ extension ReceiverViewController {
                         : CWL("仪表入网失败，请检查热点名称与密码。")
                     self.failNiuJoin(link.mode == .phoneHotspot
                         ? (self.niuPhoneHotspotStartupProblem()?.message ?? fallback) : fallback)
-                    _ = self.applyNiuWLANFallback(failedSSID: NiuWiFiJoin.name(link.mode) ?? "", mode: link.mode, reason: NiuProvisioningBlockReason.failed.message)
+                    _ = self.applyNiuWLANFallback(failedSSID: self.niuBindingName(link.mode) ?? "", mode: link.mode, reason: NiuProvisioningBlockReason.failed.message)
                     return
                 }
                 guard source.projectionInfoReady, UIApplication.shared.applicationState == .active else { continue }
@@ -12652,7 +12702,7 @@ extension ReceiverViewController {
             self?.failNiuJoin(link.mode == .phoneHotspot
                 ? (self?.niuPhoneHotspotStartupProblem()?.message ?? fallback) : fallback)
             if let self {
-                _ = self.applyNiuWLANFallback(failedSSID: NiuWiFiJoin.name(link.mode) ?? "", mode: link.mode, reason: NiuProvisioningBlockReason.timedOut.message)
+                _ = self.applyNiuWLANFallback(failedSSID: self.niuBindingName(link.mode) ?? "", mode: link.mode, reason: NiuProvisioningBlockReason.timedOut.message)
             }
         }
         return true
@@ -16892,7 +16942,7 @@ extension ReceiverViewController {
                     ? CWL("已选用保存的外部 Wi-Fi；密码仅本次有效（当前签名无钥匙串权限），未发送配网信息。")
                     : CWL("已选用保存的外部 Wi-Fi；仅保存选择，未发送配网信息。"))
             case .instrumentWiFi, .joinedNetwork, .wifiDirectP2P:
-                bindExplicitWiFi(preset, mode: .instrumentWiFi)
+                bindExplicitWiFi(preset, mode: mode)
                 log(CWL("已选用保存的网络，未发送配网信息。"))
             }
             invalidateWiFiMatching()
@@ -17191,9 +17241,10 @@ extension ReceiverViewController {
         niuExpandedPresetMode = NiuWifiLinkSettings.load().mode
         NiuPhoneHotspotStore.migrateAllToShared()
         let controller = page(CWL("Wi-Fi 预设")) { [unowned self] in
-            let presets = WiFiPresetStore.presets()
             let editable = !self.homePresetShortcutsLocked
-            let selectedPreset = presets.first { $0.ssid == self.niuScopedJoinName(for: .instrumentWiFi) }
+            let selectedPreset = self.niuScopedJoinName(for: .instrumentWiFi).flatMap {
+                WiFiPresetStore.preset(matchingSSID: $0)
+            }
             let deletePreset: (WiFiPreset) -> Void = { [unowned self] preset in
                 self.confirmDeleteSharedWiFi(preset)
             }
@@ -17817,6 +17868,7 @@ extension ReceiverViewController {
             refreshNiuBLECard()
             log(CWL("小牛 Wi-Fi 独立投屏已启动：") + mode.title + " → \(target):\(NiuProtocol.port)")
             receiver.startNiuIndependent(localAddress: local, targetAddress: target, linkMode: link.mode,
+                                     dashboardSSID: niuScopedJoinName(for: link.mode),
                                      phoneStartup: phoneStartup(for: link.mode),
                 onState: { [weak self] message in
                     guard let self, self.running, self.localStartupID == token, self.outputMode == .niu else { return }

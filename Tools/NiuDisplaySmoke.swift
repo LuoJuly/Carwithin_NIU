@@ -6456,6 +6456,46 @@ struct NiuDisplaySmoke {
     }
 
 
+    private static func checkDashboardChoices(_ defaults: UserDefaults) {
+        let a = NiuWiFiJoin.dashboardOwner(vehicle: "vehicle-a", model: "same-model")
+        let b = NiuWiFiJoin.dashboardOwner(vehicle: "vehicle-b", model: "same-model")
+        let local = NiuWiFiJoin.dashboardOwner(vehicle: nil, model: "same-model")
+        precondition(a != b && a != local && b != local)
+        let first = "NIU Link+ A", second = "NIU Link+ B"
+        func selection(_ owner: String, _ legacy: NiuWiFiJoin.AutoJoinSelectionState,
+                       _ saved: [String]) -> NiuWiFiJoin.AutoJoinSelectionState {
+            NiuWiFiJoin.dashboardSelection(owner: owner, saved: saved, legacy: legacy, defaults: defaults)
+        }
+        // Upgrades retain an eligible old selection. A new checkmark wins even
+        // after first BLE authorization changes the legacy history scope.
+        precondition(selection(a, .valid(first), [second, first]) == .valid(first))
+        NiuWiFiJoin.chooseDashboard(first, owner: a, defaults: defaults)
+        NiuWiFiJoin.chooseDashboard(second, owner: b, defaults: defaults)
+        precondition(selection(b, .valid(first), [first, second]) == .valid(second))
+        precondition(selection(b, .invalid(first), [second, first]) == .valid(second))
+        precondition(selection(a, .valid(second), [second, first]) == .valid(first))
+        precondition(selection(local, .unbound, [first, second]) == .unbound)
+        precondition(selection(b, .valid(first), [first]) == .invalid(second))
+        precondition(selection(b, .unbound, [second.lowercased()]) == .invalid(second))
+        NiuWiFiJoin.forget(first, defaults: defaults)
+        precondition(selection(b, .unbound, [second]) == .valid(second))
+        NiuWiFiJoin.updateDashboardChoices(second, to: "edited", defaults: defaults)
+        precondition(selection(b, .unbound, ["edited"]) == .valid("edited"))
+        NiuWiFiJoin.forget("edited", defaults: defaults)
+        precondition(selection(b, .valid(first), [first]) == .unbound)
+        NiuWiFiJoin.chooseDashboard(second, owner: a, defaults: defaults)
+        precondition(selection(a, .valid(first), [first, second]) == .valid(second))
+        let history = [a: "peer-a", b: "peer-b"]
+        precondition(NiuPresetTargetPolicy.checkedPeerConflicts(
+            selected: "peer-b", vehicle: a, bound: nil, history: history))
+        precondition(NiuPresetTargetPolicy.checkedPeerConflicts(
+            selected: "peer-b", vehicle: b, bound: "peer-a", history: history))
+        precondition(!NiuPresetTargetPolicy.checkedPeerConflicts(
+            selected: "peer-b", vehicle: b, bound: "peer-b", history: history))
+        precondition(!NiuPresetTargetPolicy.checkedPeerConflicts(
+            selected: "new-peer", vehicle: b, bound: nil, history: history))
+    }
+
     /// Wi-Fi link modes: legacy default/key preserved, per-mode targets, validation,
     /// local-interface policy (never cellular/VPN/loopback) and P2P limits.
     private static func niuWifiLinkSettings() {
@@ -6464,6 +6504,7 @@ struct NiuDisplaySmoke {
         defaults.removePersistentDomain(forName: suite)
         defer { defaults.removePersistentDomain(forName: suite) }
 
+        checkDashboardChoices(defaults)
         NiuWiFiJoin.bind("test-ap", to: .instrumentWiFi, localModel: "test-model", defaults: defaults)
         precondition(NiuWiFiJoin.localModel(for: .instrumentWiFi, defaults: defaults) == "test-model")
         NiuWiFiJoin.bind("test-lan", to: .joinedNetwork, defaults: defaults)

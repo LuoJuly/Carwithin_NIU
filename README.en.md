@@ -361,6 +361,10 @@ All NIU Wi-Fi models can use phone hotspot mode. Once the dashboard IP is known,
 
 For dashboard or compatible Wi-Fi, both apps prefill `NIU Link+ XXXXXX` for a new network. Replace XXXXXX with the actual suffix or enter the full network name. When connected to NIU Link+, Android can suggest the current SSID for a new dashboard preset. On iOS, tap 读取当前 Wi-Fi 名称 at the top of Wi-Fi 管理. This requires system permission. Password reuse is limited to a matching local preset. Scan a QR code or enter the password for first use.
 
+**Using multiple dashboards with one phone.** Select the vehicle and model, then check its hotspot in Wi-Fi Management and its device in Bluetooth Management. Both networks can stay saved. The app remembers dashboard Wi-Fi choices by vehicle and model when the vehicle is known. If no network is checked after an upgrade, select the saved entry again. Manual choices take priority over automatic matching. If a Bluetooth device conflicts with the vehicle binding, check the vehicle and device before trying again.
+
+For direct Dashboard Wi-Fi on iOS, join the matching hotspot in Settings. CarPlay uses the checked profile at startup and on reconnect. If the selection is missing or invalid, select it again. Standalone maps and instruments can use the current network.
+
 Saved presets and network history belong to the phone. Check the vehicle status and address over an authorized connection. Disconnect the vehicle from its previous network before sending a different configuration.
 
 After confirming a stable image, stop projection and select 保存实测参数 in the output settings. Restore or clear the local settings for that model at any time while stopped. Wi-Fi records also distinguish connection modes. The records exclude credentials.
