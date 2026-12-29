@@ -877,7 +877,7 @@ final class UltraTests: XCTestCase {
                     let ranges = warning.ranges(for: layout)
                     XCTAssertEqual(ranges.reserveStart, 0.8)
                     XCTAssertEqual(ranges.reserveEnd, 1)
-                    XCTAssertEqual(ranges.crossedStart, 0.8)
+                    XCTAssertEqual(ranges.crossedStart, layout.isBand ? 0 : 0.8)
                     XCTAssertEqual(ranges.crossedEnd, layout.isBand ? 0 : 1)
                     let p = Double(percent) / 100
                     if p > 0.8 {

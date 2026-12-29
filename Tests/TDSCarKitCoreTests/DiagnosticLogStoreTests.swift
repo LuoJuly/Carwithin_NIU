@@ -204,7 +204,7 @@ final class DiagnosticLogStoreTests: XCTestCase {
         wait(for: [withHeader], timeout: 2)
         let transient = expectation(description: "transient metadata")
         store.exportTransientLines(["fallback"], header: header, temporaryDirectory: tempRoot) { url in
-            XCTAssertEqual(url.flatMap { try? String(contentsOf: $0) }, header + "fallback\n")
+            XCTAssertEqual(url.flatMap { try? String(contentsOf: $0) }, header + "\n----\nfallback\n")
             transient.fulfill()
         }
         wait(for: [transient], timeout: 2)
