@@ -1645,7 +1645,7 @@ internal fun NiuBleSection(
                                 RadioButton(selected = modelDraft == null, onClick = null)
                                 Text("不关联机型")
                             }
-                            NiuPhotoModel.entries.forEach { model ->
+                            NiuPhotoModel.byModelYear.forEach { model ->
                                 Row(
                                     Modifier.fillMaxWidth().clickable {
                                         modelDraft = if (modelDraft == model) null else model

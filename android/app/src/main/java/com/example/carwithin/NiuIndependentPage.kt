@@ -768,7 +768,6 @@ internal fun NiuIndependentPage(
             }
         }
 
-        if (selected == NiuWifiSourceMode.SCREEN && !control.ble) NiuVideoCropControls()
 
         if (gpsMode) {
             if (!hasPermission) {
@@ -954,6 +953,13 @@ internal fun NiuIndependentPage(
                         },
                     )
                 }
+            if (selected == NiuWifiSourceMode.SCREEN && !control.ble) {
+                NiuCard {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        NiuVideoCropControls()
+                    }
+                }
+            }
             }
         }
     }
@@ -1011,6 +1017,23 @@ private fun NiuDashPhotoOverlaySlider(
 }
 
 @Composable
+private fun NiuOptions(title: String, initiallyOpen: Boolean = false, content: @Composable () -> Unit) {
+    var open by remember(title) { mutableStateOf(initiallyOpen) }
+    Row(
+        Modifier.fillMaxWidth().clickable(role = Role.Button) { open = !open }
+            .heightIn(min = 48.dp).padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(title, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge,
+            fontWeight = FontWeight.Medium)
+        Icon(if (open) Icons.Outlined.KeyboardArrowDown else Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+            contentDescription = NiuLoc.tr(if (open) "已展开" else "已折叠"),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    if (open) content()
+}
+
+@Composable
 private fun NiuDashboardSections(
     nav: NiuNavigationState,
     stats: NiuRideStats,
@@ -1063,266 +1086,267 @@ private fun NiuDashboardSections(
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant,
             )
-            Text(
-                "背景设置",
-                style = MaterialTheme.typography.bodySmall,
-                fontWeight = FontWeight.SemiBold,
-                color = colors.onSurfaceVariant,
-            )
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                val scenes = listOf(0 to "雪山", 1 to "日落余晖", 2 to "纯黑")
-                scenes.forEach { (sceneValue, label) ->
-                    val selected = options.scene == sceneValue
-                    Column(
-                        Modifier.weight(1f).selectable(selected = selected, role = Role.RadioButton) {
-                            NiuDashPrefs.setOptions(context, options.copy(scene = sceneValue))
-                        },
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Box(
-                            Modifier.fillMaxWidth().aspectRatio(NIU_DASH_BACKGROUND_THUMBNAIL_ASPECT)
-                                .border(
-                                    if (selected) 2.dp else 1.dp,
-                                    if (selected) colors.primary else colors.outlineVariant,
-                                    RoundedCornerShape(9.dp),
-                                )
-                                .clip(RoundedCornerShape(9.dp))
-                                .background(Color.Black),
+            NiuOptions("背景与照片") {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    val scenes = listOf(0 to "雪山", 1 to "日落余晖", 2 to "纯黑")
+                    scenes.forEach { (sceneValue, label) ->
+                        val selected = options.scene == sceneValue
+                        Column(
+                            Modifier.weight(1f).selectable(selected = selected, role = Role.RadioButton) {
+                                NiuDashPrefs.setOptions(context, options.copy(scene = sceneValue))
+                            },
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            AndroidView(
-                                modifier = Modifier.fillMaxSize(),
-                                factory = { ctx -> NiuDashSceneThumbView(ctx) },
-                                update = { view -> view.setSceneState(sceneValue, effectiveDark) },
+                            Box(
+                                Modifier.fillMaxWidth().aspectRatio(NIU_DASH_BACKGROUND_THUMBNAIL_ASPECT)
+                                    .border(
+                                        if (selected) 2.dp else 1.dp,
+                                        if (selected) colors.primary else colors.outlineVariant,
+                                        RoundedCornerShape(9.dp),
+                                    )
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(Color.Black),
+                            ) {
+                                AndroidView(
+                                    modifier = Modifier.fillMaxSize(),
+                                    factory = { ctx -> NiuDashSceneThumbView(ctx) },
+                                    update = { view -> view.setSceneState(sceneValue, effectiveDark) },
+                                )
+                            }
+                            Text(
+                                label,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                color = if (selected) colors.primary else colors.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.fillMaxWidth(),
                             )
                         }
-                        Text(
-                            label,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                            color = if (selected) colors.primary else colors.onSurfaceVariant,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
                     }
                 }
-            }
-            NiuDashPhotoPicker(options.scene, targetWidth, targetHeight)
-            if (options.scene in NIU_DASH_CUSTOM_SCENES && dashPhotos[options.scene] != null) {
-                NiuDashPhotoOverlaySlider(
-                    options = options,
-                    isNight = effectiveDark,
-                ) { percent ->
-                    val latest = NiuDashPrefs.options.value
-                    val isNight = niuDashIsNight(latest, systemDark)
-                    val next = NiuDashPhotoOverlay.updated(latest, isNight, percent)
-                    if (next != latest) NiuDashPrefs.setOptions(context, next)
+                NiuDashPhotoPicker(options.scene, targetWidth, targetHeight)
+                if (options.scene in NIU_DASH_CUSTOM_SCENES && dashPhotos[options.scene] != null) {
+                    NiuDashPhotoOverlaySlider(
+                        options = options,
+                        isNight = effectiveDark,
+                    ) { percent ->
+                        val latest = NiuDashPrefs.options.value
+                        val isNight = niuDashIsNight(latest, systemDark)
+                        val next = NiuDashPhotoOverlay.updated(latest, isNight, percent)
+                        if (next != latest) NiuDashPrefs.setOptions(context, next)
+                    }
                 }
             }
             HorizontalDivider(thickness = 0.5.dp, color = colors.outlineVariant)
-            BoxWithConstraints(Modifier.fillMaxWidth()) {
-                val narrow = maxWidth < 340.dp
-                if (narrow) {
-                    Column(
-                        Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        NiuDashSourceControl(
-                            title = "电量来源",
-                            labels = listOf("BMS" to "BMS", "云端" to "云端"),
-                            selectedIndex = if (options.cloudSoc) 1 else 0,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) { index ->
-                            NiuDashPrefs.setOptions(context, options.copy(cloudSoc = index == 1))
-                            if (index == 1) NiuDashData.requestCloudRefresh(context)
+            NiuOptions("电量与续航") {
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    val narrow = maxWidth < 340.dp
+                    if (narrow) {
+                        Column(
+                            Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            NiuDashSourceControl(
+                                title = "电量来源",
+                                labels = listOf("BMS" to "BMS", "云端" to "云端"),
+                                selectedIndex = if (options.cloudSoc) 1 else 0,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { index ->
+                                NiuDashPrefs.setOptions(context, options.copy(cloudSoc = index == 1))
+                                if (index == 1) NiuDashData.requestCloudRefresh(context)
+                            }
+                            NiuDashSourceControl(
+                                title = "预计续航",
+                                labels = listOf("实时" to "实时", "云端" to "云端"),
+                                selectedIndex = if (options.cloudRange) 1 else 0,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { index ->
+                                NiuDashPrefs.setOptions(context, options.copy(cloudRange = index == 1))
+                                if (index == 1) NiuDashData.requestCloudRefresh(context)
+                            }
                         }
-                        NiuDashSourceControl(
-                            title = "预计续航",
-                            labels = listOf("实时" to "实时", "云端" to "云端"),
-                            selectedIndex = if (options.cloudRange) 1 else 0,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) { index ->
-                            NiuDashPrefs.setOptions(context, options.copy(cloudRange = index == 1))
-                            if (index == 1) NiuDashData.requestCloudRefresh(context)
+                    } else {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            NiuDashSourceControl(
+                                title = "电量来源",
+                                labels = listOf("BMS" to "BMS", "云端" to "云端"),
+                                selectedIndex = if (options.cloudSoc) 1 else 0,
+                                modifier = Modifier.weight(1f),
+                            ) { index ->
+                                NiuDashPrefs.setOptions(context, options.copy(cloudSoc = index == 1))
+                                if (index == 1) NiuDashData.requestCloudRefresh(context)
+                            }
+                            NiuDashSourceControl(
+                                title = "预计续航",
+                                labels = listOf("实时" to "实时", "云端" to "云端"),
+                                selectedIndex = if (options.cloudRange) 1 else 0,
+                                modifier = Modifier.weight(1f),
+                            ) { index ->
+                                NiuDashPrefs.setOptions(context, options.copy(cloudRange = index == 1))
+                                if (index == 1) NiuDashData.requestCloudRefresh(context)
+                            }
                         }
                     }
-                } else {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        NiuDashSourceControl(
-                            title = "电量来源",
-                            labels = listOf("BMS" to "BMS", "云端" to "云端"),
-                            selectedIndex = if (options.cloudSoc) 1 else 0,
-                            modifier = Modifier.weight(1f),
-                        ) { index ->
-                            NiuDashPrefs.setOptions(context, options.copy(cloudSoc = index == 1))
-                            if (index == 1) NiuDashData.requestCloudRefresh(context)
+                }
+                val cloudSocVisible = options.cloudSoc
+                val cloudRangeVisible = options.cloudRange && niuDashBitVisible(options, NIU_DASH_BIT_RANGE)
+                val batteryCloudVisible = cloudSocVisible || cloudRangeVisible
+                val wheelVisible = options.wheelPressure || options.wheelTemperature
+                if (batteryCloudVisible || wheelVisible) {
+                    val cloudNotes = buildList {
+                        if (batteryCloudVisible) {
+                            add(values.cloudNote.trim().ifEmpty { NIU_CLOUD_LOADING_NOTE })
                         }
-                        NiuDashSourceControl(
-                            title = "预计续航",
-                            labels = listOf("实时" to "实时", "云端" to "云端"),
-                            selectedIndex = if (options.cloudRange) 1 else 0,
-                            modifier = Modifier.weight(1f),
-                        ) { index ->
-                            NiuDashPrefs.setOptions(context, options.copy(cloudRange = index == 1))
-                            if (index == 1) NiuDashData.requestCloudRefresh(context)
+                        if (wheelVisible) {
+                            add(NiuLoc.tr(values.wheelNote.trim()).ifEmpty { NiuLoc.tr(NIU_WHEEL_LOADING_NOTE) })
                         }
                     }
-                }
-            }
-            val cloudSocVisible = options.cloudSoc
-            val cloudRangeVisible = options.cloudRange && niuDashBitVisible(options, NIU_DASH_BIT_RANGE)
-            val batteryCloudVisible = cloudSocVisible || cloudRangeVisible
-            val wheelVisible = options.wheelPressure || options.wheelTemperature
-            if (batteryCloudVisible || wheelVisible) {
-                val cloudNotes = buildList {
-                    if (batteryCloudVisible) {
-                        add(values.cloudNote.trim().ifEmpty { NIU_CLOUD_LOADING_NOTE })
-                    }
-                    if (wheelVisible) {
-                        add(NiuLoc.tr(values.wheelNote.trim()).ifEmpty { NiuLoc.tr(NIU_WHEEL_LOADING_NOTE) })
-                    }
-                }
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        cloudNotes.distinct().joinToString("\n"),
-                        modifier = Modifier.weight(1f),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant,
-                    )
-                    TextButton(onClick = { NiuDashData.requestCloudRefresh(context) }) { Text("刷新云端数据") }
-                }
-            }
-            if (!options.cloudSoc) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Text(
-                        "电池与 BMS",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = colors.onSurface,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Switch(
-                        checked = masterOn,
-                        onCheckedChange = { NiuDashPrefs.setMaster(context, it) },
-                    )
-                }
-                val fields = listOf(
-                    0 to "电量",
-                    1 to "预计续航",
-                    2 to "平均能耗",
-                    3 to "电流",
-                    4 to "内阻差",
-                    5 to "压差",
-                )
-                fields.chunked(2).forEach { rowItems ->
                     Row(
                         Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        rowItems.forEach { (bit, label) ->
-                            Row(
-                                Modifier.weight(1f),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Text(
-                                    label,
-                                    modifier = Modifier.weight(1f),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = if (masterOn) colors.onSurface else colors.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Switch(
-                                    checked = masterOn && niuDashBitVisible(options, bit),
-                                    onCheckedChange = { checked -> NiuDashPrefs.setBit(context, bit, checked) },
-                                    enabled = masterOn,
-                                )
+                        Text(
+                            cloudNotes.distinct().joinToString("\n"),
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                        )
+                        TextButton(onClick = { NiuDashData.requestCloudRefresh(context) }) { Text("刷新云端数据") }
+                    }
+                }
+                if (!options.cloudSoc) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            "电池与 BMS",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.onSurface,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Switch(
+                            checked = masterOn,
+                            onCheckedChange = { NiuDashPrefs.setMaster(context, it) },
+                        )
+                    }
+                    val fields = listOf(
+                        0 to "电量",
+                        1 to "预计续航",
+                        2 to "平均能耗",
+                        3 to "电流",
+                        4 to "内阻差",
+                        5 to "压差",
+                    )
+                    fields.chunked(2).forEach { rowItems ->
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            rowItems.forEach { (bit, label) ->
+                                Row(
+                                    Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Text(
+                                        label,
+                                        modifier = Modifier.weight(1f),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (masterOn) colors.onSurface else colors.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Switch(
+                                        checked = masterOn && niuDashBitVisible(options, bit),
+                                        onCheckedChange = { checked -> NiuDashPrefs.setBit(context, bit, checked) },
+                                        enabled = masterOn,
+                                    )
+                                }
                             }
                         }
                     }
-                }
-                if (!masterOn) {
-                    Text(
-                        "电池信息已隐藏，重新开启可恢复之前的选择。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant,
-                    )
-                } else {
-                    val rangeVisible = niuDashBitVisible(options, NIU_DASH_BIT_RANGE)
-                    val energyVisible = niuDashBitVisible(options, NIU_DASH_BIT_ENERGY)
-                    if (energyVisible || (rangeVisible && !options.cloudRange)) {
+                    if (!masterOn) {
                         Text(
-                            "实时续航和平均能耗需同一块电池累计 200 km 有效骑行数据。",
+                            "电池信息已隐藏，重新开启可恢复之前的选择。",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.onSurfaceVariant,
                         )
-                    }
-                    if (niuDashBitVisible(options, NIU_DASH_BIT_RESISTANCE)) {
-                        Text(
-                            "内阻差取自 JK 保护板各通道电阻读数，可能包含采样线电阻，不等同于电芯实测内阻。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
-            Text(
-                "胎压与胎温",
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = colors.onSurface,
-            )
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                listOf<Triple<String, Boolean, (Boolean) -> Unit>>(
-                    Triple("胎压", options.wheelPressure, { checked: Boolean ->
-                        NiuDashPrefs.setOptions(context, options.copy(wheelPressure = checked))
-                        if (checked || options.wheelTemperature) NiuDashData.requestCloudRefresh(context)
-                    }),
-                    Triple("胎温", options.wheelTemperature, { checked: Boolean ->
-                        NiuDashPrefs.setOptions(context, options.copy(wheelTemperature = checked))
-                        if (checked || options.wheelPressure) NiuDashData.requestCloudRefresh(context)
-                    }),
-                ).forEach { (label, checked, onChange) ->
-                    Row(
-                        Modifier.weight(1f),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Text(
-                            label,
-                            modifier = Modifier.weight(1f),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.onSurface,
-                            maxLines = 2,
-                        )
-                        Switch(checked = checked, onCheckedChange = onChange)
+                    } else {
+                        val rangeVisible = niuDashBitVisible(options, NIU_DASH_BIT_RANGE)
+                        val energyVisible = niuDashBitVisible(options, NIU_DASH_BIT_ENERGY)
+                        if (energyVisible || (rangeVisible && !options.cloudRange)) {
+                            Text(
+                                "实时续航和平均能耗需同一块电池累计 200 km 有效骑行数据。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurfaceVariant,
+                            )
+                        }
+                        if (niuDashBitVisible(options, NIU_DASH_BIT_RESISTANCE)) {
+                            Text(
+                                "内阻差取自 JK 保护板各通道电阻读数，可能包含采样线电阻，不等同于电芯实测内阻。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
             }
-            Text(
-                "胎压和胎温来自小牛云端，需要登录小牛账号并绑定车辆，且车辆传感器支持并由云端提供数据。",
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.onSurfaceVariant,
-            )
+            HorizontalDivider(thickness = 0.5.dp, color = colors.outlineVariant)
+            NiuOptions("胎压与胎温") {
+                Text(
+                    "胎压与胎温",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.onSurface,
+                )
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    listOf<Triple<String, Boolean, (Boolean) -> Unit>>(
+                        Triple("胎压", options.wheelPressure, { checked: Boolean ->
+                            NiuDashPrefs.setOptions(context, options.copy(wheelPressure = checked))
+                            if (checked || options.wheelTemperature) NiuDashData.requestCloudRefresh(context)
+                        }),
+                        Triple("胎温", options.wheelTemperature, { checked: Boolean ->
+                            NiuDashPrefs.setOptions(context, options.copy(wheelTemperature = checked))
+                            if (checked || options.wheelPressure) NiuDashData.requestCloudRefresh(context)
+                        }),
+                    ).forEach { (label, checked, onChange) ->
+                        Row(
+                            Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                label,
+                                modifier = Modifier.weight(1f),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurface,
+                                maxLines = 2,
+                            )
+                            Switch(checked = checked, onCheckedChange = onChange)
+                        }
+                    }
+                }
+                Text(
+                    "胎压和胎温来自小牛云端，需要登录小牛账号并绑定车辆，且车辆传感器支持并由云端提供数据。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                )
+            }
             HorizontalDivider(thickness = 0.5.dp, color = colors.outlineVariant)
             Row(
                 Modifier.fillMaxWidth(),
@@ -1795,383 +1819,23 @@ private fun NiuNavigationSections(
     }
 
     NiuCard {
-        Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    "路线服务",
-                    modifier = Modifier.weight(1f),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = colors.onSurfaceVariant,
-                )
-                Text(
-                    "高德 Web / GPX",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.onSurfaceVariant,
-                )
-            }
-            Text(
-                "地图显示模式",
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = colors.onSurface,
-            )
-            NiuSegmentedPillBar(
-                labels = NiuMapAppearanceMode.entries.map { it.title to it.title },
-                selectedIndex = nav.mapAppearanceMode.ordinal,
-                enabled = true,
-            ) { index ->
-                val mode = NiuMapAppearanceMode.entries[index]
-                NiuNavigationStore.setMapAppearanceMode(context, mode)
-            }
-            Text(
-                "自动跟随系统外观；日间/夜间仅影响独立地图底图、路线与指引配色，不改变骑行仪表或 CarLife。",
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.onSurfaceVariant,
-            )
-        }
-    }
-
-    NiuCard {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text("显示速度", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold,
-                color = colors.onSurface, modifier = Modifier.weight(1f))
-            Switch(
-                checked = nav.showMapSpeed,
-                onCheckedChange = { NiuNavigationStore.setShowMapSpeed(context, it) },
-            )
-        }
-    }
-
-    if (model == InstrumentModel.NIU_BLE) {
-        NiuCard {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text("对齐仪表白点并隐藏车辆箭头", style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                    Switch(checked = nav.useBleWhiteDot,
-                        onCheckedChange = { NiuNavigationStore.setUseBleWhiteDot(context, it) })
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text("使用小牛导航提示", style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                    Switch(checked = nav.useBleNiuNavigationPrompt,
-                        onCheckedChange = { NiuNavigationStore.setUseBleNiuNavigationPrompt(context, it) })
-                }
-            }
-        }
-    }
-
-    NiuCard {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
-                "信息框透明度",
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = colors.onSurface,
-            )
-            Slider(
-                value = nav.mapInfoBoxTransparencyPercent.toFloat(),
-                onValueChange = { value ->
-                    NiuNavigationStore.setMapInfoBoxTransparency(context, kotlin.math.round(value).toInt())
-                },
-                valueRange = 0f..100f,
+                "语音播报",
                 modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.bodyLarge,
+                color = colors.onSurface,
             )
-            Text(
-                "${nav.mapInfoBoxTransparencyPercent}%",
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = colors.primary,
-            )
-        }
-    }
-
-    NiuCard {
-        Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    "地图天气",
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.onSurface,
-                    modifier = Modifier.weight(1f),
-                )
-                Switch(
-                    checked = nav.mapWeatherConsent,
-                    onCheckedChange = { NiuNavigationStore.setMapWeatherConsent(it, context) },
-                )
-            }
-            if (nav.mapWeatherConsent) {
-                val shift = nav.weatherLeftPx[model] ?: 0
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("天气左移", style = MaterialTheme.typography.bodyMedium)
-                    Slider(
-                        value = shift.toFloat(),
-                        onValueChange = { NiuNavigationStore.setWeatherLeftPx(context, model, kotlin.math.round(it).toInt()) },
-                        valueRange = 0f..NiuMapAppearancePrefs.MAX_WEATHER_LEFT_PX.toFloat(),
-                        modifier = Modifier.weight(1f),
-                    )
-                    Text("$shift px", style = MaterialTheme.typography.bodyMedium, color = colors.primary)
-                }
-                val vertical = nav.weatherDownPx[model] ?: NiuMapAppearancePrefs.defaultWeatherDownPx(model)
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("上下偏移", style = MaterialTheme.typography.bodyMedium)
-                    Slider(
-                        value = vertical.toFloat(),
-                        onValueChange = { NiuNavigationStore.setWeatherDownPx(context, model, kotlin.math.round(it).toInt()) },
-                        valueRange = -NiuMapAppearancePrefs.MAX_WEATHER_DOWN_PX.toFloat()..NiuMapAppearancePrefs.MAX_WEATHER_DOWN_PX.toFloat(),
-                        modifier = Modifier.weight(1f),
-                    )
-                    Text((if (vertical < 0) NiuLoc.tr("上 ") else if (vertical > 0) NiuLoc.tr("下 ") else "") + kotlin.math.abs(vertical) + " px", style = MaterialTheme.typography.bodyMedium, color = colors.primary)
-                }
-                val issue = if (!hasPermission) "需要允许定位后才能获取 Open-Meteo 天气。"
-                    else nav.weatherStatus?.takeUnless { it.isBlank() || it.startsWith("正在") }
-                if (issue != null) Text(issue, style = MaterialTheme.typography.bodySmall, color = colors.error)
-            }
-        }
-    }
-
-    NiuCard {
-        Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    NIU_BASEMAP_CACHE_TITLE,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.onSurface,
-                    modifier = Modifier.weight(1f),
-                )
-                Switch(
-                    checked = nav.basemapCacheEnabled,
-                    onCheckedChange = { NiuNavigationStore.setBasemapCacheEnabled(context, it) },
-                )
-            }
-            Text(
-                NIU_BASEMAP_CACHE_DESCRIPTION,
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.onSurfaceVariant,
+            Switch(
+                checked = nav.voiceEnabled,
+                onCheckedChange = { NiuNavigationStore.setVoiceEnabled(context, it) },
             )
         }
     }
-
-    NiuCard {
-        Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text("高德出行方式", style = MaterialTheme.typography.labelLarge,
-                color = colors.onSurfaceVariant)
-            NiuSegmentedPillBar(
-                labels = listOf(
-                    "自行车" to "自行车",
-                    "电动自行车" to "电自",
-                    "摩托车" to "摩托",
-                ),
-                selectedIndex = mode.ordinal,
-                enabled = true,
-            ) { index ->
-                val candidate = NiuRideVehicleMode.entries[index]
-                if (candidate != mode) {
-                    NiuNavigationStore.selectVehicleMode(candidate)
-                    NiuRideModePrefs.select(context, candidate)
-                }
-            }
-            if (mode == NiuRideVehicleMode.MOTORCYCLE) {
-                var plateWarning by remember { mutableStateOf(false) }
-                var edited by remember { mutableStateOf(false) }
-                LaunchedEffect(Unit) {
-                    val restored = withContext(Dispatchers.IO) { NiuMotorPlateStore.load(context) }
-                    if (!edited && NiuNavigationStore.state.value.motorcyclePlate.isBlank()) {
-                        when (restored) {
-                            is NiuAmapKeyLoadResult.Restored -> NiuNavigationStore.restoreMotorcyclePlate(restored.key)
-                            NiuAmapKeyLoadResult.Failed -> plateWarning = true
-                            NiuAmapKeyLoadResult.Missing -> Unit
-                        }
-                    }
-                }
-                fun editPlate(raw: String) {
-                    edited = true
-                    val value = raw.trim().take(32)
-                    NiuNavigationStore.updateMotorcyclePlate(value)
-                    NiuMotorPlateStore.saveAsync(context, value) { saved ->
-                        scope.launch { plateWarning = !saved }
-                    }
-                }
-                NiuCompactTextField(
-                    value = nav.motorcyclePlate,
-                    onValueChange = { editPlate(it) },
-                    placeholder = "号牌（可选，本机加密保存）",
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                if (plateWarning) Text("无法读写本机加密号牌，请检查后重试。", color = colors.error)
-                if (nav.motorcyclePlate.isNotBlank()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            "同意在摩托车算路和偏航重算时向高德发送号牌，用于限行判断。",
-                            modifier = Modifier.weight(1f),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.onSurface,
-                        )
-                        Checkbox(
-                            checked = nav.motorcyclePlateConsent,
-                            onCheckedChange = { NiuNavigationStore.setMotorcyclePlateConsent(it) },
-                        )
-                    }
-                    if (!nav.motorcyclePlateConsent) {
-                        Text(
-                            "未同意时不会发送号牌，也不按号牌校验限行。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.onSurfaceVariant,
-                        )
-                    }
-                    TextButton(onClick = { editPlate("") }) { Text("清除号牌") }
-                }
-            }
-            Text(
-                "电轻摩、电摩请选择摩托车。",
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.onSurfaceVariant,
-            )
-            NiuCompactTextField(
-                value = control.key,
-                onValueChange = { control.updateKey(it) },
-                placeholder = "高德 Web 服务 Key（自备，仅本机加密保存）",
-                visualTransformation = PasswordVisualTransformation(),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Text(
-                "Key 仅加密保存在本机，不写入日志或备份。下方的同意选项会保存在本机，可随时关闭。",
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.onSurfaceVariant,
-            )
-            nav.keyStorageNotice?.let { notice ->
-                Text(
-                    notice,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (nav.keyStorageFailed) colors.error else colors.primary,
-                )
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                TextButton(
-                    onClick = { showKeyHelp = !showKeyHelp },
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text(if (showKeyHelp) "收起如何获取" else "如何获取高德 Web 服务 Key")
-                }
-                TextButton(onClick = { control.clearKey() }) { Text("清除 Key") }
-            }
-            if (showKeyHelp) {
-                Text(
-                    "请在高德开放平台控制台选择「Web服务」创建 Key，不要选择 Android平台、iOS平台或 Web端(JS API)。当前在线搜索、路线规划与偏航自动重算使用 Web 服务 Key，不需要填写包名或证书 SHA-1。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant,
-                )
-                TextButton(onClick = { runCatching { uriHandler.openUri("https://console.amap.com/dev/key/app") } }) {
-                    Text("打开高德开放平台控制台（https://console.amap.com/dev/key/app）")
-                }
-                TextButton(onClick = { showSdkInfo = !showSdkInfo }) {
-                    Text(if (showSdkInfo) "收起 Android SDK 信息（仅参考）" else "查看 Android SDK 信息（仅参考）")
-                }
-                if (showSdkInfo) {
-                    val buildLabel = NiuLoc.tr(if (BuildConfig.DEBUG) "debug（调试）" else "release（发布）")
-                    Text(
-                        "当前构建：$buildLabel。以下仅用于 Android SDK 配置，当前 Web 服务 Key 不需要它们；仅展示当前安装包实际值。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant,
-                    )
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            "包名：${context.packageName}",
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.weight(1f),
-                        )
-                        TextButton(onClick = { niuCopyToClipboard(context, "包名", context.packageName) }) { Text("复制") }
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            "签名证书 SHA-1：${signingSha1 ?: "读取失败"}",
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (signingSha1 != null) {
-                            TextButton(onClick = { niuCopyToClipboard(context, "SHA-1", signingSha1) }) { Text("复制") }
-                        }
-                    }
-                }
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    "同意向高德发送搜索词、当前位置（含底图中心）与目的地，用于搜索、路线规划、偏航重算与底图加载。",
-                    modifier = Modifier.weight(1f),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurface,
-                )
-                Switch(
-                    checked = nav.onlineConsent,
-                    onCheckedChange = { checked ->
-                        NiuNavigationStore.setOnlineConsent(checked, niuAmapConsentPrefs(context))
-                        if (checked) NiuNavigationStore.refreshBasemap(context)
-                    },
-                )
-            }
-            OutlinedButton(
-                onClick = { gpxLauncher.launch(arrayOf("*/*")) },
-                enabled = !nav.planning,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp),
-                shape = RoundedCornerShape(12.dp),
-            ) { Text("选择 GPX 路线（离线）") }
-        }
-    }
-
     NiuCard {
         Column(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -2197,23 +1861,400 @@ private fun NiuNavigationSections(
             ) { index -> NiuNavigationStore.setAutoReplanOption(context, options[index].first) }
         }
     }
-
     NiuCard {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Text(
-                "语音播报",
-                modifier = Modifier.weight(1f),
-                style = MaterialTheme.typography.bodyLarge,
-                color = colors.onSurface,
-            )
-            Switch(
-                checked = nav.voiceEnabled,
-                onCheckedChange = { NiuNavigationStore.setVoiceEnabled(context, it) },
-            )
+        Column(Modifier.fillMaxWidth()) {
+            NiuOptions("路线服务与高德设置", initiallyOpen = !readyForOnline) {
+                NiuCard {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "路线服务",
+                                modifier = Modifier.weight(1f),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = colors.onSurfaceVariant,
+                            )
+                            Text(
+                                "高德 Web / GPX",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+                NiuCard {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text("高德出行方式", style = MaterialTheme.typography.labelLarge,
+                            color = colors.onSurfaceVariant)
+                        NiuSegmentedPillBar(
+                            labels = listOf(
+                                "自行车" to "自行车",
+                                "电动自行车" to "电自",
+                                "摩托车" to "摩托",
+                            ),
+                            selectedIndex = mode.ordinal,
+                            enabled = true,
+                        ) { index ->
+                            val candidate = NiuRideVehicleMode.entries[index]
+                            if (candidate != mode) {
+                                NiuNavigationStore.selectVehicleMode(candidate)
+                                NiuRideModePrefs.select(context, candidate)
+                            }
+                        }
+                        if (mode == NiuRideVehicleMode.MOTORCYCLE) {
+                            var plateWarning by remember { mutableStateOf(false) }
+                            var edited by remember { mutableStateOf(false) }
+                            LaunchedEffect(Unit) {
+                                val restored = withContext(Dispatchers.IO) { NiuMotorPlateStore.load(context) }
+                                if (!edited && NiuNavigationStore.state.value.motorcyclePlate.isBlank()) {
+                                    when (restored) {
+                                        is NiuAmapKeyLoadResult.Restored -> NiuNavigationStore.restoreMotorcyclePlate(restored.key)
+                                        NiuAmapKeyLoadResult.Failed -> plateWarning = true
+                                        NiuAmapKeyLoadResult.Missing -> Unit
+                                    }
+                                }
+                            }
+                            fun editPlate(raw: String) {
+                                edited = true
+                                val value = raw.trim().take(32)
+                                NiuNavigationStore.updateMotorcyclePlate(value)
+                                NiuMotorPlateStore.saveAsync(context, value) { saved ->
+                                    scope.launch { plateWarning = !saved }
+                                }
+                            }
+                            NiuCompactTextField(
+                                value = nav.motorcyclePlate,
+                                onValueChange = { editPlate(it) },
+                                placeholder = "号牌（可选，本机加密保存）",
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            if (plateWarning) Text("无法读写本机加密号牌，请检查后重试。", color = colors.error)
+                            if (nav.motorcyclePlate.isNotBlank()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        "同意在摩托车算路和偏航重算时向高德发送号牌，用于限行判断。",
+                                        modifier = Modifier.weight(1f),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.onSurface,
+                                    )
+                                    Checkbox(
+                                        checked = nav.motorcyclePlateConsent,
+                                        onCheckedChange = { NiuNavigationStore.setMotorcyclePlateConsent(it) },
+                                    )
+                                }
+                                if (!nav.motorcyclePlateConsent) {
+                                    Text(
+                                        "未同意时不会发送号牌，也不按号牌校验限行。",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.onSurfaceVariant,
+                                    )
+                                }
+                                TextButton(onClick = { editPlate("") }) { Text("清除号牌") }
+                            }
+                        }
+                        Text(
+                            "电轻摩、电摩请选择摩托车。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                        )
+                        NiuCompactTextField(
+                            value = control.key,
+                            onValueChange = { control.updateKey(it) },
+                            placeholder = "高德 Web 服务 Key（自备，仅本机加密保存）",
+                            visualTransformation = PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text(
+                            "Key 仅加密保存在本机，不写入日志或备份。下方的同意选项会保存在本机，可随时关闭。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                        )
+                        nav.keyStorageNotice?.let { notice ->
+                            Text(
+                                notice,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (nav.keyStorageFailed) colors.error else colors.primary,
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            TextButton(
+                                onClick = { showKeyHelp = !showKeyHelp },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text(if (showKeyHelp) "收起如何获取" else "如何获取高德 Web 服务 Key")
+                            }
+                            TextButton(onClick = { control.clearKey() }) { Text("清除 Key") }
+                        }
+                        if (showKeyHelp) {
+                            Text(
+                                "请在高德开放平台控制台选择「Web服务」创建 Key，不要选择 Android平台、iOS平台或 Web端(JS API)。当前在线搜索、路线规划与偏航自动重算使用 Web 服务 Key，不需要填写包名或证书 SHA-1。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurfaceVariant,
+                            )
+                            TextButton(onClick = { runCatching { uriHandler.openUri("https://console.amap.com/dev/key/app") } }) {
+                                Text("打开高德开放平台控制台（https://console.amap.com/dev/key/app）")
+                            }
+                            TextButton(onClick = { showSdkInfo = !showSdkInfo }) {
+                                Text(if (showSdkInfo) "收起 Android SDK 信息（仅参考）" else "查看 Android SDK 信息（仅参考）")
+                            }
+                            if (showSdkInfo) {
+                                val buildLabel = NiuLoc.tr(if (BuildConfig.DEBUG) "debug（调试）" else "release（发布）")
+                                Text(
+                                    "当前构建：$buildLabel。以下仅用于 Android SDK 配置，当前 Web 服务 Key 不需要它们；仅展示当前安装包实际值。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.onSurfaceVariant,
+                                )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        "包名：${context.packageName}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    TextButton(onClick = { niuCopyToClipboard(context, "包名", context.packageName) }) { Text("复制") }
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        "签名证书 SHA-1：${signingSha1 ?: "读取失败"}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (signingSha1 != null) {
+                                        TextButton(onClick = { niuCopyToClipboard(context, "SHA-1", signingSha1) }) { Text("复制") }
+                                    }
+                                }
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                "同意向高德发送搜索词、当前位置（含底图中心）与目的地，用于搜索、路线规划、偏航重算与底图加载。",
+                                modifier = Modifier.weight(1f),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurface,
+                            )
+                            Switch(
+                                checked = nav.onlineConsent,
+                                onCheckedChange = { checked ->
+                                    NiuNavigationStore.setOnlineConsent(checked, niuAmapConsentPrefs(context))
+                                    if (checked) NiuNavigationStore.refreshBasemap(context)
+                                },
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { gpxLauncher.launch(arrayOf("*/*")) },
+                            enabled = !nav.planning,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp),
+                            shape = RoundedCornerShape(12.dp),
+                        ) { Text("选择 GPX 路线（离线）") }
+                    }
+                }
+            }
+            HorizontalDivider()
+            NiuOptions("地图显示与导航提示") {
+                NiuCard {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            "地图显示模式",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.onSurface,
+                        )
+                        NiuSegmentedPillBar(
+                            labels = NiuMapAppearanceMode.entries.map { it.title to it.title },
+                            selectedIndex = nav.mapAppearanceMode.ordinal,
+                            enabled = true,
+                        ) { index ->
+                            val mode = NiuMapAppearanceMode.entries[index]
+                            NiuNavigationStore.setMapAppearanceMode(context, mode)
+                        }
+                        Text(
+                            "自动跟随系统外观；日间/夜间仅影响独立地图底图、路线与指引配色，不改变骑行仪表或 CarLife。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                        )
+                    }
+                }
+
+                NiuCard {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text("显示速度", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold,
+                            color = colors.onSurface, modifier = Modifier.weight(1f))
+                        Switch(
+                            checked = nav.showMapSpeed,
+                            onCheckedChange = { NiuNavigationStore.setShowMapSpeed(context, it) },
+                        )
+                    }
+                }
+
+                if (model == InstrumentModel.NIU_BLE) {
+                    NiuCard {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text("对齐仪表白点并隐藏车辆箭头", style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                Switch(checked = nav.useBleWhiteDot,
+                                    onCheckedChange = { NiuNavigationStore.setUseBleWhiteDot(context, it) })
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text("使用小牛导航提示", style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                Switch(checked = nav.useBleNiuNavigationPrompt,
+                                    onCheckedChange = { NiuNavigationStore.setUseBleNiuNavigationPrompt(context, it) })
+                            }
+                        }
+                    }
+                }
+
+                NiuCard {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            "信息框透明度",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.onSurface,
+                        )
+                        Slider(
+                            value = nav.mapInfoBoxTransparencyPercent.toFloat(),
+                            onValueChange = { value ->
+                                NiuNavigationStore.setMapInfoBoxTransparency(context, kotlin.math.round(value).toInt())
+                            },
+                            valueRange = 0f..100f,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            "${nav.mapInfoBoxTransparencyPercent}%",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.primary,
+                        )
+                    }
+                }
+            }
+            HorizontalDivider()
+            NiuOptions("地图天气与位置") {
+                NiuCard {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                "地图天气",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.onSurface,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Switch(
+                                checked = nav.mapWeatherConsent,
+                                onCheckedChange = { NiuNavigationStore.setMapWeatherConsent(it, context) },
+                            )
+                        }
+                        if (nav.mapWeatherConsent) {
+                            val shift = nav.weatherLeftPx[model] ?: 0
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("天气左移", style = MaterialTheme.typography.bodyMedium)
+                                Slider(
+                                    value = shift.toFloat(),
+                                    onValueChange = { NiuNavigationStore.setWeatherLeftPx(context, model, kotlin.math.round(it).toInt()) },
+                                    valueRange = 0f..NiuMapAppearancePrefs.MAX_WEATHER_LEFT_PX.toFloat(),
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text("$shift px", style = MaterialTheme.typography.bodyMedium, color = colors.primary)
+                            }
+                            val vertical = nav.weatherDownPx[model] ?: NiuMapAppearancePrefs.defaultWeatherDownPx(model)
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("上下偏移", style = MaterialTheme.typography.bodyMedium)
+                                Slider(
+                                    value = vertical.toFloat(),
+                                    onValueChange = { NiuNavigationStore.setWeatherDownPx(context, model, kotlin.math.round(it).toInt()) },
+                                    valueRange = -NiuMapAppearancePrefs.MAX_WEATHER_DOWN_PX.toFloat()..NiuMapAppearancePrefs.MAX_WEATHER_DOWN_PX.toFloat(),
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text((if (vertical < 0) NiuLoc.tr("上 ") else if (vertical > 0) NiuLoc.tr("下 ") else "") + kotlin.math.abs(vertical) + " px", style = MaterialTheme.typography.bodyMedium, color = colors.primary)
+                            }
+                            val issue = if (!hasPermission) "需要允许定位后才能获取 Open-Meteo 天气。"
+                                else nav.weatherStatus?.takeUnless { it.isBlank() || it.startsWith("正在") }
+                            if (issue != null) Text(issue, style = MaterialTheme.typography.bodySmall, color = colors.error)
+                        }
+                    }
+                }
+            }
+            HorizontalDivider()
+            NiuOptions("底图缓存") {
+                NiuCard {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                NIU_BASEMAP_CACHE_TITLE,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.onSurface,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Switch(
+                                checked = nav.basemapCacheEnabled,
+                                onCheckedChange = { NiuNavigationStore.setBasemapCacheEnabled(context, it) },
+                            )
+                        }
+                        Text(
+                            NIU_BASEMAP_CACHE_DESCRIPTION,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
         }
     }
 

@@ -110,6 +110,8 @@ private fun OutlinedButtonRow(onClick: () -> Unit, label: String) {
     TextButton(onClick = onClick) { Text(label) }
 }
 
+internal enum class BleTransferFocus { ALL, TIMING, RECEIPT }
+
 @Composable
 internal fun NiuBleAdvancedTransferDialog(
     digest: String,
@@ -119,6 +121,7 @@ internal fun NiuBleAdvancedTransferDialog(
     liveProtocol: Int?,
     connected: Boolean,
     hasDeviceOverride: Boolean = false,
+    focus: BleTransferFocus = BleTransferFocus.ALL,
     onDismiss: () -> Unit,
     onClearOverride: (() -> Unit)? = null,
     onSave: (NiuBleTransferConfig) -> Unit,
@@ -175,7 +178,11 @@ internal fun NiuBleAdvancedTransferDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(NiuLoc.template("高级设置 · 蓝牙 {1}", protocol)) },
+        title = { Text(when (focus) {
+            BleTransferFocus.ALL -> NiuLoc.template("高级设置 · 蓝牙 {1}", protocol)
+            BleTransferFocus.TIMING -> NiuLoc.tr("时序与保活")
+            BleTransferFocus.RECEIPT -> NiuLoc.tr("回执与超时")
+        }) },
         text = {
             Column(
                 Modifier.heightIn(max = 560.dp).verticalScroll(rememberScrollState()),
@@ -186,138 +193,138 @@ internal fun NiuBleAdvancedTransferDialog(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Text(
-                    "宽高、JPEG 质量、图片上限、分片载荷、每组片数、最短间隔、自适应、自动重连、跳过相同画面和车型默认值请在「蓝牙输出设置」中修改；此处仅保存当前设备、机型和协议的高级参数。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                if (focus != BleTransferFocus.RECEIPT) {
+                    if (draft.mode == NiuBleTransferMode.AUTO) {
+                        NiuBleSwitchRow(
+                            title = "失败时自动同版本切换（默认开启）",
+                            subtitle = "仅连续投屏自动模式生效：标准优先遇真实业务回执超时切换一次兼容；兼容优先遇可靠系统写入失败或仪表明确拒绝切换一次标准。兼容不等待业务回执，不把未收到回执当作失败；单张测试、取消、断连、权限、格式错误、车辆/设备/协议变化不切换。",
+                            checked = draft.autoFallbackOnAckTimeout,
+                            enabled = true,
+                            icon = SettingsSymbols.Refresh,
+                            onChange = { draft = draft.copy(autoFallbackOnAckTimeout = it) },
+                        )
+                    }
 
-                if (draft.mode == NiuBleTransferMode.AUTO) {
+                    Text("静止画面保活", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                     NiuBleSwitchRow(
-                        title = "失败时自动同版本切换（默认开启）",
-                        subtitle = "仅连续投屏自动模式生效：标准优先遇真实业务回执超时切换一次兼容；兼容优先遇可靠系统写入失败或仪表明确拒绝切换一次标准。兼容不等待业务回执，不把未收到回执当作失败；单张测试、取消、断连、权限、格式错误、车辆/设备/协议变化不切换。",
-                        checked = draft.autoFallbackOnAckTimeout,
-                        enabled = true,
-                        icon = SettingsSymbols.Refresh,
-                        onChange = { draft = draft.copy(autoFallbackOnAckTimeout = it) },
+                        title = "静止画面保活",
+                        subtitle = "连续投屏画面静止时重复实际最近有效帧，不绕过失去画面、授权或会话失效限制。",
+                        checked = draft.staticKeepAlive,
+                        icon = SettingsSymbols.ShieldCheck,
+                        onChange = { draft = draft.copy(staticKeepAlive = it) },
                     )
-                }
+                    if (draft.staticKeepAlive) {
+                        NiuBleTransferNumberField(
+                            NiuBleTransferNumericField.STATIC_KEEPALIVE_INTERVAL_MS,
+                            values,
+                            errors,
+                            ::updateField,
+                            icon = SettingsSymbols.Stopwatch,
+                        )
+                    }
 
-                Text("静止画面保活", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                NiuBleSwitchRow(
-                    title = "静止画面保活",
-                    subtitle = "连续投屏画面静止时重复实际最近有效帧，不绕过失去画面、授权或会话失效限制。",
-                    checked = draft.staticKeepAlive,
-                    icon = SettingsSymbols.ShieldCheck,
-                    onChange = { draft = draft.copy(staticKeepAlive = it) },
-                )
-                if (draft.staticKeepAlive) {
+                    if (protocol == 21) {
+                        Text("协议 21 导航（默认关闭）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        NiuBleSwitchRow(
+                            title = "自动进出图片导航",
+                            subtitle = "按车辆总线类型发送一次入场；未知总线或写入成功但 1500 ms 未确认回执时回退提示手动，仪表拒绝则停止；仅本会话确认进入后正常停止时允许退出。",
+                            checked = draft.autoNavigationEntryExit,
+                            icon = SettingsSymbols.Compass,
+                            onChange = { draft = draft.copy(autoNavigationEntryExit = it) },
+                        )
+                        if (draft.autoNavigationEntryExit) {
+                            NiuBleSwitchRow(
+                                title = "导航覆盖层清理",
+                                subtitle = "仅在本会话已确认进入导航时启用；首次 900 ms 后按周期在图片批次之间发送，复用 Play 清理字段并以 21 普通导航字段格式发送，不伪造回执。",
+                                checked = draft.overlayCleanupEnabled,
+                                icon = SettingsSymbols.Layers,
+                                onChange = { draft = draft.copy(overlayCleanupEnabled = it) },
+                            )
+                            if (draft.overlayCleanupEnabled) {
+                                NiuBleTransferNumberField(
+                                    NiuBleTransferNumericField.OVERLAY_CLEANUP_INTERVAL_MS,
+                                    values,
+                                    errors,
+                                    ::updateField,
+                                    icon = SettingsSymbols.Clock,
+                                )
+                            }
+                        }
+                    }
+
+                    if (compatFieldsApplicable) {
+                        Text("兼容时序与上限", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            if (protocol == 21) {
+                                "协议 21 默认：首图等待 1000 ms、信息偏移 160 ms、首片偏移 260 ms、片间隔 18 ms、刷新间隔 2000 ms；已有更慢刷新设置不会提速；载荷不超过 494 字节并按 MTU 缩小。"
+                            } else {
+                                "协议 20 默认：首图等待 1300 ms、信息偏移 150 ms、首片偏移 240 ms、片间隔 16 ms、刷新间隔 450 ms（已有更慢刷新设置不会提速）；按片数使用 450/550/650 ms 起始间隔。"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text("兼容 JPEG 上限快捷值", style = MaterialTheme.typography.bodySmall)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            niuCompatLimitQuick.forEach { limit ->
+                                FilterChip(
+                                    selected = values[NiuBleTransferNumericField.COMPAT_IMAGE_LIMIT_BYTES] == limit.toString(),
+                                    onClick = {
+                                        setNumeric(NiuBleTransferNumericField.COMPAT_IMAGE_LIMIT_BYTES, limit)
+                                    },
+                                    label = { Text(limit.toString()) },
+                                    leadingIcon = {
+                                        Icon(SettingsSymbols.Photo, null, Modifier.size(16.dp))
+                                    },
+                                )
+                            }
+                        }
+                        listOf(
+                            NiuBleTransferNumericField.COMPAT_IMAGE_LIMIT_BYTES,
+                            NiuBleTransferNumericField.FIRST_IMAGE_WAIT_MS,
+                            NiuBleTransferNumericField.INFO_OFFSET_MS,
+                            NiuBleTransferNumericField.FIRST_CHUNK_OFFSET_MS,
+                            NiuBleTransferNumericField.CHUNK_INTERVAL_MS,
+                            NiuBleTransferNumericField.REFRESH_INTERVAL_MS,
+                        ).forEach { field ->
+                            NiuBleTransferNumberField(field, values, errors, ::updateField,
+                                icon = niuBleModelFieldIcon(field))
+                        }
+                    }
+                }
+                if (focus != BleTransferFocus.TIMING) {
+                    Text("业务回执", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                     NiuBleTransferNumberField(
-                        NiuBleTransferNumericField.STATIC_KEEPALIVE_INTERVAL_MS,
+                        NiuBleTransferNumericField.RECEIPT_TIMEOUT_MS,
                         values,
                         errors,
                         ::updateField,
-                        icon = SettingsSymbols.Stopwatch,
+                        icon = SettingsSymbols.Clock,
                     )
-                }
-
-                if (protocol == 21) {
-                    Text("协议 21 导航（默认关闭）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                    NiuBleSwitchRow(
-                        title = "自动进出图片导航",
-                        subtitle = "按车辆总线类型发送一次入场；未知总线或写入成功但 1500 ms 未确认回执时回退提示手动，仪表拒绝则停止；仅本会话确认进入后正常停止时允许退出。",
-                        checked = draft.autoNavigationEntryExit,
-                        icon = SettingsSymbols.Compass,
-                        onChange = { draft = draft.copy(autoNavigationEntryExit = it) },
-                    )
-                    if (draft.autoNavigationEntryExit) {
-                        NiuBleSwitchRow(
-                            title = "导航覆盖层清理",
-                            subtitle = "仅在本会话已确认进入导航时启用；首次 900 ms 后按周期在图片批次之间发送，复用 Play 清理字段并以 21 普通导航字段格式发送，不伪造回执。",
-                            checked = draft.overlayCleanupEnabled,
-                            icon = SettingsSymbols.Layers,
-                            onChange = { draft = draft.copy(overlayCleanupEnabled = it) },
-                        )
-                        if (draft.overlayCleanupEnabled) {
-                            NiuBleTransferNumberField(
-                                NiuBleTransferNumericField.OVERLAY_CLEANUP_INTERVAL_MS,
-                                values,
-                                errors,
-                                ::updateField,
-                                icon = SettingsSymbols.Clock,
-                            )
-                        }
-                    }
-                }
-
-                if (compatFieldsApplicable) {
-                    Text("兼容时序与上限", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                     Text(
-                        if (protocol == 21) {
-                            "协议 21 默认：首图等待 1000 ms、信息偏移 160 ms、首片偏移 260 ms、片间隔 18 ms、刷新间隔 2000 ms；已有更慢刷新设置不会提速；载荷不超过 494 字节并按 MTU 缩小。"
-                        } else {
-                            "协议 20 默认：首图等待 1300 ms、信息偏移 150 ms、首片偏移 240 ms、片间隔 16 ms、刷新间隔 450 ms（已有更慢刷新设置不会提速）；按片数使用 450/550/650 ms 起始间隔。"
-                        },
+                        "自动回退或手动兼容时按兼容上限生成图片；已发送未确认只如实显示，不记录为已确认。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Text("兼容 JPEG 上限快捷值", style = MaterialTheme.typography.bodySmall)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        niuCompatLimitQuick.forEach { limit ->
-                            FilterChip(
-                                selected = values[NiuBleTransferNumericField.COMPAT_IMAGE_LIMIT_BYTES] == limit.toString(),
-                                onClick = {
-                                    setNumeric(NiuBleTransferNumericField.COMPAT_IMAGE_LIMIT_BYTES, limit)
-                                },
-                                label = { Text(limit.toString()) },
-                                leadingIcon = {
-                                    Icon(SettingsSymbols.Photo, null, Modifier.size(16.dp))
-                                },
-                            )
-                        }
-                    }
-                    listOf(
-                        NiuBleTransferNumericField.COMPAT_IMAGE_LIMIT_BYTES,
-                        NiuBleTransferNumericField.FIRST_IMAGE_WAIT_MS,
-                        NiuBleTransferNumericField.INFO_OFFSET_MS,
-                        NiuBleTransferNumericField.FIRST_CHUNK_OFFSET_MS,
-                        NiuBleTransferNumericField.CHUNK_INTERVAL_MS,
-                        NiuBleTransferNumericField.REFRESH_INTERVAL_MS,
-                    ).forEach { field ->
-                        NiuBleTransferNumberField(field, values, errors, ::updateField,
-                            icon = niuBleModelFieldIcon(field))
-                    }
                 }
-                Text("业务回执", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                NiuBleTransferNumberField(
-                    NiuBleTransferNumericField.RECEIPT_TIMEOUT_MS,
-                    values,
-                    errors,
-                    ::updateField,
-                    icon = SettingsSymbols.Clock,
-                )
                 generalError?.let {
                     Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                 }
-                Text(
-                    "自动回退或手动兼容时按兼容上限生成图片；已发送未确认只如实显示，不记录为已确认。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
             }
         },
         dismissButton = {
             Row {
-                TextButton(onClick = {
-                    val defaults = NiuBleTransferConfigStore.loadModelOrDefault(prefs, model, protocol)
-                        .sanitized(protocol)
-                    draft = defaults
-                    values = niuBleTransferNumericValues(defaults)
-                    errors = emptyMap()
-                    generalError = null
-                }) { Text("恢复车型默认") }
-                if (hasDeviceOverride && onClearOverride != null) {
-                    TextButton(onClick = onClearOverride) { Text("清除设备覆盖") }
+                if (focus == BleTransferFocus.ALL) {
+                    TextButton(onClick = {
+                        val defaults = NiuBleTransferConfigStore.loadModelOrDefault(prefs, model, protocol)
+                            .sanitized(protocol)
+                        draft = defaults
+                        values = niuBleTransferNumericValues(defaults)
+                        errors = emptyMap()
+                        generalError = null
+                    }) { Text("恢复车型默认") }
+                    if (hasDeviceOverride && onClearOverride != null) {
+                        TextButton(onClick = onClearOverride) { Text("清除设备覆盖") }
+                    }
                 }
                 TextButton(onClick = onDismiss) { Text("取消") }
             }
@@ -338,6 +345,7 @@ internal fun NiuBleDeviceTransferDialog(
     initialProtocol: Int,
     liveProtocol: Int? = null,
     connected: Boolean = false,
+    focus: BleTransferFocus = BleTransferFocus.ALL,
     onDismiss: () -> Unit,
     onSaved: () -> Unit,
 ) {
@@ -350,7 +358,7 @@ internal fun NiuBleDeviceTransferDialog(
         mutableStateOf(NiuBleTransferConfigStore.load(prefs, digest, model, protocol))
     }
     var revision by remember { mutableStateOf(0) }
-    var advanced by remember { mutableStateOf(false) }
+    var advanced by remember(focus) { mutableStateOf(focus != BleTransferFocus.ALL) }
     val hasOverride = remember(digest, model, protocol, revision) {
         NiuBleTransferConfigStore.deviceOverride(prefs, digest, model, protocol) != null
     }
@@ -363,7 +371,8 @@ internal fun NiuBleDeviceTransferDialog(
             liveProtocol = liveProtocol,
             connected = connected,
             hasDeviceOverride = hasOverride,
-            onDismiss = { advanced = false },
+            focus = focus,
+            onDismiss = { if (focus == BleTransferFocus.ALL) advanced = false else onDismiss() },
             onClearOverride = {
                 NiuBleTransferConfigStore.clearDeviceOverride(prefs, digest, model, protocol)
                 config = NiuBleTransferConfigStore.load(prefs, digest, model, protocol)
@@ -376,8 +385,8 @@ internal fun NiuBleDeviceTransferDialog(
                 if (saveNiuBleDeviceTransferConfig(context, digest, model, protocol, saved)) {
                     revision++
                     onSaved()
+                    if (focus == BleTransferFocus.ALL) advanced = false else onDismiss()
                 }
-                advanced = false
             },
         )
         return
@@ -580,7 +589,7 @@ internal fun NiuBleModelAdvancedDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("高级蓝牙参数") },
+        title = { Text("车型默认参数") },
         text = {
             Column(
                 Modifier.heightIn(max = 560.dp).verticalScroll(rememberScrollState()),

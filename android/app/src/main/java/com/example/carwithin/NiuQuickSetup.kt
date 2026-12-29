@@ -199,6 +199,14 @@ internal fun niuQuickSetupConnectionMode(choice: NiuQuickSetupChoice): NiuConnec
     NiuQuickSetupChoice.BLE_IMAGE -> null
 }
 
+internal val InstrumentModel.niuModelYear: Int get() = when (this) {
+    InstrumentModel.NIU_OS_FIVE, InstrumentModel.NIU_U3_2026 -> 2026
+    InstrumentModel.NIU_NX_PRO_2025, InstrumentModel.NIU_FX_PRO_2025,
+    InstrumentModel.NIU_NXT_MASTER_2025, InstrumentModel.NIU_FXT_ULTRA_2025 -> 2025
+    InstrumentModel.NIU_NXT_HYPER, InstrumentModel.NIU_NX_HYPER -> 2024
+    else -> 0
+}
+
 internal val niuQuickSetupWifiModels: List<InstrumentModel> =
     InstrumentModel.entries.filter { it.usesNiu && it != InstrumentModel.NIU_BLE && it.profile != null }
 
@@ -2253,7 +2261,7 @@ internal fun NiuQuickSetupScreen(
                     Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState()),
                 ) {
                     if (kind == "wifi") {
-                        niuQuickSetupWifiModels.forEach { model ->
+                        niuQuickSetupWifiModels.sortedByDescending { it.niuModelYear }.forEach { model ->
                             val preview = runCatching {
                                 niuQuickSetupWifiSettings(
                                     model,
@@ -2283,7 +2291,7 @@ internal fun NiuQuickSetupScreen(
                             }
                         }
                     } else {
-                        NiuPhotoModel.entries.forEach { model ->
+                        NiuPhotoModel.byModelYear.forEach { model ->
                             TextButton(
                                 onClick = {
                                     photoModelId = model.name

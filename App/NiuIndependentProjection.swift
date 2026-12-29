@@ -8817,12 +8817,12 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         stack.addArrangedSubview(recentsSection)
         configureRouteSummaryViews()
         stack.addArrangedSubview(routeSummaryContainer)
-        configureRoutingSettingsCard()
-        stack.addArrangedSubview(routingSettingsCard)
-        configureReplanCard()
-        stack.addArrangedSubview(replanCard)
         configureVoiceCard()
         stack.addArrangedSubview(voiceCard)
+        configureReplanCard()
+        stack.addArrangedSubview(replanCard)
+        configureRoutingSettingsCard()
+        stack.addArrangedSubview(routingSettingsCard)
         startButton.configuration = .borderedProminent()
         startButton.configuration?.title = CWL("开始独立投屏")
         startButton.addAction(UIAction { [weak self] _ in self?.toggleStart() }, for: .touchUpInside)
@@ -8901,6 +8901,44 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         return label
     }
 
+    /// Collapse the container, leaving each control's model-specific visibility intact.
+    private func addOptions(to stack: UIStackView, title: String, icon: String) -> UIStackView {
+        let button = UIButton(type: .system)
+        var config = UIButton.Configuration.plain()
+        config.image = UIImage(systemName: icon)
+        config.imagePadding = 10
+        config.title = title
+        config.baseForegroundColor = .label
+        config.contentInsets = .init(top: 10, leading: 0, bottom: 10, trailing: 28)
+        button.configuration = config
+        button.contentHorizontalAlignment = .leading
+        let arrow = UIImageView(image: UIImage(systemName: "chevron.right"))
+        arrow.tintColor = .tertiaryLabel
+        arrow.contentMode = .scaleAspectFit
+        arrow.translatesAutoresizingMaskIntoConstraints = false
+        button.addSubview(arrow)
+        NSLayoutConstraint.activate([
+            arrow.trailingAnchor.constraint(equalTo: button.trailingAnchor, constant: -3),
+            arrow.centerYAnchor.constraint(equalTo: button.centerYAnchor),
+            button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
+        ])
+        let options = UIStackView()
+        options.axis = .vertical
+        options.spacing = 10
+        options.isHidden = true
+        button.accessibilityValue = CWL("已折叠")
+        button.addAction(UIAction { [weak button, weak options, weak arrow] _ in
+            guard let options else { return }
+            options.isHidden.toggle()
+            arrow?.image = UIImage(systemName: options.isHidden ? "chevron.right" : "chevron.down")
+            button?.accessibilityValue = options.isHidden ? CWL("已折叠") : CWL("已展开")
+        }, for: .touchUpInside)
+        stack.addArrangedSubview(makeHairline())
+        stack.addArrangedSubview(button)
+        stack.addArrangedSubview(options)
+        return options
+    }
+
     private func configureDashboardControls() {
         dashboardControls.backgroundColor = .secondarySystemGroupedBackground
         dashboardControls.layer.cornerRadius = 14
@@ -8945,7 +8983,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         dashboardStack.addArrangedSubview(dashModeControl)
 
         // 背景设置（原生三张场景缩略预览）
-        dashboardStack.addArrangedSubview(makeDashboardTitleLabel(CWL("背景设置")))
+        let backgroundOptions = addOptions(to: dashboardStack, title: CWL("背景与照片"), icon: "photo")
         let sceneRow = UIStackView(arrangedSubviews: dashSceneButtons)
         sceneRow.axis = .horizontal
         sceneRow.spacing = 8
@@ -8982,11 +9020,11 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
             button.accessibilityLabel = CWL("背景：{1}", [String(describing: (sceneTitles[index]))])
             button.addAction(UIAction { [weak self] _ in self?.selectDashboardScene(index) }, for: .touchUpInside)
         }
-        dashboardStack.addArrangedSubview(sceneRow)
+        backgroundOptions.addArrangedSubview(sceneRow)
         dashPhotoRow.axis = .horizontal
         dashPhotoRow.spacing = 8
         dashPhotoRow.distribution = .fillEqually
-        dashboardStack.addArrangedSubview(dashPhotoRow)
+        backgroundOptions.addArrangedSubview(dashPhotoRow)
         dashPhotoOverlayControl.axis = .vertical
         dashPhotoOverlayControl.spacing = 4
         let overlayHeader = UIStackView(arrangedSubviews: [
@@ -9016,7 +9054,8 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         dashPhotoOverlayControl.addArrangedSubview(overlayHeader)
         dashPhotoOverlayControl.addArrangedSubview(dashPhotoOverlaySlider)
         dashPhotoOverlayControl.isHidden = true
-        dashboardStack.addArrangedSubview(dashPhotoOverlayControl)
+        backgroundOptions.addArrangedSubview(dashPhotoOverlayControl)
+        let batteryOptions = addOptions(to: dashboardStack, title: CWL("电量与续航"), icon: "battery.75")
         reloadDashPhotos()
 
         // 电量来源 / 预计续航
@@ -9055,7 +9094,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         selectRow.spacing = 12
         selectRow.distribution = .fillEqually
         selectRow.alignment = .top
-        dashboardStack.addArrangedSubview(selectRow)
+        batteryOptions.addArrangedSubview(selectRow)
 
         dashCloudStatusLabel.font = .preferredFont(forTextStyle: .caption1)
         dashCloudStatusLabel.textColor = .secondaryLabel
@@ -9077,7 +9116,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         dashCloudRow.addArrangedSubview(makeSpacer())
         dashCloudRow.addArrangedSubview(dashCloudRefreshButton)
         dashCloudRow.isHidden = true
-        dashboardStack.addArrangedSubview(dashCloudRow)
+        batteryOptions.addArrangedSubview(dashCloudRow)
 
         // 电池与 BMS 总开关 + 六项独立开关
         let batteryHeader = UIStackView(arrangedSubviews: [makeDashboardTitleLabel(CWL("电池与 BMS")), makeSpacer(), dashMasterSwitch])
@@ -9124,7 +9163,8 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         dashNoteLabel.adjustsFontForContentSizeCategory = true
         dashNoteLabel.numberOfLines = 0
         dashBMSControls.addArrangedSubview(dashNoteLabel)
-        dashboardStack.addArrangedSubview(dashBMSControls)
+        batteryOptions.addArrangedSubview(dashBMSControls)
+        let tireOptions = addOptions(to: dashboardStack, title: CWL("胎压与胎温"), icon: "gauge.with.dots.needle.50percent")
 
         // 胎压/胎温独立于云端电量与 BMS 总开关，默认关闭。
         let wheelTitle = makeDashboardTitleLabel(CWL("胎压与胎温"))
@@ -9157,9 +9197,9 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         dashWheelHelpLabel.textColor = .secondaryLabel
         dashWheelHelpLabel.adjustsFontForContentSizeCategory = true
         dashWheelHelpLabel.numberOfLines = 0
-        dashboardStack.addArrangedSubview(wheelTitle)
-        dashboardStack.addArrangedSubview(wheelRow)
-        dashboardStack.addArrangedSubview(dashWheelHelpLabel)
+        tireOptions.addArrangedSubview(wheelTitle)
+        tireOptions.addArrangedSubview(wheelRow)
+        tireOptions.addArrangedSubview(dashWheelHelpLabel)
 
         let separator = makeHairline()
         dashboardStack.addArrangedSubview(separator)
@@ -9920,16 +9960,17 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         providerControl.selectedSegmentIndex = NiuRouteProvider.allCases.firstIndex(of: coordinator.producer.currentRouteProvider) ?? 0
         providerControl.addAction(UIAction { [weak self] _ in self?.syncRoutingSettingsFromUI() }, for: .valueChanged)
         routingSettingsStack.addArrangedSubview(providerControl)
+        let displayOptions = addOptions(to: routingSettingsStack, title: CWL("地图显示与导航提示"), icon: "map")
         let mapModeLabel = UILabel()
         mapModeLabel.text = CWL("地图显示模式")
         mapModeLabel.font = .preferredFont(forTextStyle: .footnote)
         mapModeLabel.textColor = .secondaryLabel
         mapModeLabel.adjustsFontForContentSizeCategory = true
-        routingSettingsStack.addArrangedSubview(mapModeLabel)
+        displayOptions.addArrangedSubview(mapModeLabel)
         mapModeControl.selectedSegmentIndex = NiuMapAppearanceMode.allCases.firstIndex(of: coordinator.producer.currentMapAppearanceMode) ?? 0
         mapModeControl.accessibilityLabel = CWL("独立地图显示模式")
         mapModeControl.addAction(UIAction { [weak self] _ in self?.mapAppearanceChanged() }, for: .valueChanged)
-        routingSettingsStack.addArrangedSubview(mapModeControl)
+        displayOptions.addArrangedSubview(mapModeControl)
 
         let speedTitle = UILabel()
         speedTitle.text = CWL("显示速度")
@@ -9944,7 +9985,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         let speedRow = UIStackView(arrangedSubviews: [speedTitle, mapSpeedSwitch])
         speedRow.alignment = .center
         speedRow.spacing = 8
-        routingSettingsStack.addArrangedSubview(speedRow)
+        displayOptions.addArrangedSubview(speedRow)
 
         if isBLEOutput {
             let title = UILabel()
@@ -9963,7 +10004,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
             let row = UIStackView(arrangedSubviews: [title, toggle])
             row.alignment = .center
             row.spacing = 8
-            routingSettingsStack.addArrangedSubview(row)
+            displayOptions.addArrangedSubview(row)
 
             let navTitle = UILabel()
             navTitle.text = CWL("使用小牛导航提示")
@@ -9981,7 +10022,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
             let navRow = UIStackView(arrangedSubviews: [navTitle, navToggle])
             navRow.alignment = .center
             navRow.spacing = 8
-            routingSettingsStack.addArrangedSubview(navRow)
+            displayOptions.addArrangedSubview(navRow)
         }
 
         // 信息框透明度：仅影响独立地图预览/导航（OpenFreeMap 与高德）的信息框底色透明度，默认 34% 透明。
@@ -10018,7 +10059,8 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         mapInfoBoxTransparencyRow.addArrangedSubview(transparencyTitleLabel)
         mapInfoBoxTransparencyRow.addArrangedSubview(mapInfoBoxTransparencySlider)
         mapInfoBoxTransparencyRow.addArrangedSubview(mapInfoBoxTransparencyValueLabel)
-        routingSettingsStack.addArrangedSubview(mapInfoBoxTransparencyRow)
+        displayOptions.addArrangedSubview(mapInfoBoxTransparencyRow)
+        let weatherOptions = addOptions(to: routingSettingsStack, title: CWL("地图天气与位置"), icon: "cloud.sun")
 
         // 可选 Open-Meteo 地图天气（独立于骑行仪表开关，默认开启，可关闭并记住；仅发送当前 WGS84 坐标）
         mapWeatherRow.axis = .horizontal
@@ -10042,7 +10084,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         mapWeatherSwitch.setContentCompressionResistancePriority(.required, for: .vertical)
         mapWeatherRow.addArrangedSubview(mapWeatherLabel)
         mapWeatherRow.addArrangedSubview(mapWeatherSwitch)
-        routingSettingsStack.addArrangedSubview(mapWeatherRow)
+        weatherOptions.addArrangedSubview(mapWeatherRow)
         let offsetTitle = UILabel()
         offsetTitle.text = CWL("天气左移")
         weatherOffsetRow.spacing = 12
@@ -10062,7 +10104,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         weatherOffsetRow.addArrangedSubview(offsetTitle)
         weatherOffsetRow.addArrangedSubview(weatherOffsetSlider)
         weatherOffsetRow.addArrangedSubview(weatherOffsetValue)
-        routingSettingsStack.addArrangedSubview(weatherOffsetRow)
+        weatherOptions.addArrangedSubview(weatherOffsetRow)
         let verticalTitle = UILabel()
         verticalTitle.text = CWL("上下偏移")
         weatherVerticalRow.spacing = 12
@@ -10083,14 +10125,15 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         weatherVerticalRow.addArrangedSubview(verticalTitle)
         weatherVerticalRow.addArrangedSubview(weatherVerticalSlider)
         weatherVerticalRow.addArrangedSubview(weatherVerticalValue)
-        routingSettingsStack.addArrangedSubview(weatherVerticalRow)
+        weatherOptions.addArrangedSubview(weatherVerticalRow)
         mapWeatherStatusLabel.font = .preferredFont(forTextStyle: .caption1)
         mapWeatherStatusLabel.textColor = .secondaryLabel
         mapWeatherStatusLabel.numberOfLines = 0
         mapWeatherStatusLabel.adjustsFontForContentSizeCategory = true
         mapWeatherStatusLabel.isHidden = true
         mapWeatherSwitch.accessibilityHint = coordinator.producer.mapWeatherStatusText
-        routingSettingsStack.addArrangedSubview(mapWeatherStatusLabel)
+        weatherOptions.addArrangedSubview(mapWeatherStatusLabel)
+        let cacheOptions = addOptions(to: routingSettingsStack, title: CWL("底图缓存"), icon: "externaldrive")
 
         // 底图缓存与预加载：位于地图天气附近，默认开启并持久化；仅当前行程临时复用，不承诺离线地图。
         // OpenFreeMap 导航时先当前视野再前方 2 公里预取；高德保持既有增强预加载行为。
@@ -10115,13 +10158,13 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         mapCachePreloadSwitch.setContentCompressionResistancePriority(.required, for: .vertical)
         mapCachePreloadRow.addArrangedSubview(mapCachePreloadTitleLabel)
         mapCachePreloadRow.addArrangedSubview(mapCachePreloadSwitch)
-        routingSettingsStack.addArrangedSubview(mapCachePreloadRow)
+        cacheOptions.addArrangedSubview(mapCachePreloadRow)
         mapCachePreloadNote.text = CWL("开启后导航时先显示当前画面，再沿路线预取前方 2 公里内可能用到的底图；关闭后仍正常加载当前画面，只停止预取。请求会向 OpenFreeMap 披露大致区域，不保证离线可用。")
         mapCachePreloadNote.font = .preferredFont(forTextStyle: .caption1)
         mapCachePreloadNote.textColor = .secondaryLabel
         mapCachePreloadNote.numberOfLines = 0
         mapCachePreloadNote.adjustsFontForContentSizeCategory = true
-        routingSettingsStack.addArrangedSubview(mapCachePreloadNote)
+        cacheOptions.addArrangedSubview(mapCachePreloadNote)
 
         // 地图底图：按路线服务分别保存（OpenFreeMap / 高德地图），
         // 底图与路线服务可分别切换，切换时不重置当前路线与导航。
@@ -10155,7 +10198,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         streetBasemapCopyrightButton.titleLabel?.lineBreakMode = .byWordWrapping
         streetBasemapCopyrightButton.addAction(UIAction { [weak self] _ in self?.openOpenFreeMapCopyright() }, for: .touchUpInside)
         streetBasemapStack.addArrangedSubview(streetBasemapCopyrightButton)
-        routingSettingsStack.addArrangedSubview(streetBasemapStack)
+        routingSettingsStack.insertArrangedSubview(streetBasemapStack, at: 2)
 
         amapSettingsStack.axis = .vertical
         amapSettingsStack.spacing = 8
@@ -10278,7 +10321,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         note.numberOfLines = 0
         amapSettingsStack.addArrangedSubview(note)
         amapSettingsStack.isHidden = coordinator.producer.currentRouteProvider != .amap && coordinator.producer.currentStreetBasemap != .amap
-        routingSettingsStack.addArrangedSubview(amapSettingsStack)
+        routingSettingsStack.insertArrangedSubview(amapSettingsStack, at: 3)
         updateRoutingSettingsUI()
     }
 

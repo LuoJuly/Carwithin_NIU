@@ -1,6 +1,512 @@
 {
   "sourceLanguage": "zh-Hans",
   "strings": {
+    "{1}×{2} · ≤ {3} 字节": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "{1}×{2} · ≤ {3} bytes"
+          }
+        }
+      }
+    },
+    "仅停止": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stop only"
+          }
+        }
+      }
+    },
+    "仅启动": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Start only"
+          }
+        }
+      }
+    },
+    "仅重置当前车型的图片和发送参数。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Only image and transmission settings for this model will be reset."
+          }
+        }
+      }
+    },
+    "保活已关": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keepalive off"
+          }
+        }
+      }
+    },
+    "保活已开": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keepalive on"
+          }
+        }
+      }
+    },
+    "修改后保存，下一次启动投屏生效。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save your changes. They take effect the next time you start projecting."
+          }
+        }
+      }
+    },
+    "分辨率与帧率": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Resolution and frame rate"
+          }
+        }
+      }
+    },
+    "单图上限": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Image size limit"
+          }
+        }
+      }
+    },
+    "发送测试图片": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Send test image"
+          }
+        }
+      }
+    },
+    "发送间隔与分片": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Frame interval and fragments"
+          }
+        }
+      }
+    },
+    "启动与握手": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Startup and handshake"
+          }
+        }
+      }
+    },
+    "启动和停止": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Start and stop"
+          }
+        }
+      }
+    },
+    "图片参数": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Image settings"
+          }
+        }
+      }
+    },
+    "图片发送": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Image transmission"
+          }
+        }
+      }
+    },
+    "地图天气与位置": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Weather and placement"
+          }
+        }
+      }
+    },
+    "地图显示与导航提示": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Map and directions"
+          }
+        }
+      }
+    },
+    "声音与车辆控制": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sound and vehicle controls"
+          }
+        }
+      }
+    },
+    "实测参数": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tested settings"
+          }
+        }
+      }
+    },
+    "工具与诊断": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tools and diagnostics"
+          }
+        }
+      }
+    },
+    "底图缓存": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Map tile cache"
+          }
+        }
+      }
+    },
+    "当前仪表": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Current dashboard"
+          }
+        }
+      }
+    },
+    "当前仪表的设置优先于车型默认值。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Current dashboard settings override model defaults."
+          }
+        }
+      }
+    },
+    "微调 100% 表示保持自动校正结果。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "100% keeps the automatic correction."
+          }
+        }
+      }
+    },
+    "心跳与自动重连": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Heartbeat and reconnection"
+          }
+        }
+      }
+    },
+    "恢复默认设置": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restore defaults"
+          }
+        }
+      }
+    },
+    "手动刷新与重连": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Manual refresh and reconnect"
+          }
+        }
+      }
+    },
+    "显示区域与比例": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Display area and aspect ratio"
+          }
+        }
+      }
+    },
+    "未保存设备级覆盖时使用「车型默认参数」中的车型默认值；此处保存后仅覆盖当前设备、机型和协议。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Model defaults apply until you save an override for this device, vehicle model and protocol."
+          }
+        }
+      }
+    },
+    "比例与微调": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aspect ratio and adjustments"
+          }
+        }
+      }
+    },
+    "测试与管理": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Testing and management"
+          }
+        }
+      }
+    },
+    "电量与续航": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Battery and range"
+          }
+        }
+      }
+    },
+    "电量与胎压": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Battery and tire pressure"
+          }
+        }
+      }
+    },
+    "画面与外观": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Display and appearance"
+          }
+        }
+      }
+    },
+    "画面与编码": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Display and encoding"
+          }
+        }
+      }
+    },
+    "网络与地址": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Network and addresses"
+          }
+        }
+      }
+    },
+    "背景与照片": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Background and photos"
+          }
+        }
+      }
+    },
+    "自动补偿": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatic correction"
+          }
+        }
+      }
+    },
+    "视频传输": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Video transmission"
+          }
+        }
+      }
+    },
+    "车型与仪表": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vehicle and dashboard"
+          }
+        }
+      }
+    },
+    "车型与连接": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vehicle and connection"
+          }
+        }
+      }
+    },
+    "车型默认参数": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Model defaults"
+          }
+        }
+      }
+    },
+    "车辆数据": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vehicle data"
+          }
+        }
+      }
+    },
+    "连接与保活": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connection and keepalive"
+          }
+        }
+      }
+    },
+    "选择协议": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select protocol"
+          }
+        }
+      }
+    },
+    "量程与仪表读数": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scale and gauge readings"
+          }
+        }
+      }
+    },
     "开启后按当前 Wi-Fi 名称匹配已保存的预设，需要精确定位。手动选择优先，本次运行期间不会被自动替换。重新开启自动匹配可恢复。不会切换系统网络或修改车辆绑定。": {
       "extractionState": "manual",
       "localizations": {

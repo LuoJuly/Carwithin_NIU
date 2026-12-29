@@ -4917,6 +4917,11 @@ struct NiuBLEProjectionSmoke {
                       "photo canvas keeps 320 floor on tall custom dimensions")
             } else { check(false, "local pacing store") }
             let mtSport = NiuPhotoModel.mtSport2026
+            check(NiuPhotoModel.byModelYear == [
+                .wind, .fxWind, .nxWindPlus, .fxWindPlus, .mtSport2026, .nstCiti2026,
+                .fsCiti2026, .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026,
+                .nlCiti2025, .nltCiti2025, .nstSport2025, .fxtSport, .nxtSport, .play
+            ], "NIU Bluetooth presets by model year")
             check(NiuPhotoModel.allCases == [.wind, .fxWind, .nxWindPlus, .fxWindPlus, .mtSport2026, .nlCiti2025, .nltCiti2025, .nstSport2025, .nstCiti2026, .fsCiti2026, .fxtSport, .nxtSport, .play, .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026] &&
                   NiuPhotoModel.allCases.filter { $0.needsVerification } == [.fxWind, .nxWindPlus, .fxWindPlus, .nlCiti2025, .nstCiti2026, .fsCiti2026, .nxtSport, .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026],
                   "BLE preset order and verification")

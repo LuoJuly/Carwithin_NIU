@@ -100,7 +100,7 @@ internal fun niuWindPhotoValid(bytes: ByteArray, settings: NiuBleSettings): Bool
 internal enum class NiuPhotoField(val title: String, val unit: String, val range: IntRange, val initial: Int) {
     WIDTH("图片宽度", "px", 64..1024, 345),
     HEIGHT("图片高度", "px", 64..1024, 255),
-    LIMIT("图片大小上限", "字节", 1024..9216, 9216),
+    LIMIT("单图上限", "字节", 1024..9216, 9216),
     FIRST("首图 JPEG 质量", "%", 1..100, 40),
     NEXT("后续 JPEG 质量", "%", 1..100, 30),
     INTERVAL("最短发送间隔", "ms", 0..60000, 300),
@@ -126,7 +126,17 @@ internal enum class NiuPhotoModel(val title: String) {
     NXT2_SPORT_2026("小牛 NXT2 Sport 2026 5 寸"),
     NX_MARATHON_2026("小牛 NX 马拉松 2026 5 寸");
 
-    companion object { val sizePresets = listOf(4096, 6144, 9216) }
+    companion object {
+        val sizePresets = listOf(4096, 6144, 9216)
+        val byModelYear = entries.sortedByDescending { it.modelYear }
+    }
+
+    private val modelYear: Int get() = when (this) {
+        WIND, FX_WIND, NX_WIND_PLUS, FX_WIND_PLUS, MT_SPORT_2026, NST_CITI_2026,
+        FS_CITI_2026, NXT2_CITI_2026, NXT2_SPORT_2026, NX_MARATHON_2026 -> 2026
+        NL_CITI_2025, NLT_CITI_2025, NST_SPORT_2025, FXT_SPORT, NXT_SPORT -> 2025
+        PLAY -> 2024
+    }
 
     val isWind get() = this == WIND || this == FX_WIND
     val isUnverifiedNew get() = this == NX_WIND_PLUS || this == FX_WIND_PLUS

@@ -172,7 +172,7 @@ private val instrumentBrands = listOf(
         InstrumentModel.NIU_NXT_HYPER, InstrumentModel.NIU_NX_HYPER, InstrumentModel.NIU_OS_FIVE,
         InstrumentModel.NIU_U3_2026, InstrumentModel.NIU_NX_PRO_2025, InstrumentModel.NIU_FX_PRO_2025,
         InstrumentModel.NIU_NXT_MASTER_2025, InstrumentModel.NIU_FXT_ULTRA_2025, InstrumentModel.NIU_BLE,
-    ),
+    ).sortedByDescending { it.niuModelYear },
     "九号" to listOf(InstrumentModel.NINEBOT_JPEG, InstrumentModel.NINEBOT_FIVE, InstrumentModel.NINEBOT_SEVEN),
     "台铃" to listOf(InstrumentModel.TAILING, InstrumentModel.TAILING_SEVEN),
     "极核" to listOf(InstrumentModel.ZEEHO, InstrumentModel.ZEEHO_AE5I, InstrumentModel.ZEEHO_SEPLUS, InstrumentModel.ZEEHO_AE2, InstrumentModel.ZEEHO_AE4I, InstrumentModel.ZEEHO_AE6, InstrumentModel.ZEEHO_AE3),
@@ -695,10 +695,10 @@ class MainActivity : ComponentActivity() {
             outputParent = parent
             page = Page.OUTPUT
         }
-        fun depth(destination: Page) = when (destination) {
+        fun depth(destination: Page): Int = when (destination) {
             Page.HOME -> 0
             Page.OUTPUT -> if (outputParent == Page.SETTINGS) 2 else 1
-            Page.NIU_NETWORK -> if (niuNetworkParent == Page.HOME) 1 else if (niuNetworkParent == Page.NIU_GUIDE || niuNetworkParent == Page.NIU_QUICK_SETUP || outputParent == Page.SETTINGS) 3 else 2
+            Page.NIU_NETWORK -> if (niuNetworkParent == Page.NIU_VIDEO) depth(Page.NIU_VIDEO) + 1 else if (niuNetworkParent == Page.HOME) 1 else if (niuNetworkParent == Page.NIU_GUIDE || niuNetworkParent == Page.NIU_QUICK_SETUP || outputParent == Page.SETTINGS) 3 else 2
             Page.NIU_BLE_PRESETS -> if (niuBlePresetParent == Page.HOME) 1 else if (niuBlePresetParent == Page.NIU_GUIDE || outputParent == Page.SETTINGS) 3 else 2
             Page.NIU_VIDEO -> if (outputParent == Page.SETTINGS) 3 else 2
             Page.NIU_INDEPENDENT -> when (independentParent) {
@@ -721,7 +721,7 @@ class MainActivity : ComponentActivity() {
             }
             Page.ABOUT, Page.VEHICLES, Page.VEHICLE_NAME, Page.BATTERY, Page.HANDLEBAR, Page.SOUND, Page.NIU_GUIDE -> 2
             Page.NIU_ACCOUNT -> if (niuAccountParent == Page.NIU_GUIDE || niuAccountParent == Page.NIU_QUICK_SETUP) 3 else 2
-            Page.NIU_PRESETS -> if (niuPresetParent == Page.NIU_GUIDE || niuPresetParent == Page.NIU_QUICK_SETUP || (niuPresetParent == Page.OUTPUT && outputParent == Page.SETTINGS)) 3 else 2
+            Page.NIU_PRESETS -> if (niuPresetParent == Page.NIU_VIDEO) depth(Page.NIU_VIDEO) + 1 else if (niuPresetParent == Page.NIU_GUIDE || niuPresetParent == Page.NIU_QUICK_SETUP || (niuPresetParent == Page.OUTPUT && outputParent == Page.SETTINGS)) 3 else 2
             Page.COFFEE, Page.THANKS -> (if (supportParent == Page.ABOUT) 3 else 2) + if (destination == supportRoot) 0 else 1
             Page.BATTERY_DEVICE, Page.BATTERY_SUPPORT, Page.BATTERY_CARD, Page.BATTERY_RECORDS, Page.BATTERY_DETAILS, Page.HISTORY -> 3
             Page.BATTERY_FIELDS -> 4
@@ -808,6 +808,9 @@ class MainActivity : ComponentActivity() {
         )
         var editingArea by remember(state.model) { mutableStateOf(false) }
         val niuPageActions = remember(page, state.model) { NiuSettingsPageActions() }
+        LaunchedEffect(page, service, state.model) {
+            if (service != null && page == Page.NIU_VIDEO && !state.model.usesNiu) page = Page.OUTPUT
+        }
         LaunchedEffect(service, state.model, state.needsNiuModelSelection) {
             val active = service
             if (active != null && state.model.usesNiu && !state.needsNiuModelSelection) saveNiuWifiModel(active, state.model)
@@ -1136,6 +1139,12 @@ class MainActivity : ComponentActivity() {
                 releaseDetails = AndroidReleaseDetails(release, update, automatic = true, preview = true)
             }
         }
+        // Picking a Bluetooth preset can change the active transport synchronously.
+        // Read the service directly before Compose publishes the next state.
+        fun presetReturnPage(): Page =
+            if (niuPresetParent == Page.NIU_VIDEO && service?.state?.value?.model?.usesNiu != true)
+                Page.OUTPUT else niuPresetParent
+
         fun back() {
             if (page == Page.NIU_ACCOUNT && accountBusy) return
             if (page == Page.NIU_QUICK_SETUP && quickSetupStep > 1) {
@@ -1152,7 +1161,7 @@ class MainActivity : ComponentActivity() {
                 Page.NIU_QUICK_SETUP -> Page.SETTINGS
                 Page.NIU_ACCOUNT -> niuAccountParent
                 Page.LOGS -> if (feedbackShortcut == Page.LOGS) Page.FEEDBACK else Page.DIAGNOSTICS
-                Page.NIU_PRESETS -> niuPresetParent
+                Page.NIU_PRESETS -> presetReturnPage()
                 Page.NIU_BLE_PRESETS -> niuBlePresetParent
                 Page.BATTERY_FIELDS -> Page.BATTERY_CARD
                 Page.BATTERY_DEVICE, Page.BATTERY_SUPPORT, Page.BATTERY_CARD, Page.BATTERY_RECORDS, Page.BATTERY_DETAILS -> Page.BATTERY
@@ -1590,8 +1599,13 @@ class MainActivity : ComponentActivity() {
                                         },
                                     ) { page = niuNetworkParent }
                                 }
-                                Page.NIU_VIDEO -> if (service != null) {
+                                Page.NIU_VIDEO -> if (service != null && state.model.usesNiu) {
                                     NiuVideoSettingsPage(service, state, niuPageActions,
+                                    onOpenModels = {
+                                        niuPresetParent = Page.NIU_VIDEO
+                                        page = Page.NIU_PRESETS
+                                    },
+                                    modelName = state.niuActiveCustomPresetName ?: niuPresetLabel(state.model),
                                         onSaved = { page = Page.OUTPUT },
                                         onSavedEditArea = {
                                             editingArea = true
@@ -1674,7 +1688,7 @@ class MainActivity : ComponentActivity() {
                                         bluetoothManager = true
                                     })
                                 }
-                                Page.NIU_PRESETS -> if (service != null) NiuPresetPage(service, state) { page = niuPresetParent }
+                                Page.NIU_PRESETS -> if (service != null) NiuPresetPage(service, state) { page = presetReturnPage() }
                                 Page.VEHICLES -> if (service != null) VehiclePairing(service, state)
                                 Page.VEHICLE_NAME -> if (service != null) VehicleName(service, state)
                                 Page.HANDLEBAR -> if (service != null && (state.model.isInstrument || state.model == InstrumentModel.NIU_BLE)) {
@@ -3370,7 +3384,7 @@ class MainActivity : ComponentActivity() {
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
                         )
-                        NiuPhotoModel.entries.forEach { photo ->
+                        NiuPhotoModel.byModelYear.forEach { photo ->
                             val options = NiuPhotoOptions(photo)
                             TextButton(
                                 enabled = canEdit,
@@ -3737,7 +3751,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         Group("小牛蓝牙投屏", headerIcon = R.drawable.niu_nx_wind) {
-            NiuPhotoModel.entries.forEachIndexed { index, photo ->
+            NiuPhotoModel.byModelYear.forEachIndexed { index, photo ->
                 if (index > 0) Rule()
                 val options = loadPhotoOptions(photoPrefs, photo)
                 val protocolLabel = NiuBlePresets.modelProtocolLabel(blePrefs, photo)
@@ -4039,7 +4053,7 @@ class MainActivity : ComponentActivity() {
                     val bleCustomPrefs = NiuBleCustomPresetStore.prefs(service)
                     val bleCustom = NiuBleCustomPresetStore.load(bleCustomPrefs)
                     val selectedCustomDigest = NiuBlePresets.selected(blePrefs)?.digest
-                    NiuPhotoModel.entries.forEach { item ->
+                    NiuPhotoModel.byModelYear.forEach { item ->
                         val choice = loadPhotoOptions(prefs, item)
                         val protocolLabel = NiuBlePresets.modelProtocolLabel(blePrefs, item)
                         val associated = NiuBlePresets.associatedPresets(blePrefs, item)
@@ -4096,7 +4110,9 @@ class MainActivity : ComponentActivity() {
             var editor by remember { mutableStateOf<NiuPhotoField?>(null) }
             var axis by remember(model) { mutableStateOf<String?>(null) }
             var modelAdvancedOpen by remember(model) { mutableStateOf(false) }
-            var transferEditorProtocol by remember { mutableStateOf<Int?>(null) }
+            var panel by remember(model) { mutableStateOf<BleOutputPanel?>(null) }
+            var focus by remember(model) { mutableStateOf(BleTransferFocus.ALL) }
+            var transferEditorProtocol by remember(model) { mutableStateOf<Int?>(null) }
             val transferPreset = remember(blePresetRevision) { NiuBlePresets.selected(service) }
             val transferEditable = !state.carLifeRunning && !state.outputRunning &&
                 !state.connected && !state.connecting
@@ -4106,6 +4122,7 @@ class MainActivity : ComponentActivity() {
                         digest = digest,
                         model = model,
                         initialProtocol = version,
+                    focus = focus,
                         liveProtocol = null,
                         connected = false,
                         onDismiss = { transferEditorProtocol = null },
@@ -4163,60 +4180,48 @@ class MainActivity : ComponentActivity() {
                         }
                     } }, confirmButton = { TextButton(onClick = { axis = null }) { Text("取消") } })
             }
+            val observed = observedModelProtocol?.takeIf { it == 20 || it == 21 }
+            val effective = remember(transferPreset?.digest, model, observed, blePresetRevision) {
+                if (transferPreset == null || observed == null) null
+                else NiuBleTransferConfigStore.load(service, transferPreset.digest, model, observed)
+            }
+            fun openTransfer(target: BleTransferFocus) {
+                focus = target
+                when {
+                    transferPreset == null -> onOpenBle()
+                    observed != null && target != BleTransferFocus.ALL -> transferEditorProtocol = observed
+                    else -> panel = BleOutputPanel.PROTOCOL
+                }
+            }
+            var testing by remember { mutableStateOf(false) }
             Group("蓝牙输出设置") { ModelSelector(service, state) }
-            Group("小牛蓝牙投屏", headerIcon = R.drawable.niu_nx_wind_pro) {
-                val modelCapability = NiuLoc.tr(when {
-                    model.showsVerificationBadge -> "蓝牙图片导航 · 未验证"
-                    model.isWind -> "蓝牙图片导航 · 非 Pro 版"
-                    model == NiuPhotoModel.MT_SPORT_2026 || model == NiuPhotoModel.NST_SPORT_2025 -> "蓝牙图片导航 · 已验证"
-                    model == NiuPhotoModel.NLT_CITI_2025 -> "蓝牙图片导航"
-                    else -> "蓝牙图片导航"
-                })
+            Group("车型与仪表") {
                 Setting(SettingsSymbols.Cube, Blue, "车型预设",
                     NiuBleCustomPresetStore.activeForModel(service, model)
                         ?.let(::niuBleCustomPresetDisplayName) ?: model.title,
-                    subtitle = modelProtocol + " · " + modelCapability,
-                    rawSubtitle = true,
                     rawDetail = NiuBleCustomPresetStore.activeForModel(service, model) != null,
                     enabled = !state.carLifeRunning && !state.outputRunning &&
                         !state.connected && !state.connecting) { modelOpen = true }
                 Rule()
-                Setting(SettingsSymbols.Sliders, Blue, "高级蓝牙参数", "按车型保存",
-                    subtitle = "按车型和蓝牙协议保存；设备未单独覆盖时使用车型默认。",
-                    enabled = !state.carLifeRunning && !state.outputRunning &&
-                        !state.connected && !state.connecting) { modelAdvancedOpen = true }
+                Setting(SettingsSymbols.Sliders, Blue, "车型默认参数", enabled = transferEditable) { modelAdvancedOpen = true }
                 Rule()
-                val aspect = options.compensation
-                Setting(SettingsSymbols.Photo, Blue, "画面比例补偿", chevron = false,
-                    subtitle = "按实际视频比例自动校正，保留四角并模糊填边。微调 100% 表示保持自动校正结果，下次启动生效。",
-                    trailing = {
-                        Switch(aspect.enabled, onCheckedChange = { enabled ->
-                            options = options.copy(compensation = aspect.copy(enabled = enabled))
-                            prefs.edit().putBoolean(prefix + "aspectEnabled", enabled).apply()
-                        })
+                Setting(SettingsSymbols.Speedometer, IconPurple, "当前仪表",
+                    when {
+                        transferPreset == null -> NiuLoc.tr("未选择")
+                        observed == null || effective == null -> NiuLoc.tr("选择协议")
+                        else -> NiuLoc.template("蓝牙 {1}", observed) + " · " + NiuLoc.tr(effective.mode.title)
+                    }, enabled = transferEditable, rawDetail = true) { openTransfer(BleTransferFocus.ALL) }
+            }
+            Group("画面与编码") {
+                Setting(SettingsSymbols.Photo, Green, "比例与微调",
+                    if (options.compensation.enabled) "自动补偿" else "关") { panel = BleOutputPanel.ASPECT }
+                Rule()
+                Setting(SettingsSymbols.Photo, Blue, "高清图片", chevron = false, trailing = {
+                    Switch(options.hdNavigation, onCheckedChange = {
+                        options = options.copy(hdNavigation = it)
+                        prefs.edit().putBoolean(prefix + "hdNavigation", it).apply()
                     })
-                if (aspect.enabled) {
-                    Rule()
-                    Setting(SettingsSymbols.Photo, Blue, "水平微调", aspect.horizontalPercent.toString() + "%") { axis = "aspectX" }
-                    Rule()
-                    Setting(SettingsSymbols.Photo, Blue, "垂直微调", aspect.verticalPercent.toString() + "%") { axis = "aspectY" }
-                } else {
-                    Rule()
-                    Setting(SettingsSymbols.Photo, Blue, "拉伸铺满", chevron = false,
-                        subtitle = "仅在 CarLife 比例与仪表不同时生效。关闭后等比显示，边缘用模糊背景填充。",
-                        trailing = {
-                            Switch(options.stretchVideo, onCheckedChange = { enabled ->
-                                options = options.copy(stretchVideo = enabled)
-                                prefs.edit().putBoolean(prefix + "stretchVideo", enabled).apply()
-                            })
-                        })
-                }
-                Rule()
-                Setting(SettingsSymbols.Photo, Blue, "高清图片", if (options.hdNavigation) "开" else "关",
-                    chevron = false) {
-                    options = options.copy(hdNavigation = !options.hdNavigation)
-                    prefs.edit().putBoolean(prefix + "hdNavigation", options.hdNavigation).apply()
-                }
+                })
                 if (options.hdNavigation) {
                     Rule()
                     var encoderOpen by remember(model) { mutableStateOf(false) }
@@ -4240,113 +4245,187 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 Rule()
-                Setting(SettingsSymbols.Speedometer, Green, "按片数调整间隔", if (options.adaptive) "开" else "关",
-                    subtitle = "7–8 片增加 100 ms，超过 8 片增加 200 ms。", chevron = false) {
-                    options = options.copy(adaptive = !options.adaptive)
-                    prefs.edit().putBoolean(prefix + "adaptive", options.adaptive).apply()
-                }
-                Rule()
-                Setting(SettingsSymbols.Speedometer, Green, "自适应传输", if (options.adaptiveTransfer) "开" else "关",
-                    subtitle = "按确认耗时、补发与实际字节动态调整后续质量、间隔和单图目标（1024 字节至用户上限），连续健康后逐步恢复；首图、单图和强制刷新保持原设。", chevron = false) {
-                    options = options.copy(adaptiveTransfer = !options.adaptiveTransfer)
-                    prefs.edit().putBoolean(prefix + "adaptiveTransfer", options.adaptiveTransfer).apply()
-                }
-                Rule()
-                Setting(SettingsSymbols.ShieldCheck, Green, "有限自动重连", if (options.autoReconnect) "开" else "关",
-                    subtitle = "连续发送意外断连时仅重连原绑定仪表并重新授权，有限退避；不自动续开屏幕录制。", chevron = false) {
-                    options = options.copy(autoReconnect = !options.autoReconnect)
-                    prefs.edit().putBoolean(prefix + "autoReconnect", options.autoReconnect).apply()
-                }
-                Rule()
-                Setting(SettingsSymbols.SkipNext, Green, "跳过相同画面", if (options.skipSame) "开" else "关", chevron = false) {
-                    options = options.copy(skipSame = !options.skipSame)
-                    prefs.edit().putBoolean(prefix + "skipSame", options.skipSame).apply()
-                }
+                Setting(SettingsSymbols.Sliders, IconIndigo, "图片参数",
+                    NiuLoc.template("{1}×{2} · ≤ {3} 字节", options[NiuPhotoField.WIDTH].toString(),
+                        options[NiuPhotoField.HEIGHT].toString(), options[NiuPhotoField.LIMIT].toString()), rawDetail = true) { panel = BleOutputPanel.IMAGE }
             }
-            Group("投屏配置") {
-                if (transferPreset == null) {
-                    Text(
-                        "请先在「蓝牙预设」选择或保存蓝牙设备，再调整蓝牙 20/21 投屏配置。",
-                        Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                } else {
-                    val digest = transferPreset.digest
-                    listOf(20, 21).forEachIndexed { index, version ->
-                        if (index > 0) Rule()
-                        val config = remember(digest, model, version, blePresetRevision) {
-                            NiuBleTransferConfigStore.load(service, digest, model, version)
+            Group("图片发送") {
+                Setting(SettingsSymbols.Stopwatch, Blue, "发送间隔与分片", options[NiuPhotoField.INTERVAL].toString() + " ms") {
+                    panel = BleOutputPanel.SEND
+                }
+                Rule()
+                Setting(SettingsSymbols.Speedometer, Green, "自适应传输", chevron = false, trailing = {
+                    Switch(options.adaptiveTransfer, onCheckedChange = {
+                        options = options.copy(adaptiveTransfer = it)
+                        prefs.edit().putBoolean(prefix + "adaptiveTransfer", it).apply()
+                    })
+                })
+            }
+            Group("连接与保活") {
+                Setting(SettingsSymbols.ShieldCheck, Green, "有限自动重连", chevron = false, trailing = {
+                    Switch(options.autoReconnect, onCheckedChange = {
+                        options = options.copy(autoReconnect = it)
+                        prefs.edit().putBoolean(prefix + "autoReconnect", it).apply()
+                    })
+                })
+                Rule()
+                Setting(SettingsSymbols.Clock, Orange, "时序与保活",
+                    effective?.let { if (it.staticKeepAlive) "保活已开" else "保活已关" },
+                    enabled = transferEditable) { openTransfer(BleTransferFocus.TIMING) }
+                Rule()
+                Setting(SettingsSymbols.ShieldCheck, IconTeal, "回执与超时",
+                    effective?.let { NiuBleTransferNumericField.RECEIPT_TIMEOUT_MS.read(it).toString() + " ms" },
+                    enabled = transferEditable) { openTransfer(BleTransferFocus.RECEIPT) }
+            }
+            Group("测试与管理") {
+                Setting(SettingsSymbols.Photo, Blue, "发送测试图片") { if (!warnIfWifiOnly()) testing = true }
+                Rule()
+                Setting(SettingsSymbols.Layers, IconIndigo, "实测参数") { panel = BleOutputPanel.SNAPSHOT }
+                Rule()
+                Setting(SettingsSymbols.RotateCcw, Gray, "恢复默认设置") { panel = BleOutputPanel.RESET }
+            }
+            panel?.let { selected ->
+                NiuOutputDetail(selected.title, onBack = { panel = null }) {
+                    when (selected) {
+                        BleOutputPanel.ASPECT -> Group {
+                            val aspect = options.compensation
+                            Setting(SettingsSymbols.Photo, Blue, "画面比例补偿", chevron = false,
+                                subtitle = "按实际视频比例自动校正，保留四角并模糊填边。微调 100% 表示保持自动校正结果，下次启动生效。",
+                                trailing = {
+                                    Switch(aspect.enabled, onCheckedChange = { enabled ->
+                                        options = options.copy(compensation = aspect.copy(enabled = enabled))
+                                        prefs.edit().putBoolean(prefix + "aspectEnabled", enabled).apply()
+                                    })
+                                })
+                            if (aspect.enabled) {
+                                Rule()
+                                Setting(SettingsSymbols.Photo, Blue, "水平微调", aspect.horizontalPercent.toString() + "%") { axis = "aspectX" }
+                                Rule()
+                                Setting(SettingsSymbols.Photo, Blue, "垂直微调", aspect.verticalPercent.toString() + "%") { axis = "aspectY" }
+                            } else {
+                                Rule()
+                                Setting(SettingsSymbols.Photo, Blue, "拉伸铺满", chevron = false,
+                                    subtitle = "仅在 CarLife 比例与仪表不同时生效。关闭后等比显示，边缘用模糊背景填充。",
+                                    trailing = {
+                                        Switch(options.stretchVideo, onCheckedChange = { enabled ->
+                                            options = options.copy(stretchVideo = enabled)
+                                            prefs.edit().putBoolean(prefix + "stretchVideo", enabled).apply()
+                                        })
+                                    })
+                            }
                         }
-                        val decision = remember(config, model, version) {
-                            niuBleResolveTransferStrategy(config, model, version)
-                        }
-                        val detail = if (config.mode == NiuBleTransferMode.AUTO) {
-                            NiuLoc.template("自动 → {1}", NiuLoc.tr(decision.strategy.title))
-                        } else {
-                            NiuLoc.tr(decision.strategy.title)
-                        }
-                        Setting(SettingsSymbols.Antenna, Blue,
-                            NiuLoc.template("蓝牙 {1}", version), detail,
-                            enabled = transferEditable) {
+                        BleOutputPanel.PROTOCOL -> {
+                            Group("投屏配置") {
+                                if (transferPreset == null) {
+                                    Text(
+                                        "请先在「蓝牙预设」选择或保存蓝牙设备，再调整蓝牙 20/21 投屏配置。",
+                                        Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                } else {
+                                    val digest = transferPreset.digest
+                                    listOf(20, 21).forEachIndexed { index, version ->
+                                        if (index > 0) Rule()
+                                        val config = remember(digest, model, version, blePresetRevision) {
+                                            NiuBleTransferConfigStore.load(service, digest, model, version)
+                                        }
+                                        val decision = remember(config, model, version) {
+                                            niuBleResolveTransferStrategy(config, model, version)
+                                        }
+                                        val detail = if (config.mode == NiuBleTransferMode.AUTO) {
+                                            NiuLoc.template("自动 → {1}", NiuLoc.tr(decision.strategy.title))
+                                        } else {
+                                            NiuLoc.tr(decision.strategy.title)
+                                        }
+                                        Setting(SettingsSymbols.Antenna, Blue,
+                                            NiuLoc.template("蓝牙 {1}", version), detail,
+                                            enabled = transferEditable) {
+                                            panel = null
                             transferEditorProtocol = version
+                                        }
+                                    }
+                                }
+                                Text(
+                                    "按当前蓝牙设备、车型和协议分别保存在本机；修改后下一次启动连续投屏或单张测试生效。",
+                                    Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        BleOutputPanel.IMAGE, BleOutputPanel.SEND -> Group {
+                            val sending = selected == BleOutputPanel.SEND
+                            val fields = if (sending) listOf(NiuPhotoField.INTERVAL, NiuPhotoField.PAYLOAD, NiuPhotoField.GROUP)
+                                else listOf(NiuPhotoField.WIDTH, NiuPhotoField.HEIGHT, NiuPhotoField.LIMIT, NiuPhotoField.FIRST, NiuPhotoField.NEXT)
+                            fields.forEachIndexed { index, field ->
+                                if (index > 0) Rule()
+                                val icon = when (field) {
+                                    NiuPhotoField.WIDTH -> SettingsSymbols.Width
+                                    NiuPhotoField.HEIGHT -> SettingsSymbols.Height
+                                    NiuPhotoField.LIMIT -> SettingsSymbols.Photo
+                                    NiuPhotoField.FIRST, NiuPhotoField.NEXT -> SettingsSymbols.Sliders
+                                    NiuPhotoField.INTERVAL -> SettingsSymbols.Stopwatch
+                                    NiuPhotoField.PAYLOAD -> SettingsSymbols.Layers
+                                    NiuPhotoField.GROUP -> SettingsSymbols.ShieldCheck
+                                }
+                                val label = field.title
+                                val detail = if (field == NiuPhotoField.LIMIT) "${options[field]} 字节"
+                                    else "${options[field]} ${field.unit}"
+                                Setting(icon, Blue, label, detail, chevron = false) { editor = field }
+                            }
+                            if (sending) {
+                                Rule()
+                                Setting(SettingsSymbols.Speedometer, Green, "按片数调整间隔", if (options.adaptive) "开" else "关",
+                                    subtitle = "7–8 片增加 100 ms，超过 8 片增加 200 ms。", chevron = false) {
+                                    options = options.copy(adaptive = !options.adaptive)
+                                    prefs.edit().putBoolean(prefix + "adaptive", options.adaptive).apply()
+                                }
+                                Rule()
+                                Setting(SettingsSymbols.SkipNext, Green, "跳过相同画面", if (options.skipSame) "开" else "关", chevron = false) {
+                                    options = options.copy(skipSame = !options.skipSame)
+                                    prefs.edit().putBoolean(prefix + "skipSame", options.skipSame).apply()
+                                }
+                                Rule()
+                                Setting(SettingsSymbols.Photo, IconTeal, "发送规格", "JPEG · Sum16 · ACK", chevron = false)
+                            }
+                        }
+                        BleOutputPanel.RESET -> Group {
+                            Setting(SettingsSymbols.RotateCcw, Blue, "恢复当前车型默认值", "", chevron = false,
+                                subtitle = "仅重置当前车型的图片和发送参数。") {
+                                options = NiuPhotoOptions(model)
+                                val edit = prefs.edit().remove(prefix + "adaptive").remove(prefix + "skipSame")
+                                    .remove(prefix + "hdNavigation").remove(prefix + "hdJpegEncoder")
+                                    .remove(prefix + "adaptiveTransfer").remove(prefix + "autoReconnect")
+                                    .remove(prefix + "stretchVideo")
+                                    .remove(prefix + "aspectEnabled").remove(prefix + "aspectX").remove(prefix + "aspectY")
+                                if (model == NiuPhotoModel.WIND) edit.remove("fast")
+                                NiuPhotoField.entries.forEach { edit.remove(prefix + it.name) }
+                                edit.apply()
+                    panel = null
+                            }
+                        }
+                        BleOutputPanel.SNAPSHOT -> {
+                            Group("实测参数快照") {
+                                Text(
+                                    "仅确认当前车型已在实车正常出图后保存本机蓝牙图片发送与自适应参数快照；不含设备标识或凭据，不跨车型覆盖。恢复时保留当前连接与设备，运行中不可修改。",
+                                    Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                snapshotNotice?.let {
+                                    Text(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.primary)
+                                }
+                                Row(Modifier.padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    TextButton(enabled = !snapshotLocked, onClick = { snapshotConfirm = "save" }) { Text("保存实测参数") }
+                                    TextButton(enabled = !snapshotLocked && snapshotSaved, onClick = { snapshotConfirm = "restore" }) { Text("恢复实测参数") }
+                                    TextButton(enabled = !snapshotLocked && snapshotSaved, onClick = { snapshotConfirm = "clear" }) { Text("清除实测参数") }
+                                }
+                            }
                         }
                     }
-                }
-                Text(
-                    "按当前蓝牙设备、车型和协议分别保存在本机；修改后下一次启动连续投屏或单张测试生效。",
-                    Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Group("图片与发送参数") {
-                NiuPhotoField.entries.forEach { field ->
-                    if (field != NiuPhotoField.WIDTH) Rule()
-                    val icon = when (field) {
-                        NiuPhotoField.WIDTH -> SettingsSymbols.Width
-                        NiuPhotoField.HEIGHT -> SettingsSymbols.Height
-                        NiuPhotoField.LIMIT -> SettingsSymbols.Photo
-                        NiuPhotoField.FIRST, NiuPhotoField.NEXT -> SettingsSymbols.Sliders
-                        NiuPhotoField.INTERVAL -> SettingsSymbols.Stopwatch
-                        NiuPhotoField.PAYLOAD -> SettingsSymbols.Layers
-                        NiuPhotoField.GROUP -> SettingsSymbols.ShieldCheck
-                    }
-                    val label = if (field == NiuPhotoField.LIMIT) "单图上限" else field.title
-                    val detail = if (field == NiuPhotoField.LIMIT) "${options[field]} 字节"
-                        else "${options[field]} ${field.unit}"
-                    Setting(icon, Blue, label, detail, chevron = false) { editor = field }
-                }
-                Rule()
-                Setting(SettingsSymbols.RotateCcw, Blue, "恢复当前车型默认值", "", chevron = false,
-                    subtitle = if (model == NiuPhotoModel.PLAY) "JPEG 质量越低压缩越强。单图最多 9 KiB，超限自动降质。BLE 2.0 兼容模式按兼容时序写入，业务确认独立记录。" else "JPEG 质量越低压缩越强。单图最多 9 KiB，超限自动降质。分片受 MTU 限制，等待完整回执。") {
-                    options = NiuPhotoOptions(model)
-                    val edit = prefs.edit().remove(prefix + "adaptive").remove(prefix + "skipSame")
-                        .remove(prefix + "hdNavigation").remove(prefix + "hdJpegEncoder")
-                        .remove(prefix + "adaptiveTransfer").remove(prefix + "autoReconnect")
-                        .remove(prefix + "stretchVideo")
-                        .remove(prefix + "aspectEnabled").remove(prefix + "aspectX").remove(prefix + "aspectY")
-                    if (model == NiuPhotoModel.WIND) edit.remove("fast")
-                    NiuPhotoField.entries.forEach { edit.remove(prefix + it.name) }
-                    edit.apply()
-                }
-            }
-            Group("实测参数快照") {
-                Text(
-                    "仅确认当前车型已在实车正常出图后保存本机蓝牙图片发送与自适应参数快照；不含设备标识或凭据，不跨车型覆盖。恢复时保留当前连接与设备，运行中不可修改。",
-                    Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                snapshotNotice?.let {
-                    Text(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary)
-                }
-                Row(Modifier.padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(enabled = !snapshotLocked, onClick = { snapshotConfirm = "save" }) { Text("保存实测参数") }
-                    TextButton(enabled = !snapshotLocked && snapshotSaved, onClick = { snapshotConfirm = "restore" }) { Text("恢复实测参数") }
-                    TextButton(enabled = !snapshotLocked && snapshotSaved, onClick = { snapshotConfirm = "clear" }) { Text("清除实测参数") }
                 }
             }
             snapshotConfirm?.let { action ->
@@ -4407,11 +4486,6 @@ class MainActivity : ComponentActivity() {
                         TextButton(onClick = { snapshotConfirm = null }) { Text("取消") }
                     },
                 )
-            }
-            var testing by remember { mutableStateOf(false) }
-            Group {
-                Setting(SettingsSymbols.Photo, Blue, "测试发送一张图片", "",
-                    subtitle = "左右滑动切换品牌图、模拟导航和 RGB 三色图。请停车后操作，无需启动 CarLife。") { if (!warnIfWifiOnly()) testing = true }
             }
             if (testing) NiuBleSection(diagnostics = service.niuBleLog, onLog = service::record,
                 photoOptions = options, homeDismiss = { testing = false }, singleTest = true)

@@ -15161,6 +15161,16 @@ final class NiuWindPhotoChannel: NiuBLEAuthorizedNavigationModule,
 
 enum NiuPhotoModel: String, CaseIterable {
     case wind, fxWind, nxWindPlus, fxWindPlus, mtSport2026, nlCiti2025, nltCiti2025, nstSport2025, nstCiti2026, fsCiti2026, fxtSport, nxtSport, play, nxt2Citi2026, nxt2Sport2026, nxMarathon2026
+    static let byModelYear = allCases.sorted { $0.modelYear > $1.modelYear }
+    private var modelYear: Int {
+        switch self {
+        case .wind, .fxWind, .nxWindPlus, .fxWindPlus, .mtSport2026, .nstCiti2026,
+             .fsCiti2026, .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026: return 2026
+        case .nlCiti2025, .nltCiti2025, .nstSport2025, .fxtSport, .nxtSport: return 2025
+        case .play: return 2024
+        }
+    }
+
     // Matches the README vehicle table. Transfer policy is independent of this badge.
     var needsVerification: Bool {
         switch self {
@@ -15225,7 +15235,7 @@ enum NiuPhotoField: String, CaseIterable {
         switch self {
         case .width: return (NiuBLECL("图片宽度"), "px", 64...1024, 345, "arrow.left.and.right")
         case .height: return (NiuBLECL("图片高度"), "px", 64...1024, 255, "arrow.up.and.down")
-        case .limit: return (NiuBLECL("图片大小上限"), NiuBLECL("字节"), 1024...9216, 9216, "photo")
+        case .limit: return (NiuBLECL("单图上限"), NiuBLECL("字节"), 1024...9216, 9216, "photo")
         case .first: return (NiuBLECL("首图 JPEG 质量"), "%", 1...100, 40, "slider.horizontal.3")
         case .next: return (NiuBLECL("后续 JPEG 质量"), "%", 1...100, 30, "slider.horizontal.3")
         case .interval: return (NiuBLECL("最短发送间隔"), "ms", 0...60000, 300, "timer")

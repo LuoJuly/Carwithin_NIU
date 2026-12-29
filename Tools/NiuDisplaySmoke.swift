@@ -1207,6 +1207,9 @@ struct NiuDisplaySmoke {
         // 小牛 iOS 车型预设：800×260 是全新安装默认值但不是 Android 官方尺寸；
         // 800×336 仍保留为旧备选，已保存的尺寸/预设不能被新默认值覆盖。
         precondition(NiuPreset.niuModelCases.count == 8)
+        precondition(NiuPreset.byModelYear == [.niuOS800x480, .u3All2026,
+                                                .nxPro2025, .fxPro2025, .nxtMaster2025, .fxtUltra2025,
+                                                .nxtHyper260, .nxHyper2026], "NIU Wi-Fi presets by model year")
         precondition(!NiuPreset.nxtHyper260.isAndroidOfficial)
         precondition(NiuPreset.nxtHyper260.resolution == .w260)
         precondition(NiuPreset.nxtHyper260.rawValue == "ios.800x260")

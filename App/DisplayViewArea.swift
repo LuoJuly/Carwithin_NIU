@@ -535,6 +535,18 @@ enum NiuPreset: String, CaseIterable, Sendable {
     static let niuModelCases: [NiuPreset] = [.nxtHyper260, .nxHyper2026, .niuOS800x480, .u3All2026,
                                               .nxPro2025, .fxPro2025, .nxtMaster2025, .fxtUltra2025]
 
+    // Display order only. nxHyper2026 is the persisted ID for the 2024 Hyper.
+    static let byModelYear = niuModelCases.sorted { $0.modelYear > $1.modelYear }
+
+    private var modelYear: Int {
+        switch self {
+        case .niuOS800x480, .u3All2026: return 2026
+        case .nxPro2025, .fxPro2025, .nxtMaster2025, .fxtUltra2025: return 2025
+        case .nxtHyper260, .nxHyper2026: return 2024
+        case .nxtHyper336, .niuOS480x192, .niuOS1024x600, .custom: return 0
+        }
+    }
+
     var isAndroidOfficial: Bool { Self.androidCases.contains(self) }
 
     /// 试配车型允许修改尺寸，共用严格启动确认，按车型决定是否发送心跳。

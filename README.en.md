@@ -41,6 +41,14 @@ CarPlay and CarLife show local previews on iOS and Android. The Android screen m
 
 ## Ultra cluster
 
+Luau scene previews at 1920 × 720 with sample readings and a simulated navigation map. Actual dashboard output depends on the vehicle and display settings.
+
+![Ultra · Classic](docs/images/projection/ultra-classic.png)
+
+![Ultra · Ring](docs/images/projection/ultra-ring.png)
+
+![Ultra · Modular](docs/images/projection/ultra-modular.png)
+
 - CarPlay Ultra is experimental on iOS in the current source. Native CarPlay Ultra requires iPhone 12 or later running iOS 18.5 or later. Other devices keep Ultra mode and automatically use Local composition with the same verified theme. Local composition defaults the cluster to **Map + System Turn Card**, independently of turn-card settings in standard CarPlay or DPManaged, and remembers its own secondary-display choice; actual turn cards depend on iOS and the navigation app.
 - Phone main with vehicle cluster is the default, keeping touch input on the phone and sending only the cluster to the vehicle display. You can also choose the main display, instrument cluster or both displays, adjust the speedometer scale, and switch the right dial or Modular readout between battery, power and tire pressures. The battery level source can be set to BMS or Cloud and is shared with the ride dashboard.
 - To enable it, open Settings → CarPlay → CarPlay Mode, choose CarPlay Ultra, then pick a theme in Ultra Cluster Theme → Theme Library or import an original ZIP and restart CarPlay. Cluster content can show the factory map, music card or switch automatically. With the factory bottom bar, each display is handled independently so the main screen stays visible while the cluster retries.
@@ -53,18 +61,18 @@ Local CarPlay requires an iPhone running iOS 16 or later. On Android, use a phon
 
 ### NIU Wi-Fi projection
 
-Choose NIU Wi-Fi under Current Output, then open Settings → 车型预设 and select the **dashboard installed on the vehicle**, especially after a retrofit. The tables use the Chinese model names and order shown in the app. Test results apply only to the combinations listed.
+Choose NIU Wi-Fi under Current Output, then open Settings → 车型预设 and select the **dashboard installed on the vehicle**, especially after a retrofit. Wi-Fi and Bluetooth presets are each listed by model year, newest first. Test results apply only to the combinations listed.
 
 | Dashboard profile | Connection | Video size | Default output | Vehicle testing |
 | --- | --- | --- | --- | --- |
-| 小牛 NXT Hyper 2024 5 寸 | iOS dashboard Wi-Fi / Android phone hotspot | 800×260 | 60 FPS · 6 Mbps | iOS verified |
-| 小牛 NX Hyper 2024 5 寸 | iOS dashboard Wi-Fi / Android phone hotspot | 800×480 | 60 FPS · 6 Mbps | iOS verified |
 | 小牛 NX 风速 Pro 2026 5 寸 | iOS dashboard Wi-Fi / Android Wi-Fi Direct | 800×480 | 60 FPS · 6 Mbps | iOS verified / Android verified |
 | 小牛 U3 Pro 2026 4.3 寸 | Dashboard Wi-Fi | 480×192 | 60 FPS · 6 Mbps | iOS verified |
 | 小牛 NX Pro 2025 5 寸 | iOS compatible Wi-Fi / Android phone hotspot | 800×336 | 60 FPS · 6 Mbps | iOS verified / Android verified |
 | 小牛 FX Pro 2025 5 寸 | iOS compatible Wi-Fi / Android phone hotspot | 800×336 | 60 FPS · 6 Mbps | iOS verified / Android verified |
 | 小牛 NXT Ultra 2025 5 寸 | iOS compatible Wi-Fi / Android phone hotspot | 800×336 | 60 FPS · 6 Mbps | Android verified |
 | 小牛 FXT Ultra 2025 5 寸 | iOS compatible Wi-Fi / Android phone hotspot | 800×336 | 60 FPS · 6 Mbps | Unverified |
+| 小牛 NXT Hyper 2024 5 寸 | iOS dashboard Wi-Fi / Android phone hotspot | 800×260 | 60 FPS · 6 Mbps | iOS verified / Android verified |
+| 小牛 NX Hyper 2024 5 寸 | iOS dashboard Wi-Fi / Android phone hotspot | 800×480 | 60 FPS · 6 Mbps | iOS verified / Android verified |
 
 > On Android, NX Pro was verified with both phone hotspot and compatible Wi-Fi. NXT Ultra was verified with phone hotspot only. Compatible Wi-Fi remains unverified on NXT Ultra.
 
@@ -89,19 +97,21 @@ Bluetooth image projection requests the dashboard aspect ratio from CarLife or C
 | 小牛 NX 风速 2026 4.3 寸 | Auto (Bluetooth 20) | Standard | 345×255 | 300 ms | 9216 bytes | 40% / 30% | Android verified |
 | 小牛 FX 风速 2026 4.3 寸 | Auto (Bluetooth 20) | Standard | 345×255 | 300 ms | 9216 bytes | 40% / 30% | Unverified |
 | 小牛 MT Sport 2026 4.3 寸 | Auto (Bluetooth 21) | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 70% | Android verified |
-| 小牛 NL Citi 2025 4.3 寸 | Auto (Bluetooth 21) | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 70% | Unverified |
-| 小牛 NLT Citi 2025 4.3 寸 | Auto (Bluetooth 20) | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 70% | Android verified |
-| 小牛 NST Sport 2025 4.3 寸 | Auto (Bluetooth 20) | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 70% | Android verified |
 | 小牛 NST Citi 2026 4.3 寸 | Auto (Bluetooth 21) | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 70% | Unverified |
 | 小牛 FS Citi 2026 4.3 寸 | Auto (Bluetooth 20) | Standard | 345×255 | 300 ms | 9216 bytes | 40% / 30% | Unverified |
-| 小牛 FXT Sport 2025 5 寸 | Auto (Bluetooth 20/21) | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 30% | iOS verified |
-| 小牛 NXT Sport 2025 5 寸 | Auto (Bluetooth 20) | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 30% | Android verified |
 | 小牛 NX 风速 Plus 2026 4.3 寸 | Auto (Bluetooth 20) | Compatibility | 345×255 | 450–650 ms | 3500 bytes | 50% / 30% | Unverified |
 | 小牛 FX 风速 Plus 2026 4.3 寸 | Auto (Bluetooth 20) | Compatibility | 345×255 | 450–650 ms | 3500 bytes | 50% / 30% | Unverified |
-| 小牛 NXT Play 2024 5 寸 | Auto (Bluetooth 20) | Compatibility | 345×255 | 450–650 ms | 3500 bytes | 50% / 30% | Android verified |
 | 小牛 NXT2 Citi 2026 5 寸 | Auto (Bluetooth 21) | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 70% | Unverified |
 | 小牛 NXT2 Sport 2026 5 寸 | Auto (Bluetooth 21) | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 70% | Unverified |
 | NIU NX Marathon 2026 5-inch | Auto (Bluetooth 21) | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 70% | Android verified |
+| 小牛 NL Citi 2025 4.3 寸 | Auto (Bluetooth 21) | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 70% | Unverified |
+| 小牛 NLT Citi 2025 4.3 寸 | Auto (Bluetooth 20) | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 70% | Android verified |
+| 小牛 NST Sport 2025 4.3 寸 | Auto (Bluetooth 20) | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 70% | Android verified |
+| 小牛 FXT Sport 2025 5 寸 | Auto (Bluetooth 20/21) | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 30% | iOS verified |
+| 小牛 NXT Sport 2025 5 寸 | Auto (Bluetooth 20) | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 30% | Android verified |
+| 小牛 NXT Play 2024 5 寸 | Auto (Bluetooth 20) | Compatibility | 345×255 | 450–650 ms | 3500 bytes | 50% / 30% | Android verified |
+
+**Output settings** · Open Bluetooth → Image settings to adjust the per-image limit (1024–9216 bytes). Timing, keepalive and receipt timeouts are under Connection and keepalive. In Wi-Fi output settings, open Video transmission for large-frame protection and fragment delay.
 
 > The version in parentheses is the expected version. FXT Sport accepts either version. FXT Sport verification on iOS covers maps and the ride dashboard.
 
@@ -127,7 +137,7 @@ Built-in profiles use Auto and try the first strategy listed above. On Bluetooth
 
 **Magic Wheel** settings under Handlebar Controls include rotation direction, independent map zoom and rotation action mapping on models that support wheel notifications. Knob double-click is fixed to Next Track with no mapping and no media-key interception by this app; In Custom key mapping, rotating twice clockwise defaults to Select and twice counterclockwise defaults to Back; both can be remapped. They trigger only when exactly two same-direction rotations occur within a short window with no further rotation, not for continuous spinning, a long pause between rotations, or mixed directions. whether a rotation event arrives depends on the dashboard and firmware. Compatibility Mode (NXT 2024) is on by default for NXT Hyper 2024, can be turned off, and only handles two experimental Magic Wheel notifications received through the NXT Hyper instrument Wi-Fi auxiliary connection on v20. It requires NIU Magic Wheel to be on, reuses the existing direction invert and button/map-zoom routing, does not verify double-click, and performs no learning or calibration; unknown or modified frames never trigger control. The ride dashboard displays 0 km/h when speed is unavailable. Distance and average speed still use valid location data. Under Bluetooth 20, NIU BLE vehicle authorization waits 125 ms after notification subscription confirmation before the first authentication frame and at least 10 ms after the first valid reply before the second frame (including NXT Hyper Magic Wheel auxiliary connections); the Bluetooth diagnostic log records versions, vehicle/BLE binding, phases, whitelisted reply kinds and timings without payloads, keys or identifiers. Manual Magic Wheel capture records real Bluetooth notifications only after manual start. The UI keeps a redacted preview of the latest 200 entries. The exported UTF-8 text file includes every notification in this session up to the tap and appends complete raw bytes to each known or unknown Bluetooth notification's timestamped line (uppercase, space-separated HEX, not truncated). A final EOF line records the notification count and total raw bytes only. The file may contain sensitive information. View and share only in private. Nothing is uploaded automatically.
 
-Standard waits for dashboard receipts and can resend missing chunks. Compatibility schedules frames without requiring a receipt, so a successful write does not prove the display updated. The BLE 20 compatibility interval starts at 450, 550 or 650 ms depending on chunk count. BLE 21 compatibility defaults to 2000 ms. Under 蓝牙输出设置 → 高级蓝牙参数 you can set the projection strategy, automatic same-version fallback on failure, static frame keepalive, 21 auto image-navigation entry/exit, overlay cleanup, compatible JPEG limit and timing, and business receipt timeout separately per model and Bluetooth version. Device-level overrides under 蓝牙输出设置 → 投屏配置 → 蓝牙 20/21 take precedence; clearing an override follows the model defaults again. During continuous Auto projection, if an image write succeeds but Standard times out waiting for its receipt, the app tries Compatibility on the same Bluetooth version. For profiles that start in Compatibility, a confirmed transfer failure can trigger a switch to Standard on the same Bluetooth version. It can switch once per start while the device remains connected and authorized. Disconnection, authorization failure, manual stop and single-image tests never trigger a switch. BLE 21 automatic navigation entry and exit and overlay cleanup are off by default.
+Standard waits for dashboard receipts and can resend missing chunks. Compatibility schedules frames without requiring a receipt, so a successful write does not prove the display updated. The BLE 20 compatibility interval starts at 450, 550 or 650 ms depending on chunk count. BLE 21 compatibility defaults to 2000 ms. Under 蓝牙输出设置 → 车型默认参数 you can set the projection strategy, automatic same-version fallback on failure, static frame keepalive, 21 auto image-navigation entry/exit, overlay cleanup, compatible JPEG limit and timing, and business receipt timeout separately per model and Bluetooth version. Device-level overrides under 蓝牙输出设置 → 投屏配置 → 蓝牙 20/21 take precedence; clearing an override follows the model defaults again. During continuous Auto projection, if an image write succeeds but Standard times out waiting for its receipt, the app tries Compatibility on the same Bluetooth version. For profiles that start in Compatibility, a confirmed transfer failure can trigger a switch to Standard on the same Bluetooth version. It can switch once per start while the device remains connected and authorized. Disconnection, authorization failure, manual stop and single-image tests never trigger a switch. BLE 21 automatic navigation entry and exit and overlay cleanup are off by default.
 
 On iOS, once a continuous Bluetooth photo stream has completed its initial full authorization and credential check, it keeps using that in-memory verification while the phone is locked or in the background instead of reading the Keychain for every frame; credential protection is unchanged. The next send after unlock revalidates fully. Stop, disconnect, rebinding, reauthorization or a credential or binding change also requires fresh validation. First authorization, single-image tests, new image channels, other outputs and Android behavior are unchanged.
 
@@ -206,7 +216,7 @@ On iPhone, open **Settings → CarPlay → CarPlay mode** in the app. Choose **C
 
 Search diagnostics for “Ultra GPS speed” to check background permission, sample age and count. “Ultra 111 monitor” reports time since video input, decoding and composite output separately. The receiver spaces out keyframe requests and only schedules a cluster decoder rebuild if input continues while decoding stalls. A static map may legitimately stay unchanged.
 
-With Ultra enabled, **Settings → CarPlay → Secondary display** and **CarPlay Mode** share the **Ultra display** selection. **Cluster navigation** controls maps and turn cards separately. The browser, local preview and NIU Wi-Fi and Bluetooth outputs share this setting. Switch live between **Main display**, **Instrument cluster**, **Both displays** and **Phone main · Vehicle cluster** (default unless a choice is already saved). The last option keeps the interactive main screen on the phone and sends only the cluster to NIU Wi-Fi, Bluetooth or the browser. While waiting for the cluster, it never mirrors the phone screen. The combined view puts the cluster above the interactive main screen. The combined view shows whichever stream arrives first, then both. Without theme sync, the cluster shows the system secondary video.
+With Ultra enabled, choose **Ultra display** in **Settings → Display and appearance → Secondary display**. Adjust themes and gauges in **CarPlay Mode**. **Cluster navigation** controls maps and turn cards separately. The browser, local preview and NIU Wi-Fi and Bluetooth outputs share this setting. Switch live between **Main display**, **Instrument cluster**, **Both displays** and **Phone main · Vehicle cluster** (default unless a choice is already saved). The last option keeps the interactive main screen on the phone and sends only the cluster to NIU Wi-Fi, Bluetooth or the browser. While waiting for the cluster, it never mirrors the phone screen. The combined view puts the cluster above the interactive main screen. The combined view shows whichever stream arrives first, then both. Without theme sync, the cluster shows the system secondary video.
 
 Ultra can request the system prompt and read-only vehicle data without a theme. To enable layout sync, select **Import ZIP** and tap the original ZIP. Leave it compressed. Avoid selecting a folder or an inner ZIP. If tapping the file has no effect, long-press the original ZIP in Files, choose **Copy**, then return to the app and tap **Paste**. A layout count and palette options confirm the import.
 
@@ -254,7 +264,7 @@ iOS may reuse a previous choice. The `24/5` and `themeAssets=1` logs indicate ca
 
 ## CarPlay secondary display on iOS
 
-For standard CarPlay, open **Settings → CarPlay → Secondary display**. The default is **Mirror main screen**. If the old map-only switch was on, **Map only** stays selected. Switching between the main and secondary displays takes effect on the next session. You can change the content during a secondary display session. Use the full CarPlay interface on your phone for touch input.
+For standard CarPlay, open **Settings → Display and appearance → Secondary display**. The default is **Mirror main screen**. If the old map-only switch was on, **Map only** stays selected. Switching between the main and secondary displays takes effect on the next session. You can change the content during a secondary display session. Use the full CarPlay interface on your phone for touch input.
 
 | Secondary display | Dashboard content |
 | --- | --- |
