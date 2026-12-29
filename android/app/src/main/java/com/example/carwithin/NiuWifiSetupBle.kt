@@ -787,6 +787,35 @@ internal class NiuSetupBleLink(
             return controller.liveConnectionContext()?.peer?.equals(addr, ignoreCase = true) == true
         }
 
+    private var directRequested = false
+
+    // Only invoked by the U3 Citi foreground action. Never send setup on ordinary discovery.
+    suspend fun openU3CitiDirectOnce(): Boolean {
+        val owner = readyContext ?: return false
+        val credentials = boundCredentials ?: return false
+        fun valid() = !released && !detached && contextStillValidNow() &&
+            readyContext === owner && liveHost.state.authorized &&
+            liveHost.state.context?.sameAs(owner) == true &&
+            liveHost.state.projection == NiuLiveCapabilityState.BOUND &&
+            credentials === NiuKqiCredentialVault.current() && credentials.matchesPeer(owner.peer) &&
+            NiuBlePresets.selected(appContext)?.digest == boundPresetDigest
+        if (directRequested || owner.protocolVersion != 21 || !valid() ||
+            credentials.projectionFeatures["p2p_navigation"] == false ||
+            credentials.projectionFeatures["wifi_navigation"] == false) return false
+        directRequested = true
+        val op = NiuHotspot20.openU3CitiDirect()
+        val reply = try {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                controller.exchangeHotspot(owner, op, 3_200L, ::valid)
+            }
+        } catch (_: SecurityException) {
+            return false
+        } catch (_: InterruptedException) {
+            return false
+        }
+        return valid() && reply?.singleOrNull() == 1.toByte() && op.result == NiuHotspotResult.Success
+    }
+
     // Called from the explicit confirmation only. Recheck the original link again
     // on the GATT thread at dispatch, including the case where the UI was closed.
     suspend fun restartDashboardOnce(): String {

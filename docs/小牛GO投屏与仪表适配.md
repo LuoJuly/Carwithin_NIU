@@ -13,6 +13,7 @@
 | FX Pro 2025 · 5 寸 | 800×336 | 60 FPS、6 Mbps、源 60 FPS、时间戳＋倒计数、CRC16、自动 SPS | 默认手机热点兼容配网、SPS/PPS 独立发送并会话内去重、严格启动、主动心跳关、仪表回包日志关、06/09 超时 8 秒，待实车验证 |
 | NXT Ultra 2025 · 5 寸 | 800×336 | 60 FPS、6 Mbps、源 60 FPS、时间戳＋倒计数 | 严格启动、主动心跳关、仪表回包日志关、06/09 超时 8 秒，待实车验证 |
 | FXT Ultra 2025 · 5 寸 | 800×336 | 60 FPS、6 Mbps、源 60 FPS、时间戳＋倒计数 | 严格启动、主动心跳关、仪表回包日志关、06/09 超时 8 秒，待实车验证 |
+| U3 Citi 2026 · 4.3 寸 | 480×192（暂定） | Android 默认 Wi-Fi Direct，iOS 默认仪表 Wi-Fi。60 FPS、6 Mbps、源 60 FPS、GOP 2 秒 | 官方安卓蓝牙日志中有 v21 模式 6 配网请求和成功应答。视频参数、TCP 端口及 iOS 热点可用性待实车验证 |
 | U3 Pro 2026 · 4.3 寸 | 480×192 | 60 FPS、6 Mbps、源 60 FPS、GOP 2 秒、手机连接仪表热点（仪表 Wi-Fi） | 默认 480×192，待实车验证 |
 
 表中帧率和码率是设置值。实车出图只确认对应组合能显示画面，实际帧率、码率和长时间稳定性需要另测。NXT Ultra 和 U3 预设参考 [riczs2022 的适配](https://github.com/riczs2022/CarWithNIU-U3Pro)；P2P 兼容握手与分片格式参考 [DestroyerNo18/Carwith-NX2026pro5inch](https://github.com/DestroyerNo18/Carwith-NX2026pro5inch) 的 `8a24d92`（并非实测结论）。NX 风速 Pro 2026 本次仅 iOS 新选默认 P2P 兼容连接，Android 保持此前默认 P2P/行为；U3 Pro 双端默认仪表 Wi-Fi，文档不宣称已完成实车验证。旧“仪表 Wi-Fi”完整恢复 HEAD 原行为。

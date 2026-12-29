@@ -518,6 +518,7 @@ enum NiuPreset: String, CaseIterable, Sendable {
     case fxPro2025 = "ios.fx-pro-2025"
     case nxtMaster2025 = "ios.nxt-master-2025"
     case fxtUltra2025 = "ios.fxt-ultra-2025"
+    case u3Citi2026 = "ios.u3-citi-2026"
     case u3All2026 = "ios.u3-2026"
     /// 小牛 NX Hyper 2024 5 寸的独立车型预设。
     case nxHyper2026 = "ios.nx-hyper-2026"
@@ -532,7 +533,7 @@ enum NiuPreset: String, CaseIterable, Sendable {
     }
 
     /// 车型预设页直接列出的小牛车型；尺寸与四个 Android 官方尺寸分开保存。
-    static let niuModelCases: [NiuPreset] = [.nxtHyper260, .nxHyper2026, .niuOS800x480, .u3All2026,
+    static let niuModelCases: [NiuPreset] = [.nxtHyper260, .nxHyper2026, .niuOS800x480, .u3Citi2026, .u3All2026,
                                               .nxPro2025, .fxPro2025, .nxtMaster2025, .fxtUltra2025]
 
     // Display order only. nxHyper2026 is the persisted ID for the 2024 Hyper.
@@ -540,7 +541,7 @@ enum NiuPreset: String, CaseIterable, Sendable {
 
     private var modelYear: Int {
         switch self {
-        case .niuOS800x480, .u3All2026: return 2026
+        case .niuOS800x480, .u3Citi2026, .u3All2026: return 2026
         case .nxPro2025, .fxPro2025, .nxtMaster2025, .fxtUltra2025: return 2025
         case .nxtHyper260, .nxHyper2026: return 2024
         case .nxtHyper336, .niuOS480x192, .niuOS1024x600, .custom: return 0
@@ -550,7 +551,7 @@ enum NiuPreset: String, CaseIterable, Sendable {
     var isAndroidOfficial: Bool { Self.androidCases.contains(self) }
 
     /// 试配车型允许修改尺寸，共用严格启动确认，按车型决定是否发送心跳。
-    var isExperimentalModel: Bool { self == .nxPro2025 || self == .fxPro2025 || self == .nxtMaster2025 || self == .fxtUltra2025 || self == .u3All2026 }
+    var isExperimentalModel: Bool { self == .nxPro2025 || self == .fxPro2025 || self == .nxtMaster2025 || self == .fxtUltra2025 || self == .u3All2026 || self == .u3Citi2026 }
 
     /// 车型预设页显示的机型名；纯尺寸档返回 nil。
     var modelName: String? {
@@ -562,6 +563,7 @@ enum NiuPreset: String, CaseIterable, Sendable {
         case .nxPro2025: return CWL("小牛 NX Pro 2025 5 寸")
         case .nxtMaster2025: return CWL("小牛 NXT Ultra 2025 5 寸")
         case .fxtUltra2025: return CWL("小牛 FXT Ultra 2025 5 寸")
+        case .u3Citi2026: return CWL("小牛 U3 Citi 2026 4.3 寸")
         case .u3All2026: return CWL("小牛 U3 Pro 2026 4.3 寸")
         default: return nil
         }
@@ -572,7 +574,7 @@ enum NiuPreset: String, CaseIterable, Sendable {
         case .nxtHyper260: return .w260
         case .nxtHyper336, .fxPro2025, .nxPro2025, .nxtMaster2025, .fxtUltra2025: return .w336
         case .niuOS800x480, .nxHyper2026: return .w800
-        case .niuOS480x192, .u3All2026: return .w192
+        case .niuOS480x192, .u3Citi2026, .u3All2026: return .w192
         case .niuOS1024x600: return .w1024
         case .custom: return nil
         }
@@ -589,6 +591,7 @@ enum NiuPreset: String, CaseIterable, Sendable {
         case .nxPro2025: return CWL("800×336 · 小牛 NX Pro 2025 5 寸（试配）")
         case .nxtMaster2025: return CWL("800×336 · 小牛 NXT Ultra 2025 5 寸（试配）")
         case .fxtUltra2025: return CWL("800×336 · 小牛 FXT Ultra 2025 5 寸（试配）")
+        case .u3Citi2026: return CWL("480×192 · 小牛 U3 Citi 2026 4.3 寸（仪表 Wi-Fi）")
         case .u3All2026: return CWL("480×192 · 小牛 U3 Pro 2026 4.3 寸（仪表 Wi-Fi）")
         case .nxHyper2026: return CWL("800×480 · 小牛 NX Hyper 2024 5 寸（仪表 Wi-Fi）")
         case .custom: return CWL("自定义尺寸…")
@@ -605,6 +608,7 @@ enum NiuPreset: String, CaseIterable, Sendable {
         case .fxPro2025: return CWL("兼容 Wi-Fi · 800×336 · 60 FPS / 源 60 / 6 Mbps · 独立发送 SPS/PPS · 未实车验证")
         case .nxPro2025: return CWL("兼容 Wi-Fi · 800×336 · 60 FPS / 源 60 / 6 Mbps · 独立发送 SPS/PPS · 未实车验证")
         case .nxtMaster2025, .fxtUltra2025: return CWL("建议 800×336（可改） · 60 FPS / 源 60 / 6 Mbps / 时间戳＋倒计数 / 严格启动 / 主动心跳关 / 回包日志关 · 未实车验证")
+        case .u3Citi2026: return CWL("小牛 U3 Citi 2026 4.3 寸 · 试用 480×192 · 60 FPS / 6 Mbps · 需手动加入仪表开放的 Wi-Fi，iPhone 不建 P2P 组 · 未实车验证")
         case .u3All2026: return CWL("小牛 U3 Pro 2026 4.3 寸 · 默认 480×192 · 仪表 Wi-Fi（手机连仪表热点） · 60 FPS / 6 Mbps / 源 60 / GOP 2 秒 · 未实车验证")
         case .nxHyper2026: return CWL("小牛 NX Hyper 2024 5 寸 · 新选默认仪表 Wi-Fi · 60 FPS / 6 Mbps / 源 60 / GOP 2 秒 · 未实车验证")
         case .custom: return CWL("自定义尺寸；边距、关键帧、SPS 等级、分片格式和校验可单独调整")
@@ -988,7 +992,7 @@ extension NiuPreset {
         case .nxtHyper260, .nxtHyper336, .niuOS800x480, .nxHyper2026,
              .niuOS480x192, .niuOS1024x600:
             return NiuPresetVideoDefaults(frameRate: 60, bitrateMbps: 6)
-        case .nxPro2025, .fxPro2025, .nxtMaster2025, .fxtUltra2025, .u3All2026, .custom:
+        case .nxPro2025, .fxPro2025, .nxtMaster2025, .fxtUltra2025, .u3Citi2026, .u3All2026, .custom:
             return nil
         }
     }
@@ -1054,7 +1058,7 @@ extension NiuPreset {
             return Self.shared2025ModelTransportDefaults
         case .nxtMaster2025, .fxtUltra2025:
             return Self.nxtUltraTrialTransportDefaults
-        case .u3All2026, .nxHyper2026:
+        case .u3Citi2026, .u3All2026, .nxHyper2026:
             return Self.compatibilityModelTransportDefaults
         default:
             return nil
@@ -2909,7 +2913,7 @@ struct NiuProjectionRecommendation: Equatable {
             return Self(title: CWL("手动选择"), guidance: reason, preset: nil)
         }
         let matched = matchModel(label)
-        let dashboard = matched == .u3All2026 || matched == .nxHyper2026 || matched == .niuOS800x480
+        let dashboard = matched == .u3Citi2026 || matched == .u3All2026 || matched == .nxHyper2026 || matched == .niuOS800x480
         let title = CWL("仪表 Wi-Fi")
         guard let candidate = matched else {
             return Self(title: title, guidance: CWL("未匹配到车型，请保留或手动选择仪表预设。"), preset: nil)
@@ -2965,6 +2969,7 @@ struct NiuProjectionRecommendation: Equatable {
             ("NXT(2024款?)?HYPER(2024款?)?", .nxtHyper260),
             ("NXT(2025款?)?(ULTRA|大师版?)(2025款?)?", .nxtMaster2025),
             ("FXT(2025款?)?ULTRA(2025款?)?", .fxtUltra2025),
+            ("U3(2026款?)?CITI(2026款?)?", .u3Citi2026),
             ("U3(2026款?)?PRO(2026款?)?", .u3All2026)
         ]
         return models.first { sku.range(of: "^\($0.0)(?![A-Z0-9])", options: .regularExpression) != nil }?.1
@@ -3042,7 +3047,7 @@ extension NiuWifiLinkMode {
     /// Dashboard models use the current Wi-Fi interface on iOS.
     /// The 2025 compatibility presets join the dashboard AP using the Wi-Fi interface.
     static func modelSelectionDefault(for model: NiuModelIdentity?) -> NiuWifiLinkMode? {
-        if model == .u3Pro2026 || model == .nxHyper2026 { return .instrumentWiFi }
+        if model == .u3Citi2026 || model == .u3Pro2026 || model == .nxHyper2026 { return .instrumentWiFi }
         if model == .nxWindPro2026 { return .instrumentWiFi }
         return NiuPhoneHotspotCompatibility.defaultMode(for: model)
     }
@@ -7908,6 +7913,7 @@ enum NiuModelIdentity: String, CaseIterable, Equatable, Sendable {
     case nxtMaster2025 = "nxt.master-2025.5"
     case fxtUltra2025 = "fxt.ultra-2025.5"
 
+    case u3Citi2026 = "u3.citi-2026.4.3"
     case u3Pro2026 = "u3.pro-2026.4.3"
 
     /// Bluetooth preset UI only. Never override credentials or GATT service discovery.
@@ -7929,6 +7935,7 @@ enum NiuModelIdentity: String, CaseIterable, Equatable, Sendable {
         case .fxPro2025: return .fxPro2025
         case .nxtMaster2025: return .nxtMaster2025
         case .fxtUltra2025: return .fxtUltra2025
+        case .u3Citi2026: return .u3Citi2026
         case .u3Pro2026: return .u3All2026
         }
     }
@@ -7944,7 +7951,7 @@ enum NiuModelIdentity: String, CaseIterable, Equatable, Sendable {
 
     /// 视频参数与连接方式分开，U3 Pro 走仪表热点也保留相同的画面默认值。
     var usesCompatibilityVideoDefaults: Bool {
-        self == .nxWindPro2026 || self == .nxHyper2026 || self == .u3Pro2026
+        self == .nxWindPro2026 || self == .nxHyper2026 || self == .u3Pro2026 || self == .u3Citi2026
     }
 
     /// 车型默认发送参数；旧 NX Pro / FX Pro 与 NXT Ultra 保持各自原设置。
@@ -7952,7 +7959,7 @@ enum NiuModelIdentity: String, CaseIterable, Equatable, Sendable {
         switch self {
         case .nxWindPro2026:
             return NiuPreset.legacyTransportDefaults
-        case .nxHyper2026, .u3Pro2026:
+        case .nxHyper2026, .u3Citi2026, .u3Pro2026:
             return NiuPreset.compatibilityModelTransportDefaults
         case .nxPro2025, .fxPro2025:
             return NiuPreset.shared2025ModelTransportDefaults
@@ -8438,7 +8445,7 @@ enum NiuCustomPresetFileCodec {
     ]
     static let allowedModels: Set<String> = [
         "nxtHyper", "nxWindPro2026", "nxHyper", "nxPro2025", "fxPro2025",
-        "nxtUltra", "fxtUltra", "u3Pro", "generic"
+        "nxtUltra", "fxtUltra", "u3Pro", "u3Citi", "generic"
     ]
     static let allowedModes: Set<String> = ["instrument", "p2p", "hotspot", "joined"]
     static let allowedStyles: Set<String> = ["breathe", "water", "dim", "black"]
@@ -8721,6 +8728,7 @@ enum NiuCustomPresetModelMapping {
         case "fxtUltra": return .fxtUltra2025
         case "nxPro2025": return .nxPro2025
         case "fxPro2025": return .fxPro2025
+        case "u3Citi": return .u3Citi2026
         case "u3Pro": return .u3Pro2026
         default: return nil
         }
@@ -8735,6 +8743,7 @@ enum NiuCustomPresetModelMapping {
             case .fxtUltra2025: return "fxtUltra"
             case .nxPro2025: return "nxPro2025"
             case .fxPro2025: return "fxPro2025"
+            case .u3Citi2026: return "u3Citi"
             case .u3Pro2026: return "u3Pro"
             }
         }
@@ -8745,6 +8754,7 @@ enum NiuCustomPresetModelMapping {
         case .nxPro2025: return "nxPro2025"
         case .fxPro2025: return "fxPro2025"
         case .nxHyper2026: return "nxHyper"
+        case .u3Citi2026: return "u3Citi"
         case .u3All2026: return "u3Pro"
         default: return "generic"
         }
@@ -9225,6 +9235,11 @@ enum NiuModelStore {
             markMigrationComplete(defaults: defaults)
             return stored
         }
+        if preset == .u3Citi2026 {
+            save(.u3Citi2026, defaults: defaults)
+            markMigrationComplete(defaults: defaults)
+            return .u3Citi2026
+        }
         if preset == .u3All2026 {
             save(.u3Pro2026, defaults: defaults)
             markMigrationComplete(defaults: defaults)
@@ -9360,6 +9375,7 @@ extension NiuPreset {
         if self == .nxtMaster2025 { return .nxtMaster2025 }
         if self == .fxtUltra2025 { return .fxtUltra2025 }
         if self == .nxHyper2026 { return .nxHyper2026 }
+        if self == .u3Citi2026 { return .u3Citi2026 }
         if self == .u3All2026 { return .u3Pro2026 }
         return self == .niuOS800x480 ? .nxWindPro2026 : nil
     }

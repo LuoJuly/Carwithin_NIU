@@ -68,6 +68,7 @@ Choose NIU Wi-Fi under Current Output, then open Settings → 车型预设 and s
 | Dashboard profile | Connection | Video size | Default output | Vehicle testing |
 | --- | --- | --- | --- | --- |
 | 小牛 NX 风速 Pro 2026 5 寸 | iOS dashboard Wi-Fi / Android Wi-Fi Direct | 800×480 | 60 FPS · 6 Mbps | iOS verified / Android verified |
+| NIU U3 Citi 2026 4.3-inch | Dashboard Wi-Fi on iOS, Wi-Fi Direct on Android | 480×192 (trial) | 60 FPS · 6 Mbps | Both platforms pending vehicle testing |
 | 小牛 U3 Pro 2026 4.3 寸 | Dashboard Wi-Fi | 480×192 | 60 FPS · 6 Mbps | iOS verified |
 | 小牛 NX Pro 2025 5 寸 | iOS compatible Wi-Fi / Android phone hotspot | 800×336 | 60 FPS · 6 Mbps | iOS verified / Android verified |
 | 小牛 FX Pro 2025 5 寸 | iOS compatible Wi-Fi / Android phone hotspot | 800×336 | 60 FPS · 6 Mbps | iOS verified / Android verified |

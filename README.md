@@ -77,6 +77,7 @@ iPhone 需运行 iOS 16 或更高版本，Android 手机需运行 Android 8.0 �
 | 车型预设 | 连接方式 | 视频尺寸 | 默认输出 | 验证情况 |
 | --- | --- | --- | --- | --- |
 | 小牛 NX 风速 Pro 2026 5 寸 | iOS 仪表 Wi-Fi / 安卓 Wi-Fi Direct | 800×480 | 60 FPS · 6 Mbps | iOS 已验证 / 安卓已验证 |
+| 小牛 U3 Citi 2026 4.3 寸 | iOS 仪表 Wi-Fi，Android Wi-Fi Direct | 480×192（试用） | 60 FPS · 6 Mbps | 双端待实车验证 |
 | 小牛 U3 Pro 2026 4.3 寸 | 仪表 Wi-Fi | 480×192 | 60 FPS · 6 Mbps | iOS 已验证 |
 | 小牛 NX Pro 2025 5 寸 | iOS 兼容 Wi-Fi / 安卓手机热点 | 800×336 | 60 FPS · 6 Mbps | iOS 已验证 / 安卓已验证 |
 | 小牛 FX Pro 2025 5 寸 | iOS 兼容 Wi-Fi / 安卓手机热点 | 800×336 | 60 FPS · 6 Mbps | iOS 已验证 / 安卓已验证 |

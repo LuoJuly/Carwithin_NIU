@@ -200,7 +200,7 @@ internal fun niuQuickSetupConnectionMode(choice: NiuQuickSetupChoice): NiuConnec
 }
 
 internal val InstrumentModel.niuModelYear: Int get() = when (this) {
-    InstrumentModel.NIU_OS_FIVE, InstrumentModel.NIU_U3_2026 -> 2026
+    InstrumentModel.NIU_OS_FIVE, InstrumentModel.NIU_U3_2026, InstrumentModel.NIU_U3_CITI_2026 -> 2026
     InstrumentModel.NIU_NX_PRO_2025, InstrumentModel.NIU_FX_PRO_2025,
     InstrumentModel.NIU_NXT_MASTER_2025, InstrumentModel.NIU_FXT_ULTRA_2025 -> 2025
     InstrumentModel.NIU_NXT_HYPER, InstrumentModel.NIU_NX_HYPER -> 2024

@@ -97,6 +97,11 @@ internal class NiuHotspot20 private constructor(
 
         // startScreenNavi(type: 0) uses the dashboard as AP. No SSID or password fields.
         // Compatible dashboard AP, unlocked device. No network credentials on the wire.
+        // U3 Citi v21 mode 6. No SSID or password, group owner comes from Android P2P.
+        fun openU3CitiDirect(): NiuHotspot20 = writeFrame(
+            byteArrayOf(9, 0, 0, 1, 6, 12, 0, 0, 1, 1, 10, 0, 0, 0, 11, 0, 0, 0), 21,
+        )
+
         fun openDashboardAp(): NiuHotspot20 = writeFrame(
             byteArrayOf(9, 0, 0, 1, 0, 12, 0, 0, 1, 0, 13, 0, 0, 1, 0), 21,
         )

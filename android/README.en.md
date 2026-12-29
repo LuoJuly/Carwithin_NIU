@@ -165,6 +165,7 @@ In Settings → Battery & BMS, scan for a device, configure the battery card, or
 |---|---|
 | OPPO PHB110, Android 16 | Local CarLife display and touch input verified |
 | NIU NX Wind Pro 2026 5-inch | Earlier Android Wi-Fi projection verified. The new heartbeat and 32 px inset await vehicle testing. |
+| NIU U3 Citi 2026 4.3-inch | Wi-Fi Direct by default. Trial settings are 480×192, 60 FPS and 6 Mbps. Scan if Direct is already active. Otherwise use “Enable Wi-Fi Direct via Bluetooth and scan” with Bluetooth v21 authorization, then select the dashboard. Pending vehicle testing. |
 | NIU U3 Pro 2026 | Dashboard-hotspot compatibility defaults/settings, keyframe 1/2/3/5 s, global Wi-Fi match/keepalive, fullscreen exit fade and additional projection settings provided; Android hardware verification pending |
 | NIU NX Pro 2025 5-inch | Verified on iOS and on Android with both phone hotspot and compatible Wi-Fi. Defaults to phone hotspot, 800×336 at 60 FPS and 6 Mbps. |
 | NIU FX Pro 2025 5-inch | Verified on iOS and Android. Defaults to phone hotspot, 800×336 at 60 FPS and 6 Mbps. |
