@@ -297,6 +297,13 @@ enum NiuPreviewGeometry {
         aspectRatio(width: size.width, height: size.height)
     }
 
+    static func inlineHeightRatio(frame: CGSize, unitCrop: CGRect?) -> CGFloat? {
+        let width = frame.width * (unitCrop?.width ?? 1)
+        let height = frame.height * (unitCrop?.height ?? 1)
+        guard let aspect = aspectRatio(width: width, height: height) else { return nil }
+        return 1 / aspect
+    }
+
     static func height(forWidth width: CGFloat, aspectRatio ratio: CGFloat) -> CGFloat? {
         guard width.isFinite, width >= 0, ratio.isFinite, ratio > 0 else { return nil }
         return width / ratio

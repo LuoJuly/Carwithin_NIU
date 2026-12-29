@@ -143,10 +143,18 @@ struct UltraPanel: Sendable {
     var canvas: CGRect { CGRect(origin: .zero, size: size) }
     func ci(_ box: CGRect) -> CGRect { CGRect(x: box.minX, y: size.height-box.maxY, width: box.width, height: box.height) }
 
+    // The phone's initial viewport and the compositor must use the same fallback
+    // when a browser reports a canvas outside the renderer's limits.
+    static func canvasSize(for output: CGSize) -> CGSize {
+        guard output.width >= 120, output.height >= 60, output.width <= 4096, output.height <= 2160 else {
+            return CGSize(width: 800, height: 336)
+        }
+        return CGSize(width: output.width.rounded(), height: output.height.rounded())
+    }
+
     init(_ layout: UltraLayout, output: CGSize, options: UltraDisplayOptions) {
-        let valid = output.width >= 120 && output.height >= 60 && output.width <= 4096 && output.height <= 2160
-        let w: CGFloat = valid ? output.width.rounded() : 800
-        let h: CGFloat = valid ? output.height.rounded() : 336
+        let canvasSize = Self.canvasSize(for: output)
+        let w = canvasSize.width, h = canvasSize.height
         size = CGSize(width: w, height: h)
         let gold = options.proportion == .golden
         let single = layout.name.hasPrefix("Single")

@@ -4,6 +4,18 @@ import CoreGraphics
 
 final class UltraTests: XCTestCase {
 
+    func testPhonePreviewUsesRenderedCanvasForOversizedBrowser() {
+        let layout = UltraLayout(id: "1", name: "SingleDigiRing", active: [:], palettes: [])
+        let reported = CGSize(width: 1290, height: 2220)
+        let canvas = UltraPanel.canvasSize(for: reported)
+        let panel = UltraPanel(layout, output: reported, options: .init(bottomPressure: true))
+        XCTAssertEqual(canvas, CGSize(width: 800, height: 336))
+        XCTAssertEqual(canvas, panel.size)
+        XCTAssertEqual(1140 * canvas.height / canvas.width, 478.8, accuracy: 0.001)
+        let portrait = CGSize(width: 900, height: 1600)
+        XCTAssertEqual(UltraPanel.canvasSize(for: portrait), portrait)
+    }
+
     func testLocalPanelAndCroppedTouch() throws {
         let layout = UltraLayout(id: "1", name: "Cobranded", active: [:], palettes: [])
         var options = UltraDisplayOptions(bottomPressure: false)

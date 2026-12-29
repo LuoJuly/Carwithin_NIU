@@ -1691,6 +1691,14 @@ struct NiuSourceSmoke {
     // 7. 预览比例：按实际画面尺寸计算高度，拒绝无效尺寸。
     let previewBounds = CGRect(x: 0, y: 0, width: 400, height: 220)
     let unitCrop = CGRect(x: 0, y: 40.0 / 480.0, width: 1, height: 440.0 / 480.0)
+    // Main → instrument → secondary → main. No previous viewport height may leak across switches.
+    for (w, h) in [(2032,1082), (800,336), (800,260), (800,480), (480,192), (1024,600), (2032,1082)] {
+        let ratio = NiuPreviewGeometry.inlineHeightRatio(frame: CGSize(width: w, height: h), unitCrop: nil)!
+        expect(abs(1140 * ratio - 1140 * CGFloat(h) / CGFloat(w)) < 0.001, "手机预览按当前视频帧等比显示")
+    }
+    let croppedRatio = NiuPreviewGeometry.inlineHeightRatio(frame: CGSize(width: 800, height: 480), unitCrop: unitCrop)!
+    expect(abs(400 * croppedRatio - 220) < 0.001, "预览高度仅扣除一次指定边距")
+    expect(NiuPreviewGeometry.inlineHeightRatio(frame: .zero, unitCrop: nil) == nil, "忽略空帧")
     let expandedFrame = NiuPreviewGeometry.sourceFrame(in: previewBounds, unitCrop: unitCrop)
     expect(abs(expandedFrame.minY + 20) < 0.001 && abs(expandedFrame.height - 240) < 0.001,
            "CarPlay 预览隐藏顶部留白并保留原始触控坐标")

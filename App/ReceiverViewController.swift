@@ -3333,7 +3333,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         restoreInlineVideoSurface()
         videoHeight = inlineVideoContainer.heightAnchor.constraint(equalTo: inlineVideoContainer.widthAnchor,
                                                                     multiplier: displayAspectHeight)
-        videoHeight.priority = .defaultLow
+        videoHeight.priority = .defaultHigh
         videoHeight.isActive = true
         stack.addArrangedSubview(inlineVideoContainer)
         phoneSource.isHidden = true
@@ -3443,6 +3443,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 if let image { try self.videoSurface.enqueueUltra(image) }
                 else if let data { try self.videoSurface.enqueue(accessUnit: data, codec: codec) }
                 else { return }
+                if self.activeCluster != nil, let size = self.videoSurface.frameSize {
+                    self.updateInlineHeight(for: size)
+                }
                 if !self.displayedVideo {
                     self.inlineVideoContainer.isHidden = false
                     self.displayedVideo = true
@@ -4015,15 +4018,25 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         guard videoHeight != nil else { return }
         let plan = running ? (liveDisplay ?? planDisplay(for: targetScreen)) : planDisplay(for: targetScreen)
-        // Main video can be almost square after negotiating the cropped map.
-        // The phone cluster has its own, usually much wider, output aspect.
-        let local = activeCluster?.previewCluster == true ? activeCluster?.ultra?.output : nil
-        let width = (local?.width ?? CGFloat(plan.width)) * (inlineVideoCrop?.width ?? 1)
-        let height = (local?.height ?? CGFloat(plan.height)) * (inlineVideoCrop?.height ?? 1)
+        // Switching sources resets the surface. Use the planned canvas until the
+        // first frame, then keep the actual aspect through rotation and relayout.
+        if let cluster = activeCluster {
+            if let size = videoSurface.frameSize { return updateInlineHeight(for: size) }
+            if cluster.previewCluster, let ultra = cluster.ultra {
+                return updateInlineHeight(for: UltraPanel.canvasSize(for: ultra.output))
+            }
+        }
+        updateInlineHeight(for: CGSize(width: plan.width, height: plan.height))
+    }
+
+    private func updateInlineHeight(for size: CGSize) {
+        guard let ratio = NiuPreviewGeometry.inlineHeightRatio(frame: size, unitCrop: inlineVideoCrop),
+              abs(videoHeight.multiplier - ratio) > 0.00001 else { return }
         videoHeight.isActive = false
         videoHeight = inlineVideoContainer.heightAnchor.constraint(equalTo: inlineVideoContainer.widthAnchor,
-                                                           multiplier: height / width)
-        videoHeight.priority = .defaultLow
+                                                                   multiplier: ratio)
+        // UIStackView must still be able to collapse the hidden preview.
+        videoHeight.priority = .defaultHigh
         videoHeight.isActive = true
     }
     @objc private func keepAliveChanged() {
