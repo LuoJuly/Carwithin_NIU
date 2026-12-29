@@ -131,6 +131,10 @@ class NiuWifiJoinTest {
         assertEquals("小牛 FX 风速 2026 4.3 寸", fx.model.title)
         assertEquals(nx.copy(model = fx.model), fx)
         for (field in NiuPhotoField.entries) assertEquals(nx[field], fx[field])
+        assertEquals("20", niuPhotoModelReferenceProtocol(nx.model))
+        assertEquals(20, niuPhotoModelDefaultBleVersion(nx.model))
+        assertEquals("21", niuPhotoModelReferenceProtocol(fx.model))
+        assertEquals(21, niuPhotoModelDefaultBleVersion(fx.model))
         assertEquals(false, NiuProfileSnapshotCodec.keyPhoto(nx.model) == NiuProfileSnapshotCodec.keyPhoto(fx.model))
     }
 

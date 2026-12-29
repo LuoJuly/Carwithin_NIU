@@ -17551,9 +17551,9 @@ extension NiuPhotoModel {
     /// protocol is always kept from the authorized GATT session.
     func defaultBLEProtocolVersion(observed: Int? = nil) -> Int {
         switch self {
-        case .play, .nltCiti2025, .nstSport2025, .nxtSport, .wind, .fxWind, .mtSport2026:
+        case .play, .nltCiti2025, .nstSport2025, .nxtSport, .wind, .mtSport2026:
             return 20
-        case .nlCiti2025, .nstCiti2026, .fsCiti2026, .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026, .nxWindPlus, .fxWindPlus:
+        case .nlCiti2025, .nstCiti2026, .fsCiti2026, .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026, .nxWindPlus, .fxWindPlus, .fxWind:
             return 21
         case .fxtSport:
             if let observed, [20, 21].contains(observed) { return observed }

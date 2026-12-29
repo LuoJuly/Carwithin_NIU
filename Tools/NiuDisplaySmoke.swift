@@ -603,12 +603,14 @@ struct NiuDisplaySmoke {
         precondition(NiuBLEPresetMetadata.associatedModel(for: first, defaults: defaults) == "wind")
         precondition(NiuBLEPresetMetadata.associatedModel(for: second, defaults: defaults) == "nltCiti2025")
 
-        for raw in ["play", "nltCiti2025", "nstSport2025", "nxtSport", "wind", "fxWind", "mtSport2026", "fxtSport"] {
+        for raw in ["play", "nltCiti2025", "nstSport2025", "nxtSport", "wind", "mtSport2026", "fxtSport"] {
             precondition(NiuBLEPresetMetadata.referenceProtocol(forModelRawValue: raw) == .v20)
         }
-        for raw in ["nxt2Citi2026", "nxt2Sport2026", "nxMarathon2026", "nstCiti2026", "nlCiti2025", "fsCiti2026", "nxWindPlus", "fxWindPlus"] {
+        for raw in ["nxt2Citi2026", "nxt2Sport2026", "nxMarathon2026", "nstCiti2026", "nlCiti2025", "fsCiti2026", "nxWindPlus", "fxWindPlus", "fxWind"] {
             precondition(NiuBLEPresetMetadata.referenceProtocol(forModelRawValue: raw) == .v21)
         }
+        precondition(NiuBLEPresetMetadata.referenceProtocol(forModelRawValue: "wind") == .v20 &&
+                     NiuBLEPresetMetadata.referenceProtocol(forModelRawValue: "fxWind") == .v21)
         precondition(NiuBLEPresetMetadata.referenceProtocol(forModelRawValue: "unknown") == nil)
 
         // Real GATT protocol wins over an associated model's reference protocol.

@@ -84,6 +84,7 @@ class NiuBleTransferPolicyTest {
             NiuPhotoModel.NXT2_CITI_2026,
             NiuPhotoModel.NXT2_SPORT_2026,
             NiuPhotoModel.NX_MARATHON_2026,
+            NiuPhotoModel.FX_WIND,
         )) {
             val decision = niuBleResolveTransferStrategy(niuBleDefaultTransferConfig(model, 21), model, 21)
             assertEquals(model.name, NiuBleTransferStrategy.STANDARD, decision.strategy)

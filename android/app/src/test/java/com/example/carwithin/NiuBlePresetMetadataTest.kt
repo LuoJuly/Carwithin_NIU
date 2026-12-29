@@ -148,7 +148,7 @@ class NiuBlePresetMetadataTest {
     @Test fun modelReferenceProtocolsAreExplicitAndNeverUsedForSending() {
         for (model in listOf(
             NiuPhotoModel.PLAY, NiuPhotoModel.NLT_CITI_2025, NiuPhotoModel.NST_SPORT_2025,
-            NiuPhotoModel.NXT_SPORT, NiuPhotoModel.WIND, NiuPhotoModel.FX_WIND,
+            NiuPhotoModel.NXT_SPORT, NiuPhotoModel.WIND,
             NiuPhotoModel.FXT_SPORT, NiuPhotoModel.MT_SPORT_2026,
         )) {
             assertEquals("20", niuPhotoModelReferenceProtocol(model))
@@ -161,10 +161,15 @@ class NiuBlePresetMetadataTest {
             NiuPhotoModel.NXT2_CITI_2026, NiuPhotoModel.NXT2_SPORT_2026,
             NiuPhotoModel.NX_MARATHON_2026,
             NiuPhotoModel.NX_WIND_PLUS, NiuPhotoModel.FX_WIND_PLUS,
+            NiuPhotoModel.FX_WIND,
         )) {
             assertEquals("21", niuPhotoModelReferenceProtocol(model))
             assertEquals(21, niuPhotoModelDefaultBleVersion(model))
         }
+        assertEquals("20", niuPhotoModelReferenceProtocol(NiuPhotoModel.WIND))
+        assertEquals(20, niuPhotoModelDefaultBleVersion(NiuPhotoModel.WIND))
+        assertEquals("21", niuPhotoModelReferenceProtocol(NiuPhotoModel.FX_WIND))
+        assertEquals(21, niuPhotoModelDefaultBleVersion(NiuPhotoModel.FX_WIND))
         assertEquals(20, niuPhotoModelDefaultBleVersion(NiuPhotoModel.FXT_SPORT))
         assertEquals(21, niuPhotoModelDefaultBleVersion(NiuPhotoModel.FXT_SPORT, observedProtocol = 21))
         assertEquals(20, niuPhotoModelDefaultBleVersion(NiuPhotoModel.FXT_SPORT, observedProtocol = 20))

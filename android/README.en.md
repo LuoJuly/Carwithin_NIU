@@ -157,6 +157,7 @@ In Settings → Battery & BMS, scan for a device, configure the battery card, or
 | NIU NXT Ultra 2025 5-inch | Android phone hotspot verified, compatible Wi-Fi pending. |
 | NIU FXT Ultra 2025 | 800×336 / 60 FPS / 6 Mbps defaults provided; Android hardware verification pending |
 | NIU NXT Hyper 2024, NX Hyper 2024 | iOS dashboard Wi-Fi / Android phone hotspot. iOS verified / Android verified. |
+| NIU FX Wind 2026 4.3-inch | Auto (Bluetooth 21) reference, uses the measured GATT version (Bluetooth 20 remains supported); Bluetooth images at 345×255, 40% / 30% JPEG quality, 300 ms minimum interval. Unverified. |
 | NIU NX Wind Plus 2026 | Auto (Bluetooth 21) reference: Standard first at 21 (300 ms base); measured 20 uses Compatibility (450–650 ms); 345×255, 3500 bytes, 50% / 30% JPEG quality, unverified |
 | NIU FX Wind Plus 2026 | Auto (Bluetooth 21) reference: Standard first at 21 (300 ms base); measured 20 uses Compatibility (450–650 ms); 345×255, 3500 bytes, 50% / 30% JPEG quality, unverified |
 | NIU NST Citi 2026 4.3-inch | Bluetooth images at 345×255, 50% / 70% JPEG quality, 300 ms minimum interval, repeated frames enabled. Unverified. |
