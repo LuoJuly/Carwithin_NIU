@@ -4014,8 +4014,8 @@ public enum NiuHDJPEGEncoder: Int, CaseIterable, Equatable, Sendable {
     case mozjpeg = 3
 
     public static func normalized(_ raw: Int?) -> NiuHDJPEGEncoder {
-        guard let raw, let encoder = NiuHDJPEGEncoder(rawValue: raw) else { return .system }
-        return encoder
+        guard let raw else { return .sjpeg }
+        return NiuHDJPEGEncoder(rawValue: raw) ?? .system
     }
 
     public var title: String {

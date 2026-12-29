@@ -368,7 +368,7 @@ internal fun niuBlePrepareNavigationImage(
             }
             val hdEnabled = settings.photoOptions?.hdNavigation == true
             val hdEncoder = if (hdEnabled) {
-                NiuHdJpeg.normalizeEncoder(settings.photoOptions?.hdJpegEncoder ?: NiuHdJpeg.systemEncoder)
+                NiuHdJpeg.normalizeEncoder(settings.photoOptions?.hdJpegEncoder ?: NiuHdJpeg.defaultEncoder)
             } else {
                 NiuHdJpeg.systemEncoder
             }
@@ -597,7 +597,7 @@ internal fun NiuBleImagePreviewDialog(
                 val photo = result.image
                 onLiveLog("测试图已准备 · ${photo.width}×${photo.height} · ${photo.jpeg.size}/${photo.maxBytes} 字节 · 尚未发送")
                 if (settings.photoOptions?.hdNavigation == true) {
-                    val requested = NiuHdJpeg.normalizeEncoder(photo.hdEncoderRequested ?: NiuHdJpeg.systemEncoder)
+                    val requested = NiuHdJpeg.normalizeEncoder(photo.hdEncoderRequested ?: settings.photoOptions?.hdJpegEncoder ?: NiuHdJpeg.defaultEncoder)
                     val actual = NiuHdJpeg.normalizeEncoder(photo.hdEncoderActual ?: NiuHdJpeg.systemEncoder)
                     onLiveLog(NiuHdJpeg.encoderDiagnostic(requested, actual, photo.hdEncoderFallback))
                 }
@@ -639,7 +639,7 @@ internal fun NiuBleImagePreviewDialog(
                             image.inspection.detail,
                     )
                     if (settings.photoOptions?.hdNavigation == true) {
-                        val requested = NiuHdJpeg.normalizeEncoder(image.hdEncoderRequested ?: NiuHdJpeg.systemEncoder)
+                        val requested = NiuHdJpeg.normalizeEncoder(image.hdEncoderRequested ?: settings.photoOptions?.hdJpegEncoder ?: NiuHdJpeg.defaultEncoder)
                         val actual = NiuHdJpeg.normalizeEncoder(image.hdEncoderActual ?: NiuHdJpeg.systemEncoder)
                         onLog(NiuHdJpeg.encoderDiagnostic(requested, actual, image.hdEncoderFallback))
                     }

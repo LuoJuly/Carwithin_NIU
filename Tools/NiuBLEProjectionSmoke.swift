@@ -5591,8 +5591,11 @@ struct NiuBLEProjectionSmoke {
                 for model in NiuPhotoModel.allCases {
                     check(NiuPhotoField.modelBool("hdNavigation", for: model, defaults: store, initial: true),
                           "HD defaults on per model")
+                    check(NiuPhotoField.modelHdJpegEncoder(for: model, defaults: store) == 2,
+                          "HD encoder defaults to sjpeg per model")
+                    store.set(0, forKey: NiuPhotoField.modelPrefix(model) + "hdJpegEncoder")
                     check(NiuPhotoField.modelHdJpegEncoder(for: model, defaults: store) == 0,
-                          "HD encoder defaults to system per model")
+                          "Explicit system JPEG selection is preserved")
                     store.set(3, forKey: NiuPhotoField.modelPrefix(model) + "hdJpegEncoder")
                     check(NiuPhotoField.modelHdJpegEncoder(for: model, defaults: store) == 3,
                           "HD encoder persists per model")
@@ -5600,8 +5603,8 @@ struct NiuBLEProjectionSmoke {
                     check(NiuPhotoField.hasStoredOverrides(for: model, defaults: store), "HD override")
                     NiuPhotoField.reset(for: model, defaults: store)
                     check(!NiuPhotoField.hasStoredOverrides(for: model, defaults: store), "HD reset")
-                    check(NiuPhotoField.modelHdJpegEncoder(for: model, defaults: store) == 0,
-                          "HD encoder reset to system")
+                    check(NiuPhotoField.modelHdJpegEncoder(for: model, defaults: store) == 2,
+                          "HD encoder reset to sjpeg")
                 }
                 store.set(99, forKey: NiuPhotoField.modelPrefix(.wind) + "hdJpegEncoder")
                 check(NiuPhotoField.modelHdJpegEncoder(for: .wind, defaults: store) == 0,
@@ -7899,7 +7902,7 @@ struct NiuBLEProjectionSmoke {
               NiuHDJPEGEncoder.sjpeg.rawValue == 2 &&
               NiuHDJPEGEncoder.mozjpeg.rawValue == 3 &&
               NiuHDJPEGEncoder.normalized(99) == .system &&
-              NiuHDJPEGEncoder.normalized(nil) == .system,
+              NiuHDJPEGEncoder.normalized(nil) == .sjpeg,
               "HD encoder identifiers match shared 0...3 contract")
 
         var systemCallsWhenNativeRequested = 0

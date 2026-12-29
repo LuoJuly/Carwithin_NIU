@@ -342,7 +342,7 @@ internal object NiuProfileSnapshotCodec {
             adaptiveTransfer = optionalBool(json, "adaptiveTransfer", false) ?: return null,
             hdNavigation = optionalBool(json, "hdNavigation", true) ?: return null,
             hdJpegEncoder = if (!json.has("hdJpegEncoder")) {
-                NiuHdJpeg.systemEncoder
+                NiuHdJpeg.defaultEncoder
             } else {
                 int(json, "hdJpegEncoder")?.takeIf { it in NiuHdJpeg.encoderCodes } ?: return null
             },

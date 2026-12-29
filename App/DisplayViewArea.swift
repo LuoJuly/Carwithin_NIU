@@ -2227,11 +2227,13 @@ struct NiuWifiSnapshot: Equatable, Sendable {
 }
 
 struct NiuBleSnapshot: Equatable, Sendable {
+    // Persisted sjpeg ID shared with Android and NiuHDJPEGEncoder.
+    static let defaultHdJpegEncoder = 2
     var fields: [String: Int]
     var adaptive: Bool
     var adaptiveTransfer: Bool
     var hdNavigation: Bool = true
-    var hdJpegEncoder: Int = 0
+    var hdJpegEncoder: Int = NiuBleSnapshot.defaultHdJpegEncoder
     var autoReconnect: Bool
     var skipSame: Bool
     var stretchVideo: Bool = true
@@ -2387,7 +2389,7 @@ enum NiuSnapshotCodec {
         guard expectedScope == storedScope else { throw NiuSnapshotError.wrongDevice }
         let hdJpegEncoder: Int
         if object["hdJpegEncoder"] == nil {
-            hdJpegEncoder = 0
+            hdJpegEncoder = NiuBleSnapshot.defaultHdJpegEncoder
         } else if let value = int(object["hdJpegEncoder"]) {
             hdJpegEncoder = value
         } else {

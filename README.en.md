@@ -129,7 +129,7 @@ Select your vehicle in Vehicle Presets and open Bluetooth Presets. The matching 
 
 **HD images** is on by default for all Bluetooth projection models. Under **Bluetooth output settings**, turn it on to select an **Image encoder**. Each model remembers its own settings.
 
-- **System JPEG** is the default. Choose **libjpeg-turbo**, **sjpeg** or **MozJPEG** to compare the same scene on your dashboard. If an encoder cannot produce a compatible frame within the size limit, the app falls back to system JPEG.
+- **sjpeg** is the default for HD images. Saved choices are preserved. You can also select **System JPEG**, **libjpeg-turbo** or **MozJPEG**. If the selected encoder cannot produce a compatible frame within the size limit, the app falls back to system JPEG.
 - HD can raise the first or subsequent frame quality by up to 20 percentage points. Adaptive transfer takes priority when active. With HD off, the app uses ordinary system JPEG at the configured quality or lower. Resolution, image size limits and Wi-Fi video settings stay unchanged.
 - For a useful comparison, keep the model, image source and size limit unchanged. Compare text, route edges, color blocks and update delays. Equal quality numbers across encoders do not guarantee equal file sizes or detail.
 

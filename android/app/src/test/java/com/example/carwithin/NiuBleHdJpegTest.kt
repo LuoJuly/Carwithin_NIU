@@ -208,6 +208,20 @@ class NiuBleHdJpegTest {
         assertTrue(hd.result.quality!! > ordinary.result.quality!!)
     }
 
+    @Test fun hdWithoutExplicitChoiceUsesSjpeg() {
+        val selection = niuBleSelectAdaptiveJpeg(
+            hdEnabled = true, maxBytes = 9216, startQuality = 40,
+            previousHdQuality = null, adaptive = false,
+            encode = { error("Unexpected system fallback") },
+            nativeEncode = { codec, _ ->
+                assertEquals(NiuHdJpeg.sjpegEncoder, codec)
+                sizedJpeg(500)
+            },
+        )
+        assertEquals(NiuHdJpeg.sjpegEncoder, selection.actualEncoder)
+        assertFalse(selection.encoderFallback)
+    }
+
     @Test fun hdSelectedNativeEncoderIsPassedThroughWithoutCallingSystem() {
         for (codec in 1..3) {
             val nativeCalls = mutableListOf<Pair<Int, Int>>()

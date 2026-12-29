@@ -14,6 +14,7 @@ internal object NiuHdJpeg {
     internal const val libjpegTurboEncoder = 1
     internal const val sjpegEncoder = 2
     internal const val mozJpegEncoder = 3
+    internal const val defaultEncoder = sjpegEncoder
     internal val encoderCodes = 0..3
 
     fun normalizeEncoder(codec: Int): Int = if (codec in encoderCodes) codec else systemEncoder
@@ -146,7 +147,7 @@ internal fun niuBleSelectAdaptiveJpeg(
     adaptive: Boolean,
     encode: (Int) -> ByteArray?,
     accept: (ByteArray) -> Boolean = { true },
-    hdEncoder: Int = NiuHdJpeg.systemEncoder,
+    hdEncoder: Int = if (hdEnabled) NiuHdJpeg.defaultEncoder else NiuHdJpeg.systemEncoder,
     nativeEncode: ((Int, Int) -> ByteArray?)? = null,
 ): NiuBleAdaptiveJpegSelection {
     val requested = NiuHdJpeg.normalizeEncoder(hdEncoder)

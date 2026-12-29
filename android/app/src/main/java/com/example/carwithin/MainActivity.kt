@@ -213,7 +213,7 @@ internal fun loadPhotoOptions(prefs: android.content.SharedPreferences, model: N
             prefs.getInt(prefix + "aspectX", 100).coerceIn(50, 150),
             prefs.getInt(prefix + "aspectY", 100).coerceIn(50, 150)),
         hdNavigation = prefs.getBoolean(prefix + "hdNavigation", true),
-        hdJpegEncoder = NiuHdJpeg.normalizeEncoder(prefs.getInt(prefix + "hdJpegEncoder", NiuHdJpeg.systemEncoder)))
+        hdJpegEncoder = NiuHdJpeg.normalizeEncoder(prefs.getInt(prefix + "hdJpegEncoder", NiuHdJpeg.defaultEncoder)))
 }
 
 class MainActivity : ComponentActivity() {

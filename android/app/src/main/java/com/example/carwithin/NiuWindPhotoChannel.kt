@@ -188,7 +188,7 @@ internal data class NiuPhotoOptions(
     val stretchVideo: Boolean = true,
     val compensation: NiuAspectCompensation = NiuAspectCompensation(enabled = true),
     val hdNavigation: Boolean = true,
-    val hdJpegEncoder: Int = NiuHdJpeg.systemEncoder,
+    val hdJpegEncoder: Int = NiuHdJpeg.defaultEncoder,
 ) {
     operator fun get(field: NiuPhotoField): Int =
         values[field]?.takeIf { it in field.range } ?: model.initial(field)
