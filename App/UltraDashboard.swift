@@ -33,7 +33,7 @@ enum UltraPreferences {
                                     operatingSystemSupportsUltra: nativeUltraAvailable)
     }
     static var attempt: UltraAttempt {
-        UltraAttempt.effectiveLoad(nativeSupported: nativeUltraSupported)
+        UltraMapSource.load() == .main ? .local : UltraAttempt.effectiveLoad(nativeSupported: nativeUltraSupported)
     }
     static let layoutKey = "ultraLayout"
     static let paletteKey = "ultraPalette"
@@ -212,6 +212,7 @@ final class UltraDashboard: @unchecked Sendable {
     let theme: UltraTheme?
     let attempt: UltraAttempt
     let mainBar = UltraMainBar.load()
+    let mapSource = UltraMapSource.load()
     let speedScale = UltraSpeedScale.load()
     let consoleDark: Bool
     @MainActor var onStartupStall: (() -> Void)?

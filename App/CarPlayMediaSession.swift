@@ -107,7 +107,9 @@ final class CarPlayMediaSession {
         ultraRelease = UltraAttempt.releaseScreen(resource)
     }
     private var ultraMainRequested = false
+    var presentedMainNavigation = false
     var ultraSourceIsMap: Bool {
+        if presentedMainNavigation { return false }
         if cluster?.ultra?.attempt == .local && !ultraMapOpened { return false }
         return presentedView == .cluster || presentedView == .pair || presentedView == .separate
     }
@@ -286,6 +288,7 @@ final class CarPlayMediaSession {
                 queue.asyncAfter(deadline: .now() + .seconds(6)) { [weak self, weak listener] in
                     guard let self, let listener, self.eventListener === listener, let active = self.ultra else { return }
                     active.logIAPStatus()
+                    active.logClusterStartup()
                     self.onLog?(CWL("Ultra 启动检查：110 {1} 字节，111 {2} 字节，uiSync {3}，画面 {4}。",
                         [String(self.videoBytes), String(self.ultraMapBytes), active.uiStatus,
                          self.presentedView?.title ?? CWL("等待首帧")]))

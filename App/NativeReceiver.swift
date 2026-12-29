@@ -1499,7 +1499,8 @@ final class NativeReceiver {
                     return
                 }
                 routed = points.compactMap { point in
-                    guard let x = view.mainX(point.x, browserCanvas: padded), let y = view.mainY(point.y) else { return nil }
+                    let aspect = selected == .separate ? 1920.0 / 720 : Double(size.width) / Double(max(1, size.height))
+                    guard let (x, y) = view.mainPoint(x: point.x, y: point.y, browser: padded, aspect: aspect) else { return nil }
                     return TouchPoint(id: point.id, x: x, y: y)
                 }
             } else {
@@ -1954,7 +1955,7 @@ final class NativeReceiver {
                                 self.previewUltra(image, dashboard: dashboard, separate: true)
                             }
                         }
-                        compositor.onFrame = { [weak self, weak media, weak state, run = generation] image, view, themed, musicPanel in
+                        compositor.onFrame = { [weak self, weak media, weak state, run = generation] image, view, themed, musicPanel, mirror in
                             guard let queue = self?.queue, pendingFrames.wait(timeout: .now()) == .success else { return }
                             queue.async { [weak self, weak media, weak state] in
                                 defer { pendingFrames.signal() }
@@ -1977,6 +1978,7 @@ final class NativeReceiver {
                                 }
                                 if view != .main { media.lastInstrumentOutput = ProcessInfo.processInfo.systemUptime }
                                 media.presentedMusicPanel = musicPanel
+                                media.presentedMainNavigation = mirror
                                 if media.presentedView != view || media.showingTheme != themed {
                                     media.presentedView = view
                                     media.showingTheme = themed

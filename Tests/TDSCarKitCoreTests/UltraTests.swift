@@ -5,6 +5,86 @@ import CoreGraphics
 final class UltraTests: XCTestCase {
     typealias Fields = [String: Any]
 
+    func testMainMapPreferenceAndNineLayouts() throws {
+        let name = UUID().uuidString
+        let prefs = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { prefs.removePersistentDomain(forName: name) }
+        XCTAssertEqual(UltraMapSource.load(prefs), .factory)
+        XCTAssertEqual(UltraMapQuality.load(prefs), .hd)
+        prefs.set("smart", forKey: UltraMapSource.preference)
+        XCTAssertEqual(UltraMapSource.load(prefs), .smart)
+        prefs.set("unrecognized", forKey: UltraMapSource.preference)
+        XCTAssertEqual(UltraMapSource.load(prefs), .factory)
+        let output = CGSize(width: 800, height: 336)
+        for key in ["Cobranded", "DigiRing", "Modular", "DigiBand", "DigiBandTicks",
+                    "SingleDigiRing", "SingleDigiBand", "SingleDigiBandTicks", "MapsMedia"] {
+            let layout = UltraLayout(id: key, name: key, active: [:], palettes: [])
+            let requested = UltraMapQuality.hd.request(layout: layout, output: output)
+            if key.hasPrefix("Single") {
+                XCTAssertEqual(requested, CGSize(width: 856, height: 752))
+            } else if key == "MapsMedia" {
+                XCTAssertEqual(requested.width, 1920)
+            } else {
+                XCTAssertEqual(requested, CGSize(width: 832, height: 600))
+            }
+            for quality in UltraMapQuality.allCases {
+                let size = quality.request(layout: layout, output: output)
+                XCTAssertTrue((320...1920).contains(Int(size.width)) && (320...1080).contains(Int(size.height)))
+                XCTAssertEqual(Int(size.width) % 8 + Int(size.height) % 8, 0)
+            }
+        }
+    }
+
+    func testBlackStartupAndSmartMapRecovery() {
+        var state = UltraMapSwitch()
+        state.observe(usable: false, now: 0)
+        state.observe(usable: true, now: 1.5)
+        XCTAssertFalse(state.usingMain)
+        state.observe(usable: false, now: 2)
+        state.observe(usable: false, now: 4)
+        XCTAssertTrue(state.usingMain)
+        state.observe(usable: true, now: 5)
+        state.observe(usable: nil, now: 5.5)
+        state.observe(usable: true, now: 6)
+        XCTAssertTrue(state.usingMain)
+        state.observe(usable: true, now: 7)
+        XCTAssertFalse(state.usingMain)
+    }
+
+    func testMainDockRequiresRepeatedIconBarAndConvertsBottomOrigin() {
+        let frame = CGRect(x: 0, y: 0, width: 320, height: 240)
+        for edge in [UltraMainDock.Edge.left, .right, .bottom] {
+            var detector = UltraMainDock()
+            func color(_ x: Int, _ y: Int) -> UInt32 {
+                let depth = edge == .bottom ? 239 - y : (edge == .left ? x : 319 - x)
+                if depth >= 32 { return 0xeeeeee }
+                let t = edge == .bottom ? x : y
+                return (9...22).contains(depth) && t % 40 < 16 ? 0x88bbff : 0x181818
+            }
+            detector.sample(width: 320, height: 240, pixel: color)
+            XCTAssertNil(detector.confirmed)
+            detector.sample(width: 320, height: 240, pixel: color)
+            XCTAssertEqual(detector.confirmed, UltraMainDock.Match(edge: edge, pixels: 32))
+            XCTAssertEqual(detector.confirmed?.crop(frame),
+                           CGRect(x: edge == .left ? 32 : 0, y: edge == .bottom ? 32 : 0,
+                                  width: edge == .bottom ? 320 : 288, height: edge == .bottom ? 208 : 240))
+            for _ in 0..<2 {
+                detector.sample(width: 320, height: 240) { x, _ in x < 32 ? 0 : 0xffffff }
+                XCTAssertNil(detector.confirmed)
+            }
+        }
+    }
+
+    func testMainMapTouchesExcludeLetterboxingAndInstrument() throws {
+        let aspect = 832.0 / 600
+        XCTAssertNil(UltraView.main.mainPoint(x: 0.1, y: 0.5, browser: false, aspect: aspect))
+        XCTAssertNil(UltraView.pair.mainPoint(x: 0.5, y: 0.2, browser: true, aspect: aspect))
+        XCTAssertNil(UltraView.pair.mainPoint(x: 0.3, y: 0.8, browser: true, aspect: aspect))
+        let hit = try XCTUnwrap(UltraView.pair.mainPoint(x: 0.435, y: 0.75, browser: true, aspect: aspect))
+        XCTAssertEqual(hit.0, 0.25, accuracy: 0.0001)
+        XCTAssertEqual(hit.1, 0.5, accuracy: 0.0001)
+    }
+
     func testUltraMediaSubscriptionAndArtworkNegotiation() throws {
         let address = "00:11:22:33:44:55"
         let basic = try AccessoryMessages.identification(name: "test", deviceID: address)

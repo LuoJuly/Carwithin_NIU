@@ -3835,6 +3835,23 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             return DisplayPlan(width: canvas.width, height: canvas.height, fps: 30, codec: .h264, iconWidthMM: icon)
         }
         if usesUltra {
+            if ultraAttempt == .local, UltraMapSource.load() != .factory,
+               let layout = UltraPreferences.selection(UltraPreferences.load(), dark: false)?.layout {
+                let output: CGSize
+                if outputMode == .niu {
+                    let resolution = NiuVideoSettings.load().resolution
+                    output = CGSize(width: resolution.width, height: resolution.height)
+                } else if outputMode == .niuBLE {
+                    let model = NiuPhotoModel.current
+                    output = CGSize(width: NiuPhotoField.width.read(for: model), height: NiuPhotoField.height.read(for: model))
+                } else {
+                    output = CGSize(width: screen?.width ?? 800, height: screen?.height ?? 336)
+                }
+                let size = UltraMapQuality.load().request(layout: layout, output: output)
+                // Keep the original display density while resizing 110 and its HID range together.
+                return DisplayPlan(width: Int(size.width), height: Int(size.height), fps: 30, codec: .h264,
+                                   iconWidthMM: Int((size.width * 311 / 1920).rounded()))
+            }
             // All supported cluster/center pairs declare 1920×720 at 157 dpi.
             // NIU's final encode size and BLE JPEG limits are independent.
             return DisplayPlan(width: 1920, height: 720, fps: 30, codec: ultraAttempt == .local || UltraPreferences.load() == nil ? .h264 : .h265, iconWidthMM: 311)
@@ -4365,7 +4382,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             baseSelection = UltraManagedMapRecovery.localFallbackMode(baseSelection)
         }
         automaticLocalMapFallback = false
-        let selected: CarPlayClusterMode = ultra != nil && baseSelection == .main ? .map : baseSelection
+        let selected: CarPlayClusterMode = ultra != nil && (baseSelection == .main || ultra?.mapSource == .main) ? .map : baseSelection
         if !projectionStyle.standalone,
            ultra != nil || (selected != .main && (outputMode != .browser || config.videoOutputPort != nil)) {
             config.cluster = CarPlayClusterSession(mode: selected, supportsGuidance: supportsClusterCard,
@@ -14233,6 +14250,10 @@ extension ReceiverViewController {
                 }
                 sections.append(SettingsSection(CWL("Ultra 画面"), footer: CWL("连接中可直接切换。「手机主屏 · 车端仪表」让手机单独显示可触控的主屏，车端或浏览器只显示仪表。「双屏组合」在同一画面上下排列仪表和主屏。"), screens))
             }
+            // The mirrored source already includes the main app's maneuver UI.
+            if ultra && (self.activeCluster?.ultra?.mapSource ?? UltraMapSource.load()) == .main {
+                return sections
+            }
             // The Ultra presentation and the map content are independent.
             // Follow Main is a standard-session option. Ultra already starts
             // with the map when that preference is saved.
@@ -22621,8 +22642,29 @@ private struct CarPlayModePicker: View {
     }
 
     private var nativeUltraSupported: Bool { UltraPreferences.nativeUltraSupported }
+    private var mapSourceSection: some View {
+        Section {
+            Picker(CWL("地图来源"), selection: $mapSource) {
+                Text(CWL("原厂副屏")).tag(UltraMapSource.factory)
+                Text(CWL("主屏导航")).tag(UltraMapSource.main)
+                Text(CWL("智能切换")).tag(UltraMapSource.smart)
+            }
+            if mapSource != .factory && effectiveStartup == .local {
+                Picker(CWL("主屏导航清晰度"), selection: $mapQuality) {
+                    ForEach(UltraMapQuality.allCases, id: \.rawValue) { level in
+                        Text(verbatim: level.rawValue).tag(level)
+                    }
+                }
+            }
+        } footer: {
+            Text(CWL("智能切换优先使用副屏，持续黑屏或缺帧时改用主屏，恢复后切回。原厂启动时主屏固定为 1920×720。"))
+            if mapSource != .factory {
+                Text(CWL("主屏导航会把当前 CarPlay 应用画面同步到仪表，包括切换应用后的内容。仅仪表尝试裁掉菜单栏。需要已导入的主题，重启 CarPlay 后生效。"))
+            }
+        }
+    }
     private var effectiveStartup: UltraAttempt {
-        UltraAttempt.effective(raw: startup, nativeSupported: nativeUltraSupported)
+        mapSource == .main ? .local : UltraAttempt.effective(raw: startup, nativeSupported: nativeUltraSupported)
     }
     private var startupSelection: Binding<UltraAttempt> {
         Binding(get: { effectiveStartup }, set: { value in
@@ -22644,6 +22686,8 @@ private struct CarPlayModePicker: View {
     @AppStorage(UltraCenterReading.preference) private var centerReading: UltraCenterReading = .battery
     @AppStorage(UltraAttempt.preference) private var startup = UltraAttempt.managed.rawValue
     @AppStorage(UltraMainBar.preference) private var mainBar: UltraMainBar = .factory
+    @AppStorage(UltraMapSource.preference) private var mapSource: UltraMapSource = .factory
+    @AppStorage(UltraMapQuality.preference) private var mapQuality: UltraMapQuality = .hd
     @State private var selection = CarPlayConnectionMode.load()
     @State private var theme = UltraPreferences.load()
     @State private var importing = false
@@ -22988,9 +23032,11 @@ private struct CarPlayModePicker: View {
                         Text(verbatim: "DPManaged").tag(UltraAttempt.managed)
                         Text(CWL("本地合成")).tag(UltraAttempt.local)
                     }
-                    .disabled(!nativeUltraSupported)
+                    .disabled(!nativeUltraSupported || mapSource == .main)
                 } footer: {
-                    if nativeUltraSupported {
+                    if mapSource == .main {
+                        Text(CWL("主屏导航使用本地合成，保留已保存的启动方式。"))
+                    } else if nativeUltraSupported {
                         Text(CWL("原厂模式由 iPhone 启动。选择本地合成可使用普通 CarPlay 视频和已导入的原厂主题，不依赖原厂布局同步。下次启动生效。"))
                     } else {
                         Text(CWL("原厂 CarPlay Ultra 需要运行 iOS 18.5 或更高版本的 iPhone 12 或更新机型。当前设备会自动使用本地合成并锁定启动方式；Ultra 模式保持不变，已保存的启动偏好会保留到满足条件时。下次启动生效。"))
@@ -23006,15 +23052,16 @@ private struct CarPlayModePicker: View {
                         Text(CWL("传统侧栏为实验选项，主屏请求普通 CarPlay 布局，仪表保留原厂同步。实际位置由 iOS 决定。重启 CarPlay 后生效。"))
                     }
                 }
+                mapSourceSection
                 Section {
                     Picker(CWL("仪表中间内容"), selection: $centerContent) {
-                        Text(CWL("原厂地图")).tag(UltraCenterContent.map)
+                        Text(CWL("地图")).tag(UltraCenterContent.map)
                         Text(CWL("音乐卡片")).tag(UltraCenterContent.music)
                         Text(CWL("自动切换")).tag(UltraCenterContent.automatic)
                     }
                     .onChange(of: centerContent) { _ in onContentChange() }
                 } footer: {
-                    Text(CWL("音乐卡片显示在主题的地图区域。自动切换时导航优先，未导航且正在播放时显示音乐。无歌曲信息时保留原厂地图。"))
+                    Text(CWL("音乐卡片显示在地图区域。自动切换时导航优先，未导航且正在播放时显示音乐。无歌曲信息时保留所选地图。"))
                 }
                 themeSection
                 Section {

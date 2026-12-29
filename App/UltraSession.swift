@@ -144,6 +144,21 @@ final class UltraSession {
                  [dashboard.mainBar == .sidebar ? "110 CarPlay / 111 DPManaged" : "DPManaged", theme.center, theme.cluster]))
     }
 
+    func logClusterStartup() {
+        guard managesPanels else { return }
+        guard let lane = lanes[.ui] else {
+            log?(CWL("Ultra 已协商 uiSync，但尚未收到 130 通道请求，无法发送仪表地图布局。"))
+            return
+        }
+        guard lane.connection != nil else {
+            log?(CWL("Ultra 已收到 130 通道请求，仍在等待连接。"))
+            return
+        }
+        if !dashboard.clusterLayoutSynchronized {
+            log?(CWL("Ultra 130 已连接，仪表布局尚未同步。主屏同步不能代替仪表同步。"))
+        }
+    }
+
     var uiStatus: String {
         guard managesPanels else { return "off" }
         guard let lane = lanes[.ui] else { return "no-SETUP" }

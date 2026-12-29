@@ -1,6 +1,171 @@
 {
   "sourceLanguage": "zh-Hans",
   "strings": {
+    "地图来源": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Map source"
+          }
+        }
+      }
+    },
+    "原厂副屏": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Factory cluster"
+          }
+        }
+      }
+    },
+    "主屏导航": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Main screen navigation"
+          }
+        }
+      }
+    },
+    "智能切换": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Smart switching"
+          }
+        }
+      }
+    },
+    "主屏导航清晰度": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Main screen resolution"
+          }
+        }
+      }
+    },
+    "智能切换优先使用副屏，持续黑屏或缺帧时改用主屏，恢复后切回。原厂启动时主屏固定为 1920×720。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Smart switching prefers the cluster feed. If it stays black or stops delivering frames, the main screen takes over until the feed recovers. DPManaged keeps the main screen at 1920×720."
+          }
+        }
+      }
+    },
+    "主屏导航会把当前 CarPlay 应用画面同步到仪表，包括切换应用后的内容。仅仪表尝试裁掉菜单栏。需要已导入的主题，重启 CarPlay 后生效。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The cluster mirrors the active CarPlay app, even when you switch apps. Only the cluster tries to crop the dock. Import a theme and restart CarPlay to apply this setting."
+          }
+        }
+      }
+    },
+    "主屏导航使用本地合成，保留已保存的启动方式。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Main screen navigation uses local composition and preserves your saved startup preference."
+          }
+        }
+      }
+    },
+    "音乐卡片显示在地图区域。自动切换时导航优先，未导航且正在播放时显示音乐。无歌曲信息时保留所选地图。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The music card uses the map area. Automatic mode prioritizes navigation and shows music during playback when navigation is inactive. The selected map stays visible if track information is unavailable."
+          }
+        }
+      }
+    },
+    "Ultra 仪表地图切换到主屏 110。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra cluster map switched to main screen 110."
+          }
+        }
+      }
+    },
+    "Ultra 仪表已停止使用主屏导航。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra stopped mirroring main screen navigation."
+          }
+        }
+      }
+    },
+    "Ultra 主屏导航裁切宽度或高度为 {1} 像素。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra main screen dock crop is {1} pixels."
+          }
+        }
+      }
+    },
+    "Ultra 已协商 uiSync，但尚未收到 130 通道请求，无法发送仪表地图布局。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra negotiated uiSync but has not received a channel 130 request. The cluster map layout cannot be sent yet."
+          }
+        }
+      }
+    },
+    "Ultra 已收到 130 通道请求，仍在等待连接。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra received a channel 130 request and is waiting for a connection."
+          }
+        }
+      }
+    },
+    "Ultra 130 已连接，仪表布局尚未同步。主屏同步不能代替仪表同步。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra channel 130 is connected. The cluster layout still needs its own sync, independent of the main screen."
+          }
+        }
+      }
+    },
     "{1}×{2} · ≤ {3} 字节": {
       "extractionState": "manual",
       "localizations": {

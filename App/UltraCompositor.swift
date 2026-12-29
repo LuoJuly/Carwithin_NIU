@@ -41,6 +41,12 @@ final class UltraCompositor: @unchecked Sendable {
     private var recovery = UltraManagedFallback()
     private var recovering = false
     private var mapRecovery = UltraManagedMapRecovery()
+    private var mapSwitch = UltraMapSwitch()
+    private var nextSwitchProbe: TimeInterval = 0
+    private var dock = UltraMainDock()
+    private var nextDockProbe: TimeInterval = 0
+    private var mirrored = false
+    private var lastDock: UltraMainDock.Match?
     var onSceneStatus: ((String) -> Void)?
     var onMapRecovery: ((UltraManagedMapRecovery.Decision) -> Void)?
     var onCenterFrame: ((Double?, UltraCenterSample?) -> Void)? {
@@ -114,7 +120,11 @@ final class UltraCompositor: @unchecked Sendable {
                                             observation: observation, active: active,
                                             musicVisible: musicVisible)
         dashboard.updateManagedMapRecoveryGeneration(mapRecovery.generation)
-        if let decision { onMapRecovery?(decision) }
+        if let decision {
+            // Keep requesting the native map, but don't tear down a working
+            // primary stream when smart mode is already showing it.
+            if decision.action != .switchLocal || !mirrored { onMapRecovery?(decision) }
+        }
         let key = [layout.name, size, source, condition].joined(separator: "/")
         guard lastMapReport != key else { return }
         lastMapReport = key
@@ -134,7 +144,7 @@ final class UltraCompositor: @unchecked Sendable {
     private var failed = false
     // Set once before start. Output callbacks run off the media queue.
     var onPhoneFrame: ((CVPixelBuffer) -> Void)?
-    var onFrame: ((CVPixelBuffer, UltraView, Bool, UltraMusicPanel?) -> Void)?
+    var onFrame: ((CVPixelBuffer, UltraView, Bool, UltraMusicPanel?, Bool) -> Void)?
     var onPacket: ((Data) -> Void)?
     var onFailure: (() -> Void)?
     var requestKey: ((Bool) -> Void)?
@@ -253,6 +263,39 @@ final class UltraCompositor: @unchecked Sendable {
         return mapPicture.composited(over: strip).cropped(to: canvas)
     }
 
+    private func wantsMain(_ panel: CVPixelBuffer?, layout: UltraLayout, now: TimeInterval) -> Bool {
+        switch dashboard.mapSource {
+        case .factory: return false
+        case .main: return true
+        case .smart: break
+        }
+        if now >= nextSwitchProbe {
+            nextSwitchProbe = now + 0.5
+            var usable: Bool? = false
+            if let panel, let decoded = instrumentDecodedAt, now - decoded < 8 {
+                let native = dashboard.attempt == .managed && CVPixelBufferGetWidth(panel) == 1920 &&
+                    CVPixelBufferGetHeight(panel) == 720
+                usable = Self.sample(panel, region: native ? layout.mapRect : nil).map { !$0.nearBlack }
+            }
+            mapSwitch.observe(usable: usable, now: now)
+        }
+        return mapSwitch.usingMain
+    }
+
+    private func probeDock(_ buffer: CVPixelBuffer) {
+        guard CVPixelBufferGetPixelFormatType(buffer) == kCVPixelFormatType_32BGRA,
+              CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess else {
+            dock = UltraMainDock()
+            return
+        }
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(buffer) else { dock = UltraMainDock(); return }
+        let pitch = CVPixelBufferGetBytesPerRow(buffer)
+        dock.sample(width: CVPixelBufferGetWidth(buffer), height: CVPixelBufferGetHeight(buffer)) { x, y in
+            base.load(fromByteOffset: y * pitch + x * 4, as: UInt32.self)
+        }
+    }
+
     private func render() {
         let center = main.frame, panel = instruments.frame
         let requested = dashboard.view
@@ -317,13 +360,42 @@ final class UltraCompositor: @unchecked Sendable {
         let source = UltraOverlaySource.resolve(attempt: dashboard.attempt,
                                                 frame: native != nil, failed: failedScene)
         let local = dashboard.attempt == .local && drawing != nil
-        let hasPanel = panel != nil || (fallback && source != .waiting)
+        let currentTrack = requested == .main || drawing == nil ? nil : cluster.currentTrack()
+        let mayMirror = dashboard.mapSource != .factory && requested != .main && center != nil && drawing != nil &&
+            (dashboard.mapSource == .main || UltraManagedMapRecovery.mapMode(cluster.mode)) &&
+            currentTrack == nil
+        let mirror: Bool
+        if mayMirror, let drawing {
+            mirror = wantsMain(panel, layout: drawing.selection.layout, now: now)
+        } else {
+            mirror = false
+            mapSwitch = UltraMapSwitch()
+            nextSwitchProbe = 0
+        }
+        if mirror != mirrored {
+            mirrored = mirror
+            force = true
+            dock = UltraMainDock()
+            lastDock = nil
+            nextDockProbe = 0
+            onSceneStatus?(mirror ? CWL("Ultra 仪表地图切换到主屏 110。") : CWL("Ultra 仪表已停止使用主屏导航。"))
+        }
+        if mirror, let center, now >= nextDockProbe {
+            nextDockProbe = now + 0.5
+            probeDock(center)
+            if lastDock != dock.confirmed {
+                lastDock = dock.confirmed
+                force = true
+                onSceneStatus?(CWL("Ultra 主屏导航裁切宽度或高度为 {1} 像素。", [String(lastDock?.pixels ?? 0)]))
+            }
+        }
+        let hasPanel = mirror || panel != nil || (fallback && source != .waiting)
         guard let view = dashboard.attempt.resolvedView(requested, main: center != nil, cluster: hasPanel,
                                                         hasLayout: drawing != nil) else {
             cancelMapRecovery()
             return
         }
-        let track = view == .main || drawing == nil ? nil : cluster.currentTrack()
+        let track = view == .main ? nil : currentTrack
         let musicVisible = track != nil
         if let candidate, view != .main, !musicVisible {
             inspectMap(panel, layout: candidate.layout, view: view, mode: cluster.mode,
@@ -331,7 +403,8 @@ final class UltraCompositor: @unchecked Sendable {
         } else {
             cancelMapRecovery()
         }
-        let clusterVideo = panel ?? (local && view != .separate ? center : nil)
+        let factoryFallback = local && view != .separate && dashboard.mapSource == .factory
+        let clusterVideo = mirror ? center : (panel ?? (factoryFallback ? center : nil))
         let card = view == .main || track != nil ? nil : cluster.layer()
         let changed = previousView != view || drawing != previousDrawing ||
                       previousScene !== native || previousSource != source
@@ -362,7 +435,9 @@ final class UltraCompositor: @unchecked Sendable {
         var musicPanel: UltraMusicPanel?
         if view != .main, clusterVideo != nil || fallback || local {
             var map = clusterVideo.map { CIImage(cvPixelBuffer: $0) } ?? CIImage(color: .black).cropped(to: full)
-            if local, panel != nil, let drawing {
+            if mirror, let cut = dock.confirmed {
+                map = map.cropped(to: cut.crop(map.extent))
+            } else if !mirror, local, panel != nil, let drawing {
                 let crop = drawing.selection.layout.localMapCrop(map.extent, mode: cluster.mode)
                 if crop != map.extent { map = map.cropped(to: crop) }
             }
@@ -371,15 +446,15 @@ final class UltraCompositor: @unchecked Sendable {
                 let zone = drawing.selection.layout.mapRect
                 video = CGRect(x: zone.minX, y: 720 - zone.maxY, width: zone.width, height: zone.height)
             }
-            let localMaps = local ? drawing?.selection.layout.localMapsMedia : nil
+            let localMaps = (local || mirror) ? drawing?.selection.layout.localMapsMedia : nil
             let mapRadius = drawing?.selection.layout.mapCornerRadius ?? 0
             if let localMaps { video = localMaps.mapBox }
             // Full-size phone layers already have the map positioned by uiSync.
             // A zone-sized layer instead needs placement in the package's coordinates.
-            let target = !local && map.extent.size == full.size ? full : video
+            let target = !local && !mirror && map.extent.size == full.size ? full : video
             // Local bounded windows use one rounded mask over the intact scene;
             // music that fills the window becomes that mask's opaque source.
-            let localBounded = local && mapRadius > 0
+            let localBounded = (local || mirror) && mapRadius > 0
             let music = musicCard.image(for: track, in: video, outerRadius: mapRadius,
                                         opaqueFill: localBounded)
             if let music { musicPanel = UltraMusicPanel(extent: music.extent) }
@@ -420,7 +495,7 @@ final class UltraCompositor: @unchecked Sendable {
         let renderer = softwareRendering ? softwareContext : context
         renderer.render(canvas.cropped(to: bounds), to: result)
         guard dashboard.view == requested else { force = true; return }
-        onFrame?(result, view, drawing != nil && overlay != nil, musicPanel)
+        onFrame?(result, view, drawing != nil && overlay != nil, musicPanel, mirror)
         if browser {
             let key = force || view != previousView || now - lastKey >= 1
             encode(result, width: width, height: height, key: key, now: now)
