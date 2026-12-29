@@ -42,7 +42,7 @@ class NiuUltraTest {
             val panel = ultraLayout(w.toFloat(), h.toFloat(), false)
             assertTrue(panel.left.cx < panel.map.x && panel.right.x > panel.map.cx)
             assertEquals(w / 2f, panel.map.cx, .01f)
-            assertTrue(panel.map.w / panel.map.h >= 1.249f)
+            assertTrue(panel.map.w / panel.map.h >= .88f)
         }
         val narrow = ultraLayout(345f, 255f, false)
         assertTrue(narrow.map.cy < narrow.left.y)

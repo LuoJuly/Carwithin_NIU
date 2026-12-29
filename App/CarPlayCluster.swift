@@ -22,6 +22,16 @@ final class CarPlayClusterSession: @unchecked Sendable {
     private var selected: CarPlayClusterMode
     private var changedDestination = false
     private var secondary = false
+    static func phoneKey(_ ultra: Bool) -> String { ultra ? "ultra.phoneCluster" : "carplay.phoneCluster" }
+    static func phoneSelection(_ ultra: Bool) -> Bool {
+        UserDefaults.standard.object(forKey: phoneKey(ultra)) as? Bool ?? (ultra && UltraView.load() == .cluster)
+    }
+    var vehicleMain = false
+    private var phoneShowsCluster = false
+    var previewCluster: Bool {
+        get { lock.withLock { phoneShowsCluster } }
+        set { lock.withLock { phoneShowsCluster = newValue } }
+    }
     private var route = ClusterRoute()
     private var music = UltraMusic()
     private var corner = ClusterCardCorner.load()
@@ -36,6 +46,7 @@ final class CarPlayClusterSession: @unchecked Sendable {
 
     init(mode: CarPlayClusterMode, supportsGuidance: Bool, bluetooth: Bool, ultra: UltraDashboard? = nil) {
         self.ultra = ultra
+        phoneShowsCluster = Self.phoneSelection(ultra != nil)
         selected = mode
         self.supportsGuidance = supportsGuidance
         self.bluetooth = bluetooth ? ClusterBluetoothDecoder() : nil

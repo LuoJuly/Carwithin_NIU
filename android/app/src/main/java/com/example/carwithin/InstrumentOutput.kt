@@ -221,6 +221,15 @@ internal class VideoPreview {
     fun ultraTouch(u: Float, v: Float) = ultra?.touch(u, v)
 
     @Synchronized
+    fun phoneCluster(size: Pair<Int,Int>): Pair<Bitmap,UltraHit>? {
+        val source = bitmap ?: return null
+        val renderer = ultra ?: return null
+        val (w,h) = size
+        val pixels = Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888)
+        return pixels to renderer.drawOutput(Canvas(pixels), source, w, h, phone = true)
+    }
+
+    @Synchronized
     fun publishFactory(owner: UltraRenderer, style: UltraStyle, frame: Bitmap?) {
         if (ultra !== owner || owner.options.style != style) return
         owner.factory = frame
@@ -282,7 +291,7 @@ internal class VideoPreview {
         if (renderer != null && ultraSize != null) {
             val (w, h) = ultraSize
             val pixels = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-            renderer.draw(Canvas(pixels), source, w, h)
+            renderer.drawOutput(Canvas(pixels), source, w, h)
             return NiuBleFrame(serial, pixels)
         }
         val pixels = source.copy(Bitmap.Config.ARGB_8888, false) ?: return null
@@ -336,7 +345,7 @@ internal class VideoPreview {
                     canvas.drawColor(Color.BLACK)
                     canvas.save()
                     canvas.translate(displayArea.left.toFloat(), displayArea.top.toFloat())
-                    renderer.draw(canvas, picture, usableWidth, usableHeight, logicalW)
+                    renderer.drawOutput(canvas, picture, usableWidth, usableHeight, logicalW)
                     canvas.restore()
                     drawn = serial
                     fresh = true

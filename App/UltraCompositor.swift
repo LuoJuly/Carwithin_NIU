@@ -8,6 +8,10 @@ import CoreVideo
 /// Only the browser needs Annex B. Separate mode reuses the decoded main frame for the phone.
 final class UltraCompositor: @unchecked Sendable {
     private let main = ClusterBluetoothDecoder()
+    var mainAspect: Double? {
+        guard let frame = main.frame else { return nil }
+        return Double(CVPixelBufferGetWidth(frame)) / Double(max(1, CVPixelBufferGetHeight(frame)))
+    }
     private let instruments = ClusterBluetoothDecoder()
     var instrumentDecodedAt: TimeInterval? { instruments.ultraDecodedAt }
     func rebuildInstrumentOnKey() { instruments.requestUltraRebuild() }
@@ -30,41 +34,22 @@ final class UltraCompositor: @unchecked Sendable {
     private var previousMain: CVPixelBuffer?
     private var previousCluster: CVPixelBuffer?
     private var previousView: UltraView?
+    private var reportedCard = false
     private var previousCard: UInt64?
     private var previousTrack: UltraTrack?
     private var musicCard = UltraMusicCard()
     private var previousDrawing: UltraDashboard.Drawing?
     private var overlay: CIImage?
-    private var scene: ManagedInstrumentScene?
+    private var scene: LocalInstrumentScene?
     private var previousScene: CIImage?
-    private var previousSource: UltraOverlaySource?
-    private var recovery = UltraManagedFallback()
-    private var recovering = false
-    private var mapRecovery = UltraManagedMapRecovery()
     private var mapSwitch = UltraMapSwitch()
     private var nextSwitchProbe: TimeInterval = 0
     private var dock = UltraMainDock()
+    private var dockSize = CGSize.zero
     private var nextDockProbe: TimeInterval = 0
     private var mirrored = false
     private var lastDock: UltraMainDock.Match?
     var onSceneStatus: ((String) -> Void)?
-    var onMapRecovery: ((UltraManagedMapRecovery.Decision) -> Void)?
-    var onCenterFrame: ((Double?, UltraCenterSample?) -> Void)? {
-        didSet {
-            main.centerPicture = { [weak self] buffer, seconds in
-                guard let self else { return }
-                let now = ProcessInfo.processInfo.systemUptime
-                let measure = self.probeLock.withLock { () -> Bool in
-                    guard now - self.lastProbe >= 0.6 else { return false }
-                    self.lastProbe = now
-                    return true
-                }
-                self.onCenterFrame?(seconds, measure ? Self.sample(buffer) : nil)
-            }
-        }
-    }
-    private let probeLock = NSLock()
-    private var lastProbe = -Double.infinity
 
     // Sparse luma statistics before compositing. Never copy or log pixels.
     private static func sample(_ buffer: CVPixelBuffer, region: CGRect? = nil) -> UltraCenterSample? {
@@ -89,62 +74,12 @@ final class UltraCompositor: @unchecked Sendable {
         }
         return sample
     }
-    private var nextMapProbe: TimeInterval = 0
-    private var lastMapReport: String?
-
-    // Sample pre-composition video 111 only. Never replace map pixels. The
-    // pure policy decides whether sustained measured near-black needs recovery.
-    private func inspectMap(_ panel: CVPixelBuffer?, layout: UltraLayout, view: UltraView,
-                            mode: CarPlayClusterMode, synchronized: Bool, active: Bool,
-                            musicVisible: Bool, now: TimeInterval) {
-        guard now >= nextMapProbe else { return }
-        nextMapProbe = now + 2
-        let zone = layout.mapRect
-        let size = "\(Int(zone.minX)),\(Int(zone.minY)) \(Int(zone.width))×\(Int(zone.height))"
-        var source = "—", luminance = "—", condition = "no-frame"
-        var observation = UltraManagedMapRecovery.Observation.missing
-        if let panel {
-            let w = CVPixelBufferGetWidth(panel), h = CVPixelBufferGetHeight(panel)
-            source = "\(w)×\(h)"
-            let region: CGRect? = w == 1920 && h == 720 ? zone : nil
-            if let probe = Self.sample(panel, region: region) {
-                luminance = "\(probe.minimum)…\(probe.maximum)"
-                condition = probe.blank ? "flat" : "varied"
-                observation = probe.nearBlack ? .nearBlack : .other
-            } else {
-                condition = "unmeasured"
-            }
-        }
-        let decision = mapRecovery.evaluate(at: now, attempt: dashboard.attempt, view: view,
-                                            mode: mode, layout: layout, synchronized: synchronized,
-                                            observation: observation, active: active,
-                                            musicVisible: musicVisible)
-        dashboard.updateManagedMapRecoveryGeneration(mapRecovery.generation)
-        if let decision {
-            // Keep requesting the native map, but don't tear down a working
-            // primary stream when smart mode is already showing it.
-            if decision.action != .switchLocal || !mirrored { onMapRecovery?(decision) }
-        }
-        let key = [layout.name, size, source, condition].joined(separator: "/")
-        guard lastMapReport != key else { return }
-        lastMapReport = key
-        onSceneStatus?(CWL("Ultra 111 地图采样，布局 {1}，窗口 {2}，视频 {3}，亮度 {4}，状态 {5}。",
-                           [layout.name, size, source, luminance, condition]))
-    }
-
-    private func cancelMapRecovery() {
-        let before = mapRecovery.generation
-        mapRecovery.cancel()
-        if mapRecovery.generation != before {
-            dashboard.updateManagedMapRecoveryGeneration(mapRecovery.generation)
-        }
-    }
-
     private var force = true
     private var failed = false
     // Set once before start. Output callbacks run off the media queue.
     var onPhoneFrame: ((CVPixelBuffer) -> Void)?
-    var onFrame: ((CVPixelBuffer, UltraView, Bool, UltraMusicPanel?, Bool) -> Void)?
+    var onFrame: ((CVPixelBuffer, UltraView, Bool, UltraMusicPanel?, Bool, UltraMapHit?, CVPixelBuffer?) -> Void)?
+    private var previousPreview = false
     var onPacket: ((Data) -> Void)?
     var onFailure: (() -> Void)?
     var requestKey: ((Bool) -> Void)?
@@ -244,26 +179,62 @@ final class UltraCompositor: @unchecked Sendable {
         ]).cropped(to: canvas)
     }
 
-    private static func color(_ hex: UInt32) -> CIColor {
-        CIColor(red: CGFloat((hex >> 16) & 0xff) / 255,
-                green: CGFloat((hex >> 8) & 0xff) / 255,
-                blue: CGFloat(hex & 0xff) / 255,
-                alpha: 1)
+    private static func place(_ image: CIImage, from src: CGRect, to dst: CGRect) -> CIImage {
+        let sx = dst.width/src.width, sy = dst.height/src.height
+        return image.cropped(to: src).clampedToExtent()
+            .transformed(by: CGAffineTransform(a: sx, b: 0, c: 0, d: sy,
+                                               tx: dst.minX-src.minX*sx, ty: dst.minY-src.minY*sy))
+            .cropped(to: dst)
     }
 
-    // Local composition only: MapsMedia reserves the opaque bottom strip for
-    // gauges and fits the whole map into the upper box without stretching or
-    // cropping, filling any aspect-fit gaps with subdued non-black padding.
-    private func localMapsMediaPicture(_ map: CIImage, geometry: UltraLayout.LocalMapsMedia,
-                                       canvas: CGRect) -> CIImage {
-        let fitted = fit(map, in: geometry.mapBox)
-        let mapArea = CIImage(color: Self.color(geometry.paddingColor)).cropped(to: geometry.mapBox)
-        let mapPicture = fitted.composited(over: mapArea).cropped(to: geometry.mapBox)
-        let strip = CIImage(color: Self.color(geometry.stripColor)).cropped(to: geometry.strip)
-        return mapPicture.composited(over: strip).cropped(to: canvas)
+    // Move complete factory panels, preserving their original ticks and animation.
+    static func arranged(_ scene: CIImage, drawing: UltraDashboard.Drawing, plan: UltraPanel) -> CIImage {
+        var result = CIImage(color: .clear).cropped(to: plan.canvas)
+        if plan.media {
+            let strip = plan.ci(plan.left)
+            let pad = min(8, strip.height*0.08)
+            let glass = CIImage(color: CIColor(red: 0.95, green: 0.98, blue: 1, alpha: 0.38))
+            result = roundedMap(glass.cropped(to: strip), rect: strip.insetBy(dx: pad, dy: pad),
+                                radius: strip.height*0.25, canvas: plan.canvas, over: result)
+            let row = CGRect(x: 0, y: 98, width: 1920, height: 106)
+            let h = strip.height*(plan.footer == nil ? 0.68 : 0.47)
+            let cy = strip.height*(plan.footer == nil ? 0.5 : 0.69)
+            let frame = CGRect(x: 0, y: cy-h/2, width: strip.width, height: h)
+            let ink = place(scene, from: row, to: frame).applyingFilter("CIColorMatrix", parameters: [
+                "inputRVector": CIVector(x: 0, y: 0, z: 0, w: 0.06),
+                "inputGVector": CIVector(x: 0, y: 0, z: 0, w: 0.16),
+                "inputBVector": CIVector(x: 0, y: 0, z: 0, w: 0.24)
+            ])
+            result = ink.composited(over: result)
+        } else {
+            for (left, target) in [(true, Optional(plan.left)), (false, plan.right)] {
+                guard let target else { continue }
+                let dial = drawing.selection.layout.dial(left: left)
+                let source = CGRect(x: dial.midX-300, y: 720-dial.midY-300, width: 600, height: 600)
+                result = place(scene, from: source, to: plan.ci(target)).composited(over: result)
+            }
+        }
+        if var footer = plan.footer {
+            let w = min(footer.width, footer.height*8.6)
+            footer = CGRect(x: footer.midX-w/2, y: footer.minY, width: w, height: footer.height)
+            let row = CGRect(x: 660, y: 8, width: 600, height: 74)
+            result = place(scene, from: row, to: plan.ci(footer)).composited(over: result)
+        }
+        return result.cropped(to: plan.canvas)
     }
 
-    private func wantsMain(_ panel: CVPixelBuffer?, layout: UltraLayout, now: TimeInterval) -> Bool {
+    private func localMapsMediaPicture(_ map: CIImage, plan: UltraPanel) -> CIImage {
+        let area = plan.ci(plan.map)
+        let fitted = fit(map, in: area)
+        let strip = plan.ci(plan.left)
+        let sample = CGRect(x: fitted.extent.minX, y: fitted.extent.minY, width: fitted.extent.width,
+                            height: min(fitted.extent.height, max(1, strip.height/2)))
+        let blur = Self.place(fitted, from: sample, to: strip).clampedToExtent()
+            .applyingGaussianBlur(sigma: 7).cropped(to: strip)
+        return fitted.composited(over: blur).composited(over: CIImage(color: .white)).cropped(to: plan.canvas)
+    }
+
+    private func wantsMain(_ panel: CVPixelBuffer?, now: TimeInterval) -> Bool {
         switch dashboard.mapSource {
         case .factory: return false
         case .main: return true
@@ -273,9 +244,7 @@ final class UltraCompositor: @unchecked Sendable {
             nextSwitchProbe = now + 0.5
             var usable: Bool? = false
             if let panel, let decoded = instrumentDecodedAt, now - decoded < 8 {
-                let native = dashboard.attempt == .managed && CVPixelBufferGetWidth(panel) == 1920 &&
-                    CVPixelBufferGetHeight(panel) == 720
-                usable = Self.sample(panel, region: native ? layout.mapRect : nil).map { !$0.nearBlack }
+                usable = Self.sample(panel).map { !$0.nearBlack }
             }
             mapSwitch.observe(usable: usable, now: now)
         }
@@ -313,7 +282,12 @@ final class UltraCompositor: @unchecked Sendable {
         let now = ProcessInfo.processInfo.systemUptime
         // The phone is independent of instrument readiness and refresh rate.
         // A main-only update must not trigger another encode of a static dial.
-        if requested == .separate {
+        let preview = cluster.previewCluster
+        if preview != previousPreview {
+            previousPreview = preview
+            force = true
+        }
+        if !preview {
             if let center, previousPhone !== center || now - lastPhoneOutput >= 1 {
                 onPhoneFrame?(center)
                 previousPhone = center
@@ -322,51 +296,22 @@ final class UltraCompositor: @unchecked Sendable {
         } else {
             previousPhone = nil
         }
-        var drawing = requested == .main ? nil : dashboard.drawing
-        let candidate = requested != .main && dashboard.attempt == .managed ? dashboard.selection : nil
-        let synchronized = drawing != nil
-        let fallback = recovery.active(at: now, eligible: candidate != nil, synchronized: drawing != nil,
-                                       main: center != nil, cluster: panel != nil)
-        if fallback != recovering {
-            recovering = fallback
-            if fallback, let candidate {
-                onSceneStatus?(CWL("DPManaged 本机接管仪表，布局 {1}，同步 {2}，视频 111 {3}。继续等待手机。",
-                                   [candidate.layout.name, drawing == nil ? "0" : "1", panel == nil ? "0" : "1"]))
-            } else if drawing != nil && panel != nil && candidate != nil {
-                onSceneStatus?(CWL("DPManaged 仪表同步和视频已就绪，结束本机接管。"))
-            }
-        }
-        if fallback, drawing == nil, let candidate {
-            drawing = dashboard.drawing(for: candidate)
-        }
-        // Warm the scene in parallel with the phone handshake. Keep live video
-        // visible, but do not publish the warmup as a synchronized instrument.
-        // Local composition uses the same worker with its own selection.
-        let sceneChoice = dashboard.attempt.sceneSelection(
-            requested, managed: candidate, local: drawing?.selection,
-            hasArchive: dashboard.theme?.archiveID != nil)
+        let drawing = requested == .main && !preview ? nil : dashboard.drawing
+        let plan = drawing.map { UltraPanel($0.selection.layout, output: dashboard.output, options: $0.options) }
         var native: CIImage?
-        var failedScene = false
-        if let sceneChoice, let theme = dashboard.theme {
-            if scene == nil { scene = ManagedInstrumentScene(theme: theme, attempt: dashboard.attempt) }
-            let input = drawing ?? dashboard.drawing(for: sceneChoice)
-            if let result = scene?.latest(input, now: now, log: onSceneStatus) {
-                native = result.frame
-                failedScene = result.failed
-            }
+        if let drawing, let theme = dashboard.theme, theme.archiveID != nil {
+            if scene == nil { scene = LocalInstrumentScene(theme: theme) }
+            native = scene?.latest(drawing, now: now, log: onSceneStatus)
         } else if scene != nil {
             scene = nil
         }
-        let source = UltraOverlaySource.resolve(attempt: dashboard.attempt,
-                                                frame: native != nil, failed: failedScene)
-        let local = dashboard.attempt == .local && drawing != nil
-        let currentTrack = requested == .main || drawing == nil ? nil : cluster.currentTrack()
-        let mayMirror = dashboard.mapSource != .factory && requested != .main && center != nil && drawing != nil &&
-            (dashboard.mapSource == .main || UltraManagedMapRecovery.mapMode(cluster.mode)) &&
+        let currentTrack = drawing == nil ? nil : cluster.currentTrack()
+        let mayMirror = dashboard.mapSource != .factory && center != nil && drawing != nil &&
+            (dashboard.mapSource == .main || cluster.mode != .turn) &&
             currentTrack == nil
         let mirror: Bool
-        if mayMirror, let drawing {
-            mirror = wantsMain(panel, layout: drawing.selection.layout, now: now)
+        if mayMirror {
+            mirror = wantsMain(panel, now: now)
         } else {
             mirror = false
             mapSwitch = UltraMapSwitch()
@@ -380,88 +325,85 @@ final class UltraCompositor: @unchecked Sendable {
             nextDockProbe = 0
             onSceneStatus?(mirror ? CWL("Ultra 仪表地图切换到主屏 110。") : CWL("Ultra 仪表已停止使用主屏导航。"))
         }
-        if mirror, let center, now >= nextDockProbe {
-            nextDockProbe = now + 0.5
-            probeDock(center)
-            if lastDock != dock.confirmed {
-                lastDock = dock.confirmed
+        if mirror, let center, let plan {
+            let size = CGSize(width: CVPixelBufferGetWidth(center), height: CVPixelBufferGetHeight(center))
+            if size != dockSize {
+                dockSize = size
+                dock = UltraMainDock()
+                nextDockProbe = 0
+            }
+            let settings = dashboard.dockSettings
+            if settings.mode == .auto, now >= nextDockProbe {
+                nextDockProbe = now + 0.5
+                let previous = dock.confirmed
+                probeDock(center)
+                if let edge = dock.confirmed, edge != previous {
+                    UserDefaults.standard.set(edge.rawValue, forKey: UltraDockSettings.lastKey)
+                }
+            }
+            let zone = plan.map
+            let cut = settings.crop(size: size, zone: zone, detected: dock.confirmed)
+            if lastDock != cut {
+                lastDock = cut
                 force = true
                 onSceneStatus?(CWL("Ultra 主屏导航裁切宽度或高度为 {1} 像素。", [String(lastDock?.pixels ?? 0)]))
             }
         }
-        let hasPanel = mirror || panel != nil || (fallback && source != .waiting)
-        guard let view = dashboard.attempt.resolvedView(requested, main: center != nil, cluster: hasPanel,
-                                                        hasLayout: drawing != nil) else {
-            cancelMapRecovery()
-            return
-        }
-        let track = view == .main ? nil : currentTrack
-        let musicVisible = track != nil
-        if let candidate, view != .main, !musicVisible {
-            inspectMap(panel, layout: candidate.layout, view: view, mode: cluster.mode,
-                       synchronized: synchronized, active: !inactive, musicVisible: musicVisible, now: now)
-        } else {
-            cancelMapRecovery()
-        }
-        let factoryFallback = local && view != .separate && dashboard.mapSource == .factory
-        let clusterVideo = mirror ? center : (panel ?? (factoryFallback ? center : nil))
-        let card = view == .main || track != nil ? nil : cluster.layer()
+        let hasPanel = panel != nil || (drawing != nil && center != nil)
+        guard let view = requested.resolved(main: center != nil, cluster: hasPanel) else { return }
+        let track = currentTrack
+        let clusterVideo = mirror ? center : panel
+        let card = drawing == nil || track != nil ? nil : cluster.layer()
         let changed = previousView != view || drawing != previousDrawing ||
-                      previousScene !== native || previousSource != source
+                      previousScene !== native
         guard force || changed || track != previousTrack || previousCard != card?.revision ||
-              ((view == .main || view == .pair) && previousMain !== center) || (view != .main && previousCluster !== clusterVideo) ||
+              ((view == .main || view == .pair) && previousMain !== center) || (drawing != nil && previousCluster !== clusterVideo) ||
               now - lastOutput >= 1 else { return }
 
         let compact = view == .pair && !browser
-        let width = compact ? 1280 : 1920, height = compact ? 960 : 720
+        let solo = view == .cluster || view == .separate
+        let width = solo ? Int(plan?.size.width ?? 1920) : (compact ? 1280 : 1920)
+        let height = solo ? Int(plan?.size.height ?? 720) : (compact ? 960 : 720)
+        if browser && previousView != view { resetEncoder() }
         let bounds = CGRect(x: 0, y: 0, width: width, height: height)
         let pairWidth: CGFloat = browser ? 960 : 1280
         let lower = CGRect(x: bounds.midX - pairWidth / 2, y: 0, width: pairWidth, height: bounds.height / 2)
-        let full = CGRect(x: 0, y: 0, width: 1920, height: 720)
+        let full = plan?.canvas ?? bounds
         var canvas = CIImage(color: .black).cropped(to: bounds)
         if view == .main || view == .pair, let center {
             let box = view == .pair ? lower : bounds
             canvas = fit(CIImage(cvPixelBuffer: center), in: box).composited(over: canvas)
         }
         if changed {
-            switch source {
-            case .factory: overlay = drawing == nil ? nil : native
-            case .local: overlay = drawing.flatMap { dashboard.render($0) }
-            case .waiting: overlay = nil
-            }
-            previousSource = source
+            if let drawing, let plan, let raw = native ?? dashboard.render(drawing) {
+                overlay = Self.arranged(raw, drawing: drawing, plan: plan)
+            } else { overlay = nil }
             previousScene = native
         }
         var musicPanel: UltraMusicPanel?
-        if view != .main, clusterVideo != nil || fallback || local {
+        var mapHit: UltraMapHit?
+        var phone: CIImage?
+        if let plan {
             var map = clusterVideo.map { CIImage(cvPixelBuffer: $0) } ?? CIImage(color: .black).cropped(to: full)
-            if mirror, let cut = dock.confirmed {
+            if mirror, let cut = lastDock {
                 map = map.cropped(to: cut.crop(map.extent))
-            } else if !mirror, local, panel != nil, let drawing {
-                let crop = drawing.selection.layout.localMapCrop(map.extent, mode: cluster.mode)
-                if crop != map.extent { map = map.cropped(to: crop) }
             }
-            var video = full
-            if let drawing {
-                let zone = drawing.selection.layout.mapRect
-                video = CGRect(x: zone.minX, y: 720 - zone.maxY, width: zone.width, height: zone.height)
+            let video = plan.ci(plan.map)
+            let mapRadius: CGFloat = plan.media ? 0 : 0.092 * min(video.width, video.height)
+            if mirror, let center, card == nil, track == nil {
+                mapHit = UltraMapHit(canvas: full.size, window: plan.map, source: map.extent,
+                                     decoded: CIImage(cvPixelBuffer: center).extent.size, radius: mapRadius)
             }
-            let localMaps = (local || mirror) ? drawing?.selection.layout.localMapsMedia : nil
-            let mapRadius = drawing?.selection.layout.mapCornerRadius ?? 0
-            if let localMaps { video = localMaps.mapBox }
-            // Full-size phone layers already have the map positioned by uiSync.
-            // A zone-sized layer instead needs placement in the package's coordinates.
-            let target = !local && !mirror && map.extent.size == full.size ? full : video
             // Local bounded windows use one rounded mask over the intact scene;
             // music that fills the window becomes that mask's opaque source.
-            let localBounded = (local || mirror) && mapRadius > 0
+            let localBounded = mapRadius > 0
             let music = musicCard.image(for: track, in: video, outerRadius: mapRadius,
                                         opaqueFill: localBounded)
-            if let music { musicPanel = UltraMusicPanel(extent: music.extent) }
+            if let music { musicPanel = UltraMusicPanel(extent: music.extent, canvas: full.size) }
             let musicFillsWindow = localBounded && music?.extent == video
             var picture: CIImage
-            if let localMaps {
-                picture = localMapsMediaPicture(map, geometry: localMaps, canvas: full)
+            if plan.media {
+                picture = localMapsMediaPicture(map, plan: plan)
             } else if localBounded {
                 let source: CIImage
                 if musicFillsWindow, let music {
@@ -472,16 +414,23 @@ final class UltraCompositor: @unchecked Sendable {
                 picture = Self.roundedMap(source, rect: video, radius: mapRadius, canvas: full,
                                           over: overlay)
             } else {
-                picture = fit(map, in: target).composited(over: CIImage(color: .black)).cropped(to: full)
+                picture = fit(map, in: video).composited(over: CIImage(color: .black)).cropped(to: full)
             }
             if !localBounded, let overlay { picture = overlay.composited(over: picture) }
             if let music, !musicFillsWindow {
                 picture = music.composited(over: picture)
             } else if let card {
                 picture = card.composite(over: picture, in: video)
+                if !reportedCard {
+                    onSceneStatus?(CWL("已叠加自定义转向卡"))
+                    reportedCard = true
+                }
+            } else {
+                reportedCard = false
             }
             let box = view == .pair ? lower.offsetBy(dx: 0, dy: lower.height) : bounds
-            canvas = fit(picture, in: box).composited(over: canvas)
+            if view != .main { canvas = fit(picture, in: box).composited(over: canvas) }
+            if preview && !solo { phone = picture }
         }
 
         var result: CVPixelBuffer?
@@ -495,7 +444,14 @@ final class UltraCompositor: @unchecked Sendable {
         let renderer = softwareRendering ? softwareContext : context
         renderer.render(canvas.cropped(to: bounds), to: result)
         guard dashboard.view == requested else { force = true; return }
-        onFrame?(result, view, drawing != nil && overlay != nil, musicPanel, mirror)
+        var local: CVPixelBuffer?
+        if let phone, CVPixelBufferCreate(kCFAllocatorDefault, Int(full.width), Int(full.height),
+                                         kCVPixelFormatType_32BGRA, options as CFDictionary, &local) == kCVReturnSuccess,
+           let local {
+            renderer.render(phone.cropped(to: full), to: local)
+        }
+        onFrame?(result, view, drawing != nil && overlay != nil, musicPanel, mirror, mapHit,
+                 preview ? (solo ? result : local) : nil)
         if browser {
             let key = force || view != previousView || now - lastKey >= 1
             encode(result, width: width, height: height, key: key, now: now)
@@ -558,11 +514,10 @@ final class UltraCompositor: @unchecked Sendable {
 
 /// The live compositor's single scene worker. At most one render is outstanding
 /// and a late result can never be shown for a different layout.
-private final class ManagedInstrumentScene: @unchecked Sendable {
+private final class LocalInstrumentScene: @unchecked Sendable {
     private let queue = DispatchQueue(label: "CarWithin.ultra.scene", qos: .userInitiated)
     private let lock = NSLock()
     private let theme: UltraTheme
-    private let attempt: UltraAttempt
     private var pending = false
     private var latestChoice: UltraSelection?
     private var image: CIImage?
@@ -581,17 +536,16 @@ private final class ManagedInstrumentScene: @unchecked Sendable {
     private var lastDraw = 0.0
     private var emptySince: Double?
 
-    init(theme: UltraTheme, attempt: UltraAttempt) {
+    init(theme: UltraTheme) {
         self.theme = theme
-        self.attempt = attempt
     }
 
     func latest(_ drawing: UltraDashboard.Drawing, now: Double,
-                log: ((String) -> Void)?) -> (frame: CIImage?, failed: Bool) {
+                log: ((String) -> Void)?) -> CIImage? {
         lock.lock()
         defer { lock.unlock() }
         let same = latestChoice == drawing.selection
-        let cached = (frame: same ? image : nil, failed: same && failed)
+        let cached = same ? image : nil
         guard !pending, !same || (!failed && now - lastRequest >= 0.075) else { return cached }
         pending = true
         lastRequest = now
@@ -615,13 +569,7 @@ private final class ManagedInstrumentScene: @unchecked Sendable {
             vm = nil
             current = nil
             let reason = (error as? UltraScene.Failure).map { String(describing: $0) } ?? "archive"
-            let message: String
-            if attempt == .local {
-                message = CWL("本地合成自绘回退（{1}）。请检查原始 ZIP 和主题版本。", [reason])
-            } else {
-                message = CWL("DPManaged 自绘回退（{1}）。请检查原始 ZIP 和主题版本。", [reason])
-            }
-            log?(message)
+            log?(CWL("本地合成自绘回退（{1}）。请检查原始 ZIP 和主题版本。", [reason]))
             lock.withLock {
                 latestChoice = drawing.selection
                 image = nil
@@ -670,10 +618,7 @@ private final class ManagedInstrumentScene: @unchecked Sendable {
         let window = selection.layout.mapRect
         // MapsMedia uses the entire video as a background under persistent gauges.
         if window.width < 1920 || window.height < 720 {
-            // Local bounded windows keep the theme scene intact as the backdrop
-            // for the compositor's one rounded mask. Native DPManaged and other
-            // windows keep their rectangular clear.
-            let localBounded = attempt == .local && selection.layout.mapCornerRadius > 0
+            let localBounded = selection.layout.mapCornerRadius > 0
             if !localBounded { ctx.clear(window) }
         }
         // A nonempty layer tree can still be clipped down to a transparent
@@ -699,23 +644,14 @@ private final class ManagedInstrumentScene: @unchecked Sendable {
             if flags != reportedInputs {
                 reportedInputs = flags
                 lastReport = now
-                if attempt == .local {
-                    log(CWL("本地合成实时数据可用性，速度 {1}，电量映射油量 {2}，前轮胎压 {3}，后轮胎压 {4}。", flags))
-                } else {
-                    log(CWL("DPManaged 实时数据可用性，速度 {1}，电量映射油量 {2}，前轮胎压 {3}，后轮胎压 {4}。", flags))
-                }
+                log(CWL("本地合成实时数据可用性，速度 {1}，电量映射油量 {2}，前轮胎压 {3}，后轮胎压 {4}。", flags))
             }
         }
         guard let cg = ctx.makeImage() else { throw UltraScene.Failure.paint }
         lastDraw = now
         if !published {
-            if attempt == .local {
-                log?(CWL("本地合成原厂 Luau 场景已出画，布局 {1}，配色 {2}，可见图层 {3}。",
+            log?(CWL("本地合成原厂 Luau 场景已出画，布局 {1}，配色 {2}，可见图层 {3}。",
                          [selection.layout.name, selection.palette.id, String(layers)]))
-            } else {
-                log?(CWL("DPManaged 原厂 Luau 场景已出画，布局 {1}，配色 {2}，可见图层 {3}。",
-                         [selection.layout.name, selection.palette.id, String(layers)]))
-            }
             published = true
         }
         return CIImage(cgImage: cg)
@@ -730,30 +666,33 @@ actor UltraThemePreviewRenderer {
     private let context = CIContext(options: [.cacheIntermediates: false])
 
     func snapshot(theme: UltraTheme, selection: UltraSelection,
-                  options: UltraDisplayOptions, speedScale: UltraSpeedScale) async -> (CGImage, Bool)? {
+                  options: UltraDisplayOptions, speedScale: UltraSpeedScale, output: CGSize) async -> (CGImage, Bool)? {
         guard !Task.isCancelled else { return nil }
         // Synthetic previews keep a fixed daytime icon; weather daylight never follows the theme.
         let values = UltraReadings(kmh: 42, charge: 86, range: 98, front: 2.3, rear: 2.4, powerWatts: 950,
-                                    frontC: 24, rearC: 32, batteryC: 34, mosC: 38, weatherC: 17, weatherCode: 2,
+                                    frontC: 9, rearC: 10, batteryC: 34, mosC: 38, weatherC: 17, weatherCode: 2,
                                     weatherIsDay: true)
         let drawing = UltraDashboard.Drawing(selection: selection, values: values, options: options, speedScale: speedScale)
+        let plan = UltraPanel(selection.layout, output: output, options: options)
+        func snapshotImage(_ frame: CIImage) -> CGImage? {
+            context.createCGImage(UltraCompositor.arranged(frame, drawing: drawing, plan: plan), from: plan.canvas)
+        }
         if theme.archiveID != nil {
-            // Preview never emits live diagnostics; the verified scene is shared by both startup modes.
-            let instrument = ManagedInstrumentScene(theme: theme, attempt: .local)
+            let instrument = LocalInstrumentScene(theme: theme)
             do {
                 // Run the opening fade without rasterizing each intermediate frame.
                 for step in 0..<36 {
                     if step > 0 { try await Task.sleep(nanoseconds: 33_000_000) }
                     try Task.checkCancellation()
                     if let frame = try instrument.render(drawing, log: nil, warmup: step < 21),
-                       let image = frame.cgImage ?? context.createCGImage(frame, from: frame.extent) {
+                       let image = snapshotImage(frame) {
                         return (image, true)
                     }
                 }
             } catch { /* Use the same fallback as the live compositor. */ }
         }
         guard !Task.isCancelled, let frame = UltraDashboard.render(drawing, theme: theme),
-              let image = frame.cgImage ?? context.createCGImage(frame, from: frame.extent) else { return nil }
+              let image = snapshotImage(frame) else { return nil }
         return (image, false)
     }
 }

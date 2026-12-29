@@ -118,11 +118,11 @@ extern "C" JNIEXPORT jboolean JNICALL BRIDGE(start)(JNIEnv* e, jobject, jlong h,
     return ok;
 }
 extern "C" JNIEXPORT jbyteArray JNICALL BRIDGE(render)(JNIEnv* e, jobject, jlong h, jdouble time,
-                                                      jint kmh, jint soc, jint range) {
+                                                      jint kmh, jint soc, jint range, jdouble rearC) {
     auto s = scene(h);
     double fraction = std::clamp(soc, 0, 100) / 100.;
     auto n = cw_scene_tick_instruments_ranges(s, time, kmh, soc, 100, fraction, -1, range,
-                                              -273.15, -273.15, 0, soc >= 0 && soc <= 15 ? fraction : 0, 0, 0);
+                                              rearC, -273.15, 0, soc >= 0 && soc <= 15 ? fraction : 0, 0, 0);
     if (n < 0) return nullptr;
     if (n < 8) return e->NewByteArray(0);
     Frame frame;

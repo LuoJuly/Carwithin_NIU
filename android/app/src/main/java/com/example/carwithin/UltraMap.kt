@@ -7,12 +7,16 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 internal enum class UltraQuality(val title: String, val factor: Float) {
-    SMOOTH("流畅 · 2×", 2f), HD("高清 · 3×", 3f), SUPER("超清 · 4×", 4f), MAX("极清 · 4.5×", 4.5f)
+    SMOOTH("高清 · 2×", 2f), HD("高精 · 3×", 3f), SUPER("超清 · 4×", 4f), MAX("极清 · 4.5×", 4.5f)
+}
+
+internal enum class UltraBarLayout(val title: String) {
+    AUTO("自动"), SIDE("优先侧栏"), BOTTOM("优先底栏")
 }
 
 internal enum class UltraMapMode(val title: String) {
-    AUTO("自动裁掉菜单栏"), LEFT("手动裁左侧"), RIGHT("手动裁右侧"), BOTTOM("手动裁底部"),
-    FULL("保留完整主屏"), FILL("居中裁切铺满");
+    AUTO("自动"), LEFT("左侧"), RIGHT("右侧"), BOTTOM("底部"),
+    FULL("不裁切"), FILL("居中裁切铺满");
 
     val manual get() = this == LEFT || this == RIGHT || this == BOTTOM
     val adaptive get() = manual || this == AUTO
@@ -21,10 +25,15 @@ internal enum class UltraMapMode(val title: String) {
 // The dock is estimated in units of the source short side, never the 800×336 output.
 // Round the map height first to keep the original layout aspect when adding the dock.
 internal fun ultraCanvasSizes(map: UltraBox, options: UltraOptions): List<Pair<Int, Int>> {
-    if (!options.mapMode.adaptive) return emptyList()
+    if (options.fill) return emptyList()
     val aspect = map.w / map.h
-    val bottom = options.mapMode == UltraMapMode.BOTTOM
-    val fraction = if (options.mapMode.manual) options.menuPercent / 100f else 2f / 15f
+    val bottom = if (options.mapMode.manual) options.mapMode == UltraMapMode.BOTTOM else when (options.barLayout) {
+        UltraBarLayout.SIDE -> false
+        UltraBarLayout.BOTTOM -> true
+        UltraBarLayout.AUTO -> options.lastDock == UltraMapMode.BOTTOM
+    }
+    val fraction = if (!options.mapMode.adaptive) 0f
+        else options.menuPercent.takeIf { it in 4..28 }?.let { it / 100f } ?: 2f / 15f
     // Solve dock = fraction * min(totalWidth, totalHeight).
     val dock = if (bottom) min(aspect, 1f / (1 - fraction)) * fraction
         else min(1f, aspect / (1 - fraction)) * fraction
@@ -40,7 +49,62 @@ internal fun ultraCanvasSizes(map: UltraBox, options: UltraOptions): List<Pair<I
     }.plus(848 to 480).distinct()
 }
 
-internal data class UltraDock(val side: UltraMapMode, val fraction: Float)
+// Measure excess pixels on the decoded frame. Detector samples never set the thickness.
+internal fun ultraMapSource(map: UltraBox, width: Int, height: Int, options: UltraOptions,
+                           detected: UltraMapMode?): UltraBox {
+    val full = UltraBox(0f, 0f, width.toFloat(), height.toFloat())
+    if (!options.mapMode.adaptive || map.w <= 0 || map.h <= 0) return full
+    val aspect = map.w.toDouble() / map.h
+    val short = min(width, height)
+    val horizontal = width - (height * aspect).roundToInt()
+    val vertical = height - (width / aspect).roundToInt()
+    val side = when {
+        options.mapMode.manual -> options.mapMode
+        detected?.manual == true -> detected
+        // Layout is a request only. A host may return the opposite shape.
+        vertical > 0 -> UltraMapMode.BOTTOM
+        options.lastDock == UltraMapMode.RIGHT -> UltraMapMode.RIGHT
+        else -> UltraMapMode.LEFT
+    }
+    val excess = if (side == UltraMapMode.BOTTOM) vertical else horizontal
+    val cut = when {
+        options.menuPercent in 4..28 -> (short * options.menuPercent / 100.0).roundToInt()
+        horizontal == 0 && vertical == 0 -> 0
+        excess in 1..(short * .28).roundToInt() -> excess
+        // A fixed wide host or an opposite-axis dock cannot fit the requested shape.
+        // Reserve only the nominal dock instead of cutting through the navigation.
+        else -> (short * 2.0 / 15).roundToInt()
+    }.coerceIn(0, short - 1).toFloat()
+    return when (side) {
+        UltraMapMode.BOTTOM -> full.copy(h = height - cut)
+        UltraMapMode.LEFT -> full.copy(x = cut, w = width - cut)
+        else -> full.copy(w = width - cut)
+    }
+}
+
+// Geometry saved with each presented frame. Phone and vehicle can have different sizes.
+internal data class UltraHit(
+    val cluster: UltraBox?, val main: UltraBox?, val width: Float, val height: Float,
+    val map: UltraViewport?, val music: UltraBox?,
+) {
+    private fun UltraBox.local(x: Float, y: Float): Pair<Float, Float>? {
+        val u = (x - this.x) / w
+        val v = (y - this.y) / h
+        return if (u >= 0f && v >= 0f && u < 1f && v < 1f) u to v else null
+    }
+    fun touch(u: Float, v: Float): Pair<Float, Float>? {
+        main?.local(u, v)?.let { return it }
+        if (music != null) return null
+        val (x,y) = cluster?.local(u,v) ?: return null
+        return map?.touch(x*width, y*height)
+    }
+    fun mediaButton(u: Float, v: Float): Int? {
+        val (x,y) = cluster?.local(u,v) ?: return null
+        val (mx,my) = music?.local(x*width,y*height) ?: return null
+        if (my !in .32f.. .68f || mx !in .05f.. .95f) return null
+        return ((mx-.05f)/.30f).toInt().coerceIn(0,2)
+    }
+}
 
 internal data class UltraViewport(
     val window: UltraBox, val source: UltraBox, val destination: UltraBox, val width: Int, val height: Int,
@@ -61,18 +125,9 @@ internal data class UltraViewport(
 }
 
 internal fun ultraViewport(map: UltraBox, width: Int, height: Int, options: UltraOptions,
-                           detected: UltraDock?): UltraViewport {
-    val dock = when {
-        options.mapMode.manual -> UltraDock(options.mapMode, options.menuPercent / 100f)
-        options.mapMode == UltraMapMode.AUTO -> detected
-        else -> null
-    }
-    val cut = (min(width, height) * (dock?.fraction ?: 0f)).roundToInt()
-        .coerceIn(0, min(width, height) - 1)
-    val left = if (dock?.side == UltraMapMode.LEFT) cut else 0
-    val w = width - if (dock?.side == UltraMapMode.BOTTOM) 0 else cut
-    val h = height - if (dock?.side == UltraMapMode.BOTTOM) cut else 0
-    val fit = map.place(w, h, options.fill)
+                           detected: UltraMapMode?): UltraViewport {
+    val source = ultraMapSource(map, width, height, options, detected)
+    val fit = map.place(source.w.toInt(), source.h.toInt(), options.fill)
     // Video alignment can leave a fractional seam after the menu is removed.
     val destination = if (options.mapMode.adaptive && !options.style.single &&
         options.style != UltraStyle.MEDIA && abs(fit.w - map.w) <= 1f && abs(fit.h - map.h) <= 1f
@@ -82,26 +137,23 @@ internal fun ultraViewport(map: UltraBox, width: Int, height: Int, options: Ultr
     // Match UltraSync.swift: 56 points in a 600×480 twin or 600×600 single zone.
     val radius = if (options.style == UltraStyle.MEDIA) 0f else
         56f * min(window.w / 600f, window.h / (if (options.style.single) 600f else 480f))
-    return UltraViewport(window, UltraBox(left.toFloat(), 0f, w.toFloat(), h.toFloat()),
-        destination, width, height, radius)
+    return UltraViewport(window, source, destination, width, height, radius)
 }
 
 // Search a downsampled frame for a continuous edge and a recurring toolbar background
 // interrupted by icons. A single road, blank strip or isolated card is insufficient.
 internal class UltraDockDetector {
-    private var candidate: UltraDock? = null
-    private var stable: UltraDock? = null
+    private var candidate: UltraMapMode? = null
 
     fun reset() {
         candidate = null
-        stable = null
     }
 
-    fun sample(pixels: IntArray, width: Int, height: Int): UltraDock? {
+    fun sample(pixels: IntArray, width: Int, height: Int): UltraMapMode? {
         val short = min(width, height)
         var best = 0
         var second = 0
-        var match: UltraDock? = null
+        var match: UltraMapMode? = null
         for (side in listOf(UltraMapMode.LEFT, UltraMapMode.RIGHT, UltraMapMode.BOTTOM)) {
             val length = if (side == UltraMapMode.BOTTOM) width else height
             fun pixel(depth: Int, along: Int): Int = pixels[when (side) {
@@ -110,7 +162,6 @@ internal class UltraDockDetector {
                 else -> (height - 1 - depth) * width + along
             }]
             var score = 0
-            var boundary = 0
             for (d in max(4, short / 25)..(short * 28 / 100)) {
                 var edges = 0
                 var strength = 0
@@ -131,23 +182,18 @@ internal class UltraDockDetector {
                 }
                 if (edges >= 33 && background >= 27 && icons in 4..40 && strength > score) {
                     score = strength
-                    boundary = d
                 }
             }
             if (score > best) {
                 second = best
                 best = score
-                match = UltraDock(side, boundary.toFloat() / short)
+                match = side
             } else second = max(second, score)
         }
         val found = match?.takeIf { best > second * 1.25f }
         val previous = candidate
         candidate = found
-        stable = if (found != null && previous != null && previous.side == found.side &&
-            abs(previous.fraction - found.fraction) < .018f) {
-            stable?.takeIf { it.side == found.side && abs(it.fraction - found.fraction) < .012f } ?: found
-        } else null
-        return stable
+        return found?.takeIf { it == previous }
     }
 
     private fun distance(a: Int, b: Int) =

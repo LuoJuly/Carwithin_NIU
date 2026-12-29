@@ -5,6 +5,10 @@ import AVFoundation
 import CoreLocation
 
 extension UltraView {
+    static var vehicle: Self {
+        let saved = load()
+        return saved == .separate ? .cluster : saved
+    }
     var title: String {
         switch self {
         case .main: return CWL("主屏")
@@ -24,16 +28,11 @@ extension UltraView {
 }
 
 enum UltraPreferences {
-    static var nativeUltraAvailable: Bool {
-        if #available(iOS 18.5, *) { return true }
-        return false
-    }
-    static var nativeUltraSupported: Bool {
-        UltraAttempt.supportsNative(modelIdentifier: DiagnosticDeviceInfo.modelIdentifier,
-                                    operatingSystemSupportsUltra: nativeUltraAvailable)
-    }
-    static var attempt: UltraAttempt {
-        UltraMapSource.load() == .main ? .local : UltraAttempt.effectiveLoad(nativeSupported: nativeUltraSupported)
+    static func localSelection(_ theme: UltraTheme?, dark: Bool) -> UltraSelection {
+        if let selection = selection(theme, dark: dark) { return selection }
+        let palette = UltraLayout.Palette(id: "default", light: "#007F80", dark: "#36DFC4")
+        let layout = UltraLayout(id: "local", name: "Cobranded", active: [:], palettes: [palette])
+        return UltraSelection(layout: layout, palette: palette, dark: dark)
     }
     static let layoutKey = "ultraLayout"
     static let paletteKey = "ultraPalette"
@@ -55,7 +54,10 @@ enum UltraPreferences {
                 if let previous {
                     defaults.set(defaults.string(forKey: setting), forKey: setting + "." + previous)
                 }
-                let restored = (theme?.archiveID).flatMap { defaults.string(forKey: setting + "." + $0) }
+                let existing = defaults.string(forKey: setting)
+                let compatible = theme?.layouts.first { $0.id == defaults.string(forKey: layoutKey) }
+                let fallback = theme == nil || previous == nil || compatible == nil ? nil : existing
+                let restored = (theme?.archiveID).flatMap { defaults.string(forKey: setting + "." + $0) } ?? fallback
                 defaults.set(restored, forKey: setting)
             }
         }
@@ -210,12 +212,10 @@ enum UltraPreferences {
 final class UltraDashboard: @unchecked Sendable {
     private let lock = NSLock()
     let theme: UltraTheme?
-    let attempt: UltraAttempt
-    let mainBar = UltraMainBar.load()
+    let output: CGSize
     let mapSource = UltraMapSource.load()
+    let dockSettings = UltraDockSettings.load()
     let speedScale = UltraSpeedScale.load()
-    let consoleDark: Bool
-    @MainActor var onStartupStall: (() -> Void)?
     @MainActor var onDiagnostic: ((String) -> Void)?
     @MainActor private var lastPressureStatus: String?
     @MainActor private lazy var speed = UltraSpeedSource()
@@ -223,15 +223,12 @@ final class UltraDashboard: @unchecked Sendable {
     private var inactive = false
     var useSoftwareRendering: Bool { lock.withLock { inactive } }
     @MainActor func setInactive(_ value: Bool) { lock.withLock { inactive = value } }
-    private var available = false
     private var sample = UltraReadings()
     private var displayOptions = UltraDisplayOptions.load()
     @MainActor private lazy var weather = UltraWeather()
     private var updated: TimeInterval = 0
-    private var choice: UltraSelection?
-    private var synced = false
-    private var mapRecoveryGeneration: UInt64 = 0
-    private var requested = UltraView.load()
+    private let choice: UltraSelection
+    private var requested = UltraView.vehicle
     private var latest: CVPixelBuffer?
     var frame: CVPixelBuffer? { lock.withLock { latest } }
     var view: UltraView { lock.withLock { requested } }
@@ -244,7 +241,7 @@ final class UltraDashboard: @unchecked Sendable {
     // A queued mirror frame must not repopulate the BLE cache after switching outputs.
     func publish(_ image: CVPixelBuffer, view: UltraView) -> Bool {
         lock.withLock {
-            guard (requested == .separate) == (view == .separate) else { return false }
+            guard requested == view || (requested == .pair && view == .cluster) else { return false }
             latest = image
             return true
         }
@@ -252,36 +249,18 @@ final class UltraDashboard: @unchecked Sendable {
     func clearFrame() { lock.withLock { latest = nil } }
     @MainActor private var timer: Timer?
 
-    init(theme: UltraTheme?, dark: Bool, attempt: UltraAttempt) {
-        self.attempt = attempt
+    init(theme: UltraTheme?, dark: Bool, output: CGSize) {
         self.theme = theme
-        consoleDark = dark
+        self.output = output
         let forceDark = theme?.requiresDarkCluster == true
-        choice = UltraPreferences.selection(theme, dark: forceDark || dark)
+        let selected = UltraPreferences.localSelection(theme, dark: forceDark || dark)
+        choice = selected
+        // 111 is an independent navigation surface, with no main-screen dock.
+        localMapSize = UltraMapQuality.load().request(layout: selected.layout, output: output,
+                                                     dock: UltraDockSettings(mode: .full), options: .load())
     }
 
-    func setAvailable(_ value: Bool) {
-        lock.withLock {
-            available = value
-        }
-    }
-    var localMapSize: CGSize? {
-        lock.withLock { attempt == .local ? choice?.layout.localMapSize : nil }
-    }
-    var negotiated: UltraTheme? { lock.withLock { available ? theme : nil } }
-    var selection: UltraSelection? { lock.withLock { available ? choice : nil } }
-    var clusterLayoutSynchronized: Bool { lock.withLock { available && synced } }
-    func updateManagedMapRecoveryGeneration(_ value: UInt64) {
-        lock.withLock { mapRecoveryGeneration = value }
-    }
-    var managedMapRecoveryGeneration: UInt64 { lock.withLock { mapRecoveryGeneration } }
-
-    func sync(_ selection: UltraSelection?, ready: Bool) {
-        lock.withLock {
-            if let selection { choice = selection }
-            synced = ready
-        }
-    }
+    let localMapSize: CGSize
 
     var readings: UltraReadings {
         lock.withLock { ProcessInfo.processInfo.systemUptime - updated < 2 ? sample : UltraReadings() }
@@ -309,7 +288,7 @@ final class UltraDashboard: @unchecked Sendable {
         speed.stop()
         weather.stop()
         lastPressureStatus = nil
-        lock.withLock { updated = 0; sample = UltraReadings(); synced = false; latest = nil }
+        lock.withLock { updated = 0; sample = UltraReadings(); latest = nil }
     }
 
     @MainActor private func refresh() {
@@ -317,14 +296,14 @@ final class UltraDashboard: @unchecked Sendable {
         // Keep Ultra battery available regardless of the ride dashboard mask. This copy is never saved.
         settings.mask |= 1
         let options = UltraDisplayOptions.load()
-        let layout = lock.withLock { choice?.layout }
-        let hasCenter = layout?.rightInstrument != nil
-        let hasOutside = hasCenter || layout?.name == "MapsMedia"
+        let layout = choice.layout
+        let hasCenter = layout.rightInstrument != nil
+        let hasOutside = hasCenter || layout.name == "MapsMedia"
         settings.wheelPressure = options.bottomPressure || (hasCenter && options.center == .pressure)
         settings.wheelTemperature = hasOutside
         let values = NiuDashData.ultraSnapshot(settings)
         let kmh = speed.current()
-        let useWeather = layout?.weatherSlot != nil || (hasOutside && (options.ambient == .weather ||
+        let useWeather = layout.weatherSlot != nil || (hasOutside && (options.ambient == .weather ||
             (values.frontTemperatureC == nil && values.ultraPreviousFrontC == nil)))
         let enabled = useWeather && NiuDashWeatherSettings.isEnabled()
         let weatherReport = weather.read(enabled ? speed.weatherFix : nil, enabled: enabled)
@@ -408,8 +387,7 @@ final class UltraDashboard: @unchecked Sendable {
     }
 
     var drawing: Drawing? {
-        guard let active = lock.withLock({ attempt == .local || (available && synced) ? choice : nil }) else { return nil }
-        return drawing(for: active)
+        drawing(for: choice)
     }
 
     // Only the receiver's rendering is modified. No synthetic engine speed
@@ -418,7 +396,7 @@ final class UltraDashboard: @unchecked Sendable {
         let values = drawing.values
         let layout = drawing.selection.layout
         let box = layout.rightInstrument
-        guard native || box != nil else { return }
+
         UIGraphicsPushContext(ctx)
         defer { UIGraphicsPopContext() }
         ctx.saveGState()
@@ -437,20 +415,39 @@ final class UltraDashboard: @unchecked Sendable {
         }
         let inCenter = box != nil && drawing.rightGauge?.center(drawing.options.center) == .pressure
         guard drawing.options.bottomPressure, !inCenter else { return }
-        var fields: [String] = []
-        if rows[2] != "—" { fields.append(CWL("前轮") + " " + rows[2]) }
-        if rows[3] != "—" { fields.append(CWL("后轮") + " " + rows[3]) }
-        guard !fields.isEmpty else { return }
-        let text = fields.joined(separator: "    ") as NSString
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: UIFont.monospacedDigitSystemFont(ofSize: 42, weight: .semibold),
-            .foregroundColor: UIColor.white
-        ]
-        let size = text.size(withAttributes: attrs)
-        UIColor(white: 0.08, alpha: 0.88).setFill()
-        UIBezierPath(roundedRect: CGRect(x: 930 - size.width / 2, y: 638, width: size.width + 60, height: 74),
-                     cornerRadius: 37).fill()
-        text.draw(at: CGPoint(x: 960 - size.width / 2, y: 675 - size.height / 2), withAttributes: attrs)
+        guard rows[2] != "—" || rows[3] != "—" else { return }
+        ctx.translateBy(x: 960, y: 675)
+        ctx.scaleBy(x: 3.7, y: 3.7)
+        UIColor(white: 0.10, alpha: 0.94).setFill()
+        UIBezierPath(roundedRect: CGRect(x: -78, y: -10, width: 156, height: 20), cornerRadius: 10).fill()
+        for i in 0..<2 {
+            let x: CGFloat = i == 0 ? -61 : 7
+            ctx.saveGState()
+            ctx.translateBy(x: x, y: 0)
+            ctx.setStrokeColor(UIColor(white: 0.85, alpha: 1).cgColor)
+            ctx.setLineWidth(1.45)
+            ctx.setLineCap(.round)
+            ctx.setLineJoin(.round)
+            ctx.move(to: CGPoint(x: -5, y: -6))
+            ctx.addQuadCurve(to: CGPoint(x: -6, y: 5), control: CGPoint(x: -8, y: -1))
+            ctx.addLine(to: CGPoint(x: 6, y: 5))
+            ctx.addQuadCurve(to: CGPoint(x: 5, y: -6), control: CGPoint(x: 8, y: -1))
+            for tick in [-4, 0, 4] {
+                ctx.move(to: CGPoint(x: tick, y: 5))
+                ctx.addLine(to: CGPoint(x: tick, y: 6))
+            }
+            if i == 1 { ctx.scaleBy(x: 1, y: -1) }
+            ctx.move(to: CGPoint(x: 0, y: 2))
+            ctx.addLine(to: CGPoint(x: 0, y: -4))
+            ctx.move(to: CGPoint(x: -2.5, y: -1))
+            ctx.addLine(to: CGPoint(x: 0, y: -4))
+            ctx.addLine(to: CGPoint(x: 2.5, y: -1))
+            ctx.strokePath()
+            ctx.restoreGState()
+            label(rows[2+i].replacingOccurrences(of: " bar", with: ""), at: CGPoint(x: x+29, y: 0),
+                  size: 15, color: .white, limit: 36)
+        }
+        label("bar", at: CGPoint(x: 64, y: 1), size: 11, color: .lightGray, limit: 20)
     }
 
     private static func drawWeather(_ drawing: Drawing, in ctx: CGContext, native: Bool) {
@@ -458,15 +455,30 @@ final class UltraDashboard: @unchecked Sendable {
         guard let slot = layout.weatherSlot else { return }
         let gear = layout.name == "MapsMedia" || layout.name == "Modular"
         if native && gear { ctx.clear(slot.insetBy(dx: -1, dy: 0)) }
-        let darkPalette = drawing.selection.dark || layout.name == "Cobranded"
-        guard let isDay = drawing.values.weatherIsDay,
-              let name = drawing.values.weatherSymbol(isDay: isDay),
-              let icon = UIImage(systemName: name, withConfiguration: UIImage.SymbolConfiguration(pointSize: 58, weight: .medium))
-        else { return }
-        let bounds = gear ? CGRect(x: slot.midX - 32, y: slot.midY - 32, width: 64, height: 64) : slot
-        let ink = niuDashColor(NiuMapInfoBoxColors.palette(night: darkPalette).text)
-        icon.withTintColor(ink, renderingMode: .alwaysOriginal)
-            .draw(in: AVMakeRect(aspectRatio: icon.size, insideRect: bounds))
+        if native, let top = layout.zones?["OutsideTemperature"] {
+            ctx.clear(top.insetBy(dx: -2, dy: -1))
+        }
+        let values = drawing.values
+        let text = values.outside(drawing.options.ambient).flatMap {
+            $0.isFinite ? String(format: "%.0f°C", $0) : nil
+        } ?? ""
+        let icon = values.weatherIsDay.flatMap { values.weatherSymbol(isDay: $0) }.flatMap {
+            UIImage(systemName: $0, withConfiguration: UIImage.SymbolConfiguration(pointSize: 48, weight: .medium))
+        }
+        let ink: UIColor = drawing.selection.dark || layout.name == "Cobranded" ? .white : .black
+        let font = UIFont.monospacedDigitSystemFont(ofSize: 39, weight: .semibold)
+        let tw = min(126, (text as NSString).size(withAttributes: [.font: font]).width)
+        let iw: CGFloat = icon == nil ? 0 : 46
+        let gap: CGFloat = tw > 0 && iw > 0 ? 6 : 0
+        let x = gear ? slot.minX : slot.midX-(iw+gap+tw)/2
+        if let icon {
+            let bounds = CGRect(x: x, y: slot.midY-21, width: iw, height: 42)
+            icon.withTintColor(ink, renderingMode: .alwaysOriginal)
+                .draw(in: AVMakeRect(aspectRatio: icon.size, insideRect: bounds))
+        }
+        if tw > 0 {
+            label(text, at: CGPoint(x: x+iw+gap+tw/2, y: slot.midY), size: 39, color: ink, limit: tw)
+        }
     }
 
     private static func label(_ string: String, at point: CGPoint, size: CGFloat,
@@ -694,7 +706,7 @@ final class UltraDashboard: @unchecked Sendable {
                        blue: CGFloat(rgba >> 8 & 255) / 255, alpha: CGFloat(rgba & 255) / 255)
     }
 
-    // For the local fallback only. The managed scene draws its own ticks.
+    // For the local fallback only. The Luau scene draws its own ticks.
     private static func drawSpeedScale(_ drawing: Drawing, panel: CGRect, band: Bool,
                                        color: UIColor, ink: UIColor) {
         let maximum = drawing.speedScale.rawValue
@@ -835,8 +847,8 @@ final class UltraDashboard: @unchecked Sendable {
                 drawInstruments(drawing, in: rendererContext.cgContext, native: false)
                 return
             }
-            if maps { drawWeather(drawing, in: rendererContext.cgContext, native: false) }
-            for i in rows.indices where i < 2 || drawing.options.bottomPressure {
+            drawInstruments(drawing, in: rendererContext.cgContext, native: false)
+            for i in rows.indices where i < 2 {
                 let x = maps ? right.minX + 128 + CGFloat(i % 2) * 230 : right.midX - 178
                 let y = maps ? right.maxY - 130 + CGFloat(i / 2) * 80 : right.midY - 148 + CGFloat(i) * 100
                 let side: CGFloat = maps ? 42 : 58

@@ -7,6 +7,10 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.pointerInput
+import android.view.MotionEvent
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -73,23 +77,37 @@ internal fun UltraSettings(service: ProjectionService, state: ProjectionState, o
     if (!options.enabled) return
     Group("Ultra 画面") {
         UltraPreview(service, state, options)
-        Setting(SettingsSymbols.Layers, ultraBlue, "启动方式", "本地合成")
+        UltraPicker("手机画面", listOf(false,true), options.phoneCluster, { if (it) "仪表屏" else "主屏" }) {
+            change(options.copy(phoneCluster = it))
+        }
         Rule()
-        Setting(SettingsSymbols.Monitor, ultraGreen, "仪表中间内容", "CarLife 主屏导航")
+        UltraPicker("车机输出", UltraOutput.entries, options.vehicle, { it.title }) {
+            change(options.copy(vehicle = it))
+        }
         Rule()
-        UltraPicker("仪表地图适配", UltraMapMode.entries, options.mapMode, { it.title }) {
+        UltraPicker("仪表中间内容", listOf(false,true), options.music, { if (it) "音乐控制" else "CarLife 主屏导航" }) {
+            change(options.copy(music = it))
+        }
+        Rule()
+        if (options.mapMode.adaptive) {
+            UltraPicker("主屏布局", UltraBarLayout.entries, options.barLayout, { it.title }) {
+                change(options.copy(barLayout = it))
+            }
+            Rule()
+        }
+        UltraPicker("仪表菜单栏裁切", UltraMapMode.entries.filter { it != UltraMapMode.FILL || options.fill }, options.mapMode, { it.title }) {
             change(options.copy(mapMode = it))
         }
         if (options.mapMode.adaptive) {
             Rule()
+            UltraPicker("手动裁切比例", listOf(0) + (4..28), options.menuPercent, { if (it == 0) "自动计算" else "$it%" }) {
+                change(options.copy(menuPercent = it))
+            }
+        }
+        if (!options.fill) {
+            Rule()
             UltraPicker("地图清晰度", UltraQuality.entries, options.quality, { it.title }) {
                 change(options.copy(quality = it))
-            }
-            if (options.mapMode.manual) {
-                Rule()
-                UltraPicker("菜单栏占短边比例", (4..28).toList(), options.menuPercent, { "$it%" }) {
-                    change(options.copy(menuPercent = it))
-                }
             }
             val revision by service.displayAreaRevision.collectAsState()
             val target = remember(options, state.model, state.niuPresetRevision, revision) {
@@ -100,8 +118,10 @@ internal fun UltraSettings(service: ProjectionService, state: ProjectionState, o
                     NiuLoc.template("目标 {1}×{2}，实际 {3}×{4}", target.first, target.second, state.width, state.height)
                 else NiuLoc.template("目标画布 {1}×{2}", target.first, target.second))
             }
-            if (options.mapMode == UltraMapMode.AUTO)
-                UltraNote("自动识别左侧、右侧或底部菜单栏。无法确认时保留全图，可改用手动裁切。")
+            if (options.mapMode.adaptive) {
+                UltraNote("主屏布局仅影响申请尺寸，菜单位置由 CarLife 决定。")
+                UltraNote("按实际视频尺寸和地图比例计算裁切，图像识别只判断位置。手动比例按视频短边计算。")
+            }
             UltraNote("按地图窗口请求高清画面，受车联组件限制时可能降档。修改布局或清晰度可能短暂重连。")
         } else if (options.fill) UltraNote("居中放大可能裁掉转向提示和边缘按钮。")
         UltraNote("仅裁切仪表画面。手机保留完整菜单栏和触控，切换应用或视角时仪表同步变化。")
@@ -112,6 +132,10 @@ internal fun UltraSettings(service: ProjectionService, state: ProjectionState, o
         Rule()
         UltraPicker("仪表布局", options.available, options.style, { it.title }) {
             change(options.copy(style = it, color = null))
+        }
+        Rule()
+        UltraPicker("显示比例", UltraProportion.entries, options.proportion, { NiuLoc.tr(it.label) }) {
+            change(options.copy(proportion = it))
         }
         Rule()
         UltraPicker("车速量程", UltraStyle.scales, options.scale, { "$it km/h" }) {
@@ -147,6 +171,56 @@ internal fun UltraSettings(service: ProjectionService, state: ProjectionState, o
 }
 
 @Composable
+internal fun LiveUltraSurface(service: ProjectionService, modifier: Modifier, observed: () -> Unit = {}) {
+    var shown by remember(service) { mutableStateOf<Pair<Bitmap,UltraHit>?>(null) }
+    DisposableEffect(service) {
+        service.requestUltraPreview(true)
+        onDispose { service.requestUltraPreview(false) }
+    }
+    LaunchedEffect(service) {
+        while (isActive) {
+            shown = withContext(Dispatchers.Default) { service.phoneUltraFrame() }
+            delay(66)
+        }
+    }
+    val current by rememberUpdatedState(observed)
+    val frame = shown
+    if (frame == null) {
+        Box(modifier) { UltraNote("等待 CarLife 主屏画面") }
+        return
+    }
+    Image(frame.first.asImageBitmap(),NiuLoc.tr("Ultra 仪表预览"), modifier.pointerInput(service) {
+        awaitEachGesture {
+            val down = awaitFirstDown()
+            current()
+            val hit = shown?.second ?: return@awaitEachGesture
+            val u = down.position.x/size.width
+            val v = down.position.y/size.height
+            val button = hit.mediaButton(u,v)
+            if (button != null) {
+                down.consume()
+                service.ultraMedia(button)
+                return@awaitEachGesture
+            }
+            var last = hit.touch(u,v) ?: return@awaitEachGesture
+            if (!service.touch(MotionEvent.ACTION_DOWN,last.first,last.second)) return@awaitEachGesture
+            down.consume()
+            try {
+                while (true) {
+                    val move = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                    move.consume()
+                    if (!move.pressed || shown?.second != hit) break
+                    last = hit.touch(move.position.x/size.width,move.position.y/size.height) ?: break
+                    service.touch(MotionEvent.ACTION_MOVE,last.first,last.second)
+                }
+            } finally {
+                service.touch(MotionEvent.ACTION_UP,last.first,last.second)
+            }
+        }
+    })
+}
+
+@Composable
 private fun UltraPreview(service: ProjectionService, state: ProjectionState, options: UltraOptions) {
     val live = state.carLifeRunning
     val revision by service.displayAreaRevision.collectAsState()
@@ -154,23 +228,21 @@ private fun UltraPreview(service: ProjectionService, state: ProjectionState, opt
     var frame by remember(live, options, size) { mutableStateOf<Bitmap?>(null) }
     var caption by remember(live, options) { mutableStateOf("示例预览") }
     val status = service.ultraStatus?.collectAsState()?.value
-    DisposableEffect(service, live) {
-        if (live) service.requestUltraPreview(true)
-        onDispose { if (live) service.requestUltraPreview(false) }
+    if (live) {
+        LiveUltraSurface(service, Modifier.fillMaxWidth().aspectRatio(size.first.toFloat()/size.second))
+        UltraNote(status ?: "自绘回退")
+        return
     }
-    LaunchedEffect(service, live, options, size) {
-        if (live) {
-            while (isActive) {
-                frame = withContext(Dispatchers.Default) { service.currentPreviewFrame()?.bitmap }
-                delay(300)
-            }
-        } else {
+    LaunchedEffect(service, options, size) {
+        run {
             val sample = UltraReadings.from(NiuRideStats(speedKmh = 42.0, hasRecentFix = true),
-                NiuDashValues(soc = 86, rangeKm = 98, frontPressureBar = 2.3, backPressureBar = 2.4), options.pressure)
+                NiuDashValues(soc = 86, rangeKm = 98, frontPressureBar = 2.3, backPressureBar = 2.4,
+                    frontTemperatureC = 9.0, backTemperatureC = 10.0), options.pressure)
+                .copy(weather = NiuWeather("", "多云", "9"))
             val source = BitmapFactory.decodeResource(service.resources, R.drawable.carwithin_test_route)
             // This offline route image has no CarLife menu.
             val renderer = UltraRenderer().also {
-                it.options = if (options.mapMode.manual) options.copy(mapMode = UltraMapMode.FULL) else options
+                it.options = if (options.mapMode.adaptive) options.copy(mapMode = UltraMapMode.FULL) else options
                 it.readings = sample
             }
             fun sampleImage(): Bitmap {
@@ -259,8 +331,7 @@ internal fun UltraLibrary(service: ProjectionService, current: UltraArchive?, se
         }
     }
     Group("从 Apple 下载") {
-        UltraThemes.supported.forEachIndexed { index, entry ->
-            if (index > 0) Rule()
+        UltraThemes.downloadable.let { entry ->
             val detail = when {
                 entry !in installed -> "↓ ${entry.size / 1000000} MB"
                 current == entry -> "使用中"
@@ -270,12 +341,12 @@ internal fun UltraLibrary(service: ProjectionService, current: UltraArchive?, se
                 entry.name, detail, subtitle = if (entry.includesSingle) "9 款布局，含单表" else "6 款布局",
                 enabled = !running, chevron = false) { install(entry) }
         }
-        UltraNote("下载时请停留在此页。已下载的主题可离线切换，Single 包额外提供三款单表。")
+        UltraNote("下载 547 后可离线使用全部九款表盘。下载时请停留在此页。")
     }
     Group {
         Setting(SettingsSymbols.Document, ultraBlue, "导入原始 ZIP", enabled = !running) {
             picker.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
         }
-        UltraNote("仅支持上方列出的原始 ZIP，无需解压。")
+        UltraNote("可导入已支持的原始 ZIP，无需解压。")
     }
 }

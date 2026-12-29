@@ -9,8 +9,46 @@ enum UltraCenterContent: String, Sendable {
     }
 }
 
+// Reverse the exact aspect fit used for the upper pane of a stacked stream.
+private func clusterPoint(x: Double, y: Double, canvas: CGSize, view: UltraView, browser: Bool) -> CGPoint? {
+    guard view == .cluster || view == .pair, canvas.width > 0, canvas.height > 0 else { return nil }
+    var u = x, v = y
+    if view == .pair {
+        u = browser ? (x-0.25)*2 : x
+        v = y*2
+        guard (0..<1).contains(u), (0..<1).contains(v) else { return nil }
+        let ratio = Double(canvas.width / canvas.height) / (8.0/3)
+        u = (u-0.5)/min(1,ratio)+0.5
+        v = (v-0.5)*max(1,ratio)+0.5
+    }
+    guard (0...1).contains(u), (0..<1).contains(v) else { return nil }
+    return CGPoint(x: CGFloat(u)*canvas.width, y: CGFloat(v)*canvas.height)
+}
+
+/// Immutable geometry of a displayed mirror frame. Source crop is in Core Image coordinates.
+struct UltraMapHit: Sendable {
+    let canvas: CGSize
+    let window: CGRect
+    let source: CGRect
+    let decoded: CGSize
+    let radius: CGFloat
+
+    func point(x: Double, y: Double, view: UltraView, browser: Bool) -> (Double, Double)? {
+        guard let p = clusterPoint(x: x, y: y, canvas: canvas, view: view, browser: browser),
+              window.contains(p), !source.isEmpty, decoded.width > 0, decoded.height > 0 else { return nil }
+        let dx = max(0, abs(p.x-window.midX)-window.width/2+radius)
+        let dy = max(0, abs(p.y-window.midY)-window.height/2+radius)
+        guard dx*dx+dy*dy <= radius*radius else { return nil }
+        let scale = min(window.width/source.width, window.height/source.height)
+        let px = (p.x-window.midX)/scale+source.midX
+        let py = source.midY-(p.y-window.midY)/scale
+        guard px >= source.minX, px < source.maxX, py > source.minY, py <= source.maxY else { return nil }
+        return (Double(px/decoded.width), Double(1-py/decoded.height))
+    }
+}
+
 /// Button geometry is shared by the bitmap renderer and touch routing.
-/// The presented card extent uses Core Image coordinates on the 1920×720 cluster.
+/// The presented card extent uses Core Image coordinates on the actual cluster canvas.
 struct UltraMusicPanel: Equatable, Sendable {
     enum Button: Int, CaseIterable, Sendable {
         case previous, playPause, next
@@ -21,18 +59,13 @@ struct UltraMusicPanel: Equatable, Sendable {
     }
 
     let extent: CGRect
+    var canvas = CGSize(width: 1920, height: 720)
 
     func button(x: Double, y: Double, view: UltraView, browser: Bool) -> Button? {
-        guard view == .cluster || view == .pair, extent.width > 0, extent.height > 0,
-              (0...1).contains(x), (0...1).contains(y) else { return nil }
-        // In a stacked browser stream the instruments occupy the middle half
-        // of the upper row. The compact non-browser stream has no side bars.
-        let u = view == .pair && browser ? (x - 0.25) * 2 : x
-        let v = view == .pair ? y * 2 : y
-        guard (0...1).contains(u), (0..<1).contains(v) else { return nil }
+        guard !extent.isEmpty,
+              let p = clusterPoint(x: x, y: y, canvas: canvas, view: view, browser: browser) else { return nil }
         let scale = 600 / extent.width
-        let point = CGPoint(x: (CGFloat(u) * 1920 - extent.minX) * scale,
-                            y: (CGFloat(v) * 720 - (720 - extent.maxY)) * scale)
+        let point = CGPoint(x: (p.x-extent.minX)*scale, y: (p.y-(canvas.height-extent.maxY))*scale)
         return Button.allCases.first { $0.bounds(height: extent.height * scale).contains(point) }
     }
 }

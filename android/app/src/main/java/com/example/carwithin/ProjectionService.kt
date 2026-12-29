@@ -1008,9 +1008,9 @@ class ProjectionService : Service() {
     }
 
     internal fun ultraTargets(options: UltraOptions): List<Pair<Int, Int>> {
-        if (!options.enabled || !options.mapMode.adaptive) return emptyList()
+        if (!options.enabled || options.fill) return emptyList()
         val (w, h) = ultraPreviewSize()
-        return ultraCanvasSizes(ultraLayout(w.toFloat(), h.toFloat(), options.pressure, options.style).map, options)
+        return ultraCanvasSizes(ultraLayout(w.toFloat(), h.toFloat(), options.pressure, options.style, options.proportion).map, options)
     }
 
     internal fun requestUltraPreview(enabled: Boolean) {
@@ -6199,6 +6199,18 @@ class ProjectionService : Service() {
 
     internal fun currentPreviewFrame(): NiuBleFrame? =
         preview.bleFrame(if (ultraSession != null) ultraPreviewSize() else null)
+    internal fun phoneUltraFrame() = preview.phoneCluster(ultraPreviewSize())
+    internal val hasUltra get() = ultraSession != null
+
+    internal fun ultraMedia(button: Int) {
+        val key = when (button) {
+            0 -> android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS
+            1 -> android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+            2 -> android.view.KeyEvent.KEYCODE_MEDIA_NEXT
+            else -> return
+        }
+        getSystemService(android.media.AudioManager::class.java)?.handleDashboardKey(key)
+    }
 
     internal fun setVehicleLabel(value: String) {
         val label = value.trim().take(40)

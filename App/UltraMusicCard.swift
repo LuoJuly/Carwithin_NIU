@@ -23,7 +23,7 @@ struct UltraMusicCard {
         lastRadius = radius
         lastOpaqueFill = opaqueFill
         // MapsMedia shares its lower strip with the speed and range widgets.
-        let box = zone.width > 1000 ? zone.intersection(CGRect(x: 660, y: 234, width: 600, height: 462)) : zone
+        let box = zone
         guard !box.isEmpty else { cached = nil; return nil }
         let height: CGFloat = box.height >= box.width ? 600 : 480
         let size = CGSize(width: 600, height: height)

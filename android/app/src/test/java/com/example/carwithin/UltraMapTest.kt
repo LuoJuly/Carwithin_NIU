@@ -3,50 +3,96 @@ package com.example.carwithin
 import org.junit.Assert.*
 import org.junit.Test
 import java.util.Locale
-import kotlin.math.abs
 
 class UltraMapTest {
-    private val defaults = UltraOptions(enabled = true)
-    private val map = ultraLayout(800f, 336f, false).map
+    private val defaults = UltraOptions(enabled = true, quality = UltraQuality.HD)
+    private val map = UltraBox(275f, 68f, 250f, 200f) // Fixed decoder fixture.
 
     @Test fun defaultAndRecoveryOrder() {
         assertEquals(UltraMapMode.AUTO, defaults.mapMode)
-        assertEquals(UltraQuality.HD, defaults.quality)
+        assertEquals(UltraQuality.SMOOTH, UltraOptions().quality)
+        assertEquals(UltraProportion.GOLDEN, UltraOptions().proportion)
+        assertEquals(UltraBarLayout.SIDE, UltraOptions().barLayout)
+        assertEquals(552 to 400, ultraCanvasSizes(map, UltraOptions()).first())
         assertEquals(listOf(832 to 600, 552 to 400, 848 to 480), ultraCanvasSizes(map, defaults))
-        for (mode in listOf(UltraMapMode.FULL, UltraMapMode.FILL)) {
-            assertTrue(ultraCanvasSizes(map, defaults.copy(mapMode = mode)).isEmpty())
-        }
+        assertTrue(ultraCanvasSizes(map, defaults.copy(mapMode = UltraMapMode.FILL)).isEmpty())
+        assertEquals(752 to 600, ultraCanvasSizes(map, defaults.copy(mapMode = UltraMapMode.FULL)).first())
     }
 
-    @Test fun twinDialsAndPressureShareTheFactoryCanvas() {
-        val twins = UltraStyle.entries.filterNot { it.single || it == UltraStyle.MEDIA }
-        assertEquals(5, twins.size)
-        for (style in twins) {
-            val native = ultraLayout(1920f, 720f, true, style)
-            assertEquals(UltraBox(660f, 120f, 600f, 480f), native.map)
-            assertEquals(UltraBox(660f, 638f, 600f, 74f), native.footer)
-            val panel = ultraLayout(800f, 336f, false, style)
-            assertEquals(UltraBox(12.5f, 30.5f, 250f, 250f), panel.left)
-            assertEquals(UltraBox(537.5f, 30.5f, 250f, 250f), panel.right)
-            assertEquals(UltraBox(275f, 68f, 250f, 200f), panel.map)
-            val pressure = ultraLayout(800f, 336f, true, style)
-            assertEquals(panel, pressure.copy(footer = null))
-            assertEquals(299.25f, pressure.footer!!.cy, .001f)
-            assertEquals(UltraBox(275f, 140f, 250f, 200f), ultraLayout(800f, 480f, true, style).map)
-            assertEquals(UltraBox(700f, 120f, 600f, 480f), ultraLayout(2000f, 720f, false, style).map)
+    @Test fun phoneAndVehicleTouchStayIndependent() {
+        val panel = ultraLayout(800f,336f,false,proportion = UltraProportion.GOLDEN)
+        val map = panel.map
+        val options = UltraOptions(enabled = true)
+        val (w,h) = ultraCanvasSizes(map,options).first()
+        assertEquals(704 to 648, w to h)
+        val view = ultraViewport(map,w,h,options,UltraMapMode.LEFT)
+        val box = UltraBox(0f,0f,1f,1f)
+        val phone = UltraHit(box,null,800f,336f,view,null)
+        val car = phone.copy(cluster=UltraBox(.25f,0f,.5f,.5f),main=UltraBox(.3f,.5f,.4f,.5f))
+        assertEquals(phone.touch(.5f,.5f),car.touch(.5f,.25f))
+        assertTrue(phone.touch(.5f,.5f)!!.first > .5f)
+        assertNull(phone.touch(.1f,.5f))
+        assertNull(car.touch(.15f,.75f))
+        assertEquals(.5f,car.touch(.5f,.75f)!!.first,.001f)
+        val music = phone.copy(music=map)
+        assertNull(music.touch(.5f,.5f))
+        assertEquals(1,music.mediaButton(.5f,.5f))
+        assertNull(music.mediaButton(.2f,.5f))
+    }
+
+    @Test fun proportionsMatchPreviewAndNegotiation() {
+        val a = ultraLayout(800f,336f,false)
+        val b = ultraLayout(800f,336f,false,proportion = UltraProportion.GOLDEN)
+        assertEquals(UltraBox(268f,19f,264f,298f),a.map)
+        assertEquals(UltraBox(247f,7f,306f,322f),b.map)
+        assertEquals(252f,a.left.w)
+        assertEquals(231f,b.left.w)
+        for ((w,h) in listOf(800 to 336,800 to 260,800 to 480,480 to 192,1024 to 600))
+        for (style in UltraStyle.entries) for (p in UltraProportion.entries) for (pressure in listOf(false,true)) {
+            val panel = ultraLayout(w.toFloat(),h.toFloat(),pressure,style,p)
+            val opts = defaults.copy(style=style,proportion=p,pressure=pressure)
+            val box = panel.map
+            assertTrue(box.x >= 0 && box.y >= 0 && box.x+box.w <= w && box.y+box.h <= h)
+            if (pressure) assertTrue(panel.footer!!.y >= box.y+box.h)
+            val (x,y) = ultraCanvasSizes(box,opts).first()
+            val src = ultraMapSource(box,x,y,opts,null)
+            assertEquals(box.w/box.h,src.w/src.h,.025f)
+            if (!style.single && style!=UltraStyle.MEDIA) {
+                assertEquals(panel.left.w,panel.right.h)
+                assertTrue(panel.left.x+panel.left.w<=box.x && panel.right.x>=box.x+box.w)
+            }
         }
     }
 
     @Test fun alignedVideoFillsSubpixelGapsWithoutLosingTouchCoordinates() {
-        val dock = UltraDock(UltraMapMode.LEFT, 80f / 600)
+        val dock = UltraMapMode.LEFT
         val view = ultraViewport(map, 832, 600, defaults, dock)
         assertEquals(map, view.window)
-        assertEquals(UltraBox(80f, 0f, 752f, 600f), view.source)
-        assertEquals(80f / 832, view.touch(map.x, map.cy)!!.first, .0001f)
+        assertEquals(UltraBox(82f, 0f, 750f, 600f), view.source)
+        assertEquals(82f / 832, view.touch(map.x, map.cy)!!.first, .0001f)
         assertEquals(0f, view.touch(map.cx, map.y)!!.second, .0001f)
         val wide = ultraViewport(map, 848, 600, defaults, dock)
-        assertTrue(wide.window.h < map.h - 1f)
-        assertNull(wide.touch(map.cx, map.y))
+        assertEquals(98f, wide.source.x)
+        assertEquals(map, wide.window)
+    }
+
+    @Test fun resolutionAndDockSideAreIndependent() {
+        val bottom = defaults.copy(barLayout = UltraBarLayout.BOTTOM)
+        val learned = defaults.copy(barLayout = UltraBarLayout.AUTO, lastDock = UltraMapMode.BOTTOM)
+        assertEquals(752 to 696, ultraCanvasSizes(map, bottom).first())
+        assertEquals(ultraCanvasSizes(map, bottom), ultraCanvasSizes(map, learned))
+        assertEquals(832 to 600, ultraCanvasSizes(map, learned.copy(barLayout = UltraBarLayout.SIDE)).first())
+        assertEquals(602f, ultraViewport(map, 752, 696, defaults, null).source.h)
+        assertEquals(82f, ultraViewport(map, 832, 600, bottom, null).source.x)
+        assertEquals(602f, ultraViewport(map, 752, 696, defaults.copy(barLayout = UltraBarLayout.SIDE), null).source.h)
+        assertEquals(82f, ultraViewport(map, 832, 600, defaults, null).source.x)
+        assertEquals(0f, ultraViewport(map, 750, 600, defaults, null).source.x)
+        assertEquals(96f, ultraViewport(map, 1920, 720, defaults, null).source.x)
+        val right = ultraViewport(map, 832, 600, bottom, UltraMapMode.RIGHT)
+        assertEquals(UltraBox(0f, 0f, 750f, 600f), right.source)
+        assertEquals(120f, ultraViewport(map, 832, 600, defaults.copy(menuPercent = 20), null).source.x)
+        assertEquals(520f, ultraViewport(map, 832, 600, defaults, UltraMapMode.BOTTOM).source.h)
+        assertEquals(82f, ultraViewport(map, 832, 600, defaults.copy(mapMode = UltraMapMode.LEFT), UltraMapMode.RIGHT).source.x)
     }
 
     @Test fun allLayoutsUseTheirOwnWindow() {
@@ -64,10 +110,18 @@ class UltraMapTest {
                         assertTrue(minOf(x,y) in 320..1080 && maxOf(x,y) <= 1920)
                     }
                     if (w == 800 && h == 336) {
+                        for (pref in listOf(UltraBarLayout.SIDE, UltraBarLayout.BOTTOM)) {
+                            val configured = options.copy(barLayout = pref)
+                            val (videoW, videoH) = ultraCanvasSizes(box, configured).first()
+                            val source = ultraViewport(box, videoW, videoH, configured, null).source
+                            assertEquals(box.w / box.h, source.w / source.h, .02f)
+                            if (pref == UltraBarLayout.SIDE) assertTrue(source.x > 0)
+                            else assertTrue(source.h < videoH)
+                        }
                         val (x,y) = plans.first()
                         val ratio = (x - minOf(x, y) * 2f / 15) / y
                         assertEquals(box.w / box.h, ratio, .03f)
-                        if (style.single && !pressure && quality == UltraQuality.HD) assertEquals(936, y)
+                        if (style.single && !pressure && quality == UltraQuality.HD) assertEquals(968, y)
                         if (style == UltraStyle.MEDIA && quality != UltraQuality.SMOOTH) assertEquals(1920, x)
                     }
                 }
@@ -80,7 +134,7 @@ class UltraMapTest {
             val box = ultraLayout(800f, 336f, pressure, style).map
             for (mode in UltraMapMode.entries) {
                 val options = defaults.copy(style = style, mapMode = mode, pressure = pressure)
-                val view = ultraViewport(box, 1000, 720, options, UltraDock(UltraMapMode.LEFT, 100f / 720))
+                val view = ultraViewport(box, 1000, 720, options, UltraMapMode.LEFT)
                 val window = view.window
                 assertEquals(if (options.fill) box else view.destination, window)
                 assertNotNull(view.touch(window.cx, window.cy))
@@ -109,12 +163,12 @@ class UltraMapTest {
     }
 
     @Test fun actualFrameControlsCroppingAndInverseTouch() {
-        val view = ultraViewport(map, 1000, 720, defaults, UltraDock(UltraMapMode.LEFT, 100f/720))
+        val view = ultraViewport(map, 1000, 720, defaults, UltraMapMode.LEFT)
         assertEquals(100f, view.source.x)
         assertEquals(900f, view.source.w)
         assertEquals(.55f, view.touch(map.cx, map.cy)!!.first, .0001f)
         assertNull(view.touch(10f, map.cy))
-        val full = ultraViewport(map, 848, 480, defaults, null)
+        val full = ultraViewport(map, 848, 480, defaults.copy(mapMode = UltraMapMode.FULL), null)
         assertEquals(848f, full.source.w)
         assertNull(full.touch(map.cx, map.y + 1))
         for (side in listOf(UltraMapMode.LEFT, UltraMapMode.RIGHT, UltraMapMode.BOTTOM)) {
@@ -155,8 +209,7 @@ class UltraMapTest {
             repeat(2) { assertNull(detector.sample(image(false), width, height)) }
             assertNull(detector.sample(image(true), width, height))
             val stable = detector.sample(image(true), width, height)!!
-            assertEquals(side, stable.side)
-            assertTrue(abs(stable.fraction - .14f) < .001f)
+            assertEquals(side, stable)
             assertNull(detector.sample(plain, width, height))
             assertNull(detector.sample(image(true), width, height))
             detector.reset()
@@ -179,7 +232,7 @@ class UltraMapTest {
         val copy = frame.clone()
         repeat(3) { assertNull(detector.sample(frame, w, h)) }
         assertArrayEquals(copy, frame)
-        val dock = UltraDock(UltraMapMode.LEFT, .14f)
+        val dock = UltraMapMode.LEFT
         val full = ultraViewport(map, w, h, defaults.copy(mapMode = UltraMapMode.FULL), dock)
         assertEquals(UltraBox(0f, 0f, w.toFloat(), h.toFloat()), full.source)
         assertEquals(0f, full.touch(full.destination.x, full.destination.cy)!!.first, .001f)
@@ -191,7 +244,8 @@ class UltraMapTest {
             Locale.setDefault(Locale.US)
             assertEquals("Target 1000×720, actual 848×480",
                 NiuLoc.template("目标 {1}×{2}，实际 {3}×{4}", 1000, 720, 848, 480))
-            for (s in UltraMapMode.entries.map { it.title } + UltraQuality.entries.map { it.title }) {
+            for (s in UltraMapMode.entries.map { it.title } + UltraQuality.entries.map { it.title } +
+                UltraBarLayout.entries.map { it.title } + listOf("主屏布局", "仪表菜单栏裁切", "手动裁切比例", "自动计算")) {
                 assertNotEquals(s, NiuLoc.tr(s))
             }
         } finally { Locale.setDefault(old) }

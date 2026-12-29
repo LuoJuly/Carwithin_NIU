@@ -11,6 +11,7 @@ final class SameDeviceProbe {
     private var authenticated = false
     private var identified = false
     private var guidanceStarted = false
+    private var guidanceIDs = Set<UInt16>()
     private var musicStarted = false
     private var receivedMusic = false
     private var artworkSession: UInt8?
@@ -169,6 +170,7 @@ final class SameDeviceProbe {
         active = false; generation = UUID(); transport.stop(); transport.onData = nil; parser = IAP2Parser()
         configuration?.cluster?.clearRoute()
         guidanceStarted = false
+        guidanceIDs.removeAll()
         musicStarted = false
         receivedMusic = false
         artworkSession = nil
@@ -291,17 +293,9 @@ final class SameDeviceProbe {
                    [route.label, NiuLocalAddressDiagnostic.maskedIPv4(configuration.controlAddress),
                     interface, String(configuration.port), String(configuration.controlPublicKey?.count ?? 0),
                     wifi == nil ? CWL("不发送 Wi-Fi 配置") : CWL("附带 Wi-Fi 配置")]))
-        let installed = configuration.carPlayMode == .ultra ? configuration.cluster?.ultra?.negotiated : nil
         try send(AccessoryMessages.startSession(address: configuration.controlAddress, port: configuration.port,
-            deviceID: configuration.deviceID, wifi: wifi, airPlayPublicKey: configuration.controlPublicKey,
-            theme: installed.map { ($0.identifier, $0.version, $0.minimumSDKVersion) }))
+                                                   deviceID: configuration.deviceID, wifi: wifi, airPlayPublicKey: configuration.controlPublicKey))
         if !controlVerified { onProgress?(.requested) }
-        if let installed {
-            onLog?(CWL("Ultra 0x4301 已发送：传输组 {1}，SDK {2}，主题 {3}，版本 {4}。",
-                       [wifi == nil ? "0" : "1", installed.minimumSDKVersion, installed.identifier, String(installed.version)]))
-        } else if configuration.carPlayMode == .ultra {
-            onLog?(CWL("Ultra 0x4301 已发送，未附带主题或 SDK。"))
-        }
     }
     private func retryAfterNetworkHandoff(_ configuration: ReceiverConfiguration, includeWiFi: Bool) {
         let run = generation
@@ -394,6 +388,9 @@ final class SameDeviceProbe {
                         if bytes[4] == 0x52, bytes[5] == 1 || bytes[5] == 2 {
                             if guidanceStarted, let update = try? IAP2Message.parse(bytes) {
                                 configuration?.cluster?.receive(update)
+                                if guidanceIDs.insert(update.id).inserted {
+                                    onLog?(update.id == 0x5201 ? CWL("已收到导航状态 0x5201") : CWL("已收到转向信息 0x5202"))
+                                }
                             }
                             continue
                         }
@@ -416,34 +413,16 @@ final class SameDeviceProbe {
         case 0xaa04: finish(CWL("iOS 拒绝了配件认证（0xAA04）"))
         case 0xaa05: authenticated = true; stage(CWL("iOS 已接受配件认证"))
         case 0x1d00:
-            let ultra = configuration.carPlayMode == .ultra
             try send(AccessoryMessages.identification(name: configuration.name, deviceID: configuration.deviceID,
-                routeGuidance: configuration.cluster?.supportsGuidance == true, requestUltra: ultra,
+                                                      routeGuidance: configuration.cluster?.supportsGuidance == true,
                 nowPlaying: configuration.cluster?.ultra != nil))
-            if ultra {
-                onLog?(CWL("Ultra 无线主题识别字段：{1}。", ["24/5"]))
-            }
         case 0x1d02: identified = true; stage(CWL("iOS 已接受配件识别，正在等待 CarPlay 可用通知"))
         case 0x1d03:
             let rejected = message.parameters.map { String(format: "%04X:%@", $0.id, $0.value.prefix(32).map { String(format: "%02X", $0) }.joined()) }.joined(separator: ",")
             finish(CWL("iOS 拒绝了配件识别（0x1D03）：{1}", [String(describing: rejected)]))
         case 0x4300:
             guard authenticated, identified else { throw ProtocolError.malformed(CWL("认证或识别完成前收到 CarPlay 可用通知")) }
-            let ultra = configuration.carPlayMode == .ultra
-            if ultra {
-                let status = AccessoryMessages.themeStatus(message)
-                if !hasControlOrVideo, !requested, let dashboard = configuration.cluster?.ultra {
-                    dashboard.setAvailable(status.allowsTheme(for: dashboard.attempt))
-                }
-                switch status {
-                case .available: onLog?(CWL("CarPlay Ultra：iPhone 报告主题可用（themeAssets=1）。"))
-                case .unavailable: onLog?(CWL("CarPlay Ultra：iPhone 报告主题不可用（themeAssets=0）。"))
-                case .omitted: onLog?(CWL("Ultra 0x4300 未提供 themeAssets，使用兼容视频。"))
-                case .invalid: onLog?(CWL("Ultra 0x4300 的主题状态格式无效。"))
-                }
-            }
-            for group in message.parameters {
-                if ultra && group.id == 2 { continue }
+            for group in message.parameters where group.id != 2 {
                 let nested = try IAP2Parameter.parse(group.value)
                 if let value = nested.first(where: { $0.id == 0 })?.value.first {
                     onLog?(CWL("CarPlay 可用传输 {1}：{2}", [String(describing: group.id), String(describing: value)]))

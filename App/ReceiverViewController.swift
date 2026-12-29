@@ -356,7 +356,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let videoOutputSwitch = UISwitch()
     private weak var activeCluster: CarPlayClusterSession?
     private var supportsUltra: Bool { (outputMode == .browser || isNiuProjection) && modeControl.selectedSegmentIndex == 1 }
-    private var ultraAttempt = UltraPreferences.attempt
     private var usesUltra: Bool { supportsUltra && CarPlayConnectionMode.load() == .ultra }
     private var supportsClusterCard: Bool { (isNiuProjection && modeControl.selectedSegmentIndex == 1) || usesUltra }
     private var clusterSelection: CarPlayClusterMode {
@@ -366,10 +365,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let selected = localUltra ? CarPlayClusterMode.loadLocalUltra() : CarPlayClusterMode.load()
         return selected == .custom && !supportsClusterCard ? .map : selected
     }
-    private var localUltraActive: Bool {
-        guard usesUltra else { return false }
-        return (activeCluster?.ultra?.attempt ?? UltraPreferences.attempt) == .local
-    }
+    private var localUltraActive: Bool { activeCluster?.ultra != nil || usesUltra }
     private let projectionMenu = ChoiceMenu(items: ["CarPlay", CWL("混合模式"), CWL("兼容模式")])
     private let dashboardMenu = ChoiceMenu(items: [CWL("GPS 数字仪表"), CWL("动态测试画面")])
     private let ratioMenu = ChoiceMenu(items: ["2 ∶ 1", "3 ∶ 1"])
@@ -668,12 +664,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var restartingAutomatically = false
     private var suppressNiuPhoneAutoProvisioning = false
     private var pendingRestartReason: String?
-    private struct PendingManagedMapFallback {
-        let claim: UltraMapRecoveryClaim
-        let dashboard: UltraDashboard
-    }
-    private var pendingManagedMapFallback: PendingManagedMapFallback?
-    private var automaticLocalMapFallback = false
     private enum BrowserBackgroundRecovery { case ready, awaitingVideo, timedOut }
     private var instrumentSourceRecovery: NativeReceiver.ReconnectingInstrument?
     private var instrumentRecoveryDeferred = false
@@ -2581,6 +2571,24 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var canRunInBackground: Bool { keepAlive.isRunning || pictureInPicture.canKeepSessionInBackground }
     private let fullscreenButton = UIButton(type: .system)
     private let videoActions = UIStackView()
+    private let phoneSource = UISegmentedControl(items: [CWL("主屏"), CWL("仪表屏")])
+
+    private func syncPhoneSource() {
+        phoneSource.isHidden = activeCluster == nil || !displayedVideo
+        guard let cluster = activeCluster else { return }
+        phoneSource.setTitle(cluster.ultra == nil ? CWL("副屏") : CWL("仪表屏"), forSegmentAt: 1)
+        phoneSource.selectedSegmentIndex = cluster.previewCluster ? 1 : 0
+    }
+
+    private func selectPhoneSource(_ secondary: Bool, ultra: Bool) {
+        UserDefaults.standard.set(secondary, forKey: CarPlayClusterSession.phoneKey(ultra))
+        guard let cluster = activeCluster, (cluster.ultra != nil) == ultra,
+              cluster.previewCluster != secondary else { return }
+        videoSurface.reset()
+        cluster.previewCluster = secondary
+        receiver.refreshPhonePreview(cluster)
+        syncPhoneSource()
+    }
     private let passwordStatus = StatusLabel()
     private var videoHeight: NSLayoutConstraint!
     private var fullscreenContainer: UIView?
@@ -3327,6 +3335,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         videoHeight.priority = .defaultLow
         videoHeight.isActive = true
         stack.addArrangedSubview(inlineVideoContainer)
+        phoneSource.isHidden = true
+        phoneSource.accessibilityLabel = CWL("手机画面")
+        phoneSource.addAction(UIAction { [weak self] _ in
+            guard let self, let cluster = self.activeCluster else { return }
+            self.selectPhoneSource(self.phoneSource.selectedSegmentIndex == 1, ultra: cluster.ultra != nil)
+        }, for: .valueChanged)
+        stack.addArrangedSubview(phoneSource)
         videoActions.addArrangedSubview(fullscreenButton)
         videoActions.addArrangedSubview(pictureInPictureButton)
         videoActions.axis = .horizontal; videoActions.distribution = .fillEqually; videoActions.spacing = 10
@@ -3430,6 +3445,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 if !self.displayedVideo {
                     self.inlineVideoContainer.isHidden = false
                     self.displayedVideo = true
+                    self.syncPhoneSource()
                     self.updateCarPlayHomeStatus()
                     self.statusLabel.text = self.projectionStyle.standalone ? CWL("兼容模式") : CWL("正在显示 CarPlay")
                     self.clearStartupHint()
@@ -3617,9 +3633,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         receiver.onInstrumentRecoveryExpired = { [weak self] instrument in
             guard let self, self.running, self.outputMode.recoveryInstrument == instrument else { return }
             self.stop(allowInstrumentAutoRestart: true)
-        }
-        receiver.onUltraMapFallback = { [weak self] claim, dashboard in
-            self?.handleManagedMapFallback(claim, dashboard: dashboard)
         }
         bluetooth.onFailure = { [weak self] message in
             self?.stop()
@@ -3824,6 +3837,18 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         return profile == .zeehoSEPlus ? selectedZeehoCanvas.size : profile.preferredSize
     }
 
+    private func instrumentOutputSize(_ screen: CarScreen?) -> CGSize {
+        if outputMode == .niu {
+            let resolution = NiuVideoSettings.load().resolution
+            return CGSize(width: resolution.width, height: resolution.height)
+        }
+        if outputMode == .niuBLE {
+            let model = NiuPhotoModel.current
+            return CGSize(width: NiuPhotoField.width.read(for: model), height: NiuPhotoField.height.read(for: model))
+        }
+        return CGSize(width: screen?.width ?? 800, height: screen?.height ?? 336)
+    }
+
     private func planDisplay(for screen: CarScreen?) -> DisplayPlan {
         if carLinkHandoff != nil {
             return DisplayPlan(width: 1280, height: 640, fps: 30, codec: .h264, iconWidthMM: CarPlayInfo.defaultWidthPhysicalMM)
@@ -3835,26 +3860,21 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             return DisplayPlan(width: canvas.width, height: canvas.height, fps: 30, codec: .h264, iconWidthMM: icon)
         }
         if usesUltra {
-            if ultraAttempt == .local, UltraMapSource.load() != .factory,
-               let layout = UltraPreferences.selection(UltraPreferences.load(), dark: false)?.layout {
-                let output: CGSize
-                if outputMode == .niu {
-                    let resolution = NiuVideoSettings.load().resolution
-                    output = CGSize(width: resolution.width, height: resolution.height)
-                } else if outputMode == .niuBLE {
-                    let model = NiuPhotoModel.current
-                    output = CGSize(width: NiuPhotoField.width.read(for: model), height: NiuPhotoField.height.read(for: model))
-                } else {
-                    output = CGSize(width: screen?.width ?? 800, height: screen?.height ?? 336)
-                }
-                let size = UltraMapQuality.load().request(layout: layout, output: output)
+            let dock = UltraDockSettings.load()
+            if UltraMapSource.load() != .factory {
+                let layout = UltraPreferences.localSelection(UltraPreferences.load(), dark: false).layout
+                let output = instrumentOutputSize(screen)
+                let size = UltraMapQuality.load().request(layout: layout, output: output, dock: dock, options: .load())
                 // Keep the original display density while resizing 110 and its HID range together.
                 return DisplayPlan(width: Int(size.width), height: Int(size.height), fps: 30, codec: .h264,
                                    iconWidthMM: Int((size.width * 311 / 1920).rounded()))
             }
-            // All supported cluster/center pairs declare 1920×720 at 157 dpi.
+            // Dedicated map video has its own dimensions. Only the interactive canvas changes.
+            if dock.layout == .bottom {
+                return DisplayPlan(width: 960, height: 832, fps: 30, codec: .h264, iconWidthMM: 156)
+            }
             // NIU's final encode size and BLE JPEG limits are independent.
-            return DisplayPlan(width: 1920, height: 720, fps: 30, codec: ultraAttempt == .local || UltraPreferences.load() == nil ? .h264 : .h265, iconWidthMM: 311)
+            return DisplayPlan(width: 1920, height: 720, fps: 30, codec: .h264, iconWidthMM: 311)
         }
         if outputMode == .niuBLE {
             let source = NiuPhotoCanvas.sourceSize(for: NiuPhotoModel.current)
@@ -4357,36 +4377,20 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         config.viewArea = loadViewArea(output: outputMode.rawValue)
         config.browserPerformance = selectedPerformance
         config.showTouches = showTouchesSwitch.isOn
-        let ultra = !projectionStyle.standalone && supportsUltra && config.carPlayMode == .ultra
+        // Both choices use standard CarPlay. Only the local output pipeline differs.
+        let ultra = !projectionStyle.standalone && usesUltra
             ? UltraDashboard(theme: UltraPreferences.load(), dark: traitCollection.userInterfaceStyle == .dark,
-                             attempt: ultraAttempt) : nil
+                             output: instrumentOutputSize(screen)) : nil
         ultra?.onDiagnostic = { [weak self] message in self?.log(message) }
-        if ultra?.attempt == .local {
-            // Keep the compositor and local preferences, omit native theme signalling.
-            config.carPlayMode = .standard
-            log(CWL("本地合成仪表已启用，等待 CarPlay 实时视频。"))
-        }
-        if outputMode == .browser, let ultra, ultra.attempt != .local {
-            ultra.onStartupStall = { [weak self, weak ultra] in
-                guard let self, let ultra, self.activeCluster?.ultra === ultra, self.running, self.usesUltra,
-                      self.outputMode == .browser, self.ultraAttempt == ultra.attempt, !self.displayedVideo,
-                      ultra.frame == nil, UIApplication.shared.applicationState == .active,
-                      let next = ultra.attempt.next else { return }
-                let message = CWL("原厂 Ultra 只收到副屏空记录，本次改用普通 CarPlay 视频合成本地仪表。")
-                self.restartCarPlay(reason: message, retryUltra: next)
-            }
-        }
-        let localUltra = ultra?.attempt == .local
-        var baseSelection = loadClusterSelection(localUltra: localUltra)
-        if localUltra, automaticLocalMapFallback {
-            baseSelection = UltraManagedMapRecovery.localFallbackMode(baseSelection)
-        }
-        automaticLocalMapFallback = false
-        let selected: CarPlayClusterMode = ultra != nil && (baseSelection == .main || ultra?.mapSource == .main) ? .map : baseSelection
+        if ultra != nil { log(CWL("本地合成仪表已启用，等待 CarPlay 实时视频。")) }
+        let baseSelection = loadClusterSelection(localUltra: ultra != nil)
+        let phoneMap = ultra == nil && CarPlayClusterSession.phoneSelection(false)
+        let selected = ultra?.mapSource.clusterMode(baseSelection) ?? (phoneMap && baseSelection == .main ? .map : baseSelection)
         if !projectionStyle.standalone,
            ultra != nil || (selected != .main && (outputMode != .browser || config.videoOutputPort != nil)) {
             config.cluster = CarPlayClusterSession(mode: selected, supportsGuidance: supportsClusterCard,
                                                  bluetooth: outputMode == .niuBLE && ultra == nil, ultra: ultra)
+            config.cluster?.vehicleMain = ultra == nil && baseSelection == .main
         }
         config.instrumentTouchEnabled = supportsInstrumentTouch && instrumentTouchSwitch.isOn && !config.externalMapEnabled
         if carButtonSwitch.isOn {
@@ -5455,9 +5459,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             log(message)
             return
         }
-        if !restartingAutomatically && !automaticLocalMapFallback {
-            ultraAttempt = UltraPreferences.attempt
-        }
         pendingWiFiStop.reset()
         if openNiuModelSelectionIfNeeded() { return }
         if outputMode == .niu { persistNiuValidationInputs() }
@@ -5471,8 +5472,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         if modeControl.selectedSegmentIndex == 1, outputMode == .niuBLE, warnIfWifiOnly() { return }
         // A session-only black-map restart reuses the current network without async WiFi rematching.
-        if !automaticLocalMapFallback,
-           beginGlobalAutoMatchCurrentWiFiIfNeeded(onReady: { [weak self] in self?.toggleReceiver() }) { return }
+        if beginGlobalAutoMatchCurrentWiFiIfNeeded(onReady: { [weak self] in self?.toggleReceiver() }) { return }
         if usesLocalIndependentNiuSource {
             startIndependentProjection(mode: NiuIndependentSettings.sourceMode(), allowGlobalAutoMatch: false)
             return
@@ -10467,7 +10467,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         running = false
         activeCluster?.ultra?.stop()
         activeCluster = nil
-        ultraAttempt = UltraPreferences.attempt
         refreshNiuIdleStatus()
         syncNiuLocationKeepAlive()
         autoCurrentWiFiRequestToken = nil
@@ -10478,8 +10477,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         ae6MemoryTimer?.invalidate(); ae6MemoryTimer = nil
         screenAdaptation?.cancel(); screenAdaptation = nil
         reportedScreen = nil; primaryViewer = nil; pendingRestartReason = nil
-        pendingManagedMapFallback = nil
-        automaticLocalMapFallback = false
         instrumentRecoveryDeferred = false
         pictureInPicture.stop { [weak self] in
             guard let self, !self.running else { return }
@@ -10491,6 +10488,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             self.inlineVideoContainer.isHidden = true
         }
         skippedLocalVideo = false
+        phoneSource.isHidden = true
         videoActions.isHidden = true; controlBar.isHidden = true
         hondaMirrorButton.isHidden = true
         hondaMirrorButton.isEnabled = true
@@ -11923,7 +11921,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     @objc private func becameActive() {
         activeCluster?.ultra?.setInactive(false)
-        resumePendingManagedMapFallback()
         wheelAuxiliaryBluetooth?.resumeWheelConfirmation()
         if calls.hasCall != audioGate.callActive {
             audioEvent(.call(calls.hasCall), label: "回到前台，重新检查通话状态")
@@ -12049,41 +12046,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         lightLevel += 1
         requestRestart(reason: lightLevel == 1 ? CWL("画面卡顿，改用 30 FPS") : CWL("画面卡顿，改用 720P"))
     }
-    private func handleManagedMapFallback(_ claim: UltraMapRecoveryClaim, dashboard: UltraDashboard) {
-        guard managedMapFallbackEligible(claim, dashboard: dashboard) else { return }
-        guard UIApplication.shared.applicationState == .active else {
-            if pendingManagedMapFallback == nil {
-                pendingManagedMapFallback = PendingManagedMapFallback(claim: claim, dashboard: dashboard)
-                log(CWL("DPManaged 副屏地图回退已暂缓，回到前台后确认并改用本地合成。"))
-            }
-            return
-        }
-        pendingManagedMapFallback = nil
-        guard let next = dashboard.attempt.next else { return }
-        restartCarPlay(reason: CWL("DPManaged 副屏地图重试后仍为黑屏，本次连接改用本地合成。"),
-                       retryUltra: next, localMapFallback: true)
-    }
-    private func managedMapFallbackEligible(_ claim: UltraMapRecoveryClaim, dashboard: UltraDashboard) -> Bool {
-        guard running, usesUltra, modeControl.selectedSegmentIndex == 1,
-              outputMode == .browser || isNiuProjection,
-              let cluster = activeCluster, let ultra = cluster.ultra, ultra === dashboard,
-              ultra.attempt == .managed, !ultra.clusterLayoutSynchronized,
-              ultra.managedMapRecoveryGeneration == claim.generation,
-              ultra.view == claim.view, ultra.view != .main,
-              cluster.mode == claim.mode, UltraManagedMapRecovery.mapMode(cluster.mode),
-              cluster.currentTrack() == nil,
-              ultra.selection?.layout.id == claim.layoutID else { return false }
-        return true
-    }
-    private func resumePendingManagedMapFallback() {
-        guard let pending = pendingManagedMapFallback else { return }
-        pendingManagedMapFallback = nil
-        guard UIApplication.shared.applicationState == .active,
-              managedMapFallbackEligible(pending.claim, dashboard: pending.dashboard),
-              let next = pending.dashboard.attempt.next else { return }
-        restartCarPlay(reason: CWL("DPManaged 副屏地图重试后仍为黑屏，本次连接改用本地合成。"),
-                       retryUltra: next, localMapFallback: true)
-    }
     private func requestRestart(reason: String) {
         guard autoRestarts < 2 else { log(CWL("本次连接已自动重启 2 次，不再重启：{1}", [String(describing: reason)])); return }
         // Restarting off screen would drop the background keep-alive; wait until the app is back.
@@ -12092,8 +12054,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         restartCarPlay(reason: reason, forPerformance: true)
     }
-    private func restartCarPlay(reason: String, forPerformance: Bool = false, preservingBackgroundAudio: Bool = false, recoveringInstrument: NativeReceiver.ReconnectingInstrument? = nil,
-                                 retryUltra: UltraAttempt? = nil, localMapFallback: Bool = false) {
+    private func restartCarPlay(reason: String, forPerformance: Bool = false, preservingBackgroundAudio: Bool = false,
+                                 recoveringInstrument: NativeReceiver.ReconnectingInstrument? = nil) {
         guard running, modeControl.selectedSegmentIndex == 1 else { return }
         if audioBusy {
             // Keep the working video link intact during Siri and calls. A user stop
@@ -12115,8 +12077,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         log(CWL("自动重启 CarPlay：{1}", [String(describing: reason)]))
         let keepScreen = reportedScreen, keepViewer = primaryViewer, level = lightLevel, count = autoRestarts
         let recoveryOutput = outputMode
-        let nextAttempt = UltraAttempt.effective(stored: retryUltra ?? ultraAttempt,
-                                                 nativeSupported: UltraPreferences.nativeUltraSupported)
         let recoveringNinebot = recoveringInstrument == .ninebot
         updateProjectionActivity("reconnecting")
         stop(keepVehicleNavigation: recoveringNinebot, preservingBackgroundAudio: preservingBackgroundAudio,
@@ -12124,14 +12084,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let restartID = UUID()
         localStartupID = restartID
         if preservingBackgroundAudio && recoveringInstrument == nil { log(CWL("浏览器已连回，保留后台保持并尝试恢复 CarPlay")) }
-        statusLabel.text = retryUltra == nil ? CWL("正在按新的画面设置重启 CarPlay…") : reason
-        DispatchQueue.main.asyncAfter(deadline: .now() + (retryUltra == nil ? 1.5 : 0.75)) { [weak self] in
+        statusLabel.text = CWL("正在按新的画面设置重启 CarPlay…")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
             guard let self, !self.running, !self.waitingForNetwork, self.localStartupID == restartID else { return }
-            if retryUltra != nil && (!self.usesUltra || self.outputMode != recoveryOutput ||
-                                     UIApplication.shared.applicationState != .active) {
-                self.endProjectionActivity()
-                return
-            }
             if (preservingBackgroundAudio || recoveringInstrument != nil), self.outputMode != recoveryOutput {
                 if recoveringNinebot { self.stopVehicleProjection() }
                 self.keepAlive.stop()
@@ -12140,13 +12095,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             }
             self.reportedScreen = keepScreen; self.primaryViewer = keepViewer
             self.lightLevel = level; self.autoRestarts = count
-            if self.supportsUltra { self.ultraAttempt = nextAttempt }
-            self.automaticLocalMapFallback = localMapFallback && nextAttempt == .local
             self.restartingAutomatically = true
             self.toggleReceiver()
             self.restartingAutomatically = false
             if !self.running, !self.waitingForNetwork {
-                self.automaticLocalMapFallback = false
                 self.endProjectionActivity()
             }
             guard preservingBackgroundAudio || recoveringInstrument != nil else { return }
@@ -13997,7 +13949,7 @@ extension ReceiverViewController {
                 sections.append(SettingsSection("CarPlay", carPlayModeRows + [autoStartDisclosureRow()]))
                 display.append(
                     .page(CWL("副屏画面"), icon: ("rectangle.on.rectangle", .systemTeal), detail: { [unowned self] in
-                        self.usesUltra ? UltraView.load().title : self.clusterSelection.title
+                        self.usesUltra ? UltraView.vehicle.title : self.clusterSelection.title
                     }) { [unowned self] in self.clusterPage() })
                 display.append(.control(CWL("CarPlay 外观"), icon: ("circle.lefthalf.filled", .systemBlue), appearanceControl))
                 sections.append(SettingsSection(CWL("画面与外观"), display))
@@ -14224,7 +14176,7 @@ extension ReceiverViewController {
         return [.page(CWL("CarPlay 模式"), icon: ("car.2.fill", .systemBlue), detail: {
             CarPlayConnectionMode.load().title
         }) { [unowned self] in
-            let controller = UIHostingController(rootView: CarPlayModePicker(supportsUltra: self.supportsUltra, onContentChange: { [weak self] in
+            let controller = UIHostingController(rootView: CarPlayModePicker(supportsUltra: self.supportsUltra, output: self.instrumentOutputSize(nil), onContentChange: { [weak self] in
                 self?.sameDevice.startGuidanceIfNeeded()
             }))
             controller.title = CWL("CarPlay 模式")
@@ -14237,18 +14189,33 @@ extension ReceiverViewController {
         page(CWL("副屏画面")) { [unowned self] in
             let ultra = self.usesUltra
             var sections = [SettingsSection]()
+            let phoneRows = [false, true].map { secondary -> SettingsRow in
+                let title = secondary ? (ultra ? CWL("仪表屏") : CWL("副屏")) : CWL("主屏")
+                var row = SettingsRow.action(title, icon: (secondary ? "speedometer" : "iphone", .systemTeal)) { [unowned self] in
+                    self.selectPhoneSource(secondary, ultra: ultra)
+                    self.reloadVisibleSettings()
+                }
+                row.checked = { CarPlayClusterSession.phoneSelection(ultra) == secondary }
+                return row
+            }
+            sections.append(SettingsSection(CWL("手机画面"), phoneRows))
             if ultra {
-                let screens = UltraView.allCases.map { view -> SettingsRow in
+                let screens = [UltraView.main, .cluster, .pair].map { view -> SettingsRow in
                     var row = SettingsRow.action(view.title, icon: (view.symbol, .systemTeal)) { [unowned self] in
-                        UserDefaults.standard.set(view.rawValue, forKey: UltraView.preference)
+                        // Migrate the old combined setting before changing the vehicle.
+                        let key = CarPlayClusterSession.phoneKey(true)
+                        let defaults = UserDefaults.standard
+                        if defaults.object(forKey: key) == nil {
+                            defaults.set(CarPlayClusterSession.phoneSelection(true), forKey: key)
+                        }
+                        defaults.set(view.rawValue, forKey: UltraView.preference)
                         self.activeCluster?.ultra?.select(view)
-                        self.pendingManagedMapFallback = nil
                         self.reloadVisibleSettings()
                     }
-                    row.checked = { UltraView.load() == view }
+                    row.checked = { UltraView.vehicle == view }
                     return row
                 }
-                sections.append(SettingsSection(CWL("Ultra 画面"), footer: CWL("连接中可直接切换。「手机主屏 · 车端仪表」让手机单独显示可触控的主屏，车端或浏览器只显示仪表。「双屏组合」在同一画面上下排列仪表和主屏。"), screens))
+                sections.append(SettingsSection(CWL("车机输出"), footer: CWL("手机和车机独立切换。双屏组合上方显示仪表，下方显示主屏。"), screens))
             }
             // The mirrored source already includes the main app's maneuver UI.
             if ultra && (self.activeCluster?.ultra?.mapSource ?? UltraMapSource.load()) == .main {
@@ -14268,7 +14235,6 @@ extension ReceiverViewController {
                     if self.running, let cluster = self.activeCluster, let url = mode.url {
                         let previous = cluster.mode
                         cluster.select(mode)
-                        self.pendingManagedMapFallback = nil
                         if previous.url != url { self.receiver.selectClusterURL(url, for: cluster) }
                         self.sameDevice.startGuidanceIfNeeded()
                     }
@@ -14283,7 +14249,7 @@ extension ReceiverViewController {
             let footer = ultra
                 ? CWL("这里只设置仪表里的导航区域。系统转向卡取决于 iOS 和导航 App，自定义转向卡由 CarWithin 收到导航提示后叠加。")
                 : CWL("主屏与副屏之间的切换在下次投屏时生效。使用副屏时可直接切换内容，实际画面取决于 iOS 和导航 App 的支持。")
-            sections.append(SettingsSection(ultra ? CWL("仪表导航内容") : nil, footer: footer, rows))
+            sections.append(SettingsSection(ultra ? CWL("仪表导航内容") : CWL("车机输出"), footer: footer, rows))
             if self.loadClusterSelection(localUltra: self.localUltraActive) == .custom {
                 let positions = ClusterCardCorner.allCases.map { corner -> SettingsRow in
                     var row = SettingsRow.action(corner.title) { [unowned self] in
@@ -22521,6 +22487,7 @@ private struct UltraDocumentPicker: UIViewControllerRepresentable {
 }
 
 private struct UltraInstrumentPreview: View {
+    let output: CGSize
     let theme: UltraTheme
     let layout: UltraLayout
     let palette: UltraLayout.Palette
@@ -22534,16 +22501,17 @@ private struct UltraInstrumentPreview: View {
     var body: some View {
         let dark = theme.requiresDarkCluster || colorScheme == .dark
         let choice = UltraSelection(layout: layout, palette: palette, dark: dark)
-        let id = [theme.archiveID ?? theme.identifier, layout.id, palette.id, dark ? "D" : "L",
+        let plan = UltraPanel(layout, output: output, options: options)
+        let id = [String(describing: plan.size), theme.archiveID ?? theme.identifier, layout.id, palette.id, dark ? "D" : "L",
                   String(describing: options), String(speedScale.rawValue)].joined(separator: "/")
         VStack(alignment: .leading, spacing: 8) {
             ZStack {
                 LinearGradient(colors: [Color(white: 0.14), .black], startPoint: .top, endPoint: .bottom)
                 if let snapshot {
-                    if layout.mapRect.width < 1920 {
+                    if !plan.map.isEmpty {
                         GeometryReader { proxy in
-                            let zone = layout.mapRect
-                            let scale = proxy.size.width / 1920
+                            let zone = plan.map
+                            let scale = proxy.size.width / plan.size.width
                             RoundedRectangle(cornerRadius: 8, style: .continuous)
                                 .fill(.white.opacity(0.06))
                                 .frame(width: zone.width * scale, height: zone.height * scale)
@@ -22561,7 +22529,7 @@ private struct UltraInstrumentPreview: View {
                     ProgressView().tint(.white)
                 }
             }
-            .aspectRatio(1920.0 / 720.0, contentMode: .fit)
+            .aspectRatio(plan.size.width / plan.size.height, contentMode: .fit)
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             if snapshot != nil {
                 Text(native ? CWL("原厂仪表预览 · 示例数据") : CWL("自绘仪表预览 · 示例数据"))
@@ -22573,7 +22541,7 @@ private struct UltraInstrumentPreview: View {
             finished = false
             do { try await Task.sleep(nanoseconds: 200_000_000) } catch { return }
             let result = await UltraThemePreviewRenderer.shared.snapshot(
-                theme: theme, selection: choice, options: options, speedScale: speedScale)
+                theme: theme, selection: choice, options: options, speedScale: speedScale, output: output)
             guard !Task.isCancelled else { return }
             snapshot = result?.0
             native = result?.1 ?? false
@@ -22625,10 +22593,83 @@ private extension UltraLayout.Palette {
     }
 }
 
+/// Vector artwork, independent of device scale and the downloaded theme.
+private struct CarPlayModeArtwork: View {
+    let ultra: Bool
+    private let colors: [Color] = [.green, .pink, .blue, .orange, .purple, .cyan, .indigo, .red]
+    private let symbols = ["phone.fill", "music.note", "location.fill", "waveform",
+                           "mic.fill", "message.fill", "gearshape.fill", "calendar"]
+    private func dial(_ value: String, tint: Color, side: CGFloat) -> some View {
+        ZStack {
+            Circle().stroke(.white.opacity(0.22), lineWidth: side*0.055)
+            Circle().trim(from: 0, to: 0.69)
+                .stroke(tint, style: StrokeStyle(lineWidth: side*0.067, lineCap: .round))
+                .rotationEffect(.degrees(130))
+            Circle().stroke(.white.opacity(0.45), style: StrokeStyle(lineWidth: side*0.045, dash: [1, 3]))
+                .padding(side*0.10)
+            Text(verbatim: value).font(.system(size: side*0.26, weight: .bold, design: .rounded))
+        }.frame(width: side, height: side)
+    }
+    private func route(_ side: CGFloat) -> some View {
+        ZStack {
+            Color(red: 0.12, green: 0.25, blue: 0.34)
+            Path { p in
+                for i in 0...5 {
+                    let d = CGFloat(i)*side*0.28
+                    p.move(to: CGPoint(x: d, y: 0))
+                    p.addLine(to: CGPoint(x: d-side*0.22, y: side))
+                    p.move(to: CGPoint(x: 0, y: d))
+                    p.addLine(to: CGPoint(x: side*1.35, y: d-side*0.21))
+                }
+            }.stroke(.white.opacity(0.18), lineWidth: side*0.056)
+            Path { p in
+                p.move(to: CGPoint(x: side*0.6, y: side))
+                p.addLine(to: CGPoint(x: side*0.6, y: side*0.36))
+                p.addLine(to: CGPoint(x: side*1.35, y: side*0.24))
+            }.stroke(.cyan, style: StrokeStyle(lineWidth: side*0.085, lineJoin: .round))
+            Image(systemName: "location.north.fill").font(.system(size: side*0.28))
+                .shadow(radius: 1).offset(x: -side*0.075, y: side*0.13)
+        }.frame(width: side*1.35, height: side).clipShape(RoundedRectangle(cornerRadius: side*0.14))
+    }
+    var body: some View {
+        GeometryReader { geo in
+            let s = geo.size.height*0.74
+            ZStack {
+                LinearGradient(colors: [Color(red: 0.04, green: 0.09, blue: 0.18), .indigo, .teal],
+                               startPoint: .bottomLeading, endPoint: .topTrailing)
+                HStack(spacing: s*0.26) {
+                    if ultra {
+                        dial("42", tint: .mint, side: s)
+                        route(s)
+                        dial("86%", tint: .orange, side: s)
+                    } else {
+                        VStack(spacing: s*0.09) {
+                            ForEach(0..<3, id: \.self) { i in
+                                Circle().fill(colors[i]).frame(width: s*0.18, height: s*0.18)
+                            }
+                        }.padding(s*0.11).background(.black.opacity(0.38), in: Capsule())
+                        route(s)
+                        LazyVGrid(columns: Array(repeating: GridItem(.fixed(s*0.45), spacing: s*0.12), count: 4),
+                                  spacing: s*0.10) {
+                            ForEach(0..<8, id: \.self) { i in
+                                Image(systemName: symbols[i]).font(.system(size: s*0.23, weight: .semibold))
+                                    .frame(width: s*0.45, height: s*0.45)
+                                    .background(colors[i].gradient, in: RoundedRectangle(cornerRadius: s*0.11))
+                            }
+                        }.frame(width: s*2.16)
+                    }
+                }.foregroundStyle(.white)
+            }
+        }.aspectRatio(4.2, contentMode: .fit).clipShape(RoundedRectangle(cornerRadius: 12))
+            .accessibilityHidden(true)
+    }
+}
+
 private struct CarPlayModePicker: View {
     @Environment(\.colorScheme) private var themeScheme
     @State private var saved = Set(UltraTheme.assets.filter(\.isSaved).map(\.id))
     @State private var libraryOpen = UltraPreferences.load() == nil
+    @AppStorage(UltraProportion.key) private var proportion: UltraProportion = .golden
     @AppStorage(UltraDisplayOptions.bottomKey) private var showPressure = true
     @AppStorage(NiuDashPreferences.cloudSocKey) private var cloudSoc: Bool = true
     @AppStorage(UltraDisplayOptions.limitKey) private var limit: UltraDisplayOptions.Limit = .medium
@@ -22638,56 +22679,72 @@ private struct CarPlayModePicker: View {
 
     private var displayOptions: UltraDisplayOptions {
         .init(center: centerReading, track: track, limit: limit, temperature: temperature,
-              ambient: ambient, bottomPressure: showPressure)
+              ambient: ambient, bottomPressure: showPressure, proportion: proportion)
     }
 
-    private var nativeUltraSupported: Bool { UltraPreferences.nativeUltraSupported }
-    private var mapSourceSection: some View {
-        Section {
-            Picker(CWL("地图来源"), selection: $mapSource) {
-                Text(CWL("原厂副屏")).tag(UltraMapSource.factory)
-                Text(CWL("主屏导航")).tag(UltraMapSource.main)
-                Text(CWL("智能切换")).tag(UltraMapSource.smart)
-            }
-            if mapSource != .factory && effectiveStartup == .local {
-                Picker(CWL("主屏导航清晰度"), selection: $mapQuality) {
-                    ForEach(UltraMapQuality.allCases, id: \.rawValue) { level in
-                        Text(verbatim: level.rawValue).tag(level)
-                    }
+    @ViewBuilder private var dockControls: some View {
+        Picker(CWL("仪表菜单栏裁切"), selection: $dockMode) {
+            Text(CWL("自动")).tag(UltraDockSettings.Mode.auto)
+            Text(CWL("左侧")).tag(UltraDockSettings.Mode.left)
+            Text(CWL("右侧")).tag(UltraDockSettings.Mode.right)
+            Text(CWL("底部")).tag(UltraDockSettings.Mode.bottom)
+            Text(CWL("不裁切")).tag(UltraDockSettings.Mode.full)
+        }
+        if dockMode != .full {
+            Picker(CWL("手动裁切比例"), selection: $dockPercent) {
+                Text(CWL("自动计算")).tag(0)
+                ForEach(4...28, id: \.self) { value in
+                    Text(verbatim: "\(value)%").tag(value)
                 }
-            }
-        } footer: {
-            Text(CWL("智能切换优先使用副屏，持续黑屏或缺帧时改用主屏，恢复后切回。原厂启动时主屏固定为 1920×720。"))
-            if mapSource != .factory {
-                Text(CWL("主屏导航会把当前 CarPlay 应用画面同步到仪表，包括切换应用后的内容。仅仪表尝试裁掉菜单栏。需要已导入的主题，重启 CarPlay 后生效。"))
             }
         }
     }
-    private var effectiveStartup: UltraAttempt {
-        mapSource == .main ? .local : UltraAttempt.effective(raw: startup, nativeSupported: nativeUltraSupported)
-    }
-    private var startupSelection: Binding<UltraAttempt> {
-        Binding(get: { effectiveStartup }, set: { value in
-            guard nativeUltraSupported else { return }
-            startup = value.rawValue
-        })
+    private var mapSourceSection: some View {
+        Section {
+            Picker(CWL("主屏状态栏"), selection: $dockLayout) {
+                Text(CWL("自动")).tag(UltraDockSettings.Layout.auto)
+                Text(CWL("优先侧栏")).tag(UltraDockSettings.Layout.side)
+                Text(CWL("优先底栏")).tag(UltraDockSettings.Layout.bottom)
+            }
+            Picker(CWL("地图来源"), selection: $mapSource) {
+                Text(CWL("智能切换")).tag(UltraMapSource.smart)
+                Text(CWL("主屏导航")).tag(UltraMapSource.main)
+                Text(CWL("原厂副屏")).tag(UltraMapSource.factory)
+            }
+            if mapSource != .factory { dockControls }
+            Picker(CWL("地图清晰度"), selection: $mapQuality) {
+                ForEach(UltraMapQuality.allCases, id: \.rawValue) { level in
+                    Text(verbatim: level.rawValue).tag(level)
+                }
+            }
+        } footer: {
+            Text(CWL("主屏状态栏通过申请画面比例调整，实际位置由 CarPlay 决定。"))
+            Text(CWL("智能切换优先显示副屏地图，持续黑屏或缺帧时显示主屏，副屏恢复后自动切回。主屏导航只申请主屏视频。"))
+            if mapSource != .factory {
+                if dockMode != .full {
+                    Text(CWL("按实际视频尺寸和地图比例计算裁切，图像识别只判断位置。手动比例按视频短边计算。"))
+                }
+                Text(CWL("手机保留完整菜单和触控。使用主屏时，切换应用也会同步到仪表。设置在下次启动 CarPlay 时生效。"))
+            }
+        }
     }
 
     @State private var removalID: String?
     @State private var confirmRemoval = false
-    @State private var ultraCompatibilityAlert = false
     @State private var transfer: Task<Void, Never>?
     @State private var transferID: UUID?
     @State private var downloading: UltraTheme.Asset?
     let supportsUltra: Bool
+    let output: CGSize
     let onContentChange: () -> Void
     @AppStorage(UltraCenterContent.preference) private var centerContent: UltraCenterContent = .map
     @AppStorage(UltraSpeedScale.preference) private var speedScale: UltraSpeedScale = .original
     @AppStorage(UltraCenterReading.preference) private var centerReading: UltraCenterReading = .battery
-    @AppStorage(UltraAttempt.preference) private var startup = UltraAttempt.managed.rawValue
-    @AppStorage(UltraMainBar.preference) private var mainBar: UltraMainBar = .factory
-    @AppStorage(UltraMapSource.preference) private var mapSource: UltraMapSource = .factory
-    @AppStorage(UltraMapQuality.preference) private var mapQuality: UltraMapQuality = .hd
+    @AppStorage(UltraMapSource.preference) private var mapSource: UltraMapSource = .main
+    @AppStorage(UltraMapQuality.preference) private var mapQuality: UltraMapQuality = .smooth
+    @AppStorage(UltraDockSettings.layoutKey) private var dockLayout: UltraDockSettings.Layout = UltraDockSettings.load().layout
+    @AppStorage(UltraDockSettings.modeKey) private var dockMode: UltraDockSettings.Mode = .auto
+    @AppStorage(UltraDockSettings.percentKey) private var dockPercent = 0
     @State private var selection = CarPlayConnectionMode.load()
     @State private var theme = UltraPreferences.load()
     @State private var importing = false
@@ -22746,7 +22803,7 @@ private struct CarPlayModePicker: View {
                     Text(CWL("BMS 控制器温度")).tag(UltraDisplayOptions.Temperature.mos)
                 }
             }
-            Picker(CWL("上方温度优先显示"), selection: $ambient) {
+            Picker(CWL("天气旁温度来源"), selection: $ambient) {
                 Text(CWL("前轮胎温")).tag(UltraDisplayOptions.Ambient.front)
                 Text(CWL("天气温度")).tag(UltraDisplayOptions.Ambient.weather)
             }
@@ -22764,7 +22821,7 @@ private struct CarPlayModePicker: View {
                     Text(CWL("{1} 个布局", [String(theme.layouts.count)]))
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                UltraInstrumentPreview(theme: theme, layout: layout, palette: palette,
+                UltraInstrumentPreview(output: output, theme: theme, layout: layout, palette: palette,
                                        options: displayOptions, speedScale: speedScale)
             }
             .padding(.vertical, 6)
@@ -22854,8 +22911,16 @@ private struct CarPlayModePicker: View {
         }
     }
 
+    private var visibleAssets: [UltraTheme.Asset] {
+        UltraTheme.assets.filter { $0.downloadable }
+    }
+
     @ViewBuilder private var themeSection: some View {
         Section {
+            Picker(CWL("显示比例"), selection: $proportion) {
+                Text(CWL("大字均衡")).tag(UltraProportion.large)
+                Text(CWL("黄金比例")).tag(UltraProportion.golden)
+            }
             if let theme, let layout,
                let palette = layout.palettes.first(where: { $0.id == paletteID }) ?? layout.palettes.first {
                 styleControls(theme, layout, palette)
@@ -22867,7 +22932,7 @@ private struct CarPlayModePicker: View {
                 ProgressView(CWL("正在校验主题包…"))
             } else {
                 DisclosureGroup(isExpanded: $libraryOpen) {
-                    ForEach(UltraTheme.assets) { asset in packageRow(asset) }
+                    ForEach(visibleAssets) { asset in packageRow(asset) }
                     if let theme, !saved.contains(theme.archiveID ?? "") {
                         Button(CWL("移除本机主题"), role: .destructive) {
                             removalID = theme.archiveID
@@ -22878,7 +22943,7 @@ private struct CarPlayModePicker: View {
                     HStack {
                         Label(CWL("主题库"), systemImage: "square.grid.2x2")
                         Spacer()
-                        Text(CWL("已保存 {1}/{2}", [String(saved.count), String(UltraTheme.assets.count)]))
+                        Text(CWL("已保存 {1}/{2}", [String(visibleAssets.filter { saved.contains($0.id) }.count), String(visibleAssets.count)]))
                             .font(.subheadline).foregroundStyle(.secondary)
                     }
                 }
@@ -23024,34 +23089,9 @@ private struct CarPlayModePicker: View {
                 option(.ultra)
                 option(.standard)
             } footer: {
-                Text(CWL("下次启动 CarPlay 时生效。普通模式沿用现有连接和副屏设置。"))
+                Text(CWL("两种模式均使用普通 CarPlay 连接。CarPlay Ultra 在本机合成表盘，无需手机支持原厂 Ultra。下次启动生效。"))
             }
             if selection == .ultra && supportsUltra {
-                Section {
-                    Picker(CWL("启动方式"), selection: startupSelection) {
-                        Text(verbatim: "DPManaged").tag(UltraAttempt.managed)
-                        Text(CWL("本地合成")).tag(UltraAttempt.local)
-                    }
-                    .disabled(!nativeUltraSupported || mapSource == .main)
-                } footer: {
-                    if mapSource == .main {
-                        Text(CWL("主屏导航使用本地合成，保留已保存的启动方式。"))
-                    } else if nativeUltraSupported {
-                        Text(CWL("原厂模式由 iPhone 启动。选择本地合成可使用普通 CarPlay 视频和已导入的原厂主题，不依赖原厂布局同步。下次启动生效。"))
-                    } else {
-                        Text(CWL("原厂 CarPlay Ultra 需要运行 iOS 18.5 或更高版本的 iPhone 12 或更新机型。当前设备会自动使用本地合成并锁定启动方式；Ultra 模式保持不变，已保存的启动偏好会保留到满足条件时。下次启动生效。"))
-                    }
-                }
-                if effectiveStartup == .managed {
-                    Section {
-                        Picker(CWL("主屏状态栏"), selection: $mainBar) {
-                            Text(CWL("原厂底栏")).tag(UltraMainBar.factory)
-                            Text(CWL("传统侧栏")).tag(UltraMainBar.sidebar)
-                        }
-                    } footer: {
-                        Text(CWL("传统侧栏为实验选项，主屏请求普通 CarPlay 布局，仪表保留原厂同步。实际位置由 iOS 决定。重启 CarPlay 后生效。"))
-                    }
-                }
                 mapSourceSection
                 Section {
                     Picker(CWL("仪表中间内容"), selection: $centerContent) {
@@ -23096,8 +23136,7 @@ private struct CarPlayModePicker: View {
             if supportsUltra {
                 Section {
                     DisclosureGroup {
-                        Text(CWL("使用原厂模式时，是否显示 Ultra 选项由 iOS 决定，已配对的设备可能沿用上次选择。"))
-                        Text(CWL("浏览器、本机预览、小牛 Wi-Fi 和蓝牙投屏支持 Ultra 画面。车速来自已授权的定位，电量、续航和胎压沿用骑行仪表设置。DPManaged 和本地合成均在本机渲染原厂 Luau 场景；本地合成在缺少原始 ZIP、预热或渲染失败时使用自绘仪表，DPManaged 等待手机同步时可先显示表盘。油量刻度表示电量，前后轮胎压显示在下方。车况只读。"))
+                        Text(CWL("下载或导入主题可使用原厂 Luau 表盘。未安装主题、预热或渲染失败时显示本地自绘表盘。车速来自已授权的定位，电量、续航和胎压沿用骑行仪表设置。车况只读。"))
                     } label: {
                         Label(CWL("Ultra 实验说明"), systemImage: "info.circle")
                     }
@@ -23120,11 +23159,6 @@ private struct CarPlayModePicker: View {
                 if let url { readFile(url) }
             }
         }
-        .alert(CWL("已自动切换到本地合成"), isPresented: $ultraCompatibilityAlert) {
-            Button(CWL("好"), role: .cancel) {}
-        } message: {
-            Text(CWL("原厂 CarPlay Ultra 需要运行 iOS 18.5 或更高版本的 iPhone 12 或更新机型。当前设备不符合要求，已自动使用本地合成并保持 Ultra 模式。"))
-        }
     }
 
     private func option(_ mode: CarPlayConnectionMode) -> some View {
@@ -23132,9 +23166,6 @@ private struct CarPlayModePicker: View {
         return Button {
             mode.save()
             selection = mode
-            if mode == .ultra && !nativeUltraSupported {
-                ultraCompatibilityAlert = true
-            }
         } label: {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 10) {
@@ -23143,15 +23174,7 @@ private struct CarPlayModePicker: View {
                         .foregroundColor(selected ? .accentColor : Color(uiColor: .tertiaryLabel))
                     Text(mode.title).foregroundStyle(.primary)
                 }
-                if selected {
-                    Image(mode == .ultra ? "CarPlayUltraPreview" : "CarPlayStandardPreview")
-                        .renderingMode(.original)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(maxWidth: .infinity)
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .accessibilityHidden(true)
-                }
+                CarPlayModeArtwork(ultra: mode == .ultra)
             }
             .padding(.vertical, 6)
             .contentShape(Rectangle())

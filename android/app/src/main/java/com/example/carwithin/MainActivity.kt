@@ -1272,7 +1272,9 @@ class MainActivity : ComponentActivity() {
         }
         if (inFullscreen) {
             BoxWithConstraints(Modifier.fillMaxSize().background(UiColor(0xFF030819))) {
-                val videoRatio = state.width.toFloat() / state.height.coerceAtLeast(1)
+                val clusterPreview = ultra.phoneCluster && service.hasUltra
+                val videoRatio = if (clusterPreview) service.ultraPreviewSize().let { it.first.toFloat()/it.second }
+                    else state.width.toFloat() / state.height.coerceAtLeast(1)
                 val containerRatio = if (maxHeight > 0.dp) maxWidth / maxHeight else videoRatio
                 val fit = if (containerRatio > videoRatio) {
                     Modifier.fillMaxHeight().aspectRatio(videoRatio, matchHeightConstraintsFirst = true)
@@ -1280,12 +1282,15 @@ class MainActivity : ComponentActivity() {
                     Modifier.fillMaxWidth().aspectRatio(videoRatio)
                 }
                 Box(fit.align(Alignment.Center)) {
+                    if (clusterPreview) LiveUltraSurface(service, Modifier.fillMaxSize(), ::wakeExitFade)
+                    else {
                     AndroidView(
                         modifier = Modifier.fillMaxSize(),
                         factory = { previewView(it, service, ::wakeExitFade) },
                     )
                     val card by service.batteryCard.frame.collectAsState()
                     BatteryOverlay(card, Modifier.fillMaxSize())
+                    }
                 }
                 if (!floatingPreview) {
                     Button(
@@ -1558,6 +1563,10 @@ class MainActivity : ComponentActivity() {
                                 Page.HOME -> {
                                     if (service == null) Text("正在启动投屏服务…")
                                     else Home(service, state, { showOutput(Page.HOME) }, ::showPairing, { page = Page.FULLSCREEN }, visiblePage == page,
+                                        ultra = ultra, switchPhone = {
+                                            ultra = ultra.copy(phoneCluster = it)
+                                            service.changeUltra(ultra)
+                                        },
                                         openPresets = {
                                             niuBlePresetParent = Page.HOME
                                             bleConnection = false
@@ -2513,6 +2522,7 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun Home(
         service: ProjectionService, state: ProjectionState, showOutput: () -> Unit, showPairing: () -> Unit, fullScreen: () -> Unit, showLiveSurface: Boolean,
+        ultra: UltraOptions, switchPhone: (Boolean) -> Unit,
         openPresets: () -> Unit, openModels: () -> Unit, openNiuNetwork: () -> Unit, preset: NiuBlePreset?,
         bleConnection: Boolean, closeBle: () -> Unit, homePanel: @Composable () -> Unit,
         niuControl: NiuIndependentControl, onOpenNiuIndependent: () -> Unit,
@@ -2790,11 +2800,22 @@ class MainActivity : ComponentActivity() {
         }
         if (state.carLifeRunning && showLiveSurface) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Box(Modifier.fillMaxWidth().aspectRatio(state.width.toFloat() / state.height)
+                if (service.hasUltra && ultra.phoneCluster) {
+                    val size = service.ultraPreviewSize()
+                    LiveUltraSurface(service, Modifier.fillMaxWidth().aspectRatio(size.first.toFloat()/size.second)
+                        .clip(RoundedCornerShape(14.dp)))
+                } else Box(Modifier.fillMaxWidth().aspectRatio(state.width.toFloat() / state.height)
                     .clip(RoundedCornerShape(14.dp)).background(UiColor(0xFF080F24))) {
                     AndroidView(modifier = Modifier.fillMaxSize(), factory = { previewView(it, service) })
                     val card by service.batteryCard.frame.collectAsState()
                     BatteryOverlay(card, Modifier.fillMaxSize())
+                }
+                if (service.hasUltra) Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    for (showCluster in listOf(false,true)) {
+                        val title = if (showCluster) "仪表屏" else "主屏"
+                        if (showCluster == ultra.phoneCluster) Button(onClick = {}, modifier = Modifier.weight(1f)) { Text(title) }
+                        else FilledTonalButton(onClick = { switchPhone(showCluster) }, modifier = Modifier.weight(1f)) { Text(title) }
+                    }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Button(onClick = fullScreen, modifier = Modifier.weight(1f)) { Text("全屏显示") }

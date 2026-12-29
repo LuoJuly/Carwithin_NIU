@@ -36,6 +36,14 @@ internal enum class UltraStyle(val title: String, val layoutId: String, val pale
     }
 }
 
+internal enum class UltraProportion(val label: String) {
+    LARGE("大字均衡"), GOLDEN("黄金比例")
+}
+
+internal enum class UltraOutput(val title: String) {
+    MAIN("主屏"), CLUSTER("仪表屏"), PAIR("双屏组合")
+}
+
 internal data class UltraOptions(
     val enabled: Boolean = false,
     val style: UltraStyle = UltraStyle.CLASSIC,
@@ -44,8 +52,14 @@ internal data class UltraOptions(
     val archive: UltraArchive? = null,
     val color: String? = null,
     val scale: Int = 80,
-    val quality: UltraQuality = UltraQuality.HD,
-    val menuPercent: Int = 14,
+    val quality: UltraQuality = UltraQuality.SMOOTH,
+    val menuPercent: Int = 0,
+    val barLayout: UltraBarLayout = UltraBarLayout.SIDE,
+    val lastDock: UltraMapMode? = null,
+    val proportion: UltraProportion = UltraProportion.GOLDEN,
+    val phoneCluster: Boolean = false,
+    val vehicle: UltraOutput = UltraOutput.CLUSTER,
+    val music: Boolean = false,
 ) {
     val fill get() = mapMode == UltraMapMode.FILL
     val palette get() = color?.takeIf { it in style.colors } ?: style.palette
@@ -65,25 +79,42 @@ internal data class UltraOptions(
             .putString("archive", archive?.sha)
             .putString("palette", palette).putInt("scale", scale)
             .putString("mapMode", mapMode.name).putString("quality", quality.name)
+            .putBoolean("phoneCluster", phoneCluster).putString("vehicle", vehicle.name).putBoolean("music", music)
+            .putString("barLayout", barLayout.name).putString("proportion", proportion.name)
             .putInt("menuPercent", menuPercent).putBoolean("pressure", pressure).apply()
     }
 
     companion object {
         private const val FILE = "niu_carlife_ultra"
+        fun rememberDock(context: Context, side: UltraMapMode) {
+            context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit()
+                .putString("lastDock", side.name).apply()
+        }
+
         fun load(context: Context): UltraOptions {
             val prefs = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
             val theme = prefs.getString("theme", null)
             val archive = UltraThemes.supported.find { it.sha == prefs.getString("archive", null) }
+            val mode = UltraMapMode.entries.find { it.name == prefs.getString("mapMode", null) }
+                ?: if (prefs.getBoolean("fill", false)) UltraMapMode.FILL else UltraMapMode.AUTO
+            // Previous versions saved an unused 14% even in automatic mode.
+            val percent = if (mode.manual || prefs.contains("barLayout"))
+                prefs.getInt("menuPercent", 0).takeIf { it in 4..28 } ?: 0 else 0
             return UltraOptions(
                 prefs.getBoolean("enabled", false),
                 UltraStyle.entries.firstOrNull { it.name == theme && (!it.single || archive?.includesSingle == true) }
                     ?: UltraStyle.CLASSIC,
-                UltraMapMode.entries.find { it.name == prefs.getString("mapMode", null) }
-                    ?: if (prefs.getBoolean("fill", false)) UltraMapMode.FILL else UltraMapMode.AUTO,
+                mode,
                 prefs.getBoolean("pressure", false), archive,
                 prefs.getString("palette", null), prefs.getInt("scale", 80).takeIf { it in UltraStyle.scales } ?: 80,
-                UltraQuality.entries.find { it.name == prefs.getString("quality", null) } ?: UltraQuality.HD,
-                prefs.getInt("menuPercent", 14).coerceIn(4, 28),
+                UltraQuality.entries.find { it.name == prefs.getString("quality", null) } ?: UltraQuality.SMOOTH,
+                percent,
+                UltraBarLayout.entries.find { it.name == prefs.getString("barLayout", null) } ?: UltraBarLayout.SIDE,
+                UltraMapMode.entries.find { it.manual && it.name == prefs.getString("lastDock", null) },
+                UltraProportion.entries.find { it.name == prefs.getString("proportion", null) } ?: UltraProportion.GOLDEN,
+                prefs.getBoolean("phoneCluster", false),
+                UltraOutput.entries.find { it.name == prefs.getString("vehicle", null) } ?: UltraOutput.CLUSTER,
+                prefs.getBoolean("music", false),
             )
         }
     }
@@ -95,6 +126,11 @@ internal data class UltraReadings(
     val lastKnown: Boolean = false,
     val range: Int? = null,
     val pressure: String? = null,
+    val frontBar: String? = null,
+    val rearBar: String? = null,
+    val frontC: Int? = null,
+    val rearC: Int? = null,
+    val weather: NiuWeather? = null,
 ) {
     companion object {
         fun from(stats: NiuRideStats, values: NiuDashValues, showPressure: Boolean): UltraReadings {
@@ -108,6 +144,10 @@ internal data class UltraReadings(
                 if (!showPressure) null else NiuLoc.template("前轮 {1}   后轮 {2} bar",
                     tire(values.frontPressureBar, values.frontWheelHistorical),
                     tire(values.backPressureBar, values.backWheelHistorical)),
+                if (showPressure) tire(values.frontPressureBar, values.frontWheelHistorical) else null,
+                if (showPressure) tire(values.backPressureBar, values.backWheelHistorical) else null,
+                values.frontTemperatureC?.takeIf { it.isFinite() }?.roundToInt(),
+                values.backTemperatureC?.takeIf { it.isFinite() }?.roundToInt(),
             )
         }
     }
@@ -129,26 +169,38 @@ internal data class UltraBox(val x: Float, val y: Float, val w: Float, val h: Fl
 
 internal data class UltraLayout(
     val left: UltraBox, val map: UltraBox, val right: UltraBox, val footer: UltraBox?,
-    val twinScale: Float? = null,
 )
 
-// Keep the gauges circular in logical pixels. Narrow BLE panels need two rows.
-internal fun ultraLayout(w: Float, h: Float, pressure: Boolean, style: UltraStyle = UltraStyle.CLASSIC): UltraLayout {
-    if (!style.single && style != UltraStyle.MEDIA && w >= h * 1.5f) {
-        // Fit the entire iOS Cluster_Display scene once. The 600-square crops include
-        // artwork padding (also for Modular). Pressure uses the reserved space below.
-        val scale = min(w / 1920f, h / 720f)
-        val dx = (w - 1920f * scale) / 2
-        val dy = (h - 720f * scale) / 2
-        fun zone(x: Float, y: Float, height: Float) =
-            UltraBox(dx + x * scale, dy + y * scale, 600f * scale, height * scale)
-        return UltraLayout(
-            left = zone(30f, 30f, 600f),
-            map = zone(660f, 120f, 480f),
-            right = zone(1290f, 30f, 600f),
-            footer = if (pressure) zone(660f, 638f, 74f) else null,
-            twinScale = scale,
-        )
+// Logical coordinates, matching UltraPanel in UltraSync.swift. Only scale complete gauges.
+internal fun ultraLayout(w: Float, h: Float, pressure: Boolean, style: UltraStyle = UltraStyle.CLASSIC,
+                         proportion: UltraProportion = UltraProportion.LARGE): UltraLayout {
+    if (w >= h * 1.5f && w >= 120 && h >= 60) {
+        val golden = proportion == UltraProportion.GOLDEN
+        val phi = 0.61803398875
+        if (style == UltraStyle.MEDIA) {
+            val strip = min(h * (if (golden) .23606798f else 204f/720), w * (if (golden) .104f else .12f)).roundToInt().toFloat()
+            val panel = UltraBox(0f, h-strip, w, strip)
+            return UltraLayout(panel, UltraBox(0f, 0f, w, h-strip), panel,
+                if (pressure) UltraBox(0f, h-strip*.462f, w, strip*.33f) else null)
+        }
+        val single = style.single
+        val bar = if (pressure) min(h*.125f,w*.056f).roundToInt().coerceAtLeast(22).toFloat() else 0f
+        val pad = (w*.009f).roundToInt().coerceAtLeast(3).toFloat()
+        val gap = pad+2
+        val split = (w * (if (single) 1-phi else phi/2)).roundToInt().toFloat()
+        val body = if (single) h-bar else h
+        val d = min(body-2*pad, if (golden) split-pad-gap else (w*(if(single) .46f else .315f)).roundToInt().toFloat())
+        val x = if (golden) split else d+pad+gap
+        val mw = if (single) w-pad-x else w-2*x
+        val mh = min(h-bar-2*pad,(mw*(if (single) 1.05f else 1.13f)).roundToInt().toFloat())
+        val map = UltraBox(x,((h-bar-mh)/2).roundToInt().toFloat(),mw,mh)
+        val side = if (golden) ((split-d)/2).roundToInt().toFloat() else pad
+        val left = UltraBox(side,((body-d)/2).roundToInt().toFloat(),d,d)
+        val bw = min(if (single) w*.85f else mw,bar*8.6f)
+        val bh = min(bar*.86f,bw/7.6f)
+        val cy = if (single) h-bar/2 else map.y+mh+bar/2+pad*.55f
+        return UltraLayout(left,map,if (single) left else left.copy(x=w-side-d),
+            if (pressure) UltraBox((w-bw)/2,cy-bh/2,bw,bh) else null)
     }
     val footerH = if (pressure) min(h * .105f, w * .069f) else 0f
     val body = h - footerH
@@ -191,7 +243,7 @@ internal class NiuUltraSession(
     private var location = false
     @Volatile var options = UltraOptions()
         private set
-    private val renderer = UltraRenderer()
+    private val renderer = UltraRenderer { UltraOptions.rememberDock(context, it) }
 
     fun start(initial: UltraOptions) {
         options = initial
@@ -201,6 +253,8 @@ internal class NiuUltraSession(
             NiuRideLocationService.stopRequest = stop
             NiuRideTracker.setProjection(context, true)
         }
+        NiuNavigationStore.restoreOpenMeteoWeatherConsent(context)
+        NiuNavigationStore.setDashboardProjectionWeatherActive(!initial.style.single)
         poll = CoroutineScope(Dispatchers.Default).launch {
             while (isActive) {
                 val current = options
@@ -210,9 +264,14 @@ internal class NiuUltraSession(
                     val saved = NiuDashPrefs.load(context)
                     val data = NiuDashData.read(context, stats, saved.copy(
                         mask = NIU_DASH_MASK_SOC or NIU_DASH_MASK_RANGE,
-                        wheelPressure = current.pressure, wheelTemperature = false,
+                        wheelPressure = current.pressure, wheelTemperature = !current.style.single,
                     ))
-                    UltraReadings.from(stats, data, current.pressure)
+                    if (!current.style.single && location && NiuRideTracker.hasPermission(context)) {
+                        NiuNavigationStore.onDashboardSample(context, stats, android.os.SystemClock.elapsedRealtime())
+                    }
+                    val nav = NiuNavigationStore.state.value
+                    UltraReadings.from(stats, data, current.pressure).copy(
+                        weather = nav.dashboardWeather.takeIf { !current.style.single && nav.dashboardWeatherConsent })
                 }.getOrElse { UltraReadings.from(stats, NiuDashValues(), current.pressure) }
                 if (isActive) {
                     latest = readings
@@ -227,6 +286,8 @@ internal class NiuUltraSession(
     fun change(next: UltraOptions) {
         val changed = options.style != next.style || options.archive != next.archive ||
             options.palette != next.palette || options.scale != next.scale
+        if (options.style.single != next.style.single)
+            NiuNavigationStore.setDashboardProjectionWeatherActive(!next.style.single)
         options = next
         preview.setUltra(renderer, next)
         if (changed) loadTheme()
@@ -273,6 +334,7 @@ internal class NiuUltraSession(
     fun close() {
         factoryJob?.cancel()
         poll?.cancel()
+        NiuNavigationStore.setDashboardProjectionWeatherActive(false)
         preview.setUltra(null, UltraOptions())
         if (location) {
             NiuRideLocationService.stopRequest = null

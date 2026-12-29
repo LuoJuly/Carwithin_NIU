@@ -53,34 +53,13 @@ public enum AccessoryMessages {
             IAP2Parameter(id: 1, value: Data()), IAP2Parameter(id: 2, value: Data())])
     }
 
-    // CarPlayAvailability may omit the optional group. A reply is a capability
-    // signal, not proof that iOS showed a prompt or loaded a dashboard theme.
-    enum ThemeStatus: String {
-        case available, unavailable, omitted, invalid
-
-        func allowsTheme(for attempt: UltraAttempt) -> Bool {
-            self == .available && attempt == .managed
-        }
-    }
-
-    static func themeStatus(_ message: IAP2Message) -> ThemeStatus {
-        guard message.id == 0x4300 else { return .invalid }
-        let groups = message.parameters.filter { $0.id == 2 }
-        guard let group = groups.first else { return .omitted }
-        guard groups.count == 1, let fields = try? IAP2Parameter.parse(group.value) else { return .invalid }
-        let flags = fields.filter { $0.id == 0 }
-        guard let value = flags.first?.value else { return .omitted }
-        guard flags.count == 1, value.count == 1, let flag = value.first, flag <= 1 else { return .invalid }
-        return flag == 1 ? .available : .unavailable
-    }
-
     public static func identification(name: String, deviceID: String, routeGuidance: Bool = false,
-                                      requestUltra: Bool = false, nowPlaying: Bool = false) throws -> IAP2Message {
+                                      nowPlaying: Bool = false) throws -> IAP2Message {
         let mac = deviceID.split(separator: ":").compactMap { UInt8($0, radix: 16) }
         guard mac.count == 6 else { throw ProtocolError.malformed("accessory device ID") }
         var sent = routeGuidance ? Data([0x43, 1, 0x52, 0, 0x52, 3]) : Data([0x43, 1])
         var received = routeGuidance ? Data([0x43, 0, 0x52, 1, 0x52, 2]) : Data([0x43, 0])
-        if requestUltra && nowPlaying {
+        if nowPlaying {
             sent.append(contentsOf: [0x50, 0, 0x50, 2])
             received.append(contentsOf: [0x50, 1])
         }
@@ -94,12 +73,8 @@ public enum AccessoryMessages {
             IAP2Parameter(id: 2, value: Data()), IAP2Parameter(id: 3, value: Data([1])), IAP2Parameter(id: 4, value: Data())]))
         fields.append(try group(17, [IAP2Parameter(id: 0, value: Data([0, 2])), string(1, "Bluetooth"),
             IAP2Parameter(id: 2, value: Data()), IAP2Parameter(id: 3, value: Data(mac))]))
-        var wireless = [IAP2Parameter(id: 0, value: Data([0, 3])), string(1, "WiFiCarPlay"),
+        let wireless = [IAP2Parameter(id: 0, value: Data([0, 3])), string(1, "WiFiCarPlay"),
             IAP2Parameter(id: 2, value: Data()), IAP2Parameter(id: 4, value: Data())]
-        // WirelessCarPlayTransport 24/5 is presence-only (linux-headunit
-        // src/iap2_identity.cpp, xcertplay Iap2IdentificationClient).
-        // The managed profile uses the presence flag and StartSession group 7.
-        if requestUltra { wireless.append(IAP2Parameter(id: 5, value: Data())) }
         fields.append(try group(24, wireless))
         if routeGuidance {
             fields.append(try group(30, [routeField(0, 42), string(1, "RouteGuidance"),
@@ -108,8 +83,7 @@ public enum AccessoryMessages {
         return IAP2Message(id: 0x1d01, parameters: fields)
     }
     public static func startSession(address: String, port: UInt16, deviceID: String, wifi: WiFi? = nil,
-                                    airPlayPublicKey: Data? = nil,
-                                    theme: (id: String, version: UInt32, sdk: String)? = nil) throws -> IAP2Message {
+                                    airPlayPublicKey: Data? = nil) throws -> IAP2Message {
         if let key = airPlayPublicKey, key.count != 32 {
             throw ProtocolError.malformed("AirPlay public key length")
         }
@@ -117,9 +91,7 @@ public enum AccessoryMessages {
         // sendCarPlayStartSessionManual calls appendU32TLV for parameter 2.
         let portBytes = Data([0, 0, UInt8(truncatingIfNeeded: port >> 8), UInt8(truncatingIfNeeded: port)])
         var fields = [IAP2Parameter]()
-        // A themed wireless session describes a single transport. Preserve the
-        // historical ordinary CarPlay request including its nested address.
-        if theme == nil || wifi == nil { fields.append(try group(0, [string(0, address)])) }
+        fields.append(try group(0, [string(0, address)]))
         if let wifi {
             // Wireless group with single-byte channel and security fields.
             fields.append(try group(1, [string(0, wifi.ssid), string(1, wifi.password),
@@ -127,11 +99,6 @@ public enum AccessoryMessages {
                 IAP2Parameter(id: 4, value: Data([wifi.password.isEmpty ? 0 : 2]))]))
         }
         fields += [IAP2Parameter(id: 2, value: portBytes), string(3, deviceID), string(4, publicKey), string(5, "509.11")]
-        if let theme {
-            let version = withUnsafeBytes(of: theme.version.bigEndian) { Data($0) }
-            fields.append(string(6, theme.sdk))
-            fields.append(try group(7, [string(0, theme.id), IAP2Parameter(id: 1, value: version)]))
-        }
         return IAP2Message(id: 0x4301, parameters: fields)
     }
 }

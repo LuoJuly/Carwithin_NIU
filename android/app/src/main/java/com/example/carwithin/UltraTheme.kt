@@ -20,7 +20,7 @@ internal object UltraBridge {
     external fun destroy(handle: Long)
     external fun add(handle: Long, path: String, data: ByteArray): Boolean
     external fun start(handle: Long, layout: String, palette: String, scale: Int): Boolean
-    external fun render(handle: Long, elapsed: Double, kmh: Int, soc: Int, range: Int): ByteArray?
+    external fun render(handle: Long, elapsed: Double, kmh: Int, soc: Int, range: Int, rearC: Double = -273.15): ByteArray?
 }
 
 internal data class UltraArchive(
@@ -50,8 +50,10 @@ internal object UltraThemes {
             "https://updates.cdn-apple.com/MobileAssets2026/mobileassets/142-80075/E2CE6966-E7DD-4A7F-BCF8-6E79A0F7C961/com_apple_MobileAsset_CarDDPAssets/6a85ea2ec4ea353c8cd5d61ed319283e503789fa.zip", includesSingle = true),
     )
 
+    val downloadable get() = supported.first { it.includesSingle }
+
     suspend fun download(context: Context, entry: UltraArchive, progress: (Float) -> Unit): UltraArchive {
-        require(entry in supported)
+        require(entry == downloadable)
         val client = URL(entry.url).openConnection() as HttpsURLConnection
         client.connectTimeout = 15000
         client.readTimeout = 30000
@@ -141,7 +143,7 @@ internal class UltraFactory private constructor(private val handle: Long, privat
         val now = SystemClock.elapsedRealtime()
         val elapsed = maxOf(ticks++ / 30.0, (now - start) / 1000.0)
         val bytes = checkNotNull(UltraBridge.render(handle, elapsed, values.speed ?: -1,
-            values.charge ?: -1, values.range ?: -1))
+            values.charge ?: -1, values.range ?: -1, values.rearC?.toDouble() ?: -273.15))
         if (bytes.isNotEmpty()) {
             val frame = backend.draw(bytes)
             val visible = when {

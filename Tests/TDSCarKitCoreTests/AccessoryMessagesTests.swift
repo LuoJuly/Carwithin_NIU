@@ -59,47 +59,16 @@ final class AccessoryMessagesTests: XCTestCase {
         XCTAssertEqual(CarPlayClusterMode.load(defaults), .turn)
     }
 
-    func testUltraOnlyAddsWirelessFlagAndCanSwitchBack() throws {
-        let id = "02:03:04:05:06:07"
-        // Legacy component bytes, independent of the new packet builder.
-        let legacy = Data([0, 6, 0, 0, 0, 3, 0, 16, 0, 1]) + Data("WiFiCarPlay\0".utf8)
-            + Data([0, 4, 0, 2, 0, 4, 0, 4])
-        for guidance in [false, true] {
-            let baseline = try AccessoryMessages.identification(name: "Test", deviceID: id, routeGuidance: guidance)
-            let ultra = try AccessoryMessages.identification(name: "Test", deviceID: id,
-                                                             routeGuidance: guidance, requestUltra: true)
-            let normal = try AccessoryMessages.identification(name: "Test", deviceID: id,
-                                                              routeGuidance: guidance, requestUltra: false)
-            XCTAssertEqual(try normal.encoded(), try baseline.encoded())
-            XCTAssertEqual(normal.parameters.first { $0.id == 24 }?.value, legacy)
-            XCTAssertEqual(ultra.parameters.first { $0.id == 24 }?.value, legacy + Data([0, 4, 0, 5]))
-            XCTAssertEqual(normal.parameters.filter { $0.id != 24 }, ultra.parameters.filter { $0.id != 24 })
-            XCTAssertEqual(try IAP2Message.parse(ultra.encoded()), ultra)
+    func testLocalDashboardDoesNotAdvertiseNativeThemeSupport() throws {
+        let id = "00:11:22:33:44:55"
+        for playing in [false, true] {
+            let info = try AccessoryMessages.identification(name: "Test", deviceID: id,
+                                                           routeGuidance: true, nowPlaying: playing)
+            let wireless = try XCTUnwrap(info.parameters.first { $0.id == 24 })
+            XCTAssertFalse(try IAP2Parameter.parse(wireless.value).contains { $0.id == 5 })
         }
-    }
-
-    func testUltraThemeAvailabilityIsOptional() throws {
-        func reply(_ flag: UInt8) throws -> IAP2Message {
-            let body = try IAP2Parameter(id: 0, value: Data([flag])).encoded()
-            return IAP2Message(id: 0x4300, parameters: [.init(id: 2, value: body)])
-        }
-        let allowed = AccessoryMessages.themeStatus(try reply(1))
-        let denied = AccessoryMessages.themeStatus(try reply(0))
-        let omitted = AccessoryMessages.themeStatus(.init(id: 0x4300))
-        let invalid = AccessoryMessages.themeStatus(try reply(2))
-        XCTAssertEqual(allowed, .available)
-        XCTAssertEqual(denied, .unavailable)
-        XCTAssertEqual(omitted, .omitted)
-        XCTAssertEqual(invalid, .invalid)
-        XCTAssertEqual(AccessoryMessages.themeStatus(.init(id: 0x4300, parameters: [.init(id: 2, value: Data([0]))])), .invalid)
-        let duplicate = try reply(1).parameters + reply(0).parameters
-        XCTAssertEqual(AccessoryMessages.themeStatus(.init(id: 0x4300, parameters: duplicate)), .invalid)
-        for attempt in [UltraAttempt.managed, .local] {
-            XCTAssertEqual(allowed.allowsTheme(for: attempt), attempt != .local)
-            XCTAssertFalse(omitted.allowsTheme(for: attempt))
-            XCTAssertFalse(denied.allowsTheme(for: attempt))
-            XCTAssertFalse(invalid.allowsTheme(for: attempt))
-        }
+        let start = try AccessoryMessages.startSession(address: "::1", port: 7000, deviceID: id)
+        XCTAssertFalse(start.parameters.contains { $0.id == 6 || $0.id == 7 })
     }
 
     func testIdentificationTransportIDsAndBluetoothAddress() throws {

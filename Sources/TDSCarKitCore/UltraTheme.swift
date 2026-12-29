@@ -54,20 +54,10 @@ struct UltraTheme: Codable, Sendable {
     var modules: Int? = nil
     // Older imports have only the static layout, colors and glyphs.
     var archiveID: String? = nil
-    var console: UltraConsoleProfile? = nil
     var clusterDarkRequired: Bool? = nil
     var requiresDarkCluster: Bool {
         // Older verified imports omit this flag. All five pinned clusters require it.
         clusterDarkRequired ?? (archiveID.map { Self.allowed.contains($0) } ?? false)
-    }
-
-    var consoleProfile: UltraConsoleProfile? {
-        if let console { return console }
-        // Pre-migration imports store the verified archive digest but no
-        // center metadata. All five pinned packages share this exact profile.
-        guard center == "Center_Display", let archiveID, Self.allowed.contains(archiveID) else { return nil }
-        return .init(id: "9E19BC4E-5251-5821-A0BA-26479A79F722", name: "Wallpaper",
-                     palette: "blue", palettes: ["blue"], requiresDark: false)
     }
 
     private static func archiveURL(_ id: String) throws -> URL {
@@ -106,36 +96,6 @@ struct UltraTheme: Codable, Sendable {
         return scene
     }
 
-    // Only one of the five pinned, fully verified CarDDP packages can run its
-    // original signed UI scripts for both reference displays.
-    var supportsNativeScriptUI: Bool {
-        guard let archiveID, Self.allowed.contains(archiveID),
-              center == "Center_Display", cluster == "Cluster_Display",
-              modules == 3, digits != nil, consoleProfile != nil, !layouts.isEmpty,
-              layouts.allSatisfy({ !$0.palettes.isEmpty }) else { return false }
-        return true
-    }
-
-    func openScriptUI() throws -> UltraScriptSession {
-        guard supportsNativeScriptUI, let archiveID else { throw ImportError.unsupported }
-        let url = try Self.archiveURL(archiveID)
-        let length = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-        guard (1...60_000_000).contains(length) else { throw ImportError.tooLarge }
-        let data = try Data(contentsOf: url)
-        guard SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined() == archiveID
-        else { throw ImportError.unsupported }
-        let inner = try ThemeZip(data: data).member("AssetData/CarPlayAccessory.assets.zip")
-        guard let handle = cw_ui_create() else { throw UltraScene.Failure.resources }
-        let session = UltraScriptSession(handle: handle)
-        try ThemeZip(data: inner).visit { name, bytes in
-            let ok = bytes.withUnsafeBytes { raw in
-                cw_ui_add_asset(handle, name, raw.bindMemory(to: UInt8.self).baseAddress, bytes.count)
-            }
-            guard ok == 1 else { throw UltraScene.Failure.resources }
-        }
-        return session
-    }
-
     struct Asset: Identifiable, Sendable {
         let identifier: String
         let version: UInt32
@@ -152,6 +112,8 @@ struct UltraTheme: Codable, Sendable {
             return info.fileSize == bytes
         }
 
+        var downloadable: Bool { identifier == "44C9FA31EC-Single" && version == 547 }
+
         func download() async throws -> UltraTheme {
             try Task.checkCancellation()
             if isSaved {
@@ -162,6 +124,7 @@ struct UltraTheme: Codable, Sendable {
                 }
             }
             try Task.checkCancellation()
+            guard downloadable else { throw ImportError.unsupported }
             let configuration = URLSessionConfiguration.ephemeral
             configuration.timeoutIntervalForRequest = 45
             configuration.timeoutIntervalForResource = 600
@@ -348,7 +311,7 @@ struct UltraTheme: Codable, Sendable {
             for (i, zone) in item.zones.enumerated() {
                 let options = zone.components.filter { !$0.name.contains("ADAS") }
                 if let component = options.first(where: { $0.name == "DCA_Map" }) ?? options.first {
-                    // Only the phone's navigation surface participates in uiSync.
+                    // Retain the map zone for positioning the local navigation layer.
                     // Keep every local instrument frame for rendering.
                     if component.name == "DCA_Map" { active[zone.id] = component.id }
                     let root = base + "/zones/#" + String(i + 1)
@@ -374,17 +337,10 @@ struct UltraTheme: Codable, Sendable {
             }
             if boxes.count == 10 { digits = Digits(atlas: atlas, boxes: boxes, advances: advances) }
         }
-        var console: UltraConsoleProfile?
-        if let item = center.layouts?.first(where: { $0.layoutType == "primary" }),
-           let palette = defaults[item.layoutStyleID], let choices = styles[item.layoutStyleID],
-           choices[palette] != nil {
-            console = .init(id: item.id, name: item.displayName, palette: palette,
-                            palettes: choices.keys.sorted(), requiresDark: center.requiresDarkAppearance == true)
-        }
         let count = [package, script, typography].compactMap { $0 }.count
         let ring = try inner.member("r/Cluster_Display/Images/decorative_speedometer.png")
         return UltraTheme(identifier: pkg.identifier, version: pkg.version, minimumSDKVersion: pkg.minimumSDKVersion,
-                          cluster: cluster.id, center: center.id, layouts: layouts, ring: ring, digits: digits, modules: count, console: console,
+                          cluster: cluster.id, center: center.id, layouts: layouts, ring: ring, digits: digits, modules: count,
                           clusterDarkRequired: cluster.requiresDarkAppearance)
     }
 }
@@ -439,55 +395,6 @@ private struct ThemeZip {
             }
             record = try last + int(record+30, 2) + int(record+32, 2)
         }
-    }
-}
-
-/// Owns one native script UI worker session. Every method must be called on
-/// the same serialized worker queue; `stop`/deinit release both display VMs.
-final class UltraScriptSession {
-    private let handle: OpaquePointer
-    init(handle: OpaquePointer) { self.handle = handle }
-    deinit { cw_ui_free(handle) }
-
-    func start(display: String, layout: String, palette: String, dark: Bool,
-               speedScale: UltraSpeedScale = .original) -> Bool {
-        cw_ui_start_display(handle, display, layout.uppercased(), palette, dark ? 1 : 0,
-                            Int32(speedScale.rawValue), Int32(speedScale.mph)) == 1
-    }
-    func setConnected(_ connected: Bool) -> Bool {
-        cw_ui_set_connected(handle, connected ? 1 : 0) != 0
-    }
-    func setConnected(_ connected: Bool, display: String) -> Bool {
-        cw_ui_set_display_connected(handle, display, connected ? 1 : 0) != 0
-    }
-    func receive(_ data: Data, display: String) -> Bool {
-        guard !data.isEmpty, data.count <= 512 * 1024 else { return false }
-        return data.withUnsafeBytes { raw in
-            cw_ui_receive(handle, display, raw.bindMemory(to: UInt8.self).baseAddress, data.count) == 1
-        }
-    }
-    func tick(_ seconds: Double) -> Int {
-        Int(cw_ui_tick(handle, seconds))
-    }
-    func takeOutgoing() -> (display: String, data: Data, generation: UInt64)? {
-        var display: UnsafePointer<CChar>?
-        var bytes: UnsafePointer<UInt8>?
-        var length = 0
-        var generation: UInt64 = 0
-        guard cw_ui_take_outgoing(handle, &display, &bytes, &length, &generation) == 1,
-              let display, let bytes, length > 0 else { return nil }
-        return (String(cString: display), Data(bytes: bytes, count: length), generation)
-    }
-    func faulted(_ display: String) -> Bool {
-        cw_ui_display_faulted(handle, display) != 0
-    }
-    func stop(display: String) { cw_ui_stop_display(handle, display) }
-    func error(_ display: String) -> String {
-        guard let text = cw_ui_error(handle, display) else { return "" }
-        return String(validatingUTF8: text) ?? ""
-    }
-    func messageGeneration(_ display: String) -> UInt64 {
-        cw_ui_message_generation(handle, display)
     }
 }
 

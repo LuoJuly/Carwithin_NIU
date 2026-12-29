@@ -7,6 +7,9 @@ import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffColorFilter
 import android.graphics.Rect
 import android.graphics.RectF
 import android.os.SystemClock
@@ -17,7 +20,7 @@ import kotlin.math.min
 import kotlin.math.sin
 
 /** Owned by VideoPreview under its frame lock. Only the video layer changes at CarLife FPS. */
-internal class UltraRenderer {
+internal class UltraRenderer(private val onDock: (UltraMapMode) -> Unit = {}) {
     var options = UltraOptions()
     var readings = UltraReadings()
     var factory: Bitmap? = null
@@ -38,7 +41,7 @@ internal class UltraRenderer {
     private val crop = Rect()
     private var viewport: UltraViewport? = null
     private val detector = UltraDockDetector()
-    private var detected: UltraDock? = null
+    private var detected: UltraMapMode? = null
     private var nextProbe = 0L
     private var frameW = 0
     private var frameH = 0
@@ -53,6 +56,7 @@ internal class UltraRenderer {
         detector.reset()
         detected = null
         viewport = null
+        vehicleHit = null
         nextProbe = 0L
     }
 
@@ -72,14 +76,48 @@ internal class UltraRenderer {
         if (min(w, h) < 32) return
         Canvas(sample).drawBitmap(frame, null, Rect(0, 0, w, h), video)
         sample.getPixels(pixels, 0, w, 0, 0, w, h)
-        val dock = detector.sample(pixels, w, h)
+        val dock = detector.sample(pixels, w, h) ?: return
         if (detected != dock) {
             detected = dock
+            onDock(dock)
             viewport = null
         }
     }
 
-    fun touch(u: Float, v: Float) = viewport?.touch(u * logicalWidth, v * (background?.height ?: 0))
+    var vehicleHit: UltraHit? = null
+        private set
+    fun touch(u: Float, v: Float) = vehicleHit?.touch(u,v)
+
+    fun drawOutput(canvas: Canvas, picture: Bitmap, width: Int, height: Int, logicalW: Float = width.toFloat(),
+                   phone: Boolean = false): UltraHit {
+        val output = if (phone) UltraOutput.CLUSTER else options.vehicle
+        val pair = output == UltraOutput.PAIR
+        val cluster = when (output) {
+            UltraOutput.CLUSTER -> UltraBox(0f,0f,1f,1f)
+            UltraOutput.PAIR -> UltraBox(.25f,0f,.5f,.5f)
+            UltraOutput.MAIN -> null
+        }
+        val main = if (output == UltraOutput.CLUSTER) null else {
+            canvas.drawColor(Color.BLACK)
+            val box = UltraBox(0f, if (pair) height*.5f else 0f, logicalW,
+                if (pair) height*.5f else height.toFloat()).place(picture.width,picture.height,false)
+            canvas.save()
+            canvas.scale(width/logicalW,1f)
+            canvas.drawBitmap(picture,null,RectF(box.x,box.y,box.x+box.w,box.y+box.h),video)
+            canvas.restore()
+            UltraBox(box.x/logicalW,box.y/height,box.w/logicalW,box.h/height)
+        }
+        if (cluster != null) {
+            canvas.save()
+            canvas.translate(width*cluster.x,height*cluster.y)
+            canvas.scale(cluster.w,cluster.h)
+            canvas.clipRect(0,0,width,height)
+            draw(canvas,picture,width,height,logicalW)
+            canvas.restore()
+        }
+        return UltraHit(cluster,main,logicalW,height.toFloat(),viewport,
+            if (options.music && cluster != null) layout.map else null).also { if (!phone) vehicleHit = it }
+    }
 
     fun draw(canvas: Canvas, picture: Bitmap, width: Int, height: Int, logicalW: Float = width.toFloat()) {
         val cached = background
@@ -90,9 +128,10 @@ internal class UltraRenderer {
         }
         if (logicalWidth != logicalW || cachedOptions != options || cachedReadings != readings || cachedFactory !== factory) {
             logicalWidth = logicalW
-            layout = ultraLayout(logicalW, height.toFloat(), options.pressure, options.style)
+            layout = ultraLayout(logicalW, height.toFloat(), options.pressure, options.style, options.proportion)
             val base = Canvas(layer)
-            base.drawColor(Color.BLACK)
+            base.drawColor(if (options.style == UltraStyle.MEDIA) Color.TRANSPARENT else Color.BLACK,
+                PorterDuff.Mode.SRC)
             base.scale(width / logicalW, 1f)
             if (options.style == UltraStyle.MEDIA) {
                 media(base, layout.left)
@@ -100,27 +139,25 @@ internal class UltraRenderer {
                 gauge(base, layout.left, true)
                 if (!options.style.single) gauge(base, layout.right, false)
             }
-            layout.footer?.let { box ->
-                val scale = layout.twinScale
-                val label = readings.pressure ?: "—"
-                val h = if (scale != null) box.h else min(box.h * .90f, box.w / 5.8f)
-                val size = if (scale != null) 42f * scale else h * .62f
-                val w = if (scale != null) {
-                    paint.typeface = Typeface.DEFAULT_BOLD
-                    paint.textSize = size
-                    min(box.w, paint.measureText(label) + 60f * scale)
-                } else min(box.w, h * 8.8f)
-                solid(if (scale != null) 0xe0141414.toInt() else 0xff171719.toInt())
-                base.drawRoundRect(box.cx - w/2, box.cy - h/2, box.cx + w/2, box.cy + h/2, h/2, h/2, paint)
-                val limit = if (scale != null) w - 60f * scale else w * .91f
-                text(base, label, box.cx, box.cy, size, limit, Color.WHITE, true)
-            }
+            if (options.style != UltraStyle.MEDIA) layout.footer?.let { pressure(base, it, false) }
             cachedOptions = options
             cachedFactory = factory
             cachedReadings = readings
             viewport = null
         }
         target.set(0f, 0f, width.toFloat(), height.toFloat())
+        if (options.style == UltraStyle.MEDIA) {
+            // A tiny filtered sample continues the map colours behind the light strip.
+            // Keep all map labels and hit testing above this non-interactive area.
+            val src = ultraMapSource(layout.map, picture.width, picture.height, options, detected)
+            val bottom = src.h.toInt().coerceIn(1, picture.height)
+            val edge = android.graphics.Rect(src.x.toInt(), (bottom * .90f).toInt(),
+                (src.x+src.w).toInt(), bottom)
+            val blur = glassSample
+            glassCanvas.drawBitmap(picture, edge, android.graphics.Rect(0,0,blur.width,blur.height), video)
+            canvas.drawColor(0xffe2eaf1.toInt())
+            canvas.drawBitmap(blur,null,RectF(0f,layout.map.h,width.toFloat(),height.toFloat()),video)
+        }
         canvas.drawBitmap(layer, null, target, video)
         if (viewport?.width != picture.width || viewport?.height != picture.height) {
             val map = layout.map
@@ -135,6 +172,30 @@ internal class UltraRenderer {
         }
         canvas.save()
         canvas.scale(width / logicalW, 1f)
+        if (options.music) {
+            val b = layout.map
+            val r = min(b.h,b.w)*.09f
+            solid(0xff132637.toInt())
+            canvas.drawRoundRect(b.x,b.y,b.x+b.w,b.y+b.h,r,r,paint)
+            val s = min(b.w*.12f,b.h*.21f)
+            for (i in 0..2) {
+                val x = b.cx+(i-1)*.30f*b.w
+                val y = b.cy
+                solid(if (i == 1) 0xff87ecd5.toInt() else 0xff30495b.toInt())
+                canvas.drawCircle(x,y,s,paint)
+                solid(if (i == 1) 0xff132637.toInt() else Color.WHITE)
+                canvas.save()
+                canvas.translate(x,y)
+                canvas.scale(if (i == 0) -s else s,s)
+                val triangle = Path().apply { moveTo(-.4f,-.44f); lineTo(.24f,0f); lineTo(-.4f,.44f); close() }
+                canvas.drawPath(triangle,paint)
+                canvas.drawRect(.26f,-.44f,.40f,.44f,paint)
+                if (i == 1) canvas.drawRect(.49f,-.44f,.63f,.44f,paint)
+                canvas.restore()
+            }
+            canvas.restore()
+            return
+        }
         // Downsample in filtered steps so a 3× or 4× source contributes more than four texels.
         var input = picture
         var region: Rect? = crop
@@ -157,7 +218,11 @@ internal class UltraRenderer {
         }
         if (region == null) mapSource.set(0f, 0f, input.width.toFloat(), input.height.toFloat())
         else mapSource.set(region)
-        mapMatrix.setRectToRect(mapSource, videoRect, Matrix.ScaleToFit.FILL)
+        // Apply one uniform scale to the decoded source crop, including after mip reduction.
+        val fitScale = maxOf(videoRect.width()/mapSource.width(),videoRect.height()/mapSource.height())
+        mapMatrix.setScale(fitScale,fitScale)
+        mapMatrix.postTranslate(videoRect.centerX()-mapSource.centerX()*fitScale,
+            videoRect.centerY()-mapSource.centerY()*fitScale)
         checkNotNull(mapPaint.shader).setLocalMatrix(mapMatrix)
         val radius = checkNotNull(viewport).cornerRadius
         canvas.drawRoundRect(mapWindow, radius, radius, mapPaint)
@@ -191,28 +256,108 @@ internal class UltraRenderer {
         c.drawText(value, x, y - (paint.ascent() + paint.descent()) / 2, paint)
     }
 
-    // iOS local MapsMedia reserves the last 204 units of the 720-unit scene.
-    private fun media(c: Canvas, strip: UltraBox) {
-        solid(0xff2a2e32.toInt())
-        c.drawRect(0f, 0f, strip.w, strip.y, paint)
-        solid(0xff242528.toInt())
-        c.drawRect(0f, strip.y, strip.w, strip.y + strip.h, paint)
-        val original = factory
-        if (original != null) {
-            val h = min(strip.h, strip.w * 102f / 960)
-            c.drawBitmap(original, android.graphics.Rect(0, 258, 960, 360),
-                RectF(0f, strip.cy - h/2, strip.w, strip.cy + h/2), video)
-        } else {
-            val speed = readings.speed?.toString() ?: "—"
-            val soc = readings.charge?.let { (if (readings.lastKnown) "~" else "") + "$it%" } ?: "—"
-            val range = readings.range?.let { "$it km" } ?: "— km"
-            text(c, "$speed km/h", strip.w * .2f, strip.cy, strip.h * .45f, strip.w * .34f, bold = true)
-            text(c, range, strip.cx, strip.cy, strip.h * .34f, strip.w * .22f)
-            text(c, soc, strip.w * .82f, strip.cy, strip.h * .45f, strip.w * .25f, bold = true)
-        }
+    private val glassSample by lazy { Bitmap.createBitmap(40, 3, Bitmap.Config.ARGB_8888) }
+    private val glassCanvas by lazy { Canvas(glassSample) }
+    private val tire = Path().apply {
+        moveTo(-5.6f,-6.7f); quadTo(-9f,-1.4f,-6.4f,5.2f)
+        lineTo(6.4f,5.2f); quadTo(9f,-1.4f,5.6f,-6.7f)
+        for (x in listOf(-4.4f,0f,4.4f)) { moveTo(x,5.2f); lineTo(x,6.9f) }
+    }
+    private val arrow = Path().apply {
+        moveTo(0f,-4.5f); lineTo(4f,.5f); lineTo(1.4f,.5f); lineTo(1.4f,3.9f)
+        lineTo(-1.4f,3.9f); lineTo(-1.4f,.5f); lineTo(-4f,.5f); close()
     }
 
-    // Each dial uses a 600-unit square, matching the proportions of the iOS Ultra reference.
+    private fun pressure(c: Canvas, box: UltraBox, light: Boolean) {
+        val front = readings.frontBar ?: "—"
+        val rear = readings.rearBar ?: "—"
+        val s = min(box.w/156f, box.h/20f)
+        val icon = if (light) 0xff425366.toInt() else 0xffd5d8dd.toInt()
+        val ink = if (light) 0xff19374e.toInt() else Color.WHITE
+        c.save()
+        c.translate(box.cx,box.cy)
+        c.scale(s,s)
+        if (!light) {
+            solid(0xff191a1e.toInt())
+            c.drawRoundRect(-78f,-10f,78f,10f,10f,10f,paint)
+        }
+        fun wheel(x: Float, direction: Float) {
+            c.save()
+            c.translate(x,0f)
+            solid(icon)
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = 1.7f
+            paint.strokeCap = Paint.Cap.ROUND
+            c.drawPath(tire,paint)
+            c.translate(0f,-1.1f)
+            c.scale(1f,direction)
+            solid(icon)
+            c.drawPath(arrow,paint)
+            c.restore()
+        }
+        wheel(-61f,1f)
+        wheel(7f,-1f)
+        text(c,front,-32f,0f,15f,35f,ink,true)
+        text(c,rear,35f,0f,15f,35f,ink,true)
+        text(c,"bar",63f,.65f,11f,19f,icon,true)
+        solid(if (light) 0x40224255 else 0x45c6deed)
+        c.drawRect(-9f,-5.5f,-8f,5.5f,paint)
+        c.restore()
+    }
+
+    private fun weather(c: Canvas, cx: Float, cy: Float, size: Float, light: Boolean = false) {
+        val report = readings.weather
+        val condition = report?.weather?.takeIf { it.isNotBlank() }
+        val value = readings.frontC?.let { "$it°C" }
+            ?: niuDashWeatherTemperature(report).takeUnless { it == "—" }
+        if (condition == null && value == null) return
+        paint.typeface = Typeface.DEFAULT_BOLD
+        paint.textSize = size
+        val tw = value?.let { min(size*2.9f,paint.measureText(it)) } ?: 0f
+        val symbol = if (condition == null) 0f else size*1.14f
+        val gap = if (condition != null && value != null) size*.19f else 0f
+        val half = (tw+symbol+gap)/2
+        if (condition != null) {
+            c.save()
+            c.translate(cx-half,cy)
+            c.scale(symbol/32f,symbol/32f)
+            val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+            drawNiuWeatherIcon(c,true,condition,hour !in 6..17,light)
+            c.restore()
+        }
+        if (value != null) text(c,value,cx+half-tw/2,cy,size,tw,
+            if (light) 0xff19374e.toInt() else Color.WHITE,true)
+    }
+
+    private fun media(c: Canvas, strip: UltraBox) {
+        val w = strip.w
+        val h = strip.h
+        val ink = 0xff10273d.toInt()
+        val pad = h*.10f
+        solid(0x61f8fcff)
+        c.drawRoundRect(pad,strip.y,w-pad,strip.y+h-pad,h*.25f,h*.25f,paint)
+        val row = strip.y+h*.285f
+        val original = factory
+        if (original != null) {
+            val zoom = if (options.proportion == UltraProportion.GOLDEN) 1f else 1.16f
+            val sy = min(w/960f,h/102f)*zoom
+            val tint = Paint(video).apply { colorFilter = PorterDuffColorFilter(ink, PorterDuff.Mode.SRC_IN) }
+            fun segment(x: Int, end: Int, center: Int) {
+                fun dest(v: Int) = (center+(v-center)*zoom)*w/960f
+                c.drawBitmap(original,android.graphics.Rect(x,258,end,311),
+                    RectF(dest(x),row-25.5f*sy,dest(end),row+27.5f*sy),tint)
+            }
+            segment(54,211,136); segment(226,309,268)
+            segment(443,561,480); segment(810,936,874)
+        } else {
+            text(c,readings.range?.let { "$it km" } ?: "— km",w*.18f,row,h*.26f,w*.27f,ink,true)
+            text(c,(readings.speed?.toString() ?: "—")+" km/h",w*.5f,row,h*.37f,w*.28f,ink,true)
+            text(c,readings.charge?.let { "$it%" } ?: "—",w*.9f,row,h*.27f,w*.14f,ink,true)
+        }
+        weather(c,w*.745f,row,min(w*.029f,h*.28f),true)
+        layout.footer?.let { pressure(c,it,true) }
+    }
+
     private fun gauge(c: Canvas, box: UltraBox, speed: Boolean) {
         c.save()
         c.translate(box.cx, box.cy)
@@ -228,18 +373,35 @@ internal class UltraRenderer {
         factory?.let { scene ->
             // Cluster_Display is 1920×720. The native backend rasterizes at half scale.
             val left = if (options.style.single) 330 else if (speed) 15 else 645
+            c.save()
+            if (!speed) {
+                // Ignore the obsolete standalone outside-temperature label in the corner.
+                val visible = Path().apply {
+                    addRect(-300f,-300f,300f,300f,Path.Direction.CW)
+                    addRect(-300f,-300f,-236f,-285f,Path.Direction.CCW)
+                    if (options.style == UltraStyle.MODULAR)
+                        addRect(-272f,-68f,-192f,12f,Path.Direction.CCW)
+                }
+                c.clipPath(visible)
+            }
             c.drawBitmap(scene, android.graphics.Rect(left, 15, left + 300, 315),
                 RectF(-300f, -300f, 300f, 300f), video)
+            c.restore()
             if (!speed) {
                 // Like the iOS local compositor, only replace the tachometer readout.
                 if (options.style == UltraStyle.MODULAR) {
                     text(c, number, 170f, -27f, 63f, 182f, bold = true)
-                } else text(c, number, 0f, 2f, 63f, 182f, bold = true)
+                    weather(c,-170f,-27f,48f)
+                } else {
+                    chip(c,number,0f)
+                    weather(c,0f,if (options.style == UltraStyle.CLASSIC) 94f else 102f,40f)
+                }
             }
             c.restore()
             return
         }
         val small = if (speed) readings.range?.let { "$it km" } ?: "— km"
+            else if (readings.rearC != null) "${readings.rearC}°C"
             else if (readings.lastKnown && value != null) NiuLoc.tr("上次电量")
             else "SOC"
         val muted = 0xffb9c5c3.toInt()
@@ -251,6 +413,8 @@ internal class UltraRenderer {
             UltraStyle.BAND, UltraStyle.SINGLE_BAND -> 0xffd3c9c0.toInt()
             else -> 0xff438da7.toInt()
         }
+        val hasWeather = !speed && (readings.weather != null || readings.frontC != null)
+        if (hasWeather && options.style != UltraStyle.MODULAR) weather(c,0f,94f,40f)
         when (options.style) {
             UltraStyle.CLASSIC -> {
                 classic(c, amount, speed, accent)
@@ -259,7 +423,7 @@ internal class UltraRenderer {
                     text(c, unit, 0f, 92f, 39f, 165f, muted)
                 } else {
                     chip(c, number, 0f)
-                    text(c, unit, 0f, 92f, 34f, 163f, muted)
+                    if (!hasWeather) text(c, unit, 0f, 92f, 34f, 163f, muted)
                 }
                 text(c, small, 0f, 220f, 39f, 244f)
             }
@@ -270,7 +434,7 @@ internal class UltraRenderer {
                 arc(c, 265f, 10f, 129f - amount * 78f, amount * 78f, accent, true)
                 if (speed) text(c, number, 0f, -27f, 170f, 391f, bold = true)
                 else chip(c, number, -22f)
-                text(c, unit, 0f, 92f, 43f, 262f, muted)
+                if (!hasWeather) text(c, unit, 0f, 92f, 43f, 262f, muted)
                 text(c, small, 0f, 189f, 39f, 260f)
             }
             UltraStyle.BAND, UltraStyle.BAND_TICKS, UltraStyle.SINGLE_BAND, UltraStyle.SINGLE_TICKS -> {
@@ -280,7 +444,7 @@ internal class UltraRenderer {
                     for (n in 0..20) arc(c, 264f, 31f, 135f + n * 13.5f, 1.1f, Color.BLACK)
                 }
                 text(c, number, 0f, -29f, if (speed) 145f else 91f, 295f, bold = true)
-                text(c, unit, 0f, 83f, 40f, 211f, muted)
+                if (!hasWeather) text(c, unit, 0f, 83f, 40f, 211f, muted)
                 text(c, small, 0f, 225f, 38f, 235f)
             }
             UltraStyle.MEDIA -> Unit
@@ -293,7 +457,7 @@ internal class UltraRenderer {
                     solid(accent)
                     c.drawRoundRect(-265f, 15f, -265f + 530f * amount, 39f, 12f, 12f, paint)
                 }
-                text(c, small, 0f, 144f, 49f, 410f)
+                if (hasWeather) weather(c,0f,144f,48f) else text(c, small, 0f, 144f, 49f, 410f)
             }
         }
         c.restore()

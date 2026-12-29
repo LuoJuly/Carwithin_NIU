@@ -1,6 +1,325 @@
 {
   "sourceLanguage": "zh-Hans",
   "strings": {
+    "手机画面": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Phone Display"
+          }
+        }
+      }
+    },
+    "副屏": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Secondary Display"
+          }
+        }
+      }
+    },
+    "车机输出": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vehicle Output"
+          }
+        }
+      }
+    },
+    "显示比例": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Display Proportions"
+          }
+        }
+      }
+    },
+    "黄金比例": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Golden Ratio"
+          }
+        }
+      }
+    },
+    "大字均衡": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Balanced Large Text"
+          }
+        }
+      }
+    },
+    "手机和车机独立切换。双屏组合上方显示仪表，下方显示主屏。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose the phone and vehicle displays independently. Both Screens shows the cluster above the main screen."
+          }
+        }
+      }
+    },
+    "已收到导航状态 0x5201": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Received navigation status 0x5201"
+          }
+        }
+      }
+    },
+    "已收到转向信息 0x5202": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Received maneuver data 0x5202"
+          }
+        }
+      }
+    },
+    "已叠加自定义转向卡": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Custom turn card overlaid"
+          }
+        }
+      }
+    },
+    "主屏状态栏通过申请画面比例调整，实际位置由 CarPlay 决定。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The requested aspect ratio favors your status bar preference. CarPlay determines its actual position."
+          }
+        }
+      }
+    },
+    "两种模式均使用普通 CarPlay 连接。CarPlay Ultra 在本机合成表盘，无需手机支持原厂 Ultra。下次启动生效。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Both modes use standard CarPlay. CarPlay Ultra renders the gauges locally, so the phone does not need native Ultra support. Changes apply on the next start."
+          }
+        }
+      }
+    },
+    "智能切换优先显示副屏地图，持续黑屏或缺帧时显示主屏，副屏恢复后自动切回。主屏导航只申请主屏视频。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Smart switching prefers the cluster map, switches to the main screen if cluster frames stay black or missing, and returns when they recover. Main screen navigation requests only the main video stream."
+          }
+        }
+      }
+    },
+    "下载或导入主题可使用原厂 Luau 表盘。未安装主题、预热或渲染失败时显示本地自绘表盘。车速来自已授权的定位，电量、续航和胎压沿用骑行仪表设置。车况只读。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Download or import a theme to use its Luau gauges. Built-in gauges appear without a theme, during warmup or after a rendering error. Speed uses authorized location data. Battery, range and tire pressures follow the riding dashboard settings. Vehicle data is read-only."
+          }
+        }
+      }
+    },
+    "手机保留完整菜单和触控。使用主屏时，切换应用也会同步到仪表。设置在下次启动 CarPlay 时生效。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The phone keeps its full menu and touch controls. While mirroring, the cluster follows the active app. Changes apply the next time CarPlay starts."
+          }
+        }
+      }
+    },
+    "主屏布局": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Main display layout"
+          }
+        }
+      }
+    },
+    "优先侧栏": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prefer sidebar"
+          }
+        }
+      }
+    },
+    "优先底栏": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prefer bottom bar"
+          }
+        }
+      }
+    },
+    "仪表菜单栏裁切": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cluster menu crop"
+          }
+        }
+      }
+    },
+    "手动裁切比例": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Manual crop ratio"
+          }
+        }
+      }
+    },
+    "自动计算": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Calculate automatically"
+          }
+        }
+      }
+    },
+    "左侧": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Left"
+          }
+        }
+      }
+    },
+    "右侧": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Right"
+          }
+        }
+      }
+    },
+    "底部": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bottom"
+          }
+        }
+      }
+    },
+    "不裁切": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No cropping"
+          }
+        }
+      }
+    },
+    "按实际视频尺寸和地图比例计算裁切，图像识别只判断位置。手动比例按视频短边计算。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cropping uses the received frame size and map aspect ratio. Detection only locates the bar. Manual percentages use the shorter side of the frame."
+          }
+        }
+      }
+    },
+    "地图清晰度": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Map quality"
+          }
+        }
+      }
+    },
+    "主屏布局仅影响申请尺寸，菜单位置由 CarPlay 决定。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Layout affects the requested size only. CarPlay chooses the menu position."
+          }
+        }
+      }
+    },
+    "手机保留完整菜单和触控。仪表会同步当前应用，切换应用后也会同步。请导入主题并重启 CarPlay 使设置生效。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The phone retains the full menu and touch controls. The cluster follows the active app when switching apps. Import a theme and restart CarPlay to apply changes."
+          }
+        }
+      }
+    },
     "地图来源": {
       "extractionState": "manual",
       "localizations": {
@@ -1123,13 +1442,13 @@
         }
       }
     },
-    "上方温度优先显示": {
+    "天气旁温度来源": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Preferred top temperature"
+            "value": "Temperature by weather icon"
           }
         }
       }

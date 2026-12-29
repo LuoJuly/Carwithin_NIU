@@ -16,15 +16,13 @@ struct ReceiverConfiguration {
     var wifiChannel: UInt8 = 36
     var audioEnabled = true
     var browserAudio = false
-    // Snapshot at startup so control retries use the same identification.
-    var carPlayMode: CarPlayConnectionMode = .load()
     var cluster: CarPlayClusterSession?
     var externalMapEnabled: Bool {
         if projectionStyle.standalone { return false }
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--lab-map") { return true }
         #endif
-        return cluster?.mode.url != nil
+        return cluster?.ultra != nil || cluster?.mode.url != nil
     }
     var usesLocalIOS16Compatibility = false
     var retriesLocalSourceAfterWiFiChange = false
