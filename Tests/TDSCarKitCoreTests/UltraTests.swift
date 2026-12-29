@@ -3,6 +3,31 @@ import CoreGraphics
 @testable import TDSCarKitCore
 
 final class UltraTests: XCTestCase {
+    func testSinglePowerKeepsSpeedAndRangeIndependent() throws {
+        let name = UUID().uuidString
+        let prefs = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { prefs.removePersistentDomain(forName: name) }
+        XCTAssertFalse(UltraDisplayOptions.load(prefs).singlePower)
+        prefs.set(true, forKey: UltraDisplayOptions.singlePowerKey)
+        let options = UltraDisplayOptions.load(prefs)
+        for style in ["SingleDigiRing", "SingleDigiBand", "SingleDigiBandTicks"] {
+            XCTAssertTrue(options.showsPower(style))
+        }
+        XCTAssertFalse(options.showsPower("DigiRing"))
+        XCTAssertFalse(options.showsPower("MapsMedia"))
+        var readings = UltraReadings(kmh: 42, range: 33, powerWatts: -950)
+        XCTAssertEqual(readings.singlePowerText, "-0.95")
+        XCTAssertEqual(readings.powerFraction(.medium), 0.475, accuracy: 0.001)
+        readings.powerWatts = 3100
+        XCTAssertEqual(readings.powerFraction(.high), 1)
+        XCTAssertEqual(readings.singlePowerText, "3.10")
+        readings.powerWatts = 0
+        XCTAssertEqual(readings.singlePowerText, "0.00")
+        readings.powerWatts = nil
+        XCTAssertEqual(readings.singlePowerText, "—")
+        XCTAssertEqual(readings.kmh, 42)
+        XCTAssertEqual(readings.range, 33)
+    }
 
     func testPhonePreviewUsesRenderedCanvasForOversizedBrowser() {
         let layout = UltraLayout(id: "1", name: "SingleDigiRing", active: [:], palettes: [])
@@ -24,6 +49,9 @@ final class UltraTests: XCTestCase {
         XCTAssertEqual(golden.map, CGRect(x: 247, y: 7, width: 306, height: 322))
         let decoded = UltraMapQuality.smooth.request(layout: layout, output: size, options: options)
         XCTAssertEqual(decoded, CGSize(width: 704, height: 648))
+        let local = UltraMapQuality.smooth.request(layout: layout, output: size,
+                                                   dock: UltraDockSettings(mode: .full), options: options)
+        XCTAssertEqual(local, CGSize(width: 616, height: 648))
         let cut = try XCTUnwrap(UltraDockSettings().crop(size: decoded, zone: golden.map, detected: .left))
         let src = cut.crop(CGRect(origin: .zero, size: decoded))
         var hit = UltraMapHit(canvas: size, window: golden.map, source: src, decoded: decoded, radius: 24)
@@ -66,6 +94,12 @@ final class UltraTests: XCTestCase {
         XCTAssertEqual(UltraMapSource.load(prefs), .factory)
         prefs.set("smart", forKey: UltraMapSource.preference)
         XCTAssertEqual(UltraMapSource.load(prefs), .smart)
+        prefs.set("independent", forKey: UltraMapSource.preference)
+        let independent = UltraMapSource.load(prefs)
+        XCTAssertEqual(independent, .independent)
+        XCTAssertFalse(independent.usesMainVideo)
+        XCTAssertFalse(independent.needsSecondaryVideo)
+        XCTAssertEqual(independent.clusterMode(.map), .main)
         prefs.set("unrecognized", forKey: UltraMapSource.preference)
         XCTAssertEqual(UltraMapSource.load(prefs), .main)
         let output = CGSize(width: 800, height: 336)
@@ -119,6 +153,41 @@ final class UltraTests: XCTestCase {
         let output = CGSize(width: 800, height: 336)
         XCTAssertEqual(UltraMapQuality.hd.request(layout: layout, output: output, dock: learned),
                        CGSize(width: 752, height: 696))
+    }
+
+    func testFloatingNightDockProtectsMapFromResidualIcons() throws {
+        let frame = CGSize(width: 1280, height: 527)
+        let zone = CGRect(x: 306, y: 7, width: 487, height: 213)
+        let settings = UltraDockSettings()
+        let planned = try XCTUnwrap(settings.crop(size: frame, zone: zone, detected: .left))
+        XCTAssertEqual(planned.pixels, 75)
+        var detector = UltraMainDock()
+        func sample(_ depth: Int, icons: Bool = true) {
+            detector.sample(width: 1280, height: 527) { x, y in
+                if x < 7 || x >= depth { return 0x142e38 }
+                if icons && (23...78).contains(x) && y % 88 < 40 { return 0xf0ffff }
+                return 0x243a44
+            }
+        }
+        sample(95, icons: false)
+        sample(95, icons: false)
+        XCTAssertNil(detector.boundary)
+        sample(75)
+        sample(95)
+        XCTAssertNil(detector.boundary)
+        sample(95)
+        let match = try XCTUnwrap(detector.boundary)
+        XCTAssertEqual(match.edge, .left)
+        XCTAssertTrue((95...99).contains(match.pixels))
+        let cut = settings.crop(size: frame, zone: zone, detected: match.edge, innerBoundary: match.pixels)
+        XCTAssertEqual(cut, match)
+        XCTAssertEqual(settings.crop(size: frame, zone: zone, detected: .left, innerBoundary: 60)?.pixels, 60)
+        XCTAssertEqual(UltraDockSettings(mode: .right).crop(size: frame, zone: zone,
+            detected: match.edge, innerBoundary: match.pixels), UltraMainDock.Match(edge: .right, pixels: 75))
+        XCTAssertEqual(UltraDockSettings(percent: 10).crop(size: frame, zone: zone,
+            detected: match.edge, innerBoundary: match.pixels)?.pixels, 53)
+        XCTAssertNil(UltraDockSettings(mode: .full).crop(size: frame, zone: zone,
+            detected: match.edge, innerBoundary: match.pixels))
     }
 
     func testBlackStartupAndSmartMapRecovery() {

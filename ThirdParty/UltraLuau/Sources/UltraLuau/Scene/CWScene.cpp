@@ -100,6 +100,11 @@ int cw_scene_start(CWScene *s, const char *display, const char *layout, const ch
 
 int cw_scene_start_scaled(CWScene *s, const char *display, const char *layout, const char *palette,
                           int dark, int speed_max_kmh, int speed_max_mph) {
+    return cw_scene_start_gauge(s, display, layout, palette, dark, speed_max_kmh, speed_max_mph, 0);
+}
+
+int cw_scene_start_gauge(CWScene *s, const char *display, const char *layout, const char *palette,
+                         int dark, int speed_max_kmh, int speed_max_mph, int single_power) {
     if (!s || !display || !layout || !palette || s->vm ||
         speed_max_kmh < 1 || speed_max_kmh > 300 || speed_max_mph < 1 || speed_max_mph > 186) return -1;
     return s->run([&]{
@@ -107,7 +112,7 @@ int cw_scene_start_scaled(CWScene *s, const char *display, const char *layout, c
         limits.startup_ms = 5000;
         limits.frame_ms = 100;
         s->vm = std::make_unique<host::Runtime>([s](std::string_view path){return s->read(path);},
-            host::Display{display, 1920, 720, 1./30, speed_max_kmh, speed_max_mph}, limits);
+            host::Display{display, 1920, 720, 1./30, speed_max_kmh, speed_max_mph, single_power != 0}, limits);
         auto &vm = *s->vm;
         vm.select_startup_layout(layout);
         vm.set_appearance(palette, dark);

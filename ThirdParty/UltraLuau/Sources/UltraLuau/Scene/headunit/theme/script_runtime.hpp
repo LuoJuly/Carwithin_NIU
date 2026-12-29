@@ -17,6 +17,7 @@ struct Display {
   std::uint32_t width = 1280, height = 720;
   double frame_duration = 1.0 / 60;
   int speed_max_kmh = 300, speed_max_mph = 186;
+  bool single_power = false;
 };
 struct Limits {
   std::size_t memory_bytes = 64 * 1024 * 1024;

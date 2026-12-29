@@ -78,7 +78,8 @@ struct UltraTheme: Codable, Sendable {
         if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
     }
 
-    func openScene(_ choice: UltraSelection, speedScale: UltraSpeedScale = .original) throws -> UltraScene {
+    func openScene(_ choice: UltraSelection, speedScale: UltraSpeedScale = .original,
+                   singlePower: Bool = false) throws -> UltraScene {
         guard let archiveID, let layout = layouts.first(where: { $0.id == choice.layout.id }),
               layout.palettes.contains(where: { $0.id == choice.palette.id }) else { throw ImportError.unsupported }
         let url = try Self.archiveURL(archiveID)
@@ -92,7 +93,7 @@ struct UltraTheme: Codable, Sendable {
         try ThemeZip(data: inner).visit { name, bytes in
             try scene.add(name, bytes)
         }
-        try scene.start(display: cluster, selection: choice, speedScale: speedScale)
+        try scene.start(display: cluster, selection: choice, speedScale: speedScale, singlePower: singlePower)
         return scene
     }
 
@@ -402,6 +403,7 @@ private struct ThemeZip {
 final class UltraScene {
     private let vm: OpaquePointer
     private var layoutName = ""
+    private var powerTrack = false
     enum Failure: Error { case resources, startup, tick, paint }
     init() throws {
         guard let ptr = cw_scene_create() else { throw Failure.resources }
@@ -415,9 +417,12 @@ final class UltraScene {
         }
         guard ok == 1 else { throw Failure.resources }
     }
-    func start(display: String, selection: UltraSelection, speedScale: UltraSpeedScale = .original) throws {
-        guard cw_scene_start_scaled(vm, display, selection.layout.id.uppercased(), selection.palette.id,
-                                  selection.dark ? 1 : 0, Int32(speedScale.rawValue), Int32(speedScale.mph)) == 1
+    func start(display: String, selection: UltraSelection, speedScale: UltraSpeedScale = .original,
+               singlePower: Bool = false) throws {
+        powerTrack = singlePower && selection.layout.name.hasPrefix("Single")
+        let scale: UltraSpeedScale = powerTrack ? .road : speedScale
+        guard cw_scene_start_gauge(vm, display, selection.layout.id.uppercased(), selection.palette.id,
+                                  selection.dark ? 1 : 0, Int32(scale.rawValue), Int32(scale.mph), powerTrack ? 1 : 0) == 1
         else { throw Failure.startup }
         layoutName = selection.layout.name
     }
@@ -433,7 +438,9 @@ final class UltraScene {
                                                  ranges.reserveStart, ranges.reserveEnd,
                                                  ranges.crossedStart, ranges.crossedEnd)
         } else {
-            n = cw_scene_tick_instruments(vm, time, Double(values.kmh ?? 0), Double(values.charge ?? -1),
+            // Drive only the local theme's progress channel. Telemetry remains unchanged.
+            let progress = powerTrack ? values.powerFraction(options.limit) * 100 : Double(values.kmh ?? 0)
+            n = cw_scene_tick_instruments(vm, time, progress, Double(values.charge ?? -1),
                                           dial?.maximum ?? 0, dial?.trackFraction ?? 0, dial?.bandFraction ?? -1,
                                           Double(values.range ?? -1), values.temperature(options.temperature) ?? -273.15,
                                           values.outside(options.ambient) ?? -273.15)

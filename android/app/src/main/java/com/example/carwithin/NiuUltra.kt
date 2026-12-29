@@ -1,6 +1,8 @@
 package com.example.carwithin
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -60,7 +62,17 @@ internal data class UltraOptions(
     val phoneCluster: Boolean = false,
     val vehicle: UltraOutput = UltraOutput.CLUSTER,
     val music: Boolean = false,
+    val singlePower: Boolean = false,
+    val powerLimit: Int = 2000,
+    val independentMap: Boolean = false,
 ) {
+    fun withMapSource(independent: Boolean) = copy(independentMap = independent, music = false)
+
+    val showsPower get() = style.single && singlePower
+    val dialScale get() = if (showsPower) 100 else scale
+    fun sameScene(other: UltraOptions) = style == other.style && archive == other.archive &&
+        palette == other.palette && dialScale == other.dialScale && showsPower == other.showsPower &&
+        (!showsPower || powerLimit == other.powerLimit)
     val fill get() = mapMode == UltraMapMode.FILL
     val palette get() = color?.takeIf { it in style.colors } ?: style.palette
     val title get() = if (enabled) "CarLife Ultra" else "普通 CarLife"
@@ -81,11 +93,14 @@ internal data class UltraOptions(
             .putString("mapMode", mapMode.name).putString("quality", quality.name)
             .putBoolean("phoneCluster", phoneCluster).putString("vehicle", vehicle.name).putBoolean("music", music)
             .putString("barLayout", barLayout.name).putString("proportion", proportion.name)
+            .putBoolean("independentMap", independentMap)
+            .putBoolean("singlePower", singlePower).putInt("powerLimit", powerLimit)
             .putInt("menuPercent", menuPercent).putBoolean("pressure", pressure).apply()
     }
 
     companion object {
         private const val FILE = "niu_carlife_ultra"
+        val powerLimits = listOf(1200, 2000, 3000)
         fun rememberDock(context: Context, side: UltraMapMode) {
             context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit()
                 .putString("lastDock", side.name).apply()
@@ -114,7 +129,10 @@ internal data class UltraOptions(
                 UltraProportion.entries.find { it.name == prefs.getString("proportion", null) } ?: UltraProportion.GOLDEN,
                 prefs.getBoolean("phoneCluster", false),
                 UltraOutput.entries.find { it.name == prefs.getString("vehicle", null) } ?: UltraOutput.CLUSTER,
-                prefs.getBoolean("music", false),
+                prefs.getBoolean("music", false) && !prefs.getBoolean("independentMap", false),
+                prefs.getBoolean("singlePower", false),
+                prefs.getInt("powerLimit", 2000).takeIf { it in powerLimits } ?: 2000,
+                prefs.getBoolean("independentMap", false),
             )
         }
     }
@@ -131,7 +149,18 @@ internal data class UltraReadings(
     val frontC: Int? = null,
     val rearC: Int? = null,
     val weather: NiuWeather? = null,
+    val powerWatts: Double? = null,
 ) {
+    fun powerText(): String = powerWatts?.takeIf { it.isFinite() }?.let {
+        String.format(Locale.ROOT, "%.2f", if (kotlin.math.abs(it) < 5) 0.0 else it / 1000)
+    } ?: "—"
+
+    // The local Luau track accepts a 0–100 value in power mode. Never change the actual speed.
+    fun dialValue(options: UltraOptions): Int? = if (options.showsPower)
+        powerWatts?.takeIf { it.isFinite() }?.let {
+            (kotlin.math.abs(it) / options.powerLimit).coerceIn(0.0, 1.0).times(100).roundToInt()
+        } else speed
+
     companion object {
         fun from(stats: NiuRideStats, values: NiuDashValues, showPressure: Boolean): UltraReadings {
             fun tire(bar: Double?, historical: Boolean): String =
@@ -148,6 +177,7 @@ internal data class UltraReadings(
                 if (showPressure) tire(values.backPressureBar, values.backWheelHistorical) else null,
                 values.frontTemperatureC?.takeIf { it.isFinite() }?.roundToInt(),
                 values.backTemperatureC?.takeIf { it.isFinite() }?.roundToInt(),
+                powerWatts = values.powerWatts?.takeIf { values.bmsFresh && it.isFinite() },
             )
         }
     }
@@ -232,12 +262,13 @@ internal fun ultraLayout(w: Float, h: Float, pressure: Boolean, style: UltraStyl
 
 /** Same lifetime as the user's CarLife run, including video renegotiations. */
 internal class NiuUltraSession(
-    private val context: Context,
+    private val context: ProjectionService,
     private val preview: VideoPreview,
     private val stop: () -> Unit,
 ) {
     private var poll: Job? = null
     private var factoryJob: Job? = null
+    private var mapJob: Job? = null
     @Volatile private var latest = UltraReadings()
     val status = MutableStateFlow("自绘回退")
     private var location = false
@@ -255,6 +286,7 @@ internal class NiuUltraSession(
         }
         NiuNavigationStore.restoreOpenMeteoWeatherConsent(context)
         NiuNavigationStore.setDashboardProjectionWeatherActive(!initial.style.single)
+        if (initial.independentMap) startLocalMap()
         poll = CoroutineScope(Dispatchers.Default).launch {
             while (isActive) {
                 val current = options
@@ -283,20 +315,64 @@ internal class NiuUltraSession(
         loadTheme()
     }
 
+    // Render away from the video lock. Only reuse the bitmap returned after a
+    // synchronized swap, never the one currently displayed by either output.
+    @Volatile private var mapSize: Pair<Int, Int>? = null
+
+    fun updateMapSize(selection: UltraOptions) {
+        val size = context.ultraIndependentSize(selection)
+        if (mapSize == size) return
+        NiuNavigationStore.setUltraMapCanvas(size)
+        mapSize = size
+    }
+
+    private fun startLocalMap() {
+        updateMapSize(options)
+        val model = context.state.value.model
+        NiuNavigationStore.restoreMapAppearance(context, model)
+        NiuNavigationStore.setMapProjectionWeatherActive(true)
+        mapJob = CoroutineScope(Dispatchers.Default).launch {
+            var spare: Bitmap? = null
+            while (isActive) {
+                val current = options
+                if (!current.independentMap) break
+                val frame = if (location && NiuRideTracker.hasPermission(context)) runCatching {
+                    val (w, h) = mapSize ?: return@launch
+                    val pixels = spare?.takeIf { it.width == w && it.height == h }
+                        ?: Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                    renderIndependentMap(context, Canvas(pixels), w, h, model)
+                    pixels
+                }.getOrNull() else null
+                if (isActive) spare = preview.publishUltraMap(renderer, current, frame)
+                delay(500)
+            }
+        }
+    }
+
+    private fun stopLocalMap() {
+        mapJob?.cancel()
+        mapJob = null
+        NiuNavigationStore.setMapProjectionWeatherActive(false)
+        mapSize = null
+        NiuNavigationStore.setUltraMapCanvas(null)
+    }
+
     fun change(next: UltraOptions) {
-        val changed = options.style != next.style || options.archive != next.archive ||
-            options.palette != next.palette || options.scale != next.scale
+        val switchMap = options.independentMap != next.independentMap
+        val changed = !options.sameScene(next)
         if (options.style.single != next.style.single)
             NiuNavigationStore.setDashboardProjectionWeatherActive(!next.style.single)
         options = next
         preview.setUltra(renderer, next)
+        if (switchMap) {
+            if (next.independentMap) startLocalMap() else stopLocalMap()
+        } else if (next.independentMap) updateMapSize(next)
         if (changed) loadTheme()
     }
 
     fun loadTheme() {
         factoryJob?.cancel()
         val selection = options
-        val style = selection.style
         val file = selection.archive?.file(context)
         if (file == null || !file.isFile) {
             status.value = "自绘回退"
@@ -314,7 +390,7 @@ internal class NiuUltraSession(
                         last = values
                         val frame = vm.tick(values)
                         if (frame != null && isActive) {
-                            preview.publishFactory(renderer, style, frame)
+                            preview.publishFactory(renderer, selection, frame)
                             status.value = "原厂主题 · Luau"
                         }
                         delay(if (animate-- > 0 || frame == null) 85L else 500L)
@@ -324,7 +400,7 @@ internal class NiuUltraSession(
                 throw e
             } catch (_: Throwable) {
                 if (isActive) {
-                    preview.publishFactory(renderer, style, null)
+                    preview.publishFactory(renderer, selection, null)
                     status.value = "原厂主题加载失败，已使用自绘表盘"
                 }
             }
@@ -334,6 +410,7 @@ internal class NiuUltraSession(
     fun close() {
         factoryJob?.cancel()
         poll?.cancel()
+        if (mapJob != null) stopLocalMap()
         NiuNavigationStore.setDashboardProjectionWeatherActive(false)
         preview.setUltra(null, UltraOptions())
         if (location) {

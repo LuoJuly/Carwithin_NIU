@@ -52,15 +52,18 @@ enum UltraView: String, CaseIterable, Sendable {
 }
 
 enum UltraMapSource: String, Sendable {
-    case factory, main, smart
+    case factory, main, smart, independent
     static let preference = "ultraMapSource"
     static func load(_ defaults: UserDefaults = .standard) -> Self {
         Self(rawValue: defaults.string(forKey: preference) ?? "") ?? .main
     }
 
+    var needsSecondaryVideo: Bool { self == .factory || self == .smart }
+    var usesMainVideo: Bool { self == .main || self == .smart }
+
     // Only the dedicated and automatic modes need an independent 111 video stream.
     func clusterMode(_ mode: CarPlayClusterMode) -> CarPlayClusterMode {
-        if self == .main { return .main }
+        if !needsSecondaryVideo { return .main }
         return mode == .main ? .map : mode
     }
 }
@@ -99,7 +102,8 @@ struct UltraDockSettings: Sendable {
     }
 
     // Use the decoded dimensions, including any encoder alignment or fallback.
-    func crop(size: CGSize, zone: CGRect, detected: UltraMainDock.Edge?) -> UltraMainDock.Match? {
+    func crop(size: CGSize, zone: CGRect, detected: UltraMainDock.Edge?,
+              innerBoundary: Int = 0) -> UltraMainDock.Match? {
         let short = min(size.width, size.height)
         guard mode != .full, short > 1, zone.width > 0, zone.height > 0 else { return nil }
         let ratio = zone.width / zone.height
@@ -113,8 +117,12 @@ struct UltraDockSettings: Sendable {
         let pixels: CGFloat
         if (4...28).contains(percent) {
             pixels = (short * fraction).rounded()
+        } else if mode == .auto, detected != nil, innerBoundary > 0 {
+            // The host can return a floating dock wider or narrower than the
+            // requested margin. Preserve all map pixels up to its stable seam.
+            pixels = min(CGFloat(innerBoundary), (short * 0.28).rounded())
         } else if horizontal == 0 && vertical == 0 {
-            return nil
+            pixels = 0
         } else if excess > 0 && excess <= (short * 0.28).rounded() {
             pixels = excess
         } else {
@@ -263,8 +271,9 @@ struct UltraMainDock {
             }
         }
     }
-    private var last: Edge?
-    private(set) var confirmed: Edge?
+    private var last: Match?
+    private(set) var boundary: Match?
+    var confirmed: Edge? { boundary?.edge }
     private var resolution = CGSize.zero
     mutating func sample(width: Int, height: Int, pixel: (Int, Int) -> UInt32) {
         let size = CGSize(width: width, height: height)
@@ -278,7 +287,7 @@ struct UltraMainDock {
             return r + g + abs(Int(a & 255) - Int(b & 255))
         }
         var best = 0, second = 0
-        var candidate: Edge?
+        var candidate: Match?
         for edge in [Edge.left, .right, .bottom] {
             let length = edge == .bottom ? width : height
             func color(_ depth: Int, _ along: Int) -> UInt32 {
@@ -288,32 +297,53 @@ struct UltraMainDock {
                 case .bottom: return pixel(along, height - 1 - depth)
                 }
             }
-            var score = 0
+            var score = 0, position = 0
             for depth in stride(from: max(4, short / 25), through: short * 28 / 100, by: step) {
-                var edges = 0, background = 0, icons = 0, strength = 0
+                var edges = 0, strong = 0, background = 0, icons = 0, strength = 0
+                var groups = 0, inIcon = false
                 for i in 1...48 {
                     let t = length * i / 49
                     let outer = color(step, t), inner = color(depth - 2 * step, t)
                     let contrast = difference(inner, color(depth + step, t))
-                    if contrast >= 64 && difference(color(depth - 3 * step, t), inner) < contrast / 2 {
+                    // At night a translucent bar may have a thin dark outline
+                    // but almost the same average colour as the map behind it.
+                    let seam = difference(color(depth - step, t), color(depth, t))
+                    let peak = max(contrast, seam)
+                    if peak >= 22 && difference(color(depth - 3 * step, t), inner) < peak / 2 {
                         edges += 1
-                        strength += min(360, contrast) + min(360, difference(color(depth - step, t), color(depth, t)))
+                        if peak >= 64 { strong += 1 }
+                        strength += min(360, contrast) + min(360, seam)
                     }
                     if difference(outer, inner) < 90 { background += 1 }
-                    if difference(outer, color(depth / 2, t)) > 100 { icons += 1 }
+                    let icon = difference(outer, color(depth / 2, t)) > 100
+                    if icon {
+                        icons += 1
+                        if !inIcon { groups += 1 }
+                    }
+                    inIcon = icon
                 }
-                if edges >= 33 && background >= 27 && (4...40).contains(icons) && strength > score {
+                if (strong >= 33 || edges >= 38) && groups >= 2 && background >= 27 &&
+                    (4...40).contains(icons) && strength > score {
                     score = strength
+                    position = depth
                 }
             }
             if score > best {
                 second = best
                 best = score
-                candidate = edge
+                candidate = Match(edge: edge, pixels: position + step)
             } else { second = max(second, score) }
         }
         if best * 4 <= second * 5 { candidate = nil }
-        if let candidate, candidate == last { confirmed = candidate }
+        if let candidate, let last, candidate.edge == last.edge,
+           abs(candidate.pixels - last.pixels) <= step {
+            let next = Match(edge: candidate.edge, pixels: max(candidate.pixels, last.pixels))
+            if let current = boundary, current.edge == next.edge, abs(current.pixels - next.pixels) <= step {
+                boundary = Match(edge: next.edge, pixels: max(current.pixels, next.pixels))
+            } else {
+                boundary = next
+            }
+        }
         last = candidate
     }
 }

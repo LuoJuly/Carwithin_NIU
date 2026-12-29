@@ -85,46 +85,63 @@ internal fun UltraSettings(service: ProjectionService, state: ProjectionState, o
             change(options.copy(vehicle = it))
         }
         Rule()
-        UltraPicker("仪表中间内容", listOf(false,true), options.music, { if (it) "音乐控制" else "CarLife 主屏导航" }) {
-            change(options.copy(music = it))
+        UltraPicker("地图来源", listOf(false, true), options.independentMap,
+            { if (it) "独立地图" else "CarLife 主屏导航" }) {
+            change(options.withMapSource(it))
         }
         Rule()
-        if (options.mapMode.adaptive) {
-            UltraPicker("主屏布局", UltraBarLayout.entries, options.barLayout, { it.title }) {
-                change(options.copy(barLayout = it))
-            }
-            Rule()
-        }
-        UltraPicker("仪表菜单栏裁切", UltraMapMode.entries.filter { it != UltraMapMode.FILL || options.fill }, options.mapMode, { it.title }) {
-            change(options.copy(mapMode = it))
-        }
-        if (options.mapMode.adaptive) {
-            Rule()
-            UltraPicker("手动裁切比例", listOf(0) + (4..28), options.menuPercent, { if (it == 0) "自动计算" else "$it%" }) {
-                change(options.copy(menuPercent = it))
-            }
-        }
-        if (!options.fill) {
-            Rule()
+        if (options.independentMap) {
             UltraPicker("地图清晰度", UltraQuality.entries, options.quality, { it.title }) {
                 change(options.copy(quality = it))
             }
             val revision by service.displayAreaRevision.collectAsState()
-            val target = remember(options, state.model, state.niuPresetRevision, revision) {
-                service.ultraTargets(options).firstOrNull()
+            val size = remember(options, state.model, state.niuPresetRevision, revision) {
+                service.ultraIndependentSize(options)
             }
-            if (target != null) {
-                UltraNote(if (state.pictureReady && state.carLifeRunning)
-                    NiuLoc.template("目标 {1}×{2}，实际 {3}×{4}", target.first, target.second, state.width, state.height)
-                else NiuLoc.template("目标画布 {1}×{2}", target.first, target.second))
+            UltraNote(NiuLoc.template("目标画布 {1}×{2}", size.first, size.second))
+            UltraNote("独立地图只替换仪表地图区域，使用手机定位和所选清晰度，无需裁切。主屏保持完整。")
+        } else {
+            UltraPicker("仪表中间内容", listOf(false,true), options.music, { if (it) "音乐控制" else "CarLife 主屏导航" }) {
+                change(options.copy(music = it))
+            }
+            Rule()
+            if (options.mapMode.adaptive) {
+                UltraPicker("主屏布局", UltraBarLayout.entries, options.barLayout, { it.title }) {
+                    change(options.copy(barLayout = it))
+                }
+                Rule()
+            }
+            UltraPicker("仪表菜单栏裁切", UltraMapMode.entries.filter { it != UltraMapMode.FILL || options.fill }, options.mapMode, { it.title }) {
+                change(options.copy(mapMode = it))
             }
             if (options.mapMode.adaptive) {
-                UltraNote("主屏布局仅影响申请尺寸，菜单位置由 CarLife 决定。")
-                UltraNote("按实际视频尺寸和地图比例计算裁切，图像识别只判断位置。手动比例按视频短边计算。")
+                Rule()
+                UltraPicker("手动裁切比例", listOf(0) + (4..28), options.menuPercent, { if (it == 0) "自动计算" else "$it%" }) {
+                    change(options.copy(menuPercent = it))
+                }
             }
-            UltraNote("按地图窗口请求高清画面，受车联组件限制时可能降档。修改布局或清晰度可能短暂重连。")
-        } else if (options.fill) UltraNote("居中放大可能裁掉转向提示和边缘按钮。")
-        UltraNote("仅裁切仪表画面。手机保留完整菜单栏和触控，切换应用或视角时仪表同步变化。")
+            if (!options.fill) {
+                Rule()
+                UltraPicker("地图清晰度", UltraQuality.entries, options.quality, { it.title }) {
+                    change(options.copy(quality = it))
+                }
+                val revision by service.displayAreaRevision.collectAsState()
+                val target = remember(options, state.model, state.niuPresetRevision, revision) {
+                    service.ultraTargets(options).firstOrNull()
+                }
+                if (target != null) {
+                    UltraNote(if (state.pictureReady && state.carLifeRunning)
+                        NiuLoc.template("目标 {1}×{2}，实际 {3}×{4}", target.first, target.second, state.width, state.height)
+                    else NiuLoc.template("目标画布 {1}×{2}", target.first, target.second))
+                }
+                if (options.mapMode.adaptive) {
+                    UltraNote("主屏布局仅影响申请尺寸，菜单位置由 CarLife 决定。")
+                    UltraNote("自动裁切优先识别菜单内边界，未确认时按实际视频尺寸和地图比例计算。手动比例按视频短边计算。")
+                }
+                UltraNote("按地图窗口请求高清画面，受车联组件限制时可能降档。修改布局或清晰度可能短暂重连。")
+            } else if (options.fill) UltraNote("居中放大可能裁掉转向提示和边缘按钮。")
+            UltraNote("仅裁切仪表画面。手机保留完整菜单栏和触控，切换应用或视角时仪表同步变化。")
+        }
     }
     Group("Ultra 仪表主题") {
         Setting(SettingsSymbols.Cube, ultraBlue, "主题库",
@@ -138,8 +155,19 @@ internal fun UltraSettings(service: ProjectionService, state: ProjectionState, o
             change(options.copy(proportion = it))
         }
         Rule()
-        UltraPicker("车速量程", UltraStyle.scales, options.scale, { "$it km/h" }) {
-            change(options.copy(scale = it))
+        if (options.style.single) {
+            UltraPicker("单表盘读数", listOf(false, true), options.singlePower,
+                { if (it) "功率" else "车速" }) { change(options.copy(singlePower = it)) }
+            Rule()
+        }
+        if (options.showsPower) {
+            UltraPicker("功率量程", UltraOptions.powerLimits, options.powerLimit,
+                { if (it == 1200) "1.2 kW" else "${it / 1000} kW" }) { change(options.copy(powerLimit = it)) }
+            UltraNote("显示 BMS 实时电池功率，放电为正，充电或回收为负。无实时数据时显示 —。")
+        } else {
+            UltraPicker("车速量程", UltraStyle.scales, options.scale, { "$it km/h" }) {
+                change(options.copy(scale = it))
+            }
         }
         if (options.archive != null) {
             Rule()
@@ -237,12 +265,13 @@ private fun UltraPreview(service: ProjectionService, state: ProjectionState, opt
         run {
             val sample = UltraReadings.from(NiuRideStats(speedKmh = 42.0, hasRecentFix = true),
                 NiuDashValues(soc = 86, rangeKm = 98, frontPressureBar = 2.3, backPressureBar = 2.4,
-                    frontTemperatureC = 9.0, backTemperatureC = 10.0), options.pressure)
+                    frontTemperatureC = 9.0, backTemperatureC = 10.0, bmsFresh = true, powerWatts = 950.0), options.pressure)
                 .copy(weather = NiuWeather("", "多云", "9"))
             val source = BitmapFactory.decodeResource(service.resources, R.drawable.carwithin_test_route)
             // This offline route image has no CarLife menu.
             val renderer = UltraRenderer().also {
                 it.options = if (options.mapMode.adaptive) options.copy(mapMode = UltraMapMode.FULL) else options
+                if (options.independentMap) it.localMap = source
                 it.readings = sample
             }
             fun sampleImage(): Bitmap {

@@ -209,10 +209,13 @@ internal class VideoPreview {
     @Synchronized
     fun setUltra(renderer: UltraRenderer?, options: UltraOptions) {
         ultra = renderer
-        if (renderer != null && (renderer.options.style != options.style ||
-                renderer.options.archive != options.archive || renderer.options.scale != options.scale ||
-                renderer.options.palette != options.palette)) renderer.factory = null
-        if (renderer != null && renderer.options.mapMode != options.mapMode) renderer.resetSource()
+        if (renderer != null && !renderer.options.sameScene(options)) renderer.factory = null
+        if (renderer != null) {
+            if (renderer.options.independentMap != options.independentMap) {
+                renderer.localMap = null
+                renderer.resetSource()
+            } else if (renderer.options.mapMode != options.mapMode) renderer.resetSource()
+        }
         renderer?.options = options
         requestRedraw()
     }
@@ -230,8 +233,17 @@ internal class VideoPreview {
     }
 
     @Synchronized
-    fun publishFactory(owner: UltraRenderer, style: UltraStyle, frame: Bitmap?) {
-        if (ultra !== owner || owner.options.style != style) return
+    fun publishUltraMap(owner: UltraRenderer, selection: UltraOptions, frame: Bitmap?): Bitmap? {
+        if (ultra !== owner || owner.options != selection || !selection.independentMap) return frame
+        val old = owner.localMap
+        owner.localMap = frame
+        if (old !== frame) requestRedraw()
+        return old
+    }
+
+    @Synchronized
+    fun publishFactory(owner: UltraRenderer, selection: UltraOptions, frame: Bitmap?) {
+        if (ultra !== owner || !owner.options.sameScene(selection)) return
         owner.factory = frame
         requestRedraw()
     }

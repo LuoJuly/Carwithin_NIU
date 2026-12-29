@@ -1853,26 +1853,22 @@ private final class NiuDashCanvas {
         for index in 0..<2 {
             let column = CGRect(x: rect.minX + CGFloat(index) * half, y: rect.minY,
                                 width: half, height: rect.height)
-            let label = index == 0 ? CWL("前") : CWL("后")
             let pressure = index == 0 ? values.frontPressureBar : values.backPressureBar
             let temperature = index == 0 ? values.frontTemperatureC : values.backTemperatureC
-            drawWheelStripColumn(column: column, label: label, pressure: pressure, temperature: temperature,
+            drawWheelStripColumn(column: column, front: index == 0, pressure: pressure, temperature: temperature,
                                  pressureOn: strip.pressureVisible, temperatureOn: strip.temperatureVisible,
                                  padding: padding)
         }
     }
 
-    private func drawWheelStripColumn(column: CGRect, label: String, pressure: Double?, temperature: Double?,
+    private func drawWheelStripColumn(column: CGRect, front: Bool, pressure: Double?, temperature: Double?,
                                       pressureOn: Bool, temperatureOn: Bool, padding: CGFloat) {
         let compact = column.height < 30
-        let labelSize: CGFloat = compact ? 10.5 : 12
-        let labelFont = font(size: labelSize, weight: .semibold)
-        let labelWidth = measure(label, font: labelFont).width
-        let labelX = column.minX + padding
         let centerY = column.midY
-        drawText(label, x: labelX, baseline: 0, size: labelSize, weight: .semibold,
-                 color: dim, maxWidth: max(10, labelWidth + 1), centerY: centerY)
-        let metricLeft = labelX + max(10, labelWidth) + 5
+        let size: CGFloat = compact ? 14 : 16
+        let x0 = column.minX + padding
+        drawWheelMarker(front: front, pressureOn: pressureOn, x: x0, centerY: centerY, size: size)
+        let metricLeft = x0 + size + 5
         let metricRight = column.maxX - padding
         let available = max(16, metricRight - metricLeft)
         let count = (pressureOn ? 1 : 0) + (temperatureOn ? 1 : 0)
@@ -1913,57 +1909,46 @@ private final class NiuDashCanvas {
         ctx.move(to: CGPoint(x: center - halfWidth + 4, y: separatorY))
         ctx.addLine(to: CGPoint(x: center + halfWidth - 4, y: separatorY))
         ctx.strokePath()
-        let frontLabel = CWL("前")
-        let backLabel = CWL("后")
         drawWideWheelRow(centerX: center, maxWidth: maxWidth, baseline: 106, compact: compact,
-                         label: frontLabel, pressure: values.frontPressureBar,
+                         front: true, pressure: values.frontPressureBar,
                          temperature: values.frontTemperatureC,
                          pressureOn: pressureOn, temperatureOn: temperatureOn)
         drawWideWheelRow(centerX: center, maxWidth: maxWidth, baseline: 163, compact: compact,
-                         label: backLabel, pressure: values.backPressureBar,
+                         front: false, pressure: values.backPressureBar,
                          temperature: values.backTemperatureC,
                          pressureOn: pressureOn, temperatureOn: temperatureOn)
     }
 
     private func drawWideWheelRow(centerX: CGFloat, maxWidth: CGFloat, baseline: CGFloat, compact: Bool,
-                                  label: String, pressure: Double?, temperature: Double?,
+                                  front: Bool, pressure: Double?, temperature: Double?,
                                   pressureOn: Bool, temperatureOn: Bool) {
         guard pressureOn || temperatureOn else { return }
-        var labelSize: CGFloat = compact ? 14 : 16
         var valueSize: CGFloat = compact ? 20 : 23
         var unitSize: CGFloat = compact ? 11 : 13
-        let iconSize: CGFloat = 16
+        let iconSize: CGFloat = compact ? 18 : 20
         let pressureText = NiuDashFormatting.pressureBar(pressure)
         let temperatureText = NiuDashFormatting.wheelTemperatureC(temperature)
         func metricWidth(_ value: String, _ unit: String) -> CGFloat {
             measure(value, font: font(size: valueSize, weight: .bold)).width + 2 +
                 measure(unit, font: font(size: unitSize, weight: .medium)).width
         }
-        func totalWidth(_ labelSize: CGFloat) -> CGFloat {
-            let labelWidth = measure(label, font: font(size: labelSize, weight: .semibold)).width
+        func totalWidth() -> CGFloat {
             let pWidth = pressureOn ? metricWidth(pressureText, "bar") : 0
             let tWidth = temperatureOn ? metricWidth(temperatureText, "°C") : 0
             let gap: CGFloat = pressureOn && temperatureOn ? 7 : 0
-            return iconSize + 4 + labelWidth + 6 + pWidth + gap + tWidth
+            return iconSize + 6 + pWidth + gap + tWidth
         }
-        var total = totalWidth(labelSize)
+        var total = totalWidth()
         if total > maxWidth, total > 0 {
             let factor = maxWidth / total
             valueSize = max(13, valueSize * factor)
             unitSize = max(8, unitSize * factor)
-            labelSize = max(10, labelSize * factor)
-            total = totalWidth(labelSize)
+            total = totalWidth()
         }
-        let labelFont = font(size: labelSize, weight: .semibold)
-        let labelWidth = measure(label, font: labelFont).width
         let startX = centerX - total / 2
         let centerY = baseline - valueSize * 0.32
-        drawTirePressureIcon(in: CGRect(x: startX, y: centerY - iconSize / 2,
-                                        width: iconSize, height: iconSize), color: accent)
-        let labelX = startX + iconSize + 4
-        drawText(label, x: labelX, baseline: 0, size: labelSize, weight: .semibold,
-                 color: dim, maxWidth: max(9, labelWidth + 1), centerY: centerY)
-        var x = labelX + labelWidth + 6
+        drawWheelMarker(front: front, pressureOn: pressureOn, x: startX, centerY: centerY, size: iconSize)
+        var x = startX + iconSize + 6
         if pressureOn {
             x += drawWheelMetricInline(value: pressureText, unit: "bar", x: x, centerY: centerY,
                                        valueSize: valueSize, unitSize: unitSize)
@@ -1985,36 +1970,14 @@ private final class NiuDashCanvas {
         return valueWidth + 2 + unitWidth
     }
 
-    // Keep the 24-unit tire and gauge geometry in sync with NiuDashRenderer.
-    private func drawTirePressureIcon(in rect: CGRect, color: UIColor) {
-        let side = min(rect.width, rect.height)
-        guard side > 0 else { return }
-        ctx.saveGState()
-        defer { ctx.restoreGState() }
-        ctx.translateBy(x: rect.midX - side / 2, y: rect.midY - side / 2)
-        ctx.scaleBy(x: side / 24, y: side / 24)
-        ctx.beginPath()
-        ctx.move(to: CGPoint(x: 6, y: 3.5))
-        ctx.addCurve(to: CGPoint(x: 4.3, y: 17.5),
-                     control1: CGPoint(x: 2.1, y: 7.6), control2: CGPoint(x: 1.4, y: 13.1))
-        ctx.addQuadCurve(to: CGPoint(x: 6.3, y: 18.5), control: CGPoint(x: 4.9, y: 18.5))
-        ctx.addLine(to: CGPoint(x: 17.7, y: 18.5))
-        ctx.addQuadCurve(to: CGPoint(x: 19.7, y: 17.5), control: CGPoint(x: 19.1, y: 18.5))
-        ctx.addCurve(to: CGPoint(x: 18, y: 3.5),
-                     control1: CGPoint(x: 22.6, y: 13.1), control2: CGPoint(x: 21.9, y: 7.6))
-        for x: CGFloat in [7, 12, 17] {
-            ctx.move(to: CGPoint(x: x, y: 18.5))
-            ctx.addLine(to: CGPoint(x: x, y: 20.7))
+    private func drawWheelMarker(front: Bool, pressureOn: Bool, x: CGFloat, centerY: CGFloat, size: CGFloat) {
+        if pressureOn {
+            NiuTirePressureIcon.draw(in: ctx, center: CGPoint(x: x + size / 2, y: centerY),
+                                     size: size, front: front, pale: pale)
+        } else {
+            drawText(front ? CWL("前") : CWL("后"), x: x, baseline: 0, size: size * 0.75, weight: .semibold,
+                     color: dim, maxWidth: size, centerY: centerY)
         }
-        ctx.move(to: CGPoint(x: 11, y: 12.3))
-        ctx.addLine(to: CGPoint(x: 15.2, y: 8.1))
-        ctx.setStrokeColor(color.cgColor)
-        ctx.setLineWidth(2.5)
-        ctx.setLineCap(.round)
-        ctx.setLineJoin(.round)
-        ctx.strokePath()
-        ctx.setFillColor(color.cgColor)
-        ctx.fillEllipse(in: CGRect(x: 8.75, y: 10.05, width: 4.5, height: 4.5))
     }
 
     private func drawDimOverlay(W: CGFloat, H: CGFloat, wide: Bool) {
@@ -3482,6 +3445,10 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
               NiuMapLocationPolicy.usable(age: clock() - cached.timestamp.timeIntervalSince1970,
                                           accuracy: cached.horizontalAccuracy, cached: true) else { return }
         lastMapLocation = cached
+    }
+    var mapLocationDenied: Bool {
+        let status = locationManager.authorizationStatus
+        return status == .denied || status == .restricted
     }
     private var locationAuthorized = false
     private var mapTimer: DispatchSourceTimer?

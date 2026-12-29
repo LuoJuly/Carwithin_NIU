@@ -999,7 +999,7 @@ class ProjectionService : Service() {
         val old = ultraTargets(ultra.options)
         ultra.change(options)
         val sizes = ultraTargets(options)
-        if (old == sizes) return
+        if (options.independentMap || old == sizes) return
         val model = state.value.model
         val size = sizes.firstOrNull() ?: resolvedCanvasFor(if (model == InstrumentModel.NIU_BLE)
             CarLifeResolutionMode.INSTRUMENT_PROPORTIONAL else state.value.resolutionMode)
@@ -1007,8 +1007,14 @@ class ProjectionService : Service() {
         scheduleCanvas(size)
     }
 
+    internal fun ultraIndependentSize(options: UltraOptions): Pair<Int, Int> {
+        val (w, h) = ultraPreviewSize()
+        val map = ultraLayout(w.toFloat(), h.toFloat(), options.pressure, options.style, options.proportion).map
+        return ultraCanvasSizes(map, options).first()
+    }
+
     internal fun ultraTargets(options: UltraOptions): List<Pair<Int, Int>> {
-        if (!options.enabled || options.fill) return emptyList()
+        if (!options.enabled || options.fill || options.independentMap) return emptyList()
         val (w, h) = ultraPreviewSize()
         return ultraCanvasSizes(ultraLayout(w.toFloat(), h.toFloat(), options.pressure, options.style, options.proportion).map, options)
     }
@@ -5188,7 +5194,8 @@ class ProjectionService : Service() {
         if (model.usesNiu) {
             niuIndependent?.updateDisplayArea(key, bounded)
             areaRevision.update { it + 1 }
-            if (ultra != null) ultraTargets(ultra).firstOrNull()?.let { next ->
+            if (ultra?.independentMap == true) ultraSession?.updateMapSize(ultra)
+            else if (ultra != null) ultraTargets(ultra).firstOrNull()?.let { next ->
                 if (next != previousTarget) scheduleCanvas(next)
             }
         }

@@ -1111,6 +1111,7 @@ struct Runtime::Impl {
         lua_pop(L, 1);
         lua_pushboolean(L, 1);
       }
+      if (h.display.single_power && path == "r/PackageData.lua") h.prepare_single_power(L);
       if (name == "MeasurementLabelGauge") h.match_temperature_font(L);
       if (name == "Ticks") h.observe_dial_labels(L);
       if (name == "DigiBarProgressGauge") h.observe_power_band(L);
@@ -1120,6 +1121,34 @@ struct Runtime::Impl {
       return 1;
     });
   }
+  // Only this VM's 547 layouts change. Keep the animated track, tick marks,
+  // battery and range. M3/M4/M5 are the speed value, km/h and secondary mph row.
+  void prepare_single_power(lua_State* L) {
+    const int package = lua_absindex(L, -1);
+    compile(L, R"(
+      local data = ...
+      local hide = {M3=true, M4=true, M5=true, SpeedometerTickLabels=true}
+      for _, display in ipairs(data.displays) do
+        for _, layout in ipairs(display.layouts or {}) do
+          if string.sub(layout.displayName or "", 1, 6) == "Single" then
+            for _, zone in ipairs(layout.zones or {}) do
+              for _, component in ipairs(zone.components or {}) do
+                if component.name == "Speedometer" then
+                  local slots = component.slots
+                  for i = #slots, 1, -1 do
+                    if hide[slots[i].positionId] then table.remove(slots, i) end
+                  end
+                end
+              end
+            end
+          end
+        end
+      end
+    )", "host-single-power");
+    lua_pushvalue(L, package);
+    check(lua_pcall(L, 1, 0, 0), L);
+  }
+
   // Match the lower thermometer with the theme's own atlas. Keep signed
   // resources untouched and fit a negative two-digit value in the 96 pt slot.
   void match_temperature_font(lua_State* L) {

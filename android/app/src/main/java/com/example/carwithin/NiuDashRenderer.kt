@@ -932,11 +932,10 @@ private class DashDraw(
         for (index in 0..1) {
             val left = strip.left + index * halfWidth
             val right = left + halfWidth
-            val label = if (index == 0) "前" else "后"
             val pressure = if (index == 0) values.frontPressureBar else values.backPressureBar
             val temperature = if (index == 0) values.frontTemperatureC else values.backTemperatureC
             drawWheelStripColumn(
-                left, right, strip.top, strip.bottom, label, pressure, temperature,
+                left, right, strip.top, strip.bottom, index == 0, pressure, temperature,
                 strip.pressureVisible, strip.temperatureVisible, padding,
             )
         }
@@ -947,7 +946,7 @@ private class DashDraw(
         right: Float,
         top: Float,
         bottom: Float,
-        label: String,
+        front: Boolean,
         pressure: Double?,
         temperature: Double?,
         pressureOn: Boolean,
@@ -955,15 +954,10 @@ private class DashDraw(
         padding: Float,
     ) {
         val compact = bottom - top < 30f
-        val labelSize = if (compact) 10.5f else 12f
         val centerY = (top + bottom) / 2f
-        val labelWidth = measureTextFor(labelSize, 600, label)
-        val labelX = left + padding
-        text(
-            label, labelX, 0f, labelSize, 600, dim, Paint.Align.LEFT,
-            centerY = centerY, maxWidth = max(10f, labelWidth + 1f), minSize = labelSize * 0.7f,
-        )
-        val metricLeft = labelX + max(10f, labelWidth) + 5f
+        val size = if (compact) 14f else 16f
+        drawWheelMarker(front, pressureOn, left + padding, centerY, size)
+        val metricLeft = left + padding + size + 5f
         val available = max(16f, right - padding - metricLeft)
         val count = (if (pressureOn) 1 else 0) + (if (temperatureOn) 1 else 0)
         if (count == 0) return
@@ -1007,11 +1001,11 @@ private class DashDraw(
         separator.strokeWidth = 1f
         canvas.drawLine(center - halfWidth + 4f, separatorY, center + halfWidth - 4f, separatorY, separator)
         drawWideWheelRow(
-            center, maxWidth, 106f, compact, "前",
+            center, maxWidth, 106f, compact, true,
             values.frontPressureBar, values.frontTemperatureC, pressureOn, temperatureOn,
         )
         drawWideWheelRow(
-            center, maxWidth, 163f, compact, "后",
+            center, maxWidth, 163f, compact, false,
             values.backPressureBar, values.backTemperatureC, pressureOn, temperatureOn,
         )
     }
@@ -1021,46 +1015,37 @@ private class DashDraw(
         maxWidth: Float,
         baseline: Float,
         compact: Boolean,
-        label: String,
+        front: Boolean,
         pressure: Double?,
         temperature: Double?,
         pressureOn: Boolean,
         temperatureOn: Boolean,
     ) {
         if (!pressureOn && !temperatureOn) return
-        var labelSize = if (compact) 14f else 16f
         var valueSize = if (compact) 20f else 23f
         var unitSize = if (compact) 11f else 13f
-        val iconSize = 16f
+        val iconSize = if (compact) 18f else 20f
         val pressureText = niuDashFormatPressureBar(pressure)
         val temperatureText = niuDashFormatWheelTemperatureC(temperature)
         fun metricWidth(value: String, unit: String): Float =
             measureTextFor(valueSize, 700, value) + 2f + measureTextFor(unitSize, 500, unit)
-        fun totalWidth(currentLabelSize: Float): Float {
-            val labelWidth = measureTextFor(currentLabelSize, 600, label)
+        fun totalWidth(): Float {
             val pressureWidth = if (pressureOn) metricWidth(pressureText, "bar") else 0f
             val temperatureWidth = if (temperatureOn) metricWidth(temperatureText, "°C") else 0f
             val gap = if (pressureOn && temperatureOn) 7f else 0f
-            return iconSize + 4f + labelWidth + 6f + pressureWidth + gap + temperatureWidth
+            return iconSize + 6f + pressureWidth + gap + temperatureWidth
         }
-        var total = totalWidth(labelSize)
+        var total = totalWidth()
         if (total > maxWidth && total > 0f) {
             val factor = maxWidth / total
             valueSize = max(13f, valueSize * factor)
             unitSize = max(8f, unitSize * factor)
-            labelSize = max(10f, labelSize * factor)
-            total = totalWidth(labelSize)
+            total = totalWidth()
         }
-        val labelWidth = measureTextFor(labelSize, 600, label)
         val startX = centerX - total / 2f
         val centerY = baseline - valueSize * 0.32f
-        drawTirePressureIcon(startX, centerY - iconSize / 2f, iconSize, accent)
-        val labelX = startX + iconSize + 4f
-        text(
-            label, labelX, 0f, labelSize, 600, dim, Paint.Align.LEFT,
-            centerY = centerY, maxWidth = max(9f, labelWidth + 1f), minSize = labelSize * 0.7f,
-        )
-        var x = labelX + labelWidth + 6f
+        drawWheelMarker(front, pressureOn, startX, centerY, iconSize)
+        var x = startX + iconSize + 6f
         if (pressureOn) {
             x += drawWheelMetricInline(pressureText, "bar", x, centerY, valueSize, unitSize)
             if (temperatureOn) x += 7f
@@ -1089,34 +1074,13 @@ private class DashDraw(
         return valueWidth + 2f + unitWidth
     }
 
-    // Rounded tire cross-section, three tread blocks and a gauge needle.
-    private fun drawTirePressureIcon(x: Float, y: Float, size: Float, color: Int) {
-        if (size <= 0f) return
-        val save = canvas.save()
-        canvas.translate(x, y)
-        canvas.scale(size / 24f, size / 24f)
-        val outline = Path().apply {
-            moveTo(6f, 3.5f)
-            cubicTo(2.1f, 7.6f, 1.4f, 13.1f, 4.3f, 17.5f)
-            quadTo(4.9f, 18.5f, 6.3f, 18.5f)
-            lineTo(17.7f, 18.5f)
-            quadTo(19.1f, 18.5f, 19.7f, 17.5f)
-            cubicTo(22.6f, 13.1f, 21.9f, 7.6f, 18f, 3.5f)
-            for (cx in 7..17 step 5) {
-                moveTo(cx.toFloat(), 18.5f)
-                lineTo(cx.toFloat(), 20.7f)
-            }
-            moveTo(11f, 12.3f)
-            lineTo(15.2f, 8.1f)
+    private fun drawWheelMarker(front: Boolean, pressureOn: Boolean, x: Float, centerY: Float, size: Float) {
+        if (pressureOn) {
+            NiuTirePressureIcon.draw(canvas, x + size / 2f, centerY, size, front, pale)
+        } else {
+            text(if (front) "前" else "后", x, 0f, size * .75f, 600, dim, Paint.Align.LEFT,
+                centerY = centerY, maxWidth = size, minSize = size * .5f)
         }
-        val stroke = shape(Paint.Style.STROKE, color).apply {
-            strokeWidth = 2.5f
-            strokeCap = Paint.Cap.ROUND
-            strokeJoin = Paint.Join.ROUND
-        }
-        canvas.drawPath(outline, stroke)
-        canvas.drawCircle(11f, 12.3f, 2.25f, shape(Paint.Style.FILL, color))
-        canvas.restoreToCount(save)
     }
 
     fun draw() {

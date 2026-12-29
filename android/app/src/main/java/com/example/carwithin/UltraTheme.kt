@@ -19,7 +19,7 @@ internal object UltraBridge {
     external fun create(): Long
     external fun destroy(handle: Long)
     external fun add(handle: Long, path: String, data: ByteArray): Boolean
-    external fun start(handle: Long, layout: String, palette: String, scale: Int): Boolean
+    external fun start(handle: Long, layout: String, palette: String, scale: Int, power: Boolean = false): Boolean
     external fun render(handle: Long, elapsed: Double, kmh: Int, soc: Int, range: Int, rearC: Double = -273.15): ByteArray?
 }
 
@@ -133,7 +133,8 @@ internal object UltraThemes {
 }
 
 /** One VM, one ordered caller, one image dictionary. Android draws the factory artwork off the encoder thread. */
-internal class UltraFactory private constructor(private val handle: Long, private val style: UltraStyle) : AutoCloseable {
+internal class UltraFactory private constructor(private val handle: Long, private val options: UltraOptions) : AutoCloseable {
+    private val style = options.style
     private val backend = UltraCanvas()
     private val start = SystemClock.elapsedRealtime()
     private var ticks = 0
@@ -142,7 +143,7 @@ internal class UltraFactory private constructor(private val handle: Long, privat
     fun tick(values: UltraReadings): Bitmap? {
         val now = SystemClock.elapsedRealtime()
         val elapsed = maxOf(ticks++ / 30.0, (now - start) / 1000.0)
-        val bytes = checkNotNull(UltraBridge.render(handle, elapsed, values.speed ?: -1,
+        val bytes = checkNotNull(UltraBridge.render(handle, elapsed, values.dialValue(options) ?: if (options.showsPower) 0 else -1,
             values.charge ?: -1, values.range ?: -1, values.rearC?.toDouble() ?: -273.15))
         if (bytes.isNotEmpty()) {
             val frame = backend.draw(bytes)
@@ -178,8 +179,8 @@ internal class UltraFactory private constructor(private val handle: Long, privat
             check(handle != 0L)
             try {
                 UltraThemes.populate(file) { path, bytes -> UltraBridge.add(handle, path, bytes) }
-                check(UltraBridge.start(handle, options.style.layoutId, options.palette, options.scale))
-                return UltraFactory(handle, options.style)
+                check(UltraBridge.start(handle, options.style.layoutId, options.palette, options.dialScale, options.showsPower))
+                return UltraFactory(handle, options)
             } catch (failure: Throwable) {
                 UltraBridge.destroy(handle)
                 throw failure

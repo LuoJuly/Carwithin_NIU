@@ -30,6 +30,13 @@ internal const val NIU_BASEMAP_LEGACY_REFRESH_MARGIN = 0.28
 internal const val NIU_BASEMAP_REPLACE_TOLERANCE = 0.10
 internal const val NIU_BASEMAP_MAX_RESULT_OFFSET = 0.75
 
+// Overview requests follow the Ultra window. Follow mode keeps its larger
+// square tile so rotation and preloading do not expose empty corners.
+internal fun niuOverviewRequestSize(width: Int, height: Int): Pair<Int, Int> {
+    val longest = max(width, height).coerceAtLeast(1024)
+    return max(1, width * 1024 / longest) to max(1, height * 1024 / longest)
+}
+
 internal data class NiuWorldPoint(val x: Double, val y: Double)
 
 internal data class NiuBasemapCamera(

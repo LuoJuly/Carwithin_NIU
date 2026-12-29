@@ -129,6 +129,7 @@ internal data class NiuDashValues(
     val frontWheelHistorical: Boolean = false,
     val backWheelHistorical: Boolean = false,
     val wheelNote: String = "",
+    val powerWatts: Double? = null,
 )
 
 /** Bounded rolling record of net discharge energy in the last 200 completed kilometres. */
@@ -1256,6 +1257,7 @@ internal object NiuDashData {
                 nowMs = wallNow,
             )
             built.copy(
+                powerWatts = snapshot?.powerW?.takeIf { bmsAvailable },
                 soc = resolved.soc,
                 socIsLastKnown = resolved.isLastKnown && resolved.soc != null,
                 frontPressureBar = if (options.wheelPressure) wheelState.frontPressureBar else null,

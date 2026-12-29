@@ -107,12 +107,12 @@ extern "C" JNIEXPORT jboolean JNICALL BRIDGE(add)(JNIEnv* e, jobject, jlong h, j
     e->ReleaseStringUTFChars(path, name);
     return ok;
 }
-extern "C" JNIEXPORT jboolean JNICALL BRIDGE(start)(JNIEnv* e, jobject, jlong h, jstring id, jstring palette, jint scale) {
+extern "C" JNIEXPORT jboolean JNICALL BRIDGE(start)(JNIEnv* e, jobject, jlong h, jstring id, jstring palette, jint scale, jboolean power) {
     auto layout = e->GetStringUTFChars(id, nullptr);
     if (!layout) return false;
     auto color = e->GetStringUTFChars(palette, nullptr);
-    bool ok = color && cw_scene_start_scaled(scene(h), "Cluster_Display", layout, color,
-                                             1, scale, int(std::round(scale / 1.609344))) == 1;
+    bool ok = color && cw_scene_start_gauge(scene(h), "Cluster_Display", layout, color,
+                                            1, scale, int(std::round(scale / 1.609344)), power) == 1;
     if (color) e->ReleaseStringUTFChars(palette, color);
     e->ReleaseStringUTFChars(id, layout);
     return ok;

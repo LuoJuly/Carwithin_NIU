@@ -25,14 +25,14 @@ internal enum class UltraMapMode(val title: String) {
 // The dock is estimated in units of the source short side, never the 800×336 output.
 // Round the map height first to keep the original layout aspect when adding the dock.
 internal fun ultraCanvasSizes(map: UltraBox, options: UltraOptions): List<Pair<Int, Int>> {
-    if (options.fill) return emptyList()
+    if (options.fill && !options.independentMap) return emptyList()
     val aspect = map.w / map.h
     val bottom = if (options.mapMode.manual) options.mapMode == UltraMapMode.BOTTOM else when (options.barLayout) {
         UltraBarLayout.SIDE -> false
         UltraBarLayout.BOTTOM -> true
         UltraBarLayout.AUTO -> options.lastDock == UltraMapMode.BOTTOM
     }
-    val fraction = if (!options.mapMode.adaptive) 0f
+    val fraction = if (options.independentMap || !options.mapMode.adaptive) 0f
         else options.menuPercent.takeIf { it in 4..28 }?.let { it / 100f } ?: 2f / 15f
     // Solve dock = fraction * min(totalWidth, totalHeight).
     val dock = if (bottom) min(aspect, 1f / (1 - fraction)) * fraction
@@ -49,11 +49,11 @@ internal fun ultraCanvasSizes(map: UltraBox, options: UltraOptions): List<Pair<I
     }.plus(848 to 480).distinct()
 }
 
-// Measure excess pixels on the decoded frame. Detector samples never set the thickness.
+// Use the stable inner edge in either direction, falling back to decoded geometry.
 internal fun ultraMapSource(map: UltraBox, width: Int, height: Int, options: UltraOptions,
-                           detected: UltraMapMode?): UltraBox {
+                           detected: UltraMapMode?, innerBoundary: Int = 0): UltraBox {
     val full = UltraBox(0f, 0f, width.toFloat(), height.toFloat())
-    if (!options.mapMode.adaptive || map.w <= 0 || map.h <= 0) return full
+    if (options.independentMap || !options.mapMode.adaptive || map.w <= 0 || map.h <= 0) return full
     val aspect = map.w.toDouble() / map.h
     val short = min(width, height)
     val horizontal = width - (height * aspect).roundToInt()
@@ -69,6 +69,8 @@ internal fun ultraMapSource(map: UltraBox, width: Int, height: Int, options: Ult
     val excess = if (side == UltraMapMode.BOTTOM) vertical else horizontal
     val cut = when {
         options.menuPercent in 4..28 -> (short * options.menuPercent / 100.0).roundToInt()
+        options.mapMode == UltraMapMode.AUTO && detected?.manual == true && innerBoundary > 0 ->
+            min(innerBoundary, (short * .28).roundToInt())
         horizontal == 0 && vertical == 0 -> 0
         excess in 1..(short * .28).roundToInt() -> excess
         // A fixed wide host or an opposite-axis dock cannot fit the requested shape.
@@ -125,15 +127,15 @@ internal data class UltraViewport(
 }
 
 internal fun ultraViewport(map: UltraBox, width: Int, height: Int, options: UltraOptions,
-                           detected: UltraMapMode?): UltraViewport {
-    val source = ultraMapSource(map, width, height, options, detected)
-    val fit = map.place(source.w.toInt(), source.h.toInt(), options.fill)
+                           detected: UltraMapMode?, innerBoundary: Int = 0): UltraViewport {
+    val source = ultraMapSource(map, width, height, options, detected, innerBoundary)
+    val fit = map.place(source.w.toInt(), source.h.toInt(), options.independentMap || options.fill)
     // Video alignment can leave a fractional seam after the menu is removed.
     val destination = if (options.mapMode.adaptive && !options.style.single &&
         options.style != UltraStyle.MEDIA && abs(fit.w - map.w) <= 1f && abs(fit.h - map.h) <= 1f
     ) map else fit
     // Round the visible image even if the host returns a letterboxed aspect.
-    val window = if (options.fill) map else destination
+    val window = if (options.independentMap || options.fill) map else destination
     // Match UltraSync.swift: 56 points in a 600×480 twin or 600×600 single zone.
     val radius = if (options.style == UltraStyle.MEDIA) 0f else
         56f * min(window.w / 600f, window.h / (if (options.style.single) 600f else 480f))
@@ -144,15 +146,38 @@ internal fun ultraViewport(map: UltraBox, width: Int, height: Int, options: Ultr
 // interrupted by icons. A single road, blank strip or isolated card is insufficient.
 internal class UltraDockDetector {
     private var candidate: UltraMapMode? = null
+    private var previousDepth = 0
+    private var previousWidth = 0
+    private var previousHeight = 0
+    private var confirmed: UltraMapMode? = null
+    private var boundary = 0
+
+    // The preview is downsampled. Convert along the detected axis, accounting for
+    // integer rounding of the sample size and one pixel of filtering at the seam.
+    fun innerBoundary(width: Int, height: Int): Int {
+        val bottom = confirmed == UltraMapMode.BOTTOM
+        val sampled = if (bottom) previousHeight else previousWidth
+        if (sampled == 0 || confirmed == null) return 0
+        return ceil(boundary.toDouble() * (if (bottom) height else width) / sampled).toInt()
+    }
 
     fun reset() {
         candidate = null
+        confirmed = null
+        boundary = 0
+        previousDepth = 0
     }
 
     fun sample(pixels: IntArray, width: Int, height: Int): UltraMapMode? {
+        if (width != previousWidth || height != previousHeight) {
+            reset()
+            previousWidth = width
+            previousHeight = height
+        }
         val short = min(width, height)
         var best = 0
         var second = 0
+        var depth = 0
         var match: UltraMapMode? = null
         for (side in listOf(UltraMapMode.LEFT, UltraMapMode.RIGHT, UltraMapMode.BOTTOM)) {
             val length = if (side == UltraMapMode.BOTTOM) width else height
@@ -162,8 +187,12 @@ internal class UltraDockDetector {
                 else -> (height - 1 - depth) * width + along
             }]
             var score = 0
+            var position = 0
             for (d in max(4, short / 25)..(short * 28 / 100)) {
                 var edges = 0
+                var strong = 0
+                var groups = 0
+                var inIcon = false
                 var strength = 0
                 var background = 0
                 var icons = 0
@@ -172,28 +201,45 @@ internal class UltraDockDetector {
                     val outer = pixel(1, t)
                     val inner = pixel(d - 2, t)
                     val contrast = distance(inner, pixel(d + 1, t))
-                    if (contrast >= 64 && distance(pixel(d - 3, t), inner) < contrast / 2) {
+                    val seam = distance(pixel(d - 1, t), pixel(d, t))
+                    val peak = max(contrast, seam)
+                    if (peak >= 22 && distance(pixel(d - 3, t), inner) < peak / 2) {
                         edges++
+                        if (peak >= 64) strong++
                         // Prefer the actual seam over either edge of the three-pixel probe.
-                        strength += min(contrast, 360) + min(distance(pixel(d - 1, t), pixel(d, t)), 360)
+                        strength += min(contrast, 360) + min(seam, 360)
                     }
                     if (distance(outer, inner) < 90) background++
-                    if (distance(outer, pixel(d / 2, t)) > 100) icons++
+                    val icon = distance(outer, pixel(d / 2, t)) > 100
+                    if (icon) {
+                        icons++
+                        if (!inIcon) groups++
+                    }
+                    inIcon = icon
                 }
-                if (edges >= 33 && background >= 27 && icons in 4..40 && strength > score) {
+                if ((strong >= 33 || edges >= 38) && groups >= 2 &&
+                    background >= 27 && icons in 4..40 && strength > score) {
                     score = strength
+                    position = d
                 }
             }
             if (score > best) {
                 second = best
                 best = score
                 match = side
+                depth = position + 1
             } else second = max(second, score)
         }
         val found = match?.takeIf { best > second * 1.25f }
-        val previous = candidate
+        val stable = found != null && found == candidate && abs(depth - previousDepth) <= 1
+        if (stable) {
+            val next = max(depth, previousDepth)
+            boundary = if (confirmed == found && abs(next - boundary) <= 1) max(boundary, next) else next
+            confirmed = found
+        }
         candidate = found
-        return found?.takeIf { it == previous }
+        previousDepth = depth
+        return if (stable) found else null
     }
 
     private fun distance(a: Int, b: Int) =

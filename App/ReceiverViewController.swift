@@ -3865,7 +3865,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         if usesUltra {
             let dock = UltraDockSettings.load()
-            if UltraMapSource.load() != .factory {
+            if UltraMapSource.load().usesMainVideo {
                 let layout = UltraPreferences.localSelection(UltraPreferences.load(), dark: false).layout
                 let output = instrumentOutputSize(screen)
                 let size = UltraMapQuality.load().request(layout: layout, output: output, dock: dock, options: .load())
@@ -14239,7 +14239,7 @@ extension ReceiverViewController {
                 sections.append(SettingsSection(CWL("车机输出"), footer: CWL("手机和车机独立切换。双屏组合上方显示仪表，下方显示主屏。"), screens))
             }
             // The mirrored source already includes the main app's maneuver UI.
-            if ultra && (self.activeCluster?.ultra?.mapSource ?? UltraMapSource.load()) == .main {
+            if ultra && !(self.activeCluster?.ultra?.mapSource ?? UltraMapSource.load()).needsSecondaryVideo {
                 return sections
             }
             // The Ultra presentation and the map content are independent.
@@ -22695,6 +22695,7 @@ private struct CarPlayModePicker: View {
     @State private var libraryOpen = UltraPreferences.load() == nil
     @AppStorage(UltraProportion.key) private var proportion: UltraProportion = .golden
     @AppStorage(UltraDisplayOptions.bottomKey) private var showPressure = true
+    @AppStorage(UltraDisplayOptions.singlePowerKey) private var singlePower = false
     @AppStorage(NiuDashPreferences.cloudSocKey) private var cloudSoc: Bool = true
     @AppStorage(UltraDisplayOptions.limitKey) private var limit: UltraDisplayOptions.Limit = .medium
     @AppStorage(UltraDisplayOptions.trackKey) private var track: UltraDisplayOptions.Track = .battery
@@ -22703,7 +22704,7 @@ private struct CarPlayModePicker: View {
 
     private var displayOptions: UltraDisplayOptions {
         .init(center: centerReading, track: track, limit: limit, temperature: temperature,
-              ambient: ambient, bottomPressure: showPressure, proportion: proportion)
+              ambient: ambient, bottomPressure: showPressure, proportion: proportion, singlePower: singlePower)
     }
 
     @ViewBuilder private var dockControls: some View {
@@ -22725,30 +22726,40 @@ private struct CarPlayModePicker: View {
     }
     private var mapSourceSection: some View {
         Section {
-            Picker(CWL("主屏状态栏"), selection: $dockLayout) {
-                Text(CWL("自动")).tag(UltraDockSettings.Layout.auto)
-                Text(CWL("优先侧栏")).tag(UltraDockSettings.Layout.side)
-                Text(CWL("优先底栏")).tag(UltraDockSettings.Layout.bottom)
-            }
             Picker(CWL("地图来源"), selection: $mapSource) {
                 Text(CWL("智能切换")).tag(UltraMapSource.smart)
                 Text(CWL("主屏导航")).tag(UltraMapSource.main)
                 Text(CWL("原厂副屏")).tag(UltraMapSource.factory)
+                Text(CWL("独立地图")).tag(UltraMapSource.independent)
             }
-            if mapSource != .factory { dockControls }
+            .onChange(of: mapSource) { source in
+                if source == .independent { centerContent = .map }
+            }
+            if mapSource != .independent {
+                Picker(CWL("主屏状态栏"), selection: $dockLayout) {
+                    Text(CWL("自动")).tag(UltraDockSettings.Layout.auto)
+                    Text(CWL("优先侧栏")).tag(UltraDockSettings.Layout.side)
+                    Text(CWL("优先底栏")).tag(UltraDockSettings.Layout.bottom)
+                }
+                if mapSource != .factory { dockControls }
+            }
             Picker(CWL("地图清晰度"), selection: $mapQuality) {
                 ForEach(UltraMapQuality.allCases, id: \.rawValue) { level in
                     Text(verbatim: level.rawValue).tag(level)
                 }
             }
         } footer: {
-            Text(CWL("主屏状态栏通过申请画面比例调整，实际位置由 CarPlay 决定。"))
-            Text(CWL("智能切换优先显示副屏地图，持续黑屏或缺帧时显示主屏，副屏恢复后自动切回。主屏导航只申请主屏视频。"))
-            if mapSource != .factory {
-                if dockMode != .full {
-                    Text(CWL("按实际视频尺寸和地图比例计算裁切，图像识别只判断位置。手动比例按视频短边计算。"))
+            if mapSource == .independent {
+                Text(CWL("独立地图只替换仪表地图区域，使用手机定位和所选清晰度，无需裁切。主屏保持完整。"))
+            } else {
+                Text(CWL("主屏状态栏通过申请画面比例调整，实际位置由 CarPlay 决定。"))
+                Text(CWL("智能切换优先显示副屏地图，持续黑屏或缺帧时显示主屏，副屏恢复后自动切回。主屏导航只申请主屏视频。"))
+                if mapSource != .factory {
+                    if dockMode != .full {
+                        Text(CWL("自动裁切优先识别菜单内边界，未确认时按实际视频尺寸和地图比例计算。手动比例按视频短边计算。"))
+                    }
+                    Text(CWL("手机保留完整菜单和触控。使用主屏时，切换应用也会同步到仪表。设置在下次启动 CarPlay 时生效。"))
                 }
-                Text(CWL("手机保留完整菜单和触控。使用主屏时，切换应用也会同步到仪表。设置在下次启动 CarPlay 时生效。"))
             }
         }
     }
@@ -22794,6 +22805,14 @@ private struct CarPlayModePicker: View {
         return name + " · " + String(version)
     }
 
+    private var powerScalePicker: some View {
+        Picker(CWL("功率量程"), selection: $limit) {
+            ForEach(UltraDisplayOptions.Limit.allCases, id: \.self) { value in
+                Text(value == .low ? "1.2 kW" : value == .medium ? "2 kW" : "3 kW").tag(value)
+            }
+        }
+    }
+
     @ViewBuilder
     private func centerReadingControl(_ layout: UltraLayout) -> some View {
         let classic = layout.name == "Cobranded"
@@ -22809,11 +22828,7 @@ private struct CarPlayModePicker: View {
                 }
             }
             if classic || track == .power {
-                Picker(CWL("功率量程"), selection: $limit) {
-                    ForEach(UltraDisplayOptions.Limit.allCases, id: \.self) { value in
-                        Text(value == .low ? "1.2 kW" : value == .medium ? "2 kW" : "3 kW").tag(value)
-                    }
-                }
+                powerScalePicker
             }
             if dial {
                 Picker(layout.name == "Modular" ? CWL("右上读数") : CWL("右表中央读数"), selection: $centerReading) {
@@ -22856,15 +22871,27 @@ private struct CarPlayModePicker: View {
                 ForEach(theme.layouts, id: \.id) { item in Text(item.pickerTitle).tag(item.id) }
             }
             DisclosureGroup {
-                VStack(alignment: .leading, spacing: 5) {
-                    Picker(CWL("速度表量程"), selection: $speedScale) {
-                        ForEach(UltraSpeedScale.allCases, id: \.self) { scale in
-                            Text(scale == .original ? CWL("原厂 · 300 km/h") : "\(scale.rawValue) km/h").tag(scale)
-                        }
+                if layout.name.hasPrefix("Single") {
+                    Picker(CWL("单表盘读数"), selection: $singlePower) {
+                        Text(CWL("车速")).tag(false)
+                        Text(CWL("功率")).tag(true)
                     }
-                    .pickerStyle(.menu)
-                    Text(CWL("下次启动 CarPlay 时生效。只调整刻度和进度，数字仍显示实际车速。"))
-                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                VStack(alignment: .leading, spacing: 5) {
+                    if displayOptions.showsPower(layout.name) {
+                        powerScalePicker
+                        Text(CWL("显示 BMS 实时电池功率，放电为正，充电或回收为负。无实时数据时显示 —。"))
+                            .font(.footnote).foregroundStyle(.secondary)
+                    } else {
+                        Picker(CWL("速度表量程"), selection: $speedScale) {
+                            ForEach(UltraSpeedScale.allCases, id: \.self) { scale in
+                                Text(scale == .original ? CWL("原厂 · 300 km/h") : "\(scale.rawValue) km/h").tag(scale)
+                            }
+                        }
+                        .pickerStyle(.menu)
+                        Text(CWL("下次启动 CarPlay 时生效。只调整刻度和进度，数字仍显示实际车速。"))
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
                 }
                 centerReadingControl(layout)
             } label: {
@@ -23127,6 +23154,7 @@ private struct CarPlayModePicker: View {
                 } footer: {
                     Text(CWL("音乐卡片显示在地图区域。自动切换时导航优先，未导航且正在播放时显示音乐。无歌曲信息时保留所选地图。"))
                 }
+                .disabled(mapSource == .independent)
                 themeSection
                 Section {
                     DisclosureGroup {

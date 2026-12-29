@@ -13,6 +13,8 @@ int cw_scene_add(struct CWScene *, const char *name, const uint8_t *bytes, size_
 int cw_scene_start(struct CWScene *, const char *display, const char *layout, const char *palette, int dark);
 int cw_scene_start_scaled(struct CWScene *, const char *display, const char *layout, const char *palette,
                           int dark, int speed_max_kmh, int speed_max_mph);
+int cw_scene_start_gauge(struct CWScene *, const char *display, const char *layout, const char *palette,
+                         int dark, int speed_max_kmh, int speed_max_mph, int single_power);
 int cw_scene_tick(struct CWScene *, double seconds, double kmh, double charge);
 // Local right dial only. A zero maximum keeps the original theme.
 int cw_scene_tick_dial(struct CWScene *, double seconds, double kmh, double charge,

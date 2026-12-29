@@ -626,6 +626,19 @@ internal object NiuNavigationStore {
     private var basemapRetryJob: Job? = null
     private var overviewCameraCache: NiuBasemapCamera? = null
     private var overviewCameraKey: Any? = null
+    private var ultraOverviewSize: Pair<Int, Int>? = null
+
+    fun setUltraMapCanvas(size: Pair<Int, Int>?) {
+        val next = size?.let { niuOverviewRequestSize(it.first, it.second) }
+        synchronized(basemapLock) {
+            if (ultraOverviewSize == next) return
+            ultraOverviewSize = next
+            overviewCameraKey = null
+            overviewCameraCache = null
+            cancelBasemapRequests()
+        }
+    }
+
     @Volatile private var navigationUiVisible = false
     private val replanTracker = NiuAutoReplanTracker()
     private val etaTracker = NiuRideMovingSpeedTracker()
@@ -1733,7 +1746,10 @@ internal object NiuNavigationStore {
                 val routes = if (snapshot.alternatives.isNotEmpty()) snapshot.alternatives else listOf(activeRoute)
                 val cacheKey: Any = if (snapshot.alternatives.isNotEmpty()) snapshot.alternatives else activeRoute
                 val cached = if (overviewCameraKey === cacheKey) overviewCameraCache else null
-                val overview = cached ?: niuBasemapOverviewCamera(routes)?.also {
+                val size = ultraOverviewSize
+                val overview = cached ?: niuBasemapOverviewCamera(routes,
+                    widthPx = size?.first ?: NIU_BASEMAP_OVERVIEW_WIDTH,
+                    heightPx = size?.second ?: NIU_BASEMAP_OVERVIEW_HEIGHT)?.also {
                     overviewCameraCache = it
                     overviewCameraKey = cacheKey
                 } ?: return

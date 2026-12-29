@@ -2,6 +2,13 @@ package com.example.carwithin
 
 internal object NiuLocTable064 {
     val entries = mapOf(
+        "地图来源" to "Map source",
+        "独立地图只替换仪表地图区域，使用手机定位和所选清晰度，无需裁切。主屏保持完整。" to "Independent Map uses the phone’s location and selected resolution in the cluster map area only. No menu is cropped. The main screen stays intact.",
+        "等待定位和地图，请确认定位权限已开启" to "Waiting for map. Check location access.",
+        "单表盘读数" to "Single gauge reading",
+        "车速" to "Speed",
+        "功率量程" to "Power scale",
+        "显示 BMS 实时电池功率，放电为正，充电或回收为负。无实时数据时显示 —。" to "Live battery power from the BMS. Discharge is positive, charging or regeneration is negative. A dash means no live data.",
         "显示比例" to "Display proportions",
         "大字均衡" to "Large readouts",
         "黄金比例" to "Golden ratio",
@@ -34,7 +41,7 @@ internal object NiuLocTable064 {
         "右侧" to "Right",
         "底部" to "Bottom",
         "不裁切" to "No cropping",
-        "按实际视频尺寸和地图比例计算裁切，图像识别只判断位置。手动比例按视频短边计算。" to "Cropping uses the received frame size and map aspect ratio. Detection only locates the bar. Manual percentages use the shorter side of the frame.",
+        "自动裁切优先识别菜单内边界，未确认时按实际视频尺寸和地图比例计算。手动比例按视频短边计算。" to "Auto crop uses the detected inner edge of the menu. Until confirmed, it uses the video dimensions and map aspect ratio. Manual percentages use the shorter side.",
         "按地图窗口请求高清画面，受车联组件限制时可能降档。修改布局或清晰度可能短暂重连。" to "Video size follows the map window and may be reduced for compatibility. Layout or quality changes may briefly reconnect CarLife.",
         "仅裁切仪表画面。手机保留完整菜单栏和触控，切换应用或视角时仪表同步变化。" to "Only the cluster image is cropped. The phone keeps the full menu and touch controls. App and view changes appear on both screens.",
         "标准版 · 985" to "Standard · 985",

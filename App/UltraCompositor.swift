@@ -234,9 +234,9 @@ final class UltraCompositor: @unchecked Sendable {
         return fitted.composited(over: blur).composited(over: CIImage(color: .white)).cropped(to: plan.canvas)
     }
 
-    private func wantsMain(_ panel: CVPixelBuffer?, now: TimeInterval) -> Bool {
-        switch dashboard.mapSource {
-        case .factory: return false
+    private func wantsMain(_ panel: CVPixelBuffer?, source: UltraMapSource, now: TimeInterval) -> Bool {
+        switch source {
+        case .factory, .independent: return false
         case .main: return true
         case .smart: break
         }
@@ -305,13 +305,15 @@ final class UltraCompositor: @unchecked Sendable {
         } else if scene != nil {
             scene = nil
         }
-        let currentTrack = drawing == nil ? nil : cluster.currentTrack()
-        let mayMirror = dashboard.mapSource != .factory && center != nil && drawing != nil &&
-            (dashboard.mapSource == .main || cluster.mode != .turn) &&
+        let input = dashboard.mapInput
+        let independent = input.source == .independent
+        let currentTrack = drawing == nil || independent ? nil : cluster.currentTrack()
+        let mayMirror = input.source.usesMainVideo && center != nil && drawing != nil &&
+            (input.source == .main || cluster.mode != .turn) &&
             currentTrack == nil
         let mirror: Bool
         if mayMirror {
-            mirror = wantsMain(panel, now: now)
+            mirror = wantsMain(panel, source: input.source, now: now)
         } else {
             mirror = false
             mapSwitch = UltraMapSwitch()
@@ -342,18 +344,19 @@ final class UltraCompositor: @unchecked Sendable {
                 }
             }
             let zone = plan.map
-            let cut = settings.crop(size: size, zone: zone, detected: dock.confirmed)
+            let cut = settings.crop(size: size, zone: zone, detected: dock.confirmed,
+                                    innerBoundary: dock.boundary?.pixels ?? 0)
             if lastDock != cut {
                 lastDock = cut
                 force = true
                 onSceneStatus?(CWL("Ultra 主屏导航裁切宽度或高度为 {1} 像素。", [String(lastDock?.pixels ?? 0)]))
             }
         }
-        let hasPanel = panel != nil || (drawing != nil && center != nil)
+        let hasPanel = panel != nil || (drawing != nil && (center != nil || input.frame != nil))
         guard let view = requested.resolved(main: center != nil, cluster: hasPanel) else { return }
         let track = currentTrack
-        let clusterVideo = mirror ? center : panel
-        let card = drawing == nil || track != nil ? nil : cluster.layer()
+        let clusterVideo = independent ? input.frame : (mirror ? center : panel)
+        let card = independent || drawing == nil || track != nil ? nil : cluster.layer()
         let changed = previousView != view || drawing != previousDrawing ||
                       previousScene !== native
         guard force || changed || track != previousTrack || previousCard != card?.revision ||
@@ -385,6 +388,19 @@ final class UltraCompositor: @unchecked Sendable {
         var phone: CIImage?
         if let plan {
             var map = clusterVideo.map { CIImage(cvPixelBuffer: $0) } ?? CIImage(color: .black).cropped(to: full)
+            // Local canvases have no dock. Trim only the codec alignment excess
+            // so the same uniform scale covers the window on both platforms.
+            if independent, let frame = clusterVideo,
+               CVPixelBufferGetWidth(frame) > 0, CVPixelBufferGetHeight(frame) > 0 {
+                let extent = map.extent
+                let aspect = plan.map.width / max(1, plan.map.height)
+                let width = min(extent.width, extent.height * aspect)
+                let height = min(extent.height, extent.width / max(0.001, aspect))
+                if extent.width - width <= 8 && extent.height - height <= 8 {
+                    map = map.cropped(to: CGRect(x: extent.midX - width / 2, y: extent.midY - height / 2,
+                                                 width: width, height: height))
+                }
+            }
             if mirror, let cut = lastDock {
                 map = map.cropped(to: cut.crop(map.extent))
             }
@@ -522,12 +538,14 @@ private final class LocalInstrumentScene: @unchecked Sendable {
     private let theme: UltraTheme
     private var pending = false
     private var latestChoice: UltraSelection?
+    private var latestPower = false
     private var image: CIImage?
     private var failed = false
     private var lastRequest = -Double.infinity
 
     // Confined to queue.
     private var current: UltraSelection?
+    private var currentPower = false
     private var vm: UltraScene?
     private var began = 0.0
     private var published = false
@@ -546,7 +564,7 @@ private final class LocalInstrumentScene: @unchecked Sendable {
                 log: ((String) -> Void)?) -> CIImage? {
         lock.lock()
         defer { lock.unlock() }
-        let same = latestChoice == drawing.selection
+        let same = latestChoice == drawing.selection && latestPower == drawing.showsPower
         let cached = same ? image : nil
         guard !pending, !same || (!failed && now - lastRequest >= 0.075) else { return cached }
         pending = true
@@ -562,7 +580,8 @@ private final class LocalInstrumentScene: @unchecked Sendable {
         do {
             let result = try render(drawing, log: log)
             lock.withLock {
-                if latestChoice != drawing.selection || result != nil { image = result }
+                if latestChoice != drawing.selection || latestPower != drawing.showsPower || result != nil { image = result }
+                latestPower = drawing.showsPower
                 latestChoice = drawing.selection
                 failed = false
                 pending = false
@@ -575,6 +594,7 @@ private final class LocalInstrumentScene: @unchecked Sendable {
             lock.withLock {
                 latestChoice = drawing.selection
                 image = nil
+                latestPower = drawing.showsPower
                 failed = true
                 pending = false
             }
@@ -584,9 +604,10 @@ private final class LocalInstrumentScene: @unchecked Sendable {
     fileprivate func render(_ drawing: UltraDashboard.Drawing, log: ((String) -> Void)?,
                             warmup: Bool = false) throws -> CIImage? {
         let selection = drawing.selection
-        if current != selection {
+        if current != selection || currentPower != drawing.showsPower {
             vm = nil
-            vm = try theme.openScene(selection, speedScale: drawing.speedScale)
+            vm = try theme.openScene(selection, speedScale: drawing.speedScale, singlePower: drawing.showsPower)
+            currentPower = drawing.showsPower
             current = selection
             published = false
             emptySince = nil

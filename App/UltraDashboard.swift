@@ -4,6 +4,37 @@ import CoreImage
 import AVFoundation
 import CoreLocation
 
+enum NiuTirePressureIcon {
+    static func draw(in ctx: CGContext, center: CGPoint, size: CGFloat, front: Bool, pale: Bool) {
+        ctx.saveGState()
+        defer { ctx.restoreGState() }
+        ctx.translateBy(x: center.x, y: center.y)
+        ctx.scaleBy(x: size / 16, y: size / 16)
+        ctx.beginPath()
+        let color = pale ? UIColor(red: 66/255.0, green: 83/255.0, blue: 102/255.0, alpha: 1)
+                         : UIColor(white: 0.85, alpha: 1)
+        ctx.setStrokeColor(color.cgColor)
+        ctx.setLineWidth(1.45)
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+        ctx.move(to: CGPoint(x: -5, y: -6))
+        ctx.addQuadCurve(to: CGPoint(x: -6, y: 5), control: CGPoint(x: -8, y: -1))
+        ctx.addLine(to: CGPoint(x: 6, y: 5))
+        ctx.addQuadCurve(to: CGPoint(x: 5, y: -6), control: CGPoint(x: 8, y: -1))
+        for tick in [-4, 0, 4] {
+            ctx.move(to: CGPoint(x: tick, y: 5))
+            ctx.addLine(to: CGPoint(x: tick, y: 6))
+        }
+        if !front { ctx.scaleBy(x: 1, y: -1) }
+        ctx.move(to: CGPoint(x: 0, y: 2))
+        ctx.addLine(to: CGPoint(x: 0, y: -4))
+        ctx.move(to: CGPoint(x: -2.5, y: -1))
+        ctx.addLine(to: CGPoint(x: 0, y: -4))
+        ctx.addLine(to: CGPoint(x: 2.5, y: -1))
+        ctx.strokePath()
+    }
+}
+
 extension UltraView {
     static var vehicle: Self {
         let saved = load()
@@ -213,13 +244,27 @@ final class UltraDashboard: @unchecked Sendable {
     private let lock = NSLock()
     let theme: UltraTheme?
     let output: CGSize
-    let mapSource = UltraMapSource.load()
+    // Negotiation is fixed for the session. Local map and main navigation can swap
+    // without changing the CarPlay streams or the selected phone/vehicle views.
+    private let negotiatedSource: UltraMapSource
+    private var activeSource: UltraMapSource
+    private var localFrame: CVPixelBuffer?
+    var mapSource: UltraMapSource { lock.withLock { activeSource } }
+    var mapInput: (source: UltraMapSource, frame: CVPixelBuffer?) {
+        lock.withLock { (activeSource, localFrame) }
+    }
+    @MainActor private var localProducer: NiuIndependentSourceProducer?
+    @MainActor private var waitingMap: CVPixelBuffer?
+    @MainActor private var waitingText = ""
     let dockSettings = UltraDockSettings.load()
     let speedScale = UltraSpeedScale.load()
     @MainActor var onDiagnostic: ((String) -> Void)?
     @MainActor private var lastPressureStatus: String?
     @MainActor private lazy var speed = UltraSpeedSource()
-    @MainActor func updateSpeedPolicy() { speed.syncPolicy() }
+    @MainActor func updateSpeedPolicy() {
+        speed.syncPolicy()
+        localProducer?.setProjectionBackgroundEnabled(NiuGlobalBackgroundLocationPolicy.isEnabled())
+    }
     private var inactive = false
     var useSoftwareRendering: Bool { lock.withLock { inactive } }
     @MainActor func setInactive(_ value: Bool) { lock.withLock { inactive = value } }
@@ -252,6 +297,9 @@ final class UltraDashboard: @unchecked Sendable {
     init(theme: UltraTheme?, dark: Bool, output: CGSize) {
         self.theme = theme
         self.output = output
+        let source = UltraMapSource.load()
+        negotiatedSource = source
+        activeSource = source
         let forceDark = theme?.requiresDarkCluster == true
         let selected = UltraPreferences.localSelection(theme, dark: forceDark || dark)
         choice = selected
@@ -285,10 +333,66 @@ final class UltraDashboard: @unchecked Sendable {
     @MainActor func stop() {
         timer?.invalidate()
         timer = nil
+        stopLocalMap()
         speed.stop()
         weather.stop()
         lastPressureStatus = nil
         lock.withLock { updated = 0; sample = UltraReadings(); latest = nil }
+    }
+
+    @MainActor private func stopLocalMap() {
+        localProducer?.onFrame = nil
+        localProducer?.stop()
+        localProducer = nil
+        waitingMap = nil
+        waitingText = ""
+        lock.withLock { localFrame = nil }
+    }
+
+    @MainActor private func updateLocalMap(_ options: UltraDisplayOptions) {
+        let selected = UltraMapSource.load()
+        let source = selected.needsSecondaryVideo && !negotiatedSource.needsSecondaryVideo
+            ? UltraMapSource.main : selected
+        guard source == .independent else {
+            if localProducer != nil { stopLocalMap() }
+            lock.withLock { activeSource = source }
+            return
+        }
+        let size = UltraMapQuality.load().request(layout: choice.layout, output: output,
+                                                  dock: UltraDockSettings(mode: .full), options: options)
+        let producer: NiuIndependentSourceProducer
+        if let running = localProducer {
+            producer = running
+            producer.updateTargetSize(size)
+        } else {
+            producer = NiuIndependentSourceProducer()
+            localProducer = producer
+            producer.onFrame = { [weak self] frame in
+                guard let self else { return }
+                self.lock.withLock {
+                    if self.activeSource == .independent { self.localFrame = frame }
+                }
+            }
+            producer.start(mode: .liveMap, targetSize: size)
+            producer.setProjectionBackgroundEnabled(NiuGlobalBackgroundLocationPolicy.isEnabled())
+        }
+        let frame = producer.latestFrame()
+        if frame == nil {
+            let label = producer.mapLocationDenied
+                ? CWL("定位权限已关闭") : CWL("正在等待真实 GPS 定位与地图快照…")
+            if waitingText != label || waitingMap == nil {
+                waitingText = label
+                waitingMap = NiuPixelBufferRenderer.render(width: 640, height: 320) { ctx in
+                    ctx.translateBy(x: 0, y: 320)
+                    ctx.scaleBy(x: 1, y: -1)
+                    UIGraphicsPushContext(ctx)
+                    defer { UIGraphicsPopContext() }
+                    Self.label(label, at: CGPoint(x: 320, y: 160), size: 24, color: .lightGray, limit: 600)
+                }
+            }
+        }
+        let image = frame ?? waitingMap
+        lock.withLock { activeSource = source; localFrame = image }
     }
 
     @MainActor private func refresh() {
@@ -296,6 +400,7 @@ final class UltraDashboard: @unchecked Sendable {
         // Keep Ultra battery available regardless of the ride dashboard mask. This copy is never saved.
         settings.mask |= 1
         let options = UltraDisplayOptions.load()
+        updateLocalMap(options)
         let layout = choice.layout
         let hasCenter = layout.rightInstrument != nil
         let hasOutside = hasCenter || layout.name == "MapsMedia"
@@ -372,6 +477,7 @@ final class UltraDashboard: @unchecked Sendable {
         let values: UltraReadings
         let options: UltraDisplayOptions
         let speedScale: UltraSpeedScale
+        var showsPower: Bool { options.showsPower(selection.layout.name) }
 
         var rightGauge: UltraRightInstrument? {
             guard selection.layout.rightInstrument != nil || selection.layout.name == "MapsMedia" else { return nil }
@@ -406,6 +512,14 @@ final class UltraDashboard: @unchecked Sendable {
             if !native { drawFallbackTrack(drawing, in: box, context: ctx) }
             drawFactoryValue(drawing, in: box, context: ctx, native: native)
         }
+        if drawing.showsPower {
+            let panel = layout.dial(left: true)
+            let ink: UIColor = drawing.selection.dark ? .white : .black
+            label(values.singlePowerText, at: CGPoint(x: panel.midX, y: panel.midY - 4),
+                  size: 145, color: ink, limit: 312)
+            label("kW", at: CGPoint(x: panel.midX, y: panel.midY + 105),
+                  size: 48, color: ink.withAlphaComponent(0.82), limit: 190)
+        }
         drawWeather(drawing, in: ctx, native: native)
         let rows = values.displayRows
         if !native, let range = values.range {
@@ -422,28 +536,7 @@ final class UltraDashboard: @unchecked Sendable {
         UIBezierPath(roundedRect: CGRect(x: -78, y: -10, width: 156, height: 20), cornerRadius: 10).fill()
         for i in 0..<2 {
             let x: CGFloat = i == 0 ? -61 : 7
-            ctx.saveGState()
-            ctx.translateBy(x: x, y: 0)
-            ctx.setStrokeColor(UIColor(white: 0.85, alpha: 1).cgColor)
-            ctx.setLineWidth(1.45)
-            ctx.setLineCap(.round)
-            ctx.setLineJoin(.round)
-            ctx.move(to: CGPoint(x: -5, y: -6))
-            ctx.addQuadCurve(to: CGPoint(x: -6, y: 5), control: CGPoint(x: -8, y: -1))
-            ctx.addLine(to: CGPoint(x: 6, y: 5))
-            ctx.addQuadCurve(to: CGPoint(x: 5, y: -6), control: CGPoint(x: 8, y: -1))
-            for tick in [-4, 0, 4] {
-                ctx.move(to: CGPoint(x: tick, y: 5))
-                ctx.addLine(to: CGPoint(x: tick, y: 6))
-            }
-            if i == 1 { ctx.scaleBy(x: 1, y: -1) }
-            ctx.move(to: CGPoint(x: 0, y: 2))
-            ctx.addLine(to: CGPoint(x: 0, y: -4))
-            ctx.move(to: CGPoint(x: -2.5, y: -1))
-            ctx.addLine(to: CGPoint(x: 0, y: -4))
-            ctx.addLine(to: CGPoint(x: 2.5, y: -1))
-            ctx.strokePath()
-            ctx.restoreGState()
+            NiuTirePressureIcon.draw(in: ctx, center: CGPoint(x: x, y: 0), size: 16, front: i == 0, pale: false)
             label(rows[2+i].replacingOccurrences(of: " bar", with: ""), at: CGPoint(x: x+29, y: 0),
                   size: 15, color: .white, limit: 36)
         }
@@ -735,6 +828,11 @@ final class UltraDashboard: @unchecked Sendable {
             path.stroke()
         }
         track(1, ink.withAlphaComponent(0.2))
+        if drawing.showsPower {
+            let fraction = drawing.values.powerFraction(drawing.options.limit)
+            if fraction > 0 { track(CGFloat(fraction), color) }
+            return
+        }
         if let value = drawing.speedScale.fraction(drawing.values.kmh), value > 0 {
             track(CGFloat(value), color)
         }
@@ -810,7 +908,7 @@ final class UltraDashboard: @unchecked Sendable {
                 backdrop.setFill()
                 UIBezierPath(roundedRect: box, cornerRadius: maps ? 52 : radius).fill()
                 guard !maps else { continue }
-                if panel == left, drawing.speedScale != .original {
+                if panel == left, drawing.showsPower || drawing.speedScale != .original {
                     drawSpeedScale(drawing, panel: panel, band: band, color: color, ink: ink)
                     continue
                 }
@@ -838,7 +936,7 @@ final class UltraDashboard: @unchecked Sendable {
             }
             if maps {
                 text(speed + " km/h", left.midX, left.maxY - 90, 86)
-            } else {
+            } else if !drawing.showsPower {
                 let center = CGPoint(x: left.midX, y: left.midY - 20)
                 if !drawSpeed(speed, at: center, ink: ink, theme: theme) { text(speed, center.x, center.y, 205) }
                 text("km/h", left.midX, left.midY + 142, 57)

@@ -19,6 +19,32 @@ class UltraMapTest {
         assertEquals(752 to 600, ultraCanvasSizes(map, defaults.copy(mapMode = UltraMapMode.FULL)).first())
     }
 
+    @Test fun independentFramesFollowRealMapGeometryWithoutMenuOrTouchForwarding() {
+        val options = UltraOptions(enabled = true, independentMap = true, menuPercent = 28,
+            mapMode = UltraMapMode.BOTTOM, barLayout = UltraBarLayout.BOTTOM)
+        val golden = ultraLayout(800f,336f,false,proportion = UltraProportion.GOLDEN)
+        assertEquals(616 to 648, ultraCanvasSizes(golden.map, options).first())
+        assertEquals(616 to 648, niuOverviewRequestSize(616,648))
+        assertEquals(1024 to 416, niuOverviewRequestSize(1600,650))
+        assertEquals(512 to 1024, niuOverviewRequestSize(768,1536))
+        for ((w,h) in listOf(800 to 336,800 to 260,800 to 480,480 to 192,1024 to 600))
+            for (style in UltraStyle.entries) for (ratio in UltraProportion.entries)
+                for (pressure in listOf(false,true)) for (q in UltraQuality.entries) {
+                    val choice = options.copy(style = style, proportion = ratio, pressure = pressure, quality = q)
+                    val window = ultraLayout(w.toFloat(),h.toFloat(),pressure,style,ratio).map
+                    val size = ultraCanvasSizes(window,choice).first()
+                    assertEquals(ultraCanvasSizes(window, choice.copy(independentMap = false,
+                        mapMode = UltraMapMode.FULL)).first(), size)
+                    val (x,y) = size
+                    val view = ultraViewport(window,x,y,choice,UltraMapMode.LEFT,95)
+                    assertEquals(UltraBox(0f,0f,x.toFloat(),y.toFloat()), view.source)
+                    assertEquals(window,view.window)
+                }
+        val pair = UltraHit(UltraBox(.25f,0f,.5f,.5f),UltraBox(0f,.5f,1f,.5f),800f,336f,null,null)
+        assertNull(pair.touch(.5f,.25f))
+        assertEquals(.5f to .5f, pair.touch(.5f,.75f))
+    }
+
     @Test fun phoneAndVehicleTouchStayIndependent() {
         val panel = ultraLayout(800f,336f,false,proportion = UltraProportion.GOLDEN)
         val map = panel.map
@@ -184,6 +210,37 @@ class UltraMapTest {
                 else -> assertTrue(v < .5f)
             }
         }
+    }
+
+    @Test fun floatingNightDockProtectsMapFromResidualIcons() {
+        val zone = UltraBox(306f,7f,487f,213f)
+        val detector = UltraDockDetector()
+        fun sample(depth: Int, icons: Boolean = true) = detector.sample(IntArray(320 * 131) { i ->
+            val x = i % 320
+            when {
+                x < 2 || x >= depth -> 0xff142e38.toInt()
+                icons && x in 6..19 && i / 320 % 22 < 10 -> 0xfff0ffff.toInt()
+                else -> 0xff243a44.toInt()
+            }
+        }, 320, 131)
+        repeat(2) { assertNull(sample(24, false)) }
+        assertNull(sample(19))
+        assertNull(sample(24))
+        val edge = sample(24)
+        assertEquals(UltraMapMode.LEFT, edge)
+        val boundary = detector.innerBoundary(1280, 527)
+        assertEquals(100, boundary)
+        assertEquals(75f, ultraMapSource(zone, 1280, 527, defaults, edge).x)
+        val view = ultraViewport(zone, 1280, 527, defaults, edge, boundary)
+        assertEquals(100f, view.source.x)
+        assertEquals(60f, ultraMapSource(zone, 1280, 527, defaults, edge, 60).x)
+        val center = view.touch(zone.x + zone.w / 2, zone.y + zone.h / 2)!!
+        assertEquals(690f / 1280, center.first, .0001f)
+        assertEquals(53f, ultraMapSource(zone, 1280, 527, defaults.copy(menuPercent = 10), edge, boundary).x)
+        assertEquals(75f, ultraMapSource(zone, 1280, 527, defaults.copy(mapMode = UltraMapMode.LEFT), edge, boundary).x)
+        assertEquals(0f, ultraMapSource(zone, 1280, 527, defaults.copy(mapMode = UltraMapMode.FULL), edge, boundary).x)
+        detector.reset()
+        assertEquals(0, detector.innerBoundary(1280, 527))
     }
 
     @Test fun detectOnlyStableBarsWithIcons() {

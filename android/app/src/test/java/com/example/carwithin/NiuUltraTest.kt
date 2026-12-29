@@ -10,6 +10,14 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 class NiuUltraTest {
+    @Test fun independentMapChangesOnlyTheMapSlot() {
+        val options = UltraOptions(enabled = true, music = true, phoneCluster = true,
+            vehicle = UltraOutput.PAIR, mapMode = UltraMapMode.RIGHT, menuPercent = 12)
+        val local = options.withMapSource(true)
+        assertEquals(options.copy(independentMap = true, music = false), local)
+        assertEquals(options.copy(music = false), local.withMapSource(false))
+    }
+
     @Test fun stockModeAndSupportedOutputs() {
         assertFalse(UltraOptions().enabled)
         assertFalse(UltraOptions().fill)
@@ -140,6 +148,28 @@ class NiuUltraTest {
         }
     }
 
+    @Test fun singlePowerTracksLiveBmsWithoutChangingSpeed() {
+        val stats = NiuRideStats(speedKmh = 42.0, hasRecentFix = true)
+        val data = NiuDashValues(powerWatts = -950.0, bmsFresh = true)
+        val live = UltraReadings.from(stats, data, false)
+        val stale = UltraReadings.from(stats, data.copy(bmsFresh = false), false)
+        assertEquals("-0.95", live.powerText())
+        assertEquals("—", stale.powerText())
+        assertEquals("0.00", live.copy(powerWatts = 0.0).powerText())
+        for (style in UltraStyle.entries) {
+            val speed = UltraOptions(style = style)
+            val power = speed.copy(singlePower = true)
+            assertEquals(42, live.dialValue(speed))
+            assertEquals(if (style.single) 48 else 42, live.dialValue(power))
+            assertEquals(!style.single, power.sameScene(speed))
+            if (style.single) {
+                assertNull(stale.dialValue(power))
+                assertEquals(100, live.copy(powerWatts = 3100.0).dialValue(power))
+                assertEquals(32, live.dialValue(power.copy(powerLimit = 3000)))
+            }
+        }
+    }
+
     @Test fun factoryArchivesOnHost() {
         val directory = System.getenv("CARWITHIN_ULTRA_TEST_DIR")
         assumeTrue(directory != null)
@@ -153,24 +183,29 @@ class NiuUltraTest {
         verified.forEach { (file, pack) -> verifyCatalogue(file, pack) }
         runBlocking {
             for ((archive, pack) in verified) for (theme in pack.styles) {
-                val vm = UltraBridge.create()
-                assertNotEquals(0L, vm)
-                try {
-                    UltraThemes.populate(archive) { name, bytes -> UltraBridge.add(vm, name, bytes) }
-                    val scale = UltraStyle.scales[theme.ordinal % UltraStyle.scales.size]
-                    assertTrue("${archive.name} $theme", UltraBridge.start(vm, theme.layoutId, theme.palette, scale))
-                    var before = byteArrayOf()
-                    var after = byteArrayOf()
-                    repeat(72) { tick ->
-                        val first = tick < 36
-                        val bytes = checkNotNull(UltraBridge.render(vm, tick / 30.0,
-                            if (first) 12 else 45, if (first) 87 else 12, 98))
-                        if (first) before = bytes else after = bytes
-                    }
-                    assertTrue("${archive.name} $theme", before.size > 1000 && after.size > 1000)
-                    assertFalse("${archive.name} $theme", before.contentEquals(after))
-                    println("${archive.name} ${theme.name} ${before.size} -> ${after.size}")
-                } finally { UltraBridge.destroy(vm) }
+                var speedBytes = 0
+                for (power in if (theme.single) listOf(false, true) else listOf(false)) {
+                    val vm = UltraBridge.create()
+                    assertNotEquals(0L, vm)
+                    try {
+                        UltraThemes.populate(archive) { name, bytes -> UltraBridge.add(vm, name, bytes) }
+                        val scale = if (theme.single) 100 else UltraStyle.scales[theme.ordinal % UltraStyle.scales.size]
+                        assertTrue("${archive.name} $theme", UltraBridge.start(vm, theme.layoutId, theme.palette, scale, power))
+                        var before = byteArrayOf()
+                        var after = byteArrayOf()
+                        repeat(72) { tick ->
+                            val first = tick < 36
+                            val bytes = checkNotNull(UltraBridge.render(vm, tick / 30.0,
+                                if (first) 12 else 45, if (first || power) 87 else 12, 98))
+                            if (first) before = bytes else after = bytes
+                        }
+                        assertTrue("${archive.name} $theme", before.size > 1000 && after.size > 1000)
+                        assertFalse("${archive.name} $theme", before.contentEquals(after))
+                        if (!power) speedBytes = before.size
+                        else assertTrue("Speed layers still present in $theme", before.size < speedBytes)
+                        println("${archive.name} ${theme.name} power=$power ${before.size} -> ${after.size}")
+                    } finally { UltraBridge.destroy(vm) }
+                }
             }
         }
     }

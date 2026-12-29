@@ -19,11 +19,48 @@ import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.sin
 
+internal object NiuTirePressureIcon {
+    private val tire = Path().apply {
+        moveTo(-5.6f,-6.7f); quadTo(-9f,-1.4f,-6.4f,5.2f)
+        lineTo(6.4f,5.2f); quadTo(9f,-1.4f,5.6f,-6.7f)
+        for (x in listOf(-4.4f,0f,4.4f)) { moveTo(x,5.2f); lineTo(x,6.9f) }
+    }
+    private val arrow = Path().apply {
+        moveTo(0f,-4.5f); lineTo(4f,.5f); lineTo(1.4f,.5f); lineTo(1.4f,3.9f)
+        lineTo(-1.4f,3.9f); lineTo(-1.4f,.5f); lineTo(-4f,.5f); close()
+    }
+
+    private class Brushes(val tint: Int) {
+        val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = tint }
+        val outline = Paint(fill).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 1.7f
+            strokeCap = Paint.Cap.ROUND
+        }
+    }
+    private val day = Brushes(0xff425366.toInt())
+    private val night = Brushes(0xffd5d8dd.toInt())
+    fun color(light: Boolean) = if (light) day.tint else night.tint
+
+    fun draw(c: Canvas, cx: Float, cy: Float, size: Float, front: Boolean, light: Boolean) {
+        val brush = if (light) day else night
+        c.save()
+        c.translate(cx, cy)
+        c.scale(size / 16f, size / 16f)
+        c.drawPath(tire, brush.outline)
+        c.translate(0f, -1.1f)
+        if (!front) c.scale(1f, -1f)
+        c.drawPath(arrow, brush.fill)
+        c.restore()
+    }
+}
+
 /** Owned by VideoPreview under its frame lock. Only the video layer changes at CarLife FPS. */
 internal class UltraRenderer(private val onDock: (UltraMapMode) -> Unit = {}) {
     var options = UltraOptions()
     var readings = UltraReadings()
     var factory: Bitmap? = null
+    var localMap: Bitmap? = null
     private var cachedFactory: Bitmap? = null
     private var cachedOptions: UltraOptions? = null
     private var cachedReadings: UltraReadings? = null
@@ -42,6 +79,7 @@ internal class UltraRenderer(private val onDock: (UltraMapMode) -> Unit = {}) {
     private var viewport: UltraViewport? = null
     private val detector = UltraDockDetector()
     private var detected: UltraMapMode? = null
+    private var innerBoundary = 0
     private var nextProbe = 0L
     private var frameW = 0
     private var frameH = 0
@@ -55,6 +93,7 @@ internal class UltraRenderer(private val onDock: (UltraMapMode) -> Unit = {}) {
         mapPaint.shader = null
         detector.reset()
         detected = null
+        innerBoundary = 0
         viewport = null
         vehicleHit = null
         nextProbe = 0L
@@ -62,6 +101,7 @@ internal class UltraRenderer(private val onDock: (UltraMapMode) -> Unit = {}) {
 
     // Probe only incoming video, never a gauge redraw or the offline example.
     fun observe(frame: Bitmap) {
+        if (options.independentMap) return
         if (frame.width != frameW || frame.height != frameH) {
             resetSource()
             frameW = frame.width
@@ -77,6 +117,11 @@ internal class UltraRenderer(private val onDock: (UltraMapMode) -> Unit = {}) {
         Canvas(sample).drawBitmap(frame, null, Rect(0, 0, w, h), video)
         sample.getPixels(pixels, 0, w, 0, 0, w, h)
         val dock = detector.sample(pixels, w, h) ?: return
+        val boundary = detector.innerBoundary(frameW, frameH)
+        if (innerBoundary != boundary) {
+            innerBoundary = boundary
+            viewport = null
+        }
         if (detected != dock) {
             detected = dock
             onDock(dock)
@@ -115,11 +160,11 @@ internal class UltraRenderer(private val onDock: (UltraMapMode) -> Unit = {}) {
             draw(canvas,picture,width,height,logicalW)
             canvas.restore()
         }
-        return UltraHit(cluster,main,logicalW,height.toFloat(),viewport,
+        return UltraHit(cluster,main,logicalW,height.toFloat(),if (options.independentMap) null else viewport,
             if (options.music && cluster != null) layout.map else null).also { if (!phone) vehicleHit = it }
     }
 
-    fun draw(canvas: Canvas, picture: Bitmap, width: Int, height: Int, logicalW: Float = width.toFloat()) {
+    fun draw(canvas: Canvas, mainPicture: Bitmap, width: Int, height: Int, logicalW: Float = width.toFloat()) {
         val cached = background
         val layer = if (cached != null && cached.width == width && cached.height == height) cached
         else Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also {
@@ -146,10 +191,22 @@ internal class UltraRenderer(private val onDock: (UltraMapMode) -> Unit = {}) {
             viewport = null
         }
         target.set(0f, 0f, width.toFloat(), height.toFloat())
+        val picture = if (options.independentMap) localMap else mainPicture
+        if (picture == null) {
+            canvas.drawColor(Color.BLACK)
+            canvas.drawBitmap(layer, null, target, video)
+            canvas.save()
+            canvas.scale(width / logicalW, 1f)
+            val b = layout.map
+            text(canvas, NiuLoc.tr("等待定位和地图，请确认定位权限已开启"), b.cx, b.cy,
+                min(b.w, b.h) * .07f, b.w * .94f, Color.LTGRAY)
+            canvas.restore()
+            return
+        }
         if (options.style == UltraStyle.MEDIA) {
             // A tiny filtered sample continues the map colours behind the light strip.
             // Keep all map labels and hit testing above this non-interactive area.
-            val src = ultraMapSource(layout.map, picture.width, picture.height, options, detected)
+            val src = ultraMapSource(layout.map, picture.width, picture.height, options, detected, innerBoundary)
             val bottom = src.h.toInt().coerceIn(1, picture.height)
             val edge = android.graphics.Rect(src.x.toInt(), (bottom * .90f).toInt(),
                 (src.x+src.w).toInt(), bottom)
@@ -161,7 +218,7 @@ internal class UltraRenderer(private val onDock: (UltraMapMode) -> Unit = {}) {
         canvas.drawBitmap(layer, null, target, video)
         if (viewport?.width != picture.width || viewport?.height != picture.height) {
             val map = layout.map
-            val view = ultraViewport(map, picture.width, picture.height, options, detected)
+            val view = ultraViewport(map, picture.width, picture.height, options, detected, innerBoundary)
             viewport = view
             val src = view.source
             crop.set(src.x.toInt(), 0, (src.x + src.w).toInt(), src.h.toInt())
@@ -197,12 +254,12 @@ internal class UltraRenderer(private val onDock: (UltraMapMode) -> Unit = {}) {
             return
         }
         // Downsample in filtered steps so a 3× or 4× source contributes more than four texels.
-        var input = picture
+        var input: Bitmap = picture
         var region: Rect? = crop
         var w = crop.width()
         var h = crop.height()
         for (i in stages.indices) {
-            if (!options.mapMode.adaptive || min(w / videoRect.width(), h / videoRect.height()) <= 2f) break
+            if ((!options.independentMap && !options.mapMode.adaptive) || min(w / videoRect.width(), h / videoRect.height()) <= 2f) break
             w = (w + 1) / 2
             h = (h + 1) / 2
             val stage = stages[i]?.takeIf { it.width == w && it.height == h }
@@ -258,21 +315,12 @@ internal class UltraRenderer(private val onDock: (UltraMapMode) -> Unit = {}) {
 
     private val glassSample by lazy { Bitmap.createBitmap(40, 3, Bitmap.Config.ARGB_8888) }
     private val glassCanvas by lazy { Canvas(glassSample) }
-    private val tire = Path().apply {
-        moveTo(-5.6f,-6.7f); quadTo(-9f,-1.4f,-6.4f,5.2f)
-        lineTo(6.4f,5.2f); quadTo(9f,-1.4f,5.6f,-6.7f)
-        for (x in listOf(-4.4f,0f,4.4f)) { moveTo(x,5.2f); lineTo(x,6.9f) }
-    }
-    private val arrow = Path().apply {
-        moveTo(0f,-4.5f); lineTo(4f,.5f); lineTo(1.4f,.5f); lineTo(1.4f,3.9f)
-        lineTo(-1.4f,3.9f); lineTo(-1.4f,.5f); lineTo(-4f,.5f); close()
-    }
 
     private fun pressure(c: Canvas, box: UltraBox, light: Boolean) {
         val front = readings.frontBar ?: "—"
         val rear = readings.rearBar ?: "—"
         val s = min(box.w/156f, box.h/20f)
-        val icon = if (light) 0xff425366.toInt() else 0xffd5d8dd.toInt()
+        val icon = NiuTirePressureIcon.color(light)
         val ink = if (light) 0xff19374e.toInt() else Color.WHITE
         c.save()
         c.translate(box.cx,box.cy)
@@ -281,22 +329,8 @@ internal class UltraRenderer(private val onDock: (UltraMapMode) -> Unit = {}) {
             solid(0xff191a1e.toInt())
             c.drawRoundRect(-78f,-10f,78f,10f,10f,10f,paint)
         }
-        fun wheel(x: Float, direction: Float) {
-            c.save()
-            c.translate(x,0f)
-            solid(icon)
-            paint.style = Paint.Style.STROKE
-            paint.strokeWidth = 1.7f
-            paint.strokeCap = Paint.Cap.ROUND
-            c.drawPath(tire,paint)
-            c.translate(0f,-1.1f)
-            c.scale(1f,direction)
-            solid(icon)
-            c.drawPath(arrow,paint)
-            c.restore()
-        }
-        wheel(-61f,1f)
-        wheel(7f,-1f)
+        NiuTirePressureIcon.draw(c, -61f, 0f, 16f, front = true, light = light)
+        NiuTirePressureIcon.draw(c, 7f, 0f, 16f, front = false, light = light)
         text(c,front,-32f,0f,15f,35f,ink,true)
         text(c,rear,35f,0f,15f,35f,ink,true)
         text(c,"bar",63f,.65f,11f,19f,icon,true)
@@ -362,14 +396,16 @@ internal class UltraRenderer(private val onDock: (UltraMapMode) -> Unit = {}) {
         c.save()
         c.translate(box.cx, box.cy)
         c.scale(box.w / 600f, box.h / 600f)
-        val value = if (speed) readings.speed else readings.charge
-        val amount = ((value ?: 0) / (if (speed) options.scale.toFloat() else 100f)).coerceIn(0f, 1f)
+        val power = speed && options.showsPower
+        val value = if (speed) readings.dialValue(options) else readings.charge
+        val amount = ((value ?: 0) / (if (speed) options.dialScale.toFloat() else 100f)).coerceIn(0f, 1f)
         val number = when {
+            power -> readings.powerText()
             value == null -> "—"
             speed -> value.toString()
             else -> (if (readings.lastKnown) "~" else "") + "$value%"
         }
-        val unit = if (speed) "km/h" else NiuLoc.tr("电量")
+        val unit = if (power) "kW" else if (speed) "km/h" else NiuLoc.tr("电量")
         factory?.let { scene ->
             // Cluster_Display is 1920×720. The native backend rasterizes at half scale.
             val left = if (options.style.single) 330 else if (speed) 15 else 645
@@ -387,7 +423,10 @@ internal class UltraRenderer(private val onDock: (UltraMapMode) -> Unit = {}) {
             c.drawBitmap(scene, android.graphics.Rect(left, 15, left + 300, 315),
                 RectF(-300f, -300f, 300f, 300f), video)
             c.restore()
-            if (!speed) {
+            if (power) {
+                text(c, number, 0f, -4f, 145f, 312f, bold = true)
+                text(c, unit, 0f, 105f, 48f, 190f, 0xffc8cece.toInt())
+            } else if (!speed) {
                 // Like the iOS local compositor, only replace the tachometer readout.
                 if (options.style == UltraStyle.MODULAR) {
                     text(c, number, 170f, -27f, 63f, 182f, bold = true)
@@ -431,7 +470,8 @@ internal class UltraRenderer(private val onDock: (UltraMapMode) -> Unit = {}) {
                 arc(c, 265f, 30f, 138f, 264f, 0xff24271d.toInt(), true)
                 arc(c, 265f, 30f, 138f, amount * 264f, if (low) accent else 0xff838d69.toInt(), true)
                 arc(c, 265f, 10f, 51f, 78f, 0xff384321.toInt(), true)
-                arc(c, 265f, 10f, 129f - amount * 78f, amount * 78f, accent, true)
+                val lower = if (power) ((readings.charge ?: 0) / 100f).coerceIn(0f,1f) else amount
+                arc(c, 265f, 10f, 129f - lower * 78f, lower * 78f, accent, true)
                 if (speed) text(c, number, 0f, -27f, 170f, 391f, bold = true)
                 else chip(c, number, -22f)
                 if (!hasWeather) text(c, unit, 0f, 92f, 43f, 262f, muted)

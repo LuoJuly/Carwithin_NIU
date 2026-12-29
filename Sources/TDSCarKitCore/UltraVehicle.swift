@@ -60,6 +60,12 @@ struct UltraDisplayOptions: Equatable, Sendable {
     var ambient: Ambient = .front
     var bottomPressure = true
     var proportion: UltraProportion = .golden
+    var singlePower = false
+
+    static let singlePowerKey = "ultra.singlePower"
+    func showsPower(_ layoutName: String) -> Bool {
+        singlePower && layoutName.hasPrefix("Single")
+    }
 
     static let trackKey = "ultra.track"
     static let limitKey = "ultra.powerLimit"
@@ -73,7 +79,8 @@ struct UltraDisplayOptions: Equatable, Sendable {
              temperature: Temperature(rawValue: d.string(forKey: temperatureKey) ?? "") ?? .rear,
              ambient: Ambient(rawValue: d.string(forKey: ambientKey) ?? "") ?? .front,
              bottomPressure: d.object(forKey: bottomKey) as? Bool ?? true,
-             proportion: UltraProportion(rawValue: d.string(forKey: UltraProportion.key) ?? "") ?? .golden)
+             proportion: UltraProportion(rawValue: d.string(forKey: UltraProportion.key) ?? "") ?? .golden,
+             singlePower: d.bool(forKey: singlePowerKey))
     }
 }
 
@@ -235,6 +242,16 @@ struct UltraReadings: Equatable, Sendable {
     var previousRear: Double?
     // Display only. Positive is discharge and negative is charging.
     var powerWatts: Double?
+    var singlePowerText: String {
+        guard let powerWatts, powerWatts.isFinite else { return "—" }
+        return String(format: "%.2f", locale: Locale(identifier: "en_US_POSIX"),
+                      abs(powerWatts) < 5 ? 0.0 : powerWatts / 1000)
+    }
+
+    func powerFraction(_ limit: UltraDisplayOptions.Limit) -> Double {
+        guard let powerWatts, powerWatts.isFinite else { return 0 }
+        return min(1, abs(powerWatts) / Double(limit.rawValue))
+    }
     var frontC: Double?
     var rearC: Double?
     var batteryC: Double?
