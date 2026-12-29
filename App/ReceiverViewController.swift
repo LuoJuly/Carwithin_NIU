@@ -5742,7 +5742,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             }
             var probeStarted = false
             receiver.onListening = { [weak self] port, prepared in
-                guard let self, self.running, self.localStartupID == startupID else { return }
+                guard let self, self.running, self.localStartupID == startupID, let identity = self.identity else { return }
                 let elapsed = Int((ProcessInfo.processInfo.systemUptime - startupAt) * 1000)
                 self.journal.mark(.listening)
                 self.log("本机 CarPlay 启动计时：控制监听就绪，累计 \(elapsed) ms")
