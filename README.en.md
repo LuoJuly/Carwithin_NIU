@@ -6,9 +6,11 @@
 
 CarWithin runs CarPlay on an iPhone and receives local CarLife on Android. Use navigation or music on your phone and send the picture to a compatible head unit or dashboard. This community fork of [CarWithin](https://github.com/xmz28/CarWithin/commit/9804af09a3f9492aaf2f56a34fdd76389f7b07d7) adds NIU Wi-Fi video, Bluetooth connection checks and Bluetooth image projection. Use the phone for touch input when projecting to a NIU dashboard.
 
-iOS 1.3.1 (48) includes [upstream iOS 1.3.0 (31) updates](https://github.com/xmz28/CarWithin/compare/f48e9c4...5790f89) for background projection freeze and dashboard reconnection fixes, simulated dashboard regression tests and browser buffer-edge recovery, while retaining this fork's NIU projection, Bluetooth presets, handlebar controls and CarPlay diagnostics. Experimental CarLink support for factory head units requires a separate [native build](docs/carlink-direct.md).
+iOS 1.4.1 (49) adds a GPS dashboard in compatibility mode and an experimental split view. It improves Wi-Fi startup and recovery after audio interruptions. For browser projection, try `http://c.local/` or the address shown in the app. Experimental CarLink support for factory head units requires a separate [native build](docs/carlink-direct.md).
 
-Android 1.3.1 (build 15) incorporates [upstream changes through a2a6a40](https://github.com/xmz28/CarWithin/commit/a2a6a40). It adds experimental KYMCO H150, SYM Cruisym 250, SYM Husky 150 and Likemoto Gobi 250 profiles, a full-screen swipe menu and decoder recovery.
+Android 1.4.1 (build 16) improves AMap display discovery and saves portrait settings separately for the CFMOTO 800MT-X. Diagnostics show the projection stage and audio route. You can retry failed update checks.
+
+This fork incorporates general fixes and other vehicle profiles from [the upstream changes](https://github.com/xmz28/CarWithin/compare/a2a6a40...e5d6dc5). NIU uses this fork’s existing connection settings and protocols. Download links point to published builds, which may be older than the source versions above.
 
 ## Projection previews
 
@@ -189,6 +191,12 @@ On iOS, if labels overlap on an 800×336 or other small canvas, stop projection 
 To request a network when projection starts, select **启动时加入 Wi-Fi** in NIU output settings. iOS uses a saved Wi-Fi preset and requires Hotspot Configuration and Access Wi-Fi Information in the signing profile. Android 10 or later can request an open or WPA2 network by name. The system may ask for confirmation. The original manual flow remains the default.
 
 On Android, the first launch asks to set the battery policy to **Unrestricted** so projection is less likely to be frozen when the screen locks or the app enters the background. The system prompt appears automatically only once; if declined, you can still open it from the orange home-screen hint or **Settings → Continue projection while locked**.
+
+## Compatibility and hybrid projection on iOS
+
+For supported outputs, open Settings → Projection mode. Compatibility mode shows a GPS dashboard or a test animation without starting local CarPlay. Allow location access to display your speed. Experimental hybrid mode shows a map and speed side by side and requires a working CarPlay source. Use compatibility mode on iOS 27.4 while local CarPlay is unavailable.
+
+For browser projection, connect both devices to the same local network and open `http://c.local/`. If the head unit cannot resolve the short address, enter the full address shown on your phone.
 
 ## CarPlay mode on iOS
 

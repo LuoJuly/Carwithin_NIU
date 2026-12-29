@@ -1,5 +1,6 @@
 "NSBluetoothAlwaysUsageDescription" = "CarWithinはCarPlay、選択したNinebot車両とのペアリングとメーターパネルのナビ表示、および選択したANT BMSのリアルタイムデータ読み取りにBluetoothを使用します。";
 "NSLocalNetworkUsageDescription" = "CarWithinはCarPlayの音声と映像を受信し、選択した場合に同じネットワーク上の機器に転送するため、ローカルネットワークへのアクセスを必要とします。";
-"NSLocationWhenInUseUsageDescription" = "CarWithinは現在のWi-Fiの名前を確認するためだけに位置情報を使用します。位置座標は収集しません。";
+"NSLocationAlwaysAndWhenInUseUsageDescription" = "「常に許可」でバックグラウンド位置情報の維持を有効にすると、画面をロックしたり App を切り替えたりしても投影を継続し、GPS 速度計と Ultra の GPS 速度を更新できます。バックグラウンド投影ではロック中も位置情報を使用します。GPS 速度は目安です。取得できない場合は -- と表示します。位置情報の履歴は保存しません。";
+"NSLocationWhenInUseUsageDescription" = "Wi-Fi 名の取得、独立地図とライドメーターの位置・速度・距離、GPS 速度計の速度表示、Ultra の GPS 速度表示に位置情報を使用します。GPS 速度は目安です。取得できない場合は -- と表示します。座標は保存しません。";
 "NSMicrophoneUsageDescription" = "CarWithinはSiriや通話の音声をiPhoneに送るため、マイクを使用します。";
 "NSPhotoLibraryAddUsageDescription" = "保存を選択した場合だけ、支払い用のQRコードを写真に追加します。写真ライブラリ全体へのアクセスは行いません。";

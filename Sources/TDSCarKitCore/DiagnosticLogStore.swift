@@ -151,19 +151,29 @@ public final class DiagnosticLogStore {
         }
     }
 
-    /// Exports stored log files into a shareable file URL (direct URL if single file, combined temp file if multiple).
+    /// A header always uses an export copy, even for one stored file.
     public func exportForSharing(
         bluetoothLog: String = "",
         fullPacketLog: String = "",
         fullDiagnostics: Bool = false,
+        only selectedURL: URL? = nil,
         header: String = "",
         temporaryDirectory: URL = FileManager.default.temporaryDirectory,
         completion: @escaping (URL?) -> Void
     ) {
         queue.async {
-            let files = self.enumerateFiles()
+            // FileManager can return a URL relative to the enumerated directory.
+            // Match its path, and only ever read files from our own listing.
+            let files = self.enumerateFiles().filter { file in
+                guard let selectedURL else { return true }
+                return selectedURL.isFileURL && file.url.standardizedFileURL.path == selectedURL.standardizedFileURL.path
+            }
             guard !files.isEmpty || !bluetoothLog.isEmpty || !fullPacketLog.isEmpty else {
                 DispatchQueue.main.async { completion(nil) }
+                return
+            }
+            if selectedURL != nil, files.count == 1, header.isEmpty {
+                DispatchQueue.main.async { completion(files[0].url) }
                 return
             }
             let chronological = files.reversed()
@@ -180,7 +190,7 @@ public final class DiagnosticLogStore {
                 let output = try FileHandle(forWritingTo: exportURL)
                 defer { try? output.close() }
                 if !header.isEmpty {
-                    try output.write(contentsOf: Data("\(header)\n----\n".utf8))
+                    try output.write(contentsOf: Data((Self.redactCredentials(in: header) + "\n----\n").utf8))
                 }
                 for (index, file) in chronological.enumerated() {
                     if index > 0 || !header.isEmpty { try output.write(contentsOf: Data("\n".utf8)) }
@@ -216,7 +226,7 @@ public final class DiagnosticLogStore {
                 return
             }
             var content = ""
-            if !header.isEmpty { content += header + "\n----\n" }
+            if !header.isEmpty { content += Self.redactCredentials(in: header) + "\n----\n" }
             content += lines.map(Self.redactCredentials).joined(separator: "\n") + "\n"
             if !fullPacketLog.isEmpty { content += "\n" + fullPacketLog + "\n" }
             let url = Self.exportURL(in: temporaryDirectory, full: fullDiagnostics, calendar: self.calendar)

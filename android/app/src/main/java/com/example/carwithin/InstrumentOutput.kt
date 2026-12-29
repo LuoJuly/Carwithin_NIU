@@ -374,6 +374,7 @@ internal class InstrumentOutput(
     displayArea: OutputDisplayArea,
     thinkerRideBle: ThinkerRideBle? = null,
     onGeometry: (Int, Int) -> Unit,
+    onProgress: ((ProjectionDiagnostics) -> ProjectionDiagnostics) -> Unit,
     onStatus: (String) -> Unit,
     onLog: (String) -> Unit,
     onFinished: (String?) -> Unit,
@@ -407,6 +408,9 @@ internal class InstrumentOutput(
                 !message.startsWith("KCP待确认")) onLog(message)
         }
         override fun geometry(width: Int, height: Int) = onGeometry(width, height)
+        override fun negotiated() = onProgress { it.copy(negotiated = true) }
+        override fun peerRequestedFrame() = onProgress { it.copy(replied = true) }
+        override fun firstSubmission() = onProgress { it.copy(submitted = true) }
         override fun stats(message: String) = onStatus(message)
         override fun finished() = onFinished(null)
         override fun finished(reason: String?) = onFinished(reason)

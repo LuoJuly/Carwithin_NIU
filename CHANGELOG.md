@@ -4,6 +4,13 @@
 
 完整安装包、校验文件与各版详细发布附件请见 [GitHub Releases](https://github.com/xmz28/CarWithin/releases)。
 
+## 1.4.1（iOS 49，Android 16）
+
+- 同步 [CarWithin 通用更新](https://github.com/xmz28/CarWithin/compare/a2a6a40...e5d6dc5)和其他品牌适配。小牛车型继续使用本分支的预设、投屏协议和更新渠道。
+- iOS 新增兼容模式和实验性混合模式。可使用 GPS 仪表或动态测试画面，混合模式可将地图与仪表并排显示。本机 CarPlay 在 iOS 27.4 暂不可用时，可在支持的输出上使用兼容模式。
+- iOS 改善网络启动、音频中断后的恢复及诊断日志。浏览器支持短地址 `http://c.local/`。新增春风 800NK 标准版、三阳哈士奇 150 和巡弋 250 等预设。
+- Android 增加投屏阶段及音频路由诊断，优化自动查屏与更新重试。春风 800MT-X 独立保存竖屏设置，无极 SR250GT 二代 Pro 支持指示灯避让。
+
 ## iOS 1.3.1 (48)
 
 - 同步上游 iOS 1.3.0 (31) 更新，并保留本分支的小牛投屏、蓝牙预设、车把按键与 CarPlay 诊断功能。

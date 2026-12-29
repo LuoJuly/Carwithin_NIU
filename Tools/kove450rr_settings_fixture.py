@@ -26,7 +26,7 @@ switch = member('@objc private func headUnitOutputChanged()')
 if not (switch.index('saveMotorcycleAddress()') < switch.index('loadMotorcycleAddress()')
         < switch.index('saveHeadUnitOutput()')):
     raise ValueError('recheck settings switch path')
-brands = between('        let brands: [(String, [HeadUnitOutput])]', '        headUnitOutput.groups')
+brands = between('        let brands: [(String, [HeadUnitOutput])]', '        var groups = brands.map')
 restore = between('        let savedOutput = defaults.object(forKey: "headUnitOutputV2")',
                   '        headUnitOutput.addTarget')
 save_id = next(line for line in source.splitlines() if '"headUnitOutputV2"' in line and '.set(' in line)
@@ -38,7 +38,15 @@ methods = '\n'.join(member(s) for s in (
 prefix = '''
 import Foundation
 enum NinebotOutput { enum Mode { case fiveInch, sevenInch, fourThreeInch } }
+enum NativeReceiver { enum ReconnectingInstrument { case ninebot, zeeho62, zeeho, cfmoto, other } }
 final class KoveSettingsFixture {
+    struct Imported {
+        enum Engine { case ninebotFiveV1, ninebotSevenV1, declaredJPEGV1 }
+        let engine: Engine
+        let id: String
+    }
+    let vehiclePresets: [Imported] = []
+    let importedVehicle: Imported? = nil
     final class Field { var text: String?; var selectedSegmentIndex = 0 }
     let defaults: UserDefaults
     init(defaults: UserDefaults) { self.defaults = defaults }
@@ -54,10 +62,10 @@ code += '    func checkBrands() {\n' + brands + '''
         precondition(kove.count == 1 && kove[0].0 == CWL("凯越") && kove[0].1.contains(.kove450RR)
                      && kove[0].1.contains(.kove800XHard) && !kove[0].1.contains(.koveInstrument))
         precondition(brands.filter { $0.0 == CWL("春风") }.map { $0.1 } ==
-                     [[.cfmoto5, .cfmoto62, .cfmoto700MT, .cfmoto800MT, .cfmoto800MTX, .cfmoto675SRR, .cfmoto500SR]])
+                     [[.cfmoto5, .cfmoto62, .cfmoto700MT, .cfmoto800MT, .cfmoto800MTX, .cfmoto450MT, .cfmoto450NK, .cfmoto675NK, .cfmoto800NK, .cfmoto800NKAdvanced, .cfmoto675SRR, .cfmoto500SR]])
         precondition(HeadUnitOutput.cfmoto800MTX.title.hasSuffix(CWL("（实验）")))
         precondition(brands.filter { $0.0 == CWL("本田") }.map { $0.1 } ==
-                     [[.ns150la, .sundiroNS125LA, .ns150gx25, .wuyangNWG150]])
+                     [[.ns150la, .sundiroNS125LA, .ns150gx25, .wuyangNWG150, .wuyangNWZ150, .nwt150Pro2025, .nwt150Compatible, .wuyangNWF150]])
         precondition(brands.filter { $0.0 == CWL("豪爵") }.map { $0.1 } == [[.ufr150vvl]])
         precondition(brands.filter { $0.0 == CWL("台铃") }.map { $0.1 } == [[.tailing, .tailingSeven]])
         precondition(HeadUnitOutput.tailingSeven.title.hasSuffix(CWL("（实验）")))
@@ -65,6 +73,19 @@ code += '    func checkBrands() {\n' + brands + '''
         precondition(HeadUnitOutput.ufr150vvl.title.hasSuffix(CWL("（实验）")))
         precondition(brands.filter { $0.0 == CWL("张雪") }.map { $0.1 } == [[.zxmoto820r, .zxmoto25, .zxmoto26]])
         precondition(brands.filter { $0.0 == CWL("首驱") }.map { $0.1 } == [[.shouqu, .shouqu5, .shouqu5JPEG, .shouqu62]])
+        precondition(brands.filter { $0.0 == CWL("赛科龙") }.map { $0.1 } == [[.zongshenRT150E, .cycloneRT250, .cycloneRC401]])
+        precondition(brands.filter { $0.0 == CWL("凯威") }.map { $0.1 } == [[.kaiweiT502X]])
+        precondition(brands.filter { $0.0 == CWL("无极") }.map { $0.1 } == [[.vogeSR250GT, .vogeDS625X, .vogeDS800X, .vogeSR150C, .voge250RR]])
+        precondition(brands.filter { $0.0 == CWL("三阳") }.map { $0.1 } == [[.symHusky150, .symCruisym250]])
+        precondition(brands.filter { $0.0 == CWL("力刻") }.map { $0.1 } == [[.likemoto250]])
+        precondition(brands.filter { $0.0 == CWL("光阳") }.map { $0.1 } == [[.kymcoH150]])
+        precondition(brands.filter { $0.0 == CWL("升仕") }.map { $0.1 } == [[.zontes150D, .zontes175V, .zontes368E, .zontes368G, .zontes703RR]])
+        precondition(brands.filter { $0.0 == CWL("钱江") }.map { $0.1 } == [[.qjSRT550, .qjSaisai450, .qjSaisai600RS, .qjXiao600, .qj550ES]])
+        let instruments = HeadUnitOutput.menuOrder.filter { $0.usesInstrumentWiFi && $0 != .niu }
+        precondition(instruments.count == 81 && instruments.allSatisfy { $0.recoveryInstrument != nil })
+        let brandedModes = Set(brands.flatMap { $0.1 }.map { $0.rawValue })
+        precondition(Set(instruments.map { $0.rawValue }).isSubset(of: brandedModes)
+                     && brandedModes.isSubset(of: Set(instruments.map { $0.rawValue }).union([HeadUnitOutput.niu.rawValue, HeadUnitOutput.niuBLE.rawValue])))
     }
     func verify() {
         let known: [HeadUnitOutput] = [.browser, .carLife, .airPlay, .tailing, .ninebot, .zeeho, .ninebotSeven,
@@ -91,7 +112,13 @@ code += '    func checkBrands() {\n' + brands + '''
         }
         for (id, expected) in [(55, HeadUnitOutput.benelli552X2024), (56, .benelli552X2024Test2),
                                (57, .benelli552X2025), (58, .benelli552X2026), (59, .zeehoAE3),
-                               (60, .zontes150D), (61, .cfmoto800MTX), (62, .voge250RR)] {
+                               (60, .zontes150D), (61, .cfmoto800MTX), (62, .voge250RR),
+                               (63, .niu), (64, .cfmoto450MT), (65, .cfmoto450NK), (66, .cfmoto675NK),
+                               (67, .cfmoto800NKAdvanced), (68, .wuyangNWF150), (69, .storr500), (70, .vogeDS625X),
+                               (71, .nwt150Compatible), (72, .wuyangNWZ150), (73, .cfmoto800NK), (74, .symHusky150),
+                               (75, .zontes175V), (76, .symCruisym250), (77, .kymcoH150), (78, .likemoto250),
+                               (80, .cycloneRT250), (81, .qjXiao600), (82, .vogeSR250GT), (83, .qj550ES), (84, .cycloneRC401), (85, .kaiweiT502X),
+                               (86, .nwt150Pro2025), (203, .niuBLE)] {
             defaults.set(id, forKey: "headUnitOutputV2")
             restore()
             precondition(outputMode == expected && expected.rawValue == id)
@@ -99,6 +126,7 @@ code += '    func checkBrands() {\n' + brands + '''
             precondition(defaults.integer(forKey: "headUnitOutputV2") == id)
             precondition(HeadUnitOutput.menuOrder.filter { $0 == expected }.count == 1)
         }
+        precondition(HeadUnitOutput(rawValue: 79) == nil, "reserved output ID 79 must stay unused")
         defaults.set(201, forKey: "headUnitOutputV2")
         restore()
         precondition(outputMode == .carLinkDirect && outputMode.rawValue == 201)
@@ -158,7 +186,9 @@ func verifyKoveSettings() {
     let defaults = UserDefaults(suiteName: suite)!
     defer { defaults.removePersistentDomain(forName: suite) }
     KoveSettingsFixture(defaults: defaults).verify()
-    print("PASS settings: IDs 0...62, retired ID 27, manual reselection from 28/32/35 to 45, brand menus, independent JPEG/H.264 IP and ports, restart, KOVE EY and Shouqu routes")
+    print("PASS settings: IDs 0...78, 80...86 (79 unused) and 203, retired ID 27, manual reselection from 28/32/35 to 45, brand menus, independent JPEG/H.264 IP and ports, restart, KOVE EY and Shouqu routes")
 }
 '''
+if 'ChoiceMenu' in code:
+    raise ValueError('generated fixture must not reference ChoiceMenu')
 dest.write_text(code.replace('@objc private', 'private').replace('UserDefaults.standard', 'defaults'))

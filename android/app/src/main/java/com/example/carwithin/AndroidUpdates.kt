@@ -2,12 +2,39 @@ package com.example.carwithin
 
 import android.content.Context
 import android.os.Build
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.*
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URL
 import javax.net.ssl.HttpsURLConnection
+
+internal const val UPDATE_CHECK_TIMEOUT_MS = 12_000L
+
+// URLConnection can ignore interruption during DNS or reads. Let the caller stop waiting
+// immediately, interrupt the worker and check cancellation before every subsequent request.
+internal suspend fun <T> updateIo(block: (() -> Unit) -> T): T = suspendCancellableCoroutine { caller ->
+    val task = java.util.concurrent.FutureTask<Unit> {
+        caller.resumeWith(runCatching { block { caller.context.ensureActive() } })
+    }
+    caller.invokeOnCancellation { task.cancel(true) }
+    Dispatchers.IO.asExecutor().execute(task)
+}
+
+/** Keep update checks bounded while cancellation stops the blocking network worker promptly. */
+internal suspend fun <T> withUpdateTimeout(
+    timeoutMs: Long = UPDATE_CHECK_TIMEOUT_MS,
+    block: suspend () -> T,
+): T {
+    var result: Any? = null
+    var done = false
+    withTimeoutOrNull(timeoutMs) {
+        result = block()
+        done = true
+    }
+    if (!done) throw java.net.SocketTimeoutException(NiuLoc.tr("检查更新超时"))
+    @Suppress("UNCHECKED_CAST")
+    return result as T
+}
 
 internal object AndroidUpdates {
     const val REPO = "https://github.com/LuoJuly/Carwithin_NIU"
@@ -87,8 +114,11 @@ internal object AndroidUpdates {
         metadata(candidate)
     }
 
-    suspend fun inspect(): Check? = withContext(Dispatchers.IO) {
-        inspectWith(::read)
+    suspend fun inspect(): Check? = updateIo { active ->
+        inspectWith { url, limit ->
+            active()
+            read(url, limit)
+        }
     }
 
     // Android releases use monotonically increasing version tags. Never hide a failed
@@ -170,7 +200,7 @@ internal object AndroidUpdates {
         connection.readTimeout = 7000
         connection.setRequestProperty("User-Agent", "CarWithin-Android/" + BuildConfig.VERSION_NAME)
         try {
-            check(connection.responseCode == 200) { "GitHub 返回 HTTP " + connection.responseCode }
+            if (connection.responseCode != 200) throw java.io.IOException("GitHub 返回 HTTP " + connection.responseCode)
             val bytes = connection.inputStream.use { stream ->
                 val result = java.io.ByteArrayOutputStream()
                 val buffer = ByteArray(8192)

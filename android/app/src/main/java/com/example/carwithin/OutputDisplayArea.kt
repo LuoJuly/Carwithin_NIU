@@ -42,6 +42,9 @@ internal fun defaultOutputDisplayArea(model: InstrumentModel): OutputDisplayArea
     else -> OutputDisplayArea()
 }
 
+// Optional inset based on the 1024×608 SR250GT photo in #410. Never hide vehicle warnings.
+internal val sr250GtInset = OutputDisplayArea(left = 144, bottom = 216)
+
 /** Render in output pixels. Clip as well as translate because drawColor and maps can fill the canvas. */
 internal inline fun OutputDisplayArea.drawInside(
     canvas: android.graphics.Canvas, width: Int, height: Int, draw: (Int, Int) -> Unit,
@@ -137,6 +140,12 @@ internal fun OutputDisplayAreaDialog(
                         drawRect(Color.Black)
                         drawRect(green, Offset(area.left * x, area.top * y),
                             Size((width - area.left - area.right) * x, (height - area.top - area.bottom) * y))
+                    }
+                }
+                if (model == InstrumentModel.VOGE_SR250GT) {
+                    Text("如原车指示灯与导航重叠，可缩小导航区域。原车告警仍会显示。", style = MaterialTheme.typography.bodySmall)
+                    TextButton(onClick = { area = sr250GtInset.bounded(width, height) }) {
+                        Text("避让左侧和底部指示灯")
                     }
                 }
                 MarginControl("左", area.left, width - area.right - OutputDisplayArea.MIN_SIZE) { area = area.copy(left = it) }

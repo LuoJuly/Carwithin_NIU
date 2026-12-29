@@ -4,6 +4,13 @@
 
 For release packages, checksums, and full release assets, see [GitHub Releases](https://github.com/xmz28/CarWithin/releases).
 
+## 1.4.1 (iOS build 49, Android build 16)
+
+- Integrated [general upstream changes](https://github.com/xmz28/CarWithin/compare/a2a6a40...e5d6dc5) and support for other brands. NIU models retain this fork’s presets, protocols and update channel.
+- iOS adds compatibility mode with a GPS dashboard or test animation. Experimental hybrid mode places a map alongside the dashboard. When local CarPlay is unavailable on iOS 27.4, compatible outputs can use compatibility mode.
+- iOS improves Wi-Fi startup, recovery after audio interruptions and diagnostics. Browser projection supports `http://c.local/`. New profiles include the standard CFMOTO 800NK, SYM Husky 150 and Cruisym 250.
+- Android adds diagnostics for projection stages and audio routes, improves display discovery and supports retrying update checks. The CFMOTO 800MT-X saves portrait settings separately. The VOGE SR250GT Gen 2 Pro supports insets for indicator lights.
+
 ## iOS 1.3.1 (48)
 
 - Syncs upstream iOS 1.3.0 (31) while retaining this fork's NIU projection, Bluetooth presets, handlebar controls and CarPlay diagnostics.

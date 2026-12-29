@@ -6,6 +6,12 @@ CarWithin 在同一台 Android 手机上接收系统 CarLife 画面，支持手�
 
 蓝牙车型默认开启「画面比例补偿」。当 CarLife 或 CarPlay 返回的画面与仪表比例不同时，自动保留完整画面并模糊填边。水平、垂直微调支持 50%–150%，默认各 100%。关闭补偿后可单独选择「拉伸铺满」。设置和参数快照按车型保存。
 
+## Android 1.4.1（构建 16）
+
+- 连接日志增加分阶段诊断和音频路由信息。排查黑屏时，可分别检查连接、握手、首帧和画面提交进度。画面提交成功后，请在停车时核对仪表实际显示。
+- 春风 800MT-X 单独保存竖屏设置。无极 SR250GT 二代 Pro 可在显示区域设置中调整左侧和底部留白，避开仪表指示灯。
+- 改进高德自动查屏和百度车机屏识别。手动检查更新失败时可重试，更新来源仍为小牛版的 GitHub Releases。
+
 ## Android 1.3.1
 
 - 全屏时从右侧边缘中部向左滑，可退出全屏、切换悬浮窗或停止 CarLife。感谢 colyandtomy 贡献[全屏菜单](https://github.com/xmz28/CarWithin/pull/371)和[光阳 H150 适配](https://github.com/xmz28/CarWithin/pull/373)。
@@ -31,7 +37,7 @@ CarWithin 在同一台 Android 手机上接收系统 CarLife 画面，支持手�
 
 ## 下载与安装
 
-小牛分支当前源码版本为 **1.3.1（构建 15）**，最低 Android 8.0（API 26）。[下载 Android Release](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.5-niu.5)。同机 CarLife 可使用 OPPO Car+、小米 CarWith、vivo Jovi InCar 或独立百度 CarLife+。
+小牛分支当前源码版本为 **1.4.1（构建 16）**，最低 Android 8.0（API 26）。[下载 Android Release](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.5-niu.5)。同机 CarLife 可使用 OPPO Car+、小米 CarWith、vivo Jovi InCar 或独立百度 CarLife+。
 
 试装请选择 `release-test-signed.apk`。每次构建使用新的临时签名，无法覆盖其他签名安装的同包名应用。长期升级建议下载 `release-unsigned.apk`，用自己的固定密钥签名。
 

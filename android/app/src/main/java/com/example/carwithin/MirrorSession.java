@@ -16,6 +16,9 @@ public final class MirrorSession {
         void log(String message);
         void stats(String message);
         default void geometry(int width, int height) {}
+        default void negotiated() {}
+        default void peerRequestedFrame() {}
+        default void firstSubmission() {}
         void finished();
         default void finished(String reason) { finished(); }
         default void input(boolean button, byte[] payload) {}
@@ -284,6 +287,8 @@ public final class MirrorSession {
                 listener.log("UDP 已绑定 "+route.local().getHostAddress()+":5012/5013 → "+route.remote().getHostAddress()+
                     (route.network()==null?"（P2P 本地地址绑定）":"（P2P Network 绑定）"));
             }
+            if (pxc!=null || kove!=null || zx!=null || sq!=null || thinker!=null || declared!=null)
+                listener.negotiated();
             listener.geometry(width,height);
             if(capture!=null)saved=new FileOutputStream(capture);
             int niuGopSeconds = niuLink!=null ? (niuOptions!=null?niuOptions.keyframeSeconds():1) : 1;
@@ -411,6 +416,7 @@ public final class MirrorSession {
             long lastStatsAt=began,lastSourceFrames=0,lastEncodedFrames=0,sourceFrames=0;
             record Pending(long captured,long ready,long drawStarted,long queued,boolean fresh) {}
             int appliedRate = bitrate;
+            boolean submittedOutput = false;
             byte[] pendingVoge = null, lastVoge = null;
             boolean needVogeKey = true;
             Map<Long,Pending> inFlight=new HashMap<>();
@@ -443,6 +449,7 @@ public final class MirrorSession {
                         if (pendingVoge != null) lastVoge = pendingVoge;
                         pendingVoge = null;
                         voge.sendAvc(lastVoge);
+                        if (packets[0] == 0) listener.firstSubmission();
                         packets[0]++; bytes[0] += lastVoge.length;
                     }
                 }
@@ -729,6 +736,10 @@ public final class MirrorSession {
                             if(kcpRef!=null){kcpRef.send(p);kcpRef.update(SystemClock.elapsedRealtime());}
                             else{if(video!=null)video.send(new DatagramPacket(p,p.length));packets[0]++;bytes[0]+=p.length;}
                         });frames++;
+                        if (!submittedOutput && !self && voge == null && (packets[0] > 0 || kcpRef != null)) {
+                            submittedOutput = true;
+                            listener.firstSubmission();
+                        }
                         long sentNs=SystemClock.elapsedRealtimeNanos(),sendElapsed=sentNs-sendStartedNs;
                         if (guard != null && packets[0] > 1) {
                             String adjustment = guard.recordWrite(codec, sendElapsed / 1e6, SystemClock.elapsedRealtime());
@@ -945,6 +956,7 @@ public final class MirrorSession {
             declared = new DeclaredOutput(external,route);
             if (stopped) return;
             int[] size = declared.start();
+            listener.negotiated();
             listener.geometry(size[0],size[1]);
             bitmap = Bitmap.createBitmap(size[0],size[1],Bitmap.Config.ARGB_8888);
             Canvas canvas = new Canvas(bitmap);
@@ -963,7 +975,7 @@ public final class MirrorSession {
                     }
                     declared.send(buffer.toByteArray(),false,System.currentTimeMillis());
                     source.submitted();
-                    if (++frames == 1) listener.stats("外部预设已发送首帧");
+                    if (++frames == 1) { listener.firstSubmission(); listener.stats("外部预设已发送首帧"); }
                     next = now + 1000/size[2];
                 }
                 LockSupport.parkNanos(5000000);
@@ -1072,7 +1084,7 @@ public final class MirrorSession {
                                 if(stopped)throw new InterruptedIOException("已停止");
                                 if(video!=null)video.send(new DatagramPacket(p,p.length));packetCount[0]++;byteCount[0]+=p.length;
                             });
-                            frames++;
+                            if (++frames == 1 && !self) listener.firstSubmission();
                         } catch (IOException error) {
                             if (!isTransientJpegSocketError(error)) throw error;
                         }
@@ -1125,6 +1137,7 @@ public final class MirrorSession {
             if (stopped) return;
             listener.stats("正在协商 Yunmo 仪表…");
             connection.start(route, profile.width(), profile.height());
+            listener.negotiated();
             listener.stats("Yunmo 仪表已协商 "+profile.width()+"×"+profile.height()+"，等待画面");
             bitmap = Bitmap.createBitmap(profile.width(), profile.height(), Bitmap.Config.ARGB_8888);
             Canvas canvas = new Canvas(bitmap);
@@ -1143,7 +1156,7 @@ public final class MirrorSession {
                     if (!bitmap.compress(Bitmap.CompressFormat.JPEG, profile.jpegQuality(), jpeg)) throw new IOException("JPEG 编码失败");
                     connection.send(jpeg.toByteArray());
                     source.submitted();
-                    if (++count == 1) listener.stats("Yunmo 仪表已开始发送 JPEG");
+                    if (++count == 1) { listener.firstSubmission(); listener.stats("Yunmo 仪表已开始发送 JPEG"); }
                 }
                 next = FramePacing.nextDeadline(SystemClock.elapsedRealtime(), next, profile.fps());
             }
@@ -1168,6 +1181,7 @@ public final class MirrorSession {
             if(stopped)return;
             listener.stats("正在协商首驱仪表…");
             int height=connection.start();
+            listener.negotiated();
             listener.stats("首驱仪表已协商 "+profile.width()+"×"+height+"，等待画面");
             bitmap=Bitmap.createBitmap(profile.width(),height,Bitmap.Config.ARGB_8888);
             Canvas canvas=new Canvas(bitmap);
@@ -1185,7 +1199,7 @@ public final class MirrorSession {
                             if(bitmap.compress(Bitmap.CompressFormat.JPEG,quality,jpeg) &&
                                 jpeg.size()<=ShouquConnection.MAX_JPEG_BYTES) {
                                 connection.offer(jpeg.toByteArray());
-                                if(++frames==1)listener.stats("首驱 JPEG 已就绪，等待仪表逐帧拉取");
+                                if(++frames==1) { listener.firstSubmission(); listener.stats("首驱 JPEG 已就绪，等待仪表逐帧拉取"); }
                                 break;
                             }
                         }
@@ -1213,6 +1227,7 @@ public final class MirrorSession {
         try {
             if(stopped)return;
             connection.start();if(stopped)return;
+            listener.negotiated();
             bitmap=Bitmap.createBitmap(profile.width(),profile.height(),Bitmap.Config.ARGB_8888);
             Canvas canvas=new Canvas(bitmap);Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
             ByteArrayOutputStream encoded=new ByteArrayOutputStream(32768);
@@ -1222,7 +1237,7 @@ public final class MirrorSession {
                 if(now>=next) {
                     if(source.draw(canvas,paint,frames)) {
                         encoded.reset();if(!bitmap.compress(Bitmap.CompressFormat.JPEG,profile.jpegQuality(),encoded))throw new IOException("JPEG编码失败");
-                        connection.send(encoded.toByteArray());frames++;source.submitted();
+                        connection.send(encoded.toByteArray());if (++frames == 1) listener.firstSubmission();source.submitted();
                     }
                     next=FramePacing.nextDeadline(SystemClock.elapsedRealtime(),next,profile.fps());
                 }

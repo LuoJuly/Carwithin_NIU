@@ -59,6 +59,7 @@ internal enum class CarLifeResolutionMode(val title: String, val note: String) {
     HD_900("1600×900", "16:9 超清"),
     HD_720("1280×720", "16:9 偏大字"),
     SD_480("848×480", "原版小屏大字"),
+    MTX_NATIVE("仪表原生 448×736", "实验 · 减少缩放，部分车联组件可能不支持"),
 }
 
 private val DEFAULT_CARLIFE_RESOLUTION_MODE = CarLifeResolutionMode.INSTRUMENT_PROPORTIONAL
@@ -73,6 +74,16 @@ internal fun niuMigratedModel(savedName: String?): InstrumentModel? =
 internal fun defaultCarLifeResolutionMode(model: InstrumentModel): CarLifeResolutionMode =
     if (model == InstrumentModel.CFMOTO_800MTX) CarLifeResolutionMode.INSTRUMENT_SMOOTH
     else DEFAULT_CARLIFE_RESOLUTION_MODE
+
+internal fun resolutionPreference(model: InstrumentModel) =
+    if (model == InstrumentModel.CFMOTO_800MTX) "carlife_resolution_mode_800mtx" else "carlife_resolution_mode"
+
+internal fun CarLifeResolutionMode.availableFor(model: InstrumentModel) =
+    this != CarLifeResolutionMode.MTX_NATIVE || model == InstrumentModel.CFMOTO_800MTX
+
+internal fun savedResolution(model: InstrumentModel, saved: String?) =
+    CarLifeResolutionMode.entries.firstOrNull { it.name == saved && it.availableFor(model) }
+        ?: defaultCarLifeResolutionMode(model)
 
 internal fun proportionalCanvasSize(
     sourceWidth: Int,
@@ -150,6 +161,7 @@ internal fun resolveCarLifeCanvas(
                 } else proportionalCanvasSize(phoneWidth, phoneHeight, forceLandscape = true)
             }
         }
+        CarLifeResolutionMode.MTX_NATIVE -> 448 to 736
         CarLifeResolutionMode.HD_1080 -> 1920 to 1080
         CarLifeResolutionMode.HD_900 -> 1600 to 900
         CarLifeResolutionMode.HD_720 -> 1280 to 720
@@ -268,6 +280,7 @@ internal data class ProjectionState(
     val outputStartedMs: Long = 0,
     val testFinished: Boolean = false,
     val outputFailure: String? = null,
+    val diagnostics: ProjectionDiagnostics = ProjectionDiagnostics(),
     val connected: Boolean = false,
     val connecting: Boolean = false,
     val carLifeRunning: Boolean = false,
@@ -1709,9 +1722,12 @@ class ProjectionService : Service() {
             settings.edit().putString("model", initialModel.name).apply()
             NiuSettingsStore.seedIfAbsent(settings, initialModel, niuMigrationSettings(initialModel))
         }
-        val savedResKey = settings.getString("carlife_resolution_mode", null)
-        val savedResMode = CarLifeResolutionMode.entries.find { it.name == savedResKey }
-            ?: defaultCarLifeResolutionMode(initialModel)
+        // Preserve the old choice on upgrade only if the portrait bike was already selected.
+        val resKey = resolutionPreference(initialModel)
+        if (initialModel == InstrumentModel.CFMOTO_800MTX && !settings.contains(resKey)) {
+            settings.getString("carlife_resolution_mode", null)?.let { settings.edit().putString(resKey, it).apply() }
+        }
+        val savedResMode = savedResolution(initialModel, settings.getString(resKey, null))
         val (phoneW, phoneH) = phoneScreenSize()
         val initialNiu = if (initialModel.usesNiu) niuSettings(initialModel) else null
         val (canvasW, canvasH) = resolveCarLifeCanvas(
@@ -1776,7 +1792,10 @@ class ProjectionService : Service() {
                     return
                 }
                 if (apRoute || bypassApRoute || state.value.model.usesEasyConnBle || !state.value.model.isInstrument) return
-                if (next != route) stopOutput()
+                if (next != route) {
+                    if (output != null && !intentionallyDisconnected) reportProblem("仪表网络已变化")
+                    stopOutput()
+                }
                 if (route != null && next == null && !intentionallyDisconnected) autoBlocked = false
                 intentionallyDisconnected = false
                 route = next
@@ -1827,7 +1846,10 @@ class ProjectionService : Service() {
             },
             onRoute = { next ->
                 if (!bypassApRoute || state.value.model != InstrumentModel.IMPORTED) return@ProfileApController
-                if (next != route) stopOutput()
+                if (next != route) {
+                    if (output != null && !intentionallyDisconnected) reportProblem("仪表网络已变化")
+                    stopOutput()
+                }
                 route = next
                 apRoute = next != null
                 if (next == null) {
@@ -2538,12 +2560,14 @@ class ProjectionService : Service() {
         autoBlocked = false
         if (state.value.model.usesEasyConnBle) easyConnBleScanner.stop()
         if (state.value.model.usesThinkerRide) thinkerRideScanner.stop()
-        val mode = if (settings.getString("carlife_resolution_mode", null) == null) {
-            defaultCarLifeResolutionMode(model)
-        } else state.value.resolutionMode
+        val mode = savedResolution(model, settings.getString(resolutionPreference(model), null))
+        if (model == InstrumentModel.CFMOTO_800MTX) {
+            settings.edit().putString(resolutionPreference(model), mode.name).apply()
+        }
         val (canvasW, canvasH) = resolvedCanvasFor(mode, model)
         mutableState.update {
             it.copy(model = model, imported = imported, niuActiveCustomPresetId = custom?.id, niuActiveCustomPresetName = custom?.name,
+                diagnostics = ProjectionDiagnostics(),
                 resolutionMode = mode, resolvedCanvasWidth = canvasW, resolvedCanvasHeight = canvasH,
                 peers = emptyList(), existingPeer = null, hotspot = null, connecting = false, connected = false,
                 lastReplyMs = 0, outputFailure = null, testFinished = false, connection = "仪表未连接", output = "投屏未开始")
@@ -2596,7 +2620,10 @@ class ProjectionService : Service() {
             onLog = ::record,
             onRoute = { next ->
                 if (easyConnBleLink !== link) return@EasyConnBleLink
-                if (next != route) stopOutput()
+                if (next != route) {
+                    if (output != null && !intentionallyDisconnected) reportProblem("仪表网络已变化")
+                    stopOutput()
+                }
                 apRoute = false
                 route = next
                 mutableState.update {
@@ -4338,12 +4365,12 @@ class ProjectionService : Service() {
     }
 
     internal fun selectResolutionMode(mode: CarLifeResolutionMode) {
-        if (source != null || output != null) return
+        if (source != null || output != null || !mode.availableFor(state.value.model)) return
         val (canvasW, canvasH) = resolvedCanvasFor(mode)
         mutableState.update {
             it.copy(resolutionMode = mode, resolvedCanvasWidth = canvasW, resolvedCanvasHeight = canvasH)
         }
-        settings.edit().putString("carlife_resolution_mode", mode.name).apply()
+        settings.edit().putString(resolutionPreference(state.value.model), mode.name).apply()
     }
 
     internal fun resolvedCanvasFor(mode: CarLifeResolutionMode, model: InstrumentModel = state.value.model): Pair<Int, Int> {
@@ -5152,6 +5179,7 @@ class ProjectionService : Service() {
         mutableState.update { it.copy(pendingCarLifeStart = false) }
         wantedCanvas = null
         lastResize = -10000L
+        mutableState.update { it.copy(diagnostics = ProjectionDiagnostics(host)) }
         autoOutput = withInstrument && state.value.model.isInstrument
         if (state.value.model == InstrumentModel.NIU_BLE) {
             niuBleLog.record("本机 CarLife · " + (host?.title ?: "手动启动") + " · 蓝牙图片输出")
@@ -5245,6 +5273,9 @@ class ProjectionService : Service() {
         val session = CarLifeSession(sourceFps, size.first, size.second, audio, host, retryStarterRestart, recoverySize)
         source = session
         previous?.close()
+        if (previous != null) mutableState.update {
+            it.copy(diagnostics = it.diagnostics.copy(sourceSize = null, media = NiuLoc.tr("未收到数据"), navigation = NiuLoc.tr("未收到数据")))
+        }
         session.attach(previewSurface)
         val hostLabel = host?.title ?: "车联组件"
         val connectTimeout = if (host == LocalCarLifeHost.VIVO_JOVI) 60_000L else 45_000L
@@ -5470,8 +5501,13 @@ class ProjectionService : Service() {
         else if (!state.value.outputRunning && profileAp.isActive) disconnect()
     }
 
+    private fun reportProblem(reason: String) {
+        mutableState.update { it.copy(diagnostics = it.diagnostics.copy(failure = it.diagnostics.failure ?: NiuLoc.tr(reason))) }
+    }
+
     private fun finishSource(session: CarLifeSession, message: String) {
         if (source !== session) return
+        if (message != "CarLife 已停止") reportProblem("CarLife 来源结束")
         source = null
         pendingCarLifeOutput = false
         endWidgetSession()
@@ -5726,6 +5762,11 @@ class ProjectionService : Service() {
                     }
                 }
             },
+            onProgress = { change ->
+                main.post {
+                    if (output === session) mutableState.update { it.copy(diagnostics = change(it.diagnostics)) }
+                }
+            },
             onStatus = { status ->
                 main.post {
                     if (output === session) mutableState.update { it.copy(output = status) }
@@ -5748,6 +5789,7 @@ class ProjectionService : Service() {
                                 "$raw；未确认仪表已恢复，已停止自动重试；若提示通道占用，请先停止其它投屏或蓝牙连接后手动重试"
                             else "$raw；未确认仪表已退出导航或恢复，请检查连接后手动重试"
                         else raw
+                        reportProblem(outputProblem(message))
                         stopOutput(message)
                         if (profileAp.isActive) disconnect()
                         mutableState.update { it.copy(outputFailure = message) }
@@ -5762,7 +5804,7 @@ class ProjectionService : Service() {
                 main.post {
                     if (output === session) {
                         recovery.acknowledged(elapsed)
-                        mutableState.update { it.copy(lastReplyMs = elapsed) }
+                        mutableState.update { it.copy(lastReplyMs = elapsed, diagnostics = it.diagnostics.copy(replied = true)) }
                     }
                 }
             },
@@ -5811,6 +5853,7 @@ class ProjectionService : Service() {
                     val recover = !testPattern && autoOutput && activeSource != null &&
                         (sameRouteRetry || model == InstrumentModel.NINEBOT_FIVE || model == InstrumentModel.NINEBOT_SEVEN) &&
                         route == target
+                    reportProblem("仪表传输中断")
                     stopOutput(reason)
                     if (recover) {
                         val name = if (sameRouteRetry) model.title else "九号"
@@ -5931,6 +5974,13 @@ class ProjectionService : Service() {
         }
         if (!testPattern) source?.enableInstrument(true)
         mutableState.update { it.copy(
+            diagnostics = it.diagnostics.begin(when {
+                apRoute && model == InstrumentModel.ZONGSHEN_RC401 -> "手机热点"
+                easyConnBleLink != null -> "蓝牙配网"
+                apRoute || profileAp.isActive -> "仪表热点"
+                bypassApRoute -> "局域网"
+                else -> "Wi-Fi 直连"
+            }, testPattern),
             outputRunning = true, outputStartedMs = SystemClock.elapsedRealtime(), lastReplyMs = 0, testFinished = false,
             testPattern = testPattern, outputFailure = null,
             connected = if (model.usesNiu) false else it.connected,
@@ -6428,16 +6478,24 @@ class ProjectionService : Service() {
         private val physicalOutput: (() -> android.media.AudioDeviceInfo?)? =
             if (host == LocalCarLifeHost.VIVO_JOVI || host == LocalCarLifeHost.OPPO) ::carWithPhysicalOutput else null
         private val excludeFromCapture = xiaomi || physicalOutput != null
+        private fun reportAudio(nav: Boolean, status: String) = dispatch {
+            mutableState.update {
+                val d = it.diagnostics
+                it.copy(diagnostics = if (nav) d.copy(navigation = status) else d.copy(media = status))
+            }
+        }
+
         private val mediaAudio = CarLifeAudio(
             browserAudio,
             navigation = false,
+            report = { reportAudio(false, it) },
             excludeFromCapture = excludeFromCapture,
             physicalOutput = physicalOutput,
             phoneUsage = if (xiaomi) android.media.AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE
                 else android.media.AudioAttributes.USAGE_MEDIA,
         )
         private val navigationAudio = CarLifeAudio(
-            null, navigation = true, excludeFromCapture = excludeFromCapture, physicalOutput = physicalOutput,
+            null, navigation = true, report = { reportAudio(true, it) }, excludeFromCapture = excludeFromCapture, physicalOutput = physicalOutput,
         )
 
         private val devices = object : android.media.AudioDeviceCallback() {
@@ -6526,7 +6584,7 @@ class ProjectionService : Service() {
                 if (key && sps != null && pps != null && !hasPicture) {
                     hasPicture = true
                     dispatch {
-                        mutableState.update { it.copy(pictureReady = true) }
+                        mutableState.update { it.copy(pictureReady = true, diagnostics = it.diagnostics.copy(sourceSize = "$width×$height")) }
                         if (pendingCarLifeOutput && source === this@CarLifeSession) {
                             pendingCarLifeOutput = false
                             startOutput(false)
@@ -6696,6 +6754,7 @@ class ProjectionService : Service() {
             val failed = instrumentDecoder
             dispatch {
                 if (failed !== instrumentDecoder) return@dispatch
+                reportProblem("仪表转码失败")
                 if (instrumentRequested) stopOutput("仪表转码失败 · " + message)
                 else preview.clear()
                 record(message)

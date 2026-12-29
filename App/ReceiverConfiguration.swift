@@ -19,7 +19,13 @@ struct ReceiverConfiguration {
     // Snapshot at startup so control retries use the same identification.
     var carPlayMode: CarPlayConnectionMode = .load()
     var cluster: CarPlayClusterSession?
-    var externalMapEnabled: Bool { cluster?.mode.url != nil }
+    var externalMapEnabled: Bool {
+        if projectionStyle.standalone { return false }
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--lab-map") { return true }
+        #endif
+        return cluster?.mode.url != nil
+    }
     var usesLocalIOS16Compatibility = false
     var retriesLocalSourceAfterWiFiChange = false
     // Same-device projection only. No network credentials are sent on this route.
@@ -105,6 +111,13 @@ struct ReceiverConfiguration {
     var widthPhysicalMM = CarPlayInfo.defaultWidthPhysicalMM
     /// Where CarPlay draws inside the width×height frame; the rest stays black.
     var viewArea = DisplayViewArea.full
+    var projectionStyle = ProjectionStyle.carPlay
+    var dashboardDivisor = 3
+    var dashboardLayout: DashboardLayout {
+        let r = viewArea.rect(width: width, height: height)
+        return DashboardLayout(area: CGRect(x: r.x, y: r.y, width: r.width, height: r.height),
+                               style: projectionStyle, divisor: dashboardDivisor)
+    }
     var browserPerformance: BrowserPerformance = .auto
     var showTouches = false
     /// 仪表触屏回传触控到 CarPlay（PXC 媒体通道 cmdType 32）。

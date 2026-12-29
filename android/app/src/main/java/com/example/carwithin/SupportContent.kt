@@ -232,7 +232,7 @@ internal fun SupportContent(
                 ContributorGroup("Carwithin 原版开发与测试贡献", originalContributors, maxLines = 1) { message = it }
             }
 
-            SupporterGroup("小牛版赞赏名单", niuSupporters)
+            SupporterGroup("小牛版赞赏名单", niuSupporters, preserveOrder = true)
             SupporterGroup("CarWithin 原作者 赞赏名单", directory?.people.orEmpty(), loading)
             SupportFooter(MAINTAINER_LIST_NOTE)
             if (!coffee) {
@@ -373,7 +373,12 @@ internal fun SupportInfo() {
 }
 
 @Composable
-private fun SupporterGroup(title: String, people: List<Supporter>, loading: Boolean = false) {
+private fun SupporterGroup(
+    title: String,
+    people: List<Supporter>,
+    loading: Boolean = false,
+    preserveOrder: Boolean = false,
+) {
     Group(title, titleStyle = MaterialTheme.typography.titleMedium) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             when {
@@ -381,15 +386,30 @@ private fun SupporterGroup(title: String, people: List<Supporter>, loading: Bool
                 people.isEmpty() -> Text("暂无可显示的名单")
                 else -> {
                     val dark = isSystemInDarkTheme()
-                    val groups = remember(people) { people.groupBy { it.color } }
-                    SupportColor.entries.asReversed().forEach { color ->
-                        groups[color]?.let { group ->
-                            val names = group.joinToString("    ") { it.name.codePoints().toArray()
-                                .joinToString("\u2060") { codePoint -> String(Character.toChars(codePoint)) } }
-                            RawText(names, Modifier.clearAndSetSemantics {
-                                contentDescription = group.joinToString(NiuLoc.tr("，")) { it.name }
-                            }, color = supporterTextColor(color, dark),
-                                style = MaterialTheme.typography.bodyMedium)
+                    if (preserveOrder) {
+                        val names = buildAnnotatedString {
+                            people.forEachIndexed { index, person ->
+                                if (index > 0) append("    ")
+                                withStyle(SpanStyle(color = supporterTextColor(person.color, dark))) {
+                                    append(person.name.codePoints().toArray()
+                                        .joinToString("\u2060") { codePoint -> String(Character.toChars(codePoint)) })
+                                }
+                            }
+                        }
+                        RawText(names, Modifier.clearAndSetSemantics {
+                            contentDescription = people.joinToString(NiuLoc.tr("，")) { it.name }
+                        }, style = MaterialTheme.typography.bodyMedium)
+                    } else {
+                        val groups = remember(people) { people.groupBy { it.color } }
+                        SupportColor.entries.asReversed().forEach { color ->
+                            groups[color]?.let { group ->
+                                val names = group.joinToString("    ") { it.name.codePoints().toArray()
+                                    .joinToString("\u2060") { codePoint -> String(Character.toChars(codePoint)) } }
+                                RawText(names, Modifier.clearAndSetSemantics {
+                                    contentDescription = group.joinToString(NiuLoc.tr("，")) { it.name }
+                                }, color = supporterTextColor(color, dark),
+                                    style = MaterialTheme.typography.bodyMedium)
+                            }
                         }
                     }
                 }

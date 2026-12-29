@@ -1,7 +1,7 @@
 "NSBluetoothAlwaysUsageDescription" = "CarWithin uses Bluetooth to connect to CarPlay devices, pair with the selected Ninebot vehicle and start dashboard navigation, read battery status from the selected ANT BMS, and scan and view nearby devices and GATT services in NIU Bluetooth Connection. NIU Bluetooth only views connections and services and does not perform vehicle authorization.";
 "NSLocalNetworkUsageDescription" = "CarWithin needs access to your local network to receive CarPlay audio and video and, when you choose, send video or audio to receivers on the same network.";
-"NSLocationAlwaysAndWhenInUseUsageDescription" = "With Always access and background location keep-alive enabled, CarWithin can maintain projection and update Ultra GPS speed when you lock the screen or switch apps. Location history is not saved.";
-"NSLocationWhenInUseUsageDescription" = "Precise Location identifies your current Wi-Fi network, supplies position, speed and distance for Independent Map and Ride Dashboard, and provides GPS speed for Ultra.";
+"NSLocationAlwaysAndWhenInUseUsageDescription" = "With Always access and background location keep-alive enabled, CarWithin can maintain projection and update the GPS speedometer and Ultra GPS speed when you lock the screen or switch apps. Background projection uses location even when locked. GPS speed is an estimate. Invalid readings show --. Location history is not saved.";
+"NSLocationWhenInUseUsageDescription" = "Precise Location identifies your current Wi-Fi network, supplies position, speed and distance for Independent Map and Ride Dashboard, provides speed for the GPS speedometer, and provides GPS speed for Ultra. GPS speed is an estimate. Invalid readings show --. Coordinates are not saved.";
 "NSMicrophoneUsageDescription" = "CarWithin uses the microphone to send Siri and call audio back to the iPhone.";
 "NSCameraUsageDescription" = "CarWithin uses the camera to read the dashboard's pairing QR code.";
 

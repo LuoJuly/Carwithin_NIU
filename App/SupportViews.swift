@@ -6,8 +6,35 @@ enum DeveloperSupport {
     static let alipay = URL(string: "https://qr.alipay.com/fkx16608y1puemmltuocze0")!
 
     static func niuNamesView() -> UIStackView {
-        let groups = Dictionary(grouping: SupporterDirectory.niuSupporters, by: \.tier)
-        return namesView(groups.keys.sorted(by: >).map { (tier: $0, people: groups[$0, default: []]) })
+        let stack = UIStackView()
+        stack.axis = .vertical
+        stack.spacing = 14
+        let label = UILabel()
+        label.font = .preferredFont(forTextStyle: .body)
+        label.adjustsFontForContentSizeCategory = true
+        label.textColor = .label
+        label.numberOfLines = 0
+        label.lineBreakMode = .byWordWrapping
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = 8
+        let baseAttributes: [NSAttributedString.Key: Any] = [
+            .font: UIFont.preferredFont(forTextStyle: .body),
+            .foregroundColor: UIColor.label,
+            .paragraphStyle: paragraph
+        ]
+        let names = NSMutableAttributedString(string: "")
+        for (index, person) in SupporterDirectory.niuSupporters.enumerated() {
+            if index > 0 { names.append(NSAttributedString(string: "    ", attributes: baseAttributes)) }
+            var attributes = baseAttributes
+            attributes[.foregroundColor] = color(for: person.tier)
+            // WORD JOINER keeps a nickname together; spaces between names are the wrap opportunities.
+            let name = person.name.map(String.init).joined(separator: "\u{2060}")
+            names.append(NSAttributedString(string: name, attributes: attributes))
+        }
+        label.attributedText = names
+        label.accessibilityLabel = SupporterDirectory.niuSupporters.map(\.name).joined(separator: CWL("，"))
+        stack.addArrangedSubview(label)
+        return stack
     }
 
     static func groups(in directory: SupporterDirectory?) -> [(tier: Int, people: [SupporterDirectory.Supporter])] {

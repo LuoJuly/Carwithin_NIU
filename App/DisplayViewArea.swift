@@ -55,6 +55,8 @@ struct DisplayViewArea: Equatable {
     /// 出厂默认显示区域；用户保存过的值优先。NIU 各尺寸默认全屏。
     private static func defaultArea(output: Int, instrument: String? = nil) -> DisplayViewArea {
         switch output {
+        case 25: return DisplayViewArea(left: 32, right: 32, top: 24, bottom: 24) // 首驱 4.3 寸
+        case 75: return DisplayViewArea(bottom: 32) // 升仕 175V 转速栏
         case kove800XHardOutputID: return DisplayViewArea(bottom: 30)
         case cfmoto800NKAdvancedOutputID: return DisplayViewArea(top: 22)
         default: return .full

@@ -38,10 +38,12 @@ async def exchange(pair, cmd, obj=None):
     raise ValueError('control reply')
 
 
-async def listen_control(pair):
+async def listen_control(pair, lab, channel):
     r, w = pair
     while True:
         cmd, _, seq = await read_control(r)
+        if lab.preset == 84 and cmd == 0x201d0:
+            lab.log('rc_switch', channel=channel)
         if cmd == 0x70000000:
             w.write(control(cmd+1, seq=seq))
         elif cmd & 0xffff0000 == 0x20000 and not cmd & 1:
@@ -142,8 +144,8 @@ async def pxc(lab, r, w):
     else:
         await aux(media, 112)
     lab.monitor.negotiated()
-    extra = [listen_control(push)] if push else []
-    extra += [listen_control(ctrl), pull(lab, video, wire in ('zeeho', 'pxc107'), wire == 'sqpush')]
+    extra = [listen_control(push, lab, 'push')] if push else []
+    extra += [listen_control(ctrl, lab, 'ctrl'), pull(lab, video, wire in ('zeeho', 'pxc107'), wire == 'sqpush')]
     if not legacy:
         extra.append(heartbeat(ctrl, media))
     await together(extra)
@@ -184,7 +186,10 @@ async def yunmo(lab, r, w):
             if head[4] == 0xb0:
                 w.write(yun_packet(0x32, pack('>IHH', 0, lab.width, lab.height)))
             elif head[4] == 0xa0 and body[0] == 6:
-                w.write(yun_packet(0xa0, b'\6'))
+                if lab.preset not in (74, 76):
+                    w.write(yun_packet(0xa0, b'\6'))
+                else:
+                    lab.log('sym_no_confirm')
                 lab.monitor.negotiated()
 
 

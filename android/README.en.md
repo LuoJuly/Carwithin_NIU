@@ -8,6 +8,12 @@ The map overview shows travel times, the first route as suggested, and the faste
 
 Bluetooth output automatically corrects the aspect ratio for all Bluetooth models. The full frame remains visible, with blurred padding when needed. Horizontal and vertical trim each default to 100% and range from 50% to 150%. Turn correction off to access Stretch to fill. These settings are saved per model and included in parameter snapshots.
 
+## Android 1.4.1 (build 16)
+
+- Connection diagnostics show the projection stage and audio route. For a blank screen, check the connection, handshake, first frame and frame submission in order. Verify the actual display while parked.
+- The CFMOTO 800MT-X saves its portrait settings separately. Adjust the left and bottom insets on the VOGE SR250GT Gen 2 Pro to leave the indicator lights clear.
+- AMap display discovery and Baidu display detection have been improved. Failed manual update checks can be retried. Updates still come from this fork’s GitHub Releases.
+
 ## Android 1.3.1
 
 - Swipe left from the middle of the right edge in full screen to exit, enter picture-in-picture or stop CarLife. Thanks to [colyandtomy](https://github.com/xmz28/CarWithin/pull/371) for the menu and [KYMCO H150 support](https://github.com/xmz28/CarWithin/pull/373).
@@ -27,7 +33,7 @@ Speed, turn and arrival panels follow the map theme, with dark text on white by 
 
 ## Upstream Android 1.2.1 features
 
-This fork targets Android 1.3.1 (build 15). Stop projection and open Settings → Import and manage external vehicles. Import a file or GitHub link, scan a QR code or select an image. Check the source before saving. Select the dashboard hotspot and follow the password hint if provided. Confirm the network in Android. Open Diagnostics to copy recent messages or export retained logs. Review device details before sharing.
+This fork targets Android 1.4.1 (build 16). Stop projection and open Settings → Import and manage external vehicles. Import a file or GitHub link, scan a QR code or select an image. Check the source before saving. Select the dashboard hotspot and follow the password hint if provided. Confirm the network in Android. Open Diagnostics to copy recent messages or export retained logs. Review device details before sharing.
 
 ## Download and install
 
