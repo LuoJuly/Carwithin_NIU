@@ -197,7 +197,8 @@ internal fun NiuBleAdvancedTransferDialog(
                     if (draft.mode == NiuBleTransferMode.AUTO) {
                         NiuBleSwitchRow(
                             title = "失败时自动同版本切换（默认开启）",
-                            subtitle = "仅连续投屏自动模式生效：标准优先遇真实业务回执超时切换一次兼容；兼容优先遇可靠系统写入失败或仪表明确拒绝切换一次标准。兼容不等待业务回执，不把未收到回执当作失败；单张测试、取消、断连、权限、格式错误、车辆/设备/协议变化不切换。",
+                            subtitle = "仅连续投屏自动模式生效；失败时最多同协议切换一次。",
+                            details = "仅连续投屏自动模式生效：标准优先遇真实业务回执超时切换一次兼容；兼容优先遇可靠系统写入失败或仪表明确拒绝切换一次标准。兼容不等待业务回执，不把未收到回执当作失败；单张测试、取消、断连、权限、格式错误、车辆/设备/协议变化不切换。",
                             checked = draft.autoFallbackOnAckTimeout,
                             enabled = true,
                             icon = SettingsSymbols.Refresh,
@@ -208,7 +209,8 @@ internal fun NiuBleAdvancedTransferDialog(
                     Text("静止画面保活", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                     NiuBleSwitchRow(
                         title = "静止画面保活",
-                        subtitle = "连续投屏画面静止时重复实际最近有效帧，不绕过失去画面、授权或会话失效限制。",
+                        subtitle = "画面静止时按间隔重复最近有效帧。",
+                        details = "连续投屏画面静止时重复实际最近有效帧，不绕过失去画面、授权或会话失效限制。",
                         checked = draft.staticKeepAlive,
                         icon = SettingsSymbols.ShieldCheck,
                         onChange = { draft = draft.copy(staticKeepAlive = it) },
@@ -227,21 +229,24 @@ internal fun NiuBleAdvancedTransferDialog(
                         Text("协议 21 图片导航", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                         NiuBleSwitchRow(
                             title = "自动进入图片导航",
-                            subtitle = "首次传图前按车辆总线发送一次入场请求；未知总线或写入成功后 1500 ms 未收到仪表回执时回退手动提示，仪表拒绝则停止；仅在实连蓝牙 21 生效。",
+                            subtitle = "开始投屏时自动进入图片导航。",
+                            details = "首次传图前按车辆总线发送一次入场请求；未知总线或写入成功后 1500 ms 未收到仪表回执时回退手动提示，仪表拒绝则停止；仅在实连蓝牙 21 生效。",
                             checked = draft.autoNavigationEntry,
                             icon = SettingsSymbols.Compass,
                             onChange = { draft = draft.copy(autoNavigationEntry = it) },
                         )
                         NiuBleSwitchRow(
                             title = "自动结束普通导航",
-                            subtitle = "仅在正常手动停止且满足退出条件时发送一次普通导航结束字段（13）；若同时开启自动退出图片导航，须先收到仪表对 13 的成功回执后才发送 14；任一步被拒、超时、取消或授权失效均停止，不发送后续字段。",
+                            subtitle = "停止投屏时结束普通导航。",
+                            details = "仅在正常手动停止且满足退出条件时发送一次普通导航结束字段（13）；若同时开启自动退出图片导航，须先收到仪表对 13 的成功回执后才发送 14；任一步被拒、超时、取消或授权失效均停止，不发送后续字段。",
                             checked = draft.autoNavigationEnd,
                             icon = SettingsSymbols.Repeat,
                             onChange = { draft = draft.copy(autoNavigationEnd = it) },
                         )
                         NiuBleSwitchRow(
                             title = "自动退出图片导航",
-                            subtitle = "仅在正常手动停止且连接、授权和本会话仍有效时发送一次退出；自动进入和自动退出同时开启时需本次已确认自动进入，仅开启自动退出时需本会话至少一张照片已获完整确认回执且总线已知；断开、失败或取消不写入。",
+                            subtitle = "停止投屏时退出图片导航。",
+                            details = "仅在正常手动停止且连接、授权和本会话仍有效时发送一次退出；自动进入和自动退出同时开启时需本次已确认自动进入，仅开启自动退出时需本会话至少一张照片已获完整确认回执且总线已知；断开、失败或取消不写入。",
                             checked = draft.autoNavigationExit,
                             icon = SettingsSymbols.SkipNext,
                             onChange = { draft = draft.copy(autoNavigationExit = it) },
@@ -249,7 +254,8 @@ internal fun NiuBleAdvancedTransferDialog(
                         if (draft.autoNavigationEntry) {
                             NiuBleSwitchRow(
                                 title = "导航覆盖层清理",
-                                subtitle = "仅在本次自动进入已获仪表确认后启用；首次 900 ms 后按周期在图片批次之间发送，复用 Play 清理字段并以 21 普通导航字段格式发送，不伪造回执。",
+                                subtitle = "仅在自动进入图片导航已确认后，定期清理导航覆盖层。",
+                                details = "仅在本次自动进入已获仪表确认后启用；首次 900 ms 后按周期在图片批次之间发送，复用 Play 清理字段并以 21 普通导航字段格式发送，不伪造回执。",
                                 checked = draft.overlayCleanupEnabled,
                                 icon = SettingsSymbols.Layers,
                                 onChange = { draft = draft.copy(overlayCleanupEnabled = it) },
@@ -268,13 +274,17 @@ internal fun NiuBleAdvancedTransferDialog(
 
                     if (compatFieldsApplicable) {
                         Text("兼容时序与上限", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                        Text(
-                            if (protocol == 21) {
+                        NiuConciseNote(
+                            summary = if (protocol == 21) {
+                                "协议 21 默认参数已适配仪表；载荷不超过 494 字节并按 MTU 缩小。"
+                            } else {
+                                "协议 20 默认参数已适配仪表；起始间隔按片数调整。"
+                            },
+                            details = if (protocol == 21) {
                                 "协议 21 默认：首图等待 1000 ms、信息偏移 160 ms、首片偏移 260 ms、片间隔 18 ms、刷新间隔 2000 ms；已有更慢刷新设置不会提速；载荷不超过 494 字节并按 MTU 缩小。"
                             } else {
                                 "协议 20 默认：首图等待 1300 ms、信息偏移 150 ms、首片偏移 240 ms、片间隔 16 ms、刷新间隔 450 ms（已有更慢刷新设置不会提速）；按片数使用 450/550/650 ms 起始间隔。"
                             },
-                            style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Text("兼容 JPEG 上限快捷值", style = MaterialTheme.typography.bodySmall)
@@ -314,9 +324,9 @@ internal fun NiuBleAdvancedTransferDialog(
                         ::updateField,
                         icon = SettingsSymbols.Clock,
                     )
-                    Text(
-                        "自动回退或手动兼容时按兼容上限生成图片；已发送未确认只如实显示，不记录为已确认。",
-                        style = MaterialTheme.typography.bodySmall,
+                    NiuConciseNote(
+                        summary = "自动回退或手动兼容时按兼容上限生成图片；未确认只如实显示。",
+                        details = "自动回退或手动兼容时按兼容上限生成图片；已发送未确认只如实显示，不记录为已确认。",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
@@ -466,6 +476,7 @@ private fun NiuBleSwitchRow(
     checked: Boolean,
     enabled: Boolean = true,
     icon: ImageVector? = null,
+    details: String? = null,
     onChange: (Boolean) -> Unit,
 ) {
     Row(
@@ -479,9 +490,10 @@ private fun NiuBleSwitchRow(
         }
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-            Text(
-                subtitle,
-                style = MaterialTheme.typography.bodySmall,
+            NiuConciseNote(
+                summary = subtitle,
+                details = details,
+                maxLines = 2,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
@@ -609,11 +621,9 @@ internal fun NiuBleModelAdvancedDialog(
                 Modifier.heightIn(max = 560.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text(
-                    NiuLoc.tr(model.title) + " · " + NiuLoc.tr(
-                        "按车型和蓝牙协议保存；设备未单独覆盖时使用车型默认。设备级覆盖在「蓝牙输出设置 → 投屏配置 → 蓝牙 20/21」中修改。",
-                    ),
-                    style = MaterialTheme.typography.bodySmall,
+                NiuConciseNote(
+                    summary = NiuLoc.tr(model.title) + " · " + NiuLoc.tr("按车型和协议保存，设备单独设置优先。"),
+                    details = "按车型和蓝牙协议保存；设备未单独覆盖时使用车型默认。设备级覆盖在「蓝牙输出设置 → 投屏配置 → 蓝牙 20/21」中修改。",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 if (available.size > 1) {
@@ -685,28 +695,32 @@ internal fun NiuBleModelAdvancedDialog(
                 if (protocol == 21) {
                     NiuBleSwitchRow(
                         title = "自动进入图片导航",
-                        subtitle = "首次传图前按车辆总线发送一次入场请求；未知总线或写入成功后 1500 ms 未收到仪表回执时回退手动提示，仪表拒绝则停止；仅在实连蓝牙 21 生效。",
+                        subtitle = "开始投屏时自动进入图片导航。",
+                        details = "首次传图前按车辆总线发送一次入场请求；未知总线或写入成功后 1500 ms 未收到仪表回执时回退手动提示，仪表拒绝则停止；仅在实连蓝牙 21 生效。",
                         checked = draft.autoNavigationEntry,
                         icon = SettingsSymbols.Compass,
                         onChange = { draft = draft.copy(autoNavigationEntry = it) },
                     )
                     NiuBleSwitchRow(
                         title = "自动结束普通导航",
-                        subtitle = "仅在正常手动停止且满足退出条件时发送一次普通导航结束字段（13）；若同时开启自动退出图片导航，须先收到仪表对 13 的成功回执后才发送 14；任一步被拒、超时、取消或授权失效均停止，不发送后续字段。",
+                        subtitle = "停止投屏时结束普通导航。",
+                        details = "仅在正常手动停止且满足退出条件时发送一次普通导航结束字段（13）；若同时开启自动退出图片导航，须先收到仪表对 13 的成功回执后才发送 14；任一步被拒、超时、取消或授权失效均停止，不发送后续字段。",
                         checked = draft.autoNavigationEnd,
                         icon = SettingsSymbols.Repeat,
                         onChange = { draft = draft.copy(autoNavigationEnd = it) },
                     )
                     NiuBleSwitchRow(
                         title = "自动退出图片导航",
-                        subtitle = "仅在正常手动停止且连接、授权和本会话仍有效时发送一次退出；自动进入和自动退出同时开启时需本次已确认自动进入，仅开启自动退出时需本会话至少一张照片已获完整确认回执且总线已知；断开、失败或取消不写入。",
+                        subtitle = "停止投屏时退出图片导航。",
+                        details = "仅在正常手动停止且连接、授权和本会话仍有效时发送一次退出；自动进入和自动退出同时开启时需本次已确认自动进入，仅开启自动退出时需本会话至少一张照片已获完整确认回执且总线已知；断开、失败或取消不写入。",
                         checked = draft.autoNavigationExit,
                         icon = SettingsSymbols.SkipNext,
                         onChange = { draft = draft.copy(autoNavigationExit = it) },
                     )
                     NiuBleSwitchRow(
                         title = "导航覆盖层清理",
-                        subtitle = "仅在本次自动进入已获仪表确认后启用；首次 900 ms 后按周期在图片批次之间发送，复用 Play 清理字段并以 21 普通导航字段格式发送，不伪造回执。",
+                        subtitle = "仅在自动进入图片导航已确认后，定期清理导航覆盖层。",
+                        details = "仅在本次自动进入已获仪表确认后启用；首次 900 ms 后按周期在图片批次之间发送，复用 Play 清理字段并以 21 普通导航字段格式发送，不伪造回执。",
                         checked = draft.overlayCleanupEnabled,
                         icon = SettingsSymbols.Layers,
                         onChange = { draft = draft.copy(overlayCleanupEnabled = it) },
@@ -721,13 +735,17 @@ internal fun NiuBleModelAdvancedDialog(
                 }
 
                 Text("兼容模式参数", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                Text(
-                    if (protocol == 21) {
+                NiuConciseNote(
+                    summary = if (protocol == 21) {
+                        "协议 21 默认参数已适配仪表；载荷不超过 494 字节并按 MTU 缩小。"
+                    } else {
+                        "协议 20 默认参数已适配仪表；起始间隔按片数调整。"
+                    },
+                    details = if (protocol == 21) {
                         "协议 21 默认：首图等待 1000 ms、信息偏移 160 ms、首片偏移 260 ms、片间隔 18 ms、刷新间隔 2000 ms；载荷不超过 494 字节并按 MTU 缩小。"
                     } else {
                         "协议 20 默认：首图等待 1300 ms、信息偏移 150 ms、首片偏移 240 ms、片间隔 16 ms、刷新间隔 450 ms；按片数使用 450/550/650 ms 起始间隔。"
                     },
-                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Text("兼容 JPEG 上限快捷值", style = MaterialTheme.typography.bodySmall)

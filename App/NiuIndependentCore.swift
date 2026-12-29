@@ -138,6 +138,27 @@ enum NiuProjectionSourceMode: String, CaseIterable, Sendable {
     var isIndependent: Bool { self != .carPlay }
 }
 
+/// Pure source-selection predicate shared by the receiver UI and smoke tests.
+/// Independent projection belongs only to local NIU Wi-Fi/Bluetooth output;
+/// remote receiver modes and other outputs must not depend on a persisted NIU source.
+enum NiuProjectionSourceSelection {
+    static func effectiveSource(localMode: Bool, niuProjection: Bool,
+                                selected: NiuProjectionSourceMode) -> NiuProjectionSourceMode {
+        guard localMode, niuProjection, selected.isIndependent else { return .carPlay }
+        return selected
+    }
+
+    static func usesIndependentSource(localMode: Bool, niuProjection: Bool,
+                                      selected: NiuProjectionSourceMode) -> Bool {
+        effectiveSource(localMode: localMode, niuProjection: niuProjection, selected: selected).isIndependent
+    }
+
+    static func requiresLocalCarPlay(localMode: Bool, niuProjection: Bool,
+                                     selected: NiuProjectionSourceMode) -> Bool {
+        localMode && !usesIndependentSource(localMode: localMode, niuProjection: niuProjection, selected: selected)
+    }
+}
+
 /// Read the persisted source only on the first eligible activation. A skipped launch
 /// is final too: returning from an authorization sheet must not trigger a second start.
 struct NiuColdStart {

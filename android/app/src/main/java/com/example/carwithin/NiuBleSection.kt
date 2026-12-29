@@ -1358,9 +1358,10 @@ internal fun NiuBleSection(
                                     },
                                 )
                             }
-                            Text(
-                                "开启后，从附近设备保存当前车辆已绑定的蓝牙仪表时，预设名称使用账号车辆摘要；关闭后使用蓝牙广播名。仅影响本机显示名称，不改变设备摘要、绑定或自动连接。",
-                                style = MaterialTheme.typography.bodySmall,
+                            NiuConciseNote(
+                                summary = "保存已绑定仪表时使用账号车辆摘要命名，仅影响本机显示，不改变绑定或自动连接。",
+                                details = "开启后，从附近设备保存当前车辆已绑定的蓝牙仪表时，预设名称使用账号车辆摘要；关闭后使用蓝牙广播名。仅影响本机显示名称，不改变设备摘要、绑定或自动连接。",
+                                maxLines = 2,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
@@ -2094,13 +2095,14 @@ internal fun NiuBleSection(
                                         }
                                     }
                                 }
-                                Text(
-                                    if (state.liveAuthorization?.navigation == true) {
+                                NiuConciseNote(
+                                    summary = "仅接收通知并统计包数与字节数，不保存内容、不显示原始报文。",
+                                    details = if (state.liveAuthorization?.navigation == true) {
                                         "仅接收通知并统计包数与字节数，不保存内容、不显示原始报文。车辆授权会话已绑定导航字段能力；写入仍只由现有授权测试显式触发。"
                                     } else {
                                         "仅接收通知并统计包数与字节数，不保存内容、不显示原始报文。TX 未注入授权导航会话，保持禁用；本页没有发送入口。"
                                     },
-                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 2,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
@@ -2116,9 +2118,9 @@ internal fun NiuBleSection(
                                     color = MaterialTheme.colorScheme.primary,
                                 )
                                 if (liveAuthState.context?.protocolVersion == 21) {
-                                    Text(
-                                        "协议 v2.1 图片：按投屏策略使用无旧版 AES 的图片帧与严格回执；标准模式组内普通片优先无响应，开始/信息/组尾/补发保持有响应。蓝牙 21 车型默认开启自动进入图片导航、自动结束普通导航和自动退出图片导航三项（蓝牙 20 忽略）：未知总线或入场 1500 ms 未确认回执会回退手动提示，仪表拒绝则停止；自动进入开启时需本次已确认进入，否则需本会话至少一张照片获完整确认回执且总线已知；仅开启结束发送 13，仅开启退出发送 14，同时开启则 13 获成功回执后才串行发送 14，任一步被拒、超时、取消或失效均停止，断开、失败或取消不写入。",
-                                        style = MaterialTheme.typography.bodySmall,
+                                    NiuConciseNote(
+                                        summary = "协议 v2.1 图片按投屏策略发送并使用严格回执；自动进出图片导航仅在仪表确认后生效。",
+                                        details = "协议 v2.1 图片：按投屏策略使用无旧版 AES 的图片帧与严格回执；标准模式组内普通片优先无响应，开始/信息/组尾/补发保持有响应。蓝牙 21 车型默认开启自动进入图片导航、自动结束普通导航和自动退出图片导航三项（蓝牙 20 忽略）：未知总线或入场 1500 ms 未确认回执会回退手动提示，仪表拒绝则停止；自动进入开启时需本次已确认进入，否则需本会话至少一张照片获完整确认回执且总线已知；仅开启结束发送 13，仅开启退出发送 14，同时开启则 13 获成功回执后才串行发送 14，任一步被拒、超时、取消或失效均停止，断开、失败或取消不写入。",
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }

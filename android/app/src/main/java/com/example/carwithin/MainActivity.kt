@@ -2036,12 +2036,16 @@ class MainActivity : ComponentActivity() {
                                             Row(verticalAlignment = Alignment.CenterVertically) {
                                                 Column(Modifier.weight(1f)) {
                                                     Text("后台定位保活")
-                                                    Text(
-                                                        if (state.backgroundLocationKeepAlive && !NiuRideTracker.hasPermission(this@MainActivity))
+                                                    NiuConciseNote(
+                                                        summary = if (state.backgroundLocationKeepAlive && !NiuRideTracker.hasPermission(this@MainActivity))
                                                             "定位尚未授权，保活暂未生效。可在系统设置中允许大致位置。"
                                                         else
+                                                            "所有车型默认开启。仅在投屏期间使用低精度定位，不保存、不上传坐标。",
+                                                        details = if (state.backgroundLocationKeepAlive && !NiuRideTracker.hasPermission(this@MainActivity))
+                                                            null
+                                                        else
                                                             "所有车型默认开启。仅在投屏期间使用低精度定位，不保存、不上传坐标。停止投屏、关闭开关或失去权限时停止监听。",
-                                                        style = MaterialTheme.typography.bodySmall,
+                                                        maxLines = 2,
                                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                     )
                                                 }
@@ -2694,14 +2698,21 @@ class MainActivity : ComponentActivity() {
                         else -> "CarLife 画面已就绪 · ${state.width}×${state.height}"
                     },
                         color = colors.primary, style = MaterialTheme.typography.bodyMedium)
-                    Text(if (selectedSource == NiuWifiSourceMode.SCREEN && !state.carLifeRunning)
-                        "连接仪表后，请在首页点「共享手机屏幕并连续发送」"
-                    else if (selectedSource == NiuWifiSourceMode.DASHBOARD && !state.carLifeRunning)
-                        "停车后选择蓝牙预设，启动仪表并允许定位。完成车辆授权后自动发送骑行仪表画面。"
-                    else if (selectedSource == NiuWifiSourceMode.NAVIGATION && !state.carLifeRunning)
-                        "停车后选择蓝牙预设。启动地图并完成授权后，仪表会持续收到地图画面。"
-                    else "停车后选择蓝牙预设或手动连接。授权成功且 CarLife 画面就绪后自动连续发送，切页或切后台会继续投屏，可在首页停止。修改参数后请重新开始发送，修改图片尺寸后需重新启动 CarLife 生效。",
-                        color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                    val selectedIndependentIdle = (selectedSource == NiuWifiSourceMode.SCREEN ||
+                        selectedSource == NiuWifiSourceMode.DASHBOARD ||
+                        selectedSource == NiuWifiSourceMode.NAVIGATION) && !state.carLifeRunning
+                    NiuConciseNote(
+                        summary = if (selectedSource == NiuWifiSourceMode.SCREEN && !state.carLifeRunning)
+                            "连接仪表后，请在首页点「共享手机屏幕并连续发送」"
+                        else if (selectedSource == NiuWifiSourceMode.DASHBOARD && !state.carLifeRunning)
+                            "停车后选择蓝牙预设，启动仪表并允许定位；授权后自动发送骑行仪表画面。"
+                        else if (selectedSource == NiuWifiSourceMode.NAVIGATION && !state.carLifeRunning)
+                            "停车后选择蓝牙预设，启动地图并完成授权后持续发送地图画面。"
+                        else "停车后选择蓝牙预设或手动连接；授权且 CarLife 画面就绪后自动连续发送。",
+                        details = if (selectedIndependentIdle) null else
+                            "停车后选择蓝牙预设或手动连接。授权成功且 CarLife 画面就绪后自动连续发送，切页或切后台会继续投屏，可在首页停止。修改参数后请重新开始发送，修改图片尺寸后需重新启动 CarLife 生效。",
+                        color = colors.onSurfaceVariant,
+                    )
                     FilledTonalButton(onClick = showOutput, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                         colors = ButtonDefaults.filledTonalButtonColors(
                             containerColor = colors.primaryContainer, contentColor = colors.primary,
@@ -4410,10 +4421,10 @@ class MainActivity : ComponentActivity() {
                         }
                         BleOutputPanel.SNAPSHOT -> {
                             Group("实测参数快照") {
-                                Text(
-                                    "仅确认当前车型已在实车正常出图后保存本机蓝牙图片发送与自适应参数快照；不含设备标识或凭据，不跨车型覆盖。恢复时保留当前连接与设备，运行中不可修改。",
-                                    Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-                                    style = MaterialTheme.typography.bodySmall,
+                                NiuConciseNote(
+                                    summary = "仅确认实车正常出图后保存本机蓝牙图片与自适应参数快照；不含设备标识或凭据。",
+                                    details = "仅确认当前车型已在实车正常出图后保存本机蓝牙图片发送与自适应参数快照；不含设备标识或凭据，不跨车型覆盖。恢复时保留当前连接与设备，运行中不可修改。",
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                                 snapshotNotice?.let {
@@ -4982,14 +4993,23 @@ class MainActivity : ComponentActivity() {
             }
         }
         if (active) {
-            Hint(if (ble) {
-                NiuLoc.tr("魔术轮只复用当前蓝牙图片连接的真实通知，不新建蓝牙连接、不写入车辆。独立地图按方向缩放；CarLife 画面按下方映射发送。双击旋钮固定为下一首，不提供映射。")
+            if (ble) {
+                StaticHint(
+                    "魔术轮仅复用当前蓝牙图片连接通知，不新建连接或写入车辆；双击固定下一首。",
+                    details = "魔术轮只复用当前蓝牙图片连接的真实通知，不新建蓝牙连接、不写入车辆。独立地图按方向缩放；CarLife 画面按下方映射发送。双击旋钮固定为下一首，不提供映射。",
+                )
             } else {
-                "双击旋钮固定为下一首，不提供映射。关闭独立地图缩放控制后，仍可用屏幕按钮缩放。"
-            })
+                StaticHint(
+                    "双击旋钮固定为下一首，不提供映射。",
+                    details = "双击旋钮固定为下一首，不提供映射。关闭独立地图缩放控制后，仍可用屏幕按钮缩放。",
+                )
+            }
         }
         if (!ble && model == InstrumentModel.NIU_NXT_HYPER && wheelAvailable) {
-            Hint("兼容模式（NXT 2024）仅处理 NXT Hyper 仪表 Wi-Fi 辅助连接在 v20 下的两种实验性魔术轮通知，默认开启且需同时开启小牛魔术轮；未验证双击，不学习或校准。")
+            StaticHint(
+                "兼容模式（NXT 2024）仅处理 NXT Hyper 辅助连接的两种实验性魔术轮通知，未验证双击。",
+                details = "兼容模式（NXT 2024）仅处理 NXT Hyper 仪表 Wi-Fi 辅助连接在 v20 下的两种实验性魔术轮通知，默认开启且需同时开启小牛魔术轮；未验证双击，不学习或校准。",
+            )
         }
         if (wheelAvailable) {
             NiuWheelCapturePanel(onLog = service::record)
@@ -5006,7 +5026,10 @@ class MainActivity : ComponentActivity() {
                 Rule()
                 WheelDoubleRows()
             }
-            Hint("旋钮方向反转只交换旋转动作，不影响固定为下一首的双击。顺时针/逆时针旋钮两次默认分别为选择和返回，可改为其他动作；仅在短时间恰好连续两次同方向旋转时触发，连续多圈、长时间停顿或正反混转不会触发。")
+            StaticHint(
+                "旋钮方向反转只交换旋转动作，不影响固定为下一首的双击。",
+                details = "旋钮方向反转只交换旋转动作，不影响固定为下一首的双击。顺时针/逆时针旋钮两次默认分别为选择和返回，可改为其他动作；仅在短时间恰好连续两次同方向旋转时触发，连续多圈、长时间停顿或正反混转不会触发。",
+            )
         }
         if (custom && volume) {
             Group("自定义音量键") {
@@ -5015,9 +5038,9 @@ class MainActivity : ComponentActivity() {
                     HandlebarActionRow(service, state, gesture)
                 }
             }
-            Hint("双击设为不映射时，对应的单击立即执行。")
+            StaticHint("双击设为不映射时，对应的单击立即执行。")
         }
-        if (volume) Hint("仅在本应用前台投屏时接管音量键。部分车联组件不响应硬键。")
+        if (volume) StaticHint("仅在本应用前台投屏时接管音量键。部分车联组件不响应硬键。")
     }
 
     @Composable
@@ -5082,6 +5105,17 @@ class MainActivity : ComponentActivity() {
     private fun Hint(content: String) {
         Text(content, Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+
+    @Composable
+    private fun StaticHint(content: String, details: String? = null) {
+        NiuConciseNote(
+            summary = content,
+            details = details,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+            maxLines = 4,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 
     @OptIn(ExperimentalLayoutApi::class)

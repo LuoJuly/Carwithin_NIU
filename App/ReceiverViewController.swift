@@ -978,7 +978,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         niuStatus.text = message; niuCardStatus.text = message
     }
     private func refreshNiuIdleStatus() {
-        guard !running else { return }
+        guard !running, !waitingForNetwork else { return }
         let settings = NiuVideoSettings.load()
         if needsNiuModelSelection {
             updateNiuStatus(CWL("车型未选择，请先选择与仪表匹配的车型预设。"))
@@ -999,7 +999,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         } else {
             targetText = autoDiscover ? CWL("启动时自动发现") : CWL("未填写仪表 IP")
         }
-        var status = CWL("等待启动 CarPlay · {1} · {2} · {3} kbps · 源 {4} · {5} · 仪表 IP：{6}", [
+        let independent = usesLocalIndependentNiuSource
+        let prefix = independent
+            ? CWL("等待启动独立来源") + " · " + NiuIndependentSettings.sourceMode().title
+            : CWL("等待启动 CarPlay")
+        var status = prefix + CWL(" · {1} · {2} · {3} kbps · 源 {4} · {5} · 仪表 IP：{6}", [
             niuIdleVehicleProfileName(settings) + " · " + niuSendSummary(settings),
             settings.frameRate.summary, String(settings.bitrate / 1000),
             settings.sourceFrameRateSummary, link.mode.title, targetText
@@ -1027,6 +1031,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let base: String
         if geometry.sourceWidth == settings.resolution.width && geometry.sourceHeight == settings.resolution.height {
             base = settings.resolution.title
+        } else if usesLocalIndependentNiuSource {
+            base = CWL("{1}（源 {2}×{3}）", [settings.resolution.title,
+                String(geometry.sourceWidth), String(geometry.sourceHeight)])
         } else {
             base = CWL("{1}（CarPlay 源 {2}×{3}）", [settings.resolution.title,
                 String(geometry.sourceWidth), String(geometry.sourceHeight)])
@@ -1216,10 +1223,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let controller = page(CWL("车型默认参数")) { [unowned self] in
             var sections: [SettingsSection] = [
                 SettingsSection(
-                    footer: CWL("按车型和蓝牙协议保存；当前设备未单独保存高级覆盖时使用这里的车型默认值。设备级覆盖在「蓝牙输出设置 → 投屏配置 → 蓝牙 20/21」中修改。"),
+                    footer: CWL("按车型和蓝牙协议保存；设备未单独覆盖时使用这里的默认值。"),
+                    details: CWL("按车型和蓝牙协议保存；当前设备未单独保存高级覆盖时使用这里的车型默认值。设备级覆盖在「蓝牙输出设置 → 投屏配置 → 蓝牙 20/21」中修改。") + "\n\n" + CWL("关闭投屏后修改，下次启动生效；自定义车型的投屏协议可在「蓝牙预设」中切换。"),
                     [
                         .info(CWL("当前车型"), model.title, icon: ("shippingbox", .systemBlue)),
-                        .note(CWL("关闭投屏后修改，下次启动生效；自定义车型的投屏协议可在「蓝牙预设」中切换。"), icon: ("info.circle", .systemGray)),
+                        .note(CWL("关闭投屏后修改，下次启动生效。"), icon: ("info.circle", .systemGray)),
                     ]
                 ),
             ]
@@ -1315,6 +1323,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 }
                 sections.append(SettingsSection(CWL("蓝牙 {1} · 车型默认", [String(describing: (version))]),
                     footer: version == 21
+                        ? CWL("蓝牙 21 默认开启三项导航自动操作；覆盖层清理需先自动进入。")
+                        : CWL("其他 BLE 20 车型仅在进入图片导航后发图。"),
+                    details: version == 21
                         ? CWL("蓝牙 21 所有车型默认开启自动进入图片导航、自动结束普通导航和自动退出图片导航三项；蓝牙 20 忽略。自动结束仅发送 13；自动退出仅发送 14；两项同时开启须先获 13 的成功回执再串行发送 14。覆盖层清理仅在本次自动进入确认进入图片导航后生效。")
                         : CWL("其他 BLE 20 车型不发送 Play 专属初始化或清理，仅在进入图片导航后按兼容时序发图。"),
                     rows))
@@ -1444,8 +1455,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 .info(CWL("配置来源"), deviceProfile == nil
                     ? CWL("跟随车型默认")
                     : CWL("当前设备覆盖"), icon: ("info.circle", .systemBlue)),
-                .note(CWL("宽高、质量、图片上限、分片、间隔、自适应、自动重连、跳过相同画面和车型默认值在「蓝牙输出设置」中修改。"), icon: ("info.circle", .systemGray)),
-                .note(CWL("未保存设备级覆盖时使用「车型默认参数」中的车型默认值；此处保存后仅覆盖当前设备、机型和协议。"), icon: ("info.circle", .systemGray)),
+                .note(CWL("未保存覆盖时跟随车型默认；保存后仅覆盖当前设备、机型和协议。"), icon: ("info.circle", .systemGray)),
             ]
             let validation = draft.validate()
             if let notice {
@@ -1455,7 +1465,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 configRows.append(.note(messages.joined(separator: CWL("；")), icon: ("exclamationmark.triangle", .systemOrange)))
             }
             sections.append(SettingsSection(CWL("当前配置"),
-                footer: CWL("仅保存在本机，不含设备标识或凭据；未设置时沿用现有车型参数。保存后下一次启动连续投屏或单张测试生效。"),
+                footer: CWL("仅保存在本机，不含凭据；保存后下次启动连续投屏或单张测试生效。"),
+                details: CWL("仅保存在本机，不含设备标识或凭据；未设置时沿用现有车型参数。保存后下一次启动连续投屏或单张测试生效。") + "\n\n" + CWL("宽高、质量、图片上限、分片、间隔、自适应、自动重连、跳过相同画面和车型默认值在「蓝牙输出设置」中修改。") + "\n\n" + CWL("未保存设备级覆盖时使用「车型默认参数」中的车型默认值；此处保存后仅覆盖当前设备、机型和协议。"),
                 configRows))
 
             if panel == .device {
@@ -1478,15 +1489,17 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
             if panel != .receipt {
                 var lifecycleRows: [SettingsRow] = []
+                var lifecycleDetails: [String] = []
                 if resolution.requested == .automatic {
                     lifecycleRows.append(toggleRow(CWL("自动失败同版本切换"),
                                                    icon: ("arrow.triangle.2.circlepath", .systemOrange),
                                                    value: draft.autoSwitchOnReceiptTimeout) { next in
                         draft.autoSwitchOnReceiptTimeout = next
                     })
-                    lifecycleRows.append(.note(CWL("默认开启；仅连续投屏、自动模式、当前授权连接仍有效时生效。标准→兼容需开始/信息/组尾系统写入成功且出现明确业务回执超时；兼容优先车型→标准仅需真实系统写入失败或明确拒绝，未收到业务回执不算故障。每次启动最多同协议同代切换一次；拒绝、异常、格式错误、授权异常、断链、权限、设备/协议变化、手动停止、单张测试不切换，不跨版本。"), icon: ("exclamationmark.shield", .systemGray)))
+                    lifecycleRows.append(.switchHint(CWL("默认开启；仅连续投屏且自动模式生效，每次启动最多切换一次。"), icon: ("exclamationmark.shield", .systemGray)))
+                    lifecycleDetails.append(CWL("默认开启；仅连续投屏、自动模式、当前授权连接仍有效时生效。标准→兼容需开始/信息/组尾系统写入成功且出现明确业务回执超时；兼容优先车型→标准仅需真实系统写入失败或明确拒绝，未收到业务回执不算故障。每次启动最多同协议同代切换一次；拒绝、异常、格式错误、授权异常、断链、权限、设备/协议变化、手动停止、单张测试不切换，不跨版本。"))
                 } else {
-                    lifecycleRows.append(.note(CWL("自动失败同版本切换仅在自动模式生效；当前手动选择{1}。", [resolution.effective.title]), icon: ("info.circle", .systemGray)))
+                    lifecycleRows.append(.switchHint(CWL("仅在自动模式生效；当前手动选择{1}。", [resolution.effective.title]), icon: ("info.circle", .systemGray)))
                 }
                 if protocolVersion == 21 {
                     lifecycleRows.append(toggleRow(CWL("自动进入图片导航"),
@@ -1504,9 +1517,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                                                    value: draft.v21AutoNavigationExit) { next in
                         draft.v21AutoNavigationExit = next
                     })
-                    lifecycleRows.append(.note(CWL("首次传图前按车辆总线发送一次入场请求；未知总线或写入成功后 1500 ms 未收到仪表回执时回退手动提示，仪表拒绝则停止；仅在实连蓝牙 21 生效。"), icon: ("info.circle", .systemGray)))
-                    lifecycleRows.append(.note(CWL("仅在正常手动停止且满足退出条件时发送一次普通导航结束字段（13）；若同时开启自动退出图片导航，须先收到仪表对 13 的成功回执后才发送 14；任一步被拒、超时、取消或授权失效均停止，不发送后续字段。"), icon: ("info.circle", .systemGray)))
-                    lifecycleRows.append(.note(CWL("仅在正常手动停止且连接、授权和本会话仍有效时发送一次退出；自动进入和自动退出同时开启时需本次已确认自动进入，仅开启自动退出时需本会话至少一张照片已获完整确认回执且总线已知；断开、失败或取消不写入。"), icon: ("info.circle", .systemGray)))
+                    lifecycleRows.append(.switchHint(CWL("开始投屏时自动进入图片导航。"), icon: ("info.circle", .systemGray)))
+                    lifecycleDetails.append(CWL("首次传图前按车辆总线发送一次入场请求；未知总线或写入成功后 1500 ms 未收到仪表回执时回退手动提示，仪表拒绝则停止；仅在实连蓝牙 21 生效。"))
+                    lifecycleRows.append(.switchHint(CWL("停止投屏时结束普通导航。"), icon: ("info.circle", .systemGray)))
+                    lifecycleDetails.append(CWL("仅在正常手动停止且满足退出条件时发送一次普通导航结束字段（13）；若同时开启自动退出图片导航，须先收到仪表对 13 的成功回执后才发送 14；任一步被拒、超时、取消或授权失效均停止，不发送后续字段。"))
+                    lifecycleRows.append(.switchHint(CWL("停止投屏时退出图片导航。"), icon: ("info.circle", .systemGray)))
+                    lifecycleDetails.append(CWL("仅在正常手动停止且连接、授权和本会话仍有效时发送一次退出；自动进入和自动退出同时开启时需本次已确认自动进入，仅开启自动退出时需本会话至少一张照片已获完整确认回执且总线已知；断开、失败或取消不写入。"))
                 }
                 lifecycleRows.append(toggleRow(CWL("静止画面保活"),
                                                icon: ("pause.circle", .systemGreen),
@@ -1516,7 +1532,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 if draft.staticFrameKeepAliveEnabled {
                     lifecycleRows.append(numericRow(.staticFrameKeepAliveIntervalMilliseconds))
                 }
-                lifecycleRows.append(.note(CWL("默认关闭；开启后画面静止时按间隔重复实际最近有效帧，不会在失去画面、连接或授权时继续发送。"), icon: ("info.circle", .systemGray)))
+                lifecycleRows.append(.switchHint(CWL("静止时按间隔重发最近有效帧；失去画面、连接或授权即停止。"), icon: ("info.circle", .systemGray)))
+                lifecycleDetails.append(CWL("默认关闭；开启后画面静止时按间隔重复实际最近有效帧，不会在失去画面、连接或授权时继续发送。"))
                 if protocolVersion == 21 {
                     lifecycleRows.append(toggleRow(CWL("导航覆盖层清理（兼容模式）"),
                                                    icon: ("eraser", .systemTeal),
@@ -1526,12 +1543,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     if draft.overlayCleanupEnabled {
                         lifecycleRows.append(numericRow(.overlayCleanupIntervalMilliseconds))
                     }
-                    lifecycleRows.append(.note(CWL("仅在本次自动进入已获仪表确认后启用；首次 900 ms 后按周期在图片批次之间发送，复用 Play 清理字段并以 21 普通导航字段格式发送，不伪造回执。"), icon: ("info.circle", .systemGray)))
+                    lifecycleRows.append(.switchHint(CWL("仅在本次自动进入确认后启用，按周期清理，不伪造回执。"), icon: ("info.circle", .systemGray)))
+                    lifecycleDetails.append(CWL("仅在本次自动进入已获仪表确认后启用；首次 900 ms 后按周期在图片批次之间发送，复用 Play 清理字段并以 21 普通导航字段格式发送，不伪造回执。"))
                 } else {
-                    lifecycleRows.append(.note(CWL("NXT Play BLE20 保持既有兼容调度与覆盖层清理；其他 20 兼容不发 Play 专属初始化或清理，仅在进入图片导航后按兼容时序发图。"), icon: ("info.circle", .systemGray)))
+                    lifecycleRows.append(.switchHint(CWL("NXT Play BLE20 保留原有调度；其他 20 仅在进入图片导航后发图。"), icon: ("info.circle", .systemGray)))
+                    lifecycleDetails.append(CWL("NXT Play BLE20 保持既有兼容调度与覆盖层清理；其他 20 兼容不发 Play 专属初始化或清理，仅在进入图片导航后按兼容时序发图。"))
                 }
                 sections.append(SettingsSection(CWL("时序与保活"),
                     footer: CWL("修改后保存，下一次启动投屏生效；停止、取消或切换时清理全部定时器。"),
+                    details: lifecycleDetails.joined(separator: "\n\n"),
                     lifecycleRows))
 
                 if resolution.effective != .standard {
@@ -1543,24 +1563,31 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                         numericRow(.compatibilityChunkSpacingMilliseconds),
                         numericRow(.compatibilityRefreshIntervalMilliseconds),
                     ]
-                    compatRows.append(.note(protocolVersion == 21
+                    let compatDetail = protocolVersion == 21
                         ? CWL("21 兼容使用已授权 21 图片帧与原校验，载荷最多 494 字节并按 MTU/写入上限缩小；默认首图等待 1000ms、信息偏移 160ms、首片 260ms、片间 18ms、刷新 2000ms。")
-                        : CWL("20 兼容复用 Play 调度；默认首图等待 1300ms、信息偏移 150ms、首片 240ms、片间 16ms，刷新按片数 450/550/650ms 且不小于所设刷新间隔。Play 保留专用初始化，其他 20 仅在进入图片导航后按兼容时序发图。"),
+                        : CWL("20 兼容复用 Play 调度；默认首图等待 1300ms、信息偏移 150ms、首片 240ms、片间 16ms，刷新按片数 450/550/650ms 且不小于所设刷新间隔。Play 保留专用初始化，其他 20 仅在进入图片导航后按兼容时序发图。")
+                    compatRows.append(.note(protocolVersion == 21
+                        ? CWL("沿用 21 图片帧与原校验，默认时序可按需调整。")
+                        : CWL("复用 Play 调度；其他 20 仅在进入图片导航后按兼容时序发图。"),
                         icon: ("info.circle", .systemGray)))
-                    compatRows.append(.note(CWL("兼容默认 JPEG 上限 3500 字节，可点上限项快捷选择 3500/4096/6144/9216；首片偏移不能早于信息偏移。按系统写能力优先无响应写入，串行有限队列并尊重写入回调/背压；无业务确认可继续，明确拒绝或写失败立即停止，已发送未确认如实显示且不记录为已确认。"), icon: ("ruler", .systemGray)))
+                    compatRows.append(.note(CWL("默认 JPEG 上限 3500 字节；明确拒绝或写入失败立即停止。"), icon: ("ruler", .systemGray)))
                     sections.append(SettingsSection(CWL("兼容模式参数"),
                         footer: CWL("载荷上限受协议、MTU、写入上限与用户分片上限共同约束。"),
+                        details: compatDetail + "\n\n" + CWL("兼容默认 JPEG 上限 3500 字节，可点上限项快捷选择 3500/4096/6144/9216；首片偏移不能早于信息偏移。按系统写能力优先无响应写入，串行有限队列并尊重写入回调/背压；无业务确认可继续，明确拒绝或写失败立即停止，已发送未确认如实显示且不记录为已确认。"),
                         compatRows))
                 }
             }
             if panel != .timing {
                 let timeoutNote: String
+                let timeoutDetail: String
                 if resolution.effective == .standard {
-                    timeoutNote = CWL("当前为标准模式，兼容参数不生效；业务回执超时用于标准模式确认等待与自动失败同版本切换判断。")
+                    timeoutNote = CWL("标准模式等待业务回执；兼容模式不等待业务确认。")
+                    timeoutDetail = CWL("当前为标准模式，兼容参数不生效；业务回执超时用于标准模式确认等待与自动失败同版本切换判断。")
                 } else {
-                    timeoutNote = CWL("业务回执超时用于标准模式确认等待与自动切换判断；兼容模式不等业务确认即继续，未收到业务回执不算故障，已发送未确认会如实显示且不会记录为已确认。")
+                    timeoutNote = CWL("业务回执超时用于标准模式与自动切换判断；兼容模式不等待确认。")
+                    timeoutDetail = CWL("业务回执超时用于标准模式确认等待与自动切换判断；兼容模式不等业务确认即继续，未收到业务回执不算故障，已发送未确认会如实显示且不会记录为已确认。")
                 }
-                sections.append(SettingsSection(CWL("回执与超时"), [
+                sections.append(SettingsSection(CWL("回执与超时"), details: timeoutDetail, [
                     numericRow(.businessReceiptTimeoutMilliseconds),
                     .note(timeoutNote, icon: ("clock", .systemGray)),
                 ]))
@@ -2587,6 +2614,31 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         return CWL("iOS 27.4 暂不支持本机 CarPlay，请等待后续适配。")
     }
+    private var usesLocalIndependentNiuSource: Bool {
+        NiuProjectionSourceSelection.usesIndependentSource(
+            localMode: modeControl.selectedSegmentIndex == 1,
+            niuProjection: isNiuProjection,
+            selected: NiuIndependentSettings.sourceMode())
+    }
+    private var requiresLocalCarPlayChecks: Bool {
+        NiuProjectionSourceSelection.requiresLocalCarPlay(
+            localMode: modeControl.selectedSegmentIndex == 1,
+            niuProjection: isNiuProjection,
+            selected: NiuIndependentSettings.sourceMode())
+    }
+    private var localCarPlayUnsupported: Bool {
+        unsupportedLocal && requiresLocalCarPlayChecks && !projectionStyle.standalone
+    }
+    private var idleStartButtonTitle: String {
+        usesLocalIndependentNiuSource
+            ? CWL(NiuIndependentSettings.sourceMode().startButtonTitle)
+            : CWL("启动本机 CarPlay")
+    }
+    private func updateVersionNoticeVisibility() {
+        versionNotice.isHidden = compatibility != .warnBeforeUpgrade || UIDevice.current.userInterfaceIdiom != .phone
+            || UserDefaults.standard.bool(forKey: "dismissed274Notice")
+            || usesLocalIndependentNiuSource
+    }
     private let versionNotice = UIButton(type: .system)
     private var running = false
     private var checkingForUpdates = false
@@ -2820,8 +2872,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        if !running { modeChanged() }
-        else { syncNiuLocationKeepAlive() }
+        if !running && !waitingForNetwork { modeChanged() }
+        else if running { syncNiuLocationKeepAlive() }
         wheelAuxiliaryBluetooth?.resumeWheelConfirmation()
         runPendingProjectionCommand()
         requestInitialLocationPermission()
@@ -2961,7 +3013,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         versionNotice.titleLabel?.numberOfLines = 0
         versionNotice.addAction(UIAction { [weak self] _ in
             UserDefaults.standard.set(true, forKey: "dismissed274Notice")
-            self?.versionNotice.isHidden = true
+            self?.updateVersionNoticeVisibility()
         }, for: .touchUpInside)
         versionNotice.isHidden = compatibility != .warnBeforeUpgrade || UIDevice.current.userInterfaceIdiom != .phone
             || UserDefaults.standard.bool(forKey: "dismissed274Notice")
@@ -4702,11 +4754,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         refreshBLEStats()
         let independentBLE = independentCoordinator.isCastingIndependent && independentCoordinator.channel == .ble
         bleRefreshButton.isEnabled = running && (carPlayBLEFrameReady || independentBLE) && projectionBluetooth?.canRefreshOutput == true
+        let independentSelected = usesLocalIndependentNiuSource
         let source: String
         if independentBLE {
             source = CWL("独立来源已就绪：") + independentCoordinator.activeMode.title
-        } else if running && NiuIndependentSettings.sourceMode().isIndependent && outputMode == .niuBLE {
+        } else if running && independentSelected {
             source = CWL("等待独立来源画面")
+        } else if independentSelected {
+            source = CWL("等待启动独立来源") + " · " + NiuIndependentSettings.sourceMode().title
         } else {
             source = !running ? CWL("等待启动 CarPlay") : carPlayBLEFrameReady ? CWL("CarPlay 画面已就绪") : CWL("等待 CarPlay 首帧")
         }
@@ -4959,7 +5014,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         refreshNiuBLECard()
         let local = modeControl.selectedSegmentIndex == 1
         let remote = modeControl.selectedSegmentIndex == 2
-        let bluetoothCarPlay = local && outputMode == .niuBLE && NiuIndependentSettings.sourceMode() == .carPlay
+        let bluetoothCarPlay = local && outputMode == .niuBLE && !usesLocalIndependentNiuSource
         let hideWiFi = local && outputMode == .niuBLE && !bluetoothCarPlay
         let showPresetShortcut = !hideWiFi && (outputMode == .niu || needsNetworkDetails)
         connectionHelp.isHidden = hideWiFi
@@ -5197,12 +5252,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 identity = try AccessoryIdentityStore.loadFromBundle()
                 log(CWL("已从内置资源载入 MFi 身份，ECDSA 自检通过"))
             }
-            startButton.isEnabled = true
-            statusLabel.text = CWL("可以开始连接")
+            if isViewLoaded { refreshHomePresentation() }
         } catch {
             identity = nil
-            statusLabel.text = CWL("尚未导入有效的 MFi 身份"); startButton.isEnabled = false
             log(CWL("尚未导入有效的 MFi 身份。请在 设置 › MFi 身份 中导入 certificate.p7b、leaf.cer 和 private.x963。错误：{1}", [String(describing: error.localizedDescription)]))
+            if isViewLoaded { refreshHomePresentation() }
             if importing { saveIdentityImportResult("failure: \(error.localizedDescription)") }
         }
     }
@@ -5348,7 +5402,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 }
                 return
             }
-            guard source.isIndependent || self.identity != nil else {
+            guard NiuProjectionSourceSelection.usesIndependentSource(
+                localMode: localMode, niuProjection: self.isNiuProjection, selected: source) || self.identity != nil else {
                 self.log("自动启动已跳过：尚未导入有效的 MFi 身份")
                 return
             }
@@ -5360,7 +5415,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 return
             }
             self.log("自动启动：按已选小牛预设\(source.startButtonTitle)")
-            if source.isIndependent {
+            if NiuProjectionSourceSelection.usesIndependentSource(
+                localMode: localMode, niuProjection: self.isNiuProjection, selected: source) {
                 self.startIndependentProjection(mode: source)
             } else {
                 self.toggleReceiver()
@@ -5372,11 +5428,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         Self.niuColdStart.cancel()
         invalidateInstrumentScan()
         if running || waitingForNetwork { stop(holdDashboard: true); return }
-        if unsupportedLocal && modeControl.selectedSegmentIndex == 1 && !projectionStyle.standalone {
+        if localCarPlayUnsupported {
             statusLabel.text = unsupportedMessage
             return
         }
-        if modeControl.selectedSegmentIndex == 1, !projectionStyle.standalone, calls.hasCall {
+        if requiresLocalCarPlayChecks, !projectionStyle.standalone, calls.hasCall {
             let message = CWL("通话中暂不启动本机 CarPlay，请在通话结束后重试。")
             statusLabel.text = message
             log(message)
@@ -5400,9 +5456,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         // A session-only black-map restart reuses the current network without async WiFi rematching.
         if !automaticLocalMapFallback,
            beginGlobalAutoMatchCurrentWiFiIfNeeded(onReady: { [weak self] in self?.toggleReceiver() }) { return }
-        if modeControl.selectedSegmentIndex == 1,
-           (outputMode == .niu || outputMode == .niuBLE),
-           NiuIndependentSettings.sourceMode().isIndependent {
+        if usesLocalIndependentNiuSource {
             startIndependentProjection(mode: NiuIndependentSettings.sourceMode(), allowGlobalAutoMatch: false)
             return
         }
@@ -6262,11 +6316,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     private var niuAutoStartIdentityAvailable: Bool {
-        if modeControl.selectedSegmentIndex == 1,
-           (outputMode == .niu || outputMode == .niuBLE),
-           NiuIndependentSettings.sourceMode().isIndependent {
-            return true
-        }
+        if usesLocalIndependentNiuSource { return true }
         return identity != nil
     }
 
@@ -6520,7 +6570,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         if let message {
             statusLabel.text = message
             if outputMode == .niu { updateNiuStatus(message) }
-            if modeControl.selectedSegmentIndex == 1, NiuIndependentSettings.sourceMode().isIndependent {
+            if usesLocalIndependentNiuSource {
                 updateIndependentPanelState(status: message)
             }
             log(message)
@@ -8127,7 +8177,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     owner.waitingForNetwork = false
                     owner.modeControl.isEnabled = true
                     owner.setEditing(true)
-                    owner.startButton.setTitle(CWL("启动本机 CarPlay"), for: .normal)
+                    owner.startButton.setTitle(owner.idleStartButtonTitle, for: .normal)
                     owner.updateNiuSetupDiagnostic(token: diagnosticToken,
                                                    at: ProcessInfo.processInfo.systemUptime) { diagnostic in
                         let now = ProcessInfo.processInfo.systemUptime
@@ -10205,7 +10255,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                             diagnostic.pending(.firstFrame, detail: CWL("等待启动投屏"), at: now)
                         }
                     }
-                    self.startButton.setTitle(CWL("启动本机 CarPlay"), for: .normal)
+                    self.startButton.setTitle(self.idleStartButtonTitle, for: .normal)
                     self.log("Wi-Fi 地址已稳定，继续启动")
                     self.restartingAutomatically = resuming || self.networkRestartCount > 0
                     self.toggleReceiver()
@@ -10478,7 +10528,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         modeChanged()
         updateIndependentPanelState()
         statusLabel.text = keptIndependentPreview ? independentCoordinator.currentStatus
-            : (identity == nil && !projectionStyle.standalone ? CWL("需要导入 MFi 身份") : CWL("已停止"))
+            : (identity == nil && !projectionStyle.standalone && !usesLocalIndependentNiuSource
+                ? CWL("需要导入 MFi 身份") : CWL("已停止"))
         log(CWL("CarPlay 接收已停止"))
     }
 
@@ -10781,11 +10832,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         NiuIndependentSettings.setSourceMode(mode)
         resetNiuAutoStop()
         if mode.isIndependent { independentCoordinator.stop(reason: nil) }
-        updateIndependentPanelState()
-        if outputMode == .niuBLE {
-            refreshNetworkSummary()
-            refreshNiuBLECard()
-        }
+        refreshHomePresentation()
         reloadVisibleSettings()
     }
 
@@ -11654,21 +11701,23 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             }
         }
     }
-    @objc private func modeChanged() {
-        niuPhoneHotspotPasswordField.remaskPassword()
-        stopVogeTestPattern()
-        if UIDevice.current.userInterfaceIdiom == .phone { modeControl.selectedSegmentIndex = 1 }
-        UserDefaults.standard.set(modeControl.selectedSegmentIndex, forKey: "connectionMode")
+    private func refreshHomePresentation() {
+        guard !running, !waitingForNetwork else { return }
         let local = modeControl.selectedSegmentIndex == 1
         let remote = modeControl.selectedSegmentIndex == 2
-        receiverBrowser.stop(); remoteTarget = nil
-        receiverPicker.isHidden = !remote
+        let independentSource = NiuIndependentSettings.sourceMode()
+        let localIndependent = usesLocalIndependentNiuSource
+        let title: String
         if remote {
-            receiverPicker.menu = nil; receiverPicker.isEnabled = false
-            receiverPicker.setTitle(CWL("正在搜索 iPad 接收端…"), for: .normal)
-            receiverBrowser.start()
+            title = CWL("连接到 iPad")
+        } else if local && localIndependent {
+            title = niuSourceTitle(independentSource)
+        } else if local {
+            title = projectionStyle.standalone ? CWL("兼容模式")
+                : projectionStyle == .hybrid ? CWL("混合模式") : CWL("本机 CarPlay")
+        } else {
+            title = CWL("CarPlay 接收屏")
         }
-        let title = remote ? CWL("连接到 iPad") : local ? (projectionStyle.standalone ? CWL("兼容模式") : projectionStyle == .hybrid ? CWL("混合模式") : CWL("本机 CarPlay")) : CWL("CarPlay 接收屏")
         let headingText = NSMutableAttributedString(string: title)
         if local, let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
             headingText.append(NSAttributedString(string: "（\(version)）", attributes: [
@@ -11677,28 +11726,69 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             ]))
         }
         heading.attributedText = headingText
-        explanation.text = remote ? CWL("选择一台 iPad，把这台 iPhone 的 CarPlay 投送到它的屏幕。")
-            : local ? CWL("无需外接盒子，直接在这台 iPhone 上启动并显示 CarPlay。") : CWL("接收另一台 iPhone 的导航、音乐和触控画面。")
-        connectionHelp.text = remote
-            ? CWL("让 iPhone 和 iPad 连接同一个 Wi-Fi。")
-            : local ? CWL("先在系统设置连接 Wi-Fi，再在 CarWithin 选择对应预设。")
-            : CWL("先启动此接收屏，再从另一台 iPhone 发起连接。")
+        if remote {
+            explanation.text = CWL("选择一台 iPad，把这台 iPhone 的 CarPlay 投送到它的屏幕。")
+            connectionHelp.text = CWL("让 iPhone 和 iPad 连接同一个 Wi-Fi。")
+        } else if local && localIndependent {
+            explanation.text = niuSourceDetail(independentSource)
+            connectionHelp.text = CWL("独立来源使用当前小牛 Wi-Fi 或蓝牙连接，无需启动 CarPlay。")
+        } else if local {
+            explanation.text = CWL("无需外接盒子，直接在这台 iPhone 上启动并显示 CarPlay。")
+            connectionHelp.text = CWL("先在系统设置连接 Wi-Fi，再在 CarWithin 选择对应预设。")
+        } else {
+            explanation.text = CWL("接收另一台 iPhone 的导航、音乐和触控画面。")
+            connectionHelp.text = CWL("先启动此接收屏，再从另一台 iPhone 发起连接。")
+        }
         refreshNetworkSummary()
         refreshVideoOutputSummary()
-        startButton.isEnabled = projectionStyle.standalone || (identity != nil && !(local && unsupportedLocal))
+        startButton.isEnabled = projectionStyle.standalone || (identity != nil && !localCarPlayUnsupported)
         startButton.configuration?.image = UIImage(systemName: "play.fill")
-        startButton.setTitle(remote ? CWL("连接到 iPad") : local ? CWL("启动本机 CarPlay") : CWL("启动 CarPlay 接收屏"), for: .normal)
-        statusLabel.text = identity == nil ? CWL("需要导入 MFi 身份") : remote ? CWL("请选择接收端") : CWL("准备就绪")
+        let startTitle: String
+        if remote {
+            startTitle = CWL("连接到 iPad")
+        } else if local && localIndependent {
+            startTitle = CWL(independentSource.startButtonTitle)
+        } else if local {
+            startTitle = CWL("启动本机 CarPlay")
+        } else {
+            startTitle = CWL("启动 CarPlay 接收屏")
+        }
+        startButton.setTitle(startTitle, for: .normal)
+        if localIndependent {
+            statusLabel.text = identity == nil
+                ? CWL("独立来源无需 MFi 身份：") + independentSource.title + CWL("，点击开始即可。")
+                : CWL("独立来源已选择：") + independentSource.title
+        } else {
+            statusLabel.text = identity == nil ? CWL("需要导入 MFi 身份")
+                : remote ? CWL("请选择接收端") : CWL("准备就绪")
+        }
         updateIndependentPanelState()
+        updateVersionNoticeVisibility()
         if projectionStyle.standalone {
             startButton.setTitle(CWL("启动兼容模式"), for: .normal)
             explanation.text = unsupportedLocal ? unsupportedMessage : CWL("兼容模式独立运行，无需启动 CarPlay。动态测试画面可检查边距和流畅度，无需定位。")
             statusLabel.text = projectionStyle == .testPattern ? CWL("动态测试画面") : CWL("GPS 数字仪表")
-        } else if local && unsupportedLocal {
+        } else if local && !localIndependent && unsupportedLocal {
             explanation.text = unsupportedMessage
             connectionHelp.text = nil
             statusLabel.text = CWL("当前系统暂不支持本机 CarPlay")
+            startButton.isEnabled = false
         }
+    }
+    @objc private func modeChanged() {
+        niuPhoneHotspotPasswordField.remaskPassword()
+        stopVogeTestPattern()
+        if UIDevice.current.userInterfaceIdiom == .phone { modeControl.selectedSegmentIndex = 1 }
+        UserDefaults.standard.set(modeControl.selectedSegmentIndex, forKey: "connectionMode")
+        let remote = modeControl.selectedSegmentIndex == 2
+        receiverBrowser.stop(); remoteTarget = nil
+        receiverPicker.isHidden = !remote
+        if remote {
+            receiverPicker.menu = nil; receiverPicker.isEnabled = false
+            receiverPicker.setTitle(CWL("正在搜索 iPad 接收端…"), for: .normal)
+            receiverBrowser.start()
+        }
+        refreshHomePresentation()
         refreshCurrentNetwork(requestPermission: false)
     }
     private func setEditing(_ value: Bool) {
@@ -12704,7 +12794,7 @@ extension ReceiverViewController {
                 self.waitingForNetwork = false
                 self.modeControl.isEnabled = true
                 self.setEditing(true)
-                self.startButton.setTitle(CWL("启动本机 CarPlay"), for: .normal)
+                self.startButton.setTitle(self.idleStartButtonTitle, for: .normal)
                 self.updateNiuSetupDiagnostic(token: diagnosticToken) { diagnostic in
                     let now = ProcessInfo.processInfo.systemUptime
                     diagnostic.complete(.networkJoin, at: now)
@@ -13031,7 +13121,7 @@ extension ReceiverViewController {
                         self.waitingForNetwork = false
                         self.modeControl.isEnabled = true
                         self.setEditing(true)
-                        self.startButton.setTitle(CWL("启动本机 CarPlay"), for: .normal)
+                        self.startButton.setTitle(self.idleStartButtonTitle, for: .normal)
                         self.continuingNiuJoin = true
                         self.toggleReceiver()
                         self.continuingNiuJoin = false
@@ -13911,7 +14001,9 @@ extension ReceiverViewController {
                 SettingsSection(CWL("电池"), [
                     .page(CWL("电池与 BMS"), icon: ("battery.100", .systemGreen)) { [unowned self] in self.antBMS.settingsPage() }
                 ]),
-                SettingsSection(CWL("后台与画中画"), footer: projectionStyle.standalone ? nil : CWL("锁屏前，请在 iPhone「设置 › 通用 › CarPlay › CarWithin」中打开「锁定时允许 CarPlay」。后台运行会增加耗电。画中画仅显示实时画面。离开 App 时自动开启需打开 iPhone「设置 › 通用 › 画中画」中的自动选项。\n所有车型默认开启后台定位保活，启动 App 时分步申请“始终”权限。仅在投屏运行且已获“始终”定位权限时生效。停止/关闭/失权立即释放。开启后，Ultra 投屏还会在后台持续获取 GPS 车速，可能增加耗电。测速不保存或上传坐标，不改变后台音频、画中画或地图定位。iOS 可能回收后台定位或挂起 App，开启不保证一定不断连。"), [
+                SettingsSection(CWL("后台与画中画"),
+                    footer: projectionStyle.standalone ? nil : CWL("锁屏投屏需允许锁定时使用 CarPlay。定位保活需“始终”权限，会增加耗电，不保存或上传坐标。"),
+                    details: projectionStyle.standalone ? nil : CWL("锁屏前，请在 iPhone「设置 › 通用 › CarPlay › CarWithin」中打开「锁定时允许 CarPlay」。后台运行会增加耗电。画中画仅显示实时画面。离开 App 时自动开启需打开 iPhone「设置 › 通用 › 画中画」中的自动选项。\n所有车型默认开启后台定位保活，启动 App 时分步申请“始终”权限。仅在投屏运行且已获“始终”定位权限时生效。停止/关闭/失权立即释放。开启后，Ultra 投屏还会在后台持续获取 GPS 车速，可能增加耗电。测速不保存或上传坐标，不改变后台音频、画中画或地图定位。iOS 可能回收后台定位或挂起 App，开启不保证一定不断连。"), [
                     .control(CWL("锁屏与后台继续运行"), icon: ("lock.fill", .systemPurple), keepAliveSwitch),
                     .control(CWL("后台定位保活"), icon: ("location.fill", .systemGreen), globalLocationKeepAliveSwitch),
                     .action(CWL("定位权限"), icon: ("location.circle", .systemGray), detail: { [unowned self] in
@@ -14053,8 +14145,7 @@ extension ReceiverViewController {
         }
         do {
             identity = try AccessoryIdentityStore.importIdentity(from: urls)
-            startButton.isEnabled = true
-            statusLabel.text = CWL("可以开始连接")
+            refreshHomePresentation()
             log(CWL("已导入本机 MFi 身份，ECDSA 自检和 certificate.p7b 检查通过"))
         } catch {
             alert(CWL("无法导入 MFi 身份"), error.localizedDescription)
@@ -14347,12 +14438,16 @@ extension ReceiverViewController {
             if output == HeadUnitOutput.niu.rawValue {
                 headerRows.insert(.info(CWL("仪表与源画面"), niuSendSummary(NiuVideoSettings.load())), at: 0)
             }
-            let marginFooter = output == HeadUnitOutput.niu.rawValue
-                ? CWL("按 CarPlay 源画面的像素计算（小屏会自动放大源画布）。小牛 NX 风速 Pro 默认上边距 32 像素，NX Hyper 默认上边距 48 像素，NX Pro 2025 默认下边距 16 像素。边距会为可用区域保留至少 320 像素，其它车型默认全屏。边距按车型与尺寸独立保存，尊重已有用户保存值且不跨车型污染；下次启动 CarPlay、独立地图或骑行仪表时生效。独立地图和骑行仪表按发送分辨率计算。")
+            let isNiuOutput = output == HeadUnitOutput.niu.rawValue
+            let marginFooter = isNiuOutput
+                ? CWL("按源画面像素设置边距，按车型和尺寸保存，下次启动生效。")
                 : CWL("按输出画面的像素计算，每种输出分别保存，下次启动 CarPlay 时生效。区域每边至少保留 320 像素。")
+            let marginDetails = isNiuOutput
+                ? CWL("按 CarPlay 源画面的像素计算（小屏会自动放大源画布）。小牛 NX 风速 Pro 默认上边距 32 像素，NX Hyper 默认上边距 48 像素，NX Pro 2025 默认下边距 16 像素。边距会为可用区域保留至少 320 像素，其它车型默认全屏。边距按车型与尺寸独立保存，尊重已有用户保存值且不跨车型污染；下次启动 CarPlay、独立地图或骑行仪表时生效。独立地图和骑行仪表按发送分辨率计算。")
+                : nil
             return [
                 SettingsSection(self.headUnitOutput.selectedTitle, headerRows),
-                SettingsSection(CWL("边距"), footer: (self.editingLockedFooter.map { $0 + "\n" } ?? "") + marginFooter, [
+                SettingsSection(CWL("边距"), footer: (self.editingLockedFooter.map { $0 + "\n" } ?? "") + marginFooter, details: marginDetails, [
                     margin(CWL("左"), \.left, limit: plan.width),
                     margin(CWL("右"), \.right, limit: plan.width),
                     margin(CWL("上"), \.top, limit: plan.height),
@@ -15155,7 +15250,8 @@ extension ReceiverViewController {
         let customSection = SettingsSection(
             CWL("小牛投屏"),
             headerImage: "niu_nxt_hyper",
-            footer: CWL("左滑或长按 Wi-Fi 自定义行可分享、编辑名称、删除。蓝牙自定义行由内置车型出厂默认创建，可左滑或长按删除，版本或投屏协议可在「蓝牙预设」调整。分享导出 .cwprofile 文件，不包含 Wi-Fi/密码/IP/蓝牙/车辆/账户/定位或私有权限。导入不会覆盖同名配置，也不会改动本机网络绑定或私有权限。切换配置不会自动启动或发起连接。"),
+            footer: CWL("左滑或长按可管理自定义行；分享不含密码、Wi-Fi 或定位信息，切换不会自动启动。"),
+            details: CWL("左滑或长按 Wi-Fi 自定义行可分享、编辑名称、删除。蓝牙自定义行由内置车型出厂默认创建，可左滑或长按删除，版本或投屏协议可在「蓝牙预设」调整。分享导出 .cwprofile 文件，不包含 Wi-Fi/密码/IP/蓝牙/车辆/账户/定位或私有权限。导入不会覆盖同名配置，也不会改动本机网络绑定或私有权限。切换配置不会自动启动或发起连接。"),
             customRows)
         let wifiRows: [SettingsRow] = NiuPreset.byModelYear.map { preset in
             let badge = preset.modelIdentity == .fxtUltra2025 ? CWL(" · 未验证") : ""
@@ -15313,7 +15409,9 @@ extension ReceiverViewController {
                 ? CWL("已开启（实验）：每个 IDR 合并 SPS/PPS+IDR，下次投屏生效")
                 : CWL("已关闭（默认）：分离 SPS/PPS 并会话内去重，下次投屏生效")
         }
-        return SettingsSection(CWL("FX Pro 关键帧策略（实验）"), footer: CWL("仅小牛 FX Pro 2025 的 Wi-Fi 输出显示，默认关闭并单独保存。关闭时保持原有行为：主发送路径将每个 IDR 的 SPS/PPS 作为独立配置帧发送并在会话内去重；开启后主发送路径每个 H.264 IDR 以 SPS/PPS+IDR 同一访问单元发送（仍按当前分片格式正常分片），跳过拆分和会话内去重。不改变编码器档位、分辨率、帧率、SPS 等级、GOP、心跳或其他协议默认。切换只在下次启动 CarPlay 或独立投屏生效，不会热改当前会话；日志会标明本次会话策略，首帧写入不代表仪表已显示。"), [
+        return SettingsSection(CWL("FX Pro 关键帧策略（实验）"),
+            footer: CWL("合并发送关键帧可改善部分仪表的兼容性。默认关闭，下次投屏生效。"),
+            details: CWL("仅小牛 FX Pro 2025 的 Wi-Fi 输出显示，默认关闭并单独保存。关闭时保持原有行为：主发送路径将每个 IDR 的 SPS/PPS 作为独立配置帧发送并在会话内去重；开启后主发送路径每个 H.264 IDR 以 SPS/PPS+IDR 同一访问单元发送（仍按当前分片格式正常分片），跳过拆分和会话内去重。不改变编码器档位、分辨率、帧率、SPS 等级、GOP、心跳或其他协议默认。切换只在下次启动 CarPlay 或独立投屏生效，不会热改当前会话；日志会标明本次会话策略，首帧写入不代表仪表已显示。"), [
             niuToggleRow(CWL("关键帧合并发送（实验）"), icon: ("rectangle.compress.vertical", .systemIndigo),
                          value: settings.mergeKeyframeParameterSets) { [unowned self] value in
                 self.saveNiuFXProKeyframeMerge(value)
@@ -15337,11 +15435,18 @@ extension ReceiverViewController {
         let link = NiuWifiLinkSettings.load()
         let settings = NiuVideoSettings.load().adapted(for: link.mode)
         let dashboardAP = NiuDashboardAP.selected()
-        let detail = dashboardAP
-            ? CWL("先发送 05/09，再发送两次 05/07。收到有效 06/07 确认并等待仪表就绪后，分开发送 SPS/PPS 和关键帧。投屏期间保留本车已授权蓝牙连接。开启「连接保活」后每 3 秒发送一次 05/09。")
-            : link.mode == .instrumentWiFi
-            ? CWL("兼容模式临时使用旧握手、零校验并关闭心跳和超时。关闭可恢复原设置，手动调参会退出兼容模式。开启导航启动确认后，收到仪表确认才发送画面。空闲心跳需同时开启周期心跳。")
-            : CWL("手机热点先发送 05/09 握手，再发送两次 05/07。收到有效 06/07 确认并等待仪表就绪后发送画面。开启空闲心跳后，写入空闲超过 3 秒时补发 05/09。")
+        let detail: String
+        let detailNotes: String
+        if dashboardAP {
+            detail = CWL("先握手并等待仪表就绪，再发送画面；连接保活会定期发送心跳。")
+            detailNotes = CWL("先发送 05/09，再发送两次 05/07。收到有效 06/07 确认并等待仪表就绪后，分开发送 SPS/PPS 和关键帧。投屏期间保留本车已授权蓝牙连接。开启「连接保活」后每 3 秒发送一次 05/09。")
+        } else if link.mode == .instrumentWiFi {
+            detail = CWL("兼容模式临时使用旧握手并关闭心跳和超时；导航启动确认后收到仪表确认才发送画面。")
+            detailNotes = CWL("兼容模式临时使用旧握手、零校验并关闭心跳和超时。关闭可恢复原设置，手动调参会退出兼容模式。开启导航启动确认后，收到仪表确认才发送画面。空闲心跳需同时开启周期心跳。")
+        } else {
+            detail = CWL("先握手并等待仪表确认和就绪后发送画面；开启空闲心跳后会自动补发。")
+            detailNotes = CWL("手机热点先发送 05/09 握手，再发送两次 05/07。收到有效 06/07 确认并等待仪表就绪后发送画面。开启空闲心跳后，写入空闲超过 3 秒时补发 05/09。")
+        }
         var rows: [SettingsRow] = []
         if handshake {
             if link.mode == .instrumentWiFi && !dashboardAP {
@@ -15360,7 +15465,7 @@ extension ReceiverViewController {
                     self.saveNiuTransport { $0.strictStart = value }
                 }
             ]
-            return SettingsSection(CWL("启动与握手"), footer: detail, rows)
+            return SettingsSection(CWL("启动与握手"), footer: detail, details: detailNotes, rows)
         }
         rows += linkRows
         if link.mode == .phoneHotspot {
@@ -15399,7 +15504,7 @@ extension ReceiverViewController {
                 }
             ]
         }
-        return SettingsSection(CWL("心跳与自动重连"), footer: detail, rows)
+        return SettingsSection(CWL("心跳与自动重连"), footer: detail, details: detailNotes, rows)
     }
 
     private func niuPacketLogSection(_ settings: NiuVideoSettings) -> SettingsSection {
@@ -15433,8 +15538,10 @@ extension ReceiverViewController {
                 row.checked = { NiuVideoSettings.load().transport.nxDirectStartupPolicy == policy }
                 return row
             }
-            return [SettingsSection(footer: CWL("仅适用于小牛 NX 风速 Pro 2026 的 Wi-Fi 直连会话，独立保存且默认兼容启动；不改变其他车型、普通仪表 Wi-Fi/热点/已配置网络的通用互通设置。运行中不可变更；明确有效拒绝仍停止发送且不会自动重试或误报出画。"),
-                                     rows)]
+            return [SettingsSection(
+                footer: CWL("仅适用于 NX 风速 Pro 2026 直连；默认兼容启动，不改其他车型或模式，运行中不可变更。"),
+                details: CWL("仅适用于小牛 NX 风速 Pro 2026 的 Wi-Fi 直连会话，独立保存且默认兼容启动；不改变其他车型、普通仪表 Wi-Fi/热点/已配置网络的通用互通设置。运行中不可变更；明确有效拒绝仍停止发送且不会自动重试或误报出画。"),
+                rows)]
         }
     }
 
@@ -15473,6 +15580,7 @@ extension ReceiverViewController {
         let editable = !self.running && !self.waitingForNetwork && !self.homePresetShortcutsLocked
         let ap = mode == .instrumentWiFi && NiuDashboardAP.selected()
         if panel == .refresh { niuMotionRefreshSwitch.isOn = settings.refreshAfterMotion }
+        var encodingDetails: [String] = []
         var encoding: [SettingsRow] = [
             .page(CWL("画质"), icon: ("photo.fill", .systemPurple), detail: { NiuVideoSettings.load().quality.title }) { [unowned self] in self.niuQualityPage() },
             .page(CWL("码率"), icon: ("chart.bar.fill", .systemOrange), detail: { NiuVideoSettings.load().bitrateLimit.title }) { [unowned self] in self.niuBitratePage() },
@@ -15490,8 +15598,9 @@ extension ReceiverViewController {
                              value: settings.phoneHotspotLowBitrateAdaptive) { [unowned self] value in
                     self.saveNiuPhoneHotspotLowBitrate(value)
                 },
-                .note(CWL("低码率自适应（手机热点）：默认关；仅手机热点运行期生效：实际编码最高 1 Mbps、发送最高 15 FPS，依据近期写帧耗时/背压逐步降至约 5 FPS，稳定后缓慢恢复；不改用户保存参数或其他输出。"), icon: ("info.circle", .systemGray)),
+                .note(CWL("仅手机热点生效，会根据负载自动降低码率和帧率，不改保存参数。"), icon: ("info.circle", .systemGray)),
             ]
+            encodingDetails.append(CWL("低码率自适应（手机热点）：默认关；仅手机热点运行期生效：实际编码最高 1 Mbps、发送最高 15 FPS，依据近期写帧耗时/背压逐步降至约 5 FPS，稳定后缓慢恢复；不改用户保存参数或其他输出。"))
         }
 
         var fragments: [SettingsRow] = []
@@ -15605,7 +15714,10 @@ extension ReceiverViewController {
             ])]
         case .encoding:
             var sections = [
-                SettingsSection(CWL("画质与编码"), footer: CWL("高效视频压缩按画面变化调整码率和帧率，保留原始分辨率。设置按车型保存，下次投屏生效。"), encoding)
+                SettingsSection(CWL("画质与编码"),
+                    footer: CWL("高效视频压缩按画面变化调整码率和帧率，保留原始分辨率。设置按车型保存，下次投屏生效。"),
+                    details: encodingDetails.isEmpty ? nil : encodingDetails.joined(separator: "\n\n"),
+                    encoding)
             ]
             if let keyframe = niuFXProKeyframeSection(settings) { sections.append(keyframe) }
             return sections
@@ -15707,7 +15819,10 @@ extension ReceiverViewController {
                 row.checked = { NiuVideoSettings.load().advanced.staticRefreshInterval == interval }
                 return row
             }
-            return [SettingsSection(footer: CWL("关闭时不产生额外静止帧。开启后，画面变化超过 18% 时重新计时。达到所选间隔后开始重绘。呼吸/水波按 10 Hz 相位连续刷新，暗场/黑场仅单帧后恢复；开启期间抑制周期软刷新（含等待静止期间），主动延迟开启时暂停。" ), rows)]
+            return [SettingsSection(
+                footer: CWL("画面静止后按设定间隔重绘；画面变化或开启主动延迟时暂停。"),
+                details: CWL("关闭时不产生额外静止帧。开启后，画面变化超过 18% 时重新计时。达到所选间隔后开始重绘。呼吸/水波按 10 Hz 相位连续刷新，暗场/黑场仅单帧后恢复；开启期间抑制周期软刷新（含等待静止期间），主动延迟开启时暂停。"),
+                rows)]
         }
     }
 
@@ -15724,7 +15839,10 @@ extension ReceiverViewController {
                 row.checked = { NiuVideoSettings.load().advanced.staticRefreshEffect == effect }
                 return row
             }
-            return [SettingsSection(footer: CWL("呼吸/水波按 10 Hz 时间相位刷新：亮度 5 秒周期 ±3%，水波沿 8 秒环形轨迹；只有开启独立白圈才在呼吸/水波上叠加相反轨迹的淡白色径向柔光（0.06→0，半径短边 0.55），不再绘制固定描边。暗场为 0.12 遮罩，黑场单帧后立即恢复原图并强制关键帧；暗场/黑场不画光圈。"), rows)]
+            return [SettingsSection(
+                footer: CWL("呼吸渐亮渐暗，水波沿环形移动；开启独立白圈会叠加柔光。暗场单帧恢复，黑场单帧后强制关键帧。"),
+                details: CWL("呼吸/水波按 10 Hz 时间相位刷新：亮度 5 秒周期 ±3%，水波沿 8 秒环形轨迹；只有开启独立白圈才在呼吸/水波上叠加相反轨迹的淡白色径向柔光（0.06→0，半径短边 0.55），不再绘制固定描边。暗场为 0.12 遮罩，黑场单帧后立即恢复原图并强制关键帧；暗场/黑场不画光圈。"),
+                rows)]
         }
     }
 
@@ -15741,7 +15859,10 @@ extension ReceiverViewController {
                 row.checked = { NiuVideoSettings.load().advanced.activeDelayTenths == tenths }
                 return row
             }
-            return [SettingsSection(footer: CWL("范围 0.1–2.0 秒，步进 0.1。主动延迟默认关闭，适用于各小牛 Wi-Fi 连接方式。延迟真实投屏帧，导航/操作反馈相应滞后。仅影响小牛 Wi-Fi 投屏发送，不改其它输出。"), rows)]
+            return [SettingsSection(
+                footer: CWL("仅影响小牛 Wi-Fi 投屏。开启后画面与导航提示会滞后，默认关闭。"),
+                details: CWL("范围 0.1–2.0 秒，步进 0.1。主动延迟默认关闭，适用于各小牛 Wi-Fi 连接方式。延迟真实投屏帧，导航/操作反馈相应滞后。仅影响小牛 Wi-Fi 投屏发送，不改其它输出。"),
+                rows)]
         }
     }
 
@@ -15800,7 +15921,9 @@ extension ReceiverViewController {
         let settings = NiuVideoSettings.load()
         let compensation = settings.aspectCompensation
         let geometry = settings.aspectGeometry
-        return SettingsSection(CWL("画面比例补偿"), footer: geometry.effectiveSummary + "\n" + CWL("仅用于小牛 Wi-Fi。水平与垂直可调 50%–150%（5% 步进）。关闭或两轴相等时画面不变，按车型保存，下次启动 CarPlay 生效。"), [
+        return SettingsSection(CWL("画面比例补偿"),
+            footer: geometry.effectiveSummary + "\n" + CWL("仅用于小牛 Wi-Fi，可调比例；按车型保存，下次启动生效。"),
+            details: CWL("仅用于小牛 Wi-Fi。水平与垂直可调 50%–150%（5% 步进）。关闭或两轴相等时画面不变，按车型保存，下次启动 CarPlay 生效。"), [
             niuToggleRow(CWL("画面比例补偿"), icon: ("aspectratio", .systemGreen),
                          value: compensation.isEnabled) { [unowned self] value in
                 self.saveNiuAspect { $0.isEnabled = value }
@@ -15895,7 +16018,10 @@ extension ReceiverViewController {
                 row.checked = { NiuVideoSettings.load().adapted(for: NiuWifiLinkSettings.load().mode).heartbeatInterval == interval }
                 return row
             }
-            return [SettingsSection(footer: CWL("仅在「周期心跳」开启时生效，默认 3 秒。心跳是现有的 05/09 帧，只在两帧之间或空闲/暂停时发送；关闭周期心跳不会改变旧握手。修改后下次启动 CarPlay 生效。"), rows)]
+            return [SettingsSection(
+                footer: CWL("仅在「周期心跳」开启时生效；修改后下次启动生效。"),
+                details: CWL("仅在「周期心跳」开启时生效，默认 3 秒。心跳是现有的 05/09 帧，只在两帧之间或空闲/暂停时发送；关闭周期心跳不会改变旧握手。修改后下次启动 CarPlay 生效。"),
+                rows)]
         }
     }
 
@@ -15910,7 +16036,10 @@ extension ReceiverViewController {
                 row.checked = { NiuVideoSettings.load().adapted(for: NiuWifiLinkSettings.load().mode).heartbeatTimeout == timeout }
                 return row
             }
-            return [SettingsSection(footer: CWL("默认关闭。开启后从连接建立或最近一次有效心跳/启动 ACK 起计时；即使没有视频帧，超时也会走现有连接失败路径重连。只有有效心跳或成功 06/07 会刷新计时，未知回包不会。修改后下次启动 CarPlay 生效。"), rows)]
+            return [SettingsSection(
+                footer: CWL("默认关闭；开启后心跳超时会触发重连，修改后下次启动生效。"),
+                details: CWL("默认关闭。开启后从连接建立或最近一次有效心跳/启动 ACK 起计时；即使没有视频帧，超时也会走现有连接失败路径重连。只有有效心跳或成功 06/07 会刷新计时，未知回包不会。修改后下次启动 CarPlay 生效。"),
+                rows)]
         }
     }
 
@@ -15966,8 +16095,16 @@ extension ReceiverViewController {
                 return NiuPreset.standardSizeRow(for: current.resolution) == nil
             }
             let sections = [
-                SettingsSection(CWL("标准预设"), footer: CWL("选择标准尺寸会自动保存，默认使用 60 FPS、6 Mbps 和倒计数分片，已选动态帧率时保留动态。NX Pro 2025 和 FX Pro 2025 同样适用。U3 Pro、NXT Ultra 和 FXT Ultra 保留原发送参数。更改尺寸不会切换车型或连接方式。"), NiuPreset.standardSizeRows.map(presetRow)),
-                SettingsSection(footer: CWL("自定义尺寸需为偶数，范围 240–1920（480×192 例外），面积不超过 1920×1080。CarPlay 每边至少 320 像素，小屏会自动放大源画布再缩到仪表尺寸。自定义尺寸不会改动四个官方尺寸或车型预设。"), [custom])
+                SettingsSection(CWL("标准预设"),
+                    footer: CWL("选择标准尺寸会自动保存；更改尺寸不会切换车型或连接方式。"),
+                    details: CWL("选择标准尺寸会自动保存，默认使用 60 FPS、6 Mbps 和倒计数分片，已选动态帧率时保留动态。NX Pro 2025 和 FX Pro 2025 同样适用。U3 Pro、NXT Ultra 和 FXT Ultra 保留原发送参数。更改尺寸不会切换车型或连接方式。"),
+                    NiuPreset.standardSizeRows.map(presetRow)),
+                SettingsSection(
+                    footer: CWL("自定义尺寸需为偶数，并受宽高、面积和 CarPlay 最小边距限制。"),
+                    details: CWL("自定义尺寸需为偶数，范围 240–1920（480×192 例外），面积不超过 1920×1080。CarPlay 每边至少 320 像素，小屏会自动放大源画布再缩到仪表尺寸。自定义尺寸不会改动四个官方尺寸或车型预设。")
+                        + "\n\n" + CWL("输入仪表画面宽度和高度：偶数、240–1920（官方 480×192 例外）、面积不超过 1920×1080。「保存」会在输入有效后可用。未验证尺寸只保证协议能发送。")
+                        + "\n\n" + CWL("该尺寸只是试配建议值；输入新的偶数宽高后会保留当前车型及其试配参数。范围 240–1920（480×192 例外），面积不超过 1920×1080。未验证尺寸只保证协议能发送。"),
+                    [custom])
             ]
             return sections
         }
@@ -15978,8 +16115,8 @@ extension ReceiverViewController {
         let current = NiuVideoSettings.load().resolution
         let alert = UIAlertController(title: preservingModel ? CWL("修改车型尺寸") : CWL("自定义分辨率"),
             message: preservingModel
-                ? CWL("该尺寸只是试配建议值；输入新的偶数宽高后会保留当前车型及其试配参数。范围 240–1920（480×192 例外），面积不超过 1920×1080。未验证尺寸只保证协议能发送。")
-                : CWL("输入仪表画面宽度和高度：偶数、240–1920（官方 480×192 例外）、面积不超过 1920×1080。「保存」会在输入有效后可用。未验证尺寸只保证协议能发送。"),
+                ? CWL("输入偶数宽高（240–1920，480×192 例外），面积≤1920×1080；仅保证协议发送。")
+                : CWL("输入偶数宽高：240–1920（480×192 例外），面积≤1920×1080；有效后可保存。"),
             preferredStyle: .alert)
         let confirm = UIAlertAction(title: CWL("保存"), style: .default) { [weak self, weak alert] _ in
             guard let self, !self.running else { return }
@@ -16034,7 +16171,10 @@ extension ReceiverViewController {
                 row.checked = { NiuVideoSettings.load().frameRate == rate }
                 return row
             }
-            return [SettingsSection(footer: CWL("地图节拍（2–6 FPS）仅在前台使用已获授权的定位速度，间隔 170–500 ms。无权限、后台或速度无效时为 500 ms，不保存位置。\n动态（10–60 FPS）：静止时约 10 FPS 抽样检测并跳过重复画面，画面变化时 30 FPS，连续变化（如拖动地图）最高 60 FPS，且受解析后的「CarPlay 源帧率」上限约束；静止时仍按关键帧间隔补帧。动态只调整发送节奏，不会触发「自动刷新画面」或「大变化后刷新画面」。标准预设默认 60 FPS；小牛 APP 原版为 15 FPS，13 FPS 仅作低码率参考。30 FPS 以上是实验档：仪表可能逐渐积压或花屏，仅用于测试仪表接受的帧率上限。帧率越高，同样画质下码率越高；10 FPS 时每帧运动量更大，更容易出现块状马赛克。修改后下次启动 CarPlay 生效。"), rows)]
+            return [SettingsSection(
+                footer: CWL("动态按画面变化调帧率；超过 30 FPS 可能卡顿或花屏，重启生效。地图节拍仅前台取定位，不保存。"),
+                details: CWL("地图节拍（2–6 FPS）仅在前台使用已获授权的定位速度，间隔 170–500 ms。无权限、后台或速度无效时为 500 ms，不保存位置。\n动态（10–60 FPS）：静止时约 10 FPS 抽样检测并跳过重复画面，画面变化时 30 FPS，连续变化（如拖动地图）最高 60 FPS，且受解析后的「CarPlay 源帧率」上限约束；静止时仍按关键帧间隔补帧。动态只调整发送节奏，不会触发「自动刷新画面」或「大变化后刷新画面」。标准预设默认 60 FPS；小牛 APP 原版为 15 FPS，13 FPS 仅作低码率参考。30 FPS 以上是实验档：仪表可能逐渐积压或花屏，仅用于测试仪表接受的帧率上限。帧率越高，同样画质下码率越高；10 FPS 时每帧运动量更大，更容易出现块状马赛克。修改后下次启动 CarPlay 生效。"),
+                rows)]
         }
     }
 
@@ -16054,7 +16194,10 @@ extension ReceiverViewController {
                 row.checked = { NiuVideoSettings.load().fragmentDelayMs == value }
                 return row
             }
-            return [SettingsSection(footer: CWL("只在「逐片发送」开启时生效。间隔越大，仪表越有时间处理每个 4096 字节分片，拖移花屏通常越少，但实际帧率会下降；0 ms 最快，100 ms 最保守。建议从 1 ms 开始，逐档加大找到画质和流畅度的平衡点。修改后下次启动 CarPlay 生效。"), rows)]
+            return [SettingsSection(
+                footer: CWL("仅在「逐片发送」开启时生效。间隔越大越不易花屏但帧率越低，下次启动生效。"),
+                details: CWL("只在「逐片发送」开启时生效。间隔越大，仪表越有时间处理每个 4096 字节分片，拖移花屏通常越少，但实际帧率会下降；0 ms 最快，100 ms 最保守。建议从 1 ms 开始，逐档加大找到画质和流畅度的平衡点。修改后下次启动 CarPlay 生效。"),
+                rows)]
         }
     }
 
@@ -16072,7 +16215,10 @@ extension ReceiverViewController {
                 row.checked = { NiuVideoSettings.load().autoRefresh == refresh }
                 return row
             }
-            return [SettingsSection(footer: CWL("每隔设定时间自动请求新的 CarPlay 关键帧、重建发送编码器并强制新 IDR，不重连 TCP；自动计时刷新不暂停画面。手动「刷新画面（不重连）」仍会短暂停顿。用于缓解长时间停放后的“越放越糊”。"), rows)]
+            return [SettingsSection(
+                footer: CWL("按设定间隔自动刷新画面，不暂停当前画面；手动刷新会短暂停顿。"),
+                details: CWL("每隔设定时间自动请求新的 CarPlay 关键帧、重建发送编码器并强制新 IDR，不重连 TCP；自动计时刷新不暂停画面。手动「刷新画面（不重连）」仍会短暂停顿。用于缓解长时间停放后的“越放越糊”。"),
+                rows)]
         }
     }
 
@@ -16090,7 +16236,10 @@ extension ReceiverViewController {
                 row.checked = { NiuVideoSettings.load().quality == quality }
                 return row
             }
-            return [SettingsSection(footer: CWL("仅在「码率 = 自动」时生效：每像素每帧比特数，省流 0.10、标准 0.16、清晰 0.24、超清 0.32、极清 0.40。拖动地图出现彩色噪点时优先试「超清/极清」，或直接指定更高码率。修改后下次启动 CarPlay 生效。"), rows)]
+            return [SettingsSection(
+                footer: CWL("仅在「码率 = 自动」时生效；画面出现彩色噪点时建议提高画质或码率。"),
+                details: CWL("仅在「码率 = 自动」时生效：每像素每帧比特数，省流 0.10、标准 0.16、清晰 0.24、超清 0.32、极清 0.40。拖动地图出现彩色噪点时优先试「超清/极清」，或直接指定更高码率。修改后下次启动 CarPlay 生效。"),
+                rows)]
         }
     }
 
@@ -16111,7 +16260,10 @@ extension ReceiverViewController {
                 }
                 return row
             }
-            return [SettingsSection(footer: CWL("标准预设固定 6 Mbps；小牛 Android 原始参考为 1 Mbps。自动档按 宽×高×帧率×画质 计算，最高 6 Mbps。仪表端持续花屏时，先固定 2–4 Mbps 测试是画质不足还是解码器扛不住；固定码率下「画质」不再生效。修改后下次启动 CarPlay 生效。"), rows)]
+            return [SettingsSection(
+                footer: CWL("标准预设固定码率；自动档按画面参数计算。持续花屏时可尝试固定较低码率。"),
+                details: CWL("标准预设固定 6 Mbps；小牛 Android 原始参考为 1 Mbps。自动档按 宽×高×帧率×画质 计算，最高 6 Mbps。仪表端持续花屏时，先固定 2–4 Mbps 测试是画质不足还是解码器扛不住；固定码率下「画质」不再生效。修改后下次启动 CarPlay 生效。"),
+                rows)]
         }
     }
 
@@ -16129,7 +16281,10 @@ extension ReceiverViewController {
                 row.checked = { NiuVideoSettings.load().keyframeInterval == interval }
                 return row
             }
-            return [SettingsSection(footer: CWL("关键帧（IDR）和静止画面补帧都按此间隔发送，可选 1/2/3/5 秒，默认仍为 1 秒（兼容车型默认 2 秒不变）。1 秒更抗丢帧，3/5 秒更省码率；与帧率、码率、校验、SPS 声明互不影响。修改后下次启动 CarPlay 生效。"), rows)]
+            return [SettingsSection(
+                footer: CWL("按此间隔发送关键帧和静止补帧；间隔越短越抗丢帧，越长越省码率。"),
+                details: CWL("关键帧（IDR）和静止画面补帧都按此间隔发送，可选 1/2/3/5 秒，默认仍为 1 秒（兼容车型默认 2 秒不变）。1 秒更抗丢帧，3/5 秒更省码率；与帧率、码率、校验、SPS 声明互不影响。修改后下次启动 CarPlay 生效。"),
+                rows)]
         }
     }
 
@@ -16147,7 +16302,10 @@ extension ReceiverViewController {
                 row.checked = { NiuVideoSettings.load().spsLevel == level }
                 return row
             }
-            return [SettingsSection(footer: CWL("只改写输出码流 SPS 的 level_idc，用于兼容性排查；不会改变编码器或仪表硬件的实际能力。声明低于实际码流可能花屏或拒解，高于仪表支持也可能被拒绝。自动（0）保留 VideoToolbox 原始 SPS。修改后下次启动 CarPlay 生效。"), rows)]
+            return [SettingsSection(
+                footer: CWL("仅用于兼容性排查，不改变实际编码能力；设置不当可能花屏或被拒解。"),
+                details: CWL("只改写输出码流 SPS 的 level_idc，用于兼容性排查；不会改变编码器或仪表硬件的实际能力。声明低于实际码流可能花屏或拒解，高于仪表支持也可能被拒绝。自动（0）保留 VideoToolbox 原始 SPS。修改后下次启动 CarPlay 生效。"),
+                rows)]
         }
     }
 
@@ -16175,7 +16333,10 @@ extension ReceiverViewController {
                 row.checked = { NiuVideoSettings.load().format == format }
                 return row
             }
-            return [SettingsSection(footer: CWL("倒计数是标准分片格式；时间戳＋字节偏移由发送端自动填写时间戳、整帧长度和偏移，该格式没有校验字段；时间戳＋倒计数把 32 位 Unix 秒和剩余分片数一起发送，固定 CRC16。分片格式与分辨率、帧率、码率、关键帧、SPS 声明和校验互不影响。修改后下次启动 CarPlay 生效。"), rows)]
+            return [SettingsSection(
+                footer: CWL("不同格式的校验方式不同；修改格式不影响分辨率、帧率、码率等其他设置。"),
+                details: CWL("倒计数是标准分片格式；时间戳＋字节偏移由发送端自动填写时间戳、整帧长度和偏移，该格式没有校验字段；时间戳＋倒计数把 32 位 Unix 秒和剩余分片数一起发送，固定 CRC16。分片格式与分辨率、帧率、码率、关键帧、SPS 声明和校验互不影响。修改后下次启动 CarPlay 生效。"),
+                rows)]
         }
     }
 
@@ -16235,7 +16396,10 @@ extension ReceiverViewController {
                 row.checked = { NiuVideoSettings.load().sourceFrameRate == rate }
                 return row
             }
-            return [SettingsSection(footer: CWL("自动：启动 CarPlay 时按输出帧率解析，固定 10–30 FPS 请求 30 FPS，固定 40–60 FPS 或「动态（10–60 FPS）」请求 60 FPS；手动 30 / 60 FPS 优先。源只有 30 FPS 时，输出设 60 FPS 也不会产生更多新画面，主要靠码率提升清晰度；源 60 FPS 时每帧运动量减半，P 帧更小、仪表解码压力更低，但手机解码/编码负载更高。修改后需重新启动 CarPlay。"), rows)]
+            return [SettingsSection(
+                footer: CWL("自动跟随输出帧率。60 FPS 会增加手机负载，重启 CarPlay 后生效。"),
+                details: CWL("自动：启动 CarPlay 时按输出帧率解析，固定 10–30 FPS 请求 30 FPS，固定 40–60 FPS 或「动态（10–60 FPS）」请求 60 FPS；手动 30 / 60 FPS 优先。源只有 30 FPS 时，输出设 60 FPS 也不会产生更多新画面，主要靠码率提升清晰度；源 60 FPS 时每帧运动量减半，P 帧更小、仪表解码压力更低，但手机解码/编码负载更高。修改后需重新启动 CarPlay。"),
+                rows)]
         }
     }
 
@@ -16541,9 +16705,12 @@ extension ReceiverViewController {
                 wheelFooter = CWL("设置按档位保存。经典模式单击上下移动，双击确认或返回。Siri＋主页模式下，单击音量＋唤出 Siri，单击音量－回主页。")
             }
             let wheelFooterWithCompatibility = showNxtHyperCompatibility
-                ? wheelFooter + "\n" + CWL("兼容模式（NXT 2024）仅处理 NXT Hyper 仪表 Wi-Fi 辅助连接在 v20 下的两种实验性魔术轮通知，默认开启且需同时开启小牛魔术轮；未验证双击，不学习或校准。")
+                ? wheelFooter + "\n" + CWL("NXT 2024 兼容模式仅处理 NXT Hyper 的实验性魔术轮通知，需开启小牛魔术轮。")
                 : wheelFooter
-            var sections = [SettingsSection(headUnitOutput.selectedTitle, footer: wheelFooterWithCompatibility, wheelRows)]
+            let wheelDetails = showNxtHyperCompatibility
+                ? CWL("兼容模式（NXT 2024）仅处理 NXT Hyper 仪表 Wi-Fi 辅助连接在 v20 下的两种实验性魔术轮通知，默认开启且需同时开启小牛魔术轮；未验证双击，不学习或校准。")
+                : nil
+            var sections = [SettingsSection(headUnitOutput.selectedTitle, footer: wheelFooterWithCompatibility, details: wheelDetails, wheelRows)]
             if handlebarMapping == .custom && (wheelEnabled || volume.isOn) {
                 let available: [CarPlayControl?] = [nil] + CarPlayControl.allCases.map(Optional.some)
                 let volumeActions = customHandlebarActions()
@@ -16587,7 +16754,8 @@ extension ReceiverViewController {
                     let rotationRows = [actionRow(.up, rotary: true), actionRow(.down, rotary: true),
                                         actionRow(.doubleUp, rotary: true), actionRow(.doubleDown, rotary: true)]
                     sections.append(SettingsSection(CWL("自定义旋钮"),
-                        footer: CWL("旋钮方向反转只交换旋转动作，不影响固定为下一首的双击。顺时针/逆时针旋钮两次默认分别为选择和返回，可改为其他动作；仅在短时间恰好连续两次同方向旋转时触发，连续多圈、长时间停顿或正反混转不会触发。"),
+                        footer: CWL("反向只交换旋转动作，双击固定为下一首；连续两次同方向旋转默认选择或返回。"),
+                        details: CWL("旋钮方向反转只交换旋转动作，不影响固定为下一首的双击。顺时针/逆时针旋钮两次默认分别为选择和返回，可改为其他动作；仅在短时间恰好连续两次同方向旋转时触发，连续多圈、长时间停顿或正反混转不会触发。"),
                         rotationRows + [.info(CWL("双击旋钮"), CWL("下一首"), icon: ("hand.tap", .systemPurple))]))
                 }
                 if volume.isOn {
@@ -16599,7 +16767,8 @@ extension ReceiverViewController {
             sections.append(SettingsSection(CWL("系统音量"), footer: CWL("启用自动拨回时沿用当前音量。若已到 0% 或 100%，向内调约两档，按键后回到该音量。需要手动调音量时，先关闭自动拨回。"), [.view(slider)]))
             if outputMode == .niu || outputMode == .niuBLE {
                 sections.append(SettingsSection(CWL("魔术轮抓取"),
-                    footer: CWL("仅记录真实蓝牙通知，本地测试不计入。投屏期间也可直接使用，不会断开现有连接。界面仅预览最近 200 条，手动导出包含本次会话全部通知，蓝牙通知附完整原始字节（HEX）。"),
+                    footer: CWL("仅记录真实蓝牙通知，投屏期间可用且不会断开连接；导出包含本次全部通知。"),
+                    details: CWL("仅记录真实蓝牙通知，本地测试不计入。投屏期间也可直接使用，不会断开现有连接。界面仅预览最近 200 条，手动导出包含本次会话全部通知，蓝牙通知附完整原始字节（HEX）。"),
                     [.view(wheelCaptureView)]))
             }
             wheelCaptureView.update()
@@ -17585,11 +17754,10 @@ extension ReceiverViewController {
             guard let self, !self.running, !self.waitingForNetwork else { return }
             if mode == .rideDashboard { self.refreshBoundVehicle() }
             NiuIndependentSettings.setSourceMode(mode)
-            if self.outputMode == .niuBLE { self.refreshNetworkSummary() }
             if mode.isIndependent {
                 self.independentCoordinator.stop(reason: nil)
             }
-            self.updateIndependentPanelState()
+            self.refreshHomePresentation()
             self.reloadVisibleSettings()
         }
         independentPanel.onOpenDetails = { [weak self] in
@@ -17608,38 +17776,41 @@ extension ReceiverViewController {
         let castingIndependent = independentCoordinator.isCastingIndependent
         let previewingIndependent = independentCoordinator.isPreviewOnly
         let runningIndependent = castingIndependent
+        let idleIndependentStatus = identity == nil
+            ? CWL("独立来源无需 MFi 身份：") + mode.title + CWL("，点击开始即可。")
+            : CWL("独立来源已选择：") + mode.title
         independentPanel.setMode(mode)
         independentPanel.refresh(mode: mode, running: runningIndependent,
                                  status: status ?? (previewingIndependent
                                     ? CWL("本机预览中（未投屏）：点按「") + mode.startButtonTitle + CWL("」才会输出到仪表。")
-                                    : (runningIndependent ? independentCoordinator.currentStatus : nil)))
+                                    : (runningIndependent ? independentCoordinator.currentStatus
+                                       : (mode.isIndependent ? idleIndependentStatus : nil))))
         if let controller = projectionBluetooth {
             bindNiuBLEProjectionFrameProvider(controller)
         }
-        if !running {
-            startButton.isEnabled = !waitingForNetwork
-            if needsNiuModelSelection {
-                startButton.setTitle(CWL("选择车型预设"), for: .normal)
-                startButton.configuration?.image = UIImage(systemName: "list.bullet")
-                statusLabel.text = CWL("车型未选择")
-                return
+        guard !running, !waitingForNetwork else { return }
+        startButton.isEnabled = true
+        if needsNiuModelSelection {
+            startButton.setTitle(CWL("选择车型预设"), for: .normal)
+            startButton.configuration?.image = UIImage(systemName: "list.bullet")
+            statusLabel.text = CWL("车型未选择")
+            return
+        }
+        if mode.isIndependent {
+            startButton.isEnabled = true
+            startButton.setTitle(CWL(mode.startButtonTitle), for: .normal)
+            startButton.configuration?.image = UIImage(systemName: "play.fill")
+            if status == nil {
+                statusLabel.text = idleIndependentStatus
             }
-            if mode.isIndependent {
-                startButton.isEnabled = !waitingForNetwork
-                startButton.setTitle(CWL(mode.startButtonTitle), for: .normal)
-                startButton.configuration?.image = UIImage(systemName: "play.fill")
-                if status == nil {
-                    statusLabel.text = identity == nil
-                        ? CWL("独立来源无需 MFi 身份：") + mode.title + CWL("，点击开始即可。")
-                        : CWL("独立来源已选择：") + mode.title
-                }
-            } else {
-                startButton.isEnabled = identity != nil
-                startButton.setTitle(CWL("启动本机 CarPlay"), for: .normal)
-                startButton.configuration?.image = UIImage(systemName: "play.fill")
-                if status == nil {
-                    statusLabel.text = identity == nil ? CWL("需要导入 MFi 身份") : CWL("准备就绪")
-                }
+        } else {
+            startButton.isEnabled = identity != nil && !localCarPlayUnsupported
+            startButton.setTitle(CWL("启动本机 CarPlay"), for: .normal)
+            startButton.configuration?.image = UIImage(systemName: "play.fill")
+            if status == nil {
+                statusLabel.text = localCarPlayUnsupported
+                    ? CWL("当前系统暂不支持本机 CarPlay")
+                    : (identity == nil ? CWL("需要导入 MFi 身份") : CWL("准备就绪"))
             }
         }
     }
@@ -17718,12 +17889,10 @@ extension ReceiverViewController {
             return self.independentTargetSize(for: self.outputMode, sourceMode: source)
         }
         controller.onModeChange = { [weak self] mode in
-            guard let self, !self.running else { return }
+            guard let self, !self.running, !self.waitingForNetwork else { return }
             if mode == .rideDashboard { self.refreshBoundVehicle() }
             NiuIndependentSettings.setSourceMode(mode)
-            if self.outputMode == .niuBLE { self.refreshNetworkSummary() }
-            self.independentPanel.setMode(mode)
-            self.updateIndependentPanelState()
+            self.refreshHomePresentation()
         }
         controller.onRequestStart = { [weak self] in
             guard let self, !self.running, !self.waitingForNetwork else { return }
@@ -18089,16 +18258,16 @@ extension ReceiverViewController {
 
     /// 蓝牙实验页可能先于来源选择/独立投屏启动而挂载；每次来源变化都重新绑定，避免缓存旧 provider。
     private func bindNiuBLEProjectionFrameProvider(_ controller: NiuBluetoothViewController) {
-        let independent = outputMode == .niuBLE && NiuIndependentSettings.sourceMode().isIndependent
+        let independent = outputMode == .niuBLE && usesLocalIndependentNiuSource
         controller.usesIndependentProjectionSource = independent
         if independent {
             controller.currentProjectionFrameProvider = { [weak self] in
-                guard let self, NiuIndependentSettings.sourceMode().isIndependent,
+                guard let self, self.usesLocalIndependentNiuSource,
                       self.independentCoordinator.channel == .ble else { return nil }
                 return self.independentCoordinator.freshFrameForBLE()
             }
             controller.currentBLENavigationPromptProvider = { [weak self] in
-                guard let self, NiuIndependentSettings.sourceMode().isIndependent,
+                guard let self, self.usesLocalIndependentNiuSource,
                       self.independentCoordinator.channel == .ble else { return nil }
                 return self.independentCoordinator.currentBLENavigationPrompt()
             }
@@ -18497,11 +18666,12 @@ extension ReceiverViewController {
     private func niuBLESendSections() -> [SettingsSection] {
         let model = NiuPhotoModel.current
         let rows = niuBLEFieldRows([.interval, .payload, .group])
-        let footer = CWL("JPEG 质量越低压缩越强，单图最多 9 KiB。超限自动降质。分片受 MTU 限制。按片数调节时，7–8 片增加 100 ms，超过 8 片增加 200 ms。自适应传输按确认耗时与补发动态调整后续质量和间隔，连续健康后逐步恢复；首图、单图和强制刷新保持原质量，不低于最短间隔。有限自动重连仅在连续投屏意外断连时重连原绑定仪表并重新授权；无可靠路径请手动重试。")
+        let details = CWL("JPEG 质量越低压缩越强，单图最多 9 KiB。超限自动降质。分片受 MTU 限制。按片数调节时，7–8 片增加 100 ms，超过 8 片增加 200 ms。自适应传输按确认耗时与补发动态调整后续质量和间隔，连续健康后逐步恢复；首图、单图和强制刷新保持原质量，不低于最短间隔。有限自动重连仅在连续投屏意外断连时重连原绑定仪表并重新授权；无可靠路径请手动重试。")
                 + (model == .play
                     ? CWL("NX Play 使用 BLE 2.0 兼容模式按兼容时序写入，业务确认独立记录；其他车型收到完整回执后才发送下一张。")
                     : CWL("收到完整回执后才发送下一张。"))
-        return [SettingsSection(footer: footer, rows + [
+        let footer = CWL("单图超过 9 KiB 会自动降低画质。自适应模式会调整画质和发送间隔。")
+        return [SettingsSection(footer: footer, details: details, rows + [
             niuToggleRow(CWL("按片数调整间隔"), icon: ("speedometer", .systemGreen),
                          value: NiuPhotoField.adaptive) { NiuPhotoField.adaptive = $0 },
             niuToggleRow(CWL("跳过相同画面"), icon: ("forward.end", .systemGreen),
@@ -18630,7 +18800,10 @@ extension ReceiverViewController {
                 self.openNiuBluetooth(.diagnostics)
             }
         ]
-        return [SettingsSection(footer: CWL("仪表 Wi-Fi 使用当前网络，IP 留空时优先使用当前 Wi-Fi 网关，其次使用 192.168.1.1。外部 Wi-Fi 需 iPhone 和仪表加入同一网络。切换方式不覆盖其他方式的地址。"), rows)]
+        return [SettingsSection(
+            footer: CWL("仪表 Wi-Fi 使用当前网络；外部 Wi-Fi 需手机与仪表在同一网络。切换方式不覆盖其他地址。"),
+            details: CWL("仪表 Wi-Fi 使用当前网络，IP 留空时优先使用当前 Wi-Fi 网关，其次使用 192.168.1.1。外部 Wi-Fi 需 iPhone 和仪表加入同一网络。切换方式不覆盖其他方式的地址。"),
+            rows)]
     }
 
     private func niuWiFiDiagnosticSections() -> [SettingsSection] {

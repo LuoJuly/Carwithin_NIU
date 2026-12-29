@@ -359,9 +359,11 @@ internal fun NiuNetworkSettingsPage(
                     rawValue = dashboardPresetName != null,
                 ) { networkEditorMode = mode }
                 if (niuDashboardHotspotCompatModel(model)) {
-                    Text("默认仪表 Wi-Fi：手机先连接 NIU Link+ 仪表热点；可复用已绑定预设，手填 IPv4 优先，留空时优先使用当前 Wi-Fi 网关，其次使用 192.168.1.1。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary)
+                    NiuConciseNote(
+                        summary = "默认仪表 Wi-Fi：手机先连接 NIU Link+ 仪表热点，可复用已绑定预设。",
+                        details = "默认仪表 Wi-Fi：手机先连接 NIU Link+ 仪表热点；可复用已绑定预设，手填 IPv4 优先，留空时优先使用当前 Wi-Fi 网关，其次使用 192.168.1.1。",
+                        color = MaterialTheme.colorScheme.primary,
+                    )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                     Text(
@@ -522,9 +524,11 @@ internal fun NiuNetworkSettingsPage(
                         NiuNxStartupStrategy.STRICT ->
                             "严格确认（等待 06/07 状态 0；首帧后每 2 秒主动心跳，30 秒无有效回包断开）"
                     }
-                    Text("NX 风速 Pro 2026 直连使用时间戳＋倒计数和 CRC16。启动策略为$strategyHint。可在「Wi-Fi 输出设置」修改，运行中不可变更。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary)
+                    NiuConciseNote(
+                        summary = "NX 风速 Pro 2026 直连使用专用发送参数；可在「Wi-Fi 输出设置」修改。",
+                        details = "NX 风速 Pro 2026 直连使用时间戳＋倒计数和 CRC16。启动策略为$strategyHint。可在「Wi-Fi 输出设置」修改，运行中不可变更。",
+                        color = MaterialTheme.colorScheme.primary,
+                    )
                 }
                 if (!p2pSavedMode) {
                     Text("请先保存连接方式，再扫描并选择仪表。",
@@ -604,8 +608,11 @@ internal fun NiuNetworkSettingsPage(
                 NiuSharedNetworkRow(value = dashboardPresetName ?: "未设置", enabled = !locked, rawValue = dashboardPresetName != null) {
                     networkEditorMode = mode
                 }
-                Text("回首页启动投屏时，应用会自动连接已选蓝牙并加入绑定的仪表 Wi-Fi。首次未绑定时，按提示加入并保存网络。",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                NiuConciseNote(
+                    summary = "回首页启动投屏时，应用会自动连接已选蓝牙并加入绑定的仪表 Wi-Fi。",
+                    details = "回首页启动投屏时，应用会自动连接已选蓝牙并加入绑定的仪表 Wi-Fi。首次未绑定时，按提示加入并保存网络。",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
     }
@@ -622,9 +629,9 @@ internal fun NiuNetworkSettingsPage(
                     }
                 }
             }
-            Text(
-                "「使用当前 Wi-Fi」仅在本次点击或授权后读取当前网络名称：本应用已有精确同名预设时选中并更新当前车型/连接方式的选择与显示；没有已保存预设时只把名称预填到编辑页供你核对并手动保存，绝不自动保存密码或读取系统密码。",
-                style = MaterialTheme.typography.bodySmall,
+            NiuConciseNote(
+                summary = "「使用当前 Wi-Fi」仅在本次点击或授权后读取当前网络名称，不会自动保存或读取密码。",
+                details = "「使用当前 Wi-Fi」仅在本次点击或授权后读取当前网络名称：本应用已有精确同名预设时选中并更新当前车型/连接方式的选择与显示；没有已保存预设时只把名称预填到编辑页供你核对并手动保存，绝不自动保存密码或读取系统密码。",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             if (currentWifiModeSupported) {
@@ -659,7 +666,8 @@ internal fun NiuNetworkSettingsPage(
             }
             NiuSwitchRow(
                 "自动匹配当前 Wi-Fi",
-                "按当前 Wi-Fi 名称匹配已保存的预设。手选优先，本次运行不会自动替换。重新开启可恢复匹配。不更改热点或直连组。",
+                "按当前 Wi-Fi 名称匹配已保存预设；手选优先，本次运行不会自动替换。",
+                details = "按当前 Wi-Fi 名称匹配已保存的预设。手选优先，本次运行不会自动替换。重新开启可恢复匹配。不更改热点或直连组。",
                 icon = SettingsSymbols.Wifi,
                 accent = IconGreen,
                 checked = currentGlobalAuto,
@@ -939,21 +947,27 @@ internal fun NiuVideoSettingsPage(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             if (niuPhoneHotspotCompatibilityModel(model)) {
-                                Text("NX Pro 2025 / FX Pro 2025 / NXT Ultra 2025 / FXT Ultra 2025 新默认预设：手机 Wi-Fi（手机热点），800×336 · 60 FPS · 6 Mbps（源 60 FPS）；已保存的旧尺寸、旧连接方式与自定义会保留在下方。",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.primary)
+                                NiuConciseNote(
+                                    summary = "新默认预设：手机 Wi-Fi（手机热点），800×336 · 60 FPS · 6 Mbps。",
+                                    details = "NX Pro 2025 / FX Pro 2025 / NXT Ultra 2025 / FXT Ultra 2025 新默认预设：手机 Wi-Fi（手机热点），800×336 · 60 FPS · 6 Mbps（源 60 FPS）；已保存的旧尺寸、旧连接方式与自定义会保留在下方。",
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
                             }
                             if (niuPhoneHotspotCaptureModel(model)) {
-                                Text(if (model == InstrumentModel.NIU_NX_HYPER)
-                                    "新默认：手机 Wi-Fi（手机热点）· 800×336 · 10 FPS · 1 Mbps · 源 30 FPS · GOP 3 秒 · 时间戳＋倒计数 CRC16 · 抓包启动（先 05/09 握手，再两次 05/07）。保留已保存的设置。"
-                                else
-                                    "新默认：手机 Wi-Fi（手机热点）· 800×336 · 10 FPS · 1 Mbps · 源 30 FPS · GOP 3 秒 · 时间戳＋倒计数 CRC16 · 抓包启动（两次 05/07，无 05/09）。保留已保存的设置。",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.primary)
+                                NiuConciseNote(
+                                    summary = "新默认：手机 Wi-Fi（手机热点）· 800×336 · 10 FPS · 1 Mbps；保留已保存的设置。",
+                                    details = if (model == InstrumentModel.NIU_NX_HYPER)
+                                        "新默认：手机 Wi-Fi（手机热点）· 800×336 · 10 FPS · 1 Mbps · 源 30 FPS · GOP 3 秒 · 时间戳＋倒计数 CRC16 · 抓包启动（先 05/09 握手，再两次 05/07）。保留已保存的设置。"
+                                    else
+                                        "新默认：手机 Wi-Fi（手机热点）· 800×336 · 10 FPS · 1 Mbps · 源 30 FPS · GOP 3 秒 · 时间戳＋倒计数 CRC16 · 抓包启动（两次 05/07，无 05/09）。保留已保存的设置。",
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
                             } else if (model == InstrumentModel.NIU_U3_2026) {
-                                Text("新默认：仪表 Wi-Fi · 极清 · 60 FPS · 6 Mbps · 源 60 FPS · GOP 2 秒 · 逐片 1 ms 下限自适应 · 3 秒自动刷新 · 大变化后刷新默认关闭。保留已保存的设置。",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.primary)
+                                NiuConciseNote(
+                                    summary = "新默认：仪表 Wi-Fi · 极清 · 60 FPS · 6 Mbps；保留已保存的设置。",
+                                    details = "新默认：仪表 Wi-Fi · 极清 · 60 FPS · 6 Mbps · 源 60 FPS · GOP 2 秒 · 逐片 1 ms 下限自适应 · 3 秒自动刷新 · 大变化后刷新默认关闭。保留已保存的设置。",
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
                             }
                             Text("标准预设", style = MaterialTheme.typography.titleSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1026,7 +1040,10 @@ internal fun NiuVideoSettingsPage(
                                 touched()
                             }
                             if (draft.fps == NIU_MAP_FPS) {
-                                Text("前台按定位速度调整发送间隔（170–500 ms）。无已有定位权限、后台或速度无效时为 500 ms，不保存位置。")
+                                NiuConciseNote(
+                                    summary = "前台按定位速度调整发送间隔（170–500 ms），不保存位置。",
+                                    details = "前台按定位速度调整发送间隔（170–500 ms）。无已有定位权限、后台或速度无效时为 500 ms，不保存位置。",
+                                )
                             }
                         }
                     }
@@ -1038,7 +1055,8 @@ internal fun NiuVideoSettingsPage(
                             verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             NiuSwitchRow(
                                 "画面比例补偿",
-                                "修正仪表像素比例，例如 NXT Hyper 图标纵向拉伸。固定输出 ${preview.width}×${preview.height} 与分片协议不变，不裁剪画面。",
+                                "修正仪表像素比例；固定输出与分片协议不变，不裁剪画面。",
+                                details = "修正仪表像素比例，例如 NXT Hyper 图标纵向拉伸。固定输出 ${preview.width}×${preview.height} 与分片协议不变，不裁剪画面。",
                                 icon = SettingsSymbols.Sliders,
                                 accent = IconTeal,
                                 checked = draft.aspectCompensation.enabled,
@@ -1091,9 +1109,9 @@ internal fun NiuVideoSettingsPage(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.primary,
                             )
-                            Text(
-                                "水平与垂直比例均可单独调整 50%–150%，步进 5%。修改后需重新启动 CarLife 或测试图生效，已保存边距继续生效。",
-                                style = MaterialTheme.typography.bodySmall,
+                            NiuConciseNote(
+                                summary = "水平与垂直比例可分别调整 50%–150%；修改后需重新启动 CarLife 或测试图生效。",
+                                details = "水平与垂直比例均可单独调整 50%–150%，步进 5%。修改后需重新启动 CarLife 或测试图生效，已保存边距继续生效。",
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             TextButton(
@@ -1126,9 +1144,11 @@ internal fun NiuVideoSettingsPage(
                                 sourceExpanded = false
                                 touched()
                             }
-                            Text("自动在启动 CarLife 时解析：固定输出 ≤30 FPS 用 30，否则用 60；动态输出按 60 解析。发送帧率与源帧率相互独立。",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            NiuConciseNote(
+                                summary = "自动在启动 CarLife 时解析；发送帧率与源帧率相互独立。",
+                                details = "自动在启动 CarLife 时解析：固定输出 ≤30 FPS 用 30，否则用 60；动态输出按 60 解析。发送帧率与源帧率相互独立。",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                             NiuDropdownRow(
                                 label = "自动画质",
                                 value = draft.quality.title,
@@ -1189,9 +1209,11 @@ internal fun NiuVideoSettingsPage(
                                 gopExpanded = false
                                 touched()
                             }
-                            Text("关键帧间隔 1 / 2 / 3 / 5 秒会同步到设置存档、实测快照、编码器 GOP 与发送层补帧；默认值保持不变（NX Hyper / U3 Pro 默认 2 秒，其余旧模型默认 1 秒）。",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            NiuConciseNote(
+                                summary = "1 / 2 / 3 / 5 秒会同步到设置存档、快照、编码器 GOP 与发送层。",
+                                details = "关键帧间隔 1 / 2 / 3 / 5 秒会同步到设置存档、实测快照、编码器 GOP 与发送层补帧；默认值保持不变（NX Hyper / U3 Pro 默认 2 秒，其余旧模型默认 1 秒）。",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                             NiuDropdownRow(
                                 label = "H.264 等级",
                                 value = niuSpsLevelLabel(draft.spsLevel),
@@ -1206,12 +1228,15 @@ internal fun NiuVideoSettingsPage(
                                 levelExpanded = false
                                 touched()
                             }
-                            Text("手动等级只改写输出 SPS 的 level_idc，用来兼容仪表的声明检查；不会改变编码器真实能力或码流内容。自动保留原 SPS。",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            NiuConciseNote(
+                                summary = "手动等级只影响仪表声明检查，不改变编码器能力或码流；自动保留原设置。",
+                                details = "手动等级只改写输出 SPS 的 level_idc，用来兼容仪表的声明检查；不会改变编码器真实能力或码流内容。自动保留原 SPS。",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                             NiuSwitchRow(
                                 "1.5.44 编码策略",
-                                "默认关；开启后按分辨率与帧率匹配 SPS Level 2.2/3.0，静止动画期间使用 60 秒长 GOP 抑制大 IDR，恢复运动立即请求关键帧。",
+                                "默认关；按分辨率与帧率匹配等级，静止时延长关键帧间隔。",
+                                details = "默认关；开启后按分辨率与帧率匹配 SPS Level 2.2/3.0，静止动画期间使用 60 秒长 GOP 抑制大 IDR，恢复运动立即请求关键帧。",
                                 icon = SettingsSymbols.Film,
                                 accent = IconIndigo,
                                 checked = draft.encodingStrategyEnabled,
@@ -1223,7 +1248,8 @@ internal fun NiuVideoSettingsPage(
                             if (model == InstrumentModel.NIU_FX_PRO_2025 && !draft.dashboardCompatibility) {
                                 NiuSwitchRow(
                                     "关键帧合并发送（实验）",
-                                    "FX Pro 2025 手机热点自动合并，其他方式默认关闭。开启后每个 H.264 IDR 以 SPS/PPS+IDR 同一访问单元发送（仍按 4096 字节分片），跳过拆分与会话内去重；不影响编码器、分辨率、帧率、SPS 等级、GOP、心跳或其它协议默认。恢复默认会关闭；修改在下次启动投屏生效，不热改在途会话；写入设置不等于画面已显示。",
+                                    "FX Pro 手机热点默认开启；修改在下次投屏生效，写入不等于画面已显示。",
+                                    details = "FX Pro 2025 手机热点自动合并，其他方式默认关闭。开启后每个 H.264 IDR 以 SPS/PPS+IDR 同一访问单元发送（仍按 4096 字节分片），跳过拆分与会话内去重；不影响编码器、分辨率、帧率、SPS 等级、GOP、心跳或其它协议默认。恢复默认会关闭；修改在下次启动投屏生效，不热改在途会话；写入设置不等于画面已显示。",
                                     icon = SettingsSymbols.Film,
                                     accent = IconPurple,
                                     checked = draft.effectiveKeyframeMerge,
@@ -1232,16 +1258,21 @@ internal fun NiuVideoSettingsPage(
                                     draft = draft.copy(keyframeMergeEnabled = it)
                                     touched()
                                 }
-                                Text(
-                                    "本次策略：${if (draft.effectiveKeyframeMerge) "关键帧合并开启（SPS/PPS+IDR 同一访问单元，不拆分/不去重）" else "关键帧合并关闭（保持原参数集处理）"}；仅在下次投屏生效，写入不等于画面。",
-                                    style = MaterialTheme.typography.bodySmall,
+                                NiuConciseNote(
+                                    summary = if (draft.effectiveKeyframeMerge) {
+                                        "本次策略：关键帧合并开启；仅下次投屏生效，写入不等于画面。"
+                                    } else {
+                                        "本次策略：关键帧合并关闭；仅下次投屏生效，写入不等于画面。"
+                                    },
+                                    details = "本次策略：${if (draft.effectiveKeyframeMerge) "关键帧合并开启（SPS/PPS+IDR 同一访问单元，不拆分/不去重）" else "关键帧合并关闭（保持原参数集处理）"}；仅在下次投屏生效，写入不等于画面。",
                                     color = MaterialTheme.colorScheme.primary,
                                 )
                             }
                             if (phoneHotspot) {
                                 NiuSwitchRow(
                                     "低码率自适应",
-                                    "默认关；仅手机热点运行期生效：实际编码最高 1 Mbps、发送最高 15 FPS，依据近期写帧耗时/背压逐步降至约 5 FPS，稳定后缓慢恢复；不改用户保存参数或其他输出。",
+                                    "默认关；仅手机热点运行期生效，最高 1 Mbps / 15 FPS，不改保存参数。",
+                                    details = "默认关；仅手机热点运行期生效：实际编码最高 1 Mbps、发送最高 15 FPS，依据近期写帧耗时/背压逐步降至约 5 FPS，稳定后缓慢恢复；不改用户保存参数或其他输出。",
                                     icon = SettingsSymbols.Speedometer,
                                     accent = IconOrange,
                                     checked = draft.phoneHotspotLowBitrateAdaptive,
@@ -1287,9 +1318,11 @@ internal fun NiuVideoSettingsPage(
                                 formatExpanded = false
                                 touched()
                             }
-                            Text("标准倒计数可用零校验或 CRC16。时间戳＋字节偏移无校验字段，时间戳＋倒计数固定使用 CRC16。",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            NiuConciseNote(
+                                summary = "校验方式随分片格式固定；切回倒计数后的选择会保留。",
+                                details = "标准倒计数可用零校验或 CRC16。时间戳＋字节偏移无校验字段，时间戳＋倒计数固定使用 CRC16。",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                             NiuDropdownRow(
                                 label = "分片校验",
                                 value = when {
@@ -1316,16 +1349,24 @@ internal fun NiuVideoSettingsPage(
                                 checksumExpanded = false
                                 touched()
                             }
-                            Text(
-                                when {
-                                    draft.p2pTransmitActive -> "NX 风速 Pro 直连固定使用时间戳＋倒计数和 CRC16。"
-                                    draft.dashboardCompatibility -> "兼容 Wi-Fi 固定使用时间戳＋倒计数和 CRC16。"
-                                    draft.dashboardHotspotCompatActive -> "仪表 Wi-Fi 默认使用 00 00 零校验，可选择 CRC16。"
-                                    timestampOffsetFormat -> "时间戳＋字节偏移分片没有校验字段，因此该校验选项不可用；切回倒计数后仍保留之前保存的校验选择。"
-                                    timestampCountdownFormat -> "时间戳＋倒计数始终使用 CRC16，不能关闭；切回倒计数后仍保留之前保存的校验选择。"
-                                    else -> "CRC16 为 Android 官方默认；兼容需要 00 00 零校验的仪表。"
+                            val checksumDetail = when {
+                                draft.p2pTransmitActive -> "NX 风速 Pro 直连固定使用时间戳＋倒计数和 CRC16。"
+                                draft.dashboardCompatibility -> "兼容 Wi-Fi 固定使用时间戳＋倒计数和 CRC16。"
+                                draft.dashboardHotspotCompatActive -> "仪表 Wi-Fi 默认使用 00 00 零校验，可选择 CRC16。"
+                                timestampOffsetFormat -> "时间戳＋字节偏移分片没有校验字段，因此该校验选项不可用；切回倒计数后仍保留之前保存的校验选择。"
+                                timestampCountdownFormat -> "时间戳＋倒计数始终使用 CRC16，不能关闭；切回倒计数后仍保留之前保存的校验选择。"
+                                else -> "CRC16 为 Android 官方默认；兼容需要 00 00 零校验的仪表。"
+                            }
+                            NiuConciseNote(
+                                summary = when {
+                                    draft.p2pTransmitActive -> "NX 风速 Pro 直连固定使用默认校验。"
+                                    draft.dashboardCompatibility -> "兼容 Wi-Fi 固定使用默认校验。"
+                                    draft.dashboardHotspotCompatActive -> "仪表 Wi-Fi 默认使用零校验，可切换。"
+                                    timestampOffsetFormat -> "当前分片格式不含校验字段；切回倒计数后保留原选择。"
+                                    timestampCountdownFormat -> "当前分片格式固定使用校验；切回倒计数后保留原选择。"
+                                    else -> "默认使用校验；兼容仪表可能需要零校验。"
                                 },
-                                style = MaterialTheme.typography.bodySmall,
+                                details = checksumDetail,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             NiuSwitchRow("逐片发送", "每个 4096 字节分片单独发送，部分仪表固件更稳定",
@@ -1350,7 +1391,8 @@ internal fun NiuVideoSettingsPage(
                             }
                             NiuSwitchRow(
                                 "逐片自适应间隔",
-                                "适用于所有小牛 Wi-Fi 连接方式。按整帧体积分档调整间隔，用户逐片间隔为下限。",
+                                "按整帧体积分档调整间隔，用户逐片间隔为下限。",
+                                details = "适用于所有小牛 Wi-Fi 连接方式。按整帧体积分档调整间隔，用户逐片间隔为下限。",
                                 icon = SettingsSymbols.Layers,
                                 accent = IconTeal,
                                 checked = draft.adaptiveFragmentPacing,
@@ -1367,7 +1409,8 @@ internal fun NiuVideoSettingsPage(
                             }
                             NiuSwitchRow(
                                 "主动延迟",
-                                "默认关；延迟真实投屏画面 0.1–2.0 秒（初值 0.5 秒），导航提示会同步滞后；有界队列按时间保序，断连/停止清空。",
+                                "默认关；延迟真实投屏画面 0.1–2.0 秒，导航提示同步滞后。",
+                                details = "默认关；延迟真实投屏画面 0.1–2.0 秒（初值 0.5 秒），导航提示会同步滞后；有界队列按时间保序，断连/停止清空。",
                                 icon = SettingsSymbols.Clock,
                                 accent = IconBlue,
                                 checked = draft.activeDelayEnabled,
@@ -1458,7 +1501,8 @@ internal fun NiuVideoSettingsPage(
                                     if (draft.staticFlashStyle.isAnimation) {
                                         NiuSwitchRow(
                                             "显示呼吸光圈（白圈）",
-                                            "默认关；仅呼吸/水波光影开启时绘制缓慢移动的白色光圈，关闭仍有光影但无白圈。",
+                                            "默认关；仅呼吸/水波光影开启时显示缓慢移动的白色光圈。",
+                                            details = "默认关；仅呼吸/水波光影开启时绘制缓慢移动的白色光圈，关闭仍有光影但无白圈。",
                                             icon = SettingsSymbols.Photo,
                                             accent = IconTeal,
                                             checked = draft.staticGlowEnabled,
@@ -1470,9 +1514,9 @@ internal fun NiuVideoSettingsPage(
                                     }
                                 }
                                 NiuStickerControls(draft.frames, !locked, ::updateFrames)
-                                Text(
-                                    "画面变化超过 18% 时重新计时，局部倒计时等小变化不会中断静止刷新。呼吸/水波为静止后的轻微持续重绘；暗场/黑场只发一帧并立即还原且强制关键帧；保留 BMS 与画面比例。主动延迟开启时暂停自动刷新、大变化刷新与静止动效，需手动刷新；修改下次启动生效，运行中不可改，按车型独立保存。",
-                                    style = MaterialTheme.typography.bodySmall,
+                                NiuConciseNote(
+                                    summary = "变化超过 18% 时重新计时；主动延迟开启时暂停自动刷新等，需手动刷新。",
+                                    details = "画面变化超过 18% 时重新计时，局部倒计时等小变化不会中断静止刷新。呼吸/水波为静止后的轻微持续重绘；暗场/黑场只发一帧并立即还原且强制关键帧；保留 BMS 与画面比例。主动延迟开启时暂停自动刷新、大变化刷新与静止动效，需手动刷新；修改下次启动生效，运行中不可改，按车型独立保存。",
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
@@ -1486,7 +1530,8 @@ internal fun NiuVideoSettingsPage(
                             if (dashboard && !draft.dashboardCompatibility) {
                                 NiuSwitchRow(
                                     "仪表热点兼容模式",
-                                    "临时使用旧握手、零校验并关闭心跳和超时。关闭可恢复原设置，手动调参会退出兼容模式。",
+                                    "临时使用旧握手、零校验并关闭心跳和超时；关闭后恢复原设置。",
+                                    details = "临时使用旧握手、零校验并关闭心跳和超时。关闭可恢复原设置，手动调参会退出兼容模式。",
                                     icon = SettingsSymbols.ShieldCheck,
                                     accent = IconBlue,
                                     checked = draft.dashboardInterop.compatibility,
@@ -1512,13 +1557,17 @@ internal fun NiuVideoSettingsPage(
                                         },
                                     )
                                 }
-                                Text(
-                                    if (draft.nxCompatibleStartupActive) {
+                                NiuConciseNote(
+                                    summary = if (draft.nxCompatibleStartupActive) {
+                                        "当前生效：兼容启动（30 秒无有效回包断开）。"
+                                    } else {
+                                        "当前生效：严格确认（30 秒无有效回包断开）。"
+                                    },
+                                    details = if (draft.nxCompatibleStartupActive) {
                                         "当前生效：兼容启动（05/09→05/07，不等待 06/07；首帧后每 2 秒主动发送心跳，持续推流时也发送；30 秒无有效回包断开；明确拒绝/占用仍停止）。"
                                     } else {
                                         "当前生效：严格确认（仅 05/07，等待 06/07 seq0 状态 0；10 秒超时；首帧后每 2 秒主动心跳，30 秒无有效回包断开）。"
                                     },
-                                    style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.primary,
                                 )
                                 Text("仅作用于 NX 直连；修改在下次启动生效，运行中不可变更。",
@@ -1528,11 +1577,19 @@ internal fun NiuVideoSettingsPage(
                                 NiuSwitchRow(
                                     "导航启动确认（严格）",
                                     if (draft.dashboardCompatibility)
-                                        "先发送 05/09，再发送两次 05/07。收到有效 06/07 确认并等待仪表就绪后，分开发送 SPS/PPS 和关键帧。"
+                                        "仪表确认并等待就绪后发送画面。"
                                     else if (draft.connectionMode == NiuConnectionMode.PHONE_HOTSPOT)
-                                        "手机热点先发送 05/09 握手，再发送两次 05/07。收到有效 06/07 确认并等待仪表就绪后发送画面。"
-                                    else if (dashboard) "默认关闭。开启后等待仪表确认，10 秒超时。"
-                                    else "只发送 05/07，收到仪表 06/07 seq0 状态 0 后才允许发送视频；10 秒超时。旧档默认关闭。",
+                                        "仪表确认并等待就绪后发送画面。"
+                                    else if (dashboard) "默认关闭；开启后等待仪表确认，10 秒超时。"
+                                    else "默认关闭；仪表确认后才允许发送视频。",
+                                    details = when {
+                                        draft.dashboardCompatibility ->
+                                            "先发送 05/09，再发送两次 05/07。收到有效 06/07 确认并等待仪表就绪后，分开发送 SPS/PPS 和关键帧。"
+                                        draft.connectionMode == NiuConnectionMode.PHONE_HOTSPOT ->
+                                            "手机热点先发送 05/09 握手，再发送两次 05/07。收到有效 06/07 确认并等待仪表就绪后发送画面。"
+                                        dashboard -> null
+                                        else -> "只发送 05/07，收到仪表 06/07 seq0 状态 0 后才允许发送视频；10 秒超时。旧档默认关闭。"
+                                    },
                                     icon = SettingsSymbols.ShieldCheck,
                                     accent = IconBlue,
                                     checked = draft.effectiveStrictNavigation,
@@ -1543,9 +1600,11 @@ internal fun NiuVideoSettingsPage(
                                     touched()
                                 }
                                 if (!draft.dashboardCompatibility && draft.connectionMode != NiuConnectionMode.PHONE_HOTSPOT)
-                                    Text("关闭时保留原有 05/09 握手和 05/07 启动顺序；开启时不再先发 05/09。",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    NiuConciseNote(
+                                        summary = "关闭时保留原有启动顺序；开启后不再先发旧握手。",
+                                        details = "关闭时保留原有 05/09 握手和 05/07 启动顺序；开启时不再先发 05/09。",
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
                             }
                         }
                     }
@@ -1556,7 +1615,8 @@ internal fun NiuVideoSettingsPage(
                             verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             NiuSwitchRow(
                                 "链路卡顿自动重连",
-                                "适用于所有小牛 Wi-Fi 连接方式。链路卡顿或发送积压时自动重连。",
+                                "链路卡顿或发送积压时自动重连。",
+                                details = "适用于所有小牛 Wi-Fi 连接方式。链路卡顿或发送积压时自动重连。",
                                 icon = SettingsSymbols.Refresh,
                                 accent = IconOrange,
                                 checked = draft.autoReconnectOnStall,
@@ -1567,7 +1627,9 @@ internal fun NiuVideoSettingsPage(
                             }
                             if (latency != null) {
                                 NiuSwitchRow("连接保活",
-                                    if (compatibleAp) "启用 TCP 保活和 3 秒周期心跳。关闭后仪表热点可能休眠。"
+                                    if (compatibleAp) "启用 TCP 保活和 3 秒周期心跳；关闭后热点可能休眠。"
+                                    else "启用 TCP 保活；关闭后暂停心跳与超时检测。",
+                                    details = if (compatibleAp) "启用 TCP 保活和 3 秒周期心跳。关闭后仪表热点可能休眠。"
                                     else "启用 TCP 保活，空闲心跳沿用原设置。关闭后暂停心跳及其超时检测。",
                                     icon = SettingsSymbols.Heart, accent = IconRed, checked = latency.keepAlive, enabled = !locked) {
                                     updateLatency(latency.copy(keepAlive = it))
@@ -1584,7 +1646,10 @@ internal fun NiuVideoSettingsPage(
                                     val phoneMode = draft.connectionMode == NiuConnectionMode.PHONE_HOTSPOT
                                     NiuSwitchRow(
                                         if (phoneMode) "空闲心跳" else "周期心跳",
-                                        if (phoneMode) "需开启「连接保活」。仅在写空闲超过 3 秒时补发 05/09。" else "按间隔发送 05/09 心跳。仪表 Wi-Fi 默认关闭。",
+                                        if (phoneMode) "需开启「连接保活」；仅在写空闲时补发心跳。"
+                                        else "按间隔发送心跳；仪表 Wi-Fi 默认关闭。",
+                                        details = if (phoneMode) "需开启「连接保活」。仅在写空闲超过 3 秒时补发 05/09。"
+                                        else "按间隔发送 05/09 心跳。仪表 Wi-Fi 默认关闭。",
                                         icon = SettingsSymbols.Heart,
                                         accent = IconRed,
                                         checked = draft.effectiveHeartbeatEnabled,
@@ -1636,7 +1701,8 @@ internal fun NiuVideoSettingsPage(
                                         }
                                         NiuSwitchRow(
                                             "空闲心跳（兼容）",
-                                                "周期心跳开启时生效。写空闲超过 3 秒补发心跳，读空闲超过 10 秒判定超时。",
+                                                "周期心跳开启时生效；写空闲 3 秒补发，读空闲 10 秒超时。",
+                                            details = "周期心跳开启时生效。写空闲超过 3 秒补发心跳，读空闲超过 10 秒判定超时。",
                                             icon = SettingsSymbols.Heart,
                                             accent = IconOrange,
                                                 checked = if (dashboard) interop.idle else draft.idleHeartbeatEnabled && draft.effectiveHeartbeatEnabled,
@@ -1649,9 +1715,11 @@ internal fun NiuVideoSettingsPage(
                                         Text("空闲心跳（兼容）：${niuIdleHeartbeatEffectiveLabel(draft.effectiveHeartbeatEnabled, draft.effectiveIdleHeartbeatEnabled)}；不改变周期心跳开关及间隔。",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        Text("周期心跳只指出站 05/09。入站超时检测与仪表回包日志始终按下方设置生效。",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        NiuConciseNote(
+                                            summary = "周期心跳只负责出站心跳；超时检测与回包日志按下方设置生效。",
+                                            details = "周期心跳只指出站 05/09。入站超时检测与仪表回包日志始终按下方设置生效。",
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
                                     }
                                 }
                             }
@@ -1669,9 +1737,9 @@ internal fun NiuVideoSettingsPage(
                     Group("仪表 Wi-Fi 修复（手动）") {
                         Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(
-                                "可手动重新连接，或在停车后通过蓝牙重启仪表（实验）。需要当前车辆授权和明确的总线类型。",
-                                style = MaterialTheme.typography.bodySmall,
+                            NiuConciseNote(
+                                summary = "可手动重连，或在停车后通过蓝牙重启仪表（实验）。",
+                                details = "可手动重新连接，或在停车后通过蓝牙重启仪表（实验）。需要当前车辆授权和明确的总线类型。",
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             if (repairBlocked != null) {
@@ -1802,7 +1870,8 @@ internal fun NiuVideoSettingsPage(
                             )
                             NiuSwitchRow(
                                 "仪表回包日志",
-                                "在现有可导出日志中记录回包类型、状态、长度、CRC、耗时与脱敏分类统计；不记录载荷、SSID、SN、密钥或原包",
+                                "记录回包元数据与脱敏统计；不记录载荷、SSID、SN、密钥或原包。",
+                                details = "在现有可导出日志中记录回包类型、状态、长度、CRC、耗时与脱敏分类统计；不记录载荷、SSID、SN、密钥或原包",
                                 icon = SettingsSymbols.Document,
                                 accent = IconBlue,
                                     checked = draft.effectiveReplyLogging,
@@ -1827,9 +1896,11 @@ internal fun NiuVideoSettingsPage(
                             )),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text("修改尺寸/帧率/码率后需重新启动 CarLife 或测试图生效；实际 FPS 取决于手机和仪表。若画面长时间变糊，先刷新画面，再调整码率或自动刷新。",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            NiuConciseNote(
+                                summary = "修改尺寸/帧率/码率后需重新启动 CarLife 或测试图生效。",
+                                details = "修改尺寸/帧率/码率后需重新启动 CarLife 或测试图生效；实际 FPS 取决于手机和仪表。若画面长时间变糊，先刷新画面，再调整码率或自动刷新。",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
                     }
                 }
@@ -1840,9 +1911,11 @@ internal fun NiuVideoSettingsPage(
                     Group("实测参数快照") {
                         Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("仅确认当前车型已在实车正常出图后保存本机快照；不含 IP、SSID、密码或设备标识，不跨车型/连接方式覆盖。恢复时保留当前网络与车辆身份，运行中不可修改。",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            NiuConciseNote(
+                                summary = "仅确认实车正常出图后保存本机快照；不含 IP、SSID、密码或设备标识。",
+                                details = "仅确认当前车型已在实车正常出图后保存本机快照；不含 IP、SSID、密码或设备标识，不跨车型/连接方式覆盖。恢复时保留当前网络与车辆身份，运行中不可修改。",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                             snapshotNotice?.let {
                                 Text(it, style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.primary)
@@ -2051,6 +2124,7 @@ private fun NiuSwitchRow(
     accent: Color,
     checked: Boolean,
     enabled: Boolean,
+    details: String? = null,
     onChange: (Boolean) -> Unit,
 ) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 4.dp),
@@ -2059,8 +2133,12 @@ private fun NiuSwitchRow(
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Text(title)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            NiuConciseNote(
+                summary = subtitle,
+                details = details,
+                maxLines = 2,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
         Spacer(Modifier.width(8.dp))
         Switch(checked = checked, onCheckedChange = onChange, enabled = enabled)
@@ -2164,7 +2242,8 @@ private fun NiuStickerControls(value: NiuFrameOptions, editable: Boolean, change
             }
         }
     }
-    NiuSwitchRow("自定义弹跳图案", "静止刷新时优先使用本机素材，未导入时使用呼吸光影。关闭静止刷新或启用主动延迟时暂停。",
+    NiuSwitchRow("自定义弹跳图案", "静止刷新时优先使用本机素材，未导入时使用呼吸光影。",
+        details = "静止刷新时优先使用本机素材，未导入时使用呼吸光影。关闭静止刷新或启用主动延迟时暂停。",
         icon = SettingsSymbols.Photo, accent = IconPurple, checked = value.sticker, enabled = editable) {
         change(value.copy(sticker = it))
     }

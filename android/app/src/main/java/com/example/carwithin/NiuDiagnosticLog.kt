@@ -346,10 +346,10 @@ internal fun NiuDiagnosticLogActions(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        Text(
-            "复制本次连接（最近 $count 条）和蓝牙日志。导出普通日志另含本机历史，切后台或重启后保留；普通日志最多 512 KB，调试日志按天存储，最多 4 份、每份 4 MB。导出完整日志额外保存原始蓝牙与网络收发数据（HEX，最多约 4 MB），可能包含账号、密码、令牌、热点名称等敏感信息，请仅在私密环境查看和分享。",
+        NiuConciseNote(
+            summary = "复制连接和蓝牙日志；导出内容可能含账号、密码、令牌、热点名称等敏感信息，请仅在私密环境查看和分享。",
+            details = "复制本次连接（最近 $count 条）和蓝牙日志。导出普通日志另含本机历史，切后台或重启后保留；普通日志最多 512 KB，调试日志按天存储，最多 4 份、每份 4 MB。导出完整日志额外保存原始蓝牙与网络收发数据（HEX，最多约 4 MB），可能包含账号、密码、令牌、热点名称等敏感信息，请仅在私密环境查看和分享。",
             modifier = Modifier.padding(top = 4.dp),
-            style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }

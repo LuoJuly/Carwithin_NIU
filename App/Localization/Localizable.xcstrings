@@ -68372,6 +68372,17 @@
         }
       }
     },
+    "{1}（源 {2}×{3}）": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "{1} (source {2}×{3})"
+          }
+        }
+      }
+    },
     "{1}，停止等待。": {
       "extractionState": "manual",
       "localizations": {
@@ -88073,6 +88084,17 @@
         }
       }
     },
+    "独立来源使用当前小牛 Wi-Fi 或蓝牙连接，无需启动 CarPlay。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Independent sources use the current NIU Wi-Fi or Bluetooth connection and do not start CarPlay."
+          }
+        }
+      }
+    },
     "独立来源无需 MFi 身份：": {
       "extractionState": "manual",
       "localizations": {
@@ -89565,6 +89587,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Waiting to start independent source"
+          }
+        }
+      }
+    },
+    " · {1} · {2} · {3} kbps · 源 {4} · {5} · 仪表 IP：{6}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": " · {1} · {2} · {3} kbps · Source {4} · {5} · Dashboard IP: {6}"
           }
         }
       }
@@ -105458,13 +105491,13 @@
         }
       }
     },
-    "「路线服务」决定搜索与路线；「地图底图」按路线服务分别保存：Apple 地图默认 OpenFreeMap（无需 Key），高德地图默认高德底图（需填写并授权 Key）。两类路线下均可切换底图；选择高德底图或高德路线服务时需填写高德 Web 服务 Key 并勾选授权；缺少 Key 或授权时不会请求高德服务，将保留路线示意并在此提示。车辆类型与号牌只用于高德路线，不影响 Apple 路线或 OpenFreeMap 底图。Key 仅保存在本机钥匙串（仅本设备、不同步、不写日志），清空输入框即可删除；旧密钥或撤销授权时会取消高德请求并清除高德底图缓存。号牌在本机加密保存，可点输入框的清除按钮删除。开启高德在线服务授权后可单独授权发送号牌，请自行核对限行规定。": {
+    "使用高德路线或底图需填写 Key 并授权。Key 仅存本机，清空即可删除。发送号牌需单独授权。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "The route service controls search and routes; the map basemap is saved separately per route service: Apple Maps defaults to OpenFreeMap (no key required), and Amap defaults to the Amap basemap (requires an entered and authorized key). The basemap can be switched under either route service; selecting the Amap basemap or Amap route service requires an Amap Web Service key and authorization. Without a key or authorization, no Amap request is sent and the route schematic is kept with this notice. Vehicle type and license plate apply only to Amap routes and do not affect Apple routes or the OpenFreeMap basemap. The key is stored only in the local keychain (this device only, not synced, not logged) and deleted by clearing the field; an old key or revoked authorization cancels Amap requests and clears the Amap basemap cache. The license plate is encrypted locally and can be deleted with the clear button. After enabling Amap online service authorization, plate sending can be authorized separately; check local traffic restrictions yourself."
+            "value": "Amap routes and maps need a key and consent. Clear the field to delete the key from this device. Sharing a plate number needs separate consent."
           }
         }
       }
@@ -108098,6 +108131,699 @@
           "stringUnit": {
             "state": "translated",
             "value": "Open Phone Link on the dashboard and connect the iPhone to the dashboard hotspot. If the dashboard can only join a phone hotspot, this preset does not support that connection method yet."
+          }
+        }
+      }
+    },
+    "详细说明": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Details"
+          }
+        }
+      }
+    },
+    "按车型和蓝牙协议保存；设备未单独覆盖时使用这里的默认值。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved per model and BLE protocol; used when no device override is set."
+          }
+        }
+      }
+    },
+    "关闭投屏后修改，下次启动生效。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Change while projection is stopped; applies on next start."
+          }
+        }
+      }
+    },
+    "蓝牙 21 默认开启三项导航自动操作；覆盖层清理需先自动进入。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BLE 21 enables three auto navigation actions by default; overlay cleanup needs auto entry."
+          }
+        }
+      }
+    },
+    "其他 BLE 20 车型仅在进入图片导航后发图。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Other BLE 20 models send images only after entering image navigation."
+          }
+        }
+      }
+    },
+    "未保存覆盖时跟随车型默认；保存后仅覆盖当前设备、机型和协议。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Follows model defaults until overridden; saves apply only here for this model/protocol."
+          }
+        }
+      }
+    },
+    "仅保存在本机，不含凭据；保存后下次启动连续投屏或单张测试生效。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stored only on this device without credentials; applies on the next continuous projection or single-image test."
+          }
+        }
+      }
+    },
+    "默认开启；仅连续投屏且自动模式生效，每次启动最多切换一次。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "On by default; auto continuous projection only, max one switch per start."
+          }
+        }
+      }
+    },
+    "仅在自动模式生效；当前手动选择{1}。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Works only in Automatic mode; currently set manually to {1}."
+          }
+        }
+      }
+    },
+    "开始投屏时自动进入图片导航。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatically enters image navigation when projection starts."
+          }
+        }
+      }
+    },
+    "停止投屏时结束普通导航。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ends normal navigation when projection stops."
+          }
+        }
+      }
+    },
+    "停止投屏时退出图片导航。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Exits image navigation when projection stops."
+          }
+        }
+      }
+    },
+    "静止时按间隔重发最近有效帧；失去画面、连接或授权即停止。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Resends latest valid frame at set interval; stops if picture or access is lost."
+          }
+        }
+      }
+    },
+    "仅在本次自动进入确认后启用，按周期清理，不伪造回执。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Runs only after this auto entry is confirmed; periodic cleanup, no forged receipts."
+          }
+        }
+      }
+    },
+    "NXT Play BLE20 保留原有调度；其他 20 仅在进入图片导航后发图。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "NXT Play BLE20 keeps its schedule; other BLE 20 send only in image navigation."
+          }
+        }
+      }
+    },
+    "沿用 21 图片帧与原校验，默认时序可按需调整。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reuses BLE 21 image frames and the original checksum; default timing can be adjusted."
+          }
+        }
+      }
+    },
+    "复用 Play 调度；其他 20 仅在进入图片导航后按兼容时序发图。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reuses Play schedule; other BLE 20 use compatibility timing only in image navigation."
+          }
+        }
+      }
+    },
+    "默认 JPEG 上限 3500 字节；明确拒绝或写入失败立即停止。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Default JPEG cap 3500 bytes; stops on explicit rejection or write failure."
+          }
+        }
+      }
+    },
+    "标准模式等待业务回执；兼容模式不等待业务确认。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Standard waits for service receipts; compatibility does not."
+          }
+        }
+      }
+    },
+    "业务回执超时用于标准模式与自动切换判断；兼容模式不等待确认。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Receipt timeout applies to standard and auto-switch; compatibility does not wait."
+          }
+        }
+      }
+    },
+    "锁屏投屏需允许锁定时使用 CarPlay。定位保活需“始终”权限，会增加耗电，不保存或上传坐标。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allow CarPlay while locked. Location keep-alive needs Always and more power; coordinates are never saved/uploaded."
+          }
+        }
+      }
+    },
+    "按源画面像素设置边距，按车型和尺寸保存，下次启动生效。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Set margins in source pixels; saved per model and size, applied on next start."
+          }
+        }
+      }
+    },
+    "左滑或长按可管理自定义行；分享不含密码、Wi-Fi 或定位信息，切换不会自动启动。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Swipe or hold to manage custom rows; shares omit passwords, Wi-Fi, and location; switching never auto-starts."
+          }
+        }
+      }
+    },
+    "合并发送关键帧可改善部分仪表的兼容性。默认关闭，下次投屏生效。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Merged keyframe parameter sets may improve some dashboard compatibility. Off by default; applies next projection."
+          }
+        }
+      }
+    },
+    "先握手并等待仪表就绪，再发送画面；连接保活会定期发送心跳。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Handshakes and waits for dashboard readiness before video; keep-alive sends periodic heartbeats."
+          }
+        }
+      }
+    },
+    "兼容模式临时使用旧握手并关闭心跳和超时；导航启动确认后收到仪表确认才发送画面。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compatibility uses legacy handshake, no heartbeat/timeout; navigation start confirms with dashboard before video."
+          }
+        }
+      }
+    },
+    "先握手并等待仪表确认和就绪后发送画面；开启空闲心跳后会自动补发。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Handshakes and waits for dashboard confirmation and readiness before video; idle heartbeat resends automatically."
+          }
+        }
+      }
+    },
+    "仅适用于 NX 风速 Pro 2026 直连；默认兼容启动，不改其他车型或模式，运行中不可变更。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "NX Wind Pro 2026 direct only; compatible start default, other models/modes unchanged; locked while running."
+          }
+        }
+      }
+    },
+    "仅手机热点生效，会根据负载自动降低码率和帧率，不改保存参数。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Phone hotspot only; lowers bitrate and frame rate under load without changing saved settings."
+          }
+        }
+      }
+    },
+    "画面静止后按设定间隔重绘；画面变化或开启主动延迟时暂停。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Redraws a still picture at the set interval; pauses when the picture changes or Active delay is on."
+          }
+        }
+      }
+    },
+    "呼吸渐亮渐暗，水波沿环形移动；开启独立白圈会叠加柔光。暗场单帧恢复，黑场单帧后强制关键帧。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Breathing fades in/out; ripples loop; white ring adds soft glow. Dark restores in one frame; black forces keyframe."
+          }
+        }
+      }
+    },
+    "仅影响小牛 Wi-Fi 投屏。开启后画面与导航提示会滞后，默认关闭。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "NIU Wi-Fi projection only. When on, video and navigation prompts lag; off by default."
+          }
+        }
+      }
+    },
+    "仅用于小牛 Wi-Fi，可调比例；按车型保存，下次启动生效。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "NIU Wi-Fi only; adjustable ratio saved per model and applied next start."
+          }
+        }
+      }
+    },
+    "仅在「周期心跳」开启时生效；修改后下次启动生效。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Works only with Periodic heartbeat on; applies on next start."
+          }
+        }
+      }
+    },
+    "默认关闭；开启后心跳超时会触发重连，修改后下次启动生效。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Off by default; heartbeat timeout triggers reconnect when on; applies on next start."
+          }
+        }
+      }
+    },
+    "选择标准尺寸会自动保存；更改尺寸不会切换车型或连接方式。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Standard sizes save automatically; changing size does not switch model or connection."
+          }
+        }
+      }
+    },
+    "自定义尺寸需为偶数，并受宽高、面积和 CarPlay 最小边距限制。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Custom sizes must be even and fit width, height, area, and CarPlay minimum margin limits."
+          }
+        }
+      }
+    },
+    "输入偶数宽高（240–1920，480×192 例外），面积≤1920×1080；仅保证协议发送。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Even width/height (240–1920, 480×192 exception), area ≤1920×1080; protocol sending only guaranteed."
+          }
+        }
+      }
+    },
+    "输入偶数宽高：240–1920（480×192 例外），面积≤1920×1080；有效后可保存。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter even width/height: 240–1920 (480×192 exception), area ≤1920×1080; Save unlocks when valid."
+          }
+        }
+      }
+    },
+    "动态按画面变化调帧率；超过 30 FPS 可能卡顿或花屏，重启生效。地图节拍仅前台取定位，不保存。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dynamic follows picture changes; >30 FPS may stutter/artifacts; restart to apply. Pacing uses foreground location."
+          }
+        }
+      }
+    },
+    "仅在「逐片发送」开启时生效。间隔越大越不易花屏但帧率越低，下次启动生效。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Works only with Per-fragment sending on; longer gaps reduce artifacts but lower frame rate; applies next start."
+          }
+        }
+      }
+    },
+    "按设定间隔自动刷新画面，不暂停当前画面；手动刷新会短暂停顿。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Refreshes automatically at the set interval without pausing video; manual refresh briefly pauses."
+          }
+        }
+      }
+    },
+    "仅在「码率 = 自动」时生效；画面出现彩色噪点时建议提高画质或码率。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Works only with Bitrate = Auto; if colored noise appears, raise quality or bitrate."
+          }
+        }
+      }
+    },
+    "标准预设固定码率；自动档按画面参数计算。持续花屏时可尝试固定较低码率。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Standard preset is fixed; Auto calculates from video settings. Try a lower fixed bitrate if artifacts persist."
+          }
+        }
+      }
+    },
+    "按此间隔发送关键帧和静止补帧；间隔越短越抗丢帧，越长越省码率。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sends keyframes and still-frame fills at this interval; shorter resists frame loss, longer saves bitrate."
+          }
+        }
+      }
+    },
+    "仅用于兼容性排查，不改变实际编码能力；设置不当可能花屏或被拒解。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "For compatibility testing only; actual encoding is unchanged. Wrong values may cause artifacts or rejection."
+          }
+        }
+      }
+    },
+    "不同格式的校验方式不同；修改格式不影响分辨率、帧率、码率等其他设置。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Checksum varies by format; changing format does not affect resolution, frame rate, bitrate, or other settings."
+          }
+        }
+      }
+    },
+    "自动跟随输出帧率。60 FPS 会增加手机负载，重启 CarPlay 后生效。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auto follows output frame rate. 60 FPS raises phone load; restart CarPlay to apply."
+          }
+        }
+      }
+    },
+    "NXT 2024 兼容模式仅处理 NXT Hyper 的实验性魔术轮通知，需开启小牛魔术轮。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "NXT 2024 compatibility handles experimental NXT Hyper wheel notifications only; NIU wheel must be on."
+          }
+        }
+      }
+    },
+    "反向只交换旋转动作，双击固定为下一首；连续两次同方向旋转默认选择或返回。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invert swaps rotation; double-click is always Next. Two quick same-direction turns select or go back by default."
+          }
+        }
+      }
+    },
+    "仅记录真实蓝牙通知，投屏期间可用且不会断开连接；导出包含本次全部通知。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Records real Bluetooth notifications only; usable while projecting; export includes this session's notifications."
+          }
+        }
+      }
+    },
+    "单图超过 9 KiB 会自动降低画质。自适应模式会调整画质和发送间隔。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Images over 9 KiB lower quality automatically. Adaptive mode adjusts quality and send spacing."
+          }
+        }
+      }
+    },
+    "仪表 Wi-Fi 使用当前网络；外部 Wi-Fi 需手机与仪表在同一网络。切换方式不覆盖其他地址。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dashboard Wi-Fi uses current network; external Wi-Fi needs both on same network. Switching keeps other addresses."
+          }
+        }
+      }
+    },
+    "预取前方 2 公里底图，不保证离线；请求会披露大致区域。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prefetches 2 km ahead; offline not guaranteed; requests reveal the approximate area."
+          }
+        }
+      }
+    },
+    "导航时沿路线预取前方 2 公里底图，不保证离线；请求会向 OpenFreeMap 披露大致区域。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prefetches OpenFreeMap 2 km ahead; offline not guaranteed; requests reveal the approximate area."
+          }
+        }
+      }
+    },
+    "底图按路线保存：OpenFreeMap 无需 Key；高德底图需 Key 与授权。切换不影响导航。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Per route: OpenFreeMap needs no key; Amap basemap needs key and consent. Switching keeps navigation."
+          }
+        }
+      }
+    },
+    "仅当前行程内临时复用并预取已加载的高德底图；超出范围保留路线示意，不保存离线地图。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reuses/prefetches Amap basemap for this trip only; no offline map, route outline kept outside coverage."
+          }
+        }
+      }
+    },
+    "仅当前行程临时复用并预取高德底图，不提供离线地图。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reuses/prefetches Amap basemap for this trip only; no offline map."
+          }
+        }
+      }
+    },
+    "在高德开放平台创建「Web 服务」Key 并粘贴。Key 仅存本机钥匙串，清空即删除；使用需授权。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Create Web Service key on Amap Open Platform; paste here. Key stays in keychain; clear to delete; consent required."
+          }
+        }
+      }
+    },
+    "底图：OpenFreeMap 矢量瓦片（© OpenFreeMap © OpenMapTiles © OpenStreetMap contributors），按当前视野联网获取；失败时保留路线与导航示意。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Basemap: OpenFreeMap vector tiles (© OpenFreeMap © OpenMapTiles © OpenStreetMap contributors), fetched online; on failure, route and navigation outlines remain."
+          }
+        }
+      }
+    },
+    "当前底图为高德静态底图，需要高德 Web 服务 Key 与授权；Key 仅保存在本机钥匙串，清空或撤销授权时会取消高德请求并清除高德底图缓存；无 Key 或授权时保留路线示意且不请求高德服务。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The current basemap is Amap static tiles, requiring an Amap Web Service key and consent. The key stays in this device's keychain; clearing it or revoking consent cancels Amap requests and clears the Amap basemap cache. Without a key or consent, the route outline remains and no Amap request is sent."
+          }
+        }
+      }
+    },
+    "底图：高德静态底图，需 Key 与授权；Key 存本机钥匙串，撤销清缓存，无 Key 保留路线示意。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Basemap: Amap tiles need key and consent; key stays in keychain; revoking clears cache; no key keeps route outline."
+          }
+        }
+      }
+    },
+    "底图与路线服务可分别切换，不影响路线与导航。天气仅发送当前位置，最近目的地仅存本机。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Basemap and route switch separately; navigation stays. Weather sends only location; recent destinations stay local."
           }
         }
       }

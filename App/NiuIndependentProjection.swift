@@ -8904,20 +8904,31 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
     /// Collapse the container, leaving each control's model-specific visibility intact.
     private func addOptions(to stack: UIStackView, title: String, icon: String) -> UIStackView {
         let button = UIButton(type: .system)
+        let iconSize: CGFloat = 22
+        let iconGap: CGFloat = 10
+        let symbolConfiguration = UIImage.SymbolConfiguration(pointSize: 17, weight: .regular)
+        let iconView = UIImageView(image: UIImage(systemName: icon, withConfiguration: symbolConfiguration))
+        iconView.tintColor = .label
+        iconView.contentMode = .scaleAspectFit
+        iconView.isUserInteractionEnabled = false
+        iconView.translatesAutoresizingMaskIntoConstraints = false
         var config = UIButton.Configuration.plain()
-        config.image = UIImage(systemName: icon)
-        config.imagePadding = 10
         config.title = title
         config.baseForegroundColor = .label
-        config.contentInsets = .init(top: 10, leading: 0, bottom: 10, trailing: 28)
+        config.contentInsets = .init(top: 10, leading: iconSize + iconGap, bottom: 10, trailing: 28)
         button.configuration = config
         button.contentHorizontalAlignment = .leading
         let arrow = UIImageView(image: UIImage(systemName: "chevron.right"))
         arrow.tintColor = .tertiaryLabel
         arrow.contentMode = .scaleAspectFit
         arrow.translatesAutoresizingMaskIntoConstraints = false
+        button.addSubview(iconView)
         button.addSubview(arrow)
         NSLayoutConstraint.activate([
+            iconView.leadingAnchor.constraint(equalTo: button.leadingAnchor),
+            iconView.centerYAnchor.constraint(equalTo: button.centerYAnchor),
+            iconView.widthAnchor.constraint(equalToConstant: iconSize),
+            iconView.heightAnchor.constraint(equalToConstant: iconSize),
             arrow.trailingAnchor.constraint(equalTo: button.trailingAnchor, constant: -3),
             arrow.centerYAnchor.constraint(equalTo: button.centerYAnchor),
             button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
@@ -10150,7 +10161,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         mapCachePreloadTitleLabel.setContentCompressionResistancePriority(.required, for: .vertical)
         mapCachePreloadSwitch.isOn = coordinator.producer.isBasemapCachePreloadEnabled
         mapCachePreloadSwitch.accessibilityLabel = CWL("底图缓存与预加载")
-        mapCachePreloadSwitch.accessibilityHint = CWL("开启后导航时先加载当前画面，再沿路线预取前方 2 公里内底图；关闭后仍正常加载当前画面，不再预取。请求会向 OpenFreeMap 披露大致区域，不保证离线可用。")
+        mapCachePreloadSwitch.accessibilityHint = CWL("预取前方 2 公里底图，不保证离线；请求会披露大致区域。")
         mapCachePreloadSwitch.addAction(UIAction { [weak self] _ in self?.mapCachePreloadChanged() },
                                         for: .valueChanged)
         mapCachePreloadSwitch.setContentHuggingPriority(.required, for: .horizontal)
@@ -10159,12 +10170,13 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         mapCachePreloadRow.addArrangedSubview(mapCachePreloadTitleLabel)
         mapCachePreloadRow.addArrangedSubview(mapCachePreloadSwitch)
         cacheOptions.addArrangedSubview(mapCachePreloadRow)
-        mapCachePreloadNote.text = CWL("开启后导航时先显示当前画面，再沿路线预取前方 2 公里内可能用到的底图；关闭后仍正常加载当前画面，只停止预取。请求会向 OpenFreeMap 披露大致区域，不保证离线可用。")
+        mapCachePreloadNote.text = CWL("导航时沿路线预取前方 2 公里底图，不保证离线；请求会向 OpenFreeMap 披露大致区域。")
         mapCachePreloadNote.font = .preferredFont(forTextStyle: .caption1)
         mapCachePreloadNote.textColor = .secondaryLabel
-        mapCachePreloadNote.numberOfLines = 0
+        mapCachePreloadNote.numberOfLines = 2
         mapCachePreloadNote.adjustsFontForContentSizeCategory = true
         cacheOptions.addArrangedSubview(mapCachePreloadNote)
+        cacheOptions.addArrangedSubview(makeDetailsButton { [weak self] in self?.showBasemapCacheDetails() })
 
         // 地图底图：按路线服务分别保存（OpenFreeMap / 高德地图），
         // 底图与路线服务可分别切换，切换时不重置当前路线与导航。
@@ -10183,12 +10195,13 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         streetBasemapControl.setTitleTextAttributes([.font: UIFont.systemFont(ofSize: 12, weight: .semibold)], for: .selected)
         streetBasemapControl.addAction(UIAction { [weak self] _ in self?.streetBasemapChanged() }, for: .valueChanged)
         streetBasemapStack.addArrangedSubview(streetBasemapControl)
-        streetBasemapNote.text = CWL("底图按路线服务分别保存：Apple 地图默认 OpenFreeMap（无需 Key）；高德地图默认高德底图（需填写并授权 Key）。可分别切换，切换底图不会更改路线服务，也不会重置当前路线与导航。")
+        streetBasemapNote.text = CWL("底图按路线保存：OpenFreeMap 无需 Key；高德底图需 Key 与授权。切换不影响导航。")
         streetBasemapNote.font = .preferredFont(forTextStyle: .caption1)
         streetBasemapNote.textColor = .secondaryLabel
-        streetBasemapNote.numberOfLines = 0
+        streetBasemapNote.numberOfLines = 2
         streetBasemapNote.adjustsFontForContentSizeCategory = true
         streetBasemapStack.addArrangedSubview(streetBasemapNote)
+        streetBasemapStack.addArrangedSubview(makeDetailsButton { [weak self] in self?.showStreetBasemapDetails() })
         streetBasemapCopyrightButton.configuration = .plain()
         streetBasemapCopyrightButton.configuration?.title = CWL("OpenFreeMap / OpenMapTiles / OpenStreetMap 版权与署名")
         streetBasemapCopyrightButton.configuration?.baseForegroundColor = .systemBlue
@@ -10315,10 +10328,10 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         amapHowToButton.addAction(UIAction { [weak self] _ in self?.showAmapHelp() }, for: .touchUpInside)
         amapSettingsStack.addArrangedSubview(amapHowToButton)
         let note = UILabel()
-        note.text = CWL("「路线服务」决定搜索与路线；「地图底图」按路线服务分别保存：Apple 地图默认 OpenFreeMap（无需 Key），高德地图默认高德底图（需填写并授权 Key）。两类路线下均可切换底图；选择高德底图或高德路线服务时需填写高德 Web 服务 Key 并勾选授权；缺少 Key 或授权时不会请求高德服务，将保留路线示意并在此提示。车辆类型与号牌只用于高德路线，不影响 Apple 路线或 OpenFreeMap 底图。Key 仅保存在本机钥匙串（仅本设备、不同步、不写日志），清空输入框即可删除；旧密钥或撤销授权时会取消高德请求并清除高德底图缓存。号牌在本机加密保存，可点输入框的清除按钮删除。开启高德在线服务授权后可单独授权发送号牌，请自行核对限行规定。")
+        note.text = CWL("使用高德路线或底图需填写 Key 并授权。Key 仅存本机，清空即可删除。发送号牌需单独授权。")
         note.font = .preferredFont(forTextStyle: .caption1)
         note.textColor = .secondaryLabel
-        note.numberOfLines = 0
+        note.numberOfLines = 4
         amapSettingsStack.addArrangedSubview(note)
         amapSettingsStack.isHidden = coordinator.producer.currentRouteProvider != .amap && coordinator.producer.currentStreetBasemap != .amap
         routingSettingsStack.insertArrangedSubview(amapSettingsStack, at: 3)
@@ -10565,11 +10578,11 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         let cacheNote: String
         let cacheHint: String
         if openFreeMapSelected {
-            cacheNote = CWL("开启后导航时先显示当前画面，再沿路线预取前方 2 公里内可能用到的底图；关闭后仍正常加载当前画面，只停止预取。请求会向 OpenFreeMap 披露大致区域，不保证离线可用。")
-            cacheHint = CWL("开启后导航时先加载当前画面，再沿路线预取前方 2 公里内底图；关闭后仍正常加载当前画面，不再预取。请求会向 OpenFreeMap 披露大致区域，不保证离线可用。")
+            cacheNote = CWL("导航时沿路线预取前方 2 公里底图，不保证离线；请求会向 OpenFreeMap 披露大致区域。")
+            cacheHint = CWL("预取前方 2 公里底图，不保证离线；请求会披露大致区域。")
         } else {
-            cacheNote = CWL("仅在当前行程内临时复用已加载的高德底图并提前预取；超出覆盖范围时保留路线示意，不保存离线地图。")
-            cacheHint = CWL("开启时仅在当前行程内临时复用和预加载已加载的高德底图范围；超出覆盖范围时保留路线示意，不提供离线地图。")
+            cacheNote = CWL("仅当前行程内临时复用并预取已加载的高德底图；超出范围保留路线示意，不保存离线地图。")
+            cacheHint = CWL("仅当前行程临时复用并预取高德底图，不提供离线地图。")
         }
         if mapCachePreloadNote.text != cacheNote { mapCachePreloadNote.text = cacheNote }
         mapCachePreloadSwitch.accessibilityHint = cacheHint
@@ -10676,9 +10689,36 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         refreshLiveMapSection()
     }
 
+    private func makeDetailsButton(_ action: @escaping () -> Void) -> UIButton {
+        let button = UIButton(type: .system)
+        button.configuration = .plain()
+        button.configuration?.title = CWL("详细说明")
+        button.configuration?.baseForegroundColor = .systemBlue
+        button.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 2, leading: 0, bottom: 2, trailing: 0)
+        button.contentHorizontalAlignment = .leading
+        button.titleLabel?.adjustsFontForContentSizeCategory = true
+        button.addAction(UIAction { _ in action() }, for: .touchUpInside)
+        return button
+    }
+
+    private func showBasemapCacheDetails() {
+        let details: String
+        switch coordinator.producer.currentStreetBasemap {
+        case .openFreeMap:
+            details = CWL("开启后导航时先显示当前画面，再沿路线预取前方 2 公里内可能用到的底图；关闭后仍正常加载当前画面，只停止预取。请求会向 OpenFreeMap 披露大致区域，不保证离线可用。")
+        case .amap:
+            details = CWL("仅在当前行程内临时复用已加载的高德底图并提前预取；超出覆盖范围时保留路线示意，不保存离线地图。")
+        }
+        SettingsDetailsPresenter.present(from: self, text: details)
+    }
+
+    private func showStreetBasemapDetails() {
+        SettingsDetailsPresenter.present(from: self, text: CWL("底图按路线服务分别保存：Apple 地图默认 OpenFreeMap（无需 Key）；高德地图默认高德底图（需填写并授权 Key）。可分别切换，切换底图不会更改路线服务，也不会重置当前路线与导航。"))
+    }
+
     private func showAmapHelp() {
         let bundleID = Bundle.main.bundleIdentifier ?? CWL("未知")
-        let message = CWL("""
+        let detailedMessage = CWL("""
         1. 打开高德开放平台控制台：https://console.amap.com/dev/key/app
         2. 创建应用并添加 Key，服务平台选择「Web 服务」（不要选 Web 端 JS 或 SDK）。
         3. 当前 Web 服务 Key 不要求绑定 Bundle ID；当前 Bundle ID：{1}（仅供 SDK 类型信息参考，可复制）。
@@ -10686,9 +10726,18 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         5. 搜索会发送关键词与当前位置，路线规划与偏航重算会发送起点和终点，底图加载会发送底图中心；高德路线需先勾选同意。
         6. 地图底图按路线服务分别保存：Apple 地图默认 OpenFreeMap（无需 Key），高德地图默认高德底图（需本页 Key 与授权）；可分别切换，只选高德底图不会请求高德路线搜索；Apple 路线不受高德 Key、授权或底图切换影响。OpenFreeMap 开启缓存与预加载时会先显示当前画面，再沿路线预取前方 2 公里内底图，请求会披露大致区域。摩托车可选填号牌，单独授权后仅用于高德算路和偏航重算。
         """, [bundleID])
-        let alert = UIAlertController(title: CWL("如何获取高德 Web 服务 Key"), message: message, preferredStyle: .alert)
+        let alert = UIAlertController(
+            title: CWL("如何获取高德 Web 服务 Key"),
+            message: CWL("在高德开放平台创建「Web 服务」Key 并粘贴。Key 仅存本机钥匙串，清空即删除；使用需授权。"),
+            preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: CWL("复制 Bundle ID"), style: .default) { _ in
             UIPasteboard.general.string = bundleID
+        })
+        alert.addAction(UIAlertAction(title: CWL("详细说明"), style: .default) { [weak self] _ in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                SettingsDetailsPresenter.present(from: self, text: detailedMessage)
+            }
         })
         alert.addAction(UIAlertAction(title: CWL("知道了"), style: .cancel))
         present(alert, animated: true)
@@ -10874,14 +10923,24 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
 
     private func showRouteInfo() {
         let basemapNote: String
+        let visibleBasemap: String
         switch coordinator.producer.currentStreetBasemap {
         case .openFreeMap:
             basemapNote = CWL("当前底图为 OpenFreeMap 矢量瓦片（© OpenFreeMap © OpenMapTiles © OpenStreetMap contributors）；按当前视野联网获取。导航时开启「底图缓存与预加载」会先显示当前画面，再沿路线预取前方 2 公里内底图（请求会披露大致区域，不保证离线可用）；底图失败时保留路线、定位、导航与语音示意。")
+            visibleBasemap = CWL("底图：OpenFreeMap 矢量瓦片（© OpenFreeMap © OpenMapTiles © OpenStreetMap contributors），按当前视野联网获取；失败时保留路线与导航示意。")
         case .amap:
             basemapNote = CWL("当前底图为高德静态底图，需要高德 Web 服务 Key 与授权；Key 仅保存在本机钥匙串，清空或撤销授权时会取消高德请求并清除高德底图缓存；无 Key 或授权时保留路线示意且不请求高德服务。")
+            visibleBasemap = CWL("底图：高德静态底图，需 Key 与授权；Key 存本机钥匙串，撤销清缓存，无 Key 保留路线示意。")
         }
-        let message = CWL("地图底图按路线服务分别保存：Apple 地图默认 OpenFreeMap（无需 Key，矢量瓦片），高德地图默认高德底图（需高德 Web 服务 Key 与授权）；路线服务可选 Apple 地图（搜索与 MKDirections 路线）或高德 Web 服务（搜索与路线）。可分别切换底图，切换底图不会重置当前路线与导航。独立地图与骑行仪表各有一个独立的 Open-Meteo 天气开关（默认开启，可分别关闭并保存），开启时仅发送当前位置获取天气，不发送路线或目的地。规划可返回多条备选路线，选中路线与已返回备选可随时切换；Apple 路线按约 25 km/h 距离估算，开始骑行后按本次实际移动均速更新（高德有效时长保持原值，缺失时同样估算并标注“约”）；基于真实定位与所选路线折线计算进度、下一动作距离和预计时间。支持可选语音播报与偏航自动重算（关闭/15m/30m/50m/100m，连续 5 秒、精度≤25m（15m 挡位≤15m）、30 秒冷却，失败保留原路线并显示重试状态），不提供车道级指引。{1}最近目的地仅保存在本机，可在「查看全部」中删除或清空。", [String(describing: (basemapNote))])
+        let detailedMessage = CWL("地图底图按路线服务分别保存：Apple 地图默认 OpenFreeMap（无需 Key，矢量瓦片），高德地图默认高德底图（需高德 Web 服务 Key 与授权）；路线服务可选 Apple 地图（搜索与 MKDirections 路线）或高德 Web 服务（搜索与路线）。可分别切换底图，切换底图不会重置当前路线与导航。独立地图与骑行仪表各有一个独立的 Open-Meteo 天气开关（默认开启，可分别关闭并保存），开启时仅发送当前位置获取天气，不发送路线或目的地。规划可返回多条备选路线，选中路线与已返回备选可随时切换；Apple 路线按约 25 km/h 距离估算，开始骑行后按本次实际移动均速更新（高德有效时长保持原值，缺失时同样估算并标注“约”）；基于真实定位与所选路线折线计算进度、下一动作距离和预计时间。支持可选语音播报与偏航自动重算（关闭/15m/30m/50m/100m，连续 5 秒、精度≤25m（15m 挡位≤15m）、30 秒冷却，失败保留原路线并显示重试状态），不提供车道级指引。{1}最近目的地仅保存在本机，可在「查看全部」中删除或清空。", [String(describing: (basemapNote))])
+        let message = visibleBasemap + "\n\n" + CWL("底图与路线服务可分别切换，不影响路线与导航。天气仅发送当前位置，最近目的地仅存本机。")
         let alert = UIAlertController(title: CWL("骑行路线说明"), message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: CWL("详细说明"), style: .default) { [weak self] _ in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                SettingsDetailsPresenter.present(from: self, text: detailedMessage)
+            }
+        })
         alert.addAction(UIAlertAction(title: CWL("知道了"), style: .default))
         present(alert, animated: true)
     }

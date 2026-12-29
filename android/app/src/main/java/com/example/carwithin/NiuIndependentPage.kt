@@ -1847,9 +1847,9 @@ private fun NiuNavigationSections(
                 fontWeight = FontWeight.SemiBold,
                 color = colors.onSurface,
             )
-            Text(
-                "仅在线路线，需已勾选在线同意。连续 5 秒偏离后自动重算，失败保留原路线。定位精度需 ≤25m，15m 挡位需 ≤15m。",
-                style = MaterialTheme.typography.bodySmall,
+            NiuConciseNote(
+                summary = "仅在线路线，需已勾选在线同意；连续 5 秒偏离后自动重算，失败保留原路线。",
+                details = "仅在线路线，需已勾选在线同意。连续 5 秒偏离后自动重算，失败保留原路线。定位精度需 ≤25m，15m 挡位需 ≤15m。",
                 color = colors.onSurfaceVariant,
             )
             val options = listOf(0 to "关闭", 15 to "15m", 30 to "30m", 50 to "50m", 100 to "100m")
@@ -2001,9 +2001,9 @@ private fun NiuNavigationSections(
                             TextButton(onClick = { control.clearKey() }) { Text("清除 Key") }
                         }
                         if (showKeyHelp) {
-                            Text(
-                                "请在高德开放平台控制台选择「Web服务」创建 Key，不要选择 Android平台、iOS平台或 Web端(JS API)。当前在线搜索、路线规划与偏航自动重算使用 Web 服务 Key，不需要填写包名或证书 SHA-1。",
-                                style = MaterialTheme.typography.bodySmall,
+                            NiuConciseNote(
+                                summary = "请在高德开放平台选择「Web服务」创建 Key，不要选择 Android、iOS 或 Web端(JS API)。",
+                                details = "请在高德开放平台控制台选择「Web服务」创建 Key，不要选择 Android平台、iOS平台或 Web端(JS API)。当前在线搜索、路线规划与偏航自动重算使用 Web 服务 Key，不需要填写包名或证书 SHA-1。",
                                 color = colors.onSurfaceVariant,
                             )
                             TextButton(onClick = { runCatching { uriHandler.openUri("https://console.amap.com/dev/key/app") } }) {
@@ -2014,9 +2014,9 @@ private fun NiuNavigationSections(
                             }
                             if (showSdkInfo) {
                                 val buildLabel = NiuLoc.tr(if (BuildConfig.DEBUG) "debug（调试）" else "release（发布）")
-                                Text(
-                                    "当前构建：$buildLabel。以下仅用于 Android SDK 配置，当前 Web 服务 Key 不需要它们；仅展示当前安装包实际值。",
-                                    style = MaterialTheme.typography.bodySmall,
+                                NiuConciseNote(
+                                    summary = "以下仅用于 Android SDK 配置，当前 Web 服务 Key 不需要它们。",
+                                    details = "当前构建：$buildLabel。以下仅用于 Android SDK 配置，当前 Web 服务 Key 不需要它们；仅展示当前安装包实际值。",
                                     color = colors.onSurfaceVariant,
                                 )
                                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2088,9 +2088,9 @@ private fun NiuNavigationSections(
                             val mode = NiuMapAppearanceMode.entries[index]
                             NiuNavigationStore.setMapAppearanceMode(context, mode)
                         }
-                        Text(
-                            "自动跟随系统外观；日间/夜间仅影响独立地图底图、路线与指引配色，不改变骑行仪表或 CarLife。",
-                            style = MaterialTheme.typography.bodySmall,
+                        NiuConciseNote(
+                            summary = "自动跟随系统外观；日间/夜间仅影响独立地图，不改变骑行仪表或 CarLife。",
+                            details = "自动跟随系统外观；日间/夜间仅影响独立地图底图、路线与指引配色，不改变骑行仪表或 CarLife。",
                             color = colors.onSurfaceVariant,
                         )
                     }
@@ -2359,19 +2359,19 @@ private fun NiuNavigationSections(
                         color = colors.onSurfaceVariant,
                     )
                 }
-                Text(
-                    "开始/结束导航只影响地图跟随与语音，不会启动或停止定位预览/仪表投屏。导航中按真实 GPS 定位航向朝上跟随；结束导航返回总览并保留路线。",
-                    style = MaterialTheme.typography.bodySmall,
+                NiuConciseNote(
+                    summary = "开始/结束导航只影响地图跟随与语音，不会启动或停止定位预览/仪表投屏。",
+                    details = "开始/结束导航只影响地图跟随与语音，不会启动或停止定位预览/仪表投屏。导航中按真实 GPS 定位航向朝上跟随；结束导航返回总览并保留路线。",
                     color = colors.onSurfaceVariant,
                 )
-                Text(
-                    "电轻摩、电摩请选择摩托车；高德摩托车路线需单独开通服务（付费），也可用手机整屏投送地图。",
-                    style = MaterialTheme.typography.bodySmall,
+                NiuConciseNote(
+                    summary = "电轻摩、电摩请选择摩托车；高德摩托车路线需单独开通服务（付费）。",
+                    details = "电轻摩、电摩请选择摩托车；高德摩托车路线需单独开通服务（付费），也可用手机整屏投送地图。",
                     color = colors.onSurfaceVariant,
                 )
-                Text(
-                    "底图不可用或离线时显示路线示意并保留导航与语音；最近目的地仅保存在本机；高德 Key 仅本机加密保存，清空即删除；偏航重算失败保留原路线。",
-                    style = MaterialTheme.typography.bodySmall,
+                NiuConciseNote(
+                    summary = "底图离线时显示路线示意并保留导航；最近目的地与高德 Key 仅保存在本机。",
+                    details = "底图不可用或离线时显示路线示意并保留导航与语音；最近目的地仅保存在本机；高德 Key 仅本机加密保存，清空即删除；偏航重算失败保留原路线。",
                     color = colors.onSurfaceVariant,
                 )
                 if (reconnectGuidance.isNotBlank()) {

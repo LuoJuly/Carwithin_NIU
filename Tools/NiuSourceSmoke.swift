@@ -182,6 +182,27 @@ struct NiuSourceSmoke {
         expect(mode.isIndependent == (mode != .carPlay), "CarPlay 是唯一非独立来源")
     }
 
+    // 1b. 本机 CarPlay 限制只作用于真正的本机 CarPlay；小牛 Wi-Fi/蓝牙的独立来源不受影响。
+    for (platform, niuProjection) in [("NIU Wi-Fi", true), ("NIU BLE", true), ("non-NIU", false)] {
+        for localMode in [true, false] {
+            for selected in NiuProjectionSourceMode.allCases {
+                let independent = localMode && niuProjection && selected.isIndependent
+                let requiresLocalCarPlay = localMode && !independent
+                let effective: NiuProjectionSourceMode = independent ? selected : .carPlay
+                let name = "\(platform) \(localMode ? "local" : "remote") \(selected.rawValue)"
+                expect(NiuProjectionSourceSelection.usesIndependentSource(
+                    localMode: localMode, niuProjection: niuProjection, selected: selected) == independent,
+                       "独立来源判定错误：\(name)")
+                expect(NiuProjectionSourceSelection.requiresLocalCarPlay(
+                    localMode: localMode, niuProjection: niuProjection, selected: selected) == requiresLocalCarPlay,
+                       "本机 CarPlay 限制范围错误：\(name)")
+                expect(NiuProjectionSourceSelection.effectiveSource(
+                    localMode: localMode, niuProjection: niuProjection, selected: selected) == effective,
+                       "实际生效来源错误：\(name)")
+            }
+        }
+    }
+
     let launchDefaults = UserDefaults(suiteName: "NiuColdStartSmoke." + UUID().uuidString)!
     var disabled = NiuColdStart()
     expect(disabled.consume(niuOutput: true, localMode: true, ready: true, defaults: launchDefaults) == nil,

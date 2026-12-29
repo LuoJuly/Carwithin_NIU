@@ -3882,17 +3882,22 @@ internal fun NiuNetworkSetupDialog(
                         else MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 if (fxPhone && !autoMode) {
-                    Text("可用临时热点、手机个人热点或其他设备的热点。使用外部热点时，请先让手机连上该热点，再填写相同的热点名称和密码。确认后通过已授权蓝牙发送一次热点信息，每秒查询仪表入网状态，最多等待 18 秒。核实仪表 IP 后再连接投屏。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary)
+                    NiuConciseNote(
+                        summary = "可用临时热点、手机热点或其他设备热点；确认后通过已授权蓝牙发送一次热点信息。",
+                        details = "可用临时热点、手机个人热点或其他设备的热点。使用外部热点时，请先让手机连上该热点，再填写相同的热点名称和密码。确认后通过已授权蓝牙发送一次热点信息，每秒查询仪表入网状态，最多等待 18 秒。核实仪表 IP 后再连接投屏。",
+                        color = MaterialTheme.colorScheme.primary,
+                    )
                 }
                 if (!sent && !autoMode) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text("配网后启动投屏（仅本次）")
-                            Text("默认关闭；仅在本次明确确认且新状态就绪时启动一次，不保存此选项。取消、超时、跳页、未知状态或已有投屏时不启动、不接管。",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            NiuConciseNote(
+                                summary = "默认关闭；仅本次确认且状态就绪时启动一次，不保存此选项。",
+                                details = "默认关闭；仅在本次明确确认且新状态就绪时启动一次，不保存此选项。取消、超时、跳页、未知状态或已有投屏时不启动、不接管。",
+                                maxLines = 2,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
                         Switch(checked = startAfterSetup, enabled = !busy, onCheckedChange = { startAfterSetup = it })
                     }
@@ -3908,9 +3913,11 @@ internal fun NiuNetworkSetupDialog(
                 }
                 if (mode == NiuConnectionMode.PHONE_HOTSPOT &&
                     (!sent || tempHotspot is NiuTempHotspotStatus.Starting || tempHotspot is NiuTempHotspotStatus.Ready)) {
-                    if (!autoMode) Text("临时热点由 Android 系统创建，通常没有互联网，仅供本机与车辆本次配网；名称和密码只保留在内存，不写入预设、日志或剪贴板。系统不支持、定位关闭或已有热点占用时会提示改用系统个人热点或手动填写。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (!autoMode) NiuConciseNote(
+                        summary = "临时热点由系统创建，仅供本次配网；名称和密码仅保留在内存，不写入预设、日志或剪贴板。",
+                        details = "临时热点由 Android 系统创建，通常没有互联网，仅供本机与车辆本次配网；名称和密码只保留在内存，不写入预设、日志或剪贴板。系统不支持、定位关闭或已有热点占用时会提示改用系统个人热点或手动填写。",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     when (val temp = tempHotspot) {
                         NiuTempHotspotStatus.Starting -> Text("正在请求系统创建临时热点…")
                         is NiuTempHotspotStatus.Ready -> RawText(
@@ -3952,9 +3959,11 @@ internal fun NiuNetworkSetupDialog(
                     if (attempt == null) {
                         val readiness = niuSetupBleReadiness(appContext)
         if (readiness !is NiuSetupBleReadiness.Ready) service.niuBleLog.record("配网预检 · " + readiness.message)
-                        Text("当前没有已授权的蓝牙会话：可先填写并核对网络信息（仅本次界面内存，不保存、不写入日志）；点击下方确认按钮后才会连接精确匹配账户车辆的蓝牙设备并完成车辆授权。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        NiuConciseNote(
+                            summary = "当前没有已授权的蓝牙会话；网络信息仅本次内存保存，确认后连接车辆并授权。",
+                            details = "当前没有已授权的蓝牙会话：可先填写并核对网络信息（仅本次界面内存，不保存、不写入日志）；点击下方确认按钮后才会连接精确匹配账户车辆的蓝牙设备并完成车辆授权。",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                         Text(readiness.message, style = MaterialTheme.typography.bodySmall,
                             color = if (readiness is NiuSetupBleReadiness.Ready) MaterialTheme.colorScheme.primary
                             else MaterialTheme.colorScheme.error)
@@ -4009,9 +4018,11 @@ internal fun NiuNetworkSetupDialog(
                             Text(vehicleStatusText, style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        Text("仅查询车端返回的当前网络状态与 IPv4（只读）；「本机历史网络」只保存在手机，无法读取或替换仪表端已保存列表。车端忙或已入网时请先在仪表端断开，再切换网络。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        NiuConciseNote(
+                            summary = "仅只读查询车端当前网络状态与 IPv4；「本机历史网络」仅保存在手机。",
+                            details = "仅查询车端返回的当前网络状态与 IPv4（只读）；「本机历史网络」只保存在手机，无法读取或替换仪表端已保存列表。车端忙或已入网时请先在仪表端断开，再切换网络。",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                     if (mode == NiuConnectionMode.CONFIGURED_NETWORK && joinId != null) {
                         val saved = localPreset
@@ -4131,17 +4142,21 @@ internal fun NiuNetworkSetupDialog(
                     }, label = { Text("WPA2 密码") },
                         singleLine = true, enabled = !busy,
                         visualTransformation = PasswordVisualTransformation())
-                    else Text("当前使用系统本次创建的临时热点；密码由系统提供且仅保留在内存，不显示、不保存、不复制到剪贴板。关闭临时热点后可手动填写网络。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    else NiuConciseNote(
+                        summary = "当前使用系统创建的临时热点；密码由系统提供且仅保留在内存，不显示、不保存、不复制。",
+                        details = "当前使用系统本次创建的临时热点；密码由系统提供且仅保留在内存，不显示、不保存、不复制到剪贴板。关闭临时热点后可手动填写网络。",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 } else if (!sent) {
                     Text("停车后请求仪表开启热点（实验）。不发送密码。")
                     if (attempt == null) {
                         val readiness = niuSetupBleReadiness(appContext)
         if (readiness !is NiuSetupBleReadiness.Ready) service.niuBleLog.record("配网预检 · " + readiness.message)
-                        Text("当前没有已授权的蓝牙会话：仍可先绑定仪表热点预设并选择仅请求/请求并加入；点击下方按钮后会连接精确匹配账户车辆的蓝牙设备并授权，按原有回执、新 TCP 与预设门槛执行，不向仪表发送密码。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        NiuConciseNote(
+                            summary = "当前没有已授权的蓝牙会话；仍可先绑定仪表热点预设并选择仅请求/请求并加入。",
+                            details = "当前没有已授权的蓝牙会话：仍可先绑定仪表热点预设并选择仅请求/请求并加入；点击下方按钮后会连接精确匹配账户车辆的蓝牙设备并授权，按原有回执、新 TCP 与预设门槛执行，不向仪表发送密码。",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                         Text(readiness.message, style = MaterialTheme.typography.bodySmall,
                             color = if (readiness is NiuSetupBleReadiness.Ready) MaterialTheme.colorScheme.primary
                             else MaterialTheme.colorScheme.error)
@@ -4174,11 +4189,13 @@ internal fun NiuNetworkSetupDialog(
                         }
                     }
                     when (boundInfo.status) {
-                        NiuDashboardJoinStatus.READY -> RawText(
-                            NiuLoc.template("已绑定预设：{1}。选择「请求并加入」后，仅在该请求被明确确认并收到新 TCP 就绪状态时自动加入；是否启动投屏取决于上方本次选项。", boundInfo.ssid)
+                        NiuDashboardJoinStatus.READY -> NiuConciseNote(
+                            summary = NiuLoc.template("已绑定预设：{1}；选择「请求并加入」并确认且新 TCP 就绪后自动加入。", boundInfo.ssid),
+                            details = NiuLoc.template("已绑定预设：{1}。选择「请求并加入」后，仅在该请求被明确确认并收到新 TCP 就绪状态时自动加入；是否启动投屏取决于上方本次选项。", boundInfo.ssid),
                         )
-                        NiuDashboardJoinStatus.MISSING_PASSWORD -> RawText(
-                            NiuLoc.template("已绑定预设「{1}」，但缺少可用密码，无法自动加入。请点「扫码或手填绑定预设」重新保存，或仅请求热点。", boundInfo.ssid)
+                        NiuDashboardJoinStatus.MISSING_PASSWORD -> NiuConciseNote(
+                            summary = NiuLoc.template("已绑定预设「{1}」但缺少密码，无法自动加入；请重新保存或仅请求热点。", boundInfo.ssid),
+                            details = NiuLoc.template("已绑定预设「{1}」，但缺少可用密码，无法自动加入。请点「扫码或手填绑定预设」重新保存，或仅请求热点。", boundInfo.ssid),
                         )
                         NiuDashboardJoinStatus.NONE -> Text(
                             "尚未绑定此车型的仪表热点预设。首次使用可点「扫码或手填绑定预设」就地配置，或仅请求热点。"

@@ -209,6 +209,8 @@ struct SettingsRow {
         case view(UIView)
         /// Read-only title and value.
         case info
+        /// Opens the full explanation for the current settings section.
+        case details(String)
     }
     var title: String
     var icon: (symbol: String, color: UIColor)?
@@ -240,6 +242,10 @@ struct SettingsRow {
     static func view(_ view: UIView) -> Self { SettingsRow(title: "", kind: .view(view)) }
     static func info(_ title: String, _ value: String, icon: (String, UIColor)? = nil) -> Self {
         SettingsRow(title: title, icon: icon, detail: { value }, kind: .info)
+    }
+
+    static func details(_ text: String) -> Self {
+        SettingsRow(title: CWL("详细说明"), icon: ("info.circle", .systemGray), kind: .details(text))
     }
 
     static func guide(_ title: String, icon: (String, UIColor), _ description: String) -> Self {
@@ -291,6 +297,17 @@ struct SettingsRow {
         return .view(row)
     }
 
+    /// Short explanation for an opt-in switch or lifecycle row, capped at two lines; full text stays in the section details.
+    @MainActor
+    static func switchHint(_ text: String, icon: (String, UIColor)? = ("info.circle", .systemGray)) -> Self {
+        let label = UILabel()
+        label.text = text
+        let row = note(label, icon: icon)
+        label.numberOfLines = 2
+        label.lineBreakMode = .byTruncatingTail
+        return row
+    }
+
     /// 29 pt icon tile for custom view rows; never compressed, centered against the row content.
     private static func iconView(_ icon: (String, UIColor)) -> UIImageView {
         let view = UIImageView(image: SettingsIcon.image(icon.0, icon.1))
@@ -305,13 +322,19 @@ struct SettingsSection {
     var header: String?
     var headerImage: String?
     var footer: String?
+    var details: String?
     var rows: [SettingsRow]
-    init(_ header: String?, headerImage: String? = nil, footer: String? = nil, _ rows: [SettingsRow]) {
+    init(_ header: String?, headerImage: String? = nil, footer: String? = nil, details: String? = nil, _ rows: [SettingsRow]) {
         self.headerImage = headerImage
-        self.header = header; self.footer = footer; self.rows = rows
+        self.header = header; self.footer = footer; self.details = details
+        if let details, !details.isEmpty {
+            self.rows = rows + [.details(details)]
+        } else {
+            self.rows = rows
+        }
     }
-    init(footer: String?, _ rows: [SettingsRow]) { self.init(nil, footer: footer, rows) }
-    init(_ rows: [SettingsRow]) { self.init(nil, footer: nil, rows) }
+    init(footer: String?, details: String? = nil, _ rows: [SettingsRow]) { self.init(nil, footer: footer, details: details, rows) }
+    init(_ rows: [SettingsRow]) { self.init(nil, footer: nil, details: nil, rows) }
 }
 
 /// One settings page. Sections are rebuilt each time the page appears, so details stay current.
@@ -413,6 +436,19 @@ final class SettingsPageController: UITableViewController, UIGestureRecognizerDe
 
     override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? { sections[section].footer }
 
+    override func tableView(_ tableView: UITableView, willDisplayFooterView view: UIView, forSection section: Int) {
+        guard let footer = view as? UITableViewHeaderFooterView else { return }
+        let limited = sections.indices.contains(section) && sections[section].details != nil
+        let lines = limited ? 4 : 0
+        footer.textLabel?.numberOfLines = lines
+        footer.textLabel?.lineBreakMode = limited ? .byTruncatingTail : .byWordWrapping
+        if var content = footer.contentConfiguration as? UIListContentConfiguration {
+            content.textProperties.numberOfLines = lines
+            footer.contentConfiguration = content
+        }
+        footer.setNeedsLayout()
+    }
+
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         if let cell = cells[indexPath] { return cell }
         // Controls are shared objects owned by the main screen, so cells are never reused.
@@ -468,6 +504,10 @@ final class SettingsPageController: UITableViewController, UIGestureRecognizerDe
                     cell.accessibilityHint = CWL("打开外部链接")
                 }
                 if !row.destructive, row.icon == nil, row.checked == nil { content.textProperties.color = .tintColor }
+            case .details:
+                cell.selectionStyle = .default
+                cell.accessoryType = .disclosureIndicator
+                content.textProperties.color = .tintColor
             case .view, .info:
                 break
             }
@@ -506,6 +546,9 @@ final class SettingsPageController: UITableViewController, UIGestureRecognizerDe
             view.endEditing(true)
             run()
             if row.checked != nil || row.detail != nil { reload() }
+        case .details(let text):
+            view.endEditing(true)
+            SettingsDetailsPresenter.present(from: self, text: text)
         default: break
         }
     }
@@ -590,6 +633,67 @@ final class SettingsPageController: UITableViewController, UIGestureRecognizerDe
         guard !children.isEmpty else { return nil }
         return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
             UIMenu(children: children)
+        }
+    }
+}
+
+/// Readable, selectable page for the full explanation behind a concise settings summary.
+final class SettingsDetailsViewController: UIViewController {
+    private let text: String
+
+    init(title: String, text: String) {
+        self.text = text
+        super.init(nibName: nil, bundle: nil)
+        self.title = title
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .systemGroupedBackground
+        let textView = UITextView()
+        textView.translatesAutoresizingMaskIntoConstraints = false
+        textView.isEditable = false
+        textView.isSelectable = true
+        textView.backgroundColor = .clear
+        textView.textColor = .label
+        textView.font = .preferredFont(forTextStyle: .body)
+        textView.adjustsFontForContentSizeCategory = true
+        textView.textContainerInset = UIEdgeInsets(top: 20, left: 16, bottom: 24, right: 16)
+        textView.text = text
+        textView.accessibilityLabel = title
+        view.addSubview(textView)
+        NSLayoutConstraint.activate([
+            textView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            textView.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+            textView.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
+            textView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor)
+        ])
+    }
+
+    @objc private func close() {
+        dismiss(animated: true)
+    }
+
+    func makeCloseButton() -> UIBarButtonItem {
+        UIBarButtonItem(barButtonSystemItem: .done, target: self, action: #selector(close))
+    }
+}
+
+@MainActor
+enum SettingsDetailsPresenter {
+    static func present(from host: UIViewController, text: String, title: String = CWL("详细说明")) {
+        host.view.endEditing(true)
+        let controller = SettingsDetailsViewController(title: title, text: text)
+        if let navigation = host.navigationController {
+            navigation.pushViewController(controller, animated: true)
+        } else {
+            let navigation = UINavigationController(rootViewController: controller)
+            // Form sheet is also safe on iPad and never needs popover anchors.
+            navigation.modalPresentationStyle = .formSheet
+            controller.navigationItem.leftBarButtonItem = controller.makeCloseButton()
+            host.present(navigation, animated: true)
         }
     }
 }
