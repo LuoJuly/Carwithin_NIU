@@ -45,13 +45,29 @@ Wi-Fi 投屏仅复用已授权、匹配当前预设且总线已知的蓝牙 21 �
 
 安卓小牛 Wi-Fi 和蓝牙仪表支持 [CarLife Ultra](android/README.md#carlife-ultra实验)。下载单表盘版 547 即可使用全部九款布局。
 
-以下为 Luau 场景渲染示意图（1920 × 720），使用模拟导航地图和示例读数。实车画面会随仪表尺寸和显示设置变化。
+以下是 547 主题的全部九款表盘，均采用黄金比例，分辨率为 800 × 480。地图和仪表读数为模拟数据，点击图片可查看原图。
 
-![Ultra · 经典双表](docs/images/projection/ultra-classic.png)
-
-![Ultra · 环形双表](docs/images/projection/ultra-ring.png)
-
-![Ultra · 模块仪表](docs/images/projection/ultra-modular.png)
+<table>
+  <tr>
+    <td width="50%"><strong>经典仪表</strong><br><a href="docs/images/projection/ultra-classic.png"><img src="docs/images/projection/ultra-classic.png" width="460" alt="Ultra · 经典仪表"></a></td>
+    <td width="50%"><strong>模块仪表</strong><br><a href="docs/images/projection/ultra-modular.png"><img src="docs/images/projection/ultra-modular.png" width="460" alt="Ultra · 模块仪表"></a></td>
+  </tr>
+  <tr>
+    <td width="50%"><strong>双表盘 · 圆环</strong><br><a href="docs/images/projection/ultra-ring.png"><img src="docs/images/projection/ultra-ring.png" width="460" alt="Ultra · 双表盘 · 圆环"></a></td>
+    <td width="50%"><strong>单表盘 · 圆环</strong><br><a href="docs/images/projection/ultra-single-ring.png"><img src="docs/images/projection/ultra-single-ring.png" width="460" alt="Ultra · 单表盘 · 圆环"></a></td>
+  </tr>
+  <tr>
+    <td width="50%"><strong>双表盘 · 刻度</strong><br><a href="docs/images/projection/ultra-ticks.png"><img src="docs/images/projection/ultra-ticks.png" width="460" alt="Ultra · 双表盘 · 刻度"></a></td>
+    <td width="50%"><strong>单表盘 · 刻度</strong><br><a href="docs/images/projection/ultra-single-ticks.png"><img src="docs/images/projection/ultra-single-ticks.png" width="460" alt="Ultra · 单表盘 · 刻度"></a></td>
+  </tr>
+  <tr>
+    <td width="50%"><strong>双表盘 · 光带</strong><br><a href="docs/images/projection/ultra-band.png"><img src="docs/images/projection/ultra-band.png" width="460" alt="Ultra · 双表盘 · 光带"></a></td>
+    <td width="50%"><strong>单表盘 · 光带</strong><br><a href="docs/images/projection/ultra-single-band.png"><img src="docs/images/projection/ultra-single-band.png" width="460" alt="Ultra · 单表盘 · 光带"></a></td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><strong>地图与媒体</strong><br><a href="docs/images/projection/ultra-maps-media.png"><img src="docs/images/projection/ultra-maps-media.png" width="48%" alt="Ultra · 地图与媒体"></a></td>
+  </tr>
+</table>
 
 - iOS 的「CarPlay Ultra」使用普通 CarPlay 视频和本地合成仪表，无需手机支持原厂 Ultra。
 - 默认使用「手机主屏 · 车端仪表」，手机保留可触控主屏，车辆仪表只接收仪表画面。也可选择主屏、副屏或仪表屏，调整速度表量程，并在右表或模块仪表中切换电量、功率与前后胎压。电量来源可选 BMS 或云端，并与骑行仪表共用。

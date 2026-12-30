@@ -49,13 +49,29 @@ Wi-Fi projection reuses an authorized Bluetooth 21 connection matching the selec
 
 Android supports [CarLife Ultra](android/README.en.md#carlife-ultra-experimental) on NIU Wi-Fi and Bluetooth displays. Download Single 547 for all nine layouts.
 
-Luau scene previews at 1920 × 720 with sample readings and a simulated navigation map. Actual dashboard output depends on the vehicle and display settings.
+All nine layouts from theme 547 use the Golden Ratio setting at 800 × 480. The map and readings are simulated. Select a preview to view it at full size.
 
-![Ultra · Classic](docs/images/projection/ultra-classic.png)
-
-![Ultra · Ring](docs/images/projection/ultra-ring.png)
-
-![Ultra · Modular](docs/images/projection/ultra-modular.png)
+<table>
+  <tr>
+    <td width="50%"><strong>Classic</strong><br><a href="docs/images/projection/ultra-classic.png"><img src="docs/images/projection/ultra-classic.png" width="460" alt="Ultra · Classic"></a></td>
+    <td width="50%"><strong>Modular</strong><br><a href="docs/images/projection/ultra-modular.png"><img src="docs/images/projection/ultra-modular.png" width="460" alt="Ultra · Modular"></a></td>
+  </tr>
+  <tr>
+    <td width="50%"><strong>Twin Rings</strong><br><a href="docs/images/projection/ultra-ring.png"><img src="docs/images/projection/ultra-ring.png" width="460" alt="Ultra · Twin Rings"></a></td>
+    <td width="50%"><strong>Single Ring</strong><br><a href="docs/images/projection/ultra-single-ring.png"><img src="docs/images/projection/ultra-single-ring.png" width="460" alt="Ultra · Single Ring"></a></td>
+  </tr>
+  <tr>
+    <td width="50%"><strong>Twin Scales</strong><br><a href="docs/images/projection/ultra-ticks.png"><img src="docs/images/projection/ultra-ticks.png" width="460" alt="Ultra · Twin Scales"></a></td>
+    <td width="50%"><strong>Single Scale</strong><br><a href="docs/images/projection/ultra-single-ticks.png"><img src="docs/images/projection/ultra-single-ticks.png" width="460" alt="Ultra · Single Scale"></a></td>
+  </tr>
+  <tr>
+    <td width="50%"><strong>Twin Bands</strong><br><a href="docs/images/projection/ultra-band.png"><img src="docs/images/projection/ultra-band.png" width="460" alt="Ultra · Twin Bands"></a></td>
+    <td width="50%"><strong>Single Band</strong><br><a href="docs/images/projection/ultra-single-band.png"><img src="docs/images/projection/ultra-single-band.png" width="460" alt="Ultra · Single Band"></a></td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><strong>Maps &amp; Media</strong><br><a href="docs/images/projection/ultra-maps-media.png"><img src="docs/images/projection/ultra-maps-media.png" width="48%" alt="Ultra · Maps &amp; Media"></a></td>
+  </tr>
+</table>
 
 - CarPlay Ultra uses standard CarPlay video and renders gauges locally on iOS. It does not require native Ultra support.
 - Phone main with vehicle cluster is the default, keeping touch input on the phone and sending only the cluster to the vehicle display. You can also choose the main display, secondary display or instrument cluster, adjust the speedometer scale, and switch the right dial or Modular readout between battery, power and tire pressures. The battery level source can be set to BMS or Cloud and is shared with the ride dashboard.
