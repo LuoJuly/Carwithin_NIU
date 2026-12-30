@@ -346,6 +346,24 @@ class ProjectionService : Service() {
     private var wheelAuxiliaryDigest: String? = null
     private val wheelAuxiliaryDiagnosticGate = NiuWheelAuxiliaryDiagnosticGate()
     private var setupBleLink: NiuSetupBleLink? = null
+    private val wifiNavigation = NiuWifiNavigation(this)
+
+    private fun wifiNavigationConnected(session: Any, projected: Boolean, remaining: Int = 8) {
+        if (!state.value.model.usesNiu || state.value.testPattern) return
+        wifiNavigation.connected(session, projected) {
+            setupBleLink?.navigationLink() ?: niuWifiOwner.navigationLink() ?: wheelAuxiliaryLink?.navigationLink()
+        }
+        if (projected && remaining > 0 && output === session && !wifiNavigation.started) {
+            main.postDelayed({
+                if (output === session) wifiNavigationConnected(session, true, remaining - 1)
+            }, 500L)
+        }
+    }
+
+    internal fun stopWifiManually(finish: () -> Unit) {
+        wifiNavigation.manualStop(niuIndependent ?: output, finish)
+    }
+
     private var setupBleUntil = 0L
     private enum class NiuBleGatePurpose { OUTPUT, INDEPENDENT }
     private val niuBleLaunchGate = NiuDirectBleLaunchGate()
@@ -997,10 +1015,11 @@ class ProjectionService : Service() {
     internal fun changeUltra(options: UltraOptions) {
         options.save(this)
         val ultra = ultraSession ?: return
-        val old = ultraTargets(ultra.options)
+        val previous = ultra.options
         ultra.change(options)
+        if (options.independentMap || !previous.changesVideoRequest(options)) return
         val sizes = ultraTargets(options)
-        if (options.independentMap || old == sizes) return
+        if (ultraTargets(previous) == sizes) return
         val model = state.value.model
         val size = sizes.firstOrNull() ?: resolvedCanvasFor(if (model == InstrumentModel.NIU_BLE)
             CarLifeResolutionMode.INSTRUMENT_PROPORTIONAL else state.value.resolutionMode)
@@ -1962,7 +1981,7 @@ class ProjectionService : Service() {
     override fun onBind(intent: Intent): IBinder = LocalBinder()
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == STOP) {
+        if (intent?.action == STOP) stopWifiManually {
             stopOutput()
             stopCarLife()
             stopIndependentNiuSource()
@@ -2251,6 +2270,8 @@ class ProjectionService : Service() {
                                 detail = detail,
                             )
                         }
+                        if (running && connected) wifiNavigationConnected(session, projected = true)
+                        if (!running) wifiNavigation.cancel()
                         if (status.isNotBlank() && status != lastIndependentLog) {
                             lastIndependentLog = status
                             record("小牛独立源 · ${mode.title} · $status")
@@ -2380,6 +2401,7 @@ class ProjectionService : Service() {
     }
 
     internal fun stopIndependentNiuSource() {
+        if (niuIndependent != null) wifiNavigation.cancel()
         niuAutoStopIndependentRunActive = false
         niuAutoStopPolicy.reset()
         stopNiuWheelAuxiliaryLink("独立投屏已停止")
@@ -2746,6 +2768,7 @@ class ProjectionService : Service() {
     }
 
     internal fun disconnect() {
+        wifiNavigation.cancel()
         niuReconnectToken++
         cancelNiuBleLaunchGate()
         if (pendingIndependent != null) {
@@ -5566,6 +5589,7 @@ class ProjectionService : Service() {
     }
 
     internal fun stopCarLife() {
+        wifiNavigation.cancel()
         mutableState.update { it.copy(pendingCarLifeStart = false) }
         niuAutoStopOutputRetryExhausted = false
         niuAutoStopOutputRunActive = false
@@ -5966,6 +5990,7 @@ class ProjectionService : Service() {
                             if (output === session) niuReconnectAttempts = 0
                         }, 15_000L)
                         niuFrameSent = true
+                        wifiNavigationConnected(session, projected = true)
                         val stage = niuHomeLinkStatus(niuFrameSent, niuReplyReceived)
                         mutableState.update {
                             it.copy(connected = true, connecting = false,
@@ -5982,6 +6007,7 @@ class ProjectionService : Service() {
                     if (output === session) {
                         niuFrameSent = false
                         niuReplyReceived = false
+                        wifiNavigationConnected(session, projected = false)
                         mutableState.update {
                             it.copy(connected = false, connecting = true, niuLastReply = "",
                                 connection = "小牛仪表 TCP 已连通，等待首帧写入；画面未确认",
@@ -6130,6 +6156,7 @@ class ProjectionService : Service() {
     }
 
     private fun stopOutput(message: String = "投屏已停止", retainNiuNetwork: Boolean = false) {
+        if (output != null) wifiNavigation.cancel()
         pendingCarLifeOutput = false
         if (!retainNiuNetwork) {
             niuAutoStopOutputRetryExhausted = false
@@ -6477,6 +6504,7 @@ class ProjectionService : Service() {
     }
 
     override fun onDestroy() {
+        wifiNavigation.cancel()
         niuAutoStopScheduled = false
         main.removeCallbacks(niuAutoStopPoll)
         niuAutoStopPolicy.reset()

@@ -377,6 +377,9 @@ internal class NiuWifiBleOwner(
     private val main = Handler(Looper.getMainLooper())
     private var until = 0L
     private var held: Link? = null
+    private var mounted: Link? = null
+    fun mount(link: Link) { mounted = link }
+    fun unmount(link: Link) { if (mounted === link) mounted = null }
     class Link(val controller: NiuBleController, val host: NiuLiveAuthorizationHost,
                val handoff: NiuKqiImageHandoff, val factory: NiuKqiAuthorizedSdkFactory) {
         fun release() {
@@ -410,6 +413,11 @@ internal class NiuWifiBleOwner(
         main.postDelayed(check, 500)
     }
     fun stop() { take()?.release() }
+    fun navigationLink() = (held ?: mounted)?.let { link ->
+        NiuWifiNavigationLink.create(link.controller, link.host) {
+            held?.controller === link.controller || mounted?.controller === link.controller
+        }
+    }
     /** True while the retained authenticated Wi-Fi projection BLE link is physically connected. */
     fun isConnected(): Boolean = held?.controller?.state?.value?.connected == true
 }
@@ -858,6 +866,8 @@ internal fun NiuBleSection(
     val latestOnLog by rememberUpdatedState(logLive)
     val latestOnWheel by rememberUpdatedState(onWheel)
     DisposableEffect(liveHost, controller, imageHandoff, kqiFactory, wifiOwner) {
+        val link = retained ?: NiuWifiBleOwner.Link(controller, liveHost, imageHandoff, kqiFactory)
+        wifiOwner?.mount(link)
         // A retained link keeps its own factory until release.
         NiuAuthorizedSdkRegistry.install(kqiFactory)
         controller.onWheelNotification = wheel@{ owner, direction ->
@@ -904,7 +914,7 @@ internal fun NiuBleSection(
         liveHost.refreshSdkAvailability()
         onDispose {
             liveHost.onStateChanged = null
-            val link = NiuWifiBleOwner.Link(controller, liveHost, imageHandoff, kqiFactory)
+            wifiOwner?.unmount(link)
             if (wifiOwner != null && liveHost.state.authorized && liveHost.state.projection == NiuLiveCapabilityState.BOUND) {
                 wifiOwner.retain(link)
             } else {

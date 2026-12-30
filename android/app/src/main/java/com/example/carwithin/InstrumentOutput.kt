@@ -207,9 +207,9 @@ internal class VideoPreview {
     private var ultra: UltraRenderer? = null
 
     @Synchronized
-    fun setUltra(renderer: UltraRenderer?, options: UltraOptions) {
+    fun setUltra(renderer: UltraRenderer?, options: UltraOptions, frame: Bitmap? = null) {
         ultra = renderer
-        if (renderer != null && !renderer.options.sameScene(options)) renderer.factory = null
+        renderer?.factory = frame
         if (renderer != null) {
             if (renderer.options.independentMap != options.independentMap) {
                 renderer.localMap = null
@@ -239,13 +239,6 @@ internal class VideoPreview {
         owner.localMap = frame
         if (old !== frame) requestRedraw()
         return old
-    }
-
-    @Synchronized
-    fun publishFactory(owner: UltraRenderer, selection: UltraOptions, frame: Bitmap?) {
-        if (ultra !== owner || !owner.options.sameScene(selection)) return
-        owner.factory = frame
-        requestRedraw()
     }
 
     @Synchronized

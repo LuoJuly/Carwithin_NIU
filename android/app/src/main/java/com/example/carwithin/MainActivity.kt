@@ -535,7 +535,7 @@ class MainActivity : ComponentActivity() {
                     if (request.kind is NiuAutoStartKind.CarLife) service.cancelNiuAutoProvision(request.id)
                 }
                 // An idle stop shortcut must not release a map or screen-capture session.
-                if (service.state.value.carLifeRunning) service.stopCarLife()
+                if (service.state.value.carLifeRunning) service.stopWifiManually { service.stopCarLife() }
             }
         }
     }
@@ -693,7 +693,9 @@ class MainActivity : ComponentActivity() {
         }
         fun feedbackDepth() = if (feedbackParent == Page.ABOUT) 3 else 2
         var contactAuthor by rememberSaveable { mutableStateOf(false) }
-        fun showOutput(parent: Page) {
+        var showBleSettings by rememberSaveable { mutableStateOf(false) }
+        fun showOutput(parent: Page, bluetooth: Boolean = false) {
+            showBleSettings = bluetooth
             outputParent = parent
             page = Page.OUTPUT
         }
@@ -807,7 +809,7 @@ class MainActivity : ComponentActivity() {
         val niuControl = rememberNiuIndependentControl(
             service = service,
             onStartCarLife = { service != null && startLocalCarLife(service) },
-            onStopCarLife = { service?.stopCarLife() },
+            onStopCarLife = { service?.let { host -> host.stopWifiManually { host.stopCarLife() } } },
             loadSavedKey = niuIndependentModelEligible(state.model) || state.model == InstrumentModel.NIU_BLE,
         )
         val niuOutput = state.model.usesNiu || state.model == InstrumentModel.NIU_BLE
@@ -944,7 +946,7 @@ class MainActivity : ComponentActivity() {
                 resumed && page == Page.HOME && !attemptedBle && !presetPicker && !bluetoothManager) {
                 attemptedBle = true
                 if (selectedPreset != null && warnIfWifiOnly()) {
-                    if (bleIndependent) service.stopIndependentNiuSource()
+                    if (bleIndependent) service.stopWifiManually { service.stopIndependentNiuSource() }
                     return@LaunchedEffect
                 }
                 if (selectedPreset != null) {
@@ -993,7 +995,7 @@ class MainActivity : ComponentActivity() {
                         photoOptions = options, homeDismiss = {
                             bleConnection = false
                             service.clearNiuBlePhotoProjection()
-                            if (bleIndependent) service.stopIndependentNiuSource()
+                            if (bleIndependent) service.stopWifiManually { service.stopIndependentNiuSource() }
                         }, pictureReady = ready,
                         homeStream = activePhotos,
                         presetRevision = blePresetRevision,
@@ -1461,7 +1463,7 @@ class MainActivity : ComponentActivity() {
                             }
                             FullscreenDrawerAction("停止 CarLife", danger = true) {
                                 setFullscreenMenuOpen(false)
-                                service.stopCarLife()
+                                service.stopWifiManually { service.stopCarLife() }
                                 back()
                             }
                         }
@@ -1495,7 +1497,7 @@ class MainActivity : ComponentActivity() {
                             Page.NIU_GUIDE -> "使用说明"
                             Page.NIU_QUICK_SETUP -> "一键配置"
                             Page.NIU_ACCOUNT -> "小牛账号"
-                            Page.OUTPUT -> state.model.settingsTitle
+                            Page.OUTPUT -> if (showBleSettings && state.model.usesNiu) "蓝牙输出设置" else state.model.settingsTitle
                             Page.NIU_NETWORK -> "Wi-Fi 预设"
                             Page.NIU_BLE_PRESETS -> "蓝牙预设"
                             Page.NIU_VIDEO -> "Wi-Fi 输出设置"
@@ -1604,6 +1606,7 @@ class MainActivity : ComponentActivity() {
                                         })
                                 }
                                 Page.OUTPUT -> if (service != null) Output(service, state, ::showPairing,
+                                    bluetooth = showBleSettings && state.model.usesNiu,
                                     openNiuPresets = {
                                         niuPresetParent = Page.OUTPUT
                                         page = Page.NIU_PRESETS
@@ -1944,6 +1947,12 @@ class MainActivity : ComponentActivity() {
                                         }
                                         Rule()
                                         Setting(SettingsSymbols.Sliders, Gray, state.model.settingsTitle) { showOutput(Page.SETTINGS) }
+                                        if (state.model.usesNiu && state.model != InstrumentModel.NIU_BLE) {
+                                            Rule()
+                                            Setting(SettingsSymbols.Speedometer, Blue, "蓝牙输出设置") {
+                                                showOutput(Page.SETTINGS, bluetooth = true)
+                                            }
+                                        }
                                         if (service != null) {
                                             var presets by remember { mutableStateOf(false) }
                                             Rule()
@@ -2661,7 +2670,7 @@ class MainActivity : ComponentActivity() {
                     onClick = {
                         when {
                             independentActive -> { closeBle(); niuControl.stopOrCancel() }
-                            state.carLifeRunning -> { closeBle(); service.stopCarLife() }
+                            state.carLifeRunning -> { closeBle(); service.stopWifiManually { service.stopCarLife() } }
                             state.needsNiuModelSelection -> openModels()
                             independentEligible && selectedSource != NiuWifiSourceMode.CARLIFE -> {
                                 closeBle()
@@ -2965,7 +2974,7 @@ class MainActivity : ComponentActivity() {
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 FilledTonalButton(onClick = {
                     if (state.testPattern) service.stopTest()
-                    if (state.carLifeRunning) service.stopCarLife()
+                    if (state.carLifeRunning) service.stopWifiManually { service.stopCarLife() }
                     showPairing()
                 }, modifier = Modifier.fillMaxWidth()) {
                     Text(if (state.canChangeModel) "前往车辆配对" else "停止投屏并前往车辆配对")
@@ -4109,8 +4118,9 @@ class MainActivity : ComponentActivity() {
         openNiuPresets: () -> Unit = {}, openNiuNetwork: () -> Unit = {}, openNiuVideo: () -> Unit = {},
         openNiuIndependent: () -> Unit = {},
         openDisplayArea: () -> Unit = {}, onOpenBle: () -> Unit = {},
+        bluetooth: Boolean = false,
     ) {
-        if (state.model == InstrumentModel.NIU_BLE) {
+        if (bluetooth || state.model == InstrumentModel.NIU_BLE) {
             val prefs = remember(service) { service.getSharedPreferences("niu_photo", MODE_PRIVATE) }
             val blePrefs = remember(service) { service.getSharedPreferences("niu_ble_presets", MODE_PRIVATE) }
             val model = selectedPhotoModel(prefs)
@@ -4212,8 +4222,8 @@ class MainActivity : ComponentActivity() {
                     )
                 }
             }
-            val modelAdvancedProtocols = remember(model) {
-                if (model == NiuPhotoModel.FXT_SPORT) listOf(20, 21)
+            val modelAdvancedProtocols = remember(model, bluetooth) {
+                if (bluetooth || model == NiuPhotoModel.FXT_SPORT) listOf(20, 21)
                 else when (niuPhotoModelReferenceProtocol(model)) {
                     "20" -> listOf(20)
                     "21" -> listOf(21)
@@ -4226,7 +4236,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
             val modelAdvancedInitialProtocol = remember(model, modelAdvancedProtocols, observedModelProtocol) {
-                niuPhotoModelDefaultBleVersion(model, observedModelProtocol)
+                if (bluetooth) 21 else niuPhotoModelDefaultBleVersion(model, observedModelProtocol)
                     .takeIf { it in modelAdvancedProtocols }
                     ?: modelAdvancedProtocols.first()
             }
@@ -4277,7 +4287,10 @@ class MainActivity : ComponentActivity() {
                 }
             }
             var testing by remember { mutableStateOf(false) }
-            Group("蓝牙输出设置") { ModelSelector(service, state) }
+            Group("蓝牙输出设置") {
+                ModelSelector(service, state)
+                if (bluetooth) Text("Wi-Fi 投屏共用蓝牙 21 的三个导航开关，图片参数只影响蓝牙传图。")
+            }
             Group("车型与仪表") {
                 Setting(SettingsSymbols.Cube, Blue, "车型预设",
                     NiuBleCustomPresetStore.activeForModel(service, model)
@@ -4701,7 +4714,7 @@ class MainActivity : ComponentActivity() {
                 Setting(Icons.Outlined.CheckCircle, Blue, state.connection)
                 if (state.connected || state.connecting) {
                     Rule()
-                    Setting(Icons.Outlined.Close, Red, "断开仪表", onClick = service::disconnect)
+                    Setting(Icons.Outlined.Close, Red, "断开仪表", onClick = { service.stopWifiManually(service::disconnect) })
                 }
             }
         }
@@ -4768,14 +4781,14 @@ class MainActivity : ComponentActivity() {
                     ImageVector.vectorResource(R.drawable.ic_stop_screen),
                     Red,
                     if (independent.pending) "取消等待独立源 Wi-Fi/路由" else "停止小牛独立源",
-                ) { service.stopIndependentNiuSource() }
+                ) { service.stopWifiManually { service.stopIndependentNiuSource() } }
                 Rule()
                 Setting(SettingsSymbols.Sliders, Gray, "打开设置",
                     "切换来源、本机预览、导航/GPX 与重连说明") { openNiuIndependent() }
             } else if (state.testPattern) {
                 Setting(ImageVector.vectorResource(R.drawable.ic_stop_screen), Red, "停止测试") { service.stopTest() }
             } else if (state.outputRunning) {
-                Setting(ImageVector.vectorResource(R.drawable.ic_stop_screen), Red, "停止仪表投屏") { service.pauseOutput() }
+                Setting(ImageVector.vectorResource(R.drawable.ic_stop_screen), Red, "停止仪表投屏") { service.stopWifiManually { service.pauseOutput() } }
             } else if (state.carLifeRunning) {
                 Setting(Icons.Outlined.PlayArrow, Blue, "投送 CarLife", enabled = state.connected) {
                     service.resumeOutput(hasWifiPermission())
@@ -4924,7 +4937,7 @@ class MainActivity : ComponentActivity() {
             }
             if (state.connected || state.connecting) {
                 Rule()
-                Setting(Icons.Outlined.Close, Red, "断开仪表", onClick = service::disconnect)
+                Setting(Icons.Outlined.Close, Red, "断开仪表", onClick = { service.stopWifiManually(service::disconnect) })
             }
         }
         if (state.model.usesEasyConnBle) EasyConnBleDashboard(service, state)
@@ -4938,7 +4951,7 @@ class MainActivity : ComponentActivity() {
             if (state.testPattern) {
                 Setting(ImageVector.vectorResource(R.drawable.ic_stop_screen), Red, "停止测试") { service.stopTest() }
             } else if (state.outputRunning) {
-                Setting(ImageVector.vectorResource(R.drawable.ic_stop_screen), Red, "停止仪表投屏") { service.pauseOutput() }
+                Setting(ImageVector.vectorResource(R.drawable.ic_stop_screen), Red, "停止仪表投屏") { service.stopWifiManually { service.pauseOutput() } }
             } else if (state.carLifeRunning) {
                 Setting(Icons.Outlined.PlayArrow, Blue, "投送 CarLife", enabled = state.connected) {
                     service.resumeOutput(hasWifiPermission())
@@ -5583,7 +5596,7 @@ class MainActivity : ComponentActivity() {
             if (!available) {
                 Setting(Icons.Outlined.Close, Red, "停止投屏以配对") {
                     service.stopTest()
-                    service.stopCarLife()
+                    service.stopWifiManually { service.stopCarLife() }
                 }
             }
             Rule()

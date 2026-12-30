@@ -4672,6 +4672,18 @@ struct NiuBLEProjectionSmoke {
             check(invalid.receive(head + tail) == Data(), "reject missing network fragment")
             func packet21(_ hex: String) -> Data { Data(NiuKqiCrypto.hexToBytes(hex)) }
             do {
+                for bus in [false, true] {
+                    for action in [NiuBLEPhotoNavigationEntryAction.start, .end, .stop] {
+                        let op = NiuHotspot20.navigation(canBus: bus, action: action)
+                        check(op.frame == NiuBLEPhotoNavigationEntryFrame.frame(canBus: bus, action: action),
+                              "Wi-Fi shares the Bluetooth navigation frame")
+                        check(op.receive(packet21("5aa500049333c996")) == nil, "not an AP setup reply")
+                        check(op.receive(packet21("5aa500048233b896")) == Data([1]), "navigation accepted")
+                        let rejected = NiuHotspot20.navigation(canBus: bus, action: action)
+                        check(rejected.receive(packet21("5aa50004c233f896")) == Data() &&
+                              rejected.result != .success, "navigation rejected")
+                    }
+                }
                 let ordinary = NiuHotspot20.restartDashboard(canBus: false)
                 let can = NiuHotspot20.restartDashboard(canBus: true)
                 check(NiuHotspot20.restartDashboard(canBus: nil) == nil, "no implicit restart bus")

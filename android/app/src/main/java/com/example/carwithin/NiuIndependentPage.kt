@@ -333,7 +333,7 @@ internal class NiuIndependentControl(
     }
 
     fun stopOrCancel() {
-        service?.stopIndependentNiuSource()
+        service?.let { it.stopWifiManually(it::stopIndependentNiuSource) }
         localMessage = null
     }
 

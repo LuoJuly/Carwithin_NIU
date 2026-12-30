@@ -76,6 +76,8 @@ enum UltraPreferences {
     static let layoutKey = "ultraLayout"
     static let paletteKey = "ultraPalette"
     private static let key = "ultraTheme.v1"
+    private static let revisionKey = "ultraTheme.revision"
+    static var revision: String { UserDefaults.standard.string(forKey: revisionKey) ?? "" }
 
     static func load() -> UltraTheme? {
         guard let data = UserDefaults.standard.data(forKey: key) else { return nil }
@@ -101,6 +103,7 @@ enum UltraPreferences {
             }
         }
         defaults.set(data, forKey: key)
+        defaults.set(UUID().uuidString, forKey: revisionKey)
     }
 
     static func remove(_ id: String?) throws {
@@ -250,7 +253,9 @@ enum UltraPreferences {
 /// Shared by the probe, media session and outputs of one local projection.
 final class UltraDashboard: @unchecked Sendable {
     private let lock = NSLock()
-    let theme: UltraTheme?
+    private var theme: UltraTheme?
+    private var revision = UltraPreferences.revision
+    private let dark: Bool
     let output: CGSize
     // Negotiation is fixed for the session. Local map and main navigation can swap
     // without changing the CarPlay streams or the selected phone/vehicle views.
@@ -280,7 +285,7 @@ final class UltraDashboard: @unchecked Sendable {
     @MainActor private var waitingText = ""
     private var liveDockSettings = UltraDockSettings.load()
     var dockSettings: UltraDockSettings { lock.withLock { liveDockSettings } }
-    let speedScale = UltraSpeedScale.load()
+    private var speedScale = UltraSpeedScale.load()
     @MainActor var onDiagnostic: ((String) -> Void)?
     @MainActor private var lastPressureStatus: String?
     @MainActor private lazy var speed = UltraSpeedSource()
@@ -295,7 +300,7 @@ final class UltraDashboard: @unchecked Sendable {
     private var displayOptions = UltraDisplayOptions.load()
     @MainActor private lazy var weather = UltraWeather()
     private var updated: TimeInterval = 0
-    private let choice: UltraSelection
+    private var presented: Drawing?
     private var activeChoice: UltraSelection
     private var requested = UltraView.vehicle
     private var latest: CVPixelBuffer?
@@ -329,7 +334,7 @@ final class UltraDashboard: @unchecked Sendable {
         activeSource = source
         let forceDark = theme?.requiresDarkCluster == true
         let selected = UltraPreferences.localSelection(theme, dark: forceDark || dark)
-        choice = selected
+        self.dark = dark
         activeChoice = selected
         // 111 is an independent navigation surface, with no main-screen dock.
         localMapSize = UltraMapQuality.load().request(layout: selected.layout, output: output,
@@ -377,10 +382,10 @@ final class UltraDashboard: @unchecked Sendable {
         lock.withLock { localFrame = nil; fullFrame = nil }
     }
 
-    @MainActor private func updateLocalMap(_ options: UltraDisplayOptions) {
+    @MainActor private func updateLocalMap(_ options: UltraDisplayOptions, layout: UltraLayout) {
         // The standalone navigation coordinator owns the route and GPS feed.
         if externalMap {
-            let window = UltraMapQuality.load().request(layout: choice.layout, output: output,
+            let window = UltraMapQuality.load().request(layout: layout, output: output,
                 dock: UltraDockSettings(mode: .full), options: options)
             resizeExternalMap?(surfaces(window: window))
             return
@@ -393,7 +398,7 @@ final class UltraDashboard: @unchecked Sendable {
             lock.withLock { activeSource = source }
             return
         }
-        let size = UltraMapQuality.load().request(layout: choice.layout, output: output,
+        let size = UltraMapQuality.load().request(layout: layout, output: output,
                                                   dock: UltraDockSettings(mode: .full), options: options)
         let producer: NiuIndependentSourceProducer
         if let running = localProducer {
@@ -436,16 +441,24 @@ final class UltraDashboard: @unchecked Sendable {
         settings.mask |= 1
         let options = UltraDisplayOptions.load()
         let dock = UltraDockSettings.load()
-        lock.withLock { liveDockSettings = dock }
-        updateLocalMap(options)
-        let layout = choice.layout
-        let hasCenter = layout.rightInstrument != nil
-        let hasOutside = hasCenter || layout.name == "MapsMedia"
-        settings.wheelPressure = options.bottomPressure || (hasCenter && options.center == .pressure)
+        // Only decode the archive metadata on import, selection or removal.
+        let version = UltraPreferences.revision
+        let (cached, oldVersion, visible) = lock.withLock { (theme, revision, presented) }
+        let package = version == oldVersion ? cached : UltraPreferences.load()
+        let selected = UltraPreferences.localSelection(package, dark: dark || package?.requiresDarkCluster == true)
+        let scale = UltraSpeedScale.load()
+        let layout = selected.layout
+        // Resize the local map only once the matching instruments are visible.
+        let current = visible?.selection.layout ?? layout
+        updateLocalMap(visible?.options ?? options, layout: current)
+        let hasCenter = layout.rightInstrument != nil || current.rightInstrument != nil
+        let hasOutside = hasCenter || layout.name == "MapsMedia" || current.name == "MapsMedia"
+        settings.wheelPressure = options.bottomPressure || visible?.options.bottomPressure == true ||
+            (hasCenter && (options.center == .pressure || visible?.options.center == .pressure))
         settings.wheelTemperature = hasOutside
         let values = NiuDashData.ultraSnapshot(settings)
         let kmh = speed.current()
-        let useWeather = layout.weatherSlot != nil || (hasOutside && (options.ambient == .weather ||
+        let useWeather = layout.weatherSlot != nil || current.weatherSlot != nil || (hasOutside && (options.ambient == .weather ||
             (values.frontTemperatureC == nil && values.ultraPreviousFrontC == nil)))
         let enabled = useWeather && NiuDashWeatherSettings.isEnabled()
         let weatherReport = weather.read(enabled ? speed.weatherFix : nil, enabled: enabled)
@@ -465,9 +478,12 @@ final class UltraDashboard: @unchecked Sendable {
             weatherCode: weatherReport?.weatherCode,
             weatherIsDay: weatherIsDay,
             previousFrontC: values.ultraPreviousFrontC, previousRearC: values.ultraPreviousRearC)
-        let selected = UltraPreferences.selection(theme, dark: choice.dark)
         lock.withLock {
-            if let selected, selected.layout.id == choice.layout.id { activeChoice = selected }
+            liveDockSettings = dock
+            theme = package
+            revision = version
+            speedScale = scale
+            activeChoice = selected
             updated = ProcessInfo.processInfo.systemUptime
             sample = snapshot
             displayOptions = options
@@ -524,15 +540,27 @@ final class UltraDashboard: @unchecked Sendable {
         }
     }
 
-    func drawing(for selection: UltraSelection) -> Drawing {
-        lock.withLock {
-            let values = ProcessInfo.processInfo.systemUptime - updated < 2 ? sample : UltraReadings()
-            return Drawing(selection: selection, values: values, options: displayOptions, speedScale: speedScale)
+    struct Snapshot {
+        let theme: UltraTheme?
+        let revision: String
+        let drawing: Drawing
+
+        func matches(_ other: Snapshot) -> Bool {
+            revision == other.revision && drawing.selection == other.drawing.selection &&
+                drawing.showsPower == other.drawing.showsPower && drawing.speedScale == other.drawing.speedScale
         }
     }
 
-    var drawing: Drawing? {
-        drawing(for: lock.withLock { activeChoice })
+    var snapshot: Snapshot {
+        lock.withLock {
+            let values = ProcessInfo.processInfo.systemUptime - updated < 2 ? sample : UltraReadings()
+            let drawing = Drawing(selection: activeChoice, values: values, options: displayOptions, speedScale: speedScale)
+            return Snapshot(theme: theme, revision: revision, drawing: drawing)
+        }
+    }
+
+    func didPresent(_ drawing: Drawing) {
+        lock.withLock { presented = drawing }
     }
 
     // Only the receiver's rendering is modified. No synthetic engine speed
@@ -911,8 +939,6 @@ final class UltraDashboard: @unchecked Sendable {
 
     /// Draw static accessory regions in CarDDP's 1920 x 720 upper-left coordinate system.
     /// Import-time Luau data feeds the overlay. The phone supplies navigation video.
-    func render(_ drawing: Drawing) -> CIImage? { Self.render(drawing, theme: theme) }
-
     static func render(_ drawing: Drawing, theme: UltraTheme?) -> CIImage? {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1

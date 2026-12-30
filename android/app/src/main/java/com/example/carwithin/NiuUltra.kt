@@ -78,6 +78,14 @@ internal data class UltraOptions(
     fun sameScene(other: UltraOptions) = style == other.style && archive == other.archive &&
         palette == other.palette && dialScale == other.dialScale && showsPower == other.showsPower &&
         (!showsPower || powerLimit == other.powerLimit)
+    // Keep the negotiated CarLife stream for local composition changes.
+    fun changesVideoRequest(next: UltraOptions) = enabled != next.enabled ||
+        independentMap != next.independentMap || mapMode != next.mapMode ||
+        barLayout != next.barLayout || quality != next.quality || menuPercent != next.menuPercent
+
+    fun withSceneOf(visible: UltraOptions) = copy(style = visible.style, archive = visible.archive,
+        color = visible.color, scale = visible.scale, singlePower = visible.singlePower, powerLimit = visible.powerLimit)
+
     val fill get() = mapMode == UltraMapMode.FILL
     val palette get() = color?.takeIf { it in style.colors } ?: style.palette
     val title get() = if (enabled) "CarLife Ultra" else "普通 CarLife"
@@ -168,18 +176,17 @@ internal data class UltraReadings(
 
     companion object {
         fun from(stats: NiuRideStats, values: NiuDashValues, showPressure: Boolean): UltraReadings {
-            fun tire(bar: Double?, historical: Boolean): String =
+            fun tire(bar: Double?): String =
                 if (bar == null || !bar.isFinite() || bar < 0) "—"
-                else (if (historical) "~" else "") + String.format(Locale.ROOT, "%.2f", bar)
+                else String.format(Locale.ROOT, "%.2f", bar)
             return UltraReadings(
                 stats.speedKmh?.takeIf { stats.hasRecentFix && it.isFinite() && it >= 0 }?.roundToInt(),
                 values.soc?.takeIf { it in 0..100 }, values.socIsLastKnown,
                 values.rangeKm?.takeIf { it >= 0 },
                 if (!showPressure) null else NiuLoc.template("前轮 {1}   后轮 {2} bar",
-                    tire(values.frontPressureBar, values.frontWheelHistorical),
-                    tire(values.backPressureBar, values.backWheelHistorical)),
-                if (showPressure) tire(values.frontPressureBar, values.frontWheelHistorical) else null,
-                if (showPressure) tire(values.backPressureBar, values.backWheelHistorical) else null,
+                    tire(values.frontPressureBar), tire(values.backPressureBar)),
+                if (showPressure) tire(values.frontPressureBar) else null,
+                if (showPressure) tire(values.backPressureBar) else null,
                 values.frontTemperatureC?.takeIf { it.isFinite() }?.roundToInt(),
                 values.backTemperatureC?.takeIf { it.isFinite() }?.roundToInt(),
                 powerWatts = values.powerWatts?.takeIf { values.bmsFresh && it.isFinite() },
@@ -278,6 +285,142 @@ internal fun ultraLayout(w: Float, h: Float, pressure: Boolean, style: UltraStyl
     return UltraLayout(left, map, right, footer)
 }
 
+// The owner serializes requests and publications. Keeping the generation as well as
+// the selection rejects late results even when switching A -> B -> A -> B.
+internal class UltraSceneSwitch<T> {
+    @Volatile var visible: Pair<UltraOptions, T?>? = null
+        private set
+    private var requested: UltraOptions? = null
+    private var serial = 0L
+    var active: Long? = null
+        private set
+    var pending: Long? = null
+        private set
+
+    fun select(next: UltraOptions, reload: Boolean): Long? {
+        val old = visible
+        val sameRequest = requested?.sameScene(next) == true
+        requested = next
+        if (next.archive == null) {
+            active = null
+            pending = null
+            visible = next to null
+            return null
+        }
+        visible = if (old == null) next to null else next.withSceneOf(old.first) to old.second
+        if (sameRequest && !reload) return null
+        if (!reload && active != null && old?.first?.sameScene(next) == true) {
+            pending = null
+            return null
+        }
+        return (++serial).also { pending = it }
+    }
+
+    fun publish(id: Long, frame: T): Boolean {
+        val selection = requested ?: return false
+        when (id) {
+            pending -> {
+                active = id
+                pending = null
+                visible = selection to frame
+            }
+            active -> visible = checkNotNull(visible).first to frame
+            else -> return false
+        }
+        return true
+    }
+
+    fun failed(id: Long): Boolean {
+        when (id) {
+            pending -> pending = null
+            active -> active = null
+            else -> return false
+        }
+        return true
+    }
+}
+
+private class UltraLiveScenes(
+    private val context: Context,
+    private val readings: () -> UltraReadings,
+    private val publish: (UltraOptions, Bitmap?) -> Unit = { _, _ -> },
+) : AutoCloseable {
+    private val state = UltraSceneSwitch<Bitmap>()
+    val visible get() = state.visible
+    val status = MutableStateFlow("自绘回退")
+    private var running: Job? = null
+    private var warming: Job? = null
+    private var closed = false
+
+    @Synchronized
+    fun select(next: UltraOptions, reload: Boolean = false) {
+        if (closed) return
+        val id = state.select(next, reload)
+        if (id != null || state.pending == null) {
+            warming?.cancel()
+            warming = null
+        }
+        if (state.active == null) {
+            running?.cancel()
+            running = null
+        }
+        visible?.let { publish(it.first, it.second) }
+        if (id == null) {
+            if (state.pending == null && state.active != null) status.value = "原厂主题 · Luau"
+            if (next.archive == null) status.value = "自绘回退"
+            return
+        }
+        status.value = "正在加载原厂主题"
+        warming = CoroutineScope(Dispatchers.Default).launch {
+            try {
+                val file = checkNotNull(next.archive).file(context)
+                UltraFactory.load(file, next).use { vm ->
+                    var last: UltraReadings? = null
+                    var animate = 0
+                    while (isActive) {
+                        val values = readings()
+                        if (last != values) animate = 8
+                        last = values
+                        val frame = vm.tick(values)
+                        if (isActive && frame != null && !accept(id, frame)) break
+                        delay(if (animate-- > 0 || frame == null) 85L else 500L)
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                synchronized(this@UltraLiveScenes) {
+                    if (!closed && state.failed(id) && state.pending == null) {
+                        status.value = if (visible?.second != null) "主题切换失败，已保留当前表盘"
+                            else "原厂主题加载失败，已使用自绘表盘"
+                    }
+                }
+            }
+        }
+    }
+
+    @Synchronized
+    private fun accept(id: Long, frame: Bitmap): Boolean {
+        val promote = state.pending == id
+        if (closed || !state.publish(id, frame)) return false
+        if (promote) {
+            running?.cancel()
+            running = warming
+            warming = null
+            status.value = "原厂主题 · Luau"
+        }
+        publish(checkNotNull(visible).first, frame)
+        return true
+    }
+
+    @Synchronized
+    override fun close() {
+        closed = true
+        running?.cancel()
+        warming?.cancel()
+    }
+}
+
 /** Standalone GPS navigation owns positioning and transport. This layer only
  * produces the dial overlay and requests the map window at the selected scale. */
 internal class NiuStandaloneUltra private constructor(
@@ -294,31 +437,9 @@ internal class NiuStandaloneUltra private constructor(
     private val renderer = UltraRenderer().apply { options = initial }
     private var nextUpdate = 0L
     private var nextMap = 0L
-    private var factoryJob: Job? = null
-    @Volatile private var native: Pair<UltraOptions, Bitmap>? = null
     @Volatile private var values = UltraReadings()
     private var closed = false
-
-    private fun loadScene(options: UltraOptions) {
-        factoryJob?.cancel()
-        native = null
-        val file = options.archive?.file(context)?.takeIf { it.isFile } ?: return
-        factoryJob = CoroutineScope(Dispatchers.Default).launch {
-            try {
-                UltraFactory.load(file, options).use { scene ->
-                    while (isActive) {
-                        val image = scene.tick(values)
-                        if (isActive && image != null) native = options to image
-                        delay(85)
-                    }
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                if (isActive) native = null // keep the local gauge fallback
-            }
-        }
-    }
+    private val scenes = UltraLiveScenes(context, { values })
 
     @Synchronized
     fun draw(canvas: Canvas, width: Int, height: Int, compensation: NiuAspectCompensation,
@@ -333,12 +454,13 @@ internal class NiuStandaloneUltra private constructor(
             val nav = NiuNavigationStore.state.value
             values = UltraReadings.from(stats, NiuDashData.read(context, stats, prefs), options.pressure)
                 .copy(weather = nav.weather)
-            if (nextUpdate == 0L || !renderer.options.sameScene(options)) loadScene(options)
-            renderer.options = options
+            scenes.select(options)
             renderer.readings = values
             nextUpdate = now + 500
         }
-        val options = renderer.options
+        val (options, frame) = scenes.visible ?: return
+        renderer.options = options
+        renderer.factory = frame
         val logical = niuDashLogicalSize(width, height, compensation).first
         val zone = ultraLayout(logical, height.toFloat(), options.pressure, options.style, options.proportion).map
         val full = previewMap == null && options.vehicle == UltraOutput.MAIN
@@ -356,7 +478,6 @@ internal class NiuStandaloneUltra private constructor(
             renderIndependentMap(context, Canvas(map), map.width, map.height, model)
             nextMap = now + 100
         }
-        renderer.factory = native?.takeIf { it.first.sameScene(options) }?.second
         if (previewMap != null) renderer.draw(canvas, map, width, height, logical)
         else renderer.drawOutput(canvas, map, width, height, logical)
     }
@@ -364,8 +485,8 @@ internal class NiuStandaloneUltra private constructor(
     @Synchronized
     override fun close() {
         closed = true
-        factoryJob?.cancel()
-        native = null
+        scenes.close()
+        renderer.factory = null
         renderer.localMap = null
     }
 }
@@ -377,10 +498,12 @@ internal class NiuUltraSession(
     private val stop: () -> Unit,
 ) {
     private var poll: Job? = null
-    private var factoryJob: Job? = null
     private var mapJob: Job? = null
     @Volatile private var latest = UltraReadings()
-    val status = MutableStateFlow("自绘回退")
+    private val scenes = UltraLiveScenes(context, { latest }) { selection, frame ->
+        preview.setUltra(renderer, selection, frame)
+    }
+    val status get() = scenes.status
     private var location = false
     @Volatile var options = UltraOptions()
         private set
@@ -391,7 +514,7 @@ internal class NiuUltraSession(
 
     fun start(initial: UltraOptions) {
         options = initial
-        preview.setUltra(renderer, initial)
+        scenes.select(initial)
         location = NiuRideTracker.hasPermission(context) && NiuRideLocationService.start(context)
         if (location) {
             NiuRideLocationService.stopRequest = stop
@@ -402,7 +525,7 @@ internal class NiuUltraSession(
         if (initial.independentMap) startLocalMap()
         poll = CoroutineScope(Dispatchers.Default).launch {
             while (isActive) {
-                val current = options
+                val current = scenes.visible?.first ?: options
                 val stats = if (location && NiuRideTracker.hasPermission(context))
                     NiuRideTracker.stats.value else NiuRideStats()
                 val readings = runCatching {
@@ -425,7 +548,6 @@ internal class NiuUltraSession(
                 delay(500)
             }
         }
-        loadTheme()
     }
 
     // Render away from the video lock. Only reuse the bitmap returned after a
@@ -447,8 +569,9 @@ internal class NiuUltraSession(
         mapJob = CoroutineScope(Dispatchers.Default).launch {
             var spare: Bitmap? = null
             while (isActive) {
-                val current = options
+                val current = scenes.visible?.first ?: options
                 if (!current.independentMap) break
+                updateMapSize(current)
                 val frame = if (location && NiuRideTracker.hasPermission(context)) runCatching {
                     val (w, h) = mapSize ?: return@launch
                     val pixels = spare?.takeIf { it.width == w && it.height == h }
@@ -472,56 +595,19 @@ internal class NiuUltraSession(
 
     fun change(next: UltraOptions) {
         val switchMap = options.independentMap != next.independentMap
-        val changed = !options.sameScene(next)
         if (options.style.single != next.style.single)
             NiuNavigationStore.setDashboardProjectionWeatherActive(!next.style.single)
         options = next
-        preview.setUltra(renderer, next)
+        scenes.select(next)
         if (switchMap) {
             if (next.independentMap) startLocalMap() else stopLocalMap()
-        } else if (next.independentMap) updateMapSize(next)
-        if (changed) loadTheme()
+        }
     }
 
-    fun loadTheme() {
-        factoryJob?.cancel()
-        val selection = options
-        val file = selection.archive?.file(context)
-        if (file == null || !file.isFile) {
-            status.value = "自绘回退"
-            return
-        }
-        status.value = "正在加载原厂主题"
-        factoryJob = CoroutineScope(Dispatchers.Default).launch {
-            try {
-                UltraFactory.load(file, selection).use { vm ->
-                    var last: UltraReadings? = null
-                    var animate = 0
-                    while (isActive) {
-                        val values = latest
-                        if (values != last) animate = 8
-                        last = values
-                        val frame = vm.tick(values)
-                        if (frame != null && isActive) {
-                            preview.publishFactory(renderer, selection, frame)
-                            status.value = "原厂主题 · Luau"
-                        }
-                        delay(if (animate-- > 0 || frame == null) 85L else 500L)
-                    }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Throwable) {
-                if (isActive) {
-                    preview.publishFactory(renderer, selection, null)
-                    status.value = "原厂主题加载失败，已使用自绘表盘"
-                }
-            }
-        }
-    }
+    fun loadTheme() = scenes.select(options, reload = true)
 
     fun close() {
-        factoryJob?.cancel()
+        scenes.close()
         poll?.cancel()
         if (mapJob != null) stopLocalMap()
         NiuNavigationStore.setDashboardProjectionWeatherActive(false)

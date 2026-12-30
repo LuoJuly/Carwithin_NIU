@@ -41,6 +41,12 @@ CarPlay and CarLife show local previews on iOS and Android. The Android screen m
 
 ## CarPlay Ultra cluster
 
+During Ultra projection, you can change the theme, dial, colors and scale. The current dial stays visible until the first new frame is ready, including if loading fails. The map keeps its aspect ratio at the current video resolution. The next connection requests a size for the new layout. Tire pressure may show a previous reading without a tilde.
+
+NIU Wi-Fi models show both Wi-Fi and Bluetooth output settings. Bluetooth-only models show only Bluetooth output settings. Under Bluetooth output settings → Model defaults → Bluetooth 21, you can separately disable automatic image navigation entry (12), regular navigation end (13) and image navigation exit (14). All three default to on. Both outputs share the current Bluetooth model profile, with device overrides taking priority. JPEG and chunk settings do not affect Wi-Fi video.
+
+Wi-Fi projection reuses an authorized Bluetooth 21 connection matching the selected preset and a known bus. It skips these commands on Bluetooth 20 or without a matching link. Entry is attempted once per session. Manual stop requires a written first frame and, if enabled, confirmed entry. With both exit options enabled, 14 follows only a successful reply to 13. Disconnection does not trigger extra writes. Vehicle support still needs verification on some models.
+
 Android supports [CarLife Ultra](android/README.en.md#carlife-ultra-experimental) on NIU Wi-Fi and Bluetooth displays. Download Single 547 for all nine layouts.
 
 Luau scene previews at 1920 × 720 with sample readings and a simulated navigation map. Actual dashboard output depends on the vehicle and display settings.
@@ -53,7 +59,7 @@ Luau scene previews at 1920 × 720 with sample readings and a simulated navigati
 
 - CarPlay Ultra uses standard CarPlay video and renders gauges locally on iOS. It does not require native Ultra support.
 - Phone main with vehicle cluster is the default, keeping touch input on the phone and sending only the cluster to the vehicle display. You can also choose the main display, secondary display or instrument cluster, adjust the speedometer scale, and switch the right dial or Modular readout between battery, power and tire pressures. The battery level source can be set to BMS or Cloud and is shared with the ride dashboard.
-- To enable it, open Settings → CarPlay → CarPlay Mode, choose CarPlay Ultra, then pick a theme in Ultra Cluster Theme → Theme Library or import an original ZIP and restart CarPlay. Cluster content can show the factory map, music card or switch automatically. With the factory bottom bar, each display is handled independently so the main screen stays visible while the cluster retries.
+- To enable it, open Settings → CarPlay → CarPlay Mode, choose CarPlay Ultra, then pick a theme in Ultra Cluster Theme → Theme Library or import an original ZIP. Restart CarPlay when first enabling Ultra. Cluster content can show the factory map, music card or switch automatically. With the factory bottom bar, each display is handled independently so the main screen stays visible while the cluster retries.
 
 See [CarPlay mode on iOS](#carplay-mode-on-ios) for the full details.
 
@@ -241,7 +247,7 @@ Under CarPlay Mode → Ultra Cluster Theme → Theme Library, download Single 54
 
 Reimport the original ZIP for older static themes. Built-in gauges cover missing themes, startup and rendering failures. The original Luau scene takes over when ready.
 
-Speedometer Scale defaults to the original 300 km/h. Choose 40, 60, 80, 100 or 120 km/h for a smaller range. The preview updates immediately and projection uses the new scale on the next CarPlay start. The indicator stops at the end of the scale while the numeric speed remains accurate. Factory layouts without numbered ticks retain their design.
+Speedometer Scale defaults to the original 300 km/h. Choose 40, 60, 80, 100 or 120 km/h for a smaller range. Both the preview and the projected dial update during the session. The indicator stops at the end of the scale while the numeric speed remains accurate. Factory layouts without numbered ticks retain their design.
 
 Under CarPlay Mode → Ultra cluster theme, the classic dial shows charge on the thin teal ring and the magnitude of live BMS power on the white band. The band disappears when power is unavailable. The inner tick marks darken only where the white band covers them, independent of charge. Other dual dials, Modular and Maps & Media offer battery (default) or power on the right track. Choose 1.2, 2 (default) or 3 kW. Progress stops at full scale while the numeric power retains its sign.
 

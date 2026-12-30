@@ -594,6 +594,10 @@ internal class NiuWheelAuxiliaryLink(
             return controller.liveConnectionContext()?.peer?.equals(address, ignoreCase = true) == true
         }
 
+    fun navigationLink() = NiuWifiNavigationLink.create(controller, liveHost) {
+        !released && stillValid()
+    }
+
     fun ownsFactory(candidate: NiuAuthorizedSdkFactory?): Boolean =
         candidate != null && candidate === factory
 
@@ -786,6 +790,10 @@ internal class NiuSetupBleLink(
             if (state.connectedAddress?.equals(addr, ignoreCase = true) != true) return false
             return controller.liveConnectionContext()?.peer?.equals(addr, ignoreCase = true) == true
         }
+
+    fun navigationLink() = NiuWifiNavigationLink.create(controller, liveHost) {
+        !released && contextStillValidNow() && readyContext != null
+    }
 
     // Called from the explicit confirmation only. Recheck the original link again
     // on the GATT thread at dispatch, including the case where the UI was closed.

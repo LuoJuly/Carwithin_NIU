@@ -511,6 +511,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var niuSetupPreset: NiuPreset?
     private var niuSetupDiagnostic: NiuWiFiSetupDiagnostic?
     private var niuOutputSessionID: UUID?
+    private var wifiNavigation: NiuBluetoothViewController.WifiNavigation?
+    private var wifiNavigationRetry: DispatchWorkItem?
+
+    private func clearWiFiNavigation() {
+        wifiNavigationRetry?.cancel()
+        wifiNavigationRetry = nil
+        wifiNavigation = nil
+    }
     private weak var phoneRetrySource: NiuProjectionSessionCoordinator?
     private var phoneRetryGeneration: UInt32?
     private var pendingPhoneRoute: (scope: String, ip: String, local: String)?
@@ -1180,6 +1188,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     // MARK: - 车型级高级蓝牙参数（按车型+协议保存，设备覆盖优先）
 
     private func niuBLEModelAdvancedProtocols(for model: NiuPhotoModel) -> [Int] {
+        if outputMode == .niu { return [21, 20] }
         if model == .fxtSport { return [20, 21] }
         return [model.defaultBLEProtocolVersion()]
     }
@@ -5518,7 +5527,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     @objc private func toggleReceiver() {
         Self.niuColdStart.cancel()
         invalidateInstrumentScan()
-        if running || waitingForNetwork { stop(holdDashboard: true); return }
+        if running || waitingForNetwork { stopProjectionManually(); return }
         if localCarPlayUnsupported {
             statusLabel.text = unsupportedMessage
             return
@@ -7411,6 +7420,41 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
     }
 
+    private func beginWiFiNavigation(_ session: UUID, projected: Bool, remaining: Int = 8) {
+        guard running, outputMode == .niu, niuOutputSessionID == session else { return }
+        if projected {
+            wifiNavigationRetry?.cancel()
+            wifiNavigationRetry = nil
+        }
+        if wifiNavigation == nil {
+            wifiNavigation = NiuBluetoothViewController.wifiNavigation(networkBluetooth ?? wheelAuxiliaryBluetooth)
+            wifiNavigation?.start()
+        }
+        if projected {
+            wifiNavigation?.projected = true
+            // Authorization can finish shortly after TCP. Retry discovery of the existing
+            // link only. Once a write is attempted we never replay it on the same session.
+            if wifiNavigation == nil, remaining > 0 {
+                let retry = DispatchWorkItem { [weak self] in
+                    self?.beginWiFiNavigation(session, projected: true, remaining: remaining - 1)
+                }
+                wifiNavigationRetry = retry
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: retry)
+            }
+        }
+    }
+
+    private func stopProjectionManually() {
+        guard let link = wifiNavigation, let session = niuOutputSessionID, outputMode == .niu else {
+            stop(holdDashboard: true)
+            return
+        }
+        link.stop { [weak self, weak link] in
+            guard let self, let link, self.wifiNavigation === link, self.niuOutputSessionID == session else { return }
+            self.stop(holdDashboard: true)
+        }
+    }
+
     @objc private func niuOutputDiagnosticEvent(_ notification: Notification) {
         guard let info = notification.userInfo,
               let rawKind = info[NiuOutput.diagnosticKindKey] as? String,
@@ -7421,6 +7465,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         case .sessionStarted:
             guard running, outputMode == .niu else { return }
             endDashboardRuntime()
+            clearWiFiNavigation()
             niuOutputSessionID = sessionID
             ensureNiuAutoStopTimer()
             if info["dashboardAP"] as? Bool == true { beginDashboardRuntime(sessionID) }
@@ -7444,6 +7489,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 recheckPhoneAddress(request, sessionID: sessionID)
             }
         case .tcpConnected:
+            beginWiFiNavigation(sessionID, projected: false)
             ensureNiuAutoStopTimer()
             if sessionID == niuOutputSessionID, let runtime = dashboardRuntime, runtime.session == sessionID {
                 watchDashboardSource(runtime)
@@ -7458,6 +7504,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 diagnostic.pending(.firstFrame, detail: CWL("等待首帧写入"), at: now)
             }
         case .firstFrameWritten:
+            beginWiFiNavigation(sessionID, projected: true)
             if sessionID == niuOutputSessionID {
                 dashboardRun = nil
                 if let runtime = dashboardRuntime, runtime.session == sessionID {
@@ -7490,6 +7537,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             }
         case .firstFrameFailed, .stoppedWithoutRecovery:
             guard sessionID == niuOutputSessionID else { return }
+            clearWiFiNavigation()
             if dashboardRuntime != nil, let stage = sameDevice.startupDiagnostic {
                 log("兼容 Wi-Fi：仪表连接结束时本机 CarPlay · " + stage)
             }
@@ -10446,6 +10494,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private func stop(keepVehicleNavigation: Bool = false, preservingBackgroundAudio: Bool = false,
                       preservingProjectionActivity: Bool = false, allowInstrumentAutoRestart: Bool = false,
                       preserveIndependentPreview: Bool = true, holdDashboard: Bool = false) {
+        clearWiFiNavigation()
         stopIndependentUltra()
         activeHTTPPort = nil
         refreshLocalAlias()
@@ -14011,6 +14060,13 @@ extension ReceiverViewController {
                 self.vehiclePresetDetailTitle()
             }) { [unowned self] in self.vehiclePresetsPage() })
             connection.append(.page(outputSettingsTitle, icon: ("slider.horizontal.3", .systemGray)) { [unowned self] in self.headUnitPage() })
+            if outputMode == .niu {
+                connection.append(.page(CWL("蓝牙输出设置"), icon: ("antenna.radiowaves.left.and.right", .systemBlue)) { [unowned self] in
+                    self.page(CWL("蓝牙输出设置")) { [unowned self] in
+                        self.niuBLEOutputSections()
+                    }
+                })
+            }
             connection.append(.page(CWL("MFi 身份"), icon: ("key.horizontal.fill", .systemIndigo), detail: { [unowned self] in
                 self.identityStatusShort()
             }) { [unowned self] in self.identityPage() })
@@ -18026,7 +18082,7 @@ extension ReceiverViewController {
         }
         controller.onRequestStop = { [weak self] in
             guard let self, self.independentCoordinator.isCastingIndependent else { return }
-            self.stop(holdDashboard: true)
+            self.stopProjectionManually()
         }
         let navigation = UINavigationController(rootViewController: controller)
         present(navigation, animated: true)
@@ -18950,7 +19006,12 @@ extension ReceiverViewController {
                 ])]
             }
         ])
-        return [vehicle, SettingsSection(CWL("画面与编码"), image), sending, connection, tools]
+        var sections = [vehicle, SettingsSection(CWL("画面与编码"), image), sending, connection, tools]
+        if outputMode == .niu {
+            sections.insert(SettingsSection([.note(CWL("Wi-Fi 投屏共用蓝牙 21 的三个导航开关，图片参数只影响蓝牙传图。"),
+                                                    icon: ("info.circle", .systemBlue))]), at: 0)
+        }
+        return sections
     }
 
     private enum WiFiPanel {
@@ -23099,7 +23160,7 @@ private struct CarPlayModePicker: View {
                             }
                         }
                         .pickerStyle(.menu)
-                        Text(CWL("下次启动 CarPlay 时生效。只调整刻度和进度，数字仍显示实际车速。"))
+                        Text(CWL("投屏时可调整量程，数字仍显示实际车速。"))
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
@@ -23222,13 +23283,13 @@ private struct CarPlayModePicker: View {
             if let importError {
                 Text(importError).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
             } else if imported {
-                Label(CWL("已选用，下次启动 CarPlay 时生效。"), systemImage: "checkmark.circle.fill")
+                Label(CWL("已选用。投屏中会在新表盘就绪后切换。"), systemImage: "checkmark.circle.fill")
                     .font(.footnote).foregroundStyle(.secondary)
             }
         } header: {
             Text(CWL("Ultra 仪表主题"))
         } footer: {
-            Text(CWL("主题库可从 Apple 下载并保存到本机。也可导入或粘贴原始 ZIP，无需解压。更换主题后请重新启动 CarPlay。"))
+            Text(CWL("可从 Apple 下载主题，也可导入或粘贴原始 ZIP。投屏中可切换主题、表盘和配色，加载失败时保留原表盘。"))
         }
         .confirmationDialog(CWL("移除本机主题"), isPresented: $confirmRemoval, titleVisibility: .visible) {
             Button(CWL("移除本机主题"), role: .destructive) {

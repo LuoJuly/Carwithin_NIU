@@ -1,6 +1,61 @@
 {
   "sourceLanguage": "zh-Hans",
   "strings": {
+    "投屏时可调整量程，数字仍显示实际车速。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You can change the scale during projection. The number still shows your actual speed."
+          }
+        }
+      }
+    },
+    "已选用。投屏中会在新表盘就绪后切换。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Selected. During projection, the new dial appears when ready."
+          }
+        }
+      }
+    },
+    "可从 Apple 下载主题，也可导入或粘贴原始 ZIP。投屏中可切换主题、表盘和配色，加载失败时保留原表盘。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Download a theme from Apple or import or paste the original ZIP. Switch themes, dials and colors while projecting. The current dial stays visible if loading fails."
+          }
+        }
+      }
+    },
+    "Wi-Fi 投屏共用蓝牙 21 的三个导航开关，图片参数只影响蓝牙传图。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wi-Fi projection shares the three Bluetooth 21 navigation switches. Image settings only affect Bluetooth image transfer."
+          }
+        }
+      }
+    },
+    "主题切换失败（{1}），保留当前表盘。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Theme switch failed ({1}). Kept the current dial."
+          }
+        }
+      }
+    },
     "等待原厂副屏首帧": {
       "extractionState": "manual",
       "localizations": {

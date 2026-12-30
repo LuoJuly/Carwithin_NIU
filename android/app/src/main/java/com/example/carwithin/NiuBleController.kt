@@ -385,6 +385,17 @@ internal class NiuBleController(
     fun exchangeHotspot(owner: NiuLiveConnectionContext, op: NiuHotspot20, timeout: Long, authorized: () -> Boolean): ByteArray? =
         exchangeHotspotInternal(owner, op, timeout, authorized, allowFxProtocol21Query = false, closeOnTimeout = true)
 
+    private var navigationTimeoutGeneration: Long? = null
+
+    // Use the existing exclusive writer. A missing optional navigation reply must
+    // not tear down BLE provisioning or stop video flowing over Wi-Fi.
+    fun exchangeWifiNavigation(owner: NiuLiveConnectionContext, canBus: Boolean,
+                               action: NiuPhotoEntryAction, valid: () -> Boolean): Boolean {
+        val op = NiuHotspot20.navigation(canBus, action)
+        return exchangeHotspotInternal(owner, op, NiuPhotoEntryFrame.ENTRY_REPLY_TIMEOUT_MILLIS,
+            valid, allowFxProtocol21Query = false, closeOnTimeout = false)?.singleOrNull() == 1.toByte()
+    }
+
     /** Fixed v21 projection query for FX phone-hotspot attempts, even on a negotiated v20 link. */
     fun exchangeFxHotspotQuery(
         owner: NiuLiveConnectionContext,
@@ -432,7 +443,8 @@ internal class NiuBleController(
             }
             fxHotspotAttempt?.let { attempt -> if (!attempt.valid()) clearFxHotspotAttemptOnMain(attempt) }
             trySendFxLateChallengeOnMain()
-            if (task.cancelled || !task.valid() || !hotspotIdle(owner) || link == null || characteristic == null ||
+            if ((op.navigation != null && navigationTimeoutGeneration == owner.generation) ||
+                task.cancelled || !task.valid() || !hotspotIdle(owner) || link == null || characteristic == null ||
                 hotspotWriteInFlight || fxLateChallengeWriteInFlight || fxLateChallengeQueue.isNotEmpty() ||
                 mutableState.value.gattRoles?.txAcknowledgedWrite != true || !notifyTracker.state.listening ||
                 kqiAuth != null || kqiWriteInFlight || instructionPending != null || txWriteInFlight ||
@@ -445,6 +457,7 @@ internal class NiuBleController(
             else {
                 hotspotWriteInFlight = true
                 diagnostics.submitted(when {
+                    op.navigation != null -> op.navigation.label
                     op.dashboardRestart -> "仪表重启请求"
                     op.isQuery -> "网络状态查询"
                     else -> "车辆 Wi-Fi 配网"
@@ -465,7 +478,10 @@ internal class NiuBleController(
                 // late replies are ignored because no pending task remains.
                 val retired = java.util.concurrent.CountDownLatch(1)
                 main.post {
-                    if (hotspotPending === task) finishHotspot(null)
+                    if (hotspotPending === task) {
+                        if (op.navigation != null) navigationTimeoutGeneration = owner.generation
+                        finishHotspot(null)
+                    }
                     retired.countDown()
                 }
                 retired.await(1, java.util.concurrent.TimeUnit.SECONDS)
@@ -477,7 +493,9 @@ internal class NiuBleController(
         val task = hotspotPending ?: return
         hotspotPending = null
         if (!task.cancelled && result != null && task.valid()) task.result = result
-        diagnostics.record(if (task.op.dashboardRestart) {
+        diagnostics.record(if (task.op.navigation != null) {
+            task.op.navigation.label + if (task.result?.singleOrNull() == 1.toByte()) " ✓" else " —"
+        } else if (task.op.dashboardRestart) {
             if (task.result?.singleOrNull() == 1.toByte()) "仪表重启请求已应答，重启结果待确认"
             else "仪表重启请求未确认，未重试"
         } else when (task.result?.size) {

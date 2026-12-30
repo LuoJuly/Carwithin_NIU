@@ -10,6 +10,44 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 class NiuUltraTest {
+    @Test fun keepStreamingUntilNewestSceneHasAFrame() {
+        val state = UltraSceneSwitch<String>()
+        val a = UltraOptions(enabled = true, archive = UltraThemes.supported.first(), style = UltraStyle.RING)
+        val b = a.copy(style = UltraStyle.SINGLE_RING, archive = UltraThemes.supported.first { it.includesSingle })
+        val original = state.select(a, false)!!
+        assertTrue(state.publish(original, "a"))
+        val other = state.select(b, false)!!
+        assertTrue(state.publish(original, "a2"))
+        assertEquals(a to "a2", state.visible)
+        assertNull(state.select(a, false))
+        val newest = state.select(b, false)!!
+        assertFalse(state.publish(other, "stale"))
+        assertNull(state.select(b.copy(pressure = true), false))
+        assertEquals(a.copy(pressure = true) to "a2", state.visible)
+        assertTrue(state.publish(newest, "b"))
+        assertFalse(state.publish(original, "late"))
+        assertEquals(b.copy(pressure = true) to "b", state.visible)
+        val reload = state.select(b, true)!!
+        assertTrue(state.failed(reload))
+        assertFalse(state.publish(reload, "invalid"))
+        assertTrue(state.publish(newest, "b2"))
+        assertEquals(b to "b2", state.visible)
+        val recolor = state.select(b.copy(color = "red"), false)!!
+        assertTrue(state.publish(recolor, "red"))
+        assertEquals("red", state.visible?.first?.palette)
+    }
+
+    @Test fun localLayoutChangesNeverRenegotiateVideo() {
+        val a = UltraOptions(enabled = true)
+        for (style in UltraStyle.entries) for (color in style.colors) {
+            val next = a.copy(style = style, archive = UltraThemes.supported.last(),
+                color = color, pressure = true, proportion = UltraProportion.LARGE, singlePower = true)
+            assertFalse(a.changesVideoRequest(next))
+        }
+        assertTrue(a.changesVideoRequest(a.copy(menuPercent = 12)))
+        assertTrue(a.changesVideoRequest(a.copy(quality = UltraQuality.entries.first { it != a.quality })))
+    }
+
     @Test fun independentMapChangesOnlyTheMapSlot() {
         val options = UltraOptions(enabled = true, music = true, phoneCluster = true,
             vehicle = UltraOutput.MAIN, mapMode = UltraMapMode.RIGHT, menuPercent = 12)
@@ -126,7 +164,11 @@ class NiuUltraTest {
             assertEquals(29, fresh.speed)
             assertEquals(0, fresh.charge)
             assertTrue(fresh.lastKnown)
-            assertEquals("Front ~2.30   Rear — bar", fresh.pressure)
+            assertEquals("Front 2.30   Rear — bar", fresh.pressure)
+            val previous = UltraReadings.from(NiuRideStats(), NiuDashValues(
+                frontPressureBar = 2.24, frontWheelHistorical = true,
+                backPressureBar = 2.29, backWheelHistorical = true), true)
+            assertEquals("Front 2.24   Rear 2.29 bar", previous.pressure)
             Locale.setDefault(Locale.SIMPLIFIED_CHINESE)
             assertEquals("主题库", NiuLoc.tr("主题库"))
         } finally { Locale.setDefault(previous) }

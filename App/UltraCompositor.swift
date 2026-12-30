@@ -43,7 +43,22 @@ final class UltraCompositor: @unchecked Sendable {
     private var musicCard = UltraMusicCard()
     private var previousDrawing: UltraDashboard.Drawing?
     private var overlay: CIImage?
-    private var scene: LocalInstrumentScene?
+    // Confined to worker. A candidate can publish only while it is still the requested scene.
+    private struct Slot {
+        var snapshot: UltraDashboard.Snapshot
+        let engine: LocalInstrumentScene?
+
+        init(_ state: UltraDashboard.Snapshot) {
+            snapshot = state
+            if let theme = state.theme, theme.archiveID != nil {
+                engine = LocalInstrumentScene(theme: theme)
+            } else {
+                engine = nil
+            }
+        }
+    }
+    private var active: Slot?
+    private var candidate: Slot?
     private var previousScene: CIImage?
     private var mapSwitch = UltraMapSwitch()
     private var nextSwitchProbe: TimeInterval = 0
@@ -113,7 +128,8 @@ final class UltraCompositor: @unchecked Sendable {
             previousTrack = nil
             musicCard = UltraMusicCard()
             overlay = nil
-            scene = nil
+            active = nil
+            candidate = nil
             previousScene = nil
         }
     }
@@ -269,6 +285,34 @@ final class UltraCompositor: @unchecked Sendable {
         }
     }
 
+    private func instrumentsForFrame(_ state: UltraDashboard.Snapshot, now: Double)
+        -> (drawing: UltraDashboard.Drawing, theme: UltraTheme?, image: CIImage?) {
+        if active == nil || state.theme?.archiveID == nil && active?.engine != nil {
+            active = Slot(state)
+        }
+        guard let current = active else { return (state.drawing, state.theme, nil) }
+        if current.snapshot.matches(state) {
+            candidate = nil
+            active?.snapshot = state
+            return (state.drawing, state.theme, current.engine?.latest(state.drawing, now: now, log: onSceneStatus))
+        }
+
+        if candidate?.snapshot.matches(state) != true { candidate = Slot(state) }
+        let image = candidate?.engine?.latest(state.drawing, now: now, log: onSceneStatus, replacing: true)
+        if image != nil || candidate?.engine == nil {
+            candidate?.snapshot = state
+            active = candidate
+            candidate = nil
+            return (state.drawing, state.theme, image)
+        }
+
+        // Keep the previous layout, map mask and hit regions together, but advance live telemetry.
+        let old = current.snapshot.drawing
+        let live = UltraDashboard.Drawing(selection: old.selection, values: state.drawing.values,
+                                          options: old.options, speedScale: old.speedScale)
+        return (live, current.snapshot.theme, current.engine?.latest(live, now: now, log: onSceneStatus))
+    }
+
     private func render() {
         let input = dashboard.mapInput
         let center = dashboard.externalMap ? input.full : main.frame
@@ -305,15 +349,11 @@ final class UltraCompositor: @unchecked Sendable {
         } else {
             previousPhone = nil
         }
-        let drawing = (requested == .main || requested == .secondary) && !preview ? nil : dashboard.drawing
+        let hidden = (requested == .main || requested == .secondary) && !preview
+        let frame = hidden ? nil : instrumentsForFrame(dashboard.snapshot, now: now)
+        let drawing = frame?.drawing
+        let native = frame?.image
         let plan = drawing.map { UltraPanel($0.selection.layout, output: dashboard.output, options: $0.options) }
-        var native: CIImage?
-        if let drawing, let theme = dashboard.theme, theme.archiveID != nil {
-            if scene == nil { scene = LocalInstrumentScene(theme: theme) }
-            native = scene?.latest(drawing, now: now, log: onSceneStatus)
-        } else if scene != nil {
-            scene = nil
-        }
         let independent = input.source == .independent
         let currentTrack = drawing == nil || independent ? nil : cluster.currentTrack()
         let mayMirror = input.source.usesMainVideo && center != nil && drawing != nil &&
@@ -401,7 +441,7 @@ final class UltraCompositor: @unchecked Sendable {
             canvas = Self.fit(CIImage(cvPixelBuffer: center), in: box).composited(over: canvas)
         }
         if changed {
-            if let drawing, let plan, let raw = native ?? dashboard.render(drawing) {
+            if let drawing, let plan, let raw = native ?? UltraDashboard.render(drawing, theme: frame?.theme) {
                 overlay = Self.arranged(raw, drawing: drawing, plan: plan)
             } else { overlay = nil }
             previousScene = native
@@ -504,6 +544,7 @@ final class UltraCompositor: @unchecked Sendable {
         previousView = view
         previousTrack = track
         previousCard = card?.revision
+        if let drawing, drawing != previousDrawing { dashboard.didPresent(drawing) }
         previousDrawing = drawing
         previousMain = center
         previousCluster = clusterVideo
@@ -558,7 +599,7 @@ final class UltraCompositor: @unchecked Sendable {
 }
 
 
-/// The live compositor's single scene worker. At most one render is outstanding
+/// One asynchronous worker per active or warming scene. At most one render is outstanding
 /// and a late result can never be shown for a different layout.
 private final class LocalInstrumentScene: @unchecked Sendable {
     private let queue = DispatchQueue(label: "CarWithin.ultra.scene", qos: .userInitiated)
@@ -589,7 +630,7 @@ private final class LocalInstrumentScene: @unchecked Sendable {
     }
 
     func latest(_ drawing: UltraDashboard.Drawing, now: Double,
-                log: ((String) -> Void)?) -> CIImage? {
+                log: ((String) -> Void)?, replacing: Bool = false) -> CIImage? {
         lock.lock()
         defer { lock.unlock() }
         let same = latestChoice == drawing.selection && latestPower == drawing.showsPower
@@ -599,12 +640,12 @@ private final class LocalInstrumentScene: @unchecked Sendable {
         lastRequest = now
         queue.async { [weak self] in
             guard let self else { return }
-            autoreleasepool { self.update(drawing, log: log) }
+            autoreleasepool { self.update(drawing, log: log, replacing: replacing) }
         }
         return cached
     }
 
-    private func update(_ drawing: UltraDashboard.Drawing, log: ((String) -> Void)?) {
+    private func update(_ drawing: UltraDashboard.Drawing, log: ((String) -> Void)?, replacing: Bool) {
         do {
             let result = try render(drawing, log: log)
             lock.withLock {
@@ -618,7 +659,8 @@ private final class LocalInstrumentScene: @unchecked Sendable {
             vm = nil
             current = nil
             let reason = (error as? UltraScene.Failure).map { String(describing: $0) } ?? "archive"
-            log?(CWL("本地合成自绘回退（{1}）。请检查原始 ZIP 和主题版本。", [reason]))
+            log?(replacing ? CWL("主题切换失败（{1}），保留当前表盘。", [reason])
+                           : CWL("本地合成自绘回退（{1}）。请检查原始 ZIP 和主题版本。", [reason]))
             lock.withLock {
                 latestChoice = drawing.selection
                 image = nil

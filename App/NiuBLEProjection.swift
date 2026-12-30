@@ -10564,6 +10564,14 @@ enum NiuHotspotResult: Equatable {
 /// Network setup. Both formats contain recoverable credentials. Never trace the payload.
 final class NiuHotspot20 {
     private(set) var dashboardRestart = false
+    private(set) var wifiNavigation = false
+
+    static func navigation(canBus: Bool, action: NiuBLEPhotoNavigationEntryAction) -> NiuHotspot20 {
+        let op = NiuHotspot20(command: NiuBLEPhotoNavigationEntryFrame.command,
+                              payload: NiuBLEPhotoNavigationEntryFrame.field(canBus: canBus, action: action))
+        op.wifiNavigation = true
+        return op
+    }
 
     /// A v21 database write. Never substitute the other table or send an AP setup.
     static func restartDashboard(canBus: Bool?) -> NiuHotspot20? {
@@ -10775,7 +10783,7 @@ final class NiuHotspot20 {
     private func receive21(_ data: Data) -> Data? {
         let variableStatus = fxPhoneCompatibility && isQuery
         let maxBytes = variableStatus ? 132 : 47
-        let expected: UInt8 = dashboardRestart ? 0x82 : (isQuery ? 0x81 : 0x93)
+        let expected: UInt8 = (dashboardRestart || wifiNavigation) ? 0x82 : (isQuery ? 0x81 : 0x93)
         if pending21.isEmpty {
             guard !data.isEmpty, data[data.startIndex] == 0x5a else { return nil }
             if data.count >= 2, data[data.startIndex + 1] != 0xa5 { return nil }

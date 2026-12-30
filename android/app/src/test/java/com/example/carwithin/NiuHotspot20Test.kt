@@ -6,6 +6,34 @@ import javax.crypto.Cipher
 import javax.crypto.spec.SecretKeySpec
 
 class NiuHotspot20Test {
+    @Test fun wifiNavigationReusesBleFieldsAndRequiresDatabaseAck() {
+        for (bus in listOf(true, false)) for (action in NiuPhotoEntryAction.entries) {
+            val op = NiuHotspot20.navigation(bus, action)
+            assertEquals(21, op.protocolVersion)
+            assertFalse(op.dashboardRestart)
+            assertArrayEquals(NiuPhotoEntryFrame.frame(bus, action), op.frame)
+            assertNull(op.receive(NiuHotspot20.bigFrameBytes(0x93, byteArrayOf(0))))
+            val ack = NiuHotspot20.bigFrameBytes(0x82, byteArrayOf(0))
+            assertNull(op.receive(ack.copyOfRange(0, 3)))
+            assertArrayEquals(byteArrayOf(1), op.receive(ack.copyOfRange(3, ack.size)))
+            val refused = NiuHotspot20.navigation(bus, action)
+            assertTrue(refused.receive(NiuHotspot20.bigFrameBytes(0x82, byteArrayOf(1)))!!.isEmpty())
+            assertNotEquals(NiuHotspotResult.Success, refused.result)
+        }
+    }
+
+    @Test fun wifiStopRespectsEveryToggleCombinationAndEntryConfirmation() {
+        for (mask in 0..7) {
+            val config = NiuBleTransferConfig(autoNavigationEntry = mask and 1 != 0,
+                autoNavigationEnd = mask and 2 != 0, autoNavigationExit = mask and 4 != 0)
+            val expected = listOfNotNull(NiuPhotoEntryAction.END.takeIf { mask and 2 != 0 },
+                NiuPhotoEntryAction.STOP.takeIf { mask and 4 != 0 })
+            assertEquals(expected, config.wifiExitActions(entered = true, projected = true))
+            assertEquals(if (mask and 1 != 0) emptyList() else expected, config.wifiExitActions(false, true))
+            assertTrue(config.wifiExitActions(true, false).isEmpty())
+        }
+    }
+
     @Test fun restartAttemptRequiresV21AndCannotBeReusedEvenWithoutReply() {
         val attempt = NiuDashboardRestartAttempt()
         assertNull(attempt.claim(20, true))

@@ -3726,6 +3726,87 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         return adapter
     }
 
+    private var wifiNavigationTimeoutEpoch: Int?
+
+    // Bind all three writes to the same authorized peer and connection epoch.
+    // Wi-Fi projection never initiates pairing or changes the network configuration here.
+    @MainActor final class WifiNavigation {
+        private weak var host: NiuBluetoothViewController?
+        private weak var owner: NiuPhoneHotspot20?
+        private let epoch: Int
+        private let digest: String
+        private let bus: Bool
+        private let profile: NiuBLETransportProfile
+        private var entered = false
+        var projected = false
+        private(set) var stopping = false
+
+        fileprivate init(_ host: NiuBluetoothViewController, owner: NiuPhoneHotspot20, digest: String, bus: Bool) {
+            self.host = host
+            self.owner = owner
+            self.epoch = host.connectionEpoch
+            self.digest = digest
+            self.bus = bus
+            let model = NiuPhotoModel.current
+            profile = NiuBLETransportProfileStore().effectiveProfile(for: digest, model: model, protocolVersion: 21)
+                ?? NiuBLETransportProfile.defaultProfile(for: model, protocolVersion: 21)
+        }
+
+        private func send(_ action: NiuBLEPhotoNavigationEntryAction, done: @escaping (Bool) -> Void) {
+            guard let host, let owner, host.connectionEpoch == epoch,
+                  host.networkProvisioningPeerDigest == digest, NiuBLEPreset.selected?.digest == digest,
+                  host.networkProvisioningSessionCurrent, host.networkProvisioningProtocolVersion == 21,
+                  host.liveHotspot?.link === owner, owner.writeAuthorizationValid,
+                  NiuKqiCredentialVault.shared.projectionSummary()?.flags["can_bus"] == bus
+            else { done(false); return }
+            let op = NiuHotspot20.navigation(canBus: bus, action: action)
+            host.transmitNetwork(op, owner: owner, timeout: NiuBLEPhotoNavigationEntryFrame.entryReplyTimeout) {
+                [weak self, weak host] reply in
+                guard let self, let host, host.connectionEpoch == self.epoch,
+                      host.networkProvisioningPeerDigest == self.digest, NiuBLEPreset.selected?.digest == self.digest,
+                      case .success = op.result, reply == Data([1]) else { done(false); return }
+                host.appendDiagnosticLog(.photoStage("Wi-Fi · " + action.label + " ✓"))
+                done(true)
+            }
+        }
+
+        func start() {
+            if profile.v21AutoNavigationEntry {
+                send(.start) { [weak self] accepted in self?.entered = accepted }
+            }
+        }
+
+        func stop(_ done: @escaping () -> Void) {
+            guard !stopping else { return }
+            stopping = true
+            guard projected, !profile.v21AutoNavigationEntry || entered else { done(); return }
+            let exit = { [weak self] in
+                guard let self, self.profile.v21AutoNavigationExit else { done(); return }
+                self.send(.stop) { _ in done() }
+            }
+            if profile.v21AutoNavigationEnd {
+                send(.end) { accepted in
+                    if accepted { exit() } else { done() }
+                }
+            } else { exit() }
+        }
+    }
+
+    static func wifiNavigation(_ preferred: NiuBluetoothViewController?) -> WifiNavigation? {
+        guard let digest = NiuBLEPreset.selected?.digest,
+              let host = [preferred, addressOwner].compactMap({ $0 }).first(where: {
+                  $0.networkProvisioningPeerDigest == digest && $0.networkProvisioningProtocolVersion == 21 &&
+                  $0.networkProvisioningSessionCurrent && !$0.dashboardRepair &&
+                  $0.wifiNavigationTimeoutEpoch != $0.connectionEpoch
+              }),
+              let peer = host.connectedPeripheral, NiuKqiCredentialVault.shared.isExactBound(peer.identifier),
+              let owner = host.liveHotspot?.link as? NiuPhoneHotspot20, owner.protocolVersion == 21,
+              host.networkIdle(owner), host.pendingNetwork == nil, !host.networkWriteInFlight,
+              owner.writeAuthorizationValid, let bus = NiuKqiCredentialVault.shared.projectionSummary()?.flags["can_bus"]
+        else { return nil }
+        return WifiNavigation(host, owner: owner, digest: digest, bus: bus)
+    }
+
     var retainingDashboardSession: (() -> Bool)?
 
     // This path can only write the fixed AP command, never a credential
@@ -3876,6 +3957,13 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             if task.op.fxPhoneCompatibility, !task.op.isQuery {
                 self.appendDiagnosticLog(.photoStage(
                     "手机热点兼容：\(task.primaryWriteSent ? "等待车辆回执" : "初始化阶段")超时或会话/忙状态失效，已中止（不重发密码）"))
+            }
+            // Never disconnect the Wi-Fi control link over an optional navigation timeout.
+            // 0x82 has no transaction ID, so do not start another navigation write on this epoch.
+            if task.op.wifiNavigation {
+                self.wifiNavigationTimeoutEpoch = self.connectionEpoch
+                self.finishNetwork(nil)
+                return
             }
             // No transaction identifier. Retire this connection before another request.
             if let peer = self.connectedPeripheral {

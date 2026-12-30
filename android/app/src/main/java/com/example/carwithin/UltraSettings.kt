@@ -156,7 +156,7 @@ internal fun UltraSettings(service: ProjectionService, state: ProjectionState, o
                     UltraNote("主屏布局仅影响申请尺寸，菜单位置由 CarLife 决定。")
                     UltraNote("自动裁切优先识别菜单内边界，未确认时按实际视频尺寸和地图比例计算。手动比例按视频短边计算。")
                 }
-                UltraNote("按地图窗口请求高清画面，受车联组件限制时可能降档。修改布局或清晰度可能短暂重连。")
+                UltraNote("切换表盘时沿用当前视频尺寸，下次连接按新布局申请。更改主屏布局或清晰度可能短暂重连。")
             } else if (options.fill) UltraNote("居中放大可能裁掉转向提示和边缘按钮。")
             UltraNote("仅裁切仪表画面。手机保留完整菜单栏和触控，切换应用或视角时仪表同步变化。")
         }
@@ -209,10 +209,10 @@ internal fun UltraSettings(service: ProjectionService, state: ProjectionState, o
         Setting(SettingsSymbols.Speedometer, ultraBlue, "底部显示胎压", trailing = {
             Switch(options.pressure, { change(options.copy(pressure = it)) })
         })
-        UltraNote("车速需要位置权限。电量与续航沿用骑行仪表设置。~ 表示历史值，— 表示暂无数据。")
+        UltraNote("车速需要位置权限。电量与续航沿用骑行仪表设置。胎压可能显示上次读数，— 表示暂无数据。")
     }
     Group("Ultra 实验说明") {
-        UltraNote("手机主屏可触控，小牛 Wi-Fi 和蓝牙仪表显示合成画面。未安装主题、加载中或渲染失败时使用自绘表盘。")
+        UltraNote("投屏时可切换主题、表盘和配色。新表盘就绪前保留当前画面，切换失败时继续使用原表盘。")
     }
 }
 

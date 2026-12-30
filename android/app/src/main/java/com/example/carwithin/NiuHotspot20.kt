@@ -18,8 +18,12 @@ internal class NiuHotspot20 private constructor(
     val isQuery: Boolean = key != null,
     private val phoneQuery: Boolean = false,
     val dashboardRestart: Boolean = false,
+    val navigation: NiuPhotoEntryAction? = null,
 ) {
     companion object {
+        fun navigation(canBus: Boolean, action: NiuPhotoEntryAction) =
+            NiuHotspot20(NiuPhotoEntryFrame.frame(canBus, action), null, 21, navigation = action)
+
         // Official reStartInstrument uses a single v21 database write, distinct from
         // the 0x13 AP configuration. Unknown bus is never treated as ordinary.
         fun restartDashboard(canBus: Boolean?): NiuHotspot20? {
@@ -163,7 +167,7 @@ internal class NiuHotspot20 private constructor(
 
     private fun receive21(bytes: ByteArray): ByteArray? {
         val maxBytes = if (phoneQuery) 132 else 47
-        val expected = if (dashboardRestart) 0x82 else if (isQuery) 0x81 else 0x93
+        val expected = if (dashboardRestart || navigation != null) 0x82 else if (isQuery) 0x81 else 0x93
         if (pending21.isEmpty()) {
             if (bytes.isEmpty()) return null
             if ((bytes[0].toInt() and 255) != 0x5a) return null
