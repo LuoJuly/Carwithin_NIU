@@ -891,16 +891,16 @@ struct NiuBLEProjectionSmoke {
                                                        status: errSecSuccess, revision: revision)
             let firstUse = NiuKqiCredentialCheck(snapshot: unbound, requested: authorized,
                                                  peer: peer, selectedDigest: nil)
-            check(firstUse.credential == true && firstUse.preset == nil && firstUse.summary == .unbound,
+            precondition(firstUse.credential == true && firstUse.preset == nil && firstUse.summary == .unbound,
                   "unbound is not a mismatch")
             let wrongPreset = NiuKqiCredentialCheck(snapshot: snapshot, requested: authorized,
                                                     peer: peer, selectedDigest: "different")
-            check(wrongPreset.binding == true && wrongPreset.preset == false && wrongPreset.summary == .mismatched,
+            precondition(wrongPreset.binding == true && wrongPreset.preset == false && wrongPreset.summary == .mismatched,
                   "separate saved peer and preset")
             let changedPeer = NiuKqiCredentialCheck(snapshot: snapshot, requested: authorized,
                                                     peer: otherPeer, selectedDigest: nil)
-            check(changedPeer.binding == false && changedPeer.credential == true, "different peripheral")
-            check(!changedPeer.localizedText().contains(peer.uuidString), "no peripheral identity")
+            precondition(changedPeer.binding == false && changedPeer.credential == true, "different peripheral")
+            precondition(!changedPeer.localizedText().contains(peer.uuidString), "no peripheral identity")
             var gate = NiuPhotoLiveContinuityGate()
 
             func evaluate(_ id: UUID?, _ singleFrame: Bool, _ protected: Bool,
