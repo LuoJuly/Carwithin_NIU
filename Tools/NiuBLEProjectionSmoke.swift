@@ -1540,8 +1540,8 @@ struct NiuBLEProjectionSmoke {
         for model in NiuPhotoModel.allCases {
             let profile21 = NiuBLETransportProfile.defaultProfile(for: model, protocolVersion: 21)
             check(profile21.v21AutoNavigationEntry && profile21.v21AutoNavigationEnd &&
-                    profile21.v21AutoNavigationExit == (model != .u3Citi2026),
-                  "v21 entry and end with model-specific exit: \(model)")
+                    profile21.v21AutoNavigationExit,
+                  "all v21 models default entry, end and exit on: \(model)")
             let profile20 = NiuBLETransportProfile.defaultProfile(for: model, protocolVersion: 20)
             check(!profile20.v21AutoNavigationEntry && !profile20.v21AutoNavigationEnd &&
                     !profile20.v21AutoNavigationExit,

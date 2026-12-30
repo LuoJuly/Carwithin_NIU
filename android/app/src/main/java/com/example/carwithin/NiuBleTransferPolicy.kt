@@ -99,8 +99,7 @@ internal fun niuBleDefaultTransferConfig(
         autoFallbackOnAckTimeout = true,
         autoNavigationEntry = is21,
         autoNavigationEnd = is21,
-        // U3 Citi captures end with 440004=13, without a second exit command.
-        autoNavigationExit = is21 && model != NiuPhotoModel.U3_CITI_2026,
+        autoNavigationExit = is21,
         staticKeepAlive = false,
         staticKeepAliveIntervalMs = 2_000,
         overlayCleanupEnabled = false,

@@ -17179,10 +17179,7 @@ struct NiuBLETransportProfile: Codable, Equatable, Sendable {
 
     static func defaultProfile(for model: NiuPhotoModel,
                                protocolVersion: Int) -> NiuBLETransportProfile {
-        var profile = NiuBLETransportProfile(protocolVersion: protocolVersion)
-        // U3 Citi ends with 440004=13 and does not send a second exit command.
-        if model == .u3Citi2026 { profile.v21AutoNavigationExit = false }
-        return profile
+        NiuBLETransportProfile(protocolVersion: protocolVersion)
     }
 
     private enum CodingKeys: String, CodingKey {
