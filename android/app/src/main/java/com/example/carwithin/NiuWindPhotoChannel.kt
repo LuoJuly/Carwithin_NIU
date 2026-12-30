@@ -118,6 +118,7 @@ internal enum class NiuPhotoModel(val title: String) {
     NLT_CITI_2025("小牛 NLT Citi 2025 4.3 寸"),
     NST_SPORT_2025("小牛 NST Sport 2025 4.3 寸"),
     NST_CITI_2026("小牛 NST Citi 2026 4.3 寸"),
+    U3_CITI_2026("小牛 U3 Citi 2026 4.3 寸"),
     FS_CITI_2026("小牛 FS Citi 2026 4.3 寸"),
     FXT_SPORT("小牛 FXT Sport 2025 5 寸"),
     NXT_SPORT("小牛 NXT Sport 2025 5 寸"),
@@ -132,7 +133,7 @@ internal enum class NiuPhotoModel(val title: String) {
     }
 
     private val modelYear: Int get() = when (this) {
-        WIND, FX_WIND, NX_WIND_PLUS, FX_WIND_PLUS, MT_SPORT_2026, NST_CITI_2026,
+        WIND, FX_WIND, NX_WIND_PLUS, FX_WIND_PLUS, MT_SPORT_2026, NST_CITI_2026, U3_CITI_2026,
         FS_CITI_2026, NXT2_CITI_2026, NXT2_SPORT_2026, NX_MARATHON_2026 -> 2026
         NL_CITI_2025, NLT_CITI_2025, NST_SPORT_2025, FXT_SPORT, NXT_SPORT -> 2025
         PLAY -> 2024
@@ -155,7 +156,7 @@ internal enum class NiuPhotoModel(val title: String) {
     fun initial(field: NiuPhotoField): Int {
         if (this == NST_SPORT_2025) return NLT_CITI_2025.initial(field)
         if (this == FS_CITI_2026) return WIND.initial(field)
-        if (this == NL_CITI_2025 || this == NLT_CITI_2025 || this == NST_CITI_2026) return MT_SPORT_2026.initial(field)
+        if (this == NL_CITI_2025 || this == NLT_CITI_2025 || this == NST_CITI_2026 || this == U3_CITI_2026) return MT_SPORT_2026.initial(field)
         if (this == NXT2_CITI_2026 || this == NXT2_SPORT_2026 || this == NX_MARATHON_2026) return when (field) {
             NiuPhotoField.FIRST -> 50
             NiuPhotoField.NEXT -> 70

@@ -122,8 +122,6 @@ internal fun NiuSettings.forBuiltinSelection(model: InstrumentModel): NiuSetting
     niuPhoneHotspotCaptureModel(model) -> NiuSettings.defaultFor(model)
     niuPhoneHotspotCompatibilityModel(model) ->
         copy(connectionMode = NiuConnectionMode.PHONE_HOTSPOT, dashboardApRequested = false)
-    model == InstrumentModel.NIU_U3_CITI_2026 ->
-        copy(connectionMode = NiuConnectionMode.WIFI_DIRECT_P2P, dashboardApRequested = false)
     model.resetsToDashboardWifiOnSelection ->
         copy(connectionMode = NiuConnectionMode.DASHBOARD_WIFI, dashboardApRequested = false)
     else -> this
@@ -784,9 +782,7 @@ internal data class NiuSettings(
                     phoneHotspotCapture = true,
                 )
             }
-            val u3Citi = model == InstrumentModel.NIU_U3_CITI_2026
-            if (hotspotCompat || u3Citi) {
-                // U3 Citi shares the provisional video settings only. Its captured mode 6 uses P2P.
+            if (hotspotCompat) {
                 // NX Hyper / U3 Pro 1.5.44 dashboard-hotspot defaults: 60 FPS / 6 Mbps /
                 // source 60 / GOP 2 s / 1 ms minimum adaptive pacing / zero-checksum
                 // standard countdown / active heartbeat off / link watchdogs.
@@ -805,7 +801,7 @@ internal data class NiuSettings(
                     checksum = false,
                     spsLevel = 0,
                     packetFormat = NiuPacketFormat.COUNTDOWN,
-                    connectionMode = if (u3Citi) NiuConnectionMode.WIFI_DIRECT_P2P else NiuConnectionMode.DASHBOARD_WIFI,
+                    connectionMode = NiuConnectionMode.DASHBOARD_WIFI,
                     strictNavigation = false,
                     heartbeatEnabled = false,
                     heartbeatIntervalSeconds = 2,
@@ -816,7 +812,7 @@ internal data class NiuSettings(
                     sourceFrameRate = NiuSourceFrameRate.FPS60,
                     aspectCompensation = NiuAspectCompensation.defaultFor(model),
                     nxStartupStrategy = NiuNxStartupStrategy.COMPATIBLE,
-                    dashboardHotspotCompatEnabled = hotspotCompat,
+                    dashboardHotspotCompatEnabled = true,
                     adaptiveFragmentPacing = true,
                     autoReconnectOnStall = true,
                     nxPro2026 = false,

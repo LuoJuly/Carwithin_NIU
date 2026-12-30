@@ -51,7 +51,7 @@ class NiuBleTransferPolicyTest {
             val v21 = niuBleDefaultTransferConfig(model, 21)
             assertTrue("${model.name} v21 entry", v21.autoNavigationEntry)
             assertTrue("${model.name} v21 end", v21.autoNavigationEnd)
-            assertTrue("${model.name} v21 exit", v21.autoNavigationExit)
+            assertEquals(model.name, model != NiuPhotoModel.U3_CITI_2026, v21.autoNavigationExit)
             val v20 = niuBleDefaultTransferConfig(model, 20)
             assertFalse("${model.name} v20 entry", v20.autoNavigationEntry)
             assertFalse("${model.name} v20 end", v20.autoNavigationEnd)
@@ -80,6 +80,7 @@ class NiuBleTransferPolicyTest {
         for (model in listOf(
             NiuPhotoModel.MT_SPORT_2026,
             NiuPhotoModel.NST_CITI_2026,
+            NiuPhotoModel.U3_CITI_2026,
             NiuPhotoModel.NL_CITI_2025,
             NiuPhotoModel.NXT2_CITI_2026,
             NiuPhotoModel.NXT2_SPORT_2026,
@@ -689,7 +690,7 @@ class NiuBleTransferPolicyTest {
             val resolved = NiuBleTransferConfigStore.loadModelOrDefault(prefs, candidate, 21)
             assertTrue(candidate.name, resolved.autoNavigationEntry)
             assertTrue(candidate.name, resolved.autoNavigationEnd)
-            assertTrue(candidate.name, resolved.autoNavigationExit)
+            assertEquals(candidate.name, candidate != NiuPhotoModel.U3_CITI_2026, resolved.autoNavigationExit)
         }
 
         // Saved model and device profiles can independently override every flag.

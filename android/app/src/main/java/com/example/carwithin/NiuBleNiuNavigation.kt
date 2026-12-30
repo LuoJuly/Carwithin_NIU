@@ -148,33 +148,21 @@ internal fun niuBleNiuNavigationPayload(
     return payload
 }
 
-/** Protocol 21 sends each navigation field as its own 5A A5 generic field frame. */
-internal fun niuBleNiuNavigationFields21(
+// U3 Citi capture: v21 combines all six fields in a single 0x02 write. The final
+// five bytes of the v20 block are alignment padding, not navigation data.
+private const val NAVIGATION_PAYLOAD_21_BYTES = 27 + 32
+internal const val NIU_BLE_NAV_MIN_MTU_21 = NAVIGATION_PAYLOAD_21_BYTES + 7 + 3
+
+internal fun niuBleNavigationFrames21(
+    mtu: Int,
     prompt: NiuBleNiuNavigationPrompt,
-    maxRoadBytes: Int = 32,
 ): List<ByteArray> {
-    fun be16(value: Int): ByteArray {
-        val safe = value.coerceIn(0, 0xFFFF)
-        return byteArrayOf(((safe ushr 8) and 0xFF).toByte(), (safe and 0xFF).toByte())
-    }
-    fun head(code: String) = NiuKqiCrypto.hexToBytes(code)
-    val roadLimit = maxRoadBytes.coerceIn(0, 32)
-    val road = niuNavigationTruncateUtf8(prompt.roadName, roadLimit).toByteArray(Charsets.UTF_8)
-    return listOf(
-        head("100026") + be16(prompt.turnCode),
-        head("100029") + be16(prompt.distanceMeters),
-        head("100025") + byteArrayOf(prompt.progressPercent.coerceIn(0, 100).toByte()),
-        head("100027") + be16(prompt.remainDecametres),
-        head("100028") + byteArrayOf(
-            prompt.etaHour.coerceIn(0, 23).toByte(),
-            prompt.etaMinute.coerceIn(0, 59).toByte(),
-        ),
-        head("10002A") + road,
-    )
+    if (mtu < NIU_BLE_NAV_MIN_MTU_21) return emptyList()
+    val payload = niuBleNiuNavigationPayload(prompt).copyOf(NAVIGATION_PAYLOAD_21_BYTES)
+    return listOf(NiuPhotoEntryFrame.bigFrame(NiuPhotoEntryFrame.COMMAND, payload))
 }
 
-/** Maximum road bytes that keep the 5A A5 v21 field frame inside the current write MTU. */
-internal fun niuBleNiuNavigationRoadBytesForMtu(mtu: Int): Int {
-    // Frame = 3-byte field head + road + 7 bytes (5A A5 lenHi lenLo cmd sum 96).
-    return (mtu - 3 - 10).coerceIn(0, 32)
-}
+internal fun niuBleNavigationClearFrames21(
+    mtu: Int, hour: Int, minute: Int,
+): List<ByteArray> =
+    niuBleNavigationFrames21(mtu, NiuBleNiuNavigationPrompt(1, 0, 0, 0, hour, minute, ""))

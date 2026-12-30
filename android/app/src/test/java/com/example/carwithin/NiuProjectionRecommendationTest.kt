@@ -10,6 +10,20 @@ class NiuProjectionRecommendationTest {
     private fun suggest(sku: String, size: String?, flags: Map<String, Boolean> = wifi) =
         NiuProjectionRecommendation.suggest("测试车 · $sku · SN …TEST", size, flags)
 
+    @Test fun u3CitiNeverSuggestsNetworkProvisioning() {
+        for (flags in listOf(wifi, direct, mapOf("bluetooth_navigation" to true), emptyMap())) {
+            for (sku in listOf("U3 Citi 2026", "小牛 U3 2026款 Citi", "U3-Citi")) {
+                val advice = suggest(sku, "480×192", flags)
+                assertEquals("蓝牙导航提示", advice.title)
+                assertTrue(advice.guidance.contains("U3 Citi"))
+                assertNull(advice.model)
+                assertNull(advice.preferredMode)
+            }
+        }
+        assertNotEquals("蓝牙导航提示", suggest("U3 Citi 2027", null).title)
+        assertNotEquals("蓝牙导航提示", suggest("U3 CitiPlus", null).title)
+    }
+
     @Test fun u3PrefersInstrumentHotspotEvenWhenCloudListsOtherModes() {
         for (flags in listOf(wifi, direct, wifi + ("sup_conf_network" to true))) {
             val advice = suggest("U3 Pro 2026", "480×192", flags)

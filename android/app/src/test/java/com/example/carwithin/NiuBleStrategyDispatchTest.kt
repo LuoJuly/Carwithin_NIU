@@ -2,6 +2,7 @@ package com.example.carwithin
 
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -927,30 +928,18 @@ class NiuBleStrategyDispatchTest {
         assertTrue(result.compatibility)
         assertEquals(1, entryWrites)
         val fields = records.filter { isEntryOrOverlayField(it.frame) }
-        // 1 entry + 6 overlay cleanup field frames before the first photo.
-        assertTrue("fields=${fields.size}", fields.size >= 7)
+        // 1 entry + 1 combined cleanup frame before the first photo.
+        assertTrue("fields=${fields.size}", fields.size >= 2)
         val start = records.first { record ->
             record.frame.size >= 7 && (record.frame[0].toInt() and 0xFF) == 0x5A &&
                 (record.frame[4].toInt() and 0xFF) == 0x0D && (record.frame[6].toInt() and 0xFF) == 1
         }
         val startAt = start.at
         assertTrue("start=$startAt", startAt >= 1_000L)
-        val overlay = fields.drop(1).take(6)
-        assertEquals(6, overlay.size)
-        assertEquals(startAt - 100L, overlay.first().at)
-        assertTrue(overlay.all { it.at == overlay.first().at })
-        assertTrue(overlay.all { it.frame[0].toInt() and 0xFF == 0x5A && it.frame[4].toInt() and 0xFF == 0x02 })
-        // Verify reversible 21 field payload contains the expected hour/minute field.
-        val joinedPayload = overlay.map { record ->
-            ByteArray(record.frame.size - 7) { index ->
-                ((record.frame[5 + index].toInt() - 0x33) and 0xFF).toByte()
-            }
-        }
-        assertTrue(joinedPayload.any { field ->
-            field.size >= 5 && (field[0].toInt() and 0xFF) == 0x10 &&
-                (field[1].toInt() and 0xFF) == 0x00 && (field[2].toInt() and 0xFF) == 0x28 &&
-                (field[3].toInt() and 0xFF) == 9 && (field[4].toInt() and 0xFF) == 41
-        })
+        val overlay = fields[1]
+        assertEquals(startAt - 100L, overlay.at)
+        assertEquals(NiuBleWriteMode.ACKNOWLEDGED, overlay.mode)
+        assertArrayEquals(niuBleNavigationClearFrames21(517, 9, 41).single(), overlay.frame)
         val info = records.first { record ->
             record.frame.size >= 7 && (record.frame[0].toInt() and 0xFF) == 0x5A &&
                 (record.frame[4].toInt() and 0xFF) == 0x0D && (record.frame[6].toInt() and 0xFF) == 2
@@ -964,19 +953,16 @@ class NiuBleStrategyDispatchTest {
         assertEquals(startAt + 260L, chunks.first().at)
         assertTrue(chunks.zipWithNext().all { (a, b) -> b.at - a.at >= 18L })
         assertEquals(NiuBleWriteMode.ACKNOWLEDGED, records.first().mode)
-        assertTrue(records.drop(1).all { it.mode == NiuBleWriteMode.NO_RESPONSE })
+        assertTrue(records.filterNot { isEntryOrOverlayField(it.frame) }.all { it.mode == NiuBleWriteMode.NO_RESPONSE })
         assertFalse(result.businessConfirmed)
 
         // Persistent timeline emits the periodic overlay cleanup after 5000 ms.
         clock.set(startAt + 4_900L)
-        val periodic = mutableListOf<Record>()
-        repeat(6) {
-            val write = s.nextWrite() ?: error("missing periodic overlay frame")
-            periodic += Record(clock.get(), write.frame.copyOf(), write.mode)
-            s.onWriteCompleted(write.mode, true)
-        }
-        assertEquals(6, periodic.size)
-        assertTrue(periodic.all { it.at == startAt + 4_900L && isEntryOrOverlayField(it.frame) })
+        val periodic = s.nextWrite() ?: error("missing periodic overlay frame")
+        assertArrayEquals(overlay.frame, periodic.frame)
+        assertEquals(NiuBleWriteMode.ACKNOWLEDGED, periodic.mode)
+        s.onWriteCompleted(periodic.mode, true)
+        assertNull(s.nextWrite())
         // Cancel clears all timers/queued overlay work; no further writes occur.
         s.cancel("用户停止")
         clock.set(20_000L)

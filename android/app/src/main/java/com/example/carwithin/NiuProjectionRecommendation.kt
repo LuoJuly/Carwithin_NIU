@@ -37,6 +37,13 @@ internal data class NiuProjectionRecommendation(
         }
 
         fun suggest(label: String?, panel: String?, flags: Map<String, Boolean>): NiuProjectionRecommendation {
+            val sku = modelSku(label)
+            if (sku?.matches(Regex("U3(2026款?)?CITI(2026款?)?(?![A-Z0-9]).*")) == true) {
+                return NiuProjectionRecommendation(
+                    "蓝牙导航提示",
+                    "请选择「小牛蓝牙投屏」中的 U3 Citi 2026，无需配网。已确认转向指令格式，图片投屏待实车验证。",
+                )
+            }
             val otherVisibleCapabilities = listOf(
                 "cast_navigation",
                 "wifi_navigation",
@@ -66,9 +73,8 @@ internal data class NiuProjectionRecommendation(
                     else -> NiuProjectionRecommendation("手动选择", "缺少明确的投屏方式，请按实际仪表选择车型预设。")
                 }
             }
-            val candidate = matchModel(label)
+            val candidate = sku?.let { matchModel(it) }
             val capturePhoneHotspot = candidate != null && niuPhoneHotspotCaptureModel(candidate)
-            val u3Citi = candidate == InstrumentModel.NIU_U3_CITI_2026
             val dashboard = candidate == InstrumentModel.NIU_U3_2026
             val title = if (direct && !dashboard) "Wi-Fi 直连（P2P）" else "仪表 Wi-Fi"
             val hint = if (direct && !dashboard) "在输出设置中扫描并选择仪表。" else "请先让手机加入仪表热点。"
@@ -76,7 +82,7 @@ internal data class NiuProjectionRecommendation(
             val reason = when {
                 candidate == null || defaults == null -> "未匹配到车型，请保留或手动选择仪表预设。"
                 wifi != true -> "Wi-Fi 导航能力待确认，请手动选择预设。"
-                !dashboard && (candidate == InstrumentModel.NIU_OS_FIVE || u3Citi) != direct -> "直连配置与车型预设不一致，请手动选择。"
+                !dashboard && (candidate == InstrumentModel.NIU_OS_FIVE) != direct -> "直连配置与车型预设不一致，请手动选择。"
                 else -> {
                     val acceptedPanels = when {
                         candidate in niuNewSessionModels -> setOf("800×336")
@@ -91,9 +97,6 @@ internal data class NiuProjectionRecommendation(
                         "云端分辨率与预设不同，请按实际仪表手动选择。"
                     } else null
                 }
-            }
-            if (reason == null && u3Citi) {
-                return NiuProjectionRecommendation(title, hint, candidate, NiuConnectionMode.WIFI_DIRECT_P2P)
             }
             if (reason == null && dashboard) {
                 return NiuProjectionRecommendation(title, hint, candidate, NiuConnectionMode.DASHBOARD_WIFI)
@@ -126,11 +129,14 @@ internal data class NiuProjectionRecommendation(
 
         // Stored selectionLabel is "nickname · model · SN …tail". A lone nickname
         // or a resolution shared by multiple models is not a model identifier.
-        private fun matchModel(label: String?): InstrumentModel? {
+        private fun modelSku(label: String?): String? {
             val parts = label?.split(" · ") ?: return null
             if (parts.size != 3 || !parts.last().startsWith("SN …")) return null
-            val sku = parts[1].uppercase().replace(Regex("[\\s_-]+"), "").removePrefix("小牛")
-            return when {
+            return parts[1].uppercase().replace(Regex("[\\s_-]+"), "").removePrefix("小牛")
+        }
+
+        private fun matchModel(sku: String): InstrumentModel? =
+            when {
                 sku.matches(Regex("NX(2026款?风速PRO|风速PRO2026款?)(?![A-Z0-9]).*")) -> InstrumentModel.NIU_OS_FIVE
                 sku.matches(Regex("NX(?:202[46]款?)?(?:HYPER|赛道版)(?:202[46]款?)?(?:5寸)?(?![A-Z0-9]).*")) -> InstrumentModel.NIU_NX_HYPER
                 sku.matches(Regex("NX(2025款?PRO|PRO2025款?)(?![A-Z0-9]).*")) -> InstrumentModel.NIU_NX_PRO_2025
@@ -138,10 +144,8 @@ internal data class NiuProjectionRecommendation(
                 sku.matches(Regex("NXT(2024款?)?HYPER(2024款?)?(?![A-Z0-9]).*")) -> InstrumentModel.NIU_NXT_HYPER
                 sku.matches(Regex("NXT(2025款?)?(ULTRA|大师版?)(2025款?)?(?![A-Z0-9]).*")) -> InstrumentModel.NIU_NXT_MASTER_2025
                 sku.matches(Regex("FXT(2025款?)?ULTRA(2025款?)?(?![A-Z0-9]).*")) -> InstrumentModel.NIU_FXT_ULTRA_2025
-                sku.matches(Regex("U3(2026款?)?CITI(2026款?)?(?![A-Z0-9]).*")) -> InstrumentModel.NIU_U3_CITI_2026
                 sku.matches(Regex("U3(2026款?)?PRO(2026款?)?(?![A-Z0-9]).*")) -> InstrumentModel.NIU_U3_2026
                 else -> null
             }
-        }
     }
 }

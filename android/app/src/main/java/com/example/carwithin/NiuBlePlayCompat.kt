@@ -176,30 +176,6 @@ internal object NiuBlePlayCompat {
         }
         return out
     }
-
-    internal fun frames21(fields: List<ByteArray>): List<ByteArray> =
-        fields.map { field -> NiuPhotoEntryFrame.bigFrame(NiuPhotoEntryFrame.COMMAND, field) }
-
-    /**
-     * Protocol 21 compatibility cleanup reuses the verified Play cleanup field values, but
-     * sends each ordinary navigation field as a 5A A5 reversible field-write frame. No AES
-     * block and no legacy Play control header is used on protocol 21.
-     */
-    internal fun overlayFields21(hour: Int, minute: Int): List<ByteArray> {
-        require(hour in 0..23 && minute in 0..59)
-        fun hex(value: String): ByteArray = NiuKqiCrypto.hexToBytes(value)
-        return listOf(
-            hex("1000260001"),
-            hex("1000290000"),
-            hex("10002500"),
-            hex("1000270000"),
-            hex("100028") + byteArrayOf(hour.toByte(), minute.toByte()),
-            hex("10002a"),
-        )
-    }
-
-    internal fun overlayFrames21(hour: Int, minute: Int): List<ByteArray> =
-        frames21(overlayFields21(hour, minute))
 }
 
 internal object NiuPlayCompatScheduler {

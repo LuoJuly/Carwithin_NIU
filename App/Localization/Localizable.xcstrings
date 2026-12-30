@@ -76567,39 +76567,6 @@
         }
       }
     },
-    "小牛 U3 Citi 2026 4.3 寸": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "NIU U3 Citi 2026 4.3-inch"
-          }
-        }
-      }
-    },
-    "480×192 · 小牛 U3 Citi 2026 4.3 寸（仪表 Wi-Fi）": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "480×192 · NIU U3 Citi 2026 4.3-inch (Dashboard Wi-Fi)"
-          }
-        }
-      }
-    },
-    "小牛 U3 Citi 2026 4.3 寸 · 试用 480×192 · 60 FPS / 6 Mbps · 需手动加入仪表开放的 Wi-Fi，iPhone 不建 P2P 组 · 未实车验证": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "NIU U3 Citi 2026 4.3-inch · Trial 480×192 · 60 FPS / 6 Mbps · Manually join Wi-Fi offered by the dashboard. iPhone cannot create a P2P group. Not verified on vehicle"
-          }
-        }
-      }
-    },
     "小牛 U3 Pro 2026 4.3 寸": {
       "extractionState": "manual",
       "localizations": {
@@ -106213,6 +106180,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "NIU NST Citi 2026 4.3-inch"
+          }
+        }
+      }
+    },
+    "小牛 U3 Citi 2026 4.3 寸": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "NIU U3 Citi 2026 4.3-inch"
+          }
+        }
+      }
+    },
+    "请选择「小牛蓝牙投屏」中的 U3 Citi 2026，无需配网。已确认转向指令格式，图片投屏待实车验证。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select U3 Citi 2026 under NIU Bluetooth projection. No Wi-Fi setup is required. The turn instruction format is confirmed. Image projection still needs vehicle testing."
           }
         }
       }

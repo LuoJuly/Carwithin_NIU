@@ -17,6 +17,7 @@ class NiuBleNiuNavigationTest {
         assertTrue(!nav.copy(useBleNiuNavigationPrompt = false).hideMapGuidanceCards(InstrumentModel.NIU_BLE))
     }
 
+    // MT Sport v20 capture: 64 bytes before splitting into four protected writes.
     @Test fun payloadMatchesCapturedOfficialLayout() {
         val prompt = NiuBleNiuNavigationPrompt(
             turnCode = 2,
@@ -66,32 +67,24 @@ class NiuBleNiuNavigationTest {
         assertEquals(1, niuBleNavigationTurnCode(null))
     }
 
-    @Test fun v21FieldsAreSixValidFramesWithinMtu() {
-        val prompt = NiuBleNiuNavigationPrompt(
-            turnCode = 3,
-            distanceMeters = 146,
-            progressPercent = 50,
-            remainDecametres = 75,
-            etaHour = 12,
-            etaMinute = 34,
-            roadName = "文一西路",
+    @Test fun v21UsesSingleU3CitiFrameForEveryModel() {
+        val prompt = NiuBleNiuNavigationPrompt(3, 118, 0, 275, 9, 57, "测试路")
+        val expected = NiuKqiCrypto.hexToBytes(
+            "5aa5003e02433359333643335c33a94333583343335a344643335b3c6c43335d19e8be1b" +
+                "e2c81beae23333333333333333333333333333333333333333333333bc96",
         )
-        val fields = niuBleNiuNavigationFields21(prompt, 32)
-        assertEquals(6, fields.size)
-        val frames = NiuBlePlayCompat.frames21(fields)
-        assertEquals(6, frames.size)
-        for (frame in frames) {
-            assertEquals(0x5A, frame[0].toInt() and 0xFF)
-            assertEquals(0xA5, frame[1].toInt() and 0xFF)
-            assertEquals(0x96, frame[frame.lastIndex].toInt() and 0xFF)
-            assertTrue(frame.size <= 517 - 3)
-        }
-        val maxRoad = niuBleNiuNavigationRoadBytesForMtu(23)
-        assertEquals(10, maxRoad)
-        val smallMtuFrames = NiuBlePlayCompat.frames21(
-            niuBleNiuNavigationFields21(prompt, maxRoad),
+        assertArrayEquals(expected, niuBleNavigationFrames21(512, prompt).single())
+        assertArrayEquals(expected, niuBleNavigationFrames21(69, prompt).single())
+        assertTrue(niuBleNavigationFrames21(68, prompt).isEmpty())
+        val longName = prompt.copy(roadName = "路".repeat(11))
+        assertArrayEquals(
+            niuBleNavigationFrames21(512, prompt.copy(roadName = "路".repeat(10))).single(),
+            niuBleNavigationFrames21(512, longName).single(),
         )
-        assertTrue(smallMtuFrames.all { it.size <= 20 })
+        val clear = niuBleNavigationClearFrames21(512, 9, 59).single()
+        assertEquals(66, clear.size)
+        assertTrue(clear.sliceArray(32..63).all { it.toInt() == 0x33 })
+        assertTrue(niuBleNavigationFrames21(23, longName).isEmpty())
     }
 
     @Test fun v20FramesSplitIntoFourProtectedBlocks() {

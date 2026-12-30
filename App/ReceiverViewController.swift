@@ -2063,9 +2063,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         var next = current // 保留当前 model 身份与连接方式/IP（IP 不在视频设置中）
         let restoredResolution = NiuResolution(width: snap.width, height: snap.height)
         let keepsHyperScope = current.preset == .nxtHyper260 && restoredResolution == .w260
-        if current.model == .u3Citi2026 {
-            next.preset = .u3Citi2026
-        } else if current.model == .u3Pro2026 {
+        if current.model == .u3Pro2026 {
             // U3 Pro 兼容 480×192 与自定义尺寸都保留车型身份和兼容链。
             next.preset = .u3All2026
         } else if current.model == .nxHyper2026 {
@@ -15097,7 +15095,7 @@ extension ReceiverViewController {
         settings.resolution = resolution ?? preset.resolution ?? settings.resolution
         let effectiveModelDefaults = settings.model?.modelTransportDefaults ?? preset.modelTransportDefaults
         if !modelSelection, let model = settings.model,
-           model.usesPhoneHotspotCompatibility || model == .u3Citi2026 || model == .u3Pro2026 || preset == .nxtHyper260 {
+           model.usesPhoneHotspotCompatibility || model == .u3Pro2026 || preset == .nxtHyper260 {
             // Keep the vehicle scope so 800×260 alone never enables NXT Hyper's 125% compensation.
             settings.preset = model.preset
         } else if let modelDefaults = effectiveModelDefaults {
@@ -15460,6 +15458,7 @@ extension ReceiverViewController {
         case .nltCiti2025: return "niu_nlt_citi"
         case .nstSport2025: return "niu_nst_sport"
         case .nstCiti2026: return "niu_nst_citi"
+        case .u3Citi2026: return "niu_u3_citi"
         case .fsCiti2026: return "niu_fs_citi"
         case .fxtSport: return "niu_fxt_sport"
         case .nxtSport: return "niu_nxt_sport"
@@ -15508,7 +15507,6 @@ extension ReceiverViewController {
         case .fxPro2025: return ("niu_fx_pro", .label)
         case .nxtMaster2025: return ("niu_nxt_ultra", .label)
         case .fxtUltra2025: return ("niu_fxt_ultra", .label)
-        case .u3Citi2026: return ("niu_u3_citi", .label)
         case .u3All2026: return ("niu_u3_pro", .label)
         default: return ("scooter", .systemGray)
         }
@@ -18880,7 +18878,7 @@ extension ReceiverViewController {
         case .mtSport2026: modelNote = CWL("已验证。")
         case .nltCiti2025: modelNote = CWL("蓝牙图片导航。")
         case .nstSport2025: modelNote = CWL("安卓已验证。")
-        case .nlCiti2025, .nstCiti2026, .fsCiti2026: modelNote = CWL("参数未验证。")
+        case .nlCiti2025, .nstCiti2026, .u3Citi2026, .fsCiti2026: modelNote = CWL("参数未验证。")
         case .fxtSport: modelNote = ""
         case .nxtSport: modelNote = CWL("参数未验证。")
         case .play: modelNote = CWL("BLE 2.0 兼容模式。")

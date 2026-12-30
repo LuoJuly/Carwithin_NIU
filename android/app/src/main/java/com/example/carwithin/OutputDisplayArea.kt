@@ -84,8 +84,7 @@ internal fun niuDefaultDisplayArea(model: InstrumentModel, width: Int, height: I
 
 /** NX Hyper / U3 Pro margins are model-scoped; U3 keeps its legacy 480×192 key. */
 internal fun niuDisplayAreaKey(model: InstrumentModel, settings: NiuSettings): String {
-    if (model == InstrumentModel.NIU_NX_HYPER || model == InstrumentModel.NIU_U3_2026 ||
-        model == InstrumentModel.NIU_U3_CITI_2026) {
+    if (model == InstrumentModel.NIU_NX_HYPER || model == InstrumentModel.NIU_U3_2026) {
         if (model == InstrumentModel.NIU_U3_2026 && settings.width == 480 && settings.height == 192) {
             return "output_area_${model.name}"
         }

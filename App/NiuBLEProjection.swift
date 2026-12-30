@@ -1075,6 +1075,7 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
     /// unacknowledged write when the channel supports it and fits, and reports
     /// only link-write completion (never a fabricated business ACK).
     func sendCompatibilityFrame(_ frame: Data,
+                                requireResponse: Bool = false,
                                 completion: @escaping (Result<Void, Error>) -> Void) throws {
         guard !frame.isEmpty, frame.count <= NiuBLEImageFrame.maximumFrameBytes else {
             throw NiuBLEProjectionNavigationTransportError.invalidFrame
@@ -1098,7 +1099,7 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
             throw error
         }
         var mode = NiuBLEProjectionWriteMode.acknowledged
-        if channel.supportsWriteWithoutResponse {
+        if !requireResponse && channel.supportsWriteWithoutResponse {
             let unacknowledgedLimit = min(boundMaximumWriteLengthWithoutResponse,
                                           channel.maximumWriteLengthWithoutResponse)
             if unacknowledgedLimit > 0, frame.count <= unacknowledgedLimit {
@@ -5711,7 +5712,9 @@ public final class NiuBLEAuthorizedIntegration {
                         return
                     }
                     do {
-                        try navTransport.sendCompatibilityFrame(frame, completion: completion)
+                        let promptWrite = liveProtocol == 21 && frame.starts(with: [0x5A, 0xA5, 0x00, 0x3E, 0x02])
+                        try navTransport.sendCompatibilityFrame(frame, requireResponse: promptWrite,
+                                                                completion: completion)
                     } catch {
                         completion(.failure(error))
                     }
@@ -5744,7 +5747,8 @@ public final class NiuBLEAuthorizedIntegration {
                 if self.navigationPromptWasActive {
                     self.navigationPromptWasActive = false
                     return try? NiuBLENavigationPromptCodec.cleanupFrames(
-                        protocolVersion: liveProtocol, hour: hour, minute: minute
+                        protocolVersion: liveProtocol, hour: hour, minute: minute,
+                        mtu: navTransport.mtu
                     ) { header, block in
                         try provider.compatibilityProtectedFrame(header: header, plaintext: block)
                     }
@@ -5752,7 +5756,10 @@ public final class NiuBLEAuthorizedIntegration {
                 return nil
             }
         } else if liveProtocol == 21 && timing.overlayCleanupEnabled {
-            overlayProvider = { hour, minute in NiuBLECompatOverlay21.frames(hour: hour, minute: minute) }
+            let mtu = navTransport.mtu
+            overlayProvider = { hour, minute in
+                NiuBLENavigationPromptCodec.clearFrames21(hour: hour, minute: minute, mtu: mtu)
+            }
         } else {
             overlayProvider = nil
         }
@@ -15305,11 +15312,11 @@ final class NiuWindPhotoChannel: NiuBLEAuthorizedNavigationModule,
 }
 
 enum NiuPhotoModel: String, CaseIterable {
-    case wind, fxWind, nxWindPlus, fxWindPlus, mtSport2026, nlCiti2025, nltCiti2025, nstSport2025, nstCiti2026, fsCiti2026, fxtSport, nxtSport, play, nxt2Citi2026, nxt2Sport2026, nxMarathon2026
+    case wind, fxWind, nxWindPlus, fxWindPlus, mtSport2026, nlCiti2025, nltCiti2025, nstSport2025, nstCiti2026, u3Citi2026, fsCiti2026, fxtSport, nxtSport, play, nxt2Citi2026, nxt2Sport2026, nxMarathon2026
     static let byModelYear = allCases.sorted { $0.modelYear > $1.modelYear }
     private var modelYear: Int {
         switch self {
-        case .wind, .fxWind, .nxWindPlus, .fxWindPlus, .mtSport2026, .nstCiti2026,
+        case .wind, .fxWind, .nxWindPlus, .fxWindPlus, .mtSport2026, .nstCiti2026, .u3Citi2026,
              .fsCiti2026, .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026: return 2026
         case .nlCiti2025, .nltCiti2025, .nstSport2025, .fxtSport, .nxtSport: return 2025
         case .play: return 2024
@@ -15342,6 +15349,7 @@ enum NiuPhotoModel: String, CaseIterable {
         case .nltCiti2025: return NiuBLECL("小牛 NLT Citi 2025 4.3 寸")
         case .nstSport2025: return NiuBLECL("小牛 NST Sport 2025 4.3 寸")
         case .nstCiti2026: return NiuBLECL("小牛 NST Citi 2026 4.3 寸")
+        case .u3Citi2026: return NiuBLECL("小牛 U3 Citi 2026 4.3 寸")
         case .fsCiti2026: return NiuBLECL("小牛 FS Citi 2026 4.3 寸")
         case .fxtSport: return NiuBLECL("小牛 FXT Sport 2025 5 寸")
         case .nxtSport: return NiuBLECL("小牛 NXT Sport 2025 5 寸")
@@ -15354,7 +15362,7 @@ enum NiuPhotoModel: String, CaseIterable {
     func initial(_ field: NiuPhotoField) -> Int {
         if self == .nstSport2025 { return NiuPhotoModel.nltCiti2025.initial(field) }
         if self == .fsCiti2026 { return NiuPhotoModel.wind.initial(field) }
-        if self == .nlCiti2025 || self == .nltCiti2025 || self == .nstCiti2026 { return NiuPhotoModel.mtSport2026.initial(field) }
+        if self == .nlCiti2025 || self == .nltCiti2025 || self == .nstCiti2026 || self == .u3Citi2026 { return NiuPhotoModel.mtSport2026.initial(field) }
         if self == .nxt2Citi2026 || self == .nxt2Sport2026 || self == .nxMarathon2026 {
             switch field {
             case .first: return 50
@@ -16158,10 +16166,6 @@ enum NiuBLENavigationPromptCodec {
         return result
     }
 
-    static func roadBytesForMTU(_ mtu: Int) -> Int {
-        max(0, min(32, mtu - 3 - 10))
-    }
-
     static func payload20(_ prompt: NiuBLENavigationPrompt, maxRoadBytes: Int = 32) -> Data {
         var bytes = [UInt8](repeating: 0, count: 64)
         var offset = 0
@@ -16186,28 +16190,12 @@ enum NiuBLENavigationPromptCodec {
         return Data(bytes)
     }
 
-    static func fields21(_ prompt: NiuBLENavigationPrompt, maxRoadBytes: Int = 32) -> [Data] {
-        func be16(_ value: Int) -> [UInt8] {
-            let clamped = UInt16(clamping: value)
-            return [UInt8((clamped >> 8) & 0xFF), UInt8(clamped & 0xFF)]
-        }
-        let road = Array(truncatedRoad(prompt.roadName, maxBytes: maxRoadBytes).utf8)
-        return [
-            Data(NiuKqiCrypto.hexToBytes("100026") + be16(prompt.turnCode)),
-            Data(NiuKqiCrypto.hexToBytes("100029") + be16(prompt.distanceMeters)),
-            Data(NiuKqiCrypto.hexToBytes("100025") + [UInt8(clamping: prompt.progressPercent)]),
-            Data(NiuKqiCrypto.hexToBytes("100027") + be16(prompt.remainDecametres)),
-            Data(NiuKqiCrypto.hexToBytes("100028") + [UInt8(clamping: prompt.etaHour),
-                                                      UInt8(clamping: prompt.etaMinute)]),
-            Data(NiuKqiCrypto.hexToBytes("10002A") + road),
-        ]
-    }
-
+    // U3 Citi capture: v21 writes the six fields together without v20 alignment padding.
     static func frames21(_ prompt: NiuBLENavigationPrompt, mtu: Int) -> [Data] {
-        let fields = fields21(prompt, maxRoadBytes: roadBytesForMTU(mtu))
-        return fields.map { field in
-            NiuBLEPhotoNavigationEntryFrame.bigFrame(command: 0x02, payload: Array(field))
-        }
+        let payloadSize = 27 + 32
+        guard mtu >= payloadSize + 7 + 3 else { return [] }
+        let payload = Array(payload20(prompt).prefix(payloadSize))
+        return [NiuBLEPhotoNavigationEntryFrame.bigFrame(command: 0x02, payload: payload)]
     }
 
     static func frames20(_ prompt: NiuBLENavigationPrompt,
@@ -16228,12 +16216,20 @@ enum NiuBLENavigationPromptCodec {
         return frames
     }
 
+    static func clearFrames21(hour: Int, minute: Int, mtu: Int) -> [Data] {
+        let clear = NiuBLENavigationPrompt(turnCode: 1, distanceMeters: 0, progressPercent: 0,
+                                            remainDecametres: 0, etaHour: hour, etaMinute: minute,
+                                            roadName: "")
+        return frames21(clear, mtu: mtu)
+    }
+
     static func cleanupFrames(protocolVersion: Int,
                               hour: Int,
                               minute: Int,
+                              mtu: Int = 23,
                               protect: ([UInt8], Data) throws -> Data?) throws -> [Data]? {
         if protocolVersion == 21 {
-            return NiuBLECompatOverlay21.frames(hour: hour, minute: minute)
+            return clearFrames21(hour: hour, minute: minute, mtu: mtu)
         }
         guard protocolVersion == 20,
               let specs = NiuBLEPlayCompatSchedule.overlaySpecs(hour: hour, minute: minute) else {
@@ -17181,10 +17177,12 @@ struct NiuBLETransportProfile: Codable, Equatable, Sendable {
         }
     }
 
-    /// All BLE v21 models default all three independent navigation flags (12/13/14) on.
     static func defaultProfile(for model: NiuPhotoModel,
                                protocolVersion: Int) -> NiuBLETransportProfile {
-        NiuBLETransportProfile(protocolVersion: protocolVersion)
+        var profile = NiuBLETransportProfile(protocolVersion: protocolVersion)
+        // U3 Citi ends with 440004=13 and does not send a second exit command.
+        if model == .u3Citi2026 { profile.v21AutoNavigationExit = false }
+        return profile
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -17553,7 +17551,7 @@ extension NiuPhotoModel {
         switch self {
         case .play, .nltCiti2025, .nstSport2025, .nxtSport, .wind, .mtSport2026:
             return 20
-        case .nlCiti2025, .nstCiti2026, .fsCiti2026, .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026, .nxWindPlus, .fxWindPlus, .fxWind:
+        case .nlCiti2025, .nstCiti2026, .u3Citi2026, .fsCiti2026, .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026, .nxWindPlus, .fxWindPlus, .fxWind:
             return 21
         case .fxtSport:
             if let observed, [20, 21].contains(observed) { return observed }
@@ -18374,28 +18372,6 @@ struct NiuBLECompatibilityTiming: Equatable, Sendable {
         guard chunkTargetInterval,
               backlog > NiuBLEPlayCompatSchedule.backlogThreshold else { return base }
         return base + NiuBLEPlayCompatSchedule.backlogExtraMilliseconds
-    }
-}
-
-/// Protocol 21 overlay cleanup reuses the verified Play cleanup block data but
-/// sends it as four ordinary 0x02 navigation-field frames. It is only invoked
-/// by an explicitly enabled compatibility session after confirmed navigation entry.
-enum NiuBLECompatOverlay21 {
-    static let command: UInt8 = 0x02
-    static let frameCount = 4
-    static let chunkLength = 16
-
-    static func frames(hour: Int, minute: Int) -> [Data]? {
-        guard let plaintext = NiuBLEPlayCompatSchedule.overlayPlaintext(hour: hour, minute: minute) else {
-            return nil
-        }
-        let bytes = [UInt8](plaintext)
-        guard bytes.count == frameCount * chunkLength else { return nil }
-        return (0..<frameCount).map { index in
-            let start = index * chunkLength
-            let payload = Array(bytes[start..<(start + chunkLength)])
-            return NiuBLEPhotoNavigationEntryFrame.bigFrame(command: command, payload: payload)
-        }
     }
 }
 

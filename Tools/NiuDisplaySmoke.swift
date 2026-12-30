@@ -606,7 +606,7 @@ struct NiuDisplaySmoke {
         for raw in ["play", "nltCiti2025", "nstSport2025", "nxtSport", "wind", "mtSport2026", "fxtSport"] {
             precondition(NiuBLEPresetMetadata.referenceProtocol(forModelRawValue: raw) == .v20)
         }
-        for raw in ["nxt2Citi2026", "nxt2Sport2026", "nxMarathon2026", "nstCiti2026", "nlCiti2025", "fsCiti2026", "nxWindPlus", "fxWindPlus", "fxWind"] {
+        for raw in ["nxt2Citi2026", "nxt2Sport2026", "nxMarathon2026", "nstCiti2026", "u3Citi2026", "nlCiti2025", "fsCiti2026", "nxWindPlus", "fxWindPlus", "fxWind"] {
             precondition(NiuBLEPresetMetadata.referenceProtocol(forModelRawValue: raw) == .v21)
         }
         precondition(NiuBLEPresetMetadata.referenceProtocol(forModelRawValue: "wind") == .v20 &&
@@ -929,11 +929,14 @@ struct NiuDisplaySmoke {
         let ultra = suggest("NXT Ultra", "800×336", wifi)
         precondition(ultra.preset == .nxtMaster2025 && ultra.preferredMode == .instrumentWiFi &&
                      ultra.preview?.contains("800×336 · 60 FPS · 6 Mbps") == true)
-        let citi = suggest("小牛 U3 Citi 2026", "480×192", direct)
-        precondition(citi.preset == .u3Citi2026 && citi.preferredMode == .instrumentWiFi)
-        precondition(suggest("U3 Citi", "480×192", wifi).preferredMode == .instrumentWiFi)
-        precondition(suggest("U3 Citi", "800×480", direct).preset == nil)
-        precondition(suggest("U3 CitiPlus", "480×192", direct).preset == nil)
+        for flags in [wifi, direct, ["bluetooth_navigation": true], [:]] {
+            for name in ["U3 Citi 2026", "小牛 U3 2026款 Citi", "U3-Citi"] {
+                let advice = suggest(name, "480×192", flags)
+                precondition(advice.title == CWL("蓝牙导航提示") && advice.preset == nil &&
+                             advice.preferredMode == nil && advice.guidance.contains("U3 Citi"))
+            }
+        }
+        precondition(suggest("U3 Citi 2027", nil, wifi).title != CWL("蓝牙导航提示"))
         let u3 = suggest("U3 Pro 2026", "480×192", wifi)
         precondition(u3.preset == .u3All2026 && u3.preferredMode == .instrumentWiFi &&
                      u3.title == CWL("仪表 Wi-Fi") &&
@@ -1210,8 +1213,8 @@ struct NiuDisplaySmoke {
 
         // 小牛 iOS 车型预设：800×260 是全新安装默认值但不是 Android 官方尺寸；
         // 800×336 仍保留为旧备选，已保存的尺寸/预设不能被新默认值覆盖。
-        precondition(NiuPreset.niuModelCases.count == 9)
-        precondition(NiuPreset.byModelYear == [.niuOS800x480, .u3Citi2026, .u3All2026,
+        precondition(NiuPreset.niuModelCases.count == 8)
+        precondition(NiuPreset.byModelYear == [.niuOS800x480, .u3All2026,
                                                 .nxPro2025, .fxPro2025, .nxtMaster2025, .fxtUltra2025,
                                                 .nxtHyper260, .nxHyper2026], "NIU Wi-Fi presets by model year")
         precondition(!NiuPreset.nxtHyper260.isAndroidOfficial)
@@ -1323,9 +1326,9 @@ struct NiuDisplaySmoke {
     /// 车型列表顺序和 iOS 连接方式。
     private static func modelPresets(_ defaults: UserDefaults) {
         defaults.removePersistentDomain(forName: "CarWithin.NiuDisplaySmoke")
-        precondition(NiuPreset.niuModelCases == [.nxtHyper260, .nxHyper2026, .niuOS800x480, .u3Citi2026, .u3All2026,
+        precondition(NiuPreset.niuModelCases == [.nxtHyper260, .nxHyper2026, .niuOS800x480, .u3All2026,
                                                   .nxPro2025, .fxPro2025, .nxtMaster2025, .fxtUltra2025])
-        precondition(NiuPreset.niuModelCases.prefix(5).allSatisfy { $0.defaultLinkMode == .instrumentWiFi })
+        precondition(NiuPreset.niuModelCases.prefix(4).allSatisfy { $0.defaultLinkMode == .instrumentWiFi })
         precondition(NiuPreset.niuModelCases.suffix(4).allSatisfy { $0.defaultLinkMode == .instrumentWiFi })
         let fx = NiuPreset.fxPro2025
         precondition(fx.modelIdentity == .fxPro2025 && NiuModelIdentity.fxPro2025.preset == fx)
@@ -1402,10 +1405,6 @@ struct NiuDisplaySmoke {
         precondition(NiuModelIdentity.u3Pro2026.preset == .u3All2026 &&
                      NiuPreset.u3All2026.modelIdentity == .u3Pro2026)
         precondition(NiuPreset.nxtMaster2025.modelName == CWL("小牛 NXT Ultra 2025 5 寸"))
-        precondition(NiuPreset.u3Citi2026.resolution == .w192 && NiuPreset.u3Citi2026.isExperimentalModel)
-        precondition(NiuModelIdentity.u3Citi2026.preset == .u3Citi2026 &&
-                     NiuPreset.u3Citi2026.modelIdentity == .u3Citi2026)
-        precondition(NiuWifiLinkMode.modelSelectionDefault(for: .u3Citi2026) == .instrumentWiFi)
         precondition(NiuPreset.u3All2026.modelName == CWL("小牛 U3 Pro 2026 4.3 寸"))
         precondition(NiuPreset.nxtMaster2025.viewAreaVariant(resolution: .w336) == "800x336")
         precondition(NiuPreset.u3All2026.viewAreaVariant(resolution: .w192) == "480x192")
@@ -3019,9 +3018,6 @@ struct NiuDisplaySmoke {
         precondition(NiuCustomPresetModelMapping.modelIdentity(for: "nxPro2025") == .nxPro2025)
         precondition(NiuCustomPresetModelMapping.modelIdentity(for: "fxPro2025") == .fxPro2025)
         precondition(NiuCustomPresetModelMapping.modelIdentity(for: "nxtUltra") == .nxtMaster2025)
-        precondition(NiuCustomPresetModelMapping.modelIdentity(for: "u3Citi") == .u3Citi2026)
-        precondition(NiuCustomPresetModelMapping.modelKey(for: .u3Citi2026, preset: .u3Citi2026) == "u3Citi")
-        precondition(NiuCustomPresetModelMapping.preset(for: "u3Citi", width: 480, height: 192) == .u3Citi2026)
         precondition(NiuCustomPresetModelMapping.modelIdentity(for: "u3Pro") == .u3Pro2026)
         precondition(NiuCustomPresetModelMapping.modelIdentity(for: "generic") == nil)
         precondition(NiuCustomPresetModelMapping.modelKey(for: .u3Pro2026, preset: .u3All2026) == "u3Pro")

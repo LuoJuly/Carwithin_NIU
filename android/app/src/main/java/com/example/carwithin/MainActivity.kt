@@ -171,7 +171,7 @@ import kotlinx.coroutines.launch
 private val instrumentBrands = listOf(
     "小牛" to listOf(
         InstrumentModel.NIU_NXT_HYPER, InstrumentModel.NIU_NX_HYPER, InstrumentModel.NIU_OS_FIVE,
-        InstrumentModel.NIU_U3_CITI_2026, InstrumentModel.NIU_U3_2026, InstrumentModel.NIU_NX_PRO_2025, InstrumentModel.NIU_FX_PRO_2025,
+        InstrumentModel.NIU_U3_2026, InstrumentModel.NIU_NX_PRO_2025, InstrumentModel.NIU_FX_PRO_2025,
         InstrumentModel.NIU_NXT_MASTER_2025, InstrumentModel.NIU_FXT_ULTRA_2025, InstrumentModel.NIU_BLE,
     ).sortedByDescending { it.niuModelYear },
     "九号" to listOf(InstrumentModel.NINEBOT_JPEG, InstrumentModel.NINEBOT_FIVE, InstrumentModel.NINEBOT_SEVEN),
@@ -3996,7 +3996,6 @@ class MainActivity : ComponentActivity() {
         InstrumentModel.NIU_FX_PRO_2025 -> R.drawable.niu_fx_pro
         InstrumentModel.NIU_NXT_MASTER_2025 -> R.drawable.niu_nxt_ultra
         InstrumentModel.NIU_FXT_ULTRA_2025 -> R.drawable.niu_fxt_ultra
-        InstrumentModel.NIU_U3_CITI_2026 -> R.drawable.niu_u3_citi
         InstrumentModel.NIU_U3_2026 -> R.drawable.niu_u3_pro
         else -> R.drawable.niu_nxt_hyper
     }
@@ -4012,6 +4011,7 @@ class MainActivity : ComponentActivity() {
         NiuPhotoModel.NLT_CITI_2025 -> R.drawable.niu_nlt_citi
         NiuPhotoModel.NST_SPORT_2025 -> R.drawable.niu_nst_sport
         NiuPhotoModel.NST_CITI_2026 -> R.drawable.niu_nst_citi
+        NiuPhotoModel.U3_CITI_2026 -> R.drawable.niu_u3_citi
         NiuPhotoModel.FS_CITI_2026 -> R.drawable.niu_fs_citi
         NiuPhotoModel.FXT_SPORT -> R.drawable.niu_fxt_sport
         NiuPhotoModel.NXT_SPORT -> R.drawable.niu_nxt_sport

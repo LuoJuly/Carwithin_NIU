@@ -9611,7 +9611,8 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             let (hour, minute) = localHourMinuteForPrompt()
             if protocolVersion == 21 {
                 frames = try? NiuBLENavigationPromptCodec.cleanupFrames(
-                    protocolVersion: 21, hour: hour, minute: minute, protect: { _, _ in nil })
+                    protocolVersion: 21, hour: hour, minute: minute,
+                    mtu: provider.mtu, protect: { _, _ in nil })
             } else if protocolVersion == 20, let moduleProvider, moduleProvider.isReady {
                 frames = try? NiuBLENavigationPromptCodec.cleanupFrames(
                     protocolVersion: 20, hour: hour, minute: minute) { header, block in
@@ -9648,7 +9649,8 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         let frame = bleNavigationPromptPendingFrames[bleNavigationPromptPendingIndex]
         bleNavigationPromptPendingIndex += 1
         do {
-            try transport.sendCompatibilityFrame(frame) { [weak self, weak transport] result in
+            let requireResponse = transport.protocolVersion == 21
+            try transport.sendCompatibilityFrame(frame, requireResponse: requireResponse) { [weak self, weak transport] result in
                 DispatchQueue.main.async {
                     guard let self, let transport, self.bleNavigationPromptSending,
                           self.bleNavigationPromptPendingToken == token,

@@ -539,9 +539,6 @@ internal fun NiuNetworkSettingsPage(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } else {
-                    if (model == InstrumentModel.NIU_U3_CITI_2026 && onScanP2p != null) {
-                        U3CitiDirectSetup(service, !locked, onScanP2p)
-                    }
                     OutlinedButton(
                         enabled = !locked && onScanP2p != null,
                         onClick = { onScanP2p?.invoke() },

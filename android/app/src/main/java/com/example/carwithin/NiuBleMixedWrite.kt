@@ -104,6 +104,7 @@ internal class NiuBleMixedWriteSession(
         val stage: String,
         val initIndex: Int = -1,
         val overlayFrame: Int = -1,
+        val overlayFrameCount: Int = 0,
         val chunkIndex: Int = -1,
         val startedAt: Long = 0L,
     )
@@ -915,6 +916,11 @@ internal class NiuBleMixedWriteSession(
             val prompt = if (niuNavigationPromptEnabled) niuNavigationPrompt else null
             val clearOnly = prompt == null && niuNavigationPromptClearPending
             val (hour, minute) = localHourMinute()
+            if (boundVersion == 21 && mtu < NIU_BLE_NAV_MIN_MTU_21) {
+                // Never split an atomic navigation update or interrupt the image timeline.
+                compatNextOverlayAt = now + compatOverlayIntervalMs()
+                return
+            }
             if (compatOverlayQueue.size < 4) {
                 compatOverlayQueue.addLast(
                     CompatOverlayBatch(hour.coerceIn(0, 23), minute.coerceIn(0, 59), due, prompt),
@@ -1211,10 +1217,9 @@ internal class NiuBleMixedWriteSession(
         compatOverlayActive?.let { batch ->
             val prompt = batch.prompt
             val frames: List<ByteArray>? = if (boundVersion == 21) {
-                val fields = if (prompt != null) {
-                    niuBleNiuNavigationFields21(prompt, niuBleNiuNavigationRoadBytesForMtu(mtu))
-                } else NiuBlePlayCompat.overlayFields21(batch.hour, batch.minute)
-                NiuBlePlayCompat.frames21(fields)
+                if (prompt != null) {
+                    niuBleNavigationFrames21(mtu, prompt)
+                } else niuBleNavigationClearFrames21(mtu, batch.hour, batch.minute)
             } else if (prompt != null) {
                 NiuBlePlayCompat.protectedFrames20(
                     niuBleNiuNavigationPayload(prompt),
@@ -1242,10 +1247,12 @@ internal class NiuBleMixedWriteSession(
                 }
                 val flight = CompatInFlight(
                     kind = CompatKind.OVERLAY,
-                    requestedMode = NiuBleWriteMode.NO_RESPONSE,
+                    requestedMode = if (boundVersion == 21)
+                        NiuBleWriteMode.ACKNOWLEDGED else NiuBleWriteMode.NO_RESPONSE,
                     stage = if (prompt != null) "小牛导航提示 ${compatOverlayFrame + 1}/${frames.size}"
                     else "导航覆盖层清理 ${compatOverlayFrame + 1}/${frames.size}",
                     overlayFrame = compatOverlayFrame,
+                    overlayFrameCount = frames.size,
                     startedAt = now,
                 )
                 compatInFlight = flight
@@ -2565,9 +2572,7 @@ internal class NiuBleMixedWriteSession(
         prompt: NiuBleNiuNavigationPrompt,
     ): List<ByteArray>? = when {
         boundVersion == 21 && v21Photo ->
-            NiuBlePlayCompat.frames21(
-                niuBleNiuNavigationFields21(prompt, niuBleNiuNavigationRoadBytesForMtu(mtu)),
-            )
+            niuBleNavigationFrames21(mtu, prompt)
         boundVersion == 20 ->
             NiuBlePlayCompat.protectedFrames20(niuBleNiuNavigationPayload(prompt), ::moduleProtect)
         else -> null
@@ -2579,7 +2584,7 @@ internal class NiuBleMixedWriteSession(
         val safeMinute = minute.coerceIn(0, 59)
         return when {
             boundVersion == 21 && v21Photo ->
-                NiuBlePlayCompat.overlayFrames21(safeHour, safeMinute)
+                niuBleNavigationClearFrames21(mtu, safeHour, safeMinute)
             boundVersion == 20 ->
                 NiuBlePlayCompat.protectedFrames20(
                     NiuBlePlayCompat.overlayPlaintext(safeHour, safeMinute),
@@ -2817,15 +2822,14 @@ internal class NiuBleMixedWriteSession(
                 CompatKind.OVERLAY -> {
                     compatOverlayFrame++
                     val activeBatch = compatOverlayActive
-                    val total = if (boundVersion == 21) NiuBlePlayCompat.overlayFields21(0, 0).size
-                    else NiuBlePlayCompat.overlayHeaders.size
+                    val total = flight.overlayFrameCount
                     if (compatOverlayFrame >= total) {
                         compatOverlayActive = null
                         compatOverlayFrame = 0
                         photoLog?.record(
                             when {
-                                activeBatch?.prompt != null -> "兼容调度 · 小牛导航提示完成 · $total 字段"
-                                boundVersion == 21 -> "兼容调度 · 21 导航覆盖层清理完成 · $total 字段"
+                                activeBatch?.prompt != null -> "兼容调度 · 小牛导航提示完成 · $total 帧"
+                                boundVersion == 21 -> "兼容调度 · 21 导航覆盖层清理完成 · $total 帧"
                                 else -> "兼容调度 · 导航覆盖层清理完成 · 4 帧"
                             },
                         )

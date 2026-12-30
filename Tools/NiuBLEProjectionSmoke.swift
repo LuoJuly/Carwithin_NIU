@@ -1540,8 +1540,8 @@ struct NiuBLEProjectionSmoke {
         for model in NiuPhotoModel.allCases {
             let profile21 = NiuBLETransportProfile.defaultProfile(for: model, protocolVersion: 21)
             check(profile21.v21AutoNavigationEntry && profile21.v21AutoNavigationEnd &&
-                    profile21.v21AutoNavigationExit,
-                  "all v21 models default all three navigation flags on: \(model)")
+                    profile21.v21AutoNavigationExit == (model != .u3Citi2026),
+                  "v21 entry and end with model-specific exit: \(model)")
             let profile20 = NiuBLETransportProfile.defaultProfile(for: model, protocolVersion: 20)
             check(!profile20.v21AutoNavigationEntry && !profile20.v21AutoNavigationEnd &&
                     !profile20.v21AutoNavigationExit,
@@ -2112,27 +2112,18 @@ struct NiuBLEProjectionSmoke {
                                                             liveProtocolVersion: 21),
               let timing21Overlay = NiuBLECompatibilityTiming.make(profile: overlay21,
                                                                    model: .nxt2Citi2026,
-                                                                   liveProtocolVersion: 21),
-              let frames21 = NiuBLECompatOverlay21.frames(hour: 14, minute: 7) else {
+                                                                   liveProtocolVersion: 21) else {
             preconditionFailure("v21 compatibility timing fixture")
         }
+        let frames21 = NiuBLENavigationPromptCodec.clearFrames21(hour: 14, minute: 7, mtu: 512)
         let plaintext = NiuBLEPlayCompatSchedule.overlayPlaintext(hour: 14, minute: 7)!
-        let chunks = (0..<4).map { index in
-            Data(plaintext[(index * 16)..<(index * 16 + 16)])
-        }
-        check(frames21.count == 4 && frames21.allSatisfy { frame in
-            guard frame.count == 23, frame[0] == 0x5A, frame[1] == 0xA5,
-                  frame[4] == 0x02, frame.last == 0x96 else { return false }
-            let declared = (Int(frame[2]) << 8) | Int(frame[3])
-            guard declared == frame.count - 4 else { return false }
+        check(frames21.count == 1 && frames21.allSatisfy { frame in
+            guard frame.count == 66, frame.starts(with: [0x5A, 0xA5, 0x00, 0x3E, 0x02]),
+                  frame.last == 0x96 else { return false }
             let sum = frame.prefix(frame.count - 2).reduce(UInt8(0), &+)
-            guard sum == frame[frame.count - 2] else { return false }
-            return true
-        }, "v21 overlay cleanup frames use ordinary 0x02 big-frame format")
-        for (index, frame) in frames21.enumerated() {
             let payload = Data(frame[5..<(frame.count - 2)].map { $0 &- 0x33 })
-            check(payload == chunks[index], "v21 overlay frame \(index) reuses Play cleanup block data")
-        }
+            return sum == frame[frame.count - 2] && payload == plaintext.prefix(59)
+        }, "v21 cleanup combines the six fields in one write")
 
         func runTiming(_ timing: NiuBLECompatibilityTiming)
             -> (times: [(TimeInterval, Data)], outcome: NiuBLEPlayCompatOutcome?) {
@@ -2264,7 +2255,7 @@ struct NiuBLEProjectionSmoke {
             ],
             userIntervalMilliseconds: 300, persistent: true, timing: timing21Overlay,
             overlayFramesProvider: { hour, minute in
-                NiuBLECompatOverlay21.frames(hour: hour, minute: minute)
+                NiuBLENavigationPromptCodec.clearFrames21(hour: hour, minute: minute, mtu: 512)
             })
         try! overlaySession.submit(plan: overlayPlan) { overlayOutcome = $0 }
         while overlayClock <= 2 && overlayOutcome == nil {
@@ -2275,14 +2266,14 @@ struct NiuBLEProjectionSmoke {
               "persistent v21 compatibility photo completes before overlay tick")
         overlayClock = 2.0
         overlaySession.pump()
-        check(overlaySent.filter { $0.first == 0x5A && $0.count == 23 }.isEmpty,
+        check(overlaySent.filter { $0.first == 0x5A && $0.count == 66 }.isEmpty,
               "v21 overlay cleanup is not sent before confirmed navigation entry")
         overlayAllowed = true
         overlayClock = 6.0
         overlaySession.pump()
-        let overlayFrames = overlaySent.filter { $0.first == 0x5A && $0.count == 23 }
-        check(overlayFrames.count == 4 && overlayFrames == frames21,
-              "confirmed v21 compatibility actually emits the four overlay cleanup fields")
+        let overlayFrames = overlaySent.filter { $0.first == 0x5A && $0.count == 66 }
+        check(overlayFrames.count == 1 && overlayFrames == frames21,
+              "confirmed v21 compatibility actually emits one overlay cleanup frame")
         overlaySession.endTimeline()
         check(!overlaySession.hasPendingWork,
               "overlay cleanup timeline clears timers on end")
@@ -3548,6 +3539,7 @@ struct NiuBLEProjectionSmoke {
               NiuPhotoModel.nltCiti2025.defaultBLEProtocolVersion() == 20 &&
               NiuPhotoModel.nstSport2025.defaultBLEProtocolVersion() == 20 &&
               NiuPhotoModel.nstCiti2026.defaultBLEProtocolVersion() == 21 &&
+              NiuPhotoModel.u3Citi2026.defaultBLEProtocolVersion() == 21 &&
               NiuPhotoModel.nlCiti2025.defaultBLEProtocolVersion() == 21 &&
               NiuPhotoModel.fsCiti2026.defaultBLEProtocolVersion() == 21 &&
               NiuPhotoModel.nxt2Citi2026.defaultBLEProtocolVersion() == 21 &&
@@ -5316,12 +5308,12 @@ struct NiuBLEProjectionSmoke {
             } else { check(false, "local pacing store") }
             let mtSport = NiuPhotoModel.mtSport2026
             check(NiuPhotoModel.byModelYear == [
-                .wind, .fxWind, .nxWindPlus, .fxWindPlus, .mtSport2026, .nstCiti2026,
+                .wind, .fxWind, .nxWindPlus, .fxWindPlus, .mtSport2026, .nstCiti2026, .u3Citi2026,
                 .fsCiti2026, .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026,
                 .nlCiti2025, .nltCiti2025, .nstSport2025, .fxtSport, .nxtSport, .play
             ], "NIU Bluetooth presets by model year")
-            check(NiuPhotoModel.allCases == [.wind, .fxWind, .nxWindPlus, .fxWindPlus, .mtSport2026, .nlCiti2025, .nltCiti2025, .nstSport2025, .nstCiti2026, .fsCiti2026, .fxtSport, .nxtSport, .play, .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026] &&
-                  NiuPhotoModel.allCases.filter { $0.needsVerification } == [.fxWind, .nxWindPlus, .fxWindPlus, .nlCiti2025, .nstCiti2026, .fsCiti2026, .nxtSport, .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026],
+            check(NiuPhotoModel.allCases == [.wind, .fxWind, .nxWindPlus, .fxWindPlus, .mtSport2026, .nlCiti2025, .nltCiti2025, .nstSport2025, .nstCiti2026, .u3Citi2026, .fsCiti2026, .fxtSport, .nxtSport, .play, .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026] &&
+                  NiuPhotoModel.allCases.filter { $0.needsVerification } == [.fxWind, .nxWindPlus, .fxWindPlus, .nlCiti2025, .nstCiti2026, .u3Citi2026, .fsCiti2026, .nxtSport, .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026],
                   "BLE preset order and verification")
             check(NiuPhotoModel.wind.title == "小牛 NX 风速 2026 4.3 寸", "NX Wind preset title")
             let fxWind = NiuPhotoModel.fxWind
@@ -5552,7 +5544,7 @@ struct NiuBLEProjectionSmoke {
                   NiuBLEV21SlowSchedule.supports(model: nxMarathon, protocolVersion: 21) &&
                   !NiuBLEPlayCompatSchedule.supports(model: nxMarathon, protocolVersion: 20),
                   "NX Marathon 2026 5-inch reuses NXT2 Sport defaults with explicit unverified label")
-            check(NiuPhotoModel.allCases.filter { $0.isExplicitlyUnverified } == [.fxWind, .nxWindPlus, .fxWindPlus, .nlCiti2025, .nstCiti2026, .fsCiti2026, .nxtSport, .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026],
+            check(NiuPhotoModel.allCases.filter { $0.isExplicitlyUnverified } == [.fxWind, .nxWindPlus, .fxWindPlus, .nlCiti2025, .nstCiti2026, .u3Citi2026, .fsCiti2026, .nxtSport, .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026],
                   "unverified model labels match the README")
             let nxMarathonSuite = "local.photo.nxmarathon." + UUID().uuidString
             if let store = UserDefaults(suiteName: nxMarathonSuite) {
@@ -11912,7 +11904,7 @@ struct NiuBLEProjectionSmoke {
               "cancel diagnostic reports the stage and does not claim display")
 
         do {
-            check(NiuPhotoModel.allCases.filter { $0.showsVerificationBadge } == [.fxWind, .nxWindPlus, .fxWindPlus, .nlCiti2025, .nstCiti2026, .fsCiti2026, .nxtSport, .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026]
+            check(NiuPhotoModel.allCases.filter { $0.showsVerificationBadge } == [.fxWind, .nxWindPlus, .fxWindPlus, .nlCiti2025, .nstCiti2026, .u3Citi2026, .fsCiti2026, .nxtSport, .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026]
                     && !NiuPhotoModel.play.needsVerification
                     && NiuPhotoModel.nxWindPlus.needsVerification
                     && NiuPhotoModel.nxWindPlus.showsVerificationBadge
@@ -11967,16 +11959,22 @@ struct NiuBLEProjectionSmoke {
             let prompt = NiuBLENavigationPrompt(turnCode: 2, distanceMeters: 0x92,
                                                 progressPercent: 0, remainDecametres: 0x8B,
                                                 etaHour: 11, etaMinute: 13, roadName: "秋竹路")
+            // MT Sport v20 capture: 64 bytes before splitting into four protected writes.
             let capturedPrompt = NiuKqiCrypto.hexToBytes(
                 "1000260002100029009210002500100027008b1000280b0d10002a" +
                     "e7a78be7abb9e8b7af" + String(repeating: "00", count: 28))
             check(NiuBLENavigationPromptCodec.payload20(prompt) == Data(capturedPrompt),
                   "Real navigation prompt 64-byte block matches captured field layout")
-            let promptFields = NiuBLENavigationPromptCodec.fields21(prompt)
-            check(promptFields.count == 6
-                    && promptFields[0] == Data(NiuKqiCrypto.hexToBytes("1000260002"))
-                    && promptFields[5] == Data(NiuKqiCrypto.hexToBytes("10002a") + Array("秋竹路".utf8)),
-                  "Protocol 21 real navigation prompt sends six ordinary fields")
+            let citiPrompt = NiuBLENavigationPrompt(turnCode: 3, distanceMeters: 118,
+                progressPercent: 0, remainDecametres: 275, etaHour: 9, etaMinute: 57, roadName: "测试路")
+            let citiFrame = Data(NiuKqiCrypto.hexToBytes(
+                "5aa5003e02433359333643335c33a94333583343335a344643335b3c6c43335d19e8be1b" +
+                "e2c81beae23333333333333333333333333333333333333333333333bc96"))
+            check(NiuBLENavigationPromptCodec.frames21(citiPrompt, mtu: 512) == [citiFrame] &&
+                  NiuBLENavigationPromptCodec.frames21(citiPrompt, mtu: 69) == [citiFrame] &&
+                  NiuBLENavigationPromptCodec.frames21(citiPrompt, mtu: 68).isEmpty &&
+                  NiuBLENavigationPromptCodec.clearFrames21(hour: 9, minute: 59, mtu: 512).first?.count == 66,
+                  "All v21 models use the U3 Citi 66-byte navigation write")
             let promptFrames20 = try! NiuBLENavigationPromptCodec.frames20(prompt) { header, block in
                 var frame = Data(header)
                 frame.append(block)
