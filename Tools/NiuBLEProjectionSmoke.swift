@@ -887,6 +887,20 @@ struct NiuBLEProjectionSmoke {
             var reads = 0
             var snapshot = NiuKqiCredentialSnapshot(vehicle: saved,
                 status: errSecSuccess, revision: revision)
+            let unbound = NiuKqiCredentialSnapshot(vehicle: NiuSavedVehicle(credential: authorized, peer: nil),
+                                                       status: errSecSuccess, revision: revision)
+            let firstUse = NiuKqiCredentialCheck(snapshot: unbound, requested: authorized,
+                                                 peer: peer, selectedDigest: nil)
+            check(firstUse.credential == true && firstUse.preset == nil && firstUse.summary == .unbound,
+                  "unbound is not a mismatch")
+            let wrongPreset = NiuKqiCredentialCheck(snapshot: snapshot, requested: authorized,
+                                                    peer: peer, selectedDigest: "different")
+            check(wrongPreset.binding == true && wrongPreset.preset == false && wrongPreset.summary == .mismatched,
+                  "separate saved peer and preset")
+            let changedPeer = NiuKqiCredentialCheck(snapshot: snapshot, requested: authorized,
+                                                    peer: otherPeer, selectedDigest: nil)
+            check(changedPeer.binding == false && changedPeer.credential == true, "different peripheral")
+            check(!changedPeer.localizedText().contains(peer.uuidString), "no peripheral identity")
             var gate = NiuPhotoLiveContinuityGate()
 
             func evaluate(_ id: UUID?, _ singleFrame: Bool, _ protected: Bool,
@@ -4495,6 +4509,16 @@ struct NiuBLEProjectionSmoke {
             guard case .send = handshake.accept(reply + NiuKqiCrypto.checksum(reply)) else {
                 fatalError("missing second request")
             }
+            let denied = NiuKqiHandshake(password: "0123456789abcdef", mac: nil, protocolVersion: 20,
+                                         now: 1700000000, randomSource: { _ in "aabbccdd" })
+            _ = denied.start()
+            _ = denied.accept(reply + NiuKqiCrypto.checksum(reply))
+            let refusal = "01d400" + (try NiuKqiCrypto.aes("05" + String(repeating: "00", count: 15),
+                                                          key: agreed, decrypt: false))
+            guard case .rejected(2, let detail) = denied.accept(refusal + NiuKqiCrypto.checksum(refusal)) else {
+                fatalError("second stage denial must remain rejected")
+            }
+            check(detail.contains("D4 · 05") && !detail.contains(agreed), "second stage category only")
             let confirmation = "019400" + (try NiuKqiCrypto.aes(String(repeating: "00", count: 16),
                                                                key: agreed, decrypt: false))
             let ack = confirmation + NiuKqiCrypto.checksum(confirmation)
@@ -7062,6 +7086,16 @@ struct NiuBLEProjectionSmoke {
               NiuKqiAuthLogReplyKind.classify(Data([0x01, 0xf4])) == .f4 &&
               NiuKqiAuthLogReplyKind.classify(Data([0x01, 0xa3])) == .other,
               "reply kind stays on the safe whitelist")
+        do {
+            let invalid = NiuKqiRejection(step: 1, isF4: true, validFrame: false) { fatalError("invalid frame") }
+            let unexpected = NiuKqiRejection(step: 2, isF4: true, validFrame: true) { fatalError("wrong stage") }
+            check(invalid.localizedText().contains(NiuBLECL("异常回复校验未通过")), "invalid error frame")
+            check(unexpected.localizedText().contains(NiuBLECL("回复与认证阶段不符")), "unexpected reply")
+            let unknown = NiuKqiRejection(step: 1, isF4: true, validFrame: true) { "sensitive" }
+            check(!unknown.localizedText().contains("sensitive"), "no raw code")
+            let item = NiuKqiRejection(step: 1, isF4: true, validFrame: true) { "03" }
+            check(item.localizedText().contains("F4 · 03"), "first stage category")
+        }
         let unknownVersionDiagnostic = NiuKqiAuthDiagnostic(
             phase: .preparing,
             accountProtocolVersion: 20,
@@ -7092,6 +7126,21 @@ struct NiuBLEProjectionSmoke {
         let kqiLine = kqiDiagnostic.localizedText()
         check(kqiLine.contains("B4") && kqiLine.contains("125") && kqiLine.contains("10"),
               "authorization diagnostic keeps timing and whitelisted reply kind")
+
+        for version in [20, 21] {
+            let target = NiuBLEScanIdentity(vehicleDigest: "vehicle", normalizedMac: "0123456789ab",
+                                            bleName: "NIU Link A", version: version)!
+            let advertisement = Data([0xfa, 0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xfe])
+            check(target.matches(advertisement), "full MAC in manufacturer data")
+            check(!target.matches(nil) && !target.matches(Data(advertisement.dropFirst(2))), "no suffix matching")
+            check(!target.matches(Data(advertisement.reversed())), "do not guess reversed addresses")
+            check(!target.matches(Data([0x10, 0x12, 0x34, 0x56, 0x78, 0x9a, 0xb0])), "byte alignment")
+            check(target.sameName(" niu link a ") && !target.sameName("NIU Link"), "name hint only")
+        }
+        for mac in ["", "000000000000", "ffffffffffff", "1122334455zz", "11223344556677"] {
+            check(NiuBLEScanIdentity(vehicleDigest: "vehicle", normalizedMac: mac, bleName: nil,
+                                     version: 20) == nil, "invalid scan address")
+        }
 
         // A display name, shared protocol or matching history cannot grant authorization.
         do {

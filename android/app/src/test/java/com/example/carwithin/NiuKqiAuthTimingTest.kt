@@ -204,4 +204,46 @@ class NiuKqiAuthTimingTest {
         assertTrue(line.contains("Result Timed out"))
         assertTrue(line.contains("Subscribe→first frame 125 ms"))
     }
+
+    @Test
+    fun rejectionSeparatesHeaderStepAndOnlyKnownCategories() {
+        assertTrue(NiuKqiRejection(1, true, true) { "03" }.localizedText().contains("F4 · 03 · 蓝牙未授权"))
+        assertTrue(NiuKqiRejection(2, false, true) { "06" }.localizedText().contains("蓝牙数据通道占用"))
+        assertTrue(NiuKqiRejection(2, false, true) { null }.localizedText().contains("未取得错误子码"))
+        assertFalse(NiuKqiRejection(2, false, true) { "sensitive" }.localizedText().contains("sensitive"))
+        assertTrue(NiuKqiRejection(2, true, true) { error("wrong stage") }.localizedText().contains("不符"))
+        assertTrue(NiuKqiRejection(1, false, false) { error("bad frame") }.localizedText().contains("未通过"))
+        Locale.setDefault(Locale.ENGLISH)
+        assertEquals("Auth step 2 · D4 · 05 · Bluetooth password verification failed",
+            NiuKqiRejection(2, false, true) { "05" }.localizedText())
+    }
+
+    @Test
+    fun diagnosticDistinguishesPresetPeerAndCredentials() {
+        val check = NiuKqiCredentialCheck(true, false, true, NiuKqiCredentialSource.REFRESH, 99999, 20)
+        assertEquals(NiuKqiAuthLogBinding.MISMATCHED, check.summary)
+        assertTrue(check.localizedText().contains("选车凭据匹配 · 预设不一致 · 本地绑定匹配"))
+        assertFalse(check.localizedText().contains("99999"))
+        assertEquals(NiuKqiAuthLogBinding.MATCHED, check.copy(preset = true).summary)
+        assertEquals(NiuKqiAuthLogBinding.UNKNOWN, check.copy(credential = null).summary)
+        assertEquals(NiuKqiAuthLogBinding.MISMATCHED, check.copy(preset = true, credential = false).summary)
+    }
+
+    @Test
+    fun v20SecondRejectionUsesSecondStageAndRemainsRejected() {
+        val handshake = NiuKqiHandshake("0123456789abcdef", null, 20, 1700000000L) { "aabbccdd" }
+        val first = (handshake.start() as NiuKqiHandshakeOutcome.Send).frameHex
+        val agreed = "223344556677889900aabbccddeeff11"
+        val reply = "01b400" + NiuKqiCrypto.aesEncryptHex(agreed, first.substring(6, 38))
+        assertTrue(handshake.accept(reply + NiuKqiCrypto.checksum(reply)) is NiuKqiHandshakeOutcome.Send)
+        val failure = "01d400" + NiuKqiCrypto.aesEncryptHex("05" + "00".repeat(15), agreed)
+        val result = handshake.accept(failure + NiuKqiCrypto.checksum(failure)) as NiuKqiHandshakeOutcome.Rejected
+        assertEquals(2, result.step)
+        assertEquals("认证第 2 阶段 · D4 · 05 · 蓝牙密码校验失败", result.detail)
+        assertEquals(result.detail, handshake.rejectionDiagnostic?.localizedText())
+        handshake.start()
+        assertEquals(null, handshake.rejectionDiagnostic)
+        val malformed = handshake.accept("01d400" + "00".repeat(17)) as NiuKqiHandshakeOutcome.Rejected
+        assertTrue(malformed.detail.contains("异常回复校验未通过"))
+    }
 }

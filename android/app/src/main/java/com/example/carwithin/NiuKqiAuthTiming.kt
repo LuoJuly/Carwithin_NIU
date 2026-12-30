@@ -128,3 +128,36 @@ internal data class NiuKqiAuthDiagnostic(
     private fun millisecondsText(value: Long?): String =
         value?.let { it.coerceAtLeast(0L).toString() } ?: "—"
 }
+
+internal enum class NiuKqiCredentialSource(val label: String) {
+    SAVED("已保存车辆"), SELECTION("本次选车"), REFRESH("本次更新票据"),
+}
+
+internal data class NiuKqiCredentialCheck(
+    val credential: Boolean?,
+    val preset: Boolean?,
+    val binding: Boolean?,
+    val source: NiuKqiCredentialSource,
+    val epoch: Long,
+    val accountVersion: Int?,
+) {
+    val summary: NiuKqiAuthLogBinding
+        get() = when {
+            credential == null || binding == null -> NiuKqiAuthLogBinding.UNKNOWN
+            !credential || !binding || preset == false -> NiuKqiAuthLogBinding.MISMATCHED
+            else -> NiuKqiAuthLogBinding.MATCHED
+        }
+
+    fun localizedText(): String {
+        fun status(value: Boolean?, absent: String) = NiuLoc.tr(when (value) {
+            true -> "匹配"
+            false -> "不一致"
+            null -> absent
+        })
+        return NiuLoc.template(
+            "认证核对 · 选车凭据{1} · 预设{2} · 本地绑定{3} · 来源 {4}",
+            status(credential, "未知"), status(preset, "未选择"), status(binding, "未知"),
+            NiuLoc.tr(if (credential == null) "未知" else source.label),
+        )
+    }
+}

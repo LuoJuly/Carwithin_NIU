@@ -2470,6 +2470,9 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private var discoveredOrder: [UUID] = []
     private var discoveredPeripherals: [UUID: CBPeripheral] = [:]
     private var discoveredNames: [UUID: String] = [:]
+    private var scanIdentity: NiuBLEScanIdentity?
+    private var scanAddressMatches = Set<UUID>()
+    private var scanNameMatches = Set<UUID>()
     private var discoveredRSSI: [UUID: Int] = [:]
 
     private var connectingPeripheral: CBPeripheral?
@@ -2541,6 +2544,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         let pacingApplies: Bool
         let notificationListeningAt: TimeInterval?
         let vaultCredentialMac: String?
+        let credentialRevision: UInt64
         let wheelCredentialRevision: UInt64?
         var phase: NiuKqiAuthLogPhase
         var firstFrameSentAt: TimeInterval?
@@ -4358,7 +4362,8 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             switch event {
             case .connected, .serviceMatched, .limits, .disconnected, .notificationRequest,
                  .notificationConfirmed, .notificationFailed, .notificationTimedOut, .transmitFailure,
-                 .kqiAuthorization(_), .wheelPairing(_),
+                 .kqiAuthorization(_), .kqiRejection(_), .kqiCredentialCheck(_), .kqiCredentialChanged,
+                 .wheelPairing(_),
                  .vehicleAuthorization(offline: false, state: _, attempt: _, reason: _):
                 let entry = NiuBLEDiagnosticLog.Entry(sequence: 0, timestamp: date, event: event)
                 let stamp = NiuBluetoothViewController.logTimeFormatter.string(from: date)
@@ -5285,9 +5290,12 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             completion(.failed(CWL("蓝牙业务进行中")))
             return
         }
+        let snapshot = NiuKqiCredentialVault.shared.credentialSnapshot()
+        let check = NiuKqiCredentialCheck(snapshot: snapshot, requested: credentials,
+                                         peer: peripheral.identifier, selectedDigest: NiuBLEPreset.selected?.digest)
+        appendDiagnosticLog(.kqiCredentialCheck(check))
         var wheelRevision: UInt64?
         if checksWheelPairing {
-            let snapshot = NiuKqiCredentialVault.shared.credentialSnapshot()
             guard snapshot.vehicle?.credential == credentials,
                   snapshot.vehicle?.permits(peripheral.identifier) == true,
                   wheelPairingStillCurrent(snapshot.revision) else {
@@ -5322,7 +5330,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         let measuredVersion = niuMatch?.protocolVersion
         let authVersion = (accountVersion == 20 && isPhoneHotspotCompatibilityProvisioning &&
                            measuredVersion == 21) ? 21 : accountVersion
-        let binding = kqiAuthBindingState(for: peripheral)
+        let binding = check.summary
         let listeningAt: TimeInterval? = {
             guard let marker = notificationListeningMarker,
                   marker.epoch == connectionEpoch,
@@ -5341,6 +5349,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                                                            accountProtocolVersion: accountVersion),
             notificationListeningAt: listeningAt,
             vaultCredentialMac: NiuKqiCredentialVault.shared.current(for: peripheral.identifier)?.normalizedMac,
+            credentialRevision: snapshot.revision,
             wheelCredentialRevision: wheelRevision,
             phase: .preparing,
             firstFrameSentAt: nil,
@@ -5377,7 +5386,10 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                            measuredVersion == 21) ? 21 : credentials.protocolVersion
         let binding: NiuKqiAuthLogBinding
         if let peer = connectedPeripheral, connectionEpoch == notificationEpoch {
-            binding = kqiAuthBindingState(for: peer)
+            let check = NiuKqiCredentialCheck(snapshot: NiuKqiCredentialVault.shared.credentialSnapshot(),
+                                               requested: credentials, peer: peer.identifier,
+                                               selectedDigest: NiuBLEPreset.selected?.digest)
+            binding = check.summary
         } else {
             binding = .unknown
         }
@@ -5390,20 +5402,6 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             outcome: .localFailure
         )
         appendDiagnosticLog(.kqiAuthorization(diagnostic))
-    }
-
-    private func kqiAuthBindingState(for peripheral: CBPeripheral) -> NiuKqiAuthLogBinding {
-        let vault = NiuKqiCredentialVault.shared
-        guard vault.projectionSummary() != nil else { return .unknown }
-        guard vault.current(for: peripheral.identifier) != nil else { return .mismatched }
-        let peerDigest = NiuLocalDashboardProfile.hashIdentifier(peripheral.identifier.uuidString)
-        if let selected = NiuBLEPreset.selected?.digest, selected != peerDigest {
-            return .mismatched
-        }
-        if let bound = vault.boundPeerDigest() {
-            return bound == peerDigest ? .matched : .mismatched
-        }
-        return .unbound
     }
 
     private func appendKqiAuthDiagnostic(_ run: KqiAuthRun,
@@ -5678,6 +5676,12 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         kqiAuthTimeout?.invalidate()
         kqiAuthTimeout = nil
         let completion = kqiAuthCompletion
+        if let run, run.credentialRevision != NiuKqiCredentialVault.shared.validationRevision() {
+            appendDiagnosticLog(.kqiCredentialChanged)
+        }
+        if case .rejected = result, let diagnostic = kqiAuth?.rejectionDiagnostic {
+            appendDiagnosticLog(.kqiRejection(diagnostic))
+        }
         kqiAuth = nil
         kqiAuthCompletion = nil
         kqiAuthRun = nil
@@ -6848,6 +6852,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         pendingScanRequest = false
         guard connectedPeripheral == nil, connectingPeripheral == nil else { return }
         clearDevices()
+        scanIdentity = NiuKqiCredentialVault.shared.scanIdentity()
         if !managesBluetoothPresets {
             devicesStack.addArrangedSubview(makePlaceholder(CWL("正在扫描附近设备…")))
         }
@@ -6856,7 +6861,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         isScanning = true
         scanButton.isEnabled = false
         setScanButtonTitle(CWL("正在扫描…"))
-        setStatus(managesBluetoothPresets ? CWL("正在查找附近蓝牙设备（名称不用于识别车辆）…") :
+        setStatus(managesBluetoothPresets ? CWL("正在扫描，名称仅供参考，优先核对广播地址。") :
             CWL("正在扫描附近全部蓝牙设备（不限名称），最多显示 {1} 个，约 {2} 秒后自动停止。", [String(describing: (activeScanDeviceLimit)), String(describing: (Int(duration)))]))
         if let target = scanTarget {
             setStatus(CWL("正在查找预设仪表：") + target.name)
@@ -6897,6 +6902,9 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         discoveredOrder.removeAll()
         discoveredPeripherals.removeAll()
         discoveredNames.removeAll()
+        scanIdentity = nil
+        scanAddressMatches.removeAll()
+        scanNameMatches.removeAll()
         discoveredRSSI.removeAll()
         clear(devicesStack)
     }
@@ -6920,6 +6928,21 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                         rssi RSSI: NSNumber) {
         guard isScanning, !isDisposed else { return }
         let id = peripheral.identifier
+        let advertised = advertisementData[CBAdvertisementDataLocalNameKey] as? String
+        let addressMatch = scanIdentity?.matches(advertisementData[CBAdvertisementDataManufacturerDataKey] as? Data) == true
+        let nameMatch = scanIdentity?.sameName(advertised) == true || scanIdentity?.sameName(peripheral.name) == true
+        // A selected UUID stays authoritative. Never auto-select a different peer by name or broadcast.
+        if let target = scanTarget, target.digest == NiuLocalDashboardProfile.hashIdentifier(id.uuidString),
+           let identity = scanIdentity, identity.vehicleDigest == NiuKqiCredentialVault.shared.savedCloudSOCIdentity() {
+            if addressMatch {
+                scanAddressMatches.insert(id)
+                appendDiagnosticLog(.photoStage(CWL("车辆扫描 · 广播 MAC 匹配，仍需认证")))
+            } else if nameMatch {
+                appendDiagnosticLog(.photoStage(CWL("车辆扫描 · 仅名称相同，广播 MAC 未确认")))
+            } else {
+                appendDiagnosticLog(.photoStage(CWL("车辆扫描 · 广播 MAC 未确认")))
+            }
+        }
         if presentationMode == .networkProvisioning {
             let summary = NiuKqiCredentialVault.shared.projectionSummary()
             guard let target = scanTarget,
@@ -6965,7 +6988,6 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             return
         }
         if presentationMode == .singleImageTest { return }
-        let advertised = advertisementData[CBAdvertisementDataLocalNameKey] as? String
         let preferredName = NiuBLEDiscoveryPolicy.preferredName(
             peripheralName: peripheral.name, advertisedName: advertised,
             learnedName: discoveredNames[id], preferNIULink: managesBluetoothPresets)
@@ -6979,12 +7001,13 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                         .flatMap { $0.isEmpty ? nil : $0 }
                 let incomingDigest = NiuLocalDashboardProfile.hashIdentifier(id.uuidString)
                 let incomingProtected = incomingDigest == selectedDigest || incomingDigest == boundDigest
+                    || (managesBluetoothPresets && addressMatch)
                 // Exact current-vehicle or explicit-selection identity reserves a
                 // slot regardless of advertised name; never identify by name or RSSI.
                 guard incomingProtected || managesBluetoothPresets else { return }
                 let candidates = discoveredOrder.filter { candidate in
                     let digest = NiuLocalDashboardProfile.hashIdentifier(candidate.uuidString)
-                    return digest != selectedDigest && digest != boundDigest
+                    return digest != selectedDigest && digest != boundDigest && !scanAddressMatches.contains(candidate)
                 }
                 let victim: UUID?
                 if managesBluetoothPresets {
@@ -7000,6 +7023,8 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                 discoveredOrder.remove(at: index)
                 discoveredPeripherals[old] = nil
                 discoveredNames[old] = nil
+                scanAddressMatches.remove(old)
+                scanNameMatches.remove(old)
                 discoveredRSSI[old] = nil
             }
             discoveredOrder.append(id)
@@ -7018,6 +7043,9 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             let rssiChanged = discoveredRSSI[id] != oldRSSI
             shouldRebuild = nameChanged || (!managesBluetoothPresets && rssiChanged)
         }
+        // Keep positive observations across split advertisements, only for this scan.
+        if addressMatch && scanAddressMatches.insert(id).inserted { shouldRebuild = true }
+        if nameMatch && scanNameMatches.insert(id).inserted { shouldRebuild = true }
         if shouldRebuild {
             rebuildDevices()
         }
@@ -7030,11 +7058,14 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             return
         }
         let order = Dictionary(uniqueKeysWithValues: discoveredOrder.enumerated().map { ($1, $0) })
+        let suggestions = presetGroup()
+        let sameNames = presetGroup()
         let priority = presetGroup()
         let link = presetGroup()
         let others = presetGroup()
         let selected = managesBluetoothPresets ? NiuBLEPreset.selected?.digest : nil
         let vehicle = presetVehicleIdentity()
+        let sameVehicle = scanIdentity != nil && scanIdentity?.vehicleDigest == vehicle?.summary.vehicleDigest
         let sorted = discoveredOrder.sorted { lhs, rhs in
             if managesBluetoothPresets {
                 let leftDigest = NiuLocalDashboardProfile.hashIdentifier(lhs.uuidString)
@@ -7064,6 +7095,8 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             let digest = NiuLocalDashboardProfile.hashIdentifier(id.uuidString)
             let kind = NiuPresetTargetPolicy.match(presetName: name, digest: digest, vehicle: vehicle?.identity)
             let rssi = discoveredRSSI[id]
+            let matchesAddress = sameVehicle && scanAddressMatches.contains(id)
+            let matchesName = kind == .sameNameUnverified || (sameVehicle && scanNameMatches.contains(id))
             let rssiText = (rssi == nil || rssi == 127) ? CWL("RSSI 未知") : "RSSI \(rssi!) dBm"
             var title = "\(name)\n\(shortID) · \(rssiText)"
             let boundConflict = NiuPresetTargetPolicy.isBoundConflict(digest: digest, vehicle: vehicle?.identity)
@@ -7071,7 +7104,9 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                 title += "\n" + CWL("当前车辆 · 已验证")
             } else if boundConflict {
                 title += "\n" + CWL("与当前车辆绑定不一致")
-            } else if kind == .sameNameUnverified {
+            } else if matchesAddress {
+                title += "\n" + CWL("广播 MAC 匹配 · 待认证")
+            } else if matchesName {
                 title += "\n" + CWL("同名待验证")
             }
             if localProfile?.matches(identifier: id.uuidString) == true {
@@ -7090,14 +7125,19 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                     }
                 } else if boundConflict {
                     detailParts.append(CWL("与当前车辆绑定不一致"))
-                } else if kind == .sameNameUnverified {
+                } else if matchesAddress {
+                    detailParts.append(CWL("广播 MAC 匹配 · 待认证"))
+                } else if matchesName {
                     detailParts.append(CWL("同名待验证"))
-                } else if active {
-                    detailParts.append(CWL("已选"))
                 }
+                if active && kind != .currentVehicleBound { detailParts.append(CWL("已选")) }
                 let targetGroup: UIStackView
                 if kind == .currentVehicleBound || active {
                     targetGroup = priority
+                } else if matchesAddress && !boundConflict {
+                    targetGroup = suggestions
+                } else if matchesName && !boundConflict {
+                    targetGroup = sameNames
                 } else if NiuBLEDiscoveryPolicy.isNIULinkName(name) {
                     targetGroup = link
                 } else {
@@ -7123,7 +7163,9 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                     let message: String
                     if boundConflict {
                         message = CWL("此设备与当前车辆已绑定的设备摘要不一致。不会切换车辆、替换凭据或使用当前车辆凭据；仅在你手动确认后保存为自己的仪表预设。")
-                    } else if kind == .sameNameUnverified {
+                    } else if matchesAddress {
+                        message = CWL("广播地址与账号车辆一致。保存预设后仍需车辆认证。")
+                    } else if matchesName {
                         message = CWL("此设备仅与当前车辆蓝牙同名，尚未验证。仅保存自己的仪表。下次启动蓝牙投屏时将尝试自动连接此设备。")
                     } else {
                         message = CWL("仅保存自己的仪表。下次启动蓝牙投屏时将尝试自动连接此设备。")
@@ -7147,6 +7189,12 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         }
         if !priority.arrangedSubviews.isEmpty {
             devicesStack.addArrangedSubview(makeSection(title: CWL("当前车辆 / 已选"), views: [priority]))
+        }
+        if !suggestions.arrangedSubviews.isEmpty {
+            devicesStack.addArrangedSubview(makeSection(title: CWL("广播地址匹配"), views: [suggestions]))
+        }
+        if !sameNames.arrangedSubviews.isEmpty {
+            devicesStack.addArrangedSubview(makeSection(title: CWL("同名设备 · 仅供参考"), views: [sameNames]))
         }
         if !link.arrangedSubviews.isEmpty {
             devicesStack.addArrangedSubview(makeSection(title: "NIU Link", views: [link]))
@@ -8128,9 +8176,13 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         guard wheelPairingCheck(peripheral) == .needsConfirmation,
               let summary = NiuKqiCredentialVault.shared.projectionSummary(),
               let preset = NiuBLEPreset.selected else { stopWheelPairing(.changed); return }
-        let alert = UIAlertController(title: CWL("确认魔术轮连接"),
-            message: CWL("账号车辆「{1}」尚未绑定蓝牙预设「{2}」。确认是同一辆车后再尝试认证。跳过不影响 Wi-Fi 投屏。",
-                         [summary.label, preset.name]), preferredStyle: .alert)
+        let addressMatch = scanIdentity?.vehicleDigest == summary.vehicleDigest
+            && scanAddressMatches.contains(peripheral.identifier)
+        let message = addressMatch
+            ? CWL("「{1}」与「{2}」的广播地址匹配，尚未认证。跳过不影响 Wi-Fi 投屏。", [summary.label, preset.name])
+            : CWL("账号车辆「{1}」尚未绑定蓝牙预设「{2}」。确认是同一辆车后再尝试认证。跳过不影响 Wi-Fi 投屏。",
+                  [summary.label, preset.name])
+        let alert = UIAlertController(title: CWL("确认魔术轮连接"), message: message, preferredStyle: .alert)
         let respond: (Bool) -> Void = { [weak self, weak peripheral] confirmed in
             guard let self, let peripheral, !self.isDisposed,
                   self.pendingWheelConfirmationEpoch == epoch, self.connectionEpoch == epoch,
@@ -11052,6 +11104,9 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             return CWL("{1} · {2} · 尝试 {3} · {4}", [String(describing: (prefix)), String(describing: (vehicleAuthorizationStateText(state))), String(describing: (attempt)), String(describing: (vehicleAuthorizationReasonText(reason)))])
         case .photoStage(let text): return text
         case .kqiAuthorization(let diagnostic): return diagnostic.localizedText()
+        case .kqiRejection(let diagnostic): return diagnostic.localizedText()
+        case .kqiCredentialCheck(let check): return check.localizedText()
+        case .kqiCredentialChanged: return NiuBLECL("认证期间车辆凭据版本已变化")
         case .wheelPairing(let event): return event.localizedText()
         case .navigationStream(let summary):
             let channel = summary.local ? CWL("本地回环") : CWL("真实通道")

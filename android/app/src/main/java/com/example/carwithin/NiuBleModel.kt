@@ -397,6 +397,10 @@ internal fun niuBleImageSummary(
 internal fun niuBleDisplayName(name: String?): String =
     name?.trim()?.takeIf { it.isNotEmpty() } ?: "未命名设备"
 
+// A shared name is a display hint only. Only the exact peer address can identify a vehicle.
+internal fun niuSameAdvertisedName(name: String?, accountName: String?): Boolean =
+    !accountName.isNullOrBlank() && accountName.trim().equals(name?.trim(), ignoreCase = true)
+
 internal fun niuIsLinkName(name: String?): Boolean {
     val compact = name?.filterNot { it.isWhitespace() || it == '-' || it == '_' } ?: return false
     return compact.startsWith("NIULink", ignoreCase = true) && compact.getOrNull(7)?.isLetter() != true

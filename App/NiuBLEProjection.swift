@@ -9491,6 +9491,48 @@ public enum NiuKqiAuthTiming {
     }
 }
 
+// Only allowlisted status labels leave the handshake. D4/F4 alone do not identify the cause.
+public struct NiuKqiRejection: Equatable, Sendable {
+    private let step: Int
+    private let reply: String
+    private let label: String
+
+    init(step: Int, isF4: Bool, validFrame: Bool, status: () -> String?) {
+        self.step = step
+        reply = isF4 ? "F4" : "D4"
+        if !validFrame {
+            label = "异常回复校验未通过"
+        } else if step != 1 && (step != 2 || isF4) {
+            label = "回复与认证阶段不符"
+        } else {
+            label = Self.category(status())
+        }
+    }
+
+    private static func category(_ code: String?) -> String {
+        guard let code else { return "未取得错误子码" }
+        switch code.uppercased() {
+        case "02": return "02 · 加密校验异常"
+        case "03": return "03 · 蓝牙未授权"
+        case "04": return "04 · 应答超时"
+        case "05": return "05 · 蓝牙密码校验失败"
+        case "06": return "06 · 蓝牙数据通道占用"
+        case "08": return "08 · 数据包异常"
+        case "09": return "09 · 网络通道占用"
+        case "10": return "10 · 无数据"
+        case "20": return "20 · 未定义指令"
+        case "40": return "40 · 读写地址异常"
+        case "80": return "80 · 校验和错误"
+        case "A0": return "A0 · 不满足升级条件"
+        default: return "未识别的错误子码"
+        }
+    }
+
+    func localizedText() -> String {
+        NiuBLECL("认证第 {1} 阶段 · {2} · {3}", [String(step), reply, NiuBLECL(label)])
+    }
+}
+
 public enum NiuKqiAuthLogPhase: String, Equatable, Sendable {
     case preparing
     case firstFrame
@@ -9720,6 +9762,9 @@ public struct NiuBLEDiagnosticLog {
                                   reason: NiuVehicleAuthorizationLogReason)
         case photoStage(String)
         case kqiAuthorization(NiuKqiAuthDiagnostic)
+        case kqiRejection(NiuKqiRejection)
+        case kqiCredentialCheck(NiuKqiCredentialCheck)
+        case kqiCredentialChanged
         case wheelPairing(NiuWheelPairingEvent)
         case navigationStream(NiuNavigationStreamLog)
         /// Frame-level diagnostic. Hex is truncated by the caller and never
@@ -11511,6 +11556,7 @@ final class NiuKqiHandshake {
     private var randomV1: String?
     private var randomV2: String?
     private var firstKey: String?
+    private(set) var rejectionDiagnostic: NiuKqiRejection?
     private var pendingSessionKey: String?
     private var b4SessionKey: String?
     private var freshRandomV2: String?
@@ -11532,6 +11578,7 @@ final class NiuKqiHandshake {
     var isV2: Bool { protocolVersion >= 20 }
 
     func start() -> NiuKqiHandshakeOutcome {
+        rejectionDiagnostic = nil
         if verifiedDID != nil, ![20, 21].contains(protocolVersion) {
             invalidateScopedState()
             return .protocolError("invalid scoped authorization")
@@ -11640,7 +11687,18 @@ final class NiuKqiHandshake {
         pendingSessionKey = nil
         let header = String(frame.prefix(4))
         if header == "01d4" || header == "01f4" {
-            return .rejected(step, "first key rejected")
+            let valid = frame.utf8.count == 40 && frame.allSatisfy { $0.isASCII && $0.isHexDigit }
+                && NiuKqiCrypto.checksumOK(frame)
+            let diagnostic = NiuKqiRejection(step: step, isF4: header == "01f4", validFrame: valid) {
+                // Only use the current stage's existing context. No fallback to other credentials.
+                guard let key = step == 1 ? firstKey : (negotiated ?? b4SessionKey),
+                      let response = try? NiuKqiCrypto.aes(String(frame.dropFirst(6).dropLast(2)),
+                                                          key: key, decrypt: true),
+                      response.count == 32 else { return nil }
+                return String(response.prefix(2))
+            }
+            rejectionDiagnostic = diagnostic
+            return .rejected(step, diagnostic.localizedText())
         }
         guard NiuKqiCrypto.checksumOK(frame) else {
             return .protocolError("bad checksum at step \(step)")
@@ -11751,6 +11809,7 @@ final class NiuKqiHandshake {
 
 final class NiuKqiAuthSession {
     private let handshake: NiuKqiHandshake
+    var rejectionDiagnostic: NiuKqiRejection? { handshake.rejectionDiagnostic }
     private(set) var result: NiuKqiAuthResult?
 
     init(credentials: NiuKqiCredentials,
@@ -13889,6 +13948,41 @@ struct NiuWheelPairingTarget: Equatable {
     }
 }
 
+/// A hint for a single scan, never a device binding or authorization.
+/// An unrecognized manufacturer payload does not prove a different vehicle.
+struct NiuBLEScanIdentity {
+    let vehicleDigest: String
+    private let address: Data
+    private let name: String?
+
+    init?(vehicleDigest: String, normalizedMac: String, bleName: String?, version: Int) {
+        guard version == 20 || version == 21, !vehicleDigest.isEmpty,
+              normalizedMac.utf8.count == 12, normalizedMac.allSatisfy({ $0.isHexDigit }) else { return nil }
+        var bytes = Data()
+        var start = normalizedMac.startIndex
+        for _ in 0..<6 {
+            let end = normalizedMac.index(start, offsetBy: 2)
+            guard let byte = UInt8(normalizedMac[start..<end], radix: 16) else { return nil }
+            bytes.append(byte)
+            start = end
+        }
+        guard !bytes.allSatisfy({ $0 == 0 }), !bytes.allSatisfy({ $0 == 255 }) else { return nil }
+        self.vehicleDigest = vehicleDigest
+        address = bytes
+        name = bleName?.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    func matches(_ manufacturerData: Data?) -> Bool {
+        guard let data = manufacturerData else { return false }
+        return data.range(of: address) != nil
+    }
+
+    func sameName(_ advertised: String?) -> Bool {
+        guard let name, !name.isEmpty, let advertised else { return false }
+        return name.caseInsensitiveCompare(advertised.trimmingCharacters(in: .whitespacesAndNewlines)) == .orderedSame
+    }
+}
+
 struct NiuSavedVehicle: Codable, Equatable {
     let credential: NiuKqiCredentials
     let peer: UUID?
@@ -13916,11 +14010,51 @@ enum NiuKqiCredentialBindOutcome: Equatable, Sendable {
     case failed(NiuVehicleAuthorizationLocalFailure)
 }
 
+// This is the last successful credential write in this process, not proof of vehicle ownership.
+enum NiuKqiCredentialSource: String {
+    case saved = "已保存车辆"
+    case selection = "本次选车"
+    case refresh = "本次更新票据"
+}
+
+public struct NiuKqiCredentialCheck: Equatable {
+    let credential: Bool?
+    let preset: Bool?
+    let binding: Bool?
+    let source: NiuKqiCredentialSource
+
+    init(snapshot: NiuKqiCredentialSnapshot, requested: NiuKqiCredentials, peer: UUID,
+         selectedDigest: String?) {
+        credential = snapshot.vehicle.map { $0.credential == requested }
+        preset = selectedDigest.map { $0 == NiuKqiCredentialVault.digest(for: peer) }
+        binding = snapshot.vehicle?.peer.map { $0 == peer }
+        source = snapshot.source
+    }
+
+    var summary: NiuKqiAuthLogBinding {
+        guard credential != nil else { return .unknown }
+        if credential == false || preset == false || binding == false { return .mismatched }
+        return binding == nil ? .unbound : .matched
+    }
+
+    func localizedText() -> String {
+        func status(_ value: Bool?, _ absent: String) -> String {
+            NiuBLECL(value.map { $0 ? "匹配" : "不一致" } ?? absent)
+        }
+        return NiuBLECL("认证核对 · 选车凭据{1} · 预设{2} · 本地绑定{3} · 来源 {4}", [
+            status(credential, "未知"), status(preset, "未选择"),
+            status(binding, credential == nil ? "未知" : "未绑定"),
+            NiuBLECL(credential == nil ? "未知" : source.rawValue)
+        ])
+    }
+}
+
 /// Atomic read of the saved vehicle, Keychain status and in-memory vault revision.
 struct NiuKqiCredentialSnapshot: Equatable {
     let vehicle: NiuSavedVehicle?
     let status: OSStatus
     let revision: UInt64
+    var source: NiuKqiCredentialSource = .saved
 }
 
 /// A single credential, isolated from account passwords, cloud tokens and session keys.
@@ -13928,6 +14062,7 @@ final class NiuKqiCredentialVault: @unchecked Sendable {
     static let shared = NiuKqiCredentialVault()
     private let lock = NSLock()
     private var revision: UInt64 = 0
+    private var credentialSource: NiuKqiCredentialSource = .saved
     private let query: [String: Any] = [
         kSecClass as String: kSecClassGenericPassword,
         kSecAttrService as String: (Bundle.main.bundleIdentifier ?? "CarWithin") + ".niu.vehicle.v1",
@@ -13972,7 +14107,10 @@ final class NiuKqiCredentialVault: @unchecked Sendable {
         }
         let peer = previous?.credential.normalizedMac == value.normalizedMac ? previous?.peer : nil
         let saved = write(NiuSavedVehicle(credential: value, peer: peer))
-        if saved { revision &+= 1 }
+        if saved {
+            credentialSource = .selection
+            revision &+= 1
+        }
         let identity = saved ? Self.socIdentityDigest(for: value) : nil
         lock.unlock()
         if saved && target != nil {
@@ -14021,7 +14159,10 @@ final class NiuKqiCredentialVault: @unchecked Sendable {
             return .invalidCredential
         }
         let saved = write(NiuSavedVehicle(credential: merged, peer: previous.peer))
-        if saved { revision &+= 1 }
+        if saved {
+            credentialSource = .refresh
+            revision &+= 1
+        }
         lock.unlock()
         if saved && !preserveLogin { NiuKqiCloudMemorySession.clear() }
         return saved ? .updated : .writeFailed
@@ -14038,7 +14179,10 @@ final class NiuKqiCredentialVault: @unchecked Sendable {
         lock.lock()
         let result = SecItemDelete(query as CFDictionary)
         let ok = result == errSecSuccess || result == errSecItemNotFound
-        if ok { revision &+= 1 }
+        if ok {
+            credentialSource = .saved
+            revision &+= 1
+        }
         lock.unlock()
         if ok {
             NiuKqiCloudKeepLogin.setAutoReloginEnabled(false)
@@ -14058,7 +14202,8 @@ final class NiuKqiCredentialVault: @unchecked Sendable {
     func credentialSnapshot() -> NiuKqiCredentialSnapshot {
         lock.lock(); defer { lock.unlock() }
         let result = read()
-        return NiuKqiCredentialSnapshot(vehicle: result.0, status: result.1, revision: revision)
+        return NiuKqiCredentialSnapshot(vehicle: result.0, status: result.1, revision: revision,
+                                        source: credentialSource)
     }
 
     /// In-memory revision only; performs no Keychain access.
@@ -14099,7 +14244,7 @@ final class NiuKqiCredentialVault: @unchecked Sendable {
     /// local so this file stays independent of UI/settings helpers. Only a record
     /// actually bound to one peer yields a digest; an unbound `permits` wildcard
     /// never counts as a match.
-    private func digest(for id: UUID) -> String {
+    fileprivate static func digest(for id: UUID) -> String {
         let normalized = id.uuidString.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let value = SHA256.hash(data: Data("carkit.niu.local-dashboard.v1:\(normalized)".utf8))
         return value.map { String(format: "%02x", $0) }.joined()
@@ -14112,8 +14257,15 @@ final class NiuKqiCredentialVault: @unchecked Sendable {
                                  panel: value.panelSize,
                                  flags: value.projectionFeatures ?? [:],
                                  bleName: value.bleName,
-                                 boundPeerDigest: saved.peer.map { digest(for: $0) },
+                                 boundPeerDigest: saved.peer.map { Self.digest(for: $0) },
                                  protocolVersion: value.protocolVersion)
+    }
+
+    func scanIdentity() -> NiuBLEScanIdentity? {
+        guard let value = credentialSnapshot().vehicle?.credential else { return nil }
+        return NiuBLEScanIdentity(vehicleDigest: Self.socIdentityDigest(for: value),
+                                  normalizedMac: value.normalizedMac, bleName: value.bleName,
+                                  version: value.protocolVersion)
     }
 
     func projectionSummary() -> ProjectionSummary? {
@@ -14125,7 +14277,7 @@ final class NiuKqiCredentialVault: @unchecked Sendable {
     func boundPeerDigest() -> String? {
         lock.lock(); defer { lock.unlock() }
         guard let saved = read().0, let peer = saved.peer else { return nil }
-        return digest(for: peer)
+        return Self.digest(for: peer)
     }
 
     func isExactBound(_ id: UUID) -> Bool {

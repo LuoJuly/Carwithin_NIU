@@ -8,6 +8,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NiuBleModelTest {
+    @Test fun scanNameIsOnlyAHint() {
+        assertTrue(niuSameAdvertisedName(" niu link ABCD ", "NIU Link ABCD"))
+        assertFalse(niuSameAdvertisedName("NIU Link ABCD", "NIU Link ABC"))
+        assertFalse(niuSameAdvertisedName(null, null))
+        assertFalse(niuSameAdvertisedName("", "  "))
+        assertFalse(niuSameAdvertisedName(null, "NIU Link"))
+    }
+
     @Test fun dashboardProtocolDefaultsRespectObservedServices() {
         val defaults = mapOf(
             InstrumentModel.NIU_OS_FIVE to 21,

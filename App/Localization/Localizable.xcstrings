@@ -63492,6 +63492,248 @@
         }
       }
     },
+    "02 · 加密校验异常": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "02 · Encryption error"
+          }
+        }
+      }
+    },
+    "03 · 蓝牙未授权": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "03 · Bluetooth not authorized"
+          }
+        }
+      }
+    },
+    "04 · 应答超时": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "04 · Reply timeout"
+          }
+        }
+      }
+    },
+    "05 · 蓝牙密码校验失败": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "05 · Bluetooth password verification failed"
+          }
+        }
+      }
+    },
+    "06 · 蓝牙数据通道占用": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "06 · Bluetooth data channel busy"
+          }
+        }
+      }
+    },
+    "08 · 数据包异常": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "08 · Packet error"
+          }
+        }
+      }
+    },
+    "09 · 网络通道占用": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "09 · Network channel busy"
+          }
+        }
+      }
+    },
+    "10 · 无数据": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "10 · No data"
+          }
+        }
+      }
+    },
+    "20 · 未定义指令": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "20 · Undefined command"
+          }
+        }
+      }
+    },
+    "40 · 读写地址异常": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "40 · Read/write address error"
+          }
+        }
+      }
+    },
+    "80 · 校验和错误": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "80 · Checksum error"
+          }
+        }
+      }
+    },
+    "A0 · 不满足升级条件": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A0 · Update conditions not met"
+          }
+        }
+      }
+    },
+    "回复与认证阶段不符": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reply does not match authentication step"
+          }
+        }
+      }
+    },
+    "已保存车辆": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved vehicle"
+          }
+        }
+      }
+    },
+    "异常回复校验未通过": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invalid error frame"
+          }
+        }
+      }
+    },
+    "未取得错误子码": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Error subcode unavailable"
+          }
+        }
+      }
+    },
+    "未识别的错误子码": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unrecognized error subcode"
+          }
+        }
+      }
+    },
+    "本次更新票据": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Credential refresh"
+          }
+        }
+      }
+    },
+    "本次选车": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vehicle selection"
+          }
+        }
+      }
+    },
+    "认证期间车辆凭据版本已变化": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vehicle credential revision changed during authentication"
+          }
+        }
+      }
+    },
+    "认证核对 · 选车凭据{1} · 预设{2} · 本地绑定{3} · 来源 {4}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auth check · Saved credential: {1} · Preset: {2} · Local binding: {3} · Source: {4}"
+          }
+        }
+      }
+    },
+    "认证第 {1} 阶段 · {2} · {3}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auth step {1} · {2} · {3}"
+          }
+        }
+      }
+    },
     "车辆认证诊断 · 阶段 {1} · 账号版 {2} · 仪表实测 {3} · 实际认证 {4} · 版本{5} · 车辆/蓝牙{6} · 订阅→首帧 {7}ms · 发送→回复 {8}ms · 回复→次帧 {9}ms · 回复类型 {10} · 结果 {11}": {
       "extractionState": "manual",
       "localizations": {
@@ -74517,6 +74759,105 @@
           "stringUnit": {
             "state": "translated",
             "value": "The same file was selected multiple times: {1}"
+          }
+        }
+      }
+    },
+    "正在扫描，名称仅供参考，优先核对广播地址。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scanning for matching addresses. Names are hints only."
+          }
+        }
+      }
+    },
+    "车辆扫描 · 广播 MAC 匹配，仍需认证": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vehicle scan · Advertised MAC matches. Authentication required."
+          }
+        }
+      }
+    },
+    "车辆扫描 · 仅名称相同，广播 MAC 未确认": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vehicle scan · Name only. Advertised MAC unconfirmed."
+          }
+        }
+      }
+    },
+    "车辆扫描 · 广播 MAC 未确认": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vehicle scan · Advertised MAC unconfirmed."
+          }
+        }
+      }
+    },
+    "广播 MAC 匹配 · 待认证": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Advertised MAC matches · Not authenticated"
+          }
+        }
+      }
+    },
+    "广播地址与账号车辆一致。保存预设后仍需车辆认证。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The advertised address matches your vehicle. Authentication is still required after saving."
+          }
+        }
+      }
+    },
+    "广播地址匹配": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Matching advertised address"
+          }
+        }
+      }
+    },
+    "同名设备 · 仅供参考": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Same name · Unverified"
+          }
+        }
+      }
+    },
+    "「{1}」与「{2}」的广播地址匹配，尚未认证。跳过不影响 Wi-Fi 投屏。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The advertised address of “{2}” matches “{1}”. Authentication is pending. Skipping will not affect Wi-Fi projection."
           }
         }
       }

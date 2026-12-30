@@ -1478,11 +1478,13 @@ internal fun NiuBleSection(
                     Text(if (state.scanning) "正在查找附近的 NIU Link 和其他设备…" else state.status,
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     val currentDevice = niuFindCurrentVehicleDevice(state.devices, currentVehicle)
-                    val groups = state.devices
+                    val (sameName, remaining) = state.devices
                         .filter { currentDevice == null || it.address != currentDevice.address }
-                        .partition { niuIsLinkName(it.name) }
+                        .partition { currentDigest != null && niuSameAdvertisedName(it.name, currentVehicle?.bleName) }
+                    val groups = remaining.partition { niuIsLinkName(it.name) }
                     val scanSections = buildList {
                         if (currentDevice != null) add("当前车辆" to listOf(currentDevice))
+                        if (sameName.isNotEmpty()) add("同名设备 · 地址不符" to sameName)
                         add("NIU Link" to groups.first)
                         add("其他设备" to groups.second)
                     }

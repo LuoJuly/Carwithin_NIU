@@ -96,6 +96,7 @@ internal object NiuLocTable025 {
         "当前车型或连接方式已变化，未发送网络信息。" to "Current model or connection mode changed; no network info sent.",
         "当前车联组件保留原画面，按输出区域等比显示" to "Current car-link component keeps original frame; displays proportionally in output area",
         "当前车辆" to "Current vehicle",
+        "同名设备 · 地址不符" to "Same name · Different address",
         "当前车辆 · " to "Current vehicle · ",
         "当前车辆与配网能力 · {1}" to "Current vehicle & provisioning capabilities · {1}",
         "当前车辆仅支持蓝牙导航提示，不支持画面投屏。" to "Current vehicle supports Bluetooth navigation prompts only, not video projection.",

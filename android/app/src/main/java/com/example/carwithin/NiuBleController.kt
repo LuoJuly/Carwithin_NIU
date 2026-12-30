@@ -753,6 +753,7 @@ internal class NiuBleController(
         val pacingApplies: Boolean,
         val notifyListeningAtMs: Long?,
         val credentialIdentity: String?,
+        val credentialEpoch: Long,
     ) {
         var phase = NiuKqiAuthLogPhase.PREPARING
         var firstFrameSentAtMs: Long? = null
@@ -1106,9 +1107,14 @@ internal class NiuBleController(
         callback: (NiuKqiAuthResult) -> Unit,
     ) = main.post {
         val current = mutableState.value
-        val accountVersion = NiuKqiCredentialVault.current()?.protocolVersion ?: credentials.protocolVersion
+        val presetMatch = current.connectedAddress?.let { address ->
+            NiuBlePresets.selected(context)?.digest?.let { it == niuBleDeviceDigest(address) }
+        }
+        val check = NiuKqiCredentialVault.authCheck(credentials, current.connectedAddress, presetMatch)
+        diagnostics.record(check.localizedText())
+        val accountVersion = check.accountVersion ?: credentials.protocolVersion
         val measuredVersion = current.gattRoles?.protocolVersion ?: current.detectedProtocolVersion
-        val binding = niuKqiAuthBindingState(current.connectedAddress)
+        val binding = check.summary
         fun failLocal(reason: String) {
             diagnostics.record(NiuKqiAuthDiagnostic(
                 phase = NiuKqiAuthLogPhase.FINISHED,
@@ -1157,6 +1163,7 @@ internal class NiuBleController(
             pacingApplies = NiuKqiAuthTimingPolicy.pacingApplies(measuredVersion, accountVersion),
             notifyListeningAtMs = listeningAt,
             credentialIdentity = NiuKqiCredentialVault.current()?.normalizedMac,
+            credentialEpoch = check.epoch,
         )
         kqiAuthRun = run
         kqiAuth = session
@@ -1166,17 +1173,6 @@ internal class NiuBleController(
             is NiuKqiAuthStep.Write -> scheduleKqiAuthWriteOnMain(step.frameHex, isSecond = false)
             is NiuKqiAuthStep.Done -> finishKqiAuth(step.result, NiuKqiAuthLogOutcome.ABNORMAL)
         }
-    }
-
-    private fun niuKqiAuthBindingState(address: String?): NiuKqiAuthLogBinding {
-        val vault = NiuKqiCredentialVault.current() ?: return NiuKqiAuthLogBinding.UNKNOWN
-        if (address == null) return NiuKqiAuthLogBinding.UNKNOWN
-        if (!vault.matchesPeer(address)) return NiuKqiAuthLogBinding.MISMATCHED
-        val preset = NiuBlePresets.selected(context)
-        if (preset != null && preset.digest != niuBleDeviceDigest(address)) {
-            return NiuKqiAuthLogBinding.MISMATCHED
-        }
-        return NiuKqiAuthLogBinding.MATCHED
     }
 
     private fun niuKqiAuthDiagnostic(
@@ -2360,6 +2356,12 @@ internal class NiuBleController(
         cancelKqiAuthPacingOnMain()
         val run = kqiAuthRun
         if (run != null) {
+            if (NiuKqiCredentialVault.credentialEpochChanged(run.credentialEpoch)) {
+                diagnostics.record(NiuLoc.tr("认证期间车辆凭据版本已变化"))
+            }
+            if (result is NiuKqiAuthResult.Rejected) {
+                kqiAuth?.rejectionDiagnostic?.let { diagnostics.record(it.localizedText()) }
+            }
             val outcome = when (result) {
                 is NiuKqiAuthResult.Authorized -> NiuKqiAuthLogOutcome.AUTHORIZED
                 is NiuKqiAuthResult.Rejected -> NiuKqiAuthLogOutcome.REJECTED

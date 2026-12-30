@@ -31,7 +31,30 @@ internal const val NIU_KQI_CREDENTIAL_STORE_WRITE_FAILED_LOG =
 /** Restores only the most recently saved vehicle. Reconnection still requires live authorization. */
 internal object NiuKqiCredentialVault {
     private val lock = Any()
+    private var credentialEpoch = 0L
+    private var credentialSource = NiuKqiCredentialSource.SAVED
     private var credentials: NiuKqiCredentials? = null
+        set(value) {
+            field = value
+            credentialEpoch++
+        }
+
+    // Snapshot only the comparison results. No peer identifier or credential in the log.
+    fun authCheck(request: NiuKqiCredentials, address: String?, preset: Boolean?) = synchronized(lock) {
+        val saved = credentials
+        NiuKqiCredentialCheck(
+            credential = saved?.let {
+                it.normalizedMac == request.normalizedMac && it.blePassword == request.blePassword
+            },
+            preset = preset,
+            binding = address?.let { saved?.matchesPeer(it) },
+            source = credentialSource,
+            epoch = credentialEpoch,
+            accountVersion = saved?.protocolVersion,
+        )
+    }
+
+    fun credentialEpochChanged(epoch: Long) = synchronized(lock) { epoch != credentialEpoch }
 
     private var storage: NiuKqiCredentialStore? = null
     private var unavailable = false
@@ -163,6 +186,7 @@ internal object NiuKqiCredentialVault {
                     if (merged != previous) {
                         storage?.save(merged, refresh = true) ?: return@execute
                         credentials = merged
+                        credentialSource = NiuKqiCredentialSource.REFRESH
                         revision++
                     }
                     success = true
@@ -222,6 +246,7 @@ internal object NiuKqiCredentialVault {
             val restored = runCatching { storage?.load() }
             unavailable = restored.isFailure
             credentials = restored.getOrNull()
+            credentialSource = NiuKqiCredentialSource.SAVED
         }
     }
 
@@ -236,6 +261,7 @@ internal object NiuKqiCredentialVault {
         }
         resetLogin()
         credentials = value
+        credentialSource = NiuKqiCredentialSource.SELECTION
         unavailable = false
         true
     }

@@ -86,6 +86,8 @@ internal class NiuKqiHandshake(
     private var randomV1: String? = null
     private var randomV2: String? = null
     private var firstKey: String? = null
+    var rejectionDiagnostic: NiuKqiRejection? = null
+        private set
     private var pendingSessionKey: String? = null
 
     val isV2: Boolean get() = protocolVersion >= 20
@@ -161,6 +163,7 @@ internal class NiuKqiHandshake(
     // ---------------------------------------------------------------- protocol 20+
 
     private fun startV2(): NiuKqiHandshakeOutcome {
+        rejectionDiagnostic = null
         pendingSessionKey = null
         step = 0
         val rnd = randomSource(4)
@@ -177,10 +180,14 @@ internal class NiuKqiHandshake(
         pendingSessionKey = null
         val header = frame.substring(0, 4)
         if (header == "01d4" || header == "01f4") {
-            return NiuKqiHandshakeOutcome.Rejected(
-                step,
-                "first key rejected (error ${NiuKqiCrypto.errorCode(frame, firstKey ?: password)})",
-            )
+            val valid = frame.length == 40 && frame.all { it in "0123456789abcdef" } &&
+                NiuKqiCrypto.checksumOk(frame)
+            val diagnostic = NiuKqiRejection(step, header == "01f4", valid) {
+                val key = if (step == 1) firstKey else negotiated
+                key?.let { NiuKqiCrypto.errorCode(frame, it).takeUnless { code -> code == "--" } }
+            }
+            rejectionDiagnostic = diagnostic
+            return NiuKqiHandshakeOutcome.Rejected(step, diagnostic.localizedText())
         }
         if (!NiuKqiCrypto.checksumOk(frame)) {
             return NiuKqiHandshakeOutcome.ProtocolError("bad checksum at step $step")
@@ -331,4 +338,38 @@ internal object NiuKqiCrypto {
         for (byte in bytes) out.append("%02x".format(byte.toInt() and 0xFF))
         return out.toString()
     }
+}
+
+// Never retain the error payload or an unrecognized byte.
+internal class NiuKqiRejection(
+    private val step: Int,
+    isF4: Boolean,
+    validFrame: Boolean,
+    status: () -> String?,
+) {
+    private val reply = if (isF4) "F4" else "D4"
+    private val label = when {
+        !validFrame -> "异常回复校验未通过"
+        step != 1 && (step != 2 || isF4) -> "回复与认证阶段不符"
+        else -> when (status()?.uppercase()) {
+            "02" -> "02 · 加密校验异常"
+            "03" -> "03 · 蓝牙未授权"
+            "04" -> "04 · 应答超时"
+            "05" -> "05 · 蓝牙密码校验失败"
+            "06" -> "06 · 蓝牙数据通道占用"
+            "08" -> "08 · 数据包异常"
+            "09" -> "09 · 网络通道占用"
+            "10" -> "10 · 无数据"
+            "20" -> "20 · 未定义指令"
+            "40" -> "40 · 读写地址异常"
+            "80" -> "80 · 校验和错误"
+            "A0" -> "A0 · 不满足升级条件"
+            null -> "未取得错误子码"
+            else -> "未识别的错误子码"
+        }
+    }
+
+    fun localizedText(): String = NiuLoc.template(
+        "认证第 {1} 阶段 · {2} · {3}", step.toString(), reply, NiuLoc.tr(label),
+    )
 }

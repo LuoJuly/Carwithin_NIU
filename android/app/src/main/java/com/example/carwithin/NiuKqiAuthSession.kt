@@ -45,6 +45,8 @@ internal class NiuKqiAuthSession(
 
     val isFinished: Boolean get() = result != null
 
+    val rejectionDiagnostic: NiuKqiRejection? get() = handshake.rejectionDiagnostic
+
     fun start(): NiuKqiAuthStep = map(handshake.start())
 
     fun accept(value: ByteArray): NiuKqiAuthStep? {
