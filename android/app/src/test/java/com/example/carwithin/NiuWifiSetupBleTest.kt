@@ -6,6 +6,36 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NiuWifiSetupBleTest {
+    @Test fun refreshWaitsForLastProjectionAndCoalescesForegroundEvents() {
+        val gate = NiuProjectionRefreshGate()
+        assertFalse(gate.deferAutomatic(1L))
+        val setup = gate.acquire()
+        val wheel = gate.acquire()
+        repeat(3) { assertTrue(gate.deferAutomatic(1L)) }
+        assertEquals(null, gate.release(setup, 1L))
+        assertEquals(null, gate.release(setup, 1L))
+        assertEquals(1L, gate.release(wheel, 1L))
+        assertEquals(null, gate.release(wheel, 1L))
+        assertFalse(gate.deferAutomatic(1L))
+    }
+
+    @Test fun changedVehicleOrLoginDropsPendingRefresh() {
+        val gate = NiuProjectionRefreshGate()
+        val setup = gate.acquire()
+        assertTrue(gate.deferAutomatic(2L))
+        assertEquals(null, gate.release(setup, 3L))
+        assertEquals(null, gate.release(gate.acquire(), 3L))
+    }
+
+    @Test fun projectionStartingDuringFetchBlocksTheSaveAndSchedulesOneRetry() {
+        val gate = NiuProjectionRefreshGate()
+        assertFalse(gate.deferAutomatic(4L))
+        val setup = gate.acquire()
+        assertTrue(gate.deferAutomatic(4L))
+        assertEquals(4L, gate.release(setup, 4L))
+        assertFalse(gate.deferAutomatic(4L))
+    }
+
     @Test fun temporaryAuthorizationFailureOnlyReconnectsOnceBeforeHotspotSubmission() {
         fun allowed(mode: NiuConnectionMode = NiuConnectionMode.PHONE_HOTSPOT,
                     phase: NiuSetupBlePhase = NiuSetupBlePhase.AUTHORIZING,

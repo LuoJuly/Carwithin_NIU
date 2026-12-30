@@ -629,7 +629,7 @@ class ProjectionService : Service() {
             }
             val active = state.value.let { it.connecting || it.connected || it.outputRunning }
             if (!active && SystemClock.elapsedRealtime() >= setupBleUntil) {
-                releaseNiuSetupBleLink(link)
+                releaseNiuSetupBleLink(link, NiuSetupRelease.IDLE)
             } else {
                 main.postDelayed(this, 500L)
             }
@@ -639,7 +639,7 @@ class ProjectionService : Service() {
     /** Keeps the one-shot setup BLE link alive across the launch transition; never holds a password or Activity. */
     internal fun retainNiuSetupBleLink(link: NiuSetupBleLink) {
         if (setupBleLink === link) return
-        releaseNiuSetupBleLink()
+        releaseNiuSetupBleLink(cause = NiuSetupRelease.REPLACED)
         val model = state.value.model
         val mode = runCatching { niuSettings(model).connectionMode }.getOrNull() ?: return
         val provider = niuSetupProvider
@@ -660,12 +660,15 @@ class ProjectionService : Service() {
         main.postDelayed(setupBleWatch, 500L)
     }
 
-    internal fun releaseNiuSetupBleLink(expected: NiuSetupBleLink? = null) {
+    internal fun releaseNiuSetupBleLink(
+        expected: NiuSetupBleLink? = null,
+        cause: NiuSetupRelease = NiuSetupRelease.SERVICE,
+    ) {
         val link = setupBleLink ?: return
         if (expected != null && link !== expected) return
         setupBleLink = null
         main.removeCallbacks(setupBleWatch)
-        link.cancel("本次配网与启动结束，已释放自动蓝牙连接，未发送新的网络信息。")
+        link.cancel("本次配网与启动结束，已释放自动蓝牙连接，未发送新的网络信息。", cause)
     }
 
     private fun niuWheelAuxiliaryStillValid(digest: String, address: String, owner: Any?): Boolean {
@@ -4815,7 +4818,7 @@ class ProjectionService : Service() {
             niuReconnectToken++
             stopNiuWheelAuxiliaryLink("连接方式或预设已变化")
             releaseNiuJoin()
-            releaseNiuSetupBleLink()
+            releaseNiuSetupBleLink(cause = NiuSetupRelease.MODE)
             if (current.connectionMode == NiuConnectionMode.PHONE_HOTSPOT ||
                 saved.connectionMode != NiuConnectionMode.PHONE_HOTSPOT) {
                 releaseNiuTempHotspotOnLifecycle()
@@ -5599,7 +5602,7 @@ class ProjectionService : Service() {
         niuAutoStopPolicy.reset()
         niuWifiOwner.stop()
         stopNiuWheelAuxiliaryLink("CarLife 已停止")
-        releaseNiuSetupBleLink()
+        releaseNiuSetupBleLink(cause = NiuSetupRelease.CARLIFE)
         autoBlocked = true
         val session = source
         if (session != null) finishSource(session, "CarLife 已停止")
@@ -6537,7 +6540,7 @@ class ProjectionService : Service() {
         clearNiuRetryTimer()
         niuWifiOwner.stop()
         stopNiuWheelAuxiliaryLink("服务已停止")
-        releaseNiuSetupBleLink()
+        releaseNiuSetupBleLink(cause = NiuSetupRelease.STOP)
         endWidgetSession()
         main.removeCallbacks(retryAntBattery)
         main.removeCallbacks(stopBatteryDiscoveryTask)

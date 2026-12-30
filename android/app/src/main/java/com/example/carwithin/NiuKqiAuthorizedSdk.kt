@@ -28,6 +28,27 @@ internal const val NIU_KQI_CREDENTIAL_STORE_INVALID_LOG =
 internal const val NIU_KQI_CREDENTIAL_STORE_WRITE_FAILED_LOG =
     "车辆凭据保存失败：本机加密存储写入失败，未更新本机车辆。"
 
+/** Serialized by the vault lock. Only the binding revision is retained, never a ticket. */
+internal class NiuProjectionRefreshGate {
+    private val holders = mutableSetOf<Any>()
+    private var pending: Long? = null
+
+    fun acquire(): Any = Any().also { holders.add(it) }
+
+    fun deferAutomatic(revision: Long): Boolean {
+        if (holders.isEmpty()) return false
+        pending = revision
+        return true
+    }
+
+    fun release(token: Any, revision: Long): Long? {
+        if (!holders.remove(token) || holders.isNotEmpty()) return null
+        val requested = pending
+        pending = null
+        return requested?.takeIf { it == revision }
+    }
+}
+
 /** Restores only the most recently saved vehicle. Reconnection still requires live authorization. */
 internal object NiuKqiCredentialVault {
     private val lock = Any()
@@ -71,6 +92,31 @@ internal object NiuKqiCredentialVault {
     fun endPhotoStream(token: Any) = synchronized(lock) { activePhotoStreams.remove(token) }
     private val refreshExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
     private val queued = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val projectionRefresh = NiuProjectionRefreshGate()
+
+    fun holdProjection(expected: NiuKqiCredentials): Any? = synchronized(lock) {
+        if (credentials === expected) projectionRefresh.acquire() else null
+    }
+
+    fun endProjection(context: android.content.Context, token: Any) {
+        val app = context.applicationContext
+        val target = synchronized(lock) { projectionRefresh.release(token, revision) } ?: return
+        // Run behind any fetch that hit the gate while attempting to save its result.
+        refreshExecutor.execute {
+            synchronized(lock) {
+                if (revision != target) return@execute
+                NiuBleDiagnosticLog.shared().record("投屏蓝牙已释放，恢复自动更新车辆票据")
+                refreshBoundVehicle(app, automaticRevision = target)
+            }
+        }
+    }
+
+    private fun deferProjectionRefresh(): Boolean {
+        if (!projectionRefresh.deferAutomatic(revision)) return false
+        NiuBleDiagnosticLog.shared().record("投屏蓝牙使用中，暂缓自动更新车辆票据")
+        return true
+    }
+
     fun keepLogin(context: android.content.Context): Boolean = synchronized(lock) {
         (storage ?: NiuKqiCredentialStore(context.applicationContext)).keepLogin()
     }
@@ -143,9 +189,11 @@ internal object NiuKqiCredentialVault {
     fun refreshBoundVehicle(
         context: android.content.Context,
         expected: NiuKqiCredentials? = null,
+        automaticRevision: Long? = null,
         completion: ((String, Boolean) -> Unit)? = null,
     ) {
         val app = context.applicationContext
+        if (expected == null && synchronized(lock) { deferProjectionRefresh() }) return
         if (!queued.compareAndSet(false, true)) {
             completion?.invoke("正在更新票据，请稍后再试。", false)
             return
@@ -156,7 +204,8 @@ internal object NiuKqiCredentialVault {
             try {
                 install(app)
                 val (previous, login, generation) = synchronized(lock) {
-                    if (expected == null && activePhotoStreams.isNotEmpty()) return@execute
+                    if (automaticRevision != null && automaticRevision != revision) return@execute
+                    if (expected == null && (deferProjectionRefresh() || activePhotoStreams.isNotEmpty())) return@execute
                     val current = credentials ?: return@execute
                     if (expected != null && current !== expected) {
                         message = "已保存车辆已变化，请重新打开登录页。"
@@ -179,9 +228,9 @@ internal object NiuKqiCredentialVault {
                 if (NiuDashPrefs.options.value.cloudSoc) NiuDashData.requestCloudRefresh()
                 val fresh = NiuKqiCloud.fetchBySerial(login.first, login.second).getOrNull() ?: return@execute
                 synchronized(lock) {
-                    if (expected == null && activePhotoStreams.isNotEmpty()) return@execute
                     if (generation != revision || credentials !== previous || login !== account ||
                         !login.first.isUsable()) return@execute
+                    if (expected == null && (deferProjectionRefresh() || activePhotoStreams.isNotEmpty())) return@execute
                     val merged = mergeRefresh(previous, fresh) ?: return@execute
                     if (merged != previous) {
                         storage?.save(merged, refresh = true) ?: return@execute

@@ -573,6 +573,7 @@ internal class NiuWheelAuxiliaryLink(
         capabilityProvider = NiuKqiCapabilityProvider { NiuAuthorizedSdkCapabilities() },
         windEnabled = false,
     )
+    private var refreshToken: Any? = null
     private var released = false
     private var startedAt = 0L
     private var notifyRequested = false
@@ -602,7 +603,7 @@ internal class NiuWheelAuxiliaryLink(
         candidate != null && candidate === factory
 
     fun begin(): Boolean {
-        if (released) return false
+        if (released || refreshToken != null) return false
         val credentials = NiuKqiCredentialVault.current() ?: return false
         val selectedDigest = NiuBlePresets.selected(appContext)?.digest
         if (selectedDigest != digest || niuSetupBleAddress(credentials) != address ||
@@ -611,6 +612,11 @@ internal class NiuWheelAuxiliaryLink(
         boundPresetDigest = selectedDigest
         if (!NiuAuthorizedSdkRegistry.install(factory)) {
             diagnostics.record("魔术轮蓝牙：已有其他蓝牙会话，未启动辅助连接；Wi-Fi 投屏继续")
+            return false
+        }
+        refreshToken = NiuKqiCredentialVault.holdProjection(credentials) ?: run {
+            NiuAuthorizedSdkRegistry.uninstall(factory)
+            diagnostics.record(NiuSetupRelease.TICKET.message)
             return false
         }
         controller.onWheelNotification = { owner, direction ->
@@ -673,6 +679,8 @@ internal class NiuWheelAuxiliaryLink(
         liveHost.dispose()
         controller.release()
         NiuAuthorizedSdkRegistry.uninstall(factory)
+        refreshToken?.let { NiuKqiCredentialVault.endProjection(appContext, it) }
+        refreshToken = null
         boundCredentials = null
         boundPresetDigest = null
         diagnostics.record("魔术轮蓝牙：$reason")
@@ -732,10 +740,30 @@ internal class NiuWheelAuxiliaryLink(
     }
 }
 
+internal enum class NiuSetupRelease(val message: String) {
+    SERVICE("投屏蓝牙释放 · 投屏服务请求结束"),
+    IDLE("投屏蓝牙释放 · 等待投屏超时"),
+    REPLACED("投屏蓝牙释放 · 切换投屏会话"),
+    MODE("投屏蓝牙释放 · 连接方式或预设变化"),
+    CARLIFE("投屏蓝牙释放 · CarLife 停止"),
+    STOP("投屏蓝牙释放 · 服务停止"),
+    UI("投屏蓝牙释放 · 配网页关闭或取消"),
+    TICKET("投屏蓝牙释放 · 车辆凭据变化"),
+    PRESET("投屏蓝牙释放 · 蓝牙预设变化"),
+    PEER("投屏蓝牙释放 · 车辆地址不匹配"),
+    GATT("投屏蓝牙释放 · GATT 连接中断或变化"),
+    NOTIFY("投屏蓝牙释放 · 通知订阅失效"),
+    AUTH("投屏蓝牙释放 · 车辆授权失效"),
+    BOUND("投屏蓝牙释放 · 投屏授权绑定失效"),
+    GUARD("投屏蓝牙释放 · 投屏服务会话变化"),
+    RETRY("投屏蓝牙释放 · 准备重试授权"),
+    SETUP("投屏蓝牙释放 · 配网未完成"),
+}
+
 /** Real Android connector that reuses the existing controller, authorization host and Kqi adapter. */
 internal class NiuSetupBleLink(
     context: Context,
-    diagnostics: NiuBleDiagnosticLog,
+    private val diagnostics: NiuBleDiagnosticLog,
     stillValid: (() -> Boolean)?,
     phoneHotspotSetup: Boolean,
     dashboardSetup: Boolean = false,
@@ -775,6 +803,7 @@ internal class NiuSetupBleLink(
     private var boundPresetDigest: String? = null
     private var authStartIssue: String? = null
     private var sawConnecting = false
+    private var refreshToken: Any? = null
     private var released = false
     private var boundAddress: String? = null
     private var lastPhase: NiuSetupBlePhase? = null
@@ -882,6 +911,11 @@ internal class NiuSetupBleLink(
             report(NiuSetupBlePhase.FAILED, "已有其他蓝牙连接或授权会话正在进行，未覆盖；请先等待完成或断开后重试。")
             return false
         }
+        refreshToken = NiuKqiCredentialVault.holdProjection(currentCredentials) ?: run {
+            NiuAuthorizedSdkRegistry.uninstall(factory)
+            diagnostics.record(NiuSetupRelease.TICKET.message)
+            return false
+        }
         controller.onWheelNotification = { owner, direction ->
             onWheel(direction, NiuLiveWheelSession {
                 val auth = liveHost.state
@@ -922,30 +956,37 @@ internal class NiuSetupBleLink(
         )
         session = active
         startedAt = SystemClock.elapsedRealtime()
-        if (!active.begin(startedAt)) return false
+        if (!active.begin(startedAt)) {
+            released = true
+            releaseResources(NiuSetupRelease.SETUP)
+            return false
+        }
         report(active.phase, active.message)
         main.post { if (!released) controller.connect(address) }
         main.postDelayed(ticker, 150L)
         return true
     }
 
-    fun cancel(reason: String) {
+    fun cancel(reason: String, cause: NiuSetupRelease = NiuSetupRelease.UI) {
         if (released) return
         released = true
         main.removeCallbacks(ticker)
         session?.cancel(reason)
         val message = session?.message?.ifBlank { reason } ?: reason
         report(NiuSetupBlePhase.CANCELLED, message)
-        releaseResources()
+        releaseResources(cause)
     }
 
-    private fun releaseResources() {
+    private fun releaseResources(cause: NiuSetupRelease) {
+        diagnostics.record(cause.message)
         onTemporaryAuthFailure = null
         onReady = null
         liveHost.onStateChanged = null
         liveHost.dispose()
         controller.release()
         NiuAuthorizedSdkRegistry.uninstall(factory)
+        refreshToken?.let { NiuKqiCredentialVault.endProjection(appContext, it) }
+        refreshToken = null
         uiValid = null
         uiPhase = null
         serviceGuard = null
@@ -996,7 +1037,7 @@ internal class NiuSetupBleLink(
             onTemporaryAuthFailure?.invoke(active.phase, authNow.status) == true) {
             released = true
             main.removeCallbacks(ticker)
-            releaseResources()
+            releaseResources(NiuSetupRelease.RETRY)
             return
         }
         val next = active.poll(
@@ -1041,13 +1082,34 @@ internal class NiuSetupBleLink(
         main.postDelayed(ticker, if (next == NiuSetupBlePhase.READY) 500L else 200L)
     }
 
+    // Snapshot before disposal. Never log raw failure messages, addresses or credentials.
+    private fun releaseCause(active: NiuSetupBleSession, phase: NiuSetupBlePhase): NiuSetupRelease {
+        val credentials = NiuKqiCredentialVault.current()
+        val baseline = readyContext
+        val auth = liveHost.state
+        return when {
+            credentials == null || credentials !== boundCredentials -> NiuSetupRelease.TICKET
+            NiuBlePresets.selected(appContext)?.digest != boundPresetDigest -> NiuSetupRelease.PRESET
+            !credentials.matchesPeer(active.address) -> NiuSetupRelease.PEER
+            !detached && phase == NiuSetupBlePhase.CANCELLED -> NiuSetupRelease.UI
+            baseline == null -> NiuSetupRelease.SETUP
+            controller.liveConnectionContext()?.sameAs(baseline) != true -> NiuSetupRelease.GATT
+            !controller.state.value.notify.listening -> NiuSetupRelease.NOTIFY
+            !auth.authorized -> NiuSetupRelease.AUTH
+            auth.projection != NiuLiveCapabilityState.BOUND ||
+                auth.context?.sameAs(baseline) != true -> NiuSetupRelease.BOUND
+            else -> NiuSetupRelease.GUARD
+        }
+    }
+
     private fun finish(active: NiuSetupBleSession, phase: NiuSetupBlePhase, message: String) {
         if (released) return
+        val cause = releaseCause(active, phase)
         active.cancel(message)
         released = true
         main.removeCallbacks(ticker)
         report(phase, message)
-        releaseResources()
+        releaseResources(cause)
     }
 
     private fun report(phase: NiuSetupBlePhase, message: String) {
