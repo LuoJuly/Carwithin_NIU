@@ -206,6 +206,19 @@ internal data class UltraLayout(
     val left: UltraBox, val map: UltraBox, val right: UltraBox, val footer: UltraBox?,
 )
 
+// The demo route artwork has three fixed-size badges. Keep them in the corners
+// of the actual map window and let the streets extend to the edges.
+internal class UltraPreviewRoute(width: Float, height: Float) {
+    val scale = min(width / 310f, height / 255f)
+    val w = width / scale
+    val h = height / scale
+    val turn = UltraBox(14f, 14f, 193f, 68f)
+    val demo = UltraBox(w - 83f, 17f, 69f, 26f)
+    val logo = UltraBox(w - 59f, h - 59f, 43f, 43f)
+    val arrow = UltraBox(w * .47f - 20f, h * .71f - 24f, 40f, 48f)
+    val bendY = h * .45f
+}
+
 // Logical coordinates, matching UltraPanel in UltraSync.swift. Only scale complete gauges.
 internal fun ultraLayout(w: Float, h: Float, pressure: Boolean, style: UltraStyle = UltraStyle.CLASSIC,
                          proportion: UltraProportion = UltraProportion.LARGE): UltraLayout {

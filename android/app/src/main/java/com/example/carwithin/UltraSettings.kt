@@ -3,6 +3,11 @@ package com.example.carwithin
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.Rect
+import android.graphics.RectF
+import kotlin.math.roundToInt
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -261,6 +266,80 @@ internal fun LiveUltraSurface(service: ProjectionService, modifier: Modifier, ob
     })
 }
 
+// Draw at the preview viewport's own aspect ratio. Only the three badges are
+// sampled from carwithin_test_route (345 × 255); none of the live crop settings apply.
+private fun previewRoute(map: UltraBox, artwork: Bitmap): Bitmap {
+    val width = map.w.roundToInt().coerceAtLeast(1)
+    val height = map.h.roundToInt().coerceAtLeast(1)
+    val route = UltraPreviewRoute(width.toFloat(), height.toFloat())
+    val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bitmap)
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    canvas.scale(route.scale, route.scale)
+    canvas.drawColor(0xff101b28.toInt())
+    val w = route.w
+    val h = route.h
+    val x = route.arrow.cx
+    val y = route.bendY
+    canvas.save()
+    canvas.rotate(-26f, x, y)
+    val span = w + h
+    paint.color = 0xff243343.toInt()
+    paint.strokeWidth = 7f
+    var offset = -span
+    while (offset < span * 2) {
+        canvas.drawLine(offset, -span, offset, span * 2, paint)
+        canvas.drawLine(-span, offset, span * 2, offset, paint)
+        offset += 58f
+    }
+    canvas.restore()
+    paint.color = 0xff344658.toInt()
+    paint.strokeWidth = 15f
+    canvas.drawLine(w * .78f, -10f, w * .63f, h + 10f, paint)
+    paint.color = 0xff43566a.toInt()
+    paint.strokeWidth = 21f
+    canvas.drawLine(-10f, y + 48, x, y, paint)
+    canvas.drawLine(x - 16f, -10f, x, y, paint)
+    val line = Path().apply {
+        moveTo(x, h + 10)
+        lineTo(x, y + 18)
+        quadTo(x, y, x + 18, y)
+        lineTo(w + 10, y)
+    }
+    paint.style = Paint.Style.STROKE
+    for ((color, thickness) in listOf(0xff42566b to 23f, 0xff071e33 to 16f, 0xff49d4ef to 10f)) {
+        paint.color = color.toInt()
+        paint.strokeWidth = thickness
+        canvas.drawPath(line, paint)
+    }
+    val a = route.arrow
+    val arrow = Path().apply {
+        moveTo(a.cx, a.y)
+        lineTo(a.x + a.w, a.y + a.h)
+        lineTo(a.cx, a.y + a.h - 8)
+        lineTo(a.x, a.y + a.h)
+        close()
+    }
+    paint.strokeJoin = Paint.Join.ROUND
+    paint.strokeWidth = 6f
+    paint.color = android.graphics.Color.WHITE
+    canvas.drawPath(arrow, paint)
+    paint.style = Paint.Style.FILL
+    paint.color = 0xff1285ff.toInt()
+    canvas.drawPath(arrow, paint)
+    fun badge(srcX: Int, srcY: Int, box: UltraBox, radius: Float) {
+        val dst = RectF(box.x, box.y, box.x + box.w, box.y + box.h)
+        canvas.save()
+        canvas.clipPath(Path().apply { addRoundRect(dst, radius, radius, Path.Direction.CW) })
+        canvas.drawBitmap(artwork, Rect(srcX, srcY, srcX + box.w.toInt(), srcY + box.h.toInt()), dst, paint)
+        canvas.restore()
+    }
+    badge(12, 12, route.turn, 15f)
+    badge(263, 17, route.demo, 12f)
+    badge(286, 196, route.logo, 11f)
+    return bitmap
+}
+
 @Composable
 private fun UltraPreview(service: ProjectionService, state: ProjectionState, options: UltraOptions) {
     val live = state.carLifeRunning
@@ -280,17 +359,19 @@ private fun UltraPreview(service: ProjectionService, state: ProjectionState, opt
                 NiuDashValues(soc = 86, rangeKm = 98, frontPressureBar = 2.3, backPressureBar = 2.4,
                     frontTemperatureC = 9.0, backTemperatureC = 10.0, bmsFresh = true, powerWatts = 950.0), options.pressure)
                 .copy(weather = NiuWeather("", "多云", "9"))
-            val source = BitmapFactory.decodeResource(service.resources, R.drawable.carwithin_test_route)
-            // This offline route image has no CarLife menu.
+            val scale = minOf(960f / size.first, 600f / size.second)
+            val w = (size.first * scale).toInt().coerceAtLeast(1)
+            val h = (size.second * scale).toInt().coerceAtLeast(1)
+            val source = withContext(Dispatchers.Default) {
+                val map = ultraLayout(w.toFloat(), h.toFloat(), options.pressure, options.style, options.proportion).map
+                previewRoute(map, BitmapFactory.decodeResource(service.resources, R.drawable.carwithin_test_route))
+            }
             val renderer = UltraRenderer().also {
-                it.options = if (options.mapMode.adaptive) options.copy(mapMode = UltraMapMode.FULL) else options
+                it.options = options.copy(mapMode = UltraMapMode.FILL)
                 if (options.independentMap) it.localMap = source
                 it.readings = sample
             }
             fun sampleImage(): Bitmap {
-                val scale = minOf(960f / size.first, 600f / size.second)
-                val w = (size.first * scale).toInt().coerceAtLeast(1)
-                val h = (size.second * scale).toInt().coerceAtLeast(1)
                 return Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also {
                     renderer.draw(Canvas(it), source, w, h)
                 }

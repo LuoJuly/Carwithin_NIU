@@ -67,6 +67,34 @@ class NiuUltraTest {
         assertTrue(narrow.map.cy < narrow.left.y)
     }
 
+    @Test fun previewRouteFitsAllInstrumentWindows() {
+        for ((w, h) in listOf(800 to 336, 800 to 260, 800 to 480, 480 to 192, 1024 to 600)) {
+            val scale = minOf(960f / w, 600f / h)
+            for (style in UltraStyle.entries) for (ratio in UltraProportion.entries) {
+                for (pressure in listOf(false, true)) {
+                    val map = ultraLayout((w * scale).toInt().toFloat(), (h * scale).toInt().toFloat(),
+                        pressure, style, ratio).map
+                    val route = UltraPreviewRoute(map.w, map.h)
+                    for (box in listOf(route.turn, route.demo, route.logo, route.arrow)) {
+                        assertTrue(box.x >= 0 && box.y >= 0)
+                        assertTrue(box.x + box.w <= route.w && box.y + box.h <= route.h)
+                    }
+                    assertTrue(route.turn.x + route.turn.w < route.demo.x)
+                    assertTrue(route.turn.y + route.turn.h < route.bendY)
+                    assertTrue(route.arrow.y > route.bendY + 18)
+                    assertTrue(route.arrow.x + route.arrow.w < route.logo.x)
+                    val options = UltraOptions(style = style, pressure = pressure, proportion = ratio,
+                        mapMode = UltraMapMode.FILL)
+                    val view = ultraViewport(map, map.w.toInt(), map.h.toInt(), options, null)
+                    assertEquals(map, view.window)
+                    assertEquals(0f, view.source.x, .001f)
+                    assertEquals(map.w, view.source.w, .001f)
+                    assertEquals(map.h, view.source.h, .001f)
+                }
+            }
+        }
+    }
+
     @Test fun fitKeepsEveryEdgeAndFillCropsSymmetrically() {
         val map = ultraLayout(800f, 336f, false).map
         for ((width, height) in listOf(848 to 480, 800 to 336, 720 to 1280, 345 to 255)) {

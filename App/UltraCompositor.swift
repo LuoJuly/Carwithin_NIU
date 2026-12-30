@@ -716,6 +716,87 @@ actor UltraThemePreviewRenderer {
     static let shared = UltraThemePreviewRenderer()
     private let context = CIContext(options: [.cacheIntermediates: false])
 
+    // The fixed 345×255 Bluetooth test image is not a scalable map. Reuse its
+    // badges at their original proportions, drawing the roads for this viewport.
+    private func previewMap(in rect: CGRect) -> CIImage? {
+        guard !rect.isEmpty, let art = UIImage(named: "carwithin_test_route")?.cgImage else { return nil }
+        let route = UltraPreviewRoute(rect.size)
+        let format = UIGraphicsImageRendererFormat()
+        format.opaque = true
+        format.scale = 1
+        let bitmap = UIGraphicsImageRenderer(size: rect.size, format: format).image { renderer in
+            let ctx = renderer.cgContext
+            let w = route.w, h = route.h, x = route.arrow.midX, y = route.bendY
+            ctx.scaleBy(x: route.scale, y: route.scale)
+            func color(_ hex: Int) -> UIColor {
+                UIColor(red: CGFloat(hex >> 16) / 255, green: CGFloat((hex >> 8) & 255) / 255,
+                        blue: CGFloat(hex & 255) / 255, alpha: 1)
+            }
+            func line(_ x1: CGFloat, _ y1: CGFloat, _ x2: CGFloat, _ y2: CGFloat) {
+                ctx.move(to: CGPoint(x: x1, y: y1))
+                ctx.addLine(to: CGPoint(x: x2, y: y2))
+                ctx.strokePath()
+            }
+            color(0x101b28).setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+            ctx.saveGState()
+            ctx.translateBy(x: x, y: y)
+            ctx.rotate(by: -26 * .pi / 180)
+            ctx.translateBy(x: -x, y: -y)
+            color(0x243343).setStroke()
+            ctx.setLineWidth(7)
+            let span = w + h
+            for offset in stride(from: -span, to: span * 2, by: 58) {
+                line(offset, -span, offset, span * 2)
+                line(-span, offset, span * 2, offset)
+            }
+            ctx.restoreGState()
+            color(0x344658).setStroke()
+            ctx.setLineWidth(15)
+            line(w * 0.78, -10, w * 0.63, h + 10)
+            color(0x43566a).setStroke()
+            ctx.setLineWidth(21)
+            line(-10, y + 48, x, y)
+            line(x - 16, -10, x, y)
+            let path = UIBezierPath()
+            path.move(to: CGPoint(x: x, y: h + 10))
+            path.addLine(to: CGPoint(x: x, y: y + 18))
+            path.addQuadCurve(to: CGPoint(x: x + 18, y: y), controlPoint: CGPoint(x: x, y: y))
+            path.addLine(to: CGPoint(x: w + 10, y: y))
+            for (tint, width) in [(0x42566b, 23), (0x071e33, 16), (0x49d4ef, 10)] {
+                color(tint).setStroke()
+                path.lineWidth = CGFloat(width)
+                path.stroke()
+            }
+            let a = route.arrow
+            let arrow = UIBezierPath()
+            arrow.move(to: CGPoint(x: a.midX, y: a.minY))
+            arrow.addLine(to: CGPoint(x: a.maxX, y: a.maxY))
+            arrow.addLine(to: CGPoint(x: a.midX, y: a.maxY - 8))
+            arrow.addLine(to: CGPoint(x: a.minX, y: a.maxY))
+            arrow.close()
+            arrow.lineJoinStyle = .round
+            arrow.lineWidth = 6
+            UIColor.white.setStroke()
+            arrow.stroke()
+            color(0x1285ff).setFill()
+            arrow.fill()
+            func badge(_ sx: CGFloat, _ sy: CGFloat, _ box: CGRect, _ radius: CGFloat) {
+                let src = CGRect(origin: CGPoint(x: sx, y: sy), size: box.size)
+                guard let badge = art.cropping(to: src) else { return }
+                ctx.saveGState()
+                UIBezierPath(roundedRect: box, cornerRadius: radius).addClip()
+                UIImage(cgImage: badge).draw(in: box)
+                ctx.restoreGState()
+            }
+            badge(12, 12, route.turn, 15)
+            badge(263, 17, route.demo, 12)
+            badge(286, 196, route.logo, 11)
+        }
+        guard let image = bitmap.cgImage else { return nil }
+        return CIImage(cgImage: image).transformed(by: CGAffineTransform(translationX: rect.minX, y: rect.minY))
+    }
+
     func snapshot(theme: UltraTheme, selection: UltraSelection,
                   options: UltraDisplayOptions, speedScale: UltraSpeedScale, output: CGSize) async -> (CGImage, Bool)? {
         guard !Task.isCancelled else { return nil }
@@ -728,14 +809,9 @@ actor UltraThemePreviewRenderer {
         func snapshotImage(_ frame: CIImage) -> CGImage? {
             let dials = UltraCompositor.arranged(frame, drawing: drawing, plan: plan)
             let rect = plan.ci(plan.map)
-            guard !rect.isEmpty, let route = UIImage(named: "carwithin_test_route")?.cgImage else {
+            guard let map = previewMap(in: rect) else {
                 return context.createCGImage(dials, from: plan.canvas)
             }
-            let image = CIImage(cgImage: route)
-            let scale = max(rect.width / image.extent.width, rect.height / image.extent.height)
-            let map = image.transformed(by: CGAffineTransform(a: scale, b: 0, c: 0, d: scale,
-                tx: rect.midX - image.extent.midX * scale, ty: rect.midY - image.extent.midY * scale))
-                .cropped(to: rect)
             let picture = plan.media
                 ? dials.composited(over: UltraCompositor.localMapsMediaPicture(map, plan: plan))
                 : UltraCompositor.roundedMap(map, rect: rect, radius: 0.092 * min(rect.width, rect.height),

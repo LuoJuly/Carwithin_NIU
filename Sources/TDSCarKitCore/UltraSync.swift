@@ -141,6 +141,23 @@ enum UltraProportion: String, Sendable {
     static let key = "ultra.proportion"
 }
 
+/// Size the demo badges from the short side and anchor them inside the map.
+struct UltraPreviewRoute {
+    let scale: CGFloat
+    let w, h: CGFloat
+    let turn = CGRect(x: 14, y: 14, width: 193, height: 68)
+    var demo: CGRect { CGRect(x: w - 83, y: 17, width: 69, height: 26) }
+    var logo: CGRect { CGRect(x: w - 59, y: h - 59, width: 43, height: 43) }
+    var arrow: CGRect { CGRect(x: w * 0.47 - 20, y: h * 0.71 - 24, width: 40, height: 48) }
+    var bendY: CGFloat { h * 0.45 }
+
+    init(_ size: CGSize) {
+        scale = min(size.width / 310, size.height / 255)
+        w = size.width / scale
+        h = size.height / scale
+    }
+}
+
 /// Top-left coordinates in actual output pixels, shared by negotiation, preview and composition.
 struct UltraPanel: Sendable {
     let size: CGSize

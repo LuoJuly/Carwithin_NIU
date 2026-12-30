@@ -75,6 +75,15 @@ final class UltraTests: XCTestCase {
                         let panel = UltraPanel(style, output: CGSize(width: w,height: h),
                                                options: .init(bottomPressure: pressure, proportion: ratio))
                         XCTAssertTrue(panel.canvas.contains(panel.map))
+                        let route = UltraPreviewRoute(panel.map.size)
+                        let bounds = CGRect(x: 0, y: 0, width: route.w, height: route.h)
+                        for box in [route.turn, route.demo, route.logo, route.arrow] {
+                            XCTAssertTrue(bounds.contains(box))
+                        }
+                        XCTAssertLessThan(route.turn.maxX, route.demo.minX)
+                        XCTAssertLessThan(route.turn.maxY, route.bendY)
+                        XCTAssertGreaterThan(route.arrow.minY, route.bendY + 18)
+                        XCTAssertLessThan(route.arrow.maxX, route.logo.minX)
                         XCTAssertFalse(panel.map.intersects(panel.left))
                         if let right = panel.right { XCTAssertFalse(panel.map.intersects(right)) }
                         if let bar = panel.footer { XCTAssertTrue(panel.canvas.contains(bar)) }
