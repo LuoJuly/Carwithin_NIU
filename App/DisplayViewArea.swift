@@ -616,6 +616,20 @@ enum NiuPreset: String, CaseIterable, Sendable {
         "\(resolution.width)x\(resolution.height)"
     }
 
+    /// Reference for the Bluetooth preset UI only. The live connection uses GATT discovery.
+    func dashboardBLEPreference(model: NiuModelIdentity?, observed: Int?) -> Int? {
+        let reference: Int
+        switch model {
+        case .nxWindPro2026, .u3Pro2026, .nxPro2025, .fxPro2025, .nxtMaster2025, .fxtUltra2025, .nxHyper2026:
+            reference = 21
+        case nil:
+            guard Self.isNxtHyperScope(model: model, preset: self) else { return nil }
+            reference = 20
+        }
+        if let observed, observed == 20 || observed == 21 { return observed }
+        return reference
+    }
+
     /// NXT Hyper has no NiuModelIdentity case. Require both an explicitly absent
     /// model identity and an NXT Hyper preset so NX Hyper or other layouts never match.
     static func isNxtHyperScope(model: NiuModelIdentity?, preset: NiuPreset) -> Bool {
@@ -7917,17 +7931,6 @@ enum NiuModelIdentity: String, CaseIterable, Equatable, Sendable {
     case fxtUltra2025 = "fxt.ultra-2025.5"
 
     case u3Pro2026 = "u3.pro-2026.4.3"
-
-    /// Bluetooth preset UI only. Never override credentials or GATT service discovery.
-    func dashboardBLEPreference(observed: Int?) -> Int? {
-        switch self {
-        case .nxPro2025, .fxPro2025, .nxtMaster2025:
-            if let observed, [20, 21].contains(observed) { return observed }
-            return 21
-        default:
-            return nil
-        }
-    }
 
     var preset: NiuPreset {
         switch self {

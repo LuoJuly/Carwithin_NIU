@@ -9,14 +9,26 @@ import org.junit.Test
 
 class NiuBleModelTest {
     @Test fun dashboardProtocolDefaultsRespectObservedServices() {
-        for (model in listOf(InstrumentModel.NIU_NX_PRO_2025, InstrumentModel.NIU_FX_PRO_2025,
-                             InstrumentModel.NIU_NXT_MASTER_2025)) {
-            assertEquals(21, niuDashboardBlePreference(model, null))
+        val defaults = mapOf(
+            InstrumentModel.NIU_OS_FIVE to 21,
+            InstrumentModel.NIU_U3_2026 to 21,
+            InstrumentModel.NIU_NX_PRO_2025 to 21,
+            InstrumentModel.NIU_FX_PRO_2025 to 21,
+            InstrumentModel.NIU_NXT_MASTER_2025 to 21,
+            InstrumentModel.NIU_FXT_ULTRA_2025 to 21,
+            InstrumentModel.NIU_NXT_HYPER to 20,
+            InstrumentModel.NIU_NX_HYPER to 21,
+        )
+        for ((model, expected) in defaults) {
+            assertEquals(expected, niuDashboardBlePreference(model, null))
+            assertEquals(expected, niuDashboardBlePreference(model, 10))
             assertEquals(20, niuDashboardBlePreference(model, 20))
             assertEquals(21, niuDashboardBlePreference(model, 21))
         }
-        assertNull(niuDashboardBlePreference(InstrumentModel.NIU_FXT_ULTRA_2025, null))
-        assertNull(niuDashboardBlePreference(InstrumentModel.NIU_NXT_HYPER, null))
+        for (other in listOf(InstrumentModel.NIU_BLE, InstrumentModel.NIU_480, InstrumentModel.NIU_1024)) {
+            assertNull(niuDashboardBlePreference(other, null))
+            assertNull(niuDashboardBlePreference(other, 21))
+        }
     }
 
     @Test fun linkNamesAreRankedWithoutMatchingOtherBrands() {

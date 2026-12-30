@@ -476,10 +476,16 @@ internal const val NiuBleCustomPresetVersion20 = 20
 internal const val NiuBleCustomPresetVersion21 = 21
 
 /** Wi-Fi dashboard preset UI only. Never select GATT services or change account credentials here. */
-internal fun niuDashboardBlePreference(model: InstrumentModel, observed: Int?): Int? = when (model) {
-    InstrumentModel.NIU_NX_PRO_2025, InstrumentModel.NIU_FX_PRO_2025,
-    InstrumentModel.NIU_NXT_MASTER_2025 -> observed?.takeIf { it == 20 || it == 21 } ?: 21
-    else -> null
+internal fun niuDashboardBlePreference(model: InstrumentModel, observed: Int?): Int? {
+    val reference = when (model) {
+        InstrumentModel.NIU_NXT_HYPER -> 20
+        InstrumentModel.NIU_OS_FIVE, InstrumentModel.NIU_U3_2026,
+        InstrumentModel.NIU_NX_PRO_2025, InstrumentModel.NIU_FX_PRO_2025,
+        InstrumentModel.NIU_NXT_MASTER_2025, InstrumentModel.NIU_FXT_ULTRA_2025,
+        InstrumentModel.NIU_NX_HYPER -> 21
+        else -> return null
+    }
+    return observed?.takeIf { it == 20 || it == 21 } ?: reference
 }
 
 /** Default BLE version hint; FXT Sport keeps reference 20 but follows a live 20/21 observation. */

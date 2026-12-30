@@ -87,20 +87,22 @@ Local CarPlay requires an iPhone running iOS 16 or later. On Android, use a phon
 
 Choose NIU Wi-Fi under Current Output, then open Settings → 车型预设 and select the **dashboard installed on the vehicle**, especially after a retrofit. Wi-Fi and Bluetooth presets are each listed by model year, newest first. Test results apply only to the combinations listed.
 
-| Dashboard profile | Connection | Video size | Default output | Vehicle testing |
-| --- | --- | --- | --- | --- |
-| 小牛 NX 风速 Pro 2026 5 寸 | iOS dashboard Wi-Fi / Android Wi-Fi Direct | 800×480 | 60 FPS · 6 Mbps | iOS verified / Android verified |
-| 小牛 U3 Pro 2026 4.3 寸 | Dashboard Wi-Fi | 480×192 | 60 FPS · 6 Mbps | iOS verified |
-| 小牛 NX Pro 2025 5 寸 | iOS compatible Wi-Fi / Android phone hotspot | 800×336 | 60 FPS · 6 Mbps | iOS verified / Android verified |
-| 小牛 FX Pro 2025 5 寸 | iOS compatible Wi-Fi / Android phone hotspot | 800×336 | 60 FPS · 6 Mbps | iOS verified / Android verified |
-| 小牛 NXT Ultra 2025 5 寸 | iOS compatible Wi-Fi / Android phone hotspot | 800×336 | 60 FPS · 6 Mbps | Android verified |
-| 小牛 FXT Ultra 2025 5 寸 | iOS compatible Wi-Fi / Android phone hotspot | 800×336 | 60 FPS · 6 Mbps | Unverified |
-| 小牛 NXT Hyper 2024 5 寸 | iOS dashboard Wi-Fi / Android phone hotspot | 800×260 | 60 FPS · 6 Mbps | iOS verified / Android verified |
-| 小牛 NX Hyper 2024 5 寸 | iOS dashboard Wi-Fi / Android phone hotspot | 800×480 | 60 FPS · 6 Mbps | iOS verified / Android verified |
+| Dashboard profile | Connection | Bluetooth protocol | Video size | Default output | Vehicle testing |
+| --- | --- | --- | --- | --- | --- |
+| 小牛 NX 风速 Pro 2026 5 寸 | iOS dashboard Wi-Fi / Android Wi-Fi Direct | Bluetooth 21 | 800×480 | 60 FPS · 6 Mbps | iOS verified / Android verified |
+| 小牛 U3 Pro 2026 4.3 寸 | Dashboard Wi-Fi | Bluetooth 21 | 480×192 | 60 FPS · 6 Mbps | iOS verified |
+| 小牛 NX Pro 2025 5 寸 | iOS compatible Wi-Fi / Android phone hotspot | Bluetooth 21 | 800×336 | 60 FPS · 6 Mbps | iOS verified / Android verified |
+| 小牛 FX Pro 2025 5 寸 | iOS compatible Wi-Fi / Android phone hotspot | Bluetooth 21 | 800×336 | 60 FPS · 6 Mbps | iOS verified / Android verified |
+| 小牛 NXT Ultra 2025 5 寸 | iOS compatible Wi-Fi / Android phone hotspot | Bluetooth 21 | 800×336 | 60 FPS · 6 Mbps | Android verified |
+| 小牛 FXT Ultra 2025 5 寸 | iOS compatible Wi-Fi / Android phone hotspot | Bluetooth 21 | 800×336 | 60 FPS · 6 Mbps | Unverified |
+| 小牛 NXT Hyper 2024 5 寸 | iOS dashboard Wi-Fi / Android phone hotspot | Bluetooth 20 | 800×260 | 60 FPS · 6 Mbps | iOS verified / Android verified |
+| 小牛 NX Hyper 2024 5 寸 | iOS dashboard Wi-Fi / Android phone hotspot | Bluetooth 21 | 800×480 | 60 FPS · 6 Mbps | iOS verified / Android verified |
 
 > On Android, NX Pro was verified with both phone hotspot and compatible Wi-Fi. NXT Ultra was verified with phone hotspot only. Compatible Wi-Fi remains unverified on NXT Ultra.
 
-In Bluetooth Presets, the 2025 NX Pro, FX Pro and NXT Ultra default to Bluetooth 21. A saved custom choice or an observed version for the selected device takes priority. FXT Ultra keeps its existing settings pending verification. Connections use the services detected on the dashboard.
+The Bluetooth protocol column lists reference versions. FX Pro and FXT Ultra are listed as Bluetooth 21 pending confirmation on the dashboard. Connections use the Bluetooth services detected on the dashboard.
+
+In Bluetooth Presets, NXT Hyper 2024 defaults to Bluetooth 20. The other seven NIU Wi-Fi models default to Bluetooth 21. A saved custom choice takes priority, followed by the version detected on the selected dashboard, then the model default.
 
 > For NXT Hyper and NX Hyper, use dashboard Wi-Fi on iOS and a phone hotspot on Android. U3 Pro uses dashboard Wi-Fi. NX Wind Pro 2026 uses dashboard Wi-Fi on iOS and native Wi-Fi Direct on Android.
 

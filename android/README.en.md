@@ -201,7 +201,7 @@ In Settings → Battery & BMS, scan for a device, configure the battery card, or
 
 **Output settings** · Open Bluetooth → Image settings to adjust the per-image limit (1024–9216 bytes). Timing, keepalive and receipt timeouts are under Connection and keepalive. In Wi-Fi output settings, open Video transmission for large-frame protection and fragment delay.
 
-In Bluetooth Presets, the 2025 NX Pro, FX Pro and NXT Ultra default to Bluetooth 21. A saved custom choice or an observed version for the selected device takes priority. FXT Ultra keeps its existing settings pending verification. Connections use the services detected on the dashboard.
+In Bluetooth Presets, NXT Hyper 2024 defaults to Bluetooth 20. The other seven NIU Wi-Fi models default to Bluetooth 21. A saved custom choice takes priority, followed by the version detected on the selected dashboard, then the model default. Connections use the Bluetooth services detected on the dashboard.
 
 In BLE 20 Compatibility, NXT Play and both Wind Plus presets use a minimum of 450 ms for up to 6 chunks, 550 ms for 7–8 chunks and 650 ms for 9 or more. Longer user intervals and queue delays still apply.
 

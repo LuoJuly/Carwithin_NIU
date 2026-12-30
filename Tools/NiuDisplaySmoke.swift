@@ -1345,13 +1345,17 @@ struct NiuDisplaySmoke {
         precondition(nx25.modelIdentity == .nxPro2025 && NiuModelIdentity.nxPro2025.preset == nx25)
         precondition(!NiuModelIdentity.nxPro2025.requiresDirectP2P && nx25.standardVideoDefaults == nil)
         precondition(NiuModelIdentity.nxPro2025.usesPhoneHotspotCompatibility)
-        for dashboard in [NiuModelIdentity.nxPro2025, .fxPro2025, .nxtMaster2025] {
-            precondition(dashboard.dashboardBLEPreference(observed: nil) == 21)
-            precondition(dashboard.dashboardBLEPreference(observed: 20) == 20)
-            precondition(dashboard.dashboardBLEPreference(observed: 21) == 21)
+        for dashboard in NiuPreset.niuModelCases + [.nxtHyper336] {
+            let model = dashboard.modelIdentity
+            let expected = (dashboard == .nxtHyper260 || dashboard == .nxtHyper336) ? 20 : 21
+            precondition(dashboard.dashboardBLEPreference(model: model, observed: nil) == expected)
+            precondition(dashboard.dashboardBLEPreference(model: model, observed: 10) == expected)
+            precondition(dashboard.dashboardBLEPreference(model: model, observed: 20) == 20)
+            precondition(dashboard.dashboardBLEPreference(model: model, observed: 21) == 21)
         }
-        precondition(NiuModelIdentity.fxtUltra2025.dashboardBLEPreference(observed: nil) == nil)
-        precondition(NiuModelIdentity.nxHyper2026.dashboardBLEPreference(observed: nil) == nil)
+        precondition(NiuPreset.nxtHyper336.dashboardBLEPreference(model: .nxPro2025, observed: nil) == 21)
+        precondition(NiuPreset.custom.dashboardBLEPreference(model: nil, observed: 21) == nil)
+        precondition(NiuPreset.niuOS800x480.dashboardBLEPreference(model: nil, observed: nil) == nil)
         precondition(NiuModelIdentity.fxPro2025.usesPhoneHotspotCompatibility)
         precondition(!NiuModelIdentity.nxWindPro2026.usesPhoneHotspotCompatibility,
                      "NX Wind Pro keeps ordinary dashboard Wi-Fi on iOS")

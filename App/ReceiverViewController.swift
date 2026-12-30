@@ -17056,9 +17056,11 @@ extension ReceiverViewController {
 
     private func niuBLEDefaultProtocolVersion(for model: NiuPhotoModel) -> Int {
         let observed = niuBLEObservedProtocol()
-        if outputMode == .niu, !needsNiuModelSelection,
-           let version = NiuVideoSettings.load().model?.dashboardBLEPreference(observed: observed) {
-            return version
+        if outputMode == .niu, !needsNiuModelSelection {
+            let video = NiuVideoSettings.load()
+            if let version = video.preset.dashboardBLEPreference(model: video.model, observed: observed) {
+                return version
+            }
         }
         return model.defaultBLEProtocolVersion(observed: observed)
     }
