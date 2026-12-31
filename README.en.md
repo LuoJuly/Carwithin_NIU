@@ -32,11 +32,11 @@ CarPlay and CarLife show local previews on iOS and Android. The Android screen m
     <td width="50%"><strong>AMap · Night navigation</strong><br><img src="docs/images/projection/amap-night.svg" width="460" alt="AMap · Night navigation"></td>
   </tr>
   <tr>
-    <td width="50%"><strong>Ride dashboard · Snow</strong><br><img src="docs/images/projection/dash-snow.svg" width="460" alt="Ride dashboard · Snow"></td>
-    <td width="50%"><strong>Ride dashboard · Sunset</strong><br><img src="docs/images/projection/dash-sunset.svg" width="460" alt="Ride dashboard · Sunset"></td>
+    <td width="50%"><strong>Ride dashboard · Snow</strong><br><img src="docs/images/projection/dash-snow.svg" width="460" alt="Ride dashboard · Snow, showing front and rear tire pressure"></td>
+    <td width="50%"><strong>Ride dashboard · Sunset</strong><br><img src="docs/images/projection/dash-sunset.svg" width="460" alt="Ride dashboard · Sunset, showing front and rear tire pressure"></td>
   </tr>
   <tr>
-    <td width="50%"><strong>Ride dashboard · Black</strong><br><img src="docs/images/projection/dash-black.svg" width="460" alt="Ride dashboard · Black"></td>
+    <td width="50%"><strong>Ride dashboard · Black</strong><br><img src="docs/images/projection/dash-black.svg" width="460" alt="Ride dashboard · Black, showing front and rear tire pressure"></td>
     <td width="50%"><strong>Android screen mirroring · Photo</strong><br><img src="docs/images/projection/android-mirror-gold.png" width="460" alt="Android screen mirroring"></td>
   </tr>
 </table>
@@ -51,7 +51,7 @@ Wi-Fi projection reuses an authorized Bluetooth 21 connection matching the selec
 
 Android supports [CarLife Ultra](android/README.en.md#carlife-ultra-experimental) on NIU Wi-Fi and Bluetooth displays. Download Single 547 for all nine layouts.
 
-All nine layouts from theme 547 use the Golden Ratio setting at 800 × 480. The map and readings are simulated. Select a preview to view it at full size.
+All nine layouts from theme 547 use the Golden Ratio setting at 800 × 480. The bottom row shows front and rear tire pressure in bar, from left to right. The map and readings are simulated. Select a preview to view it at full size.
 
 <table>
   <tr>

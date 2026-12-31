@@ -10,6 +10,21 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 class NiuUltraTest {
+    @Test fun pressureRowHasEqualMarginsIncludingTheUnitAcrossStyles() {
+        val edge = UltraPressureRow.valueOffset + 36f / 2
+        assertEquals(-edge, UltraPressureRow.iconOffset - 16f / 2, .01f)
+        assertEquals(-(UltraPressureRow.unitX + 8), UltraPressureRow.frontCenter - edge, .01f)
+        assertTrue(UltraPressureRow.frontCenter + edge < UltraPressureRow.rearCenter - edge)
+        assertTrue(UltraPressureRow.rearCenter + edge < UltraPressureRow.unitX - 8)
+        assertTrue(UltraPressureRow.unitX + 8 < 78)
+        for ((w, h) in listOf(345f to 255f, 800f to 260f, 800f to 480f)) {
+            for (style in UltraStyle.values()) for (ratio in UltraProportion.values()) {
+                val footer = requireNotNull(ultraLayout(w, h, true, style, ratio).footer)
+                assertEquals(w / 2, footer.cx, .01f)
+            }
+        }
+    }
+
     @Test fun mediaPressureStaysInsideGlassOnBothScreenShapes() {
         for ((w,h) in listOf(345f to 255f, 800f to 260f, 800f to 480f)) {
             for (ratio in UltraProportion.values()) {

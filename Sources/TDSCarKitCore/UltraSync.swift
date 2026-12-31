@@ -158,6 +158,15 @@ struct UltraPreviewRoute {
     }
 }
 
+/// Center the entire row, including the trailing unit, in a 156-point strip.
+enum UltraPressureRow {
+    static let frontCenter: CGFloat = -42
+    static let rearCenter: CGFloat = 22
+    static let iconOffset: CGFloat = -18
+    static let valueOffset: CGFloat = 8
+    static let unitX: CGFloat = 60
+}
+
 /// Top-left coordinates in actual output pixels, shared by negotiation, preview and composition.
 struct UltraPanel: Sendable {
     let size: CGSize

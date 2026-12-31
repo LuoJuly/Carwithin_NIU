@@ -3,6 +3,15 @@ import CoreGraphics
 @testable import TDSCarKitCore
 
 final class UltraTests: XCTestCase {
+    func testPressureRowHasEqualMarginsIncludingTheUnit() {
+        let edge = UltraPressureRow.valueOffset + 36 / 2
+        XCTAssertEqual(UltraPressureRow.iconOffset - 16 / 2, -edge)
+        XCTAssertEqual(UltraPressureRow.frontCenter - edge, -(UltraPressureRow.unitX + 8))
+        XCTAssertLessThan(UltraPressureRow.frontCenter + edge, UltraPressureRow.rearCenter - edge)
+        XCTAssertLessThan(UltraPressureRow.rearCenter + edge, UltraPressureRow.unitX - 8)
+        XCTAssertLessThan(UltraPressureRow.unitX + 8, 78)
+    }
+
     func testSinglePowerKeepsSpeedAndRangeIndependent() throws {
         let name = UUID().uuidString
         let prefs = try XCTUnwrap(UserDefaults(suiteName: name))
@@ -86,7 +95,10 @@ final class UltraTests: XCTestCase {
                         XCTAssertLessThan(route.arrow.maxX, route.logo.minX)
                         XCTAssertFalse(panel.map.intersects(panel.left))
                         if let right = panel.right { XCTAssertFalse(panel.map.intersects(right)) }
-                        if let bar = panel.footer { XCTAssertTrue(panel.canvas.contains(bar)) }
+                        if let bar = panel.footer {
+                            XCTAssertTrue(panel.canvas.contains(bar))
+                            XCTAssertEqual(bar.midX, panel.canvas.midX, accuracy: 0.01)
+                        }
                     }
                 }
             }

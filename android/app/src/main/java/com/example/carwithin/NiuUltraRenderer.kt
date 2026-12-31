@@ -350,13 +350,13 @@ internal class UltraRenderer(private val onDock: (UltraMapMode) -> Unit = {}) {
             solid(0xff191a1e.toInt())
             c.drawRoundRect(-78f,-10f,78f,10f,10f,10f,paint)
         }
-        val frontX = if (media) -56f else -61f
-        val rearX = if (media) 15f else 7f
-        NiuTirePressureIcon.draw(c, frontX, 0f, 16f, front = true, light = light)
-        NiuTirePressureIcon.draw(c, rearX, 0f, 16f, front = false, light = light)
-        text(c,front,frontX+29f,0f,15f,35f,ink,true)
-        text(c,rear,rearX+29f,0f,15f,35f,ink,true)
-        text(c,"bar",if (media) 69f else 63f,.65f,11f,18f,icon,true)
+        for (i in 0..1) {
+            val center = if (i == 0) UltraPressureRow.frontCenter else UltraPressureRow.rearCenter
+            NiuTirePressureIcon.draw(c, center + UltraPressureRow.iconOffset, 0f, 16f, front = i == 0, light = light)
+            text(c, if (i == 0) front else rear, center + UltraPressureRow.valueOffset, 0f, 15f, 36f, ink, true)
+        }
+        val unitInk = Color.argb(199, Color.red(icon), Color.green(icon), Color.blue(icon))
+        text(c, "bar", UltraPressureRow.unitX, 1f, 10f, 16f, unitInk, true)
         c.restore()
     }
 

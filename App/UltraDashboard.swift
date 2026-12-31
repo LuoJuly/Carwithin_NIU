@@ -626,16 +626,17 @@ final class UltraDashboard: @unchecked Sendable {
             UIBezierPath(roundedRect: CGRect(x: -78, y: -10, width: 156, height: 20), cornerRadius: 10).fill()
         }
         for i in 0..<2 {
-            let x: CGFloat = glass ? (i == 0 ? -56 : 15) : (i == 0 ? -61 : 7)
+            let center = i == 0 ? UltraPressureRow.frontCenter : UltraPressureRow.rearCenter
             if glass { ctx.setAlpha(0.86) }
-            NiuTirePressureIcon.draw(in: ctx, center: CGPoint(x: x, y: 0), size: 16, front: i == 0, pale: glass)
+            NiuTirePressureIcon.draw(in: ctx, center: CGPoint(x: center + UltraPressureRow.iconOffset, y: 0),
+                                     size: 16, front: i == 0, pale: glass)
             if glass { ctx.setAlpha(1) }
-            label(rows[2+i].replacingOccurrences(of: " bar", with: ""), at: CGPoint(x: x+29, y: 0),
+            label(rows[2+i].replacingOccurrences(of: " bar", with: ""),
+                  at: CGPoint(x: center + UltraPressureRow.valueOffset, y: 0),
                   size: 15, color: ink, limit: 36)
         }
-        label("bar", at: CGPoint(x: glass ? 69 : 64, y: 1), size: 11,
-              color: glass ? NiuTirePressureIcon.color(pale: true).withAlphaComponent(0.86) : .lightGray,
-              limit: glass ? 18 : 20)
+        label("bar", at: CGPoint(x: UltraPressureRow.unitX, y: 1), size: 10,
+              color: NiuTirePressureIcon.color(pale: glass).withAlphaComponent(0.78), limit: 16)
     }
 
     private static func drawWeather(_ drawing: Drawing, in ctx: CGContext, native: Bool) {

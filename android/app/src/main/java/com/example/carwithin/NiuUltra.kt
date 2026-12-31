@@ -224,6 +224,15 @@ internal data class UltraBox(val x: Float, val y: Float, val w: Float, val h: Fl
     }
 }
 
+// Match UltraPressureRow in UltraSync.swift, including the trailing unit in the width.
+internal object UltraPressureRow {
+    const val frontCenter = -42f
+    const val rearCenter = 22f
+    const val iconOffset = -18f
+    const val valueOffset = 8f
+    const val unitX = 60f
+}
+
 internal data class UltraLayout(
     val left: UltraBox, val map: UltraBox, val right: UltraBox, val footer: UltraBox?,
 )

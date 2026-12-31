@@ -26,11 +26,11 @@ CarPlay 和 CarLife 分别截自 iPhone 和安卓手机的本机预览。安卓�
     <td width="50%"><strong>高德地图 · 夜间导航</strong><br><img src="docs/images/projection/amap-night.svg" width="460" alt="高德地图 · 夜间导航"></td>
   </tr>
   <tr>
-    <td width="50%"><strong>骑行仪表 · 雪山</strong><br><img src="docs/images/projection/dash-snow.svg" width="460" alt="骑行仪表 · 雪山"></td>
-    <td width="50%"><strong>骑行仪表 · 日落余晖</strong><br><img src="docs/images/projection/dash-sunset.svg" width="460" alt="骑行仪表 · 日落余晖"></td>
+    <td width="50%"><strong>骑行仪表 · 雪山</strong><br><img src="docs/images/projection/dash-snow.svg" width="460" alt="骑行仪表 · 雪山，显示前后轮胎压"></td>
+    <td width="50%"><strong>骑行仪表 · 日落余晖</strong><br><img src="docs/images/projection/dash-sunset.svg" width="460" alt="骑行仪表 · 日落余晖，显示前后轮胎压"></td>
   </tr>
   <tr>
-    <td width="50%"><strong>骑行仪表 · 纯黑</strong><br><img src="docs/images/projection/dash-black.svg" width="460" alt="骑行仪表 · 纯黑"></td>
+    <td width="50%"><strong>骑行仪表 · 纯黑</strong><br><img src="docs/images/projection/dash-black.svg" width="460" alt="骑行仪表 · 纯黑，显示前后轮胎压"></td>
     <td width="50%"><strong>安卓整屏投屏 · 实拍</strong><br><img src="docs/images/projection/android-mirror-gold.png" width="460" alt="安卓整屏投屏 · 实拍"></td>
   </tr>
 </table>
@@ -45,7 +45,7 @@ Wi-Fi 投屏仅复用已授权、匹配当前预设且总线已知的蓝牙 21 �
 
 安卓小牛 Wi-Fi 和蓝牙仪表支持 [CarLife Ultra](android/README.md#carlife-ultra实验)。下载单表盘版 547 即可使用全部九款布局。
 
-以下是 547 主题的全部九款表盘，均采用黄金比例，分辨率为 800 × 480。地图和仪表读数为模拟数据，点击图片可查看原图。
+以下九款 547 主题表盘均采用黄金比例，分辨率为 800 × 480。底部胎压栏从左到右显示前轮和后轮胎压，单位为 bar。地图和仪表读数为模拟数据，点击图片可查看原图。
 
 <table>
   <tr>
