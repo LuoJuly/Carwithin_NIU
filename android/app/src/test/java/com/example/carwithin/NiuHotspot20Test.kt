@@ -6,6 +6,27 @@ import javax.crypto.Cipher
 import javax.crypto.spec.SecretKeySpec
 
 class NiuHotspot20Test {
+    @Test fun wifiSettingsAreIndependentOfPhotoModelAndOtherWifiPresets() {
+        val prefs = NiuAspectCompensationTest.MemoryPrefs()
+        val a = NiuWifiBleSettings.key(InstrumentModel.NIU_NX_HYPER, null)
+        val b = NiuWifiBleSettings.key(InstrumentModel.NIU_NXT_HYPER, null)
+        val custom = NiuWifiBleSettings.key(InstrumentModel.NIU_NX_HYPER, "one")
+        val other = NiuWifiBleSettings.key(InstrumentModel.NIU_NX_HYPER, "two")
+        val photo = NiuBleTransferConfigStore.modelKey(NiuPhotoModel.WIND, 21)
+        prefs.edit().putString(photo, "original").apply()
+        assertEquals(NiuWifiBleSettings(true, true, true), NiuWifiBleSettings.load(prefs, a))
+        for (mask in 0..7) {
+            val edited = NiuWifiBleSettings(mask and 1 != 0, mask and 2 != 0, mask and 4 != 0)
+            edited.save(prefs, a)
+            assertEquals(edited, NiuWifiBleSettings.load(prefs, a))
+            assertEquals(NiuWifiBleSettings(), NiuWifiBleSettings.load(prefs, b))
+            assertEquals(NiuWifiBleSettings(), NiuWifiBleSettings.load(prefs, custom))
+        }
+        NiuWifiBleSettings(false, true, false).save(prefs, custom)
+        assertEquals(NiuWifiBleSettings(), NiuWifiBleSettings.load(prefs, other))
+        assertEquals("original", prefs.getString(photo, null))
+    }
+
     @Test fun wifiNavigationReusesBleFieldsAndRequiresDatabaseAck() {
         for (bus in listOf(true, false)) for (action in NiuPhotoEntryAction.entries) {
             val op = NiuHotspot20.navigation(bus, action)
@@ -24,7 +45,7 @@ class NiuHotspot20Test {
 
     @Test fun wifiStopRespectsEveryToggleCombinationAndEntryConfirmation() {
         for (mask in 0..7) {
-            val config = NiuBleTransferConfig(autoNavigationEntry = mask and 1 != 0,
+            val config = NiuWifiBleSettings(autoNavigationEntry = mask and 1 != 0,
                 autoNavigationEnd = mask and 2 != 0, autoNavigationExit = mask and 4 != 0)
             val expected = listOfNotNull(NiuPhotoEntryAction.END.takeIf { mask and 2 != 0 },
                 NiuPhotoEntryAction.STOP.takeIf { mask and 4 != 0 })
