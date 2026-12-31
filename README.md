@@ -778,19 +778,10 @@ errno 49 = `EADDRNOTAVAIL`，当前 Wi-Fi 地址不可用或不是仪表热点�
 
 - [小牛仪表与投屏设置](docs/小牛GO投屏与仪表适配.md)
 - [上游说明（中文）](README.upstream.md) · [Upstream guide (English)](README.upstream.en.md)
-- [1.5.31 历史使用说明](docs/使用说明.md)
+- [1.5.31 历史使用说明](docs/使用说明.md) · [版本记录](Release/RELEASE_NOTES-1.5.31.md)
 - [开发记录与版本历史](docs/小牛5寸仪表适配-开发记录与版本历史.md)
 - [历史协议与性能测试记录](docs/小牛5寸仪表适配-调研报告-20261210.md)
 - 上游 CarWithin 文档：`README.upstream.md`
-
-## 历史版本 1.5.31
-
-```text
-Release/CarWithin-1.5.31-niu-unsigned-sanitized.ipa
-SHA-256: cd8bc5d8ccae077a3e8dceeb6d4192ea4ba02de0ee7f556be07e2969068346f7
-```
-
-这个历史版本没有应用内身份导入菜单。需要在安装后导入身份时，请使用支持该功能的新构建。
 
 ## 致谢
 

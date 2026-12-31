@@ -1,6 +1,8 @@
 # Release · 1.5.31
 
-## 文件
+## 历史安装包
+
+仓库已移除 1.5.31 的 IPA。以下信息仅供核对已有副本。使用 `Tools/package_local_ipa.py` 处理其他版本时，请用 `--ipa` 指定本地安装包，并用 `--sha256` 提供对应的校验值。
 
 ```text
 CarWithin-1.5.31-niu-unsigned-sanitized.ipa

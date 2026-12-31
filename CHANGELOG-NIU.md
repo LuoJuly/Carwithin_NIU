@@ -35,9 +35,4 @@
 
 ## 1.5.31 Release
 
-```text
-Release/CarWithin-1.5.31-niu-unsigned-sanitized.ipa
-SHA-256: cd8bc5d8ccae077a3e8dceeb6d4192ea4ba02de0ee7f556be07e2969068346f7
-```
-
-未签名，且已移除 MFi 身份文件；使用前需自行注入并重签，见 `Release/README.md`。
+仓库已移除历史安装包。已有副本的校验信息见 [1.5.31 发布说明](Release/README.md)。
