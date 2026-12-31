@@ -3892,7 +3892,8 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             cacheState = amapBasemap != nil ? 1 : 0
         }
         let effectivePreload = basemapCachePreloadEnabled
-        return "provider=\(routeServiceProvider.rawValue) basemap=\(basemapName) mode=\(mode.rawValue) follow=\(isNavigationFollowing ? 1 : 0) fix=\(fix) cachedPosition=\(showingLastMapPosition ? 1 : 0) snapshot=\(snapshotState) preload=\(effectivePreload ? 1 : 0) cache=\(cacheState) background=\(isBackgroundExecution ? 1 : 0)"
+        let drawAge = lastMapRenderAt > 0 ? String(format: "%.2f", max(0, clock() - lastMapRenderAt)) : "-"
+        return "mapDraws=\(mapRenderCount) drawAgeSec=\(drawAge) drawMs=\(lastMapDrawMilliseconds) provider=\(routeServiceProvider.rawValue) basemap=\(basemapName) mode=\(mode.rawValue) follow=\(isNavigationFollowing ? 1 : 0) fix=\(fix) cachedPosition=\(showingLastMapPosition ? 1 : 0) snapshot=\(snapshotState) preload=\(effectivePreload ? 1 : 0) cache=\(cacheState) background=\(isBackgroundExecution ? 1 : 0)"
     }
 
     var isRunning: Bool { lock.withLock { running } }
@@ -4192,6 +4193,9 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         lastSnapshotWasRoute = false
         lastSnapshotBuffer = nil
         lastMapRenderAt = 0
+        mapRenderCount = 0
+        lastMapDrawMilliseconds = 0
+        lastMapSpeedText = nil
         lastRouteStatus = nil
         latestLocation = nil
         lastDashValues = nil
@@ -4429,6 +4433,14 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                     announceVoiceGuidanceIfNeeded(at: location)
                 }
                 requestWeatherIfNeeded()
+                // Only a validated, current fix may advance the displayed map.
+                // Leave route, voice, weather and tile requests on their existing schedules.
+                let now = clock()
+                let following = (isNavigationFollowing && hasSelectedRoute) || alignLiveLocation
+                if NiuMapCadence.canDrawFix(following: following, age: now - fixTimestamp,
+                                            sinceDraw: now - lastMapRenderAt) {
+                    drawMap(token: generation, location: location, now: now, localOnly: true)
+                }
             }
         }
     }
@@ -4450,6 +4462,16 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     // MARK: 独立地图（真实定位 + 多路线 + 可选语音 + 可配置偏航重算，无车道级指引）
 
     private var lastMapRenderAt: TimeInterval = 0
+    private var mapRenderCount = 0
+    private var lastMapDrawMilliseconds = 0
+    private var lastMapSpeedText: String?
+
+    private func recordMapDraw(started: TimeInterval, snapshot: NiuRideSnapshot) {
+        lastMapRenderAt = started
+        mapRenderCount += 1
+        lastMapDrawMilliseconds = Int(max(0, min(60, clock() - started)) * 1000)
+        lastMapSpeedText = NiuDashFormatting.speedText(snapshot)
+    }
 
     private func startMapTimer(token: UUID) {
         let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.main)
@@ -5669,7 +5691,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         requestImmediateMapRefresh()
     }
 
-    private func handleAmapMapTick(token: UUID, location: CLLocation, now: TimeInterval) {
+    private func handleAmapMapTick(token: UUID, location: CLLocation, now: TimeInterval, localOnly: Bool) {
         let snapshot = currentSnapshot
         let following = (isNavigationFollowing && hasSelectedRoute) || alignLiveLocation
         let currentWGS = NiuGeoPoint(latitude: location.coordinate.latitude,
@@ -5715,14 +5737,14 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             needsBasemapPrefetch = true
         }
         let amapBasemapReady = amapConsent && !amapKey.isEmpty
-        if needsBasemapPrefetch, amapBasemapReady,
+        if !localOnly, needsBasemapPrefetch, amapBasemapReady,
            !amapBasemapInFlight,
            now - amapBasemapLastAttemptAt >= amapBasemapMinimumInterval,
            now >= amapBasemapRetryAfter,
            let plan = makeAmapBasemapPlan(following: following, location: location,
                                           heading: heading, snapshot: snapshot, now: now) {
             requestAmapBasemapIfNeeded(plan: plan, now: now)
-        } else if needsBasemapPrefetch, !amapBasemapReady, !amapBasemapFallbackActive {
+        } else if !localOnly, needsBasemapPrefetch, !amapBasemapReady, !amapBasemapFallbackActive {
             onAmapMapDiagnostic?(amapKey.isEmpty && !amapConsent
                 ? "高德底图未启用：缺少 Key 与授权，保留路线示意（未发送高德请求）"
                 : (amapKey.isEmpty
@@ -5733,8 +5755,9 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         let headingClose = !following || lastAmapRenderHeading.map {
             abs(NiuNavigationGeometry.angularDelta(from: $0, to: heading)) < 2
         } ?? false
-        let reuseDistance: Double = following ? 1.5 : 8
+        let reuseDistance: Double = following ? 0.35 : 8
         let canReuseFrame = !pendingExplicitMapRefresh &&
+            (!following || lastMapSpeedText == NiuDashFormatting.speedText(snapshot)) &&
             lastSnapshotBuffer != nil &&
             lastSnapshotWasRoute == routeActive &&
             lastAmapRenderUsedBasemap == basemapUsable &&
@@ -5768,8 +5791,8 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             return
         }
         let cadence: TimeInterval
-        if following && basemapUsable {
-            cadence = max(0.17, min(0.5, Double(NiuMapCadence.milliseconds(speedKmh: snapshot.speedKmh)) / 1000))
+        if following {
+            cadence = NiuMapCadence.followInterval
         } else {
             cadence = max(1.5, Double(NiuMapCadence.milliseconds(speedKmh: snapshot.speedKmh)) / 1000 * 3)
         }
@@ -5923,7 +5946,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         guard let cgImage = finalImage.cgImage,
               let buffer = NiuPixelBufferRenderer.render(
                 image: cgImage, width: Int(targetSize.width), height: Int(targetSize.height)) else { return }
-        lastMapRenderAt = now
+        recordMapDraw(started: now, snapshot: snapshot)
         lastSnapshotLocation = location
         lastSnapshotWasRoute = routeActive
         lastSnapshotBuffer = buffer
@@ -6308,7 +6331,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         }
     }
 
-    private func handleOSMMapTick(token: UUID, location: CLLocation, now: TimeInterval) {
+    private func handleOSMMapTick(token: UUID, location: CLLocation, now: TimeInterval, localOnly: Bool) {
         guard token == generation, isRunning, !previewSuspended, mode == .liveMap,
               locationAuthorized, streetBasemap == .openFreeMap else { return }
         let snapshot = currentSnapshot
@@ -6335,22 +6358,28 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             if following, routeActive { refreshNavigationHUDIfNeeded() }
             return
         }
-        let previousTiles = Set(osmPlannedTiles)
-        if plan.tiles != osmPlannedTiles {
-            let newTiles = plan.tiles.filter { !previousTiles.contains($0) }
-            osmPlannedTiles = plan.tiles
-            for tile in newTiles where osmDecodedTiles[tile] != nil { osmCacheHits += 1 }
-            osmNeedsRedraw = true
+        // A fix can reuse decoded tiles. Only the regular tick advances the
+        // request plan, so a new GPS callback never starts extra downloads.
+        if localOnly {
+            guard plan.tiles == osmPlannedTiles else { return }
+        } else {
+            let previousTiles = Set(osmPlannedTiles)
+            if plan.tiles != osmPlannedTiles {
+                let newTiles = plan.tiles.filter { !previousTiles.contains($0) }
+                osmPlannedTiles = plan.tiles
+                for tile in newTiles where osmDecodedTiles[tile] != nil { osmCacheHits += 1 }
+                osmNeedsRedraw = true
+            }
+            osmCurrentPlan = plan
+            if osmTileFailures.count > 128 {
+                osmTileFailures = osmTileFailures.filter { now < $0.value }
+            }
+            let lookaheadProgress = isNavigationFollowing && routeActive ? progress : nil
+            updateOSMLookahead(for: plan, location: location, snapshot: snapshot,
+                               progress: lookaheadProgress, routeActive: routeActive, now: now)
+            requestOSMTilesIfNeeded(for: plan, now: now)
+            requestOSMPrefetchIfIdle(for: plan, now: now)
         }
-        osmCurrentPlan = plan
-        if osmTileFailures.count > 128 {
-            osmTileFailures = osmTileFailures.filter { now < $0.value }
-        }
-        let lookaheadProgress = isNavigationFollowing && routeActive ? progress : nil
-        updateOSMLookahead(for: plan, location: location, snapshot: snapshot,
-                           progress: lookaheadProgress, routeActive: routeActive, now: now)
-        requestOSMTilesIfNeeded(for: plan, now: now)
-        requestOSMPrefetchIfIdle(for: plan, now: now)
         let isNight = mapInterfaceStyle == .dark
         let moved = lastOSMRenderLocation.map {
             $0.distance(from: location) >= (following ? 0.35 : 1.0)
@@ -6364,15 +6393,15 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             lastOSMRenderRouteRevision != routeGeometryRevision ||
             lastOSMRenderFollowing != following ||
             lastOSMRenderNight != isNight
-        let localCadence = max(0.15, min(0.5, Double(NiuMapCadence.milliseconds(speedKmh: snapshot.speedKmh)) / 1000))
-        let cadence = following ? localCadence
+        let cadence = following ? NiuMapCadence.followInterval
             : max(0.5, Double(NiuMapCadence.milliseconds(speedKmh: snapshot.speedKmh)) / 1000 * 2)
         let canRender = stateChanged || now - lastMapRenderAt >= cadence
         guard canRender else {
             if following, routeActive { refreshNavigationHUDIfNeeded() }
             return
         }
-        guard stateChanged || moved || headingChanged || now - lastMapRenderAt >= max(cadence, 1.0) else {
+        let speedChanged = following && lastMapSpeedText != NiuDashFormatting.speedText(snapshot)
+        guard stateChanged || moved || headingChanged || speedChanged || now - lastMapRenderAt >= max(cadence, 1.0) else {
             if following, routeActive { refreshNavigationHUDIfNeeded() }
             return
         }
@@ -6481,7 +6510,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         guard let cgImage = finalImage.cgImage,
               let buffer = NiuPixelBufferRenderer.render(
                 image: cgImage, width: Int(targetSize.width), height: Int(targetSize.height)) else { return }
-        lastMapRenderAt = now
+        recordMapDraw(started: now, snapshot: snapshot)
         lastSnapshotLocation = location
         lastSnapshotWasRoute = routeActive
         lastSnapshotBuffer = buffer
@@ -6526,14 +6555,15 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             showingLastMapPosition = stale
             redrawCurrentMapInfoBoxes()
         }
-        let now = clock()
+        drawMap(token: token, location: location, now: clock(), localOnly: false)
+    }
+
+    private func drawMap(token: UUID, location: CLLocation, now: TimeInterval, localOnly: Bool) {
+        guard token == generation, isRunning, !previewSuspended, mode == .liveMap, locationAuthorized else { return }
         if streetBasemap == .amap {
-            handleAmapMapTick(token: token, location: location, now: now)
-            return
-        }
-        if streetBasemap == .openFreeMap {
-            handleOSMMapTick(token: token, location: location, now: now)
-            return
+            handleAmapMapTick(token: token, location: location, now: now, localOnly: localOnly)
+        } else if streetBasemap == .openFreeMap {
+            handleOSMMapTick(token: token, location: location, now: now, localOnly: localOnly)
         }
     }
 

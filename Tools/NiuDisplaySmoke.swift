@@ -674,6 +674,11 @@ struct NiuDisplaySmoke {
         preVideoRecoveryPolicy()
         dashboardAPCompatibility()
         blePresetMetadata()
+        precondition(NiuMapCadence.canDrawFix(following: true, age: 0, sinceDraw: 0.1))
+        precondition(!NiuMapCadence.canDrawFix(following: true, age: 0, sinceDraw: 0.09))
+        precondition(!NiuMapCadence.canDrawFix(following: false, age: 0, sinceDraw: 1))
+        precondition(!NiuMapCadence.canDrawFix(following: true, age: 3, sinceDraw: 1))
+        precondition(!NiuMapCadence.canDrawFix(following: true, age: -1, sinceDraw: 1))
         let speeds: [Double?] = [nil, .nan, -1, 0, 1, 10, 10.1, 20, 20.1, 25, 25.1, 30, 31]
         precondition(speeds.map { NiuMapCadence.milliseconds(speedKmh: $0) } ==
                      [500, 500, 500, 500, 170, 170, 200, 200, 250, 250, 320, 320, 500])

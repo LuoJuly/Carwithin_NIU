@@ -12580,9 +12580,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     private func logIndependentMapDiagnosticIfNeeded() {
         guard independentCoordinator.isCastingIndependent,
-              independentCoordinator.activeMode == .liveMap,
-              UIApplication.shared.applicationState == .background else { return }
-        logIndependentMapDiagnostic(CWL("后台周期"))
+              independentCoordinator.activeMode == .liveMap else { return }
+        logIndependentMapDiagnostic(UIApplication.shared.applicationState == .background ? CWL("后台周期") : "foreground")
     }
 
     private func logIndependentMapDiagnostic(_ event: String) {

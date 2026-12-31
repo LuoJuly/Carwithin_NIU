@@ -1369,6 +1369,14 @@ struct NiuAutoFrameRateSchedule: Equatable, Sendable {
 /// CarPlay 源帧率自动档的纯解析：启动 CarPlay 时按当时的输出帧率选择 30 或 60。
 /// 手动 30 / 60 优先；未知存档值按自动处理，返回值始终为正。
 enum NiuMapCadence {
+    // Local following frames only. Network refresh, overview and the optional
+    // 2–6 FPS transport preset keep their separate budgets.
+    static let followInterval: TimeInterval = 0.1
+
+    static func canDrawFix(following: Bool, age: TimeInterval, sinceDraw: TimeInterval) -> Bool {
+        following && (0...2).contains(age) && (sinceDraw >= followInterval || sinceDraw < 0)
+    }
+
     static func milliseconds(speedKmh: Double?) -> Int {
         guard let speedKmh, speedKmh.isFinite, speedKmh > 0, speedKmh <= 30 else { return 500 }
         if speedKmh <= 10 { return 170 }

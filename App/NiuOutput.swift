@@ -583,6 +583,8 @@ final class NiuOutput: @unchecked Sendable {
         private var lastReportAt = ProcessInfo.processInfo.systemUptime
         private var lastReportFrames = 0
         private var peakWriteMilliseconds = 0
+        private var previousVideoWrite: TimeInterval?
+        private var longestVideoGap: TimeInterval = 0
         private var inputResyncCount = 0
         private var decodeFailureCount = 0
         private var lastSentHash: UInt64?
@@ -2148,6 +2150,12 @@ final class NiuOutput: @unchecked Sendable {
                 emitDiagnostic(.firstFrameWritten)
                 emitRuntimeStatus()
             }
+            if independentSource {
+                if let previousVideoWrite {
+                    longestVideoGap = max(longestVideoGap, wroteAt - previousVideoWrite)
+                }
+                previousVideoWrite = wroteAt
+            }
             framesSent += 1
             maxFrameBytes = max(maxFrameBytes, frame.data.count)
             if largeFrameWarning.shouldLog(bytes: frame.data.count, at: wroteAt) {
@@ -2177,6 +2185,10 @@ final class NiuOutput: @unchecked Sendable {
             }
             let kbps = framesSent > 0 ? (bytesSent * 8 / 1000) / max(1, Int(now - startTime)) : 0
             var sentSummary = CWL("小牛 H.264：已发送 {1} 帧、跳过 {2} 张静止画面，平均 {3} 字节/帧，最大 {4} KB，约 {5} kbps，关键帧请求 {6} 次", [String(describing: (framesSent)), String(describing: (skipped)), String(describing: (bytesSent / max(framesSent, 1))), String(describing: (maxFrameBytes / 1024)), String(describing: (kbps)), String(describing: (requests))])
+            if independentSource {
+                sentSummary += " · writeFPS=\(actualText) maxGapMs=\(Int(longestVideoGap * 1000))"
+                longestVideoGap = 0
+            }
             if dashboardAP {
                 sentSummary += CWL("，本段写入峰值 {1} ms，累计输入积压 {2} 次、解码失败 {3} 次，主动延迟 {4} 秒", [String(describing: (peakWriteMilliseconds)), String(describing: (resyncs)), String(describing: (failures)), String(describing: (activeDelayTimeoutAllowance))])
                 peakWriteMilliseconds = 0
