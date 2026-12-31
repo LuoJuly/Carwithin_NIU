@@ -6,7 +6,9 @@ CarWithin receives the system CarLife interface on the same Android phone and pr
 
 ## Home and settings
 
-Open **Brand and Projection Mode** on Home or under **Settings → Vehicle & Connection**. Search by brand or model, or select NIU, another brand, a browser or an imported profile. Stop projection before switching. Choose **Project Map** or **Project Dashboard** near the preview. You can start or end navigation separately while the map is on the cluster.
+Home, Map, Dashboard and Settings are the four main tabs. On Home, open the current vehicle to select a NIU dashboard. Its profile determines whether projection uses Wi-Fi or Bluetooth. You can also choose a model in Settings → Vehicle & Connection → Vehicle Presets. Switching tabs lets you preview a map or dashboard without changing an active projection.
+
+On Android, choose the phone screen on Home and approve screen sharing to mirror it. The floating tabs use [Kyant0’s AndroidLiquidGlass](https://github.com/Kyant0/AndroidLiquidGlass) (Apache 2.0) with refraction on Android 13+ and blur on Android 12 when hardware acceleration is available. Other devices use a solid floating bar.
 
 | Task | Where to go in Settings |
 | --- | --- |
@@ -98,15 +100,15 @@ Speed, turn and arrival panels follow the map theme, with dark text on white by 
 
 
 
-## Upstream Android 1.2.1 features
+## Logs
 
-This fork targets Android 1.4.2 (build 17). Stop projection and open Settings → Import and manage external vehicles. Import a file or GitHub link, scan a QR code or select an image. Check the source before saving. Select the dashboard hotspot and follow the password hint if provided. Confirm the network in Android. Open Settings → Diagnostics & Logs → Logs to enable Debug Mode, copy recent messages or export retained logs. Review device details before sharing.
+Open Settings → Diagnostics & Logs → Logs to enable Debug Mode, copy recent messages or export retained logs. Review device details before sharing.
 
 ## Download and install
 
 [Download Android builds](https://github.com/LuoJuly/Carwithin_NIU/releases) for Android 8.0 or newer. The current source may include features missing from older builds.
 
-- Choose Wi-Fi 投屏 or 蓝牙投屏 under 品牌与投屏方式 → 小牛, then open 设置 → 车辆与连接 → 车型预设 to select a [NIU profile](../README.en.md#supported-devices). Selecting a model switches to its output mode. Review the recommendation after sign-in or choose manually.
+- Open Settings → Vehicle & Connection → Vehicle Presets to select a [NIU profile](../README.en.md#supported-devices). Selecting a model switches to its output mode. Review the recommendation after sign-in or choose manually.
 - Wi-Fi uses H.264 over TCP 11119. Choose the dashboard AP, phone hotspot, configured network or Wi-Fi Direct. Authorized protocols 20 and 21 offer experimental AP activation and network provisioning. See [setup and verification limits](../README.en.md#ble-provisioning-and-wi-fi-transport).
 - The single-image test opens on the CarWithin logo. Swipe the preview or tap a selector to switch between the logo, demo route and RGB bars. Switching only prepares the JPEG. Confirm while parked to send the displayed image.
 - Bluetooth projection works without joining Wi-Fi or starting a hotspot. Save a device under 蓝牙预设 and test a single JPEG under Bluetooth Images before starting continuous CarLife projection. NX Wind has a reported vehicle result. MT Sport 2026 (4.3-inch display) is verified on Android. NLT Citi 2025 (4.3-inch display) uses the same Bluetooth image parameters as MT Sport 2026 (345×255, 50% first-frame quality, 70% subsequent quality, 300 ms minimum interval, 9216-byte cap) with repeated frames enabled and separate settings; it is verified on Android. NST Sport 2025 uses these defaults and is also verified on Android. NST Citi 2026 (4.3-inch display) uses the same Bluetooth image parameters as NLT Citi 2025 with separate settings. Android requests a 512-byte ATT MTU for v21. NST Citi, NL Citi and FS Citi are unverified. NL Citi 2025 starts with MT Sport settings. FS Citi 2026 starts with NX Wind settings. Both have a 4.3-inch display and save their own settings. NXT2 Citi 2026, NXT2 Sport 2026 and NX Marathon 2026 (5-inch displays) use 345×255 images, 50% first-frame quality, 70% subsequent quality, a 300 ms minimum interval, 494-byte chunks and a 9216-byte cap with repeated frames enabled and separate settings. NX Marathon 2026 has been verified on Android. NXT2 Citi and NXT2 Sport still need vehicle testing. FXT Sport 2025 and NXT Sport 2025 (5-inch displays) use 345×255 images, 50% first-frame quality, 30% subsequent quality and a 9216-byte cap. Both default to a 300 ms minimum interval. The built-in NXT Sport preset uses Bluetooth 20 only. NXT Sport has been verified on Android. On BLE 20, NXT Play 2024 and both Wind Plus models default to Compatibility. MT Sport defaults to 345×255, 50% first-frame quality, 70% subsequent quality and a 300 ms minimum interval with repeated frames enabled. Model defaults under Bluetooth Images stores the projection strategy, automatic same-version fallback on failure, static frame keepalive, 21 automatic image-navigation entry, 21 automatic ordinary-navigation end, 21 automatic image-navigation exit, overlay cleanup, compatible JPEG limit and timing, and business receipt timeout per model and Bluetooth version; device-level advanced settings can override them separately and be cleared. All Bluetooth 21 models default all three navigation flags on (12/13/14), Bluetooth 20 ignores all three; on a normal manual stop, enabled actions run (entry enabled requires confirmed entry, otherwise at least one fully confirmed photo in this session and a known bus; end-only sends 13, exit-only sends 14, both send 14 serially only after a successful reply to 13; rejection, timeout, cancellation or invalidation suppresses later fields, and disconnect, failure or cancellation never writes).
@@ -161,55 +163,16 @@ Use the home screen to preview a map or ride dashboard before connecting to the 
 
 ## Quick start
 
-1. Enable Wi-Fi on the phone and put the dashboard into its projection or connected navigation mode.
-2. From CarWithin's home screen, open Current output, select the dashboard profile, scan, and connect to your dashboard. Grant Android's nearby-device or location permission when prompted.
+1. Enable Wi-Fi or Bluetooth to match your NIU dashboard.
+2. Open the current vehicle on Home, choose your NIU model and follow the connection instructions.
 3. Return home and tap Start local CarLife. Under Settings → CarLife, keep automatic host selection or select an installed host. Follow its connection prompts, then return to CarWithin to view the interface or enter full screen. The app sends video to the connected dashboard and tries to reconnect to the last verified dashboard on a later launch.
-4. If the dashboard stays blank, try the moving test pattern in Current output. Stop CarLife from the home screen when finished.
+4. If no image appears, check the vehicle profile and network or Bluetooth connection. Stop projection on Home before changing models.
 
 After opening the app once, you can long-press the CarWithin launcher icon and select Start CarLife or Stop CarLife.
 
 Settings offers 20, 30, and 60 FPS for local CarLife. Actual rates depend on the phone and dashboard. Other profiles use their own presets.
 
 In development builds, under Settings → Picture and sound → Display area, adjust and preview the margins for each dashboard model or restore the defaults.
-
-### New experimental profiles in Android 1.0.11
-
-- Honda NWG150 7-inch, Zeeho AE3/AE3i 5-inch (1600×770), and CFMOTO 800MT-X portrait.
-- Kove 450RR Man Island first generation (EasyConn BLE) and Kove 450R Man Island first generation (ThinkerRide). Select the profile for your exact model and dashboard protocol.
-
-Full-map mode for Amap is optional under Settings → CarLife. Projection and touch controls depend on the phone host and dashboard firmware.
-
-### New experimental profiles in Android 1.0.10
-
-- Honda NS150LA, NS150GX (2025), NS125LA 5-inch TFT, and Zongshen RT150E.
-- Kaiyue 800X Hard and 450RR High Performance, and Shouqu 5-inch JPEG. The Shouqu 5-inch H.264 profile remains available separately.
-- CFMOTO 5-inch, 6.2-inch, 700MT-ADV, 800MT, 675SRR, and 500SR, plus Benelli TRK 502/702/702X.
-- Voge DS800X and SR150C, Zontes 368E, 368G, and 703RR, and QJMotor SRT550.
-
-In development builds, the P2P scan lists the current connection first. AP-capable profiles include a hotspot scan below the P2P controls. Use Android Wi-Fi settings to join the dashboard network. For browser output, the viewing device can join the phone hotspot or the same trusted Wi-Fi network. Reopen the address shown on the home screen when the network changes.
-
-Development builds also include experimental Voge 250RR support based on [#143](https://github.com/xmz28/CarWithin/pull/143), a separate 1024×600 Tailing 7-inch profile, and local .cwprofile packages under Current output. Auto-start, dashboard input and volume key mappings are opt-in.
-
-Find **自动启停** under Settings → CarLife, below the display row. NIU Wi-Fi and Bluetooth share this page. **打开应用时自动投屏** is off by default; on a cold launch the app tries the last selected source once. Wi-Fi and Bluetooth support CarLife, navigation, the ride dashboard and screen sharing. On Bluetooth, connect the display and tap Share phone screen on Home. Only CarLife needs a local host. Navigation and the dashboard need location permission. Screen sharing requires system approval each time. Foreground resume, manual stop and failure do not retrigger it. Other supported vehicles still start on a verified dashboard response.
-
-**断开车辆时自动停止** is independent of launch auto-start and off by default. After projection is established, it monitors this vehicle's relevant links using the current model, connection mode and preset. It stops the session after all links stay disconnected for about 3 seconds: with both Wi-Fi and Bluetooth connected, both must disconnect; Wi-Fi-only does not wait for a never-connected auxiliary Bluetooth link, and Bluetooth-only ignores Wi-Fi. A returning link cancels the pending stop, and other outputs are untouched.
-
-Select the matching dashboard profile first. For dashboard hotspots, join your dashboard in Android Wi-Fi settings, then use the current Wi-Fi hotspot option in CarWithin when available. For Wi-Fi Direct, open the dashboard's projection mode, scan, and verify its name and MAC address before connecting. Compatibility depends on the dashboard firmware and connection mode.
-
-NX Wind Pro 2026 needs a new vehicle test for the periodic heartbeat and top margin. The new compatibility chain, defaults, keyframe 1/2/3/5 s, global Wi-Fi matching, global background location keepalive, fullscreen exit fade and additional projection settings for NX Hyper and U3 Pro have not been verified on hardware and are not claimed as tested; verify with the test pattern while parked before use. A first-launch request for the **Unrestricted** battery policy is also added (`REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`); it is shown automatically only once, and if declined it can still be opened from the home-screen hint or **Settings → Continue projection while locked**. Background location keepalive and the default log export folder remain optional and off by default, and only a user-enabled keepalive that confirmed the explanation with granted permission uses the existing foreground service and location permission.
-
-Android keeps its shared BMS overlay composited into the real CarLife encoding stream: when the real BMS overlay is enabled it is drawn with the existing position, size, fields and background; when turned off or the device is removed it is not drawn; data is never fabricated or stacked twice. Independent map, ride-dashboard (using real dashboard data) and phone-screen sources keep their existing independent rendering and transport. Android NX Wind Pro shared BMS behavior is unchanged. The compatibility pacing, watchdogs and BMS composition reference open-source `DestroyerNo18/Carwithin-NX2026pro5inch` commit `8a24d92`; this is an implementation reference only, not a hardware verification claim.
-
-BMS access remains read-only. Version 1.0.10 adds protection, alarm, and MOS information on supported hardware, improves older JBD device support, and adds voltage CSV export from ride history.
-
-### Pair a Ninebot 4.3-inch dashboard
-
-1. In Connection settings, select Ninebot 4.3-inch, then scan under Ninebot vehicle pairing and choose your vehicle.
-2. Wait for the app to say the vehicle is ready, then briefly press the P button once.
-3. Start local CarLife. After navigation opens, scan for and select the vehicle’s Wi-Fi dashboard the first time. Later sessions try to wake the dashboard and use the saved association. If the dashboard is already connected, stop CarLife to associate it manually.
-4. If returning to the official Ninebot app invalidates the saved key, use Re-pair (P button).
-
-The 4.3-inch profile starts sending video after a valid heartbeat reply for the current session. Projection ends if an established session receives no valid reply for four seconds.
 
 ## NIU Wi-Fi latency and recovery
 
@@ -221,11 +184,9 @@ After successful CarLife projection over an Android phone hotspot, if both Bluet
 
 Search exported logs for `NIU video`. The startup line includes `efficientVideo` for efficient video compression and `lowBitrate` for low-bitrate adaptation. During transmission, summaries show phone-side processing and write times, queue bytes, cumulative skipped frames and reply age about every ten seconds. Negative values mean unavailable. Actual display time requires observation on the cluster.
 
-## LAN browser and BMS
+## Battery and BMS
 
-Choose LAN browser output and start CarLife. Open the address shown on the home screen from a receiver on the same network. Select Wi-Fi audio in Sound settings to play sound on the receiver.
-
-In Settings → Battery & BMS, scan for a device, configure the battery card, or start recording ride voltage. The new ZEEHO, Shouqu, Kove, and Moto Morini profiles are experimental. New BMS devices still need hardware verification.
+In Settings → Battery & BMS, scan for a device, configure the battery card, or start recording ride voltage.
 
 ## Compatibility
 
@@ -255,10 +216,6 @@ In Settings → Battery & BMS, scan for a device, configure the battery card, or
 | NIU NST Sport 2025 4.3-inch | NLT Citi defaults with separate settings. Verified on Android. |
 | NIU NL Citi 2025 4.3-inch | MT Sport defaults, 345×255, 50% / 70% JPEG quality, 300 ms minimum interval, repeated frames enabled. Unverified. |
 | NIU NXT Play 2024 5-inch | BLE 20 Compatibility by default. Verified on Android. |
-| Ninebot KZ110 5-inch | CarLife display verified through the OPPO phone |
-| Ninebot 4.3-inch | Pairing, automatic navigation startup, and projection verified on a Redmi K30 5G (Android 13) and one dashboard |
-| Ninebot 7-inch | Experimental profile, hardware verification pending |
-| Tailing 4.3-inch and ZEEHO 6.2-inch | Protocol presets included, CarWithin hardware verification pending |
 
 **U3 Citi 2026 (4.3-inch display)** uses Bluetooth without Wi-Fi setup. All Bluetooth 21 models now send turn, distance, progress, remaining distance, ETA and road name in one 66-byte write, as observed in two U3 Citi captures. An MTU below 69 skips the prompt. Bluetooth 20 retains the four-write format captured on MT Sport. The U3 Citi preset enables entry (12), end (13) and exit (14) by default. The captures do not establish image transfer. The 345×255 JPEG settings are provisional.
 

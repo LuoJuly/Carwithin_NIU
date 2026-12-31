@@ -153,26 +153,6 @@ final class ChoiceMenu: UIControl {
 }
 
 /// Keep the entire current selection visible when the localized title or value is long.
-final class HomeOutputFields: UIStackView {
-    override func layoutSubviews() {
-        if bounds.width > 0, let label = arrangedSubviews.first as? UILabel, let menu = arrangedSubviews.last as? ChoiceMenu {
-            let font = UIFont.preferredFont(forTextStyle: .body)
-            let title = ((label.text ?? "") as NSString).size(withAttributes: [.font: font]).width
-            let value = (menu.selectedTitle as NSString).size(withAttributes: [.font: font]).width
-            let narrow = traitCollection.preferredContentSizeCategory.isAccessibilityCategory || title + value + 42 > bounds.width
-            let intended: NSLayoutConstraint.Axis = narrow ? .vertical : .horizontal
-            if axis != intended || spacing == 0 {
-                axis = intended
-                alignment = narrow ? .fill : .center
-                spacing = narrow ? 2 : 8
-            }
-            menu.setInlineWidth(narrow ? bounds.width : bounds.width - title - spacing)
-        }
-        super.layoutSubviews()
-    }
-}
-
-/// Home links use the same icon and title alignment as the output menu.
 final class HomeSettingsShortcut: UIControl {
     private let name = UILabel()
     private let value = UILabel()
@@ -182,6 +162,9 @@ final class HomeSettingsShortcut: UIControl {
     init(title: String, symbol: String, color: UIColor) {
         super.init(frame: .zero)
         let image = UIImageView(image: SettingsIcon.image(symbol, color))
+        image.contentMode = .scaleAspectFit
+        image.widthAnchor.constraint(equalToConstant: 28).isActive = true
+        image.heightAnchor.constraint(equalTo: image.widthAnchor).isActive = true
         name.font = .preferredFont(forTextStyle: .body)
         value.font = .preferredFont(forTextStyle: .body)
         value.textColor = .secondaryLabel

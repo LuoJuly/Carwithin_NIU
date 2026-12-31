@@ -501,6 +501,8 @@ internal fun NiuIndependentPage(
     service: ProjectionService,
     state: ProjectionState,
     control: NiuIndependentControl,
+    previewMode: NiuWifiSourceMode? = null,
+    returnHome: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -509,7 +511,7 @@ internal fun NiuIndependentPage(
     val stats by NiuRideTracker.stats.collectAsState()
     val gpsStatus by NiuRideTracker.status.collectAsState()
     val voiceHost = remember { NiuRideVoiceHost(context) }
-    val selected = control.selected
+    val selected = previewMode ?: control.selected
     var lifecycleVisible by remember {
         mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
     }
@@ -655,7 +657,7 @@ internal fun NiuIndependentPage(
                 color = colors.onSurface,
             )
         }
-        NiuSegmentedPillBar(
+        if (previewMode == null) NiuSegmentedPillBar(
             labels = control.modes.map { it.title to niuSourceShortLabel(it) },
             selectedIndex = control.modes.indexOf(selected).coerceAtLeast(0),
             enabled = !control.selectingLocked,
@@ -718,6 +720,7 @@ internal fun NiuIndependentPage(
                         SettingIcon(if (isMap) SettingsSymbols.Map else SettingsSymbols.Speedometer, IconBlue)
                         Text(
                             when {
+                                previewMode != null && (active && independent.mode != selected || state.carLifeRunning) -> "仅本机预览"
                                 independent.pending -> "等待中（未投屏） · ${settings.width}×${settings.height}"
                                 independent.running && independent.connected -> "投屏中 · ${settings.width}×${settings.height}"
                                 independent.running -> "连接中（未投屏） · ${settings.width}×${settings.height}"
@@ -742,7 +745,15 @@ internal fun NiuIndependentPage(
                     if (isMap) {
                         NiuMapZoomControl(nav.mapZoomStep) { NiuNavigationStore.setMapZoom(context, it) }
                     }
-                    if (active) {
+                    if (previewMode != null) {
+                        Button(
+                            onClick = returnHome,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                            shape = RoundedCornerShape(12.dp),
+                        ) {
+                            Text(if (control.selectingLocked || selected == control.selected) "返回首页" else "设为投屏来源")
+                        }
+                    } else if (active) {
                         OutlinedButton(
                             onClick = { control.stopOrCancel() },
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.error),

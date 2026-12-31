@@ -71,6 +71,9 @@ internal val ProjectionState.needsNiuModelSelection: Boolean
 internal fun niuMigratedModel(savedName: String?): InstrumentModel? =
     if (savedName == "NIU_NX_2025") InstrumentModel.NIU_OS_FIVE else null
 
+internal fun niuRestoredModel(model: InstrumentModel?): InstrumentModel? =
+    model?.takeIf { it.isNiuProjection }
+
 internal fun defaultCarLifeResolutionMode(model: InstrumentModel): CarLifeResolutionMode =
     if (model == InstrumentModel.CFMOTO_800MTX) CarLifeResolutionMode.INSTRUMENT_SMOOTH
     else DEFAULT_CARLIFE_RESOLUTION_MODE
@@ -1863,15 +1866,14 @@ class ProjectionService : Service() {
         val savedName = settings.getString("model", null)
         val migratedModel = niuMigratedModel(savedName)
         // A transport profile is needed for canvas sizing even before the first selection.
-        val pendingModel = settings.getBoolean("niu.needsFirstWifiModel",
-            savedName == null && activeCustom == null &&
-                !getSharedPreferences("niu_photo", MODE_PRIVATE)
-                    .getBoolean(NiuProjectionRecommendation.WIFI_PRESET_SELECTED, false))
+        val savedModel = migratedModel ?: InstrumentModel.entries.find { it.name == savedName }
+        val restored = niuRestoredModel(activeCustom?.model ?: savedModel)
+        val pendingModel = restored == null && (savedName != null || settings.getBoolean("niu.needsFirstWifiModel",
+            !getSharedPreferences("niu_photo", MODE_PRIVATE)
+                .getBoolean(NiuProjectionRecommendation.WIFI_PRESET_SELECTED, false))) ||
+            (restored?.usesNiu == true && activeCustom == null && settings.getBoolean("niu.needsFirstWifiModel", false))
         if (pendingModel) settings.edit().putBoolean("niu.needsFirstWifiModel", true).apply()
-        val savedModel = if (savedName == "PHONE") InstrumentModel.BROWSER
-            else InstrumentModel.entries.find { it.name == savedName }
-        val initialProfile = profiles().firstOrNull { it.id == settings.getString("selected_preset",null) }
-        val initialModel = activeCustom?.model ?: migratedModel ?: savedModel?.takeUnless { it == InstrumentModel.IMPORTED && initialProfile == null } ?: InstrumentModel.NIU_NXT_HYPER
+        val initialModel = restored ?: InstrumentModel.NIU_NXT_HYPER
         if (activeCustom != null && settings.getString("model", null) != initialModel.name) {
             settings.edit().putString("model", initialModel.name).apply()
         }
@@ -1898,7 +1900,7 @@ class ProjectionService : Service() {
                 resolutionMode = savedResMode,
                 resolvedCanvasWidth = canvasW,
                 resolvedCanvasHeight = canvasH,
-                model = initialModel, imported = initialProfile.takeIf { initialModel == InstrumentModel.IMPORTED }, needsNiuWifiPreset = pendingModel, browserScreens = savedBrowserScreens(),
+                model = initialModel, imported = null, needsNiuWifiPreset = pendingModel, browserScreens = savedBrowserScreens(),
                 browserSound = settings.getBoolean("browser_sound", false),
                 showAllP2pDevices = settings.getBoolean("show_all_p2p_devices", false),
                 vehicleLabel = settings.getString("vehicle_label", "").orEmpty(),
@@ -2634,35 +2636,6 @@ class ProjectionService : Service() {
         mutableState.update { it.copy(showAllP2pDevices = enabled) }
     }
 
-    internal fun profiles(): List<VehicleProfile> = settings.all.mapNotNull { (key,value) ->
-        if (!key.startsWith("external_preset_") || value !is String) null
-        else runCatching { readVehicleProfiles(value).single() }.getOrNull()
-    }.sortedBy { it.name }
-
-    internal fun saveProfiles(items: List<VehicleProfile>) {
-        val old = profiles().associateBy { it.id }
-        require(items.isNotEmpty() && (old.keys + items.map { it.id }).size <= 48 && state.value.canChangeModel && !independentBusy())
-        val edit = settings.edit()
-        items.forEach {
-            require((old[it.id]?.revision ?: 0) <= it.revision)
-            if (old[it.id]?.raw?.toString() != it.raw.toString()) {
-                edit.remove("profile_ap_ssid_" + it.id)
-                    .remove("profile_ap_bssid_" + it.id)
-                    .remove("profile_ap_pass_" + it.id)
-            }
-            edit.putString("external_preset_" + it.id,it.raw.toString())
-        }
-        edit.apply()
-        selectModel(InstrumentModel.IMPORTED,items.first())
-    }
-
-    internal fun removeProfile(item: VehicleProfile) {
-        if (!state.value.canChangeModel || independentBusy()) return
-        if (state.value.imported?.id == item.id) selectModel(InstrumentModel.BROWSER)
-        forgetProfileAp(item.id)
-        settings.edit().remove("external_preset_" + item.id).apply()
-    }
-
     private fun markExplicitWifiPreset() {
         settings.edit().putBoolean("niu.needsFirstWifiModel", false).apply()
         mutableState.update { it.copy(needsNiuWifiPreset = false) }
@@ -2691,17 +2664,17 @@ class ProjectionService : Service() {
         return selected == builtIn || applyNiuSettings(model, selected, resetDisplayArea = false, manual = false)
     }
 
-    internal fun selectModel(model: InstrumentModel, imported: VehicleProfile? = null) = switchModel(model, null, imported)
+    internal fun selectModel(model: InstrumentModel) = switchModel(model, null)
 
-    private fun switchModel(model: InstrumentModel, custom: NiuCustomPreset?, imported: VehicleProfile? = null) {
+    private fun switchModel(model: InstrumentModel, custom: NiuCustomPreset?) {
+        if (!model.isNiuProjection) return
         if (state.value.model != model) cancelNiuBleLaunchGate()
         if (pendingIndependent != null) {
             abortPendingIndependent("车型已切换，已取消独立源启动")
         }
         if (niuIndependent != null || niuIndependentStateFlow.value.running || niuIndependentStateFlow.value.pending) return
         if (source != null || output != null || !state.value.canChangeModel) return
-        if ((model == InstrumentModel.IMPORTED) != (imported != null)) return
-        if (state.value.model == model && state.value.imported == imported && activeNiuCustomPresetId == custom?.id) return
+        if (state.value.model == model && activeNiuCustomPresetId == custom?.id) return
         cancelNiuCurrentWifiAutoMatch()
         activeNiuCustomPresetId = custom?.id
         NiuCustomPresetStore.setActiveId(niuCustomPrefs, custom?.id)
@@ -2723,7 +2696,7 @@ class ProjectionService : Service() {
         }
         val (canvasW, canvasH) = resolvedCanvasFor(mode, model)
         mutableState.update {
-            it.copy(model = model, imported = imported, thinkerRideDevice = savedThinkerRide(model),
+            it.copy(model = model, imported = null, thinkerRideDevice = savedThinkerRide(model),
                 easyConnBleDevice = savedEasyConnBle(model), niuActiveCustomPresetId = custom?.id, niuActiveCustomPresetName = custom?.name,
                 diagnostics = ProjectionDiagnostics(),
                 resolutionMode = mode, resolvedCanvasWidth = canvasW, resolvedCanvasHeight = canvasH,
@@ -2731,7 +2704,7 @@ class ProjectionService : Service() {
                 lastReplyMs = 0, outputFailure = null, testFinished = false, connection = "仪表未连接", output = "投屏未开始")
         }
         vehicleBle.useSize(model)
-        settings.edit().putString("model", model.name).putString("selected_preset",imported?.id).apply()
+        settings.edit().putString("model", model.name).remove("selected_preset").apply()
     }
 
     internal fun eryaPorts(model: InstrumentModel): EryaPorts =

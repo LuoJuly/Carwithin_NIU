@@ -333,8 +333,10 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         let appearance = UINavigationBarAppearance()
         appearance.configureWithDefaultBackground()
         appearance.titleTextAttributes = [.foregroundColor: UIColor.label]
-        navigation.navigationBar.standardAppearance = appearance
-        navigation.navigationBar.scrollEdgeAppearance = appearance
+        if #unavailable(iOS 26.0) {
+            navigation.navigationBar.standardAppearance = appearance
+            navigation.navigationBar.scrollEdgeAppearance = appearance
+        }
         navigation.navigationBar.tintColor = .systemBlue
         window.rootViewController = navigation
         window.makeKeyAndVisible()

@@ -1,6 +1,10 @@
 {
   "sourceLanguage": "zh-Hans",
   "strings": {
+    "返回首页": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Back to Home"}}}},
+    "设为投屏来源": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Use for Projection"}}}},
+    "投屏来源": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Projection Source"}}}},
+    "首页": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Home"}}}},
     "4. 关闭调试模式": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "4. Turn off debug mode"}}}},
     "820R 的仪表网络通常以 iteAP 或 ZXMOTO 开头。EYLink 镜像使用 TCP 11111，控制使用 TCP 11113，网关通常为 192.168.21.1 或 192.168.43.1。画面从 1600×736 缩放到 800×368，30 FPS。暂不支持蓝牙扫码握手，手动连接后仍无画面请提交日志。500RR 请选对应年款预设。": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "The 820R dashboard network name usually starts with iteAP or ZXMOTO. EYLink uses TCP 11111 for video and TCP 11113 for controls. The gateway is usually 192.168.21.1 or 192.168.43.1. Video is scaled from 1600×736 to 800×368 at 30 FPS. Bluetooth QR pairing is unavailable. If the screen stays blank after manual connection, submit a log. For the 500RR, select the preset for your model year."}}}},
     "CarWithin 原版开发与测试贡献": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Original CarWithin Development and Testing"}}}},

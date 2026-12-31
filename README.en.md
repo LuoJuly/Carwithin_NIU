@@ -16,7 +16,11 @@ This fork incorporates general fixes and other vehicle profiles from [the upstre
 
 ## Home and settings
 
-Open **Brand and Projection Mode** on Home or under **Settings → Vehicle & Connection**. Search by brand or model, or select NIU, another brand, a browser or an imported profile. Stop projection before switching. Choose **Project Map** or **Project Dashboard** near the preview. You can start or end navigation separately while the map is on the cluster.
+Home, Map, Dashboard and Settings are the four main tabs. On Home, open the current vehicle to select a NIU dashboard. Its profile determines whether projection uses Wi-Fi or Bluetooth. You can also choose a model in Settings → Vehicle & Connection → Vehicle Presets. Switching tabs lets you preview a map or dashboard without changing an active projection.
+
+iPhone uses the system tab bar with Liquid Glass on iOS 26 and later. Earlier versions use the standard tab bar.
+
+On Android, choose the phone screen on Home and approve screen sharing to mirror it. The floating tabs use [Kyant0’s AndroidLiquidGlass](https://github.com/Kyant0/AndroidLiquidGlass) (Apache 2.0) with refraction on Android 13+ and blur on Android 12 when hardware acceleration is available. Other devices use a solid floating bar.
 
 | Task | Where to go in Settings |
 | --- | --- |
@@ -110,7 +114,7 @@ Local CarPlay requires an iPhone running iOS 16 or later. On Android, use a phon
 
 ### NIU Wi-Fi projection
 
-Choose NIU Wi-Fi under Brand and Projection Mode, then open Settings → Vehicle & Connection → Vehicle Presets and select the **dashboard installed on the vehicle**, especially after a retrofit. Wi-Fi and Bluetooth presets are each listed by model year, newest first. Test results apply only to the combinations listed.
+Open Settings → Vehicle & Connection → Vehicle Presets and select the **dashboard installed on the vehicle**, especially after a retrofit. Wi-Fi and Bluetooth presets are each listed by model year, newest first. Test results apply only to the combinations listed.
 
 | Dashboard profile | Connection | Bluetooth protocol | Video size | Default output | Vehicle testing |
 | --- | --- | --- | --- | --- | --- |
@@ -135,7 +139,7 @@ Wi-Fi projection requires a dashboard that accepts video on TCP port 11119. See 
 
 ### NIU Bluetooth image projection
 
-Choose NIU Bluetooth under Brand and Projection Mode, then select a Bluetooth model in Settings → Vehicle & Connection → Vehicle Presets. You can also switch Bluetooth models in Bluetooth Images. The standard NX Wind and FX Wind use Bluetooth images. The NX Wind Pro appears in the Wi-Fi table above.
+Select a Bluetooth model in Settings → Vehicle & Connection → Vehicle Presets. You can also switch Bluetooth models in Bluetooth Images. The standard NX Wind and FX Wind use Bluetooth images. The NX Wind Pro appears in the Wi-Fi table above.
 
 The map overview shows travel times, the first route as suggested, and the fastest and shortest options when distinct. The chosen route is green with a blue outline and white arrows. Alternatives are light blue with a blue outline. Navigation hides the traveled section while on route. Speed is visible by default. Turn off “Show speed” to move the turn card to the speed badge’s position. Use − and + below the preview to zoom and tap the middle button to reset. Weather offsets are saved per model. The NX Wind Pro 2026 weather badge starts 96 px lower to clear the gear indicator.
 
@@ -213,14 +217,6 @@ Both profiles use 345×255 images, a 300 ms minimum interval and a 9216-byte cap
 
 **NXT2 Citi 2026 (5-inch display)**, **NXT2 Sport 2026 (5-inch display)** and **NX Marathon 2026 (5-inch display)** are available under 设置 → 车辆与连接 → 车型预设 → 小牛蓝牙投屏 on iOS and Android. They use automatic protocol detection and need no dashboard Wi-Fi setup. Their defaults use 345×255 images, 50% first-frame quality, 70% subsequent quality, a 300 ms minimum interval, 494-byte chunks, a 9216-byte image cap and repeated frames enabled, with settings stored separately per model. NX Marathon 2026 has been verified on Android. NXT2 Citi and NXT2 Sport still need vehicle testing.
 
-### Other displays
-
-- **Head units and browsers** include compatible wireless CarLife head units and browsers on phones, tablets and computers on the same local network.
-- **Electric scooters** include Ninebot 4.3-, 5- and 7-inch dashboards, TAILG 4.3-inch dashboards, ZEEHO AE and SE+ models, and selected Shouqu dashboards.
-- **Motorcycles** include the CFMOTO 800MT-X, KOVE 450RR, Honda NWG150, Voge SR250GT Gen 2 Pro and ZXMOTO 500RR.
-
-Some profiles are experimental. See the [iOS dashboard guide](docs/dashboards/README.en.md) and [Android device list](android/README.en.md) for model, connection and testing details.
-
 ## Download and install
 
 [Download from GitHub Releases](https://github.com/LuoJuly/Carwithin_NIU/releases)
@@ -246,7 +242,7 @@ In the Wi-Fi form, tap 读取当前 Wi-Fi 名称 to read the network name. 打�
 For local CarPlay on a protected network, enter the password once even when already connected. Copy it from iPhone Settings after authentication and paste it into the app. The app can reuse passwords saved in its own Keychain. If your signature only supports temporary storage, enter it again on the next launch. Choose an open network only for a hotspot without a password.
 
 1. Park the vehicle, open the dashboard's projection screen, close any app using the connection and join the dashboard Wi-Fi network.
-2. Select NIU Wi-Fi under Brand and Projection Mode. On [Android](android/README.en.md), select the dashboard in Settings → Vehicle & Connection → Vehicle Presets, then use the current Wi-Fi hotspot (AP). Leave the dashboard IP blank for gateway selection or enter the dashboard's local IPv4 address. The receiver must support TCP port 11119.
+2. On [Android](android/README.en.md), select the dashboard in Settings → Vehicle & Connection → Vehicle Presets, then use the current Wi-Fi hotspot (AP). Leave the dashboard IP blank for gateway selection or enter the dashboard's local IPv4 address. The receiver must support TCP port 11119.
 3. With projection stopped, choose a size and adjust the options below. Start local CarPlay or CarLife. For a target of 60 FPS set the source rate to 60 as well.
 4. If a status bar covers the image, increase the top margin in Display Area. On iOS the source canvas must retain at least 320 pixels on each side. A 480×192 stream uses a 960×384 CarPlay source canvas. Restart projection after changes.
 

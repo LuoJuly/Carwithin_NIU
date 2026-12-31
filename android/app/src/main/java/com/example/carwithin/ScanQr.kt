@@ -5,7 +5,6 @@ package com.example.carwithin
 import com.example.carwithin.LocalizedText as Text
 
 import android.Manifest
-import androidx.compose.material.icons.outlined.Search
 import android.graphics.ImageFormat
 import android.hardware.Camera
 import android.view.SurfaceHolder
@@ -33,7 +32,7 @@ internal fun decodePreview(data: ByteArray, w: Int, h: Int): String {
 }
 
 @Composable
-internal fun ScanQr(enabled: Boolean = true, preset: Boolean = false, onCode: (String) -> Unit) {
+internal fun ScanQr(enabled: Boolean = true, onCode: (String) -> Unit) {
     var scanning by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf(false) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -41,8 +40,7 @@ internal fun ScanQr(enabled: Boolean = true, preset: Boolean = false, onCode: (S
         problem = !it
     }
     val launch = { permission.launch(Manifest.permission.CAMERA) }
-    if (preset) PresetAction("扫描预设二维码", androidx.compose.material.icons.Icons.Outlined.Search, launch)
-    else TextButton(launch, enabled = enabled) { Text("相机扫码") }
+    TextButton(launch, enabled = enabled) { Text("相机扫码") }
     if (problem) Text("相机不可用，请检查权限或从图片读取。")
     if (!scanning) return
     val lifecycle = (LocalActivity.current as LifecycleOwner).lifecycle

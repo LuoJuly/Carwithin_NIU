@@ -8451,7 +8451,7 @@ final class NiuIndependentPanelView: UIView {
             stack.trailingAnchor.constraint(equalTo: trailingAnchor),
             stack.bottomAnchor.constraint(equalTo: bottomAnchor)
         ])
-        titleLabel.text = CWL("画面来源")
+        titleLabel.text = CWL("投屏来源")
         titleLabel.font = .preferredFont(forTextStyle: .headline)
         titleLabel.numberOfLines = 0
         titleLabel.adjustsFontForContentSizeCategory = true
@@ -8534,6 +8534,17 @@ final class NiuIndependentPanelView: UIView {
 final class NiuIndependentProjectionViewController: UIViewController, PHPickerViewControllerDelegate, MKMapViewDelegate, UITextFieldDelegate, UIGestureRecognizerDelegate {
     let coordinator: NiuIndependentCoordinator
     var onModeChange: ((NiuProjectionSourceMode) -> Void)?
+    var tabActionTitle: (() -> String)?
+    var onTabAction: (() -> Void)?
+
+    func finishTabPreview() {
+        guard onTabAction != nil else { return }
+        flushAmapKeyPersistence(applyToProducer: true)
+        endSearchEditing()
+        previewTimer?.invalidate()
+        coordinator.stopPreviewIfActive()
+    }
+
     var onRequestStart: (() -> Void)?
     var onRequestStop: (() -> Void)?
     var onRequestTargetSize: ((NiuProjectionSourceMode) -> CGSize)?
@@ -8704,7 +8715,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        title = CWL("小牛独立投屏")
+        title = onTabAction == nil ? CWL("小牛独立投屏") : (selectedMode == .liveMap ? CWL("地图") : CWL("仪表"))
         view.backgroundColor = .systemGroupedBackground
         navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak self] _ in
             self?.flushAmapKeyPersistence(applyToProducer: true)
@@ -8739,6 +8750,10 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         sourceHeadingLabel.font = .preferredFont(forTextStyle: .headline)
         sourceHeadingLabel.numberOfLines = 0
         stack.addArrangedSubview(sourceHeadingLabel)
+        if onTabAction != nil {
+            navigationItem.rightBarButtonItem = nil
+            modeControl.isHidden = true
+        }
         modeControl.selectedSegmentIndex = NiuProjectionSourceMode.allCases.firstIndex(of: selectedMode) ?? 0
         modeControl.addAction(UIAction { [weak self] _ in self?.modeChanged() }, for: .valueChanged)
         stack.addArrangedSubview(modeControl)
@@ -11079,6 +11094,11 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
             liveMapStartButton.configuration?.title = selectedMode.startButtonTitle
             stopProjectionButton.isHidden = false
         }
+        if let tabActionTitle {
+            liveMapStartButton.isHidden = false
+            liveMapStartButton.configuration?.title = tabActionTitle()
+            stopProjectionButton.isHidden = true
+        }
         let mapWeatherStatus = producer.mapWeatherStatusText
         mapWeatherStatusLabel.isHidden = !producer.isMapWeatherError
         mapWeatherSwitch.accessibilityHint = mapWeatherStatus
@@ -11365,6 +11385,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
     }
 
     private func toggleStart() {
+        if let onTabAction { onTabAction(); return }
         flushAmapKeyPersistence(applyToProducer: true)
         endSearchEditing()
         if coordinator.isCastingIndependent {

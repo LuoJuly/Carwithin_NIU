@@ -67,6 +67,7 @@ dependencies {
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.compose.material3)
     implementation("androidx.compose.animation:animation")
+    implementation("io.github.kyant0:backdrop:1.0.6")
     implementation("androidx.compose.material:material-icons-core:1.7.8")
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.ui.graphics)

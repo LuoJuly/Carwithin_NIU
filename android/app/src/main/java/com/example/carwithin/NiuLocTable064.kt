@@ -2,6 +2,10 @@ package com.example.carwithin
 
 internal object NiuLocTable064 {
     val entries = mapOf(
+        "投屏来源" to "Projection source",
+        "首页" to "Home",
+        "设为投屏来源" to "Use for projection",
+        "返回首页" to "Back to Home",
         "整帧写入超时保护" to "Frame write timeout protection",
         "单帧写入超过 4 秒时断开卡住的连接，不计预设分片间隔。关闭后仍保留原有链路检测。" to "Close a stalled connection after 4 seconds per frame, excluding fragment pacing. Existing link checks remain active when off.",
         "断线后同车重新授权" to "Reauthorize the same vehicle after disconnection",
