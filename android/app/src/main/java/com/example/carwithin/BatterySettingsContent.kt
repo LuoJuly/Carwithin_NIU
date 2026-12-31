@@ -10,11 +10,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import java.util.Locale
@@ -40,7 +38,7 @@ internal fun BatteryOverview(service: ProjectionService, toggle: (Boolean) -> Un
         BatteryDivider()
         BatteryNote(batteryConnectionStatus(enabled, saved, connection, broadcast, frame.reading))
         BatteryDivider()
-        Setting(Icons.Outlined.Search, batteryBlue, "连接设备", saved?.name ?: "未选择", rawDetail = saved != null, onClick = device)
+        Setting(SettingsSymbols.Bluetooth, batteryBlue, "连接设备", saved?.name ?: "未选择", rawDetail = saved != null, onClick = device)
     }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Group("实时电池") { BatteryMetrics(frame.reading.takeIf { enabled }) }
@@ -155,17 +153,20 @@ private fun BatteryConnectionCredentials(service: ProjectionService, available: 
                 code = input.filter { it in '0'..'9' || it.lowercaseChar() in 'a'..'f' }.take(12)
                 service.bms.lanbaoCode = code
             }, Modifier.fillMaxWidth(), label = { Text("蓝宝匹配码") }, singleLine = true,
+                leadingIcon = { SettingIcon(SettingsSymbols.Key, IconOrange) },
                 supportingText = { Text("6 位数字或 12 位十六进制字符。") })
             if (ReadOnlyBms.JBD.name in available) {
                 OutlinedTextField(password, { input ->
                     password = input.filter { it in ' '..'~' }.take(6)
                     service.bms.jbdPassword = password
                 }, Modifier.fillMaxWidth(), label = { Text("嘉佰达设备密码") }, singleLine = true,
+                    leadingIcon = { SettingIcon(SettingsSymbols.Key, IconOrange) },
                     visualTransformation = PasswordVisualTransformation())
                 if (password.length == 6) OutlinedTextField(mac, { input ->
                     mac = input.filter { it in '0'..'9' || it.lowercaseChar() in 'a'..'f' || it == ':' }.take(17)
                     service.bms.jbdMac = mac
                 }, Modifier.fillMaxWidth(), label = { Text("旧模块 MAC") }, singleLine = true,
+                    leadingIcon = { SettingIcon(SettingsSymbols.Bluetooth, IconBlue) },
                     supportingText = { Text("旧模块可填写真实 MAC，修改后重新连接。") })
             }
         }
@@ -267,15 +268,11 @@ private fun batteryConnectionStatus(enabled: Boolean, saved: RememberedBattery?,
 
 @Composable
 private fun BatterySwitch(title: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 5.dp),
-        verticalAlignment = Alignment.CenterVertically) {
-        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-        Switch(checked, onChange)
-    }
+    Setting(SettingsSymbols.Battery, IconTeal, title, trailing = { Switch(checked, onChange) })
 }
 
 @Composable
-internal fun BatteryDivider() = HorizontalDivider(Modifier.padding(horizontal = 18.dp),
+internal fun BatteryDivider() = HorizontalDivider(Modifier.padding(start = 59.dp, end = 18.dp),
     color = MaterialTheme.colorScheme.outlineVariant)
 
 @Composable
@@ -286,20 +283,10 @@ internal fun BatteryNote(text: String) {
 
 @Composable
 private fun BatteryValue(title: String, value: String, rawValue: Boolean = false) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 14.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-        if (rawValue) RawText(value, Modifier.weight(1f), textAlign = TextAlign.End, style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
-        else Text(value, Modifier.weight(1f), textAlign = TextAlign.End, style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
+    Setting(SettingsSymbols.Battery, IconGreen, title, value, rawDetail = rawValue)
 }
 
 @Composable
 private fun BatterySupportLine(title: String, subtitle: String) {
-    Column(Modifier.padding(horizontal = 18.dp, vertical = 13.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        Text(title, style = MaterialTheme.typography.bodyLarge)
-        Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
+    Setting(SettingsSymbols.ShieldCheck, IconTeal, title, subtitle = subtitle)
 }

@@ -255,7 +255,9 @@ internal fun SupportContent(
             }
             if (page == SupportPage.THANKS) {
                 Group {
-                    SupportDescription("联系作者", SUPPORT_EMAIL, Modifier.clickable(role = Role.Button) { contact = true })
+                    Setting(SettingsSymbols.Send, IconBlue, "联系作者", subtitle = SUPPORT_EMAIL, rawSubtitle = true) {
+                        contact = true
+                    }
                 }
                 SupportFooter("原作者名单更新于 ${directory?.updatedAt ?: "—"}。昵称有误、漏登或需要匿名、移除，可通过邮箱联系作者。")
             }

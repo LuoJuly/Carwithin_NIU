@@ -1,5 +1,6 @@
 package com.example.carwithin
 
+import androidx.compose.ui.graphics.vector.ImageVector
 import com.example.carwithin.LocalizedText as Text
 import androidx.compose.material3.Text as RawText
 
@@ -58,30 +59,27 @@ internal fun BatteryOverlay(frame: BatteryCardFrame, modifier: Modifier = Modifi
 internal fun BatteryCardSettings(config: BatteryCardConfig, live: BmsReading?, profile: StreamProfile?,
                                  onFields: () -> Unit, update: (BatteryCardConfig) -> Unit) {
     Group("布局") {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("显示电池卡片", Modifier.weight(1f))
+        Setting(SettingsSymbols.Battery, IconGreen, "显示电池卡片", trailing = {
             Switch(config.enabled, { update(config.copy(enabled = it)) })
-        }
+        })
         BatteryDivider()
-        CardOption("卡片样式", listOf("经典两行", "大字卡片", "仪表简条", "竖版"), config.styleIndex) {
+        CardOption(SettingsSymbols.Layers, "卡片样式", listOf("经典两行", "大字卡片", "仪表简条", "竖版"), config.styleIndex) {
             update(config.withStyle(it))
         }
         BatteryDivider()
-        androidx.compose.material3.TextButton(onClick = {
+        Setting(SettingsSymbols.DownRight, IconIndigo, "使用九号右下角布局", chevron = false) {
             update(config.copy(instrumentStrip = false, vertical = true, prominent = false, size = 1, position = 1, anchorX = null, anchorY = null))
-        }) {
-            Text("使用九号右下角布局")
         }
         BatteryDivider()
-        CardOption("卡片大小", listOf("小", "中", "大"), config.size) { update(config.copy(size = it)) }
+        CardOption(SettingsSymbols.Width, "卡片大小", listOf("小", "中", "大"), config.size) { update(config.copy(size = it)) }
         BatteryDivider()
-        CardOption("无实时数据时", listOf("紧凑提示", "隐藏卡片", "连接状态"), config.loss) { update(config.copy(loss = it)) }
+        CardOption(SettingsSymbols.SignalBars, "无实时数据时", listOf("紧凑提示", "隐藏卡片", "连接状态"), config.loss) { update(config.copy(loss = it)) }
         BatteryDivider()
-        CardOption("吸附到角落", listOf("右上角", "右下角", "左上角", "左下角"),
+        CardOption(SettingsSymbols.DownRight, "吸附到角落", listOf("右上角", "右下角", "左上角", "左下角"),
             if (config.anchorX != null && config.anchorY != null) -1 else config.position,
             empty = "自定义") { update(config.copy(position = it, anchorX = null, anchorY = null)) }
         BatteryDivider()
-        CardOption("背景", listOf("轻透", "标准", "不透明"), config.background) { update(config.copy(background = it)) }
+        CardOption(SettingsSymbols.Photo, "背景", listOf("轻透", "标准", "不透明"), config.background) { update(config.copy(background = it)) }
         BatteryDivider()
         Setting(Icons.AutoMirrored.Outlined.List, MaterialTheme.colorScheme.primary, "字段顺序", onClick = onFields)
     }
@@ -95,11 +93,11 @@ internal fun BatteryCardSettings(config: BatteryCardConfig, live: BmsReading?, p
     BatteryNote("拖动虚线框内的卡片调整位置，松手保存。示例数据仅用于预览。")
 
     Group("显示模式与场景") {
-        CardOption("显示模式", listOf("自动推荐", "自定义"), if (config.automatic) 0 else 1) {
+        CardOption(SettingsSymbols.Monitor, "显示模式", listOf("自动推荐", "自定义"), if (config.automatic) 0 else 1) {
             update(config.copy(automatic = it == 0))
         }
         BatteryDivider()
-        CardOption("应用场景", BatteryScene.entries.map { it.title }, -1) {
+        CardOption(SettingsSymbols.Sliders, "应用场景", BatteryScene.entries.map { it.title }, -1) {
             update(config.copy(automatic = false, fields = BatteryScene.entries[it].fields, prominent = true, instrumentStrip = false, vertical = false))
         }
     }
@@ -113,11 +111,18 @@ internal fun BatteryFieldSettings(config: BatteryCardConfig, update: (BatteryCar
             if (row > 0) BatteryDivider()
             val index = fields.indexOf(field)
             Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                val fieldIcon = when (field) {
+                    BatteryField.TEMPERATURE -> SettingsSymbols.Temperature
+                    BatteryField.CURRENT, BatteryField.POWER, BatteryField.VOLTAGE -> SettingsSymbols.Bolt
+                    BatteryField.DELTA -> SettingsSymbols.Wave
+                    else -> SettingsSymbols.Battery
+                }
+                Box(Modifier.padding(start = 8.dp, end = 12.dp)) { SettingIcon(fieldIcon, IconGreen) }
+                Text(field.title, Modifier.weight(1f))
                 Checkbox(checked = index >= 0, enabled = index < 0 || fields.size > 1,
                     onCheckedChange = { checked ->
                         update(config.copy(automatic = false, fields = if (checked) fields + field else fields - field))
                     })
-                Text(field.title, Modifier.weight(1f))
                 if (index > 0) TextButton(onClick = {
                     val ordered = fields.toMutableList()
                     ordered.removeAt(index)
@@ -210,18 +215,19 @@ private fun BatteryLayoutPreview(config: BatteryCardConfig, live: BmsReading?, p
 
 
 @Composable
-private fun CardOption(title: String, values: List<String>, selected: Int, empty: String = "选择",
+private fun CardOption(icon: ImageVector, title: String, values: List<String>, selected: Int, empty: String = "选择",
                        rawFrom: Int = Int.MAX_VALUE, set: (Int) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().clickable { open = true }.heightIn(min = 49.dp).padding(horizontal = 18.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        Text(title, Modifier.weight(1f))
-        Box {
+        SettingIcon(icon, IconBlue)
+        Text(title, Modifier.weight(1f).padding(start = 12.dp))
+        Box(Modifier.weight(1f, fill = false)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 val color = MaterialTheme.colorScheme.onSurfaceVariant
                 val current = values.getOrNull(selected)
-                if (current != null && selected >= rawFrom) RawText(current, color = color)
-                else Text(current ?: empty, color = color)
+                if (current != null && selected >= rawFrom) RawText(current, Modifier.weight(1f, fill = false), color = color)
+                else Text(current ?: empty, Modifier.weight(1f, fill = false), color = color)
                 Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = null, tint = color)
             }
             DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
@@ -288,13 +294,13 @@ internal fun BatteryRideSettings(history: BatteryRideHistory, id: String?, devic
         }
         if (id == null && current == null) Text("连接保护板或电量计后可记录。", style = MaterialTheme.typography.bodySmall)
         if (all.isNotEmpty()) {
-            CardOption("车辆", listOf(NiuLoc.tr("全部车辆")) + cars.map { it.ifBlank { "未命名" } },
+            CardOption(SettingsSymbols.Car, "车辆", listOf(NiuLoc.tr("全部车辆")) + cars.map { it.ifBlank { "未命名" } },
                 cars.indexOf(car) + 1, rawFrom = 1) { car = cars.getOrNull(it - 1) }
             val batteryKeys = batteries.map { it.batteryId ?: it.device }
-            CardOption("电池", listOf(NiuLoc.tr("全部电池")) + batteries.map { it.device },
+            CardOption(SettingsSymbols.Battery, "电池", listOf(NiuLoc.tr("全部电池")) + batteries.map { it.device },
                 batteryKeys.indexOf(battery) + 1, rawFrom = 1) { battery = batteryKeys.getOrNull(it - 1) }
-            CardOption("时间", listOf("全部时间", "今天", "最近 7 天", "最近 30 天"), period) { period = it }
-            CardOption("记录状态", listOf("全部状态", "已结束", "已保存片段", "记录中"), status) { status = it }
+            CardOption(SettingsSymbols.Clock, "时间", listOf("全部时间", "今天", "最近 7 天", "最近 30 天"), period) { period = it }
+            CardOption(SettingsSymbols.Document, "记录状态", listOf("全部状态", "已结束", "已保存片段", "记录中"), status) { status = it }
             if (displayed.isEmpty()) Text("没有符合条件的记录")
         }
         displayed.forEach { ride ->

@@ -86,7 +86,8 @@ internal fun NiuNavigationTestDialog(
                         )
                     }
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SettingIcon(SettingsSymbols.Sliders, IconIndigo)
                     Text("精简两字段（转向 + 剩余米）", Modifier.weight(1f))
                     Switch(checked = compact, onCheckedChange = { compact = it })
                 }
@@ -96,6 +97,7 @@ internal fun NiuNavigationTestDialog(
                     OutlinedTextField(
                         value = turnText,
                         onValueChange = { turnText = it.filter(Char::isDigit).take(2) },
+                        leadingIcon = { SettingIcon(SettingsSymbols.Compass, IconBlue) },
                         label = { Text("转向码 1/2/3") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -104,6 +106,7 @@ internal fun NiuNavigationTestDialog(
                     OutlinedTextField(
                         value = metresText,
                         onValueChange = { metresText = it.filter(Char::isDigit).take(7) },
+                        leadingIcon = { SettingIcon(SettingsSymbols.Location, IconTeal) },
                         label = { Text("剩余米") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -116,6 +119,7 @@ internal fun NiuNavigationTestDialog(
                     OutlinedTextField(
                         value = totalText,
                         onValueChange = { totalText = it.filter(Char::isDigit).take(7) },
+                        leadingIcon = { SettingIcon(SettingsSymbols.Map, IconGreen) },
                         label = { Text("全程米（0 表示未知，进度为 0）") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -125,6 +129,7 @@ internal fun NiuNavigationTestDialog(
                         OutlinedTextField(
                             value = hourText,
                             onValueChange = { hourText = it.filter(Char::isDigit).take(2) },
+                            leadingIcon = { SettingIcon(SettingsSymbols.Clock, IconIndigo) },
                             label = { Text("ETA 时") },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -133,6 +138,7 @@ internal fun NiuNavigationTestDialog(
                         OutlinedTextField(
                             value = minuteText,
                             onValueChange = { minuteText = it.filter(Char::isDigit).take(2) },
+                            leadingIcon = { SettingIcon(SettingsSymbols.Clock, IconIndigo) },
                             label = { Text("ETA 分") },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -142,6 +148,7 @@ internal fun NiuNavigationTestDialog(
                     OutlinedTextField(
                         value = roadText,
                         onValueChange = { roadText = it.take(64) },
+                        leadingIcon = { SettingIcon(SettingsSymbols.Right, IconBlue) },
                         label = { Text("下一道路（UTF-8 最多 32 字节，不拆分字符）") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),

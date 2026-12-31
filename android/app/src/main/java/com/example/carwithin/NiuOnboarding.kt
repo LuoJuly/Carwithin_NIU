@@ -27,7 +27,7 @@ internal fun NiuUsageGuide(
     }
     Group("一键配置") {
         Setting(NiuQuickSetupWand, IconBlue, "可选快速方式",
-            subtitle = "在「设置 → 一键配置」完成首次配置，不影响下方手动步骤。请停车操作：登录小牛账号并选车，多车时确认本次投屏的车辆；若找到本车唯一且有效的关联配置，可直接复用。")
+            subtitle = "在「设置 → 车辆与连接 → 一键配置」完成首次配置，不影响下方手动步骤。请停车操作：登录小牛账号并选车，多车时确认本次投屏的车辆；若找到本车唯一且有效的关联配置，可直接复用。")
         Rule()
         Setting(SettingsSymbols.ShieldCheck, IconTeal, "按提示连接并保存",
             subtitle = "首次配置按推荐和实际网络确认方式，再按提示连接仪表，保存并应用。可点已完成步骤返回修改，保存后回首页手动开始投屏。下方为手动配置，完成一键配置后无需再做一遍。")
@@ -46,7 +46,7 @@ internal fun NiuUsageGuide(
             firstUse -> Setting(SettingsSymbols.Wifi, IconTeal, "按车型选择连接方式",
                 subtitle = "仪表 Wi-Fi 和 Wi-Fi 直连可跳过账号和蓝牙步骤。兼容 Wi-Fi 和手机 Wi-Fi 需要蓝牙配网。选好车型后，回这里查看对应步骤。")
             ble -> Setting(SettingsSymbols.ShieldCheck, IconTeal, "启动时自动授权",
-                subtitle = "回首页开始投屏，App 会连接并授权所选仪表。蓝牙传图无需开启手机热点；魔术轮可在「设置 → 车把按键」开关、反转或抓取。")
+                subtitle = "回首页开始投屏，App 会连接并授权所选仪表。蓝牙传图无需开启手机热点；魔术轮可在「设置 → 声音与按键 → 魔术轮与按键」开关、反转或抓取。")
             dashboardAP -> Setting(SettingsSymbols.Wifi, IconTeal, "设置兼容 Wi-Fi", enabled = editable,
                 subtitle = "在「Wi-Fi 预设」选择「兼容 Wi-Fi」并保存。回首页启动投屏时，应用会自动请求开启仪表热点。首次使用请按提示绑定网络。",
                 onClick = openWifi)
@@ -68,14 +68,14 @@ internal fun NiuUsageGuide(
     }
     Group("3. 回首页选择画面") {
         Setting(SettingsSymbols.Car, IconBlue, "本机 CarLife",
-            subtitle = "在「小牛独立投屏来源」选 CarLife，启动本机 CarLife，按系统提示完成授权。")
+            subtitle = "在首页「画面来源」选 CarLife，启动本机 CarLife，按系统提示完成授权。")
         Rule()
         if (ble) {
             Setting(SettingsSymbols.Layers, IconGreen, "独立地图",
                 subtitle = "选「地图」，打开设置预览路线，再点「开始投屏」。无需启动 CarLife。")
         } else {
             Setting(SettingsSymbols.Layers, IconGreen, "地图与仪表",
-                subtitle = "选「地图」或「仪表」，打开设置预览画面，再点「开始投屏」。这两种来源无需启动 CarLife。")
+                subtitle = "在首页选「地图」或「仪表」，确认预览后开始投屏。这两种来源无需启动 CarLife。")
             Rule()
             Setting(SettingsSymbols.Monitor, IconPurple, "手机画面",
                 subtitle = "选「投屏」，开始投屏后按系统提示选择要共享的 App 或整个屏幕，并允许录制。")
@@ -93,7 +93,7 @@ internal fun NiuUsageGuide(
             subtitle = "先点「刷新画面」。若地图能显示，只有 CarLife 卡住，请重新启动本机 CarLife 并检查系统授权。")
         Rule()
         Setting(SettingsSymbols.Document, IconGray, "导出日志",
-            subtitle = "在「设置 → 诊断与实验 → 日志」开启调试模式。重现问题后点「导出普通日志」。")
+            subtitle = "在「设置 → 诊断与日志 → 日志」开启调试模式。重现问题后点「导出普通日志」。")
     }
 }
 
@@ -119,13 +119,13 @@ internal fun FeedbackGuide(
 ) {
     Group("无法连接、断连、黑屏或卡顿") {
         Setting(SettingsSymbols.Stethoscope, IconOrange, "1. 开启调试模式",
-            subtitle = "在「设置 → 诊断与实验 → 日志」开启调试模式。若刚发生故障，先按第 3 步保存日志。", onClick = openLogs)
+            subtitle = "在「设置 → 诊断与日志 → 日志」开启调试模式。若刚发生故障，先按第 3 步保存日志。", onClick = openLogs)
         Rule()
         Setting(SettingsSymbols.Clock, IconBlue, "2. 重现问题",
             subtitle = "停车后重新连接并开始投屏，记下出问题的时间、操作步骤和屏幕提示。")
         Rule()
         Setting(SettingsSymbols.Document, IconTeal, "3. 导出普通日志",
-            subtitle = "进入「诊断与实验 → 日志」，点「导出普通日志」保存文件；蓝牙与网络原始收发可点「导出完整日志」。导出后可关闭调试模式。", onClick = openLogs)
+            subtitle = "进入「诊断与日志 → 日志」，点「导出普通日志」保存文件；蓝牙与网络原始收发可点「导出完整日志」。导出后可关闭调试模式。", onClick = openLogs)
     }
     Group("申请车型适配") {
         Setting(SettingsSymbols.Car, IconIndigo, "提供仪表信息",

@@ -65,6 +65,10 @@ internal fun NiuNetworkField(
     TextField(
         value, onValueChange, modifier, enabled = enabled, singleLine = true,
         label = { Text(label) },
+        leadingIcon = {
+            if (password) SettingIcon(SettingsSymbols.Key, IconOrange, enabled)
+            else SettingIcon(SettingsSymbols.Wifi, IconBlue, enabled)
+        },
         shape = RoundedCornerShape(14.dp),
         colors = TextFieldDefaults.colors(
             focusedContainerColor = fill, unfocusedContainerColor = fill, disabledContainerColor = fill,
@@ -251,7 +255,8 @@ internal fun NiuSharedNetworkEditorDialog(
                         if (hotspotNeedsWpa2) {
                             Text("请输入系统热点的 WPA2 密码。", style = MaterialTheme.typography.bodySmall, color = muted)
                         } else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text("开放网络", Modifier.weight(1f))
+                            SettingIcon(SettingsSymbols.Wifi, IconBlue, editable)
+                            Text("开放网络", Modifier.weight(1f).padding(start = 10.dp))
                             Switch(checked = open, enabled = editable, onCheckedChange = {
                                 if (creating) { newOpen = it; if (it) newPassword = "" }
                                 else { editOpen = it; if (it) editPassword = "" }

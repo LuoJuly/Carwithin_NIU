@@ -32,6 +32,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -52,6 +53,7 @@ import androidx.compose.ui.window.PopupProperties
 internal class OutputPickerItem(
     val label: String,
     val selected: Boolean,
+    val icon: ImageVector = SettingsSymbols.Cube,
     val onSelect: () -> Unit,
 )
 
@@ -83,7 +85,7 @@ internal fun OutputPickerMenu(
     val colors = MaterialTheme.colorScheme
     val density = LocalDensity.current
     val config = LocalConfiguration.current
-    val panelWidth = (config.screenWidthDp * 0.58f).dp.coerceIn(214.dp, 226.dp)
+    val panelWidth = (config.screenWidthDp * 0.68f).dp.coerceIn(240.dp, 290.dp)
     val maxMenuHeight = (config.screenHeightDp * 0.68f).dp
     val primaryScroll = rememberScrollState()
     var submenuAnchorTop by remember { mutableStateOf<Int?>(null) }
@@ -294,21 +296,15 @@ private fun OutputPickerRow(
             .padding(horizontal = 16.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (selected) {
-            Icon(
-                Icons.Outlined.Check,
-                contentDescription = NiuLoc.tr("当前选中"),
-                modifier = Modifier.size(18.dp),
-                tint = colors.primary.copy(alpha = alpha),
-            )
-            Spacer(Modifier.width(8.dp))
-        }
+        SettingIcon(if (showArrow) SettingsSymbols.Car else SettingsSymbols.Monitor, IconBlue, enabled)
+        Spacer(Modifier.width(10.dp))
         Text(
             label,
             modifier = Modifier.weight(1f),
             style = textStyle,
             color = colors.onSurface.copy(alpha = alpha),
         )
+        if (selected) PickerCheck()
         if (showArrow) {
             Spacer(Modifier.width(6.dp))
             Icon(
@@ -319,6 +315,16 @@ private fun OutputPickerRow(
             )
         }
     }
+}
+
+@Composable
+private fun PickerCheck() {
+    Icon(
+        Icons.Outlined.Check,
+        contentDescription = NiuLoc.tr("当前选中"),
+        modifier = Modifier.size(18.dp),
+        tint = MaterialTheme.colorScheme.primary,
+    )
 }
 
 @Composable
@@ -357,23 +363,15 @@ private fun OutputPickerSubmenuCard(
                     .padding(horizontal = 16.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(Modifier.width(20.dp), contentAlignment = Alignment.CenterStart) {
-                    if (brand.selected) {
-                        Icon(
-                            Icons.Outlined.Check,
-                            contentDescription = NiuLoc.tr("当前选中"),
-                            modifier = Modifier.size(18.dp),
-                            tint = colors.primary,
-                        )
-                    }
-                }
-                Spacer(Modifier.width(8.dp))
+                SettingIcon(SettingsSymbols.Car, IconBlue)
+                Spacer(Modifier.width(10.dp))
                 Text(
                     brand.name,
                     modifier = Modifier.weight(1f),
                     style = textStyle.copy(fontWeight = FontWeight.SemiBold),
                     color = colors.onSurface,
                 )
+                if (brand.selected) PickerCheck()
                 Spacer(Modifier.width(6.dp))
                 Icon(
                     Icons.Outlined.KeyboardArrowDown,
@@ -383,7 +381,7 @@ private fun OutputPickerSubmenuCard(
                 )
             }
             HorizontalDivider(
-                modifier = Modifier.padding(horizontal = 16.dp),
+                modifier = Modifier.padding(start = 55.dp, end = 16.dp),
                 thickness = 0.5.dp,
                 color = colors.outlineVariant.copy(alpha = 0.75f),
             )
@@ -405,23 +403,15 @@ private fun OutputPickerSubmenuCard(
                             .padding(horizontal = 16.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Box(Modifier.width(20.dp), contentAlignment = Alignment.CenterStart) {
-                            if (item.selected) {
-                                Icon(
-                                    Icons.Outlined.Check,
-                                    contentDescription = NiuLoc.tr("当前选中"),
-                                    modifier = Modifier.size(18.dp),
-                                    tint = colors.primary,
-                                )
-                            }
-                        }
-                        Spacer(Modifier.width(8.dp))
+                        SettingIcon(item.icon, IconBlue)
+                        Spacer(Modifier.width(10.dp))
                         Text(
                             item.label,
                             modifier = Modifier.weight(1f),
                             style = textStyle,
                             color = colors.onSurface,
                         )
+                        if (item.selected) PickerCheck()
                     }
                 }
             }

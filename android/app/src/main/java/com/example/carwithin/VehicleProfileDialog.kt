@@ -143,7 +143,8 @@ internal fun VehicleProfileDialog(service: ProjectionService, close: () -> Unit)
                             }
                             link -> {
                                 OutlinedTextField(input,{ input = it.take(32768) },maxLines = 4,
-                                    modifier = Modifier.fillMaxWidth(),label = { Text("GitHub 仓库链接或预设内容") })
+                                    leadingIcon = { SettingIcon(SettingsSymbols.Document, IconIndigo) },
+                                    modifier = Modifier.fillMaxWidth(), label = { Text("GitHub 仓库链接或预设内容") })
                                 Button({
                                     val text = input.trim()
                                     if (text.startsWith("{")) load({ readVehicleProfiles(text) }) { profiles = it }

@@ -41,7 +41,6 @@ import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
-import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -73,6 +72,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
@@ -117,6 +117,7 @@ private fun NiuMapZoomControl(step: Int, onChange: (Int) -> Unit) {
     val label = listOf("0.25×", "0.5×", "自动", "2×", "4×")[step + 2]
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        SettingIcon(Icons.Outlined.Search, IconBlue)
         Text("地图缩放", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
         Surface(shape = CircleShape, color = colors.surface) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -470,53 +471,26 @@ internal fun rememberNiuIndependentControl(
     return control
 }
 
+internal fun NiuWifiSourceMode.settingsLabel() = when (this) {
+    NiuWifiSourceMode.CARLIFE -> "CarLife 设置"
+    NiuWifiSourceMode.NAVIGATION -> "地图与导航"
+    NiuWifiSourceMode.DASHBOARD -> "骑行仪表设置"
+    NiuWifiSourceMode.SCREEN -> "手机整屏设置"
+}
+
 @Composable
-internal fun NiuIndependentHomeCard(
-    service: ProjectionService,
-    control: NiuIndependentControl,
-    onOpen: () -> Unit,
-) {
-    val independent by service.niuIndependentState.collectAsState()
-    val colors = MaterialTheme.colorScheme
-    val labels = control.modes.map { niuSourceFullLabel(it) to niuSourceShortLabel(it) }
-    val active = independent.running || independent.pending
-    val selected = control.selected
-    Group("小牛独立投屏来源") {
-        Column(
-            Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            NiuSegmentedPillBar(
-                labels = labels,
-                selectedIndex = control.modes.indexOf(selected).coerceAtLeast(0),
-                enabled = !control.selectingLocked,
-            ) { index -> control.selectMode(control.modes[index]) }
-            Text(
-                if (control.ble) "选择蓝牙预设后，可投送 CarLife、地图、骑行仪表或手机屏幕。"
-                else "地图与骑行仪表在独立投屏页面本地预览；开始后才连接仪表，不影响 CarLife 默认流程。",
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.onSurfaceVariant,
-            )
-            Text(
-                when {
-                    independent.pending -> "等待中：${independent.status}"
-                    independent.running -> "运行中：${independent.status}"
-                    else -> independent.status.ifBlank { "${niuSourceFullLabel(selected)} · 未开始" }
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = if (active) colors.primary else colors.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            FilledTonalButton(
-                onClick = onOpen,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
-                shape = RoundedCornerShape(14.dp),
-            ) { Text("打开设置") }
-            control.localMessage?.let {
-                Text(it, style = MaterialTheme.typography.bodySmall, color = colors.error)
-            }
-        }
+internal fun NiuSourcePicker(control: NiuIndependentControl) {
+    NiuSegmentedPillBar(
+        labels = control.modes.map { niuSourceFullLabel(it) to niuSourceShortLabel(it) },
+        selectedIndex = control.modes.indexOf(control.selected).coerceAtLeast(0),
+        enabled = !control.selectingLocked,
+    ) { index -> control.selectMode(control.modes[index]) }
+    if (control.selectingLocked) Text(
+        "投屏运行或等待连接时不可切换，请先回首页停止投屏。",
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    control.localMessage?.let {
+        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
     }
 }
 
@@ -534,7 +508,6 @@ internal fun NiuIndependentPage(
     val gpsStatus by NiuRideTracker.status.collectAsState()
     val voiceHost = remember { NiuRideVoiceHost(context) }
     val selected = control.selected
-    val gpsMode = selected == NiuWifiSourceMode.NAVIGATION || selected == NiuWifiSourceMode.DASHBOARD
     var lifecycleVisible by remember {
         mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
     }
@@ -703,76 +676,6 @@ internal fun NiuIndependentPage(
                 color = colors.onSurfaceVariant,
             )
         } else {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (active) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Box(Modifier.size(8.dp).background(
-                            if (independent.running && independent.connected) Color(0xFF34C759) else colors.primary,
-                            CircleShape,
-                        ))
-                        Text(
-                            when {
-                                independent.pending -> "等待中（未投屏） · ${settings.width}×${settings.height}"
-                                independent.connected -> "投屏中 · ${settings.width}×${settings.height}"
-                                else -> "连接中（未投屏） · ${settings.width}×${settings.height}"
-                            },
-                            modifier = Modifier.weight(1f),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.onSurface,
-                        )
-                        TextButton(
-                            onClick = { control.stopOrCancel() },
-                            colors = ButtonDefaults.textButtonColors(contentColor = colors.error),
-                        ) {
-                            Text(if (independent.pending) "取消等待" else "停止投屏")
-                        }
-                    }
-                } else {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Box(
-                            Modifier.size(8.dp).background(
-                                if (hasPermission) Color(0xFF34C759) else colors.onSurfaceVariant,
-                                CircleShape,
-                            ),
-                        )
-                        Text(
-                            if (hasPermission) "本机预览中（未投屏） · ${settings.width}×${settings.height}"
-                            else "等待定位权限（未投屏） · ${settings.width}×${settings.height}",
-                            modifier = Modifier.weight(1f),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.onSurface,
-                        )
-                    }
-                    Button(
-                        onClick = { control.requestStartSelected() },
-                        enabled = !control.busyOther,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
-                        shape = RoundedCornerShape(12.dp),
-                    ) { Text("开始投屏") }
-                }
-                if (control.busyOther && !active) {
-                    Text(
-                        "CarLife 或其他投屏运行中，请先停止后再开始。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.error,
-                    )
-                }
-            }
-        }
-
-
-        if (gpsMode) {
             if (!hasPermission) {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
@@ -800,9 +703,61 @@ internal fun NiuIndependentPage(
                     }
                 }
             }
-            NiuSourcePreview(service, state, selected, Modifier.fillMaxWidth())
-            if (isMap) {
-                NiuMapZoomControl(nav.mapZoomStep) { NiuNavigationStore.setMapZoom(context, it) }
+            NiuCard {
+                Column(
+                    Modifier.fillMaxWidth().padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        SettingIcon(if (isMap) SettingsSymbols.Map else SettingsSymbols.Speedometer, IconBlue)
+                        Text(
+                            when {
+                                independent.pending -> "等待中（未投屏） · ${settings.width}×${settings.height}"
+                                independent.running && independent.connected -> "投屏中 · ${settings.width}×${settings.height}"
+                                independent.running -> "连接中（未投屏） · ${settings.width}×${settings.height}"
+                                hasPermission -> "本机预览中（未投屏） · ${settings.width}×${settings.height}"
+                                else -> "等待定位权限（未投屏） · ${settings.width}×${settings.height}"
+                            },
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        if (isDashboard && !control.ble) {
+                            RawText("${settings.effectiveFps()} FPS", style = MaterialTheme.typography.labelMedium,
+                                color = colors.onSurfaceVariant)
+                        }
+                    }
+                    NiuSourcePreview(service, state, selected, Modifier.fillMaxWidth())
+                    if (isMap) {
+                        NiuMapZoomControl(nav.mapZoomStep) { NiuNavigationStore.setMapZoom(context, it) }
+                    }
+                    if (active) {
+                        OutlinedButton(
+                            onClick = { control.stopOrCancel() },
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.error),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                            shape = RoundedCornerShape(12.dp),
+                        ) { Text(if (independent.pending) "取消等待" else "停止投屏") }
+                    } else {
+                        Button(
+                            onClick = { control.requestStartSelected() },
+                            enabled = !control.busyOther,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                            shape = RoundedCornerShape(12.dp),
+                        ) { Text("开始投屏") }
+                        if (control.busyOther) {
+                            Text(
+                                "CarLife 或其他投屏运行中，请先停止后再开始。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.error,
+                            )
+                        }
+                    }
+                }
             }
         }
 
@@ -877,8 +832,7 @@ internal fun NiuIndependentPage(
                 independent.pending -> rawStatus.ifBlank { "正在等待 Wi-Fi 入网或路由就绪…" }
                 independent.running -> rawStatus.ifBlank { if (independent.connected) "投屏中" else "正在连接…" }
                 rawStatus.isNotBlank() && !rawStatus.startsWith("未开始") -> rawStatus
-                selected == NiuWifiSourceMode.DASHBOARD ->
-                    if (hasPermission) "本机预览中（未投屏）" else "等待定位权限（未投屏）"
+                isDashboard -> ""
                 selected == NiuWifiSourceMode.CARLIFE && state.carLifeRunning -> "CarLife 运行中"
                 selected == NiuWifiSourceMode.CARLIFE -> "CarLife 未启动"
                 else -> "未开始独立投屏"
@@ -891,7 +845,7 @@ internal fun NiuIndependentPage(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text(
+                if (statusText.isNotBlank()) Text(
                     statusText,
                     style = MaterialTheme.typography.bodyMedium,
                     color = if (statusFailed) colors.error else colors.primary,
@@ -902,7 +856,7 @@ internal fun NiuIndependentPage(
                 independent.detail.takeIf { it.isNotBlank() }?.let {
                     Text(it, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                 }
-                if (control.busyOther && !active) {
+                if (!isDashboard && control.busyOther && !active) {
                     Text(
                         "CarLife 或其他投屏运行中，请先停止后再开始。",
                         style = MaterialTheme.typography.bodySmall,
@@ -928,7 +882,7 @@ internal fun NiuIndependentPage(
                     )
                 }
             }
-            Text(
+            if (!isDashboard) Text(
                 "输出 ${settings.width}×${settings.height} · ${settings.effectiveFps()} FPS",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant,
@@ -956,13 +910,13 @@ internal fun NiuIndependentPage(
                         },
                     )
                 }
-            if (selected == NiuWifiSourceMode.SCREEN && !control.ble) {
-                NiuCard {
-                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        NiuVideoCropControls()
+                if (selected == NiuWifiSourceMode.SCREEN && !control.ble) {
+                    NiuCard {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            NiuVideoCropControls()
+                        }
                     }
                 }
-            }
             }
         }
     }
@@ -990,6 +944,7 @@ private fun NiuDashPhotoOverlaySlider(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            SettingIcon(SettingsSymbols.Layers, IconPurple)
             Text(
                 "整图遮罩",
                 style = MaterialTheme.typography.bodySmall,
@@ -1020,15 +975,39 @@ private fun NiuDashPhotoOverlaySlider(
 }
 
 @Composable
-private fun NiuOptions(title: String, initiallyOpen: Boolean = false, content: @Composable () -> Unit) {
+private fun NiuControlLabel(icon: ImageVector, accent: Color, title: String) {
+    Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        SettingIcon(icon, accent)
+        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+private fun NiuOptions(
+    icon: ImageVector,
+    accent: Color,
+    title: String,
+    initiallyOpen: Boolean = false,
+    summary: String? = null,
+    inset: Boolean = true,
+    content: @Composable () -> Unit,
+) {
     var open by remember(title) { mutableStateOf(initiallyOpen) }
     Row(
         Modifier.fillMaxWidth().clickable(role = Role.Button) { open = !open }
-            .heightIn(min = 48.dp).padding(horizontal = 12.dp),
+            .heightIn(min = 52.dp).padding(horizontal = if (inset) 12.dp else 0.dp),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        SettingIcon(icon, accent)
         Text(title, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge,
             fontWeight = FontWeight.Medium)
+        if (summary != null) Text(summary, style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
         Icon(if (open) Icons.Outlined.KeyboardArrowDown else Icons.AutoMirrored.Outlined.KeyboardArrowRight,
             contentDescription = NiuLoc.tr(if (open) "已展开" else "已折叠"),
             tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1069,12 +1048,7 @@ private fun NiuDashboardSections(
                 fontWeight = FontWeight.Bold,
                 color = colors.onSurface,
             )
-            Text(
-                "显示模式",
-                style = MaterialTheme.typography.bodySmall,
-                fontWeight = FontWeight.SemiBold,
-                color = colors.onSurfaceVariant,
-            )
+            NiuControlLabel(SettingsSymbols.Monitor, IconIndigo, "显示模式")
             NiuSegmentedPillBar(
                 labels = listOf("自动" to "自动", "日间" to "日间", "夜间" to "夜间"),
                 selectedIndex = options.mode.coerceIn(0, 2),
@@ -1089,7 +1063,7 @@ private fun NiuDashboardSections(
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant,
             )
-            NiuOptions("背景与照片") {
+            NiuOptions(SettingsSymbols.Photo, IconPurple, "背景与照片", inset = false) {
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1143,8 +1117,8 @@ private fun NiuDashboardSections(
                     }
                 }
             }
-            HorizontalDivider(thickness = 0.5.dp, color = colors.outlineVariant)
-            NiuOptions("电量与续航") {
+            HorizontalDivider(Modifier.padding(start = 39.dp), thickness = 0.5.dp, color = colors.outlineVariant)
+            NiuOptions(SettingsSymbols.Battery, IconGreen, "电量与续航", inset = false) {
                 BoxWithConstraints(Modifier.fillMaxWidth()) {
                     val narrow = maxWidth < 340.dp
                     if (narrow) {
@@ -1153,6 +1127,7 @@ private fun NiuDashboardSections(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             NiuDashSourceControl(
+                                icon = SettingsSymbols.Battery,
                                 title = "电量来源",
                                 labels = listOf("BMS" to "BMS", "云端" to "云端"),
                                 selectedIndex = if (options.cloudSoc) 1 else 0,
@@ -1162,6 +1137,7 @@ private fun NiuDashboardSections(
                                 if (index == 1) NiuDashData.requestCloudRefresh(context)
                             }
                             NiuDashSourceControl(
+                                icon = SettingsSymbols.Map,
                                 title = "预计续航",
                                 labels = listOf("实时" to "实时", "云端" to "云端"),
                                 selectedIndex = if (options.cloudRange) 1 else 0,
@@ -1177,6 +1153,7 @@ private fun NiuDashboardSections(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             NiuDashSourceControl(
+                                icon = SettingsSymbols.Battery,
                                 title = "电量来源",
                                 labels = listOf("BMS" to "BMS", "云端" to "云端"),
                                 selectedIndex = if (options.cloudSoc) 1 else 0,
@@ -1186,6 +1163,7 @@ private fun NiuDashboardSections(
                                 if (index == 1) NiuDashData.requestCloudRefresh(context)
                             }
                             NiuDashSourceControl(
+                                icon = SettingsSymbols.Map,
                                 title = "预计续航",
                                 labels = listOf("实时" to "实时", "云端" to "云端"),
                                 selectedIndex = if (options.cloudRange) 1 else 0,
@@ -1230,6 +1208,7 @@ private fun NiuDashboardSections(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
+                        SettingIcon(SettingsSymbols.Battery, IconTeal)
                         Text(
                             "电池与 BMS",
                             style = MaterialTheme.typography.bodyMedium,
@@ -1250,7 +1229,11 @@ private fun NiuDashboardSections(
                         4 to "内阻差",
                         5 to "压差",
                     )
-                    fields.chunked(2).forEach { rowItems ->
+                    val meters = listOf(
+                        SettingsSymbols.Battery, SettingsSymbols.Map, SettingsSymbols.Bolt,
+                        SettingsSymbols.Wave, SettingsSymbols.Sliders, SettingsSymbols.SignalBars,
+                    )
+                    fields.chunked(if (configuration.screenWidthDp >= 480 && configuration.fontScale < 1.3f) 2 else 1).forEach { rowItems ->
                         Row(
                             Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1260,15 +1243,14 @@ private fun NiuDashboardSections(
                                 Row(
                                     Modifier.weight(1f),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
+                                    SettingIcon(meters[bit], IconGreen, masterOn)
                                     Text(
                                         label,
                                         modifier = Modifier.weight(1f),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = if (masterOn) colors.onSurface else colors.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
                                     )
                                     Switch(
                                         checked = masterOn && niuDashBitVisible(options, bit),
@@ -1305,19 +1287,9 @@ private fun NiuDashboardSections(
                     }
                 }
             }
-            HorizontalDivider(thickness = 0.5.dp, color = colors.outlineVariant)
-            NiuOptions("胎压与胎温") {
-                Text(
-                    "胎压与胎温",
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.onSurface,
-                )
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
+            HorizontalDivider(Modifier.padding(start = 39.dp), thickness = 0.5.dp, color = colors.outlineVariant)
+            NiuOptions(SettingsSymbols.Tire, IconOrange, "胎压与胎温", inset = false) {
+                Column(Modifier.fillMaxWidth()) {
                     listOf<Triple<String, Boolean, (Boolean) -> Unit>>(
                         Triple("胎压", options.wheelPressure, { checked: Boolean ->
                             NiuDashPrefs.setOptions(context, options.copy(wheelPressure = checked))
@@ -1327,12 +1299,13 @@ private fun NiuDashboardSections(
                             NiuDashPrefs.setOptions(context, options.copy(wheelTemperature = checked))
                             if (checked || options.wheelPressure) NiuDashData.requestCloudRefresh(context)
                         }),
-                    ).forEach { (label, checked, onChange) ->
+                    ).forEachIndexed { index, (label, checked, onChange) ->
                         Row(
-                            Modifier.weight(1f),
+                            Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
+                            SettingIcon(if (index == 0) SettingsSymbols.Tire else SettingsSymbols.Temperature, IconOrange)
                             Text(
                                 label,
                                 modifier = Modifier.weight(1f),
@@ -1356,6 +1329,7 @@ private fun NiuDashboardSections(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                SettingIcon(SettingsSymbols.Weather, IconBlue)
                 Text(
                     "仪表天气",
                     style = MaterialTheme.typography.bodyMedium,
@@ -1393,6 +1367,7 @@ private fun NiuDashboardSections(
 
 @Composable
 private fun NiuDashSourceControl(
+    icon: ImageVector,
     title: String,
     labels: List<Pair<String, String>>,
     selectedIndex: Int,
@@ -1400,12 +1375,7 @@ private fun NiuDashSourceControl(
     onSelected: (Int) -> Unit,
 ) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(
-            title,
-            style = MaterialTheme.typography.bodySmall,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        NiuControlLabel(icon, IconGreen, title)
         NiuSegmentedPillBar(
             labels = labels,
             selectedIndex = selectedIndex,
@@ -1501,12 +1471,7 @@ private fun NiuNavigationSections(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Icon(
-                Icons.Outlined.LocationOn,
-                contentDescription = null,
-                tint = colors.primary,
-                modifier = Modifier.size(20.dp),
-            )
+            SettingIcon(SettingsSymbols.Location, IconBlue)
             Text("我的位置", style = MaterialTheme.typography.bodyLarge, color = colors.onSurface)
         }
         HorizontalDivider(
@@ -1520,12 +1485,7 @@ private fun NiuNavigationSections(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Icon(
-                    Icons.Outlined.LocationOn,
-                    contentDescription = null,
-                    tint = colors.error,
-                    modifier = Modifier.size(20.dp),
-                )
+                SettingIcon(SettingsSymbols.Location, IconRed)
                 RawText(
                     destinationName,
                     modifier = Modifier.weight(1f),
@@ -1548,12 +1508,7 @@ private fun NiuNavigationSections(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(
-                    Icons.Outlined.LocationOn,
-                    contentDescription = null,
-                    tint = colors.error,
-                    modifier = Modifier.size(20.dp),
-                )
+                SettingIcon(SettingsSymbols.Location, IconRed)
                 BasicTextField(
                     value = keywords,
                     onValueChange = { value ->
@@ -1626,6 +1581,7 @@ private fun NiuNavigationSections(
             }
             if (showCityFilter) {
                 NiuCompactTextField(
+                    icon = SettingsSymbols.Location,
                     value = city,
                     onValueChange = { city = it.take(40) },
                     placeholder = "城市（可选）",
@@ -1642,12 +1598,7 @@ private fun NiuNavigationSections(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Icon(
-                            Icons.Outlined.LocationOn,
-                            contentDescription = null,
-                            tint = colors.primary,
-                            modifier = Modifier.size(18.dp),
-                        )
+                        SettingIcon(SettingsSymbols.Location, IconBlue)
                         Column(Modifier.weight(1f)) {
                             RawText(
                                 poi.name,
@@ -1735,12 +1686,7 @@ private fun NiuNavigationSections(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Icon(
-                            Icons.Outlined.LocationOn,
-                            contentDescription = null,
-                            tint = colors.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp),
-                        )
+                        SettingIcon(SettingsSymbols.Location, IconGray)
                         Column(Modifier.weight(1f)) {
                             RawText(
                                 recent.name,
@@ -1827,6 +1773,7 @@ private fun NiuNavigationSections(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            SettingIcon(SettingsSymbols.Speaker, IconBlue)
             Text(
                 "语音播报",
                 modifier = Modifier.weight(1f),
@@ -1840,33 +1787,28 @@ private fun NiuNavigationSections(
         }
     }
     NiuCard {
-        Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Text(
-                "偏航自动重算",
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = colors.onSurface,
-            )
-            NiuConciseNote(
-                summary = "仅在线路线，需已勾选在线同意；连续 5 秒偏离后自动重算，失败保留原路线。",
-                details = "仅在线路线，需已勾选在线同意。连续 5 秒偏离后自动重算，失败保留原路线。定位精度需 ≤25m，15m 挡位需 ≤15m。",
-                color = colors.onSurfaceVariant,
-            )
+        Column(Modifier.fillMaxWidth()) {
             val options = listOf(0 to "关闭", 15 to "15m", 30 to "30m", 50 to "50m", 100 to "100m")
             val selectedIndex = options.indexOfFirst { it.first == nav.autoReplanMeters }.coerceAtLeast(0)
-            NiuSegmentedPillBar(
-                labels = options.map { it.second to it.second },
-                selectedIndex = selectedIndex,
-                enabled = true,
-            ) { index -> NiuNavigationStore.setAutoReplanOption(context, options[index].first) }
-        }
-    }
-    NiuCard {
-        Column(Modifier.fillMaxWidth()) {
-            NiuOptions("路线服务与高德设置", initiallyOpen = !readyForOnline) {
+            NiuOptions(SettingsSymbols.Refresh, IconGreen, "偏航自动重算", summary = options[selectedIndex].second) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    NiuConciseNote(
+                        summary = "仅在线路线，需已勾选在线同意；连续 5 秒偏离后自动重算，失败保留原路线。",
+                        details = "仅在线路线，需已勾选在线同意。连续 5 秒偏离后自动重算，失败保留原路线。定位精度需 ≤25m，15m 挡位需 ≤15m。",
+                        color = colors.onSurfaceVariant,
+                    )
+                    NiuSegmentedPillBar(
+                        labels = options.map { it.second to it.second },
+                        selectedIndex = selectedIndex,
+                        enabled = true,
+                    ) { index -> NiuNavigationStore.setAutoReplanOption(context, options[index].first) }
+                }
+            }
+            HorizontalDivider(Modifier.padding(start = 51.dp, end = 12.dp))
+            NiuOptions(SettingsSymbols.Key, IconOrange, "路线服务与高德设置", initiallyOpen = !readyForOnline) {
                 NiuCard {
                     Column(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -1875,7 +1817,9 @@ private fun NiuNavigationSections(
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
+                            SettingIcon(SettingsSymbols.Map, IconBlue)
                             Text(
                                 "路线服务",
                                 modifier = Modifier.weight(1f),
@@ -1895,8 +1839,7 @@ private fun NiuNavigationSections(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text("高德出行方式", style = MaterialTheme.typography.labelLarge,
-                            color = colors.onSurfaceVariant)
+                        NiuControlLabel(SettingsSymbols.Car, IconBlue, "高德出行方式")
                         NiuSegmentedPillBar(
                             labels = listOf(
                                 "自行车" to "自行车",
@@ -1934,6 +1877,7 @@ private fun NiuNavigationSections(
                                 }
                             }
                             NiuCompactTextField(
+                                icon = SettingsSymbols.Car,
                                 value = nav.motorcyclePlate,
                                 onValueChange = { editPlate(it) },
                                 placeholder = "号牌（可选，本机加密保存）",
@@ -1946,6 +1890,7 @@ private fun NiuNavigationSections(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
+                                    SettingIcon(SettingsSymbols.ShieldCheck, IconTeal)
                                     Text(
                                         "同意在摩托车算路和偏航重算时向高德发送号牌，用于限行判断。",
                                         modifier = Modifier.weight(1f),
@@ -1973,6 +1918,7 @@ private fun NiuNavigationSections(
                             color = colors.onSurfaceVariant,
                         )
                         NiuCompactTextField(
+                            icon = SettingsSymbols.Key,
                             value = control.key,
                             onValueChange = { control.updateKey(it) },
                             placeholder = "高德 Web 服务 Key（自备，仅本机加密保存）",
@@ -2047,6 +1993,7 @@ private fun NiuNavigationSections(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
+                            SettingIcon(SettingsSymbols.ShieldCheck, IconTeal)
                             Text(
                                 "同意向高德发送搜索词、当前位置（含底图中心）与目的地，用于搜索、路线规划、偏航重算与底图加载。",
                                 modifier = Modifier.weight(1f),
@@ -2070,19 +2017,14 @@ private fun NiuNavigationSections(
                     }
                 }
             }
-            HorizontalDivider()
-            NiuOptions("地图显示与导航提示") {
+            HorizontalDivider(Modifier.padding(start = 51.dp, end = 12.dp))
+            NiuOptions(SettingsSymbols.Map, IconBlue, "地图显示与导航提示", summary = nav.mapAppearanceMode.title) {
                 NiuCard {
                     Column(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text(
-                            "地图显示模式",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = colors.onSurface,
-                        )
+                        NiuControlLabel(SettingsSymbols.Monitor, IconIndigo, "地图显示模式")
                         NiuSegmentedPillBar(
                             labels = NiuMapAppearanceMode.entries.map { it.title to it.title },
                             selectedIndex = nav.mapAppearanceMode.ordinal,
@@ -2105,6 +2047,7 @@ private fun NiuNavigationSections(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
+                        SettingIcon(SettingsSymbols.Speedometer, IconIndigo)
                         Text("显示速度", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold,
                             color = colors.onSurface, modifier = Modifier.weight(1f))
                         Switch(
@@ -2122,6 +2065,7 @@ private fun NiuNavigationSections(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
+                                SettingIcon(SettingsSymbols.Location, IconTeal)
                                 Text("对齐仪表白点并隐藏车辆箭头", style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                                 Switch(checked = nav.useBleWhiteDot,
@@ -2132,6 +2076,7 @@ private fun NiuNavigationSections(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
+                                SettingIcon(SettingsSymbols.Compass, IconBlue)
                                 Text("使用小牛导航提示", style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                                 Switch(checked = nav.useBleNiuNavigationPrompt,
@@ -2141,37 +2086,15 @@ private fun NiuNavigationSections(
                     }
                 }
 
-                NiuCard {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            "信息框透明度",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = colors.onSurface,
-                        )
-                        Slider(
-                            value = nav.mapInfoBoxTransparencyPercent.toFloat(),
-                            onValueChange = { value ->
-                                NiuNavigationStore.setMapInfoBoxTransparency(context, kotlin.math.round(value).toInt())
-                            },
-                            valueRange = 0f..100f,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Text(
-                            "${nav.mapInfoBoxTransparencyPercent}%",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = colors.primary,
-                        )
-                    }
+                Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
+                    MapAdjustment(
+                        SettingsSymbols.Layers, "信息框透明度", "${nav.mapInfoBoxTransparencyPercent}%",
+                        nav.mapInfoBoxTransparencyPercent.toFloat(), 0f..100f,
+                    ) { NiuNavigationStore.setMapInfoBoxTransparency(context, it) }
                 }
             }
-            HorizontalDivider()
-            NiuOptions("地图天气与位置") {
+            HorizontalDivider(Modifier.padding(start = 51.dp, end = 12.dp))
+            NiuOptions(SettingsSymbols.Weather, IconBlue, "地图天气与位置") {
                 NiuCard {
                     Column(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -2182,6 +2105,7 @@ private fun NiuNavigationSections(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
+                            SettingIcon(SettingsSymbols.Weather, IconBlue)
                             Text(
                                 "地图天气",
                                 style = MaterialTheme.typography.bodyMedium,
@@ -2196,29 +2120,17 @@ private fun NiuNavigationSections(
                         }
                         if (nav.mapWeatherConsent) {
                             val shift = nav.weatherLeftPx[model] ?: 0
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("天气左移", style = MaterialTheme.typography.bodyMedium)
-                                Slider(
-                                    value = shift.toFloat(),
-                                    onValueChange = { NiuNavigationStore.setWeatherLeftPx(context, model, kotlin.math.round(it).toInt()) },
-                                    valueRange = 0f..NiuMapAppearancePrefs.MAX_WEATHER_LEFT_PX.toFloat(),
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Text("$shift px", style = MaterialTheme.typography.bodyMedium, color = colors.primary)
-                            }
+                            MapAdjustment(
+                                SettingsSymbols.Width, "天气左移", "$shift px",
+                                shift.toFloat(), 0f..NiuMapAppearancePrefs.MAX_WEATHER_LEFT_PX.toFloat(),
+                            ) { NiuNavigationStore.setWeatherLeftPx(context, model, it) }
                             val vertical = nav.weatherDownPx[model] ?: NiuMapAppearancePrefs.defaultWeatherDownPx(model)
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("上下偏移", style = MaterialTheme.typography.bodyMedium)
-                                Slider(
-                                    value = vertical.toFloat(),
-                                    onValueChange = { NiuNavigationStore.setWeatherDownPx(context, model, kotlin.math.round(it).toInt()) },
-                                    valueRange = -NiuMapAppearancePrefs.MAX_WEATHER_DOWN_PX.toFloat()..NiuMapAppearancePrefs.MAX_WEATHER_DOWN_PX.toFloat(),
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Text((if (vertical < 0) NiuLoc.tr("上 ") else if (vertical > 0) NiuLoc.tr("下 ") else "") + kotlin.math.abs(vertical) + " px", style = MaterialTheme.typography.bodyMedium, color = colors.primary)
-                            }
+                            val direction = if (vertical < 0) NiuLoc.tr("上 ") else if (vertical > 0) NiuLoc.tr("下 ") else ""
+                            val limit = NiuMapAppearancePrefs.MAX_WEATHER_DOWN_PX.toFloat()
+                            MapAdjustment(
+                                SettingsSymbols.Height, "上下偏移", direction + kotlin.math.abs(vertical) + " px",
+                                vertical.toFloat(), -limit..limit,
+                            ) { NiuNavigationStore.setWeatherDownPx(context, model, it) }
                             val issue = if (!hasPermission) "需要允许定位后才能获取 Open-Meteo 天气。"
                                 else nav.weatherStatus?.takeUnless { it.isBlank() || it.startsWith("正在") }
                             if (issue != null) Text(issue, style = MaterialTheme.typography.bodySmall, color = colors.error)
@@ -2226,8 +2138,8 @@ private fun NiuNavigationSections(
                     }
                 }
             }
-            HorizontalDivider()
-            NiuOptions("底图缓存") {
+            HorizontalDivider(Modifier.padding(start = 51.dp, end = 12.dp))
+            NiuOptions(SettingsSymbols.Layers, IconTeal, "底图缓存") {
                 NiuCard {
                     Column(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -2238,6 +2150,7 @@ private fun NiuNavigationSections(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
+                            SettingIcon(SettingsSymbols.Layers, IconTeal)
                             Text(
                                 NIU_BASEMAP_CACHE_TITLE,
                                 style = MaterialTheme.typography.bodyMedium,
@@ -2274,12 +2187,7 @@ private fun NiuNavigationSections(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Icon(
-                Icons.Outlined.Info,
-                contentDescription = null,
-                tint = colors.onSurfaceVariant,
-                modifier = Modifier.size(18.dp),
-            )
+            SettingIcon(Icons.Outlined.Info, IconGray)
             Text(
                 "骑行路线说明",
                 modifier = Modifier.weight(1f),
@@ -2405,7 +2313,37 @@ private fun NiuCard(
 }
 
 @Composable
+private fun MapAdjustment(
+    icon: ImageVector,
+    title: String,
+    displayValue: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    onChange: (Int) -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        SettingIcon(icon, IconBlue)
+        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        Text(displayValue, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+    }
+    Slider(
+        value = value,
+        valueRange = range,
+        onValueChange = { onChange(kotlin.math.round(it).toInt()) },
+        modifier = Modifier.fillMaxWidth().semantics {
+            contentDescription = NiuLoc.tr(title)
+            stateDescription = NiuLoc.tr(displayValue)
+        },
+    )
+}
+
+@Composable
 private fun NiuCompactTextField(
+    icon: ImageVector,
     value: String,
     onValueChange: (String) -> Unit,
     placeholder: String,
@@ -2429,20 +2367,22 @@ private fun NiuCompactTextField(
             cursorBrush = SolidColor(colors.primary),
             modifier = Modifier.fillMaxWidth(),
             decorationBox = { inner ->
-                Box(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                    contentAlignment = Alignment.CenterStart,
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    if (value.isEmpty()) {
-                        Text(
-                            placeholder,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                    SettingIcon(icon, IconBlue)
+                    Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                        if (value.isEmpty()) {
+                            Text(
+                                placeholder,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.onSurfaceVariant,
+                            )
+                        }
+                        inner()
                     }
-                    inner()
                 }
             },
         )
@@ -2454,7 +2394,7 @@ private fun NiuVideoCropControls() {
     val context = LocalContext.current
     var choice by remember { mutableStateOf(NiuVideoChoice.load(context)) }
     val colors = MaterialTheme.colorScheme
-    Text("智能视频投屏", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+    NiuControlLabel(SettingsSymbols.Film, IconIndigo, "智能视频投屏")
     NiuSegmentedPillBar(
         labels = NiuVideoMode.entries.map { it.title to when (it) {
             NiuVideoMode.ORIGINAL -> "原始"

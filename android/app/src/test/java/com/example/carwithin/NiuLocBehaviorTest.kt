@@ -22,6 +22,30 @@ class NiuLocBehaviorTest {
     }
 
     @Test
+    fun settingsDirectoryHasDistinctLocalizedDestinations() {
+        assertEquals("Vehicle & Connection", NiuLoc.tr("车辆与连接"))
+        assertEquals("Bluetooth Assist", NiuLoc.tr("蓝牙辅助"))
+        assertEquals("Bluetooth Images", NiuLoc.tr("蓝牙图片设置"))
+        assertEquals("Wi-Fi Video", NiuLoc.tr("Wi-Fi 视频设置"))
+        assertEquals("Diagnostics & Logs", NiuLoc.tr("诊断与日志"))
+    }
+
+    @Test
+    fun settingsSearchMatchesLegacyNamesAndIgnoresPunctuation() {
+        fun find(query: String) = matchesSettingsSearch(settingsSearchKey(query),
+            "Wi-Fi 视频设置", listOf("Wi-Fi 输出设置", "分片"))
+        assertTrue(find("WiFi Video"))
+        assertTrue(find("wi-fi output"))
+        assertTrue(find("WiFi 输出设置"))
+        assertTrue(find("分片"))
+        assertTrue(!find(" · - "))
+        assertTrue(!find("Bluetooth"))
+        Locale.setDefault(Locale.SIMPLIFIED_CHINESE)
+        assertTrue(find("Wi-Fi视频"))
+        assertEquals("蓝牙辅助", NiuLoc.tr("蓝牙辅助"))
+    }
+
+    @Test
     fun temporaryHotspotDiagnosticsShowOnlyReportedSettings() {
         val prefix = "Temporary hotspot configuration reported by Android · "
         assertEquals(prefix + "Band 2.4 GHz · Channel 6 · Security WPA2-PSK",

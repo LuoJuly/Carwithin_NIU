@@ -8441,9 +8441,11 @@ final class NiuAspectPreviewView: UIImageView {
 final class NiuIndependentPanelView: UIView {
     var onModeChange: ((NiuProjectionSourceMode) -> Void)?
     var onOpenDetails: (() -> Void)?
+    var selectionLocked = false {
+        didSet { modeControl.isEnabled = !selectionLocked }
+    }
     private let titleLabel = UILabel()
     private let modeControl: UISegmentedControl
-    private let detailLabel = UILabel()
     private let statusLabel = UILabel()
     private let previewView = NiuAspectPreviewView(collapsesWhenEmpty: true)
     private let detailsButton = UIButton(type: .system)
@@ -8461,12 +8463,12 @@ final class NiuIndependentPanelView: UIView {
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: topAnchor, constant: 14),
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -14)
+            stack.topAnchor.constraint(equalTo: topAnchor),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor)
         ])
-        titleLabel.text = CWL("小牛独立投屏来源")
+        titleLabel.text = CWL("画面来源")
         titleLabel.font = .preferredFont(forTextStyle: .headline)
         titleLabel.numberOfLines = 0
         titleLabel.adjustsFontForContentSizeCategory = true
@@ -8479,18 +8481,15 @@ final class NiuIndependentPanelView: UIView {
         modeControl.addAction(UIAction { [weak self] _ in
             guard let self else { return }
             let mode = self.modeForSelectedIndex()
-            self.selectedMode = mode
-            self.refresh(mode: mode)
+            self.setMode(mode)
             self.onModeChange?(mode)
         }, for: .valueChanged)
         stack.addArrangedSubview(modeControl)
-        detailLabel.font = .preferredFont(forTextStyle: .footnote)
-        detailLabel.textColor = .secondaryLabel
-        detailLabel.numberOfLines = 0
-        detailLabel.adjustsFontForContentSizeCategory = true
-        stack.addArrangedSubview(detailLabel)
-        previewView.layer.cornerRadius = 8
+        previewView.layer.cornerRadius = 12
+        previewView.layer.cornerCurve = .continuous
         previewView.clipsToBounds = true
+        previewView.isUserInteractionEnabled = true
+        previewView.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(openPreviewDetails)))
         stack.addArrangedSubview(previewView)
         statusLabel.font = .preferredFont(forTextStyle: .footnote)
         statusLabel.textColor = .secondaryLabel
@@ -8511,7 +8510,16 @@ final class NiuIndependentPanelView: UIView {
         return modes.indices.contains(modeControl.selectedSegmentIndex) ? modes[modeControl.selectedSegmentIndex] : .carPlay
     }
 
+    @objc private func openPreviewDetails() {
+        guard selectedMode.isIndependent else { return }
+        onOpenDetails?()
+    }
+
     func setMode(_ mode: NiuProjectionSourceMode) {
+        if selectedMode != mode {
+            previewView.updateImage(nil)
+            statusLabel.text = nil
+        }
         selectedMode = mode
         if let index = NiuProjectionSourceMode.allCases.firstIndex(of: mode) {
             modeControl.selectedSegmentIndex = index
@@ -8521,21 +8529,20 @@ final class NiuIndependentPanelView: UIView {
 
     func refresh(mode: NiuProjectionSourceMode? = nil, running: Bool = false, status: String? = nil) {
         let current = mode ?? selectedMode
-        detailLabel.text = current.detail
-        modeControl.isEnabled = !running
-        detailsButton.isEnabled = current.isIndependent
-        if let status {
-            statusLabel.text = status
-        } else if !current.isIndependent {
-            statusLabel.text = CWL("当前保持 CarPlay 默认来源；选择其他来源后才能使用独立投屏。")
-        } else if statusLabel.text?.isEmpty ?? true {
-            statusLabel.text = CWL("独立来源不需要 CarPlay 身份、监听服务或凭据。")
-        }
+        modeControl.isEnabled = !selectionLocked && !running
+        detailsButton.isHidden = !current.isIndependent
+        detailsButton.configuration?.title = current == .liveMap ? CWL("地图与导航") : CWL("骑行仪表设置")
+        detailsButton.configuration?.image = UIImage(systemName: current.symbolName)
+        detailsButton.configuration?.imagePadding = 6
+        if let status { statusLabel.text = status }
+        statusLabel.isHidden = !current.isIndependent || (!running && previewView.isHidden) || (statusLabel.text?.isEmpty ?? true)
     }
 
     func updatePreview(_ image: UIImage?, status: String? = nil) {
+        guard selectedMode.isIndependent else { return }
         previewView.updateImage(image)
         if let status, statusLabel.text != status { statusLabel.text = status }
+        statusLabel.isHidden = image == nil || (statusLabel.text?.isEmpty ?? true)
     }
 }
 
@@ -8757,13 +8764,13 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         warningLabel.numberOfLines = 0
         stack.addArrangedSubview(warningLabel)
         configureLiveMapStatusViews()
-        stack.addArrangedSubview(liveMapStatusContainer)
         if !previewView.setAspectRatio(width: initialTargetSize.width, height: initialTargetSize.height) {
             previewView.setAspectRatio(width: 16, height: 9)
         }
         previewView.layer.cornerRadius = 12
         previewView.clipsToBounds = true
         stack.addArrangedSubview(previewView)
+        stack.addArrangedSubview(liveMapStatusContainer)
         let waiting = UILabel()
         waiting.text = CWL("正在获取定位和地图…")
         waiting.textColor = .lightGray
@@ -8823,21 +8830,22 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
             }, for: .touchUpInside)
             stepper.addArrangedSubview(button)
         }
-        stack.addArrangedSubview(mapZoomRow)
-        statusLabel.font = .preferredFont(forTextStyle: .callout)
-        statusLabel.textColor = .systemBlue
+        statusLabel.font = .preferredFont(forTextStyle: .footnote)
+        statusLabel.adjustsFontForContentSizeCategory = true
+        statusLabel.textColor = .secondaryLabel
         statusLabel.numberOfLines = 0
         stack.addArrangedSubview(statusLabel)
         configureDashboardControls()
         stack.addArrangedSubview(dashboardControls)
-        configureRouteOptionsRow()
-        stack.addArrangedSubview(routeOptionsScroll)
         configureDestinationCard()
         stack.addArrangedSubview(mapControls)
-        configureRecentsSection()
-        stack.addArrangedSubview(recentsSection)
+        configureRouteOptionsRow()
+        stack.addArrangedSubview(routeOptionsScroll)
         configureRouteSummaryViews()
         stack.addArrangedSubview(routeSummaryContainer)
+        stack.addArrangedSubview(mapZoomRow)
+        configureRecentsSection()
+        stack.addArrangedSubview(recentsSection)
         configureVoiceCard()
         stack.addArrangedSubview(voiceCard)
         configureReplanCard()
@@ -8896,17 +8904,25 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         liveMapStatusLabel.font = .preferredFont(forTextStyle: .subheadline)
         liveMapStatusLabel.textColor = .label
         liveMapStatusLabel.text = CWL("投屏中")
+        liveMapStatusLabel.numberOfLines = 0
+        liveMapStatusLabel.adjustsFontForContentSizeCategory = true
         liveMapStatusLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        stopProjectionButton.configuration = .plain()
+        stopProjectionButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        stopProjectionButton.configuration = .tinted()
+        stopProjectionButton.configuration?.image = UIImage(systemName: "stop.fill")
+        stopProjectionButton.configuration?.imagePadding = 6
         stopProjectionButton.configuration?.title = CWL("停止投屏")
         stopProjectionButton.configuration?.baseForegroundColor = .systemRed
-        stopProjectionButton.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 6, bottom: 4, trailing: 0)
+        stopProjectionButton.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 12, leading: 12, bottom: 12, trailing: 12)
         stopProjectionButton.addAction(UIAction { [weak self] _ in self?.toggleStart() }, for: .touchUpInside)
         liveMapRunningRow.addArrangedSubview(dot)
         liveMapRunningRow.addArrangedSubview(liveMapStatusLabel)
         liveMapRunningRow.addArrangedSubview(makeSpacer())
         liveMapRunningRow.addArrangedSubview(stopProjectionButton)
         liveMapStartButton.configuration = .borderedProminent()
+        liveMapStartButton.configuration?.buttonSize = .large
+        liveMapStartButton.configuration?.image = UIImage(systemName: "play.fill")
+        liveMapStartButton.configuration?.imagePadding = 8
         liveMapStartButton.configuration?.title = CWL("开始独立投屏")
         liveMapStartButton.addAction(UIAction { [weak self] _ in self?.toggleStart() }, for: .touchUpInside)
         liveMapStatusContainer.addArrangedSubview(liveMapRunningRow)
@@ -8988,18 +9004,12 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
             dashboardStack.bottomAnchor.constraint(equalTo: dashboardControls.bottomAnchor)
         ])
 
-        let heading = UILabel()
-        heading.text = CWL("骑行仪表设置")
-        heading.font = .preferredFont(forTextStyle: .subheadline)
-        heading.textColor = .secondaryLabel
-        heading.adjustsFontForContentSizeCategory = true
-        dashboardStack.addArrangedSubview(heading)
-
         // 显示模式
-        let modeHeader = UIStackView(arrangedSubviews: [makeDashboardTitleLabel(CWL("显示模式")), makeSpacer(), dashModeStatusLabel])
+        let modeHeader = UIStackView(arrangedSubviews: [makeIconView("speedometer", color: .systemBlue),
+                                                        makeDashboardTitleLabel(CWL("显示模式")), makeSpacer(), dashModeStatusLabel])
         modeHeader.axis = .horizontal
         modeHeader.spacing = 8
-        modeHeader.alignment = .firstBaseline
+        modeHeader.alignment = .center
         dashModeStatusLabel.font = .preferredFont(forTextStyle: .caption1)
         dashModeStatusLabel.textColor = .secondaryLabel
         dashModeStatusLabel.adjustsFontForContentSizeCategory = true
@@ -9898,6 +9908,8 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         navigationButton.isHidden = true
         navigationButton.addAction(UIAction { [weak self] _ in self?.toggleNavigationFollowing() }, for: .touchUpInside)
         clearRouteButton.configuration = .bordered()
+        clearRouteButton.configuration?.image = UIImage(systemName: "xmark.circle")
+        clearRouteButton.configuration?.imagePadding = 6
         clearRouteButton.configuration?.title = CWL("清除路线")
         clearRouteButton.addAction(UIAction { [weak self] _ in
             guard let self else { return }
@@ -11225,6 +11237,11 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
     }
 
     private func refreshUI() {
+        switch selectedMode {
+        case .liveMap: title = CWL("地图与导航")
+        case .rideDashboard: title = CWL("骑行仪表设置")
+        case .carPlay: title = CWL("小牛独立投屏")
+        }
         detailLabel.text = selectedMode.detail
         let isIndependent = selectedMode.isIndependent
         let active = coordinator.isRunningIndependent && coordinator.activeMode == selectedMode

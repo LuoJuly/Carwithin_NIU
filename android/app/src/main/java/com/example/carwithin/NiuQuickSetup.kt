@@ -608,26 +608,6 @@ internal val NiuQuickSetupCompatWifiIcon: ImageVector = ImageVector.Builder(
     )
 }.build()
 
-internal val NiuQuickSetupBluetoothIcon: ImageVector = ImageVector.Builder(
-    name = "NiuQuickSetupBluetooth",
-    defaultWidth = 24.dp,
-    defaultHeight = 24.dp,
-    viewportWidth = 24f,
-    viewportHeight = 24f,
-).apply {
-    path(
-        fill = null,
-        stroke = SolidColor(Color.White),
-        strokeLineWidth = 1.8f,
-        strokeLineCap = StrokeCap.Round,
-        strokeLineJoin = StrokeJoin.Round,
-        pathBuilder = {
-            moveTo(7f, 7f); lineTo(17f, 17f); lineTo(12f, 21f); lineTo(12f, 3f)
-            lineTo(17f, 7f); lineTo(7f, 17f)
-        },
-    )
-}.build()
-
 internal val NiuQuickSetupDirectIcon: ImageVector = ImageVector.Builder(
     name = "NiuQuickSetupDirect",
     defaultWidth = 24.dp,
@@ -779,20 +759,7 @@ private fun QuickChoiceRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Box(
-                Modifier.size(34.dp).background(
-                    if (enabled) accent else colors.surfaceVariant,
-                    RoundedCornerShape(9.dp),
-                ),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    icon,
-                    contentDescription = null,
-                    tint = if (enabled) Color.White else colors.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
+            SettingIcon(icon, accent, enabled)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -837,31 +804,36 @@ private fun QuickChoiceRow(
 
 @Composable
 private fun QuickSummaryRow(
+    icon: ImageVector,
     label: String,
     value: String,
     rawValue: Boolean = false,
     note: String? = null,
 ) {
-    Column(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text(
-            label,
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        if (rawValue) {
-            RawText(value, style = MaterialTheme.typography.bodyLarge)
-        } else {
-            Text(value, style = MaterialTheme.typography.bodyLarge)
-        }
-        if (note != null) {
+        SettingIcon(icon, IconBlue)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
-                note,
-                style = MaterialTheme.typography.bodySmall,
+                label,
+                style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            if (rawValue) {
+                RawText(value, style = MaterialTheme.typography.bodyLarge)
+            } else {
+                Text(value, style = MaterialTheme.typography.bodyLarge)
+            }
+            if (note != null) {
+                Text(
+                    note,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
     }
 }
@@ -1479,7 +1451,7 @@ internal fun NiuQuickSetupScreen(
                                 NiuQuickSetupChoice.PHONE_HOTSPOT -> SettingsSymbols.PhoneHotspot
                                 NiuQuickSetupChoice.INSTRUMENT_WIFI -> SettingsSymbols.Wifi
                                 NiuQuickSetupChoice.WIFI_DIRECT_P2P -> NiuQuickSetupDirectIcon
-                                NiuQuickSetupChoice.BLE_IMAGE -> NiuQuickSetupBluetoothIcon
+                                NiuQuickSetupChoice.BLE_IMAGE -> SettingsSymbols.Bluetooth
                             }
                             val accent = when (choice) {
                                 NiuQuickSetupChoice.COMPATIBLE_WIFI -> IconTeal
@@ -1607,20 +1579,20 @@ internal fun NiuQuickSetupScreen(
                     Group("蓝牙设备") {
                         when {
                             selectedBlePreset == null -> Setting(
-                                SettingsSymbols.Antenna, IconOrange, "尚未选择蓝牙仪表",
+                                SettingsSymbols.Bluetooth, IconOrange, "尚未选择蓝牙仪表",
                                 subtitle = "请打开蓝牙管理，扫描并保存当前车辆仪表，再回到这里。",
                                 enabled = editable,
                                 onClick = onOpenBluetoothManager,
                             )
                             selectedConflicts -> Setting(
-                                SettingsSymbols.Antenna, IconRed, "蓝牙预设与当前车辆不一致",
+                                SettingsSymbols.Bluetooth, IconRed, "蓝牙预设与当前车辆不一致",
                                 subtitle = "不会自动连接或套用其他车辆设备。请在蓝牙管理中重新选择本车仪表。",
                                 enabled = editable,
                                 onClick = onOpenBluetoothManager,
                             )
                             else -> {
                                 Setting(
-                                    SettingsSymbols.Antenna, IconGreen, "已绑定蓝牙设备",
+                                    SettingsSymbols.Bluetooth, IconGreen, "已绑定蓝牙设备",
                                     detail = selectedBlePreset.name,
                                     rawDetail = true,
                                     subtitle = "与当前登录车辆精确匹配。",
@@ -1628,7 +1600,7 @@ internal fun NiuQuickSetupScreen(
                                 )
                                 Rule()
                                 Setting(
-                                    SettingsSymbols.Antenna, IconBlue, "打开蓝牙管理",
+                                    SettingsSymbols.Bluetooth, IconBlue, "打开蓝牙管理",
                                     subtitle = "扫描、保存或改选蓝牙仪表；返回后自动刷新。",
                                     enabled = editable,
                                     onClick = onOpenBluetoothManager,
@@ -1656,7 +1628,7 @@ internal fun NiuQuickSetupScreen(
                             Rule()
                         }
                         Setting(
-                            SettingsSymbols.Antenna, IconBlue, "打开真实蓝牙连接",
+                            SettingsSymbols.Bluetooth, IconBlue, "打开真实蓝牙连接",
                             subtitle = "使用现有扫描与 GATT 识别入口，返回后自动刷新。",
                             enabled = editable,
                             onClick = onOpenBluetoothConnection,
@@ -1849,20 +1821,20 @@ internal fun NiuQuickSetupScreen(
                         Group("蓝牙设备") {
                             when {
                                 selectedBlePreset == null -> Setting(
-                                    SettingsSymbols.Antenna, IconOrange, "未选择蓝牙预设",
+                                    SettingsSymbols.Bluetooth, IconOrange, "未选择蓝牙预设",
                                     subtitle = "启动时将仅使用当前车辆精确匹配的蓝牙设备；不改动自动连接预设。",
                                     enabled = editable,
                                     onClick = onOpenBluetoothManager,
                                 )
                                 wifiBleConflicts -> Setting(
-                                    SettingsSymbols.Antenna, IconRed, "蓝牙预设与当前车辆不一致",
+                                    SettingsSymbols.Bluetooth, IconRed, "蓝牙预设与当前车辆不一致",
                                     subtitle = "请先打开蓝牙管理选择本车设备并解决冲突。",
                                     enabled = editable,
                                     onClick = onOpenBluetoothManager,
                                 )
                                 else -> {
                                     Setting(
-                                        SettingsSymbols.Antenna, IconGreen, "已绑定蓝牙设备",
+                                        SettingsSymbols.Bluetooth, IconGreen, "已绑定蓝牙设备",
                                         detail = selectedBlePreset.name,
                                         rawDetail = true,
                                         subtitle = "与当前登录车辆精确匹配。",
@@ -1870,7 +1842,7 @@ internal fun NiuQuickSetupScreen(
                                     )
                                     Rule()
                                     Setting(
-                                        SettingsSymbols.Antenna, IconBlue, "打开蓝牙管理",
+                                        SettingsSymbols.Bluetooth, IconBlue, "打开蓝牙管理",
                                         subtitle = "扫描、选择或确认本车蓝牙设备；返回后自动刷新。",
                                         enabled = editable,
                                         onClick = onOpenBluetoothManager,
@@ -1945,10 +1917,10 @@ internal fun NiuQuickSetupScreen(
                             chevron = false,
                         )
                         Rule()
-                        QuickSummaryRow("车辆", vehicleDisplay, rawValue = true)
+                        QuickSummaryRow(SettingsSymbols.Car, "车辆", vehicleDisplay, rawValue = true)
                         Rule()
                         QuickSummaryRow(
-                            "方式", NiuLoc.tr(doneChoice.title), rawValue = true,
+                            SettingsSymbols.ShareTriangle, "方式", NiuLoc.tr(doneChoice.title), rawValue = true,
                             note = niuQuickSetupWifiModeNote(doneChoice),
                         )
                         Rule()
@@ -1957,7 +1929,7 @@ internal fun NiuQuickSetupScreen(
                                 val model = doneLink.wifiModel
                                 val settings = doneCustom?.settings
                                 QuickSummaryRow(
-                                    "车型与屏幕",
+                                    SettingsSymbols.Monitor, "车型与屏幕",
                                     model?.let { NiuLoc.tr(it.title) } ?: NiuLoc.tr("未选择"),
                                     rawValue = true,
                                     note = settings?.let {
@@ -1967,17 +1939,17 @@ internal fun NiuQuickSetupScreen(
                                 Rule()
                                 if (doneChoice == NiuQuickSetupChoice.WIFI_DIRECT_P2P) {
                                     QuickSummaryRow(
-                                        "已绑定设备",
+                                        SettingsSymbols.Bluetooth, "已绑定设备",
                                         doneDirectTarget?.first ?: NiuLoc.tr("未选择"),
                                         rawValue = true,
                                     )
                                 } else if (doneChoice == NiuQuickSetupChoice.INSTRUMENT_WIFI) {
                                     QuickSummaryRow(
-                                        "已绑定设备", NiuLoc.tr("无需蓝牙"), rawValue = true,
+                                        SettingsSymbols.Bluetooth, "已绑定设备", NiuLoc.tr("无需蓝牙"), rawValue = true,
                                     )
                                 } else {
                                     QuickSummaryRow(
-                                        "已绑定设备",
+                                        SettingsSymbols.Bluetooth, "已绑定设备",
                                         if (selectedBleDigest == currentDigest && selectedBlePreset != null) {
                                             selectedBlePreset.name
                                         } else "当前车辆精确匹配的蓝牙设备",
@@ -1986,13 +1958,13 @@ internal fun NiuQuickSetupScreen(
                                 }
                                 Rule()
                                 QuickSummaryRow(
-                                    "自动协议/策略",
+                                    SettingsSymbols.Sliders, "自动协议/策略",
                                     niuQuickSetupWifiStrategySummary(doneChoice),
                                 )
                             }
                             NiuQuickSetupConfigKind.BLUETOOTH -> {
                                 QuickSummaryRow(
-                                    "车型与屏幕",
+                                    SettingsSymbols.Monitor, "车型与屏幕",
                                     doneLink.blePhotoModel?.let { NiuLoc.tr(it.title) } ?: NiuLoc.tr("未选择"),
                                     rawValue = true,
                                     note = donePhotoOptions?.let {
@@ -2002,13 +1974,13 @@ internal fun NiuQuickSetupScreen(
                                 )
                                 Rule()
                                 QuickSummaryRow(
-                                    "已绑定设备",
+                                    SettingsSymbols.Bluetooth, "已绑定设备",
                                     NiuLoc.tr(doneBleDevice ?: "未选择"),
                                     rawValue = true,
                                 )
                                 Rule()
                                 QuickSummaryRow(
-                                    "自动协议/策略",
+                                    SettingsSymbols.Sliders, "自动协议/策略",
                                     doneLink.bleProtocol?.let {
                                         NiuLoc.template("蓝牙 {1} · {2}", it, NiuLoc.tr("自动"))
                                     } ?: NiuLoc.tr("未识别"),
@@ -2021,7 +1993,7 @@ internal fun NiuQuickSetupScreen(
                         }
                         Rule()
                         QuickSummaryRow(
-                            "保存位置",
+                            SettingsSymbols.Document, "保存位置",
                             "车型预设 → 自定义车型",
                             note = "不会覆盖其他车辆的已有配置；只在本机保存本车指纹到该配置的关联。",
                         )
@@ -2116,16 +2088,16 @@ internal fun NiuQuickSetupScreen(
                                 chevron = false,
                             )
                             Rule()
-                            QuickSummaryRow("车辆", vehicleDisplay, rawValue = true)
+                            QuickSummaryRow(SettingsSymbols.Car, "车辆", vehicleDisplay, rawValue = true)
                             Rule()
                             QuickSummaryRow(
-                                "方式", NiuLoc.tr(choice.title), rawValue = true,
+                                SettingsSymbols.ShareTriangle, "方式", NiuLoc.tr(choice.title), rawValue = true,
                                 note = niuQuickSetupWifiModeNote(choice),
                             )
                             Rule()
                             if (isBle) {
                                 QuickSummaryRow(
-                                    "车型与屏幕",
+                                    SettingsSymbols.Monitor, "车型与屏幕",
                                     selectedPhotoModel?.let { NiuLoc.tr(it.title) } ?: NiuLoc.tr("未选择"),
                                     rawValue = true,
                                     note = photoOptions?.let {
@@ -2134,10 +2106,10 @@ internal fun NiuQuickSetupScreen(
                                     },
                                 )
                                 Rule()
-                                QuickSummaryRow("已绑定设备", deviceDisplay, rawValue = true)
+                                QuickSummaryRow(SettingsSymbols.Bluetooth, "已绑定设备", deviceDisplay, rawValue = true)
                                 Rule()
                                 QuickSummaryRow(
-                                    "自动协议/策略",
+                                    SettingsSymbols.Sliders, "自动协议/策略",
                                     protocolSnapshot?.let {
                                         NiuLoc.template("蓝牙 {1} · {2}", it, NiuLoc.tr("自动"))
                                     } ?: NiuLoc.tr("未识别"),
@@ -2145,7 +2117,7 @@ internal fun NiuQuickSetupScreen(
                                 )
                             } else {
                                 QuickSummaryRow(
-                                    "车型与屏幕",
+                                    SettingsSymbols.Monitor, "车型与屏幕",
                                     selectedWifiModel?.let { NiuLoc.tr(it.title) } ?: NiuLoc.tr("未选择"),
                                     rawValue = true,
                                     note = wifiPreview?.let {
@@ -2154,19 +2126,19 @@ internal fun NiuQuickSetupScreen(
                                 )
                                 Rule()
                                 QuickSummaryRow(
-                                    "已绑定设备", deviceDisplay,
+                                    SettingsSymbols.Bluetooth, "已绑定设备", deviceDisplay,
                                     rawValue = wifiIsDirect || !wifiNeedsBluetooth ||
                                         (selectedBlePreset != null && selectedBlePreset.digest == currentDigest),
                                 )
                                 Rule()
                                 QuickSummaryRow(
-                                    "自动协议/策略",
+                                    SettingsSymbols.Sliders, "自动协议/策略",
                                     niuQuickSetupWifiStrategySummary(choice),
                                 )
                             }
                             Rule()
                             QuickSummaryRow(
-                                "保存位置",
+                                SettingsSymbols.Document, "保存位置",
                                 "车型预设 → 自定义车型",
                                 note = "不会覆盖其他车辆的已有配置；只在本机保存本车指纹到该配置的关联。",
                             )

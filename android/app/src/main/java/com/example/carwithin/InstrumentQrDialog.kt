@@ -88,6 +88,7 @@ internal fun InstrumentQrDialog(onUseWifi: ((InstrumentQr) -> Unit)? = null, use
                         result = null
                         error = null
                     },
+                    leadingIcon = { SettingIcon(SettingsSymbols.Qr, IconBlue) },
                     label = { Text("粘贴二维码内容") },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,

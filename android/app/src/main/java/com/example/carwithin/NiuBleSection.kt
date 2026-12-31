@@ -487,6 +487,7 @@ private fun NiuSavedBluetoothPresetRow(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    SettingIcon(SettingsSymbols.Bluetooth, if (active) IconBlue else IconGray)
                     RawText(
                         item.name,
                         modifier = Modifier.weight(1f),
@@ -507,7 +508,7 @@ private fun NiuSavedBluetoothPresetRow(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text("仪表协议", style = MaterialTheme.typography.bodySmall,
+                    Text("仪表协议", Modifier.padding(start = 37.dp), style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant)
                     NiuBleProtocolBadge(protocolVersion)
                 }
@@ -968,9 +969,8 @@ internal fun NiuBleSection(
             Group {
                 Setting(SettingsSymbols.Antenna, IconBlue, "蓝牙连接与调试") { open = true }
             }
-            Group("实验性功能") {
-                Setting(SettingsSymbols.Photo, IconOrange,
-                    if (photoOptions != null) "单图预览（实车发送请进入连接页）" else "蓝牙导航图片测试") {
+            Group("本地测试") {
+                Setting(SettingsSymbols.Photo, IconOrange, "单图预览（仅本机）") {
                     previewOpen = true
                 }
                 Rule()
@@ -1234,7 +1234,8 @@ internal fun NiuBleSection(
                 Modifier.fillMaxWidth().clickable { expanded = true }.padding(vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                SettingIcon(SettingsSymbols.Bluetooth, IconBlue)
+                Column(Modifier.weight(1f).padding(start = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     RawText(NiuLoc.tr(state.status) + " · " + NiuLoc.tr(liveAuthState.status.text),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1370,6 +1371,7 @@ internal fun NiuBleSection(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
+                                SettingIcon(SettingsSymbols.Account, IconBlue)
                                 Text(
                                     "扫描保存优先使用账号车辆摘要",
                                     style = MaterialTheme.typography.titleSmall,
@@ -1648,7 +1650,7 @@ internal fun NiuBleSection(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                            Text("仅在本机保存备注和关联机型；投屏方式在「蓝牙输出设置 → 投屏配置」中修改；不会改变当前车型预设、自动连接选择或车辆绑定。",
+                            Text("仅在本机保存备注和关联机型；投屏方式在「蓝牙图片设置 → 投屏策略」中修改；不会改变当前车型预设、自动连接选择或车辆绑定。",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                             if (selected?.digest == item.digest) {
@@ -1661,6 +1663,7 @@ internal fun NiuBleSection(
                                 value = noteDraft,
                                 onValueChange = { noteDraft = it.take(60) },
                                 label = { Text("本机备注（可留空）") },
+                                leadingIcon = { SettingIcon(SettingsSymbols.Document, IconIndigo) },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth(),
                             )
@@ -1964,7 +1967,8 @@ internal fun NiuBleSection(
                                             .padding(vertical = 5.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        Column(Modifier.weight(1f)) {
+                                        SettingIcon(SettingsSymbols.Bluetooth, IconBlue, !connecting)
+                                        Column(Modifier.weight(1f).padding(start = 10.dp)) {
                                             RawText(
                                                 device.displayName,
                                                 style = MaterialTheme.typography.bodyMedium,

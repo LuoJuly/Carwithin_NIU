@@ -249,6 +249,7 @@ internal fun NiuLiveAuthorizationDialog(
                 OutlinedTextField(
                     value = targetText,
                     onValueChange = { targetText = it.take(15) },
+                    leadingIcon = { SettingIcon(SettingsSymbols.Router, IconBlue) },
                     label = { Text("仪表 IPv4（仅校验，不保存；留空用车辆地址）") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),

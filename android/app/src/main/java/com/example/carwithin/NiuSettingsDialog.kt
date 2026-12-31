@@ -69,9 +69,9 @@ internal enum class BleOutputPanel(val title: String) {
     SEND("发送间隔与分片"), RESET("恢复默认设置"), SNAPSHOT("实测参数")
 }
 
-private enum class WifiOutputPanel(val title: String) {
+internal enum class WifiOutputPanel(val title: String) {
     SIZE("分辨率与帧率"), ASPECT("显示区域与比例"), ENCODING("画质与编码"),
-    PROTECT("大帧保护"), FRAGMENTS("分片与延迟"), REFRESH("画面刷新"),
+    PROTECT("大帧保护"), FRAGMENTS("分片与延迟"), REFRESH("画面刷新"), EFFECT("自定义弹跳图案"),
     HANDSHAKE("启动与握手"), HEARTBEAT("心跳与自动重连"),
     REPAIR("手动刷新与重连"), DIAG("运行诊断"), SNAPSHOT("实测参数")
 }
@@ -525,8 +525,8 @@ internal fun NiuNetworkSettingsPage(
                             "严格确认（等待 06/07 状态 0；首帧后每 2 秒主动心跳，30 秒无有效回包断开）"
                     }
                     NiuConciseNote(
-                        summary = "NX 风速 Pro 2026 直连使用专用发送参数；可在「Wi-Fi 输出设置」修改。",
-                        details = "NX 风速 Pro 2026 直连使用时间戳＋倒计数和 CRC16。启动策略为$strategyHint。可在「Wi-Fi 输出设置」修改，运行中不可变更。",
+                        summary = "NX 风速 Pro 2026 直连使用专用发送参数；可在「Wi-Fi 视频设置」修改。",
+                        details = "NX 风速 Pro 2026 直连使用时间戳＋倒计数和 CRC16。启动策略为$strategyHint。可在「Wi-Fi 视频设置」修改，运行中不可变更。",
                         color = MaterialTheme.colorScheme.primary,
                     )
                 }
@@ -708,7 +708,8 @@ internal fun NiuVideoSettingsPage(
     actions: NiuSettingsPageActions,
     onSaved: () -> Unit,
     onSavedEditArea: () -> Unit,
-    onOpenIndependent: () -> Unit = {},
+    carLifeSource: Boolean,
+    initialPanel: WifiOutputPanel? = null,
     onOpenNetwork: () -> Unit = {},
     onOpenModels: () -> Unit,
     modelName: String,
@@ -848,7 +849,7 @@ internal fun NiuVideoSettingsPage(
         updateFrames(if (compatibleAp) draft.frames.copy(dashboard = options) else draft.frames.copy(phone = options))
     }
 
-    var panel by remember(model) { mutableStateOf<WifiOutputPanel?>(null) }
+    var panel by remember(model) { mutableStateOf(initialPanel) }
     val dashboard = draft.dashboardHotspotCompatActive
     val interop = draft.dashboardInterop.effective
     val dirty = draft != initial || widthText != initial.width.toString() ||
@@ -898,17 +899,25 @@ internal fun NiuVideoSettingsPage(
                     onCheckedChange = { updateFrames(draft.frames.copy(efficientVideo = it)) })
             })
     }
-    Group("视频传输") {
-        Setting(SettingsSymbols.ShieldCheck, IconOrange, "大帧保护") { panel = WifiOutputPanel.PROTECT }
-        Rule()
-        Setting(SettingsSymbols.Layers, IconBlue, "分片与延迟") { panel = WifiOutputPanel.FRAGMENTS }
-        Rule()
+    Group("刷新与动效") {
         Setting(SettingsSymbols.Refresh, IconGreen, "画面刷新") { panel = WifiOutputPanel.REFRESH }
-    }
-    Group("连接与保活") {
-        Setting(SettingsSymbols.Bolt, IconOrange, "启动与握手") { panel = WifiOutputPanel.HANDSHAKE }
         Rule()
-        Setting(SettingsSymbols.Heart, IconRed, "心跳与自动重连") { panel = WifiOutputPanel.HEARTBEAT }
+        Setting(SettingsSymbols.Photo, IconPurple, "自定义弹跳图案") { panel = WifiOutputPanel.EFFECT }
+    }
+    var advanced by androidx.compose.runtime.saveable.rememberSaveable(model) { mutableStateOf(false) }
+    Group {
+        Setting(SettingsSymbols.Sliders, IconIndigo, "高级传输", if (advanced) "收起" else "展开",
+            subtitle = "大帧保护、分片、握手与心跳", chevron = false) { advanced = !advanced }
+        if (advanced) {
+            Rule()
+            Setting(SettingsSymbols.ShieldCheck, IconOrange, "大帧保护") { panel = WifiOutputPanel.PROTECT }
+            Rule()
+            Setting(SettingsSymbols.Layers, IconBlue, "分片与延迟") { panel = WifiOutputPanel.FRAGMENTS }
+            Rule()
+            Setting(SettingsSymbols.Bolt, IconOrange, "启动与握手") { panel = WifiOutputPanel.HANDSHAKE }
+            Rule()
+            Setting(SettingsSymbols.Heart, IconRed, "心跳与自动重连") { panel = WifiOutputPanel.HEARTBEAT }
+        }
     }
     Group("工具与诊断") {
         Setting(SettingsSymbols.Refresh, IconGreen, "手动刷新与重连") { panel = WifiOutputPanel.REPAIR }
@@ -916,10 +925,6 @@ internal fun NiuVideoSettingsPage(
         Setting(SettingsSymbols.Document, IconBlue, "运行诊断") { panel = WifiOutputPanel.DIAG }
         Rule()
         Setting(SettingsSymbols.Layers, IconIndigo, "实测参数") { panel = WifiOutputPanel.SNAPSHOT }
-        if (niuIndependentModelEligible(state.model)) {
-            Rule()
-            Setting(SettingsSymbols.Monitor, IconTeal, "小牛独立投屏", enabled = !dirty) { onOpenIndependent() }
-        }
     }
 
     panel?.let { selected ->
@@ -1025,6 +1030,27 @@ internal fun NiuVideoSettingsPage(
                     Group("发送帧率") {
                         Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (carLifeSource) {
+                                NiuDropdownRow(
+                                    label = "CarLife 源帧率",
+                                    value = draft.sourceFrameRateLabel,
+                                    icon = SettingsSymbols.Car,
+                                    accent = IconBlue,
+                                    options = NiuSourceFrameRate.entries.map { it.title },
+                                    enabled = !locked,
+                                    expanded = sourceExpanded,
+                                    setExpanded = { sourceExpanded = it },
+                                ) { index ->
+                                    draft = draft.copy(sourceFrameRate = NiuSourceFrameRate.entries[index])
+                                    sourceExpanded = false
+                                    touched()
+                                }
+                                NiuConciseNote(
+                                    summary = "自动在启动 CarLife 时解析；发送帧率与源帧率相互独立。",
+                                    details = "自动在启动 CarLife 时解析：固定输出 ≤30 FPS 用 30，否则用 60；动态输出按 60 解析。发送帧率与源帧率相互独立。",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                             NiuDropdownRow(
                                 label = "发送帧率",
                                 value = draft.fpsLabel,
@@ -1130,25 +1156,6 @@ internal fun NiuVideoSettingsPage(
                     Group("画质与编码") {
                         Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            NiuDropdownRow(
-                                label = "CarLife 源帧率",
-                                value = draft.sourceFrameRateLabel,
-                                icon = SettingsSymbols.Car,
-                                accent = IconBlue,
-                                options = NiuSourceFrameRate.entries.map { it.title },
-                                enabled = !locked,
-                                expanded = sourceExpanded,
-                                setExpanded = { sourceExpanded = it },
-                            ) { index ->
-                                draft = draft.copy(sourceFrameRate = NiuSourceFrameRate.entries[index])
-                                sourceExpanded = false
-                                touched()
-                            }
-                            NiuConciseNote(
-                                summary = "自动在启动 CarLife 时解析；发送帧率与源帧率相互独立。",
-                                details = "自动在启动 CarLife 时解析：固定输出 ≤30 FPS 用 30，否则用 60；动态输出按 60 解析。发送帧率与源帧率相互独立。",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
                             NiuDropdownRow(
                                 label = "自动画质",
                                 value = draft.quality.title,
@@ -1517,8 +1524,12 @@ internal fun NiuVideoSettingsPage(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            NiuStickerControls(draft.frames, !locked, ::updateFrames)
                         }
+                    }
+                }
+                WifiOutputPanel.EFFECT -> Group {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        NiuStickerControls(draft.frames, !locked, ::updateFrames)
                     }
                 }
                 WifiOutputPanel.HANDSHAKE -> {
@@ -1729,7 +1740,7 @@ internal fun NiuVideoSettingsPage(
                         Setting(SettingsSymbols.Refresh, IconGreen, "刷新画面（不重连）",
                             enabled = state.outputRunning) { service.requestNiuRefresh() }
                         Rule()
-                        Setting(SettingsSymbols.Repeat, IconOrange, "重新连接",
+                        Setting(SettingsSymbols.Repeat, IconOrange, "重新连接（中断后重建）",
                             enabled = state.outputRunning) { service.reconnectNiuOutput() }
                     }
                     Group("仪表 Wi-Fi 修复（手动）") {
@@ -2096,23 +2107,8 @@ private fun NiuChoiceRow(
 }
 
 @Composable
-internal fun NiuSettingIcon(icon: ImageVector, accent: Color, enabled: Boolean) {
-    val colors = MaterialTheme.colorScheme
-    Box(
-        Modifier.size(29.dp).background(
-            if (enabled) accent else colors.surfaceVariant,
-            RoundedCornerShape(7.dp),
-        ),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            icon,
-            contentDescription = null,
-            modifier = Modifier.size(18.dp),
-            tint = if (enabled) Color.White else colors.onSurfaceVariant,
-        )
-    }
-}
+internal fun NiuSettingIcon(icon: ImageVector, accent: Color, enabled: Boolean) =
+    SettingIcon(icon, accent, enabled)
 
 @Composable
 private fun NiuSwitchRow(

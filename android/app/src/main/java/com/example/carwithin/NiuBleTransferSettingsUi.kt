@@ -232,7 +232,7 @@ internal fun NiuBleAdvancedTransferDialog(
                             subtitle = "开始投屏时自动进入图片导航。",
                             details = "首次传图前按车辆总线发送一次入场请求；未知总线或写入成功后 1500 ms 未收到仪表回执时回退手动提示，仪表拒绝则停止；仅在实连蓝牙 21 生效。",
                             checked = draft.autoNavigationEntry,
-                            icon = SettingsSymbols.Compass,
+                            icon = SettingsSymbols.DownRight,
                             onChange = { draft = draft.copy(autoNavigationEntry = it) },
                         )
                         NiuBleSwitchRow(
@@ -240,7 +240,7 @@ internal fun NiuBleAdvancedTransferDialog(
                             subtitle = "停止投屏时结束普通导航。",
                             details = "仅在正常手动停止且满足退出条件时发送一次普通导航结束字段（13）；若同时开启自动退出图片导航，须先收到仪表对 13 的成功回执后才发送 14；任一步被拒、超时、取消或授权失效均停止，不发送后续字段。",
                             checked = draft.autoNavigationEnd,
-                            icon = SettingsSymbols.Repeat,
+                            icon = SettingsSymbols.Right,
                             onChange = { draft = draft.copy(autoNavigationEnd = it) },
                         )
                         NiuBleSwitchRow(
@@ -248,7 +248,7 @@ internal fun NiuBleAdvancedTransferDialog(
                             subtitle = "停止投屏时退出图片导航。",
                             details = "仅在正常手动停止且连接、授权和本会话仍有效时发送一次退出；自动进入和自动退出同时开启时需本次已确认自动进入，仅开启自动退出时需本会话至少一张照片已获完整确认回执且总线已知；断开、失败或取消不写入。",
                             checked = draft.autoNavigationExit,
-                            icon = SettingsSymbols.SkipNext,
+                            icon = SettingsSymbols.UpRight,
                             onChange = { draft = draft.copy(autoNavigationExit = it) },
                         )
                         if (draft.autoNavigationEntry) {
@@ -484,10 +484,7 @@ private fun NiuBleSwitchRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (icon != null) {
-            Icon(icon, contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
-        }
+        SettingIcon(icon ?: SettingsSymbols.Sliders, IconBlue, enabled)
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
             NiuConciseNote(
@@ -515,7 +512,7 @@ private fun NiuBleTransferNumberField(
         modifier = Modifier.fillMaxWidth(),
         singleLine = true,
         label = { Text(field.label) },
-        leadingIcon = icon?.let { vector -> { Icon(vector, contentDescription = null) } },
+        leadingIcon = { SettingIcon(icon ?: niuBleModelFieldIcon(field), IconBlue) },
         suffix = { if (field.unit.isNotBlank()) Text(field.unit) },
         isError = errors[field] != null,
         supportingText = { Text(errors[field] ?: field.errorMessage()) },
@@ -623,7 +620,7 @@ internal fun NiuBleModelAdvancedDialog(
             ) {
                 NiuConciseNote(
                     summary = NiuLoc.tr(model.title) + " · " + NiuLoc.tr("按车型和协议保存，设备单独设置优先。"),
-                    details = "按车型和蓝牙协议保存；设备未单独覆盖时使用车型默认。设备级覆盖在「蓝牙输出设置 → 投屏配置 → 蓝牙 20/21」中修改。",
+                    details = "按车型和蓝牙协议保存；设备未单独覆盖时使用车型默认。设备级覆盖在「蓝牙图片设置 → 投屏策略 → 此仪表专用参数」中修改。",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 if (available.size > 1) {
@@ -698,7 +695,7 @@ internal fun NiuBleModelAdvancedDialog(
                         subtitle = "开始投屏时自动进入图片导航。",
                         details = "首次传图前按车辆总线发送一次入场请求；未知总线或写入成功后 1500 ms 未收到仪表回执时回退手动提示，仪表拒绝则停止；仅在实连蓝牙 21 生效。",
                         checked = draft.autoNavigationEntry,
-                        icon = SettingsSymbols.Compass,
+                        icon = SettingsSymbols.DownRight,
                         onChange = { draft = draft.copy(autoNavigationEntry = it) },
                     )
                     NiuBleSwitchRow(
@@ -706,7 +703,7 @@ internal fun NiuBleModelAdvancedDialog(
                         subtitle = "停止投屏时结束普通导航。",
                         details = "仅在正常手动停止且满足退出条件时发送一次普通导航结束字段（13）；若同时开启自动退出图片导航，须先收到仪表对 13 的成功回执后才发送 14；任一步被拒、超时、取消或授权失效均停止，不发送后续字段。",
                         checked = draft.autoNavigationEnd,
-                        icon = SettingsSymbols.Repeat,
+                        icon = SettingsSymbols.Right,
                         onChange = { draft = draft.copy(autoNavigationEnd = it) },
                     )
                     NiuBleSwitchRow(
@@ -714,7 +711,7 @@ internal fun NiuBleModelAdvancedDialog(
                         subtitle = "停止投屏时退出图片导航。",
                         details = "仅在正常手动停止且连接、授权和本会话仍有效时发送一次退出；自动进入和自动退出同时开启时需本次已确认自动进入，仅开启自动退出时需本会话至少一张照片已获完整确认回执且总线已知；断开、失败或取消不写入。",
                         checked = draft.autoNavigationExit,
-                        icon = SettingsSymbols.SkipNext,
+                        icon = SettingsSymbols.UpRight,
                         onChange = { draft = draft.copy(autoNavigationExit = it) },
                     )
                     NiuBleSwitchRow(

@@ -1606,12 +1606,14 @@ internal fun NiuWifiJoinDialog(
             name = it
             issue = ""
         }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp),
+            leadingIcon = { SettingIcon(SettingsSymbols.Wifi, IconBlue) },
             label = { Text("准确的 Wi-Fi 名称") }, singleLine = true, colors = fieldColors)
         if (name == NIU_SSID_EXAMPLE) Text("请将 XXXXXX 换成仪表实际后缀，或清空后输入完整名称。")
         val stored = previous.getOrNull()
         val reusing = stored != null && stored.name == name && stored.password.isNotEmpty()
         if (!open) OutlinedTextField(password, { password = it },
             modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp),
+            leadingIcon = { SettingIcon(SettingsSymbols.Key, IconOrange) },
             label = { Text(if (reusing) "WPA2 密码（留空保留已保存的密码）" else "WPA2 密码") },
             singleLine = true, visualTransformation = PasswordVisualTransformation(), colors = fieldColors)
         TextButton(onClick = { open = !open }) { Text(if (open) "✓ 开放网络" else "使用开放网络") }
@@ -3942,7 +3944,8 @@ internal fun NiuNetworkSetupDialog(
                 }
                 if (!sent && !autoMode) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
+                        SettingIcon(SettingsSymbols.Power, IconGreen, !busy)
+                        Column(Modifier.weight(1f).padding(start = 10.dp)) {
                             Text("配网后启动投屏（仅本次）")
                             NiuConciseNote(
                                 summary = "默认关闭；仅本次确认且状态就绪时启动一次，不保存此选项。",
@@ -4187,11 +4190,13 @@ internal fun NiuNetworkSetupDialog(
                         }
                         name = it
                     }, label = { Text(if (tempActive) "临时热点名称（系统提供）" else "网络名称") },
+                        leadingIcon = { SettingIcon(SettingsSymbols.Wifi, IconBlue, !busy && !tempActive) },
                         singleLine = true, enabled = !busy && !tempActive)
                     if (!tempActive) OutlinedTextField(password, {
                         password = it
                         presetOrigin = null
                     }, label = { Text("WPA2 密码") },
+                        leadingIcon = { SettingIcon(SettingsSymbols.Key, IconOrange, !busy) },
                         singleLine = true, enabled = !busy,
                         visualTransformation = PasswordVisualTransformation())
                     else NiuConciseNote(
@@ -4376,9 +4381,7 @@ internal fun NiuNetworkSetupDialog(
 internal fun NiuInstrumentHeader(title: String, subtitle: String? = null, symbol: androidx.compose.ui.graphics.vector.ImageVector = SettingsSymbols.Antenna) {
     val colors = MaterialTheme.colorScheme
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-        Surface(shape = RoundedCornerShape(14.dp), color = colors.primary.copy(alpha = .14f)) {
-            Icon(symbol, null, Modifier.padding(11.dp).size(24.dp), tint = colors.primary)
-        }
+        SettingIcon(symbol, IconBlue)
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             subtitle?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant) }

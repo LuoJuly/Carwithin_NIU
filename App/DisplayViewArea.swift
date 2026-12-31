@@ -5172,7 +5172,7 @@ enum NiuProvisioningHelpState: Equatable, Sendable {
     var message: String {
         switch self {
         case .notSignedIn:
-            return CWL("尚未登录小牛账户或未选择车辆。请先打开「设置 › 小牛账号」选择车辆，再返回配网；不会连接蓝牙或发送密码。")
+            return CWL("尚未登录小牛账户或未选择车辆。请先打开「设置 › 车辆与连接 › 小牛账号」选择车辆，再返回配网；不会连接蓝牙或发送密码。")
         case .noBluetoothSelected:
             return CWL("尚未在「蓝牙预设」中明确选择车辆蓝牙。请先保存并选择自己的仪表，只会在你确认后连接所选设备；不会连接附近其他设备。")
         case .bluetoothUnavailable:

@@ -170,7 +170,9 @@ enum SettingsIcon {
                 return
             }
             let configuration = UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)
-            if let glyph = UIImage(systemName: symbol, withConfiguration: configuration)?.withTintColor(.white, renderingMode: .alwaysOriginal) {
+            let image = UIImage(systemName: symbol, withConfiguration: configuration)
+                ?? UIImage(systemName: "circle.grid.2x2.fill", withConfiguration: configuration)
+            if let glyph = image?.withTintColor(.white, renderingMode: .alwaysOriginal) {
                 let fitted = glyph.size.width > 22 ? CGSize(width: 22, height: glyph.size.height * 22 / glyph.size.width) : glyph.size
                 glyph.draw(in: CGRect(x: (size.width - fitted.width) / 2, y: (size.height - fitted.height) / 2, width: fitted.width, height: fitted.height))
             }
@@ -225,6 +227,25 @@ struct SettingsRow {
     var editOnHold: (() -> Void)? = nil
     var subtitle: (() -> String?)?
     var leadingImage: UIImage? = nil
+    var searchAliases: [String] = []
+
+    func searchable(_ names: String...) -> Self {
+        var copy = self
+        copy.searchAliases = names
+        return copy
+    }
+
+    var displayIcon: (symbol: String, color: UIColor)? {
+        if let icon { return icon }
+        if destructive { return ("exclamationmark.triangle.fill", .systemRed) }
+        switch kind {
+        case .page: return ("square.grid.2x2", .systemBlue)
+        case .control: return ("slider.horizontal.3", .systemIndigo)
+        case .action: return checked == nil ? ("hand.tap", .systemBlue) : ("checkmark.circle", .systemGreen)
+        case .info, .details: return ("info.circle", .systemGray)
+        case .view: return nil
+        }
+    }
 
     static func page(_ title: String, icon: (String, UIColor)? = nil, detail: (() -> String?)? = nil, _ make: @escaping () -> UIViewController) -> Self {
         SettingsRow(title: title, icon: icon, detail: detail, kind: .page(make))
@@ -266,13 +287,8 @@ struct SettingsRow {
         field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         if let placeholder { field.placeholder = placeholder }
         field.textColor = .secondaryLabel
-        let row: UIStackView
-        if let icon {
-            row = UIStackView(arrangedSubviews: [iconView(icon), label, field])
-            row.alignment = .center
-        } else {
-            row = UIStackView(arrangedSubviews: [label, field])
-        }
+        let row = UIStackView(arrangedSubviews: [iconView(icon ?? ("pencil", .systemGray)), label, field])
+        row.alignment = .center
         row.spacing = 12
         row.heightAnchor.constraint(greaterThanOrEqualToConstant: 28).isActive = true
         return .view(row)
@@ -338,7 +354,23 @@ struct SettingsSection {
 }
 
 /// One settings page. Sections are rebuilt each time the page appears, so details stay current.
-final class SettingsPageController: UITableViewController, UIGestureRecognizerDelegate {
+final class SettingsPageController: UITableViewController, UIGestureRecognizerDelegate, UISearchResultsUpdating {
+    private var searchResults: ((String) -> [SettingsSection])?
+
+    func enableSearch(_ results: @escaping (String) -> [SettingsSection]) {
+        searchResults = results
+        let search = UISearchController(searchResultsController: nil)
+        search.obscuresBackgroundDuringPresentation = false
+        search.searchBar.placeholder = CWL("搜索设置或旧名称")
+        search.searchResultsUpdater = self
+        definesPresentationContext = true
+        navigationItem.searchController = search
+        navigationItem.hidesSearchBarWhenScrolling = false
+    }
+
+    func updateSearchResults(for searchController: UISearchController) {
+        if isViewLoaded { reload() }
+    }
     private let build: () -> [SettingsSection]
     private var sections: [SettingsSection] = []
     private var cells: [IndexPath: UITableViewCell] = [:]
@@ -381,7 +413,14 @@ final class SettingsPageController: UITableViewController, UIGestureRecognizerDe
         // Reparenting shared fields mid-edit interrupts the cursor and marked text (e.g. Pinyin).
         guard !containsEditingField(tableView) else { reloadPending = true; return }
         reloadPending = false
-        sections = build(); cells.removeAll()
+        let search = navigationItem.searchController
+        let term = search?.searchBar.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if search?.isActive == true, !term.isEmpty, let searchResults {
+            sections = searchResults(term)
+        } else {
+            sections = build()
+        }
+        cells.removeAll()
         tableView.reloadData()
     }
     private func containsEditingField(_ view: UIView) -> Bool {
@@ -474,7 +513,7 @@ final class SettingsPageController: UITableViewController, UIGestureRecognizerDe
             }
             if let leadingImage = row.leadingImage {
                 content.image = leadingImage
-            } else if let icon = row.icon {
+            } else if let icon = row.displayIcon {
                 if icon.symbol.hasPrefix("niu_"), let vehicle = UIImage(named: icon.symbol) {
                     content.image = vehicle
                     content.imageProperties.tintColor = icon.color
@@ -490,7 +529,7 @@ final class SettingsPageController: UITableViewController, UIGestureRecognizerDe
                 cell.accessoryType = .disclosureIndicator; cell.selectionStyle = .default
             case .control(let control):
                 control.removeFromSuperview()
-                (control as? ChoiceMenu)?.fitAccessory(tableWidth: tableView.bounds.width, title: row.title, hasIcon: row.icon != nil)
+                (control as? ChoiceMenu)?.fitAccessory(tableWidth: tableView.bounds.width, title: row.title, hasIcon: row.displayIcon != nil)
                 control.translatesAutoresizingMaskIntoConstraints = true
                 control.sizeToFit()
                 cell.accessoryView = control
@@ -544,6 +583,14 @@ final class SettingsPageController: UITableViewController, UIGestureRecognizerDe
             navigationController?.pushViewController(make(), animated: true)
         case .action(let run):
             view.endEditing(true)
+            if let search = navigationItem.searchController, search.isActive {
+                // Close the search presentation before opening a sheet from a result.
+                search.dismiss(animated: true) {
+                    search.isActive = false
+                    run()
+                }
+                return
+            }
             run()
             if row.checked != nil || row.detail != nil { reload() }
         case .details(let text):

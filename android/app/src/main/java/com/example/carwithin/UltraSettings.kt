@@ -51,7 +51,18 @@ private fun <T> UltraPicker(title: String, values: List<T>, selected: T,
                             label: (T) -> String, change: (T) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
     Box {
-        Setting(SettingsSymbols.Sliders, ultraBlue, title, label(selected),
+        val symbol = when (title) {
+            "手机画面" -> SettingsSymbols.Phone
+            "车机输出" -> SettingsSymbols.Monitor
+            "仪表地图来源", "地图清晰度" -> SettingsSymbols.Map
+            "主屏布局", "仪表布局", "仪表中间内容" -> SettingsSymbols.Layers
+            "车速量程", "单表盘读数" -> SettingsSymbols.Speedometer
+            "功率量程" -> SettingsSymbols.Bolt
+            "显示比例", "手动裁切比例" -> SettingsSymbols.DoubleArrow
+            "仪表配色" -> SettingsSymbols.Photo
+            else -> SettingsSymbols.Sliders
+        }
+        Setting(symbol, ultraBlue, title, label(selected),
             selector = values.size > 1, chevron = values.size > 1) { expanded = values.size > 1 }
         DropdownMenu(expanded, { expanded = false }) {
             values.forEach { value ->
@@ -72,12 +83,13 @@ private val ultraColors = mapOf(
 
 @Composable
 internal fun UltraSettings(service: ProjectionService, state: ProjectionState, options: UltraOptions,
-                           change: (UltraOptions) -> Unit, library: () -> Unit, sourceLocked: Boolean) {
+                           change: (UltraOptions) -> Unit, theme: () -> Unit, sourceLocked: Boolean) {
     Group("CarLife 模式") {
         UltraChoice("普通 CarLife", !options.enabled, !state.carLifeRunning && !sourceLocked) { change(options.copy(enabled = false)) }
         Rule()
         UltraChoice("CarLife Ultra（实验）", options.enabled, !state.carLifeRunning && !sourceLocked) { change(options.copy(enabled = true)) }
         if (state.carLifeRunning) UltraNote("停止 CarLife 后可切换模式。")
+        else if (sourceLocked) UltraNote("停止投屏后可切换")
     }
     if (!options.enabled) return
     val localMap = options.independentMap && (state.model.usesNiu || state.model == InstrumentModel.NIU_BLE)
@@ -92,7 +104,12 @@ internal fun UltraSettings(service: ProjectionService, state: ProjectionState, o
         }
         UltraNote("手机和车机可以独立切换。")
     }
-    Group("导航") {
+    Group {
+        Setting(SettingsSymbols.Speedometer, ultraBlue, "Ultra 表盘", options.style.title,
+            subtitle = "主题库、布局、读数与配色", onClick = theme)
+    }
+    Group("仪表地图") {
+        UltraNote(if (sourceLocked) "停止投屏后可切换" else "切换仪表地图来源也会改变首页的画面来源。")
         UltraPicker("仪表地图来源", if (sourceLocked) listOf(options.independentMap) else listOf(false, true), options.independentMap,
             { if (it) "独立地图" else "CarLife 主屏导航" }) {
             change(options.withMapSource(it))
@@ -161,7 +178,15 @@ internal fun UltraSettings(service: ProjectionService, state: ProjectionState, o
             UltraNote("仅裁切仪表画面。手机保留完整菜单栏和触控，切换应用或视角时仪表同步变化。")
         }
     }
+}
+
+@Composable
+internal fun UltraDashboardSettings(
+    service: ProjectionService, state: ProjectionState, options: UltraOptions,
+    change: (UltraOptions) -> Unit, library: () -> Unit,
+) {
     Group("Ultra 仪表主题") {
+        UltraPreview(service, state, options)
         Setting(SettingsSymbols.Cube, ultraBlue, "主题库",
             subtitle = options.archive?.name ?: "下载原厂主题或导入 ZIP", onClick = library)
         Rule()
@@ -197,7 +222,7 @@ internal fun UltraSettings(service: ProjectionService, state: ProjectionState, o
     val dash by NiuDashPrefs.options.collectAsState()
     LaunchedEffect(service) { NiuDashPrefs.ensureLoaded(service) }
     Group("车辆数据") {
-        Setting(SettingsSymbols.SignalBars, ultraGreen, "电量来源", if (dash.cloudSoc) "云端" else "BMS",
+        Setting(SettingsSymbols.Battery, ultraGreen, "电量来源", if (dash.cloudSoc) "云端" else "BMS",
             chevron = false, trailing = {
                 Switch(dash.cloudSoc, onCheckedChange = null)
             }) {
@@ -206,7 +231,7 @@ internal fun UltraSettings(service: ProjectionService, state: ProjectionState, o
             if (next.cloudSoc) NiuDashData.requestCloudRefresh(service)
         }
         Rule()
-        Setting(SettingsSymbols.Speedometer, ultraBlue, "底部显示胎压", trailing = {
+        Setting(SettingsSymbols.Tire, ultraBlue, "底部显示胎压", trailing = {
             Switch(options.pressure, { change(options.copy(pressure = it)) })
         })
         UltraNote("车速需要位置权限。电量与续航沿用骑行仪表设置。胎压可能显示上次读数，— 表示暂无数据。")

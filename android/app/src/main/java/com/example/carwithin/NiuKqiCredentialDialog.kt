@@ -6,9 +6,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.LinearProgressIndicator
@@ -351,6 +349,7 @@ internal fun NiuKqiCredentialScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
+                            SettingIcon(SettingsSymbols.Car, IconBlue, !busy)
                             RawText(niuSavedVehicleSummary(item.selectionLabel), modifier = Modifier.weight(1f),
                                 color = if (current) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
                             if (current) Icon(Icons.Outlined.CheckCircle, "当前车辆", tint = MaterialTheme.colorScheme.primary)
@@ -394,7 +393,8 @@ internal fun NiuKqiCredentialScreen(
     val keepLoginRow: @Composable () -> Unit = {
         Column(Modifier.fillMaxWidth()) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                Text("保持登录", modifier = Modifier.weight(1f))
+                SettingIcon(SettingsSymbols.ShieldCheck, IconGreen, !busy)
+                Text("保持登录", modifier = Modifier.weight(1f).padding(start = 10.dp))
                 androidx.compose.material3.Switch(checked = keepLogin, enabled = !busy,
                     onCheckedChange = { enabled ->
                         keepLogin = enabled
@@ -409,7 +409,8 @@ internal fun NiuKqiCredentialScreen(
     val autoReloginRow: @Composable () -> Unit = {
         Column(Modifier.fillMaxWidth()) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                Text("自动重新登录", modifier = Modifier.weight(1f))
+                SettingIcon(SettingsSymbols.Refresh, IconBlue, !busy && keepLogin)
+                Text("自动重新登录", modifier = Modifier.weight(1f).padding(start = 10.dp))
                 androidx.compose.material3.Switch(checked = autoRelogin, enabled = !busy && keepLogin,
                     onCheckedChange = { enabled ->
                         autoRelogin = enabled
@@ -485,8 +486,7 @@ internal fun NiuKqiCredentialScreen(
                             label = { Text("小牛账号") },
                             shape = RoundedCornerShape(14.dp),
                             leadingIcon = {
-                                Icon(Icons.Outlined.AccountCircle, null, modifier = Modifier.size(23.dp),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                SettingIcon(SettingsSymbols.Account, IconBlue, !busy)
                             },
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                             singleLine = true,
@@ -501,8 +501,7 @@ internal fun NiuKqiCredentialScreen(
                             enabled = !busy,
                             shape = RoundedCornerShape(14.dp),
                             leadingIcon = {
-                                Icon(Icons.Outlined.Lock, null, modifier = Modifier.size(20.dp),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                SettingIcon(SettingsSymbols.Key, IconOrange, !busy)
                             },
                             trailingIcon = {
                                 TextButton(onClick = { showPassword = !showPassword }, enabled = !busy) {
@@ -519,6 +518,7 @@ internal fun NiuKqiCredentialScreen(
                             value = jsonText,
                             onValueChange = { jsonText = it },
                             label = { Text("bleinfo JSON") },
+                            leadingIcon = { SettingIcon(SettingsSymbols.Document, IconIndigo, !busy) },
                             minLines = 6,
                             enabled = !busy,
                             modifier = Modifier.fillMaxWidth(),

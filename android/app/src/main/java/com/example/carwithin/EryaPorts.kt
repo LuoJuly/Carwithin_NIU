@@ -34,8 +34,10 @@ internal fun EryaPortsDialog(initial: EryaPorts, dismiss: () -> Unit, save: (Ery
         Column {
             Text("按仪表互联页填写。没有标注时请保留默认值。")
             OutlinedTextField(video, { video = it.filter(Char::isDigit).take(5) }, singleLine = true,
+                leadingIcon = { SettingIcon(SettingsSymbols.Film, IconIndigo) },
                 label = { Text("视频端口") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
             OutlinedTextField(control, { control = it.filter(Char::isDigit).take(5) }, singleLine = true,
+                leadingIcon = { SettingIcon(SettingsSymbols.Gamepad, IconBlue) },
                 label = { Text("控制端口") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
             if (value == null) Text("请输入两个不同的端口，范围 1–65535。")
             TextButton(onClick = { video = "11111"; control = "11113" }) { Text("恢复默认") }

@@ -127,8 +127,8 @@ internal enum class InstrumentModel(val title: String, val profile: StreamProfil
         StreamProfile.easyConn(800, 608, 30, 3500000, StreamProfile.Transport.EASYCONN_BLE_TCP));
 
     val settingsTitle get() = when {
-        this == NIU_BLE -> "蓝牙输出设置"
-        usesNiu -> "Wi-Fi 输出设置"
+        this == NIU_BLE -> "蓝牙图片设置"
+        usesNiu -> "Wi-Fi 视频设置"
         else -> "输出设置"
     }
     val isInstrument get() = profile != null

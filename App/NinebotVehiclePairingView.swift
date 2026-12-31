@@ -507,7 +507,7 @@ struct NinebotVehicleDiagnosticsLogView: View {
             } header: {
                 Text(CWL("九号蓝牙诊断日志"))
             } footer: {
-                Text(CWL("最近 80 条，不含蓝牙配对密钥或敏感载荷。同时也会写入「诊断与实验 › 日志」。"))
+                Text(CWL("最近 80 条，不含蓝牙配对密钥或敏感载荷。同时也会写入「诊断与日志 › 日志」。"))
             }
 
             if !connection.debugLogs.isEmpty {

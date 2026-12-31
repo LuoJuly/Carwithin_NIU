@@ -1,5 +1,14 @@
 package com.example.carwithin
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
@@ -17,6 +26,22 @@ internal val IconPurple = Color(0xFF9E33B7)
 internal val IconGreen = Color(0xFF357E46)
 internal val IconGray = Color(0xFF686870)
 internal val IconTeal = Color(0xFF238293)
+
+@Composable
+internal fun SettingIcon(icon: ImageVector, accent: Color, enabled: Boolean = true) {
+    val colors = MaterialTheme.colorScheme
+    Box(
+        Modifier.size(29.dp).background(if (enabled) accent else colors.surfaceVariant, CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            icon,
+            contentDescription = null,
+            tint = if (enabled) Color.White else colors.onSurfaceVariant,
+            modifier = Modifier.size(18.dp),
+        )
+    }
+}
 
 /** Reusable line symbols drawn on a 24dp grid with rounded 1.8px strokes. */
 internal object SettingsSymbols {
@@ -47,6 +72,81 @@ internal object SettingsSymbols {
 
     val Clockwise = rotation(true)
     val CounterClockwise = rotation(false)
+
+    val Bluetooth = icon("Bluetooth") {
+        moveTo(5f, 6f); lineTo(18f, 17f); lineTo(12f, 22f)
+        lineTo(12f, 2f); lineTo(18f, 7f); lineTo(5f, 18f)
+    }
+
+    val Send = icon("Send") {
+        moveTo(3f, 10f); lineTo(21f, 3f); lineTo(14f, 21f)
+        lineTo(11f, 13f); close()
+        moveTo(11f, 13f); lineTo(21f, 3f)
+    }
+
+    val DownRight = icon("DownRight") {
+        moveTo(5f, 5f); lineTo(19f, 19f)
+        moveTo(9f, 19f); lineTo(19f, 19f); lineTo(19f, 9f)
+    }
+
+    val Right = icon("Right") {
+        moveTo(3f, 12f); lineTo(21f, 12f)
+        moveTo(14f, 5f); lineTo(21f, 12f); lineTo(14f, 19f)
+    }
+
+    val UpRight = icon("UpRight") {
+        moveTo(5f, 19f); lineTo(19f, 5f)
+        moveTo(9f, 5f); lineTo(19f, 5f); lineTo(19f, 15f)
+    }
+
+    val Battery = icon("Battery") {
+        moveTo(3f, 7f); lineTo(19f, 7f); lineTo(19f, 17f); lineTo(3f, 17f); close()
+        moveTo(22f, 10f); lineTo(22f, 14f)
+        moveTo(6f, 10f); lineTo(6f, 14f)
+        moveTo(9f, 10f); lineTo(9f, 14f)
+        moveTo(12f, 10f); lineTo(12f, 14f)
+    }
+
+    val Power = icon("Power") {
+        moveTo(7f, 5f); arcTo(8.5f, 8.5f, 0f, true, false, 17f, 5f)
+        moveTo(12f, 2f); lineTo(12f, 12f)
+    }
+
+    val Map = icon("Map") {
+        moveTo(3f, 6f); lineTo(9f, 3f); lineTo(15f, 6f); lineTo(21f, 3f)
+        lineTo(21f, 18f); lineTo(15f, 21f); lineTo(9f, 18f); lineTo(3f, 21f); close()
+        moveTo(9f, 3f); lineTo(9f, 18f)
+        moveTo(15f, 6f); lineTo(15f, 21f)
+    }
+
+    val Weather = icon("Weather") {
+        moveTo(6f, 18f); arcTo(4f, 4f, 0f, false, true, 6f, 10f)
+        arcTo(6f, 6f, 0f, false, true, 18f, 10f)
+        arcTo(4f, 4f, 0f, false, true, 18f, 18f); close()
+    }
+
+    val Tire = icon("Tire") {
+        moveTo(6f, 4f); curveTo(2f, 10f, 2f, 14f, 5f, 19f)
+        lineTo(19f, 19f); curveTo(22f, 14f, 22f, 10f, 18f, 4f)
+        moveTo(12f, 6f); lineTo(12f, 11f)
+        moveTo(12f, 15f); lineTo(12f, 15.3f)
+        moveTo(8f, 19f); lineTo(8f, 21f)
+        moveTo(16f, 19f); lineTo(16f, 21f)
+    }
+
+    val Temperature = icon("Temperature") {
+        moveTo(9f, 13f); lineTo(9f, 5f); arcTo(3f, 3f, 0f, false, true, 15f, 5f)
+        lineTo(15f, 13f); arcTo(5f, 5f, 0f, true, true, 9f, 13f)
+        moveTo(12f, 9f); lineTo(12f, 17f)
+    }
+
+    val Location = icon("Location") {
+        moveTo(12f, 22f); curveTo(10f, 20f, 4f, 15f, 4f, 10f)
+        arcTo(8f, 8f, 0f, false, true, 20f, 10f)
+        curveTo(20f, 15f, 14f, 20f, 12f, 22f)
+        moveTo(9f, 10f); arcTo(3f, 3f, 0f, false, true, 15f, 10f)
+        arcTo(3f, 3f, 0f, false, true, 9f, 10f)
+    }
 
     val Width = icon("Width") {
         moveTo(4f, 12f); lineTo(20f, 12f)
