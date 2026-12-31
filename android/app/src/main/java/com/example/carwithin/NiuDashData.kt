@@ -500,6 +500,7 @@ internal object NiuDashCloud {
     @Volatile private var generation = 0L
     internal val currentGeneration: Long get() = generation
     private var bound: Bound? = null
+    internal val hasVehicleSession: Boolean get() = synchronized(lock) { bound != null }
     private var inFlight: Attempt? = null
     private var lastAttemptMs = -1L
     private var lastExplicitMs = -1L

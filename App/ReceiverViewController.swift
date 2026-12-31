@@ -492,7 +492,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var networkAttempt: WiFiStartup? {
         willSet { networkAttempt?.cancel() }
     }
-    private var waitingForNetwork = false
+    private var waitingForNetwork = false {
+        didSet {
+            if oldValue && !waitingForNetwork && !running { NiuHomeStyle.setActive(false, button: startButton) }
+        }
+    }
     private var niuJoinRequest: UUID?
     private var niuDashboardJoinRequest: UUID?
     private var niuManualJoinRequest: UUID?
@@ -923,7 +927,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let independentPanel = NiuIndependentPanelView()
     private var lastHomePreviewSecond: TimeInterval = -1
     private var lastHomePreviewText = ""
-    private let homeModelButton = HomeSettingsShortcut(title: CWL("当前车型"), symbol: "speedometer", color: NiuHomeStyle.red)
+    private let homeModelButton = NiuHomeVehicleButton()
     private let homeSetupRow = UIStackView()
     private let homeLockHint = UILabel()
     private weak var independentDetailsController: NiuIndependentProjectionViewController?
@@ -1131,7 +1135,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let startButton = UIButton(type: .system)
     private let heading = UILabel()
     private let explanation = UILabel()
-    private let statusLabel = UILabel()
+    private let statusLabel = NiuHomeStatusLabel()
     private let startupHint = UILabel()
     private var startupHintTask: DispatchWorkItem?
     private var startupHintGeneration = UUID()
@@ -2642,8 +2646,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let journal = ProjectionJournal()
     private var healthTimer: Timer?
     private let followPower = UISwitch()
-    private let recoverBlankMap = UISwitch()
-    private var triedBlankMapRecovery = false
     private var instrumentPower = InstrumentPowerPolicy()
     private var instrumentFirstVideo: TimeInterval?
     private let powerDelay = ChoiceMenu(items: InstrumentPowerPolicy.delays.map { "\($0) s" })
@@ -2681,9 +2683,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         unsupportedLocal && requiresLocalCarPlayChecks && !projectionStyle.standalone
     }
     private var idleStartButtonTitle: String {
-        usesLocalIndependentNiuSource
-            ? CWL(NiuIndependentSettings.sourceMode().startButtonTitle)
-            : CWL("启动本机 CarPlay")
+        isNiuProjection ? CWL("开始投屏") : CWL("启动本机 CarPlay")
     }
     private func updateVersionNoticeVisibility() {
         versionNotice.isHidden = compatibility != .warnBeforeUpgrade || UIDevice.current.userInterfaceIdiom != .phone
@@ -2691,7 +2691,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             || usesLocalIndependentNiuSource
     }
     private let versionNotice = UIButton(type: .system)
-    private var running = false
+    private var running = false {
+        didSet {
+            independentPanel.casting = running
+            if !running { NiuHomeStyle.setActive(false, button: startButton) }
+        }
+    }
     private var checkingForUpdates = false
     private var updateCheckTask: Task<Void, Never>?
     private var updateTimer: Timer?
@@ -3020,7 +3025,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         explanation.font = .preferredFont(forTextStyle: .body); explanation.textColor = .secondaryLabel; explanation.numberOfLines = 0
         [heading, explanation, statusLabel, connectionHelp, networkSummary].forEach { $0.adjustsFontForContentSizeCategory = true; $0.lineBreakMode = .byWordWrapping }
         statusLabel.font = .preferredFont(forTextStyle: .headline); statusLabel.numberOfLines = 0
-        statusLabel.textColor = .systemBlue
+        statusLabel.textColor = .secondaryLabel
         let savedName = UserDefaults.standard.string(forKey: "receiverName")
         // Earlier default names follow the rename; a name the user typed is kept.
         let legacyDefaults: Set<String> = ["TDS Car Kit", "CarPlays"]
@@ -3055,16 +3060,39 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let titleStack = UIStackView(arrangedSubviews: [heroIcon, heading])
         titleStack.axis = .horizontal; titleStack.alignment = .center; titleStack.spacing = 14
         let statusIcon = UIImageView(image: UIImage(systemName: "circle.fill"))
-        statusIcon.tintColor = .systemBlue
+        statusIcon.tintColor = .systemGreen
         statusIcon.contentMode = .scaleAspectFit
-        statusIcon.widthAnchor.constraint(equalToConstant: 9).isActive = true
-        statusIcon.heightAnchor.constraint(equalToConstant: 9).isActive = true
+        statusIcon.widthAnchor.constraint(equalToConstant: 8).isActive = true
+        statusIcon.heightAnchor.constraint(equalToConstant: 8).isActive = true
         let statusRow = UIStackView(arrangedSubviews: [statusIcon, statusLabel])
-        statusRow.axis = .horizontal; statusRow.alignment = .center; statusRow.spacing = 8
-        statusRow.isLayoutMarginsRelativeArrangement = true
-        statusRow.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 10, leading: 12, bottom: 10, trailing: 12)
-        statusRow.backgroundColor = UIColor.systemBlue.withAlphaComponent(0.1)
-        statusRow.layer.cornerRadius = 12; statusRow.layer.cornerCurve = .continuous
+        statusRow.axis = .horizontal; statusRow.alignment = .center; statusRow.spacing = 7
+        let compactHome = UIDevice.current.userInterfaceIdiom == .phone
+        if compactHome {
+            let mark = UIImageView(image: UIImage(named: "ride_cast"))
+            mark.widthAnchor.constraint(equalToConstant: 30).isActive = true
+            mark.heightAnchor.constraint(equalToConstant: 30).isActive = true
+            mark.clipsToBounds = true
+            mark.layer.cornerRadius = 8
+            let brand = UILabel()
+            brand.text = "CarWithin"
+            brand.font = .systemFont(ofSize: 23, weight: .bold)
+            brand.setContentCompressionResistancePriority(.required, for: .horizontal)
+            let space = UIView()
+            space.setContentHuggingPriority(.defaultLow, for: .horizontal)
+            statusRow.insertArrangedSubview(space, at: 0)
+            statusRow.insertArrangedSubview(brand, at: 0)
+            statusRow.insertArrangedSubview(mark, at: 0)
+            statusLabel.font = .preferredFont(forTextStyle: .footnote)
+            statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            statusLabel.setContentHuggingPriority(.required, for: .horizontal)
+        }
+        statusLabel.didChange = { [weak self, weak statusIcon] text in
+            guard let self else { return }
+            if self.waitingForNetwork { statusIcon?.tintColor = .systemOrange }
+            else if text == CWL("准备就绪") || (self.running && self.niuHomeInstrumentConnected) {
+                statusIcon?.tintColor = .systemGreen
+            } else { statusIcon?.tintColor = .systemGray }
+        }
         startupHint.font = .preferredFont(forTextStyle: .footnote)
         startupHint.textColor = .secondaryLabel
         startupHint.numberOfLines = 0
@@ -3086,7 +3114,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         versionNotice.isHidden = compatibility != .warnBeforeUpgrade || UIDevice.current.userInterfaceIdiom != .phone
             || UserDefaults.standard.bool(forKey: "dismissed274Notice")
         configureHomeVehicleControls()
-        let compactHome = UIDevice.current.userInterfaceIdiom == .phone
         let header: [UIView] = compactHome ? [] : [titleStack, explanation]
         let heroStack = UIStackView(arrangedSubviews: header + [versionNotice, statusRow, startupHint,
                                                       homeModelButton, homeSetupRow,
@@ -3094,7 +3121,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         heroStack.axis = .vertical; heroStack.spacing = 10
         heroStack.isLayoutMarginsRelativeArrangement = true
         heroStack.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 22, leading: 20, bottom: 22, trailing: 20)
-        heroStack.backgroundColor = .secondarySystemGroupedBackground
+        if compactHome {
+            heroStack.directionalLayoutMargins = .zero
+            heroStack.spacing = 20
+        }
+        heroStack.backgroundColor = compactHome ? .clear : .secondarySystemGroupedBackground
         heroStack.layer.cornerRadius = 24; heroStack.layer.cornerCurve = .continuous
         let stack = UIStackView(arrangedSubviews: [heroStack])
         configureSettingsControls()
@@ -3104,12 +3135,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         applyAppearance()
         refreshVideoOutputSummary()
 
-        if #available(iOS 26.0, *) {
-            startButton.configuration = .prominentGlass()
-        } else {
-            startButton.configuration = .filled()
-        }
-        startButton.setTitle(CWL("启动本机 CarPlay"), for: .normal)
+        startButton.configuration = .filled()
+        startButton.setTitle(idleStartButtonTitle, for: .normal)
         startButton.addTarget(self, action: #selector(toggleReceiver), for: .touchUpInside)
         NiuHomeStyle.styleProjectionButton(startButton)
         startButton.configuration?.image = UIImage(systemName: "play.fill")
@@ -3134,6 +3161,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         heroStack.addArrangedSubview(independentPanel)
         heroStack.addArrangedSubview(homeLockHint)
         heroStack.addArrangedSubview(startButton)
+        if compactHome {
+            heroStack.setCustomSpacing(24, after: homeModelButton)
+            heroStack.setCustomSpacing(22, after: independentPanel)
+        }
 
         let browserIcon = UIImageView(image: UIImage(systemName: "globe"))
         browserIcon.tintColor = .systemGreen; browserIcon.contentMode = .scaleAspectFit
@@ -3426,17 +3457,18 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let homeView = compactHome ? installNiuTabs() : view!
         homeView.addSubview(scroll)
         scroll.addSubview(stack)
-        let preferredWidth = stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -48)
+        let widthInset: CGFloat = compactHome ? -40 : -48
+        let preferredWidth = stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: widthInset)
         preferredWidth.priority = UILayoutPriority(999)
         NSLayoutConstraint.activate([
             scroll.topAnchor.constraint(equalTo: homeView.safeAreaLayoutGuide.topAnchor),
             scroll.bottomAnchor.constraint(equalTo: homeView.bottomAnchor),
             scroll.leadingAnchor.constraint(equalTo: homeView.leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: homeView.trailingAnchor),
-            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 24),
+            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: compactHome ? 14 : 24),
             stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -24),
             stack.centerXAnchor.constraint(equalTo: scroll.frameLayoutGuide.centerXAnchor),
-            preferredWidth, stack.widthAnchor.constraint(lessThanOrEqualTo: scroll.frameLayoutGuide.widthAnchor, constant: -48),
+            preferredWidth, stack.widthAnchor.constraint(lessThanOrEqualTo: scroll.frameLayoutGuide.widthAnchor, constant: widthInset),
             stack.widthAnchor.constraint(lessThanOrEqualToConstant: 720)
         ])
         receiver.onLog = { [weak self] in self?.log($0) }; bluetooth.onLog = { [weak self] in self?.log($0) }
@@ -3726,11 +3758,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             })
         }
         if let previous = journal.previous { log("上次投屏未记录正常结束，原因待核 · " + previous.summary) }
-        recoverBlankMap.isOn = UserDefaults.standard.bool(forKey: "nwtRecoverBlankMap")
-        recoverBlankMap.addAction(UIAction { [weak self] _ in
-            guard let self else { return }
-            UserDefaults.standard.set(self.recoverBlankMap.isOn, forKey: "nwtRecoverBlankMap")
-        }, for: .valueChanged)
         followPower.isOn = UserDefaults.standard.bool(forKey: "stopProjectionWhenUnplugged")
         let seconds = UserDefaults.standard.integer(forKey: "instrumentPowerDelay")
         powerDelay.selectedSegmentIndex = InstrumentPowerPolicy.delays.firstIndex(of: seconds) ?? 0
@@ -3753,13 +3780,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             guard let self, self.running, self.localStartupID == id else { return }
             self.journal.mark(event)
             self.log("仪表投屏 · " + event.rawValue)
-            guard event == .blankMap, self.outputMode == .nwt150Pro2025, self.recoverBlankMap.isOn,
-                  !self.triedBlankMapRecovery, self.instrumentSourceRecovery == nil,
-                  UIApplication.shared.applicationState == .active || self.keepAlive.isRunning else { return }
-            self.triedBlankMapRecovery = true
-            self.instrumentSourceRecovery = .other
-            self.restartCarPlay(reason: CWL("地图区域持续灰屏或黑屏，尝试恢复画面"),
-                                preservingBackgroundAudio: self.keepAlive.isRunning, recoveringInstrument: .other)
         }
         sameDevice.onStage = { [weak self] message in
             guard let self, self.running, !self.displayedVideo else { return }
@@ -3813,6 +3833,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         NotificationCenter.default.addObserver(self, selector: #selector(resumeAutomaticTicketRefresh),
                                                name: NiuBluetoothViewController.ticketRefreshIdle, object: nil)
         refreshBoundVehicle()
+        refreshHomeVehicleControls()
         NotificationCenter.default.addObserver(self, selector: #selector(becameActive), name: UIApplication.didBecomeActiveNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(foregrounded), name: UIApplication.willEnterForegroundNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(backgrounded), name: UIApplication.didEnterBackgroundNotification, object: nil)
@@ -4359,6 +4380,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         primary.titleAlignment = .center
         primary.buttonSize = .large
         quickSetup.configuration = primary
+        quickSetup.tintColor = NiuHomeStyle.red
         homeSetupRow.addArrangedSubview(quickSetup)
         homeSetupRow.addArrangedSubview(homeActionButton(CWL("手动选车"), symbol: "list.bullet") { [weak self] in
             guard let self, !self.homePresetShortcutsLocked else { return }
@@ -4401,7 +4423,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     private func refreshHomeVehicleControls() {
         let local = modeControl.selectedSegmentIndex == 1
-        homeModelButton.isHidden = !local || !isNiuProjection || needsNiuModelSelection
+        homeModelButton.isHidden = !local || !isNiuProjection
         if !homeModelButton.isHidden {
             let model: String
             let icon: String
@@ -4416,8 +4438,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             }
             let connection = outputMode == .niuBLE ? CWL("蓝牙图片") :
                 (NiuDashboardAP.selected() ? NiuDashboardAP.title : NiuWifiLinkSettings.load().mode.shortTitle)
-            homeModelButton.display((vehiclePresetDetailTitle() ?? model) + " · " + connection,
-                                    icon: SettingsIcon.image(icon, NiuHomeStyle.red))
+            homeModelButton.display(needsNiuModelSelection ? "" : (vehiclePresetDetailTitle() ?? model),
+                                    connection: needsNiuModelSelection ? "" : connection,
+                                    bluetooth: outputMode == .niuBLE, icon: icon)
         }
         updateHomePresetShortcutLock()
     }
@@ -4793,9 +4816,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     private func installNiuTabs() -> UIView {
         // The receiver owns the session and full-screen video independently of the visible page.
+        navigationController?.setNavigationBarHidden(true, animated: false)
         let tabs = UITabBarController()
         let home = UIViewController()
-        home.view.backgroundColor = .systemGroupedBackground
+        home.view.backgroundColor = UIColor { traits in
+            traits.userInterfaceStyle == .dark ? UIColor(white: 0.04, alpha: 1) : UIColor(red: 0.955, green: 0.96, blue: 0.97, alpha: 1)
+        }
         let pages: [UIViewController] = [home, UINavigationController(), UINavigationController(), NiuSettingsNavigation()]
         let titles = [CWL("首页"), CWL("地图"), CWL("仪表"), CWL("设置")]
         let symbols = ["house", "map", "speedometer", "gearshape"]
@@ -4848,15 +4874,30 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         let page = NiuIndependentProjectionViewController(coordinator: session, mode: mode,
             initialTargetSize: size, isBLEOutput: outputMode == .niuBLE)
-        page.tabActionTitle = { [weak self] in
-            guard let self, !self.homePresetShortcutsLocked,
-                  NiuIndependentSettings.sourceMode() != mode else { return CWL("返回首页") }
-            return CWL("设为投屏来源")
+        page.tabAction = { [weak self] in
+            guard let self else { return .home }
+            if self.homePresetShortcutsLocked {
+                guard NiuIndependentSettings.sourceMode() == mode else { return .home }
+                if self.waitingForNetwork { return .cancel }
+                return self.independentCoordinator.isCastingIndependent &&
+                    self.independentCoordinator.activeMode == mode ? .stop : .home
+            }
+            return self.needsNiuModelSelection ? .home : .start
         }
-        page.onTabAction = { [weak self] in
-            guard let self else { return }
-            if !self.homePresetShortcutsLocked { self.selectNiuProjectionSource(mode) }
+        page.onTabAction = { [weak self, weak page] action in
+            guard let self, page?.tabAction?() == action else { return }
             self.returnToNiuHome()
+            guard self.phoneTabs?.selectedIndex == 0 else { return }
+            switch action {
+            case .home: break
+            case .stop, .cancel: self.stopProjectionManually()
+            case .start:
+                guard self.niuSourceSelectionEditable else { return }
+                self.selectNiuProjectionSource(mode)
+                if NiuIndependentSettings.sourceMode() == mode && self.startButton.isEnabled {
+                    self.toggleReceiver()
+                }
+            }
         }
         page.instrumentConnected = { [weak self] in self?.niuHomeInstrumentConnected == true }
         phonePreview = page
@@ -5004,7 +5045,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             fullscreenContainer = nil
             restoreInlineVideoSurface()
             setNiuTabBarHidden(false)
-            navigationController?.setNavigationBarHidden(false, animated: false)
+            navigationController?.setNavigationBarHidden(phoneTabs != nil, animated: false)
             setNeedsUpdateOfSupportedInterfaceOrientations()
             setNeedsStatusBarAppearanceUpdate()
             setNeedsUpdateOfHomeIndicatorAutoHidden()
@@ -5397,10 +5438,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let bluetoothCarPlay = local && outputMode == .niuBLE && !usesLocalIndependentNiuSource
         let hideWiFi = local && outputMode == .niuBLE && !bluetoothCarPlay
         let showPresetShortcut = !hideWiFi && (outputMode == .niu || needsNetworkDetails)
-        connectionHelp.isHidden = hideWiFi || (local && isNiuProjection && homePresetShortcutsLocked)
+        connectionHelp.isHidden = hideWiFi || (local && isNiuProjection &&
+            (homePresetShortcutsLocked || (phoneTabs != nil && !needsNiuModelSelection && !bluetoothCarPlay)))
         wifiPresetButton.isHidden = !showPresetShortcut
         blePresetButton.isHidden = !local || !isNiuProjection
-        networkSummary.isHidden = hideWiFi || showPresetShortcut
+        networkSummary.isHidden = hideWiFi || showPresetShortcut || (phoneTabs != nil && local && isNiuProjection)
         updateHomePresetShortcutLock()
         if bluetoothCarPlay {
             connectionHelp.text = CWL("请先让 iPhone 连接外部 Wi-Fi，再选择同名预设。仪表通过蓝牙接收画面，无需连接 Wi-Fi。")
@@ -6082,7 +6124,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             }
             if !restartingAutomatically {
                 listenerRetries.removeAll()
-                triedBlankMapRecovery = false
                 autoRestarts = 0; lightLevel = 0; reportedScreen = nil; primaryViewer = nil
                 browserBackgroundRecovery = .ready
                 instrumentSourceRecovery = nil
@@ -6157,8 +6198,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             startAE6MemoryMonitorIfNeeded()
             antBMS.recordingVehicleName = headUnitOutput.selectedTitle
             antBMS.setReceiving(true)
-            startButton.setTitle(config.projectionStyle.standalone ? CWL("停止投屏") : CWL("停止 CarPlay"), for: .normal)
-            startButton.configuration?.image = UIImage(systemName: "stop.fill")
+            startButton.setTitle(isNiuProjection || config.projectionStyle.standalone ? CWL("停止投屏") : CWL("停止 CarPlay"), for: .normal)
+            NiuHomeStyle.setActive(true, button: startButton)
             statusLabel.text = config.projectionStyle.standalone ? CWL("兼容模式") : CWL("正在启动本机 CarPlay…")
             refreshNiuBLECard()
             updateProjectionActivity(restartingAutomatically ? "reconnecting" : "connecting")
@@ -6330,7 +6371,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         antBMS.recordingVehicleName = headUnitOutput.selectedTitle
         antBMS.setReceiving(true)
         startButton.setTitle(CWL("停止接收"), for: .normal)
-        startButton.configuration?.image = UIImage(systemName: "stop.fill")
+        NiuHomeStyle.setActive(true, button: startButton)
         UIApplication.shared.isIdleTimerDisabled = true; statusLabel.text = CWL("正在启动接收服务…")
         receiver.onListening = { [weak self] port, prepared in
             guard let self, self.running else { return }
@@ -10743,6 +10784,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         modeControl.isEnabled = false
         setEditing(false)
         startButton.setTitle(CWL("取消连接"), for: .normal)
+        NiuHomeStyle.setActive(true, button: startButton, waiting: true)
         statusLabel.text = usesBrowserWiFiStability && localCarPlayAddress != nil
             ? CWL("正在准备投屏…")
             : waitingForVehicle
@@ -12320,7 +12362,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         } else if local && localIndependent {
             startTitle = CWL(independentSource.startButtonTitle)
         } else if local {
-            startTitle = CWL("启动本机 CarPlay")
+            startTitle = idleStartButtonTitle
         } else {
             startTitle = CWL("启动 CarPlay 接收屏")
         }
@@ -13286,6 +13328,7 @@ extension ReceiverViewController {
         modeControl.isEnabled = false
         setEditing(false)
         startButton.setTitle(CWL("取消连接"), for: .normal)
+        NiuHomeStyle.setActive(true, button: startButton, waiting: true)
         statusLabel.text = compatibility
             ? CWL("等待车辆加入外部 Wi-Fi 并上报当前 IPv4 与 TCP 11119 就绪（每 1 秒读取，共 18 秒）…")
             : CWL("等待仪表加入网络并报告 TCP 地址…")
@@ -13573,6 +13616,7 @@ extension ReceiverViewController {
             setEditing(false)
             statusLabel.text = message
             startButton.setTitle(CWL("取消连接"), for: .normal)
+        NiuHomeStyle.setActive(true, button: startButton, waiting: true)
         }
         updateNiuStatus(message)
         reloadVisibleSettings()
@@ -14195,7 +14239,7 @@ extension ReceiverViewController {
         } else if dashboardAP {
             steps.append(SettingsRow(title: CWL("兼容 Wi-Fi 一键启动"), icon: ("wifi.router.fill", .systemTeal),
                 kind: .page({ [unowned self] in self.presetsPage() }),
-                subtitle: { CWL("在「Wi-Fi 预设 → 兼容 Wi-Fi」绑定仪表网络，回首页点「启动本机 CarPlay」。App 会通过蓝牙开启热点并请求加入，按系统提示确认即可。首次未绑定时，请按提示加入并保存网络。") }))
+                subtitle: { CWL("在「Wi-Fi 预设 → 兼容 Wi-Fi」绑定仪表网络，回首页选 CarPlay 并点「开始投屏」。App 会通过蓝牙开启热点并请求加入，按系统提示确认即可。首次未绑定时，请按提示加入并保存网络。") }))
         } else if hotspot {
             steps.append(SettingsRow(title: CWL("外部 Wi-Fi（手机连外部热点）"), icon: ("personalhotspot", .systemTeal),
                 kind: .page({ [unowned self] in self.presetsPage() }),
@@ -14209,7 +14253,7 @@ extension ReceiverViewController {
             footer: firstUse ? CWL("兼容 Wi-Fi、外部 Wi-Fi 配网和蓝牙投屏需要完成账号授权。") : nil, steps)
         let sources = SettingsSection(CWL("3. 回首页选择画面"), [
             .guide(CWL("本机 CarPlay"), icon: ("car.fill", .systemBlue),
-                   CWL("在首页「画面来源」选 CarPlay，点「启动本机 CarPlay」。首次使用请先检查「MFi 身份」。")),
+                   CWL("在首页「投屏来源」选 CarPlay，点「开始投屏」。首次使用请先检查「MFi 身份」。")),
             .guide(CWL("地图与仪表"), icon: ("location.fill", .systemGreen),
                    CWL("在首页选「地图」或「仪表」，确认预览后开始投屏。这两种来源无需启动 CarPlay。"))
         ])
@@ -18653,6 +18697,19 @@ extension ReceiverViewController {
         independentPanel.onModeChange = { [weak self] mode in
             self?.selectNiuProjectionSource(mode)
         }
+        independentPanel.onSample = { [weak self] image in
+            guard let self, self.presentedViewController == nil else { return }
+            let sample = UIViewController()
+            let photo = UIImageView(image: image)
+            photo.backgroundColor = .black
+            photo.contentMode = .scaleAspectFit
+            sample.view = photo
+            sample.title = CWL("示例预览")
+            sample.navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak sample] _ in
+                sample?.dismiss(animated: true)
+            })
+            self.present(UINavigationController(rootViewController: sample), animated: true)
+        }
         independentPanel.onOpenDetails = { [weak self] in
             if NiuIndependentSettings.sourceMode() == .rideDashboard { self?.refreshBoundVehicle() }
             self?.openIndependentProjectionDetails()
@@ -18664,14 +18721,12 @@ extension ReceiverViewController {
         updateHomePresetShortcutLock()
         let mode = NiuIndependentSettings.sourceMode()
         let visible = modeControl.selectedSegmentIndex == 1 && (outputMode == .niu || outputMode == .niuBLE)
-        independentPanel.isHidden = !visible
+        independentPanel.isHidden = !visible || (needsNiuModelSelection && !homePresetShortcutsLocked)
         guard visible else { return }
         let castingIndependent = independentCoordinator.isCastingIndependent
         let previewingIndependent = independentCoordinator.isPreviewOnly
         let runningIndependent = castingIndependent
-        let idleIndependentStatus = identity == nil
-            ? CWL("独立来源无需 MFi 身份：") + mode.title + CWL("，点击开始即可。")
-            : CWL("独立来源已选择：") + mode.title
+        let idleIndependentStatus = CWL("准备就绪")
         independentPanel.setMode(mode)
         independentPanel.refresh(mode: mode, running: runningIndependent,
                                  status: status ?? (previewingIndependent
@@ -18698,7 +18753,7 @@ extension ReceiverViewController {
             }
         } else {
             startButton.isEnabled = identity != nil && !localCarPlayUnsupported
-            startButton.setTitle(CWL("启动本机 CarPlay"), for: .normal)
+            startButton.setTitle(idleStartButtonTitle, for: .normal)
             startButton.configuration?.image = UIImage(systemName: "play.fill")
             if status == nil {
                 statusLabel.text = localCarPlayUnsupported
@@ -19020,8 +19075,8 @@ extension ReceiverViewController {
             syncNiuLocationKeepAlive()
             UIApplication.shared.isIdleTimerDisabled = true
             displayedVideo = false
-            startButton.setTitle(CWL("停止小牛独立投屏"), for: .normal)
-            startButton.configuration?.image = UIImage(systemName: "stop.fill")
+            startButton.setTitle(CWL("停止投屏"), for: .normal)
+            NiuHomeStyle.setActive(true, button: startButton)
             startButton.isEnabled = true
             statusLabel.text = independentCoordinator.currentStatus
             updateNiuStatus(independentCoordinator.currentStatus)
@@ -19091,8 +19146,8 @@ extension ReceiverViewController {
             syncNiuLocationKeepAlive()
             UIApplication.shared.isIdleTimerDisabled = true
             displayedVideo = false
-            startButton.setTitle(CWL("停止小牛蓝牙独立投屏"), for: .normal)
-            startButton.configuration?.image = UIImage(systemName: "stop.fill")
+            startButton.setTitle(CWL("停止投屏"), for: .normal)
+            NiuHomeStyle.setActive(true, button: startButton)
             startButton.isEnabled = true
             statusLabel.text = independentCoordinator.currentStatus
             lastHomePreviewSecond = -1
@@ -20711,11 +20766,6 @@ extension ReceiverViewController {
                 self.testSameDeviceTransport()
             }
         ])]
-        if UIDevice.current.userInterfaceIdiom == .phone {
-            sections.append(SettingsSection(CWL("NWT150 Pro 地图画面"), footer: CWL("仅限 2025 款标准档，下次启动生效。连续检测到大面积纯灰或黑色时，先请求新帧，仍未恢复再重启投屏。每次手动启动最多重试一次，可能误判。"), [
-                .control(CWL("尝试恢复地图灰屏"), icon: ("map", .systemBlue), recoverBlankMap)
-            ]))
-        }
         if UIDevice.current.userInterfaceIdiom == .pad {
             sections.append(SettingsSection(CWL("iPad 模式"), footer: CWL("接收其他 iPhone 的 CarPlay，或把这台设备的 CarPlay 投送到另一台 iPad。"), [.view(modeControl)]))
             if modeControl.selectedSegmentIndex == 0 {
@@ -24269,7 +24319,7 @@ extension ReceiverViewController: UITabBarControllerDelegate {
             settingsNavigation = nil
             settingsDismissed()
         }
-        navigationController?.setNavigationBarHidden(index != 0, animated: false)
+        navigationController?.setNavigationBarHidden(true, animated: false)
         guard let navigation = destination as? UINavigationController else {
             refreshHomePresentation()
             return true

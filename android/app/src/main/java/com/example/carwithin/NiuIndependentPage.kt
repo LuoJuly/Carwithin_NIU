@@ -106,12 +106,8 @@ internal fun niuSourceShortLabel(mode: NiuWifiSourceMode): String = when (mode) 
     NiuWifiSourceMode.SCREEN -> "整屏"
 }
 
-internal fun niuSourceStartButtonTitle(mode: NiuWifiSourceMode): String = when (mode) {
-    NiuWifiSourceMode.CARLIFE -> "启动 CarLife"
-    NiuWifiSourceMode.NAVIGATION -> "投屏地图"
-    NiuWifiSourceMode.DASHBOARD -> "投屏仪表"
-    NiuWifiSourceMode.SCREEN -> "共享手机屏幕"
-}
+internal fun niuSourceStartButtonTitle(mode: NiuWifiSourceMode): String =
+    if (mode == NiuWifiSourceMode.SCREEN) "共享手机屏幕" else "开始投屏"
 
 @Composable
 private fun NiuMapZoomControl(step: Int, onChange: (Int) -> Unit) {
@@ -481,8 +477,9 @@ internal fun NiuWifiSourceMode.settingsLabel() = when (this) {
 }
 
 @Composable
-internal fun NiuSourcePicker(control: NiuIndependentControl) {
-    NiuSegmentedPillBar(
+internal fun NiuSourcePicker(control: NiuIndependentControl, home: Boolean = false) {
+    if (home) NiuHomeSources(control)
+    else NiuSegmentedPillBar(
         labels = control.modes.map { it.title to niuSourceShortLabel(it) },
         selectedIndex = control.modes.indexOf(control.selected).coerceAtLeast(0),
         enabled = !control.selectingLocked,
@@ -745,29 +742,33 @@ internal fun NiuIndependentPage(
                     if (isMap) {
                         NiuMapZoomControl(nav.mapZoomStep) { NiuNavigationStore.setMapZoom(context, it) }
                     }
-                    if (previewMode != null) {
-                        Button(
-                            onClick = returnHome,
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = NiuProjectionRed, contentColor = Color.White),
-                            shape = CircleShape,
-                        ) {
-                            Text(if (control.selectingLocked || selected == control.selected) "返回首页" else "设为投屏来源")
-                        }
-                    } else if (active) {
-                        OutlinedButton(
-                            onClick = { control.stopOrCancel() },
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.error),
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                            shape = RoundedCornerShape(12.dp),
-                        ) { Text(if (independent.pending) "取消等待" else "停止投屏") }
-                    } else {
-                        Button(
-                            onClick = { control.requestStartSelected() },
-                            enabled = !control.busyOther,
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                            shape = RoundedCornerShape(12.dp),
-                        ) { Text(niuSourceStartButtonTitle(selected)) }
+                    val sameOutput = active && independent.mode == selected
+                    val otherOutput = active && !sameOutput || !active && control.busyOther
+                    val goHome = previewMode != null && (otherOutput || state.needsNiuModelSelection && !active)
+                    NiuCastButton(
+                        label = when {
+                            goHome -> "返回首页"
+                            sameOutput && independent.pending -> "取消连接"
+                            sameOutput -> "停止投屏"
+                            else -> niuSourceStartButtonTitle(selected)
+                        },
+                        active = sameOutput,
+                        enabled = goHome || !otherOutput,
+                        onClick = {
+                            when {
+                                goHome -> returnHome()
+                                sameOutput -> control.stopOrCancel()
+                                !control.selectingLocked -> {
+                                    control.selectMode(selected)
+                                    if (control.selected == selected && !control.selectingLocked) {
+                                        control.requestStartSelected()
+                                        if (previewMode != null) returnHome()
+                                    }
+                                }
+                            }
+                        },
+                    )
+                    if (previewMode == null && !active) {
                         if (control.busyOther) {
                             Text(
                                 "CarLife 或其他投屏运行中，请先停止后再开始。",
@@ -921,10 +922,9 @@ internal fun NiuIndependentPage(
                 ) {
                     Text(
                         when {
-                            independent.pending -> "取消等待"
-                            independent.running -> "停止独立投屏"
-                            selected == NiuWifiSourceMode.CARLIFE && state.carLifeRunning -> "停止 CarLife"
-                            selected == NiuWifiSourceMode.CARLIFE -> "启动 CarLife"
+                            independent.pending -> "取消连接"
+                            independent.running -> "停止投屏"
+                            selected == NiuWifiSourceMode.CARLIFE && state.carLifeRunning -> "停止投屏"
                             else -> niuSourceStartButtonTitle(selected)
                         },
                     )

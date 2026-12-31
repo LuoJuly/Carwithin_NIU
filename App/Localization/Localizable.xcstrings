@@ -1,6 +1,7 @@
 {
   "sourceLanguage": "zh-Hans",
   "strings": {
+    "示例预览": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Sample Preview"}}}},
     "返回首页": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Back to Home"}}}},
     "设为投屏来源": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Use for Projection"}}}},
     "投屏来源": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Projection Source"}}}},
@@ -97,7 +98,7 @@
     "锁屏投屏": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Cast while locked"}}}},
     "音量键": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Volume Buttons"}}}},
     "预计裁切 · 按目标画布": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Estimated crop · Requested frame size"}}}},
-    "在首页「画面来源」选 CarPlay，点「启动本机 CarPlay」。首次使用请先检查「MFi 身份」。": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "On Home, choose CarPlay under Source and start local CarPlay. Check your MFi identity before first use."}}}},
+    "在首页「投屏来源」选 CarPlay，点「开始投屏」。首次使用请先检查「MFi 身份」。": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "On Home, choose CarPlay under Projection Source and tap Start projection. Check your MFi identity before first use."}}}},
     "在首页选「地图」或「仪表」，确认预览后开始投屏。这两种来源无需启动 CarPlay。": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Choose Map or Dashboard on Home, check the preview and start projection. Neither requires CarPlay."}}}},
     "MFi 身份导入失败，请在 设置 › 车辆与连接 › MFi 身份 查看说明后重试。": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Import failed. See Settings › Vehicle & Connection › MFi Identity and try again."}}}},
     "MFi 身份移除失败，请在 设置 › 车辆与连接 › MFi 身份 重试。": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Removal failed. Try again in Settings › Vehicle & Connection › MFi Identity."}}}},
@@ -76842,13 +76843,13 @@
         }
       }
     },
-    "在「Wi-Fi 预设 → 兼容 Wi-Fi」绑定仪表网络，回首页点「启动本机 CarPlay」。App 会通过蓝牙开启热点并请求加入，按系统提示确认即可。首次未绑定时，请按提示加入并保存网络。": {
+    "在「Wi-Fi 预设 → 兼容 Wi-Fi」绑定仪表网络，回首页选 CarPlay 并点「开始投屏」。App 会通过蓝牙开启热点并请求加入，按系统提示确认即可。首次未绑定时，请按提示加入并保存网络。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Bind the dashboard network in Wi-Fi Presets → Compatible Wi-Fi, return to Home, and tap Start Local CarPlay. The app enables the hotspot over Bluetooth and requests to join; confirm as prompted. If not bound yet, follow the prompt to join and save the network."
+            "value": "Bind the dashboard network in Wi-Fi Presets → Compatible Wi-Fi, return to Home, choose CarPlay and tap Start projection. The app enables the hotspot over Bluetooth and requests to join; confirm as prompted. If not bound yet, follow the prompt to join and save the network."
           }
         }
       }
@@ -108860,35 +108861,6 @@
         }
       }
     },
-    "NWT150 Pro 地图画面": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "NWT150 Pro map display"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "NWT150 Pro 地圖畫面"
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Mappa su NWT150 Pro"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "NWT150 Pro の地図表示"
-          }
-        }
-      }
-    },
     "iOS 27.4 暂不支持本机 CarPlay，请等待后续适配。": {
       "extractionState": "manual",
       "localizations": {
@@ -109059,35 +109031,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "メーター投影専用です。ショートカットで充電器の接続時に本機の CarPlay を起動するオートメーションを作成してください。投影中に充電を検出した後、電源が 5 秒間切れると停止します。"
-          }
-        }
-      }
-    },
-    "仅限 2025 款标准档，下次启动生效。连续检测到大面积纯灰或黑色时，先请求新帧，仍未恢复再重启投屏。每次手动启动最多重试一次，可能误判。": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "2025 standard profile only, starting next session. A persistent gray or black area triggers a frame refresh, then one restart per manual start if needed. False alarms are possible."
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "僅限 2025 款標準設定，下次啟動生效。持續出現大面積純灰或黑色時，先要求新影格，仍未恢復再重新投影。每次手動啟動最多重試一次，可能誤判。"
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Solo profilo standard 2025, dalla prossima sessione. Se un’ampia area resta grigia o nera, si richiede un nuovo fotogramma, poi al massimo un riavvio per avvio manuale. Sono possibili falsi positivi."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "2025 年標準設定のみ、次回から有効です。灰色や黒一色の領域が続くと新しいフレームを要求し、改善しない場合に手動起動ごとに一度だけ投影を再起動します。誤検出の可能性があります。"
           }
         }
       }
@@ -109382,35 +109325,6 @@
         }
       }
     },
-    "地图区域持续灰屏或黑屏，尝试恢复画面": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Map remains gray or black. Trying to restore the image."
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "地圖區域持續灰色或黑色，嘗試恢復畫面"
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Mappa grigia o nera, tentativo di ripristino"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "地図が灰色または黒のままです。復旧を試みます"
-          }
-        }
-      }
-    },
     "填写反馈问卷": {
       "extractionState": "manual",
       "localizations": {
@@ -109523,35 +109437,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "問題を再現したら、デバッグモードを有効にしなくても書き出せます。ログにはアプリのバージョン、機種、OS バージョン、接続履歴が含まれます。共有前に個人情報をご確認ください。"
-          }
-        }
-      }
-    },
-    "尝试恢复地图灰屏": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Try to recover a blank map"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "嘗試恢復地圖灰畫面"
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Prova a ripristinare la mappa vuota"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "地図の灰色画面の復旧を試す"
           }
         }
       }

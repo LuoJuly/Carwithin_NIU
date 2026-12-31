@@ -16,7 +16,9 @@ This fork incorporates general fixes and other vehicle profiles from [the upstre
 
 ## Home and settings
 
-Home, Map, Dashboard and Settings are the four main tabs. On Home, open the current vehicle to select a NIU dashboard. Its profile determines whether projection uses Wi-Fi or Bluetooth. You can also choose a model in Settings → Vehicle & Connection → Vehicle Presets. Switching tabs lets you preview a map or dashboard without changing an active projection.
+Home, Map, Dashboard and Settings are the four main tabs. On Home, tap the vehicle card to select a NIU dashboard. Its profile determines whether projection uses Wi-Fi or Bluetooth. You can also choose a model in Settings → Vehicle & Connection → Vehicle Presets. Switching tabs lets you preview a map or dashboard without changing an active projection.
+
+The vehicle card shows your dashboard preset and connection type. It prefers an angled photo of the linked scooter. When signed out, Home uses the last locally cached scooter image or the built-in mountain road cover. The artwork never changes the preset. A sample preview shows example content. Choose a source and tap **Start projection**. Tap **Stop projection** before changing an active source.
 
 iPhone uses the system tab bar with Liquid Glass on iOS 26 and later. Earlier versions use the standard tab bar.
 
@@ -351,7 +353,7 @@ Open **Settings → Auto Start & Background**. NIU Wi-Fi and Bluetooth presets s
 
 ### Compatible Wi-Fi
 
-All NIU Wi-Fi presets on iOS and Android show this option. Selecting or reselecting the 2025 NX Pro, FX Pro, NXT Ultra or FXT Ultra defaults to compatible Wi-Fi on iOS and phone hotspot on Android. Android users can select compatible Wi-Fi manually. Support depends on the dashboard and its authorization status. Park first, select your actual model, sign in to NIU and choose your dashboard in **Settings → Bluetooth presets**. Compatibility mode uses that selection. Bind the dashboard network in **Wi-Fi presets → Compatible Wi-Fi (兼容 Wi-Fi)** and tap **Start local CarPlay**. If the iPhone is already connected to the bound network, projection starts directly. Otherwise the app requests the dashboard hotspot over Bluetooth and asks iOS to join it when ready. Approve any system prompt. Map and dashboard projection use the same process when you tap Start.
+All NIU Wi-Fi presets on iOS and Android show this option. Selecting or reselecting the 2025 NX Pro, FX Pro, NXT Ultra or FXT Ultra defaults to compatible Wi-Fi on iOS and phone hotspot on Android. Android users can select compatible Wi-Fi manually. Support depends on the dashboard and its authorization status. Park first, select your actual model, sign in to NIU and choose your dashboard in **Settings → Bluetooth presets**. Compatibility mode uses that selection. Bind the dashboard network in **Wi-Fi presets → Compatible Wi-Fi (兼容 Wi-Fi)** then choose CarPlay on Home and tap **Start projection**. If the iPhone is already connected to the bound network, projection starts directly. Otherwise the app requests the dashboard hotspot over Bluetooth and asks iOS to join it when ready. Approve any system prompt. Map and dashboard projection use the same process when you tap Start.
 
 If iOS requires a manual join, select the bound hotspot in Settings → Wi-Fi and return to the app. It checks the Wi-Fi address and the authorized dashboard service automatically. If iOS hides the network name and the address has stayed the same, confirm the hotspot and tap **立即检测** once.
 

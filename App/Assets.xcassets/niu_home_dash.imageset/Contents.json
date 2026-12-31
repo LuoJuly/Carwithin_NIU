@@ -1,0 +1,24 @@
+{
+  "images": [
+    {
+      "filename": "dash-snow.png",
+      "scale": "1x",
+      "idiom": "universal"
+    },
+    {
+      "filename": "dash-black.png",
+      "scale": "1x",
+      "idiom": "universal",
+      "appearances": [
+        {
+          "appearance": "luminosity",
+          "value": "dark"
+        }
+      ]
+    }
+  ],
+  "info": {
+    "author": "xcode",
+    "version": 1
+  }
+}

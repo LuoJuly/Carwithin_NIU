@@ -168,7 +168,6 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color as UiColor
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
@@ -1314,7 +1313,8 @@ class MainActivity : ComponentActivity() {
             Scaffold(
                 containerColor = MaterialTheme.colorScheme.background,
                 topBar = {
-                    Box(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background)
+                    if (page == Page.HOME) Spacer(Modifier.statusBarsPadding())
+                    else Box(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background)
                         .statusBarsPadding().heightIn(min = 58.dp).padding(horizontal = 16.dp)) {
                         val title = when (page) {
                             Page.HOME -> "CarWithin"
@@ -1596,7 +1596,6 @@ class MainActivity : ComponentActivity() {
                                     val mode = if (visiblePage == Page.MAP_TAB) NiuWifiSourceMode.NAVIGATION
                                         else NiuWifiSourceMode.DASHBOARD
                                     NiuIndependentPage(service, state, niuControl, previewMode = mode) {
-                                        if (!niuControl.selectingLocked) niuControl.selectMode(mode)
                                         selectTab(Page.HOME)
                                     }
                                 }
@@ -2741,93 +2740,96 @@ class MainActivity : ComponentActivity() {
         val homeNiu = if (state.model.usesNiu) service.niuSettings(state.model) else null
         val presetShortcutLocked = state.carLifeRunning || state.outputRunning || state.connecting || independentActive
         val playing = independentActive || state.carLifeRunning
-        Group("当前车辆") {
-            if (independentEligible) {
-                if (state.needsNiuModelSelection) {
-                    FlowRow(Modifier.fillMaxWidth().padding(16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = onQuickSetup, enabled = !presetShortcutLocked) {
-                            Icon(NiuQuickSetupWand, null)
-                            Spacer(Modifier.width(8.dp))
-                            Text("一键配置")
-                        }
-                        OutlinedButton(onClick = openModels, enabled = !presetShortcutLocked) {
-                            Icon(SettingsSymbols.Car, null)
-                            Spacer(Modifier.width(8.dp))
-                            Text("手动选车")
-                        }
+        val carLife = selectedSource == NiuWifiSourceMode.CARLIFE
+        val connecting = independent.pending || (playing && state.model == InstrumentModel.NIU_BLE &&
+            !photoSending && (bleConnection || state.carLifeRunning && !state.pictureReady)) ||
+            (state.carLifeRunning && CarLifeWidgetStatus.from(state) == CarLifeWidgetStatus.CONNECTING)
+        val casting = if (state.model == InstrumentModel.NIU_BLE) photoSending
+            else independent.connected || CarLifeWidgetStatus.from(state) == CarLifeWidgetStatus.CASTING
+        val ready = !state.needsNiuModelSelection && (!carLife || selectedHost != null)
+        val status = when {
+            connecting -> "连接中"
+            playing && casting -> "投屏中"
+            playing -> "仅本机预览"
+            state.needsNiuModelSelection -> "请选择车型"
+            !ready -> "未配置 CarLife"
+            else -> "准备就绪"
+        }
+        NiuHomeHeader(status, ready && !playing || playing && casting, connecting)
+        if (independentEligible) {
+            if (state.needsNiuModelSelection) {
+                NiuVehicleBanner("", "", false, !presetShortcutLocked, openModels)
+                FlowRow(Modifier.fillMaxWidth().padding(16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = onQuickSetup, enabled = !presetShortcutLocked) {
+                        Icon(NiuQuickSetupWand, null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("一键配置")
                     }
-                } else {
-                    val currentVehicle: String
-                    val vehicleIcon: Int
-                    if (homeNiu != null) {
-                        currentVehicle = state.niuActiveCustomPresetName ?: niuPresetSummaryLabel(niuPresetLabel(state.model))
-                        vehicleIcon = niuPresetIcon(state.model)
-                    } else {
-                        val model = selectedPhotoModel(service.getSharedPreferences("niu_photo", MODE_PRIVATE))
-                        currentVehicle = NiuBleCustomPresetStore.activeForModel(service, model)?.let(::niuBleCustomPresetDisplayName)
-                            ?: niuPresetSummaryLabel(model.title)
-                        vehicleIcon = niuPhotoModelIcon(model)
+                    OutlinedButton(onClick = openModels, enabled = !presetShortcutLocked) {
+                        Icon(SettingsSymbols.Car, null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("手动选车")
                     }
-                    Setting(ImageVector.vectorResource(vehicleIcon), NiuProjectionRed,
-                        "当前车型", currentVehicle, vehicleBadge = true,
-                        subtitle = homeNiu?.connectionMode?.presetLabel ?: "蓝牙图片投屏",
-                        enabled = !presetShortcutLocked && !state.connected, onClick = openModels)
                 }
+            } else {
+                val currentVehicle: String
+                if (homeNiu != null) {
+                    currentVehicle = state.niuActiveCustomPresetName ?: niuPresetSummaryLabel(niuPresetLabel(state.model))
+                } else {
+                    val model = selectedPhotoModel(service.getSharedPreferences("niu_photo", MODE_PRIVATE))
+                    currentVehicle = NiuBleCustomPresetStore.activeForModel(service, model)?.let(::niuBleCustomPresetDisplayName)
+                        ?: niuPresetSummaryLabel(model.title)
+                }
+                NiuVehicleBanner(currentVehicle, homeNiu?.connectionMode?.presetLabel ?: "蓝牙图片投屏",
+                    homeNiu == null, !presetShortcutLocked && !state.connected, openModels)
             }
         }
         if (state.needsNiuModelSelection && independentEligible && !playing) return
-        Group(if (playing) "投屏状态" else "投屏来源") {
+        Column(verticalArrangement = Arrangement.spacedBy(15.dp)) {
             if (independentEligible) {
-                if (!playing) Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    NiuSourcePicker(niuControl)
-                    if (showLiveSurface && (selectedSource == NiuWifiSourceMode.NAVIGATION ||
-                            selectedSource == NiuWifiSourceMode.DASHBOARD)) {
-                        NiuSourcePreview(service, state, selectedSource)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (playing) "投屏状态" else "投屏来源", style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold)
+                    if (!playing && carLife) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(NiuLoc.tr("示例预览"), color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                            IconButton(onClick = onOpenNiuIndependent) {
+                                Icon(Icons.Outlined.Settings, NiuLoc.tr(selectedSource.settingsLabel()),
+                                    Modifier.size(18.dp), tint = colors.onSurfaceVariant)
+                            }
+                        }
+                    } else TextButton(onClick = onOpenNiuIndependent) {
+                        Icon(selectedSource.settingsIcon(), null, Modifier.size(17.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text(selectedSource.settingsLabel(), style = MaterialTheme.typography.bodySmall)
                     }
                 }
-                Setting(selectedSource.settingsIcon(), Blue, selectedSource.settingsLabel(), onClick = onOpenNiuIndependent)
-                Rule()
+                if (!playing) {
+                    NiuSourcePicker(niuControl, home = true)
+                    if (showLiveSurface) when (selectedSource) {
+                        NiuWifiSourceMode.NAVIGATION, NiuWifiSourceMode.DASHBOARD -> NiuSourcePreview(service, state, selectedSource)
+                        NiuWifiSourceMode.CARLIFE -> NiuHomeSample()
+                        NiuWifiSourceMode.SCREEN -> Unit
+                    }
+                }
             }
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (!independentEligible && !playing) Text(when {
                     !state.model.isInstrument -> "可先启动本机预览。接收设备连接本机热点或同一 Wi-Fi 后，打开下方地址。"
                     state.model.p2pOnly -> "本机可独立预览。投到仪表需连接 P2P，无需加入普通 Wi-Fi。"
                     else -> NiuLoc.tr("可先启动并在手机预览。仪表投屏还需连接车辆，当前方式为 ") + state.model.connectionMethod + "。"
                 },
                     color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
-                Surface(color = colors.primaryContainer, contentColor = colors.onPrimaryContainer,
-                    shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
-                    Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(9.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(8.dp).background(colors.primary, CircleShape))
-                        Text(
-                            when {
-                                playing && state.model == InstrumentModel.NIU_BLE -> when {
-                                    photoSending -> "投屏中"
-                                    bleConnection || independent.pending || (state.carLifeRunning && !state.pictureReady) -> "连接中"
-                                    else -> "仅本机预览"
-                                }
-                                state.carLifeRunning && state.model.usesNiu -> when (CarLifeWidgetStatus.from(state)) {
-                                    CarLifeWidgetStatus.PREVIEW -> "仅本机预览"
-                                    CarLifeWidgetStatus.CONNECTING -> "连接中"
-                                    CarLifeWidgetStatus.CASTING -> "投屏中"
-                                    else -> state.source
-                                }
-                                state.carLifeRunning -> state.source
-                                independentActive -> independent.status
-                                independentEligible && selectedSource != NiuWifiSourceMode.CARLIFE ->
-                                    NiuLoc.tr("独立来源已选择 · ") + selectedSource.title
-                                selectedHost != null -> selectedHost?.title.orEmpty()
-                                LocalCarLifeHost.HONOR in installedHosts -> "请在设置中选择荣耀车联（实验）"
-                                honorAdapterNeedsHost -> "荣耀内置转换盒不支持同机连接"
-                                else -> "请先安装百度 CarLife+"
-                            },
-                            style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                }
+                if (independentActive) Text(independent.status, style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant)
+                if (!playing && carLife && selectedHost == null) Text(when {
+                    LocalCarLifeHost.HONOR in installedHosts -> "请在设置中选择荣耀车联（实验）"
+                    honorAdapterNeedsHost -> "荣耀内置转换盒不支持同机连接"
+                    else -> "请先安装百度 CarLife+"
+                }, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
                 if (independentEligible && selectedSource == NiuWifiSourceMode.SCREEN && !playing) {
                     Text(selectedSource.summary, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                 }
@@ -2844,8 +2846,16 @@ class MainActivity : ComponentActivity() {
                         color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
                     )
                 }
-                val actionEnabled = independentActive || state.carLifeRunning || !niuControl.busyOther
-                Button(
+                val actionEnabled = playing || !niuControl.busyOther
+                NiuCastButton(
+                    label = when {
+                        independent.pending -> "取消连接"
+                        playing -> "停止投屏"
+                        !carLife || selectedHost != null -> niuSourceStartButtonTitle(selectedSource)
+                        LocalCarLifeHost.HONOR in installedHosts -> "查看车联组件设置说明"
+                        else -> "安装百度 CarLife+"
+                    },
+                    active = playing, enabled = actionEnabled,
                     onClick = {
                         when {
                             independentActive -> { closeBle(); niuControl.stopOrCancel() }
@@ -2857,31 +2867,7 @@ class MainActivity : ComponentActivity() {
                             else -> startLocalCarLife(service)
                         }
                     },
-                    enabled = actionEnabled,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
-                        .shadow(if (actionEnabled) 6.dp else 0.dp, CircleShape, clip = false,
-                            ambientColor = NiuProjectionRed, spotColor = NiuProjectionRed),
-                    colors = ButtonDefaults.buttonColors(containerColor = NiuProjectionRed, contentColor = UiColor.White),
-                    shape = CircleShape,
-                ) {
-                    Icon(if (independentActive || state.carLifeRunning) ImageVector.vectorResource(R.drawable.ic_stop_screen)
-                        else Icons.Outlined.PlayArrow, null)
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        when {
-                            independent.pending -> "取消等待"
-                            independent.running -> "停止独立投屏"
-                            state.carLifeRunning -> "停止 CarLife"
-                            independentEligible && selectedSource != NiuWifiSourceMode.CARLIFE ->
-                                niuSourceStartButtonTitle(selectedSource)
-                        selectedHost != null -> "启动本机 CarLife"
-                        LocalCarLifeHost.HONOR in installedHosts -> "查看车联组件设置说明"
-                        else -> "安装百度 CarLife+"
-                        },
-                        fontWeight = FontWeight.SemiBold,
-                        textAlign = TextAlign.Center,
-                    )
-                }
+                )
                 if (state.carLifeRunning && showLiveSurface) Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Button(onClick = fullScreen, modifier = Modifier.weight(1f)) { Text("全屏显示") }
                     if (packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {

@@ -37,6 +37,11 @@ class CarLifeWidgetTest {
             .put("index_scooter_img_dark", "https://cdn.niu.net/dark.png"))
         assertEquals(listOf("https://img.niu.com/car.png", "https://img.niucache.com/list.png"), art.day)
         assertEquals(listOf("https://cdn.niu.net/dark.png"), art.night)
+        assertEquals("https://img.niucache.com/list.png", art.preferred(false).first())
+        assertEquals("https://img.niucache.com/list.png", art.preferred(true).first())
+        assertEquals(3, art.preferred(true).size)
+        assertEquals("U MAX" to "动力版", niuHomeVehicleLabel("U MAX · U MAX 动力版 · SN …1234"))
+        assertEquals(null, niuHomeVehicleLabel(null))
         listOf("https://niu.com.example.org/a", "https://user@niu.com/a", "file:///a", "https://badniu.com/a", "")
             .forEach { assertTrue(NiuWidgetArt.parse(JSONObject().put("index_scooter_img", it)).day.isEmpty()) }
     }

@@ -80,7 +80,7 @@ class NiuWifiIndependentTest {
             NiuWifiSourceMode.entries.map { niuSourceFullLabel(it) })
         assertEquals(listOf("CarLife", "地图", "仪表", "整屏"),
             NiuWifiSourceMode.entries.map { niuSourceShortLabel(it) })
-        assertEquals(listOf("启动 CarLife", "投屏地图", "投屏仪表", "共享手机屏幕"),
+        assertEquals(listOf("开始投屏", "开始投屏", "开始投屏", "共享手机屏幕"),
             NiuWifiSourceMode.entries.map { niuSourceStartButtonTitle(it) })
         assertTrue(NiuWifiSourceMode.entries.all { it.summary.isNotBlank() })
     }

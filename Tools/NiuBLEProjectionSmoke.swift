@@ -4282,6 +4282,12 @@ struct NiuBLEProjectionSmoke {
                                        "index_scooter_img_dark": "https://img.niu.net/night.png"])
         precondition(art.day.map(\.absoluteString) == ["https://img.niu.com/car.png", "https://img.niucache.com/list.png"])
         precondition(art.night.first?.lastPathComponent == "night.png")
+        let angles = NiuVehicleArt.parse(["list_scooter_img": "https://img.niu.com/day.png",
+                                           "list_scooter_img_dark": "https://img.niu.com/dark.png"])
+        precondition(angles.homeImages(dark: true).first?.lastPathComponent == "dark.png")
+        precondition(angles.homeImages(dark: false).first?.lastPathComponent == "day.png")
+        precondition(art.homeImages(dark: true).map(\.lastPathComponent) == ["list.png", "night.png", "car.png"])
+        precondition(art.homeImages(dark: false).map(\.lastPathComponent) == ["list.png", "car.png", "night.png"])
         for bad in ["https://niu.com.example.org/a", "https://user@niu.com/a", "file:///a", "https://badniu.com/a", ""] {
             precondition(NiuVehicleArt.parse(["index_scooter_img": bad]) == NiuVehicleArt())
         }

@@ -8424,25 +8424,93 @@ final class NiuAspectPreviewView: UIImageView {
 final class NiuIndependentPanelView: UIView {
     var onModeChange: ((NiuProjectionSourceMode) -> Void)?
     var onOpenDetails: (() -> Void)?
-    var selectionLocked = false {
-        didSet { modeControl.isEnabled = !selectionLocked }
-    }
-    private let titleLabel = UILabel()
-    private let modeControl: UISegmentedControl
+    var onSample: ((UIImage) -> Void)?
+    var selectionLocked = false { didSet { updateButtons() } }
+    var casting = false { didSet { updateSample() } }
+    private var sourceButtons: [UIButton] = []
     private let statusLabel = UILabel()
     private let previewView = NiuAspectPreviewView(collapsesWhenEmpty: true)
+    private let sampleView = NiuAspectPreviewView(collapsesWhenEmpty: true)
+    private let sampleButton = UIButton(type: .system)
     private let detailsButton = UIButton(type: .system)
     private(set) var selectedMode: NiuProjectionSourceMode = .carPlay
 
     override init(frame: CGRect) {
-        modeControl = UISegmentedControl(items: NiuProjectionSourceMode.allCases.map(\.shortTitle))
         super.init(frame: frame)
-        backgroundColor = .secondarySystemGroupedBackground
-        layer.cornerRadius = 18
-        layer.cornerCurve = .continuous
-        let stack = UIStackView()
+        let heading = UILabel()
+        heading.text = CWL("投屏来源")
+        heading.font = .preferredFont(forTextStyle: .headline)
+        heading.numberOfLines = 0
+        heading.adjustsFontForContentSizeCategory = true
+        sampleButton.configuration = .plain()
+        sampleButton.configuration?.title = CWL("示例预览")
+        sampleButton.configuration?.image = UIImage(systemName: "arrow.up.left.and.arrow.down.right")
+        sampleButton.configuration?.imagePlacement = .trailing
+        sampleButton.configuration?.buttonSize = .small
+        sampleButton.configuration?.imagePadding = 6
+        sampleButton.tintColor = .secondaryLabel
+        sampleButton.addAction(UIAction { [weak self] _ in self?.showSample() }, for: .touchUpInside)
+        let header = UIStackView(arrangedSubviews: [heading, UIView(), sampleButton, detailsButton])
+        header.alignment = .center
+        let picker = UIStackView()
+        picker.distribution = .fillEqually
+        picker.isLayoutMarginsRelativeArrangement = true
+        picker.directionalLayoutMargins = .init(top: 4, leading: 4, bottom: 4, trailing: 4)
+        picker.backgroundColor = .secondarySystemFill
+        picker.layer.cornerRadius = 16
+        for mode in NiuProjectionSourceMode.allCases {
+            let button = UIButton(type: .system)
+            var config = UIButton.Configuration.plain()
+            config.title = mode.shortTitle
+            let symbol: String
+            switch mode {
+            case .carPlay: symbol = "carplay"
+            case .liveMap: symbol = "location"
+            case .rideDashboard: symbol = "speedometer"
+            }
+            config.image = UIImage(systemName: symbol) ?? UIImage(systemName: mode.symbolName)
+            config.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 15)
+            config.imagePadding = 5
+            config.contentInsets = .init(top: 8, leading: 2, bottom: 8, trailing: 2)
+            config.titleLineBreakMode = .byWordWrapping
+            config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+                var result = incoming
+                result.font = UIFont.preferredFont(forTextStyle: .subheadline)
+                return result
+            }
+            button.configuration = config
+            button.layer.cornerRadius = 12
+            button.titleLabel?.numberOfLines = 0
+            let minimum = button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
+            minimum.priority = .defaultHigh
+            minimum.isActive = true
+            button.addAction(UIAction { [weak self] _ in
+                guard let self, !self.selectionLocked, self.selectedMode != mode else { return }
+                self.setMode(mode)
+                self.onModeChange?(mode)
+            }, for: .touchUpInside)
+            picker.addArrangedSubview(button)
+            sourceButtons.append(button)
+        }
+        for image in [previewView, sampleView] {
+            image.layer.cornerRadius = 18
+            image.layer.cornerCurve = .continuous
+            image.clipsToBounds = true
+            image.isUserInteractionEnabled = true
+            image.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        }
+        sampleView.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(showSample)))
+        previewView.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(openPreviewDetails)))
+        statusLabel.font = .preferredFont(forTextStyle: .footnote)
+        statusLabel.textColor = .secondaryLabel
+        statusLabel.numberOfLines = 0
+        statusLabel.adjustsFontForContentSizeCategory = true
+        detailsButton.configuration = .plain()
+        detailsButton.configuration?.buttonSize = .small
+        detailsButton.addAction(UIAction { [weak self] _ in self?.onOpenDetails?() }, for: .touchUpInside)
+        let stack = UIStackView(arrangedSubviews: [header, picker, sampleView, previewView, statusLabel])
         stack.axis = .vertical
-        stack.spacing = 10
+        stack.spacing = 14
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
         NSLayoutConstraint.activate([
@@ -8451,51 +8519,48 @@ final class NiuIndependentPanelView: UIView {
             stack.trailingAnchor.constraint(equalTo: trailingAnchor),
             stack.bottomAnchor.constraint(equalTo: bottomAnchor)
         ])
-        titleLabel.text = CWL("投屏来源")
-        titleLabel.font = .preferredFont(forTextStyle: .headline)
-        titleLabel.numberOfLines = 0
-        titleLabel.adjustsFontForContentSizeCategory = true
-        stack.addArrangedSubview(titleLabel)
-        modeControl.selectedSegmentIndex = 0
-        for (index, mode) in NiuProjectionSourceMode.allCases.enumerated() {
-            modeControl.setTitle(mode.shortTitle, forSegmentAt: index)
-        }
-        modeControl.accessibilityLabel = CWL("小牛画面来源")
-        modeControl.addAction(UIAction { [weak self] _ in
-            guard let self else { return }
-            let mode = self.modeForSelectedIndex()
-            self.setMode(mode)
-            self.onModeChange?(mode)
-        }, for: .valueChanged)
-        stack.addArrangedSubview(modeControl)
-        previewView.layer.cornerRadius = 12
-        previewView.layer.cornerCurve = .continuous
-        previewView.clipsToBounds = true
-        previewView.isUserInteractionEnabled = true
-        previewView.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(openPreviewDetails)))
-        stack.addArrangedSubview(previewView)
-        statusLabel.font = .preferredFont(forTextStyle: .footnote)
-        statusLabel.textColor = .secondaryLabel
-        statusLabel.numberOfLines = 0
-        statusLabel.adjustsFontForContentSizeCategory = true
-        stack.addArrangedSubview(statusLabel)
-        detailsButton.configuration = .tinted()
-        detailsButton.configuration?.title = CWL("打开设置")
-        detailsButton.addAction(UIAction { [weak self] _ in self?.onOpenDetails?() }, for: .touchUpInside)
-        stack.addArrangedSubview(detailsButton)
-        refresh(mode: .carPlay)
+        refresh()
     }
 
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    required init?(coder: NSCoder) { fatalError() }
 
-    private func modeForSelectedIndex() -> NiuProjectionSourceMode {
-        let modes = NiuProjectionSourceMode.allCases
-        return modes.indices.contains(modeControl.selectedSegmentIndex) ? modes[modeControl.selectedSegmentIndex] : .carPlay
+    @objc private func showSample() {
+        if let image = sampleView.image { onSample?(image) }
     }
 
     @objc private func openPreviewDetails() {
-        guard selectedMode.isIndependent else { return }
-        onOpenDetails?()
+        if selectedMode.isIndependent { onOpenDetails?() }
+    }
+
+    private func updateButtons() {
+        for (mode, button) in zip(NiuProjectionSourceMode.allCases, sourceButtons) {
+            let chosen = selectedMode == mode
+            button.isEnabled = !selectionLocked
+            button.backgroundColor = chosen ? UIColor { traits in
+                traits.userInterfaceStyle == .dark ? .systemGray5 : .white
+            } : .clear
+            button.layer.shadowOpacity = chosen ? 0.09 : 0
+            button.layer.shadowRadius = 3
+            button.layer.shadowOffset = CGSize(width: 0, height: 1)
+            button.configuration?.baseForegroundColor = chosen ? .label : .secondaryLabel
+            button.accessibilityTraits = chosen ? [.button, .selected] : .button
+        }
+    }
+
+    private func updateSample() {
+        let show = !casting && previewView.image == nil
+        sampleButton.isHidden = !show
+        guard show else {
+            if sampleView.image != nil { sampleView.updateImage(nil) }
+            return
+        }
+        let asset: String
+        switch selectedMode {
+        case .carPlay: asset = "niu_home_carplay"
+        case .liveMap: asset = "niu_home_map"
+        case .rideDashboard: asset = "niu_home_dash"
+        }
+        sampleView.updateImage(UIImage(named: asset, in: .main, compatibleWith: traitCollection))
     }
 
     func setMode(_ mode: NiuProjectionSourceMode) {
@@ -8504,18 +8569,16 @@ final class NiuIndependentPanelView: UIView {
             statusLabel.text = nil
         }
         selectedMode = mode
-        if let index = NiuProjectionSourceMode.allCases.firstIndex(of: mode) {
-            modeControl.selectedSegmentIndex = index
-        }
         refresh(mode: mode)
     }
 
     func refresh(mode: NiuProjectionSourceMode? = nil, running: Bool = false, status: String? = nil) {
         let current = mode ?? selectedMode
-        modeControl.isEnabled = !selectionLocked && !running
+        updateButtons()
+        updateSample()
         detailsButton.isHidden = !current.isIndependent
-        detailsButton.configuration?.title = current == .liveMap ? CWL("地图与导航") : CWL("骑行仪表设置")
-        detailsButton.configuration?.image = UIImage(systemName: current.symbolName)
+        detailsButton.configuration?.title = current.shortTitle
+        detailsButton.configuration?.image = UIImage(systemName: "slider.horizontal.3")
         detailsButton.configuration?.imagePadding = 6
         if let status { statusLabel.text = status }
         statusLabel.isHidden = !current.isIndependent || (!running && previewView.isHidden) || (statusLabel.text?.isEmpty ?? true)
@@ -8524,6 +8587,7 @@ final class NiuIndependentPanelView: UIView {
     func updatePreview(_ image: UIImage?, status: String? = nil) {
         guard selectedMode.isIndependent else { return }
         previewView.updateImage(image)
+        if !sampleView.isHidden || image == nil { updateSample() }
         if let status, statusLabel.text != status { statusLabel.text = status }
         statusLabel.isHidden = image == nil || (statusLabel.text?.isEmpty ?? true)
     }
@@ -8534,8 +8598,20 @@ final class NiuIndependentPanelView: UIView {
 final class NiuIndependentProjectionViewController: UIViewController, PHPickerViewControllerDelegate, MKMapViewDelegate, UITextFieldDelegate, UIGestureRecognizerDelegate {
     let coordinator: NiuIndependentCoordinator
     var onModeChange: ((NiuProjectionSourceMode) -> Void)?
-    var tabActionTitle: (() -> String)?
-    var onTabAction: (() -> Void)?
+    enum TabAction {
+        case start, stop, cancel, home
+        var title: String {
+            switch self {
+            case .start: return CWL("开始投屏")
+            case .stop: return CWL("停止投屏")
+            case .cancel: return CWL("取消连接")
+            case .home: return CWL("返回首页")
+            }
+        }
+    }
+    var tabAction: (() -> TabAction)?
+    var onTabAction: ((TabAction) -> Void)?
+    private var visibleTabAction: TabAction?
 
     func finishTabPreview() {
         guard onTabAction != nil else { return }
@@ -11095,9 +11171,14 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
             liveMapStartButton.configuration?.title = selectedMode.startButtonTitle
             stopProjectionButton.isHidden = false
         }
-        if let tabActionTitle {
+        if let action = tabAction?() {
             liveMapStartButton.isHidden = false
-            liveMapStartButton.configuration?.title = tabActionTitle()
+            liveMapStartButton.configuration?.title = action.title
+            if visibleTabAction != action {
+                visibleTabAction = action
+                NiuHomeStyle.setActive(action == .stop || action == .cancel, button: liveMapStartButton, waiting: action == .cancel)
+                if action == .home { liveMapStartButton.configuration?.image = UIImage(systemName: "house.fill") }
+            }
             stopProjectionButton.isHidden = true
         }
         let mapWeatherStatus = producer.mapWeatherStatusText
@@ -11210,7 +11291,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
                 let status = self.coordinator.currentStatus
                 if self.statusLabel.text != status { self.statusLabel.text = status }
             }
-            let title = casting ? CWL("停止独立投屏")
+            let title = casting ? CWL("停止投屏")
                 : self.selectedMode.startButtonTitle
             if self.startButton.configuration?.title != title {
                 self.startButton.configuration?.title = title
@@ -11320,7 +11401,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         let active = coordinator.isRunningIndependent && coordinator.activeMode == selectedMode
         let casting = active && coordinator.isCastingIndependent
         startButton.isEnabled = isIndependent
-        startButton.configuration?.title = casting ? CWL("停止独立投屏")
+        startButton.configuration?.title = casting ? CWL("停止投屏")
             : selectedMode.startButtonTitle
         modeControl.isEnabled = !coordinator.isCastingIndependent
         if selectedMode == .rideDashboard { refreshDashboardControls() }
@@ -11363,7 +11444,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
             lastProjectionButtonPrimary = projectionPrimary
             let casting = coordinator.isCastingIndependent && coordinator.activeMode == selectedMode
             let currentTitle = startButton.configuration?.title ??
-                (casting ? CWL("停止独立投屏") : selectedMode.startButtonTitle)
+                (casting ? CWL("停止投屏") : selectedMode.startButtonTitle)
             var config: UIButton.Configuration = projectionPrimary ? .borderedProminent() : .bordered()
             config.title = currentTitle
             startButton.configuration = config
@@ -11386,7 +11467,10 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
     }
 
     private func toggleStart() {
-        if let onTabAction { onTabAction(); return }
+        if let onTabAction {
+            if let visibleTabAction { onTabAction(visibleTabAction) }
+            return
+        }
         flushAmapKeyPersistence(applyToProducer: true)
         endSearchEditing()
         if coordinator.isCastingIndependent {

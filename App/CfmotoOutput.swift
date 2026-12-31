@@ -150,26 +150,6 @@ final class CfmotoOutput {
         private var pullWatchdog = PullStallWatchdog()
         private var codecCooldown = CodecCooldownRecovery()
         var progress: ((ProjectionJournal.Event) -> Void)?
-        private var mapMonitor = BlankMapMonitor()
-        private let checksMap = UserDefaults.standard.bool(forKey: "nwtRecoverBlankMap")
-
-        private func inspectMap(_ image: CVPixelBuffer) {
-            guard checksMap, profile.pxcVariant == .nwt150Pro2025 else { return }
-            let action = mapMonitor.sample(at: ProcessInfo.processInfo.systemUptime) {
-                guard CVPixelBufferGetPixelFormatType(image) == kCVPixelFormatType_32BGRA,
-                      CVPixelBufferLockBaseAddress(image, .readOnly) == kCVReturnSuccess else { return false }
-                defer { CVPixelBufferUnlockBaseAddress(image, .readOnly) }
-                guard let data = CVPixelBufferGetBaseAddress(image) else { return false }
-                return BlankMapMonitor.looksBlank(width: CVPixelBufferGetWidth(image), height: CVPixelBufferGetHeight(image),
-                                                  stride: CVPixelBufferGetBytesPerRow(image),
-                                                  bgra: data.assumingMemoryBound(to: UInt8.self))
-            }
-            switch action {
-            case .none: break
-            case .refresh: requestKeyframe()
-            case .recover: progress?(.blankMap)
-            }
-        }
         private var status = ""
 
         init(queue: DispatchQueue, localAddress: String, targetAddress: String, phone: TailingPhoneInfo,
@@ -826,7 +806,6 @@ final class CfmotoOutput {
                         #if DEBUG
                         InstrumentLab.current?.decoded(image)
                         #endif
-                        inspectMap(image)
                         if profile.pxcVariant == .ufr150vvl {
                             if pendingUFRFrames.count == 6 {
                                 pendingUFRFrames.removeAll()

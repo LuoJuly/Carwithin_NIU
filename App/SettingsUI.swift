@@ -1,4 +1,5 @@
 import UIKit
+import ImageIO
 
 /// A pull-down choice with the subset of the UISegmentedControl API the app uses, so a setting can
 /// switch from segments to a menu without touching the code that reads it.
@@ -241,11 +242,320 @@ final class StatusLabel: UILabel {
     }
 }
 
+final class NiuHomeStatusLabel: UILabel {
+    var didChange: ((String?) -> Void)?
+    override var text: String? { didSet { didChange?(text) } }
+}
+
+/// Account vehicle and output preset can differ. Never infer the output from the artwork.
+final class NiuHomeVehicleButton: UIControl {
+    private let gradient = CAGradientLayer()
+    private let photo = UIImageView()
+    private let light = CAGradientLayer()
+    private let landscape = CALayer()
+    private let fade = CAGradientLayer()
+    private let name = UILabel()
+    private let subtitle = UILabel()
+    private let preset = UILabel()
+    private let chevron = UIImageView(image: UIImage(systemName: "chevron.right"))
+    private let link = UIButton(type: .system)
+    private var request: Task<Void, Never>?
+    private var generation: UInt64?
+    private var night = false
+    private var fallback: UIImage?
+    private var artwork: UIImage?
+
+    override var isEnabled: Bool { didSet { chevron.isHidden = !isEnabled } }
+    override var isHighlighted: Bool { didSet { alpha = isHighlighted ? 0.85 : 1 } }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isAccessibilityElement = true
+        accessibilityTraits = .button
+        layer.cornerRadius = 24
+        layer.cornerCurve = .continuous
+        clipsToBounds = true
+        gradient.startPoint = CGPoint(x: 0, y: 0)
+        gradient.endPoint = CGPoint(x: 1, y: 1)
+        layer.insertSublayer(gradient, at: 0)
+        layer.borderWidth = 0.8
+        layer.borderColor = UIColor.white.withAlphaComponent(0.09).cgColor
+        light.type = .radial
+        light.startPoint = CGPoint(x: 0.8, y: 0.30)
+        light.endPoint = CGPoint(x: 1.37, y: 1.39)
+        layer.addSublayer(light)
+        landscape.contentsGravity = .resizeAspectFill
+        landscape.masksToBounds = true
+        landscape.contents = Self.cover
+        layer.addSublayer(landscape)
+        fade.startPoint = CGPoint(x: 0, y: 0.5)
+        fade.endPoint = CGPoint(x: 1, y: 0.5)
+        fade.locations = [0, 0.36, 0.73]
+        layer.addSublayer(fade)
+        name.font = .preferredFont(forTextStyle: .title2).withBoldHomeWeight
+        subtitle.font = .preferredFont(forTextStyle: .footnote)
+        preset.font = .preferredFont(forTextStyle: .footnote).withBoldHomeWeight
+        for label in [name, subtitle, preset] {
+            label.numberOfLines = 0
+            label.adjustsFontForContentSizeCategory = true
+            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        }
+        chevron.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
+        let selection = UIStackView(arrangedSubviews: [preset, chevron])
+        selection.alignment = .center
+        selection.spacing = 4
+        link.configuration = .filled()
+        link.configuration?.cornerStyle = .capsule
+        link.configuration?.buttonSize = .small
+        link.configuration?.imagePadding = 5
+        link.configuration?.titleLineBreakMode = .byWordWrapping
+        link.titleLabel?.numberOfLines = 0
+        link.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let labels = UIStackView(arrangedSubviews: [name, subtitle, selection, link])
+        labels.axis = .vertical
+        labels.alignment = .leading
+        labels.spacing = 6
+        labels.setCustomSpacing(20, after: subtitle)
+        labels.isUserInteractionEnabled = false
+        photo.contentMode = .scaleAspectFit
+        // The downloaded bitmap's pixel dimensions must never drive the height of the card.
+        photo.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
+        photo.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        photo.layer.shadowColor = UIColor.black.cgColor
+        photo.layer.shadowOpacity = 0.22
+        photo.layer.shadowOffset = CGSize(width: 0, height: 6)
+        photo.layer.shadowRadius = 6
+        for child in [labels, photo] {
+            child.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(child)
+        }
+        let minimum = heightAnchor.constraint(greaterThanOrEqualToConstant: 174)
+        minimum.priority = .defaultHigh
+        let preferred = heightAnchor.constraint(equalToConstant: 174)
+        preferred.priority = UILayoutPriority(300)
+        preferred.isActive = true
+        let top = labels.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 18)
+        top.priority = UILayoutPriority(999)
+        NSLayoutConstraint.activate([
+            minimum, top, labels.centerYAnchor.constraint(equalTo: centerYAnchor),
+            labels.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 20),
+            labels.trailingAnchor.constraint(equalTo: photo.leadingAnchor, constant: -5),
+            photo.widthAnchor.constraint(equalTo: widthAnchor, multiplier: 0.445),
+            photo.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            photo.centerYAnchor.constraint(equalTo: centerYAnchor, constant: 4),
+            photo.heightAnchor.constraint(equalTo: heightAnchor, multiplier: 0.76)
+        ])
+        if #available(iOS 17.0, *) {
+            registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (button: NiuHomeVehicleButton, _: UITraitCollection) in
+                button.refreshArtwork()
+            }
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        gradient.frame = bounds
+        light.frame = bounds
+        landscape.frame = CGRect(x: bounds.width * 0.35, y: 0, width: bounds.width * 0.65, height: bounds.height)
+        fade.frame = bounds
+        CATransaction.commit()
+    }
+
+    // Use only the scenic part of the banner, without the second wordmark.
+    private static let cover: CGImage? = {
+        guard let data = NSDataAsset(name: "niu_home_cover")?.data, let image = UIImage(data: data)?.cgImage else { return nil }
+        let x = image.width * 56 / 100
+        return image.cropping(to: CGRect(x: x, y: 0, width: image.width - x, height: image.height))
+    }()
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if #available(iOS 17.0, *) { return }
+        if traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection) {
+            refreshArtwork()
+        }
+    }
+
+    func display(_ model: String, connection: String, bluetooth: Bool, icon: String) {
+        let signedIn = NiuKqiCloudMemorySession.current()?.isUsable() == true
+        let label = signedIn ? (NiuKqiCredentialVault.shared.selectedVehicle() ?? "") : ""
+        let account = label.components(separatedBy: " · SN ").first ?? ""
+        let parts = account.components(separatedBy: " · ")
+        let title = parts.first ?? ""
+        var detail = parts.dropFirst().joined(separator: " · ")
+        if !title.isEmpty && detail.hasPrefix(title) { detail.removeFirst(title.count) }
+        let brand = CWL("小牛")
+        let shortModel = model.hasPrefix(brand + " ") ? String(model.dropFirst(brand.count + 1)) : model
+        let primary = title.isEmpty ? shortModel : title
+        let branded = primary.hasPrefix("小牛") || primary.uppercased().hasPrefix("NIU ")
+        name.text = primary.isEmpty ? brand : (branded ? primary : "\(brand) \(primary)")
+        subtitle.text = detail.trimmingCharacters(in: .whitespaces)
+        subtitle.isHidden = subtitle.text?.isEmpty != false
+        preset.text = model.isEmpty ? CWL("选择车型预设") : (title.isEmpty ? CWL("车型预设") : shortModel)
+        link.isHidden = connection.isEmpty
+        link.configuration?.title = connection
+        link.configuration?.image = UIImage(systemName: bluetooth ? "antenna.radiowaves.left.and.right" : "wifi",
+                                            withConfiguration: UIImage.SymbolConfiguration(pointSize: 12))
+        accessibilityLabel = [CWL("当前车型"), account, model, connection].filter { !$0.isEmpty }.joined(separator: " · ")
+        fallback = UIImage(named: icon)?.withRenderingMode(.alwaysTemplate)
+        refreshArtwork()
+    }
+
+    private func refreshArtwork() {
+        let dark = traitCollection.userInterfaceStyle == .dark
+        let ink: UIColor = dark ? .white : UIColor(red: 0.08, green: 0.16, blue: 0.25, alpha: 1)
+        name.textColor = ink
+        subtitle.textColor = ink.withAlphaComponent(0.78)
+        preset.textColor = ink
+        chevron.tintColor = ink
+        photo.tintColor = ink.withAlphaComponent(0.76)
+        link.configuration?.baseForegroundColor = ink
+        link.configuration?.baseBackgroundColor = UIColor.white.withAlphaComponent(dark ? 0.11 : 0.55)
+        let start = dark ? UIColor(red: 0.125, green: 0.176, blue: 0.25, alpha: 1)
+                         : UIColor(red: 0.886, green: 0.925, blue: 0.965, alpha: 1)
+        let end = dark ? UIColor(red: 0.063, green: 0.098, blue: 0.137, alpha: 1)
+                       : UIColor(red: 0.725, green: 0.812, blue: 0.89, alpha: 1)
+        let glow = dark ? UIColor(red: 0.31, green: 0.396, blue: 0.49, alpha: 1)
+                        : UIColor(red: 0.965, green: 0.984, blue: 1, alpha: 1)
+        gradient.colors = [start.cgColor, end.cgColor]
+        light.colors = [glow.cgColor, glow.withAlphaComponent(0).cgColor]
+        fade.colors = [start.cgColor, start.cgColor, start.withAlphaComponent(0).cgColor]
+        let current = NiuKqiCloudMemorySession.current()
+        let revision = current?.generation ?? NiuKqiCloudMemorySession.currentGeneration()
+        guard revision != generation || dark != night else {
+            showArtwork()
+            return
+        }
+        request?.cancel()
+        generation = revision
+        night = dark
+        artwork = nil
+        showArtwork()
+        request = Task { [weak self] in
+            let art: CGImage?
+            if let current, current.isUsable() {
+                art = await NiuHomeArtLoader.load(current, dark: dark)
+            } else {
+                art = await NiuHomeArtLoader.cached()
+            }
+            guard !Task.isCancelled, let self, let art,
+                  NiuKqiCloudMemorySession.currentGeneration() == revision else { return }
+            self.artwork = UIImage(cgImage: art)
+            self.showArtwork()
+        }
+    }
+
+    private func showArtwork() {
+        let useCover = artwork == nil && Self.cover != nil
+        landscape.isHidden = !useCover
+        fade.isHidden = !useCover
+        photo.image = useCover ? nil : (artwork ?? fallback)
+    }
+}
+
+private extension UIFont {
+    var withBoldHomeWeight: UIFont {
+        guard let bold = fontDescriptor.withSymbolicTraits(.traitBold) else { return self }
+        return UIFont(descriptor: bold, size: pointSize)
+    }
+}
+
+private enum NiuHomeArtLoader {
+    // Cache the cutout only, without account metadata, identifiers or a remote URL.
+    private static var portrait: URL {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("niu-home-last.png")
+    }
+
+    static func cached() async -> CGImage? {
+        guard let source = CGImageSourceCreateWithURL(portrait as CFURL, nil) else { return nil }
+        return CGImageSourceCreateImageAtIndex(source, 0, nil)
+    }
+
+    private static func remember(_ image: CGImage, generation: UInt64) {
+        let bytes = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(bytes as CFMutableData, "public.png" as CFString, 1, nil) else { return }
+        CGImageDestinationAddImage(destination, image, nil)
+        guard CGImageDestinationFinalize(destination), !Task.isCancelled,
+              NiuKqiCloudMemorySession.currentGeneration() == generation else { return }
+        try? (bytes as Data).write(to: portrait, options: .atomic)
+    }
+
+    static func load(_ account: NiuKqiCloudMemorySnapshot, dark: Bool) async -> CGImage? {
+        let vehicle = NiuKqiBoundVehicle(sn: account.sn, name: "", model: "")
+        var art = await NiuKqiCloud.fetchFeatures(account.session, vehicle: vehicle).art
+        if !Task.isCancelled, art.angled.isEmpty && art.angledNight.isEmpty,
+           let list = try? await NiuKqiCloud.fetchBoundVehicles(account.session),
+           let bound = list.first(where: { $0.sn == account.sn }) {
+            art.angled = bound.art.angled
+            art.angledNight = bound.art.angledNight
+            art.day += bound.art.day
+            art.night += bound.art.night
+        }
+        for url in art.homeImages(dark: dark) {
+            guard !Task.isCancelled, NiuKqiCloudMemorySession.currentGeneration() == account.generation else { return nil }
+            guard let data = try? await NiuKqiCloud.downloadArtwork(url),
+                  let source = CGImageSourceCreateWithData(data as CFData, nil),
+                  let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceShouldCacheImmediately: true,
+                    kCGImageSourceThumbnailMaxPixelSize: 800
+                  ] as CFDictionary) else { continue }
+            // The official cutouts can have large asymmetric transparent margins.
+            let w = thumbnail.width, h = thumbnail.height
+            guard let context = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                    space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue),
+                  let bytes = context.data?.assumingMemoryBound(to: UInt8.self) else { continue }
+            context.draw(thumbnail, in: CGRect(x: 0, y: 0, width: w, height: h))
+            var x0 = w, x1 = -1, y0 = h, y1 = -1
+            for y in 0..<h {
+                for x in 0..<w where bytes[(y * w + x) * 4 + 3] > 12 {
+                    x0 = min(x0, x); x1 = max(x1, x); y0 = min(y0, y); y1 = max(y1, y)
+                }
+            }
+            if x1 > x0 && y1 > y0,
+               let cropped = thumbnail.cropping(to: CGRect(x: x0, y: y0, width: x1 - x0 + 1, height: y1 - y0 + 1)) {
+                remember(cropped, generation: account.generation)
+                return cropped
+            }
+        }
+        return nil
+    }
+}
+
 enum NiuHomeStyle {
     static let red = UIColor(red: 223 / 255, green: 0, blue: 31 / 255, alpha: 1)
 
+    @MainActor static func setActive(_ active: Bool, button: UIButton, waiting: Bool = false) {
+        let fill: UIColor = active ? .secondarySystemFill : red
+        button.tintColor = fill
+        button.configuration?.baseBackgroundColor = fill
+        button.configuration?.background.image = active ? nil : projectionFill
+        button.configuration?.baseForegroundColor = active ? .label : .white
+        button.configuration?.image = active
+            ? UIImage(systemName: waiting ? "xmark" : "stop.fill")?.withTintColor(red, renderingMode: .alwaysOriginal)
+            : UIImage(systemName: "play.fill")
+        button.layer.shadowOpacity = active ? 0 : 0.24
+    }
+
+    @MainActor private static let projectionFill = UIGraphicsImageRenderer(size: CGSize(width: 160, height: 32)).image { renderer in
+        let colors = [UIColor(red: 0.985, green: 0.035, blue: 0.208, alpha: 1).cgColor,
+                      red.cgColor, UIColor(red: 0.827, green: 0, blue: 0.125, alpha: 1).cgColor]
+        if let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                                     colors: colors as CFArray, locations: [0, 0.69, 1]) {
+            renderer.cgContext.drawLinearGradient(gradient, start: .zero, end: CGPoint(x: 160, y: 32), options: [])
+        }
+    }
+
     @MainActor static func styleProjectionButton(_ button: UIButton) {
         button.tintColor = red
+        button.configuration?.background.image = projectionFill
+        button.configuration?.background.imageContentMode = .scaleToFill
         button.configuration?.baseBackgroundColor = red
         button.configuration?.baseForegroundColor = .white
         button.configuration?.cornerStyle = .capsule

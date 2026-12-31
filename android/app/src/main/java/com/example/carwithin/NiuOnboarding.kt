@@ -68,7 +68,7 @@ internal fun NiuUsageGuide(
     }
     Group("3. 回首页选择画面") {
         Setting(SettingsSymbols.Car, IconBlue, "本机 CarLife",
-            subtitle = "在首页「画面来源」选 CarLife，启动本机 CarLife，按系统提示完成授权。")
+            subtitle = "在首页「投屏来源」选 CarLife，点「开始投屏」，按系统提示完成授权。")
         Rule()
         if (ble) {
             Setting(SettingsSymbols.Layers, IconGreen, "独立地图",

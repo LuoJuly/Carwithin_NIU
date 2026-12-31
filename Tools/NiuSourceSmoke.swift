@@ -176,10 +176,8 @@ struct NiuSourceSmoke {
     expect(NiuProjectionSourceMode.carPlay.shortTitle == "CarPlay" &&
            NiuProjectionSourceMode.liveMap.shortTitle == "地图" &&
            NiuProjectionSourceMode.rideDashboard.shortTitle == "仪表", "其他来源短标签保持不变")
-    expect(NiuProjectionSourceMode.liveMap.startButtonTitle == "投屏地图" &&
-           NiuProjectionSourceMode.rideDashboard.startButtonTitle == "投屏仪表" &&
-           NiuProjectionSourceMode.carPlay.startButtonTitle == "启动本机 CarPlay",
-           "启动按钮标题必须跟随当前来源")
+    expect(NiuProjectionSourceMode.allCases.allSatisfy { $0.startButtonTitle == "开始投屏" },
+           "所有来源应使用相同的投屏按钮标题")
     for mode in NiuProjectionSourceMode.allCases {
         NiuIndependentSettings.setSourceMode(mode, defaults: defaults)
         expect(NiuIndependentSettings.sourceMode(defaults: defaults) == mode, "来源选择应持久化 \(mode.rawValue)")

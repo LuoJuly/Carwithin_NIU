@@ -12856,6 +12856,14 @@ enum NiuKqiCloudMemorySession {
 struct NiuVehicleArt: Sendable, Equatable {
     var day: [URL] = []
     var night: [URL] = []
+    var angled: [URL] = []
+    var angledNight: [URL] = []
+
+    func homeImages(dark: Bool) -> [URL] {
+        let ordered = dark ? angledNight + angled + night + day : angled + angledNight + day + night
+        var seen = Set<URL>()
+        return ordered.filter { seen.insert($0).inserted }
+    }
 
     static func parse(_ item: [String: Any]) -> Self {
         func link(_ key: String) -> URL? {
@@ -12870,7 +12878,9 @@ struct NiuVehicleArt: Sendable, Equatable {
             return parts.url
         }
         return Self(day: ["index_scooter_img", "list_scooter_img"].compactMap(link),
-                    night: ["index_scooter_img_dark", "list_scooter_img_dark"].compactMap(link))
+                    night: ["index_scooter_img_dark", "list_scooter_img_dark"].compactMap(link),
+                    angled: [link("list_scooter_img")].compactMap { $0 },
+                    angledNight: [link("list_scooter_img_dark")].compactMap { $0 })
     }
 }
 
@@ -13126,6 +13136,8 @@ enum NiuKqiCloud {
                  session, url: session.region.apiHost + "v5/scooter/detail/" + encode(vehicle.sn),
                  timeout: 4.5) else { return ([:], nil, vehicle.art) }
         var art = NiuVehicleArt.parse(data)
+        art.angled += vehicle.art.angled
+        art.angledNight += vehicle.art.angledNight
         art.day = art.day + vehicle.art.day.filter { !art.day.contains($0) }
         art.night = art.night + vehicle.art.night.filter { !art.night.contains($0) }
         return (projectionFeatures(data), screenSize(firstString(in: data, keys: ["screen_resolution", "screenResolution"])), art)

@@ -2,7 +2,11 @@ package com.example.carwithin
 
 internal object NiuLocTable066 {
     val entries = mapOf(
-        "在首页「画面来源」选 CarLife，启动本机 CarLife，按系统提示完成授权。" to "On Home, choose CarLife under Source, start local CarLife and follow the system authorization prompts.",
+        "取消连接" to "Cancel connection",
+        "准备就绪" to "Ready",
+        "未配置 CarLife" to "Set up CarLife",
+        "请选择车型" to "Choose a model",
+        "在首页「投屏来源」选 CarLife，点「开始投屏」，按系统提示完成授权。" to "On Home, choose CarLife under Projection source, tap Start projection and follow the system authorization prompts.",
         "在首页选「地图」或「仪表」，确认预览后开始投屏。这两种来源无需启动 CarLife。" to "Choose Map or Dashboard on Home, check the preview and start projection. Neither requires CarLife.",
         "NX 风速 Pro 2026 直连使用时间戳＋倒计数和 CRC16。启动策略为{1}。可在「Wi-Fi 视频设置」修改，运行中不可变更。" to "NX Wind Pro 2026 direct connection uses timestamps, a countdown and CRC16. Startup policy is {1}. Edit it in Wi-Fi Video while stopped.",
         "投屏运行或等待连接时不可切换" to "Stop projection or cancel the connection to switch",

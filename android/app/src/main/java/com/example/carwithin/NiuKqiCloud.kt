@@ -875,9 +875,9 @@ internal object NiuKqiCloud {
                 timeout = 4500,
             ))
         }.getOrDefault(NiuWidgetArt())
-        if (detail.day.isNotEmpty()) return detail
-        val item = fetchBoundVehicles(session).getOrNull()?.firstOrNull { it.sn == sn }
-        return item?.artwork ?: detail
+        if (detail.angled.isNotEmpty() || detail.angledNight.isNotEmpty()) return detail
+        val item = fetchBoundVehicles(session).getOrNull()?.firstOrNull { it.sn == sn }?.artwork ?: return detail
+        return item.copy(day = detail.day + item.day, night = detail.night + item.night)
     }
 
     private fun vehicleArray(data: JSONObject): org.json.JSONArray? {
