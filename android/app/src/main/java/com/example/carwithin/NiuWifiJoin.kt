@@ -2456,6 +2456,7 @@ internal fun NiuNetworkSetupDialog(
     var blePhase by remember(model, mode) { mutableStateOf<NiuSetupBlePhase?>(null) }
     var bleMessage by remember(model, mode) { mutableStateOf("") }
     var bleLink by remember(model, mode) { mutableStateOf<NiuSetupBleLink?>(null) }
+    var activation by remember(model, mode) { mutableStateOf<NiuBleActivationTarget?>(null) }
     var pendingJoinPreset by remember(model, mode) { mutableStateOf(false) }
     var pendingDraft by remember(model, mode) { mutableStateOf<NiuSetupDraft?>(null) }
     var autoTempAttempted by remember(model, mode) { mutableStateOf(false) }
@@ -3753,11 +3754,23 @@ internal fun NiuNetworkSetupDialog(
                 }
             }
         }
+        link.onActivationRequired = { target ->
+            if (pageActive && bleLink === link && !sent) activation = target
+        }
         if (link.begin(readiness.address, readiness.digest)) bleLink = link
         else {
             if (diag.active()) diag.fail("蓝牙连接未启动")
             busy = false
             bleLink = null
+        }
+    }
+    if (pageActive && lifecycleResumed && !busy && !sent) activation?.let { failed ->
+        NiuBleActivationDialog { retry ->
+            activation = null
+            if (retry && failed.stillSelected(appContext) && service.state.value.model == model &&
+                service.niuSettings(model).connectionMode == mode && attempt == null) {
+                confirmSend(pendingJoinPreset)
+            }
         }
     }
     LaunchedEffect(autoMode, mode, autoProfile, tempHotspot, attempt, lifecycleResumed, name, password, pageActive,

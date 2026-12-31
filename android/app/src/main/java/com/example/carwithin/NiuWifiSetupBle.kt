@@ -561,6 +561,7 @@ internal class NiuWheelAuxiliaryLink(
     private val main = Handler(Looper.getMainLooper())
     private val appContext = context.applicationContext
     private val controller = NiuBleController(appContext, diagnostics)
+    var onActivationRequired: ((NiuBleActivationTarget) -> Unit)? = null
     private val liveHost = NiuLiveAuthorizationHost(dispatch = { block -> main.post(block) })
     private val factory = NiuKqiAuthorizedSdkFactory(
         host = object : NiuKqiAuthHost {
@@ -610,6 +611,11 @@ internal class NiuWheelAuxiliaryLink(
             !credentials.matchesPeer(address)) return false
         boundCredentials = credentials
         boundPresetDigest = selectedDigest
+        controller.onActivationRequired = { target ->
+            if (!released && stillValid() && address.equals(target.address, ignoreCase = true)) {
+                onActivationRequired?.invoke(target)
+            }
+        }
         if (!NiuAuthorizedSdkRegistry.install(factory)) {
             diagnostics.record("魔术轮蓝牙：已有其他蓝牙会话，未启动辅助连接；Wi-Fi 投屏继续")
             return false
@@ -790,6 +796,9 @@ internal class NiuSetupBleLink(
         phoneHotspotSetup = phoneHotspotSetup,
         dashboardSetup = dashboardSetup,
     )
+    var onActivationRequired: ((NiuBleActivationTarget) -> Unit)?
+        get() = controller.onActivationRequired
+        set(value) { controller.onActivationRequired = value }
     var onReady: (() -> Unit)? = null
     var onTemporaryAuthFailure: ((NiuSetupBlePhase, NiuLiveAuthorizationStatus) -> Boolean)? = null
     private var uiValid: (() -> Boolean)? = stillValid

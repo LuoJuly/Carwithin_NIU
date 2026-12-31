@@ -342,6 +342,19 @@ class ProjectionService : Service() {
         state.value.let { it.model.usesNiu && (it.connecting || it.connected || it.outputRunning) }
     }
     private var wheelAuxiliaryLink: NiuWheelAuxiliaryLink? = null
+    private val wheelActivation = MutableStateFlow<NiuBleActivationTarget?>(null)
+    internal val niuWheelActivation = wheelActivation.asStateFlow()
+
+    internal fun respondToWheelActivation(target: NiuBleActivationTarget, reconnect: Boolean) {
+        if (!wheelActivation.compareAndSet(target, null) || !reconnect) return
+        val digest = wheelAuxiliaryDigest ?: return
+        if (!target.stillSelected(applicationContext) ||
+            !niuWheelAuxiliaryStillValid(digest, target.address, wheelAuxiliaryOwner)) return
+        // Resume only the auxiliary link. Leave the running Wi-Fi projection alone.
+        stopNiuWheelAuxiliaryLink("用户确认重新连接")
+        syncNiuWheelAuxiliaryLink()
+    }
+
     private var wheelAuxiliaryOwner: Any? = null
     private var wheelAuxiliaryDigest: String? = null
     private val wheelAuxiliaryDiagnosticGate = NiuWheelAuxiliaryDiagnosticGate()
@@ -751,7 +764,8 @@ class ProjectionService : Service() {
             return
         }
         wheelAuxiliaryLink?.let { existing ->
-            if (!existing.isReleased && wheelAuxiliaryOwner === owner && wheelAuxiliaryDigest == digest) return
+            if (wheelAuxiliaryOwner === owner && wheelAuxiliaryDigest == digest &&
+                (!existing.isReleased || wheelActivation.value != null)) return
             stopNiuWheelAuxiliaryLink("投屏会话或预设已变化")
         }
         val linkAddress = address ?: return
@@ -783,6 +797,9 @@ class ProjectionService : Service() {
             compatibilityTarget = compatibilityTarget,
             onWheel = ::onNiuWheel,
         )
+        link.onActivationRequired = { target ->
+            if (wheelAuxiliaryLink === link && wheelAuxiliaryOwner === owner) wheelActivation.value = target
+        }
         wheelAuxiliaryLink = link
         wheelAuxiliaryOwner = owner
         wheelAuxiliaryDigest = linkDigest
@@ -793,6 +810,7 @@ class ProjectionService : Service() {
 
     private fun stopNiuWheelAuxiliaryLink(reason: String) {
         val link = wheelAuxiliaryLink
+        wheelActivation.value = null
         wheelAuxiliaryLink = null
         wheelAuxiliaryOwner = null
         wheelAuxiliaryDigest = null

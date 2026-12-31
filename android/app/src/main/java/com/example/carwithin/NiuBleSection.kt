@@ -1134,6 +1134,21 @@ internal fun NiuBleSection(
             testIssue = null
             requestConnect(address)
         }
+        var activation by remember(controller) { mutableStateOf<NiuBleActivationTarget?>(null) }
+        DisposableEffect(controller) {
+            controller.onActivationRequired = { activation = it }
+            onDispose { controller.onActivationRequired = null }
+        }
+        activation?.let { failed ->
+            NiuBleActivationDialog { retry ->
+                activation = null
+                if (retry && failed.stillSelected(context) && state.connectingAddress == null &&
+                    (state.connectedAddress == null || state.connectedAddress == failed.address)) {
+                    liveHost.stop()
+                    connectImageDevice(failed.address, matchedPreset)
+                }
+            }
+        }
         LaunchedEffect(controller, credentialsLoaded) {
             if (!credentialsLoaded) return@LaunchedEffect
             if (singleTest) {
@@ -2409,4 +2424,15 @@ private fun NiuDiagnosticCard(title: String, content: @Composable ColumnScope.()
             content()
         }
     }
+}
+
+@Composable
+internal fun NiuBleActivationDialog(respond: (Boolean) -> Unit) {
+    AlertDialog(
+        title = { Text("车辆蓝牙未激活") },
+        text = { Text("请先停车，按车辆提示连按 3 下右侧 READY 键（启动键），进入配对状态后点「重新连接」。") },
+        onDismissRequest = { respond(false) },
+        dismissButton = { TextButton(onClick = { respond(false) }) { Text("取消") } },
+        confirmButton = { TextButton(onClick = { respond(true) }) { Text("重新连接") } },
+    )
 }

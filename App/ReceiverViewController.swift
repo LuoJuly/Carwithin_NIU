@@ -9685,6 +9685,27 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 gate: gate, environment: environment, token: pendingToken)
         }
         let gateID = gate.id
+        controller.onProvisioningActivation = { [weak self, weak controller] retry in
+            guard let self, let controller, let nav = self.settingsNavigation,
+                  nav.topViewController === controller,
+                  self.activeNiuAutoProvisioning?.token == autoContext?.token else { return }
+            let video = NiuVideoSettings.load()
+            guard retry, self.pendingNiuProvisioning == nil, self.networkBluetooth == nil,
+                  self.niuBindingName(mode) == bindingSnapshot,
+                  self.headUnitOutput.selectedTitle == modelSnapshot,
+                  self.importedVehicle?.id == importedVehicleSnapshot,
+                  video.model == environment.videoModelIdentity, video.preset == environment.videoPreset,
+                  autoContext.map({ self.niuStartSelectionMatches($0) }) ?? true else {
+                if autoContext != nil { self.finishNiuAutoProvisioning(message: nil) }
+                return
+            }
+            // Re-enter through a new gate. Never resume a denied session or replay its writes.
+            controller.releaseNetworkSession()
+            nav.popViewController(animated: false)
+            self.beginNiuProvisioningAutoAuth(action: action, mode: mode, bindingSnapshot: bindingSnapshot,
+                                              modelSnapshot: modelSnapshot, importedVehicleSnapshot: importedVehicleSnapshot,
+                                              autoContext: autoContext)
+        }
         controller.onProvisioningState = { [weak self, weak controller] state in
             guard let self, let controller else { return }
             let blockReason = controller.provisioningGate?.blockReason ?? self.niuBlockReason(for: state)
@@ -9741,7 +9762,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         if self.networkBluetooth === controller {
             self.networkBluetooth = nil
         }
-        if activeNiuAutoProvisioning != nil {
+        if activeNiuAutoProvisioning != nil && !controller.awaitingActivation {
             finishNiuAutoProvisioning(message: state.message)
         }
     }
@@ -12079,6 +12100,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         activeCluster?.ultra?.setInactive(false)
         independentUltra?.setInactive(false)
         wheelAuxiliaryBluetooth?.resumeWheelConfirmation()
+        projectionBluetooth?.presentActivationGuideIfNeeded()
+        (settingsNavigation?.topViewController as? NiuBluetoothViewController)?.presentActivationGuideIfNeeded()
         if calls.hasCall != audioGate.callActive {
             audioEvent(.call(calls.hasCall), label: "回到前台，重新检查通话状态")
         }
@@ -18420,6 +18443,7 @@ extension ReceiverViewController {
         }
         let controller = NiuBluetoothViewController()
         controller.presentationMode = mode
+        controller.activationPresenter = { [weak self] in self?.niuStartPresenter }
         controller.isNiuBluetoothOutput = { [weak self] in self?.outputMode == .niuBLE }
         controller.currentLinkModeProvider = { [weak self] in
             guard let self, self.outputMode == .niu else { return nil }

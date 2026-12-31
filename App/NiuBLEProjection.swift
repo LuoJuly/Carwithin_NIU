@@ -9496,16 +9496,20 @@ public struct NiuKqiRejection: Equatable, Sendable {
     private let step: Int
     private let reply: String
     private let label: String
+    let needsActivation: Bool
 
     init(step: Int, isF4: Bool, validFrame: Bool, status: () -> String?) {
         self.step = step
         reply = isF4 ? "F4" : "D4"
+        let validStage = step == 1 || (step == 2 && !isF4)
+        let code = validFrame && validStage ? status()?.uppercased() : nil
+        needsActivation = !isF4 && code == "03"
         if !validFrame {
             label = "异常回复校验未通过"
-        } else if step != 1 && (step != 2 || isF4) {
+        } else if !validStage {
             label = "回复与认证阶段不符"
         } else {
-            label = Self.category(status())
+            label = needsActivation ? "03 · 车辆蓝牙未激活" : Self.category(code)
         }
     }
 

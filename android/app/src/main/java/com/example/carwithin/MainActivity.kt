@@ -759,6 +759,12 @@ class MainActivity : ComponentActivity() {
         var showBackgroundKeepAliveRationale by remember { mutableStateOf(false) }
         val service = projection
         val state = service?.state?.collectAsState()?.value ?: ProjectionState()
+        if (service != null) {
+            val activation by service.niuWheelActivation.collectAsState()
+            activation?.let { target ->
+                NiuBleActivationDialog { retry -> service.respondToWheelActivation(target, retry) }
+            }
+        }
         niuSelectionVersionPrompt?.let { prompt ->
             val mismatch = prompt.mismatch
             AlertDialog(

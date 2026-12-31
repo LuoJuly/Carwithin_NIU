@@ -63613,6 +63613,50 @@
         }
       }
     },
+    "车辆蓝牙未激活": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vehicle Bluetooth not activated"
+          }
+        }
+      }
+    },
+    "请先停车，按车辆提示连按 3 下右侧 READY 键（启动键），进入配对状态后点「重新连接」。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Park first. Follow the vehicle prompts and press the right READY (start) button three times in a row. Once in pairing mode, tap Reconnect."
+          }
+        }
+      }
+    },
+    "03 · 车辆蓝牙未激活": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "03 · Vehicle Bluetooth not activated"
+          }
+        }
+      }
+    },
+    "重新连接": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reconnect"
+          }
+        }
+      }
+    },
     "03 · 蓝牙未授权": {
       "extractionState": "manual",
       "localizations": {

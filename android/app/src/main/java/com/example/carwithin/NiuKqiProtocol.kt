@@ -348,25 +348,35 @@ internal class NiuKqiRejection(
     status: () -> String?,
 ) {
     private val reply = if (isF4) "F4" else "D4"
-    private val label = when {
-        !validFrame -> "异常回复校验未通过"
-        step != 1 && (step != 2 || isF4) -> "回复与认证阶段不符"
-        else -> when (status()?.uppercase()) {
-            "02" -> "02 · 加密校验异常"
-            "03" -> "03 · 蓝牙未授权"
-            "04" -> "04 · 应答超时"
-            "05" -> "05 · 蓝牙密码校验失败"
-            "06" -> "06 · 蓝牙数据通道占用"
-            "08" -> "08 · 数据包异常"
-            "09" -> "09 · 网络通道占用"
-            "10" -> "10 · 无数据"
-            "20" -> "20 · 未定义指令"
-            "40" -> "40 · 读写地址异常"
-            "80" -> "80 · 校验和错误"
-            "A0" -> "A0 · 不满足升级条件"
-            null -> "未取得错误子码"
-            else -> "未识别的错误子码"
+    private val validStage = step == 1 || (step == 2 && !isF4)
+    val needsActivation: Boolean
+    private val label: String
+    init {
+        val code = if (validFrame && validStage) status()?.uppercase() else null
+        needsActivation = !isF4 && code == "03"
+        label = when {
+            !validFrame -> "异常回复校验未通过"
+            !validStage -> "回复与认证阶段不符"
+            needsActivation -> "03 · 车辆蓝牙未激活"
+            else -> category(code)
         }
+    }
+
+    private fun category(code: String?): String = when (code) {
+        "02" -> "02 · 加密校验异常"
+        "03" -> "03 · 蓝牙未授权"
+        "04" -> "04 · 应答超时"
+        "05" -> "05 · 蓝牙密码校验失败"
+        "06" -> "06 · 蓝牙数据通道占用"
+        "08" -> "08 · 数据包异常"
+        "09" -> "09 · 网络通道占用"
+        "10" -> "10 · 无数据"
+        "20" -> "20 · 未定义指令"
+        "40" -> "40 · 读写地址异常"
+        "80" -> "80 · 校验和错误"
+        "A0" -> "A0 · 不满足升级条件"
+        null -> "未取得错误子码"
+        else -> "未识别的错误子码"
     }
 
     fun localizedText(): String = NiuLoc.template(

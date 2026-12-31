@@ -206,6 +206,21 @@ class NiuKqiAuthTimingTest {
     }
 
     @Test
+    fun activationGuideRequiresValidD4WithExplicitStatus() {
+        for (step in 1..2) {
+            val inactive = NiuKqiRejection(step, false, true) { "03" }
+            assertTrue(inactive.needsActivation)
+            assertTrue(inactive.localizedText().contains("D4 · 03 · 车辆蓝牙未激活"))
+            for (code in listOf("02", "04", "05", "06", "09", "unknown", null)) {
+                assertFalse(NiuKqiRejection(step, false, true) { code }.needsActivation)
+            }
+        }
+        assertFalse(NiuKqiRejection(1, true, true) { "03" }.needsActivation)
+        assertFalse(NiuKqiRejection(0, false, true) { error("unexpected stage") }.needsActivation)
+        assertFalse(NiuKqiRejection(2, false, false) { error("bad checksum") }.needsActivation)
+    }
+
+    @Test
     fun rejectionSeparatesHeaderStepAndOnlyKnownCategories() {
         assertTrue(NiuKqiRejection(1, true, true) { "03" }.localizedText().contains("F4 · 03 · 蓝牙未授权"))
         assertTrue(NiuKqiRejection(2, false, true) { "06" }.localizedText().contains("蓝牙数据通道占用"))

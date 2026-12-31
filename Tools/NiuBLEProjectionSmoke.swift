@@ -7094,7 +7094,18 @@ struct NiuBLEProjectionSmoke {
             let unknown = NiuKqiRejection(step: 1, isF4: true, validFrame: true) { "sensitive" }
             check(!unknown.localizedText().contains("sensitive"), "no raw code")
             let item = NiuKqiRejection(step: 1, isF4: true, validFrame: true) { "03" }
-            check(item.localizedText().contains("F4 · 03"), "first stage category")
+            check(item.localizedText().contains("F4 · 03") && !item.needsActivation, "first stage category")
+            check(!invalid.needsActivation && !unexpected.needsActivation, "invalid errors never prompt")
+            for step in 1...2 {
+                let inactive = NiuKqiRejection(step: step, isF4: false, validFrame: true) { "03" }
+                check(inactive.needsActivation && inactive.localizedText().contains("D4 · 03"), "activation guidance")
+                for code in ["02", "04", "05", "06", "09", "unknown"] {
+                    let other = NiuKqiRejection(step: step, isF4: false, validFrame: true) { code }
+                    check(!other.needsActivation, "other statuses do not request pairing")
+                }
+            }
+            let malformed = NiuKqiRejection(step: 2, isF4: false, validFrame: false) { fatalError("invalid frame") }
+            check(!malformed.needsActivation, "invalid D4 never prompts")
         }
         let unknownVersionDiagnostic = NiuKqiAuthDiagnostic(
             phase: .preparing,

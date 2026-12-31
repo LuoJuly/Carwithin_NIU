@@ -3388,6 +3388,11 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     var wheelPairingTarget: NiuWheelPairingTarget?
     var wheelPairingPresenter: (() -> UIViewController?)?
     private weak var wheelPairingAlert: UIAlertController?
+    private weak var activationAlert: UIAlertController?
+    private var activationTarget: (peer: CBPeripheral, preset: String?, vehicle: String, token: UInt64)?
+    var activationPresenter: (() -> UIViewController?)?
+    var onProvisioningActivation: ((Bool) -> Void)?
+    var awaitingActivation: Bool { activationTarget != nil }
     private var pendingWheelConfirmationEpoch: Int?
     private var checkedWheelEpoch: Int?
     private let wheelStatusLabel = UILabel()
@@ -4476,6 +4481,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        presentActivationGuideIfNeeded()
         startHomeScan()
     }
 
@@ -5361,6 +5367,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                   notificationEpoch == connectionEpoch else { return nil }
             return marker.uptime
         }()
+        clearActivationGuide()
         kqiAuthRunSequence &+= 1
         let run = KqiAuthRun(
             token: kqiAuthRunSequence,
@@ -5705,6 +5712,13 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         }
         if case .rejected = result, let diagnostic = kqiAuth?.rejectionDiagnostic {
             appendDiagnosticLog(.kqiRejection(diagnostic))
+            if diagnostic.needsActivation, let run, run.connectionEpoch == connectionEpoch,
+               run.credentialRevision == NiuKqiCredentialVault.shared.validationRevision(),
+               let peer = connectedPeripheral, let vehicle = run.vaultCredentialMac,
+               !dashboardRepair {
+                activationTarget = (peer, NiuBLEPreset.selected?.digest, vehicle, run.token)
+                DispatchQueue.main.async { [weak self] in self?.presentActivationGuideIfNeeded() }
+            }
         }
         kqiAuth = nil
         kqiAuthCompletion = nil
@@ -5754,6 +5768,53 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                 break
             }
         }
+    }
+
+    private func clearActivationGuide() {
+        activationTarget = nil
+        activationAlert?.dismiss(animated: false)
+        activationAlert = nil
+    }
+
+    // The dashboard normally disconnects immediately after D4. Keep the prompt, not the old session.
+    func presentActivationGuideIfNeeded() {
+        guard !isDisposed, activationAlert == nil, let target = activationTarget,
+              UIApplication.shared.applicationState == .active else { return }
+        let host: UIViewController? = viewIfLoaded?.window != nil ? self : activationPresenter?()
+        guard let host, host.viewIfLoaded?.window != nil, !host.isBeingDismissed,
+              host.presentedViewController == nil else { return }
+        let alert = UIAlertController(title: CWL("车辆蓝牙未激活"),
+                                      message: CWL("请先停车，按车辆提示连按 3 下右侧 READY 键（启动键），进入配对状态后点「重新连接」。"), preferredStyle: .alert)
+        let respond: (Bool) -> Void = { [weak self] retry in
+            guard let self, self.activationTarget?.token == target.token else { return }
+            self.activationAlert = nil
+            self.activationTarget = nil
+            let valid = retry && !self.isDisposed && self.kqiAuthRunSequence == target.token &&
+                self.connectingPeripheral == nil && !self.isScanning && self.kqiAuth == nil &&
+                (self.connectedPeripheral == nil || self.connectedPeripheral === target.peer) &&
+                self.central?.state == .poweredOn &&
+                NiuBLEPreset.selected?.digest == target.preset &&
+                NiuKqiCredentialVault.shared.current(for: target.peer.identifier)?.normalizedMac == target.vehicle
+            if self.presentationMode == .networkProvisioning {
+                self.onProvisioningActivation?(valid)
+                return
+            }
+            guard valid else { return }
+            if self.presentationMode == .wheelAuxiliary && self.canRetainWheelAuxiliary?() != true { return }
+            if self.connectedPeripheral != nil { self.disconnectRequested() }
+            if self.presentationMode == .wheelAuxiliary || self.presentationMode == .singleImageTest ||
+                (self.presentationMode == .projectionExperiment && target.preset != nil) {
+                guard target.preset == NiuLocalDashboardProfile.hashIdentifier(target.peer.identifier.uuidString) else { return }
+                self.startedHomeScan = false
+                self.startHomeScan()
+            } else {
+                self.connect(target.peer)
+            }
+        }
+        alert.addAction(UIAlertAction(title: CWL("取消"), style: .cancel) { _ in respond(false) })
+        alert.addAction(UIAlertAction(title: CWL("重新连接"), style: .default) { _ in respond(true) })
+        activationAlert = alert
+        host.present(alert, animated: true)
     }
 
     private func liveVehicleSessionSection() -> UIStackView {
@@ -8210,6 +8271,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     }
 
     func resumeWheelConfirmation() {
+        presentActivationGuideIfNeeded()
         guard let epoch = pendingWheelConfirmationEpoch, epoch == connectionEpoch,
               !isDisposed, wheelPairingAlert == nil, let peripheral = connectedPeripheral,
               UIApplication.shared.applicationState == .active,
@@ -13647,6 +13709,8 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     }
 
     private func disposeBluetooth() {
+        clearActivationGuide()
+        onProvisioningActivation = nil
         clearWheelPairingAttempt()
         cancelPhoneHotspotPollingRecovery(CWL("蓝牙页面已关闭，已取消自动重连。"))
         cancelDirectStartupProbe(CWL("蓝牙页面已关闭，本次预检已中止；请重新点击启动。"))

@@ -50,6 +50,13 @@ internal data class NiuBleUiState(
     val connected: Boolean get() = connectedAddress != null
 }
 
+internal class NiuBleActivationTarget(val address: String, private val preset: String?) {
+    fun stillSelected(context: Context): Boolean =
+        NiuBlePresets.selected(context)?.digest == preset &&
+            (preset == null || niuBleDeviceDigest(address) == preset) &&
+            NiuKqiCredentialVault.current()?.matchesPeer(address) == true
+}
+
 /**
  * Foreground-only scanner, GATT service viewer and opt-in notification listener. It never
  * pairs, authenticates, reads, sends files or talks to the network; it also never
@@ -91,6 +98,7 @@ internal class NiuBleController(
     private val main = Handler(Looper.getMainLooper())
     private val mutableState = MutableStateFlow(NiuBleUiState())
     val state = mutableState.asStateFlow()
+    var onActivationRequired: ((NiuBleActivationTarget) -> Unit)? = null
 
     private val generation = NiuBleGeneration()
     private var scanner: BluetoothLeScanner? = null
@@ -1015,6 +1023,7 @@ internal class NiuBleController(
     fun release() {
         unregisterLiveController(this)
         main.post {
+            onActivationRequired = null
             onWheelNotification = null
             wheelCompatibilityEligible = null
             finishScanOnMain(null)
@@ -2360,7 +2369,16 @@ internal class NiuBleController(
                 diagnostics.record(NiuLoc.tr("认证期间车辆凭据版本已变化"))
             }
             if (result is NiuKqiAuthResult.Rejected) {
-                kqiAuth?.rejectionDiagnostic?.let { diagnostics.record(it.localizedText()) }
+                kqiAuth?.rejectionDiagnostic?.let { rejection ->
+                    diagnostics.record(rejection.localizedText())
+                    val address = mutableState.value.connectedAddress
+                    if (rejection.needsActivation && address != null &&
+                        connectionToken == run.connectionToken &&
+                        !NiuKqiCredentialVault.credentialEpochChanged(run.credentialEpoch)) {
+                        val target = NiuBleActivationTarget(address, NiuBlePresets.selected(context)?.digest)
+                        if (target.stillSelected(context)) onActivationRequired?.invoke(target)
+                    }
+                }
             }
             val outcome = when (result) {
                 is NiuKqiAuthResult.Authorized -> NiuKqiAuthLogOutcome.AUTHORIZED
