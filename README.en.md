@@ -130,7 +130,7 @@ Bluetooth image projection requests the dashboard aspect ratio from CarLife or C
 | 小牛 NXT2 Sport 2026 5 寸 | Auto (Bluetooth 21) | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 70% | Unverified |
 | NIU NX Marathon 2026 5-inch | Auto (Bluetooth 21) | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 70% | Android verified |
 | 小牛 NX 风速 2025 4.3 寸 | Auto (Bluetooth 20) | Standard | 345×255 | 300 ms | 9216 bytes | 40% / 30% | Android verified |
-| 小牛 FX 风速 2025 4.3 寸 | Auto (Bluetooth 21) | Standard | 345×255 | 300 ms | 9216 bytes | 40% / 30% | Unverified |
+| 小牛 FX 风速 2025 4.3 寸 | Auto (Bluetooth 20) | Standard | 345×255 | 300 ms | 9216 bytes | 40% / 30% | Unverified |
 | 小牛 NL Citi 2025 4.3 寸 | Auto (Bluetooth 21) | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 70% | Unverified |
 | 小牛 NLT Citi 2025 4.3 寸 | Auto (Bluetooth 20) | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 70% | Android verified |
 | 小牛 NST Sport 2025 4.3 寸 | Auto (Bluetooth 20) | Standard | 345×255 | 300 ms | 9216 bytes | 50% / 70% | Android verified |
@@ -140,7 +140,7 @@ Bluetooth image projection requests the dashboard aspect ratio from CarLife or C
 
 **Output settings** · Open Bluetooth → Image settings to adjust the per-image limit (1024–9216 bytes). Timing, keepalive and receipt timeouts are under Connection and keepalive. In Wi-Fi output settings, open Video transmission for large-frame protection and fragment delay.
 
-> The version in parentheses is the model's reference Bluetooth version. FX Wind references 21 while connections still use the measured GATT version (Bluetooth 20 remains supported). FXT Sport references 20 and follows the measured 20 or 21. Both Wind Plus profiles reference 21: when measured 20 they use Compatibility (450–650 ms), and when measured 21 they try Standard first (300 ms base interval). FXT Sport verification on iOS covers maps and the ride dashboard.
+> The version in parentheses is the model's reference Bluetooth version. FX Wind 2025 defaults to Bluetooth 20 and automatically uses the detected GATT version (20 or 21) when connected. FXT Sport references 20 and follows the measured 20 or 21. Both Wind Plus profiles reference 21: when measured 20 they use Compatibility (450–650 ms), and when measured 21 they try Standard first (300 ms base interval). FXT Sport verification on iOS covers maps and the ride dashboard.
 
 In BLE 20 Compatibility, NXT Play and both Wind Plus presets use a minimum of 450 ms for up to 6 chunks, 550 ms for 7–8 chunks and 650 ms for 9 or more. Longer user intervals and queue delays still apply.
 

@@ -359,13 +359,13 @@ internal object NiuBlePresets {
 /** UI-only reference protocol hint; never used by the sender or authorization. */
 internal fun niuPhotoModelReferenceProtocol(model: NiuPhotoModel): String = when (model) {
     NiuPhotoModel.PLAY, NiuPhotoModel.NLT_CITI_2025, NiuPhotoModel.NST_SPORT_2025,
-    NiuPhotoModel.NXT_SPORT, NiuPhotoModel.WIND,
+    NiuPhotoModel.NXT_SPORT, NiuPhotoModel.WIND, NiuPhotoModel.FX_WIND,
     NiuPhotoModel.FXT_SPORT, NiuPhotoModel.MT_SPORT_2026 -> "20"
     NiuPhotoModel.NXT2_CITI_2026,
     NiuPhotoModel.NXT2_SPORT_2026, NiuPhotoModel.NX_MARATHON_2026,
     NiuPhotoModel.NST_CITI_2026, NiuPhotoModel.U3_CITI_2026, NiuPhotoModel.NL_CITI_2025,
     NiuPhotoModel.FS_CITI_2026, NiuPhotoModel.NX_WIND_PLUS,
-    NiuPhotoModel.FX_WIND_PLUS, NiuPhotoModel.FX_WIND -> "21"
+    NiuPhotoModel.FX_WIND_PLUS -> "21"
 }
 
 /** The settings sheet can disappear before TCP connects. Retain only the authenticated

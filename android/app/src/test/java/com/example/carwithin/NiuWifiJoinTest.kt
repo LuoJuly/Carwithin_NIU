@@ -133,8 +133,8 @@ class NiuWifiJoinTest {
         for (field in NiuPhotoField.entries) assertEquals(nx[field], fx[field])
         assertEquals("20", niuPhotoModelReferenceProtocol(nx.model))
         assertEquals(20, niuPhotoModelDefaultBleVersion(nx.model))
-        assertEquals("21", niuPhotoModelReferenceProtocol(fx.model))
-        assertEquals(21, niuPhotoModelDefaultBleVersion(fx.model))
+        assertEquals("20", niuPhotoModelReferenceProtocol(fx.model))
+        assertEquals(20, niuPhotoModelDefaultBleVersion(fx.model))
         assertEquals(false, NiuProfileSnapshotCodec.keyPhoto(nx.model) == NiuProfileSnapshotCodec.keyPhoto(fx.model))
     }
 

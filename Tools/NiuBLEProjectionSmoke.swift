@@ -3547,7 +3547,7 @@ struct NiuBLEProjectionSmoke {
         }
         check(NiuPhotoModel.play.defaultBLEProtocolVersion() == 20 &&
               NiuPhotoModel.wind.defaultBLEProtocolVersion() == 20 &&
-              NiuPhotoModel.fxWind.defaultBLEProtocolVersion() == 21 &&
+              NiuPhotoModel.fxWind.defaultBLEProtocolVersion() == 20 &&
               NiuPhotoModel.nxWindPlus.defaultBLEProtocolVersion() == 21 &&
               NiuPhotoModel.fxWindPlus.defaultBLEProtocolVersion() == 21 &&
               NiuPhotoModel.nltCiti2025.defaultBLEProtocolVersion() == 20 &&
@@ -3586,7 +3586,7 @@ struct NiuBLEProjectionSmoke {
               marathonFactory?.strategy(for: 21) == .automatic &&
               marathonFactory?.strategy(for: 20) == nil,
               "Marathon factory custom uses Bluetooth 21 and automatic strategy")
-        check(NiuBLECustomPreset.factoryDefaults(for: .fxWind)?.protocolVersion == 21 &&
+        check(NiuBLECustomPreset.factoryDefaults(for: .fxWind)?.protocolVersion == 20 &&
               NiuBLECustomPreset.factoryDefaults(for: .nxWindPlus)?.protocolVersion == 21 &&
               NiuBLECustomPreset.factoryDefaults(for: .fxWindPlus)?.protocolVersion == 21 &&
               NiuBLECustomPreset.factoryDefaults(for: .fxtSport)?.protocolVersion == 20 &&

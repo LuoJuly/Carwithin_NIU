@@ -209,7 +209,7 @@ In Settings → Battery & BMS, scan for a device, configure the battery card, or
 | NIU NXT2 Sport 2026 5-inch | Bluetooth images at 345×255, 50% / 70% JPEG quality, 300 ms minimum interval, 494-byte chunks, repeated frames enabled; pending vehicle verification. |
 | NIU NX Marathon 2026 5-inch | Bluetooth 21 Auto (Standard first), images at 345×255, 50% / 70% JPEG quality, 300 ms minimum interval, 494-byte chunks, repeated frames enabled. Verified on Android. |
 | NIU NX Wind 2025 4.3-inch | Auto (Bluetooth 20), standard image transfer, 345×255, 40% / 30% JPEG quality, 300 ms minimum interval. Verified on Android. |
-| NIU FX Wind 2025 4.3-inch | Auto (Bluetooth 21) reference, uses the measured GATT version (Bluetooth 20 remains supported); Bluetooth images at 345×255, 40% / 30% JPEG quality, 300 ms minimum interval. Unverified. |
+| NIU FX Wind 2025 4.3-inch | Defaults to Bluetooth 20 and follows the detected GATT version (20 or 21). Bluetooth images at 345×255, 40% / 30% JPEG quality, 300 ms minimum interval. Unverified. |
 | NIU FXT Sport 2025 5-inch | Auto (Bluetooth 20) reference, detects measured 20 or 21; Bluetooth images at 345×255, 50% / 30% JPEG quality, 300 ms minimum interval, 9216-byte cap, repeated frames enabled. iOS verified (maps and ride dashboard), Android unverified. |
 | NIU NXT Sport 2025 5-inch | Bluetooth images at 345×255, Bluetooth 20 Standard with a 300 ms minimum interval. Verified on Android. |
 | NIU NLT Citi 2025 4.3-inch | BLE 20 Standard, 345×255, 50% / 70% JPEG quality, 300 ms minimum interval. Verified on Android. |
