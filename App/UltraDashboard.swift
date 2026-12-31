@@ -5,15 +5,18 @@ import AVFoundation
 import CoreLocation
 
 enum NiuTirePressureIcon {
+    static func color(pale: Bool) -> UIColor {
+        pale ? UIColor(red: 66/255.0, green: 83/255.0, blue: 102/255.0, alpha: 1)
+             : UIColor(white: 0.85, alpha: 1)
+    }
+
     static func draw(in ctx: CGContext, center: CGPoint, size: CGFloat, front: Bool, pale: Bool) {
         ctx.saveGState()
         defer { ctx.restoreGState() }
         ctx.translateBy(x: center.x, y: center.y)
         ctx.scaleBy(x: size / 16, y: size / 16)
         ctx.beginPath()
-        let color = pale ? UIColor(red: 66/255.0, green: 83/255.0, blue: 102/255.0, alpha: 1)
-                         : UIColor(white: 0.85, alpha: 1)
-        ctx.setStrokeColor(color.cgColor)
+        ctx.setStrokeColor(color(pale: pale).cgColor)
         ctx.setLineWidth(1.45)
         ctx.setLineCap(.round)
         ctx.setLineJoin(.round)
@@ -589,7 +592,24 @@ final class UltraDashboard: @unchecked Sendable {
         }
         drawWeather(drawing, in: ctx, native: native)
         let rows = values.displayRows
-        if !native, let range = values.range {
+        let glass = layout.name == "MapsMedia"
+        if glass {
+            // The compositor extracts y=516...622. Keep the numeric center at 960
+            // even when the factory layer groups the speed and its unit together.
+            ctx.clear(CGRect(x: 736, y: 516, width: 448, height: 106))
+            let digits = values.kmh.map { String($0) } ?? "—"
+            let font = UIFont.monospacedDigitSystemFont(ofSize: 90, weight: .bold)
+            let half = min(210, (digits as NSString).size(withAttributes: [.font: font]).width) / 2
+            label(digits, at: CGPoint(x: 960, y: 569), size: 90, color: .white, limit: 210, weight: .bold)
+            label("km/h", at: CGPoint(x: 960 + half + 62, y: 577), size: 38,
+                  color: UIColor.white.withAlphaComponent(0.86), limit: 100)
+            if !native {
+                label(values.range.map { "\($0) km" } ?? "— km", at: CGPoint(x: 320, y: 569),
+                      size: 46, color: .white, limit: 260)
+                label(values.charge.map { "\($0)%" } ?? "—", at: CGPoint(x: 1730, y: 569),
+                      size: 46, color: .white, limit: 210)
+            }
+        } else if !native, let range = values.range {
             let left = layout.dial(left: true)
             label("\(range) km", at: CGPoint(x: left.midX, y: left.maxY - 54),
                   size: 36, color: drawing.selection.dark ? .white : .black, limit: 216)
@@ -597,17 +617,25 @@ final class UltraDashboard: @unchecked Sendable {
         let inCenter = box != nil && drawing.rightGauge?.center(drawing.options.center) == .pressure
         guard drawing.options.bottomPressure, !inCenter else { return }
         guard rows[2] != "—" || rows[3] != "—" else { return }
+        // MapsMedia already has a glass strip behind both rows, even at night.
+        let ink: UIColor = glass ? UIColor(red: 25/255.0, green: 55/255.0, blue: 78/255.0, alpha: 1) : .white
         ctx.translateBy(x: 960, y: 675)
         ctx.scaleBy(x: 3.7, y: 3.7)
-        UIColor(white: 0.10, alpha: 0.94).setFill()
-        UIBezierPath(roundedRect: CGRect(x: -78, y: -10, width: 156, height: 20), cornerRadius: 10).fill()
-        for i in 0..<2 {
-            let x: CGFloat = i == 0 ? -61 : 7
-            NiuTirePressureIcon.draw(in: ctx, center: CGPoint(x: x, y: 0), size: 16, front: i == 0, pale: false)
-            label(rows[2+i].replacingOccurrences(of: " bar", with: ""), at: CGPoint(x: x+29, y: 0),
-                  size: 15, color: .white, limit: 36)
+        if !glass {
+            UIColor(white: 0.10, alpha: 0.94).setFill()
+            UIBezierPath(roundedRect: CGRect(x: -78, y: -10, width: 156, height: 20), cornerRadius: 10).fill()
         }
-        label("bar", at: CGPoint(x: 64, y: 1), size: 11, color: .lightGray, limit: 20)
+        for i in 0..<2 {
+            let x: CGFloat = glass ? (i == 0 ? -56 : 15) : (i == 0 ? -61 : 7)
+            if glass { ctx.setAlpha(0.86) }
+            NiuTirePressureIcon.draw(in: ctx, center: CGPoint(x: x, y: 0), size: 16, front: i == 0, pale: glass)
+            if glass { ctx.setAlpha(1) }
+            label(rows[2+i].replacingOccurrences(of: " bar", with: ""), at: CGPoint(x: x+29, y: 0),
+                  size: 15, color: ink, limit: 36)
+        }
+        label("bar", at: CGPoint(x: glass ? 69 : 64, y: 1), size: 11,
+              color: glass ? NiuTirePressureIcon.color(pale: true).withAlphaComponent(0.86) : .lightGray,
+              limit: glass ? 18 : 20)
     }
 
     private static func drawWeather(_ drawing: Drawing, in ctx: CGContext, native: Bool) {
@@ -958,6 +986,11 @@ final class UltraDashboard: @unchecked Sendable {
                 label(value, at: CGPoint(x: x, y: y), size: size, color: ink, limit: maxWidth)
             }
             let maps = layout.name == "MapsMedia"
+            // Only the transparent readouts belong here. The compositor supplies the glass.
+            if maps {
+                drawInstruments(drawing, in: rendererContext.cgContext, native: false)
+                return
+            }
             let band = layout.name.contains("Band") || layout.name == "Modular"
             let left = layout.dial(left: true), right = layout.dial(left: false)
             let speed = String(drawing.values.kmh ?? 0)
@@ -969,10 +1002,8 @@ final class UltraDashboard: @unchecked Sendable {
             let radius: CGFloat = band ? 64 : 300
             let customRight = layout.rightInstrument != nil
             for panel in (customRight ? [left] : [left, right]) {
-                let box = maps ? CGRect(x: panel.minX, y: panel.maxY - 180, width: panel.width, height: 180) : panel
                 backdrop.setFill()
-                UIBezierPath(roundedRect: box, cornerRadius: maps ? 52 : radius).fill()
-                guard !maps else { continue }
+                UIBezierPath(roundedRect: panel, cornerRadius: radius).fill()
                 if panel == left, drawing.showsPower || drawing.speedScale != .original {
                     drawSpeedScale(drawing, panel: panel, band: band, color: color, ink: ink)
                     continue
@@ -999,9 +1030,7 @@ final class UltraDashboard: @unchecked Sendable {
                 }
                 path.stroke()
             }
-            if maps {
-                text(speed + " km/h", left.midX, left.maxY - 90, 86)
-            } else if !drawing.showsPower {
+            if !drawing.showsPower {
                 let center = CGPoint(x: left.midX, y: left.midY - 20)
                 if !drawSpeed(speed, at: center, ink: ink, theme: theme) { text(speed, center.x, center.y, 205) }
                 text("km/h", left.midX, left.midY + 142, 57)
@@ -1012,9 +1041,9 @@ final class UltraDashboard: @unchecked Sendable {
             }
             drawInstruments(drawing, in: rendererContext.cgContext, native: false)
             for i in rows.indices where i < 2 {
-                let x = maps ? right.minX + 128 + CGFloat(i % 2) * 230 : right.midX - 178
-                let y = maps ? right.maxY - 130 + CGFloat(i / 2) * 80 : right.midY - 148 + CGFloat(i) * 100
-                let side: CGFloat = maps ? 42 : 58
+                let x = right.midX - 178
+                let y = right.midY - 148 + CGFloat(i) * 100
+                let side: CGFloat = 58
                 // Keep the same column center for both cards and dials. Wide
                 // battery symbols need extra horizontal space, never a stretch.
                 let slot = CGRect(x: x - side * 0.2, y: y - side / 2, width: side * 1.4, height: side)
@@ -1023,8 +1052,7 @@ final class UltraDashboard: @unchecked Sendable {
                     let rect = AVMakeRect(aspectRatio: symbol.size, insideRect: slot)
                     symbol.withTintColor(color, renderingMode: .alwaysOriginal).draw(in: rect)
                 }
-                text(rows[i], x + (maps ? 136 : 225), y, maps ? 35 : 56,
-                     maxWidth: maps ? 164 : 300)
+                text(rows[i], x + 225, y, 56, maxWidth: 300)
             }
         }
         return image.cgImage.map { CIImage(cgImage: $0) }

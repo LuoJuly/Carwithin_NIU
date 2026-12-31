@@ -14470,7 +14470,8 @@ extension ReceiverViewController {
         return [.page(CWL("CarPlay 模式"), icon: ("car.2.fill", .systemBlue), detail: {
             CarPlayConnectionMode.load().title
         }) { [unowned self] in
-            let controller = UIHostingController(rootView: CarPlayModePicker(supportsUltra: self.supportsUltra, output: self.instrumentOutputSize(nil), onContentChange: { [weak self] in
+            let controller = UIHostingController(rootView: CarPlayModePicker(supportsUltra: self.supportsUltra,
+                bluetoothProjection: self.outputMode == .niuBLE, output: self.instrumentOutputSize(nil), onContentChange: { [weak self] in
                 self?.sameDevice.startGuidanceIfNeeded()
             }, sourceLocked: self.isNiuProjection && !self.niuSourceSelectionEditable, onSourceChange: { [weak self] source in
                 self?.selectNiuProjectionSource(source == .independent ? .liveMap : .carPlay)
@@ -23222,6 +23223,7 @@ private struct CarPlayModePicker: View {
     @State private var transferID: UUID?
     @State private var downloading: UltraTheme.Asset?
     let supportsUltra: Bool
+    let bluetoothProjection: Bool
     let output: CGSize
     let onContentChange: () -> Void
     let sourceLocked: Bool
@@ -23685,7 +23687,14 @@ private struct CarPlayModePicker: View {
             guard !sourceLocked || mode == selection else { return }
             mode.save()
             selection = mode
-            if mapSource == .independent {
+            // Only apply the BLE defaults on entry. Reopening settings preserves manual choices.
+            if !selected && mode == .ultra && supportsUltra && bluetoothProjection {
+                mapSource = .independent
+                centerContent = .map
+                CarPlayClusterSession.PhoneSource.local = .main
+                UserDefaults.standard.set(UltraView.cluster.rawValue, forKey: UltraView.localVehicleKey)
+                onSourceChange(.independent)
+            } else if mapSource == .independent {
                 onSourceChange(mode == .ultra ? .independent : .main)
             }
         } label: {

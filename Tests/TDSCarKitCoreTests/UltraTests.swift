@@ -890,6 +890,18 @@ final class UltraTests: XCTestCase {
         XCTAssertEqual(ring.localMapCrop(ring.mapRect, mode: .map), ring.mapRect)
     }
 
+    func testMediaStripFollowsMapWithHysteresis() {
+        var sample = UltraCenterSample()
+        XCTAssertTrue(sample.mediaNight(previous: true))
+        sample.add(40)
+        XCTAssertTrue(sample.mediaNight(previous: false))
+        sample.add(216)
+        XCTAssertTrue(sample.mediaNight(previous: true))
+        XCTAssertFalse(sample.mediaNight(previous: false))
+        sample.add(240)
+        XCTAssertFalse(sample.mediaNight(previous: true))
+    }
+
     func testLocalMapCornerRadiusAndMapsMediaGeometry() throws {
         let ring = UltraLayout(id: "a", name: "DigiRing", active: [:], palettes: [])
         XCTAssertEqual(ring.mapCornerRadius, 56)

@@ -64,6 +64,11 @@ internal class UltraRenderer(private val onDock: (UltraMapMode) -> Unit = {}) {
     private var cachedFactory: Bitmap? = null
     private var cachedOptions: UltraOptions? = null
     private var cachedReadings: UltraReadings? = null
+    private var nightStrip = false
+    private var nextLightProbe = 0L
+    private val lightSample by lazy { Bitmap.createBitmap(16, 9, Bitmap.Config.ARGB_8888) }
+    private val lightCanvas by lazy { Canvas(lightSample) }
+    private val lightPixels = IntArray(16 * 9)
     private var logicalWidth = 0f
     private var background: Bitmap? = null
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
@@ -90,6 +95,7 @@ internal class UltraRenderer(private val onDock: (UltraMapMode) -> Unit = {}) {
     private lateinit var layout: UltraLayout
 
     fun resetSource() {
+        nextLightProbe = 0L
         shaderInput = null
         mapPaint.shader = null
         detector.reset()
@@ -159,7 +165,26 @@ internal class UltraRenderer(private val onDock: (UltraMapMode) -> Unit = {}) {
             if (options.music && cluster != null) layout.map else null).also { if (!phone) vehicleHit = it }
     }
 
+    // Sample the actual map, including mirrored CarPlay and the offline route.
+    private fun updateStrip(picture: Bitmap) {
+        val now = SystemClock.elapsedRealtime()
+        if (now < nextLightProbe) return
+        nextLightProbe = now + 500
+        lightCanvas.drawBitmap(picture, null, Rect(0, 0, 16, 9), video)
+        lightSample.getPixels(lightPixels, 0, 16, 0, 0, 16, 9)
+        val mean = lightPixels.sumOf {
+            (77 * Color.red(it) + 150 * Color.green(it) + 29 * Color.blue(it)) shr 8
+        } / lightPixels.size
+        val night = ultraMediaNight(mean, nightStrip)
+        if (night != nightStrip) {
+            nightStrip = night
+            cachedOptions = null
+        }
+    }
+
     fun draw(canvas: Canvas, mainPicture: Bitmap, width: Int, height: Int, logicalW: Float = width.toFloat()) {
+        val picture = if (options.independentMap) localMap else mainPicture
+        if (options.style == UltraStyle.MEDIA && picture != null) updateStrip(picture)
         val cached = background
         val layer = if (cached != null && cached.width == width && cached.height == height) cached
         else Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also {
@@ -186,7 +211,6 @@ internal class UltraRenderer(private val onDock: (UltraMapMode) -> Unit = {}) {
             viewport = null
         }
         target.set(0f, 0f, width.toFloat(), height.toFloat())
-        val picture = if (options.independentMap) localMap else mainPicture
         if (picture == null) {
             canvas.drawColor(Color.BLACK)
             canvas.drawBitmap(layer, null, target, video)
@@ -199,7 +223,7 @@ internal class UltraRenderer(private val onDock: (UltraMapMode) -> Unit = {}) {
             return
         }
         if (options.style == UltraStyle.MEDIA) {
-            // A tiny filtered sample continues the map colours behind the light strip.
+            // A tiny filtered sample continues the map colours behind the strip.
             // Keep all map labels and hit testing above this non-interactive area.
             val src = ultraMapSource(layout.map, picture.width, picture.height, options, detected, innerBoundary)
             val bottom = src.h.toInt().coerceIn(1, picture.height)
@@ -321,17 +345,18 @@ internal class UltraRenderer(private val onDock: (UltraMapMode) -> Unit = {}) {
         c.save()
         c.translate(box.cx,box.cy)
         c.scale(s,s)
-        if (!light) {
+        val media = options.style == UltraStyle.MEDIA
+        if (!media) {
             solid(0xff191a1e.toInt())
             c.drawRoundRect(-78f,-10f,78f,10f,10f,10f,paint)
         }
-        NiuTirePressureIcon.draw(c, -61f, 0f, 16f, front = true, light = light)
-        NiuTirePressureIcon.draw(c, 7f, 0f, 16f, front = false, light = light)
-        text(c,front,-32f,0f,15f,35f,ink,true)
-        text(c,rear,35f,0f,15f,35f,ink,true)
-        text(c,"bar",63f,.65f,11f,19f,icon,true)
-        solid(if (light) 0x40224255 else 0x45c6deed)
-        c.drawRect(-9f,-5.5f,-8f,5.5f,paint)
+        val frontX = if (media) -56f else -61f
+        val rearX = if (media) 15f else 7f
+        NiuTirePressureIcon.draw(c, frontX, 0f, 16f, front = true, light = light)
+        NiuTirePressureIcon.draw(c, rearX, 0f, 16f, front = false, light = light)
+        text(c,front,frontX+29f,0f,15f,35f,ink,true)
+        text(c,rear,rearX+29f,0f,15f,35f,ink,true)
+        text(c,"bar",if (media) 69f else 63f,.65f,11f,18f,icon,true)
         c.restore()
     }
 
@@ -362,11 +387,12 @@ internal class UltraRenderer(private val onDock: (UltraMapMode) -> Unit = {}) {
     private fun media(c: Canvas, strip: UltraBox) {
         val w = strip.w
         val h = strip.h
-        val ink = 0xff10273d.toInt()
-        val pad = h*.10f
-        solid(0x61f8fcff)
-        c.drawRoundRect(pad,strip.y,w-pad,strip.y+h-pad,h*.25f,h*.25f,paint)
-        val row = strip.y+h*.285f
+        val ink = if (nightStrip) Color.WHITE else 0xff10273d.toInt()
+        val secondary = NiuTirePressureIcon.color(!nightStrip)
+        val pad = min(8f,h*.08f)
+        solid(if (nightStrip) 0x9907101c.toInt() else 0x61f8fcff)
+        c.drawRoundRect(pad,strip.y+pad,w-pad,strip.y+h-pad,h*.25f,h*.25f,paint)
+        val row = strip.y+h*(if (layout.footer == null) .5f else .31f)
         val original = factory
         if (original != null) {
             val zoom = if (options.proportion == UltraProportion.GOLDEN) 1f else 1.16f
@@ -378,14 +404,21 @@ internal class UltraRenderer(private val onDock: (UltraMapMode) -> Unit = {}) {
                     RectF(dest(x),row-25.5f*sy,dest(end),row+27.5f*sy),tint)
             }
             segment(54,211,136); segment(226,309,268)
-            segment(443,561,480); segment(810,936,874)
+            segment(810,936,874)
         } else {
             text(c,readings.range?.let { "$it km" } ?: "— km",w*.18f,row,h*.26f,w*.27f,ink,true)
-            text(c,(readings.speed?.toString() ?: "—")+" km/h",w*.5f,row,h*.37f,w*.28f,ink,true)
             text(c,readings.charge?.let { "$it%" } ?: "—",w*.9f,row,h*.27f,w*.14f,ink,true)
         }
-        weather(c,w*.745f,row,min(w*.029f,h*.28f),true)
-        layout.footer?.let { pressure(c,it,true) }
+        // Anchor the digits independently of the unit, also for factory themes.
+        val speed = readings.speed?.toString() ?: "—"
+        text(c,speed,w*.5f,row,h*.40f,w*.135f,ink,true)
+        val half = paint.measureText(speed)*.5f
+        val unitSize = min(h*.17f,w*.018f)
+        paint.textSize = unitSize
+        val unitWidth = min(paint.measureText("km/h"),w*.05f)
+        text(c,"km/h",w*.5f+half+h*.08f+unitWidth*.5f,row+h*.035f,unitSize,unitWidth,secondary,true)
+        weather(c,w*.745f,row,min(w*.029f,h*.28f),!nightStrip)
+        layout.footer?.let { pressure(c,it,!nightStrip) }
     }
 
     private fun gauge(c: Canvas, box: UltraBox, speed: Boolean) {

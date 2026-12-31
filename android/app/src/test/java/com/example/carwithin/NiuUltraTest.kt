@@ -10,6 +10,25 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 class NiuUltraTest {
+    @Test fun mediaPressureStaysInsideGlassOnBothScreenShapes() {
+        for ((w,h) in listOf(345f to 255f, 800f to 260f, 800f to 480f)) {
+            for (ratio in UltraProportion.values()) {
+                val layout = ultraLayout(w,h,true,UltraStyle.MEDIA,ratio)
+                val footer = requireNotNull(layout.footer)
+                assertEquals(w/2, layout.left.cx, .01f)
+                assertEquals(w/2, footer.cx, .01f)
+                assertTrue(footer.y >= layout.left.y && footer.y + footer.h <= h)
+            }
+        }
+    }
+
+    @Test fun mediaStripFollowsMapAndKeepsItsPaletteNearTwilight() {
+        assertTrue(ultraMediaNight(40, false))
+        assertFalse(ultraMediaNight(210, true))
+        assertTrue(ultraMediaNight(128, true))
+        assertFalse(ultraMediaNight(128, false))
+    }
+
     @Test fun keepStreamingUntilNewestSceneHasAFrame() {
         val state = UltraSceneSwitch<String>()
         val a = UltraOptions(enabled = true, archive = UltraThemes.supported.first(), style = UltraStyle.RING)

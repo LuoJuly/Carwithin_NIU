@@ -241,18 +241,22 @@ internal class UltraPreviewRoute(width: Float, height: Float) {
     val bendY = h * .45f
 }
 
+// Hysteresis keeps occasional bright labels and dark tiles from toggling the strip.
+internal fun ultraMediaNight(mean: Int, previous: Boolean) = mean < (if (previous) 144 else 112)
+
 // Logical coordinates, matching UltraPanel in UltraSync.swift. Only scale complete gauges.
 internal fun ultraLayout(w: Float, h: Float, pressure: Boolean, style: UltraStyle = UltraStyle.CLASSIC,
                          proportion: UltraProportion = UltraProportion.LARGE): UltraLayout {
+    val golden = proportion == UltraProportion.GOLDEN
+    // Narrow BLE outputs also need both rows inside the same glass strip.
+    if (style == UltraStyle.MEDIA) {
+        val strip = min(h * (if (golden) .23606798f else 204f/720), w * (if (golden) .104f else .12f)).roundToInt().toFloat()
+        val panel = UltraBox(0f, h-strip, w, strip)
+        return UltraLayout(panel, UltraBox(0f, 0f, w, h-strip), panel,
+            if (pressure) UltraBox(0f, h-strip*.462f, w, strip*.33f) else null)
+    }
     if (w >= h * 1.5f && w >= 120 && h >= 60) {
-        val golden = proportion == UltraProportion.GOLDEN
         val phi = 0.61803398875
-        if (style == UltraStyle.MEDIA) {
-            val strip = min(h * (if (golden) .23606798f else 204f/720), w * (if (golden) .104f else .12f)).roundToInt().toFloat()
-            val panel = UltraBox(0f, h-strip, w, strip)
-            return UltraLayout(panel, UltraBox(0f, 0f, w, h-strip), panel,
-                if (pressure) UltraBox(0f, h-strip*.462f, w, strip*.33f) else null)
-        }
         val single = style.single
         val bar = if (pressure) min(h*.125f,w*.056f).roundToInt().coerceAtLeast(22).toFloat() else 0f
         val pad = (w*.009f).roundToInt().coerceAtLeast(3).toFloat()
@@ -274,12 +278,6 @@ internal fun ultraLayout(w: Float, h: Float, pressure: Boolean, style: UltraStyl
     }
     val footerH = if (pressure) min(h * .105f, w * .069f) else 0f
     val body = h - footerH
-    if (style == UltraStyle.MEDIA) {
-        val mapH = body * 516 / 720
-        val strip = UltraBox(0f, mapH, w, body - mapH)
-        return UltraLayout(strip, UltraBox(0f, 0f, w, mapH), strip,
-            if (pressure) UltraBox(0f, body, w, footerH) else null)
-    }
     if (style.single) {
         val gap = min(w * .016f, h * .04f)
         val narrow = w < body * 1.25f

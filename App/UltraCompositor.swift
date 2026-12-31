@@ -42,6 +42,8 @@ final class UltraCompositor: @unchecked Sendable {
     private var previousTrack: UltraTrack?
     private var musicCard = UltraMusicCard()
     private var previousDrawing: UltraDashboard.Drawing?
+    private var nightStrip = false
+    private var nextLightProbe: TimeInterval = 0
     private var overlay: CIImage?
     // Confined to worker. A candidate can publish only while it is still the requested scene.
     private struct Slot {
@@ -204,12 +206,15 @@ final class UltraCompositor: @unchecked Sendable {
     }
 
     // Move complete factory panels, preserving their original ticks and animation.
-    static func arranged(_ scene: CIImage, drawing: UltraDashboard.Drawing, plan: UltraPanel) -> CIImage {
+    static func arranged(_ scene: CIImage, drawing: UltraDashboard.Drawing, plan: UltraPanel,
+                         nightStrip: Bool) -> CIImage {
         var result = CIImage(color: .clear).cropped(to: plan.canvas)
         if plan.media {
             let strip = plan.ci(plan.left)
             let pad = min(8, strip.height*0.08)
-            let glass = CIImage(color: CIColor(red: 0.95, green: 0.98, blue: 1, alpha: 0.38))
+            let glass = CIImage(color: nightStrip
+                ? CIColor(red: 7/255.0, green: 16/255.0, blue: 28/255.0, alpha: 0.60)
+                : CIColor(red: 0.95, green: 0.98, blue: 1, alpha: 0.38))
             result = roundedMap(glass.cropped(to: strip), rect: strip.insetBy(dx: pad, dy: pad),
                                 radius: strip.height*0.25, canvas: plan.canvas, over: result)
             let row = CGRect(x: 0, y: 98, width: 1920, height: 106)
@@ -217,9 +222,9 @@ final class UltraCompositor: @unchecked Sendable {
             let cy = strip.height*(plan.footer == nil ? 0.5 : 0.69)
             let frame = CGRect(x: 0, y: cy-h/2, width: strip.width, height: h)
             let ink = place(scene, from: row, to: frame).applyingFilter("CIColorMatrix", parameters: [
-                "inputRVector": CIVector(x: 0, y: 0, z: 0, w: 0.06),
-                "inputGVector": CIVector(x: 0, y: 0, z: 0, w: 0.16),
-                "inputBVector": CIVector(x: 0, y: 0, z: 0, w: 0.24)
+                "inputRVector": CIVector(x: 0, y: 0, z: 0, w: nightStrip ? 1 : 0.06),
+                "inputGVector": CIVector(x: 0, y: 0, z: 0, w: nightStrip ? 1 : 0.16),
+                "inputBVector": CIVector(x: 0, y: 0, z: 0, w: nightStrip ? 1 : 0.24)
             ])
             result = ink.composited(over: result)
         } else {
@@ -234,7 +239,15 @@ final class UltraCompositor: @unchecked Sendable {
             let w = min(footer.width, footer.height*8.6)
             footer = CGRect(x: footer.midX-w/2, y: footer.minY, width: w, height: footer.height)
             let row = CGRect(x: 660, y: 8, width: 600, height: 74)
-            result = place(scene, from: row, to: plan.ci(footer)).composited(over: result)
+            var pressure = place(scene, from: row, to: plan.ci(footer))
+            if plan.media && nightStrip {
+                // Keep the transparent gaps and the lighter weight of the icons.
+                let white = CIVector(x: 0, y: 0, z: 0, w: 1)
+                pressure = pressure.applyingFilter("CIColorMatrix", parameters: [
+                    "inputRVector": white, "inputGVector": white, "inputBVector": white
+                ])
+            }
+            result = pressure.composited(over: result)
         }
         return result.cropped(to: plan.canvas)
     }
@@ -409,7 +422,13 @@ final class UltraCompositor: @unchecked Sendable {
         let track = currentTrack
         let clusterVideo = independent ? input.frame : (mirror ? center : panel)
         let card = independent || drawing == nil || track != nil ? nil : cluster.layer()
-        let changed = previousView != view || drawing != previousDrawing ||
+        let previousNight = nightStrip
+        if plan?.media == true, let clusterVideo, now >= nextLightProbe {
+            nextLightProbe = now + 0.5
+            nightStrip = Self.sample(clusterVideo)?.mediaNight(previous: nightStrip)
+                ?? drawing?.selection.dark ?? nightStrip
+        }
+        let changed = previousNight != nightStrip || previousView != view || drawing != previousDrawing ||
                       previousScene !== native
         guard force || changed || track != previousTrack || previousCard != card?.revision ||
               (view == .secondary && previousPanel !== panel) ||
@@ -438,7 +457,7 @@ final class UltraCompositor: @unchecked Sendable {
         }
         if changed {
             if let drawing, let plan, let raw = native ?? UltraDashboard.render(drawing, theme: frame?.theme) {
-                overlay = Self.arranged(raw, drawing: drawing, plan: plan)
+                overlay = Self.arranged(raw, drawing: drawing, plan: plan, nightStrip: nightStrip)
             } else { overlay = nil }
             previousScene = native
         }
@@ -848,7 +867,8 @@ actor UltraThemePreviewRenderer {
         let drawing = UltraDashboard.Drawing(selection: selection, values: values, options: options, speedScale: speedScale)
         let plan = UltraPanel(selection.layout, output: output, options: options)
         func snapshotImage(_ frame: CIImage) -> CGImage? {
-            let dials = UltraCompositor.arranged(frame, drawing: drawing, plan: plan)
+            // The sample route above is always drawn on a dark basemap.
+            let dials = UltraCompositor.arranged(frame, drawing: drawing, plan: plan, nightStrip: true)
             let rect = plan.ci(plan.map)
             guard let map = previewMap(in: rect) else {
                 return context.createCGImage(dials, from: plan.canvas)

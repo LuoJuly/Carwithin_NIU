@@ -533,9 +533,18 @@ struct UltraSelection: Equatable, Sendable {
 
 
 struct UltraCenterSample {
+    private var sum = 0
+    private var count = 0
+    // Keep the current palette through twilight and brief changes in map labels.
+    func mediaNight(previous: Bool) -> Bool {
+        guard count > 0 else { return previous }
+        return sum / count < (previous ? 144 : 112)
+    }
     private(set) var minimum = 255
     private(set) var maximum = 0
     mutating func add(_ value: Int) {
+        sum += value
+        count += 1
         minimum = min(minimum, value)
         maximum = max(maximum, value)
     }
