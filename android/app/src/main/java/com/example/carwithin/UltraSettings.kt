@@ -83,7 +83,8 @@ private val ultraColors = mapOf(
 
 @Composable
 internal fun UltraSettings(service: ProjectionService, state: ProjectionState, options: UltraOptions,
-                           change: (UltraOptions) -> Unit, theme: () -> Unit, sourceLocked: Boolean) {
+                           change: (UltraOptions) -> Unit, theme: () -> Unit, sourceLocked: Boolean,
+                           host: LocalCarLifeHost?) {
     Group("CarLife 模式") {
         UltraChoice("普通 CarLife", !options.enabled, !state.carLifeRunning && !sourceLocked) { change(options.copy(enabled = false)) }
         Rule()
@@ -121,7 +122,7 @@ internal fun UltraSettings(service: ProjectionService, state: ProjectionState, o
             }
             val revision by service.displayAreaRevision.collectAsState()
             val size = remember(options, state.model, state.niuPresetRevision, revision) {
-                service.ultraIndependentSize(options)
+                service.ultraIndependentFrame(options).size
             }
             UltraNote(NiuLoc.template("目标画布 {1}×{2}", size.first, size.second))
             if (localMap) UltraNote("首页自动切换到地图，无需启动 CarLife。选择仪表屏可保留 Ultra 表盘。")
@@ -150,8 +151,13 @@ internal fun UltraSettings(service: ProjectionService, state: ProjectionState, o
                 UltraNote(NiuLoc.template("最近回传 {1} · {2} · 裁切 {3} px",
                     "${report.width}×${report.height}", NiuLoc.tr(report.edge.title), report.pixels))
             }
-            if (options.mapMode != UltraMapMode.AUTO || options.menuPercent != 0) {
+            val dockRevision by service.ultraDockRevision.collectAsState()
+            val learned = remember(host, state.model, state.niuPresetRevision, state.carLifeRunning, dockRevision) {
+                service.hasUltraDock(host)
+            }
+            if (options.mapMode != UltraMapMode.AUTO || options.menuPercent != 0 || learned) {
                 Setting(SettingsSymbols.Sliders, ultraBlue, "恢复自动裁切", onClick = {
+                    service.clearUltraDock(host)
                     change(options.copy(mapMode = UltraMapMode.AUTO, menuPercent = 0))
                 })
             }
@@ -161,8 +167,8 @@ internal fun UltraSettings(service: ProjectionService, state: ProjectionState, o
                     change(options.copy(quality = it))
                 }
                 val revision by service.displayAreaRevision.collectAsState()
-                val target = remember(options, state.model, state.niuPresetRevision, revision) {
-                    service.ultraTargets(options).firstOrNull()
+                val target = remember(options, state.model, state.niuPresetRevision, revision, host, state.carLifeRunning, dockRevision) {
+                    service.ultraTargets(options, host).firstOrNull()
                 }
                 if (target != null) {
                     UltraNote(if (state.pictureReady && state.carLifeRunning)
@@ -171,7 +177,11 @@ internal fun UltraSettings(service: ProjectionService, state: ProjectionState, o
                 }
                 if (options.mapMode.adaptive) {
                     UltraNote("主屏布局仅影响申请尺寸，菜单位置由 CarLife 决定。")
-                    UltraNote("自动裁切优先识别菜单内边界，未确认时按实际视频尺寸和地图比例计算。手动比例按视频短边计算。")
+                    if (learned && options.canMeasureDock) {
+                        UltraNote("已记住本台仪表的菜单栏比例，下次连接时按地图窗口申请画面尺寸。恢复自动裁切会清除这台仪表的记录。")
+                    } else {
+                        UltraNote("自动裁切优先识别菜单内边界，未确认时按实际视频尺寸和地图比例计算。手动比例按视频短边计算。")
+                    }
                 }
                 UltraNote("切换表盘时沿用当前视频尺寸，下次连接按新布局申请。更改主屏布局或清晰度可能短暂重连。")
             } else if (options.fill) UltraNote("居中放大可能裁掉转向提示和边缘按钮。")
@@ -293,10 +303,11 @@ internal fun LiveUltraSurface(service: ProjectionService, modifier: Modifier, ob
 
 // Draw at the preview viewport's own aspect ratio. Only the three badges are
 // sampled from carwithin_test_route (345 × 255); none of the live crop settings apply.
-private fun previewRoute(map: UltraBox, artwork: Bitmap): Bitmap {
+private fun previewRoute(layout: UltraLayout, artwork: Bitmap): Bitmap {
+    val map = layout.videoMap
     val width = map.w.roundToInt().coerceAtLeast(1)
     val height = map.h.roundToInt().coerceAtLeast(1)
-    val route = UltraPreviewRoute(width.toFloat(), height.toFloat())
+    val route = UltraPreviewRoute(width.toFloat(), height.toFloat(), layout.mapFraction)
     val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
     val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
@@ -388,8 +399,8 @@ private fun UltraPreview(service: ProjectionService, state: ProjectionState, opt
             val w = (size.first * scale).toInt().coerceAtLeast(1)
             val h = (size.second * scale).toInt().coerceAtLeast(1)
             val source = withContext(Dispatchers.Default) {
-                val map = ultraLayout(w.toFloat(), h.toFloat(), options.pressure, options.style, options.proportion).map
-                previewRoute(map, BitmapFactory.decodeResource(service.resources, R.drawable.carwithin_test_route))
+                val layout = ultraLayout(w.toFloat(), h.toFloat(), options.pressure, options.style, options.proportion)
+                previewRoute(layout, BitmapFactory.decodeResource(service.resources, R.drawable.carwithin_test_route))
             }
             val renderer = UltraRenderer().also {
                 it.options = options.copy(mapMode = UltraMapMode.FILL)

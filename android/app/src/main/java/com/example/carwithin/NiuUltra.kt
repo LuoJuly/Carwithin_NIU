@@ -116,11 +116,6 @@ internal data class UltraOptions(
     companion object {
         private const val FILE = "niu_carlife_ultra"
         val powerLimits = listOf(1200, 2000, 3000)
-        fun rememberDock(context: Context, side: UltraMapMode) {
-            context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit()
-                .putString("lastDock", side.name).apply()
-        }
-
         fun load(context: Context): UltraOptions {
             val prefs = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
             val theme = prefs.getString("theme", null)
@@ -140,7 +135,7 @@ internal data class UltraOptions(
                 UltraQuality.entries.find { it.name == prefs.getString("quality", null) } ?: UltraQuality.SMOOTH,
                 percent,
                 UltraBarLayout.entries.find { it.name == prefs.getString("barLayout", null) } ?: UltraBarLayout.SIDE,
-                UltraMapMode.entries.find { it.manual && it.name == prefs.getString("lastDock", null) },
+                null, // Legacy global lastDock is not tied to a physical dashboard.
                 UltraProportion.entries.find { it.name == prefs.getString("proportion", null) } ?: UltraProportion.GOLDEN,
                 prefs.getBoolean("phoneCluster", false),
                 UltraOutput.entries.find { it.name == prefs.getString("vehicle", null) } ?: UltraOutput.CLUSTER,
@@ -235,19 +230,32 @@ internal object UltraPressureRow {
 
 internal data class UltraLayout(
     val left: UltraBox, val map: UltraBox, val right: UltraBox, val footer: UltraBox?,
-)
+    // The video extends under the media strip. Controls and touch stay in map.
+    val videoMap: UltraBox = map,
+) {
+    val mapFraction get() = map.h / videoMap.h
+}
+
+internal data class UltraMapFrame(val size: Pair<Int, Int>, val mapFraction: Float)
+
+internal fun ultraIndependentFrame(w: Float, h: Float, options: UltraOptions, full: Boolean): UltraMapFrame {
+    val layout = ultraLayout(w, h, options.pressure, options.style, options.proportion)
+    val zone = if (full) UltraBox(0f, 0f, w, h) else layout.videoMap
+    return UltraMapFrame(ultraCanvasSizes(zone, options).first(), if (full) 1f else layout.mapFraction)
+}
 
 // The demo route artwork has three fixed-size badges. Keep them in the corners
 // of the actual map window and let the streets extend to the edges.
-internal class UltraPreviewRoute(width: Float, height: Float) {
-    val scale = min(width / 310f, height / 255f)
+internal class UltraPreviewRoute(width: Float, height: Float, mapFraction: Float = 1f) {
+    val scale = min(width / 310f, height * mapFraction / 255f)
     val w = width / scale
     val h = height / scale
+    val visibleH = h * mapFraction
     val turn = UltraBox(14f, 14f, 193f, 68f)
     val demo = UltraBox(w - 83f, 17f, 69f, 26f)
-    val logo = UltraBox(w - 59f, h - 59f, 43f, 43f)
-    val arrow = UltraBox(w * .47f - 20f, h * .71f - 24f, 40f, 48f)
-    val bendY = h * .45f
+    val logo = UltraBox(w - 59f, visibleH - 59f, 43f, 43f)
+    val arrow = UltraBox(w * .47f - 20f, visibleH * .71f - 24f, 40f, 48f)
+    val bendY = visibleH * .45f
 }
 
 // Hysteresis keeps occasional bright labels and dark tiles from toggling the strip.
@@ -262,7 +270,8 @@ internal fun ultraLayout(w: Float, h: Float, pressure: Boolean, style: UltraStyl
         val strip = min(h * (if (golden) .23606798f else 204f/720), w * (if (golden) .104f else .12f)).roundToInt().toFloat()
         val panel = UltraBox(0f, h-strip, w, strip)
         return UltraLayout(panel, UltraBox(0f, 0f, w, h-strip), panel,
-            if (pressure) UltraBox(0f, h-strip*.462f, w, strip*.33f) else null)
+            if (pressure) UltraBox(0f, h-strip*.462f, w, strip*.33f) else null,
+            videoMap = UltraBox(0f, 0f, w, h))
     }
     if (w >= h * 1.5f && w >= 120 && h >= 60) {
         val phi = 0.61803398875
@@ -471,6 +480,7 @@ internal class NiuStandaloneUltra private constructor(
     }
 
     private val renderer = UltraRenderer().apply { options = initial }
+    private var lastMapFrame: UltraMapFrame? = null
     private var nextUpdate = 0L
     private var nextMap = 0L
     @Volatile private var values = UltraReadings()
@@ -479,7 +489,7 @@ internal class NiuStandaloneUltra private constructor(
 
     @Synchronized
     fun draw(canvas: Canvas, width: Int, height: Int, compensation: NiuAspectCompensation,
-             previewMap: ((Canvas, Int, Int) -> Unit)? = null) {
+             previewMap: ((Canvas, Int, Int, Float) -> Unit)? = null) {
         if (closed) return
         val now = android.os.SystemClock.elapsedRealtime()
         if (now >= nextUpdate) {
@@ -499,20 +509,24 @@ internal class NiuStandaloneUltra private constructor(
         renderer.options = options
         renderer.factory = frame
         val logical = niuDashLogicalSize(width, height, compensation).first
-        val zone = ultraLayout(logical, height.toFloat(), options.pressure, options.style, options.proportion).map
         val full = previewMap == null && options.vehicle == UltraOutput.MAIN
-        val size = ultraCanvasSizes(if (full) UltraBox(0f, 0f, logical, height.toFloat()) else zone, options).first()
+        val request = ultraIndependentFrame(logical, height.toFloat(), options, full)
+        if (previewMap == null && request != lastMapFrame) {
+            NiuNavigationStore.setUltraMapCanvas(request)
+            lastMapFrame = request
+            nextMap = 0L
+        }
+        val (size, mapFraction) = request
         var map = renderer.localMap
         if (map == null || map.width != size.first || map.height != size.second) {
-            if (previewMap == null) NiuNavigationStore.setUltraMapCanvas(size)
             map = Bitmap.createBitmap(size.first, size.second, Bitmap.Config.ARGB_8888)
             renderer.localMap = map
             nextMap = 0L
         }
         if (previewMap != null) {
-            previewMap(Canvas(map), map.width, map.height)
+            previewMap(Canvas(map), map.width, map.height, mapFraction)
         } else if (now >= nextMap) {
-            renderIndependentMap(context, Canvas(map), map.width, map.height, model)
+            renderIndependentMap(context, Canvas(map), map.width, map.height, model, mapFraction)
             nextMap = now + ULTRA_MAP_INTERVAL_MS
         }
         if (previewMap != null) renderer.draw(canvas, map, width, height, logical)
@@ -532,6 +546,7 @@ internal class NiuStandaloneUltra private constructor(
 internal class NiuUltraSession(
     private val context: ProjectionService,
     private val preview: VideoPreview,
+    val dockMemory: UltraDockMemory?,
     private val stop: () -> Unit,
 ) {
     private var poll: Job? = null
@@ -545,13 +560,17 @@ internal class NiuUltraSession(
     @Volatile var options = UltraOptions()
         private set
     val cropReport = MutableStateFlow<UltraCropReport?>(null)
-    private val renderer = UltraRenderer { UltraOptions.rememberDock(context, it) }.apply {
+    private val renderer = UltraRenderer { measurement, shortSide ->
+        if (dockMemory != null) context.rememberUltraDock(this, measurement, shortSide)
+    }.apply {
         onCrop = { cropReport.value = it }
     }
 
+    private fun scopedOptions(value: UltraOptions) = value.copy(lastDock = dockMemory?.measurement(value)?.edge)
+
     fun start(initial: UltraOptions) {
-        options = initial
-        scenes.select(initial)
+        options = scopedOptions(initial)
+        scenes.select(options)
         location = NiuRideTracker.hasPermission(context) && NiuRideLocationService.start(context)
         if (location) {
             NiuRideLocationService.stopRequest = stop
@@ -598,13 +617,13 @@ internal class NiuUltraSession(
 
     // Render away from the video lock. Only reuse the bitmap returned after a
     // synchronized swap, never the one currently displayed by either output.
-    @Volatile private var mapSize: Pair<Int, Int>? = null
+    @Volatile private var mapFrame: UltraMapFrame? = null
 
     fun updateMapSize(selection: UltraOptions) {
-        val size = context.ultraIndependentSize(selection)
-        if (mapSize == size) return
-        NiuNavigationStore.setUltraMapCanvas(size)
-        mapSize = size
+        val frame = context.ultraIndependentFrame(selection)
+        if (mapFrame == frame) return
+        NiuNavigationStore.setUltraMapCanvas(frame)
+        mapFrame = frame
     }
 
     private fun startLocalMap() {
@@ -636,10 +655,11 @@ internal class NiuUltraSession(
                 lastDraw = started
                 updateMapSize(current)
                 val frame = if (location && NiuRideTracker.hasPermission(context)) runCatching {
-                    val (w, h) = mapSize ?: return@launch
+                    val (size, mapFraction) = mapFrame ?: return@launch
+                    val (w, h) = size
                     val pixels = spare?.takeIf { it.width == w && it.height == h }
                         ?: Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                    renderIndependentMap(context, Canvas(pixels), w, h, model)
+                    renderIndependentMap(context, Canvas(pixels), w, h, model, mapFraction)
                     pixels
                 }.getOrNull() else null
                 if (isActive) spare = preview.publishUltraMap(renderer, current, frame)
@@ -652,7 +672,7 @@ internal class NiuUltraSession(
         mapJob?.cancel()
         mapJob = null
         NiuNavigationStore.setMapProjectionWeatherActive(false)
-        mapSize = null
+        mapFrame = null
         NiuNavigationStore.setUltraMapCanvas(null)
     }
 
@@ -660,8 +680,8 @@ internal class NiuUltraSession(
         val switchMap = options.independentMap != next.independentMap
         if (options.style.single != next.style.single)
             NiuNavigationStore.setDashboardProjectionWeatherActive(!next.style.single)
-        options = next
-        scenes.select(next)
+        options = scopedOptions(next)
+        scenes.select(options)
         if (switchMap) {
             if (next.independentMap) startLocalMap() else stopLocalMap()
         }

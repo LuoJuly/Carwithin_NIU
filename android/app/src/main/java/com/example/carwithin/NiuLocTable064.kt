@@ -2,6 +2,16 @@ package com.example.carwithin
 
 internal object NiuLocTable064 {
     val entries = mapOf(
+        "整帧写入超时保护" to "Frame write timeout protection",
+        "单帧写入超过 4 秒时断开卡住的连接，不计预设分片间隔。关闭后仍保留原有链路检测。" to "Close a stalled connection after 4 seconds per frame, excluding fragment pacing. Existing link checks remain active when off.",
+        "断线后同车重新授权" to "Reauthorize the same vehicle after disconnection",
+        "CarLife 投屏中断且蓝牙授权失效时，仅尝试重新授权原车一次，不重发热点密码。" to "If CarLife disconnects and Bluetooth authorization expires, try once to reauthorize the original vehicle without resending the hotspot password.",
+        "仅本机预览" to "Local preview only",
+        "小牛视频写入超时（4 秒）" to "NIU video write timed out after 4 seconds",
+        "仪表已断开，正在重新授权并复核同一车辆" to "Cluster disconnected. Reauthorizing and verifying the same vehicle.",
+        "仪表已断开，正在重连" to "Cluster disconnected. Reconnecting…",
+        "已结束同车重连" to "Same-vehicle reconnection ended",
+        "同车重新授权或仪表地址复核失败，请手动重连" to "Could not reauthorize the vehicle or verify the cluster address. Reconnect manually.",
         "地图来源" to "Map source",
         "纯地图" to "Map Only",
         "首页自动切换到地图，无需启动 CarLife。选择仪表屏可保留 Ultra 表盘。" to "Home switches to Map without starting CarLife. Choose Cluster to keep the Ultra gauges.",
@@ -44,6 +54,7 @@ internal object NiuLocTable064 {
         "底部" to "Bottom",
         "不裁切" to "No cropping",
         "自动裁切优先识别菜单内边界，未确认时按实际视频尺寸和地图比例计算。手动比例按视频短边计算。" to "Auto crop uses the detected inner edge of the menu. Until confirmed, it uses the video dimensions and map aspect ratio. Manual percentages use the shorter side.",
+        "已记住本台仪表的菜单栏比例，下次连接时按地图窗口申请画面尺寸。恢复自动裁切会清除这台仪表的记录。" to "The menu bar ratio is saved for this cluster. The next connection will request video sized for the map window. Reset to Auto Crop clears this cluster’s measurements.",
         "切换表盘时沿用当前视频尺寸，下次连接按新布局申请。更改主屏布局或清晰度可能短暂重连。" to "Dial changes reuse the current video size until the next connection. Changing the main screen layout or quality may briefly reconnect CarLife.",
         "仅裁切仪表画面。手机保留完整菜单栏和触控，切换应用或视角时仪表同步变化。" to "Only the cluster image is cropped. The phone keeps the full menu and touch controls. App and view changes appear on both screens.",
         "标准版 · 985" to "Standard · 985",

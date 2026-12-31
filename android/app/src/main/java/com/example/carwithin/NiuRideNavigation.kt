@@ -626,13 +626,13 @@ internal object NiuNavigationStore {
     private var basemapRetryJob: Job? = null
     private var overviewCameraCache: NiuBasemapCamera? = null
     private var overviewCameraKey: Any? = null
-    private var ultraOverviewSize: Pair<Int, Int>? = null
+    private var ultraOverviewFrame: UltraMapFrame? = null
 
-    fun setUltraMapCanvas(size: Pair<Int, Int>?) {
-        val next = size?.let { niuOverviewRequestSize(it.first, it.second) }
+    fun setUltraMapCanvas(frame: UltraMapFrame?) {
+        val next = frame?.let { it.copy(size = niuOverviewRequestSize(it.size.first, it.size.second)) }
         synchronized(basemapLock) {
-            if (ultraOverviewSize == next) return
-            ultraOverviewSize = next
+            if (ultraOverviewFrame == next) return
+            ultraOverviewFrame = next
             overviewCameraKey = null
             overviewCameraCache = null
             cancelBasemapRequests()
@@ -1746,14 +1746,16 @@ internal object NiuNavigationStore {
                 val routes = if (snapshot.alternatives.isNotEmpty()) snapshot.alternatives else listOf(activeRoute)
                 val cacheKey: Any = if (snapshot.alternatives.isNotEmpty()) snapshot.alternatives else activeRoute
                 val cached = if (overviewCameraKey === cacheKey) overviewCameraCache else null
-                val size = ultraOverviewSize
+                val size = ultraOverviewFrame?.size
+                val mapFraction = ultraOverviewFrame?.mapFraction ?: 1f
                 val overview = cached ?: niuBasemapOverviewCamera(routes,
                     widthPx = size?.first ?: NIU_BASEMAP_OVERVIEW_WIDTH,
-                    heightPx = size?.second ?: NIU_BASEMAP_OVERVIEW_HEIGHT)?.also {
+                    heightPx = size?.second ?: NIU_BASEMAP_OVERVIEW_HEIGHT,
+                    mapFraction = mapFraction)?.also {
                     overviewCameraCache = it
                     overviewCameraKey = cacheKey
                 } ?: return
-                camera = wider(overview)
+                camera = wider(overview).centerAboveStrip(mapFraction)
                 if (tile != null && !tile.isFollowing && tile.zoom == camera.zoom &&
                     tile.widthPx == camera.widthPx && tile.heightPx == camera.heightPx &&
                     niuBasemapTileMatchesOverview(tile, camera)

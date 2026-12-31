@@ -30,6 +30,9 @@ class NiuUltraTest {
             for (ratio in UltraProportion.values()) {
                 val layout = ultraLayout(w,h,true,UltraStyle.MEDIA,ratio)
                 val footer = requireNotNull(layout.footer)
+                assertEquals(UltraBox(0f, 0f, w, h), layout.videoMap)
+                assertEquals(layout.map.h, layout.left.y, .001f)
+                assertEquals(h, layout.left.y + layout.left.h, .001f)
                 assertEquals(w/2, layout.left.cx, .01f)
                 assertEquals(w/2, footer.cx, .01f)
                 assertTrue(footer.y >= layout.left.y && footer.y + footer.h <= h)
@@ -187,12 +190,13 @@ class NiuUltraTest {
             val scale = minOf(960f / w, 600f / h)
             for (style in UltraStyle.entries) for (ratio in UltraProportion.entries) {
                 for (pressure in listOf(false, true)) {
-                    val map = ultraLayout((w * scale).toInt().toFloat(), (h * scale).toInt().toFloat(),
-                        pressure, style, ratio).map
-                    val route = UltraPreviewRoute(map.w, map.h)
+                    val layout = ultraLayout((w * scale).toInt().toFloat(), (h * scale).toInt().toFloat(),
+                        pressure, style, ratio)
+                    val map = layout.videoMap
+                    val route = UltraPreviewRoute(map.w, map.h, layout.mapFraction)
                     for (box in listOf(route.turn, route.demo, route.logo, route.arrow)) {
                         assertTrue(box.x >= 0 && box.y >= 0)
-                        assertTrue(box.x + box.w <= route.w && box.y + box.h <= route.h)
+                        assertTrue(box.x + box.w <= route.w && box.y + box.h <= route.visibleH)
                     }
                     assertTrue(route.turn.x + route.turn.w < route.demo.x)
                     assertTrue(route.turn.y + route.turn.h < route.bendY)

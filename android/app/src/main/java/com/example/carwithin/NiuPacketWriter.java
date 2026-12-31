@@ -23,6 +23,11 @@ final class NiuPacketWriter {
     /** Sub-millisecond pacing used by compatibility adaptive fragment tiers. */
     static void writeNanos(OutputStream out, List<byte[]> packets, boolean fragmented,
                            long delayNanos, BooleanSupplier cancelled) throws IOException {
+        writeNanos(out, packets, fragmented, delayNanos, cancelled, null);
+    }
+
+    static void writeNanos(OutputStream out, List<byte[]> packets, boolean fragmented,
+                           long delayNanos, BooleanSupplier cancelled, NiuLinkWatchdog budget) throws IOException {
         if (packets == null || packets.isEmpty()) return;
         if (cancelled.getAsBoolean()) throw stopped();
         if (!fragmented) {
@@ -35,7 +40,10 @@ final class NiuPacketWriter {
         for (int index = 0; index < packets.size(); index++) {
             if (cancelled.getAsBoolean()) throw stopped();
             out.write(packets.get(index));
-            if (index + 1 < packets.size() && delay > 0) pauseNanos(delay, cancelled);
+            if (index + 1 < packets.size() && delay > 0) {
+                if (budget != null) budget.allowPacing(delay);
+                pauseNanos(delay, cancelled);
+            }
         }
     }
 

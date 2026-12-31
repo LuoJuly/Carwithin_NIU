@@ -265,9 +265,10 @@ final class UltraDashboard: @unchecked Sendable {
     let requestsSecondary: Bool
     let externalMap: Bool
     @MainActor var resizeExternalMap: ((UltraMapSurfaces) -> Void)?
-    @MainActor func surfaces(window: CGSize) -> UltraMapSurfaces {
+    @MainActor func surfaces(window: CGSize, visibleFraction: CGFloat? = nil) -> UltraMapSurfaces {
         UltraMapSurfaces(output: output, window: window, quality: .load(),
-                         phoneMap: CarPlayClusterSession.PhoneSource.local == .main, vehicleMap: view == .main)
+                         phoneMap: CarPlayClusterSession.PhoneSource.local == .main, vehicleMap: view == .main,
+                         visibleFraction: visibleFraction ?? initialVisibleMapFraction)
     }
     private var fullFrame: CVPixelBuffer?
     func receiveExternalMap(full: CVPixelBuffer?, dial: CVPixelBuffer?) {
@@ -286,7 +287,14 @@ final class UltraDashboard: @unchecked Sendable {
     @MainActor private var localProducer: NiuIndependentSourceProducer?
     @MainActor private var waitingMap: CVPixelBuffer?
     @MainActor private var waitingText = ""
-    private var liveDockSettings = UltraDockSettings.load()
+    let dockCalibration: UltraDockCalibration?
+    let outputScaleX: CGFloat
+    private var transientReport = ""
+    var transientDockReport: String {
+        get { lock.withLock { transientReport } }
+        set { lock.withLock { transientReport = newValue } }
+    }
+    private var liveDockSettings: UltraDockSettings
     var dockSettings: UltraDockSettings { lock.withLock { liveDockSettings } }
     private var speedScale = UltraSpeedScale.load()
     @MainActor var onDiagnostic: ((String) -> Void)?
@@ -326,7 +334,11 @@ final class UltraDashboard: @unchecked Sendable {
     func clearFrame() { lock.withLock { latest = nil } }
     @MainActor private var timer: Timer?
 
-    init(theme: UltraTheme?, dark: Bool, output: CGSize, externalMap: Bool = false) {
+    init(theme: UltraTheme?, dark: Bool, output: CGSize, externalMap: Bool = false,
+         dockCalibration: UltraDockCalibration? = nil, outputScaleX: CGFloat = 1) {
+        self.dockCalibration = dockCalibration
+        self.outputScaleX = outputScaleX
+        liveDockSettings = UltraDockSettings.load(calibration: dockCalibration)
         self.externalMap = externalMap
         self.theme = theme
         self.output = output
@@ -340,11 +352,13 @@ final class UltraDashboard: @unchecked Sendable {
         self.dark = dark
         activeChoice = selected
         // 111 is an independent navigation surface, with no main-screen dock.
-        localMapSize = UltraMapQuality.load().request(layout: selected.layout, output: output,
-                                                     dock: UltraDockSettings(mode: .full), options: .load())
+        let panel = UltraPanel(selected.layout, output: output, options: .load())
+        initialVisibleMapFraction = panel.visibleMapFraction
+        localMapSize = UltraMapQuality.load().request(zone: panel.videoMap.size)
     }
 
     let localMapSize: CGSize
+    let initialVisibleMapFraction: CGFloat
 
     var readings: UltraReadings {
         lock.withLock { ProcessInfo.processInfo.systemUptime - updated < 2 ? sample : UltraReadings() }
@@ -388,9 +402,9 @@ final class UltraDashboard: @unchecked Sendable {
     @MainActor private func updateLocalMap(_ options: UltraDisplayOptions, layout: UltraLayout) {
         // The standalone navigation coordinator owns the route and GPS feed.
         if externalMap {
-            let window = UltraMapQuality.load().request(layout: layout, output: output,
-                dock: UltraDockSettings(mode: .full), options: options)
-            resizeExternalMap?(surfaces(window: window))
+            let panel = UltraPanel(layout, output: output, options: options)
+            let window = UltraMapQuality.load().request(zone: panel.videoMap.size)
+            resizeExternalMap?(surfaces(window: window, visibleFraction: panel.visibleMapFraction))
             return
         }
         let selected = UltraMapSource.load()
@@ -401,14 +415,16 @@ final class UltraDashboard: @unchecked Sendable {
             lock.withLock { activeSource = source }
             return
         }
-        let size = UltraMapQuality.load().request(layout: layout, output: output,
-                                                  dock: UltraDockSettings(mode: .full), options: options)
+        let panel = UltraPanel(layout, output: output, options: options)
+        let size = UltraMapQuality.load().request(zone: panel.videoMap.size)
         let producer: NiuIndependentSourceProducer
         if let running = localProducer {
             producer = running
+            producer.ultraVisibleMapFraction = panel.visibleMapFraction
             producer.updateTargetSize(size)
         } else {
             producer = NiuIndependentSourceProducer()
+            producer.ultraVisibleMapFraction = panel.visibleMapFraction
             localProducer = producer
             producer.onFrame = { [weak self] frame in
                 guard let self else { return }
@@ -443,7 +459,7 @@ final class UltraDashboard: @unchecked Sendable {
         // Keep Ultra battery available regardless of the ride dashboard mask. This copy is never saved.
         settings.mask |= 1
         let options = UltraDisplayOptions.load()
-        let dock = UltraDockSettings.load()
+        let dock = UltraDockSettings.load(calibration: dockCalibration)
         // Only decode the archive metadata on import, selection or removal.
         let version = UltraPreferences.revision
         let (cached, oldVersion, visible) = lock.withLock { (theme, revision, presented) }
@@ -618,7 +634,7 @@ final class UltraDashboard: @unchecked Sendable {
         guard drawing.options.bottomPressure, !inCenter else { return }
         guard rows[2] != "—" || rows[3] != "—" else { return }
         // MapsMedia already has a glass strip behind both rows, even at night.
-        let ink: UIColor = glass ? UIColor(red: 25/255.0, green: 55/255.0, blue: 78/255.0, alpha: 1) : .white
+        let ink: UIColor = glass ? UIColor(red: 14/255.0, green: 38/255.0, blue: 59/255.0, alpha: 1) : .white
         ctx.translateBy(x: 960, y: 675)
         ctx.scaleBy(x: 3.7, y: 3.7)
         if !glass {

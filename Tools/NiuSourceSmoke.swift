@@ -103,7 +103,11 @@ struct NiuSourceSmoke {
                    "高德底图只平滑阶梯转折，保留直线、填充字节和行尾")
         }
         var linkFeedback = NiuWriteFeedback(maxFps: 60, maxRate: 6_000_000)
-        precondition(!linkFeedback.record(ms: 700, now: 0))
+        var congested = NiuWriteFeedback(maxFps: 60, maxRate: 6_000_000)
+        precondition(congested.record(ms: 700, now: 0))
+        precondition(congested.fps == 30)
+        precondition(congested.record(ms: 1, now: 0.6, pendingBytes: 100 * 1024))
+        precondition(congested.fps == 15)
         precondition(!linkFeedback.record(ms: 5, now: 0.1))
         precondition(!linkFeedback.record(ms: 65, now: 0.2))
         precondition(linkFeedback.record(ms: 70, now: 0.3))
@@ -389,6 +393,27 @@ struct NiuSourceSmoke {
     expect(navRoute.remainingPolyline(at: navPoints[3], maxDistance: 50).count == 1, "终点不留轨迹")
     expect(navRoute.remainingPolyline(at: NiuGeoPoint(latitude: 32, longitude: 121.003), maxDistance: 50) == navPoints,
            "偏航时保留完整路线")
+    do {
+        let fix = navRoute.progress(at: NiuGeoPoint(latitude: 31, longitude: 121.005))
+        let lines = navRoute.navigationLines(progress: fix, maxDistance: 50, showRecent: true)
+        expect(lines.recent.count == 3 && lines.recent[1] == navPoints[2] &&
+               abs(NiuNavigationGeometry.distanceMeters(from: lines.recent[0], to: lines.recent[2]) - 250) < 0.1 &&
+               lines.recent.last == lines.ahead.first && lines.ahead.last == navPoints.last,
+               "地图与媒体仅保留定位点后方 250 米，与前方真实路线连续")
+        let straight = NiuRouteGeometry(points: [navPoints[0], navPoints[3]], steps: [], expectedTravelTime: 120)!
+        let tail = straight.navigationLines(progress: straight.progress(at: navPoints[2]), maxDistance: 50, showRecent: true)
+        expect(tail.recent.count == 2 &&
+               abs(NiuNavigationGeometry.distanceMeters(from: tail.recent[0], to: tail.recent[1]) - 250) < 0.1,
+               "定位和 250 米截断点同在一段长直路时，应在两个端点分别插值")
+        let offRoute = navRoute.progress(at: NiuGeoPoint(latitude: 32, longitude: 121.003))
+        let arrival = navRoute.navigationLines(progress: navRoute.progress(at: navPoints[3]), maxDistance: 50, showRecent: true)
+        expect(arrival.ahead.count == 1 && arrival.recent.last == navPoints[3],
+               "地图与媒体到达时保留最后一段已走路线，前方不再延伸")
+        expect(navRoute.navigationLines(progress: fix, maxDistance: 50).recent.isEmpty &&
+               navRoute.navigationLines(progress: offRoute, maxDistance: 50, showRecent: true).recent.isEmpty &&
+               navRoute.navigationLines(progress: navStart, maxDistance: 50, showRecent: true).recent.isEmpty,
+               "普通地图、偏航及起点不补画已走路线")
+    }
     let navMid = navRoute.progress(at: navPoints[2])!
     expect(navMid.traveledMeters > navStart.traveledMeters && navMid.fraction > 0.5 && navMid.fraction < 0.8,
            "中段投影应推进沿路线进度")
@@ -1360,6 +1385,16 @@ struct NiuSourceSmoke {
     expect(abs((viewportCenterWorld.x - viewport.originWorldX) - 400) < 0.01 &&
            abs((viewportCenterWorld.y - viewport.originWorldY) - 130) < 0.01,
            "总览中心应位于请求图像正中")
+    do {
+        let fit = NiuAmapStaticMapProjection.fittedViewport(pointsWGS84: fitPoints, width: 800, height: 186)!
+        for zoom in [fit.zoom, fit.zoom - 1] {
+            let center = fit.requestCenter(zoom: zoom, fullHeight: 260)!
+            let world = NiuAmapStaticMapProjection.worldPoint(forGcj02: center, zoom: zoom)!
+            let routeCenter = NiuAmapStaticMapProjection.worldPoint(forGcj02: fit.centerGcj02, zoom: zoom)!
+            expect(abs(routeCenter.y - world.y + 37) < 0.01 && abs(routeCenter.x - world.x) < 0.01,
+                   "高德总览按实际缩放级别向下补足地图，路线中心始终位于底栏上方可见区中央")
+        }
+    }
     expect(NiuAmapStaticMapProjection.fittedViewport(pointsWGS84: [], width: 800, height: 260) == nil,
            "无坐标不得生成静态底图范围")
 
@@ -1388,6 +1423,12 @@ struct NiuSourceSmoke {
     expect(abs(inverseNorth.x - northWorld.x) < 0.001 && abs(inverseNorth.y - northWorld.y) < 0.001,
            "屏幕到世界坐标反投影应可逆")
     let coverRiderWorld = NiuAmapStaticMapProjection.worldPoint(forWGS84: searchOrigin, zoom: 17)!
+    let stripMetrics = NiuAmapStaticMapProjection.followingBasemapMetrics(
+        riderWGS84: searchOrigin, headingDegrees: 0, targetWidth: 800, targetHeight: 260,
+        basemapZoom: 17, basemapOriginX: coverRiderWorld.x - 512, basemapOriginY: coverRiderWorld.y - 140,
+        basemapWidth: 1024, basemapHeight: 260, anchorHeight: 186)!
+    expect(abs(stripMetrics.minimumCornerMarginPixels + 13.52) < 0.01,
+           "高德跟随锚点避开底栏，但底图覆盖检查必须包含底栏下的真实地图")
     expect(NiuAmapStaticMapProjection.followingBasemapCovers(
         riderWGS84: searchOrigin, headingDegrees: 45, targetWidth: 800, targetHeight: 260,
         basemapZoom: 17, basemapOriginX: coverRiderWorld.x - 512, basemapOriginY: coverRiderWorld.y - 512,
@@ -2038,6 +2079,12 @@ struct NiuSourceSmoke {
            abs(followCurrent.x - followAnchor.x) < 1e-6 &&
            abs(followCurrent.y - followAnchor.y) < 1e-6,
            "OSM 跟随视口应将当前定位精确放到跟随锚点")
+    let osmStrip = NiuOSMViewportPlanner.following(
+        location: shanghai, headingDegrees: 90, speedKmh: 20, targetWidth: 800,
+        targetHeight: 260, zoomStep: 0, anchorHeight: 186)!
+    expect(osmStrip.height == 260 && !osmStrip.tiles.isEmpty &&
+           abs(osmStrip.screenPoint(forWGS84: shanghai)!.y - 186 * 0.68) < 1e-6,
+           "地图与媒体按整屏请求瓦片，车标锚点仅使用底栏以上可见区域")
     let eastPoint = NiuGeoPoint(latitude: shanghai.latitude, longitude: shanghai.longitude + 0.001)
     let northPoint = NiuGeoPoint(latitude: shanghai.latitude + 0.001, longitude: shanghai.longitude)
     let osmEastScreen = osmFollow.screenPoint(forWGS84: eastPoint)!
@@ -2079,6 +2126,15 @@ struct NiuSourceSmoke {
            "OSM 跟随缩放应支持放大/缩小并保持同一变换")
     let routeStart = NiuGeoPoint(latitude: 31.2304, longitude: 121.4737)
     let routeEnd = NiuGeoPoint(latitude: 31.2404, longitude: 121.4837)
+    do {
+        let overview = NiuOSMViewportPlanner.overview(
+            pointsWGS84: [routeStart, routeEnd], targetWidth: 800, targetHeight: 260,
+            zoomStep: 0, visibleHeight: 186)!
+        let start = overview.screenPoint(forWGS84: routeStart)!
+        let end = overview.screenPoint(forWGS84: routeEnd)!
+        expect(overview.height == 260 && abs(start.y + end.y - 186) < 0.01 && start.y <= 162 && end.y >= 24,
+               "OSM 按整屏请求总览，起终点均在底栏上方安全边距内")
+    }
     let osmOverview = NiuOSMViewportPlanner.overview(
         pointsWGS84: [routeStart, routeEnd], targetWidth: 345, targetHeight: 255,
         zoomStep: 0, padding: 24)!

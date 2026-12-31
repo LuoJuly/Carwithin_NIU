@@ -81,7 +81,7 @@ final class NiuConnection implements AutoCloseable {
         // Called only on the encoder worker. Do not replay a stale delta frame after reconnect.
         private void recover(IOException failure) throws IOException {
             NiuConnection first = current;
-            if (dashboardRecovery == null || stopped || first.startRejected) throw failure;
+            if (dashboardRecovery == null || stopped || first.startRejected) throw first.failure != null ? first.failure : failure;
             if (reconnects == 0) recoveryDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(75);
             first.close();
             while (!stopped && ++reconnects <= 5 && System.nanoTime() < recoveryDeadline) {
@@ -296,6 +296,7 @@ final class NiuConnection implements AutoCloseable {
     private final boolean dashboardHeartbeat;
     private final boolean adaptiveFragmentPacing;
     private final boolean autoReconnectOnStall;
+    private final boolean frameWriteTimeout;
     private final int activeDelayMs;
     private final long heartbeatTimeoutMillis;
     private final int port;
@@ -443,6 +444,7 @@ final class NiuConnection implements AutoCloseable {
         this.wifiDirect = settings.wifiDirect();
         this.adaptiveFragmentPacing = settings.adaptiveFragmentPacing();
         this.autoReconnectOnStall = settings.autoReconnectOnStall();
+        this.frameWriteTimeout = settings.frameWriteTimeout();
         this.activeDelayMs = Math.max(0, Math.min(2000, settings.activeDelayMs()));
         this.watchdog.setWriteStallMarginNanos(this.activeDelayMs * 1_000_000L);
         this.idleHeartbeatEnabled = useInterop && NiuIdleHeartbeatPolicy.idleModeActive(
@@ -492,7 +494,7 @@ final class NiuConnection implements AutoCloseable {
 
     long pendingOutputBytesForAdaptive() {
         try {
-            return queryPendingOutputBytes();
+            return cachedPendingOutputBytes(System.nanoTime());
         } catch (Throwable ignored) {
             return -1L;
         }
@@ -943,20 +945,22 @@ final class NiuConnection implements AutoCloseable {
             if (closed || cancelled) throw new IOException("小牛投屏会话已停止");
             if (out == null) throw new IOException("小牛仪表连接尚未建立");
             if (!startCompleted) throw new IOException("小牛投屏尚未启动");
+            long delayNanos = adaptiveFragmentPacing
+                ? NiuAdaptiveFragmentPacing.delayNanos(framed.length, fragmentDelayMs)
+                : Math.max(0, Math.min(100, fragmentDelayMs)) * 1_000_000L;
+            watchdog.beginVideoWrite(System.nanoTime());
             try {
-                if (adaptiveFragmentPacing) {
-                    long delayNanos = NiuAdaptiveFragmentPacing.delayNanos(framed.length, fragmentDelayMs);
-                    NiuPacketWriter.writeNanos(out, packets, fragmented, delayNanos, () -> closed);
-                } else {
-                    NiuPacketWriter.write(out, packets, fragmented, fragmentDelayMs, () -> closed);
-                }
-                for (byte[] packet : packets) NiuPacketTrace.netTx(packet);
+                NiuPacketWriter.writeNanos(out, packets, fragmented, delayNanos, () -> closed, watchdog);
             } catch (IOException error) {
                 // A failed or interrupted write may have left a partial fragment on the wire.
                 // STOP must never be appended to that damaged stream.
                 writeFailed = true;
-                throw error;
+                throw failure != null ? failure : error;
+            } finally {
+                watchdog.finishVideoWrite();
             }
+            if (failure != null) throw failure;
+            for (byte[] packet : packets) NiuPacketTrace.netTx(packet);
             if (configuration != null) lastConfiguration = configuration;
             lastSuccessfulWriteNanos = System.nanoTime();
             watchdog.noteSuccessfulWrite(lastSuccessfulWriteNanos);
@@ -1744,7 +1748,6 @@ final class NiuConnection implements AutoCloseable {
     }
 
     private void startWatchdog() {
-        if (!autoReconnectOnStall) return;
         Thread monitor = new Thread(this::watchdogLoop, "NIU hotspot watchdog");
         monitor.setDaemon(true);
         watchdogThread = monitor;
@@ -1754,7 +1757,21 @@ final class NiuConnection implements AutoCloseable {
     private void watchdogLoop() {
         while (!closed && !cancelled && failure == null) {
             try {
-                evaluateWatchdog(System.nanoTime());
+                long now = System.nanoTime();
+                // No writeLock: closeSocket must be able to unblock a native write.
+                if (frameWriteTimeout && watchdog.writeExpired(now)) {
+                    synchronized (watchdog) {
+                        if (closed || cancelled || startRejected || failure != null) return;
+                        if (!watchdog.writeExpired(System.nanoTime())) continue;
+                        failure = new IOException("小牛视频写入超时（4 秒）");
+                    }
+                    closeSocket();
+                    return;
+                }
+                // Preserve transport-specific timeout reporting and the bounded STOP handshake.
+                if (runtimeStarted && heartbeatTimeoutExpired()) {
+                    try { checkHealth(); } catch (IOException expired) { return; }
+                } else evaluateWatchdog(now);
                 Thread.sleep(100L);
             } catch (InterruptedException interrupted) {
                 if (closed || cancelled) return;

@@ -11,17 +11,19 @@ class UltraMapTest {
     @Test fun mediaPaddingPreservesNavigationAndRejectsEdgeTouches() {
         val options = defaults.copy(style = UltraStyle.MEDIA, pressure = true)
         for (width in listOf(800f, 640f)) {
-            val box = ultraLayout(width, 260f, true, options.style, options.proportion).map
-            val view = ultraViewport(box, 1280, 309, options, UltraMapMode.LEFT, 63)
-            assertEquals(199f, box.h, 0f)
-            assertEquals(UltraBox(63f, 0f, 1217f, 309f), view.source)
+            val layout = ultraLayout(width, 260f, true, options.style, options.proportion)
+            val box = layout.videoMap
+            val view = ultraViewport(box, 1280, 400, options, UltraMapMode.LEFT, 63, touchBottom = layout.map.h)
+            assertEquals(260f, box.h, 0f)
+            assertEquals(199f, layout.map.h, 0f)
+            assertEquals(UltraBox(63f, 0f, 1217f, 400f), view.source)
             val window = view.window
-            assertEquals(1217f / 309f, window.w / window.h, .0001f)
+            assertEquals(1217f / 400f, window.w / window.h, .0001f)
             assertEquals(box.cx, window.cx, .001f)
             assertEquals(box.cy, window.cy, .001f)
             assertEquals((63f + 1217f / 2) / 1280f, view.touch(box.cx, box.cy)!!.first, .0001f)
             if (width == 800f) {
-                assertTrue(window.x in 8f..9f)
+                assertTrue(window.x in 4f..5f)
                 assertNull(view.touch(1f, box.cy))
                 assertNull(view.touch(width - 1f, box.cy))
             } else {
@@ -29,6 +31,27 @@ class UltraMapTest {
                 assertNull(view.touch(box.cx, box.h - 1f))
             }
         }
+    }
+
+    @Test fun mediaUsesFullNavigationHeightButKeepsControlsAboveTheStrip() {
+        val options = UltraOptions(enabled = true, style = UltraStyle.MEDIA, pressure = true)
+        val layout = ultraLayout(640f, 260f, true, options.style, options.proportion)
+        val independent = options.withMapSource(true)
+        val frame = ultraIndependentFrame(640f, 260f, independent, full = false)
+        assertEquals(1280 to 520, frame.size)
+        assertEquals(398f, frame.mapFraction * 520, .001f)
+        assertEquals(1f, ultraIndependentFrame(640f, 260f, independent, full = true).mapFraction, 0f)
+        val view = ultraViewport(layout.videoMap, 1352, 520, options, UltraMapMode.LEFT, 72,
+            outputScaleX = 1.25f, touchBottom = layout.map.h)
+        val hit = UltraHit(UltraBox(0f, 0f, 1f, 1f), null, 640f, 260f, view, null)
+        assertEquals(72f / 1352f, hit.touch(0f, .5f)!!.first, .0001f)
+        assertEquals(198f / 260f, hit.touch(.5f, 198f / 260f)!!.second, .0001f)
+        assertNull(hit.touch(.5f, 199f / 260f))
+        assertNull(hit.touch(.5f, .99f))
+        val music = hit.copy(music = layout.map)
+        assertNull(music.touch(.5f, .5f))
+        assertEquals(1, music.mediaButton(.5f, layout.map.cy / 260f))
+        assertNull(music.mediaButton(.5f, .92f))
     }
 
     @Test fun actualCropMatchesTheVisibleEdge() {
@@ -65,7 +88,7 @@ class UltraMapTest {
             for (style in UltraStyle.entries) for (ratio in UltraProportion.entries)
                 for (pressure in listOf(false,true)) for (q in UltraQuality.entries) {
                     val choice = options.copy(style = style, proportion = ratio, pressure = pressure, quality = q)
-                    val window = ultraLayout(w.toFloat(),h.toFloat(),pressure,style,ratio).map
+                    val window = ultraLayout(w.toFloat(),h.toFloat(),pressure,style,ratio).videoMap
                     val size = ultraCanvasSizes(window,choice).first()
                     assertEquals(ultraCanvasSizes(window, choice.copy(independentMap = false,
                         mapMode = UltraMapMode.FULL)).first(), size)
@@ -111,9 +134,10 @@ class UltraMapTest {
         for (style in UltraStyle.entries) for (p in UltraProportion.entries) for (pressure in listOf(false,true)) {
             val panel = ultraLayout(w.toFloat(),h.toFloat(),pressure,style,p)
             val opts = defaults.copy(style=style,proportion=p,pressure=pressure)
-            val box = panel.map
+            val box = panel.videoMap
             assertTrue(box.x >= 0 && box.y >= 0 && box.x+box.w <= w && box.y+box.h <= h)
-            if (pressure) assertTrue(panel.footer!!.y >= box.y+box.h)
+            if (pressure) assertTrue(panel.footer!!.y >= panel.map.y+panel.map.h)
+            if (style != UltraStyle.MEDIA) assertEquals(panel.map, box)
             val (x,y) = ultraCanvasSizes(box,opts).first()
             val src = ultraMapSource(box,x,y,opts,null)
             assertEquals(box.w/box.h,src.w/src.h,.025f)
@@ -159,7 +183,7 @@ class UltraMapTest {
         assertEquals(9, UltraStyle.entries.size)
         for (style in UltraStyle.entries) for (pressure in listOf(true, false)) {
             for ((w,h) in listOf(800 to 336, 800 to 480, 345 to 255, 480 to 192, 1024 to 600)) {
-                val box = ultraLayout(w.toFloat(), h.toFloat(), pressure, style).map
+                val box = ultraLayout(w.toFloat(), h.toFloat(), pressure, style).videoMap
                 for (quality in UltraQuality.entries) {
                     val options = defaults.copy(style = style, quality = quality, pressure = pressure)
                     val plans = ultraCanvasSizes(box, options)
@@ -191,21 +215,24 @@ class UltraMapTest {
 
     @Test fun factoryCornersMatchEachVisibleWindowAndRejectMaskedTouches() {
         for (style in UltraStyle.entries) for (pressure in listOf(false, true)) {
-            val box = ultraLayout(800f, 336f, pressure, style).map
+            val layout = ultraLayout(800f, 336f, pressure, style)
+            val box = layout.videoMap
             for (mode in UltraMapMode.entries) {
                 val options = defaults.copy(style = style, mapMode = mode, pressure = pressure)
-                val view = ultraViewport(box, 1000, 720, options, UltraMapMode.LEFT)
+                val view = ultraViewport(box, 1000, 720, options, UltraMapMode.LEFT,
+                    touchBottom = layout.map.y + layout.map.h)
                 val window = view.window
                 assertEquals(if (options.fill) box else view.destination, window)
                 assertNotNull(view.touch(window.cx, window.cy))
                 assertNotNull(view.touch(window.x, window.cy))
                 assertNotNull(view.touch(window.cx, window.y))
                 assertNotNull(view.touch(window.x + window.w - .1f, window.cy))
-                assertNotNull(view.touch(window.cx, window.y + window.h - .1f))
                 if (style == UltraStyle.MEDIA) {
                     assertEquals(0f, view.cornerRadius, 0f)
                     assertNotNull(view.touch(window.x + 1, window.y + 1))
+                    assertNull(view.touch(window.cx, window.y + window.h - .1f))
                 } else {
+                    assertNotNull(view.touch(window.cx, window.y + window.h - .1f))
                     assertTrue(view.cornerRadius > 0 && view.cornerRadius < minOf(window.w, window.h) / 2)
                     for (x in listOf(window.x + 1, window.x + window.w - 1))
                         for (y in listOf(window.y + 1, window.y + window.h - 1)) assertNull(view.touch(x, y))

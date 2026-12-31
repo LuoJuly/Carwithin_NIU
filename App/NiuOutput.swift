@@ -156,7 +156,7 @@ private final class NiuOutboundLink: @unchecked Sendable {
     /// 一次完整视频帧（所有分片）在同一把写锁内写完；停止只禁止下一帧，不截断当前帧。
     /// `adaptivePacing` 仅由仪表热点兼容模式开启：按整帧体积自适应间隔，用户 ms 为下限。
     func writeFrame(_ packets: [Data], fragmented: Bool, delayMs: Int,
-                    timeout: TimeInterval, adaptivePacing: Bool = false,
+                    timeout: TimeInterval, frameWriteTimeout: Bool, adaptivePacing: Bool = false,
                     frameBytes: Int? = nil) throws {
         guard !packets.isEmpty else { return }
         writeLock.lock()
@@ -174,10 +174,16 @@ private final class NiuOutboundLink: @unchecked Sendable {
                 } else {
                     delay = Double(delayMs) / 1000
                 }
+                // Bound the whole access unit as well as each fragment. Do not charge
+                // the configured inter-packet pacing against the socket write budget.
+                var deadline = frameWriteTimeout ? ProcessInfo.processInfo.systemUptime + 4 : TimeInterval.infinity
                 for packet in packets {
-                    try socket.write(packet, timeout: timeout)
+                    let remaining = deadline - ProcessInfo.processInfo.systemUptime
+                    guard remaining > 0 else { throw TailingError.timeout(CWL("发送仪表数据")) }
+                    try socket.write(packet, timeout: min(timeout, remaining))
                     if delay > 0 {
                         Thread.sleep(forTimeInterval: delay)
+                        deadline += delay
                     }
                 }
             } else {
@@ -501,6 +507,14 @@ final class NiuOutput: @unchecked Sendable {
         /// 兼容模式链路看门狗：仅当前连接、首帧成功后武装，随会话/连接复位。
         private var watchdog = NiuCompatibilityWatchdog()
         private var lastBacklogProbe = -Double.infinity
+        private var backlogBytes = -1
+        private var lastVideoStats = -Double.infinity
+        private var maxVideoWriteMs = 0
+        private var maxVideoEncodeMs = 0
+        private var maxVideoInputMs = 0
+        private var discardedVideo = 0
+        private var lastSourceImageAt: TimeInterval?
+        private var awaitFreshIDR: TimeInterval?
 
         private var link: NiuOutboundLink?
         private var connectingSocket: TailingSocket?
@@ -651,10 +665,10 @@ final class NiuOutput: @unchecked Sendable {
             }
         }
 
-        private func emitRuntimeStatus() {
+        private func emitRuntimeStatus(disconnected: Bool = false) {
             guard let onStatus else { return }
             let status = lock.withLock { () -> NiuOutputRuntimeStatus in
-                let linked = link != nil && !cancelled
+                let linked = !disconnected && link != nil && !cancelled && closedGeneration != socketGeneration
                 let heartbeatSummary: String
                 if settings.periodicHeartbeat {
                     if linkMode == .phoneHotspot && settings.heartbeatTimeout.seconds > 0 {
@@ -686,6 +700,12 @@ final class NiuOutput: @unchecked Sendable {
 
         func start() {
             emitDiagnostic(.sessionStarted)
+            let initialFPS = adaptivePolicy.effectiveFps(base: settings.effectiveFrameRate)
+            let delayMs = advanceDelayActive ? Int(advanced.activeDelaySeconds * 1000) : 0
+            onLog("NIU video fps=\(initialFPS) kbps=\(adaptivePolicy.bitrate / 1000)" +
+                  " efficientVideo=\(advanced.efficientVideo) lowBitrate=\(adaptivePolicy.enabled)" +
+                  " delayMs=\(delayMs) watchdog=\(linkWatchdogActive) latest=\(newestOnly)" +
+                  " adaptive=\(writeFeedback != nil) writeTimeoutMs=\(advanced.frameWriteTimeout ? 4000 : 0) fragmentTimeoutMs=2000")
             if let tuning = latency {
                 onLog("兼容 Wi-Fi · 大帧保护 \(tuning.enabled) \(tuning.trigger)/\(tuning.target) KiB ×\(tuning.retries) · 动态码率和帧率 \(tuning.adaptive) · 合并关键帧 \(tuning.coalesce) · 优先最新 \(newestOnly) · 连接保活 \(tuning.keepAlive)")
             }
@@ -840,6 +860,10 @@ final class NiuOutput: @unchecked Sendable {
                         emitDiagnostic(.firstFrameFailed)
                         return
                     } catch {
+                        if active, framesSent > previousFrames {
+                            report(CWL("Wi-Fi链路卡顿，正在重连仪表…"))
+                            emitRuntimeStatus(disconnected: true)
+                        }
                         let (isRefreshing, refused) = lock.withLock { (refreshing, startGate.refusedStatus) }
                         if dashboardAP, active, !isRefreshing, refused == nil {
                             let ackTimedOut = error is DashboardAckTimeout
@@ -1659,7 +1683,7 @@ final class NiuOutput: @unchecked Sendable {
         /// 不写入、不插入整帧；停止/拒绝/换会话自动失效，关闭后不评估。
         private func serviceCompatibilityWatchdog(_ link: NiuOutboundLink, at now: TimeInterval,
                                                   timeoutAllowance: TimeInterval) throws {
-            guard linkWatchdogActive else { return }
+            guard linkWatchdogActive || (newestOnly && writeFeedback != nil) || adaptivePolicy.enabled else { return }
             let generation = link.generation
             var pendingBytes: Int?
             var unavailable = false
@@ -1670,7 +1694,9 @@ final class NiuOutput: @unchecked Sendable {
                 } catch {
                     unavailable = true
                 }
+                backlogBytes = pendingBytes ?? -1
             }
+            guard linkWatchdogActive else { return }
             let trigger = lock.withLock { () -> NiuCompatibilityWatchdog.Trigger? in
                 let current = !cancelled && generation == socketGeneration &&
                     self.link != nil && closedGeneration != generation
@@ -1815,6 +1841,7 @@ final class NiuOutput: @unchecked Sendable {
                 staticRefreshState.reset()
                 stickerClock = NiuStickerClock()
                 pendingForcedRecoveryKeyframe = false
+                awaitFreshIDR = nil
                 previousSample = nil
                 lock.withLock { skippedStatic = 0; motionActive = false }
             }
@@ -1860,6 +1887,11 @@ final class NiuOutput: @unchecked Sendable {
             // 每条新 TCP 连接必须重新发送 SPS/PPS，不能沿用旧连接的配置去重状态。
             lock.withLock { sentConfiguration.reset() }
             lastBacklogProbe = -.infinity
+            backlogBytes = -1
+            lastVideoStats = ProcessInfo.processInfo.systemUptime
+            maxVideoWriteMs = 0
+            maxVideoEncodeMs = 0
+            maxVideoInputMs = 0
             let keyframePolicy = NiuKeyframeSendPolicy.plan(model: settings.model,
                                                              format: settings.format,
                                                              mergeEnabled: settings.mergeKeyframeParameterSets, phoneHotspot: linkMode == .phoneHotspot, dashboardAP: dashboardAP)
@@ -1979,7 +2011,29 @@ final class NiuOutput: @unchecked Sendable {
                 // 同一次编码队列访问同时取回本帧和动态目标，状态/日志复用，避免多次 queue.sync。
                 let (frame, target, sceneLimit) = queue.sync { () -> (H264EncodedFrame?, Int, Int) in
                     autoreleasepool {
-                        let frame = pending ?? encode(at: now, pausedByDelay: delayEnabled)
+                        let started = ProcessInfo.processInfo.systemUptime
+                        let frame = pending ?? encode(at: started, pausedByDelay: delayEnabled)
+                        if pending == nil, let frame {
+                            let end = ProcessInfo.processInfo.systemUptime
+                            maxVideoEncodeMs = max(maxVideoEncodeMs, Int((end - started) * 1000))
+                            if let arrival = lastSourceImageAt {
+                                maxVideoInputMs = max(maxVideoInputMs, Int((started - arrival) * 1000))
+                            }
+                            if newestOnly && (end - started > 0.35 || awaitFreshIDR != nil) {
+                                let independent = frame.isKeyframe && H264AnnexB.containsNAL(type: 5, in: frame.data)
+                                    && H264AnnexB.containsNAL(type: 7, in: frame.data)
+                                    && H264AnnexB.containsNAL(type: 8, in: frame.data)
+                                if independent && (end - started <= 0.35 || end - (awaitFreshIDR ?? end) >= 1) {
+                                    awaitFreshIDR = nil
+                                    lock.withLock { sentConfiguration.reset() }
+                                } else {
+                                    if awaitFreshIDR == nil { awaitFreshIDR = end }
+                                    pendingForcedRecoveryKeyframe = true
+                                    discardedVideo += 1
+                                    return (nil, scheduledFrameRate(at: now), scene.frameLimit)
+                                }
+                            }
+                        }
                         return (frame, scheduledFrameRate(at: now), scene.frameLimit)
                     }
                 }
@@ -2109,20 +2163,30 @@ final class NiuOutput: @unchecked Sendable {
                                 fragmented: settings.fragmentedWrite,
                                 delayMs: settings.fragmentDelayMs,
                                 timeout: 2,
+                                frameWriteTimeout: settings.advanced.frameWriteTimeout,
                                 adaptivePacing: adaptivePacingActive,
                                 frameBytes: frame.data.count)
             let writeFinished = ProcessInfo.processInfo.systemUptime
             if dashboardAP {
                 peakWriteMilliseconds = max(peakWriteMilliseconds, Int((writeFinished - writeStarted) * 1000))
             }
+            maxVideoWriteMs = max(maxVideoWriteMs, Int((writeFinished - writeStarted) * 1000))
+            if writeFinished - lastVideoStats >= 10 {
+                let age = lock.withLock { heartbeat.lastValidResponseAt.map { Int((writeFinished - $0) * 1000) } ?? -1 }
+                onLog("NIU video maxSourceAgeMs=\(maxVideoInputMs) maxEncodeMs=\(maxVideoEncodeMs) maxWriteMs=\(maxVideoWriteMs) queuedBytes=\(backlogBytes) skippedTotal=\(discardedVideo) replyAgeMs=\(age)")
+                lastVideoStats = writeFinished
+                maxVideoWriteMs = 0
+                maxVideoEncodeMs = 0
+                maxVideoInputMs = 0
+            }
             if !isFirstFrame, writeFeedback?.record(ms: (writeFinished - writeStarted) * 1000,
-                                                    now: writeFinished) == true, let feedback = writeFeedback {
+                                                    now: writeFinished, pendingBytes: newestOnly ? backlogBytes : -1) == true, let feedback = writeFeedback {
                 queue.sync { peak?.setCeiling(feedback.rate) }
                 onLog("小牛写入调节 · \(Int((writeFinished - writeStarted) * 1000)) ms · 上限 \(feedback.fps) FPS / \(feedback.rate / 1000) kbps")
             }
             if adaptivePolicy.enabled {
                 adaptivePolicy.recordWrite(writeMillis: max(0, writeFinished - writeStarted) * 1000,
-                                           pendingBytes: 0, now: writeFinished)
+                                           pendingBytes: max(0, backlogBytes), now: writeFinished)
             }
             if let status = lock.withLock({ startGate.refusedStatus }) {
                 // 拒绝在写入期间到达：不记录成功首帧、不发成功日志，交由上层停止重试。
@@ -2463,6 +2527,7 @@ final class NiuOutput: @unchecked Sendable {
                 } else if action == .none, !forceRestore {
                     forceKeyframe = (!stickerFrame.due && hash == lastSentHash) || now - lastKeyframe >= keyframeInterval
                 }
+                if awaitFreshIDR != nil { forceKeyframe = true }
                 let staticPhaseTime = effectForFrame == nil && !stickerFrame.visible ? 0 : NiuStaticAnimationTiming.phaseTime(at: now)
                 let supportsGlow = effectForFrame == .breathe || effectForFrame == .water
                 let frameImage = try fittedImage(image, card: card, effect: effectForFrame,
@@ -2528,6 +2593,7 @@ final class NiuOutput: @unchecked Sendable {
         /// 独立地图、仪表和 CarPlay 共用同一次源帧采样，排除本机叠加的动效与 BMS。
         private func acceptSourceImage(_ image: CVPixelBuffer) {
             latest = image
+            lastSourceImageAt = ProcessInfo.processInfo.systemUptime
             // Decode every reference frame, but skip stale motion analysis when a newer input is queued.
             if newestOnly && lock.withLock({ queued > 1 || incomingPixelBuffer != nil }) { return }
             let checksStillness = advanced.staticRefreshInterval != .off

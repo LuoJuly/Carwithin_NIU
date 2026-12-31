@@ -736,6 +736,22 @@ class NiuFxHotspotTest {
         assertFalse(niuPhoneHotspotCompatibility(InstrumentModel.BROWSER, NiuConnectionMode.PHONE_HOTSPOT))
     }
 
+    @Test fun freshAuthorizationReadsOnlyTheBoundVehicleAndRejectsOccupancyAndStaleGenerations() {
+        val link = FakeLegacy(fxSupported = true)
+        val session = NiuProjectionSessionCoordinator(NiuHotspotAdapter(link), 7)
+        val digest = requireNotNull(link.deviceDigest)
+        link.statusData = readyStatus("192.168.43.7")
+        assertNull(NiuPhoneRecovery.readStatus(session, "other"))
+        assertTrue(link.events.isEmpty())
+        assertEquals(NiuIpv4.parse("192.168.43.7"), NiuPhoneRecovery.readStatus(session, digest)?.serverAddress)
+        link.idle = false
+        assertNull(NiuPhoneRecovery.readStatus(session, digest))
+        link.idle = true
+        link.generation++
+        assertNull(NiuPhoneRecovery.readStatus(session, digest))
+        assertEquals(listOf("readFx"), link.events)
+    }
+
     @Test fun tcpRetryReadsNewAddressWithoutRepeatingSetupOrUsingStaleSession() {
         val link = FakeLegacy(fxSupported = true)
         val adapter = NiuHotspotAdapter(link)

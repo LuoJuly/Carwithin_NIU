@@ -53,7 +53,11 @@ class NiuFrameProtectionTest {
 
     @Test fun writePressureAndRecoveryRespectCeilings() {
         val control = NiuWriteFeedback(60, 6_000_000)
-        assertFalse(control.record(700.0, 10))
+        val congested = NiuWriteFeedback(60, 6_000_000)
+        assertTrue(congested.record(700.0, 10))
+        assertEquals(30, congested.fps)
+        assertTrue(congested.record(2.0, 550, 100 * 1024L))
+        assertEquals(15, congested.fps)
         assertFalse(control.record(3.0, 30))
         assertFalse(control.record(60.0, 100))
         assertTrue(control.record(65.0, 200))

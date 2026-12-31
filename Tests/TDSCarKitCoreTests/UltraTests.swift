@@ -78,12 +78,15 @@ final class UltraTests: XCTestCase {
         for name in ["Cobranded", "DigiRing", "DigiBand", "DigiBandTicks", "Modular", "MapsMedia",
                      "SingleDigiRing", "SingleDigiBand", "SingleDigiBandTicks"] {
             let style = UltraLayout(id: name, name: name, active: [:], palettes: [])
-            for (w,h) in [(800,336),(800,260),(800,480),(480,192),(1024,600)] {
+            for (w,h) in [(800,336),(800,260),(800,480),(480,192),(1024,600),(345,255)] {
                 for ratio in [UltraProportion.large, .golden] {
                     for pressure in [true, false] {
                         let panel = UltraPanel(style, output: CGSize(width: w,height: h),
                                                options: .init(bottomPressure: pressure, proportion: ratio))
                         XCTAssertTrue(panel.canvas.contains(panel.map))
+                        XCTAssertEqual(panel.videoMap, name == "MapsMedia" ? panel.canvas : panel.map)
+                        XCTAssertEqual(panel.videoMap.height * panel.visibleMapFraction, panel.map.height, accuracy: 0.001)
+                        if panel.media { XCTAssertTrue(panel.videoMap.contains(panel.left)) }
                         let route = UltraPreviewRoute(panel.map.size)
                         let bounds = CGRect(x: 0, y: 0, width: route.w, height: route.h)
                         for box in [route.turn, route.demo, route.logo, route.arrow] {
@@ -176,31 +179,132 @@ final class UltraTests: XCTestCase {
                        CGSize(width: 752, height: 696))
     }
 
+    func testMeasuredDockChangesNextRequestAndKeepsEdgeTouchesInSync() throws {
+        let name = "UltraDock-" + UUID().uuidString
+        let prefs = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { prefs.removePersistentDomain(forName: name) }
+        let layout = UltraLayout(id: "c", name: "MapsMedia", active: [:], palettes: [])
+        let canvas = CGSize(width: 640, height: 260)
+        let options = UltraDisplayOptions(bottomPressure: true, proportion: .golden)
+        let panel = UltraPanel(layout, output: canvas, options: options)
+        let first = try XCTUnwrap(UltraDockCalibration(scope: "A", defaults: prefs))
+        first.record(.init(edge: .left, pixels: 63), size: CGSize(width: 1280, height: 309), defaults: prefs)
+        let initial = UltraDockSettings.load(prefs, calibration: first)
+        XCTAssertNil(initial.learnedFraction)
+        XCTAssertEqual(UltraMapQuality.smooth.request(layout: layout, output: canvas, dock: initial,
+                                                       options: options, outputScaleX: 1.25),
+                       CGSize(width: 1352, height: 520))
+        let next = UltraDockSettings.load(prefs, calibration: UltraDockCalibration(scope: "A", defaults: prefs))
+        let size = UltraMapQuality.smooth.request(layout: layout, output: canvas, dock: next,
+                                                 options: options, outputScaleX: 1.25)
+        XCTAssertEqual(size, CGSize(width: 1408, height: 528))
+        let cut = try XCTUnwrap(next.crop(size: size, zone: panel.videoMap, detected: .left, innerBoundary: 108))
+        let source = cut.crop(CGRect(origin: .zero, size: size))
+        XCTAssertEqual(panel.fittedMap(source.size, outputScaleX: 1.25), panel.videoMap)
+        var hit = UltraMapHit(canvas: canvas, window: panel.videoMap, source: source, decoded: size,
+                              radius: 0, snapToWindow: true, interactiveBounds: panel.map)
+        let left = try XCTUnwrap(hit.point(x: 0, y: 0.3, view: .cluster, browser: false))
+        XCTAssertEqual(left.0, 108.0 / 1408, accuracy: 0.00001)
+        XCTAssertEqual(left.1, 0.3, accuracy: 0.00001)
+        hit.blocked = CGRect(x: 300, y: 120, width: 40, height: 25)
+        XCTAssertNil(hit.point(x: 0.5, y: 0.5, view: .cluster, browser: false))
+        XCTAssertNil(hit.point(x: 0.5, y: 0.8, view: .cluster, browser: false))
+        XCTAssertNotNil(hit.point(x: 0.5, y: 0.75, view: .cluster, browser: false))
+        let nearly = CGSize(width: 1278.5, height: 520)
+        XCTAssertEqual(panel.fittedMap(nearly, outputScaleX: 1.25), panel.videoMap)
+        XCTAssertNotEqual(panel.fittedMap(nearly, outputScaleX: 1.5), panel.videoMap)
+        for quality in UltraMapQuality.allCases {
+            let request = quality.request(zone: panel.videoMap.size, dock: next, outputScaleX: 1.25)
+            XCTAssertTrue((320...1920).contains(request.width) && (320...1080).contains(request.height))
+            XCTAssertEqual(Int(request.width) % 8 + Int(request.height) % 8, 0)
+        }
+        // Rounding the measured menu separately may make an adjacent block fit better.
+        first.record(.init(edge: .left, pixels: 44), size: size, defaults: prefs)
+        let refined = UltraDockSettings.load(prefs, calibration: UltraDockCalibration(scope: "A", defaults: prefs))
+        XCTAssertEqual(UltraMapQuality.smooth.request(zone: panel.videoMap.size, dock: refined, outputScaleX: 1.25),
+                       CGSize(width: 1344, height: 528))
+    }
+
+    func testDockMemoryIsScopedPerAxisAndHonorsManualOverridesAndReset() throws {
+        let name = "UltraDock-" + UUID().uuidString
+        let prefs = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { prefs.removePersistentDomain(forName: name) }
+        func load(_ scope: String) -> UltraDockSettings {
+            UltraDockSettings.load(prefs, calibration: UltraDockCalibration(scope: scope, defaults: prefs))
+        }
+        XCTAssertNil(UltraDockCalibration(scope: nil, defaults: prefs))
+        let a = try XCTUnwrap(load("A").calibration)
+        let b = try XCTUnwrap(load("B").calibration)
+        let size = CGSize(width: 1280, height: 400)
+        a.record(.init(edge: .left, pixels: 150), size: size, defaults: prefs)
+        XCTAssertNil(load("A").learnedFraction)
+        a.record(.init(edge: .left, pixels: 44), size: size, defaults: prefs)
+        a.record(.init(edge: .left, pixels: 45), size: size, defaults: prefs)
+        XCTAssertNil(load("B").learnedFraction)
+        b.record(.init(edge: .right, pixels: 80), size: size, defaults: prefs)
+        a.record(.init(edge: .bottom, pixels: 72), size: size, defaults: prefs)
+        XCTAssertEqual(load("A").fraction, 0.11, accuracy: 0.00001)
+        prefs.set("auto", forKey: UltraDockSettings.layoutKey)
+        XCTAssertTrue(load("A").prefersBottom)
+        XCTAssertEqual(load("A").fraction, 0.18, accuracy: 0.00001)
+        prefs.set("left", forKey: UltraDockSettings.modeKey)
+        XCTAssertNil(load("A").learnedFraction)
+        prefs.set("auto", forKey: UltraDockSettings.modeKey)
+        prefs.set(15, forKey: UltraDockSettings.percentKey)
+        XCTAssertNil(load("A").learnedFraction)
+        XCTAssertEqual(load("A").fraction, 0.15, accuracy: 0.00001)
+        prefs.set("full", forKey: UltraDockSettings.modeKey)
+        XCTAssertEqual(load("A").fraction, 0)
+        prefs.set("auto", forKey: UltraDockSettings.modeKey)
+        prefs.set(0, forKey: UltraDockSettings.percentKey)
+        a.report("1280×400|bottom|72", defaults: prefs)
+        XCTAssertNotNil(prefs.string(forKey: UltraDockCalibration.reportKey("A")))
+        UltraDockCalibration.reset(scope: "A", defaults: prefs)
+        a.report("1280×400|left|44", defaults: prefs)
+        a.record(.init(edge: .left, pixels: 44), size: size, defaults: prefs)
+        XCTAssertNil(prefs.string(forKey: UltraDockCalibration.reportKey("A")))
+        XCTAssertNil(load("A").learnedFraction)
+        XCTAssertNil(load("A").lastDock)
+        XCTAssertEqual(load("B").fraction, 0.20, accuracy: 0.00001)
+    }
+
+    func testMapsMediaSafeAreaExcludesOnlyTheCoveredMapPixels() {
+        let frame = CGSize(width: 1352, height: 520)
+        let fraction: CGFloat = 199.0 / 260
+        XCTAssertEqual(UltraDockSettings().safeHeight(for: frame, visibleFraction: fraction), 398)
+        XCTAssertEqual(UltraDockSettings(mode: .full).safeHeight(for: frame, visibleFraction: fraction), 398)
+        let bottom = UltraDockSettings(mode: .bottom, percent: 20)
+        XCTAssertEqual(bottom.safeHeight(for: CGSize(width: 1280, height: 650), visibleFraction: fraction), 528)
+        XCTAssertEqual(bottom.safeHeight(for: frame, visibleFraction: 1), 520)
+    }
+
     func testMapsMediaEdgeExtensionKeepsDockAndPaddingOutOfTouchArea() throws {
         let layout = UltraLayout(id: "c", name: "MapsMedia", active: [:], palettes: [])
-        let decoded = CGSize(width: 1280, height: 309)
+        let decoded = CGSize(width: 1280, height: 404)
         for width: CGFloat in [800, 640] {
             let size = CGSize(width: width, height: 260)
             let panel = UltraPanel(layout, output: size, options: .init(bottomPressure: true, proportion: .golden))
             XCTAssertEqual(panel.map.height, 199)
-            let cut = try XCTUnwrap(UltraDockSettings().crop(size: decoded, zone: panel.map,
+            let cut = try XCTUnwrap(UltraDockSettings().crop(size: decoded, zone: panel.videoMap,
                                                             detected: .left, innerBoundary: 63))
             let source = cut.crop(CGRect(origin: .zero, size: decoded))
             let visible = panel.fittedMap(source.size)
-            XCTAssertEqual(visible.width / visible.height, 1217.0 / 309, accuracy: 0.0001)
-            XCTAssertEqual(visible.midX, panel.map.midX, accuracy: 0.001)
-            XCTAssertEqual(visible.midY, panel.map.midY, accuracy: 0.001)
-            let hit = UltraMapHit(canvas: size, window: panel.map, source: source, decoded: decoded, radius: 0)
-            let y = Double(panel.map.midY / size.height)
+            XCTAssertEqual(visible.width / visible.height, 1217.0 / 404, accuracy: 0.0001)
+            XCTAssertEqual(visible.midX, panel.videoMap.midX, accuracy: 0.001)
+            XCTAssertEqual(visible.midY, panel.videoMap.midY, accuracy: 0.001)
+            let hit = UltraMapHit(canvas: size, window: panel.videoMap, source: source, decoded: decoded,
+                                  radius: 0, interactiveBounds: panel.map)
+            let y = Double(panel.videoMap.midY / size.height)
             let center = try XCTUnwrap(hit.point(x: 0.5, y: y, view: .cluster, browser: false))
             XCTAssertEqual(center.0, Double(source.midX / decoded.width), accuracy: 0.0001)
+            XCTAssertNil(hit.point(x: 0.5, y: 0.82, view: .cluster, browser: false))
             if width == 800 {
                 XCTAssertTrue((8...9).contains(visible.minX))
                 XCTAssertNil(hit.point(x: 0.001, y: y, view: .cluster, browser: false))
                 XCTAssertNil(hit.point(x: 0.999, y: y, view: .cluster, browser: false))
             } else {
                 XCTAssertNil(hit.point(x: 0.5, y: 0.001, view: .cluster, browser: false))
-                XCTAssertNil(hit.point(x: 0.5, y: 0.75, view: .cluster, browser: false))
+                XCTAssertNotNil(hit.point(x: 0.5, y: 0.75, view: .cluster, browser: false))
             }
         }
     }
@@ -223,6 +327,12 @@ final class UltraTests: XCTestCase {
         let match = try XCTUnwrap(detector.boundary)
         XCTAssertEqual(match.edge, .left)
         XCTAssertTrue((148...155).contains(match.pixels))
+        XCTAssertNil(detector.measurement)
+        sample(icons: true)
+        XCTAssertEqual(detector.measurement, match)
+        sample(icons: false)
+        XCTAssertNil(detector.measurement)
+        XCTAssertEqual(detector.boundary, match)
 
         let size = CGSize(width: 800, height: 260)
         let layout = UltraLayout(id: "1", name: "SingleDigiRing", active: [:], palettes: [])
@@ -599,6 +709,11 @@ final class UltraTests: XCTestCase {
                 XCTAssertEqual(plan.dial, phone && vehicle ? nil : window)
                 XCTAssertEqual(plan.canvas.width, phone || vehicle ? 1280 : 480)
                 XCTAssertEqual(plan.canvas.height, phone && vehicle ? 520 : 560)
+                let media = UltraMapSurfaces(output: output, window: CGSize(width: 1280, height: 520),
+                                             quality: .smooth, phoneMap: phone, vehicleMap: vehicle,
+                                             visibleFraction: 199.0 / 260)
+                XCTAssertEqual(media.dialVisibleFraction, phone && vehicle ? 1 : 199.0 / 260)
+                XCTAssertEqual(media.canvas, CGSize(width: 1280, height: 520))
             }
         }
     }
@@ -918,11 +1033,11 @@ final class UltraTests: XCTestCase {
         let maps = UltraLayout(id: "c", name: "MapsMedia", active: [:], palettes: [])
         XCTAssertEqual(ring.localMapSize, CGSize(width: 800, height: 640))
         XCTAssertEqual(single.localMapSize, CGSize(width: 800, height: 800))
-        XCTAssertEqual(maps.localMapSize, CGSize(width: 1920, height: 512))
+        XCTAssertEqual(maps.localMapSize, wide.size)
         XCTAssertEqual(ring.localMapCrop(wide, mode: .map), CGRect(x: 510, y: 0, width: 900, height: 720))
         XCTAssertEqual(single.localMapCrop(wide, mode: .custom), CGRect(x: 600, y: 0, width: 720, height: 720))
         XCTAssertEqual(maps.localMapCrop(wide, mode: .map), wide)
-        let negotiated = CGRect(x: 0, y: 0, width: 1920, height: 512)
+        let negotiated = CGRect(x: 0, y: 0, width: 1280, height: 520)
         XCTAssertEqual(maps.localMapCrop(negotiated, mode: .map), negotiated)
         XCTAssertEqual(maps.localMapCrop(negotiated, mode: .combined), negotiated)
         XCTAssertEqual(maps.localMapCrop(wide, mode: .combined), wide)
@@ -954,14 +1069,11 @@ final class UltraTests: XCTestCase {
         XCTAssertNil(ring.localMapsMedia)
         XCTAssertNil(single.localMapsMedia)
         let media = try XCTUnwrap(maps.localMapsMedia)
-        XCTAssertEqual(media.mapBox, CGRect(x: 0, y: 204, width: 1920, height: 516))
+        XCTAssertEqual(media.mapBox, maps.mapRect)
         XCTAssertEqual(media.strip, CGRect(x: 0, y: 0, width: 1920, height: 204))
-        XCTAssertEqual(media.strip.maxY, media.mapBox.minY)
+        XCTAssertTrue(media.mapBox.contains(media.strip))
         XCTAssertEqual(media.mapBox.maxY, 720)
-        XCTAssertEqual(media.stripColor, 0x242528)
-        XCTAssertEqual(media.paddingColor, 0x2A2E32)
-        XCTAssertNotEqual(media.paddingColor, 0)
-        XCTAssertEqual(media.secondarySize, CGSize(width: 1920, height: 512))
+        XCTAssertEqual(media.secondarySize, CGSize(width: 1920, height: 720))
         XCTAssertEqual(maps.localMapSize, media.secondarySize)
         var odd = UltraLayout(id: "d", name: "DigiRing", active: [:], palettes: [])
         odd.zones = ["DCA_Map": CGRect(x: 100, y: 100, width: 600, height: 500)]

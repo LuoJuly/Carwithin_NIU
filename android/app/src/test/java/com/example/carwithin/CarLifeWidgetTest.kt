@@ -5,6 +5,19 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CarLifeWidgetTest {
+    @Test fun localPictureAloneDoesNotImplyNiuCasting() {
+        val live = ProjectionState(model = InstrumentModel.NIU_NXT_MASTER_2025,
+            carLifeRunning = true, pictureReady = true)
+        assertEquals(CarLifeWidgetStatus.PREVIEW, CarLifeWidgetStatus.from(live))
+        assertEquals(CarLifeWidgetStatus.CONNECTING, CarLifeWidgetStatus.from(live.copy(connecting = true)))
+        val casting = live.copy(connected = true, outputRunning = true)
+        assertEquals(CarLifeWidgetStatus.CASTING, CarLifeWidgetStatus.from(casting))
+        assertEquals(CarLifeWidgetStatus.PREVIEW, CarLifeWidgetStatus.from(casting.copy(connected = false)))
+        assertEquals(CarLifeWidgetStatus.PREVIEW, CarLifeWidgetStatus.from(casting.copy(testPattern = true)))
+        assertEquals(CarLifeWidgetStatus.IDLE, CarLifeWidgetStatus.from(live.copy(carLifeRunning = false)))
+        assertEquals(CarLifeWidgetStatus.CASTING, CarLifeWidgetStatus.from(live.copy(model = InstrumentModel.BROWSER)))
+    }
+
     @Test fun adaptsToCurrentBounds() {
         assertEquals(WidgetSize.SMALL, WidgetSize.forBounds(145, 150))
         assertEquals(WidgetSize.WIDE, WidgetSize.forBounds(330, 155))

@@ -69,19 +69,87 @@ enum UltraMapSource: String, Sendable {
     }
 }
 
+/// A snapshot for a single connection. All identifiers passed here are local fingerprints.
+/// Only the next negotiation reads a newly measured fraction.
+struct UltraDockCalibration: Sendable {
+    private static let lock = NSLock()
+    let scope: String
+    private let generation: Int
+    let lastDock: UltraMainDock.Edge?
+    private let side: CGFloat?
+    private let bottom: CGFloat?
+
+    private static func key(_ scope: String) -> String { "ultra.dock.v1." + scope }
+    static func reportKey(_ scope: String) -> String { "ultra.crop.v1." + scope }
+
+    init?(scope: String?, defaults: UserDefaults = .standard) {
+        guard let scope, !scope.isEmpty else { return nil }
+        self.scope = scope
+        let record = defaults.dictionary(forKey: Self.key(scope)) ?? [:]
+        generation = record["generation"] as? Int ?? 0
+        lastDock = UltraMainDock.Edge(rawValue: record["edge"] as? String ?? "")
+        func fraction(_ key: String) -> CGFloat? {
+            guard let f = record[key] as? Double, (0.04...0.28).contains(f) else { return nil }
+            return CGFloat(f)
+        }
+        side = fraction("side")
+        bottom = fraction("bottom")
+    }
+
+    func fraction(bottom: Bool) -> CGFloat? { bottom ? self.bottom : side }
+
+    func record(_ match: UltraMainDock.Match, size: CGSize, defaults: UserDefaults = .standard) {
+        let short = Double(min(size.width, size.height))
+        let f = Double(match.pixels) / short
+        guard short >= 64, (0.04...0.28).contains(f) else { return }
+        Self.lock.lock()
+        defer { Self.lock.unlock() }
+        let key = Self.key(scope)
+        var record = defaults.dictionary(forKey: key) ?? [:]
+        guard (record["generation"] as? Int ?? 0) == generation else { return }
+        let axis = match.edge == .bottom ? "bottom" : "side"
+        if let old = record[axis] as? Double, (0.04...0.28).contains(old), abs(f - old) * short <= 2 {
+            if record["edge"] as? String == match.edge.rawValue { return }
+        } else {
+            record[axis] = f
+        }
+        record["edge"] = match.edge.rawValue
+        defaults.set(record, forKey: key)
+    }
+
+    func report(_ value: String, defaults: UserDefaults = .standard) {
+        Self.lock.lock()
+        defer { Self.lock.unlock() }
+        let current = defaults.dictionary(forKey: Self.key(scope))?["generation"] as? Int ?? 0
+        guard generation == current else { return }
+        defaults.set(value, forKey: Self.reportKey(scope))
+    }
+
+    static func reset(scope: String?, defaults: UserDefaults = .standard) {
+        guard let scope, !scope.isEmpty else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        let id = key(scope)
+        let generation = defaults.dictionary(forKey: id)?["generation"] as? Int ?? 0
+        // A still-running compositor may finish a probe after the user clears this device.
+        defaults.set(["generation": generation &+ 1], forKey: id)
+        defaults.removeObject(forKey: reportKey(scope))
+    }
+}
+
 struct UltraDockSettings: Sendable {
     enum Layout: String, Sendable { case auto, side, bottom }
     enum Mode: String, Sendable { case auto, left, right, bottom, full }
     static let layoutKey = "ultraDockLayout"
     static let modeKey = "ultraDockMode"
     static let percentKey = "ultraDockPercent"
-    static let lastKey = "ultraLastDock"
     var layout: Layout = .side
     var mode: Mode = .auto
     var percent = 0
     var lastDock: UltraMainDock.Edge?
+    var calibration: UltraDockCalibration?
 
-    static func load(_ defaults: UserDefaults = .standard) -> Self {
+    static func load(_ defaults: UserDefaults = .standard, calibration: UltraDockCalibration? = nil) -> Self {
         let percent = defaults.integer(forKey: percentKey)
         let legacy = defaults.string(forKey: "ultraMainBar")
         let previous: Layout = legacy == "factory" ? .bottom : (legacy == "auto" ? .auto : .side)
@@ -89,7 +157,7 @@ struct UltraDockSettings: Sendable {
         return Self(layout: layout,
                     mode: Mode(rawValue: defaults.string(forKey: modeKey) ?? "") ?? .auto,
                     percent: (4...28).contains(percent) ? percent : 0,
-                    lastDock: UltraMainDock.Edge(rawValue: defaults.string(forKey: lastKey) ?? ""))
+                    lastDock: calibration?.lastDock, calibration: calibration)
     }
 
     private var manual: UltraMainDock.Edge? { UltraMainDock.Edge(rawValue: mode.rawValue) }
@@ -97,9 +165,20 @@ struct UltraDockSettings: Sendable {
         if let manual { return manual == .bottom }
         return layout == .bottom || (layout == .auto && lastDock == .bottom)
     }
+    var automatic: Bool { mode == .auto && percent == 0 }
+    var learnedFraction: CGFloat? { automatic ? calibration?.fraction(bottom: prefersBottom) : nil }
     var fraction: CGFloat {
         if mode == .full { return 0 }
-        return (4...28).contains(percent) ? CGFloat(percent) / 100 : 2.0 / 15
+        if (4...28).contains(percent) { return CGFloat(percent) / 100 }
+        return learnedFraction ?? (2.0 / 15)
+    }
+
+    /// Hint where the navigation controls fit without reducing the video or HID range.
+    /// A bottom dock is already removed before the strip is drawn.
+    func safeHeight(for size: CGSize, visibleFraction: CGFloat) -> Int {
+        let dock = prefersBottom ? (min(size.width, size.height) * fraction).rounded() : 0
+        let covered = ((size.height - dock) * (1 - visibleFraction)).rounded()
+        return max(1, Int(size.height - covered))
     }
 
     // Use the decoded dimensions, including any encoder alignment or fallback.
@@ -176,14 +255,19 @@ struct UltraPanel: Sendable {
     let footer: CGRect?
     let media: Bool
     var canvas: CGRect { CGRect(origin: .zero, size: size) }
+    /// MapsMedia draws the real video under the strip. Only the unobscured
+    /// part (`map`) may host controls, directions or music.
+    var videoMap: CGRect { media ? canvas : map }
+    var visibleMapFraction: CGFloat { media ? map.height / size.height : 1 }
     func ci(_ box: CGRect) -> CGRect { CGRect(x: box.minX, y: size.height-box.maxY, width: box.width, height: box.height) }
 
     // Mask and touch-test the visible content, excluding aspect-fit padding.
-    func fittedMap(_ source: CGSize) -> CGRect {
+    func fittedMap(_ source: CGSize, outputScaleX: CGFloat = 1) -> CGRect {
+        let map = videoMap
         guard source.width > 0, source.height > 0, !map.isEmpty else { return map }
         let scale = min(map.width / source.width, map.height / source.height)
         let w = source.width * scale, h = source.height * scale
-        if abs(w - map.width) <= 1 && abs(h - map.height) <= 1 { return map }
+        if abs(w - map.width) * outputScaleX <= 1 && abs(h - map.height) <= 1 { return map }
         return CGRect(x: map.midX - w / 2, y: map.midY - h / 2, width: w, height: h)
     }
 
@@ -259,14 +343,15 @@ enum UltraMapQuality: String, CaseIterable, Sendable {
     }
 
     func request(layout: UltraLayout, output: CGSize, dock: UltraDockSettings = .init(),
-                 options: UltraDisplayOptions? = nil) -> CGSize {
-        let zone = options.map { UltraPanel(layout, output: output, options: $0).map }
+                 options: UltraDisplayOptions? = nil, outputScaleX: CGFloat = 1) -> CGSize {
+        let zone = options.map { UltraPanel(layout, output: output, options: $0).videoMap }
             ?? layout.localMapsMedia?.mapBox ?? layout.mapRect
         let scale: CGFloat = options == nil ? min(output.width / 1920, output.height / 720) : 1
-        return request(zone: zone.size, scale: scale, dock: dock)
+        return request(zone: zone.size, scale: scale, dock: dock, outputScaleX: outputScaleX)
     }
 
-    func request(zone: CGSize, scale: CGFloat = 1, dock: UltraDockSettings = .init(mode: .full)) -> CGSize {
+    func request(zone: CGSize, scale: CGFloat = 1, dock: UltraDockSettings = .init(mode: .full),
+                 outputScaleX: CGFloat = 1) -> CGSize {
         let aspect = zone.width / zone.height
         let f = dock.fraction
         let bottom = dock.prefersBottom
@@ -274,8 +359,35 @@ enum UltraMapQuality: String, CaseIterable, Sendable {
         let y = 1 + (bottom ? min(aspect, 1 / (1 - f)) * f : 0)
         let desired = max(zone.height * scale * factor, 320 / min(x, y))
         let height = min(1080 / y, 1920 / x, ceil(desired / 8) * 8)
-        return CGSize(width: max(320, (height * x / 8).rounded() * 8),
-                      height: max(320, (height * y / 8).rounded() * 8))
+        let initial = CGSize(width: max(320, (height * x / 8).rounded() * 8),
+                             height: max(320, (height * y / 8).rounded() * 8))
+        guard let measured = dock.learnedFraction else { return initial }
+
+        // Account for rounding the dock to whole decoded pixels as well as
+        // rounding the video to 8-pixel blocks. Compare errors in output pixels.
+        func error(_ size: CGSize) -> CGFloat {
+            let cut = (min(size.width, size.height) * measured).rounded()
+            let w = size.width - (bottom ? 0 : cut)
+            let h = size.height - (bottom ? cut : 0)
+            let fit = min(zone.width / w, zone.height / h)
+            return max(abs(zone.width - w * fit) * outputScaleX, abs(zone.height - h * fit))
+        }
+        var best = initial
+        var gap = error(initial)
+        if gap <= 1 { return best }
+        for dy: CGFloat in [0, 8, -8] {
+            let h = initial.height + dy
+            guard (320...1080).contains(h) else { continue }
+            let w = min(1920, max(320, (h * x / y / 8).rounded() * 8))
+            let candidate = CGSize(width: w, height: h)
+            let miss = error(candidate)
+            if miss < gap {
+                best = candidate
+                gap = miss
+                if gap <= 1 { break }
+            }
+        }
+        return best
     }
 }
 
@@ -283,13 +395,16 @@ enum UltraMapQuality: String, CaseIterable, Sendable {
 struct UltraMapSurfaces: Equatable {
     let full: CGSize?
     let dial: CGSize?
+    let dialVisibleFraction: CGFloat
     var canvas: CGSize {
         CGSize(width: max(full?.width ?? 0, dial?.width ?? 0),
                height: max(full?.height ?? 0, dial?.height ?? 0))
     }
-    init(output: CGSize, window: CGSize, quality: UltraMapQuality, phoneMap: Bool, vehicleMap: Bool) {
+    init(output: CGSize, window: CGSize, quality: UltraMapQuality, phoneMap: Bool, vehicleMap: Bool,
+         visibleFraction: CGFloat = 1) {
         full = phoneMap || vehicleMap ? quality.request(zone: output) : nil
         dial = phoneMap && vehicleMap ? nil : window
+        dialVisibleFraction = dial == nil ? 1 : visibleFraction
     }
 }
 
@@ -326,10 +441,15 @@ struct UltraMainDock {
         }
     }
     private var last: Match?
+    private var previous: Match?
+    // Unlike boundary (kept for smooth live cropping), this is non-nil only
+    // on a fresh, stable third sample. Never feed a fallback crop into learning.
+    private(set) var measurement: Match?
     private(set) var boundary: Match?
     var confirmed: Edge? { boundary?.edge }
     private var resolution = CGSize.zero
     mutating func sample(width: Int, height: Int, pixel: (Int, Int) -> UInt32) {
+        measurement = nil
         let size = CGSize(width: width, height: height)
         if resolution != size { self = Self(); resolution = size }
         let short = min(width, height)
@@ -405,12 +525,18 @@ struct UltraMainDock {
         if let candidate, let last, candidate.edge == last.edge,
            abs(candidate.pixels - last.pixels) <= step {
             let next = Match(edge: candidate.edge, pixels: max(candidate.pixels, last.pixels))
+            if let previous, previous.edge == next.edge,
+               abs(previous.pixels - candidate.pixels) <= step, abs(previous.pixels - last.pixels) <= step {
+                let middle = [previous.pixels, last.pixels, candidate.pixels].sorted()[1]
+                measurement = Match(edge: next.edge, pixels: middle)
+            }
             if let current = boundary, current.edge == next.edge, abs(current.pixels - next.pixels) <= step {
                 boundary = Match(edge: next.edge, pixels: max(current.pixels, next.pixels))
             } else {
                 boundary = next
             }
         }
+        previous = last
         last = candidate
     }
 }
@@ -447,12 +573,8 @@ struct UltraLayout: Codable, Equatable, Sendable {
         /// CoreImage coordinates: y = 0 is the bottom of the 1920 × 720 canvas.
         let mapBox: CGRect
         let strip: CGRect
-        /// Opaque neutral charcoal (#242528).
-        let stripColor: UInt32
-        /// Subdued non-black fill for aspect-fit gaps inside the map box.
-        let paddingColor: UInt32
         /// Negotiated secondary display size for the local map stream.
-        let secondarySize: CGSize
+        var secondarySize: CGSize { mapBox.size }
     }
 
     // CarDDP 986 bounded map zones (600×480 carousel, 600×600 single) use
@@ -463,15 +585,11 @@ struct UltraLayout: Codable, Equatable, Sendable {
         return zone.width == 600 && (zone.height == 480 || zone.height == 600) ? 56 : 0
     }
 
-    // Keep the media strip clear of the secondary map. The original
-    // full-canvas mapRect is retained for package geometry.
+    // The strip overlays the same full-height map on both displays.
     var localMapsMedia: LocalMapsMedia? {
         guard name == "MapsMedia" else { return nil }
-        return LocalMapsMedia(mapBox: CGRect(x: 0, y: 204, width: 1920, height: 516),
-                              strip: CGRect(x: 0, y: 0, width: 1920, height: 204),
-                              stripColor: 0x242528,
-                              paddingColor: 0x2A2E32,
-                              secondarySize: CGSize(width: 1920, height: 512))
+        return LocalMapsMedia(mapBox: CGRect(x: 0, y: 0, width: 1920, height: 720),
+                              strip: CGRect(x: 0, y: 0, width: 1920, height: 204))
     }
 
     // Negotiate the secondary size independently from the interactive main video.
@@ -485,8 +603,7 @@ struct UltraLayout: Codable, Equatable, Sendable {
     }
 
     func localMapCrop(_ frame: CGRect, mode: CarPlayClusterMode) -> CGRect {
-        // MapsMedia fits the whole stream into its upper box, including when
-        // the sender reuses the 1920 × 720 main canvas.
+        // MapsMedia keeps the entire frame including the area under the strip.
         guard localMapsMedia == nil,
               localMapSize != nil, mode == .map || mode == .custom, frame.height > 0 else { return frame }
         let width = frame.height * mapRect.width / mapRect.height

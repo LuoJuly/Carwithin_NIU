@@ -235,11 +235,17 @@ internal class VideoPreview {
             if (renderer.options.independentMap != options.independentMap) {
                 renderer.localMap = null
                 renderer.resetSource()
-            } else if (renderer.options.mapMode != options.mapMode) renderer.resetSource()
+            } else if (renderer.options.mapMode != options.mapMode ||
+                renderer.options.menuPercent != options.menuPercent ||
+                renderer.options.barLayout != options.barLayout ||
+                renderer.options.enabled != options.enabled) renderer.resetSource()
         }
         renderer?.options = options
         requestRedraw()
     }
+
+    @Synchronized
+    fun resetUltraDock() = ultra?.resetSource()
 
     @Synchronized
     fun ultraTouch(u: Float, v: Float) = ultra?.touch(u, v)

@@ -32,7 +32,16 @@ enum CarPlayInfo {
         let drawn = config.dashboardLayout.carPlay
         let area: [String: Any] = ["widthPixels": Int(drawn.width), "heightPixels": Int(drawn.height),
                                    "originXPixels": Int(drawn.minX), "originYPixels": Int(drawn.minY)]
-        var view = area; var safe = area; safe["drawUIOutsideSafeArea"] = true; view["safeArea"] = safe
+        var view = area
+        var safe = area
+        safe["drawUIOutsideSafeArea"] = true
+        // Keep a full-bleed map while asking the sender to lay out controls above the strip.
+        if let ultra = config.cluster?.ultra, ultra.mapSource.usesMainVideo,
+           ultra.initialVisibleMapFraction < 1, !drawn.isEmpty {
+            safe["heightPixels"] = ultra.dockSettings.safeHeight(for: drawn.size,
+                                                                visibleFraction: ultra.initialVisibleMapFraction)
+        }
+        view["safeArea"] = safe
         let widthPhysical = config.widthPhysicalMM
         // NWT150 Pro 2025 instrument aspect correction from issue #421.
         let ratio = config.motorcycleProfile == .nwt150Pro2025 ? 1.08 : 1.0
@@ -77,6 +86,11 @@ enum CarPlayInfo {
                 var viewport: [String: Any] = box
                 var inset = viewport
                 inset["drawUIOutsideSafeArea"] = true
+                if let ultra = config.cluster?.ultra, ultra.mapSource.needsSecondaryVideo,
+                   ultra.initialVisibleMapFraction < 1 {
+                    inset["heightPixels"] = UltraDockSettings(mode: .full).safeHeight(
+                        for: size, visibleFraction: ultra.initialVisibleMapFraction)
+                }
                 viewport["safeArea"] = inset
                 map["widthPixels"] = width
                 map["heightPixels"] = height

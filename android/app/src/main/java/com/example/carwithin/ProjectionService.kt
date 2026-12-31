@@ -1019,6 +1019,56 @@ class ProjectionService : Service() {
     internal val ultraCropReport get() = ultraSession?.cropReport
     internal fun reloadUltraTheme() = ultraSession?.loadTheme()
 
+    private val dockPrefs by lazy { getSharedPreferences("niu_ultra_dock", MODE_PRIVATE) }
+    internal val ultraDockRevision = MutableStateFlow(0)
+
+    private fun dockKey(host: LocalCarLifeHost?): String? {
+        val current = state.value
+        val model = current.model
+        if (host == null || !model.isNiuProjection || current.needsNiuModelSelection) return null
+        val selected = NiuBlePresets.selected(this)?.digest
+        val vehicle = if (model.usesNiu) niuCurrentVehicleDigest(niuJoinVault.current()) else null
+        // Do not attribute a Wi-Fi session to an old Bluetooth selection from another vehicle.
+        if (vehicle != null && selected != null && vehicle != selected) return null
+        val preset = if (model == InstrumentModel.NIU_BLE) {
+            val photo = niuBlePhotoOptions().model
+            val custom = NiuBleCustomPresetStore.activeForModel(this, photo)
+            if (custom == null) photo.name else "custom:${custom.id}"
+        } else current.niuActiveCustomPresetId
+        return ultraDockKey(host, model, preset, selected ?: vehicle)
+    }
+
+    private fun openUltraDock(host: LocalCarLifeHost?): UltraDockMemory? {
+        val key = dockKey(host) ?: return null
+        return UltraDockMemory(key, dockPrefs.getString(key, null)) { value ->
+            dockPrefs.edit().putString(key, value).apply()
+            ultraDockRevision.value++
+        }
+    }
+
+    private fun currentDock(host: LocalCarLifeHost?): UltraDockMemory? {
+        val active = ultraSession ?: return openUltraDock(host)
+        return active.dockMemory?.takeIf { it.key == dockKey(source?.host ?: host ?: state.value.diagnostics.host) }
+    }
+
+    internal fun hasUltraDock(host: LocalCarLifeHost?) = currentDock(host)?.hasRecord == true
+
+    internal fun clearUltraDock(host: LocalCarLifeHost?) {
+        preview.resetUltraDock()
+        currentDock(host)?.clear()
+        ultraSession?.cropReport?.value = null
+    }
+
+    internal fun rememberUltraDock(owner: NiuUltraSession,
+                                   measurement: UltraDockMeasurement, shortSide: Int) {
+        val session = source ?: return
+        main.post {
+            if (source === session && ultraSession === owner) {
+                owner.dockMemory?.record(dockKey(session.host), owner.options, measurement, shortSide)
+            }
+        }
+    }
+
     internal fun changeUltra(options: UltraOptions) {
         options.save(this)
         val ultra = ultraSession ?: return
@@ -1034,18 +1084,21 @@ class ProjectionService : Service() {
         scheduleCanvas(size)
     }
 
-    internal fun ultraIndependentSize(options: UltraOptions): Pair<Int, Int> {
+    internal fun ultraIndependentFrame(options: UltraOptions): UltraMapFrame {
         val (w, h) = ultraPreviewSize()
-        val map = if (options.vehicle == UltraOutput.MAIN && (state.value.model.usesNiu || state.value.model == InstrumentModel.NIU_BLE))
-            UltraBox(0f, 0f, w.toFloat(), h.toFloat())
-        else ultraLayout(w.toFloat(), h.toFloat(), options.pressure, options.style, options.proportion).map
-        return ultraCanvasSizes(map, options).first()
+        val full = options.vehicle == UltraOutput.MAIN && (state.value.model.usesNiu || state.value.model == InstrumentModel.NIU_BLE)
+        return ultraIndependentFrame(w.toFloat(), h.toFloat(), options, full)
     }
 
-    internal fun ultraTargets(options: UltraOptions): List<Pair<Int, Int>> {
+    internal fun ultraTargets(options: UltraOptions, host: LocalCarLifeHost? = null): List<Pair<Int, Int>> {
         if (!options.enabled || options.fill || options.independentMap) return emptyList()
-        val (w, h) = ultraPreviewSize()
-        return ultraCanvasSizes(ultraLayout(w.toFloat(), h.toFloat(), options.pressure, options.style, options.proportion).map, options)
+        val output = ultraGeometry()
+        val measurement = currentDock(host)?.measurement(options)
+        // Preserve the original rounded request until there is a reliable observation.
+        val (w, h) = if (measurement != null) niuDashLogicalSize(output.width, output.height, output.compensation)
+            else output.previewSize().let { it.first.toFloat() to it.second.toFloat() }
+        val map = ultraLayout(w, h, options.pressure, options.style, options.proportion).videoMap
+        return ultraCanvasSizes(map, options, measurement, output.width / w)
     }
 
     internal fun requestUltraPreview(enabled: Boolean) {
@@ -1053,17 +1106,23 @@ class ProjectionService : Service() {
         source?.refreshDecoder()
     }
 
-    internal fun ultraPreviewSize(): Pair<Int, Int> {
+    private data class UltraGeometry(val width: Int, val height: Int, val compensation: NiuAspectCompensation) {
+        fun previewSize() = compensation.requestedSourceLayout(width, height)
+    }
+
+    internal fun ultraPreviewSize() = ultraGeometry().previewSize()
+
+    private fun ultraGeometry(): UltraGeometry {
         val model = state.value.model
         if (model == InstrumentModel.NIU_BLE) {
             val photo = niuBlePhotoOptions()
-            return photo.compensation.requestedSourceLayout(photo[NiuPhotoField.WIDTH], photo[NiuPhotoField.HEIGHT])
+            return UltraGeometry(photo[NiuPhotoField.WIDTH], photo[NiuPhotoField.HEIGHT], photo.compensation)
         }
-        if (!model.usesNiu) return 800 to 336
+        if (!model.usesNiu) return UltraGeometry(800, 336, NiuAspectCompensation(enabled = false))
         val settings = niuSettings(model)
         val area = displayArea(model).bounded(settings.width, settings.height)
-        return settings.aspectCompensation.requestedSourceLayout(
-            settings.width - area.left - area.right, settings.height - area.top - area.bottom)
+        return UltraGeometry(settings.width - area.left - area.right, settings.height - area.top - area.bottom,
+            settings.aspectCompensation)
     }
     private val batteryPrefs by lazy { getSharedPreferences("bms_connection", MODE_PRIVATE) }
     private val batteryEnabledState by lazy { MutableStateFlow(batteryPrefs.getBoolean("enabled", false)) }
@@ -1242,7 +1301,7 @@ class ProjectionService : Service() {
     private var pendingProfileApSave: Triple<String, PanelAp, String>? = null
     private var selectedAp: Hotspot? = null
     private var inspection = 0
-    private var source: CarLifeSession? = null
+    @Volatile private var source: CarLifeSession? = null
     private var output: InstrumentOutput? = null
     private var pendingCarLifeOutput = false
     @Volatile private var hotspotDecoderRecovery: NiuDecoderRecovery? = null
@@ -1781,8 +1840,8 @@ class ProjectionService : Service() {
     override fun onCreate() {
         super.onCreate()
         widgetObserver = kotlinx.coroutines.CoroutineScope(Dispatchers.Main.immediate).launch {
-            state.map { it.carLifeRunning to it.pictureReady }.distinctUntilChanged().collect { (active, ready) ->
-                CarLifeWidget.session(this@ProjectionService, active, ready)
+            state.map { CarLifeWidgetStatus.from(it) }.distinctUntilChanged().collect { status ->
+                CarLifeWidget.session(this@ProjectionService, status)
             }
         }
         NiuDiagnosticArchive.install(java.io.File(noBackupFilesDir, "Diagnostics"),
@@ -5015,6 +5074,8 @@ class ProjectionService : Service() {
         val provider: NiuAuthorizedVehicleProjectionSession?,
         val generation: Long,
         val vehicleDigest: String?,
+        val hotspotId: Long?,
+        val setupBound: Boolean,
     )
 
     private var activeNiuLaunchIdentity: NiuRetryLaunchIdentity? = null
@@ -5025,6 +5086,9 @@ class ProjectionService : Service() {
             provider = provider,
             generation = provider?.let { runCatching { it.generation() }.getOrNull() } ?: -1L,
             vehicleDigest = runCatching { currentNiuVehicleDigest() }.getOrNull(),
+            hotspotId = niuTempHotspotIdentity(niuTempHotspotProfile()),
+            setupBound = provider != null && provider === niuSetupProvider &&
+                niuSetupMode == NiuConnectionMode.PHONE_HOTSPOT && niuSetupTarget != null,
         )
     }
 
@@ -5043,6 +5107,8 @@ class ProjectionService : Service() {
         val launchProvider: NiuAuthorizedVehicleProjectionSession?,
         val launchGeneration: Long,
         val launchVehicleDigest: String?,
+        val launchHotspotId: Long?,
+        val mayReauthorize: Boolean,
     )
 
     private fun captureNiuRetryContext(
@@ -5050,6 +5116,7 @@ class ProjectionService : Service() {
         testPattern: Boolean,
         activeSource: CarLifeSession?,
         launchIdentity: NiuRetryLaunchIdentity,
+        sentVideo: Boolean = false,
     ): NiuRetryContext {
         val niu = niuSettings(model)
         val mode = niu.connectionMode
@@ -5067,17 +5134,23 @@ class ProjectionService : Service() {
             launchProvider = launchIdentity.provider,
             launchGeneration = launchIdentity.generation,
             launchVehicleDigest = launchIdentity.vehicleDigest,
+            launchHotspotId = launchIdentity.hotspotId,
+            mayReauthorize = niu.sameVehicleReauth && sentVideo && launchIdentity.setupBound,
         )
     }
 
     private var niuRetryRunnable: Runnable? = null
+    private var niuReauthorization: kotlinx.coroutines.Job? = null
     private fun clearNiuRetryTimer() {
+        niuReauthorization?.cancel()
+        niuReauthorization = null
         niuRetryRunnable?.let(main::removeCallbacks)
         niuRetryRunnable = null
     }
 
     private fun niuRetryContextValid(context: NiuRetryContext): Boolean {
-        if (niuNavigationBusy() || independentBusy()) return false
+        if (niuNavigationBusy() || independentBusy() ||
+            (context.launchHotspotId != null && !niuTempHotspotIdentityCurrent(context.launchHotspotId))) return false
         val model = state.value.model
         val niu = runCatching { if (model.usesNiu) niuSettings(model) else null }.getOrNull()
         val modelAndModeMatch = model == context.model && niu != null &&
@@ -5127,12 +5200,13 @@ class ProjectionService : Service() {
         niuAutoStopOutputRetryExhausted = false
         niuAutoStopOutputRunActive = false
         niuAutoStopPolicy.disarm()
-        record("小牛重连已取消：车型、连接方式、仪表地址、车辆身份、授权会话或车辆导航状态已变化")
+        record("NIU retry cancelled: " + niuRetryIssue(context))
+        record(message)
         releaseNiuJoin()
         clearNiuSetupTarget()
         releaseNiuTempHotspotOnLifecycle()
         if (output == null) {
-            mutableState.update { it.copy(connecting = false, output = message) }
+            mutableState.update { it.copy(connecting = false, connected = false, connection = message, output = message) }
         }
     }
 
@@ -5156,6 +5230,121 @@ class ProjectionService : Service() {
         if (!connectNiuAp(wasTest)) scheduleNiuRetry(context)
     }
 
+    private fun niuRetryIssue(c: NiuRetryContext): String {
+        val model = state.value.model
+        return when {
+            c.token != niuReconnectToken -> "cancelled"
+            model != c.model -> "model"
+            !model.usesNiu || niuSettings(model).connectionMode != c.mode -> "mode"
+            output != null || independentBusy() || niuJoin.pending -> "occupied"
+            niuNavigationBusy() -> "navigation"
+            !c.testPattern && source !== c.source -> "source"
+            currentNiuVehicleDigest() != c.launchVehicleDigest -> "vehicle"
+            niuSettings(model).targetOverride(c.mode) != c.manualTarget ||
+                niuSetupMode != c.setupMode || niuSetupTarget != c.setupTarget -> "target"
+            c.launchHotspotId != null && !niuTempHotspotIdentityCurrent(c.launchHotspotId) -> "hotspot"
+            niuValidatedProvider() !== c.launchProvider -> "provider"
+            else -> "authorization"
+        }
+    }
+
+    private fun samePhoneOwner(c: NiuRetryContext): Boolean {
+        if (c.token != niuReconnectToken || c.mode != NiuConnectionMode.PHONE_HOTSPOT ||
+            c.setupMode != c.mode || c.testPattern || c.source == null || source !== c.source ||
+            c.model != state.value.model || output != null || route != null || independentBusy() ||
+            niuJoin.pending || niuNavigationBusy() || c.setupTarget == null ||
+            niuSetupMode != c.mode || niuSetupTarget != c.setupTarget || niuSetupModel != c.model ||
+            c.setupProvider !== c.launchProvider || niuSetupProvider !== c.setupProvider ||
+            c.setupGeneration != c.launchGeneration || niuSetupGeneration != c.setupGeneration ||
+            c.launchVehicleDigest == null || currentNiuVehicleDigest() != c.launchVehicleDigest ||
+            (c.launchHotspotId != null && !niuTempHotspotIdentityCurrent(c.launchHotspotId))) return false
+        val settings = niuSettings(c.model)
+        return settings.sameVehicleReauth && settings.connectionMode == c.mode && settings.targetOverride(c.mode).isBlank() &&
+            niuManualLocalOverride(settings) == null
+    }
+
+    private fun recoverNiuAuthorization(c: NiuRetryContext): Boolean {
+        if (!NiuPhoneRecovery.eligible(c.mayReauthorize, niuReconnectAttempts, c.launchVehicleDigest,
+                currentNiuVehicleDigest(), samePhoneOwner(c), niuValidatedProvider() == null &&
+                    setupBleLink?.isReleased != false, c.manualTarget)) return false
+        val ready = niuSetupBleReadiness(this)
+        if (ready !is NiuSetupBleReadiness.Ready || ready.digest != c.launchVehicleDigest) {
+            record("NIU retry BLE: " + ready.javaClass.simpleName)
+            return false
+        }
+        clearNiuRetryTimer()
+        niuReconnectAttempts++
+        val status = "仪表已断开，正在重新授权并复核同一车辆"
+        record(status)
+        mutableState.update { it.copy(connected = false, connecting = true, connection = status, output = status) }
+        // The job owns only its new link until all identity, generation and subnet checks pass.
+        niuReauthorization = kotlinx.coroutines.CoroutineScope(Dispatchers.Main).launch {
+            var handedOff = false
+            var authorized = false
+            var phase = "BLE"
+            if (c.token != niuReconnectToken) return@launch
+            val link = NiuSetupBleLink(applicationContext, niuBleLog, { samePhoneOwner(c) },
+                phoneHotspotSetup = true, onWheel = ::onNiuWheel, onPhase = null)
+            link.onReady = { authorized = true }
+            try {
+                val restored = withTimeoutOrNull(NiuPhoneRecovery.AUTH_WINDOW_MS) {
+                    delay(500)
+                    if (!samePhoneOwner(c) || !link.begin(ready.address, ready.digest)) return@withTimeoutOrNull false
+                    phase = "authorization"
+                    while (!authorized && !link.isReleased && samePhoneOwner(c)) delay(100)
+                    if (!authorized || !link.isConnected || !samePhoneOwner(c)) return@withTimeoutOrNull false
+                    val provider = niuValidatedProvider() as? NiuProjectionSessionCoordinator ?: return@withTimeoutOrNull false
+                    val generation = provider.generation()
+                    if (provider === c.launchProvider || generation <= 0L) return@withTimeoutOrNull false
+                    phase = "TCP status"
+                    repeat(3) {
+                        if (!samePhoneOwner(c) || !link.isConnected || provider !== niuValidatedProvider() ||
+                            provider.generation() != generation) return@withTimeoutOrNull false
+                        val info = withContext(Dispatchers.IO) { NiuPhoneRecovery.readStatus(provider, ready.digest) }
+                        if (!samePhoneOwner(c) || !link.isConnected || provider !== niuValidatedProvider() ||
+                            !provider.isReady() || provider.generation() != generation) return@withTimeoutOrNull false
+                        if (info != null && info.canTryTcp(c.mode)) {
+                            phase = "subnet"
+                            val result = niuValidateVehicleProjection(info, c.mode, generation, provider.generation(),
+                                niuLocalInterfacesForMode(c.mode)) as? NiuVehicleAddressResult.Valid
+                                ?: return@withTimeoutOrNull false
+                            if (niuHotspotRoute(result.address.toString()).route == null) return@withTimeoutOrNull false
+                            niuSetupTarget = result.address
+                            niuSetupPeers = null
+                            niuSetupProvider = provider
+                            niuSetupGeneration = generation
+                            retainNiuSetupBleLink(link)
+                            handedOff = true
+                            return@withTimeoutOrNull true
+                        }
+                        delay(700)
+                    }
+                    false
+                } == true
+                if (restored && c.token == niuReconnectToken) {
+                    niuReauthorization = null
+                    // This outage already consumed its BLE attempt. Only a new video write can re-arm it.
+                    val updated = captureNiuRetryContext(c.model, false, c.source, captureNiuRetryLaunchIdentity())
+                    record("NIU retry BLE OK TCP ${niuReconnectAttempts}/5")
+                    if (!niuRetryContextValid(updated) || !connectNiuAp(false)) scheduleNiuRetry(updated)
+                    return@launch
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                record("NIU retry ${error.javaClass.simpleName}")
+            } finally {
+                if (!handedOff) link.cancel("已结束同车重连")
+            }
+            if (c.token == niuReconnectToken && output == null) {
+                niuReauthorization = null
+                record("NIU retry failed: $phase")
+                cancelNiuRetryForChangedContext(c, "同车重新授权或仪表地址复核失败，请手动重连")
+            }
+        }
+        return true
+    }
+
     private fun scheduleNiuRetry(context: NiuRetryContext) {
         if (independentBusy()) {
             niuAutoStopOutputRetryExhausted = false
@@ -5166,6 +5355,7 @@ class ProjectionService : Service() {
             return
         }
         if (!niuRetryContextValid(context)) {
+            if (recoverNiuAuthorization(context)) return
             val busy = niuNavigationBusy()
             cancelNiuRetryForChangedContext(
                 context,
@@ -5174,7 +5364,7 @@ class ProjectionService : Service() {
             )
             return
         }
-        if (niuReconnectAttempts >= 5) {
+        if (niuReconnectAttempts >= NiuPhoneRecovery.MAX_ATTEMPTS) {
             // Keep an already armed observation alive if the same CarLife source still runs
             // and a surviving vehicle BLE link may drop later; never add retry attempts.
             val keepAutoStop = niuAutoStopOutputRunActive && niuAutoStopPolicy.isArmed &&
@@ -5192,18 +5382,21 @@ class ProjectionService : Service() {
             clearNiuSetupTarget()
             releaseNiuTempHotspotOnLifecycle()
             mutableState.update {
-                it.copy(output = "小牛仪表连接多次失败，未确认仪表已恢复，请检查 Wi-Fi 后手动重连")
+                it.copy(connecting = false, connected = false, connection = "小牛仪表连接多次失败，未确认仪表已恢复，请检查 Wi-Fi 后手动重连",
+                    output = "小牛仪表连接多次失败，未确认仪表已恢复，请检查 Wi-Fi 后手动重连")
             }
             return
         }
         val delay = (500L shl niuReconnectAttempts).coerceAtMost(8000L)
         niuReconnectAttempts++
+        mutableState.update { it.copy(connected = false, connecting = true, connection = "仪表已断开，正在重连") }
         val remainingAttempts = (5 - niuReconnectAttempts).coerceAtLeast(0)
         record("小牛 TCP 重连 $niuReconnectAttempts/5（剩余 $remainingAttempts 次），等待 $delay ms")
         clearNiuRetryTimer()
         val retry = Runnable {
             niuRetryRunnable = null
             if (!niuRetryContextValid(context)) {
+                if (recoverNiuAuthorization(context)) return@Runnable
                 val busy = niuNavigationBusy()
                 cancelNiuRetryForChangedContext(
                     context,
@@ -5330,7 +5523,7 @@ class ProjectionService : Service() {
         if (startModel.isNiuProjection) {
             val options = UltraOptions.load(this)
             if (options.enabled) {
-                ultraSession = NiuUltraSession(this, preview, ::stopCarLife).also { it.start(options) }
+                ultraSession = NiuUltraSession(this, preview, openUltraDock(host), ::stopCarLife).also { it.start(options) }
             }
         }
         connectCarLifeSource(host, retryStarterRestart)
@@ -5872,6 +6065,7 @@ class ProjectionService : Service() {
         // A valid navigation ACK may arrive before the first video write.
         // These flags belong to this output session and are accessed on main.
         var niuFrameSent = false
+        var niuSessionSentVideo = false
         var niuReplyReceived = false
         val profile = when {
             model == InstrumentModel.NINEBOT_FIVE ->
@@ -5883,7 +6077,10 @@ class ProjectionService : Service() {
         val niuOptions = niu?.toStreamOptions()
         val cacheScope = if (niu?.connectionMode == NiuConnectionMode.PHONE_HOTSPOT)
             phoneRouteScope(model) else null
-        val phonePeers = if (niu?.connectionMode == NiuConnectionMode.PHONE_HOTSPOT) {
+        // During recovery only use the authorized session's verified endpoint. Never probe
+        // historical addresses from a previous connection or another vehicle on this hotspot.
+        val phonePeers = if (niu?.connectionMode == NiuConnectionMode.PHONE_HOTSPOT &&
+            !(niuReconnectAttempts > 0 && niuSetupMode == NiuConnectionMode.PHONE_HOTSPOT)) {
             val current = phonePeers(model, target.local())
             val discovered = niuSetupPeers
             niuSetupPeers = null
@@ -6002,7 +6199,7 @@ class ProjectionService : Service() {
                         record("小牛投屏中断，仅按现有策略有限重连；未确认仪表已恢复")
                         if (!testPattern && source !== activeSource) return@post
                         val launchIdentity = niuLaunchIdentity ?: captureNiuRetryLaunchIdentity()
-                        scheduleNiuRetry(captureNiuRetryContext(model, testPattern, activeSource, launchIdentity))
+                        scheduleNiuRetry(captureNiuRetryContext(model, testPattern, activeSource, launchIdentity, niuSessionSentVideo))
                         return@post
                     }
                     val sameRouteRetry = profile.retriesPxc() || model.is500rr
@@ -6036,6 +6233,7 @@ class ProjectionService : Service() {
                             if (output === session) niuReconnectAttempts = 0
                         }, 15_000L)
                         niuFrameSent = true
+                        niuSessionSentVideo = true
                         wifiNavigationConnected(session, projected = true)
                         val stage = niuHomeLinkStatus(niuFrameSent, niuReplyReceived)
                         mutableState.update {
@@ -6563,7 +6761,7 @@ class ProjectionService : Service() {
         niuAutoStopBlePhotoActive = false
         niuAutoStopBlePhotoRunActive = false
         widgetObserver?.cancel()
-        CarLifeWidget.session(this, false, false)
+        CarLifeWidget.session(this, CarLifeWidgetStatus.IDLE)
         cancelNiuBleLaunchGate()
         pendingIndependentTimeout?.let { main.removeCallbacks(it) }
         pendingIndependentTimeout = null
@@ -6740,7 +6938,7 @@ class ProjectionService : Service() {
         private var height = requestedHeight
         private var lastPts = 0L
         private var lastReport = 0L
-        private var closed = false
+        @Volatile private var closed = false
         @Volatile var hasPicture = false
             private set
 
@@ -6970,6 +7168,7 @@ class ProjectionService : Service() {
         }
 
         override fun onBitmap(bitmap: Bitmap) {
+            if (source !== this || closed) return
             preview.update(bitmap)
             if (awaitingRecovery != null) {
                 awaitingRecovery = null

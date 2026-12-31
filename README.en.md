@@ -283,7 +283,11 @@ Smart switching prefers the cluster map. About two seconds of black frames or mi
 
 Golden Ratio is the default. Balanced Large Text enlarges the gauges. The requested video uses the actual map window at 2× by default (also 3×, 4× or 4.5×). Only the main stream adds space for the side or bottom bar. The renderer crops source pixels and fits the result uniformly. Video size is subject to encoder limits and host support.
 
-Maps & Media extends the map’s edge colors into any gaps left after fitting. These margins ignore taps. With aspect compensation enabled for NIU Wi-Fi, Ultra lays out the cluster before applying compensation. For example, an 800×260 display at 125% horizontal and 100% vertical uses a 640×260 preview layout and receives an 800×260 frame.
+The first main-screen request uses the map window size and an estimated menu bar. With both crop and percentage set to Auto, three stable samples let the app save separate side and bottom bar ratios for each recognized cluster. The next connection uses the measured ratio. Reset to Auto Crop clears the current cluster’s measurements.
+
+Maps & Media uses the full display for the map. A lightly frosted strip spans the bottom, with dark text on a light tint by day and white text on a dark tint at night. The route shows through wherever it appears in the source map. During independent navigation, up to 250 m of the planned route behind you stays faintly visible. Turn and music cards sit above the strip. Taps on the strip do not reach the map. The position of CarPlay navigation controls depends on whether the map app honors the safe area.
+
+With aspect compensation enabled for NIU Wi-Fi, Ultra lays out the cluster before applying compensation. For example, an 800×260 display at 125% horizontal and 100% vertical uses a 640×260 preview layout and receives an 800×260 frame. Maps & Media fits rounding differences of up to one output pixel to the window. If CarPlay returns a larger mismatch, the full map stays visible and its edge colors extend into the gaps. These margins ignore taps.
 
 Under CarPlay Mode → Ultra Cluster Theme → Theme Library, download Single 547 from Apple. All nine layouts work offline after verification. You can still import a previously supported original ZIP.
 
@@ -541,6 +545,14 @@ Both platforms offer per-fragment writes, an adjustable delay of 0–100 ms, sch
 - For stutter, reduce the byte limit or subsequent JPEG quality one at a time. If the sample fails, check authorization, image channel readiness and the first transfer acknowledgment.
 
 ## Diagnostics
+
+Under Heartbeat and reconnection in NIU Wi-Fi settings, Frame write timeout protection and Reauthorize the same vehicle after disconnection are independent. Both default to on and take effect on the next stream. Turning off frame protection preserves the existing link checks. Reauthorization is available only for Android Phone Hotspot and iOS Compatible Wi-Fi. Each interruption allows one attempt lasting up to 15 seconds. On iOS the app must be in the foreground with the phone unlocked, the original vehicle must have an exact Bluetooth binding and video must have been sent successfully.
+
+With frame protection on, NIU Wi-Fi video writes have a per-frame deadline of about four seconds. Intentional playback delay and configured fragment pacing are counted separately. In Compatible Wi-Fi and Android Phone Hotspot modes, adaptive control reduces the frame rate and bitrate limits under pressure and gradually restores them after stable writes. With latest-frame priority on and intentional delay off, encoder output older than 350 ms is skipped until a keyframe with parameter sets can resume the stream. A static scene alone does not trigger the write deadline.
+
+After successful CarLife projection over an Android phone hotspot, if both Bluetooth authorization and TCP are lost, the app can reauthorize the same vehicle and verify the cluster address within the existing five-attempt budget. It requires the original setup session, Bluetooth permission and a working hotspot. The address check is read-only and never resends the hotspot password. Manual targets, changed identity, a busy vehicle, manual stop or failed verification prevent this takeover. The automatic stop preference still applies. The home widget distinguishes a local preview from an active cluster stream.
+
+Search exported logs for `NIU video`. The startup line includes `efficientVideo` for efficient video compression and `lowBitrate` for low-bitrate adaptation. During transmission, summaries show phone-side processing and write times, queue bytes, cumulative skipped frames and reply age about every ten seconds. Negative values mean unavailable. Actual display time requires observation on the cluster.
 
 - **Automatic credential refresh**. iOS defers automatic refresh during Bluetooth scans, connection, authorization and reconnection. It resumes when Bluetooth is idle and the account and vehicle still match. Android also defers refresh during projection or an active Magic Wheel session.
 - **Bluetooth device selection**. Android checks the device address and lists same-name devices with different addresses separately. For Bluetooth 20 and 21, iOS checks manufacturer data for the full vehicle MAC and groups address matches separately from name hints. Image projection, Magic Wheel and provisioning keep the selected preset and the existing checks when the advertised address is unavailable. A name alone cannot authorize a vehicle.

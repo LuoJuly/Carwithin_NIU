@@ -118,12 +118,14 @@ internal class NiuWriteFeedback(private val maxFps: Int, private val maxRate: In
     val fps get() = minOf(maxFps, maxOf(5, maxFps * (4 - level) / 4))
     val rate get() = minOf(maxRate, maxOf(200_000, maxRate * (4 - level) / 4))
 
-    fun record(ms: Double, now: Long): Boolean {
-        if (ms > maxOf(40.0, 1500.0 / fps)) {
+    fun record(ms: Double, now: Long, pendingBytes: Long = -1): Boolean {
+        // A single very slow write or a large kernel backlog cannot wait for a second stall.
+        val severe = ms >= 250 || pendingBytes >= 96 * 1024
+        if (severe || pendingBytes >= 48 * 1024 || ms > maxOf(40.0, 1500.0 / fps)) {
             stableSince = -1L
             slow++
-            if (slow < 2 || level >= 3 || now - changedAt < 500) return false
-            level++
+            if ((!severe && slow < 2) || level >= 3 || now - changedAt < 500) return false
+            level = minOf(3, level + if (severe) 2 else 1)
         } else {
             slow = 0
             if (stableSince < 0) stableSince = now
@@ -190,6 +192,11 @@ class NiuFrameProtection(
     private val feedback = if (tuning?.adaptive == true) NiuWriteFeedback(fps, cap) else null
     val adaptive get() = feedback != null
     val latest = tuning?.latest == true && stream.activeDelayMs() == 0
+    val freshness = NiuFreshFrames(latest)
+    val sessionSettings = "NIU video fps=$fps kbps=${cap / 1000} efficientVideo=${options.efficientVideo}" +
+        " lowBitrate=${stream.phoneHotspotLowBitrateAdaptive()} delayMs=${stream.activeDelayMs()}" +
+        " watchdog=${stream.autoReconnectOnStall()} latest=$latest adaptive=$adaptive" +
+        " writeTimeoutMs=${if (stream.frameWriteTimeout()) 4000 else 0} replyTimeoutMs=${if (stream.phoneHotspot() && stream.heartbeatTimeoutMillis() > 0) 8000L else stream.heartbeatTimeoutMillis()}"
     val summary = tuning?.let {
         "小牛大帧保护 ${it.enabled} ${it.trigger}/${it.target} KiB ×${it.retries} · 动态码率和帧率 ${it.adaptive} · 合并关键帧 ${it.coalesce} · 优先最新 $latest · 连接保活 ${it.keepAlive}"
     }
@@ -218,9 +225,10 @@ class NiuFrameProtection(
         val quiet = scene?.frameLimit == 12 && tuning?.coalesce != false
         return now - lastKeyAt >= if (quiet) quietSyncMs else if (tuning?.coalesce == true) 800L else 0L
     }
-    fun recordWrite(codec: MediaCodec, ms: Double, now: Long): String? {
+    @JvmOverloads
+    fun recordWrite(codec: MediaCodec, ms: Double, now: Long, pendingBytes: Long = -1): String? {
         val control = feedback ?: return null
-        val changed = control.record(ms, now)
+        val changed = control.record(ms, now, if (latest) pendingBytes else -1)
         policy.setCeiling(control.rate)
         // If a peak already lowered the rate further, its own recovery respects this ceiling.
         if (policy.rate > policy.cap && !setRate(codec, policy.cap, false) && changed)
@@ -245,6 +253,10 @@ class NiuFrameProtection(
 
     // If the fallback YUV encoder cannot take another input, keep the original
     // frame in the stream. The next encoder output can still reference it.
+    fun abandonRetryIfPending() {
+        if (pending != null) abandonRetry()
+    }
+
     fun abandonRetry() {
         pending = null
         misses++

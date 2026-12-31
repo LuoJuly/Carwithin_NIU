@@ -14,6 +14,7 @@ internal fun renderIndependentMap(
     contentWidth: Int,
     contentHeight: Int,
     model: InstrumentModel,
+    mapFraction: Float = 1f,
 ) {
     val stats = NiuRideTracker.stats.value
     NiuNavigationStore.onTrackerSample(context, stats, SystemClock.elapsedRealtime())
@@ -41,6 +42,7 @@ internal fun renderIndependentMap(
         hideNavigationGuidanceCards = nav.hideMapGuidanceCards(model),
         weatherDownPx = nav.weatherDownPx[model] ?: NiuMapAppearancePrefs.defaultWeatherDownPx(model),
         weatherLeftPx = nav.weatherLeftPx[model] ?: 0,
+        mapFraction = mapFraction,
     )
 }
 

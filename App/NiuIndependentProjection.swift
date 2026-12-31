@@ -3417,6 +3417,18 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     private var generation = UUID()
     private var mode: NiuProjectionSourceMode = .carPlay
     private var targetSize = CGSize(width: 345, height: 255)
+    // Paint the full map, but keep navigation cards and the rider above the translucent Ultra strip.
+    var ultraVisibleMapFraction: CGFloat = 1 {
+        didSet {
+            if oldValue != ultraVisibleMapFraction { pendingExplicitMapRefresh = true }
+        }
+    }
+    private func mapHUDSize(_ size: CGSize, visibleFraction: CGFloat? = nil) -> CGSize {
+        CGSize(width: size.width, height: size.height * (visibleFraction ?? ultraVisibleMapFraction))
+    }
+    private var mapAnchorHeight: Double {
+        Double(alignWithInstrumentDot ? targetSize.height : mapHUDSize(targetSize).height)
+    }
     private var dashboardFPS = 5
     private var running = false
 
@@ -5532,7 +5544,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         if let destination { points.append(destination) }
         let margin = 8.0
         let outputWidth = Double(targetSize.width)
-        let outputHeight = Double(targetSize.height)
+        let outputHeight = Double(mapHUDSize(targetSize).height)
         for point in points {
             guard let world = NiuAmapStaticMapProjection.worldPoint(forWGS84: point, zoom: basemap.zoom) else {
                 return false
@@ -5587,10 +5599,12 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         let requestPadding = max(2, 24 / max(scaleX, scaleY))
         let points = overviewWGS84Points(for: location)
         guard let viewport = NiuAmapStaticMapProjection.fittedViewport(
-            pointsWGS84: points, width: Double(requestWidth), height: Double(requestHeight), padding: requestPadding
+            pointsWGS84: points, width: Double(requestWidth),
+            height: Double(requestHeight) * Double(ultraVisibleMapFraction), padding: requestPadding
         ) else { return nil }
-        let centerGcj = NiuAmapWeb.roundedGcj02Coordinate(viewport.centerGcj02)
         let overviewZoom = max(1, viewport.zoom + min(0, mapZoomStep))
+        guard let center = viewport.requestCenter(zoom: overviewZoom, fullHeight: Double(requestHeight)) else { return nil }
+        let centerGcj = NiuAmapWeb.roundedGcj02Coordinate(center)
         guard let centerWorld = NiuAmapStaticMapProjection.worldPoint(forGcj02: centerGcj, zoom: overviewZoom) else {
             return nil
         }
@@ -5714,7 +5728,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                     basemapZoom: basemap.zoom,
                     basemapOriginX: basemap.originWorldX, basemapOriginY: basemap.originWorldY,
                     basemapWidth: basemap.width, basemapHeight: basemap.height,
-                    scale: basemap.scaleX
+                    scale: basemap.scaleX, anchorHeight: mapAnchorHeight
                 )
                 basemapUsable = NiuAmapBasemapContinuityPolicy.canRender(
                     metrics, preloadEnabled: preload,
@@ -5837,7 +5851,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                     ?? NiuMapProjectedPoint(x: basemap.originWorldX + basemap.width / 2,
                                             y: basemap.originWorldY + basemap.height / 2)
                 let anchor = NiuAmapStaticMapProjection.followingAnchor(width: Double(targetSize.width),
-                                                                       height: Double(targetSize.height))
+                                                                       height: mapAnchorHeight)
                 let scale = basemap.scaleX
                 let affine = NiuAmapStaticMapProjection.followingAffine(riderWorld: riderWorld,
                                                                        headingDegrees: heading,
@@ -5864,8 +5878,9 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                 }
             } else {
                 let scale = CGFloat(max(1, mapZoomFactor))
-                let frame = CGRect(origin: .zero, size: targetSize)
-                let bounds = frame.insetBy(dx: frame.width * (1 - scale) / 2, dy: frame.height * (1 - scale) / 2)
+                let visible = mapHUDSize(targetSize)
+                let bounds = CGRect(x: visible.width * (1 - scale) / 2, y: visible.height * (1 - scale) / 2,
+                                    width: targetSize.width * scale, height: targetSize.height * scale)
                 project = { point in
                     guard let world = NiuAmapStaticMapProjection.worldPoint(forWGS84: point, zoom: basemap.zoom) else {
                         return CGPoint(x: -10000, y: -10000)
@@ -5889,7 +5904,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             let riderWorld = NiuAmapStaticMapProjection.worldPoint(forWGS84: currentWGS, zoom: zoom)
                 ?? NiuMapProjectedPoint(x: 0, y: 0)
             let anchor = NiuAmapStaticMapProjection.followingAnchor(width: Double(targetSize.width),
-                                                                   height: Double(targetSize.height))
+                                                                   height: mapAnchorHeight)
             let scale = NiuAmapStaticMapProjection.followingPixelsPerWorldPixel(
                 latitude: currentWGS.latitude, zoom: zoom,
                 targetWidth: Double(targetSize.width), targetHeight: Double(targetSize.height),
@@ -5907,12 +5922,13 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             }
         } else {
             let points = overviewWGS84Points(for: location)
+            let visible = mapHUDSize(targetSize)
             let viewport = NiuAmapStaticMapProjection.fittedViewport(
-                pointsWGS84: points, width: Double(targetSize.width),
-                height: Double(targetSize.height), padding: 24
+                pointsWGS84: points, width: Double(visible.width),
+                height: Double(visible.height), padding: 24
             )
-            let cx = Double(targetSize.width) / 2
-            let cy = Double(targetSize.height) / 2
+            let cx = Double(visible.width) / 2
+            let cy = Double(visible.height) / 2
             let scale = mapZoomFactor
             project = { point in
                 guard let viewport, let mapped = viewport.screenPoint(forWGS84: point) else {
@@ -5927,6 +5943,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             backgroundFill: usedBasemap == nil ? fallbackColor : nil,
             options: routeOptions, selectedIndex: selectedRouteIndex,
             current: currentWGS, destination: destinationWGS,
+            progress: following && routeActive ? currentRouteProgress(for: location) : nil,
             following: following, provider: routeServiceProvider, project: project
         )
         let hudModel: NiuNavigationHUDModel?
@@ -6348,11 +6365,12 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         if following {
             plan = NiuOSMViewportPlanner.following(
                 location: currentWGS, headingDegrees: heading, speedKmh: snapshot.speedKmh,
-                targetWidth: width, targetHeight: height, zoomStep: mapZoomStep)
+                targetWidth: width, targetHeight: height, zoomStep: mapZoomStep, anchorHeight: mapAnchorHeight)
         } else {
             plan = NiuOSMViewportPlanner.overview(
                 pointsWGS84: overviewWGS84Points(for: location),
-                targetWidth: width, targetHeight: height, zoomStep: mapZoomStep, padding: 24)
+                targetWidth: width, targetHeight: height, zoomStep: mapZoomStep, padding: 24,
+                visibleHeight: Double(mapHUDSize(targetSize).height))
         }
         guard let plan else {
             if following, routeActive { refreshNavigationHUDIfNeeded() }
@@ -6491,6 +6509,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             backgroundFill: nil,
             options: routeOptions, selectedIndex: selectedRouteIndex,
             current: currentWGS, destination: destinationWGS,
+            progress: following && routeActive ? currentRouteProgress(for: location) : nil,
             following: following, provider: routeServiceProvider, project: project
         )
         let hudModel: NiuNavigationHUDModel?
@@ -7173,6 +7192,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                                 backgroundFill: UIColor?,
                                 options: [NiuRouteOption], selectedIndex: Int,
                                 current: NiuGeoPoint, destination: NiuGeoPoint?,
+                                progress: NiuRouteProgress?,
                                 following: Bool,
                                 provider: NiuRouteProvider?,
                                 markerRotation: Double = 0,
@@ -7197,32 +7217,41 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             var order = options.indices.filter { $0 != selected }
             if !options.isEmpty { order.append(selected) }
             var paths: [Int: [CGPoint]] = [:]
-            for index in order where !following || index == selected {
-                let geometry = options[index].geometry
-                let points = following ? geometry.remainingPolyline(at: current, maxDistance: self.offRouteDistanceLimit)
-                                       : geometry.points
-                let line = points.map(project)
-                guard line.count > 1, line.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else { continue }
-                if !following { paths[index] = line }
+            func strokeRoute(_ line: [CGPoint], main: Bool, recent: Bool = false) {
+                guard line.count > 1, line.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else { return }
                 let path = UIBezierPath()
                 path.move(to: line[0])
                 for point in line.dropFirst() { path.addLine(to: point) }
                 path.lineJoinStyle = .round
                 path.lineCapStyle = .round
-                let main = index == selected
-                niuDashColor(main ? style.mainEdge : style.edge).setStroke()
+                let opacity: CGFloat = recent ? 0.60 : 1
+                niuDashColor(main ? style.mainEdge : style.edge, alpha: opacity).setStroke()
                 path.lineWidth = CGFloat(main ? style.mainOuterWidth : style.outerWidth)
                 path.stroke()
-                niuDashColor(main ? style.mainCore : style.core).setStroke()
+                niuDashColor(main ? style.mainCore : style.core, alpha: opacity).setStroke()
                 path.lineWidth = CGFloat(main ? style.mainWidth : style.width)
                 path.stroke()
-                if main { self.drawRouteArrows(line, size: size, scale: CGFloat(style.scale)) }
+                if main && !recent { self.drawRouteArrows(line, size: size, scale: CGFloat(style.scale)) }
+            }
+            for index in order where !following || index == selected {
+                let geometry = options[index].geometry
+                if following {
+                    let lines = geometry.navigationLines(progress: progress, maxDistance: self.offRouteDistanceLimit,
+                                                         showRecent: self.ultraVisibleMapFraction < 1)
+                    if !lines.recent.isEmpty { strokeRoute(lines.recent.map(project), main: true, recent: true) }
+                    strokeRoute(lines.ahead.map(project), main: true)
+                } else {
+                    let line = geometry.points.map(project)
+                    guard line.count > 1, line.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else { continue }
+                    paths[index] = line
+                    strokeRoute(line, main: index == selected)
+                }
             }
             let routeEndPoint = options.indices.contains(selected) ? options[selected].geometry.points.last : nil
             if !following && !paths.isEmpty {
                 var avoid = [project(current)]
                 if let end = destination ?? routeEndPoint { avoid.append(project(end)) }
-                self.drawRouteLabels(paths, selected: selected, avoid: avoid, size: size, night: night)
+                self.drawRouteLabels(paths, selected: selected, avoid: avoid, size: self.mapHUDSize(size), night: night)
             }
             if !following, let endPoint = destination ?? routeEndPoint {
                 let point = project(endPoint)
@@ -7278,42 +7307,47 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         }
     }
 
-    /// Draws overview info boxes separately from the cached basemap so opacity changes can
-    /// redraw instantly without requesting a new basemap.
-    // Share one route, GPS fix and basemap. Crop the map before placing HUD elements
-    // so the smaller dial never clips the full-screen turn card or attribution.
-    func ultraSurface(_ size: CGSize?, fallback: CVPixelBuffer) -> CVPixelBuffer? {
+    // The phone and dial may have identical dimensions but different unobstructed HUD areas.
+    // Reuse the map and rider position. Repaint only the cards and attribution when necessary.
+    func ultraSurface(_ size: CGSize?, fallback: CVPixelBuffer, visibleFraction: CGFloat = 1) -> CVPixelBuffer? {
         guard let size else { return nil }
-        guard size != targetSize, let base = lastNavigationBaseImage ?? lastInfoBoxBaseImage,
+        guard size != targetSize || visibleFraction != ultraVisibleMapFraction,
+              let base = lastNavigationBaseImage ?? lastInfoBoxBaseImage,
               let cg = base.cgImage, cg.width >= Int(size.width), cg.height >= Int(size.height) else { return fallback }
-        let deltaX = CGFloat(cg.width) - size.width
-        let deltaY = CGFloat(cg.height) - size.height
-        let y = lastNavigationBaseImage == nil ? deltaY / 2 :
-            CGFloat(NiuAmapStaticMapProjection.followingAnchor(width: Double(deltaX), height: Double(deltaY)).y)
-        let rect = CGRect(x: (deltaX / 2).rounded(), y: y.rounded(),
-                          width: size.width, height: size.height)
-        guard let tile = cg.cropping(to: rect) else { return fallback }
-        let image = UIImage(cgImage: tile)
+        let image: UIImage
+        if size == targetSize {
+            image = base
+        } else {
+            let deltaX = CGFloat(cg.width) - size.width
+            let deltaY = CGFloat(cg.height) - size.height
+            let y = lastNavigationBaseImage == nil ? deltaY / 2 :
+                CGFloat(NiuAmapStaticMapProjection.followingAnchor(width: Double(deltaX), height: Double(deltaY)).y)
+            let rect = CGRect(x: (deltaX / 2).rounded(), y: y.rounded(),
+                              width: size.width, height: size.height)
+            guard let tile = cg.cropping(to: rect) else { return fallback }
+            image = UIImage(cgImage: tile)
+        }
         let painted: UIImage
         if let model = lastNavigationHUDModel, lastNavigationBaseImage != nil {
-            painted = drawNavigationHUD(on: image, model: model, size: size)
+            painted = drawNavigationHUD(on: image, model: model, size: size, visibleFraction: visibleFraction)
         } else {
-            painted = drawOverviewInfoBoxes(on: image, size: size)
+            painted = drawOverviewInfoBoxes(on: image, size: size, visibleFraction: visibleFraction)
         }
         guard let result = painted.cgImage else { return fallback }
         return NiuPixelBufferRenderer.render(image: result, width: Int(size.width), height: Int(size.height)) ?? fallback
     }
 
-    private func drawOverviewInfoBoxes(on baseImage: UIImage, size: CGSize) -> UIImage {
+    private func drawOverviewInfoBoxes(on baseImage: UIImage, size: CGSize, visibleFraction: CGFloat? = nil) -> UIImage {
+        let visible = mapHUDSize(size, visibleFraction: visibleFraction)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.opaque = true
         return UIGraphicsImageRenderer(size: size, format: format).image { context in
             baseImage.draw(in: CGRect(origin: .zero, size: size))
             let cg = context.cgContext
-            let scale = NiuNavigationHUDLayout.renderScale(for: size)
+            let scale = NiuNavigationHUDLayout.renderScale(for: visible)
             cg.scaleBy(x: scale, y: scale)
-            let logical = CGSize(width: size.width / scale, height: size.height / scale)
+            let logical = CGSize(width: visible.width / scale, height: visible.height / scale)
             let routeInfo = drawOverviewRouteInfo(in: cg, size: logical)
             if let weather = mapWeatherSlot.report?.display,
                let temperature = niuWeatherTemperatureText(weather.temperature) {
@@ -7470,8 +7504,9 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     private func drawOpenFreeMapAttribution(on image: UIImage) -> UIImage {
         guard streetBasemap == .openFreeMap else { return image }
         let output = targetSize
-        let scale = NiuNavigationHUDLayout.renderScale(for: output)
-        let logical = CGSize(width: output.width / scale, height: output.height / scale)
+        let visible = mapHUDSize(output)
+        let scale = NiuNavigationHUDLayout.renderScale(for: visible)
+        let logical = CGSize(width: visible.width / scale, height: visible.height / scale)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.opaque = true
@@ -7485,11 +7520,13 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         }
     }
 
-    private func drawNavigationHUD(on baseImage: UIImage, model: NiuNavigationHUDModel, size target: CGSize? = nil) -> UIImage {
+    private func drawNavigationHUD(on baseImage: UIImage, model: NiuNavigationHUDModel, size target: CGSize? = nil,
+                                   visibleFraction: CGFloat? = nil) -> UIImage {
         let output = target ?? targetSize
         let hideNiuPromptCards = self.hideNiuPromptCards
-        let hudScale = NiuNavigationHUDLayout.renderScale(for: output)
-        let size = CGSize(width: output.width / hudScale, height: output.height / hudScale)
+        let visible = mapHUDSize(output, visibleFraction: visibleFraction)
+        let hudScale = NiuNavigationHUDLayout.renderScale(for: visible)
+        let size = CGSize(width: visible.width / hudScale, height: visible.height / hudScale)
         let layout = NiuNavigationHUDLayout.make(in: size, showSpeed: showMapSpeed)
         let colors = mapInfoBoxColors
         let primaryText = niuDashColor(colors.text)

@@ -1412,6 +1412,17 @@
         }
       }
     },
+    "自动模式会记住本台仪表的菜单栏比例，下次连接时按地图窗口申请画面尺寸。恢复自动裁切会清除这台仪表的记录。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auto mode remembers this cluster’s menu bar proportions and requests video sized for the map window on the next connection. Reset to Auto Crop clears this cluster’s measurements."
+          }
+        }
+      }
+    },
     "自动裁切优先识别菜单内边界，未确认时按实际视频尺寸和地图比例计算。手动比例按视频短边计算。": {
       "extractionState": "manual",
       "localizations": {
@@ -99358,6 +99369,50 @@
           "stringUnit": {
             "state": "translated",
             "value": "Link, refresh, and encoding parameters apply to all NIU Wi-Fi connection modes and are saved independently per model; changes take effect on the next start."
+          }
+        }
+      }
+    },
+    "整帧写入超时保护": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Frame write timeout protection"
+          }
+        }
+      }
+    },
+    "整帧写入超时保护默认开启。逐片发送时，单帧写入超过 4 秒会断开连接，不计预设分片间隔。关闭后仍保留单次写入超时和原有链路检测。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Frame write timeout protection is on by default. When sending fragments, a frame taking over 4 seconds to write closes the connection, excluding configured pacing. Individual write timeouts and existing link checks still apply when off."
+          }
+        }
+      }
+    },
+    "断线后同车重新授权": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reauthorize the same vehicle after disconnection"
+          }
+        }
+      }
+    },
+    "投屏中断且原蓝牙授权失效时，仅在前台解锁后尝试重新授权原车一次，不重发热点密码。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "If projection disconnects and Bluetooth authorization expires, try once to reauthorize the original vehicle in the foreground while unlocked. The hotspot password is never resent."
           }
         }
       }

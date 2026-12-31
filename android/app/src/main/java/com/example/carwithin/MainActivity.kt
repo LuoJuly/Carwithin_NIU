@@ -1634,6 +1634,7 @@ class MainActivity : ComponentActivity() {
                                         }
                                     },
                                     { go(Page.ULTRA_THEME) }, sourceLocked = niuOutput && niuControl.selectingLocked,
+                                    host = selectedHost,
                                 )
                                 Page.ULTRA_THEME -> if (service != null) UltraDashboardSettings(
                                     service, state, ultra, { next ->
@@ -2686,7 +2687,10 @@ class MainActivity : ComponentActivity() {
                                     state.model != InstrumentModel.NIU_BLE -> {
                                     val stage = when {
                                         state.outputRunning && state.niuLinkStage.isNotBlank() -> state.niuLinkStage
+                                        state.connecting && !state.outputRunning -> NiuLoc.tr(state.connection)
                                         state.connecting -> "仪表连接中"
+                                        !state.connected && state.connection.isNotBlank() &&
+                                            state.connection != "仪表未连接" -> NiuLoc.tr(state.connection)
                                         else -> "仪表未投屏"
                                     }
                                     "本机 CarLife 已显示 · $stage"

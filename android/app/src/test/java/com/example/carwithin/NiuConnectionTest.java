@@ -833,6 +833,57 @@ public class NiuConnectionTest {
         });
     }
 
+    @Test public void hardDeadlineCoversOnlyInProgressVideoEvenWithoutOptionalWatchdog() {
+        NiuLinkWatchdog guard = new NiuLinkWatchdog();
+        guard.reset(0L, false);
+        assertFalse(guard.writeExpired(60_000_000_000L));
+        guard.beginVideoWrite(10L);
+        assertFalse(guard.writeExpired(4_000_000_009L));
+        guard.allowPacing(100_000_000L);
+        assertFalse(guard.writeExpired(4_000_000_010L));
+        assertTrue(guard.writeExpired(4_100_000_010L));
+        guard.finishVideoWrite();
+        assertFalse(guard.writeExpired(60_000_000_000L));
+        guard.beginVideoWrite(100L);
+        guard.stop();
+        assertFalse(guard.writeExpired(60_000_000_000L));
+    }
+
+    @Test public void stalledFirstVideoClosesSocketWithoutWaitingForWriterOrInsertingStop() throws Exception {
+        CountDownLatch closed = new CountDownLatch(1);
+        runPeer((socket, in, out) -> {
+            socket.setSoTimeout(6500);
+            assertFrame(in, NiuProtocol.START);
+            out.write(reply(6, 7, 0, new byte[]{0}, true));
+            out.flush();
+            assertEquals(-1, in.read());
+            closed.countDown();
+        }, (route, port) -> {
+            try (NiuConnection connection = new NiuConnection(
+                    route, NiuProtocol.FORMAT_COUNTDOWN, STRICT, port, 2000)) {
+                connection.setFragmentedWriteForTest(true);
+                connection.setOutputStreamWrapperForTest(raw -> new OutputStream() {
+                    @Override public void write(int value) throws IOException { raw.write(value); }
+                    @Override public void write(byte[] b, int off, int len) throws IOException {
+                        if (videoPacket(b, off, len)) {
+                            try { assertTrue(closed.await(6, TimeUnit.SECONDS)); }
+                            catch (InterruptedException e) { throw new IOException(e); }
+                            throw new IOException("Socket closed");
+                        }
+                        raw.write(b, off, len);
+                    }
+                });
+                connection.start();
+                try {
+                    connection.send(new byte[2048]);
+                    fail("blocked writer returned normally");
+                } catch (IOException expected) {
+                    assertTrue(expected.getMessage(), expected.getMessage().contains("写入超时"));
+                }
+            }
+        });
+    }
+
     @Test public void videoWriteFailureNeverInsertsStop() throws Exception {
         byte[] picture = new byte[9_000];
         Arrays.fill(picture, (byte) 0x22);

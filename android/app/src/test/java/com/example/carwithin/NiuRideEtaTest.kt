@@ -66,6 +66,64 @@ class NiuRideEtaTest {
         assertEquals(4, route.points.size)
     }
 
+    @Test fun mediaKeepsHardwareDotFixedAndCoversAllCornersAroundEitherMarker() {
+        for ((w,h) in listOf(345f to 255f, 640f to 260f, 800f to 480f)) {
+            val layout = ultraLayout(w, h, true, UltraStyle.MEDIA)
+            for (fixed in listOf(false, true)) {
+                val y = niuMapAnchorY(h, layout.map.h, fixed)
+                assertEquals(.68f * (if (fixed) h else layout.map.h), y, .001f)
+                assertTrue(y < layout.left.y)
+                val k = niuBasemapFollowScale(w, h, 1024, 1024, 1.0, 420.0, 160.0, -40.0, y.toDouble() / h)
+                val farthest = kotlin.math.hypot(w / 2.0, maxOf(y, h - y).toDouble())
+                assertTrue((512 - 160) * k >= farthest)
+            }
+        }
+    }
+
+    @Test fun mediaOverviewKeepsEndpointsAboveTheStripWithoutShorteningTheBasemap() {
+        val points = listOf(NiuGeoPoint(31.0, 121.0), NiuGeoPoint(31.003, 121.001))
+        val route = NiuRoute(points, label = "终点", mapLabel = "路线", attribution = "测试")
+        val fraction = 199f / 260
+        val camera = requireNotNull(niuBasemapOverviewCamera(listOf(route), 1024, 416, fraction))
+        assertEquals(camera, camera.centerAboveStrip(1f))
+        val shifted = camera.centerAboveStrip(fraction)
+        assertEquals(416, shifted.heightPx)
+        val center = niuProjectMercator(shifted.centerGcj, shifted.zoom)
+        val rows = points.map {
+            niuProjectMercator(niuWgs84ToGcj02(it), shifted.zoom).y - center.y + shifted.heightPx / 2.0
+        }
+        val visible = shifted.heightPx * fraction.toDouble()
+        assertEquals(visible / 2, rows.average(), .01)
+        assertTrue(rows.all { it > visible * .1 && it < visible * .9 })
+    }
+
+    @Test fun mediaApproachUsesOnlyNearbyPassedRouteAndStopsAtTheMatchedPoint() {
+        val points = (0..100).map { NiuGeoPoint(31.0, 121.0 + it * .001) }
+        val route = NiuRoute(points, label = "终点", mapLabel = "路线", attribution = "测试")
+        val fix = NiuGeoPoint(31.0, 121.0805)
+        val follow = requireNotNull(niuFollowRoute(route, fix))
+        val recent = route.recentPolyline(follow)
+        assertEquals(points.subList(78, 81), recent.drop(1).dropLast(1))
+        assertEquals(250.0, recent.zipWithNext().sumOf { (a, b) -> niuDistanceMeters(a, b) }, .01)
+        assertEquals(route.remainingPolyline(follow).first(), recent.last())
+        assertTrue(route.recentPolyline(null).isEmpty())
+        assertTrue(route.recentPolyline(follow.copy(offRoute = true)).isEmpty())
+        assertTrue(route.recentPolyline(follow.copy(progressMeters = 0.0)).isEmpty())
+        assertEquals(101, route.points.size)
+    }
+
+    @Test fun mediaApproachClipsALongSegmentEvenWhenBothEndsAreBetweenVertices() {
+        val route = NiuRoute(listOf(NiuGeoPoint(31.0, 121.0), NiuGeoPoint(31.02, 121.0)),
+            label = "终点", mapLabel = "路线", attribution = "测试")
+        val fix = NiuGeoPoint(31.01, 121.0)
+        val recent = route.recentPolyline(niuFollowRoute(route, fix))
+        assertEquals(2, recent.size)
+        assertEquals(250.0, niuDistanceMeters(recent.first(), recent.last()), .01)
+        assertEquals(fix.latitude, recent.last().latitude, 1e-8)
+        val nearStart = route.recentPolyline(niuFollowRoute(route, NiuGeoPoint(31.0001, 121.0)))
+        assertEquals(route.points.first(), nearStart.first())
+    }
+
     @Test fun routeBadgesKeepProviderRecommendationAndSkipTiedOrUnknownFastest() {
         val route = NiuRoute(listOf(NiuGeoPoint(31.0, 121.0), NiuGeoPoint(31.1, 121.1)),
             label = "A", mapLabel = "", attribution = "")

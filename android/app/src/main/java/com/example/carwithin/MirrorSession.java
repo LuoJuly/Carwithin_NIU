@@ -61,6 +61,22 @@ public final class MirrorSession {
     private final android.content.Context context;
     private final P2pController.Route route;
     private final Listener listener;
+
+    private void recordNiuWrite(NiuFrameProtection guard, NiuPhoneHotspotAdaptivePolicy adaptive,
+                                MediaCodec codec, NiuConnection connection, boolean streaming,
+                                long sentNs, long elapsedNs) {
+        long now = sentNs / 1_000_000L;
+        long queue = connection.pendingOutputBytesForAdaptive();
+        if (streaming) {
+            String stats = guard.getFreshness().report(now, elapsedNs / 1_000_000L, queue,
+                connection.lastValidReplyAgeMillis());
+            if (stats != null) listener.log(stats);
+            String adjustment = guard.recordWrite(codec, elapsedNs / 1e6, now, queue);
+            if (adjustment != null) listener.log(adjustment);
+        }
+        if (adaptive != null) adaptive.recordWrite(elapsedNs / 1e6, queue, now);
+    }
+
     private final File capture;
     private final boolean repeatKey;
     private final StreamProfile profile;
@@ -417,6 +433,7 @@ public final class MirrorSession {
             NiuFrameOptions tuning = niuOptions == null ? new NiuFrameOptions() : niuOptions.frames();
             NiuFrameProtection guard = niuLink == null ? null : new NiuFrameProtection(
                 niuOptions == null ? NiuStreamOptions.defaults() : niuOptions, bitrate, fps);
+            if (guard != null) listener.log(guard.getSessionSettings());
             if (guard != null && guard.getSummary() != null) listener.log(guard.getSummary());
             NiuSticker sticker = niuLink != null && tuning.getSticker() &&
                 niuActiveDelayMs == 0 ? new NiuSticker(context, tuning) : null;
@@ -531,7 +548,7 @@ public final class MirrorSession {
                         niuForceRefresh=true;
                     }
                     if (niuForceRefresh && !guard.needsAutoSync(now)) niuForceRefresh=false;
-                    niuForce=niuForceRefresh || niuRefreshPending.get();
+                    niuForce=niuForceRefresh || niuRefreshPending.get() || guard.getFreshness().getNeedsIdr();
                 }
                 int niuTargetFps=fps;
                 if(niuFrame) niuTargetFps = guard.effectiveFps(niuTargetFps);
@@ -653,6 +670,21 @@ public final class MirrorSession {
                         data = keyframeMerge ? Avc.ensureParameterSets(data, csd) : Avc.join(csd, data);
                     }
                     if(key && (!Avc.hasNal(data,7)||!Avc.hasNal(data,8)))throw new IllegalStateException("关键帧缺少 SPS/PPS");
+                    if (guard != null) {
+                        long nowOut = SystemClock.elapsedRealtimeNanos();
+                        if (pending != null) {
+                            if (pending.fresh()) guard.getFreshness().sourceReady(
+                                (pending.ready() - pending.captured()) / 1_000_000L);
+                            guard.getFreshness().encoded((pending.queued() - pending.drawStarted()) / 1_000_000L,
+                                (nowOut - pending.queued()) / 1_000_000L);
+                        }
+                        if (!guard.getFreshness().accept(nowOut / 1000000L, pending == null ? -1 : pending.queued() / 1000000L,
+                                key && Avc.hasNal(data, 5))) {
+                            niuLink.current().resendParameterSetsOnNextIdr();
+                            guard.abandonRetryIfPending();
+                            continue;
+                        }
+                    }
                     byte[] reference = guard == null ? null : guard.process(codec, data,
                         SystemClock.elapsedRealtime(), inFlight.isEmpty() && pending != null);
                     if (guard != null && guard.getDiagnostic() != null) listener.log(guard.getDiagnostic());
@@ -702,12 +734,7 @@ public final class MirrorSession {
                                 } else niuLink.send(frame.data);
                                 packets[0]++;bytes[0]+=frame.data.length;frames++;
                                 long sentNs=SystemClock.elapsedRealtimeNanos(),sendElapsed=sentNs-sendStartedNs;
-                                if (guard != null && packets[0] > 1) {
-                                    String adjustment = guard.recordWrite(codec, sendElapsed / 1e6, SystemClock.elapsedRealtime());
-                                    if (adjustment != null) listener.log(adjustment);
-                                }
-                                if (niuAdaptive != null) niuAdaptive.recordWrite(sendElapsed / 1e6,
-                                    niuLink.current().pendingOutputBytesForAdaptive(), SystemClock.elapsedRealtime());
+                                if (guard != null) recordNiuWrite(guard, niuAdaptive, codec, niuLink.current(), packets[0] > 1, sentNs, sendElapsed);
                                 if(lastOutputNs>0)outputGapMaxNs=Math.max(outputGapMaxNs,sentNs-lastOutputNs);
                                 lastOutputNs=sentNs;maxFrameBytes=Math.max(maxFrameBytes,frame.data.length);if(frame.keyframe)keyCount++;
                                 sendNs+=sendElapsed;sendMaxNs=Math.max(sendMaxNs,sendElapsed);sendCount++;
@@ -774,12 +801,7 @@ public final class MirrorSession {
                             listener.firstSubmission();
                         }
                         long sentNs=SystemClock.elapsedRealtimeNanos(),sendElapsed=sentNs-sendStartedNs;
-                        if (guard != null && packets[0] > 1) {
-                            String adjustment = guard.recordWrite(codec, sendElapsed / 1e6, SystemClock.elapsedRealtime());
-                            if (adjustment != null) listener.log(adjustment);
-                        }
-                        if (niuAdaptive != null) niuAdaptive.recordWrite(sendElapsed / 1e6,
-                            niuLink.current().pendingOutputBytesForAdaptive(), SystemClock.elapsedRealtime());
+                        if (guard != null) recordNiuWrite(guard, niuAdaptive, codec, niuLink.current(), packets[0] > 1, sentNs, sendElapsed);
                         if(lastOutputNs>0)outputGapMaxNs=Math.max(outputGapMaxNs,sentNs-lastOutputNs);
                         lastOutputNs=sentNs;maxFrameBytes=Math.max(maxFrameBytes,data.length);if(key)keyCount++;
                         sendNs+=sendElapsed;sendMaxNs=Math.max(sendMaxNs,sendElapsed);sendCount++;
@@ -802,12 +824,7 @@ public final class MirrorSession {
                         } else niuLink.send(frame.data);
                         packets[0]++;bytes[0]+=frame.data.length;frames++;
                         long sentNs=SystemClock.elapsedRealtimeNanos(),sendElapsed=sentNs-sendStartedNs;
-                        if (guard != null && packets[0] > 1) {
-                            String adjustment = guard.recordWrite(codec, sendElapsed / 1e6, SystemClock.elapsedRealtime());
-                            if (adjustment != null) listener.log(adjustment);
-                        }
-                        if (niuAdaptive != null) niuAdaptive.recordWrite(sendElapsed / 1e6,
-                            niuLink.current().pendingOutputBytesForAdaptive(), SystemClock.elapsedRealtime());
+                        if (guard != null) recordNiuWrite(guard, niuAdaptive, codec, niuLink.current(), packets[0] > 1, sentNs, sendElapsed);
                         if(lastOutputNs>0)outputGapMaxNs=Math.max(outputGapMaxNs,sentNs-lastOutputNs);
                         lastOutputNs=sentNs;maxFrameBytes=Math.max(maxFrameBytes,frame.data.length);if(frame.keyframe)keyCount++;
                         sendNs+=sendElapsed;sendMaxNs=Math.max(sendMaxNs,sendElapsed);sendCount++;
@@ -893,6 +910,8 @@ public final class MirrorSession {
                 if (listener.pxcTrace() != null) listener.pxcTrace().failed(0, e);
                 listener.log("会话失败："+e.getClass().getSimpleName()+" / "+e.getMessage());
                 if(niuLink!=null) {
+                    listener.log("NIU video lost replyAgeMs=" + niuLink.current().lastValidReplyAgeMillis()
+                        + " frames=" + packets[0]);
                     if (niuLink.handlesDashboardRecovery()) {
                         closeReason = "兼容 Wi-Fi 已停止：" + e.getMessage();
                     } else if (niuLink.current().startupConnectFailed()) {

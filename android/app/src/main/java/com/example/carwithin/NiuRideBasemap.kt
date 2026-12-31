@@ -172,6 +172,7 @@ internal fun niuBasemapOverviewCamera(
     routes: List<NiuRoute>,
     widthPx: Int = NIU_BASEMAP_OVERVIEW_WIDTH,
     heightPx: Int = NIU_BASEMAP_OVERVIEW_HEIGHT,
+    mapFraction: Float = 1f,
 ): NiuBasemapCamera? {
     val gcjPoints = routes.flatMap { it.points }
         .filter { it.isValid }
@@ -179,7 +180,7 @@ internal fun niuBasemapOverviewCamera(
     if (gcjPoints.size < 2) return null
     val fitWidth = widthPx * 0.78
     // Fit route bounds into the central 1024x~320 band, leaving vertical imagery for tall previews.
-    val fitHeight = min(heightPx.toDouble(), NIU_BASEMAP_OVERVIEW_CENTRAL_HEIGHT) * 0.78
+    val fitHeight = min(heightPx * mapFraction.toDouble(), NIU_BASEMAP_OVERVIEW_CENTRAL_HEIGHT) * 0.78
     for (zoom in 17 downTo 1) {
         val projected = gcjPoints.map { niuProjectMercator(it, zoom) }
         val minX = projected.minOf { it.x }
@@ -203,6 +204,15 @@ internal fun niuBasemapOverviewCamera(
         zoom,
     )
     return NiuBasemapCamera(center, zoom, widthPx, heightPx)
+}
+
+// Request the full map, shifted south so the route is centred in the clear
+// region. Compute the shift after applying the requested zoom-out level.
+internal fun NiuBasemapCamera.centerAboveStrip(mapFraction: Float): NiuBasemapCamera {
+    if (mapFraction >= 1f) return this
+    val center = niuProjectMercator(centerGcj, zoom)
+    val shift = heightPx * (1.0 - mapFraction) / 2
+    return copy(centerGcj = niuUnprojectMercator(center.copy(y = center.y + shift), zoom))
 }
 
 internal fun niuBasemapEligible(

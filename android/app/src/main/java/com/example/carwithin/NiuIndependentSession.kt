@@ -229,7 +229,9 @@ internal class NiuIndependentSession(
             delayQueue = if (options.activeDelayMs() > 0) NiuFrameDelayQueue(options.activeDelayMs()) else null
             val delayedQueue = delayQueue
             val protection = NiuFrameProtection(options, bitrate, fps)
+            onLog(protection.sessionSettings)
             protection.summary?.let(onLog)
+            val submittedAt = HashMap<Long, Pair<Long, Long>>()
             val sticker = if (options.frames().sticker &&
                 options.activeDelayMs() == 0) NiuSticker(context, options.frames()) else null
             val staticRefresh = NiuStaticRefresh().also {
@@ -279,8 +281,12 @@ internal class NiuIndependentSession(
                             (if (gateNotice.isNotBlank()) " · $gateNotice" else ""))
                 } else {
                     conn.send(frame)
-                    protection.recordWrite(encoder, (SystemClock.elapsedRealtimeNanos() - writeStartedNs) / 1e6,
-                        SystemClock.elapsedRealtime())?.let(onLog)
+                    val elapsed = (SystemClock.elapsedRealtimeNanos() - writeStartedNs) / 1e6
+                    val queue = conn.current().pendingOutputBytesForAdaptive()
+                    val sentAt = SystemClock.elapsedRealtime()
+                    protection.recordWrite(encoder, elapsed, sentAt, queue)?.let(onLog)
+                    protection.freshness.report(sentAt, elapsed.toLong(), queue,
+                        conn.current().lastValidReplyAgeMillis())?.let(onLog)
                     if (adaptive.enabled) adaptive.recordWrite(
                         (SystemClock.elapsedRealtimeNanos() - writeStartedNs) / 1e6,
                         conn.current().pendingOutputBytesForAdaptive(),
@@ -352,10 +358,19 @@ internal class NiuIndependentSession(
                         throw IllegalStateException("关键帧缺少 SPS/PPS")
                     }
                     val outNow = SystemClock.elapsedRealtime()
+                    val timing = submittedAt.remove(info.presentationTimeUs)
+                    if (timing != null) protection.freshness.encoded(timing.second - timing.first, outNow - timing.second)
+                    if (!protection.freshness.accept(outNow, timing?.second ?: -1L, key && Avc.hasNal(frame, 5))) {
+                        conn.current().resendParameterSetsOnNextIdr()
+                        protection.abandonRetryIfPending()
+                        continue
+                    }
                     val reference = protection.process(encoder, frame, outNow, inFlight == 0)
                     protection.diagnostic?.let(onLog)
                     if (reference != null && reference.isEmpty()) {
-                        gpu!!.submit(frameBitmap, maxOf(info.presentationTimeUs + 1, (outNow - began) * 1000L), false)
+                        val retryPts = maxOf(info.presentationTimeUs + 1, (outNow - began) * 1000L)
+                        gpu!!.submit(frameBitmap, retryPts, false)
+                        if (timing != null) submittedAt[retryPts] = timing
                         inFlight++
                         continue
                     }
@@ -488,12 +503,14 @@ internal class NiuIndependentSession(
                             lastMotionAt = -1L
                             lastMotionRefreshAt = frameNow
                         }
-                        if (screenResized || staticKey || ((settled || (periodicAllowed && now >= nextSync)) && protection.needsAutoSync(frameNow))) {
+                        if (protection.freshness.needsIdr || screenResized || staticKey || ((settled || (periodicAllowed && now >= nextSync)) && protection.needsAutoSync(frameNow))) {
                             requestSyncNow(frameNow)
                             if (staticKey) staticRefresh.consumeKeyframeRequest()
                         }
                         val ptsUs = (now - began) * 1000L
                         gpu!!.submit(frameBitmap, ptsUs, true)
+                        if (submittedAt.size >= 4) submittedAt.clear()
+                        submittedAt[ptsUs] = now to SystemClock.elapsedRealtime()
                         conn.current().noteSourceActivity()
                         inFlight++
                         lastEncoderActivity = now
@@ -547,6 +564,9 @@ internal class NiuIndependentSession(
             }
         } catch (error: Exception) {
             val raw = error.message ?: error.javaClass.simpleName
+            if (!stopping.get()) localConnection?.current()?.let {
+                onLog("NIU video lost replyAgeMs=${it.lastValidReplyAgeMillis()} cause=${error.javaClass.simpleName}")
+            }
             val startupFailed = localConnection?.current()?.startupConnectFailed() == true
             val reason = when {
                 stopping.get() || !running.get() -> "已停止独立发送"

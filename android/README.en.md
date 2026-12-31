@@ -36,7 +36,11 @@ Wi-Fi projection reuses an authorized Bluetooth 21 connection matching the selec
 4. The default request prefers a sidebar. Auto crop uses the inner menu edge confirmed by two consecutive samples. Until a stable edge is available at the current resolution, it uses the decoded dimensions and map aspect ratio. Manual controls select left, right, bottom or no crop, plus 4–28% of the shorter side. The main phone view keeps the complete menu and touch area.
 5. Native rendering crops and scales uniformly. Requests use the actual map window at 2× (default), 3×, 4× or 4.5× plus the dock. The 800×336 classic layout at Golden Ratio without tire pressure has a 306×322 window and requests 704×648 with a sidebar. CarLife may return a different size.
 
-Maps & Media extends the map’s edge colors into gaps left after fitting. Navigation buttons keep their positions and touch targets. The extended margins ignore taps.
+The first request uses the map window size and an estimated menu bar. With both crop and percentage set to Auto, three stable samples let the app save separate side and bottom bar ratios for each recognized cluster. The next connection to the same CarLife host uses the measured ratio. Reset to Auto Crop clears the current cluster’s measurements for this host.
+
+Maps & Media uses the full display for the map. A lightly frosted strip spans the bottom, with dark text on a light tint by day and white text on a dark tint at night. The route shows through wherever it appears in the source map. During independent navigation, up to 250 m of the planned route behind you stays faintly visible. Independent navigation prompts and music cards sit above the strip. Taps on the strip do not reach the map. If the strip covers a CarLife control, use the phone’s main screen.
+
+Maps & Media fits rounding differences of up to one output pixel to the window. If CarLife returns a larger mismatch, the full map is preserved and its edge colors extend into the gaps. These margins ignore taps.
 
 On NIU, choose **Independent Map** under **Navigation → Cluster Map Source** in CarLife Ultra. Home switches to Map automatically. Select Cluster for the vehicle to keep the dials and tire pressure around the map. The map uses the actual panel dimensions at the selected quality (2× by default), without a menu crop. Choosing CarLife again on Home restores main screen navigation.
 
@@ -201,6 +205,16 @@ BMS access remains read-only. Version 1.0.10 adds protection, alarm, and MOS inf
 4. If returning to the official Ninebot app invalidates the saved key, use Re-pair (P button).
 
 The 4.3-inch profile starts sending video after a valid heartbeat reply for the current session. Projection ends if an established session receives no valid reply for four seconds.
+
+## NIU Wi-Fi latency and recovery
+
+Under Heartbeat and reconnection in NIU Wi-Fi settings, Frame write timeout protection and Reauthorize the same vehicle after disconnection are independent. Both default to on and take effect on the next stream. Turning off frame protection preserves the existing link checks. Reauthorization is available only for Android Phone Hotspot and iOS Compatible Wi-Fi. Each interruption allows one attempt lasting up to 15 seconds. On iOS the app must be in the foreground with the phone unlocked, the original vehicle must have an exact Bluetooth binding and video must have been sent successfully.
+
+With frame protection on, NIU Wi-Fi video writes have a per-frame deadline of about four seconds. Intentional playback delay and configured fragment pacing are counted separately. In Compatible Wi-Fi and Android Phone Hotspot modes, adaptive control reduces the frame rate and bitrate limits under pressure and gradually restores them after stable writes. With latest-frame priority on and intentional delay off, encoder output older than 350 ms is skipped until a keyframe with parameter sets can resume the stream. A static scene alone does not trigger the write deadline.
+
+After successful CarLife projection over an Android phone hotspot, if both Bluetooth authorization and TCP are lost, the app can reauthorize the same vehicle and verify the cluster address within the existing five-attempt budget. It requires the original setup session, Bluetooth permission and a working hotspot. The address check is read-only and never resends the hotspot password. Manual targets, changed identity, a busy vehicle, manual stop or failed verification prevent this takeover. The automatic stop preference still applies. The home widget distinguishes a local preview from an active cluster stream.
+
+Search exported logs for `NIU video`. The startup line includes `efficientVideo` for efficient video compression and `lowBitrate` for low-bitrate adaptation. During transmission, summaries show phone-side processing and write times, queue bytes, cumulative skipped frames and reply age about every ten seconds. Negative values mean unavailable. Actual display time requires observation on the cluster.
 
 ## LAN browser and BMS
 

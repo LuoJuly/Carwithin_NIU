@@ -351,6 +351,8 @@ internal data class NiuSettings(
     val u3Pro2026: Boolean = false,
     /** Model identity for the Android NXT Hyper / NX Hyper official phone-hotspot capture profile. */
     val phoneHotspotCapture: Boolean = false,
+    val frameWriteTimeout: Boolean = true,
+    val sameVehicleReauth: Boolean = true,
 ) {
     val dynamicFps: Boolean get() = fps == NIU_DYNAMIC_FPS
 
@@ -726,6 +728,7 @@ internal data class NiuSettings(
             dashboardCompatibility,
             capturePhoneHotspot,
             capturePhoneHotspot && nxHyper,
+            frameWriteTimeout,
         )
     }
 
@@ -969,6 +972,8 @@ internal object NiuSettingsCodec {
         put("hotspotCompat", settings.dashboardHotspotCompatEnabled)
         put("adaptivePacing", settings.adaptiveFragmentPacing)
         put("autoReconnect", settings.autoReconnectOnStall)
+        put("frameWriteTimeout", settings.frameWriteTimeout)
+        put("sameVehicleReauth", settings.sameVehicleReauth)
         put("frames", settings.frames.json())
         put("staticFlashSeconds", settings.staticFlashSeconds)
         put("staticFlashStyle", settings.staticFlashStyle.name)
@@ -1100,6 +1105,8 @@ internal object NiuSettingsCodec {
             dashboardHotspotCompatEnabled = json.optBoolean("hotspotCompat", false),
             adaptiveFragmentPacing = json.optBoolean("adaptivePacing", false),
             autoReconnectOnStall = json.optBoolean("autoReconnect", false),
+            frameWriteTimeout = json.optBoolean("frameWriteTimeout", true),
+            sameVehicleReauth = json.optBoolean("sameVehicleReauth", true),
             frames = NiuFrameOptions.load(json.optJSONObject("frames"), json.optInt("staticFlashSeconds", 0)),
             staticFlashSeconds = json.optInt("staticFlashSeconds", 0),
             staticFlashStyle = enumValue(json.optString("staticFlashStyle"), NiuStaticFlashStyle.BREATHE),

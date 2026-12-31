@@ -16,6 +16,7 @@ import Vision
 import Network
 import NetworkExtension
 import CoreLocation
+import CoreBluetooth
 import Vision
 import PhotosUI
 import ImageIO
@@ -585,8 +586,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let scope: String
         let ssid: String?
         let peer: String?
-        let owner: NiuBluetoothViewController?
-        let adapter: NiuHotspotAdapter?
+        var owner: NiuBluetoothViewController?
+        var adapter: NiuHotspotAdapter?
+        let originalVehicle: String?
+        var sentVideo = false
         var recovery = NiuDashboardAP.Recovery()
         var pending: NiuDashboardRecoveryRequest?
         var monitor: Task<Void, Never>?
@@ -599,7 +602,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             self.ssid = ssid
             self.peer = peer
             self.owner = owner
-            self.adapter = peer.flatMap { owner?.dashboardAdapter(for: $0) }
+            let initial = peer.flatMap { owner?.dashboardAdapter(for: $0) }
+            self.adapter = initial
+            let vehicle = NiuKqiCredentialVault.shared.projectionSummary()
+            self.originalVehicle = initial != nil && vehicle?.boundPeerDigest == peer ? vehicle?.vehicleDigest : nil
         }
 
         var authorizedAdapter: NiuHotspotAdapter? {
@@ -3973,7 +3979,42 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         return CGSize(width: screen?.width ?? 800, height: screen?.height ?? 336)
     }
 
+    // A browser viewport or a vehicle model alone does not identify a device.
+    // Never store a Wi-Fi name or vehicle identifier in the calibration keys.
+    private var ultraDockScope: String? {
+        guard isNiuProjection else { return nil }
+        // Selecting a peer and then binding the same peer must produce one identity.
+        let selected = NiuBLEPreset.selected?.digest
+        let bound = NiuKqiCredentialVault.shared.boundPeerDigest()
+        let peer = [selected, bound].compactMap { $0 }.first { !$0.isEmpty }
+        if outputMode == .niuBLE {
+            guard let peer else { return nil }
+            return NiuLaunchFingerprint.make("ble|\(currentNiuModelInfo().fingerprint)|\(peer)")
+        }
+        if let selected, let bound, !selected.isEmpty, selected != bound { return nil }
+        let link = NiuWifiLinkSettings.load().mode
+        let direct = link == .instrumentWiFi && !NiuDashboardAP.selected()
+        let network = direct ? niuScopedJoinName(for: .instrumentWiFi) : nil
+        let identity = peer ?? currentNiuVehicleInfo()?.fingerprint
+        guard identity != nil || network?.isEmpty == false else { return nil }
+        let parts = ["wifi", niuWLANModelKey, NiuCustomPresetStore.activeRecord()?.id ?? "",
+                     identity ?? "", network ?? ""]
+        return NiuLaunchFingerprint.make(parts.joined(separator: "\u{1F}"))
+    }
+
+    private func ultraOutputScaleX(_ size: CGSize) -> CGFloat {
+        guard outputMode == .niu, size.width > 0 else { return 1 }
+        return CGFloat(NiuVideoSettings.load().resolution.width) / size.width
+    }
+
     private func planDisplay(for screen: CarScreen?) -> DisplayPlan {
+        if let dashboard = activeCluster?.ultra {
+            return planDisplay(for: screen, calibration: dashboard.dockCalibration)
+        }
+        return planDisplay(for: screen, calibration: usesUltra ? UltraDockCalibration(scope: ultraDockScope) : nil)
+    }
+
+    private func planDisplay(for screen: CarScreen?, calibration: UltraDockCalibration?) -> DisplayPlan {
         if carLinkHandoff != nil {
             return DisplayPlan(width: 1280, height: 640, fps: 30, codec: .h264, iconWidthMM: CarPlayInfo.defaultWidthPhysicalMM)
         }
@@ -3984,11 +4025,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             return DisplayPlan(width: canvas.width, height: canvas.height, fps: 30, codec: .h264, iconWidthMM: icon)
         }
         if usesUltra {
-            let dock = UltraDockSettings.load()
+            let dock = UltraDockSettings.load(calibration: calibration)
             if UltraMapSource.load().usesMainVideo {
                 let layout = UltraPreferences.localSelection(UltraPreferences.load(), dark: false).layout
                 let output = instrumentOutputSize(screen)
-                let size = UltraMapQuality.load().request(layout: layout, output: output, dock: dock, options: .load())
+                let size = UltraMapQuality.load().request(layout: layout, output: output, dock: dock,
+                                                          options: .load(), outputScaleX: ultraOutputScaleX(output))
                 // Keep the original display density while resizing 110 and its HID range together.
                 return DisplayPlan(width: Int(size.width), height: Int(size.height), fps: 30, codec: .h264,
                                    iconWidthMM: Int((size.width * 311 / 1920).rounded()))
@@ -4622,7 +4664,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     private func configureDisplay(_ config: inout ReceiverConfiguration) {
         let screen = targetScreen
-        let plan = planDisplay(for: screen)
+        let calibration = usesUltra ? UltraDockCalibration(scope: ultraDockScope) : nil
+        let plan = planDisplay(for: screen, calibration: calibration)
         config.rightHandDrive = driveControl.selectedSegmentIndex == 1
         config.width = plan.width; config.height = plan.height
         config.maxFPS = plan.fps; config.videoCodec = plan.codec
@@ -4643,9 +4686,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         config.browserPerformance = selectedPerformance
         config.showTouches = showTouchesSwitch.isOn
         // Both choices use standard CarPlay. Only the local output pipeline differs.
-        let ultra = !projectionStyle.standalone && usesUltra
-            ? UltraDashboard(theme: UltraPreferences.load(), dark: traitCollection.userInterfaceStyle == .dark,
-                             output: instrumentOutputSize(screen)) : nil
+        let ultra: UltraDashboard?
+        if !projectionStyle.standalone && usesUltra {
+            let output = instrumentOutputSize(screen)
+            ultra = UltraDashboard(theme: UltraPreferences.load(), dark: traitCollection.userInterfaceStyle == .dark,
+                                   output: output, dockCalibration: calibration, outputScaleX: ultraOutputScaleX(output))
+        } else {
+            ultra = nil
+        }
         ultra?.onDiagnostic = { [weak self] message in self?.log(message) }
         if ultra != nil { log(CWL("本地合成仪表已启用，等待 CarPlay 实时视频。")) }
         let vehicleMain = CarPlayClusterMode.vehicleMain()
@@ -7525,6 +7573,72 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         log("兼容 Wi-Fi：蓝牙复查 \(state)，仪表 IP \(adapter.dashboardServerIPv4 == nil ? "不可用" : "有效")，本机 IP \(local ? "可用" : "不可用")")
     }
 
+    // Only replace an expired, previously authorized v21 session. Never run the
+    // provisioning submission continuation or replace a live manual connection.
+    private func reauthorizeDashboard(_ runtime: DashboardRuntime, request: NiuDashboardRecoveryRequest) async {
+        guard let old = runtime.owner, old.presentationMode == .networkProvisioning,
+              old.parent == nil, !old.ownsNetworkSession,
+              networkBluetooth === old || networkBluetooth == nil,
+              !NiuBluetoothViewController.blocksAutomaticTicketRefresh,
+              !NiuBluetoothViewController.hasActiveController(otherThan: old),
+              (NiuAuthorizedVehicleAdapterRegistry.shared.projectionInfoSource?.projectionConnectionGeneration ?? 0) == 0,
+              pendingNiuProvisioning == nil, niuSetup == nil, settingsNavigation == nil,
+              CBManager.authorization == .allowedAlways,
+              let preset = NiuBLEPreset.selected, preset.digest == runtime.peer,
+              let vehicle = NiuKqiCredentialVault.shared.projectionSummary(),
+              runtime.recovery.beginReauthorization(enabled: NiuVideoSettings.load().advanced.sameVehicleReauth,
+                  sentVideo: runtime.sentVideo, original: runtime.originalVehicle, current: vehicle.vehicleDigest,
+                  peer: preset.digest, bound: vehicle.boundPeerDigest) else { return }
+        let gate = NiuProvisioningAssistGate(mode: .instrumentWiFi, vehicleTitle: headUnitOutput.selectedTitle,
+            importedVehicleID: importedVehicle?.id, accountVehicle: vehicle.label, presetDigest: preset.digest,
+            presetName: preset.name, wifiBinding: niuBindingName(.instrumentWiFi), boundPeerDigest: vehicle.boundPeerDigest)
+        guard case .connectSelectedDevice = gate.start(hasExistingAuthorizedSession: false, busy: false,
+                                                       selectedPresetDigest: preset.digest) else { return }
+        if networkBluetooth === old { networkBluetooth = nil }
+        old.retainingDashboardSession = nil
+        old.releaseNetworkSession()
+        let candidate = makeNiuBluetoothController(.networkProvisioning)
+        candidate.provisioningGate = gate
+        candidate.allowNetworkSubmission = { false }
+        candidate.provisioningEnvironmentCurrent = { [weak self, weak runtime, weak candidate] in
+            guard let self, let runtime, let candidate, !Task.isCancelled,
+                  self.dashboardCurrent(runtime), runtime.pending === request, request.result == nil,
+                  UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable,
+                  self.networkBluetooth == nil, self.pendingNiuProvisioning == nil, self.niuSetup == nil,
+                  self.settingsNavigation == nil, !NiuBluetoothViewController.hasActiveController(otherThan: candidate),
+                  let live = NiuKqiCredentialVault.shared.projectionSummary() else { return false }
+            return live.vehicleDigest == vehicle.vehicleDigest && live.boundPeerDigest == preset.digest
+        }
+        defer {
+            candidate.provisioningEnvironmentCurrent = nil
+            if runtime.owner !== candidate { candidate.releaseNetworkSession() }
+        }
+        candidate.loadViewIfNeeded()
+        guard candidate.provisioningEnvironmentCurrent?() == true else { return }
+        log("NIU recovery BLE: start")
+        candidate.startHomeScan()
+        let deadline = ProcessInfo.processInfo.systemUptime + 15
+        while !Task.isCancelled, gate.isAwaitingConnection, ProcessInfo.processInfo.systemUptime < deadline {
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            guard candidate.provisioningEnvironmentCurrent?() == true else { return }
+        }
+        guard !Task.isCancelled, candidate.provisioningEnvironmentCurrent?() == true,
+              let adapter = candidate.dashboardAdapter(for: preset.digest),
+              gate.consumeContinuation(environmentCurrent: true) else {
+            log("NIU recovery BLE: stopped")
+            return
+        }
+        gate.markWaitingForNetwork()
+        runtime.owner = candidate
+        runtime.adapter = adapter
+        networkBluetooth = candidate
+        candidate.retainingDashboardSession = { [weak self, weak runtime] in
+            guard let self, let runtime else { return false }
+            return self.dashboardCurrent(runtime)
+        }
+        log("NIU recovery BLE: verified")
+    }
+
     private func recoverDashboard(_ request: NiuDashboardRecoveryRequest, session: UUID) {
         guard let runtime = dashboardRuntime, runtime.session == session, runtime.pending == nil,
               request.result == nil else { request.finish(.stop); return }
@@ -7541,7 +7655,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 runtime.check = nil
             }
             @MainActor func current() -> Bool {
-                !Task.isCancelled && request.result == nil && runtime.pending === request && self.dashboardCurrent(runtime)
+                guard !Task.isCancelled, request.result == nil, runtime.pending === request,
+                      self.dashboardCurrent(runtime) else { return false }
+                if UIApplication.shared.isProtectedDataAvailable, let original = runtime.originalVehicle {
+                    guard let live = NiuKqiCredentialVault.shared.projectionSummary(),
+                          live.vehicleDigest == original, live.boundPeerDigest == runtime.peer else { return false }
+                }
+                return true
             }
             // No BLE command or system join while locked. Wait for foreground
             // when the route is down, otherwise allow a TCP-only recovery.
@@ -7585,6 +7705,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     continue
                 }
                 guard current() else { return }
+                if runtime.authorizedAdapter == nil && (!oldRoute || request.requireFreshStatus) {
+                    await self.reauthorizeDashboard(runtime, request: request)
+                    guard current() else { return }
+                    if runtime.authorizedAdapter != nil { continue } // Refresh the route after BLE I/O.
+                }
                 guard let adapter = runtime.authorizedAdapter, let owner = runtime.owner, let peer = runtime.peer else {
                     if oldRoute, !request.requireFreshStatus, await stable(request.previousTarget, local: local) {
                         request.finish(.retry(request.previousTarget))
@@ -7749,6 +7874,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 if let runtime = dashboardRuntime, runtime.session == sessionID {
                     networkStartupTask?.cancel()
                     if runtime.monitor != nil { log("兼容 Wi-Fi：重连后首帧已写入，继续投屏") }
+                    runtime.sentVideo = true
                     runtime.recovery = NiuDashboardAP.Recovery()
                     monitorDashboard(runtime)
                     watchDashboardSource(runtime)
@@ -14909,8 +15035,11 @@ extension ReceiverViewController {
         return [.page(CWL("CarPlay 模式"), icon: ("car.2.fill", .systemBlue), detail: {
             CarPlayConnectionMode.load().title
         }) { [unowned self] in
+            let dashboard = self.activeCluster?.ultra
+            let scope = dashboard == nil ? self.ultraDockScope : dashboard?.dockCalibration?.scope
             let controller = UIHostingController(rootView: CarPlayModePicker(supportsUltra: self.supportsUltra,
-                bluetoothProjection: self.outputMode == .niuBLE, output: self.instrumentOutputSize(nil), onContentChange: { [weak self] in
+                bluetoothProjection: self.outputMode == .niuBLE, output: self.instrumentOutputSize(nil),
+                dockScope: scope, transientDockReport: dashboard?.transientDockReport ?? "", onContentChange: { [weak self] in
                 self?.sameDevice.startGuidanceIfNeeded()
             }, sourceLocked: self.isNiuProjection && !self.niuSourceSelectionEditable, onSourceChange: { [weak self] source in
                 self?.selectNiuProjectionSource(source == .independent ? .liveMap : .carPlay)
@@ -16284,7 +16413,9 @@ extension ReceiverViewController {
                 }
             ]
         }
-        return SettingsSection(CWL("心跳与自动重连"), footer: detail, details: detailNotes, rows)
+        let timeoutNote = CWL("整帧写入超时保护默认开启。逐片发送时，单帧写入超过 4 秒会断开连接，不计预设分片间隔。关闭后仍保留单次写入超时和原有链路检测。")
+        let authNote = dashboardAP ? "\n" + CWL("投屏中断且原蓝牙授权失效时，仅在前台解锁后尝试重新授权原车一次，不重发热点密码。") : ""
+        return SettingsSection(CWL("心跳与自动重连"), footer: detail, details: detailNotes + "\n" + timeoutNote + authNote, rows)
     }
 
     private func niuPacketLogSection(_ settings: NiuVideoSettings) -> SettingsSection {
@@ -16414,6 +16545,10 @@ extension ReceiverViewController {
             .control(CWL("大变化后刷新画面"), icon: ("waveform.path.ecg", .systemTeal), niuMotionRefreshSwitch),
         ]
         var transport: [SettingsRow] = [
+            niuToggleRow(CWL("整帧写入超时保护"), icon: ("timer", .systemBlue),
+                         value: settings.advanced.frameWriteTimeout, enabled: editable) { [unowned self] value in
+                self.saveNiuAdvanced { $0.frameWriteTimeout = value }
+            },
             niuToggleRow(CWL("链路卡顿重连"), icon: ("arrow.clockwise", .systemGreen),
                          value: settings.advanced.linkWatchdogReconnect, enabled: editable) { [unowned self] value in
                 self.saveNiuAdvanced { $0.linkWatchdogReconnect = value }
@@ -16421,6 +16556,10 @@ extension ReceiverViewController {
             },
         ]
         if ap {
+            transport.append(niuToggleRow(CWL("断线后同车重新授权"), icon: ("arrow.clockwise", .systemTeal),
+                value: settings.advanced.sameVehicleReauth, enabled: editable) { [unowned self] value in
+                self.saveNiuAdvanced { $0.sameVehicleReauth = value }
+            })
             let tuning = settings.advanced.frames.bounded.latency
             func option(_ title: String, _ icon: String, _ key: WritableKeyPath<NiuLatencyOptions, Bool>) -> SettingsRow {
                 self.niuToggleRow(title, icon: (icon, .systemTeal), value: tuning[keyPath: key],
@@ -18737,6 +18876,7 @@ extension ReceiverViewController {
         independentUltra?.stop()
         independentUltra = nil
         independentCluster = nil
+        independentCoordinator.producer.ultraVisibleMapFraction = 1
     }
 
     private func bindIndependentOutput(_ dashboard: UltraDashboard?, token: UUID, wifi: Bool) {
@@ -18749,7 +18889,6 @@ extension ReceiverViewController {
             return
         }
         // The raw map and composed instruments share the standalone map producer.
-        dashboard.select(.localVehicle)
         let cluster = CarPlayClusterSession(mode: .map, supportsGuidance: false, bluetooth: false, ultra: dashboard)
         cluster.phoneSource = .local
         independentCluster = cluster
@@ -18761,11 +18900,13 @@ extension ReceiverViewController {
             guard let self, let dashboard, self.localStartupID == token else { return }
             let producer = self.independentCoordinator.producer
             dashboard.receiveExternalMap(full: producer.ultraSurface(surfaces.full, fallback: frame),
-                                         dial: producer.ultraSurface(surfaces.dial, fallback: frame))
+                                         dial: producer.ultraSurface(surfaces.dial, fallback: frame,
+                                                                     visibleFraction: surfaces.dialVisibleFraction))
         }
         dashboard.resizeExternalMap = { [weak self] next in
             guard let self, self.localStartupID == token, surfaces != next else { return }
             surfaces = next
+            self.independentCoordinator.producer.ultraVisibleMapFraction = next.dialVisibleFraction
             self.independentCoordinator.producer.updateTargetSize(next.canvas)
             if let frame = self.independentCoordinator.latestFrame() { publish(frame) }
         }
@@ -18834,7 +18975,9 @@ extension ReceiverViewController {
         let dashboard = mode == .liveMap && usesUltra && UltraMapSource.load() == .independent
             ? UltraDashboard(theme: UltraPreferences.load(), dark: traitCollection.userInterfaceStyle == .dark,
                              output: outputSize, externalMap: true) : nil
-        let targetSize = dashboard.map { $0.surfaces(window: $0.localMapSize).canvas } ?? outputSize
+        dashboard?.select(.localVehicle)
+        let initialSurfaces = dashboard.map { $0.surfaces(window: $0.localMapSize) }
+        let targetSize = initialSurfaces?.canvas ?? outputSize
         let dashboardFPS = min(60, max(5, NiuVideoSettings.load().effectiveFrameRate))
         switch output {
         case .niu:
@@ -18886,6 +19029,7 @@ extension ReceiverViewController {
             let token = UUID()
             localStartupID = token
             independentWifiSessionID = token
+            independentCoordinator.producer.ultraVisibleMapFraction = initialSurfaces?.dialVisibleFraction ?? 1
             let started = independentCoordinator.start(mode: mode, channel: .wifi, targetSize: targetSize,
                                                        dashboardFPS: dashboardFPS)
             guard started else {
@@ -18957,6 +19101,7 @@ extension ReceiverViewController {
         case .niuBLE:
             let token = UUID()
             localStartupID = token
+            independentCoordinator.producer.ultraVisibleMapFraction = initialSurfaces?.dialVisibleFraction ?? 1
             let started = independentCoordinator.start(mode: mode, channel: .ble, targetSize: targetSize,
                                                        dashboardFPS: dashboardFPS)
             guard started else {
@@ -23702,18 +23847,31 @@ private struct CarPlayModePicker: View {
               ambient: ambient, bottomPressure: showPressure, proportion: proportion, singlePower: singlePower)
     }
 
-    @AppStorage("ultra.lastActualCrop") private var actualCrop = ""
-    private var cropSummary: String? {
-        let fields = actualCrop.components(separatedBy: "|")
-        guard fields.count == 3 else { return nil }
-        let side: String
-        switch fields[1] {
-        case "left": side = CWL("左侧")
-        case "right": side = CWL("右侧")
-        case "bottom": side = CWL("底部")
-        default: side = CWL("不裁切")
+    private struct DockReport: View {
+        @AppStorage private var actualCrop: String
+
+        init(scope: String) {
+            _actualCrop = AppStorage(wrappedValue: "", UltraDockCalibration.reportKey(scope))
         }
-        return CWL("最近回传 {1} · {2} · 裁切 {3} px", [fields[0], side, fields[2]])
+
+        static func summary(_ actualCrop: String) -> String? {
+            let fields = actualCrop.components(separatedBy: "|")
+            guard fields.count == 3 else { return nil }
+            let side: String
+            switch fields[1] {
+            case "left": side = CWL("左侧")
+            case "right": side = CWL("右侧")
+            case "bottom": side = CWL("底部")
+            default: side = CWL("不裁切")
+            }
+            return CWL("最近回传 {1} · {2} · 裁切 {3} px", [fields[0], side, fields[2]])
+        }
+
+        var body: some View {
+            if let cropSummary = Self.summary(actualCrop) {
+                Text(verbatim: cropSummary).font(.footnote).foregroundStyle(.secondary)
+            }
+        }
     }
 
     @ViewBuilder private var dockControls: some View {
@@ -23732,11 +23890,14 @@ private struct CarPlayModePicker: View {
                 }
             }
         }
-        if let cropSummary {
-            Text(verbatim: cropSummary).font(.footnote).foregroundStyle(.secondary)
+        if let dockScope {
+            DockReport(scope: dockScope)
+        } else if let summary = DockReport.summary(transientDockReport) {
+            Text(verbatim: summary).font(.footnote).foregroundStyle(.secondary)
         }
-        if dockMode != .auto || dockPercent != 0 {
+        if dockMode != .auto || dockPercent != 0 || dockScope != nil {
             Button(CWL("恢复自动裁切")) {
+                UltraDockCalibration.reset(scope: dockScope)
                 dockMode = .auto
                 dockPercent = 0
             }
@@ -23773,6 +23934,9 @@ private struct CarPlayModePicker: View {
                 if mapSource != .factory {
                     if dockMode != .full {
                         Text(CWL("自动裁切优先识别菜单内边界，未确认时按实际视频尺寸和地图比例计算。手动比例按视频短边计算。"))
+                        if dockScope != nil {
+                            Text(CWL("自动模式会记住本台仪表的菜单栏比例，下次连接时按地图窗口申请画面尺寸。恢复自动裁切会清除这台仪表的记录。"))
+                        }
                     }
                     Text(CWL("手机保留完整菜单和触控。使用主屏时，切换应用也会同步到仪表。设置在下次启动 CarPlay 时生效。"))
                 }
@@ -23788,6 +23952,8 @@ private struct CarPlayModePicker: View {
     let supportsUltra: Bool
     let bluetoothProjection: Bool
     let output: CGSize
+    let dockScope: String?
+    let transientDockReport: String
     let onContentChange: () -> Void
     let sourceLocked: Bool
     let onSourceChange: (UltraMapSource) -> Void

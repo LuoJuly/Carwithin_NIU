@@ -18,6 +18,21 @@ import android.view.View
 import android.widget.RemoteViews
 import java.util.Date
 
+internal enum class CarLifeWidgetStatus {
+    IDLE, CONNECTING, PREVIEW, CASTING;
+
+    companion object {
+        fun from(state: ProjectionState): CarLifeWidgetStatus = when {
+            !state.carLifeRunning -> IDLE
+            !state.pictureReady -> CONNECTING
+            !state.model.usesNiu || state.model == InstrumentModel.NIU_BLE -> CASTING
+            state.connecting -> CONNECTING
+            state.outputRunning && state.connected && !state.testPattern -> CASTING
+            else -> PREVIEW
+        }
+    }
+}
+
 internal enum class WidgetSize {
     SMALL, WIDE, LARGE;
 
@@ -62,7 +77,7 @@ class CarLifeWidget : AppWidgetProvider() {
         private const val FLAGS = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         private const val PREVIEW_MS = 300_000L
         private var active = false
-        private var ready = false
+        private var status = CarLifeWidgetStatus.IDLE
         private var capturedAt = 0L
         private var preview: Bitmap? = null
 
@@ -72,10 +87,10 @@ class CarLifeWidget : AppWidgetProvider() {
         internal fun installed(context: Context) = AppWidgetManager.getInstance(context)
             ?.getAppWidgetIds(ComponentName(context, CarLifeWidget::class.java))?.isNotEmpty() == true
 
-        @Synchronized internal fun session(context: Context, running: Boolean, pictureReady: Boolean) {
-            active = running
-            ready = running && pictureReady
-            if (!ready) preview = null
+        @Synchronized internal fun session(context: Context, next: CarLifeWidgetStatus) {
+            active = next != CarLifeWidgetStatus.IDLE
+            status = next
+            if (next != CarLifeWidgetStatus.CASTING) preview = null
             refresh(context)
         }
 
@@ -110,7 +125,8 @@ class CarLifeWidget : AppWidgetProvider() {
             val data = reading?.takeIf { !active && size != WidgetSize.SMALL }
             val percent = data?.info?.soc
             val text = when {
-                ready -> NiuLoc.tr("投屏中")
+                status == CarLifeWidgetStatus.CASTING -> NiuLoc.tr("投屏中")
+                status == CarLifeWidgetStatus.PREVIEW -> NiuLoc.tr("仅本机预览")
                 active -> NiuLoc.tr("连接中")
                 else -> listOfNotNull(percent?.let { "$it%" }, data?.info?.rangeKm?.let { "$it km" }).joinToString("  ")
             }

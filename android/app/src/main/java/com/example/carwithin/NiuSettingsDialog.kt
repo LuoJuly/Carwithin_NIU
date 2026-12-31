@@ -818,6 +818,8 @@ internal fun NiuVideoSettingsPage(
             dashboardHotspotCompatEnabled = draft.dashboardHotspotCompatEnabled,
             adaptiveFragmentPacing = draft.adaptiveFragmentPacing,
             autoReconnectOnStall = draft.autoReconnectOnStall,
+            frameWriteTimeout = draft.frameWriteTimeout,
+            sameVehicleReauth = draft.sameVehicleReauth,
             staticFlashSeconds = draft.staticFlashSeconds,
             frames = draft.frames,
             staticFlashStyle = draft.staticFlashStyle,
@@ -1633,6 +1635,26 @@ internal fun NiuVideoSettingsPage(
                             ) {
                                 draft = draft.copy(autoReconnectOnStall = it)
                                 touched()
+                            }
+                            NiuSwitchRow(
+                                "整帧写入超时保护",
+                                "单帧写入超过 4 秒时断开卡住的连接，不计预设分片间隔。关闭后仍保留原有链路检测。",
+                                icon = SettingsSymbols.ShieldCheck, accent = IconBlue,
+                                checked = draft.frameWriteTimeout, enabled = !locked,
+                            ) {
+                                draft = draft.copy(frameWriteTimeout = it)
+                                touched()
+                            }
+                            if (draft.connectionMode == NiuConnectionMode.PHONE_HOTSPOT) {
+                                NiuSwitchRow(
+                                    "断线后同车重新授权",
+                                    "CarLife 投屏中断且蓝牙授权失效时，仅尝试重新授权原车一次，不重发热点密码。",
+                                    icon = SettingsSymbols.Refresh, accent = IconOrange,
+                                    checked = draft.sameVehicleReauth, enabled = !locked,
+                                ) {
+                                    draft = draft.copy(sameVehicleReauth = it)
+                                    touched()
+                                }
                             }
                             if (latency != null) {
                                 NiuSwitchRow("连接保活",

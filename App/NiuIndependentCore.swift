@@ -943,7 +943,8 @@ struct NiuOSMViewportPlan: Equatable, Sendable {
 
 enum NiuOSMViewportPlanner {
     static func following(location: NiuGeoPoint, headingDegrees: Double, speedKmh: Double?,
-                          targetWidth: Double, targetHeight: Double, zoomStep: Int) -> NiuOSMViewportPlan? {
+                          targetWidth: Double, targetHeight: Double, zoomStep: Int,
+                          anchorHeight: Double? = nil) -> NiuOSMViewportPlan? {
         guard targetWidth.isFinite, targetHeight.isFinite, targetWidth > 0, targetHeight > 0,
               location.latitude.isFinite, location.longitude.isFinite,
               abs(location.latitude) <= 90, abs(location.longitude) <= 180 else { return nil }
@@ -957,7 +958,7 @@ enum NiuOSMViewportPlanner {
         guard let riderWorld = NiuOSMProjection.worldPoint(
             forWGS84: location, zoom: zoom, referenceLongitude: referenceLongitude
         ) else { return nil }
-        let anchor = NiuAmapStaticMapProjection.followingAnchor(width: targetWidth, height: targetHeight)
+        let anchor = NiuAmapStaticMapProjection.followingAnchor(width: targetWidth, height: anchorHeight ?? targetHeight)
         let heading = NiuNavigationGeometry.normalizedHeading(headingDegrees)
         let transform = NiuAmapStaticMapProjection.followingAffine(
             riderWorld: riderWorld, headingDegrees: heading, anchor: anchor, scale: scale)
@@ -967,8 +968,10 @@ enum NiuOSMViewportPlanner {
     }
 
     static func overview(pointsWGS84: [NiuGeoPoint], targetWidth: Double, targetHeight: Double,
-                         zoomStep: Int, padding: Double = 24) -> NiuOSMViewportPlan? {
+                         zoomStep: Int, padding: Double = 24, visibleHeight: Double? = nil) -> NiuOSMViewportPlan? {
         guard targetWidth.isFinite, targetHeight.isFinite, targetWidth > 0, targetHeight > 0 else { return nil }
+        let fitHeight = visibleHeight ?? targetHeight
+        guard fitHeight.isFinite, fitHeight > 0, fitHeight <= targetHeight else { return nil }
         let valid = pointsWGS84.filter {
             $0.latitude.isFinite && $0.longitude.isFinite &&
                 abs($0.latitude) <= 90 && abs($0.longitude) <= 180
@@ -984,9 +987,9 @@ enum NiuOSMViewportPlanner {
         let ys = projected.map(\.y)
         let minX = xs.min() ?? 0, maxX = xs.max() ?? 0
         let minY = ys.min() ?? 0, maxY = ys.max() ?? 0
-        let safePadding = max(0, min(min(targetWidth, targetHeight) * 0.4, padding.isFinite ? padding : 24))
+        let safePadding = max(0, min(min(targetWidth, fitHeight) * 0.4, padding.isFinite ? padding : 24))
         let availableWidth = max(1, targetWidth - safePadding * 2)
-        let availableHeight = max(1, targetHeight - safePadding * 2)
+        let availableHeight = max(1, fitHeight - safePadding * 2)
         var baseFitZoom = NiuOSMTilePolicy.minimumZoom
         for zoom in stride(from: fitZoom, through: NiuOSMTilePolicy.minimumZoom, by: -1) {
             let factor = pow(2.0, Double(zoom - fitZoom))
@@ -1003,7 +1006,7 @@ enum NiuOSMViewportPlanner {
         let transform = NiuMapAffineTransform(
             a: 1, b: 0, c: 0, d: 1,
             tx: targetWidth / 2 - centerX,
-            ty: targetHeight / 2 - centerY)
+            ty: fitHeight / 2 - centerY)
         return makePlan(following: false, zoom: zoom, headingDegrees: 0,
                         referenceLongitude: referenceLongitude,
                         width: targetWidth, height: targetHeight, transform: transform)
@@ -1272,7 +1275,7 @@ enum NiuOSMPrefetchPlanner {
             if seen.insert(source).inserted { ordered.append(source) }
         }
 
-        var index = max(0, upperBound(cumulative, start) - 1)
+        var index = max(0, geometry.firstPointIndex(after: start) - 1)
         if index >= points.count - 1 { return [] }
         while index < points.count - 1 && cumulative[index + 1] <= start {
             index += 1
@@ -1306,14 +1309,6 @@ enum NiuOSMPrefetchPlanner {
         return ordered
     }
 
-    private static func upperBound(_ values: [Double], _ target: Double) -> Int {
-        var low = 0, high = values.count
-        while low < high {
-            let mid = low + (high - low) / 2
-            if values[mid] <= target { low = mid + 1 } else { high = mid }
-        }
-        return low
-    }
 }
 
 enum NiuOSMBasemapDisplayPhase: String, Equatable, Sendable {
@@ -3201,18 +3196,44 @@ struct NiuRouteGeometry: Equatable, Sendable {
         NiuNavigationGeometry.progress(of: coordinate, in: self)
     }
 
-    func remainingPolyline(at coordinate: NiuGeoPoint, maxDistance: Double) -> [NiuGeoPoint] {
-        guard let p = progress(at: coordinate), !p.isDegenerate, p.traveledMeters > 0,
-              p.distanceFromRouteMeters <= maxDistance else { return points }
-        guard let next = cumulativeMeters.firstIndex(where: { $0 > p.traveledMeters }) else {
-            return Array(points.suffix(1))
+    /// Skip duplicate points at the same distance. Returns endIndex at arrival.
+    fileprivate func firstPointIndex(after meters: Double) -> Int {
+        var low = 0, high = cumulativeMeters.count
+        while low < high {
+            let mid = low + (high - low) / 2
+            if cumulativeMeters[mid] <= meters { low = mid + 1 } else { high = mid }
         }
-        let t = (p.traveledMeters - cumulativeMeters[next - 1]) /
-            (cumulativeMeters[next] - cumulativeMeters[next - 1])
-        let a = points[next - 1], b = points[next]
-        let match = NiuGeoPoint(latitude: a.latitude + (b.latitude - a.latitude) * t,
-                                longitude: a.longitude + (b.longitude - a.longitude) * t)
-        return [match] + Array(points[next...])
+        return low
+    }
+
+    func remainingPolyline(at coordinate: NiuGeoPoint, maxDistance: Double) -> [NiuGeoPoint] {
+        navigationLines(progress: progress(at: coordinate), maxDistance: maxDistance).ahead
+    }
+
+    /// Only MapsMedia needs the recent, dimmed section of the planned route behind the rider.
+    /// Share the GPS match with the navigation HUD and interpolate both ends of the visible segment.
+    func navigationLines(progress: NiuRouteProgress?, maxDistance: Double, showRecent: Bool = false)
+        -> (ahead: [NiuGeoPoint], recent: [NiuGeoPoint]) {
+        guard let p = progress, !p.isDegenerate, p.traveledMeters.isFinite, p.traveledMeters > 0, totalMeters > 0,
+              p.distanceFromRouteMeters <= maxDistance else { return (points, []) }
+        let distance = min(totalMeters, p.traveledMeters)
+        let next = firstPointIndex(after: distance)
+        func point(at meters: Double, before index: Int) -> NiuGeoPoint {
+            let t = (meters - cumulativeMeters[index - 1]) /
+                (cumulativeMeters[index] - cumulativeMeters[index - 1])
+            let a = points[index - 1], b = points[index]
+            return NiuGeoPoint(latitude: a.latitude + (b.latitude - a.latitude) * t,
+                               longitude: a.longitude + (b.longitude - a.longitude) * t)
+        }
+        let match = next == points.endIndex ? points[next - 1] : point(at: distance, before: next)
+        let ahead = [match] + Array(points[next...])
+        guard showRecent else { return (ahead, []) }
+        let cut = max(0, distance - 250)
+        let start = firstPointIndex(after: cut) - 1
+        var recent = Array(points[start..<next])
+        recent[0] = point(at: cut, before: start + 1)
+        if recent.last != match { recent.append(match) }
+        return (ahead, recent)
     }
 
     func upcomingManeuver(traveledMeters: Double) -> NiuUpcomingManeuver? {
@@ -4505,6 +4526,14 @@ struct NiuMapViewport: Equatable, Sendable {
     let originWorldY: Double
     let centerGcj02: NiuGeoPoint
 
+    /// Fit the route above the strip, then request extra map pixels below it at the actual map zoom.
+    func requestCenter(zoom: Int, fullHeight: Double) -> NiuGeoPoint? {
+        guard fullHeight > height else { return centerGcj02 }
+        guard let center = NiuAmapStaticMapProjection.worldPoint(forGcj02: centerGcj02, zoom: zoom) else { return nil }
+        let shifted = NiuMapProjectedPoint(x: center.x, y: center.y + (fullHeight - height) / 2)
+        return NiuAmapStaticMapProjection.gcj02Coordinate(forWorldPoint: shifted, zoom: zoom)
+    }
+
     func screenPoint(forWorld point: NiuMapProjectedPoint) -> NiuMapProjectedPoint {
         NiuMapProjectedPoint(x: point.x - originWorldX, y: point.y - originWorldY)
     }
@@ -4701,13 +4730,13 @@ enum NiuAmapStaticMapProjection {
                                         targetWidth: Double, targetHeight: Double,
                                         basemapZoom: Int, basemapOriginX: Double, basemapOriginY: Double,
                                         basemapWidth: Double, basemapHeight: Double,
-                                        scale: Double = 1.0) -> NiuAmapBasemapViewportMetrics? {
+                                        scale: Double = 1.0, anchorHeight: Double? = nil) -> NiuAmapBasemapViewportMetrics? {
         guard targetWidth.isFinite, targetHeight.isFinite, targetWidth > 0, targetHeight > 0,
               basemapWidth.isFinite, basemapHeight.isFinite, basemapWidth > 0, basemapHeight > 0,
               basemapOriginX.isFinite, basemapOriginY.isFinite,
               let riderWorld = worldPoint(forWGS84: riderWGS84, zoom: basemapZoom) else { return nil }
         let safeScale = scale.isFinite && scale > 0 ? scale : 1.0
-        let anchor = followingAnchor(width: targetWidth, height: targetHeight)
+        let anchor = followingAnchor(width: targetWidth, height: anchorHeight ?? targetHeight)
         func margin(for world: NiuMapProjectedPoint) -> Double? {
             let x = (world.x - basemapOriginX) * safeScale
             let y = (world.y - basemapOriginY) * safeScale
@@ -5872,12 +5901,13 @@ struct NiuWriteFeedback {
     var fps: Int { min(maxFps, max(5, maxFps * (4 - level) / 4)) }
     var rate: Int { min(maxRate, max(200_000, maxRate * (4 - level) / 4)) }
 
-    mutating func record(ms: Double, now: TimeInterval) -> Bool {
-        if ms > max(40, 1500 / Double(fps)) {
+    mutating func record(ms: Double, now: TimeInterval, pendingBytes: Int = -1) -> Bool {
+        let severe = ms >= 250 || pendingBytes >= 96 * 1024
+        if severe || pendingBytes >= 48 * 1024 || ms > max(40, 1500 / Double(fps)) {
             stableSince = nil
             slow += 1
-            guard slow >= 2, level < 3, now - changedAt >= 0.5 else { return false }
-            level += 1
+            guard severe || slow >= 2, level < 3, now - changedAt >= 0.5 else { return false }
+            level = min(3, level + (severe ? 2 : 1))
         } else {
             slow = 0
             if stableSince == nil { stableSince = now }

@@ -430,6 +430,13 @@ struct NiuDisplaySmoke {
             precondition(refused.restartStep(.stop, hasServer: false, check: 4, userStart: true) == .unavailable)
         }
         var recovery = NiuDashboardAP.Recovery()
+        func authorize(_ enabled: Bool = true, video: Bool = true, current: String? = "A", bound: String? = "P") -> Bool {
+            recovery.beginReauthorization(enabled: enabled, sentVideo: video, original: "A",
+                                          current: current, peer: "P", bound: bound)
+        }
+        precondition(!authorize(false) && !authorize(video: false))
+        precondition(!authorize(current: "B") && !authorize(bound: nil) && !authorize(bound: "Q"))
+        precondition(authorize() && !authorize())
         precondition(recovery.observe(.open, hasServer: false) == .poll)
         precondition(recovery.observe(.stop, hasServer: false) == .unavailable)
         precondition(recovery.observe(.open, hasServer: false) == .poll)
@@ -2462,7 +2469,7 @@ struct NiuDisplaySmoke {
 
         let defaultsExpected = NiuAdvancedProjectionSettings()
         precondition(defaultsExpected.adaptiveFragmentPacing)
-        precondition(defaultsExpected.linkWatchdogReconnect)
+        precondition(defaultsExpected.linkWatchdogReconnect && defaultsExpected.frameWriteTimeout && defaultsExpected.sameVehicleReauth)
         precondition(defaultsExpected.staticRefreshInterval == .off)
         precondition(defaultsExpected.staticRefreshEffect == .breathe)
         precondition(!defaultsExpected.showBreathingRing)
@@ -2568,6 +2575,8 @@ struct NiuDisplaySmoke {
         custom.efficientVideo = false
         custom.adaptiveFragmentPacing = false
         custom.linkWatchdogReconnect = false
+        custom.frameWriteTimeout = false
+        custom.sameVehicleReauth = false
         var compatibleFrames = NiuFrameOptions()
         precondition(NiuFrameOptions.triggers.contains(64) && NiuFrameOptions.targets.contains(64))
         let compatibleDefaults = compatibleFrames.resolved(forDashboardAP: true)

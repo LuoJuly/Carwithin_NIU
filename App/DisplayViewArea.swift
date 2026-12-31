@@ -4113,6 +4113,17 @@ enum NiuDashboardAP {
         enum Step: Equatable { case poll, reopen, ready, unavailable, coldStart }
         private var closedSamples = 0
         private var unknownReads = 0
+        private var attemptedAuthorization = false
+
+        mutating func beginReauthorization(enabled: Bool, sentVideo: Bool, original: String?,
+                                          current: String?, peer: String?, bound: String?) -> Bool {
+            guard enabled, sentVideo, !attemptedAuthorization, let original, !original.isEmpty,
+                  original == current, let peer, !peer.isEmpty, peer == bound else { return false }
+            attemptedAuthorization = true
+            closedSamples = 0
+            return true
+        }
+
         private(set) var didReopen = false
         // Called only while the original vehicle, grant and session are still live.
         // An unreadable status resets the closed streak, but does not end the first poll.
@@ -9017,6 +9028,8 @@ struct NiuAdvancedProjectionSettings: Equatable, Sendable {
     /// P2P 兼容会话已接通的既有能力各留独立开关，默认仍为开启。
     var adaptiveFragmentPacing = true
     var linkWatchdogReconnect = true
+    var frameWriteTimeout = true
+    var sameVehicleReauth = true
     var staticRefreshInterval: NiuStaticRefreshInterval = .off
     var staticRefreshEffect: NiuStaticRefreshEffect = .breathe
     var showBreathingRing = false
@@ -9038,6 +9051,8 @@ enum NiuAdvancedProjectionStore {
     private static let frameDefaultsRevisionPrefix = "niuVideo.frameDefaultsRevision."
     private static let adaptivePacingSuffix = "adaptiveFragmentPacing"
     private static let watchdogSuffix = "linkWatchdogReconnect"
+    private static let frameWriteTimeoutSuffix = "frameWriteTimeout"
+    private static let reauthSuffix = "sameVehicleReauth"
     private static let staticIntervalSuffix = "staticRefreshInterval"
     private static let staticEffectSuffix = "staticRefreshEffect"
     private static let ringSuffix = "showBreathingRing"
@@ -9074,6 +9089,8 @@ enum NiuAdvancedProjectionStore {
         }
         if let value = bool(adaptivePacingSuffix) { settings.adaptiveFragmentPacing = value }
         if let value = bool(watchdogSuffix) { settings.linkWatchdogReconnect = value }
+        if let value = bool(frameWriteTimeoutSuffix) { settings.frameWriteTimeout = value }
+        if let value = bool(reauthSuffix) { settings.sameVehicleReauth = value }
         if let raw = defaults.object(forKey: key(model: model, preset: preset, suffix: staticIntervalSuffix)) as? Int,
            let value = NiuStaticRefreshInterval(rawValue: raw) {
             settings.staticRefreshInterval = value
@@ -9116,6 +9133,8 @@ enum NiuAdvancedProjectionStore {
         func storageKey(_ suffix: String) -> String { key(model: model, preset: preset, suffix: suffix) }
         defaults.set(settings.adaptiveFragmentPacing, forKey: storageKey(adaptivePacingSuffix))
         defaults.set(settings.linkWatchdogReconnect, forKey: storageKey(watchdogSuffix))
+        defaults.set(settings.frameWriteTimeout, forKey: storageKey(frameWriteTimeoutSuffix))
+        defaults.set(settings.sameVehicleReauth, forKey: storageKey(reauthSuffix))
         defaults.set(settings.staticRefreshInterval.rawValue, forKey: storageKey(staticIntervalSuffix))
         defaults.set(settings.staticRefreshEffect.rawValue, forKey: storageKey(staticEffectSuffix))
         defaults.set(try? JSONEncoder().encode(settings.frames), forKey: storageKey("frames"))

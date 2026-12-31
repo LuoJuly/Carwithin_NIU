@@ -306,7 +306,7 @@ internal class NiuPreviewView(context: Context) : View(context) {
         target.restoreToCount(saved)
     }
 
-    private fun drawContent(target: Canvas, width: Int, height: Int) {
+    private fun drawContent(target: Canvas, width: Int, height: Int, mapFraction: Float = 1f) {
         if (mode == NiuWifiSourceMode.NAVIGATION) {
             NiuNavRenderer.render(
                 target, width, height, route, stats, heading, gpsStatus, vehicleMode,
@@ -319,6 +319,7 @@ internal class NiuPreviewView(context: Context) : View(context) {
                 weatherLeftPx = weatherLeftPx, mapZoomStep = mapZoomStep,
                 showMapSpeed = showMapSpeed,
                 hideNavigationGuidanceCards = hideNavigationGuidanceCards,
+                mapFraction = mapFraction,
             )
         } else {
             val values = NiuDashData.read(context.applicationContext, stats, dashOptions)

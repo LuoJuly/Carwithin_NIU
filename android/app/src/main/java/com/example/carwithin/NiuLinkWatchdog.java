@@ -1,10 +1,10 @@
 package com.example.carwithin;
 
 /**
- * Per-session link watchdog for the NX Hyper / U3 Pro dashboard-hotspot compatibility chain.
+ * Per-connection watchdog. The hard write deadline also covers the first video frame.
  * Pure time/base state so boundary behavior stays deterministic and testable.
  *
- * <p>All checks are disabled until the first video write succeeds (startup wait excluded),
+ * <p>Optional link checks are disabled until the first video write succeeds (startup wait excluded),
  * and stop permanently on active cancellation, explicit refusal or a terminal failure.
  */
 final class NiuLinkWatchdog {
@@ -20,6 +20,24 @@ final class NiuLinkWatchdog {
     static final long WRITE_STALL_NANOS = 4_000_000_000L;
     static final long BACKLOG_DURATION_NANOS = 3_000_000_000L;
     static final long BACKLOG_LIMIT_BYTES = 96L * 1024L;
+
+    private long writingSince;
+    private boolean writing;
+
+    synchronized void beginVideoWrite(long now) {
+        writingSince = now;
+        writing = true;
+    }
+
+    synchronized void allowPacing(long nanos) { writingSince += nanos; }
+
+    synchronized void finishVideoWrite() { writing = false; }
+
+    // Only time actually inside the packet writer counts. Never depend on the stalled
+    // producer refreshing its source activity or include intentional playout delay.
+    synchronized boolean writeExpired(long now) {
+        return !stopped && writing && now - writingSince >= WRITE_STALL_NANOS;
+    }
 
     private boolean enabled;
     private boolean stopped;
@@ -37,6 +55,7 @@ final class NiuLinkWatchdog {
     synchronized void reset(long nowNanos, boolean enabled) {
         this.enabled = enabled;
         stopped = false;
+        writing = false;
         runtimeStarted = false;
         lastInboundDataNanos = nowNanos;
         lastSuccessfulWriteNanos = 0L;

@@ -279,6 +279,9 @@ final class ClusterBluetoothDecoder: @unchecked Sendable {
     private var lastDecoded: TimeInterval?
     private var refreshOnKey = false
     var ultraDecodedAt: TimeInterval? { lock.withLock { lastDecoded } }
+    var timedUltraFrame: (image: CVPixelBuffer?, time: TimeInterval?) {
+        lock.withLock { (latest, lastDecoded) }
+    }
     func requestUltraRebuild() { lock.withLock { refreshOnKey = true } }
     private var failed = false
     private var reportedError = false

@@ -16,19 +16,19 @@ import org.junit.Test
 class NiuLayoutCaptureTest {
     @Test
     fun mapsMediaExtendsOnlyTheMapPastItsFittedEdges() {
-        val source = Bitmap.createBitmap(1280, 309, Bitmap.Config.ARGB_8888)
+        val source = Bitmap.createBitmap(1280, 400, Bitmap.Config.ARGB_8888)
         val output = Bitmap.createBitmap(800, 260, Bitmap.Config.ARGB_8888)
         val renderer = UltraRenderer()
         val paint = android.graphics.Paint()
         for (side in listOf(UltraMapMode.LEFT, UltraMapMode.RIGHT)) {
-            // A 62 px menu leaves just under 8 px of padding per side at 800×260.
-            val start = if (side == UltraMapMode.LEFT) 62f else 0f
-            val end = start + 1218f
+            // An 80 px menu leaves 10 px of padding per side at 800×260.
+            val start = if (side == UltraMapMode.LEFT) 80f else 0f
+            val end = start + 1200f
             source.eraseColor(Color.MAGENTA)
             Canvas(source).apply {
-                drawRect(start, 0f, end, 309f, paint.apply { color = Color.BLACK })
-                drawRect(start, 0f, start + 12, 309f, paint.apply { color = Color.BLUE })
-                drawRect(end - 12, 0f, end, 309f, paint.apply { color = Color.GREEN })
+                drawRect(start, 0f, end, 400f, paint.apply { color = Color.BLACK })
+                drawRect(start, 0f, start + 12, 400f, paint.apply { color = Color.BLUE })
+                drawRect(end - 12, 0f, end, 400f, paint.apply { color = Color.GREEN })
             }
             renderer.options = UltraOptions(enabled = true, style = UltraStyle.MEDIA,
                 mapMode = side, menuPercent = 20)
@@ -38,6 +38,37 @@ class NiuLayoutCaptureTest {
             check(output.getPixel(400, 95) == Color.BLACK)
             check(hit.touch(0f, .4f) == null && hit.touch(.999f, .4f) == null)
             check(hit.touch(.5f, .4f) != null)
+        }
+    }
+
+    @Test
+    fun mediaStripShowsOriginalRowsAtBothEdgesAndDoesNotForwardTouches() {
+        val source = Bitmap.createBitmap(1280, 520, Bitmap.Config.ARGB_8888)
+        val output = Bitmap.createBitmap(800, 260, Bitmap.Config.ARGB_8888)
+        val paint = android.graphics.Paint()
+        for (local in listOf(false, true)) for (night in listOf(false, true)) {
+            source.eraseColor(if (night) Color.BLACK else Color.WHITE)
+            // In output coordinates these cross y=199, end at 224 and reappear
+            // on the opposite edge at 240. Repeating the last 10% loses red.
+            Canvas(source).apply {
+                drawRect(0f, 368f, 48f, 448f, paint.apply { color = Color.RED })
+                drawRect(1232f, 480f, 1280f, 520f, paint.apply { color = Color.BLUE })
+            }
+            val renderer = UltraRenderer().apply {
+                options = UltraOptions(enabled = true, style = UltraStyle.MEDIA, pressure = true,
+                    independentMap = local, mapMode = UltraMapMode.FULL)
+                if (local) localMap = source
+            }
+            val hit = renderer.drawOutput(Canvas(output), source, 800, 260, 640f)
+            check(output.getPixel(0, 192) == Color.RED)
+            val red = output.getPixel(0, 214)
+            val blue = output.getPixel(799, 259)
+            check(Color.red(red) - Color.green(red) in 60..80)
+            check(Color.blue(blue) - Color.green(blue) in 70..90)
+            val clear = output.getPixel(0, 250)
+            check(if (night) Color.red(clear) in 3..6 else Color.red(clear) in 247..251)
+            check(hit.touch(.5f, .8f) == null)
+            if (!local) check(hit.touch(.5f, .5f) == (.5f to .5f))
         }
     }
 
