@@ -1,6 +1,7 @@
 package com.example.carwithin
 
 import android.content.Context
+import android.content.SharedPreferences
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -43,7 +44,37 @@ internal class NiuWifiNavigationLink private constructor(
     }
 }
 
-internal fun NiuBleTransferConfig.wifiExitActions(entered: Boolean, projected: Boolean) =
+// Only the three navigation commands belong to Wi-Fi. Never read a photo transfer profile.
+internal data class NiuWifiBleSettings(
+    val autoNavigationEntry: Boolean = true,
+    val autoNavigationEnd: Boolean = true,
+    val autoNavigationExit: Boolean = true,
+) {
+    companion object {
+        fun preferences(context: Context): SharedPreferences =
+            context.getSharedPreferences("niu_wifi_ble", Context.MODE_PRIVATE)
+
+        fun key(model: InstrumentModel, customId: String?): String {
+            require(model.usesNiu)
+            val scope = if (customId.isNullOrBlank()) "model" else "custom.$customId"
+            return "v1.21.${model.name}.$scope"
+        }
+
+        fun load(prefs: SharedPreferences, key: String) = NiuWifiBleSettings(
+            prefs.getBoolean("$key.entry", true),
+            prefs.getBoolean("$key.end", true),
+            prefs.getBoolean("$key.exit", true),
+        )
+    }
+
+    fun save(prefs: SharedPreferences, key: String) {
+        prefs.edit().putBoolean("$key.entry", autoNavigationEntry)
+            .putBoolean("$key.end", autoNavigationEnd)
+            .putBoolean("$key.exit", autoNavigationExit).apply()
+    }
+}
+
+internal fun NiuWifiBleSettings.wifiExitActions(entered: Boolean, projected: Boolean) =
     if (!projected || (autoNavigationEntry && !entered)) emptyList()
     else buildList {
         if (autoNavigationEnd) add(NiuPhotoEntryAction.END)
@@ -51,8 +82,8 @@ internal fun NiuBleTransferConfig.wifiExitActions(entered: Boolean, projected: B
     }
 
 // All lifecycle updates, including the controller's final dispatch checks, run on main.
-internal class NiuWifiNavigation(private val context: Context) {
-    private class Run(val session: Any, val link: NiuWifiNavigationLink, val config: NiuBleTransferConfig) {
+internal class NiuWifiNavigation(private val context: ProjectionService) {
+    private class Run(val session: Any, val link: NiuWifiNavigationLink, val config: NiuWifiBleSettings) {
         var entered = false
         var projected = false
         var stopping = false
@@ -73,9 +104,10 @@ internal class NiuWifiNavigation(private val context: Context) {
         run = null
         val link = resolve() ?: return
         if (NiuBlePresets.selected(context)?.digest != link.digest) return
-        val name = context.getSharedPreferences("niu_photo", Context.MODE_PRIVATE).getString("model", null)
-        val model = NiuPhotoModel.entries.find { it.name == name } ?: NiuPhotoModel.WIND
-        val config = NiuBleTransferConfigStore.load(context, link.digest, model, 21)
+        val state = context.state.value
+        if (!state.model.usesNiu || state.needsNiuModelSelection) return
+        val key = NiuWifiBleSettings.key(state.model, state.niuActiveCustomPresetId)
+        val config = NiuWifiBleSettings.load(NiuWifiBleSettings.preferences(context), key)
         val item = Run(session, link, config)
         item.projected = projected
         run = item

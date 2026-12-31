@@ -62,6 +62,8 @@ internal val niuSupporters = listOf(
     niuSupporter("niu-star-yu", "**宇"),
     niuSupporter("niu-star-hui", "**辉"),
     niuSupporter("niu-star-jian", "*建"),
+    niuSupporter("niu-r-star-w", "R*w"),
+    niuSupporter("niu-bu-star-t", "不*t"),
 )
 
 internal val niuContributors = listOf(

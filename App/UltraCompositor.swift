@@ -166,15 +166,11 @@ final class UltraCompositor: @unchecked Sendable {
             return CIImage(color: .black).cropped(to: canvas)
         }
         let scale = min(video.width / extent.width, video.height / extent.height)
-        let width = extent.width * scale, height = extent.height * scale
-        let fitted = CGRect(x: video.midX - width / 2, y: video.midY - height / 2,
-                            width: width, height: height)
-        let crop = abs(width - video.width) <= 1 && abs(height - video.height) <= 1 ? video : fitted
         let scaled = map.clampedToExtent()
             .transformed(by: CGAffineTransform(scaleX: scale, y: scale))
             .transformed(by: CGAffineTransform(translationX: video.midX - extent.midX * scale,
                                                y: video.midY - extent.midY * scale))
-        return scaled.cropped(to: crop).composited(over: CIImage(color: .black)).cropped(to: canvas)
+        return scaled.cropped(to: video).composited(over: CIImage(color: .black)).cropped(to: canvas)
     }
 
     // Local composition only: one antialiased rounded window in final scene
@@ -468,15 +464,17 @@ final class UltraCompositor: @unchecked Sendable {
                 map = map.cropped(to: cut.crop(map.extent))
             }
             let video = plan.ci(plan.map)
-            let mapRadius: CGFloat = plan.media ? 0 : 0.092 * min(video.width, video.height)
+            let visible = plan.media ? plan.map : plan.fittedMap(map.extent.size)
+            let mapRadius: CGFloat = plan.media ? 0 : 0.092 * min(visible.width, visible.height)
+            let windowRadius: CGFloat = plan.media ? 0 : 0.092 * min(video.width, video.height)
             if mirror, let center, track == nil {
-                mapHit = UltraMapHit(canvas: full.size, window: plan.map, source: map.extent,
+                mapHit = UltraMapHit(canvas: full.size, window: visible, source: map.extent,
                                      decoded: CIImage(cvPixelBuffer: center).extent.size, radius: mapRadius)
             }
             // Local bounded windows use one rounded mask over the intact scene;
             // music that fills the window becomes that mask's opaque source.
             let localBounded = mapRadius > 0
-            let music = musicCard.image(for: track, in: video, outerRadius: mapRadius,
+            let music = musicCard.image(for: track, in: video, outerRadius: windowRadius,
                                         opaqueFill: localBounded)
             if let music { musicPanel = UltraMusicPanel(extent: music.extent, canvas: full.size) }
             let musicFillsWindow = localBounded && music?.extent == video
@@ -484,14 +482,15 @@ final class UltraCompositor: @unchecked Sendable {
             if plan.media {
                 picture = Self.localMapsMediaPicture(map, plan: plan)
             } else if localBounded {
+                let rect = musicFillsWindow ? video : plan.ci(visible)
                 let source: CIImage
                 if musicFillsWindow, let music {
                     source = music
                 } else {
-                    source = Self.localWindowMap(map, in: video, canvas: full)
+                    source = Self.localWindowMap(map, in: rect, canvas: full)
                 }
-                picture = Self.roundedMap(source, rect: video, radius: mapRadius, canvas: full,
-                                          over: overlay)
+                picture = Self.roundedMap(source, rect: rect, radius: musicFillsWindow ? windowRadius : mapRadius,
+                                          canvas: full, over: overlay)
             } else {
                 picture = Self.fit(map, in: video).composited(over: CIImage(color: .black)).cropped(to: full)
             }

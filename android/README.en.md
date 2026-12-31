@@ -8,7 +8,7 @@ CarWithin receives the system CarLife interface on the same Android phone and pr
 
 During Ultra projection, you can change the theme, dial, colors and scale. The current dial stays visible until the first new frame is ready, including if loading fails. The map keeps its aspect ratio at the current video resolution. The next connection requests a size for the new layout. Tire pressure may show a previous reading without a tilde.
 
-NIU Wi-Fi models show both Wi-Fi and Bluetooth output settings. Bluetooth-only models show only Bluetooth output settings. Under Bluetooth output settings → Model defaults → Bluetooth 21, you can separately disable automatic image navigation entry (12), regular navigation end (13) and image navigation exit (14). All three default to on. Both outputs share the current Bluetooth model profile, with device overrides taking priority. JPEG and chunk settings do not affect Wi-Fi video.
+For NIU Wi-Fi projection, Bluetooth output settings show the current Wi-Fi model, selected dashboard and Bluetooth protocol. Bluetooth 21 provides three independent switches for image navigation entry (12), regular navigation end (13) and image navigation exit (14). All three start enabled and are saved separately for each Wi-Fi model and custom preset. Bluetooth 20 hides these switches. Image encoding, chunking, test images and transfer strategies remain available in Bluetooth image projection, with existing settings preserved.
 
 Wi-Fi projection reuses an authorized Bluetooth 21 connection matching the selected preset and a known bus. It skips these commands on Bluetooth 20 or without a matching link. Entry is attempted once per session. Manual stop requires a written first frame and, if enabled, confirmed entry. With both exit options enabled, 14 follows only a successful reply to 13. Disconnection does not trigger extra writes. Vehicle support still needs verification on some models.
 
@@ -53,7 +53,7 @@ Speed, turn and arrival panels follow the map theme, with dark text on white by 
 
 ## Upstream Android 1.2.1 features
 
-This fork targets Android 1.4.1 (build 16). Stop projection and open Settings → Import and manage external vehicles. Import a file or GitHub link, scan a QR code or select an image. Check the source before saving. Select the dashboard hotspot and follow the password hint if provided. Confirm the network in Android. Open Diagnostics to copy recent messages or export retained logs. Review device details before sharing.
+This fork targets Android 1.4.1 (build 16). Stop projection and open Settings → Import and manage external vehicles. Import a file or GitHub link, scan a QR code or select an image. Check the source before saving. Select the dashboard hotspot and follow the password hint if provided. Confirm the network in Android. Open Settings → Diagnostics & Experiments → Logs to enable Debug Mode, copy recent messages or export retained logs. Review device details before sharing.
 
 ## Download and install
 
@@ -98,7 +98,7 @@ Wi-Fi output settings work with all four NIU Wi-Fi modes and are saved per model
 - Basic logs use up to 512 KiB. Debug mode keeps up to four daily files of 4 MiB each. Connection and key Bluetooth events remain on the device across restarts. Up to 16,384 detailed Bluetooth events stay in process memory. Clearing local history leaves previously exported files intact.
 - **Bluetooth device selection**. Android checks the device address and lists same-name devices with different addresses separately. A name alone cannot authorize a vehicle.
 - **Bluetooth authentication**. Logs check the selected credential, Bluetooth preset and local binding separately and report the credential source. D4 and F4 are reply types. Look for the authentication step and error subcode to identify the cause. Without a subcode, the cause is unknown.
-- **Default log export folder**: Diagnostics page lets the user pick an optional default folder through the system SAF tree picker (unset by default). Only a manual export writes the redacted full log; a stale or revoked folder is cleared and falls back to the system file picker. Nothing is exported or uploaded automatically.
+- **Default log export folder**: Diagnostics & Experiments → Logs lets you pick an optional default folder through the system SAF tree picker (unset by default). Only a manual export writes the redacted full log; a stale or revoked folder is cleared and falls back to the system file picker. Nothing is exported or uploaded automatically.
 - **Instructions entry**: the existing Settings → Instructions entry stays on demand and is never shown automatically.
 
 These features are verified only by JVM unit tests and a Debug build, not on Android hardware or a real dashboard; no real-device test pass is claimed. Verify connection, display and authorization behavior while parked first. Sending/connection behavior follows this repository's iOS 1.5.44 reference sources; compatibility pacing, watchdog and BMS composition reference open-source `DestroyerNo18/Carwithin-NX2026pro5inch` commit `8a24d92` as an implementation reference only.
@@ -203,7 +203,7 @@ In Settings → Battery & BMS, scan for a device, configure the battery card, or
 
 **Output settings** · Open Bluetooth → Image settings to adjust the per-image limit (1024–9216 bytes). Timing, keepalive and receipt timeouts are under Connection and keepalive. In Wi-Fi output settings, open Video transmission for large-frame protection and fragment delay.
 
-In Bluetooth Presets, NXT Hyper 2024 defaults to Bluetooth 20. The other seven NIU Wi-Fi models default to Bluetooth 21. A saved custom choice takes priority, followed by the version detected on the selected dashboard, then the model default. Connections use the Bluetooth services detected on the dashboard.
+In Bluetooth Presets, NXT Hyper 2024 defaults to Bluetooth 20. The other seven NIU Wi-Fi models default to Bluetooth 21. Wi-Fi models show the protocol detected on the selected dashboard, falling back to the model reference when unknown. Connections use the Bluetooth services detected on the dashboard.
 
 In BLE 20 Compatibility, NXT Play and both Wind Plus presets use a minimum of 450 ms for up to 6 chunks, 550 ms for 7–8 chunks and 650 ms for 9 or more. Longer user intervals and queue delays still apply.
 
@@ -220,6 +220,10 @@ During continuous projection, if a system write succeeds but the dashboard times
 Choose Auto, Standard or Compatibility under Bluetooth Presets → Projection Protocol. On BLE 20, Auto tries Compatibility first for NXT Play 2024 and both Wind Plus models. Both Wind Plus profiles reference Bluetooth 21 and try Standard first (300 ms base interval) when measured 21. NX Marathon 2026 defaults to Bluetooth 21 Auto and tries Standard first. Standard waits for receipts. Compatibility writes alone do not confirm display.
 
 If the dashboard is already connected when you select a profile, the app prompts you when the detected and selected Bluetooth versions differ. Confirm to use the detected version with Auto in a custom profile, or keep your selection. The app checks again before sending images. Declining at that point stops the current attempt.
+
+## Support
+
+In Settings → Buy me a coffee, the payment codes support LuoJuly, the NIU maintainer. For the original developer’s codes and supporter list, select **Support CarWithin’s original developer** at the bottom of the page.
 
 ## Build from source
 

@@ -14,8 +14,8 @@ internal object NiuLocTable062 {
         "已清空本机日志和收发记录" to "Local logs and packet traces cleared",
         "复制本次连接（最近 {1} 条）和蓝牙日志。导出普通日志另含本机历史，切后台或重启后保留；普通日志最多 512 KB，调试日志按天存储，最多 4 份、每份 4 MB。导出完整日志额外保存原始蓝牙与网络收发数据（HEX，最多约 4 MB），可能包含账号、密码、令牌、热点名称等敏感信息，请仅在私密环境查看和分享。" to
             "Copies this connection (latest {1} entries) and Bluetooth log. Exporting the standard log also includes local history, retained after backgrounding or restart; normal log max 512 KB, debug logs stored daily, up to 4 files of 4 MB each. Exporting the full log additionally saves raw Bluetooth and network transmit/receive data (HEX, up to about 4 MB), which may contain sensitive information such as accounts, passwords, tokens, or hotspot names; review only in private.",
-        "在「设置 → 诊断与实验」打开调试模式。重现问题后，进入「日志」点「导出普通日志」。" to
-            "Enable debug mode in “Settings → Diagnostics & Experiments”. After reproducing, go to “Logs” and tap “Export Standard Log”.",
+        "在「设置 → 诊断与实验 → 日志」开启调试模式。重现问题后点「导出普通日志」。" to
+            "Turn on Debug Mode in Settings → Diagnostics & Experiments → Logs. Reproduce the issue, then tap “Export Standard Log”.",
         "使用小牛导航提示" to "Use NIU navigation prompts",
         "直行" to "Straight",
         "左转" to "Turn left",

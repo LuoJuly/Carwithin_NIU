@@ -615,14 +615,15 @@ private final class SupportQRPreviewViewController: UIViewController {
 /// Offline payment cards and the same compact list used by the About page.
 final class DeveloperSupportViewController: UITableViewController {
     private var savingQRCode = false
-    private let openAlipayOnEntry: Bool
+    enum SupportRole { case niuMaintainer, upstreamAuthor }
+    private let role: SupportRole
     private let store = SupporterDirectoryStore()
     private var refreshTask: Task<Void, Never>?
 
-    init(openAlipayOnEntry: Bool = true) {
-        self.openAlipayOnEntry = openAlipayOnEntry
+    init(role: SupportRole = .niuMaintainer) {
+        self.role = role
         super.init(style: .insetGrouped)
-        title = CWL("请我喝杯咖啡")
+        title = role == .niuMaintainer ? CWL("请我喝杯咖啡") : CWL("支持 CarWithin 原作者")
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
     deinit { refreshTask?.cancel() }
@@ -634,6 +635,7 @@ final class DeveloperSupportViewController: UITableViewController {
         navigationItem.rightBarButtonItem = UIBarButtonItem(image: UIImage(systemName: "info.circle"), style: .plain,
             target: self, action: #selector(showInformation))
         navigationItem.rightBarButtonItem?.accessibilityLabel = CWL("名单说明")
+        guard role == .upstreamAuthor else { return }
         refreshTask = Task { [weak self] in
             guard let self else { return }
             if await store.refresh() { tableView.reloadData() }
@@ -641,14 +643,12 @@ final class DeveloperSupportViewController: UITableViewController {
         }
     }
     @objc private func showInformation() { navigationController?.pushViewController(SupportInformationViewController(), animated: true) }
-    override func numberOfSections(in tableView: UITableView) -> Int { 5 }
+    override func numberOfSections(in tableView: UITableView) -> Int { role == .niuMaintainer ? 4 : 3 }
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { 1 }
     private func sectionTitle(_ section: Int) -> String? {
         switch section {
-        case 1: return CWL("小牛版作者 LuoJuly")
-        case 2: return CWL("小牛版赞赏名单")
-        case 3: return CWL("CarWithin 原作者")
-        case 4: return CWL("CarWithin 原作者 赞赏名单")
+        case 1: return role == .niuMaintainer ? CWL("小牛版作者 LuoJuly") : CWL("CarWithin 原作者")
+        case 2: return role == .niuMaintainer ? CWL("小牛版赞赏名单") : CWL("CarWithin 原作者 赞赏名单")
         default: return nil
         }
     }
@@ -664,9 +664,10 @@ final class DeveloperSupportViewController: UITableViewController {
         sectionTitle(section) == nil ? .leastNormalMagnitude : UITableView.automaticDimension
     }
     override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
+        guard role == .upstreamAuthor else { return nil }
         switch section {
-        case 3: return CWL("轻点收款码可查看大图，长按可保存；保存后可在微信「扫一扫」中从相册选择。")
-        case 4: return CWL("这份赞赏名单属于 CarWithin 原作者，感谢大家对原作者的支持。")
+        case 1: return CWL("轻点收款码可查看大图，长按可保存；保存后可在微信「扫一扫」中从相册选择。")
+        case 2: return CWL("这份赞赏名单属于 CarWithin 原作者，感谢大家对原作者的支持。")
         default: return nil
         }
     }
@@ -680,36 +681,40 @@ final class DeveloperSupportViewController: UITableViewController {
         cell.selectionStyle = .none
         if indexPath.section == 0 {
             var content = cell.defaultContentConfiguration()
-            content.text = CWL("感谢你对开发与维护的支持")
+            content.text = role == .niuMaintainer ? CWL("支持小牛版作者 LuoJuly") : CWL("支持 CarWithin 原作者")
             content.textProperties.font = .preferredFont(forTextStyle: .headline)
             content.textProperties.numberOfLines = 0
-            content.secondaryText = CWL("赞赏完全自愿，不影响功能使用。付款前请核对收款方。")
+            content.secondaryText = role == .niuMaintainer
+                ? CWL("赞赏完全自愿，不影响功能使用。付款前请核对收款方。")
+                : CWL("本页款项由 CarWithin 原作者收取。支持小牛版作者 LuoJuly 请返回上一页。")
             content.secondaryTextProperties.numberOfLines = 0
             cell.contentConfiguration = content
             return cell
         }
+        if role == .niuMaintainer && indexPath.section == 3 {
+            var content = cell.defaultContentConfiguration()
+            content.text = CWL("支持 CarWithin 原作者")
+            content.textProperties.numberOfLines = 0
+            content.image = SettingsIcon.image("heart.fill", .systemOrange)
+            cell.contentConfiguration = content
+            cell.selectionStyle = .default
+            cell.accessoryType = .disclosureIndicator
+            cell.accessibilityTraits.insert(.button)
+            return cell
+        }
         let custom: UIView
-        switch indexPath.section {
-        case 1:
-            let cards = UIStackView(arrangedSubviews: [paymentCard(wechat: true, role: .niuMaintainer),
-                                                       paymentCard(wechat: false, role: .niuMaintainer)])
+        if indexPath.section == 1 {
+            let cards = UIStackView(arrangedSubviews: [paymentCard(wechat: true), paymentCard(wechat: false)])
             cards.axis = .horizontal; cards.spacing = 12; cards.distribution = .fillEqually
             custom = cards
             cell.backgroundColor = .clear
-        case 2:
-            custom = DeveloperSupport.niuNamesView()
-        case 3:
-            let cards = UIStackView(arrangedSubviews: [paymentCard(wechat: true, role: .upstreamAuthor),
-                                                       paymentCard(wechat: false, role: .upstreamAuthor)])
-            cards.axis = .horizontal; cards.spacing = 12; cards.distribution = .fillEqually
-            custom = cards
-            cell.backgroundColor = .clear
-        default:
-            custom = DeveloperSupport.namesView(DeveloperSupport.groups(in: store.directory))
+        } else {
+            custom = role == .niuMaintainer ? DeveloperSupport.niuNamesView()
+                : DeveloperSupport.namesView(DeveloperSupport.groups(in: store.directory))
         }
         custom.translatesAutoresizingMaskIntoConstraints = false
         cell.contentView.addSubview(custom)
-        let inset: CGFloat = (indexPath.section == 1 || indexPath.section == 3) ? 0 : 20
+        let inset: CGFloat = indexPath.section == 1 ? 0 : 20
         NSLayoutConstraint.activate([
             custom.leadingAnchor.constraint(equalTo: cell.contentView.leadingAnchor, constant: inset),
             custom.trailingAnchor.constraint(equalTo: cell.contentView.trailingAnchor, constant: -inset),
@@ -719,7 +724,11 @@ final class DeveloperSupportViewController: UITableViewController {
         return cell
     }
 
-    private enum SupportRole { case niuMaintainer, upstreamAuthor }
+    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        guard role == .niuMaintainer, indexPath.section == 3 else { return }
+        navigationController?.pushViewController(DeveloperSupportViewController(role: .upstreamAuthor), animated: true)
+    }
 
     private var maintainerCodes: [SupportQRCode] {
         [
@@ -735,11 +744,11 @@ final class DeveloperSupportViewController: UITableViewController {
                           alipayURL: DeveloperSupport.alipay)
         ]
     }
-    private var allCodes: [SupportQRCode] { maintainerCodes + upstreamCodes }
+    private var pageCodes: [SupportQRCode] { role == .niuMaintainer ? maintainerCodes : upstreamCodes }
 
-    private func paymentCard(wechat: Bool, role: SupportRole) -> UIView {
-        let index = (role == .niuMaintainer ? 0 : 2) + (wechat ? 0 : 1)
-        let code = allCodes[index]
+    private func paymentCard(wechat: Bool) -> UIView {
+        let index = wechat ? 0 : 1
+        let code = pageCodes[index]
         let card = UIView()
         card.backgroundColor = .secondarySystemGroupedBackground
         card.layer.cornerRadius = 20; card.layer.cornerCurve = .continuous
@@ -810,8 +819,8 @@ final class DeveloperSupportViewController: UITableViewController {
     }
 
     @objc private func tappedQRCode(_ gesture: UITapGestureRecognizer) {
-        guard let tag = gesture.view?.tag, allCodes.indices.contains(tag) else { return }
-        let preview = SupportQRPreviewViewController(code: allCodes[tag])
+        guard let tag = gesture.view?.tag, pageCodes.indices.contains(tag) else { return }
+        let preview = SupportQRPreviewViewController(code: pageCodes[tag])
         let navigation = UINavigationController(rootViewController: preview)
         navigation.modalPresentationStyle = .pageSheet
         present(navigation, animated: true)
@@ -831,8 +840,8 @@ final class DeveloperSupportViewController: UITableViewController {
     }
 
     @objc private func heldQRCode(_ gesture: UILongPressGestureRecognizer) {
-        guard gesture.state == .began, let tag = gesture.view?.tag, allCodes.indices.contains(tag) else { return }
-        savePrompt(for: allCodes[tag])
+        guard gesture.state == .began, let tag = gesture.view?.tag, pageCodes.indices.contains(tag) else { return }
+        savePrompt(for: pageCodes[tag])
     }
 
     private func openAlipay(_ url: URL, recipient: String) {

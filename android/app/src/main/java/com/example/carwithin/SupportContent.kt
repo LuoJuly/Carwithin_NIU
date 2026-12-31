@@ -71,6 +71,8 @@ private data class QrCrop(val resource: Int, val x: Int, val y: Int, val size: I
 private val NIU_WECHAT_CROP = QrCrop(R.drawable.luojuly_weixin, 202, 256, 424)
 private val NIU_ALIPAY_CROP = QrCrop(R.drawable.luojuly_alipay, 200, 345, 452)
 
+internal enum class SupportPage { NIU, ORIGINAL, THANKS }
+
 private enum class SaveTarget {
     NIU_WECHAT,
     NIU_ALIPAY,
@@ -80,7 +82,8 @@ private enum class SaveTarget {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun SupportContent(
-    coffee: Boolean,
+    page: SupportPage,
+    openOriginal: () -> Unit,
 ) {
     val context = LocalContext.current
     val store = remember(context) { SupporterStore(context) }
@@ -146,17 +149,16 @@ internal fun SupportContent(
         }
     }
 
-    LaunchedEffect(store) {
-        directory = store.local()
-        loading = false
-        store.refresh()?.let { directory = it }
+    if (page != SupportPage.NIU) {
+        LaunchedEffect(store) {
+            directory = store.local()
+            loading = false
+            store.refresh()?.let { directory = it }
+        }
     }
 
-    val niuWechatQr = rememberCroppedQr(NIU_WECHAT_CROP)
-    val niuAlipayQr = rememberCroppedQr(NIU_ALIPAY_CROP)
-
     PullToRefreshBox(isRefreshing = refreshing, onRefresh = {
-        if (!refreshing) {
+        if (page != SupportPage.NIU && !refreshing) {
             refreshing = true
             scope.launch {
                 try { store.refresh()?.let { directory = it } }
@@ -166,11 +168,11 @@ internal fun SupportContent(
     }, modifier = Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 18.dp),
             verticalArrangement = Arrangement.spacedBy(22.dp)) {
-            if (coffee) {
+            if (page == SupportPage.NIU) {
                 Group {
                     Column(Modifier.padding(horizontal = 18.dp, vertical = 16.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("感谢你对开发与维护的支持", style = MaterialTheme.typography.titleMedium,
+                        Text("支持小牛版作者 LuoJuly", style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold)
                         Text("赞赏完全自愿，不影响功能使用。付款前请核对收款方。",
                             style = MaterialTheme.typography.bodyMedium,
@@ -180,7 +182,7 @@ internal fun SupportContent(
                 Group("小牛版作者 LuoJuly", titleStyle = MaterialTheme.typography.titleMedium) {
                     PaymentCards(
                         first = { modifier ->
-                            PaymentCode("微信", bitmap = niuWechatQr,
+                            PaymentCode("微信", bitmap = rememberCroppedQr(NIU_WECHAT_CROP),
                                 description = "七月(**奇) 微信收款码",
                                 action = if (saving == SaveTarget.NIU_WECHAT) "正在保存…" else "保存收款码",
                                 modifier = modifier, wechatStyle = true, enabled = saving == null,
@@ -189,7 +191,7 @@ internal fun SupportContent(
                                 onLongClick = { confirmSave = SaveTarget.NIU_WECHAT })
                         },
                         second = { modifier ->
-                            PaymentCode("支付宝", bitmap = niuAlipayQr,
+                            PaymentCode("支付宝", bitmap = rememberCroppedQr(NIU_ALIPAY_CROP),
                                 description = "3D打印小世界 支付宝收款码",
                                 action = "打开支付宝",
                                 modifier = modifier, wechatStyle = false,
@@ -199,7 +201,7 @@ internal fun SupportContent(
                         },
                     )
                 }
-            } else {
+            } else if (page == SupportPage.THANKS) {
                 Group {
                     SupportDescription("感谢每一位同行者", "一起让更多车型用上 CarPlay。感谢大家的代码、适配测试、资料与赞赏支持。")
                 }
@@ -211,8 +213,20 @@ internal fun SupportContent(
                 ContributorGroup("Carwithin 原版开发与测试贡献", originalContributors, maxLines = 1) { message = it }
             }
 
-            SupporterGroup("小牛版赞赏名单", niuSupporters, preserveOrder = true)
-            if (coffee) {
+            if (page != SupportPage.ORIGINAL) {
+                SupporterGroup("小牛版赞赏名单", niuSupporters, preserveOrder = true)
+            }
+            if (page == SupportPage.NIU) {
+                Group {
+                    Setting(SettingsSymbols.Heart, Color(0xFFB9500D), "支持 CarWithin 原作者",
+                        onClick = openOriginal)
+                }
+            }
+            if (page == SupportPage.ORIGINAL) {
+                Group {
+                    SupportDescription("支持 CarWithin 原作者",
+                        "本页款项由 CarWithin 原作者收取。支持小牛版作者 LuoJuly 请返回上一页。")
+                }
                 Group("CarWithin 原作者", titleStyle = MaterialTheme.typography.titleMedium) {
                     PaymentCards(
                         first = { modifier ->
@@ -235,9 +249,11 @@ internal fun SupportContent(
                     )
                 }
             }
-            SupporterGroup("CarWithin 原作者 赞赏名单", directory?.people.orEmpty(), loading)
-            SupportFooter(MAINTAINER_LIST_NOTE)
-            if (!coffee) {
+            if (page != SupportPage.NIU) {
+                SupporterGroup("CarWithin 原作者 赞赏名单", directory?.people.orEmpty(), loading)
+                SupportFooter(MAINTAINER_LIST_NOTE)
+            }
+            if (page == SupportPage.THANKS) {
                 Group {
                     SupportDescription("联系作者", SUPPORT_EMAIL, Modifier.clickable(role = Role.Button) { contact = true })
                 }
@@ -264,7 +280,7 @@ internal fun SupportContent(
     previewTarget?.let { target ->
         if (target == SaveTarget.NIU_WECHAT || target == SaveTarget.NIU_ALIPAY) {
             val wechat = target == SaveTarget.NIU_WECHAT
-            val bitmap = if (wechat) niuWechatQr else niuAlipayQr
+            val bitmap = rememberCroppedQr(if (wechat) NIU_WECHAT_CROP else NIU_ALIPAY_CROP)
             val recipient = if (wechat) "七月(**奇)" else "3D打印小世界"
             AlertDialog(onDismissRequest = { previewTarget = null },
                 title = { Text(if (wechat) "微信收款码" else "支付宝收款码") },

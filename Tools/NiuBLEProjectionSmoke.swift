@@ -7127,6 +7127,44 @@ struct NiuBLEProjectionSmoke {
         check(kqiLine.contains("B4") && kqiLine.contains("125") && kqiLine.contains("10"),
               "authorization diagnostic keeps timing and whitelisted reply kind")
 
+        do {
+            let suite = "wifi.ble.smoke." + UUID().uuidString
+            let defaults = UserDefaults(suiteName: suite)!
+            defer { defaults.removePersistentDomain(forName: suite) }
+            defaults.set("original", forKey: NiuBLETransportProfileStore.modelStorageKey)
+            let base = NiuWiFiBLESettings(model: "nx", customID: nil, defaults: defaults)
+            let custom = NiuWiFiBLESettings(model: "nx", customID: "first", defaults: defaults)
+            let other = NiuWiFiBLESettings(model: "nx", customID: "second", defaults: defaults)
+            let hyper = NiuWiFiBLESettings(model: "nxt", customID: nil, defaults: defaults)
+            check(base.enabled(.entry) && base.enabled(.end) && base.enabled(.exit), "Wi-Fi 21 defaults")
+            for mask in 0..<8 {
+                base.set(.entry, enabled: mask & 1 != 0)
+                base.set(.end, enabled: mask & 2 != 0)
+                base.set(.exit, enabled: mask & 4 != 0)
+                let reloaded = NiuWiFiBLESettings(model: "nx", customID: nil, defaults: defaults)
+                check(reloaded.enabled(.entry) == (mask & 1 != 0) && reloaded.enabled(.end) == (mask & 2 != 0)
+                    && reloaded.enabled(.exit) == (mask & 4 != 0), "Wi-Fi 21 independent toggles")
+                check(custom.enabled(.entry) && hyper.enabled(.exit), "isolated Wi-Fi presets")
+            }
+            custom.set(.end, enabled: false)
+            check(other.enabled(.end) && base.enabled(.end), "separate custom profiles")
+            check(defaults.string(forKey: NiuBLETransportProfileStore.modelStorageKey) == "original",
+                  "Wi-Fi leaves photo settings intact")
+        }
+        do {
+            var gate = NiuAutomaticTicketRefresh()
+            check(!gate.deferIfBusy(false, generation: 1, vehicle: "A"), "idle refresh")
+            check(gate.deferIfBusy(true, generation: 1, vehicle: "A"), "defer while connected")
+            check(gate.deferIfBusy(true, generation: 1, vehicle: "A"), "coalesce refresh")
+            check(!gate.takeIfIdle(false, generation: 1, vehicle: "A") && gate.pending, "another link active")
+            check(gate.takeIfIdle(true, generation: 1, vehicle: "A"), "resume after last disconnect")
+            check(!gate.takeIfIdle(true, generation: 1, vehicle: "A"), "resume once")
+            _ = gate.deferIfBusy(true, generation: 1, vehicle: "A")
+            check(!gate.takeIfIdle(true, generation: 2, vehicle: "A") && !gate.pending, "account changed")
+            _ = gate.deferIfBusy(true, generation: 1, vehicle: "A")
+            check(!gate.takeIfIdle(true, generation: 1, vehicle: "B") && !gate.pending, "vehicle changed")
+        }
+
         for version in [20, 21] {
             let target = NiuBLEScanIdentity(vehicleDigest: "vehicle", normalizedMac: "0123456789ab",
                                             bleName: "NIU Link A", version: version)!

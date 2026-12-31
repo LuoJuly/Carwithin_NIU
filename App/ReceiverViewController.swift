@@ -1188,7 +1188,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     // MARK: - 车型级高级蓝牙参数（按车型+协议保存，设备覆盖优先）
 
     private func niuBLEModelAdvancedProtocols(for model: NiuPhotoModel) -> [Int] {
-        if outputMode == .niu { return [21, 20] }
         if model == .fxtSport { return [20, 21] }
         return [model.defaultBLEProtocolVersion()]
     }
@@ -2945,9 +2944,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 "display": displayPage, "screens": screensPage, "wifi": wifiPage, "presets": presetsPage,
                 "vehicle": vehiclePage, "sound": soundPage, "output": headUnitPage,
                 "tailing": { [unowned self] in self.headUnitOutput.selectedSegmentIndex = HeadUnitOutput.tailing.menuIndex; self.refreshVideoOutputSummary(); return self.headUnitPage() },
-                "web": headUnitPage, "log": logPage, "debug": debugModePage, "lab": diagnosticsPage, "feedback": feedbackPage, "about": aboutPage,
+                "web": headUnitPage, "log": logPage, "debug": logPage, "lab": diagnosticsPage, "feedback": feedbackPage, "about": aboutPage,
                 "usage": usagePage, "updates": aboutPage, "https": httpsSettingsPage,
-                "thanks": { ContributionsViewController() }, "support": { DeveloperSupportViewController(openAlipayOnEntry: false) }, "support-auto": { DeveloperSupportViewController() },
+                "thanks": { ContributionsViewController() }, "support": { DeveloperSupportViewController() }, "support-auto": { DeveloperSupportViewController() },
                 "support-info": { SupportInformationViewController() }]
             if arguments.indices.contains(index + 1), let make = pages[arguments[index + 1]] {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
@@ -3772,6 +3771,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         log(LocalDiagnosticLog.environment)
         #endif
         NotificationCenter.default.addObserver(self, selector: #selector(willResignActive), name: UIApplication.willResignActiveNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(resumeAutomaticTicketRefresh),
+                                               name: NiuBluetoothViewController.ticketRefreshIdle, object: nil)
         refreshBoundVehicle()
         NotificationCenter.default.addObserver(self, selector: #selector(becameActive), name: UIApplication.didBecomeActiveNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(foregrounded), name: UIApplication.willEnterForegroundNotification, object: nil)
@@ -3802,6 +3803,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         bleStatsTimer?.invalidate()
         wifiPathMonitor.cancel()
         networkStartupTask?.cancel()
+        autoTicketRefresh?.cancel()
     }
 
     /// Presets are listed on their own settings page; refresh it if it is open.
@@ -12016,6 +12018,24 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         pictureInPicture.awaitAutomaticStart()
     }
     private var autoTicketRefresh: Task<Void, Never>?
+    private var deferredTicketRefresh = NiuAutomaticTicketRefresh()
+
+    private func deferAutomaticTicketRefresh(_ generation: UInt64, _ vehicle: String) -> Bool {
+        let wasPending = deferredTicketRefresh.pending
+        let busy = deferredTicketRefresh.deferIfBusy(NiuBluetoothViewController.blocksAutomaticTicketRefresh,
+                                                     generation: generation, vehicle: vehicle)
+        if busy && !wasPending { log(CWL("蓝牙会话进行中，已延后自动更新车辆票据")) }
+        return busy
+    }
+
+    @objc private func resumeAutomaticTicketRefresh() {
+        guard deferredTicketRefresh.pending, autoTicketRefresh == nil,
+              deferredTicketRefresh.takeIfIdle(!NiuBluetoothViewController.blocksAutomaticTicketRefresh,
+                  generation: NiuKqiCloudMemorySession.currentGeneration(),
+                  vehicle: NiuKqiCredentialVault.shared.refreshTarget()?.normalizedMac) else { return }
+        log(CWL("蓝牙会话结束，恢复自动更新车辆票据"))
+        refreshBoundVehicle()
+    }
 
     private func refreshBoundVehicle() {
         guard autoTicketRefresh == nil,
@@ -12029,6 +12049,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             return
         }
         if NiuDashOptions.load().cloudSoc { NiuDashData.requestCloudRefresh() }
+        guard !deferAutomaticTicketRefresh(bound.generation, target.normalizedMac) else { return }
         autoTicketRefresh = Task { @MainActor [weak self] in
             defer { self?.autoTicketRefresh = nil }
             do {
@@ -12037,10 +12058,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                       NiuKqiCloudMemorySession.currentGeneration() == bound.generation,
                       target == NiuKqiCredentialVault.shared.refreshTarget(),
                       fresh.normalizedMac == target.normalizedMac else { return }
+                // A scan or connection may have started during the network round trip.
+                guard let self, !self.deferAutomaticTicketRefresh(bound.generation, target.normalizedMac) else { return }
                 let result = NiuKqiCredentialVault.shared.updateSameVehicle(fresh, target: target, preserveLogin: true)
-                if case .updated = result { self?.log("已自动更新当前车辆票据") }
+                if case .updated = result { self.log(CWL("已自动更新当前车辆票据")) }
             } catch {
-                self?.log("暂时无法更新车辆票据，沿用已保存票据")
+                self?.log(CWL("暂时无法更新车辆票据，沿用已保存票据"))
             }
         }
     }
@@ -13899,7 +13922,7 @@ extension ReceiverViewController {
             .guide(CWL("已连接但没有画面"), icon: ("arrow.clockwise", .systemOrange),
                    CWL("先点「刷新画面」。若只有 CarPlay 卡住，请核对「MFi 身份」和 Wi-Fi 预设。使用蓝牙投屏或外部 Wi-Fi 时，请检查 iPhone 已加入外部网络。")),
             .guide(CWL("导出日志"), icon: ("doc.text", .systemGray),
-                   CWL("在「设置 → 诊断与实验」打开调试模式。重现问题后，进入「日志」点「导出普通日志」。"))
+                   CWL("在「设置 → 诊断与实验 → 日志」开启调试模式。重现问题后点「导出普通日志」。"))
         ])
         var sections = [quick, model, connection, sources]
         if !showPairing { sections.append(SettingsSection(CWL("账号与蓝牙（可选）"), pairing)) }
@@ -14044,8 +14067,12 @@ extension ReceiverViewController {
             })
             connection.append(.page(CWL("蓝牙预设"), icon: ("antenna.radiowaves.left.and.right", .systemBlue),
                 detail: { [unowned self] in
-                    let version = self.niuBLEDisplayedProtocolVersion(for: NiuPhotoModel.current)
                     let device = NiuBLEPreset.selected?.name ?? CWL("未选择")
+                    if self.outputMode == .niu {
+                        guard let version = self.niuWiFiBLEVersion() else { return device }
+                        return CWL("蓝牙 {1} · {2}", [String(version), device])
+                    }
+                    let version = self.niuBLEDisplayedProtocolVersion(for: NiuPhotoModel.current)
                     return CWL("蓝牙 {1} · {2}", [String(describing: (version)), device])
                 }) { [unowned self] in
                 self.niuBluetoothPresetsPage()
@@ -14130,7 +14157,7 @@ extension ReceiverViewController {
                         UIApplication.shared.open(Self.authorURL)
                     },
                     .page(CWL("请我喝杯咖啡"), icon: ("cup.and.saucer.fill", .systemOrange)) {
-                        DeveloperSupportViewController(openAlipayOnEntry: false)
+                        DeveloperSupportViewController()
                     },
                     .page(CWL("诊断与实验"), icon: ("stethoscope", .systemTeal), detail: {
                         LocalDiagnosticLog.isDebugModeEnabled ? CWL("调试模式已开启") : nil
@@ -17055,14 +17082,7 @@ extension ReceiverViewController {
     }
 
     private func niuBLEDefaultProtocolVersion(for model: NiuPhotoModel) -> Int {
-        let observed = niuBLEObservedProtocol()
-        if outputMode == .niu, !needsNiuModelSelection {
-            let video = NiuVideoSettings.load()
-            if let version = video.preset.dashboardBLEPreference(model: video.model, observed: observed) {
-                return version
-            }
-        }
-        return model.defaultBLEProtocolVersion(observed: observed)
+        model.defaultBLEProtocolVersion(observed: niuBLEObservedProtocol())
     }
 
     private func niuBLEDisplayedProtocolVersion(for model: NiuPhotoModel) -> Int {
@@ -17091,6 +17111,7 @@ extension ReceiverViewController {
     /// existing Bluetooth management page, never recursively.
     fileprivate func niuBluetoothPresetsPage() -> SettingsPageController {
         let controller = page(CWL("蓝牙预设")) { [unowned self] in
+            if self.outputMode == .niu { return self.niuWiFiBLESections(presetOnly: true) }
             let editable = !self.homePresetShortcutsLocked
             let model = NiuPhotoModel.current
             let displayedVersion = self.niuBLEDisplayedProtocolVersion(for: model)
@@ -17784,6 +17805,7 @@ extension ReceiverViewController {
     /// Opens the shared NIU Bluetooth page without touching the saved output or presets, so the
     /// Bluetooth shortcuts in 当前输出 can never switch away from WiFi projection by accident.
     private func openNiuBluetooth(_ mode: NiuBluetoothViewController.PresentationMode) {
+        if mode == .singleImageTest && outputMode == .niu { return }
         if mode == .singleImageTest || mode == .projectionExperiment, warnIfWifiOnly() {
             if mode == .projectionExperiment && running { stop() }
             return
@@ -18927,7 +18949,59 @@ extension ReceiverViewController {
         ])]
     }
 
+    private func niuWiFiBLEVersion() -> Int? {
+        if let observed = niuBLEObservedProtocol(), [20, 21].contains(observed) { return observed }
+        guard !needsNiuModelSelection else { return nil }
+        let video = NiuVideoSettings.load()
+        return video.preset.dashboardBLEPreference(model: video.model, observed: nil)
+    }
+
+    private func niuWiFiBLESections(presetOnly: Bool = false) -> [SettingsSection] {
+        let editable = !homePresetShortcutsLocked
+        let version = niuWiFiBLEVersion()
+        let device = NiuBLEPreset.selected?.name ?? CWL("未选择")
+        let modelTitle = presetOnly ? CWL("当前车型") : CWL("车型预设")
+        var rows: [SettingsRow] = []
+        if editable && !presetOnly {
+            rows.append(.page(modelTitle, icon: ("shippingbox", .systemBlue), detail: { [unowned self] in
+                self.niuBluetoothPresetVehicleName()
+            }) { [unowned self] in self.niuModelPresetsPage() })
+        } else {
+            rows.append(.info(modelTitle, niuBluetoothPresetVehicleName(), icon: ("shippingbox", .systemBlue)))
+        }
+        if editable {
+            rows.append(.page(CWL("当前仪表"), icon: ("speedometer", .systemPurple), detail: { device }) { [unowned self] in
+                self.makeNiuBluetoothController(.bluetoothManagement)
+            })
+        } else {
+            rows.append(.info(CWL("当前仪表"), device, icon: ("speedometer", .systemPurple)))
+        }
+        let label = version.map { number in
+            niuBLEObservedProtocol() == number ? CWL("蓝牙 {1} · 实测", [String(number)])
+                                               : CWL("蓝牙 {1} · 参考", [String(number)])
+        } ?? CWL("自动")
+        rows.append(.info(CWL("仪表协议"), label, icon: ("antenna.radiowaves.left.and.right", .systemBlue)))
+        var sections = [SettingsSection(CWL("车型与仪表"), rows)]
+        guard !presetOnly, !needsNiuModelSelection, version == 21 else { return sections }
+        let settings = NiuWiFiBLESettings.current()
+        func toggle(_ action: NiuWiFiBLESettings.Action, _ title: String, _ icon: String) -> SettingsRow {
+            niuToggleRow(title, icon: (icon, .systemPurple), value: settings.enabled(action),
+                         enabled: editable) { [weak self] enabled in
+                guard let self, self.outputMode == .niu, !self.homePresetShortcutsLocked,
+                      self.niuWiFiBLEVersion() == 21, NiuWiFiBLESettings.current().scope == settings.scope else { return }
+                settings.set(action, enabled: enabled)
+            }
+        }
+        sections.append(SettingsSection(CWL("蓝牙 21 导航"), [
+            toggle(.entry, CWL("自动进入图片导航"), "arrow.down.right.circle"),
+            toggle(.end, CWL("自动结束普通导航"), "arrow.right.circle"),
+            toggle(.exit, CWL("自动退出图片导航"), "arrow.up.right.circle")
+        ]))
+        return sections
+    }
+
     private func niuBLEOutputSections() -> [SettingsSection] {
+        if outputMode == .niu { return niuWiFiBLESections() }
         let model = NiuPhotoModel.current
         let modelNote: String
         switch model {
@@ -19008,12 +19082,7 @@ extension ReceiverViewController {
                 ])]
             }
         ])
-        var sections = [vehicle, SettingsSection(CWL("画面与编码"), image), sending, connection, tools]
-        if outputMode == .niu {
-            sections.insert(SettingsSection([.note(CWL("Wi-Fi 投屏共用蓝牙 21 的三个导航开关，图片参数只影响蓝牙传图。"),
-                                                    icon: ("info.circle", .systemBlue))]), at: 0)
-        }
-        return sections
+        return [vehicle, SettingsSection(CWL("画面与编码"), image), sending, connection, tools]
     }
 
     private enum WiFiPanel {
@@ -19848,6 +19917,12 @@ extension ReceiverViewController {
                 return count > 0 ? CWL("{1} 个文件", [String(count)]) : CWL("暂无文件")
             }
             return [
+                SettingsSection(
+                    footer: CWL("平时会保留简短日志。需要长时间排查时，先开启调试模式再复现问题。最多保留 4 个日期的日志，每天最多 4 MB。"),
+                    [
+                        .control(CWL("调试模式"), icon: ("ant.fill", .systemOrange), self.debugModeSwitch)
+                    ]
+                ),
                 SettingsSection(footer: footer, [.view(logView)]),
                 SettingsSection(rows),
                 SettingsSection(
@@ -19874,54 +19949,6 @@ extension ReceiverViewController {
             if !self.logView.text.isEmpty { self.logView.scrollRangeToVisible(NSRange(location: self.logView.text.utf16.count - 1, length: 1)) }
         }
         return controller
-    }
-
-    fileprivate func debugModePage() -> SettingsPageController {
-        page(CWL("日志管理")) { [unowned self] in
-            let sizeDetail: () -> String? = {
-                DiagnosticLogStore.formatByteCount(LocalDiagnosticLog.storageSummary().totalBytes)
-            }
-            let fileDetail: () -> String? = {
-                let count = LocalDiagnosticLog.storageSummary().fileCount
-                return count > 0 ? CWL("{1} 个文件", [String(count)]) : CWL("暂无文件")
-            }
-            var folderRows: [SettingsRow] = [
-                .action(CWL("选择导出目录"), icon: ("folder.badge.plus", .systemBlue), detail: { [unowned self] in
-                    self.currentLogExportFolderName() ?? CWL("未启用（系统分享）")
-                }) { [unowned self] in self.chooseLogExportFolder() }
-            ]
-            if self.currentLogExportFolderName() != nil {
-                folderRows.append(.action(CWL("停用默认目录"), icon: ("folder.badge.minus", .systemOrange), destructive: true) { [unowned self] in
-                    UserDefaults.standard.removeObject(forKey: Self.logExportFolderBookmarkKey)
-                    UserDefaults.standard.removeObject(forKey: Self.logExportFolderNameKey)
-                    self.reloadVisibleSettings()
-                })
-            }
-            return [
-                SettingsSection(
-                    footer: CWL("平时会保留简短日志。需要长时间排查时，先开启调试模式再复现问题。最多保留 4 个日期的日志，每天最多 4 MB。"),
-                    [
-                        .control(CWL("调试模式"), icon: ("ant.fill", .systemOrange), self.debugModeSwitch)
-                    ]
-                ),
-                SettingsSection(
-                    CWL("日志存储"),
-                    footer: CWL("清理将删除已保留在存储中的全部日志文件。"),
-                    [
-                        SettingsRow(title: CWL("日志存储占用"), detail: sizeDetail, kind: .info),
-                        .page(CWL("查看日志"), icon: ("doc.text.magnifyingglass", .systemBlue), detail: fileDetail) {
-                            DebugLogViewerController()
-                        },
-                        .action(CWL("一键清理日志"), icon: ("trash.fill", .systemRed), destructive: true) { [unowned self] in
-                            self.clearStoredLogs()
-                        }
-                    ]
-                ),
-                SettingsSection(CWL("默认导出目录"),
-                                footer: CWL("默认不启用。仅手动导出脱敏日志时保存到所选文件夹；目录失效或写入失败会自动回退系统分享，不自动上传或后台导出。"),
-                                folderRows)
-            ]
-        }
     }
 
     @objc private func debugModeChanged() {
@@ -20147,8 +20174,8 @@ extension ReceiverViewController {
                 ]),
                 SettingsSection(CWL("无法连接、断连、黑屏或卡顿"), [
                 SettingsRow(title: CWL("1. 开启调试模式"), icon: ("stethoscope", .systemOrange),
-                    kind: .page({ [unowned self] in self.diagnosticsPage() }),
-                    subtitle: { CWL("在「设置 → 诊断与实验」打开「调试模式」。问题刚发生时，先按第 3 步保存现有日志。") }),
+                    kind: .page({ [unowned self] in self.logPage() }),
+                    subtitle: { CWL("在「设置 → 诊断与实验 → 日志」开启调试模式。若刚发生故障，先按第 3 步保存日志。") }),
                 .guide(CWL("2. 重现问题"), icon: ("clock.fill", .systemBlue),
                        CWL("停车后重新连接并开始投屏，记下出问题的时间、操作步骤和屏幕提示。")),
                 SettingsRow(title: CWL("3. 导出普通日志"), icon: ("doc.text.fill", .systemTeal),
@@ -20245,15 +20272,14 @@ extension ReceiverViewController {
             String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self)
         }
         var rows: [SettingsRow] = [
-            .page(CWL("日志管理"), icon: ("ant.fill", .systemOrange), detail: {
+            .page(CWL("日志"), icon: ("doc.text.fill", .systemGray), detail: {
                 let summary = LocalDiagnosticLog.storageSummary()
                 let state = LocalDiagnosticLog.isDebugModeEnabled ? CWL("调试模式已开启") : CWL("简短日志")
                 if summary.totalBytes > 0 {
                     return "\(state) · \(DiagnosticLogStore.formatByteCount(summary.totalBytes))"
                 }
                 return state
-            }) { [unowned self] in self.debugModePage() },
-            .page(CWL("日志"), icon: ("doc.text.fill", .systemGray)) { [unowned self] in self.logPage() }
+            }) { [unowned self] in self.logPage() }
         ]
         if let summary = journal.currentSummary {
             rows.insert(.info(CWL("本次投屏进度"), summary), at: 0)

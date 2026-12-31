@@ -13,7 +13,7 @@ enum CarPlayClusterMode: String, CaseIterable, Sendable {
     // Keep the last content selection when the vehicle returns to main.
     static let vehicleMainKey = "carPlayVehicleMain"
     static func vehicleMain(_ defaults: UserDefaults = .standard) -> Bool {
-        defaults.object(forKey: vehicleMainKey) as? Bool ?? (load(defaults) == .main)
+        defaults.object(forKey: vehicleMainKey) as? Bool ?? true
     }
     static func navigation(_ defaults: UserDefaults = .standard) -> Self {
         let value = load(defaults)

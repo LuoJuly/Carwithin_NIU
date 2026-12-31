@@ -169,6 +169,15 @@ struct UltraPanel: Sendable {
     var canvas: CGRect { CGRect(origin: .zero, size: size) }
     func ci(_ box: CGRect) -> CGRect { CGRect(x: box.minX, y: size.height-box.maxY, width: box.width, height: box.height) }
 
+    // Mask and touch-test the visible content, excluding aspect-fit padding.
+    func fittedMap(_ source: CGSize) -> CGRect {
+        guard source.width > 0, source.height > 0, !map.isEmpty else { return map }
+        let scale = min(map.width / source.width, map.height / source.height)
+        let w = source.width * scale, h = source.height * scale
+        if abs(w - map.width) <= 1 && abs(h - map.height) <= 1 { return map }
+        return CGRect(x: map.midX - w / 2, y: map.midY - h / 2, width: w, height: h)
+    }
+
     // The phone's initial viewport and the compositor must use the same fallback
     // when a browser reports a canvas outside the renderer's limits.
     static func canvasSize(for output: CGSize) -> CGSize {
@@ -337,6 +346,9 @@ struct UltraMainDock {
             for depth in stride(from: max(4, short / 25), through: short * 28 / 100, by: step) {
                 var edges = 0, strong = 0, background = 0, icons = 0, strength = 0
                 var groups = 0, inIcon = false
+                // A floating toolbar leaves wallpaper at the frame edge. Also sample
+                // its inset background, outside the central column of app icons.
+                var insetBackground = 0, insetIcons = 0, insetGroups = 0, inInsetIcon = false
                 for i in 1...48 {
                     let t = length * i / 49
                     let outer = color(step, t), inner = color(depth - 2 * step, t)
@@ -351,15 +363,25 @@ struct UltraMainDock {
                         strength += min(360, contrast) + min(360, seam)
                     }
                     if difference(outer, inner) < 90 { background += 1 }
-                    let icon = difference(outer, color(depth / 2, t)) > 100
+                    let center = color(depth / 2, t)
+                    let inset = color(max(step, depth / 5), t)
+                    if difference(inset, inner) < 90 { insetBackground += 1 }
+                    let insetIcon = difference(inset, center) > 100
+                    if insetIcon {
+                        insetIcons += 1
+                        if !inInsetIcon { insetGroups += 1 }
+                    }
+                    inInsetIcon = insetIcon
+                    let icon = difference(outer, center) > 100
                     if icon {
                         icons += 1
                         if !inIcon { groups += 1 }
                     }
                     inIcon = icon
                 }
-                if (strong >= 33 || edges >= 38) && groups >= 2 && background >= 27 &&
-                    (4...40).contains(icons) && strength > score {
+                let edgeBar = groups >= 2 && background >= 27 && (4...40).contains(icons)
+                let floatingBar = insetGroups >= 2 && insetBackground >= 27 && (4...40).contains(insetIcons)
+                if (strong >= 33 || edges >= 38) && (edgeBar || floatingBar) && strength > score {
                     score = strength
                     position = depth
                 }

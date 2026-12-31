@@ -164,6 +164,45 @@ final class UltraTests: XCTestCase {
                        CGSize(width: 752, height: 696))
     }
 
+    func testFloatingDockOverWallpaperAndVisibleRoundedWindow() throws {
+        var detector = UltraMainDock()
+        func sample(icons: Bool) {
+            detector.sample(width: 2000, height: 824) { x, y in
+                if x < 11 || x >= 148 { return 0x292625 }
+                if icons && (36...122).contains(x) && y % 120 < 50 { return 0x0077ee }
+                return 0xeddecd
+            }
+        }
+        sample(icons: false)
+        sample(icons: false)
+        XCTAssertNil(detector.boundary)
+        sample(icons: true)
+        XCTAssertNil(detector.boundary)
+        sample(icons: true)
+        let match = try XCTUnwrap(detector.boundary)
+        XCTAssertEqual(match.edge, .left)
+        XCTAssertTrue((148...155).contains(match.pixels))
+
+        let size = CGSize(width: 800, height: 260)
+        let layout = UltraLayout(id: "1", name: "SingleDigiRing", active: [:], palettes: [])
+        let panel = UltraPanel(layout, output: size, options: .init(bottomPressure: true, proportion: .golden))
+        let source = match.crop(CGRect(x: 0, y: 0, width: 2000, height: 824))
+        let window = panel.fittedMap(source.size)
+        XCTAssertGreaterThan(window.minX, panel.map.minX)
+        XCTAssertEqual(window.height, panel.map.height, accuracy: 0.001)
+        XCTAssertEqual(window.midX, panel.map.midX, accuracy: 0.001)
+        XCTAssertEqual(window.width / window.height, source.width / source.height, accuracy: 0.001)
+        let hit = UltraMapHit(canvas: size, window: window, source: source,
+                              decoded: CGSize(width: 2000, height: 824), radius: window.height * 0.092)
+        XCTAssertNil(hit.point(x: (window.minX + 1) / size.width, y: (window.minY + 1) / size.height,
+                               view: .cluster, browser: false))
+        XCTAssertNotNil(hit.point(x: window.midX / size.width, y: window.midY / size.height,
+                                  view: .cluster, browser: false))
+        let wide = panel.fittedMap(CGSize(width: 1700, height: 400))
+        XCTAssertEqual(wide.width, panel.map.width, accuracy: 0.001)
+        XCTAssertGreaterThan(wide.minY, panel.map.minY)
+    }
+
     func testFloatingNightDockProtectsMapFromResidualIcons() throws {
         let frame = CGSize(width: 1280, height: 527)
         let zone = CGRect(x: 306, y: 7, width: 487, height: 213)
@@ -528,7 +567,11 @@ final class UltraTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
         XCTAssertTrue(CarPlayClusterMode.vehicleMain(defaults))
+        defaults.set(true, forKey: "browserInstrumentMap")
+        XCTAssertTrue(CarPlayClusterMode.vehicleMain(defaults))
         defaults.set("custom", forKey: CarPlayClusterMode.preference)
+        XCTAssertTrue(CarPlayClusterMode.vehicleMain(defaults))
+        defaults.set(false, forKey: CarPlayClusterMode.vehicleMainKey)
         XCTAssertFalse(CarPlayClusterMode.vehicleMain(defaults))
         XCTAssertEqual(CarPlayClusterMode.navigation(defaults), .map)
         defaults.set(true, forKey: CarPlayClusterMode.vehicleMainKey)

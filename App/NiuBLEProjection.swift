@@ -13995,6 +13995,26 @@ struct NiuKqiCredentialRefreshTarget: Equatable, Sendable {
     let revision: UInt64
 }
 
+/// Holds only a request to refetch, never the response, account or ticket.
+/// The caller validates the exact vault revision again before every write.
+struct NiuAutomaticTicketRefresh {
+    private var pendingGeneration: UInt64?
+    private var pendingVehicle: String?
+    var pending: Bool { pendingGeneration != nil }
+
+    mutating func deferIfBusy(_ busy: Bool, generation: UInt64, vehicle: String) -> Bool {
+        pendingGeneration = busy ? generation : nil
+        pendingVehicle = busy ? vehicle : nil
+        return busy
+    }
+
+    mutating func takeIfIdle(_ idle: Bool, generation: UInt64, vehicle: String?) -> Bool {
+        guard idle, pending else { return false }
+        defer { pendingGeneration = nil; pendingVehicle = nil }
+        return generation == pendingGeneration && vehicle == pendingVehicle
+    }
+}
+
 enum NiuKqiCredentialUpdateOutcome: Equatable, Sendable {
     case updated
     case missing
@@ -17528,6 +17548,27 @@ struct NiuBLETransportProfile: Codable, Equatable, Sendable {
                               compatibilityMaximumJPEGBytes))
         result.maximumFileBytes = min(NiuAdaptiveNavigationImageProfile.maximumImageBytes, clamped)
         return result
+    }
+}
+
+/// Wi-Fi only uses BLE 21 navigation commands. Never inherit the photo transfer profile.
+struct NiuWiFiBLESettings {
+    enum Action: String { case entry, end, exit }
+    let scope: String
+    private let defaults: UserDefaults
+
+    init(model: String, customID: String?, defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        let identity = customID.map { "custom.\($0)" } ?? "model"
+        scope = "niu.wifi.ble.v1.21.\(model).\(identity)"
+    }
+
+    func enabled(_ action: Action) -> Bool {
+        defaults.object(forKey: "\(scope).\(action.rawValue)") as? Bool ?? true
+    }
+
+    func set(_ action: Action, enabled: Bool) {
+        defaults.set(enabled, forKey: "\(scope).\(action.rawValue)")
     }
 }
 

@@ -1484,6 +1484,16 @@ private final class NiuBLECoreBluetoothNavigationChannel: NiuBLEProjectionNaviga
     }
 }
 
+extension NiuWiFiBLESettings {
+    @MainActor static func current() -> Self {
+        let video = NiuVideoSettings.load()
+        // The two legacy NXT Hyper sizes identify the same vehicle.
+        let model = NiuPreset.isNxtHyperScope(model: video.model, preset: video.preset)
+            ? NiuPreset.nxtHyper260.rawValue : (video.model?.rawValue ?? video.preset.rawValue)
+        return Self(model: model, customID: NiuCustomPresetStore.activeRecord()?.id)
+    }
+}
+
 /// A scan target is independent of GATT discovery and vehicle authorization.
 struct NiuBLEPreset: Codable {
     let name: String
@@ -2462,9 +2472,15 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private var characteristicWorkItem: DispatchWorkItem?
     private var backgroundObserver: NSObjectProtocol?
     private var protectedDataObserver: NSObjectProtocol?
-    private var pendingScanRequest = false
-    private var isScanning = false
-    private var isDisposed = false
+    private var pendingScanRequest = false {
+        didSet { if !pendingScanRequest { Self.checkTicketRefreshIdle() } }
+    }
+    private var isScanning = false {
+        didSet { if !isScanning { Self.checkTicketRefreshIdle() } }
+    }
+    private var isDisposed = false {
+        didSet { if isDisposed { Self.checkTicketRefreshIdle() } }
+    }
     private var connectionEpoch = 0
 
     private var discoveredOrder: [UUID] = []
@@ -2475,8 +2491,12 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private var scanNameMatches = Set<UUID>()
     private var discoveredRSSI: [UUID: Int] = [:]
 
-    private var connectingPeripheral: CBPeripheral?
-    private var connectedPeripheral: CBPeripheral?
+    private var connectingPeripheral: CBPeripheral? {
+        didSet { if connectingPeripheral == nil { Self.checkTicketRefreshIdle() } }
+    }
+    private var connectedPeripheral: CBPeripheral? {
+        didSet { if connectedPeripheral == nil { Self.checkTicketRefreshIdle() } }
+    }
     private var selectedService: CBService?
     private var characteristics: [CBCharacteristic] = []
     private var niuMatch: NiuBluetoothServiceMatch?
@@ -3285,7 +3305,9 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             endLivePhotos(CWL("车型配置已变化，已停止兼容发送。"))
         }
     }
-    private var liveReconnectActive = false
+    private var liveReconnectActive = false {
+        didSet { if !liveReconnectActive { Self.checkTicketRefreshIdle() } }
+    }
     private var liveReconnectCleanupInProgress = false
     private var liveReconnectScheduledWork: DispatchWorkItem?
     private var liveReconnectWatchWork: DispatchWorkItem?
@@ -3740,7 +3762,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         private let epoch: Int
         private let digest: String
         private let bus: Bool
-        private let profile: NiuBLETransportProfile
+        private let autoEntry, autoEnd, autoExit: Bool
         private var entered = false
         var projected = false
         private(set) var stopping = false
@@ -3751,9 +3773,10 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             self.epoch = host.connectionEpoch
             self.digest = digest
             self.bus = bus
-            let model = NiuPhotoModel.current
-            profile = NiuBLETransportProfileStore().effectiveProfile(for: digest, model: model, protocolVersion: 21)
-                ?? NiuBLETransportProfile.defaultProfile(for: model, protocolVersion: 21)
+            let settings = NiuWiFiBLESettings.current()
+            autoEntry = settings.enabled(.entry)
+            autoEnd = settings.enabled(.end)
+            autoExit = settings.enabled(.exit)
         }
 
         private func send(_ action: NiuBLEPhotoNavigationEntryAction, done: @escaping (Bool) -> Void) {
@@ -3775,7 +3798,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         }
 
         func start() {
-            if profile.v21AutoNavigationEntry {
+            if autoEntry {
                 send(.start) { [weak self] accepted in self?.entered = accepted }
             }
         }
@@ -3783,12 +3806,12 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         func stop(_ done: @escaping () -> Void) {
             guard !stopping else { return }
             stopping = true
-            guard projected, !profile.v21AutoNavigationEntry || entered else { done(); return }
+            guard projected, !autoEntry || entered else { done(); return }
             let exit = { [weak self] in
-                guard let self, self.profile.v21AutoNavigationExit else { done(); return }
+                guard let self, self.autoExit else { done(); return }
                 self.send(.stop) { _ in done() }
             }
-            if profile.v21AutoNavigationEnd {
+            if autoEnd {
                 send(.end) { accepted in
                     if accepted { exit() } else { done() }
                 }
@@ -4469,6 +4492,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
 
     deinit {
         NotificationCenter.default.removeObserver(self, name: NiuBluetoothViewController.diagnosticLogChangedNotification, object: nil)
+        NiuBluetoothViewController.checkTicketRefreshIdle()
         if let backgroundObserver {
             NotificationCenter.default.removeObserver(backgroundObserver)
         }
@@ -6140,6 +6164,24 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                 controller.isScanning || controller.isViewLoaded
         }
     }
+    // A loaded settings page or a Wi-Fi-only stream does not own a BLE ticket.
+    static var blocksAutomaticTicketRefresh: Bool {
+        activeControllers.allObjects.contains { owner in
+            !owner.isDisposed && (owner.pendingScanRequest || owner.isScanning ||
+                owner.connectingPeripheral != nil || owner.connectedPeripheral != nil ||
+                owner.liveReconnectActive)
+        }
+    }
+    static let ticketRefreshIdle = Notification.Name("NiuBluetooth.ticketRefreshIdle")
+
+    // Wait for scan -> connect and reconnect transitions to settle on the main queue.
+    private nonisolated static func checkTicketRefreshIdle() {
+        DispatchQueue.main.async {
+            guard !NiuBluetoothViewController.blocksAutomaticTicketRefresh else { return }
+            NotificationCenter.default.post(name: NiuBluetoothViewController.ticketRefreshIdle, object: nil)
+        }
+    }
+
     private var addressEpoch = UUID()
     private var addressObservation: (ip: String?, time: TimeInterval, ready: Bool, state: NiuHotspotState)?
 

@@ -43,7 +43,7 @@ CarPlay and CarLife show local previews on iOS and Android. The Android screen m
 
 During Ultra projection, you can change the theme, dial, colors and scale. The current dial stays visible until the first new frame is ready, including if loading fails. The map keeps its aspect ratio at the current video resolution. The next connection requests a size for the new layout. Tire pressure may show a previous reading without a tilde.
 
-NIU Wi-Fi models show both Wi-Fi and Bluetooth output settings. Bluetooth-only models show only Bluetooth output settings. Under Bluetooth output settings → Model defaults → Bluetooth 21, you can separately disable automatic image navigation entry (12), regular navigation end (13) and image navigation exit (14). All three default to on. Both outputs share the current Bluetooth model profile, with device overrides taking priority. JPEG and chunk settings do not affect Wi-Fi video.
+For NIU Wi-Fi projection, Bluetooth output settings show the current Wi-Fi model, selected dashboard and Bluetooth protocol. Bluetooth 21 provides three independent switches for image navigation entry (12), regular navigation end (13) and image navigation exit (14). All three start enabled and are saved separately for each Wi-Fi model and custom preset. Bluetooth 20 hides these switches. Image encoding, chunking, test images and transfer strategies remain available in Bluetooth image projection, with existing settings preserved.
 
 Wi-Fi projection reuses an authorized Bluetooth 21 connection matching the selected preset and a known bus. It skips these commands on Bluetooth 20 or without a matching link. Entry is attempted once per session. Manual stop requires a written first frame and, if enabled, confirmed entry. With both exit options enabled, 14 follows only a successful reply to 13. Disconnection does not trigger extra writes. Vehicle support still needs verification on some models.
 
@@ -102,7 +102,7 @@ Choose NIU Wi-Fi under Current Output, then open Settings → 车型预设 and s
 
 The Bluetooth protocol column lists reference versions. FX Pro and FXT Ultra are listed as Bluetooth 21 pending confirmation on the dashboard. Connections use the Bluetooth services detected on the dashboard.
 
-In Bluetooth Presets, NXT Hyper 2024 defaults to Bluetooth 20. The other seven NIU Wi-Fi models default to Bluetooth 21. A saved custom choice takes priority, followed by the version detected on the selected dashboard, then the model default.
+In Bluetooth Presets, NXT Hyper 2024 defaults to Bluetooth 20. The other seven NIU Wi-Fi models default to Bluetooth 21. Wi-Fi models show the protocol detected on the selected dashboard, falling back to the model reference when unknown.
 
 > For NXT Hyper and NX Hyper, use dashboard Wi-Fi on iOS and a phone hotspot on Android. U3 Pro uses dashboard Wi-Fi. NX Wind Pro 2026 uses dashboard Wi-Fi on iOS and native Wi-Fi Direct on Android.
 
@@ -254,6 +254,8 @@ In CarPlay Mode, select a single gauge, then open Scale and gauge readings. Set 
 On NIU, choose **Independent Map** under **Navigation → Cluster Map Source** in Ultra Output Settings. Home switches to Map automatically. Select Cluster for the vehicle to keep the dials and tire pressure around the map. The map uses the actual panel dimensions at the selected quality (2× by default), without a menu crop. Choosing CarPlay again on Home restores main screen navigation.
 
 The map uses the full display or the dial window as appropriate. The crop controls show the last frame size, edge and pixel count. Reset to Auto Crop clears both manual overrides. If a new secondary stream is needed, tap **Reconnect CarPlay** in Output Settings. During a live switch, the previous view stays visible until a secondary frame arrives.
+
+Standard CarPlay defaults to the main screen for vehicle output and remembers manual selections. Ultra detects floating menus when auto-cropping and aligns rounded corners and touch input with the visible image.
 
 Main screen navigation is the default. Smart switching, Factory cluster and Independent Map are also available. The phone keeps its full menu and touch area. The cluster requests a sidebar by default. Auto crop uses the inner menu edge confirmed by two consecutive samples. Until a stable edge is available at the current resolution, it uses the decoded dimensions and map aspect ratio. Choose left, right, bottom, or no crop and optionally specify 4–28% of the shorter side. Touch inside the mirrored map maps back to the full video. Factory secondary video is read-only.
 
@@ -518,10 +520,11 @@ Both platforms offer per-fragment writes, an adjustable delay of 0–100 ms, sch
 
 ## Diagnostics
 
+- **Automatic credential refresh**. iOS defers automatic refresh during Bluetooth scans, connection, authorization and reconnection. It resumes when Bluetooth is idle and the account and vehicle still match. Android also defers refresh during projection or an active Magic Wheel session.
 - **Bluetooth device selection**. Android checks the device address and lists same-name devices with different addresses separately. For Bluetooth 20 and 21, iOS checks manufacturer data for the full vehicle MAC and groups address matches separately from name hints. Image projection, Magic Wheel and provisioning keep the selected preset and the existing checks when the advertised address is unavailable. A name alone cannot authorize a vehicle.
 - **Android Wi-Fi projection**. Automatic vehicle ticket refresh waits for setup and Magic Wheel BLE links to close, then runs once. Manual updates and vehicle changes still trigger identity checks. Diagnostics record why the BLE link closed.
 - **Bluetooth authentication**. Logs check the selected credential, Bluetooth preset and local binding separately and report the credential source. D4 and F4 are reply types. Look for the authentication step and error subcode to identify the cause. Without a subcode, the cause is unknown. In dashboard Wi-Fi mode, the auxiliary wheel connection does not configure Wi-Fi.
-- Open Settings → 诊断与实验 → 日志 on either platform. Tap 导出普通日志 to export app and Bluetooth diagnostics; tap 导出完整日志 to show a sensitive-information confirmation; after confirmation it additionally saves raw Bluetooth and network transmit/receive data (HEX, up to about 4 MB). Full logs may contain accounts, passwords, tokens or hotspot names; check and redact private information before sharing.
+- Open Settings → Diagnostics & Experiments → Logs on either platform to enable Debug Mode or export logs. Tap 导出普通日志 to export app and Bluetooth diagnostics; tap 导出完整日志 to show a sensitive-information confirmation; after confirmation it additionally saves raw Bluetooth and network transmit/receive data (HEX, up to about 4 MB). Full logs may contain accounts, passwords, tokens or hotspot names; check and redact private information before sharing.
 - Basic logs use up to 512 KiB. Debug mode keeps up to four daily files of 4 MiB each. Connection and key Bluetooth events remain on the device across restarts. Up to 16,384 detailed Bluetooth events stay in process memory. Clearing local history leaves previously exported files intact.
 - Record the time, dashboard firmware, output size, packet format and checksum. Keep private vehicle identifiers and keys out of reports.
 
@@ -560,6 +563,8 @@ This unofficial community fork is distributed under [AGPL-3.0](LICENSE). See the
 ## Support the maintainer
 
 ### ☕ Buy me a coffee
+
+In Settings → Buy me a coffee, the payment codes support LuoJuly, the NIU maintainer. For the original developer’s codes and supporter list, select **Support CarWithin’s original developer** at the bottom of the page.
 
 I’m [LuoJuly](https://github.com/LuoJuly), the maintainer of CarWithin for NIU. Your test reports help me track down connection and projection issues across dashboard models. If this fork has helped you, you can support testing and development with a coffee.
 

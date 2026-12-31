@@ -1,6 +1,116 @@
 {
   "sourceLanguage": "zh-Hans",
   "strings": {
+    "支持 CarWithin 原作者": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Support CarWithin’s original developer"
+          }
+        }
+      }
+    },
+    "支持小牛版作者 LuoJuly": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Support LuoJuly, the NIU developer"
+          }
+        }
+      }
+    },
+    "本页款项由 CarWithin 原作者收取。支持小牛版作者 LuoJuly 请返回上一页。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Payments on this page go to the original CarWithin developer. To support LuoJuly, the NIU developer, go back one page."
+          }
+        }
+      }
+    },
+    "蓝牙 {1} · 实测": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bluetooth {1} · Detected"
+          }
+        }
+      }
+    },
+    "蓝牙 {1} · 参考": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bluetooth {1} · Reference"
+          }
+        }
+      }
+    },
+    "蓝牙 21 导航": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bluetooth 21 navigation"
+          }
+        }
+      }
+    },
+    "蓝牙会话进行中，已延后自动更新车辆票据": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatic vehicle credential refresh deferred during Bluetooth activity"
+          }
+        }
+      }
+    },
+    "蓝牙会话结束，恢复自动更新车辆票据": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bluetooth session ended. Resuming automatic vehicle credential refresh"
+          }
+        }
+      }
+    },
+    "已自动更新当前车辆票据": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vehicle credentials refreshed automatically"
+          }
+        }
+      }
+    },
+    "暂时无法更新车辆票据，沿用已保存票据": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to refresh vehicle credentials. Using the saved credentials."
+          }
+        }
+      }
+    },
     "投屏时可调整量程，数字仍显示实际车速。": {
       "extractionState": "manual",
       "localizations": {
@@ -57916,24 +58026,24 @@
         }
       }
     },
-    "在「设置 → 诊断与实验」打开「调试模式」。问题刚发生时，先按第 3 步保存现有日志。": {
+    "在「设置 → 诊断与实验 → 日志」开启调试模式。若刚发生故障，先按第 3 步保存日志。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Enable “Debug mode” in “Settings → Diagnostics & Experiments”. When issue just occurred, save existing logs per step 3 first."
+            "value": "Turn on Debug Mode in Settings → Diagnostics & Experiments → Logs. If the issue just occurred, save your logs first (step 3)."
           }
         }
       }
     },
-    "在「设置 → 诊断与实验」打开调试模式。重现问题后，进入「日志」点「导出普通日志」。": {
+    "在「设置 → 诊断与实验 → 日志」开启调试模式。重现问题后点「导出普通日志」。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Enable debug mode in “Settings → Diagnostics & Experiments”. After reproducing, go to “Logs” and tap “Export Standard Log”."
+            "value": "Turn on Debug Mode in Settings → Diagnostics & Experiments → Logs. Reproduce the issue, then tap “Export Standard Log”."
           }
         }
       }
@@ -108513,35 +108623,7 @@
         }
       }
     },
-    "日志管理": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Manage logs"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "日誌管理"
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Gestione registri"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "ログ管理"
-          }
-        }
-      }
-    },
+
     "未记录正常结束，可能是手动退出或系统终止。": {
       "extractionState": "manual",
       "localizations": {

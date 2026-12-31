@@ -86,6 +86,8 @@ struct SupporterDirectory: Codable {
         niuSupporter(id: "niu-star-yu", name: "**宇"),
         niuSupporter(id: "niu-star-hui", name: "**辉"),
         niuSupporter(id: "niu-star-jian", name: "*建"),
+        niuSupporter(id: "niu-r-star-w", name: "R*w"),
+        niuSupporter(id: "niu-bu-star-t", name: "不*t"),
     ]
 
     static let niuContributors = [
