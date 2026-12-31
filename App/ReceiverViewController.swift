@@ -3961,8 +3961,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     private func instrumentOutputSize(_ screen: CarScreen?) -> CGSize {
         if outputMode == .niu {
-            let resolution = NiuVideoSettings.load().resolution
-            return CGSize(width: resolution.width, height: resolution.height)
+            // Negotiate, preview and compose Ultra in logical pixels. NiuOutput
+            // applies the configured compensation once when fitting the final frame.
+            let layout = NiuVideoSettings.load().aspectGeometry.ultraLayoutSize
+            return CGSize(width: layout.width, height: layout.height)
         }
         if outputMode == .niuBLE {
             let model = NiuPhotoModel.current

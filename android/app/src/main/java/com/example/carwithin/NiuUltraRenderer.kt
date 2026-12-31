@@ -81,6 +81,8 @@ internal class UltraRenderer(private val onDock: (UltraMapMode) -> Unit = {}) {
     private val target = RectF()
     private val videoRect = RectF()
     private val crop = Rect()
+    private val edgeSource = Rect()
+    private val edgeTarget = RectF()
     private var viewport: UltraViewport? = null
     private val detector = UltraDockDetector()
     var onCrop: ((UltraCropReport) -> Unit)? = null
@@ -231,7 +233,7 @@ internal class UltraRenderer(private val onDock: (UltraMapMode) -> Unit = {}) {
                 (src.x+src.w).toInt(), bottom)
             val blur = glassSample
             glassCanvas.drawBitmap(picture, edge, android.graphics.Rect(0,0,blur.width,blur.height), video)
-            canvas.drawColor(0xffe2eaf1.toInt())
+            canvas.drawColor(if (nightStrip) 0xff07101c.toInt() else 0xffe2eaf1.toInt())
             canvas.drawBitmap(blur,null,RectF(0f,layout.map.h,width.toFloat(),height.toFloat()),video)
         }
         canvas.drawBitmap(layer, null, target, video)
@@ -273,6 +275,7 @@ internal class UltraRenderer(private val onDock: (UltraMapMode) -> Unit = {}) {
             canvas.restore()
             return
         }
+        if (options.style == UltraStyle.MEDIA) extendMapEdges(canvas, picture)
         // Downsample in filtered steps so a 3× or 4× source contributes more than four texels.
         var input: Bitmap = picture
         var region: Rect? = crop
@@ -304,6 +307,29 @@ internal class UltraRenderer(private val onDock: (UltraMapMode) -> Unit = {}) {
         val radius = checkNotNull(viewport).cornerRadius
         canvas.drawRoundRect(mapWindow, radius, radius, mapPaint)
         canvas.restore()
+    }
+
+    // Clamp to the cropped map, not the whole bitmap (which can still contain
+    // the dock). Paint under the fractional edge without widening the hit area.
+    private fun extendMapEdges(canvas: Canvas, picture: Bitmap) {
+        val w = layout.map.w
+        val h = layout.map.h
+        if (mapWindow.left > 0f) {
+            edgeSource.set(crop.left, crop.top, crop.left + 1, crop.bottom)
+            edgeTarget.set(0f, 0f, mapWindow.left + 1f, h)
+            canvas.drawBitmap(picture, edgeSource, edgeTarget, video)
+            edgeSource.offsetTo(crop.right - 1, crop.top)
+            edgeTarget.set(mapWindow.right - 1f, 0f, w, h)
+            canvas.drawBitmap(picture, edgeSource, edgeTarget, video)
+        }
+        if (mapWindow.top > 0f) {
+            edgeSource.set(crop.left, crop.top, crop.right, crop.top + 1)
+            edgeTarget.set(0f, 0f, w, mapWindow.top + 1f)
+            canvas.drawBitmap(picture, edgeSource, edgeTarget, video)
+            edgeSource.offsetTo(crop.left, crop.bottom - 1)
+            edgeTarget.set(0f, mapWindow.bottom - 1f, w, h)
+            canvas.drawBitmap(picture, edgeSource, edgeTarget, video)
+        }
     }
 
     private fun solid(color: Int) {

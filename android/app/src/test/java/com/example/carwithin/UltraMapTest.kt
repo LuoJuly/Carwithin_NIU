@@ -8,6 +8,29 @@ class UltraMapTest {
     private val defaults = UltraOptions(enabled = true, quality = UltraQuality.HD)
     private val map = UltraBox(275f, 68f, 250f, 200f) // Fixed decoder fixture.
 
+    @Test fun mediaPaddingPreservesNavigationAndRejectsEdgeTouches() {
+        val options = defaults.copy(style = UltraStyle.MEDIA, pressure = true)
+        for (width in listOf(800f, 640f)) {
+            val box = ultraLayout(width, 260f, true, options.style, options.proportion).map
+            val view = ultraViewport(box, 1280, 309, options, UltraMapMode.LEFT, 63)
+            assertEquals(199f, box.h, 0f)
+            assertEquals(UltraBox(63f, 0f, 1217f, 309f), view.source)
+            val window = view.window
+            assertEquals(1217f / 309f, window.w / window.h, .0001f)
+            assertEquals(box.cx, window.cx, .001f)
+            assertEquals(box.cy, window.cy, .001f)
+            assertEquals((63f + 1217f / 2) / 1280f, view.touch(box.cx, box.cy)!!.first, .0001f)
+            if (width == 800f) {
+                assertTrue(window.x in 8f..9f)
+                assertNull(view.touch(1f, box.cy))
+                assertNull(view.touch(width - 1f, box.cy))
+            } else {
+                assertNull(view.touch(box.cx, 1f))
+                assertNull(view.touch(box.cx, box.h - 1f))
+            }
+        }
+    }
+
     @Test fun actualCropMatchesTheVisibleEdge() {
         val frame = UltraBox(0f, 0f, 1280f, 528f)
         val left = ultraMapSource(map, 1280, 528, defaults, UltraMapMode.LEFT, 96)

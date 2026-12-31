@@ -7308,6 +7308,7 @@ struct NiuDisplaySmoke {
         let defaultGeometry = NiuAspectGeometry(resolution: .w260, compensation: .nxtHyperDefault)
         precondition(defaultGeometry.usesCompensation)
         precondition(defaultGeometry.layoutSize == NiuAspectGeometry.Size(width: 640, height: 260))
+        precondition(defaultGeometry.ultraLayoutSize == defaultGeometry.layoutSize)
         precondition(defaultGeometry.sourceSize == NiuAspectGeometry.Size(width: 1280, height: 520))
         let defaultRect = defaultGeometry.renderRect(actualWidth: 1280, actualHeight: 520)
         precondition(abs(defaultRect.x) < 0.0001 && abs(defaultRect.y) < 0.0001)
@@ -7366,6 +7367,9 @@ struct NiuDisplaySmoke {
             let compensation = NiuAspectCompensation(isEnabled: true, horizontalPercent: horizontal, verticalPercent: vertical)
             for resolution in standardResolutions {
                 let geometry = NiuAspectGeometry(resolution: resolution, compensation: compensation)
+                let ultra = geometry.ultraLayoutSize
+                precondition((120...4096).contains(ultra.width) && (60...2160).contains(ultra.height))
+                precondition(ultra.width % 2 == 0 && ultra.height % 2 == 0)
                 let source = geometry.sourceSize
                 precondition(source.width % 2 == 0 && source.height % 2 == 0)
                 precondition(source.width >= 320 && source.height >= 320,
@@ -7385,6 +7389,7 @@ struct NiuDisplaySmoke {
         let ultraWide = NiuResolution(width: 1920, height: 240)
         let boundedGeometry = NiuAspectGeometry(resolution: ultraWide, compensation: NiuAspectCompensation(isEnabled: true, horizontalPercent: 50, verticalPercent: 150))
         let boundedSource = boundedGeometry.sourceSize
+        precondition(boundedGeometry.ultraLayoutSize == NiuAspectGeometry.Size(width: 3840, height: 160))
         precondition(boundedSource.width % 2 == 0 && boundedSource.height % 2 == 0)
         precondition(boundedSource.width <= NiuAspectGeometry.maximumSourceSide && boundedSource.height <= NiuAspectGeometry.maximumSourceSide)
         precondition(boundedSource.width * boundedSource.height <= NiuAspectGeometry.maximumSourceArea,

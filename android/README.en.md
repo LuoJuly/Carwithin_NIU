@@ -36,6 +36,8 @@ Wi-Fi projection reuses an authorized Bluetooth 21 connection matching the selec
 4. The default request prefers a sidebar. Auto crop uses the inner menu edge confirmed by two consecutive samples. Until a stable edge is available at the current resolution, it uses the decoded dimensions and map aspect ratio. Manual controls select left, right, bottom or no crop, plus 4–28% of the shorter side. The main phone view keeps the complete menu and touch area.
 5. Native rendering crops and scales uniformly. Requests use the actual map window at 2× (default), 3×, 4× or 4.5× plus the dock. The 800×336 classic layout at Golden Ratio without tire pressure has a 306×322 window and requests 704×648 with a sidebar. CarLife may return a different size.
 
+Maps & Media extends the map’s edge colors into gaps left after fitting. Navigation buttons keep their positions and touch targets. The extended margins ignore taps.
+
 On NIU, choose **Independent Map** under **Navigation → Cluster Map Source** in CarLife Ultra. Home switches to Map automatically. Select Cluster for the vehicle to keep the dials and tire pressure around the map. The map uses the actual panel dimensions at the selected quality (2× by default), without a menu crop. Choosing CarLife again on Home restores main screen navigation.
 
 The map uses the full display or the dial window as appropriate. The crop controls show the last frame size, edge and pixel count. Reset to Auto Crop clears both manual overrides.

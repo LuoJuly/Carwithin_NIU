@@ -176,6 +176,35 @@ final class UltraTests: XCTestCase {
                        CGSize(width: 752, height: 696))
     }
 
+    func testMapsMediaEdgeExtensionKeepsDockAndPaddingOutOfTouchArea() throws {
+        let layout = UltraLayout(id: "c", name: "MapsMedia", active: [:], palettes: [])
+        let decoded = CGSize(width: 1280, height: 309)
+        for width: CGFloat in [800, 640] {
+            let size = CGSize(width: width, height: 260)
+            let panel = UltraPanel(layout, output: size, options: .init(bottomPressure: true, proportion: .golden))
+            XCTAssertEqual(panel.map.height, 199)
+            let cut = try XCTUnwrap(UltraDockSettings().crop(size: decoded, zone: panel.map,
+                                                            detected: .left, innerBoundary: 63))
+            let source = cut.crop(CGRect(origin: .zero, size: decoded))
+            let visible = panel.fittedMap(source.size)
+            XCTAssertEqual(visible.width / visible.height, 1217.0 / 309, accuracy: 0.0001)
+            XCTAssertEqual(visible.midX, panel.map.midX, accuracy: 0.001)
+            XCTAssertEqual(visible.midY, panel.map.midY, accuracy: 0.001)
+            let hit = UltraMapHit(canvas: size, window: panel.map, source: source, decoded: decoded, radius: 0)
+            let y = Double(panel.map.midY / size.height)
+            let center = try XCTUnwrap(hit.point(x: 0.5, y: y, view: .cluster, browser: false))
+            XCTAssertEqual(center.0, Double(source.midX / decoded.width), accuracy: 0.0001)
+            if width == 800 {
+                XCTAssertTrue((8...9).contains(visible.minX))
+                XCTAssertNil(hit.point(x: 0.001, y: y, view: .cluster, browser: false))
+                XCTAssertNil(hit.point(x: 0.999, y: y, view: .cluster, browser: false))
+            } else {
+                XCTAssertNil(hit.point(x: 0.5, y: 0.001, view: .cluster, browser: false))
+                XCTAssertNil(hit.point(x: 0.5, y: 0.75, view: .cluster, browser: false))
+            }
+        }
+    }
+
     func testFloatingDockOverWallpaperAndVisibleRoundedWindow() throws {
         var detector = UltraMainDock()
         func sample(icons: Bool) {

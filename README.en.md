@@ -283,6 +283,8 @@ Smart switching prefers the cluster map. About two seconds of black frames or mi
 
 Golden Ratio is the default. Balanced Large Text enlarges the gauges. The requested video uses the actual map window at 2× by default (also 3×, 4× or 4.5×). Only the main stream adds space for the side or bottom bar. The renderer crops source pixels and fits the result uniformly. Video size is subject to encoder limits and host support.
 
+Maps & Media extends the map’s edge colors into any gaps left after fitting. These margins ignore taps. With aspect compensation enabled for NIU Wi-Fi, Ultra lays out the cluster before applying compensation. For example, an 800×260 display at 125% horizontal and 100% vertical uses a 640×260 preview layout and receives an 800×260 frame.
+
 Under CarPlay Mode → Ultra Cluster Theme → Theme Library, download Single 547 from Apple. All nine layouts work offline after verification. You can still import a previously supported original ZIP.
 
 Reimport the original ZIP for older static themes. Built-in gauges cover missing themes, startup and rendering failures. The original Luau scene takes over when ready.

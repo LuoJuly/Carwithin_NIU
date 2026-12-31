@@ -15,6 +15,33 @@ import org.junit.Test
 /** Device-only visual inspection. No live vehicle, GPS, or external map requests. */
 class NiuLayoutCaptureTest {
     @Test
+    fun mapsMediaExtendsOnlyTheMapPastItsFittedEdges() {
+        val source = Bitmap.createBitmap(1280, 309, Bitmap.Config.ARGB_8888)
+        val output = Bitmap.createBitmap(800, 260, Bitmap.Config.ARGB_8888)
+        val renderer = UltraRenderer()
+        val paint = android.graphics.Paint()
+        for (side in listOf(UltraMapMode.LEFT, UltraMapMode.RIGHT)) {
+            // A 62 px menu leaves just under 8 px of padding per side at 800×260.
+            val start = if (side == UltraMapMode.LEFT) 62f else 0f
+            val end = start + 1218f
+            source.eraseColor(Color.MAGENTA)
+            Canvas(source).apply {
+                drawRect(start, 0f, end, 309f, paint.apply { color = Color.BLACK })
+                drawRect(start, 0f, start + 12, 309f, paint.apply { color = Color.BLUE })
+                drawRect(end - 12, 0f, end, 309f, paint.apply { color = Color.GREEN })
+            }
+            renderer.options = UltraOptions(enabled = true, style = UltraStyle.MEDIA,
+                mapMode = side, menuPercent = 20)
+            val hit = renderer.drawOutput(Canvas(output), source, 800, 260)
+            check(output.getPixel(0, 95) == Color.BLUE)
+            check(output.getPixel(799, 95) == Color.GREEN)
+            check(output.getPixel(400, 95) == Color.BLACK)
+            check(hit.touch(0f, .4f) == null && hit.touch(.999f, .4f) == null)
+            check(hit.touch(.5f, .4f) != null)
+        }
+    }
+
+    @Test
     fun singleTestCardsWrapAndEncodeTheSelectedArtwork() {
         val cards = NiuBleTestCard.entries
         check(cards.first() == NiuBleTestCard.BRAND)

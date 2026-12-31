@@ -382,6 +382,17 @@ struct NiuAspectGeometry: Equatable, Sendable {
     var sourceWidth: Int { sourceSize.width }
     var sourceHeight: Int { sourceSize.height }
 
+    /// The local Ultra canvas does not need CarPlay's 320 px minimum. Keep
+    /// custom ratios inside UltraPanel's limits instead of falling back to 800×336.
+    var ultraLayoutSize: Size {
+        guard usesCompensation, layoutSize.width > 0 else { return layoutSize }
+        if layoutSize.width < 120 {
+            let height = Self.evenRounded(Double(layoutSize.height) * 120 / Double(layoutSize.width))
+            return Size(width: 120, height: min(2160, height))
+        }
+        return Self.clampedToMaximum(width: layoutSize.width, height: layoutSize.height)
+    }
+
     /// 源尺寸等于输出尺寸且无需补偿时才允许直接复用输入缓冲（保持原快速路径）。
     func canReuseSource(actualWidth: Int, actualHeight: Int) -> Bool {
         !usesCompensation && actualWidth == outputWidth && actualHeight == outputHeight

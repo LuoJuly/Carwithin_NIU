@@ -160,8 +160,8 @@ final class UltraCompositor: @unchecked Sendable {
                                                         y: box.midY - scaled.extent.midY))
     }
 
-    // Local bounded windows: aspect-fit the clamped map with deliberate
-    // letterboxing; sub-pixel matches extend to the exact window to avoid a seam.
+    // Clamp after the dock crop, before scaling. The caller chooses the extent
+    // to paint without changing the map's aspect ratio or touch coordinates.
     private static func localWindowMap(_ map: CIImage, in video: CGRect, canvas: CGRect) -> CIImage {
         let extent = map.extent
         guard extent.width > 0, extent.height > 0, video.width > 0, video.height > 0 else {
@@ -254,13 +254,16 @@ final class UltraCompositor: @unchecked Sendable {
 
     fileprivate static func localMapsMediaPicture(_ map: CIImage, plan: UltraPanel) -> CIImage {
         let area = plan.ci(plan.map)
-        let fitted = Self.fit(map, in: area)
+        // The actual dock can be wider than the negotiated inset. Continue
+        // the map's edges through the gaps without zooming away navigation UI.
+        let picture = localWindowMap(map, in: area, canvas: area)
+        let visible = plan.ci(plan.fittedMap(map.extent.size))
         let strip = plan.ci(plan.left)
-        let sample = CGRect(x: fitted.extent.minX, y: fitted.extent.minY, width: fitted.extent.width,
-                            height: min(fitted.extent.height, max(1, strip.height/2)))
-        let blur = Self.place(fitted, from: sample, to: strip).clampedToExtent()
+        let sample = CGRect(x: area.minX, y: visible.minY, width: area.width,
+                            height: min(visible.height, max(1, strip.height/2)))
+        let blur = Self.place(picture, from: sample, to: strip).clampedToExtent()
             .applyingGaussianBlur(sigma: 7).cropped(to: strip)
-        return fitted.composited(over: blur).composited(over: CIImage(color: .white)).cropped(to: plan.canvas)
+        return picture.composited(over: blur).cropped(to: plan.canvas)
     }
 
     private func wantsMain(_ panel: CVPixelBuffer?, source: UltraMapSource, now: TimeInterval) -> Bool {
