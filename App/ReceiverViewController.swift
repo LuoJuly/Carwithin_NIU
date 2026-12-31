@@ -636,6 +636,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let sourceCanvasScaleControl = ChoiceMenu(items: NiuSourceCanvasScale.allCases.map(\.title))
     private let autoRestartSwitch = UISwitch()
     private let performanceControl = ChoiceMenu(items: BrowserPerformance.allCases.map(\.title))
+    private let automaticFullscreenSwitch = UISwitch()
+    private var fullscreenRequest = ProjectionFullscreenRequest()
     private let showTouchesSwitch = UISwitch()
     private let instrumentTouchSwitch = UISwitch()
     private let carButtonSwitch = UISwitch()
@@ -3458,10 +3460,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         receiver.onFirstBrowserVideo = { [weak self] in
             guard let self, self.running, self.outputMode == .browser, self.browserBackgroundRecovery != .ready else { return }
             self.browserBackgroundRecovery = .ready
+            if !self.audioBusy { self.finishAudioRecovery() }
             self.log(CWL("浏览器回连后已恢复 CarPlay 视频源"))
         }
         receiver.onFirstInstrumentVideo = { [weak self] startup in
             guard let self, self.running, self.localStartupID == startup, let instrument = self.instrumentSourceRecovery else { return }
+            if !self.audioBusy { self.finishAudioRecovery() }
+            self.logAudioSnapshot(CWL("仪表视频源恢复"))
             self.instrumentSourceRecovery = nil
             self.instrumentRecoveryDeferred = false
             #if DEBUG
@@ -3524,7 +3529,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     self.log(CWL("视频已送入本机显示层"))
                     self.startCarPlayBLEIfReady()
                     self.refreshNiuBLECard()
-                    if self.widgetSession || UIDevice.current.userInterfaceIdiom == .pad { self.showFullscreen() }
+                    self.logAudioSnapshot(CWL("本机首帧"))
+                    if self.widgetSession { self.showFullscreen() }
+                    else { self.openAutomaticFullscreenIfReady() }
                     self.updatePictureInPicturePolicy()
                 }
                 self.pictureInPicture.sourceMayBeReady()
@@ -3895,6 +3902,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let index = koveIconSizeControl.selectedSegmentIndex
         return sizes.indices.contains(index) ? sizes[index].widthMM : Kove800XProfile.largeIconWidthMM
     }
+    @objc private func automaticFullscreenChanged() {
+        UserDefaults.standard.set(automaticFullscreenSwitch.isOn, forKey: "automaticPhoneFullscreen")
+        if !automaticFullscreenSwitch.isOn { fullscreenRequest.cancel() }
+    }
+
     @objc private func displaySettingChanged() {
         guard !running else { return }
         saveDisplaySettings()
@@ -4442,6 +4454,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         modeControl.selectedSegmentIndex = 1
         headUnitOutput.selectedSegmentIndex = index
         keepAliveSwitch.isOn = true
+        if ProcessInfo.processInfo.arguments.contains("--lab-fullscreen") { automaticFullscreenSwitch.isOn = true }
         instrumentAutoStartSwitch.isOn = false
         refreshVideoOutputSummary()
         lab.begin(title: title, transport: wire, width: size.width, height: size.height, fps: size.fps,
@@ -4461,7 +4474,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             lab.send(self.running ? "start" : "notStarted")
             if ProcessInfo.processInfo.arguments.contains("--lab-audio-interruption") {
                 let run = self.localStartupID
-                for (delay, began) in [(8, true), (15, false)] {
+                let longInterruption = lab.defunctListener
+                for (delay, began) in [(longInterruption ? 4 : 8, true), (longInterruption ? 32 : 15, false)] {
                     DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(delay)) { [weak self] in
                         guard let self, self.running, self.localStartupID == run else { return }
                         self.audioEvent(.interruption(began), label: "模拟音频中断 began=\(began)")
@@ -4481,6 +4495,18 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         config.width = plan.width; config.height = plan.height
         config.maxFPS = plan.fps; config.videoCodec = plan.codec
         config.widthPhysicalMM = plan.iconWidthMM
+        #if DEBUG
+        if InstrumentLab.current != nil {
+            let args = ProcessInfo.processInfo.arguments
+            if let option = args.first(where: { $0.hasPrefix("--lab-width-mm=") }),
+               let width = Int(option.dropFirst("--lab-width-mm=".count)),
+               ReceiverConfiguration.iconSizes.contains(where: { $0.widthMM == width }) {
+                config.widthPhysicalMM = width
+            }
+            if args.contains("--lab-right-drive") { config.rightHandDrive = true }
+            log(CWL("布局测试 画布={1}×{2} 宽度={3}mm 右舵={4}", [String(describing: config.width), String(describing: config.height), String(describing: config.widthPhysicalMM), String(describing: config.rightHandDrive)]))
+        }
+        #endif
         config.viewArea = loadViewArea(output: outputMode.rawValue)
         config.browserPerformance = selectedPerformance
         config.showTouches = showTouchesSwitch.isOn
@@ -4667,7 +4693,20 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         return super.accessibilityPerformEscape()
     }
+
+    private func openAutomaticFullscreenIfReady() {
+        guard running, displayedVideo, fullscreenRequest.takeIfReady(
+            foreground: UIApplication.shared.applicationState == .active,
+            unobstructed: presentedViewController == nil && view.window != nil
+        ) else { return }
+        showFullscreen()
+        #if DEBUG
+        if fullscreenContainer != nil { InstrumentLab.current?.send("automaticFullscreen") }
+        #endif
+    }
+
     @objc private func showFullscreen() {
+        fullscreenRequest.cancel()
         guard displayedVideo, fullscreenContainer == nil else { return }
         view.endEditing(true)
         videoSurface.previewCrop = nil
@@ -5587,6 +5626,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             log(message)
             return
         }
+        fullscreenRequest.start(enabled: UIDevice.current.userInterfaceIdiom == .pad ||
+                (UIDevice.current.userInterfaceIdiom == .phone && automaticFullscreenSwitch.isOn),
+                reconnecting: restartingAutomatically)
         pendingWiFiStop.reset()
         if openNiuModelSelectionIfNeeded() { return }
         if outputMode == .niu { persistNiuValidationInputs() }
@@ -5757,6 +5799,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 revealSettings(); statusLabel.text = error.localizedDescription; return
             }
             guard saveSettings(config) else { return }
+            logAudioSnapshot(CWL("启动前，接收音频={1}", [String(describing: config.audioEnabled)]))
             if keepAliveSwitch.isOn { keepAlive.start() }
             view.endEditing(true); running = true; modeControl.isEnabled = false; setEditing(false)
             syncNiuLocationKeepAlive()
@@ -10578,6 +10621,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         refreshLocalAlias()
         dashboardLocation.stop()
         pendingAudioRestart = nil
+        if !preservingProjectionActivity { fullscreenRequest.cancel() }
         finishAudioRecovery()
         interruptionID = nil
         _ = audioGate.accept(.interruption(false))
@@ -12205,6 +12249,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             self?.checkForVehiclePresetUpdates()
         }
         pictureInPicture.returnedToForeground()
+        openAutomaticFullscreenIfReady()
         receiver.setLocalVideoEnabled(true)
         if running && !videoSurface.permitsDisplaySleep { UIApplication.shared.isIdleTimerDisabled = true }
         resumeLocalVideo()
@@ -12303,7 +12348,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             if pendingAudioRestart == nil || recoveringInstrument != nil {
                 pendingAudioRestart = { [weak self] in
                     self?.restartCarPlay(reason: reason, forPerformance: forPerformance,
-                                         preservingBackgroundAudio: preservingBackgroundAudio,
+                                         preservingBackgroundAudio: preservingBackgroundAudio || self?.keepAlive.isRunning == true,
                                          recoveringInstrument: recoveringInstrument)
                 }
                 log("音频中断或通话中，暂缓自动重启 CarPlay")
@@ -12323,7 +12368,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
              preservingProjectionActivity: true)
         let restartID = UUID()
         localStartupID = restartID
-        if preservingBackgroundAudio && recoveringInstrument == nil { log(CWL("浏览器已连回，保留后台保持并尝试恢复 CarPlay")) }
+        if preservingBackgroundAudio && recoveryOutput == .browser && recoveringInstrument == nil { log(CWL("浏览器已连回，保留后台保持并尝试恢复 CarPlay")) }
         statusLabel.text = CWL("正在按新的画面设置重启 CarPlay…")
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
             guard let self, !self.running, !self.waitingForNetwork, self.localStartupID == restartID else { return }
@@ -12357,7 +12402,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     }
                     return
                 }
-                guard self.browserBackgroundRecovery == .awaitingVideo else { return }
+                guard recoveryOutput == .browser, self.browserBackgroundRecovery == .awaitingVideo else { return }
                 self.browserBackgroundRecovery = .timedOut
                 self.requestRestart(reason: CWL("浏览器后台恢复未收到画面"))
             }
@@ -12684,6 +12729,8 @@ extension ReceiverViewController {
         performanceControl.selectedSegmentIndex = BrowserPerformance.allCases.firstIndex(of:
             BrowserPerformance(rawValue: defaults.string(forKey: "browserPerformance") ?? "") ?? .auto) ?? 0
         autoRestartSwitch.isOn = defaults.object(forKey: "autoRestart") as? Bool ?? false
+        automaticFullscreenSwitch.isOn = defaults.bool(forKey: "automaticPhoneFullscreen")
+        automaticFullscreenSwitch.addTarget(self, action: #selector(automaticFullscreenChanged), for: .valueChanged)
         showTouchesSwitch.isOn = defaults.bool(forKey: "showTouches")
         instrumentTouchSwitch.isOn = defaults.bool(forKey: "instrumentTouch")
         carButtonSwitch.isOn = defaults.object(forKey: "carButton") as? Bool ?? true
@@ -14212,6 +14259,9 @@ extension ReceiverViewController {
                         return self.outputMode.usesInstrumentWiFi ? CWL("仪表固定尺寸") : self.followsCarScreen ? CWL("跟随车机") : self.resolutionControl.selectedTitle.components(separatedBy: "（").first
                     }) { [unowned self] in self.displayPage() },
             ]
+            if UIDevice.current.userInterfaceIdiom == .phone {
+                display.append(.control(CWL("启动后自动全屏"), icon: ("arrow.up.left.and.arrow.down.right", .systemBlue), automaticFullscreenSwitch))
+            }
             if projectionStyle.standalone {
                 sections.append(SettingsSection(CWL("画面"), display))
             } else {
@@ -19645,13 +19695,18 @@ extension ReceiverViewController {
 
     // Without a short grace period the process can be suspended before the
     // interruption ends. Never renew this task during an ongoing interruption.
-    private func beginAudioRecovery() {
+    private func beginAudioRecovery(restarting: Bool = false) {
         guard keepAliveSwitch.isOn, audioRecoveryTask == .invalid else { return }
         audioRecoveryTask = UIApplication.shared.beginBackgroundTask(withName: "Projection audio recovery") {
             self.finishAudioRecovery()
+            self.log(CWL("系统分配的音频恢复时间已用完"))
         }
         let task = audioRecoveryTask
         guard task != .invalid else { log("系统未分配音频恢复时间"); return }
+        log(CWL("已申请音频恢复后台时间，重启={1}", [String(describing: restarting)]))
+        // An interruption can outlast 20 seconds. Stop the task on audio return,
+        // explicit stop or system expiration. Only the restart has a local timeout.
+        guard restarting else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in
             guard let self, self.audioRecoveryTask == task else { return }
             self.finishAudioRecovery()
@@ -19663,6 +19718,7 @@ extension ReceiverViewController {
         guard task != .invalid else { return }
         audioRecoveryTask = .invalid
         UIApplication.shared.endBackgroundTask(task)
+        log(CWL("音频恢复后台任务已结束"))
     }
 
     private func audioEvent(_ event: ProjectionAudioGate.Event, label: String) {
@@ -19682,12 +19738,17 @@ extension ReceiverViewController {
         }
         guard running else { return }
         if !prior.busy && audioGate.busy { beginAudioRecovery() }
-        defer { if available { finishAudioRecovery() } }
+        if available { finishAudioRecovery() }
         log("\(label) · 通话=\(audioGate.callActive) 中断=\(audioGate.interrupted) 后台=\(UIApplication.shared.applicationState == .background)")
         guard available, !calls.hasCall else { return }
         if let resume = pendingAudioRestart {
             pendingAudioRestart = nil
+            if keepAliveSwitch.isOn { keepAlive.start() }
+            logAudioSnapshot(CWL("中断结束，准备恢复投屏"))
             resume()
+            // stop() ends the old task. Cover the delayed start with a fresh,
+            // bounded request even if the original call lasted longer than 20 s.
+            if !running, localStartupID != nil { beginAudioRecovery(restarting: true) }
             return
         }
         // Only resume our silent keep-alive, never resume the user's media.
@@ -19695,6 +19756,12 @@ extension ReceiverViewController {
         if modeControl.selectedSegmentIndex == 1, outputMode.usesInstrumentWiFi {
             receiver.requestKeyFrame(reason: "音频会话恢复")
         }
+    }
+
+    private func logAudioSnapshot(_ stage: String) {
+        let session = AVAudioSession.sharedInstance()
+        let ports = session.currentRoute.outputs.map { $0.portType.rawValue }.joined(separator: ",")
+        log(CWL("音频 {1} 输出={2} 类别={3} 选项={4} 后台播放={5}", [String(describing: stage), String(describing: ports), String(describing: session.category.rawValue), String(describing: session.categoryOptions.rawValue), String(describing: keepAlive.isPlaying)]))
     }
 
     @objc private func airPlayAudioRouteChanged(_ note: Notification) {

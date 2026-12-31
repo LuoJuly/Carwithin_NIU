@@ -1,6 +1,17 @@
 {
   "sourceLanguage": "zh-Hans",
   "strings": {
+    "仪表视频源恢复": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Dashboard video source restored"}}}},
+    "本机首帧": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "First local frame"}}}},
+    "布局测试 画布={1}×{2} 宽度={3}mm 右舵={4}": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Layout test canvas={1}×{2} width={3}mm right-hand drive={4}"}}}},
+    "启动前，接收音频={1}": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Before start, receive audio={1}"}}}},
+    "系统分配的音频恢复时间已用完": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "The system time limit for audio recovery has expired"}}}},
+    "已申请音频恢复后台时间，重启={1}": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Requested background time for audio recovery, restarting={1}"}}}},
+    "音频恢复后台任务已结束": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Audio recovery background task ended"}}}},
+    "中断结束，准备恢复投屏": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Interruption ended, preparing to resume projection"}}}},
+    "音频 {1} 输出={2} 类别={3} 选项={4} 后台播放={5}": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Audio {1} output={2} category={3} options={4} background playback={5}"}}}},
+    "超大（实验）": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Extra Large (Experimental)"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "超大（實驗）"}}, "ja": {"stringUnit": {"state": "translated", "value": "特大（実験）"}}, "it": {"stringUnit": {"state": "translated", "value": "Extra grande (sperimentale)"}}}},
+    "启动后自动全屏": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Auto Full Screen on Start"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "啟動後自動全螢幕"}}, "ja": {"stringUnit": {"state": "translated", "value": "起動後に自動で全画面表示"}}, "it": {"stringUnit": {"state": "translated", "value": "Schermo intero automatico all’avvio"}}}},
     "主屏与副屏": {
       "extractionState": "manual",
       "localizations": {

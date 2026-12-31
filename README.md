@@ -83,9 +83,10 @@ Wi-Fi 投屏仅复用已授权、匹配当前预设且总线已知的蓝牙 21 �
 - [Wi-Fi 预设](#wi-fi-连接方式)可从首页切换。NX Pro、FX Pro、NXT Ultra 和 FXT Ultra 的 2025 款在安卓默认使用「手机 Wi-Fi」（手机热点），在 iOS 默认使用「兼容 Wi-Fi」。
 - [骑行仪表](#骑行仪表和天气)可独立选择电量与续航来源，云端电量模式只展示可取得的电池数据。
 - [蓝牙图片投屏](#蓝牙图片投屏)支持 NX 风速 2025、FX 风速 2025、NX 风速 Plus、FX 风速 Plus、MT Sport 2026、NL Citi 2025、NLT Citi 2025、NST Sport 2025、NST Citi 2026、U3 Citi 2026、FS Citi 2026、FXT Sport 2025、NXT Sport 2025、NXT Play 2024、NXT2 Citi 2026 5 寸、NXT2 Sport 2026 5 寸和 NX 马拉松 2026 5 寸。每款车可单独保存画质、发送间隔、画面比例、自适应传输和自动重连设置。
+- **iOS 1.5.1（51）**　iPhone 可在设置的「画面与外观」或「画面」中开启「启动后自动全屏」。CarPlay 图标新增「超大（实验）」，并改进通话等音频中断后的后台投屏恢复。
 - **iOS 1.4.2（50）**　在「后台与自动化 → 随车自动化」设置断电延迟停止和出画后自动锁屏。快捷指令可取消等待中的连接，浏览器投屏在 80 端口被占用时尝试备用端口。
 - **Android 1.4.2（构建 17）**　改进预览恢复，修复 Android 8–11 部分短导航提示音不播放的问题。新增实验车型和后台设置见 [Android 说明](android/README.md)。
-- **上游同步**　[本次上游变更](https://github.com/xmz28/CarWithin/compare/e5d6dc52...d58dee9d)中的通用修复和其他品牌适配已合入。小牛继续使用本分支的连接方式和通讯协议。下载页显示的是已发布的安装包，可能早于上述源码版本。
+- **上游同步**　[本次上游变更](https://github.com/xmz28/CarWithin/compare/e5d6dc52...ec059144)中的通用修复和其他品牌适配已合入。小牛继续使用本分支的连接方式和通讯协议。下载页显示的是已发布的安装包，可能早于上述源码版本。
 - **Android 上游同步**　合入 [CarWithin 的 Android 更新](https://github.com/xmz28/CarWithin/compare/2b17cab402d4fd8b9a16480211a870d42e471d7f...015601d097d31e4543c2c81b3d6ca9a7f39b4f58)，包括自适应画布、浏览器追帧、仪表配对提示、更多实验车型和达锂、天邦达只读试连。详见 [Android 说明](android/README.md#上游仪表与连接更新)。
 
 ## 支持的设备

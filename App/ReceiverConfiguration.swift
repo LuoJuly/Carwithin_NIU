@@ -124,8 +124,8 @@ struct ReceiverConfiguration {
     var oemIconPNG: Data?
     var oemIconLabel = "CarWithin"
 
-    /// Choices for "CarPlay 图标大小", as declared screen widths (OpenXPlay offers the same four).
-    static let iconSizes: [(title: String, widthMM: Int)] = [(CWL("大"), 125), (CWL("默认"), 200), (CWL("较小"), 250), (CWL("最小"), 300)]
+    /// Choices for "CarPlay 图标大小", as declared screen widths.
+    static let iconSizes: [(title: String, widthMM: Int)] = [(CWL("大"), 125), (CWL("默认"), 200), (CWL("较小"), 250), (CWL("最小"), 300), (CWL("超大（实验）"), 100)]
 
     /// CarPlay day/night appearance. Raw values are persisted.
     enum Appearance: Int, CaseIterable {

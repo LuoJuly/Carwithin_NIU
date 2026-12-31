@@ -4,6 +4,12 @@
 
 For release packages, checksums, and full release assets, see [GitHub Releases](https://github.com/xmz28/CarWithin/releases).
 
+## iOS 1.5.1 (51)
+
+- Enable Auto Full Screen on Start in your projection settings to enter full screen on the first frame. This iPhone option is off by default. Reconnecting after you exit will not reopen full screen.
+- Try Extra Large (Experimental) for CarPlay icons. The system and screen aspect ratio determine the final layout.
+- Improved background projection recovery after audio interruptions, reduced unnecessary speaker overrides, and added audio route and recovery diagnostics.
+
 ## 1.4.2 (iOS build 50, Android build 17)
 
 - On both platforms, manually selecting Bluetooth 21 in a NIU Wi-Fi preset shows the three navigation switches. Selecting 20 hides them and keeps their values. Bluetooth image settings stay separate.

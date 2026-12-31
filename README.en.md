@@ -6,11 +6,13 @@
 
 CarWithin runs CarPlay on an iPhone and receives local CarLife on Android. Use navigation or music on your phone and send the picture to a compatible head unit or dashboard. This community fork of [CarWithin](https://github.com/xmz28/CarWithin/commit/9804af09a3f9492aaf2f56a34fdd76389f7b07d7) adds NIU Wi-Fi video, Bluetooth connection checks and Bluetooth image projection. Use the phone for touch input when projecting to a NIU dashboard.
 
+iOS 1.5.1 (51) adds optional full screen on the first video frame on iPhone, an Extra Large (Experimental) CarPlay icon size, and improved background recovery after audio interruptions.
+
 iOS 1.4.2 (50) adds power and auto-lock controls under Background & Automation, lets Shortcuts stop a pending connection, and falls back to another HTTP port when port 80 is busy.
 
 Android 1.4.2 (build 17) improves preview recovery and short navigation prompts on Android 8–11. See [Android setup](android/README.en.md) for new experimental profiles and background settings.
 
-This fork incorporates general fixes and other vehicle profiles from [the upstream changes](https://github.com/xmz28/CarWithin/compare/e5d6dc52...d58dee9d). NIU uses this fork’s existing connection settings and protocols. Download links point to published builds, which may be older than the source versions above.
+This fork incorporates general fixes and other vehicle profiles from [the upstream changes](https://github.com/xmz28/CarWithin/compare/e5d6dc52...ec059144). NIU uses this fork’s existing connection settings and protocols. Download links point to published builds, which may be older than the source versions above.
 
 ## Projection previews
 
