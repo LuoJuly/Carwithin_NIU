@@ -33,7 +33,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -138,18 +137,6 @@ internal fun NiuVehicleBanner(preset: String, connection: String, ble: Boolean,
         val picture = Modifier.weight(1.03f).height(130.dp)
         if (artwork != null) Image(artwork.asImageBitmap(), null, picture)
         else Spacer(picture)
-    }
-}
-
-@Composable
-internal fun NiuHomeSample() {
-    var expanded by remember { mutableStateOf(false) }
-    val image = painterResource(R.drawable.niu_home_carlife)
-    Image(image, NiuLoc.tr("示例预览"),
-        Modifier.fillMaxWidth().aspectRatio(image.intrinsicSize.width / image.intrinsicSize.height)
-            .clip(RoundedCornerShape(18.dp)).clickable { expanded = true })
-    if (expanded) Dialog(onDismissRequest = { expanded = false }) {
-        Image(image, NiuLoc.tr("示例预览"), Modifier.fillMaxWidth().clickable { expanded = false })
     }
 }
 

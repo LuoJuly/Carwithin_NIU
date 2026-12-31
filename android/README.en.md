@@ -8,7 +8,7 @@ CarWithin receives the system CarLife interface on the same Android phone and pr
 
 Home, Map, Dashboard and Settings are the four main tabs. On Home, tap the vehicle card to select a NIU dashboard. Its profile determines whether projection uses Wi-Fi or Bluetooth. You can also choose a model in Settings → Vehicle & Connection → Vehicle Presets. Switching tabs lets you preview a map or dashboard without changing an active projection.
 
-The vehicle card shows your dashboard preset and connection type. It prefers an angled photo of the linked scooter. When signed out, Home uses the last locally cached scooter image or the built-in mountain road cover. The artwork never changes the preset. A sample preview shows example content. Choose a source and tap **Start projection**. Tap **Stop projection** before changing an active source.
+The vehicle card shows your dashboard preset and connection type. It prefers an angled photo of the linked scooter. When signed out, Home uses the last locally cached scooter image or the built-in mountain road cover. The artwork never changes the preset. Home shows local map and dashboard previews without sample images. Use the sliders next to Projection Source to open the relevant settings. CarLife shows video only after connection. Choose a source and tap **Start projection**. Tap **Stop projection** before changing an active source.
 
 On Android, choose the phone screen on Home and approve screen sharing to mirror it. The floating tabs use [Kyant0’s AndroidLiquidGlass](https://github.com/Kyant0/AndroidLiquidGlass) (Apache 2.0) with refraction on Android 13+ and blur on Android 12 when hardware acceleration is available. Other devices use a solid floating bar.
 

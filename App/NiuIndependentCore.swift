@@ -3840,6 +3840,10 @@ enum NiuPreviewPolicy {
         mode == .liveMap || mode == .rideDashboard
     }
 
+    static func allowsHomePreview(mode: NiuProjectionSourceMode, visible: Bool, active: Bool, busy: Bool) -> Bool {
+        supportsLocalPreview(mode) && visible && active && !busy
+    }
+
     static func allowsBackgroundLocation(requested: Bool, running: Bool,
                                          mode: NiuProjectionSourceMode, authorized: Bool,
                                          backgroundModeDeclared: Bool) -> Bool {

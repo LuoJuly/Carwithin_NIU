@@ -3379,6 +3379,8 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     private var running = false
 
     private let locationManager = CLLocationManager()
+    // Only enabled on the isolated Home renderer, never on the output or navigation session.
+    var isHomePreview = false
     private let rideTracker = NiuRideTracker()
     private var latestLocation: CLLocation?
     private var lastSpeedFixTimestamp: TimeInterval = 0
@@ -4216,7 +4218,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
             locationManager.startUpdatingLocation()
         case .notDetermined:
             locationAuthorized = false
-            locationManager.requestWhenInUseAuthorization()
+            if !isHomePreview { locationManager.requestWhenInUseAuthorization() }
         case .denied, .restricted:
             handleLocationPermissionRevoked()
             publishStatus(CWL("定位权限被拒绝：请在系统「设置 › CarWithin › 位置」中允许使用期间访问，无法在不获取定位时生成地图/仪表。"))
@@ -4433,7 +4435,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
 
     private func startMapTimer(token: UUID) {
         let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.main)
-        timer.schedule(deadline: .now() + 0.15, repeating: .milliseconds(150), leeway: .milliseconds(30))
+        timer.schedule(deadline: .now() + 0.15, repeating: .milliseconds(isHomePreview ? 500 : 150), leeway: .milliseconds(30))
         timer.setEventHandler { [weak self] in
             autoreleasepool {
                 if let self { self.mapTick(token: token) }
@@ -8303,9 +8305,9 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     private func startDashboardTimer(token: UUID) {
         dashboardTimer?.cancel()
         dashboardTimer = nil
-        let intervalMs = max(16, Int((1000.0 / Double(min(60, max(5, dashboardFPS)))).rounded()))
+        let intervalMs = isHomePreview ? 500 : max(16, Int((1000.0 / Double(min(60, max(5, dashboardFPS)))).rounded()))
         let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.main)
-        timer.schedule(deadline: .now() + .milliseconds(max(10, intervalMs)),
+        timer.schedule(deadline: .now() + .milliseconds(isHomePreview ? 10 : max(10, intervalMs)),
                        repeating: .milliseconds(intervalMs),
                        leeway: .milliseconds(max(1, intervalMs / 5)))
         timer.setEventHandler { [weak self] in self?.scheduleDashboardTick(token: token) }
@@ -8424,14 +8426,16 @@ final class NiuAspectPreviewView: UIImageView {
 final class NiuIndependentPanelView: UIView {
     var onModeChange: ((NiuProjectionSourceMode) -> Void)?
     var onOpenDetails: (() -> Void)?
-    var onSample: ((UIImage) -> Void)?
+    var onVisibilityChange: (() -> Void)?
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        onVisibilityChange?()
+    }
     var selectionLocked = false { didSet { updateButtons() } }
-    var casting = false { didSet { updateSample() } }
     private var sourceButtons: [UIButton] = []
     private let statusLabel = UILabel()
     private let previewView = NiuAspectPreviewView(collapsesWhenEmpty: true)
-    private let sampleView = NiuAspectPreviewView(collapsesWhenEmpty: true)
-    private let sampleButton = UIButton(type: .system)
     private let detailsButton = UIButton(type: .system)
     private(set) var selectedMode: NiuProjectionSourceMode = .carPlay
 
@@ -8442,15 +8446,8 @@ final class NiuIndependentPanelView: UIView {
         heading.font = .preferredFont(forTextStyle: .headline)
         heading.numberOfLines = 0
         heading.adjustsFontForContentSizeCategory = true
-        sampleButton.configuration = .plain()
-        sampleButton.configuration?.title = CWL("示例预览")
-        sampleButton.configuration?.image = UIImage(systemName: "arrow.up.left.and.arrow.down.right")
-        sampleButton.configuration?.imagePlacement = .trailing
-        sampleButton.configuration?.buttonSize = .small
-        sampleButton.configuration?.imagePadding = 6
-        sampleButton.tintColor = .secondaryLabel
-        sampleButton.addAction(UIAction { [weak self] _ in self?.showSample() }, for: .touchUpInside)
-        let header = UIStackView(arrangedSubviews: [heading, UIView(), sampleButton, detailsButton])
+        let header = UIStackView(arrangedSubviews: [heading, UIView(), detailsButton])
+        header.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         header.alignment = .center
         let picker = UIStackView()
         picker.distribution = .fillEqually
@@ -8492,23 +8489,23 @@ final class NiuIndependentPanelView: UIView {
             picker.addArrangedSubview(button)
             sourceButtons.append(button)
         }
-        for image in [previewView, sampleView] {
-            image.layer.cornerRadius = 18
-            image.layer.cornerCurve = .continuous
-            image.clipsToBounds = true
-            image.isUserInteractionEnabled = true
-            image.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        }
-        sampleView.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(showSample)))
+        previewView.layer.cornerRadius = 18
+        previewView.layer.cornerCurve = .continuous
+        previewView.clipsToBounds = true
+        previewView.isUserInteractionEnabled = true
+        previewView.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         previewView.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(openPreviewDetails)))
         statusLabel.font = .preferredFont(forTextStyle: .footnote)
         statusLabel.textColor = .secondaryLabel
         statusLabel.numberOfLines = 0
         statusLabel.adjustsFontForContentSizeCategory = true
         detailsButton.configuration = .plain()
-        detailsButton.configuration?.buttonSize = .small
+        detailsButton.configuration?.image = UIImage(systemName: "slider.horizontal.3")
+        detailsButton.configuration?.baseForegroundColor = .secondaryLabel
+        detailsButton.configuration?.contentInsets = .init(top: 10, leading: 12, bottom: 10, trailing: 12)
+        detailsButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         detailsButton.addAction(UIAction { [weak self] _ in self?.onOpenDetails?() }, for: .touchUpInside)
-        let stack = UIStackView(arrangedSubviews: [header, picker, sampleView, previewView, statusLabel])
+        let stack = UIStackView(arrangedSubviews: [header, picker, previewView, statusLabel])
         stack.axis = .vertical
         stack.spacing = 14
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -8523,10 +8520,6 @@ final class NiuIndependentPanelView: UIView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
-
-    @objc private func showSample() {
-        if let image = sampleView.image { onSample?(image) }
-    }
 
     @objc private func openPreviewDetails() {
         if selectedMode.isIndependent { onOpenDetails?() }
@@ -8547,26 +8540,11 @@ final class NiuIndependentPanelView: UIView {
         }
     }
 
-    private func updateSample() {
-        let show = !casting && previewView.image == nil
-        sampleButton.isHidden = !show
-        guard show else {
-            if sampleView.image != nil { sampleView.updateImage(nil) }
-            return
-        }
-        let asset: String
-        switch selectedMode {
-        case .carPlay: asset = "niu_home_carplay"
-        case .liveMap: asset = "niu_home_map"
-        case .rideDashboard: asset = "niu_home_dash"
-        }
-        sampleView.updateImage(UIImage(named: asset, in: .main, compatibleWith: traitCollection))
-    }
-
     func setMode(_ mode: NiuProjectionSourceMode) {
         if selectedMode != mode {
             previewView.updateImage(nil)
             statusLabel.text = nil
+            statusLabel.isHidden = true
         }
         selectedMode = mode
         refresh(mode: mode)
@@ -8575,21 +8553,19 @@ final class NiuIndependentPanelView: UIView {
     func refresh(mode: NiuProjectionSourceMode? = nil, running: Bool = false, status: String? = nil) {
         let current = mode ?? selectedMode
         updateButtons()
-        updateSample()
         detailsButton.isHidden = !current.isIndependent
-        detailsButton.configuration?.title = current.shortTitle
-        detailsButton.configuration?.image = UIImage(systemName: "slider.horizontal.3")
-        detailsButton.configuration?.imagePadding = 6
-        if let status { statusLabel.text = status }
-        statusLabel.isHidden = !current.isIndependent || (!running && previewView.isHidden) || (statusLabel.text?.isEmpty ?? true)
+        detailsButton.accessibilityLabel = current == .liveMap ? CWL("地图与导航") : CWL("骑行仪表设置")
+        if running || !current.isIndependent {
+            statusLabel.text = running ? status : nil
+            statusLabel.isHidden = statusLabel.text?.isEmpty != false
+        }
     }
 
     func updatePreview(_ image: UIImage?, status: String? = nil) {
         guard selectedMode.isIndependent else { return }
         previewView.updateImage(image)
-        if !sampleView.isHidden || image == nil { updateSample() }
-        if let status, statusLabel.text != status { statusLabel.text = status }
-        statusLabel.isHidden = image == nil || (statusLabel.text?.isEmpty ?? true)
+        if statusLabel.text != status { statusLabel.text = status }
+        statusLabel.isHidden = status?.isEmpty != false
     }
 }
 
@@ -8609,6 +8585,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
             }
         }
     }
+    var onPreviewDismissed: (() -> Void)?
     var tabAction: (() -> TabAction)?
     var onTabAction: ((TabAction) -> Void)?
     private var visibleTabAction: TabAction?
@@ -11331,6 +11308,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
             coordinator.producer.authorizeMotorPlate(nil, consent: false)
             persistAmapKeyValue(applyToProducer: true, showFailure: false)
             coordinator.stopPreviewIfActive()
+            onPreviewDismissed?()
         }
     }
 

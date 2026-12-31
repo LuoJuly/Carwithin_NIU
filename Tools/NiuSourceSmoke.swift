@@ -1232,6 +1232,14 @@ struct NiuSourceSmoke {
         expect(!destination.hidesNavigationCards(useNiuPrompts: false),
                "turn and ETA cards return when NIU prompts are disabled")
     }
+    for mode in NiuProjectionSourceMode.allCases {
+        let home = NiuPreviewPolicy.allowsHomePreview(mode: mode, visible: true, active: true, busy: false)
+        expect(home == (mode == .liveMap || mode == .rideDashboard), "Home previews independent sources only")
+        expect(!NiuPreviewPolicy.allowsHomePreview(mode: mode, visible: false, active: true, busy: false) &&
+               !NiuPreviewPolicy.allowsHomePreview(mode: mode, visible: true, active: false, busy: false) &&
+               !NiuPreviewPolicy.allowsHomePreview(mode: mode, visible: true, active: true, busy: true),
+               "Home preview stops when hidden, inactive or connecting")
+    }
     expect(NiuPreviewPolicy.supportsLocalPreview(.liveMap) && NiuPreviewPolicy.supportsLocalPreview(.rideDashboard) &&
            !NiuPreviewPolicy.supportsLocalPreview(.carPlay),
            "only map/dashboard have local preview")

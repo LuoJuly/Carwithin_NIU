@@ -494,7 +494,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
     private var waitingForNetwork = false {
         didSet {
-            if oldValue && !waitingForNetwork && !running { NiuHomeStyle.setActive(false, button: startButton) }
+            if waitingForNetwork { stopIdleHomePreview() }
+            if oldValue && !waitingForNetwork && !running {
+                NiuHomeStyle.setActive(false, button: startButton)
+                DispatchQueue.main.async { [weak self] in self?.syncIdleHomePreview() }
+            }
         }
     }
     private var niuJoinRequest: UUID?
@@ -920,6 +924,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private weak var projectionBluetooth: NiuBluetoothViewController?
     // 小牛独立投屏（独立地图/骑行仪表）与 CarPlay 互斥；默认来源保持 CarPlay。
     private let independentCoordinator = NiuIndependentCoordinator()
+    // Never promote the Home renderer to an output. Its temporary ride counters and frame
+    // callbacks must not reach the user's actual trip, BLE frame provider or Wi-Fi encoder.
+    private var idleHomePreview: NiuIndependentCoordinator?
     private var independentCluster: CarPlayClusterSession?
     private var independentUltra: UltraDashboard?
     private var independentCompositor: UltraCompositor?
@@ -2693,7 +2700,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let versionNotice = UIButton(type: .system)
     private var running = false {
         didSet {
-            independentPanel.casting = running
+            if running { stopIdleHomePreview() }
             if !running { NiuHomeStyle.setActive(false, button: startButton) }
         }
     }
@@ -4859,6 +4866,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         guard let tabs = phoneTabs, let home = tabs.viewControllers?.first else { return }
         guard tabBarController(tabs, shouldSelect: home) else { return }
         tabs.selectedViewController = home
+        syncIdleHomePreview()
     }
 
     private func configureNiuPreview(_ navigation: UINavigationController, mode: NiuProjectionSourceMode) {
@@ -5528,6 +5536,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        syncIdleHomePreview()
         guard awaitingNetworkPermission, manager.authorizationStatus != .notDetermined else { return }
         awaitingNetworkPermission = false
         guard activeWiFiForm != nil else { return }
@@ -12453,6 +12462,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         carLinkHeadUnitAddressField.isEnabled = value
     }
     @objc private func willResignActive() {
+        stopIdleHomePreview()
         activeCluster?.ultra?.setInactive(true)
         independentUltra?.setInactive(true)
         Self.niuColdStart.cancel()
@@ -12540,6 +12550,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     @objc private func becameActive() {
+        defer { syncIdleHomePreview() }
         activeCluster?.ultra?.setInactive(false)
         independentUltra?.setInactive(false)
         wheelAuxiliaryBluetooth?.resumeWheelConfirmation()
@@ -14054,6 +14065,7 @@ extension ReceiverViewController {
         if niuModels { navigation.pushViewController(niuModelPresetsPage(), animated: false) }
         if output { navigation.pushViewController(headUnitPage(), animated: false) }
         if vehicle, supportsNinebotVehicle { navigation.pushViewController(ninebotVehiclePage(), animated: false) }
+        stopIdleHomePreview()
         settingsNavigation = navigation
         present(navigation, animated: true)
     }
@@ -18654,10 +18666,55 @@ extension ReceiverViewController {
 
     // MARK: - 小牛独立投屏（独立地图 / 骑行仪表）
 
+    private func stopIdleHomePreview() {
+        guard let session = idleHomePreview else { return }
+        idleHomePreview = nil
+        session.onPreview = nil
+        session.stopPreviewIfActive()
+        if !independentCoordinator.isRunningIndependent {
+            independentPanel.updatePreview(nil)
+        }
+    }
+
+    private func syncIdleHomePreview() {
+        let mode = independentPanel.selectedMode
+        let visible = independentPanel.window != nil && !independentPanel.isHidden &&
+            (phoneTabs?.selectedIndex ?? 0) == 0 && settingsNavigation?.viewIfLoaded?.window == nil &&
+            !independentDetailsVisible
+        guard NiuPreviewPolicy.allowsHomePreview(mode: mode, visible: visible,
+              active: UIApplication.shared.applicationState == .active,
+              busy: homePresetShortcutsLocked || independentCoordinator.isRunningIndependent) else {
+            stopIdleHomePreview()
+            return
+        }
+        let authorization = locationManager.authorizationStatus
+        guard authorization == .authorizedWhenInUse || authorization == .authorizedAlways else {
+            stopIdleHomePreview()
+            independentPanel.updatePreview(nil, status: CWL("允许定位后可在首页预览实时画面。"))
+            return
+        }
+        if let session = idleHomePreview, session.activeMode == mode, session.isPreviewOnly {
+            return
+        }
+        stopIdleHomePreview()
+        let session = NiuIndependentCoordinator()
+        idleHomePreview = session
+        independentPanel.updatePreview(nil)
+        session.producer.isHomePreview = true
+        let target = independentTargetSize(for: outputMode, sourceMode: mode, producer: session.producer)
+        session.onPreview = { [weak self, weak session] image, status in
+            guard let self, let session, self.idleHomePreview === session,
+                  self.independentPanel.selectedMode == mode, !self.homePresetShortcutsLocked else { return }
+            self.independentPanel.updatePreview(image, status: image == nil ? status : nil)
+        }
+        session.startPreview(mode: mode, targetSize: target, forBluetooth: outputMode == .niuBLE)
+    }
+
     private func bindIndependentPanelPreviewCallback() {
         lastHomePreviewSecond = -1
         independentCoordinator.onPreview = { [weak self] image, status in
-            guard let self else { return }
+            guard let self, self.idleHomePreview == nil,
+                  self.independentCoordinator.isRunningIndependent else { return }
             self.independentPanel.updatePreview(image, status: image == nil ? status : self.homePreviewStatus())
         }
     }
@@ -18697,19 +18754,7 @@ extension ReceiverViewController {
         independentPanel.onModeChange = { [weak self] mode in
             self?.selectNiuProjectionSource(mode)
         }
-        independentPanel.onSample = { [weak self] image in
-            guard let self, self.presentedViewController == nil else { return }
-            let sample = UIViewController()
-            let photo = UIImageView(image: image)
-            photo.backgroundColor = .black
-            photo.contentMode = .scaleAspectFit
-            sample.view = photo
-            sample.title = CWL("示例预览")
-            sample.navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak sample] _ in
-                sample?.dismiss(animated: true)
-            })
-            self.present(UINavigationController(rootViewController: sample), animated: true)
-        }
+        independentPanel.onVisibilityChange = { [weak self] in self?.syncIdleHomePreview() }
         independentPanel.onOpenDetails = { [weak self] in
             if NiuIndependentSettings.sourceMode() == .rideDashboard { self?.refreshBoundVehicle() }
             self?.openIndependentProjectionDetails()
@@ -18718,6 +18763,7 @@ extension ReceiverViewController {
 
     private func updateIndependentPanelState(status: String? = nil) {
         guard isViewLoaded else { return }
+        defer { syncIdleHomePreview() }
         updateHomePresetShortcutLock()
         let mode = NiuIndependentSettings.sourceMode()
         let visible = modeControl.selectedSegmentIndex == 1 && (outputMode == .niu || outputMode == .niuBLE)
@@ -18833,7 +18879,11 @@ extension ReceiverViewController {
         let targetSize = independentTargetSize(for: outputMode, sourceMode: mode)
         let controller = NiuIndependentProjectionViewController(coordinator: independentCoordinator, mode: mode,
                                                                initialTargetSize: targetSize, isBLEOutput: outputMode == .niuBLE)
+        stopIdleHomePreview()
         independentDetailsController = controller
+        controller.onPreviewDismissed = { [weak self] in
+            DispatchQueue.main.async { [weak self] in self?.syncIdleHomePreview() }
+        }
         controller.instrumentConnected = { [weak self] in self?.niuHomeInstrumentConnected == true }
         controller.onRequestTargetSize = { [weak self] source in
             guard let self else { return targetSize }
@@ -18860,14 +18910,16 @@ extension ReceiverViewController {
         presenter.present(navigation, animated: true)
     }
 
-    private func independentTargetSize(for mode: HeadUnitOutput, sourceMode: NiuProjectionSourceMode) -> CGSize {
+    private func independentTargetSize(for mode: HeadUnitOutput, sourceMode: NiuProjectionSourceMode,
+                                       producer: NiuIndependentSourceProducer? = nil) -> CGSize {
+        let renderer = producer ?? independentCoordinator.producer
         if mode == .niuBLE {
-            independentCoordinator.producer.configureWeatherOffset(scope: "ble." + NiuPhotoModel.current.rawValue, initial: 0)
+            renderer.configureWeatherOffset(scope: "ble." + NiuPhotoModel.current.rawValue, initial: 0)
             return CGSize(width: max(64, NiuPhotoField.width.read()),
                           height: max(64, NiuPhotoField.height.read()))
         }
         let settings = NiuVideoSettings.load()
-        independentCoordinator.producer.configureWeatherOffset(scope: settings.model?.rawValue ?? "default",
+        renderer.configureWeatherOffset(scope: settings.model?.rawValue ?? "default",
                                                                 initial: settings.model == .nxWindPro2026 ? 96 : 0)
         let resolution = settings.resolution
         guard mode == .niu, sourceMode == .liveMap || sourceMode == .rideDashboard else {
@@ -24308,11 +24360,16 @@ private final class NiuSettingsNavigation: UINavigationController {
 }
 
 extension ReceiverViewController: UITabBarControllerDelegate {
+    func tabBarController(_ tabs: UITabBarController, didSelect viewController: UIViewController) {
+        if tabs === phoneTabs { syncIdleHomePreview() }
+    }
+
     func tabBarController(_ tabs: UITabBarController, shouldSelect destination: UIViewController) -> Bool {
         guard tabs === phoneTabs, let index = tabs.viewControllers?.firstIndex(of: destination) else { return false }
         if tabs.selectedViewController === destination { return true }
         guard fullscreenContainer == nil, presentedViewController == nil else { return false }
         view.endEditing(true)
+        if index != 0 { stopIdleHomePreview() }
         phonePreview?.finishTabPreview()
         phonePreview = nil
         if let nav = settingsNavigation, nav.tabBarController === tabs {

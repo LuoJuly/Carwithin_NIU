@@ -2793,26 +2793,16 @@ class MainActivity : ComponentActivity() {
                     verticalAlignment = Alignment.CenterVertically) {
                     Text(if (playing) "投屏状态" else "投屏来源", style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold)
-                    if (!playing && carLife) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(NiuLoc.tr("示例预览"), color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-                            IconButton(onClick = onOpenNiuIndependent) {
-                                Icon(Icons.Outlined.Settings, NiuLoc.tr(selectedSource.settingsLabel()),
-                                    Modifier.size(18.dp), tint = colors.onSurfaceVariant)
-                            }
-                        }
-                    } else TextButton(onClick = onOpenNiuIndependent) {
-                        Icon(selectedSource.settingsIcon(), null, Modifier.size(17.dp))
-                        Spacer(Modifier.width(5.dp))
-                        Text(selectedSource.settingsLabel(), style = MaterialTheme.typography.bodySmall)
+                    IconButton(onClick = onOpenNiuIndependent) {
+                        Icon(SettingsSymbols.Sliders, NiuLoc.tr(selectedSource.settingsLabel()),
+                            Modifier.size(20.dp), tint = colors.onSurfaceVariant)
                     }
                 }
                 if (!playing) {
                     NiuSourcePicker(niuControl, home = true)
                     if (showLiveSurface) when (selectedSource) {
                         NiuWifiSourceMode.NAVIGATION, NiuWifiSourceMode.DASHBOARD -> NiuSourcePreview(service, state, selectedSource)
-                        NiuWifiSourceMode.CARLIFE -> NiuHomeSample()
-                        NiuWifiSourceMode.SCREEN -> Unit
+                        NiuWifiSourceMode.CARLIFE, NiuWifiSourceMode.SCREEN -> Unit
                     }
                 }
             }

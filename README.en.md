@@ -18,7 +18,7 @@ This fork incorporates general fixes and other vehicle profiles from [the upstre
 
 Home, Map, Dashboard and Settings are the four main tabs. On Home, tap the vehicle card to select a NIU dashboard. Its profile determines whether projection uses Wi-Fi or Bluetooth. You can also choose a model in Settings → Vehicle & Connection → Vehicle Presets. Switching tabs lets you preview a map or dashboard without changing an active projection.
 
-The vehicle card shows your dashboard preset and connection type. It prefers an angled photo of the linked scooter. When signed out, Home uses the last locally cached scooter image or the built-in mountain road cover. The artwork never changes the preset. A sample preview shows example content. Choose a source and tap **Start projection**. Tap **Stop projection** before changing an active source.
+The vehicle card shows your dashboard preset and connection type. It prefers an angled photo of the linked scooter. When signed out, Home uses the last locally cached scooter image or the built-in mountain road cover. The artwork never changes the preset. Home shows local map and dashboard previews without sample images. Use the sliders next to Projection Source to open the relevant settings. CarPlay and CarLife show video only after connection. Choose a source and tap **Start projection**. Tap **Stop projection** before changing an active source.
 
 iPhone uses the system tab bar with Liquid Glass on iOS 26 and later. Earlier versions use the standard tab bar.
 

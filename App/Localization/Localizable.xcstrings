@@ -1,7 +1,7 @@
 {
   "sourceLanguage": "zh-Hans",
   "strings": {
-    "示例预览": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Sample Preview"}}}},
+    "允许定位后可在首页预览实时画面。": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Allow location access to see a live preview on Home."}}}},
     "返回首页": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Back to Home"}}}},
     "设为投屏来源": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Use for Projection"}}}},
     "投屏来源": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Projection Source"}}}},
