@@ -860,11 +860,19 @@ final class SettingsPageController: UITableViewController, UIGestureRecognizerDe
             tableView.layoutIfNeeded()
             guard let cell = tableView.cellForRow(at: path) else { return }
             UIAccessibility.post(notification: .layoutChanged, argument: cell)
-            let color = cell.backgroundColor
-            cell.backgroundColor = UIColor.systemBlue.withAlphaComponent(0.14)
+            // Keep UIKit's inset-grouped background intact, including after a theme change.
+            let highlight = UIView(frame: cell.bounds.insetBy(dx: 6, dy: 4))
+            highlight.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            highlight.isUserInteractionEnabled = false
+            highlight.layer.cornerRadius = 12
+            highlight.layer.cornerCurve = .continuous
+            highlight.backgroundColor = UIColor.systemBlue.withAlphaComponent(0.14)
+            cell.addSubview(highlight)
             UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0 : 0.8,
                            delay: 0.45, options: [.allowUserInteraction], animations: {
-                cell.backgroundColor = color
+                highlight.alpha = 0
+            }, completion: { _ in
+                highlight.removeFromSuperview()
             })
             return
         }
