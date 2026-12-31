@@ -56,6 +56,7 @@ internal fun NiuLiveAuthorizationDialog(
     var projectionBusy by remember { mutableStateOf(false) }
     var offlineReports by remember { mutableStateOf<List<NiuOfflineRouteReport>?>(null) }
     var credentialOpen by remember { mutableStateOf(false) }
+    var confirmRemove by remember { mutableStateOf(false) }
     val appContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
     var credentialLabel by remember { mutableStateOf("正在读取本机凭据…") }
     var vaultReady by remember { mutableStateOf(false) }
@@ -155,14 +156,9 @@ internal fun NiuLiveAuthorizationDialog(
                 ) {
                     Text(if (NiuKqiCredentialVault.current() == null) "导入车辆凭据" else "更新车辆凭据")
                 }
-                TextButton(enabled = vaultReady && !auth.active, onClick = {
-                    vaultReady = false
-                    scope.launch {
-                        val removed = withContext(Dispatchers.IO) { NiuKqiCredentialVault.clear() }
-                        credentialLabel = if (removed) "已移除本机车辆凭据" else "未完全移除，请重试"
-                        vaultReady = true
-                    }
-                }) { Text("移除本机车辆凭据") }
+                TextButton(enabled = vaultReady && !auth.active, onClick = { confirmRemove = true }) {
+                    Text("移除本机车辆凭据", color = MaterialTheme.colorScheme.error)
+                }
                 RawText(
                     NiuLoc.tr("状态：") + NiuLoc.tr(auth.status.text),
                     style = MaterialTheme.typography.bodyMedium,
@@ -503,6 +499,19 @@ internal fun NiuLiveAuthorizationDialog(
         },
     )
 
+    if (confirmRemove) {
+        ConfirmVehicleRemoval(onDismiss = { confirmRemove = false }) { vehicle ->
+            confirmRemove = false
+            if (vaultReady && !auth.active) {
+                vaultReady = false
+                scope.launch {
+                    val removed = withContext(Dispatchers.IO) { NiuKqiCredentialVault.clearIfCurrent(vehicle) }
+                    credentialLabel = NiuLoc.tr(if (removed) "已移除本机车辆凭据" else "未完全移除，请重试")
+                    vaultReady = true
+                }
+            }
+        }
+    }
     if (credentialOpen) {
         NiuKqiCredentialScreen(
             onDismiss = { credentialOpen = false },

@@ -198,6 +198,10 @@ internal fun trialBoard(name: String, fff0: Boolean): ReadOnlyBms? = when {
     else -> null
 }
 
+// The shared service needs a reading check even when it uses the ordinary JBD session.
+internal fun ReadOnlyBms.needsReadingCheck(sharedService: Boolean) =
+    requiresTrial || (sharedService && this == ReadOnlyBms.JBD)
+
 internal data class BmsDevice(val device: BluetoothDevice, val label: String, val protocol: ReadOnlyBms,
     val sharedService: Boolean = false)
 internal data class BmsState(
@@ -391,7 +395,7 @@ internal class BmsBattery(
             return
         }
         mutable.value = mutable.value.copy(connected = selection.label, address = selection.device.address,
-            trial = selection.protocol.takeIf { trial && it.requiresTrial }, status = "连接中")
+            trial = selection.protocol.takeIf { trial && it.needsReadingCheck(selection.sharedService) }, status = "连接中")
         gatt = runCatching { selection.device.connectGatt(context, false, callback, BluetoothDevice.TRANSPORT_LE) }.getOrNull()
         if (gatt == null) disconnect("无法连接，请检查蓝牙权限")
         else main.postDelayed(timeout, 12000)

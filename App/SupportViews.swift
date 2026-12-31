@@ -194,7 +194,14 @@ final class ContributionsViewController: UITableViewController {
     private var groups: [(tier: Int, people: [SupporterDirectory.Supporter])] = []
     private var directory: SupporterDirectory? { store.directory }
 
-    init() { super.init(style: .insetGrouped); title = CWL("赞赏与支持") }
+    enum Focus { case niuSupporters, supporters }
+    private var pendingFocus: Focus?
+
+    init(focus: Focus? = nil) {
+        pendingFocus = focus
+        super.init(style: .insetGrouped)
+        title = CWL("赞赏与支持")
+    }
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
     deinit { refreshTask?.cancel() }
 
@@ -216,6 +223,15 @@ final class ContributionsViewController: UITableViewController {
     private func rebuild() {
         groups = DeveloperSupport.groups(in: directory)
         tableView.reloadData()
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        guard let focus = pendingFocus else { return }
+        pendingFocus = nil
+        let section: Section = focus == .niuSupporters ? .niuSupporters : .supporters
+        tableView.layoutIfNeeded()
+        tableView.scrollToRow(at: IndexPath(row: 0, section: section.rawValue), at: .top, animated: false)
     }
 
     @objc private func refreshDirectory() {
@@ -248,7 +264,7 @@ final class ContributionsViewController: UITableViewController {
     override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
         switch Section(rawValue: section) {
         case .niu: return CWL("小牛版开发与测试贡献")
-        case .original: return CWL("Carwithin 原版开发与测试贡献")
+        case .original: return CWL("CarWithin 原版开发与测试贡献")
         case .niuSupporters: return CWL("小牛版赞赏名单")
         case .supporters: return CWL("CarWithin 原作者 赞赏名单")
         default: return nil
@@ -299,7 +315,7 @@ final class ContributionsViewController: UITableViewController {
             content.imageProperties.tintColor = .systemOrange
             content.text = CWL("感谢每一位同行者")
             content.textProperties.font = .preferredFont(forTextStyle: .headline)
-            content.secondaryText = CWL("一起让更多车型用上 CarPlay。感谢大家的代码、适配测试、资料与赞赏支持。")
+            content.secondaryText = CWL("一起让更多车型用上投屏。感谢大家的代码、适配测试、资料与赞赏支持。")
         } else if let people = contributors(in: section) {
             if people.isEmpty {
                 content.text = CWL("致谢名单持续整理中")
@@ -307,7 +323,12 @@ final class ContributionsViewController: UITableViewController {
                 content.textProperties.color = .secondaryLabel
             } else {
                 let person = people[indexPath.row]
-                if person.github != nil { cell.accessoryType = .disclosureIndicator; cell.selectionStyle = .default }
+                if person.github != nil {
+                    let external = UIImageView(image: UIImage(systemName: "arrow.up.right"))
+                    external.tintColor = .secondaryLabel
+                    cell.accessoryView = external
+                    cell.selectionStyle = .default
+                }
                 let prefersLargerText = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
                 if prefersLargerText {
                     content.text = person.name
@@ -318,12 +339,7 @@ final class ContributionsViewController: UITableViewController {
                         attributes: [.font: UIFont.systemFont(ofSize: font.pointSize, weight: .semibold), .foregroundColor: UIColor.label])
                     line.append(NSAttributedString(string: " · " + person.contribution,
                         attributes: [.font: font, .foregroundColor: UIColor.secondaryLabel]))
-                    if section == .original {
-                        content.textProperties.numberOfLines = 1
-                        content.textProperties.lineBreakMode = .byTruncatingTail
-                    } else {
-                        content.textProperties.lineBreakMode = .byWordWrapping
-                    }
+                    content.textProperties.lineBreakMode = .byWordWrapping
                     content.attributedText = line
                 }
                 cell.accessibilityLabel = person.name + CWL("，") + person.contribution

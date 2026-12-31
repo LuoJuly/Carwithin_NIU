@@ -315,6 +315,10 @@ internal object NiuKqiCredentialVault {
         true
     }
 
+    fun clearIfCurrent(expected: NiuKqiCredentials?): Boolean = synchronized(lock) {
+        credentials === expected && clear()
+    }
+
     fun clear(): Boolean = synchronized(lock) {
         val vault = storage
         if (vault != null) runCatching { vault.disableAutoRelogin() }

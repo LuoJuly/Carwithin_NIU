@@ -6,6 +6,8 @@ import kotlinx.coroutines.*
 import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -61,6 +63,7 @@ import androidx.lifecycle.findViewTreeLifecycleOwner
 
 internal class NiuSettingsPageActions {
     var canSave by mutableStateOf(false)
+    var hasDraft = false
     var save: (() -> Unit)? = null
 }
 
@@ -75,6 +78,15 @@ internal enum class WifiOutputPanel(val title: String) {
     HANDSHAKE("启动与握手"), HEARTBEAT("心跳与自动重连"),
     REPAIR("手动刷新与重连"), DIAG("运行诊断"), SNAPSHOT("实测参数")
 }
+
+internal val WifiOutputPanel?.isAdvancedTransfer: Boolean
+    get() = when (this) {
+        WifiOutputPanel.PROTECT, WifiOutputPanel.FRAGMENTS, WifiOutputPanel.HANDSHAKE, WifiOutputPanel.HEARTBEAT -> true
+        else -> false
+    }
+
+internal fun wifiAdvancedAfterSearch(expanded: Boolean, target: String?, panel: WifiOutputPanel?): Boolean =
+    expanded || target == "高级传输" || panel.isAdvancedTransfer
 
 @Composable
 internal fun NiuOutputDetail(title: String, onBack: () -> Unit, content: @Composable () -> Unit) {
@@ -200,13 +212,12 @@ internal fun NiuNetworkSettingsPage(
             },
         )
     }
-    val pageEditing = networkEditorMode != null || draft != initial ||
+    val networkDirty = draft != initial ||
         ipText != initial.ipOverride ||
         localIpText != initial.localIpOverride ||
         hotspotText != initial.hotspotIpOverride ||
-        configuredText != initial.configuredIpOverride ||
-
-        currentEditId != null
+        configuredText != initial.configuredIpOverride
+    val pageEditing = networkEditorMode != null || networkDirty || currentEditId != null
     fun triggerGlobalAutoMatch() {
         if (!currentGlobalAuto) return
         if (locked || pageEditing) {
@@ -310,6 +321,7 @@ internal fun NiuNetworkSettingsPage(
     }
 
     SideEffect {
+        actions.hasDraft = networkDirty
         actions.canSave = !locked && validation == null
         actions.save = { if (commit()) onSaved() }
     }
@@ -365,21 +377,11 @@ internal fun NiuNetworkSettingsPage(
                         color = MaterialTheme.colorScheme.primary,
                     )
                 }
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        "关闭网络校验",
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Switch(
-                        checked = draft.skipNetworkValidation,
-                        onCheckedChange = {
-                            draft = draft.copy(skipNetworkValidation = it)
-                            if (!it) localIpText = ""
-                            touched()
-                        },
-                        enabled = !locked,
-                    )
+                SettingSwitch(SettingsSymbols.ShieldCheck, IconOrange, "关闭网络校验",
+                    draft.skipNetworkValidation, enabled = !locked) {
+                    draft = draft.copy(skipNetworkValidation = it)
+                    if (!it) localIpText = ""
+                    touched()
                 }
                 OutlinedTextField(
                     value = ipText,
@@ -543,15 +545,8 @@ internal fun NiuNetworkSettingsPage(
                         enabled = !locked && onScanP2p != null,
                         onClick = { onScanP2p?.invoke() },
                     ) { Text("扫描仪表") }
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("显示全部 P2P 设备", Modifier.weight(1f),
-                            style = MaterialTheme.typography.bodyMedium)
-                        Switch(
-                            checked = state.showAllP2pDevices,
-                            onCheckedChange = service::setShowAllP2pDevices,
-                            enabled = !locked,
-                        )
-                    }
+                    SettingSwitch(SettingsSymbols.Wifi, IconBlue, "显示全部 P2P 设备", state.showAllP2pDevices,
+                        enabled = !locked, onChange = service::setShowAllP2pDevices)
                     if (state.showAllP2pDevices) {
                         Text("请核对设备名称和 MAC 地址，再选择与当前输出型号对应的仪表；不会自动连接或猜测设备。",
                             style = MaterialTheme.typography.bodySmall,
@@ -666,7 +661,7 @@ internal fun NiuNetworkSettingsPage(
             }
             NiuSwitchRow(
                 "自动匹配当前 Wi-Fi",
-                "按当前 Wi-Fi 名称匹配已保存预设；手选优先，本次运行不会自动替换。",
+                "全局设置，立即生效。按 Wi-Fi 名称匹配预设，手动选择优先。",
                 details = "按当前 Wi-Fi 名称匹配已保存的预设。手选优先，本次运行不会自动替换。重新开启可恢复匹配。不更改热点或直连组。",
                 icon = SettingsSymbols.Wifi,
                 accent = IconGreen,
@@ -716,6 +711,7 @@ internal fun NiuVideoSettingsPage(
 ) {
     val model = state.model
     val initial = remember(model) { service.niuSettings(model) }
+    var savedVideo by remember(model) { mutableStateOf(initial) }
     var draft by remember(model) { mutableStateOf(initial) }
     var widthText by remember(model) { mutableStateOf(initial.width.toString()) }
     var heightText by remember(model) { mutableStateOf(initial.height.toString()) }
@@ -833,7 +829,10 @@ internal fun NiuVideoSettingsPage(
         return false
     }
 
+    val dirty = draft != savedVideo || widthText != savedVideo.width.toString() ||
+        heightText != savedVideo.height.toString() || resetArea
     SideEffect {
+        actions.hasDraft = dirty
         actions.canSave = !locked && validation == null
         actions.save = { if (commit()) onSaved() }
     }
@@ -852,10 +851,20 @@ internal fun NiuVideoSettingsPage(
     }
 
     var panel by remember(model) { mutableStateOf(initialPanel) }
+    var delayCaller by remember(model) { mutableStateOf<WifiOutputPanel?>(null) }
+    val automaticRefresh = draft.autoRefreshMs > 0 || draft.refreshAfterMotion || draft.staticFlashSeconds > 0
+    val paused = "已开启，主动延迟期间暂停"
+    @Composable
+    fun PausedNotice(enabled: Boolean) {
+        if (draft.activeDelayEnabled && enabled) {
+            Setting(SettingsSymbols.Clock, IconOrange, paused, subtitle = "查看主动延迟") {
+                delayCaller = panel
+                panel = WifiOutputPanel.FRAGMENTS
+            }
+        }
+    }
     val dashboard = draft.dashboardHotspotCompatActive
     val interop = draft.dashboardInterop.effective
-    val dirty = draft != initial || widthText != initial.width.toString() ||
-        heightText != initial.height.toString() || resetArea
     Group("车型与连接") {
         Setting(SettingsSymbols.Cube, IconBlue, "车型预设", modelName,
             enabled = !locked && !dirty, rawDetail = state.niuActiveCustomPresetName != null) { onOpenModels() }
@@ -895,21 +904,24 @@ internal fun NiuVideoSettingsPage(
         Setting(SettingsSymbols.Sliders, IconBlue, "画质与编码",
             if (draft.autoBitrate) "自动" else draft.fixedMbps.toString() + " Mbps") { panel = WifiOutputPanel.ENCODING }
         Rule()
-        Setting(SettingsSymbols.Speedometer, IconTeal, "高效视频压缩", chevron = false,
-            trailing = {
-                Switch(checked = draft.frames.efficientVideo, enabled = !locked,
-                    onCheckedChange = { updateFrames(draft.frames.copy(efficientVideo = it)) })
-            })
+        SettingSwitch(SettingsSymbols.Speedometer, IconTeal, "高效视频压缩", draft.frames.efficientVideo,
+            enabled = !locked) { updateFrames(draft.frames.copy(efficientVideo = it)) }
     }
     Group("刷新与动效") {
-        Setting(SettingsSymbols.Refresh, IconGreen, "画面刷新") { panel = WifiOutputPanel.REFRESH }
+        Setting(SettingsSymbols.Refresh, IconGreen, "画面刷新",
+            subtitle = paused.takeIf { draft.activeDelayEnabled && automaticRefresh }) { panel = WifiOutputPanel.REFRESH }
         Rule()
-        Setting(SettingsSymbols.Photo, IconPurple, "自定义弹跳图案") { panel = WifiOutputPanel.EFFECT }
+        Setting(SettingsSymbols.Photo, IconPurple, "自定义弹跳图案",
+            subtitle = paused.takeIf { draft.activeDelayEnabled && draft.frames.sticker }) { panel = WifiOutputPanel.EFFECT }
     }
+    val searchTarget = LocalSettingsTarget.current
     var advanced by androidx.compose.runtime.saveable.rememberSaveable(model) { mutableStateOf(false) }
+    LaunchedEffect(model, searchTarget, initialPanel) {
+        advanced = wifiAdvancedAfterSearch(advanced, searchTarget, initialPanel)
+    }
     Group {
-        Setting(SettingsSymbols.Sliders, IconIndigo, "高级传输", if (advanced) "收起" else "展开",
-            subtitle = "大帧保护、分片、握手与心跳", chevron = false) { advanced = !advanced }
+        Setting(SettingsSymbols.Sliders, IconIndigo, "高级传输",
+            subtitle = "大帧保护、分片、握手与心跳", expanded = advanced) { advanced = !advanced }
         if (advanced) {
             Rule()
             Setting(SettingsSymbols.ShieldCheck, IconOrange, "大帧保护") { panel = WifiOutputPanel.PROTECT }
@@ -922,6 +934,9 @@ internal fun NiuVideoSettingsPage(
         }
     }
     Group("工具与诊断") {
+        Setting(SettingsSymbols.Repeat, IconOrange, "卡顿与断线",
+            subtitle = "链路卡顿自动重连") { panel = WifiOutputPanel.HEARTBEAT }
+        Rule()
         Setting(SettingsSymbols.Refresh, IconGreen, "手动刷新与重连") { panel = WifiOutputPanel.REPAIR }
         Rule()
         Setting(SettingsSymbols.Document, IconBlue, "运行诊断") { panel = WifiOutputPanel.DIAG }
@@ -930,7 +945,10 @@ internal fun NiuVideoSettingsPage(
     }
 
     panel?.let { selected ->
-        NiuOutputDetail(selected.title, onBack = { panel = null }) {
+        NiuOutputDetail(selected.title, onBack = {
+            panel = delayCaller
+            delayCaller = null
+        }) {
             when (selected) {
                 WifiOutputPanel.SIZE -> {
                     Group("仪表与分辨率") {
@@ -1193,6 +1211,7 @@ internal fun NiuVideoSettingsPage(
                                 enabled = !locked && !draft.autoBitrate,
                                 expanded = bitrateExpanded,
                                 setExpanded = { bitrateExpanded = it },
+                                searchAnchor = false, // The switch with the same label is the destination.
                             ) { index ->
                                 draft = draft.copy(fixedMbps = niuFixedBitrateMbps[index])
                                 bitrateExpanded = false
@@ -1416,6 +1435,9 @@ internal fun NiuVideoSettingsPage(
                                     updateLatency(latency.copy(latest = it))
                                 }
                             }
+                            androidx.compose.runtime.CompositionLocalProvider(
+                                LocalSettingsTarget provides if (delayCaller != null) "主动延迟" else LocalSettingsTarget.current,
+                            ) {
                             NiuSwitchRow(
                                 "主动延迟",
                                 "默认关；延迟真实投屏画面 0.1–2.0 秒，导航提示同步滞后。",
@@ -1427,6 +1449,7 @@ internal fun NiuVideoSettingsPage(
                             ) {
                                 draft = draft.copy(activeDelayEnabled = it)
                                 touched()
+                            }
                             }
                             if (draft.activeDelayEnabled) {
                                 NiuDropdownRow(
@@ -1451,6 +1474,7 @@ internal fun NiuVideoSettingsPage(
                     Group("画面刷新") {
                         Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            PausedNotice(automaticRefresh)
                             NiuDropdownRow(
                                 label = "自动刷新画面",
                                 value = niuAutoRefreshLabel(draft.autoRefreshMs),
@@ -1531,6 +1555,7 @@ internal fun NiuVideoSettingsPage(
                 }
                 WifiOutputPanel.EFFECT -> Group {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        PausedNotice(draft.frames.sticker)
                         NiuStickerControls(draft.frames, !locked, ::updateFrames)
                     }
                 }
@@ -2001,6 +2026,7 @@ internal fun NiuVideoSettingsPage(
                                             when {
                                                 restored == null -> snapshotNotice = "恢复失败：快照不存在、已损坏或不属于当前车型/连接方式"
                                                 service.applyNiuSettings(model, restored, resetDisplayArea = false) -> {
+                                                    savedVideo = restored
                                                     draft = restored
                                                     widthText = restored.width.toString()
                                                     heightText = restored.height.toString()
@@ -2143,7 +2169,9 @@ private fun NiuSwitchRow(
     details: String? = null,
     onChange: (Boolean) -> Unit,
 ) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 4.dp),
+    Row(Modifier.fillMaxWidth().settingsTarget(title)
+        .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onChange)
+        .padding(horizontal = 2.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically) {
         NiuSettingIcon(icon, accent, enabled)
         Spacer(Modifier.width(10.dp))
@@ -2157,7 +2185,7 @@ private fun NiuSwitchRow(
             )
         }
         Spacer(Modifier.width(8.dp))
-        Switch(checked = checked, onCheckedChange = onChange, enabled = enabled)
+        Switch(checked = checked, onCheckedChange = null, enabled = enabled)
     }
 }
 
@@ -2171,10 +2199,12 @@ private fun NiuDropdownRow(
     enabled: Boolean,
     expanded: Boolean,
     setExpanded: (Boolean) -> Unit,
+    searchAnchor: Boolean = true,
     onSelect: (Int) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    Row(Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 2.dp),
+    val anchor = if (searchAnchor) Modifier.settingsTarget(label) else Modifier
+    Row(Modifier.fillMaxWidth().then(anchor).padding(horizontal = 2.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically) {
         NiuSettingIcon(icon, accent, enabled)
         Spacer(Modifier.width(10.dp))

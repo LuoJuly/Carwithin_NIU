@@ -6,6 +6,16 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 class BmsMeterProtocolTest {
+    @Test fun sharedServiceRequiresConfirmationWithoutChangingTheJbdSession() {
+        assertTrue(ReadOnlyBms.JBD.needsReadingCheck(sharedService = true))
+        assertFalse(ReadOnlyBms.JBD.needsReadingCheck(sharedService = false))
+        assertFalse(ReadOnlyBms.JBD.requiresTrial)
+        assertTrue(ReadOnlyBms.TIANPOWER.needsReadingCheck(sharedService = true))
+        assertTrue(ReadOnlyBms.TIANPOWER.needsReadingCheck(sharedService = false))
+        assertTrue(ReadOnlyBms.DALY.needsReadingCheck(sharedService = false))
+        assertFalse(ReadOnlyBms.LUXING.needsReadingCheck(sharedService = false))
+    }
+
     private fun modbus(payload: ByteArray) = bmsWithCrc(byteArrayOf(1, 3, payload.size.toByte()) + payload)
     private fun hex(text: String) = text.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
 

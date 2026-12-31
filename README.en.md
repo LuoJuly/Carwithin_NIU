@@ -16,7 +16,7 @@ This fork incorporates general fixes and other vehicle profiles from [the upstre
 
 ## Home and settings
 
-Choose NIU, another brand or a browser under **Current Output** on Home or in **Settings → Vehicle & Connection**. Select a vehicle and source, then start or stop projection near the preview. Navigation has separate start and stop controls.
+Open **Brand and Projection Mode** on Home or under **Settings → Vehicle & Connection**. Search by brand or model, or select NIU, another brand, a browser or an imported profile. Stop projection before switching. Choose **Project Map** or **Project Dashboard** near the preview. You can start or end navigation separately while the map is on the cluster.
 
 | Task | Where to go in Settings |
 | --- | --- |
@@ -30,7 +30,12 @@ Choose NIU, another brand or a browser under **Current Output** on Home or in **
 | Export logs or send feedback | Diagnostics & Logs |
 | Find instructions, version details or support the developer | Help & About or Buy Me a Coffee |
 
-Search accepts previous names. Searching for Bluetooth Output Settings opens a result for Bluetooth Assist on Wi-Fi or Bluetooth Images on image projection. These modes keep separate settings.
+Use **Search settings** to jump to an option. Previous names still work. Bluetooth Output Settings leads to Bluetooth Assist for Wi-Fi projection and Bluetooth Images for image projection. Use Bluetooth Presets to select the cluster and protocol, or device management to scan, add or remove devices.
+
+- Review the sample layout and crop area before adjusting the dials. The riding dashboard groups tire readings, refresh and display options together.
+- If an issue just occurred, export the standard log from Diagnostics & Logs. The full log contains raw Bluetooth and network traffic. Check what you are sharing before exporting it.
+- On Android, save or discard Wi-Fi changes when leaving. Bluetooth Images keeps separate drafts for protocols 20 and 21 while editing and saves only the selected protocol.
+- On iOS, select a local vehicle from its imported profile. Check the device name in the confirmation dialog before forgetting a BMS.
 
 ## Projection previews
 
@@ -105,7 +110,7 @@ Local CarPlay requires an iPhone running iOS 16 or later. On Android, use a phon
 
 ### NIU Wi-Fi projection
 
-Choose NIU Wi-Fi under Current Output, then open Settings → Vehicle & Connection → Vehicle Presets and select the **dashboard installed on the vehicle**, especially after a retrofit. Wi-Fi and Bluetooth presets are each listed by model year, newest first. Test results apply only to the combinations listed.
+Choose NIU Wi-Fi under Brand and Projection Mode, then open Settings → Vehicle & Connection → Vehicle Presets and select the **dashboard installed on the vehicle**, especially after a retrofit. Wi-Fi and Bluetooth presets are each listed by model year, newest first. Test results apply only to the combinations listed.
 
 | Dashboard profile | Connection | Bluetooth protocol | Video size | Default output | Vehicle testing |
 | --- | --- | --- | --- | --- | --- |
@@ -130,7 +135,7 @@ Wi-Fi projection requires a dashboard that accepts video on TCP port 11119. See 
 
 ### NIU Bluetooth image projection
 
-Choose NIU Bluetooth under Current Output, then select a Bluetooth model in Settings → Vehicle & Connection → Vehicle Presets. You can also switch Bluetooth models in Bluetooth Images. The standard NX Wind and FX Wind use Bluetooth images. The NX Wind Pro appears in the Wi-Fi table above.
+Choose NIU Bluetooth under Brand and Projection Mode, then select a Bluetooth model in Settings → Vehicle & Connection → Vehicle Presets. You can also switch Bluetooth models in Bluetooth Images. The standard NX Wind and FX Wind use Bluetooth images. The NX Wind Pro appears in the Wi-Fi table above.
 
 The map overview shows travel times, the first route as suggested, and the fastest and shortest options when distinct. The chosen route is green with a blue outline and white arrows. Alternatives are light blue with a blue outline. Navigation hides the traveled section while on route. Speed is visible by default. Turn off “Show speed” to move the turn card to the speed badge’s position. Use − and + below the preview to zoom and tap the middle button to reset. Weather offsets are saved per model. The NX Wind Pro 2026 weather badge starts 96 px lower to clear the gear indicator.
 
@@ -241,7 +246,7 @@ In the Wi-Fi form, tap 读取当前 Wi-Fi 名称 to read the network name. 打�
 For local CarPlay on a protected network, enter the password once even when already connected. Copy it from iPhone Settings after authentication and paste it into the app. The app can reuse passwords saved in its own Keychain. If your signature only supports temporary storage, enter it again on the next launch. Choose an open network only for a hotspot without a password.
 
 1. Park the vehicle, open the dashboard's projection screen, close any app using the connection and join the dashboard Wi-Fi network.
-2. Select NIU Wi-Fi under Current Output. On [Android](android/README.en.md), select the dashboard in Settings → Vehicle & Connection → Vehicle Presets, then use the current Wi-Fi hotspot (AP). Leave the dashboard IP blank for gateway selection or enter the dashboard's local IPv4 address. The receiver must support TCP port 11119.
+2. Select NIU Wi-Fi under Brand and Projection Mode. On [Android](android/README.en.md), select the dashboard in Settings → Vehicle & Connection → Vehicle Presets, then use the current Wi-Fi hotspot (AP). Leave the dashboard IP blank for gateway selection or enter the dashboard's local IPv4 address. The receiver must support TCP port 11119.
 3. With projection stopped, choose a size and adjust the options below. Start local CarPlay or CarLife. For a target of 60 FPS set the source rate to 60 as well.
 4. If a status bar covers the image, increase the top margin in Display Area. On iOS the source canvas must retain at least 320 pixels on each side. A 480×192 stream uses a 960×384 CarPlay source canvas. Restart projection after changes.
 

@@ -23,6 +23,9 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Switch
+import androidx.compose.material3.Slider
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.Alignment
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -58,7 +61,7 @@ private fun <T> UltraPicker(title: String, values: List<T>, selected: T,
             "主屏布局", "仪表布局", "仪表中间内容" -> SettingsSymbols.Layers
             "车速量程", "单表盘读数" -> SettingsSymbols.Speedometer
             "功率量程" -> SettingsSymbols.Bolt
-            "显示比例", "手动裁切比例" -> SettingsSymbols.DoubleArrow
+            "显示比例", "裁切比例" -> SettingsSymbols.DoubleArrow
             "仪表配色" -> SettingsSymbols.Photo
             else -> SettingsSymbols.Sliders
         }
@@ -141,13 +144,14 @@ internal fun UltraSettings(service: ProjectionService, state: ProjectionState, o
             UltraPicker("仪表菜单栏裁切", UltraMapMode.entries.filter { it != UltraMapMode.FILL || options.fill }, options.mapMode, { it.title }) {
                 change(options.copy(mapMode = it))
             }
+            val report = service.ultraCropReport?.collectAsState()?.value
             if (options.mapMode.adaptive) {
                 Rule()
-                UltraPicker("手动裁切比例", listOf(0) + (4..28), options.menuPercent, { if (it == 0) "自动计算" else "$it%" }) {
-                    change(options.copy(menuPercent = it))
-                }
+                val previewSize = service.ultraPreviewSize()
+                val target = service.ultraTargets(options, host).firstOrNull() ?: previewSize
+                UltraCropControl(options, previewSize, target, report, change)
             }
-            service.ultraCropReport?.collectAsState()?.value?.let { report ->
+            report?.let { report ->
                 UltraNote(NiuLoc.template("最近回传 {1} · {2} · 裁切 {3} px",
                     "${report.width}×${report.height}", NiuLoc.tr(report.edge.title), report.pixels))
             }
@@ -188,6 +192,40 @@ internal fun UltraSettings(service: ProjectionService, state: ProjectionState, o
             UltraNote("仅裁切仪表画面。手机保留完整菜单栏和触控，切换应用或视角时仪表同步变化。")
         }
     }
+}
+
+/** The example on the theme page is independent of the dock. Here we show the actual crop geometry. */
+@Composable
+private fun UltraCropControl(options: UltraOptions, preview: Pair<Int, Int>, target: Pair<Int, Int>,
+                             report: UltraCropReport?, change: (UltraOptions) -> Unit) {
+    val manual = options.menuPercent in 4..28
+    val w = report?.width?.takeIf { it > 0 } ?: target.first
+    val h = report?.height?.takeIf { it > 0 } ?: target.second
+    val map = ultraLayout(preview.first.toFloat(), preview.second.toFloat(), options.pressure,
+        options.style, options.proportion).videoMap
+    val estimated = ultraMapSource(map, w, h, options.copy(menuPercent = 0), report?.edge, report?.pixels ?: 0)
+    val autoPercent = (UltraCropReport.from(w, h, estimated).pixels * 100f / minOf(w, h)).roundToInt().coerceIn(4, 28)
+    UltraPicker("裁切比例", listOf(false, true), manual, { if (it) "手动" else "自动计算" }) {
+        if (it != manual) change(options.copy(menuPercent = if (it) autoPercent else 0))
+    }
+    // Keep drag previews local so a single gesture only updates the projection settings once.
+    var draft by remember(options.menuPercent) { mutableStateOf(options.menuPercent) }
+    if (manual) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(enabled = draft > 4, onClick = { change(options.copy(menuPercent = draft - 1)) }) { Text("−1%") }
+                Text("$draft%", style = MaterialTheme.typography.titleMedium)
+                TextButton(enabled = draft < 28, onClick = { change(options.copy(menuPercent = draft + 1)) }) { Text("+1%") }
+            }
+            Slider(value = draft.toFloat(), valueRange = 4f..28f, steps = 23,
+                onValueChange = { draft = it.roundToInt().coerceIn(4, 28) },
+                onValueChangeFinished = { if (draft != options.menuPercent) change(options.copy(menuPercent = draft)) })
+        }
+    }
+    val source = if (manual) ultraMapSource(map, w, h, options.copy(menuPercent = draft), report?.edge) else estimated
+    UltraNote(if (report == null) "预计裁切 · 按目标画布" else "裁切预览 · 按最近回传尺寸")
+    VisibleAreaPreview(w, h, OutputDisplayArea(left = source.x.roundToInt(),
+        right = (w - source.x - source.w).roundToInt(), bottom = (h - source.h).roundToInt()))
 }
 
 @Composable
@@ -382,11 +420,11 @@ private fun UltraPreview(service: ProjectionService, state: ProjectionState, opt
     val revision by service.displayAreaRevision.collectAsState()
     val size = remember(service, state.model, state.niuPresetRevision, revision) { service.ultraPreviewSize() }
     var frame by remember(live, options, size) { mutableStateOf<Bitmap?>(null) }
-    var caption by remember(live, options) { mutableStateOf("示例预览") }
+    var caption by remember(live, options) { mutableStateOf("布局示例") }
     val status = service.ultraStatus?.collectAsState()?.value
     if (live) {
         LiveUltraSurface(service, Modifier.fillMaxWidth().aspectRatio(size.first.toFloat()/size.second))
-        UltraNote(status ?: "自绘回退")
+        UltraNote(status ?: "实时预览")
         return
     }
     LaunchedEffect(service, options, size) {
@@ -413,7 +451,7 @@ private fun UltraPreview(service: ProjectionService, state: ProjectionState, opt
                 }
             }
             frame = withContext(Dispatchers.Default) { sampleImage() }
-            caption = "示例预览 · 自绘回退"
+            caption = "布局示例"
             val file = options.archive?.file(service) ?: return@LaunchedEffect
             if (!file.isFile) return@LaunchedEffect
             caption = "正在加载原厂主题"
@@ -428,7 +466,7 @@ private fun UltraPreview(service: ProjectionService, state: ProjectionState, opt
                         sampleImage()
                     }
                 }
-                caption = "示例预览 · 原厂 Luau"
+                caption = "布局示例"
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Throwable) {
@@ -440,7 +478,7 @@ private fun UltraPreview(service: ProjectionService, state: ProjectionState, opt
         Image(image.asImageBitmap(), NiuLoc.tr("Ultra 仪表预览"),
             Modifier.fillMaxWidth().heightIn(max = 300.dp).aspectRatio(image.width.toFloat() / image.height))
     }
-    UltraNote(if (!live) caption else if (frame == null) "等待 CarLife 主屏画面" else status ?: "自绘回退")
+    UltraNote(caption)
 }
 
 @Composable

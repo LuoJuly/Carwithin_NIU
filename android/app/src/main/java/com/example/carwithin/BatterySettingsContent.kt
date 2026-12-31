@@ -5,12 +5,18 @@ import androidx.compose.material3.Text as RawText
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -99,18 +105,32 @@ internal fun BatteryConnectionSettings(service: ProjectionService, find: () -> U
     }
     var shared by remember { mutableStateOf<BmsDevice?>(null) }
     shared?.let { item ->
+        var selected by remember(item) { mutableStateOf<ReadOnlyBms?>(null) }
         AlertDialog(onDismissRequest = { shared = null }, title = { RawText(item.label) },
-            text = { Text("嘉佰达与天邦达使用相同的蓝牙服务。请按实际板型选择只读协议，并与原厂应用核对读数。") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()).selectableGroup()) {
+                    Text("嘉佰达与天邦达使用相同的蓝牙服务。请按实际板型选择只读协议，并与原厂应用核对读数。")
+                    listOf(ReadOnlyBms.JBD, ReadOnlyBms.TIANPOWER).forEach { kind ->
+                        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                            .selectable(selected == kind, role = Role.RadioButton) { selected = kind },
+                            verticalAlignment = Alignment.CenterVertically) {
+                            RadioButton(selected == kind, onClick = null)
+                            Spacer(Modifier.width(12.dp))
+                            Text(if (kind == ReadOnlyBms.JBD) "嘉佰达" else "天邦达（实验）")
+                        }
+                    }
+                }
+            },
             confirmButton = {
-                TextButton(onClick = { shared = null; service.rememberBattery(item.copy(protocol = ReadOnlyBms.JBD)) }) {
-                    Text("嘉佰达")
-                }
+                TextButton(enabled = selected != null, onClick = {
+                    selected?.let { service.rememberBattery(item.copy(protocol = it)) }
+                    shared = null
+                }) { Text("核对读数") }
             }, dismissButton = {
-                TextButton(onClick = { shared = null; service.rememberBattery(item.copy(protocol = ReadOnlyBms.TIANPOWER)) }) {
-                    Text("天邦达（实验）")
-                }
+                TextButton(onClick = { shared = null }) { Text("取消") }
             })
     }
+    fun deviceIcon(id: String) = if (saved?.id == id) Icons.Outlined.CheckCircle else SettingsSymbols.Bluetooth
     fun select(device: BmsDevice) {
         if (device.sharedService) shared = device else service.rememberBattery(device)
     }
@@ -118,13 +138,14 @@ internal fun BatteryConnectionSettings(service: ProjectionService, find: () -> U
     if (boards.isNotEmpty() || broadcast.readings.isNotEmpty()) Group("保护板") {
         boards.forEachIndexed { index, item ->
             if (index > 0) Rule()
-            Setting(Icons.Outlined.CheckCircle, batteryIndigo, item.label,
+            Setting(deviceIcon(item.device.address), batteryIndigo, item.label,
                 if (item.sharedService) "选择嘉佰达或天邦达" else item.protocol.title,
                 rawLabel = true, onClick = { select(item) })
         }
         broadcast.readings.forEachIndexed { index, item ->
             if (boards.isNotEmpty() || index > 0) Rule()
-            Setting(Icons.Outlined.CheckCircle, batteryIndigo, item.identity, "小哈 · ${item.percent}%", rawLabel = true,
+            Setting(deviceIcon("xiaoha/${item.identity}"), batteryIndigo, item.identity,
+                NiuLoc.template("小哈 · {1}%", item.percent), rawLabel = true,
                 onClick = { service.rememberXiaoha(item.identity) })
         }
     }
@@ -132,7 +153,7 @@ internal fun BatteryConnectionSettings(service: ProjectionService, find: () -> U
     if (meters.isNotEmpty()) Group("电量计") {
         meters.forEachIndexed { index, item ->
             if (index > 0) Rule()
-            Setting(Icons.Outlined.CheckCircle, batteryIndigo, item.label, item.protocol.title, rawLabel = true,
+            Setting(deviceIcon(item.device.address), batteryIndigo, item.label, item.protocol.title, rawLabel = true,
                 onClick = { select(item) })
         }
     }

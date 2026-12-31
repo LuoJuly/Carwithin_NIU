@@ -6,7 +6,7 @@ CarWithin receives the system CarLife interface on the same Android phone and pr
 
 ## Home and settings
 
-Choose NIU, another brand or a browser under **Current Output** on Home or in **Settings → Vehicle & Connection**. Select a vehicle and source, then start or stop projection near the preview. Navigation has separate start and stop controls.
+Open **Brand and Projection Mode** on Home or under **Settings → Vehicle & Connection**. Search by brand or model, or select NIU, another brand, a browser or an imported profile. Stop projection before switching. Choose **Project Map** or **Project Dashboard** near the preview. You can start or end navigation separately while the map is on the cluster.
 
 | Task | Where to go in Settings |
 | --- | --- |
@@ -20,7 +20,12 @@ Choose NIU, another brand or a browser under **Current Output** on Home or in **
 | Export logs or send feedback | Diagnostics & Logs |
 | Find instructions, version details or support the developer | Help & About or Buy Me a Coffee |
 
-Search accepts previous names. Searching for Bluetooth Output Settings opens a result for Bluetooth Assist on Wi-Fi or Bluetooth Images on image projection. These modes keep separate settings.
+Use **Search settings** to jump to an option. Previous names still work. Bluetooth Output Settings leads to Bluetooth Assist for Wi-Fi projection and Bluetooth Images for image projection. Use Bluetooth Presets to select the cluster and protocol, or device management to scan, add or remove devices.
+
+- Review the sample layout and crop area before adjusting the dials. The riding dashboard groups tire readings, refresh and display options together.
+- If an issue just occurred, export the standard log from Diagnostics & Logs. The full log contains raw Bluetooth and network traffic. Check what you are sharing before exporting it.
+- Save or discard Wi-Fi changes when leaving. Bluetooth Images keeps separate drafts for protocols 20 and 21 while editing and saves only the selected protocol. Resetting image settings preserves aspect compensation and reconnection options.
+- If a BMS advertises the shared JBD and Tianpower service, select the board type and verify live readings before saving.
 
 ## CarLife Ultra (experimental)
 
@@ -101,7 +106,7 @@ This fork targets Android 1.4.2 (build 17). Stop projection and open Settings �
 
 [Download Android builds](https://github.com/LuoJuly/Carwithin_NIU/releases) for Android 8.0 or newer. The current source may include features missing from older builds.
 
-- Choose Wi-Fi 投屏 or 蓝牙投屏 under 当前输出 → 小牛, then open 设置 → 车辆与连接 → 车型预设 to select a [NIU profile](../README.en.md#supported-devices). Selecting a model switches to its output mode. Review the recommendation after sign-in or choose manually.
+- Choose Wi-Fi 投屏 or 蓝牙投屏 under 品牌与投屏方式 → 小牛, then open 设置 → 车辆与连接 → 车型预设 to select a [NIU profile](../README.en.md#supported-devices). Selecting a model switches to its output mode. Review the recommendation after sign-in or choose manually.
 - Wi-Fi uses H.264 over TCP 11119. Choose the dashboard AP, phone hotspot, configured network or Wi-Fi Direct. Authorized protocols 20 and 21 offer experimental AP activation and network provisioning. See [setup and verification limits](../README.en.md#ble-provisioning-and-wi-fi-transport).
 - The single-image test opens on the CarWithin logo. Swipe the preview or tap a selector to switch between the logo, demo route and RGB bars. Switching only prepares the JPEG. Confirm while parked to send the displayed image.
 - Bluetooth projection works without joining Wi-Fi or starting a hotspot. Save a device under 蓝牙预设 and test a single JPEG under Bluetooth Images before starting continuous CarLife projection. NX Wind has a reported vehicle result. MT Sport 2026 (4.3-inch display) is verified on Android. NLT Citi 2025 (4.3-inch display) uses the same Bluetooth image parameters as MT Sport 2026 (345×255, 50% first-frame quality, 70% subsequent quality, 300 ms minimum interval, 9216-byte cap) with repeated frames enabled and separate settings; it is verified on Android. NST Sport 2025 uses these defaults and is also verified on Android. NST Citi 2026 (4.3-inch display) uses the same Bluetooth image parameters as NLT Citi 2025 with separate settings. Android requests a 512-byte ATT MTU for v21. NST Citi, NL Citi and FS Citi are unverified. NL Citi 2025 starts with MT Sport settings. FS Citi 2026 starts with NX Wind settings. Both have a 4.3-inch display and save their own settings. NXT2 Citi 2026, NXT2 Sport 2026 and NX Marathon 2026 (5-inch displays) use 345×255 images, 50% first-frame quality, 70% subsequent quality, a 300 ms minimum interval, 494-byte chunks and a 9216-byte cap with repeated frames enabled and separate settings. NX Marathon 2026 has been verified on Android. NXT2 Citi and NXT2 Sport still need vehicle testing. FXT Sport 2025 and NXT Sport 2025 (5-inch displays) use 345×255 images, 50% first-frame quality, 30% subsequent quality and a 9216-byte cap. Both default to a 300 ms minimum interval. The built-in NXT Sport preset uses Bluetooth 20 only. NXT Sport has been verified on Android. On BLE 20, NXT Play 2024 and both Wind Plus models default to Compatibility. MT Sport defaults to 345×255, 50% first-frame quality, 70% subsequent quality and a 300 ms minimum interval with repeated frames enabled. Model defaults under Bluetooth Images stores the projection strategy, automatic same-version fallback on failure, static frame keepalive, 21 automatic image-navigation entry, 21 automatic ordinary-navigation end, 21 automatic image-navigation exit, overlay cleanup, compatible JPEG limit and timing, and business receipt timeout per model and Bluetooth version; device-level advanced settings can override them separately and be cleared. All Bluetooth 21 models default all three navigation flags on (12/13/14), Bluetooth 20 ignores all three; on a normal manual stop, enabled actions run (entry enabled requires confirmed entry, otherwise at least one fully confirmed photo in this session and a known bus; end-only sends 13, exit-only sends 14, both send 14 serially only after a successful reply to 13; rejection, timeout, cancellation or invalidation suppresses later fields, and disconnect, failure or cancellation never writes).

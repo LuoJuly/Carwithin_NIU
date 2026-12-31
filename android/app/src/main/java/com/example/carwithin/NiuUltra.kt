@@ -382,7 +382,7 @@ private class UltraLiveScenes(
 ) : AutoCloseable {
     private val state = UltraSceneSwitch<Bitmap>()
     val visible get() = state.visible
-    val status = MutableStateFlow("自绘回退")
+    val status = MutableStateFlow("实时预览")
     private var running: Job? = null
     private var warming: Job? = null
     private var closed = false
@@ -401,8 +401,8 @@ private class UltraLiveScenes(
         }
         visible?.let { publish(it.first, it.second) }
         if (id == null) {
-            if (state.pending == null && state.active != null) status.value = "原厂主题 · Luau"
-            if (next.archive == null) status.value = "自绘回退"
+            if (state.pending == null && state.active != null) status.value = "实时预览"
+            if (next.archive == null) status.value = "实时预览"
             return
         }
         status.value = "正在加载原厂主题"
@@ -452,7 +452,7 @@ private class UltraLiveScenes(
             running?.cancel()
             running = warming
             warming = null
-            status.value = "原厂主题 · Luau"
+            status.value = "实时预览"
         }
         publish(checkNotNull(visible).first, frame)
         return true

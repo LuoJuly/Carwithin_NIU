@@ -203,14 +203,14 @@ internal fun SupportContent(
                 }
             } else if (page == SupportPage.THANKS) {
                 Group {
-                    SupportDescription("感谢每一位同行者", "一起让更多车型用上 CarPlay。感谢大家的代码、适配测试、资料与赞赏支持。")
+            SupportDescription("感谢每一位同行者", "一起让更多车型用上投屏。感谢大家的代码、适配测试、资料与赞赏支持。")
                 }
                 ContributorGroup("小牛版开发与测试贡献", niuContributors, maxLines = Int.MAX_VALUE) { message = it }
                 val originalContributors = remember(directory) {
                     (appContributors + directory?.contributors.orEmpty()).distinctBy { it.name }
                         .distinctBy { it.github?.lowercase() ?: it.name }
                 }
-                ContributorGroup("Carwithin 原版开发与测试贡献", originalContributors, maxLines = 1) { message = it }
+            ContributorGroup("CarWithin 原版开发与测试贡献", originalContributors, maxLines = Int.MAX_VALUE) { message = it }
             }
 
             if (page != SupportPage.ORIGINAL) {
@@ -469,10 +469,16 @@ private fun ContributorGroup(
                             append(NiuLoc.tr(person.contribution))
                         }
                     },
+                    modifier = Modifier.padding(end = if (person.github != null) 26.dp else 0.dp),
                     style = MaterialTheme.typography.bodyMedium,
                     maxLines = maxLines,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (person.github != null) {
+                    Icon(painterResource(R.drawable.ic_external_link), "GitHub",
+                        modifier = Modifier.align(Alignment.CenterEnd).size(17.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
         }
     }

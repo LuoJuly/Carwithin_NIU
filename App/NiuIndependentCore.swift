@@ -111,8 +111,8 @@ enum NiuProjectionSourceMode: String, CaseIterable, Sendable {
     var startButtonTitle: String {
         switch self {
         case .carPlay: return NiuCL("启动本机 CarPlay")
-        case .liveMap: return NiuCL("启动地图")
-        case .rideDashboard: return NiuCL("启动仪表")
+        case .liveMap: return NiuCL("投屏地图")
+        case .rideDashboard: return NiuCL("投屏仪表")
         }
     }
 

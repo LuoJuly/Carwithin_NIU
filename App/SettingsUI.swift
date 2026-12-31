@@ -16,6 +16,7 @@ final class ChoiceMenu: UIControl {
     /// Groups reference the original flat indices, preserving callers and saved selections.
     var leadingGroups: [Group] = [] { didSet { refresh() } }
     var groups: [Group] = [] { didSet { refresh() } }
+    var searchShortcut: Shortcut? { didSet { refresh() } }
     private var items: [String]
     private let wrapsTitle: Bool
     private var accessoryWidthLimit: CGFloat = .greatestFiniteMagnitude
@@ -42,7 +43,8 @@ final class ChoiceMenu: UIControl {
         configuration.baseForegroundColor = .secondaryLabel
         configuration.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 6, bottom: 6, trailing: 0)
         button.configuration = configuration
-        button.titleLabel?.numberOfLines = wrapsTitle ? 2 : 1
+        button.titleLabel?.numberOfLines = wrapsTitle ? 0 : 1
+        button.titleLabel?.adjustsFontForContentSizeCategory = true
         if wrapsTitle { button.contentHorizontalAlignment = .trailing }
         button.showsMenuAsPrimaryAction = true
         button.translatesAutoresizingMaskIntoConstraints = false
@@ -83,9 +85,12 @@ final class ChoiceMenu: UIControl {
         let width = ceil(titleWidth + insets.leading + insets.trailing + imageWidth + 2)
         let naturalWidth = max(measured.width, width)
         guard wrapsTitle else { return CGSize(width: naturalWidth, height: measured.height) }
-        let lineCount: CGFloat = width > accessoryWidthLimit ? 2 : 1
-        let height = ceil(font.lineHeight * lineCount + insets.top + insets.bottom)
-        return CGSize(width: min(naturalWidth, accessoryWidthLimit), height: lineCount == 1 ? min(height, measured.height) : height)
+        let limit = min(naturalWidth, accessoryWidthLimit)
+        let textWidth = max(1, limit - insets.leading - insets.trailing - imageWidth)
+        let text = (selectedTitle as NSString).boundingRect(
+            with: CGSize(width: textWidth, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: font], context: nil)
+        return CGSize(width: limit, height: ceil(max(font.lineHeight, text.height) + insets.top + insets.bottom))
     }
     override func sizeThatFits(_ size: CGSize) -> CGSize { intrinsicContentSize }
 
@@ -95,7 +100,14 @@ final class ChoiceMenu: UIControl {
         let titleWidth = ceil((title as NSString).size(withAttributes: [.font: font]).width)
         // Leave room for the grouped table insets, cell margins and the leading icon.
         let reservedWidth = titleWidth + (hasIcon ? 42 : 0) + 114
-        accessoryWidthLimit = max(44, tableWidth - reservedWidth)
+        accessoryWidthLimit = max(72, tableWidth * 0.30, tableWidth - reservedWidth)
+        invalidateIntrinsicContentSize()
+    }
+
+    func setInlineWidth(_ width: CGFloat) {
+        let limit = max(44, floor(width))
+        guard wrapsTitle, limit != accessoryWidthLimit else { return }
+        accessoryWidthLimit = limit
         invalidateIntrinsicContentSize()
     }
 
@@ -128,10 +140,113 @@ final class ChoiceMenu: UIControl {
             return groupMenu(group).map { [$0] } ?? []
         }
         if !leading.isEmpty { children.insert(UIMenu(title: "", options: .displayInline, children: leading), at: 0) }
+        if let shortcut = searchShortcut {
+            children.insert(UIAction(title: shortcut.title, image: UIImage(systemName: "magnifyingglass")) { _ in
+                shortcut.run()
+            }, at: 0)
+        }
         button.menu = UIMenu(children: children)
         invalidateIntrinsicContentSize()
         // As a table accessory view the frame is not managed by Auto Layout.
         if let superview { frame.size = intrinsicContentSize; superview.setNeedsLayout() }
+    }
+}
+
+/// Keep the entire current selection visible when the localized title or value is long.
+final class HomeOutputFields: UIStackView {
+    override func layoutSubviews() {
+        if bounds.width > 0, let label = arrangedSubviews.first as? UILabel, let menu = arrangedSubviews.last as? ChoiceMenu {
+            let font = UIFont.preferredFont(forTextStyle: .body)
+            let title = ((label.text ?? "") as NSString).size(withAttributes: [.font: font]).width
+            let value = (menu.selectedTitle as NSString).size(withAttributes: [.font: font]).width
+            let narrow = traitCollection.preferredContentSizeCategory.isAccessibilityCategory || title + value + 42 > bounds.width
+            let intended: NSLayoutConstraint.Axis = narrow ? .vertical : .horizontal
+            if axis != intended || spacing == 0 {
+                axis = intended
+                alignment = narrow ? .fill : .center
+                spacing = narrow ? 2 : 8
+            }
+            menu.setInlineWidth(narrow ? bounds.width : bounds.width - title - spacing)
+        }
+        super.layoutSubviews()
+    }
+}
+
+/// Home links use the same icon and title alignment as the output menu.
+final class HomeSettingsShortcut: UIControl {
+    private let name = UILabel()
+    private let value = UILabel()
+    private let text = UIStackView()
+    private let chevron = UIImageView(image: UIImage(systemName: "chevron.forward"))
+
+    init(title: String, symbol: String, color: UIColor) {
+        super.init(frame: .zero)
+        let image = UIImageView(image: SettingsIcon.image(symbol, color))
+        name.font = .preferredFont(forTextStyle: .body)
+        value.font = .preferredFont(forTextStyle: .body)
+        value.textColor = .secondaryLabel
+        for label in [name, value] {
+            label.numberOfLines = 0
+            label.adjustsFontForContentSizeCategory = true
+            text.addArrangedSubview(label)
+        }
+        name.text = title
+        name.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+        value.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        value.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        chevron.tintColor = .tertiaryLabel
+        chevron.preferredSymbolConfiguration = UIImage.SymbolConfiguration(textStyle: .footnote, scale: .small)
+        for icon in [image, chevron] {
+            icon.setContentCompressionResistancePriority(.required, for: .horizontal)
+            icon.setContentHuggingPriority(.required, for: .horizontal)
+        }
+        let row = UIStackView(arrangedSubviews: [image, text, chevron])
+        row.axis = .horizontal
+        row.spacing = 8
+        row.alignment = .center
+        row.isUserInteractionEnabled = false
+        row.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(row)
+        let height = heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
+        height.priority = .defaultHigh
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: leadingAnchor), row.trailingAnchor.constraint(equalTo: trailingAnchor),
+            row.topAnchor.constraint(equalTo: topAnchor), row.bottomAnchor.constraint(equalTo: bottomAnchor), height
+        ])
+        isAccessibilityElement = true
+        accessibilityTraits = .button
+        accessibilityLabel = title
+        updateLayout()
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+    override var isEnabled: Bool {
+        didSet {
+            alpha = isEnabled ? 1 : 0.65
+            chevron.isHidden = !isEnabled
+        }
+    }
+    override var isHighlighted: Bool { didSet { if isEnabled { alpha = isHighlighted ? 0.55 : 1 } } }
+    func display(_ detail: String?, title: String? = nil) {
+        if let title { name.text = title; accessibilityLabel = title }
+        value.text = detail
+        accessibilityValue = detail
+        updateLayout()
+    }
+    override func layoutSubviews() {
+        updateLayout()
+        super.layoutSubviews()
+    }
+    private func updateLayout() {
+        let content = ((name.text ?? "") + (value.text ?? "")) as NSString
+        let font = UIFont.preferredFont(forTextStyle: .body)
+        let narrow = bounds.width > 0 && content.size(withAttributes: [.font: font]).width + 68 > bounds.width
+        let vertical = narrow || traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+        let axis: NSLayoutConstraint.Axis = vertical ? .vertical : .horizontal
+        if text.axis != axis || text.spacing == 0 {
+            text.axis = axis
+            text.spacing = vertical ? 2 : 8
+            value.textAlignment = vertical ? .natural : .right
+        }
     }
 }
 
@@ -221,6 +336,8 @@ struct SettingsRow {
     var destructive = false
     var opensExternalLink = false
     var checked: (() -> Bool)?
+    var expansionState: (() -> Bool)?
+    var isPrimaryAction = false
     var onDelete: (() -> Void)?
     var onShare: (() -> Void)? = nil
     var onRename: (() -> Void)? = nil
@@ -235,14 +352,21 @@ struct SettingsRow {
         return copy
     }
 
+    func primaryAction(_ active: Bool = true) -> Self {
+        var copy = self
+        copy.isPrimaryAction = active
+        return copy
+    }
+
     var displayIcon: (symbol: String, color: UIColor)? {
         if let icon { return icon }
         if destructive { return ("exclamationmark.triangle.fill", .systemRed) }
         switch kind {
         case .page: return ("square.grid.2x2", .systemBlue)
         case .control: return ("slider.horizontal.3", .systemIndigo)
-        case .action: return checked == nil ? ("hand.tap", .systemBlue) : ("checkmark.circle", .systemGreen)
-        case .info, .details: return ("info.circle", .systemGray)
+        case .action: return checked == nil ? ("ellipsis.circle", .systemBlue) : nil
+        case .details: return ("info.circle", .systemGray)
+        case .info: return nil
         case .view: return nil
         }
     }
@@ -319,8 +443,9 @@ struct SettingsRow {
         let label = UILabel()
         label.text = text
         let row = note(label, icon: icon)
-        label.numberOfLines = 2
-        label.lineBreakMode = .byTruncatingTail
+        label.numberOfLines = 0
+        label.lineBreakMode = .byWordWrapping
+        label.adjustsFontForContentSizeCategory = true
         return row
     }
 
@@ -357,11 +482,11 @@ struct SettingsSection {
 final class SettingsPageController: UITableViewController, UIGestureRecognizerDelegate, UISearchResultsUpdating {
     private var searchResults: ((String) -> [SettingsSection])?
 
-    func enableSearch(_ results: @escaping (String) -> [SettingsSection]) {
+    func enableSearch(placeholder: String = CWL("搜索设置"), _ results: @escaping (String) -> [SettingsSection]) {
         searchResults = results
         let search = UISearchController(searchResultsController: nil)
         search.obscuresBackgroundDuringPresentation = false
-        search.searchBar.placeholder = CWL("搜索设置或旧名称")
+        search.searchBar.placeholder = placeholder
         search.searchResultsUpdater = self
         definesPresentationContext = true
         navigationItem.searchController = search
@@ -378,6 +503,34 @@ final class SettingsPageController: UITableViewController, UIGestureRecognizerDe
     private var layoutPending = false
     var onAppear: (() -> Void)?
     var onLeave: (() -> Void)?
+    private var initialRow: String?
+
+    /// Resolve a search destination only after the active mode has built the real rows.
+    func focusing(_ title: String) -> Self {
+        initialRow = title
+        return self
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        guard let title = initialRow else { return }
+        initialRow = nil
+        for (section, group) in sections.enumerated() {
+            guard let row = group.rows.firstIndex(where: { $0.title == title }) else { continue }
+            let path = IndexPath(row: row, section: section)
+            tableView.scrollToRow(at: path, at: .middle, animated: false)
+            tableView.layoutIfNeeded()
+            guard let cell = tableView.cellForRow(at: path) else { return }
+            UIAccessibility.post(notification: .layoutChanged, argument: cell)
+            let color = cell.backgroundColor
+            cell.backgroundColor = UIColor.systemBlue.withAlphaComponent(0.14)
+            UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0 : 0.8,
+                           delay: 0.45, options: [.allowUserInteraction], animations: {
+                cell.backgroundColor = color
+            })
+            return
+        }
+    }
 
     init(title: String, build: @escaping () -> [SettingsSection]) {
         self.build = build
@@ -504,12 +657,19 @@ final class SettingsPageController: UITableViewController, UIGestureRecognizerDe
                 custom.topAnchor.constraint(equalTo: margins.topAnchor), custom.bottomAnchor.constraint(equalTo: margins.bottomAnchor)])
         } else {
             let subtitle = row.subtitle?()
-            var content = subtitle == nil ? UIListContentConfiguration.valueCell() : UIListContentConfiguration.subtitleCell()
+            let value = subtitle ?? row.detail?()
+            let width = tableView.bounds.width
+            let font = UIFont.preferredFont(forTextStyle: .body)
+            let needed = ((row.title + (value ?? "")) as NSString).size(withAttributes: [.font: font]).width
+            let stacked = subtitle != nil || (value != nil && (traitCollection.preferredContentSizeCategory.isAccessibilityCategory ||
+                needed > width - (row.displayIcon == nil ? 112 : 154)))
+            var content = stacked ? UIListContentConfiguration.subtitleCell() : UIListContentConfiguration.valueCell()
             content.text = row.title
-            content.secondaryText = subtitle ?? row.detail?()
-            if subtitle != nil {
+            content.textProperties.numberOfLines = 0
+            content.secondaryText = value
+            content.secondaryTextProperties.numberOfLines = 0
+            if stacked {
                 content.secondaryTextProperties.color = .secondaryLabel
-                content.secondaryTextProperties.numberOfLines = 0
             }
             if let leadingImage = row.leadingImage {
                 content.image = leadingImage
@@ -535,7 +695,13 @@ final class SettingsPageController: UITableViewController, UIGestureRecognizerDe
                 cell.accessoryView = control
             case .action:
                 cell.selectionStyle = .default
-                if row.opensExternalLink {
+                if let expanded = row.expansionState {
+                    let indicator = UIImageView(image: UIImage(systemName: expanded() ? "chevron.up" : "chevron.down"))
+                    indicator.tintColor = .secondaryLabel
+                    indicator.sizeToFit()
+                    cell.accessoryView = indicator
+                    cell.accessibilityValue = expanded() ? CWL("收起") : CWL("展开")
+                } else if row.opensExternalLink {
                     let indicator = UIImageView(image: UIImage(systemName: "arrow.up.right"))
                     indicator.tintColor = .secondaryLabel
                     indicator.sizeToFit()
@@ -549,6 +715,10 @@ final class SettingsPageController: UITableViewController, UIGestureRecognizerDe
                 content.textProperties.color = .tintColor
             case .view, .info:
                 break
+            }
+            if row.isPrimaryAction {
+                content.textProperties.font = .preferredFont(forTextStyle: .headline)
+                content.textProperties.color = .tintColor
             }
             if let checked = row.checked { cell.accessoryType = checked() ? .checkmark : .none }
             cell.contentConfiguration = content

@@ -59,7 +59,7 @@ internal object NiuLocTable066 {
         "投屏运行或等待连接时不可切换，请先回首页停止投屏。" to "To switch while projecting or waiting for a connection, stop projection on Home first.",
         "握手" to "Handshake",
         "搜索结果" to "Search Results",
-        "搜索设置或旧名称" to "Search settings or previous names",
+        "搜索设置" to "Search settings",
         "旋钮" to "Dial",
         "日志管理" to "Log Management",
         "智能视频裁切" to "Smart Video Crop",

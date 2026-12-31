@@ -307,7 +307,6 @@ final class NiuAccountController: UIViewController {
     private let keepNotice = UILabel()
     private let autoReloginRow = UIStackView()
     private let autoReloginSwitch = UISwitch()
-    private let autoReloginNotice = UILabel()
     private var task: Task<Void, Never>?
     private var session: NiuKqiCloudSession?
     private var busy = false
@@ -442,7 +441,6 @@ final class NiuAccountController: UIViewController {
         keepNotice.font = .preferredFont(forTextStyle: .footnote)
         keepNotice.textColor = .secondaryLabel
         keepNotice.numberOfLines = 0
-        stack.insertArrangedSubview(keepNotice, at: min(2, stack.arrangedSubviews.count))
         let autoReloginLabel = UILabel()
         autoReloginLabel.text = CWL("自动重新登录")
         autoReloginLabel.font = .preferredFont(forTextStyle: .subheadline)
@@ -464,11 +462,8 @@ final class NiuAccountController: UIViewController {
             self.updateKeepLoginNotice()
         }, for: .valueChanged)
         autoReloginRow.addArrangedSubview(autoReloginSwitch)
-        stack.insertArrangedSubview(autoReloginRow, at: min(3, stack.arrangedSubviews.count))
-        autoReloginNotice.font = .preferredFont(forTextStyle: .footnote)
-        autoReloginNotice.textColor = .secondaryLabel
-        autoReloginNotice.numberOfLines = 0
-        stack.insertArrangedSubview(autoReloginNotice, at: min(4, stack.arrangedSubviews.count))
+        stack.insertArrangedSubview(autoReloginRow, at: min(2, stack.arrangedSubviews.count))
+        stack.insertArrangedSubview(keepNotice, at: min(3, stack.arrangedSubviews.count))
         updateKeepLoginNotice()
         var style = UIButton.Configuration.filled()
         style.cornerStyle = .large
@@ -487,7 +482,7 @@ final class NiuAccountController: UIViewController {
         form.addArrangedSubview(vehicles)
         vehicles.isHidden = true
         let note = UILabel()
-        note.text = CWL("自动读取绑定车辆。仅在本机钥匙串保存所选车辆的蓝牙凭据和投屏能力，不保存账号密码。切换车辆会替换旧凭据。")
+        note.text = CWL("登录后自动读取绑定车辆。切换车辆会替换本机保存的蓝牙凭据和投屏配置。")
         note.textColor = .secondaryLabel
         note.numberOfLines = 0
         note.font = .preferredFont(forTextStyle: .footnote)
@@ -535,7 +530,7 @@ final class NiuAccountController: UIViewController {
         detail.textColor = .secondaryLabel
         detail.numberOfLines = 0
         summary.addArrangedSubview(detail)
-        update.setTitle(CWL("更新票据"), for: .normal)
+        update.setTitle(CWL("刷新车辆授权"), for: .normal)
         update.setTitleColor(.systemBlue, for: .normal)
         update.addAction(UIAction { [weak self] _ in self?.updateTicket() }, for: .touchUpInside)
         card(updateCard)
@@ -545,18 +540,28 @@ final class NiuAccountController: UIViewController {
         updateHint.numberOfLines = 0
         updateHint.isHidden = true
         updateCard.addArrangedSubview(updateHint)
-        remove.setTitle(CWL("移除"), for: .normal)
+        remove.setTitle(CWL("移除本机车辆凭据"), for: .normal)
         remove.setTitleColor(.systemRed, for: .normal)
         remove.addAction(UIAction { [weak self] _ in
             guard let self, !self.busy else { return }
+            guard let vehicle = NiuKqiCredentialVault.shared.projectionSummary() else {
+                self.refresh()
+                return
+            }
+            let name = NiuKqiBoundVehicle.savedSummary(vehicle.label)
+            let impact = CWL("将退出本机登录并关闭自动重新登录。蓝牙投屏和魔术轮下次连接时需重新授权。账号绑定和仪表预设会保留。")
             let alert = UIAlertController(title: CWL("移除本机车辆凭据？"),
-                message: CWL("下次使用蓝牙需重新登录。小牛账号绑定和仪表预设会保留。"), preferredStyle: .alert)
+                message: name + "\n" + impact, preferredStyle: .alert)
             alert.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
             alert.addAction(UIAlertAction(title: CWL("移除"), style: .destructive) { [weak self] _ in
                 guard let self, !self.busy else { return }
+                guard NiuKqiCredentialVault.shared.projectionSummary()?.vehicleDigest == vehicle.vehicleDigest else {
+                    self.refresh()
+                    return
+                }
                 self.resetSelection()
                 self.beforeChange?()
-                let ok = NiuKqiCredentialVault.shared.clear()
+                let ok = NiuKqiCredentialVault.shared.clear(expectedVehicleDigest: vehicle.vehicleDigest)
                 self.status.isHidden = false
                 self.status.text = ok ? CWL("本机凭据已移除") : CWL("未能移除，请解锁后重试。")
                 self.refresh()
@@ -604,19 +609,15 @@ final class NiuAccountController: UIViewController {
         autoReloginSwitch.isOn = autoRelogin
         autoReloginSwitch.isEnabled = NiuKqiCloudKeepLogin.isEnabled() && !busy
         keepSwitch.isEnabled = !busy
-        if !NiuKqiCloudKeepLogin.isEnabled() {
-            keepNotice.text = CWL("保持登录已关闭：登录令牌仅保存在本次运行内，不写入钥匙串；关闭 App 后需重新登录。")
-            autoReloginNotice.text = CWL("自动重新登录已关闭：需先开启保持登录。")
+        if !keepSwitch.isOn {
+            keepNotice.text = CWL("仅本次运行有效。关闭保持登录会清除已存令牌，并关闭自动重新登录。")
         } else if NiuKqiCloudKeepLogin.isMemoryOnly() {
-            keepNotice.text = CWL("已尝试保持登录，但当前签名无法访问钥匙串：会话仅本次有效，不会落明文；请使用有钥匙串权限的签名后重试。")
-            autoReloginNotice.text = autoRelogin
-                ? CWL("已开启自动重新登录：下次登录会加密保存账号和密码 MD5 摘要，仅在登录令牌失效时尝试重新登录。密码摘要可用于登录，请妥善保护本机。")
-                : CWL("自动重新登录已关闭：不会保存账号或密码摘要。开启后会在下次登录时加密保存账号和密码 MD5 摘要，仅在登录令牌失效时尝试重新登录。")
+            keepNotice.text = CWL("当前会话未能保存到钥匙串，仅本次运行有效。请检查签名的钥匙串权限。")
+                + (autoRelogin ? " " + CWL("自动重新登录无法跨次启动使用。") : "")
+        } else if autoRelogin {
+            keepNotice.text = CWL("下次登录会在本机钥匙串保存令牌、账号和可用于登录的密码摘要。令牌失效后会尝试重新登录，请妥善保护本机。")
         } else {
-            keepNotice.text = CWL("开启后，登录令牌保存在本机钥匙串中。登录有效时可直接切换绑定车辆，无需再次输入密码。关闭后清除已存令牌。")
-            autoReloginNotice.text = autoRelogin
-                ? CWL("已开启自动重新登录：下次登录会加密保存账号和密码 MD5 摘要，仅在登录令牌失效时尝试重新登录。密码摘要可用于登录，请妥善保护本机。")
-                : CWL("自动重新登录已关闭：不会保存账号或密码摘要。开启后会在下次登录时加密保存账号和密码 MD5 摘要，仅在登录令牌失效时尝试重新登录。")
+            keepNotice.text = CWL("令牌保存在本机钥匙串，不保存账号和密码摘要。令牌失效后需手动登录。")
         }
     }
 
@@ -913,7 +914,7 @@ final class NiuAccountController: UIViewController {
         guard !user.isEmpty, !pass.isEmpty else {
             resetSelection()
             status.isHidden = false
-            status.text = CWL("登录已失效或未登录。请填写小牛账号、密码并选择区域，再点“更新票据”。")
+            status.text = CWL("登录已失效或未登录。请填写小牛账号、密码并选择区域，再点“刷新车辆授权”。")
             updateHint.text = status.text
             updateHint.isHidden = false
             return
@@ -1009,7 +1010,7 @@ final class NiuAccountController: UIViewController {
                         NiuKqiCloudMemorySession.invalidate(ifGeneration: cloudGeneration)
                         self.resetSelection()
                         self.status.isHidden = false
-                        self.status.text = CWL("登录已失效或云端请求失败。请填写小牛账号、密码并选择区域，再点“更新票据”。")
+                        self.status.text = CWL("登录已失效或云端请求失败。请填写小牛账号、密码并选择区域，再点“刷新车辆授权”。")
                         self.updateHint.text = self.status.text
                         self.updateHint.isHidden = false
                     } else {
@@ -1051,8 +1052,8 @@ final class NiuAccountController: UIViewController {
                 NiuKqiCloudMemorySession.invalidate(ifGeneration: cloudGeneration)
             }
             finishUpdateFailure(fromMemory
-                ? CWL("云端返回的车辆与已保存车辆不一致，未更新。请填写保存车辆所属账号、密码并选择区域，再点“更新票据”。")
-                : CWL("所选车辆与已保存车辆不一致，未更新票据。请选择已保存车辆，或使用该车辆所属账号重新登录后再点“更新票据”。"),
+                ? CWL("云端返回的车辆与已保存车辆不一致，未更新。请填写保存车辆所属账号、密码并选择区域，再点“刷新车辆授权”。")
+                : CWL("所选车辆与已保存车辆不一致，未更新票据。请选择已保存车辆，或使用该车辆所属账号重新登录后再点“刷新车辆授权”。"),
                 resettingSelection: fromMemory, reload: false)
             return
         }
@@ -1088,8 +1089,8 @@ final class NiuAccountController: UIViewController {
                 NiuKqiCloudMemorySession.invalidate(ifGeneration: cloudGeneration)
             }
             finishUpdateFailure(fromMemory
-                ? CWL("云端返回的车辆与已保存车辆不一致，未更新。请填写保存车辆所属账号、密码并选择区域，再点“更新票据”。")
-                : CWL("所选车辆与已保存车辆不一致，未更新票据。请选择已保存车辆，或使用该车辆所属账号重新登录后再点“更新票据”。"),
+                ? CWL("云端返回的车辆与已保存车辆不一致，未更新。请填写保存车辆所属账号、密码并选择区域，再点“刷新车辆授权”。")
+                : CWL("所选车辆与已保存车辆不一致，未更新票据。请选择已保存车辆，或使用该车辆所属账号重新登录后再点“刷新车辆授权”。"),
                 resettingSelection: fromMemory, reload: false)
         case .invalidCredential:
             finishUpdateFailure(CWL("云端返回的车辆凭据无效，原凭据已保留。"),

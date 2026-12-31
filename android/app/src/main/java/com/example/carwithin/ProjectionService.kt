@@ -1201,7 +1201,7 @@ class ProjectionService : Service() {
         NiuDashData.clearBattery()
         if (!batteryEnabledState.value || bms.state.value.devices.none { it.device.address == device.device.address }) return
         val saved = batteryDeviceState.value
-        val trial = device.protocol.requiresTrial &&
+        val trial = device.protocol.needsReadingCheck(device.sharedService) &&
             (saved?.id != device.device.address || saved.protocol != device.protocol.name)
         main.removeCallbacks(retryAntBattery)
         if (!trial) {

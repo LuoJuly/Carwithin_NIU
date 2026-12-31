@@ -1,6 +1,10 @@
 package com.example.carwithin
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -112,6 +116,64 @@ private fun OutlinedButtonRow(onClick: () -> Unit, label: String) {
 
 internal enum class BleTransferFocus { ALL, TIMING, RECEIPT }
 
+/** A null focus denotes the model editor, which exposes all compatibility options. */
+internal class NiuBleTransferForm(
+    private val draft: NiuBleTransferConfig,
+    private val protocol: Int,
+    deviceFocus: BleTransferFocus? = null,
+) {
+    val showTiming = deviceFocus != BleTransferFocus.RECEIPT
+    val showReceipt = deviceFocus != BleTransferFocus.TIMING
+    val showCompatibility = showTiming && (deviceFocus == null || draft.mode != NiuBleTransferMode.STANDARD)
+    val showKeepAliveInterval = showTiming && draft.staticKeepAlive
+    val showCleanup = showTiming && protocol == 21 && (deviceFocus == null || draft.autoNavigationEntry)
+    val showCleanupInterval = showCleanup && draft.overlayCleanupEnabled
+
+    private fun visible(field: NiuBleTransferNumericField): Boolean = when (field) {
+        NiuBleTransferNumericField.STATIC_KEEPALIVE_INTERVAL_MS -> showKeepAliveInterval
+        NiuBleTransferNumericField.OVERLAY_CLEANUP_INTERVAL_MS -> showCleanupInterval
+        NiuBleTransferNumericField.RECEIPT_TIMEOUT_MS -> showReceipt
+        NiuBleTransferNumericField.COMPAT_IMAGE_LIMIT_BYTES,
+        NiuBleTransferNumericField.FIRST_IMAGE_WAIT_MS,
+        NiuBleTransferNumericField.INFO_OFFSET_MS,
+        NiuBleTransferNumericField.FIRST_CHUNK_OFFSET_MS,
+        NiuBleTransferNumericField.CHUNK_INTERVAL_MS,
+        NiuBleTransferNumericField.REFRESH_INTERVAL_MS -> showCompatibility
+    }
+
+    data class Validation(
+        val config: NiuBleTransferConfig?,
+        val errors: Map<NiuBleTransferNumericField, String>,
+        val message: String?,
+    )
+
+    fun validate(values: Map<NiuBleTransferNumericField, String>): Validation {
+        val errors = linkedMapOf<NiuBleTransferNumericField, String>()
+        var message: String? = null
+        val original = draft.sanitized(protocol)
+        var result = original
+        for (field in NiuBleTransferNumericField.entries) {
+            val parsed = (values[field] ?: continue).trim().toIntOrNull()
+            // Valid edits survive toggling a section off. Invalid hidden text never replaces its saved value.
+            if (parsed != null && field.accepts(parsed)) {
+                result = field.with(result, parsed)
+            } else if (visible(field)) {
+                errors[field] = if (parsed == null) "请输入整数" else field.errorMessage()
+            }
+        }
+        if (errors.isEmpty() && result.infoOffsetMs >= result.firstChunkOffsetMs) {
+            if (showCompatibility) {
+                message = "兼容信息偏移必须小于首片偏移"
+                errors[NiuBleTransferNumericField.INFO_OFFSET_MS] = message
+                errors[NiuBleTransferNumericField.FIRST_CHUNK_OFFSET_MS] = message
+            } else {
+                result = result.copy(infoOffsetMs = original.infoOffsetMs, firstChunkOffsetMs = original.firstChunkOffsetMs)
+            }
+        }
+        return Validation(result.takeIf { errors.isEmpty() }, errors, message)
+    }
+}
+
 @Composable
 internal fun NiuBleAdvancedTransferDialog(
     digest: String,
@@ -151,30 +213,7 @@ internal fun NiuBleAdvancedTransferDialog(
         generalError = null
     }
 
-    fun buildConfig(): NiuBleTransferConfig? {
-        val newErrors = linkedMapOf<NiuBleTransferNumericField, String>()
-        var result = draft
-        for (field in NiuBleTransferNumericField.entries) {
-            val raw = values[field] ?: field.read(draft).toString()
-            val parsed = raw.trim().toIntOrNull()
-            when {
-                parsed == null -> newErrors[field] = "请输入整数"
-                !field.accepts(parsed) -> newErrors[field] = field.errorMessage()
-                else -> result = field.with(result, parsed)
-            }
-        }
-        if (newErrors.isEmpty() && result.infoOffsetMs >= result.firstChunkOffsetMs) {
-            val message = "兼容信息偏移必须小于首片偏移"
-            newErrors[NiuBleTransferNumericField.INFO_OFFSET_MS] = message
-            newErrors[NiuBleTransferNumericField.FIRST_CHUNK_OFFSET_MS] = message
-            generalError = message
-        }
-        errors = newErrors
-        if (newErrors.isNotEmpty()) return null
-        return result.sanitized(protocol)
-    }
-
-    val compatFieldsApplicable = draft.mode != NiuBleTransferMode.STANDARD
+    val form = NiuBleTransferForm(draft, protocol, focus)
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -193,7 +232,7 @@ internal fun NiuBleAdvancedTransferDialog(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                if (focus != BleTransferFocus.RECEIPT) {
+                if (form.showTiming) {
                     if (draft.mode == NiuBleTransferMode.AUTO) {
                         NiuBleSwitchRow(
                             title = "失败时自动同版本切换（默认开启）",
@@ -215,7 +254,7 @@ internal fun NiuBleAdvancedTransferDialog(
                         icon = SettingsSymbols.ShieldCheck,
                         onChange = { draft = draft.copy(staticKeepAlive = it) },
                     )
-                    if (draft.staticKeepAlive) {
+                    if (form.showKeepAliveInterval) {
                         NiuBleTransferNumberField(
                             NiuBleTransferNumericField.STATIC_KEEPALIVE_INTERVAL_MS,
                             values,
@@ -251,7 +290,7 @@ internal fun NiuBleAdvancedTransferDialog(
                             icon = SettingsSymbols.UpRight,
                             onChange = { draft = draft.copy(autoNavigationExit = it) },
                         )
-                        if (draft.autoNavigationEntry) {
+                        if (form.showCleanup) {
                             NiuBleSwitchRow(
                                 title = "导航覆盖层清理",
                                 subtitle = "仅在自动进入图片导航已确认后，定期清理导航覆盖层。",
@@ -260,7 +299,7 @@ internal fun NiuBleAdvancedTransferDialog(
                                 icon = SettingsSymbols.Layers,
                                 onChange = { draft = draft.copy(overlayCleanupEnabled = it) },
                             )
-                            if (draft.overlayCleanupEnabled) {
+                            if (form.showCleanupInterval) {
                                 NiuBleTransferNumberField(
                                     NiuBleTransferNumericField.OVERLAY_CLEANUP_INTERVAL_MS,
                                     values,
@@ -272,7 +311,7 @@ internal fun NiuBleAdvancedTransferDialog(
                         }
                     }
 
-                    if (compatFieldsApplicable) {
+                    if (form.showCompatibility) {
                         Text("兼容时序与上限", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                         NiuConciseNote(
                             summary = if (protocol == 21) {
@@ -315,7 +354,7 @@ internal fun NiuBleAdvancedTransferDialog(
                         }
                     }
                 }
-                if (focus != BleTransferFocus.TIMING) {
+                if (form.showReceipt) {
                     Text("业务回执", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                     NiuBleTransferNumberField(
                         NiuBleTransferNumericField.RECEIPT_TIMEOUT_MS,
@@ -355,7 +394,10 @@ internal fun NiuBleAdvancedTransferDialog(
         },
         confirmButton = {
             TextButton(onClick = {
-                val parsed = buildConfig()
+                val validation = form.validate(values)
+                errors = validation.errors
+                generalError = validation.message
+                val parsed = validation.config
                 if (parsed != null) onSave(parsed)
             }) { Text("保存") }
         },
@@ -480,7 +522,7 @@ private fun NiuBleSwitchRow(
     onChange: (Boolean) -> Unit,
 ) {
     Row(
-        Modifier.fillMaxWidth(),
+        Modifier.fillMaxWidth().toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onChange),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -494,7 +536,7 @@ private fun NiuBleSwitchRow(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        Switch(checked = checked, enabled = enabled, onCheckedChange = onChange)
+        Switch(checked = checked, enabled = enabled, onCheckedChange = null)
     }
 }
 
@@ -538,13 +580,28 @@ private fun niuBleModelModeIcon(mode: NiuBleTransferMode): ImageVector = when (m
     NiuBleTransferMode.COMPATIBLE -> SettingsSymbols.Repeat
 }
 
+/** Keep editable text (including incomplete numbers) separate from committed values per protocol. */
+internal class NiuBleModelDraft(initial: NiuBleTransferConfig) {
+    private var saved by mutableStateOf(initial)
+    val config = mutableStateOf(initial)
+    val numbers = mutableStateOf(niuBleTransferNumericValues(initial))
+    val modified: Boolean get() = saved != config.value || niuBleTransferNumericValues(saved) != numbers.value
+
+    fun restore(next: NiuBleTransferConfig, committed: Boolean = false) {
+        config.value = next
+        numbers.value = niuBleTransferNumericValues(next)
+        if (committed) saved = next
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun NiuBleModelAdvancedDialog(
     model: NiuPhotoModel,
     protocols: List<Int>,
     initialProtocol: Int,
     onDismiss: () -> Unit,
-    onSave: (Int, NiuBleTransferConfig) -> Unit,
+    onSave: (Int, NiuBleTransferConfig) -> Boolean,
 ) {
     val context = LocalContext.current
     val prefs = remember(context) {
@@ -554,23 +611,19 @@ internal fun NiuBleModelAdvancedDialog(
     var protocol by remember(model, initialProtocol) {
         mutableStateOf(initialProtocol.takeIf { it in available } ?: available.first())
     }
-    var draft by remember(model, protocol) {
-        mutableStateOf(NiuBleTransferConfigStore.loadModelOrDefault(prefs, model, protocol)
-            .sanitized(protocol))
+    val drafts = remember(model, available) {
+        available.associateWith { version ->
+            NiuBleModelDraft(NiuBleTransferConfigStore.loadModelOrDefault(prefs, model, version).sanitized(version))
+        }
     }
-    var values by remember(model, protocol) {
-        mutableStateOf(niuBleTransferNumericValues(draft))
-    }
-    var errors by remember { mutableStateOf(emptyMap<NiuBleTransferNumericField, String>()) }
-    var generalError by remember { mutableStateOf<String?>(null) }
-
-    fun selectProtocol(next: Int) {
-        protocol = next
-        val loaded = NiuBleTransferConfigStore.loadModelOrDefault(prefs, model, next).sanitized(next)
-        draft = loaded
-        values = niuBleTransferNumericValues(loaded)
-        errors = emptyMap()
-        generalError = null
+    val current = drafts.getValue(protocol)
+    var draft by current.config
+    var values by current.numbers
+    var errors by remember(protocol) { mutableStateOf(emptyMap<NiuBleTransferNumericField, String>()) }
+    var generalError by remember(protocol) { mutableStateOf<String?>(null) }
+    var confirmDiscard by remember { mutableStateOf(false) }
+    fun requestClose() {
+        if (drafts.values.any { it.modified }) confirmDiscard = true else onDismiss()
     }
 
     fun updateField(field: NiuBleTransferNumericField, value: String) {
@@ -587,35 +640,13 @@ internal fun NiuBleModelAdvancedDialog(
         generalError = null
     }
 
-    fun buildConfig(): NiuBleTransferConfig? {
-        val newErrors = linkedMapOf<NiuBleTransferNumericField, String>()
-        var result = draft
-        for (field in NiuBleTransferNumericField.entries) {
-            val raw = values[field] ?: field.read(draft).toString()
-            val parsed = raw.trim().toIntOrNull()
-            when {
-                parsed == null -> newErrors[field] = "请输入整数"
-                !field.accepts(parsed) -> newErrors[field] = field.errorMessage()
-                else -> result = field.with(result, parsed)
-            }
-        }
-        if (newErrors.isEmpty() && result.infoOffsetMs >= result.firstChunkOffsetMs) {
-            val message = "兼容信息偏移必须小于首片偏移"
-            newErrors[NiuBleTransferNumericField.INFO_OFFSET_MS] = message
-            newErrors[NiuBleTransferNumericField.FIRST_CHUNK_OFFSET_MS] = message
-            generalError = message
-        }
-        errors = newErrors
-        if (newErrors.isNotEmpty()) return null
-        return result.sanitized(protocol)
-    }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("车型默认参数") },
+    val form = NiuBleTransferForm(draft, protocol)
+    NiuSettingsScreen(
+        onDismissRequest = ::requestClose,
+        title = { Text(NiuLoc.template("车型默认参数 · 蓝牙 {1}", protocol)) },
         text = {
             Column(
-                Modifier.heightIn(max = 560.dp).verticalScroll(rememberScrollState()),
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 NiuConciseNote(
@@ -624,12 +655,12 @@ internal fun NiuBleModelAdvancedDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 if (available.size > 1) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         available.forEach { candidate ->
                             FilterChip(
                                 selected = protocol == candidate,
-                                onClick = { if (candidate != protocol) selectProtocol(candidate) },
-                                label = { Text(NiuLoc.template("蓝牙 {1}", candidate)) },
+                                onClick = { protocol = candidate },
+                                label = { Text(NiuLoc.template(if (drafts.getValue(candidate).modified) "蓝牙 {1} · 未保存" else "蓝牙 {1}", candidate)) },
                                 leadingIcon = { Icon(SettingsSymbols.Antenna, null, Modifier.size(16.dp)) },
                             )
                         }
@@ -643,7 +674,7 @@ internal fun NiuBleModelAdvancedDialog(
                 }
 
                 Text("投屏方式", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     NiuBleTransferMode.entries.forEach { candidate ->
                         FilterChip(
                             selected = draft.mode == candidate,
@@ -682,7 +713,7 @@ internal fun NiuBleModelAdvancedDialog(
                     icon = SettingsSymbols.ShieldCheck,
                     onChange = { draft = draft.copy(staticKeepAlive = it) },
                 )
-                if (draft.staticKeepAlive) {
+                if (form.showKeepAliveInterval) {
                     NiuBleTransferNumberField(
                         NiuBleTransferNumericField.STATIC_KEEPALIVE_INTERVAL_MS,
                         values, errors, ::updateField,
@@ -722,7 +753,7 @@ internal fun NiuBleModelAdvancedDialog(
                         icon = SettingsSymbols.Layers,
                         onChange = { draft = draft.copy(overlayCleanupEnabled = it) },
                     )
-                    if (draft.overlayCleanupEnabled) {
+                    if (form.showCleanupInterval) {
                         NiuBleTransferNumberField(
                             NiuBleTransferNumericField.OVERLAY_CLEANUP_INTERVAL_MS,
                             values, errors, ::updateField,
@@ -746,7 +777,7 @@ internal fun NiuBleModelAdvancedDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Text("兼容 JPEG 上限快捷值", style = MaterialTheme.typography.bodySmall)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     niuCompatLimitQuick.forEach { limit ->
                         FilterChip(
                             selected = values[NiuBleTransferNumericField.COMPAT_IMAGE_LIMIT_BYTES] == limit.toString(),
@@ -775,33 +806,37 @@ internal fun NiuBleModelAdvancedDialog(
                     values, errors, ::updateField,
                     icon = niuBleModelFieldIcon(NiuBleTransferNumericField.RECEIPT_TIMEOUT_MS),
                 )
-                generalError?.let {
-                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                }
-                Text(
-                    "按车型和蓝牙协议保存；设备级高级设置保存后只覆盖当前设备、机型和协议。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        },
-        dismissButton = {
-            Row {
                 TextButton(onClick = {
-                    val defaults = niuBleDefaultTransferConfig(model, protocol).sanitized(protocol)
-                    draft = defaults
-                    values = niuBleTransferNumericValues(defaults)
+                    current.restore(niuBleDefaultTransferConfig(model, protocol).sanitized(protocol))
                     errors = emptyMap()
                     generalError = null
                 }) { Text("恢复当前车型默认") }
-                TextButton(onClick = onDismiss) { Text("取消") }
             }
+            if (confirmDiscard) AlertDialog(
+                onDismissRequest = { confirmDiscard = false },
+                title = { Text("放弃未保存的协议参数？") },
+                text = { Text("退出后，当前车型各协议尚未保存的修改都会丢失。") },
+                confirmButton = { TextButton(onClick = onDismiss) { Text("放弃修改") } },
+                dismissButton = { TextButton(onClick = { confirmDiscard = false }) { Text("继续编辑") } },
+            )
         },
         confirmButton = {
-            TextButton(onClick = {
-                val parsed = buildConfig()
-                if (parsed != null) onSave(protocol, parsed)
-            }) { Text("保存") }
+            generalError?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            }
+            androidx.compose.material3.Button(modifier = Modifier.fillMaxWidth(), onClick = {
+                val validation = form.validate(values)
+                errors = validation.errors
+                generalError = validation.message
+                val parsed = validation.config
+                if (parsed == null) {
+                    if (generalError == null) generalError = "请检查标红的参数。"
+                } else if (onSave(protocol, parsed)) {
+                    current.restore(parsed, committed = true)
+                    val remaining = drafts.entries.firstOrNull { it.value.modified }
+                    if (remaining == null) onDismiss() else protocol = remaining.key
+                } else generalError = "保存失败，请重试。"
+            }) { Text(NiuLoc.template("保存蓝牙 {1} 参数", protocol)) }
         },
     )
 }

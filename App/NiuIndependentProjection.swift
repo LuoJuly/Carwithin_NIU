@@ -748,7 +748,7 @@ private final class NiuDashPhotoCropViewController: UIViewController, PHPickerVi
         }
 
         var reuploadConfig = UIButton.Configuration.bordered()
-        reuploadConfig.title = CWL("重新上传图片")
+        reuploadConfig.title = CWL("更换照片")
         reuploadConfig.image = UIImage(systemName: "photo.on.rectangle.angled")
         reuploadConfig.imagePadding = 6
         reuploadConfig.cornerStyle = .medium
@@ -910,60 +910,6 @@ private final class NiuDashPhotoCropViewController: UIViewController, PHPickerVi
     }
 }
 
-/// Circular action button fitted to the thumbnail width; its symbol is rebuilt only when the diameter changes.
-private final class NiuDashPhotoIconButton: UIButton {
-    private let symbolName: String
-    private var lastIconDiameter: CGFloat = 0
-
-    init(symbolName: String) {
-        self.symbolName = symbolName
-        super.init(frame: .zero)
-        clipsToBounds = true
-        backgroundColor = UIColor.black.withAlphaComponent(0.62)
-        tintColor = .white
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    func updateAppearance(diameter: CGFloat) {
-        layer.cornerRadius = diameter / 2
-        guard abs(diameter - lastIconDiameter) > 0.5 else { return }
-        lastIconDiameter = diameter
-        let pointSize = max(12, min(24, diameter * 0.56))
-        let configuration = UIImage.SymbolConfiguration(pointSize: pointSize, weight: .semibold)
-        setImage(UIImage(systemName: symbolName, withConfiguration: configuration), for: .normal)
-    }
-}
-
-/// Centers the edit and delete buttons over the thumbnail while leaving the outer image selectable.
-private final class NiuDashPhotoThumbnailView: UIView {
-    private var editButton: NiuDashPhotoIconButton?
-    private var removeButton: NiuDashPhotoIconButton?
-
-    func configure(edit: NiuDashPhotoIconButton, remove: NiuDashPhotoIconButton) {
-        editButton = edit
-        removeButton = remove
-        addSubview(edit)
-        addSubview(remove)
-        setNeedsLayout()
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        let width = bounds.width
-        let height = bounds.height
-        guard width > 0, height > 0 else { return }
-        let diameter = min(width * 0.35, 42)
-        let gap = min(width * 0.10, 12)
-        let startX = (width - diameter * 2 - gap) / 2
-        let originY = (height - diameter) / 2
-        editButton?.frame = CGRect(x: startX, y: originY, width: diameter, height: diameter)
-        removeButton?.frame = CGRect(x: startX + diameter + gap, y: originY, width: diameter, height: diameter)
-        editButton?.updateAppearance(diameter: diameter)
-        removeButton?.updateAppearance(diameter: diameter)
-    }
-}
-
 /// Light gray dashed tile with a blue outline photo-plus glyph above the caption.
 private final class NiuDashUploadButton: UIButton {
     private static let uploadIcon: UIImage = {
@@ -1022,7 +968,7 @@ private final class NiuDashUploadButton: UIButton {
         iconView.heightAnchor.constraint(equalToConstant: 22).isActive = true
         iconView.setContentHuggingPriority(.required, for: .horizontal)
         iconView.setContentCompressionResistancePriority(.required, for: .horizontal)
-        captionLabel.text = CWL("上传")
+        captionLabel.text = CWL("添加照片")
         captionLabel.font = UIFontMetrics(forTextStyle: .caption1).scaledFont(
             for: UIFont.systemFont(ofSize: 12, weight: .medium), maximumPointSize: 13)
         captionLabel.adjustsFontForContentSizeCategory = true
@@ -1047,7 +993,7 @@ private final class NiuDashUploadButton: UIButton {
             stack.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 4),
             stack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -4)
         ])
-        accessibilityLabel = CWL("上传自定义背景")
+        accessibilityLabel = CWL("添加照片")
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -8708,7 +8654,12 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
     private let dashboardStack = UIStackView()
     private let dashModeControl = UISegmentedControl(items: [CWL("自动"), CWL("日间"), CWL("夜间")])
     private let dashModeStatusLabel = UILabel()
+    var instrumentConnected: (() -> Bool)?
     private let dashPhotoRow = UIStackView()
+    private let dashPhotoActions = UIStackView()
+    private let dashWheelStatus = UILabel()
+    private let dashWheelDataRow = UIStackView()
+    private var optionSummaries: [String: UILabel] = [:]
     private var dashPhotoButtons: [Int: UIView] = [:]
     private let dashPhotoOverlayControl = UIStackView()
     private let dashPhotoOverlayStatusLabel = UILabel()
@@ -8890,7 +8841,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         configureRoutingSettingsCard()
         stack.addArrangedSubview(routingSettingsCard)
         startButton.configuration = .borderedProminent()
-        startButton.configuration?.title = CWL("开始独立投屏")
+        startButton.configuration?.title = selectedMode.startButtonTitle
         startButton.addAction(UIAction { [weak self] _ in self?.toggleStart() }, for: .touchUpInside)
         stack.addArrangedSubview(startButton)
         configureRouteInfoButton()
@@ -8960,7 +8911,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         liveMapStartButton.configuration?.buttonSize = .large
         liveMapStartButton.configuration?.image = UIImage(systemName: "play.fill")
         liveMapStartButton.configuration?.imagePadding = 8
-        liveMapStartButton.configuration?.title = CWL("开始独立投屏")
+        liveMapStartButton.configuration?.title = selectedMode.startButtonTitle
         liveMapStartButton.addAction(UIAction { [weak self] _ in self?.toggleStart() }, for: .touchUpInside)
         liveMapStatusContainer.addArrangedSubview(liveMapRunningRow)
         liveMapStatusContainer.addArrangedSubview(liveMapStartButton)
@@ -8976,35 +8927,41 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
     }
 
     /// Collapse the container, leaving each control's model-specific visibility intact.
-    private func addOptions(to stack: UIStackView, title: String, icon: String) -> UIStackView {
+    private func addOptions(to stack: UIStackView, title: String, icon: String, color: UIColor = .systemBlue) -> UIStackView {
         let button = UIButton(type: .system)
-        let iconSize: CGFloat = 22
-        let iconGap: CGFloat = 10
-        let symbolConfiguration = UIImage.SymbolConfiguration(pointSize: 17, weight: .regular)
-        let iconView = UIImageView(image: UIImage(systemName: icon, withConfiguration: symbolConfiguration))
-        iconView.tintColor = .label
+        button.accessibilityLabel = title
+        let iconView = UIImageView(image: SettingsIcon.image(icon, color))
         iconView.contentMode = .scaleAspectFit
-        iconView.isUserInteractionEnabled = false
-        iconView.translatesAutoresizingMaskIntoConstraints = false
-        var config = UIButton.Configuration.plain()
-        config.title = title
-        config.baseForegroundColor = .label
-        config.contentInsets = .init(top: 10, leading: iconSize + iconGap, bottom: 10, trailing: 28)
-        button.configuration = config
-        button.contentHorizontalAlignment = .leading
-        let arrow = UIImageView(image: UIImage(systemName: "chevron.right"))
+        let name = makeDashboardTitleLabel(title)
+        name.numberOfLines = 0
+        let summary = UILabel()
+        summary.font = .preferredFont(forTextStyle: .footnote)
+        summary.adjustsFontForContentSizeCategory = true
+        summary.textColor = .secondaryLabel
+        summary.numberOfLines = 0
+        summary.textAlignment = .right
+        summary.setContentHuggingPriority(UILayoutPriority(249), for: .horizontal)
+        summary.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        optionSummaries[icon] = summary
+        let arrow = UIImageView(image: UIImage(systemName: "chevron.down"))
         arrow.tintColor = .tertiaryLabel
         arrow.contentMode = .scaleAspectFit
-        arrow.translatesAutoresizingMaskIntoConstraints = false
-        button.addSubview(iconView)
-        button.addSubview(arrow)
+        let row = UIStackView(arrangedSubviews: [iconView, name, summary, arrow])
+        let titleLimit = name.widthAnchor.constraint(lessThanOrEqualTo: row.widthAnchor, multiplier: 0.50)
+        row.spacing = 10
+        row.alignment = .center
+        row.isUserInteractionEnabled = false
+        row.translatesAutoresizingMaskIntoConstraints = false
+        button.addSubview(row)
         NSLayoutConstraint.activate([
-            iconView.leadingAnchor.constraint(equalTo: button.leadingAnchor),
-            iconView.centerYAnchor.constraint(equalTo: button.centerYAnchor),
-            iconView.widthAnchor.constraint(equalToConstant: iconSize),
-            iconView.heightAnchor.constraint(equalToConstant: iconSize),
-            arrow.trailingAnchor.constraint(equalTo: button.trailingAnchor, constant: -3),
-            arrow.centerYAnchor.constraint(equalTo: button.centerYAnchor),
+            row.leadingAnchor.constraint(equalTo: button.leadingAnchor),
+            row.trailingAnchor.constraint(equalTo: button.trailingAnchor),
+            row.topAnchor.constraint(equalTo: button.topAnchor, constant: 6),
+            row.bottomAnchor.constraint(equalTo: button.bottomAnchor, constant: -6),
+            titleLimit,
+            iconView.widthAnchor.constraint(equalToConstant: 28),
+            iconView.heightAnchor.constraint(equalToConstant: 28),
+            arrow.widthAnchor.constraint(equalToConstant: 16),
             button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
         ])
         let options = UIStackView()
@@ -9012,10 +8969,12 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         options.spacing = 10
         options.isHidden = true
         button.accessibilityValue = CWL("已折叠")
-        button.addAction(UIAction { [weak button, weak options, weak arrow] _ in
+        button.addAction(UIAction { [weak button, weak options, weak arrow, weak summary] _ in
             guard let options else { return }
             options.isHidden.toggle()
-            arrow?.image = UIImage(systemName: options.isHidden ? "chevron.right" : "chevron.down")
+            titleLimit.isActive = options.isHidden
+            summary?.isHidden = !options.isHidden
+            arrow?.image = UIImage(systemName: options.isHidden ? "chevron.down" : "chevron.up")
             button?.accessibilityValue = options.isHidden ? CWL("已折叠") : CWL("已展开")
         }, for: .touchUpInside)
         stack.addArrangedSubview(makeHairline())
@@ -9062,7 +9021,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         dashboardStack.addArrangedSubview(dashModeControl)
 
         // 背景设置（原生三张场景缩略预览）
-        let backgroundOptions = addOptions(to: dashboardStack, title: CWL("背景与照片"), icon: "photo")
+        let backgroundOptions = addOptions(to: dashboardStack, title: CWL("背景与照片"), icon: "photo", color: .systemPurple)
         let sceneRow = UIStackView(arrangedSubviews: dashSceneButtons)
         sceneRow.axis = .horizontal
         sceneRow.spacing = 8
@@ -9104,6 +9063,31 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         dashPhotoRow.spacing = 8
         dashPhotoRow.distribution = .fillEqually
         backgroundOptions.addArrangedSubview(dashPhotoRow)
+        let editPhoto = UIButton(type: .system)
+        editPhoto.configuration = .plain()
+        editPhoto.configuration?.title = CWL("编辑")
+        editPhoto.configuration?.image = UIImage(systemName: "pencil")
+        editPhoto.configuration?.imagePadding = 4
+        editPhoto.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.editDashPhoto(self.dashOptions.scene)
+        }, for: .touchUpInside)
+        let more = UIButton(type: .system)
+        more.configuration = .plain()
+        more.configuration?.title = CWL("更多")
+        more.configuration?.image = UIImage(systemName: "ellipsis.circle")
+        more.configuration?.imagePadding = 4
+        more.showsMenuAsPrimaryAction = true
+        more.menu = UIMenu(children: [
+            UIAction(title: CWL("删除"), image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
+                guard let self else { return }
+                self.confirmRemoveDashPhoto(self.dashOptions.scene)
+            }
+        ])
+        dashPhotoActions.distribution = .fillEqually
+        dashPhotoActions.addArrangedSubview(editPhoto)
+        dashPhotoActions.addArrangedSubview(more)
+        backgroundOptions.addArrangedSubview(dashPhotoActions)
         dashPhotoOverlayControl.axis = .vertical
         dashPhotoOverlayControl.spacing = 4
         let overlayHeader = UIStackView(arrangedSubviews: [
@@ -9134,7 +9118,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         dashPhotoOverlayControl.addArrangedSubview(dashPhotoOverlaySlider)
         dashPhotoOverlayControl.isHidden = true
         backgroundOptions.addArrangedSubview(dashPhotoOverlayControl)
-        let batteryOptions = addOptions(to: dashboardStack, title: CWL("电量与续航"), icon: "battery.75")
+        let batteryOptions = addOptions(to: dashboardStack, title: CWL("电量与续航"), icon: "battery.75", color: .systemGreen)
         reloadDashPhotos()
 
         // 电量来源 / 预计续航
@@ -9243,7 +9227,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         dashNoteLabel.numberOfLines = 0
         dashBMSControls.addArrangedSubview(dashNoteLabel)
         batteryOptions.addArrangedSubview(dashBMSControls)
-        let tireOptions = addOptions(to: dashboardStack, title: CWL("胎压与胎温"), icon: "gauge.with.dots.needle.50percent")
+        let tireOptions = addOptions(to: dashboardStack, title: CWL("胎压与胎温"), icon: "gauge.with.dots.needle.50percent", color: .systemOrange)
 
         // 胎压/胎温独立于云端电量与 BMS 总开关，默认关闭。
         let wheelTitle = makeDashboardTitleLabel(CWL("胎压与胎温"))
@@ -9278,6 +9262,21 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         dashWheelHelpLabel.numberOfLines = 0
         tireOptions.addArrangedSubview(wheelTitle)
         tireOptions.addArrangedSubview(wheelRow)
+        dashWheelDataRow.axis = .vertical
+        dashWheelDataRow.spacing = 6
+        dashWheelStatus.font = .preferredFont(forTextStyle: .subheadline)
+        dashWheelStatus.textColor = .label
+        dashWheelStatus.numberOfLines = 0
+        dashWheelStatus.adjustsFontForContentSizeCategory = true
+        dashWheelDataRow.addArrangedSubview(dashWheelStatus)
+        let refreshWheel = UIButton(type: .system)
+        refreshWheel.configuration = .plain()
+        refreshWheel.configuration?.title = CWL("刷新云端数据")
+        refreshWheel.configuration?.image = UIImage(systemName: "arrow.clockwise")
+        refreshWheel.configuration?.imagePadding = 6
+        refreshWheel.addAction(UIAction { [weak self] _ in self?.refreshCloudFromSelector() }, for: .touchUpInside)
+        dashWheelDataRow.addArrangedSubview(refreshWheel)
+        tireOptions.addArrangedSubview(dashWheelDataRow)
         tireOptions.addArrangedSubview(dashWheelHelpLabel)
 
         let separator = makeHairline()
@@ -9341,7 +9340,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
     }
 
     private func makeDashPhotoThumbnail(slot: Int, photo: UIImage) -> UIView {
-        let container = NiuDashPhotoThumbnailView(frame: .zero)
+        let container = UIView(frame: .zero)
         container.clipsToBounds = true
         container.layer.cornerRadius = 9
         container.backgroundColor = .secondarySystemFill
@@ -9357,14 +9356,20 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         select.addAction(UIAction { [weak self] _ in self?.selectDashboardScene(slot) }, for: .touchUpInside)
         container.addSubview(preview)
         container.addSubview(select)
-        let edit = NiuDashPhotoIconButton(symbolName: "pencil")
-        edit.accessibilityLabel = CWL("编辑自定义背景 {1}", [String(describing: (slot - 2))])
-        edit.addAction(UIAction { [weak self] _ in self?.editDashPhoto(slot) }, for: .touchUpInside)
-        let remove = NiuDashPhotoIconButton(symbolName: "trash")
-        remove.accessibilityLabel = CWL("删除自定义背景 {1}", [String(describing: (slot - 2))])
-        remove.addAction(UIAction { [weak self] _ in self?.confirmRemoveDashPhoto(slot) }, for: .touchUpInside)
-        container.configure(edit: edit, remove: remove)
+        let check = UIImageView(image: UIImage(systemName: "checkmark.circle.fill"))
+        check.tintColor = .systemBlue
+        check.backgroundColor = .white
+        check.layer.cornerRadius = 9
+        check.clipsToBounds = true
+        check.tag = 2
+        check.isHidden = dashOptions.scene != slot
+        check.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(check)
         NSLayoutConstraint.activate([
+            check.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -4),
+            check.topAnchor.constraint(equalTo: container.topAnchor, constant: 4),
+            check.widthAnchor.constraint(equalToConstant: 18),
+            check.heightAnchor.constraint(equalToConstant: 18),
             preview.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             preview.trailingAnchor.constraint(equalTo: container.trailingAnchor),
             preview.topAnchor.constraint(equalTo: container.topAnchor),
@@ -9704,6 +9709,20 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         let sceneAppearanceChanged = lastDashSceneNight != night
         lastDashSceneNight = night
         let titles = [CWL("雪山"), CWL("日落余晖"), CWL("纯黑")]
+        let scene = titles.indices.contains(dashOptions.scene) ? titles[dashOptions.scene] : CWL("自定义背景")
+        optionSummaries["photo"]?.text = scene + " · " + (dashOptions.mode == 0 ? CWL("自动") : display)
+        var sources: [String] = []
+        if dashOptions.effectiveMask & 1 != 0 {
+            sources.append(CWL("电量 {1}", [dashOptions.cloudSoc ? CWL("云端") : "BMS"]))
+        }
+        if dashOptions.effectiveMask & 2 != 0 {
+            sources.append(CWL("续航 {1}", [dashOptions.cloudRange ? CWL("云端") : CWL("实时")]))
+        }
+        optionSummaries["battery.75"]?.text = sources.isEmpty ? CWL("已隐藏") : sources.joined(separator: " · ")
+        optionSummaries["gauge.with.dots.needle.50percent"]?.text =
+            (dashOptions.wheelPressure ? CWL("胎压开") : CWL("胎压关")) + " · " +
+            (dashOptions.wheelTemperature ? CWL("胎温开") : CWL("胎温关"))
+        dashPhotoActions.isHidden = dashPhotoButtons[dashOptions.scene] == nil
         for (index, button) in dashSceneButtons.enumerated() {
             let thumbnail = dashSceneImages[index]
             if sceneAppearanceChanged || thumbnail.image == nil {
@@ -9720,6 +9739,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
 
         for (slot, button) in dashPhotoButtons {
             let selected = dashOptions.scene == slot
+            button.viewWithTag(2)?.isHidden = !selected
             button.layer.borderWidth = selected ? 2 : 1
             button.layer.borderColor = (selected ? UIColor.systemBlue : UIColor.separator).cgColor
             if let select = button.viewWithTag(1) as? UIButton {
@@ -9759,38 +9779,30 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         let batteryCloudVisible = ((dashOptions.effectiveMask & 1) != 0 && dashOptions.cloudSoc) ||
             ((dashOptions.effectiveMask & 2) != 0 && dashOptions.cloudRange)
         let wheelVisible = dashOptions.wheelPressure || dashOptions.wheelTemperature
-        let cloudVisible = batteryCloudVisible || wheelVisible
-        if dashCloudRow.isHidden == cloudVisible { dashCloudRow.isHidden = !cloudVisible }
-        if cloudVisible {
-            var notes: [String] = []
-            if batteryCloudVisible {
-                let latestNote = coordinator.producer.latestDashValues?.cloudNote
-                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                if !latestNote.isEmpty {
-                    notes.append(latestNote)
-                } else if NiuKqiCloudMemorySession.current() == nil {
-                    notes.append(NiuDashCloudLoginNote)
-                } else {
-                    notes.append(CWL("正在获取云端数据…"))
-                }
+        if dashCloudRow.isHidden == batteryCloudVisible { dashCloudRow.isHidden = !batteryCloudVisible }
+        if batteryCloudVisible {
+            let note = coordinator.producer.latestDashValues?.cloudNote.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let status = note.isEmpty ? (NiuKqiCloudMemorySession.current() == nil ? NiuDashCloudLoginNote : CWL("正在获取云端数据…")) : note
+            if dashCloudStatusLabel.text != status { dashCloudStatusLabel.text = status }
+        }
+        if dashWheelDataRow.isHidden == wheelVisible { dashWheelDataRow.isHidden = !wheelVisible }
+        if wheelVisible {
+            let values = coordinator.producer.latestDashValues
+            func reading(_ pressure: Double?, _ temperature: Double?, _ historical: Bool?) -> String {
+                var parts: [String] = []
+                if dashOptions.wheelPressure { parts.append(pressure.map { String(format: "%.2f bar", $0) } ?? "—") }
+                if dashOptions.wheelTemperature { parts.append(temperature.map { String(format: "%.0f°C", $0) } ?? "—") }
+                if historical == true { parts.append(CWL("历史读数")) }
+                return parts.joined(separator: " · ")
             }
-            if wheelVisible {
-                let wheelNote = coordinator.producer.latestDashValues?.wheelNote
-                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                if !wheelNote.isEmpty {
-                    notes.append(wheelNote)
-                } else if NiuKqiCloudMemorySession.current() == nil {
-                    notes.append(NiuDashCloudLoginNote)
-                } else {
-                    notes.append(CWL("正在获取胎压胎温数据…"))
-                }
-            }
-            var uniqueNotes: [String] = []
-            for note in notes where !note.isEmpty && !uniqueNotes.contains(note) {
-                uniqueNotes.append(note)
-            }
-            let cloudStatus = uniqueNotes.joined(separator: "\n")
-            if dashCloudStatusLabel.text != cloudStatus { dashCloudStatusLabel.text = cloudStatus }
+            let summary = CWL("前轮 {1}，后轮 {2}", [
+                reading(values?.frontPressureBar, values?.frontTemperatureC, values?.frontWheelHistorical),
+                reading(values?.backPressureBar, values?.backTemperatureC, values?.backWheelHistorical)
+            ])
+            let note = values?.wheelNote.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let status = note.isEmpty ? (NiuKqiCloudMemorySession.current() == nil ? NiuDashCloudLoginNote : CWL("正在获取胎压胎温数据…")) : note
+            let text = summary + "\n" + status
+            if dashWheelStatus.text != text { dashWheelStatus.text = text }
         }
 
         let weatherEnabled = coordinator.producer.isDashboardWeatherEnabled
@@ -10214,7 +10226,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         mapWeatherStatusLabel.isHidden = true
         mapWeatherSwitch.accessibilityHint = coordinator.producer.mapWeatherStatusText
         weatherOptions.addArrangedSubview(mapWeatherStatusLabel)
-        let cacheOptions = addOptions(to: routingSettingsStack, title: CWL("底图缓存"), icon: "externaldrive")
+        let cacheOptions = addOptions(to: routingSettingsStack, title: CWL("底图缓存"), icon: "externaldrive", color: .systemTeal)
 
         // 底图缓存与预加载：位于地图天气附近，默认开启并持久化；仅当前行程临时复用，不承诺离线地图。
         // OpenFreeMap 导航时先当前视野再前方 2 公里预取；高德保持既有增强预加载行为。
@@ -10260,20 +10272,20 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         streetBasemapStack.addArrangedSubview(streetBasemapTitleLabel)
         streetBasemapControl.selectedSegmentIndex = NiuStreetBasemap.allCases.firstIndex(of: coordinator.producer.currentStreetBasemap) ?? 0
         streetBasemapControl.accessibilityLabel = CWL("地图底图")
-        streetBasemapControl.accessibilityHint = CWL("选择全局地图底图，不影响路线服务、当前路线与导航。")
+        streetBasemapControl.accessibilityHint = CWL("每种路线服务分别记住底图。切换不影响导航。")
         streetBasemapControl.setTitleTextAttributes([.font: UIFont.systemFont(ofSize: 12, weight: .medium)], for: .normal)
         streetBasemapControl.setTitleTextAttributes([.font: UIFont.systemFont(ofSize: 12, weight: .semibold)], for: .selected)
         streetBasemapControl.addAction(UIAction { [weak self] _ in self?.streetBasemapChanged() }, for: .valueChanged)
         streetBasemapStack.addArrangedSubview(streetBasemapControl)
-        streetBasemapNote.text = CWL("底图按路线保存：OpenFreeMap 无需 Key；高德底图需 Key 与授权。切换不影响导航。")
+        streetBasemapNote.text = CWL("每种路线服务分别记住底图。切换不影响导航。")
         streetBasemapNote.font = .preferredFont(forTextStyle: .caption1)
         streetBasemapNote.textColor = .secondaryLabel
-        streetBasemapNote.numberOfLines = 2
+        streetBasemapNote.numberOfLines = 0
         streetBasemapNote.adjustsFontForContentSizeCategory = true
         streetBasemapStack.addArrangedSubview(streetBasemapNote)
         streetBasemapStack.addArrangedSubview(makeDetailsButton { [weak self] in self?.showStreetBasemapDetails() })
         streetBasemapCopyrightButton.configuration = .plain()
-        streetBasemapCopyrightButton.configuration?.title = CWL("OpenFreeMap / OpenMapTiles / OpenStreetMap 版权与署名")
+        streetBasemapCopyrightButton.configuration?.title = CWL("底图版权与署名")
         streetBasemapCopyrightButton.configuration?.baseForegroundColor = .systemBlue
         streetBasemapCopyrightButton.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 2, leading: 0, bottom: 2, trailing: 0)
         streetBasemapCopyrightButton.contentHorizontalAlignment = .leading
@@ -10638,6 +10650,9 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         if mapWeatherSwitch.isOn != producer.isMapWeatherEnabled {
             mapWeatherSwitch.setOn(producer.isMapWeatherEnabled, animated: false)
         }
+        optionSummaries["map"]?.text = producer.currentMapAppearanceMode.title
+        optionSummaries["cloud.sun"]?.text = producer.isMapWeatherEnabled ? CWL("开") : CWL("关")
+        optionSummaries["externaldrive"]?.text = producer.isBasemapCachePreloadEnabled ? CWL("开") : CWL("关")
         let openFreeMapSelected = basemap == .openFreeMap
         if mapCachePreloadSwitch.isOn != producer.isBasemapCachePreloadEnabled {
             mapCachePreloadSwitch.setOn(producer.isBasemapCachePreloadEnabled, animated: false)
@@ -10783,7 +10798,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
     }
 
     private func showStreetBasemapDetails() {
-        SettingsDetailsPresenter.present(from: self, text: CWL("底图按路线服务分别保存：Apple 地图默认 OpenFreeMap（无需 Key）；高德地图默认高德底图（需填写并授权 Key）。可分别切换，切换底图不会更改路线服务，也不会重置当前路线与导航。"))
+        SettingsDetailsPresenter.present(from: self, text: CWL("每种路线服务分别记住底图。Apple 地图默认使用 OpenFreeMap，无需 Key。高德底图需要 Key 和授权。切换底图不会重置当前路线。"))
     }
 
     private func showAmapHelp() {
@@ -11050,18 +11065,18 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         liveMapStartButton.isEnabled = selectedMode.isIndependent
         stopProjectionButton.isEnabled = true
         if projectionActive {
-            let status = casting
-                ? CWL("投屏中 · {1}", [String(describing: (producer.targetResolutionText))])
-                : CWL("本机预览中（未投屏） · {1}", [String(describing: (producer.targetResolutionText))])
+            let state = casting ? (instrumentConnected?() == true ? CWL("仪表已连接") : CWL("连接中")) : CWL("仅本机预览")
+            let route = isLiveMap ? " · " + (producer.isNavigationFollowing ? CWL("导航中") : CWL("导航未开始")) : ""
+            let status = state + route + " · " + producer.targetResolutionText
             if liveMapStatusLabel.text != status { liveMapStatusLabel.text = status }
             liveMapRunningRow.isHidden = false
             liveMapStartButton.isHidden = casting
-            if !casting { liveMapStartButton.configuration?.title = CWL("开始投屏") }
+            if !casting { liveMapStartButton.configuration?.title = selectedMode.startButtonTitle }
             stopProjectionButton.isHidden = !casting
         } else {
             liveMapRunningRow.isHidden = true
             liveMapStartButton.isHidden = false
-            liveMapStartButton.configuration?.title = CWL("开始独立投屏")
+            liveMapStartButton.configuration?.title = selectedMode.startButtonTitle
             stopProjectionButton.isHidden = false
         }
         let mapWeatherStatus = producer.mapWeatherStatusText
@@ -11175,7 +11190,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
                 if self.statusLabel.text != status { self.statusLabel.text = status }
             }
             let title = casting ? CWL("停止独立投屏")
-                : ((self.coordinator.isPreviewOnly && active) ? CWL("开始投屏") : CWL("开始独立投屏"))
+                : self.selectedMode.startButtonTitle
             if self.startButton.configuration?.title != title {
                 self.startButton.configuration?.title = title
             }
@@ -11283,10 +11298,9 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         let isIndependent = selectedMode.isIndependent
         let active = coordinator.isRunningIndependent && coordinator.activeMode == selectedMode
         let casting = active && coordinator.isCastingIndependent
-        let previewing = active && coordinator.isPreviewOnly
         startButton.isEnabled = isIndependent
         startButton.configuration?.title = casting ? CWL("停止独立投屏")
-            : (previewing ? CWL("开始投屏") : CWL("开始独立投屏"))
+            : selectedMode.startButtonTitle
         modeControl.isEnabled = !coordinator.isCastingIndependent
         if selectedMode == .rideDashboard { refreshDashboardControls() }
         refreshNavigationControls()
@@ -11294,7 +11308,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         if !isIndependent {
             statusLabel.text = CWL("CarPlay 默认来源不需要独立投屏；请在首页直接启动 CarPlay。")
         } else if !active && ((statusLabel.text?.isEmpty) ?? true) {
-            statusLabel.text = CWL("点击「开始独立投屏」后才会读取或生成画面；当前未运行。")
+            statusLabel.text = CWL("点击「{1}」后开始投屏。", [selectedMode.startButtonTitle])
         } else if active {
             statusLabel.text = coordinator.currentStatus
         }
@@ -11327,9 +11341,8 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         if lastProjectionButtonPrimary != projectionPrimary {
             lastProjectionButtonPrimary = projectionPrimary
             let casting = coordinator.isCastingIndependent && coordinator.activeMode == selectedMode
-            let previewing = coordinator.isPreviewOnly && coordinator.activeMode == selectedMode
             let currentTitle = startButton.configuration?.title ??
-                (casting ? CWL("停止独立投屏") : (previewing ? CWL("开始投屏") : CWL("开始独立投屏")))
+                (casting ? CWL("停止独立投屏") : selectedMode.startButtonTitle)
             var config: UIButton.Configuration = projectionPrimary ? .borderedProminent() : .bordered()
             config.title = currentTitle
             startButton.configuration = config

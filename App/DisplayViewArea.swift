@@ -53,7 +53,7 @@ struct DisplayViewArea: Equatable {
     }
 
     /// 出厂默认显示区域；用户保存过的值优先。NIU 各尺寸默认全屏。
-    private static func defaultArea(output: Int, instrument: String? = nil) -> DisplayViewArea {
+    static func defaultArea(output: Int, instrument: String? = nil) -> DisplayViewArea {
         switch output {
         case 25: return DisplayViewArea(left: 32, right: 32, top: 24, bottom: 24) // 首驱 4.3 寸
         case 75: return DisplayViewArea(bottom: 32) // 升仕 175V 转速栏
@@ -9490,7 +9490,7 @@ final class MarginStepper: UIControl {
     override var isEnabled: Bool { didSet { stepper.isEnabled = isEnabled } }
 }
 
-/// Output frame (black) with the CarPlay area (green), drawn to scale.
+/// Output frame with retained pixels and the four actual insets.
 final class ViewAreaPreview: UIView {
     private var frameSize = (width: 16, height: 9)
     private var area = DisplayViewArea.Rect(x: 0, y: 0, width: 16, height: 9)
@@ -9506,31 +9506,46 @@ final class ViewAreaPreview: UIView {
     func update(width: Int, height: Int, area: DisplayViewArea.Rect) {
         frameSize = (max(1, width), max(1, height))
         self.area = area
-        accessibilityLabel = CWL("CarPlay 区域 {1}×{2}，输出画面 {3}×{4}",
+        accessibilityLabel = CWL("可见区域 {1}×{2}，输出画面 {3}×{4}",
                                  [String(area.width), String(area.height), String(width), String(height)])
         setNeedsDisplay()
     }
 
     override func draw(_ rect: CGRect) {
-        let bounds = self.bounds.insetBy(dx: 16, dy: 10)
+        let bounds = self.bounds.insetBy(dx: 46, dy: 22)
+        guard bounds.width > 0, bounds.height > 0 else { return }
         let scale = min(bounds.width / CGFloat(frameSize.width), bounds.height / CGFloat(frameSize.height))
         let outer = CGRect(x: bounds.midX - CGFloat(frameSize.width) * scale / 2,
                            y: bounds.midY - CGFloat(frameSize.height) * scale / 2,
                            width: CGFloat(frameSize.width) * scale, height: CGFloat(frameSize.height) * scale)
-        UIColor.black.setFill()
+        UIColor.tertiarySystemFill.setFill()
         UIBezierPath(roundedRect: outer, cornerRadius: 4).fill()
         let inner = CGRect(x: outer.minX + CGFloat(area.x) * scale, y: outer.minY + CGFloat(area.y) * scale,
                            width: CGFloat(area.width) * scale, height: CGFloat(area.height) * scale)
-        UIColor.systemGreen.withAlphaComponent(0.35).setFill()
+        UIColor.systemBlue.withAlphaComponent(0.18).setFill()
         let path = UIBezierPath(rect: inner)
         path.fill()
-        UIColor.systemGreen.setStroke()
+        UIColor.systemBlue.setStroke()
         path.lineWidth = 1.5
         path.stroke()
         UIColor.separator.setStroke()
         let border = UIBezierPath(roundedRect: outer, cornerRadius: 4)
         border.lineWidth = 1
         border.stroke()
+        func caption(_ value: Int, _ center: CGPoint) {
+            let attributes: [NSAttributedString.Key: Any] = [
+                .font: UIFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium),
+                .foregroundColor: UIColor.secondaryLabel
+            ]
+            let string = String(value) as NSString
+            let size = string.size(withAttributes: attributes)
+            string.draw(at: CGPoint(x: center.x - size.width / 2, y: center.y - size.height / 2),
+                        withAttributes: attributes)
+        }
+        caption(area.x, CGPoint(x: outer.minX - 22, y: outer.midY))
+        caption(frameSize.width - area.x - area.width, CGPoint(x: outer.maxX + 22, y: outer.midY))
+        caption(area.y, CGPoint(x: outer.midX, y: outer.minY - 11))
+        caption(frameSize.height - area.y - area.height, CGPoint(x: outer.midX, y: outer.maxY + 11))
     }
 }
 #endif

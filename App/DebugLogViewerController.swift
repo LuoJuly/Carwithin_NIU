@@ -37,6 +37,7 @@ final class DebugLogViewerController: UIViewController {
 
         var copyConfig = UIButton.Configuration.tinted()
         copyConfig.image = UIImage(systemName: "doc.on.doc")
+        copyConfig.imagePadding = 6
         copyConfig.cornerStyle = .medium
         copyButton.configuration = copyConfig
         copyButton.accessibilityLabel = CWL("复制日志")
@@ -121,7 +122,7 @@ final class DebugLogViewerController: UIViewController {
         textView.isHidden = !hasFiles
         emptyLabel.isHidden = hasFiles
         shareBarButton.isEnabled = hasFiles
-        copyButton.isEnabled = hasFiles
+        copyButton.isEnabled = false
         if !hasFiles { noticeLabel.isHidden = true }
 
         guard let selectedFile else { return }
@@ -156,12 +157,19 @@ final class DebugLogViewerController: UIViewController {
     }
 
     private func loadSelectedFile() {
-        guard let selectedFile else {
-            textView.text = ""
-            return
-        }
         let generation = UUID()
         loadGeneration = generation
+        textView.text = ""
+        noticeLabel.isHidden = true
+        copyButton.isEnabled = false
+        copyButton.configuration?.title = nil
+        copyButton.accessibilityLabel = CWL("复制日志")
+        headerBar.axis = .horizontal
+        headerBar.alignment = .center
+        guard let selectedFile else {
+            spinner.stopAnimating()
+            return
+        }
         spinner.startAnimating()
         LocalDiagnosticLog.readPreview(of: selectedFile.url) { [weak self] preview in
             guard let self, self.loadGeneration == generation else { return }
@@ -172,6 +180,10 @@ final class DebugLogViewerController: UIViewController {
                 return
             }
             if preview.isTruncated {
+                self.headerBar.axis = .vertical
+                self.headerBar.alignment = .fill
+                self.copyButton.configuration?.title = CWL("复制当前预览")
+                self.copyButton.accessibilityLabel = CWL("复制当前预览")
                 self.noticeLabel.text = CWL("文件共 {1}，此处预览末尾内容。点按「分享」可导出此文件。", [
                     DiagnosticLogStore.formatByteCount(preview.totalBytes)
                 ])
@@ -180,6 +192,7 @@ final class DebugLogViewerController: UIViewController {
                 self.noticeLabel.isHidden = true
             }
             self.textView.text = preview.text
+            self.copyButton.isEnabled = !preview.text.isEmpty
             if !preview.text.isEmpty {
                 let end = NSRange(location: max(0, self.textView.text.utf16.count - 1), length: 1)
                 self.textView.scrollRangeToVisible(end)
@@ -189,7 +202,8 @@ final class DebugLogViewerController: UIViewController {
 
     @objc private func copyTapped() {
         UIPasteboard.general.string = LocalDiagnosticLog.environmentHeader + DiagnosticLogStore.redactCredentials(in: textView.text ?? "")
-        let alert = UIAlertController(title: CWL("已复制"), message: CWL("日志已复制到剪贴板。"), preferredStyle: .alert)
+        let message = noticeLabel.isHidden ? CWL("日志已复制到剪贴板。") : CWL("已复制当前预览。需要完整文件时请点「分享」。")
+        let alert = UIAlertController(title: CWL("已复制"), message: message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: CWL("好"), style: .default))
         present(alert, animated: true)
     }

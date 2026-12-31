@@ -13,7 +13,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.dp
 
 internal data class OutputDisplayArea(val left: Int = 0, val right: Int = 0, val top: Int = 0, val bottom: Int = 0) {
@@ -112,7 +112,6 @@ internal fun OutputDisplayAreaDialog(
     val width = profile.width()
     val height = profile.height()
     var area by remember(model, initial, profile) { mutableStateOf(initial) }
-    val green = MaterialTheme.colorScheme.tertiary
     NiuSettingsScreen(
         onDismissRequest = dismiss,
         title = { RawText(NiuLoc.tr("显示区域 · ") + (imported?.name ?: NiuLoc.tr(model.title))) },
@@ -125,48 +124,68 @@ internal fun OutputDisplayAreaDialog(
                     RawText(summary, style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                BoxWithConstraints(
-                    Modifier.fillMaxWidth().heightIn(max = 260.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    val ratio = width.toFloat() / height.coerceAtLeast(1)
-                    val heightLimit = if (maxHeight < 260.dp) maxHeight else 260.dp
-                    var previewWidth = maxWidth
-                    var previewHeight = previewWidth / ratio
-                    if (previewHeight > heightLimit) {
-                        previewHeight = heightLimit
-                        previewWidth = previewHeight * ratio
-                    }
-                    Canvas(Modifier.size(previewWidth, previewHeight)) {
-                        val x = size.width / width
-                        val y = size.height / height
-                        drawRect(Color.Black)
-                        drawRect(green, Offset(area.left * x, area.top * y),
-                            Size((width - area.left - area.right) * x, (height - area.top - area.bottom) * y))
-                    }
-                }
+                VisibleAreaPreview(width, height, area)
+                Text("更改边距后，下次启动投屏时生效。", style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (model == InstrumentModel.VOGE_SR250GT) {
                     Text("如原车指示灯与导航重叠，可缩小导航区域。原车告警仍会显示。", style = MaterialTheme.typography.bodySmall)
                     TextButton(onClick = { area = sr250GtInset.bounded(width, height) }) {
                         Text("避让左侧和底部指示灯")
                     }
                 }
-                MarginControl("左", area.left, width - area.right - OutputDisplayArea.MIN_SIZE) { area = area.copy(left = it) }
-                MarginControl("右", area.right, width - area.left - OutputDisplayArea.MIN_SIZE) { area = area.copy(right = it) }
-                MarginControl("上", area.top, height - area.bottom - OutputDisplayArea.MIN_SIZE) { area = area.copy(top = it) }
-                MarginControl("下", area.bottom, height - area.top - OutputDisplayArea.MIN_SIZE) { area = area.copy(bottom = it) }
-                TextButton(onClick = { area = niuDefaultDisplayArea(model, width, height) }) { Text("恢复默认") }
+                MarginControl("左边距", area.left, width - area.right - OutputDisplayArea.MIN_SIZE) { area = area.copy(left = it) }
+                MarginControl("右边距", area.right, width - area.left - OutputDisplayArea.MIN_SIZE) { area = area.copy(right = it) }
+                MarginControl("上边距", area.top, height - area.bottom - OutputDisplayArea.MIN_SIZE) { area = area.copy(top = it) }
+                MarginControl("下边距", area.bottom, height - area.top - OutputDisplayArea.MIN_SIZE) { area = area.copy(bottom = it) }
+                Row(Modifier.fillMaxWidth()) {
+                    TextButton(modifier = Modifier.weight(1f), onClick = {
+                        area = niuDefaultDisplayArea(model, width, height)
+                    }) { Text("恢复车型默认") }
+                    TextButton(modifier = Modifier.weight(1f), onClick = { area = OutputDisplayArea() }) { Text("四边归零") }
+                }
             }
         },
         confirmButton = { TextButton(onClick = { apply(area) }) { Text("应用") } },
     )
 }
 
+/** Draw the retained part of the source frame. The margins are in source pixels. */
+@Composable
+internal fun VisibleAreaPreview(width: Int, height: Int, area: OutputDisplayArea) {
+    val color = MaterialTheme.colorScheme.primary
+    val background = MaterialTheme.colorScheme.surfaceVariant
+    val visibleWidth = width - area.left - area.right
+    val visibleHeight = height - area.top - area.bottom
+    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        RawText("↑ ${area.top} px", style = MaterialTheme.typography.labelMedium)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            RawText("← ${area.left}", style = MaterialTheme.typography.labelMedium)
+            BoxWithConstraints(Modifier.weight(1f).padding(horizontal = 6.dp), contentAlignment = Alignment.Center) {
+                val ratio = width.toFloat() / height.coerceAtLeast(1)
+                val frameWidth = minOf(maxWidth, 160.dp * ratio)
+                Canvas(Modifier.size(frameWidth, frameWidth / ratio)) {
+                    val x = size.width / width
+                    val y = size.height / height
+                    val start = Offset(area.left * x, area.top * y)
+                    val visible = Size(visibleWidth * x, visibleHeight * y)
+                    drawRect(background)
+                    drawRect(color.copy(alpha = 0.18f), start, visible)
+                    drawRect(color, start, visible, style = Stroke(1.5.dp.toPx()))
+                }
+            }
+            RawText("${area.right} →", style = MaterialTheme.typography.labelMedium)
+        }
+        RawText("↓ ${area.bottom} px", style = MaterialTheme.typography.labelMedium)
+        Text(NiuLoc.template("可见区域 {1}×{2} px", visibleWidth, visibleHeight),
+            style = MaterialTheme.typography.bodyMedium, color = color)
+    }
+}
+
 @Composable
 private fun MarginControl(label: String, value: Int, maximum: Int, set: (Int) -> Unit) {
-    Row {
-        RawText(NiuLoc.tr(label) + "  $value px", Modifier.weight(1f).padding(top = 12.dp))
-        TextButton(enabled = value > 0, onClick = { set((value - 8).coerceAtLeast(0)) }) { Text("缩小") }
-        TextButton(enabled = value < maximum, onClick = { set((value + 8).coerceAtMost(maximum)) }) { Text("增大") }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        RawText(NiuLoc.tr(label) + "  $value px", Modifier.weight(1f))
+        TextButton(enabled = value > 0, onClick = { set((value - 8).coerceAtLeast(0)) }) { RawText("−${if (value > 0) minOf(8, value) else 8} px") }
+        TextButton(enabled = value < maximum, onClick = { set((value + 8).coerceAtMost(maximum)) }) { RawText("+${if (value < maximum) minOf(8, maximum - value) else 8} px") }
     }
 }

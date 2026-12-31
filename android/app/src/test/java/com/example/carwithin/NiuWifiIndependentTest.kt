@@ -74,13 +74,13 @@ class NiuWifiIndependentTest {
     @Test fun sourceModesKeepCarLifeDefault() {
         assertEquals(NiuWifiSourceMode.CARLIFE, NiuWifiSourceMode.entries.first())
         assertEquals(4, NiuWifiSourceMode.entries.size)
-        assertEquals(listOf("CarLife", "地图", "仪表", "投屏"),
+        assertEquals(listOf("CarLife", "地图", "仪表", "整屏"),
             NiuWifiSourceMode.entries.map { it.title })
         assertEquals(listOf("CarLife", "地图", "仪表", "手机屏幕"),
             NiuWifiSourceMode.entries.map { niuSourceFullLabel(it) })
-        assertEquals(listOf("CarLife", "地图", "仪表", "投屏"),
+        assertEquals(listOf("CarLife", "地图", "仪表", "整屏"),
             NiuWifiSourceMode.entries.map { niuSourceShortLabel(it) })
-        assertEquals(listOf("启动 CarLife", "启动地图", "启动仪表", "启动投屏"),
+        assertEquals(listOf("启动 CarLife", "投屏地图", "投屏仪表", "共享手机屏幕"),
             NiuWifiSourceMode.entries.map { niuSourceStartButtonTitle(it) })
         assertTrue(NiuWifiSourceMode.entries.all { it.summary.isNotBlank() })
     }

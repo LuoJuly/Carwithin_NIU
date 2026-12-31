@@ -142,7 +142,7 @@ final class ANTBMSController: NSObject {
                 guard let self, let control else { return }
                 guard self.bmsCardConfiguration.set(field, visible: control.isOn) else {
                     control.setOn(true, animated: true)
-                    self.alert(CWL("至少显示一项"), CWL("如需隐藏整张卡片，请关闭「读取并显示 BMS」。"))
+                    self.alert(CWL("至少保留一个字段"), CWL("要隐藏卡片，请关闭「在悬浮窗显示 BMS」。"))
                     return
                 }
                 self.saveBMSCardConfiguration()
@@ -335,9 +335,28 @@ final class ANTBMSController: NSObject {
     private func bmsDevicesPage() -> SettingsPageController {
         let picker = page(CWL("BMS 连接设备")) { [unowned self] in
             var sections = [SettingsSection(CWL("当前设备"), [
-                .info(CWL("已记住的设备"), self.bmsClient.selectedName),
+                .info(CWL("已记住的设备"), self.bmsClient.savedName),
                 .note(self.bmsStatus)
             ])]
+            var savedActions: [SettingsSection] = []
+            if let savedID = self.bmsClient.savedID, !self.bmsClient.isConfirmingSelection {
+                savedActions.append(SettingsSection(self.bmsClient.savedName, [
+                    .action(CWL("忘记当前 BMS"), destructive: true) { [unowned self] in
+                        guard self.bmsClient.savedID == savedID, !self.bmsClient.isConfirmingSelection else { return }
+                        let prompt = UIAlertController(title: CWL("忘记当前 BMS？"),
+                            message: self.bmsClient.savedName + "\n" + CWL("移除后将停止自动重连，需要重新扫描并选择设备。"),
+                            preferredStyle: .alert)
+                        prompt.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
+                        prompt.addAction(UIAlertAction(title: CWL("忘记设备"), style: .destructive) { [weak self] _ in
+                            guard let self, self.bmsClient.savedID == savedID, !self.bmsClient.isConfirmingSelection else { return }
+                            self.bmsClient.forget()
+                            self.reloadVisibleSettings()
+                        })
+                        let presenter: UIViewController? = self.rootPage?.navigationController ?? self.rootPage
+                        presenter?.present(prompt, animated: true)
+                    }
+                ]))
+            }
             guard self.bmsEnabledSwitch.isOn else {
                 sections.append(SettingsSection(footer: CWL("开启读取后搜索并选择自己的保护板或电量计。"), [
                     .action(CWL("开启读取并查找设备"), icon: ("antenna.radiowaves.left.and.right", .systemBlue)) { [unowned self] in
@@ -345,17 +364,13 @@ final class ANTBMSController: NSObject {
                         self.bmsSettingsChanged()
                     }
                 ]))
-                return sections
+                return sections + savedActions
             }
             if self.bmsClient.isConfirmingSelection {
                 sections.append(SettingsSection([.page(CWL("继续核对并保存电池")) { [unowned self] in self.bmsSetupPage() }]))
             }
             sections.append(SettingsSection(footer: CWL("选择后先核对板型与实时读数，确认后记住并自动重连。连接不上时，先断开其他 BMS App。"), [
-                .action(CWL("扫描附近 BMS"), icon: ("antenna.radiowaves.left.and.right", .systemBlue)) { [unowned self] in self.bmsClient.scan() },
-                .action(CWL("忘记当前 BMS"), destructive: true) { [unowned self] in
-                    self.bmsClient.forget()
-                    self.reloadVisibleSettings()
-                }
+                .action(CWL("扫描附近 BMS"), icon: ("antenna.radiowaves.left.and.right", .systemBlue)) { [unowned self] in self.bmsClient.scan() }
             ]))
             let devices = self.bmsClient.found.devices.map { device in
                 let family = self.bmsClient.suggestedFamily(for: device.id)?.title ?? CWL("通用蓝牙串口 · 请选择实际板型")
@@ -371,6 +386,7 @@ final class ANTBMSController: NSObject {
             }
             sections.append(SettingsSection(CWL("附近设备"), footer: CWL("名称和服务仅提供板型提示。通用 FFE0 不代表协议兼容，收到所选协议有效实时数据后才确认连接。"),
                 devices.isEmpty ? [.info(CWL("暂无设备"), CWL("点击上方扫描"))] : devices))
+            sections.append(contentsOf: savedActions)
             return sections
         }
         bmsDevicePage = picker

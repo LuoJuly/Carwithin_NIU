@@ -1,59 +1,34 @@
 package com.example.carwithin
 
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import com.example.carwithin.LocalizedText as Text
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.layout.boundsInWindow
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.Constraints
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntRect
-import androidx.compose.ui.unit.IntSize
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Popup
-import androidx.compose.ui.window.PopupPositionProvider
-import androidx.compose.ui.window.PopupProperties
+import com.example.carwithin.LocalizedText as Text
 
 internal class OutputPickerItem(
     val label: String,
     val selected: Boolean,
     val icon: ImageVector = SettingsSymbols.Cube,
+    val aliases: List<String> = emptyList(),
+    val rawLabel: Boolean = false,
     val onSelect: () -> Unit,
 )
 
@@ -63,358 +38,92 @@ internal class OutputPickerBrand(
     val items: List<OutputPickerItem>,
 )
 
-private object ZeroPopupPosition : PopupPositionProvider {
-    override fun calculatePosition(
-        anchorBounds: IntRect,
-        windowSize: IntSize,
-        layoutDirection: LayoutDirection,
-        popupContentSize: IntSize,
-    ): IntOffset = IntOffset.Zero
+@Composable
+private fun PickerChoice(item: OutputPickerItem, matchingModels: String? = null) {
+    Setting(item.icon, if (item.selected) IconGreen else IconBlue, item.label,
+        subtitle = matchingModels,
+        rawLabel = item.rawLabel, chevron = false, onClick = item.onSelect,
+        trailing = {
+            if (item.selected) Icon(Icons.Outlined.Check, NiuLoc.tr("当前值"), tint = MaterialTheme.colorScheme.primary)
+        })
 }
 
+/** A single searchable page keeps the selected brand and its models in the same scroll context. */
 @Composable
 internal fun OutputPickerMenu(
-    anchorBounds: IntRect,
     browser: OutputPickerItem,
     brands: List<OutputPickerBrand>,
-    selectedBrand: String?,
-    onOpenBrand: (String) -> Unit,
-    onCollapseBrand: () -> Unit,
+    external: List<OutputPickerItem>,
     onDismiss: () -> Unit,
 ) {
-    val colors = MaterialTheme.colorScheme
-    val density = LocalDensity.current
-    val config = LocalConfiguration.current
-    val panelWidth = (config.screenWidthDp * 0.68f).dp.coerceIn(240.dp, 290.dp)
-    val maxMenuHeight = (config.screenHeightDp * 0.68f).dp
-    val primaryScroll = rememberScrollState()
-    var submenuAnchorTop by remember { mutableStateOf<Int?>(null) }
-    val submenu = selectedBrand?.let { name -> brands.firstOrNull { it.name == name } }
-    val desiredSubmenuTop = submenuAnchorTop ?: anchorBounds.top
-    val scrimInteraction = remember { MutableInteractionSource() }
-
-    Popup(
-        popupPositionProvider = ZeroPopupPosition,
-        onDismissRequest = {
-            if (submenu != null) onCollapseBrand() else onDismiss()
-        },
-        properties = PopupProperties(
-            focusable = true,
-            dismissOnBackPress = true,
-            dismissOnClickOutside = false,
-        ),
-    ) {
-        Box(Modifier.fillMaxSize()) {
-            Box(
-                Modifier.fillMaxSize().clickable(
-                    interactionSource = scrimInteraction,
-                    indication = null,
-                    onClick = onDismiss,
-                ),
-            )
-            Layout(
-                modifier = Modifier.fillMaxSize(),
-                content = {
-                    OutputPickerPrimaryCard(
-                        browser = browser,
-                        brands = brands,
-                        dimmed = submenu != null,
-                        onChooseBrowser = { browser.onSelect() },
-                        onOpenBrand = { name, rowTop ->
-                            submenuAnchorTop = rowTop
-                            onOpenBrand(name)
-                        },
-                        scrollState = primaryScroll,
-                    )
-                    if (submenu != null) {
-                        OutputPickerSubmenuCard(submenu, onCollapse = onCollapseBrand)
+    var query by rememberSaveable { mutableStateOf("") }
+    var expanded by rememberSaveable { mutableStateOf(brands.firstOrNull { it.selected }?.name) }
+    val needle = settingsSearchKey(query)
+    val matches = brands.mapNotNull { brand ->
+        val rows = brand.items.filter { matchesPickerSearch(needle, it.label, it.aliases + brand.name) }
+        if (rows.isEmpty()) null else brand to rows
+    }
+    val other = matches.filter { it.first.name != "小牛" }
+    val local = external.filter { matchesPickerSearch(needle, it.label, listOf("已导入", "外部车型预设")) }
+    val showBrowser = matchesPickerSearch(needle, browser.label, listOf("浏览器"))
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    LaunchedEffect(needle) { listState.scrollToItem(0) }
+    NiuSettingsScreen(onDismissRequest = onDismiss, title = { Text("品牌与投屏方式") }, grouped = false,
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                OutlinedTextField(value = query, onValueChange = { query = it }, singleLine = true,
+                    modifier = Modifier.fillMaxWidth(), placeholder = { Text("搜索品牌或型号") },
+                    trailingIcon = { if (query.isNotEmpty()) TextButton(onClick = { query = "" }) { Text("清除") } })
+                LazyColumn(state = listState, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    matches.firstOrNull { it.first.name == "小牛" }?.let { (_, rows) ->
+                        item {
+                            Group("小牛") {
+                                rows.forEachIndexed { index, row ->
+                                    if (index > 0) Rule()
+                                    val models = if (needle.isBlank() || matchesPickerSearch(needle, row.label)) null
+                                        else row.aliases.filter { matchesPickerSearch(needle, it) }
+                                            .joinToString(" · ") { NiuLoc.tr(it) }.ifEmpty { null }
+                                    PickerChoice(row, models)
+                                }
+                            }
+                            Text("选择投屏方式后，在车型预设中选车。", style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
-                },
-            ) { measurables, constraints ->
-                val windowWidth = constraints.maxWidth
-                val windowHeight = constraints.maxHeight
-                val marginPx = with(density) { 12.dp.roundToPx() }
-                val gapPx = with(density) { 6.dp.roundToPx() }
-                val panelWidthPx = with(density) { panelWidth.roundToPx() }
-                    .coerceIn(1, (windowWidth - marginPx * 2).coerceAtLeast(1))
-                val submenuExtraPx = with(density) { 8.dp.roundToPx() }
-                val submenuWidthPx = (panelWidthPx + submenuExtraPx)
-                    .coerceAtMost((windowWidth - marginPx * 2).coerceAtLeast(1))
-                val maxPanelHeightPx = with(density) { maxMenuHeight.roundToPx() }
-                    .coerceAtMost((windowHeight - marginPx * 2).coerceAtLeast(1))
-                val primary = measurables[0].measure(
-                    Constraints(
-                        minWidth = panelWidthPx,
-                        maxWidth = panelWidthPx,
-                        maxHeight = maxPanelHeightPx,
-                    ),
-                )
-                val submenuCard = measurables.getOrNull(1)?.measure(
-                    Constraints(
-                        minWidth = submenuWidthPx,
-                        maxWidth = submenuWidthPx,
-                        maxHeight = maxPanelHeightPx,
-                    ),
-                )
-                val primaryLeft = (anchorBounds.right - panelWidthPx).coerceIn(
-                    marginPx,
-                    (windowWidth - marginPx - panelWidthPx).coerceAtLeast(marginPx),
-                )
-                val primaryTop = pickPanelTop(
-                    anchor = anchorBounds,
-                    panelHeight = primary.height,
-                    windowHeight = windowHeight,
-                    margin = marginPx,
-                    gap = gapPx,
-                )
-                layout(windowWidth, windowHeight) {
-                    primary.place(primaryLeft, primaryTop)
-                    if (submenuCard != null) {
-                        val submenuLeft = (primaryLeft - (submenuWidthPx - panelWidthPx) / 2).coerceIn(
-                            marginPx,
-                            (windowWidth - marginPx - submenuWidthPx).coerceAtLeast(marginPx),
-                        )
-                        val maxSubmenuTop = (windowHeight - marginPx - submenuCard.height).coerceAtLeast(marginPx)
-                        val submenuTop = desiredSubmenuTop.coerceIn(marginPx, maxSubmenuTop)
-                        submenuCard.place(submenuLeft, submenuTop)
+                    if (other.isNotEmpty()) item {
+                        Group("其他品牌") {
+                            other.forEachIndexed { index, (brand, rows) ->
+                                if (index > 0) Rule()
+                                val open = needle.isNotBlank() || expanded == brand.name
+                                Setting(SettingsSymbols.Car, IconIndigo, brand.name,
+                                    detail = brand.items.firstOrNull { it.selected }?.label,
+                                    onClick = if (needle.isNotBlank()) null else {
+                                        { expanded = if (open) null else brand.name }
+                                    },
+                                    trailing = {
+                                        if (needle.isBlank()) Icon(
+                                            if (open) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
+                                            NiuLoc.tr(if (open) "收起" else "展开"),
+                                        )
+                                    })
+                                if (open) rows.forEach { row -> Rule(); PickerChoice(row) }
+                            }
+                        }
+                    }
+                    if (showBrowser) item { Group("浏览器") { PickerChoice(browser) } }
+                    if (local.isNotEmpty()) item {
+                        Group("已导入") {
+                            local.forEachIndexed { index, row ->
+                                if (index > 0) Rule()
+                                if (row.rawLabel) PickerChoice(row)
+                                else Setting(row.icon, IconBlue, row.label, onClick = row.onSelect)
+                            }
+                        }
+                    }
+                    if (matches.isEmpty() && !showBrowser && local.isEmpty()) {
+                        item { Text("没有匹配的品牌或车型。") }
                     }
                 }
             }
-        }
-    }
-}
-
-private fun pickPanelTop(
-    anchor: IntRect,
-    panelHeight: Int,
-    windowHeight: Int,
-    margin: Int,
-    gap: Int,
-): Int {
-    val maxTop = (windowHeight - margin - panelHeight).coerceAtLeast(margin)
-    val below = anchor.bottom + gap
-    val above = anchor.top - gap - panelHeight
-    val preferAbove = anchor.top > windowHeight / 2
-    val chosen = when {
-        preferAbove && above >= margin -> above
-        below <= maxTop -> below
-        above >= margin -> above
-        else -> if (preferAbove) above else below
-    }
-    return chosen.coerceIn(margin, maxTop)
-}
-
-@Composable
-private fun OutputPickerPrimaryCard(
-    browser: OutputPickerItem,
-    brands: List<OutputPickerBrand>,
-    dimmed: Boolean,
-    onChooseBrowser: () -> Unit,
-    onOpenBrand: (String, Int) -> Unit,
-    scrollState: androidx.compose.foundation.ScrollState,
-) {
-    val colors = MaterialTheme.colorScheme
-    val cardInteraction = remember { MutableInteractionSource() }
-    val blockerInteraction = remember { MutableInteractionSource() }
-    Surface(
-        shape = RoundedCornerShape(28.dp),
-        color = colors.surface,
-        contentColor = colors.onSurface,
-        tonalElevation = 0.dp,
-        shadowElevation = 16.dp,
-        border = BorderStroke(0.5.dp, colors.outlineVariant.copy(alpha = 0.7f)),
-        modifier = Modifier.fillMaxWidth().clickable(
-            interactionSource = cardInteraction,
-            indication = null,
-            onClick = {},
-        ),
-    ) {
-        Box(Modifier.fillMaxWidth()) {
-            Column(Modifier.fillMaxWidth().verticalScroll(scrollState, enabled = !dimmed)) {
-                OutputPickerRow(
-                    label = browser.label,
-                    selected = browser.selected,
-                    dimmed = dimmed,
-                    enabled = !dimmed,
-                    showArrow = false,
-                    onClick = onChooseBrowser,
-                )
-                brands.forEach { brand ->
-                    val top = remember { intArrayOf(0) }
-                    OutputPickerRow(
-                        label = brand.name,
-                        selected = brand.selected,
-                        dimmed = dimmed,
-                        enabled = !dimmed,
-                        showArrow = true,
-                        onClick = { onOpenBrand(brand.name, top[0]) },
-                        onBounds = { top[0] = it.top.toInt() },
-                    )
-                }
-            }
-            if (dimmed) {
-                Box(
-                    Modifier.matchParentSize().clickable(
-                        interactionSource = blockerInteraction,
-                        indication = null,
-                        onClick = {},
-                    ),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun OutputPickerRow(
-    label: String,
-    selected: Boolean,
-    dimmed: Boolean,
-    enabled: Boolean,
-    showArrow: Boolean,
-    onClick: () -> Unit,
-    onBounds: ((androidx.compose.ui.geometry.Rect) -> Unit)? = null,
-) {
-    val colors = MaterialTheme.colorScheme
-    val interaction = remember { MutableInteractionSource() }
-    val alpha = if (dimmed) 0.45f else 1f
-    val textStyle = MaterialTheme.typography.bodyLarge.copy(
-        fontSize = 16.sp,
-        lineHeight = 21.sp,
-        fontWeight = FontWeight.Normal,
-    )
-    Row(
-        Modifier.fillMaxWidth()
-            .then(if (onBounds != null) Modifier.onGloballyPositioned { onBounds(it.boundsInWindow()) } else Modifier)
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-                enabled = enabled,
-                onClick = onClick,
-            )
-            .heightIn(min = 46.dp)
-            .padding(horizontal = 16.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        SettingIcon(if (showArrow) SettingsSymbols.Car else SettingsSymbols.Monitor, IconBlue, enabled)
-        Spacer(Modifier.width(10.dp))
-        Text(
-            label,
-            modifier = Modifier.weight(1f),
-            style = textStyle,
-            color = colors.onSurface.copy(alpha = alpha),
-        )
-        if (selected) PickerCheck()
-        if (showArrow) {
-            Spacer(Modifier.width(6.dp))
-            Icon(
-                Icons.AutoMirrored.Outlined.KeyboardArrowRight,
-                contentDescription = NiuLoc.tr("展开"),
-                modifier = Modifier.size(20.dp),
-                tint = colors.onSurfaceVariant.copy(alpha = alpha),
-            )
-        }
-    }
-}
-
-@Composable
-private fun PickerCheck() {
-    Icon(
-        Icons.Outlined.Check,
-        contentDescription = NiuLoc.tr("当前选中"),
-        modifier = Modifier.size(18.dp),
-        tint = MaterialTheme.colorScheme.primary,
-    )
-}
-
-@Composable
-private fun OutputPickerSubmenuCard(
-    brand: OutputPickerBrand,
-    onCollapse: () -> Unit,
-) {
-    val colors = MaterialTheme.colorScheme
-    val cardInteraction = remember { MutableInteractionSource() }
-    val headerInteraction = remember { MutableInteractionSource() }
-    val itemInteractions = brand.items.map { remember { MutableInteractionSource() } }
-    val submenuScroll = rememberScrollState()
-    val textStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp, lineHeight = 21.sp)
-    Surface(
-        shape = RoundedCornerShape(26.dp),
-        color = colors.surface,
-        contentColor = colors.onSurface,
-        tonalElevation = 0.dp,
-        shadowElevation = 18.dp,
-        border = BorderStroke(0.5.dp, colors.outlineVariant.copy(alpha = 0.7f)),
-        modifier = Modifier.fillMaxWidth().clickable(
-            interactionSource = cardInteraction,
-            indication = null,
-            onClick = {},
-        ),
-    ) {
-        Column(Modifier.fillMaxWidth()) {
-            Row(
-                Modifier.fillMaxWidth()
-                    .clickable(
-                        interactionSource = headerInteraction,
-                        indication = null,
-                        onClick = onCollapse,
-                    )
-                    .heightIn(min = 46.dp)
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                SettingIcon(SettingsSymbols.Car, IconBlue)
-                Spacer(Modifier.width(10.dp))
-                Text(
-                    brand.name,
-                    modifier = Modifier.weight(1f),
-                    style = textStyle.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.onSurface,
-                )
-                if (brand.selected) PickerCheck()
-                Spacer(Modifier.width(6.dp))
-                Icon(
-                    Icons.Outlined.KeyboardArrowDown,
-                    contentDescription = NiuLoc.tr("收起"),
-                    modifier = Modifier.size(20.dp),
-                    tint = colors.onSurfaceVariant,
-                )
-            }
-            HorizontalDivider(
-                modifier = Modifier.padding(start = 55.dp, end = 16.dp),
-                thickness = 0.5.dp,
-                color = colors.outlineVariant.copy(alpha = 0.75f),
-            )
-            Column(
-                Modifier.weight(1f, fill = false)
-                    .fillMaxWidth()
-                    .verticalScroll(submenuScroll)
-                    .padding(vertical = 4.dp),
-            ) {
-                brand.items.forEachIndexed { index, item ->
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .clickable(
-                                interactionSource = itemInteractions[index],
-                                indication = null,
-                                onClick = item.onSelect,
-                            )
-                            .heightIn(min = 44.dp)
-                            .padding(horizontal = 16.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        SettingIcon(item.icon, IconBlue)
-                        Spacer(Modifier.width(10.dp))
-                        Text(
-                            item.label,
-                            modifier = Modifier.weight(1f),
-                            style = textStyle,
-                            color = colors.onSurface,
-                        )
-                        if (item.selected) PickerCheck()
-                    }
-                }
-            }
-        }
-    }
+        })
 }

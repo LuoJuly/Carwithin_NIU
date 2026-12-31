@@ -6,6 +6,9 @@ struct LocalizationSmoke {
         let english = CommandLine.arguments.contains("--expect-english")
         assert(CarWithinLanguage.isEnglish == english, "Unexpected bundle language: \(Bundle.main.preferredLocalizations)")
         assert(CWL("设置") == (english ? "Settings" : "设置"))
+        assert(CWL("搜索设置") == (english ? "Search settings" : "搜索设置"))
+        assert(CWL("品牌与投屏方式") == (english ? "Brand and Projection Mode" : "品牌与投屏方式"))
+        assert(CWL("复制当前预览") == (english ? "Copy Current Preview" : "复制当前预览"))
         assert(CWL("高效视频压缩") == (english ? "Efficient video compression" : "高效视频压缩"))
         assert(CWL("高清图片") == (english ? "HD images" : "高清图片"))
         let inserted = "Cafe {2}"
@@ -18,6 +21,7 @@ struct LocalizationSmoke {
         assert(!page.contains("\\#(version)"), "Page version must be expanded")
         assert(page.contains("const PAGE_VERSION='" + BrowserReceiverPage.version + "'"))
         assert(page.contains(english ? "Connecting to CarWithin…" : "正在连接 CarWithin…"))
+        assert(page.contains(english ? "Exit Full Screen" : "退出全屏"))
         print("Localization lookup, language selection, fallback and parameter checks passed: \(Bundle.main.preferredLocalizations)")
     }
 }

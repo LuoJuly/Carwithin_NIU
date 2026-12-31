@@ -29,8 +29,7 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -47,7 +46,6 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -57,7 +55,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -592,30 +589,10 @@ internal fun NiuDashPhotoPicker(selected: Int, targetWidth: Int = 0, targetHeigh
                     modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.Crop,
                 )
-                BoxWithConstraints(Modifier.fillMaxSize()) {
-                    val diameter = minOf(maxWidth * 0.35f, 42.dp)
-                    val gap = minOf(maxWidth * 0.10f, 12.dp)
-                    val iconSize = diameter * 0.56f
-                    Row(
-                        Modifier.align(Alignment.Center),
-                        horizontalArrangement = Arrangement.spacedBy(gap),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        DashPhotoOverlayButton(
-                            icon = Icons.Outlined.Edit,
-                            description = "编辑自定义背景 ${slot - 2}",
-                            enabled = !busy,
-                            diameter = diameter,
-                            iconSize = iconSize,
-                        ) { editPhoto(slot) }
-                        DashPhotoOverlayButton(
-                            icon = Icons.Outlined.Delete,
-                            description = "删除自定义背景 ${slot - 2}",
-                            enabled = !busy,
-                            diameter = diameter,
-                            iconSize = iconSize,
-                        ) { removing = slot }
-                    }
+                if (chosen) {
+                    Icon(Icons.Outlined.Check, null, Modifier.align(Alignment.TopEnd).padding(4.dp)
+                        .size(19.dp).background(MaterialTheme.colorScheme.primary, CircleShape).padding(2.dp),
+                        tint = MaterialTheme.colorScheme.onPrimary)
                 }
             }
         }
@@ -643,7 +620,7 @@ internal fun NiuDashPhotoPicker(selected: Int, targetWidth: Int = 0, targetHeigh
                     .clickable(
                         enabled = !loading && !busy && !importing,
                     ) { launchPicker() }
-                    .semantics { contentDescription = NiuLoc.tr("上传自定义背景") },
+                    .semantics { contentDescription = NiuLoc.tr("添加照片") },
                 contentAlignment = Alignment.Center,
             ) {
                 val labelSize = with(LocalDensity.current) { 12.dp.toSp() }
@@ -666,7 +643,7 @@ internal fun NiuDashPhotoPicker(selected: Int, targetWidth: Int = 0, targetHeigh
                         )
                     }
                     Text(
-                        "上传",
+                        "添加照片",
                         fontSize = labelSize,
                         lineHeight = labelLineHeight,
                         fontWeight = FontWeight.Medium,
@@ -679,6 +656,20 @@ internal fun NiuDashPhotoPicker(selected: Int, targetWidth: Int = 0, targetHeigh
         }
         repeat((3 - existingSlots.size - if (showUpload) 1 else 0).coerceAtLeast(0)) {
             Spacer(Modifier.weight(1f).aspectRatio(NIU_DASH_BACKGROUND_THUMBNAIL_ASPECT))
+        }
+    }
+
+    if (selected in existingSlots) {
+        var menu by remember(selected) { mutableStateOf(false) }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            TextButton(enabled = !busy, onClick = { editPhoto(selected) }) { Text("编辑") }
+            Box {
+                TextButton(enabled = !busy, onClick = { menu = true }) { Text("更多") }
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    DropdownMenuItem(text = { Text("删除", color = MaterialTheme.colorScheme.error) },
+                        onClick = { menu = false; removing = selected })
+                }
+            }
         }
     }
 
@@ -768,26 +759,6 @@ private fun NiuDashUploadGlyph(color: Color, modifier: Modifier = Modifier) {
             lineTo(19.1f * unit, 8.1f * unit)
         }
         drawPath(plus, color = color, style = stroke)
-    }
-}
-
-@Composable
-private fun DashPhotoOverlayButton(
-    icon: ImageVector,
-    description: String,
-    enabled: Boolean,
-    diameter: Dp,
-    iconSize: Dp,
-    onClick: () -> Unit,
-) {
-    Box(
-        Modifier.size(diameter).clip(CircleShape)
-            .background(Color.Black.copy(alpha = 0.62f))
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .semantics { contentDescription = NiuLoc.tr(description) },
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(iconSize))
     }
 }
 
@@ -984,7 +955,7 @@ private fun NiuDashPhotoCropDialog(
                         CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                         Spacer(Modifier.width(8.dp))
                     }
-                    Text(if (reimporting) "正在读取…" else "重新上传图片")
+                    Text(if (reimporting) "正在读取…" else "更换照片")
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),

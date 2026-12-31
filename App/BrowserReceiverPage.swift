@@ -21,7 +21,7 @@ import Foundation
 enum BrowserReceiverPage {
     /// Sent with hello/format. An open page from an older app build reloads itself,
     /// because its in-page reconnect would otherwise keep running the old script.
-    static var version: String { "1.0.5-" + (CarWithinLanguage.isEnglish ? "en" : "zh") }
+    static var version: String { "1.0.6-" + (CarWithinLanguage.isEnglish ? "en" : "zh") }
     static var html: Data {
         if CarWithinLanguage.isEnglish,
            let url = Bundle.main.url(forResource: "Receiver.en", withExtension: "html"),
@@ -49,7 +49,7 @@ main{position:relative;width:100%;height:100%}video,canvas{position:absolute;ins
 .tp{position:fixed;z-index:4;width:44px;height:44px;margin:-22px 0 0 -22px;border-radius:50%;border:3px solid rgba(255,255,255,.9);background:rgba(10,132,255,.35);pointer-events:none}
 #status,#fast,#statsButton,#full{transition:opacity .3s,visibility .3s}
 .idle #top:not(:focus-within) :is(#status,#fast,#statsButton,#full){opacity:0;visibility:hidden}
-.fullscreen :is(#status,.actions,#stats,#startPlayback){display:none}
+.fullscreen :is(#status,#fast,#statsButton,#stats){display:none}
 .fullscreen #top{justify-content:flex-end}
 [hidden]{display:none!important}
 </style>
@@ -688,9 +688,20 @@ document.addEventListener('visibilitychange',()=>{
  if(document.hidden&&fingers.size){fingers.forEach(f=>{if(f.dot)f.dot.remove()});fingers.clear();send({type:'touches',points:[]})}
  if(!document.hidden&&useWebCodecs&&decoder){wcWaiting=true;askKey('页面回到前台')}
 });
-$('#full').onclick=()=>{const d=document.documentElement;(d.requestFullscreen||d.webkitRequestFullscreen||(()=>{})).call(d)};
 function isFullscreen(){return !!(document.fullscreenElement||document.webkitFullscreenElement)}
-function fullscreenChanged(){document.body.classList.toggle('fullscreen',isFullscreen());wake()}
+function fullscreenChanged(){
+ const active=isFullscreen();
+ document.body.classList.toggle('fullscreen',active);
+ $('#full').textContent=active?'退出全屏':'全屏';
+ wake();
+}
+$('#full').hidden=!(document.documentElement.requestFullscreen||document.documentElement.webkitRequestFullscreen);
+$('#full').onclick=async e=>{
+ if(e.detail>0)e.currentTarget.blur();
+ const active=isFullscreen(),target=active?document:document.documentElement;
+ const change=active?(target.exitFullscreen||target.webkitExitFullscreen):(target.requestFullscreen||target.webkitRequestFullscreen);
+ try{if(change)await change.call(target)}catch{fullscreenChanged()}
+};
 document.addEventListener('fullscreenchange',fullscreenChanged);
 document.addEventListener('webkitfullscreenchange',fullscreenChanged);
 $('#statsButton').onclick=()=>{statsEl.hidden=!statsEl.hidden;preference('localStorage','carplays.stats',statsEl.hidden?'0':'1')};

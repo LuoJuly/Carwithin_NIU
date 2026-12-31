@@ -16,6 +16,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.rememberScrollState
@@ -361,33 +363,27 @@ internal fun NiuKqiCredentialScreen(
         )
     }
     if (confirmRemove) {
-        AlertDialog(
-            onDismissRequest = { confirmRemove = false },
-            title = { Text("移除本机车辆凭据？") },
-            text = { Text("下次使用蓝牙需重新登录。小牛账号绑定和仪表预设会保留。") },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmRemove = false
-                    busy = true
-                    scope.launch {
-                        val ok = withContext(Dispatchers.IO) { NiuKqiCredentialVault.clear() }
-                        NiuDashCloud.invalidate()
-                        busy = false
-                        if (ok) {
-                            saved = null
-                            switchMessage = null
-                            loadedList = null
-                            failed = false
-                            message = "已移除本机车辆凭据"
-                        } else {
-                            failed = true
-                            message = "未完全移除，请重试。"
-                        }
-                    }
-                }) { Text("移除", color = MaterialTheme.colorScheme.error) }
-            },
-            dismissButton = { TextButton(onClick = { confirmRemove = false }) { Text("取消") } },
-        )
+        ConfirmVehicleRemoval(onDismiss = { confirmRemove = false }) { vehicle ->
+            confirmRemove = false
+            busy = true
+            scope.launch {
+                val ok = withContext(Dispatchers.IO) { NiuKqiCredentialVault.clearIfCurrent(vehicle) }
+                NiuDashCloud.invalidate()
+                busy = false
+                if (ok) {
+                    saved = null
+                    autoRelogin = false
+                    switchMessage = null
+                    loadedList = null
+                    failed = false
+                    message = "已移除本机车辆凭据"
+                } else {
+                    saved = NiuKqiCredentialVault.current()
+                    failed = true
+                    message = "未完全移除，请重试。"
+                }
+            }
+        }
     }
     androidx.compose.runtime.SideEffect { onBusyChanged(busy) }
     val keepLoginRow: @Composable () -> Unit = {
@@ -603,11 +599,11 @@ internal fun NiuKqiCredentialScreen(
                                 }
                             }
                         },
-                    ) { Text("更新票据") }
+                    ) { Text("刷新车辆授权") }
                 }
                 Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface) {
                     TextButton(modifier = Modifier.fillMaxWidth(), onClick = { confirmRemove = true }, enabled = !busy) {
-                        Text("移除", color = MaterialTheme.colorScheme.error)
+                        Text("移除本机车辆凭据", color = MaterialTheme.colorScheme.error)
                     }
                 }
             }
@@ -687,4 +683,27 @@ private fun NiuRecommendationCard(
             }
         }
     }
+}
+
+@Composable
+internal fun ConfirmVehicleRemoval(onDismiss: () -> Unit, onConfirm: (NiuKqiCredentials?) -> Unit) {
+    val vehicle = remember { NiuKqiCredentialVault.current() }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("移除本机车辆凭据？") },
+        text = {
+            Column {
+                vehicle?.let {
+                    RawText(niuSavedVehicleSummary(it.vehicleLabel ?: it.bleName ?: it.maskedMac()),
+                        style = MaterialTheme.typography.titleSmall)
+                    Spacer(Modifier.height(8.dp))
+                }
+                Text("将退出本机登录并关闭自动重新登录。蓝牙投屏和魔术轮下次连接时需重新授权。账号绑定和仪表预设会保留。")
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(vehicle) }) { Text("移除", color = MaterialTheme.colorScheme.error) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
 }

@@ -15499,6 +15499,21 @@
       "note": "网页文案，后续需单独接入 JavaScript/HTML 本地化。"
     },
     {
+      "id": "B067",
+      "zh": "退出全屏",
+      "en": "Exit Full Screen",
+      "sources": [
+        {
+          "path": "App/BrowserReceiverPage.swift",
+          "line": 695,
+          "arguments": []
+        }
+      ],
+      "scope": "browser",
+      "kind": "literal",
+      "note": "浏览器全屏退出按钮"
+    },
+    {
       "id": "B004",
       "zh": "全屏",
       "en": "Full Screen",

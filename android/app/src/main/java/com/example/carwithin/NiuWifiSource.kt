@@ -7,7 +7,7 @@ internal enum class NiuWifiSourceMode(val title: String, val summary: String) {
     CARLIFE("CarLife", "沿用现有 CarLife 投屏链路，不改变默认行为"),
     NAVIGATION("地图", "真实 GPS 与路线（高德 Web 服务或 GPX）独立渲染发送，不依赖 CarLife"),
     DASHBOARD("仪表", "原生骑行仪表：真实 GPS 速度、天气与可选电池/BMS 数据，不依赖 CarLife"),
-    SCREEN("投屏", "系统录屏授权后，将所选画面发送到仪表"),
+    SCREEN("整屏", "授权后将手机画面发送到仪表。横屏或智能识别失败时，通知也可能显示。"),
 }
 
 internal fun niuSourceModes(ble: Boolean): List<NiuWifiSourceMode> =

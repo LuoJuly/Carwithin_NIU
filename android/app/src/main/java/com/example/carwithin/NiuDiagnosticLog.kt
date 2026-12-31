@@ -266,7 +266,22 @@ internal fun NiuDiagnosticLogActions(
         }) { Text("清空") } },
     )
 
+    var storageExpanded by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+        OutlinedButton(onClick = { startExport(full = false) }, modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.fillMaxWidth()) {
+                Text("导出普通日志")
+                Text("日常反馈，包含本机历史日志", style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        OutlinedButton(onClick = { confirmFullExport = true }, modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.fillMaxWidth()) {
+                Text("导出完整日志")
+                Text("包含蓝牙与网络原始收发，请谨慎分享", style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(
                 onClick = {
@@ -288,56 +303,12 @@ internal fun NiuDiagnosticLogActions(
                 },
                 modifier = Modifier.weight(1f),
             ) {
-                Text("复制日志")
+                Text("复制本次日志")
+            }
+            OutlinedButton(onClick = { viewing = true }, modifier = Modifier.weight(1f)) {
+                Text(NiuLoc.template("查看日志 · {1} 个文件", files.size))
             }
         }
-        Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { startExport(full = false) }, modifier = Modifier.weight(1f)) {
-                Text("导出普通日志")
-            }
-            OutlinedButton(onClick = { confirmFullExport = true }, modifier = Modifier.weight(1f)) {
-                Text("导出完整日志")
-            }
-        }
-        Text("日志存储", Modifier.padding(top = 16.dp), style = MaterialTheme.typography.titleSmall)
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text("日志存储占用")
-            Text(android.text.format.Formatter.formatFileSize(context, files.values.sum()))
-        }
-        androidx.compose.material3.TextButton(onClick = { viewing = true }) {
-            Text("查看日志 · ${files.size} 个文件")
-        }
-        androidx.compose.material3.TextButton(onClick = { confirmClear = true }) {
-            Text("一键清理日志", color = MaterialTheme.colorScheme.error)
-        }
-        Text("默认导出目录", style = MaterialTheme.typography.titleSmall)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(
-                onClick = { treePicker.launch(null) },
-                modifier = Modifier.weight(1f),
-            ) {
-                Text(if (exportTree == null) "选择导出目录" else "更改导出目录")
-            }
-            if (exportTree != null) {
-                OutlinedButton(
-                    onClick = {
-                        NiuLogExportPrefs.setTreeUri(context, null)
-                        exportTree = null
-                        status = "已清除默认导出目录；下次导出使用系统文件选择"
-                    },
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text("停用默认目录")
-                }
-            }
-        }
-        Text(
-            if (exportTree == null) "未设置（默认关闭，仅手动导出时选择位置）"
-            else "已设置（仅手动导出时写入脱敏日志；不自动导出、不上传）",
-            modifier = Modifier.padding(top = 4.dp),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
         status?.let {
             Text(
                 it,
@@ -352,5 +323,43 @@ internal fun NiuDiagnosticLogActions(
             modifier = Modifier.padding(top = 4.dp),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        androidx.compose.material3.TextButton(onClick = { storageExpanded = !storageExpanded },
+            modifier = Modifier.fillMaxWidth()) {
+            Text(if (storageExpanded) "收起存储与导出目录" else "存储与导出目录", Modifier.weight(1f))
+            RawText(android.text.format.Formatter.formatFileSize(context, files.values.sum()))
+        }
+        if (storageExpanded) {
+            Text("默认导出目录", style = MaterialTheme.typography.titleSmall)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = { treePicker.launch(null) },
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(if (exportTree == null) "选择导出目录" else "更改导出目录")
+                }
+                if (exportTree != null) {
+                    OutlinedButton(
+                        onClick = {
+                            NiuLogExportPrefs.setTreeUri(context, null)
+                            exportTree = null
+                            status = "已清除默认导出目录；下次导出使用系统文件选择"
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("停用默认目录")
+                    }
+                }
+            }
+            Text(
+                if (exportTree == null) "未设置（默认关闭，仅手动导出时选择位置）"
+                else "已设置。仅在手动导出时写入所选目录，不会自动上传。",
+                modifier = Modifier.padding(top = 4.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            androidx.compose.material3.TextButton(onClick = { confirmClear = true }) {
+                Text("清理本机日志", color = MaterialTheme.colorScheme.error)
+            }
+        }
     }
 }

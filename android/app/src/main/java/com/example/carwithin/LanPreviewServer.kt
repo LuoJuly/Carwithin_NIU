@@ -217,9 +217,10 @@ internal class LanPreviewServer(
             #screen{position:relative;width:100%;height:100%;touch-action:none;user-select:none}
             img,video{width:100%;height:100%;object-fit:contain;pointer-events:none}
             #battery{position:absolute;inset:0}
-            button{position:fixed;right:12px;top:12px;padding:8px 12px;border:0;border-radius:8px;background:#172437d9;color:white}
-            #sound{right:82px}</style>
-            <div id="screen"><video muted playsinline hidden></video><img alt="等待 CarLife 画面" draggable="false" hidden><img id="battery" alt="" draggable="false" hidden></div><button id="fullscreen" type="button">全屏</button><button id="sound" type="button" hidden>开启声音</button>
+            #controls{position:fixed;right:12px;top:12px;left:12px;right:max(12px,env(safe-area-inset-right));top:max(12px,env(safe-area-inset-top));left:max(12px,env(safe-area-inset-left));display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;pointer-events:none}
+            button{pointer-events:auto;min-height:44px;padding:8px 12px;border:0;border-radius:12px;background:#172437d9;color:white;font:14px system-ui}</style>
+            <div id="screen"><video muted playsinline hidden></video><img alt="等待 CarLife 画面" draggable="false" hidden><img id="battery" alt="" draggable="false" hidden></div>
+            <div id="controls"><button id="sound" type="button" hidden>开启声音</button><button id="fullscreen" type="button">全屏</button></div>
             <script>
             const screenView=document.querySelector('#screen'), video=document.querySelector('video'), jpeg=document.querySelector('img');
             let pointer=null, chain=Promise.resolve(), moved=0;

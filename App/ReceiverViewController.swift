@@ -911,8 +911,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let bleRefreshButton = UIButton(type: .system)
     private let bleStatsLabel = UILabel()
     private var bleStatsTimer: Timer?
-    private let wifiPresetButton = UIButton(type: .system)
-    private let blePresetButton = UIButton(type: .system)
+    private let wifiPresetButton = HomeSettingsShortcut(title: CWL("Wi-Fi 预设"), symbol: "wifi", color: .systemBlue)
+    private let blePresetButton = HomeSettingsShortcut(title: CWL("蓝牙预设"), symbol: "antenna.radiowaves.left.and.right", color: .systemTeal)
     private weak var projectionBluetooth: NiuBluetoothViewController?
     // 小牛独立投屏（独立地图/骑行仪表）与 CarPlay 互斥；默认来源保持 CarPlay。
     private let independentCoordinator = NiuIndependentCoordinator()
@@ -921,10 +921,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var independentCompositor: UltraCompositor?
     private var lastUltraPreview: TimeInterval = 0
     private let independentPanel = NiuIndependentPanelView()
+    private var lastHomePreviewSecond: TimeInterval = -1
+    private var lastHomePreviewText = ""
     private let homeOutputRow = UIStackView()
     private let homeOutputMenu = ChoiceMenu(items: HeadUnitOutput.menuOrder.map(\.title), wrapsTitle: true)
     private var homeImportedOutputTitles: [String] = []
-    private let homeModelButton = UIButton(type: .system)
+    private let homeModelButton = HomeSettingsShortcut(title: CWL("当前车型"), symbol: "scooter", color: .systemBlue)
     private let homeSetupRow = UIStackView()
     private let homeRecoveryRow = UIStackView()
     private let homeLockHint = UILabel()
@@ -3130,19 +3132,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         startButton.configuration?.image = UIImage(systemName: "play.fill")
         startButton.configuration?.imagePadding = 8
         startButton.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 18, leading: 24, bottom: 18, trailing: 24)
-        blePresetButton.contentHorizontalAlignment = .leading
-        blePresetButton.titleLabel?.numberOfLines = 0
-        blePresetButton.titleLabel?.font = .preferredFont(forTextStyle: .body)
-        blePresetButton.titleLabel?.adjustsFontForContentSizeCategory = true
         blePresetButton.addAction(UIAction { [weak self] _ in
             guard let self, !self.homePresetShortcutsLocked else { return }
             self.openNiuBluetoothPresets()
         }, for: .touchUpInside)
-        wifiPresetButton.contentHorizontalAlignment = .leading
-        wifiPresetButton.titleLabel?.numberOfLines = 0
-        wifiPresetButton.titleLabel?.lineBreakMode = .byWordWrapping
-        wifiPresetButton.titleLabel?.font = .preferredFont(forTextStyle: .body)
-        wifiPresetButton.titleLabel?.adjustsFontForContentSizeCategory = true
         wifiPresetButton.accessibilityHint = CWL("打开 Wi-Fi 预设")
         wifiPresetButton.isHidden = true
         wifiPresetButton.addAction(UIAction { [weak self] _ in
@@ -4380,8 +4373,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     private func configureHomeVehicleControls() {
         let outputTitle = UILabel()
-        outputTitle.text = CWL("当前输出")
-        outputTitle.font = .preferredFont(forTextStyle: .headline)
+        outputTitle.text = CWL("品牌与投屏方式")
+        outputTitle.font = .preferredFont(forTextStyle: .body)
         outputTitle.adjustsFontForContentSizeCategory = true
         outputTitle.numberOfLines = 0
         outputTitle.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
@@ -4398,23 +4391,36 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }, for: .valueChanged)
         homeOutputRow.spacing = 8
         homeOutputRow.alignment = .center
-        homeOutputRow.addArrangedSubview(outputTitle)
-        homeOutputRow.addArrangedSubview(homeOutputMenu)
-        homeModelButton.contentHorizontalAlignment = .leading
-        homeModelButton.titleLabel?.numberOfLines = 0
-        homeModelButton.titleLabel?.lineBreakMode = .byWordWrapping
-        homeModelButton.titleLabel?.font = .preferredFont(forTextStyle: .body)
-        homeModelButton.titleLabel?.adjustsFontForContentSizeCategory = true
+        let icon = UIImageView(image: SettingsIcon.image("point.3.connected.trianglepath.dotted", .systemIndigo))
+        icon.setContentCompressionResistancePriority(.required, for: .horizontal)
+        homeOutputRow.addArrangedSubview(icon)
+        let minimumHeight = homeOutputRow.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
+        minimumHeight.priority = .defaultHigh
+        minimumHeight.isActive = true
+        homeOutputMenu.searchShortcut = .init(title: CWL("搜索品牌或型号")) { [weak self] in
+            guard let self, !self.homePresetShortcutsLocked else { return }
+            self.revealSettings(destination: self.outputPickerPage())
+        }
+        homeOutputRow.addArrangedSubview(HomeOutputFields(arrangedSubviews: [outputTitle, homeOutputMenu]))
         homeModelButton.addAction(UIAction { [weak self] _ in
             guard let self, !self.homePresetShortcutsLocked else { return }
             self.revealSettings(niuModels: true)
         }, for: .touchUpInside)
         homeSetupRow.spacing = 8
         homeSetupRow.distribution = .fillEqually
-        homeSetupRow.addArrangedSubview(homeActionButton(CWL("一键配置"), symbol: "wand.and.stars") { [weak self] in
+        let quickSetup = homeActionButton(CWL("一键配置"), symbol: "wand.and.stars") { [weak self] in
             guard let self, !self.homePresetShortcutsLocked, self.settingsNavigation == nil else { return }
             self.revealSettings(destination: self.niuQuickSetupRoot())
-        })
+        }
+        var primary = UIButton.Configuration.filled()
+        primary.title = CWL("一键配置")
+        primary.image = UIImage(systemName: "wand.and.stars")
+        primary.imagePadding = 5
+        primary.titleLineBreakMode = .byWordWrapping
+        primary.titleAlignment = .center
+        primary.buttonSize = .large
+        quickSetup.configuration = primary
+        homeSetupRow.addArrangedSubview(quickSetup)
         homeSetupRow.addArrangedSubview(homeActionButton(CWL("手动选车"), symbol: "list.bullet") { [weak self] in
             guard let self, !self.homePresetShortcutsLocked else { return }
             self.revealSettings(niuModels: true)
@@ -4469,7 +4475,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         if !homeModelButton.isHidden {
             let model = outputMode == .niuBLE ? photoModelDisplayTitle(NiuPhotoModel.current)
                 : Self.niuPresetSummary(NiuVideoSettings.load())
-            homeModelButton.setTitle(CWL("当前车型") + " · " + model + "  ›", for: .normal)
+            homeModelButton.display(model)
         }
         updateHomePresetShortcutLock()
     }
@@ -5116,7 +5122,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let visible = modeControl.selectedSegmentIndex == 1 && outputMode == .niuBLE
         niuBLECard.isHidden = !visible
         let selection = NiuBLEPreset.selected.map { $0.name + (visible ? CWL(" · 自动连接") : "") } ?? CWL("未选择")
-        blePresetButton.setTitle(CWL("蓝牙预设：") + selection + "  ›", for: .normal)
+        blePresetButton.display(selection)
         guard visible else { removeBLEConnection(); return }
         startBLEStatsTimer()
         refreshBLEStats()
@@ -5225,6 +5231,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let locked = homePresetShortcutsLocked
         let localNiu = modeControl.selectedSegmentIndex == 1 && isNiuProjection
         homeSetupRow.isHidden = !localNiu || locked || !(needsNiuModelSelection || (outputMode == .niuBLE && NiuBLEPreset.selected == nil))
+        startButton.isHidden = localNiu && !locked && needsNiuModelSelection
         homeOutputMenu.isEnabled = !locked && headUnitOutput.isEnabled
         homeModelButton.isEnabled = !locked
         homeLockHint.isHidden = !localNiu || !locked
@@ -5420,7 +5427,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         if hideWiFi {
             networkSummary.text = nil
-            wifiPresetButton.setTitle(nil, for: .normal)
+            wifiPresetButton.display(nil)
             wifiPresetButton.accessibilityLabel = nil
             wifiPresetButton.accessibilityValue = nil
             return
@@ -5429,14 +5436,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             let selection = outputMode == .niu && NiuDashboardAP.selected()
                 ? NiuDashboardAP.title + " · " + niuJoinSelectionDetail(for: .instrumentWiFi)
                 : homeWiFiPresetSelection()
-            let shortcut = NiuHomeWiFiPresetSummary.shortcut(selection: selection, bluetoothCarPlay: bluetoothCarPlay)
-            wifiPresetButton.setTitle(shortcut, for: .normal)
-            wifiPresetButton.accessibilityLabel = bluetoothCarPlay ? CWL("外部 Wi-Fi") : CWL("Wi-Fi 预设")
+            wifiPresetButton.display(selection, title: bluetoothCarPlay ? CWL("外部 Wi-Fi") : CWL("Wi-Fi 预设"))
             wifiPresetButton.accessibilityHint = CWL("打开 Wi-Fi 预设")
             wifiPresetButton.accessibilityValue = selection
             networkSummary.text = nil
         } else {
-            wifiPresetButton.setTitle(nil, for: .normal)
+            wifiPresetButton.display(nil)
             wifiPresetButton.accessibilityLabel = nil
             wifiPresetButton.accessibilityValue = nil
             networkSummary.text = CWL("让两台设备连接同一个 Wi-Fi。")
@@ -11408,10 +11413,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 sections.append(SettingsSection([
                     .page(CWL("画面来源"), icon: ("rectangle.stack", .systemIndigo), detail: { [weak self] in
                         CWL("跟随首页") + " · " + (self?.niuSourceTitle(NiuIndependentSettings.sourceMode()) ?? "")
-                    }) { [unowned self] in self.pictureSourcePage() },
-                    .page(CWL("随车自动化"), icon: ("powerplug", .systemOrange)) { [unowned self] in
-                        self.automationPage()
-                    }
+                    }) { [unowned self] in self.pictureSourcePage() }
                 ]))
                 #if os(iOS) && !targetEnvironment(macCatalyst)
                 sections += niuAutomationSections()
@@ -13213,6 +13215,7 @@ extension ReceiverViewController {
         settings.refreshAfterMotion = niuMotionRefreshSwitch.isOn
         _ = commitNiuManualSettings(&settings)
         refreshNiuIdleStatus()
+        reloadVisibleSettings()
     }
 
     private var selectedNiuLinkMode: NiuWifiLinkMode {
@@ -14059,7 +14062,9 @@ extension ReceiverViewController {
         updatePictureInPicturePolicy()
     }
 
-    private var editingLockedFooter: String? { running ? CWL("CarPlay 运行中，停止后才能修改这些设置。") : nil }
+    private var editingLockedFooter: String? {
+        running || waitingForNetwork ? CWL("停止投屏后可更改车辆、连接和画面来源。") : nil
+    }
     private func onOff(_ toggle: UISwitch) -> () -> String? { { toggle.isOn ? CWL("开") : CWL("关") } }
     private func page(_ title: String, _ build: @escaping () -> [SettingsSection]) -> SettingsPageController {
         SettingsPageController(title: title, build: build)
@@ -14517,7 +14522,7 @@ extension ReceiverViewController {
     private func settingsIndex() -> [SettingsSection] {
         var vehicle = SettingsRow.page(CWL("车辆与连接"), icon: ("scooter", .systemBlue)) { [unowned self] in
             self.vehicleConnectionPage()
-        }.searchable(CWL("当前输出"), CWL("连接与输出"), CWL("切换品牌"), "AirPlay", "CarLink", "CarLife", CWL("浏览器"))
+        }.searchable(CWL("连接与输出"))
         vehicle.subtitle = { [unowned self] in
             let name = self.vehiclePresetDetailTitle() ?? self.headUnitOutput.selectedTitle
             if self.outputMode == .niu {
@@ -14540,12 +14545,11 @@ extension ReceiverViewController {
         let automation = SettingsRow.page(CWL("自动启停与后台"), icon: ("clock.arrow.circlepath", .systemOrange),
             detail: { [weak self] in self?.autoStartStatusSummary() }) { [unowned self] in
                 self.backgroundSettingsPage()
-            }.searchable(CWL("后台与自动化"), CWL("供电与锁屏"), CWL("随车自动化"), CWL("锁屏与后台继续运行"),
-                         CWL("定位权限"), CWL("后台定位保活"), CWL("画中画开启时机"), CWL("自动启动"), CWL("快捷指令"))
+            }.searchable(CWL("后台与自动化"))
         let diagnostics = SettingsRow.page(CWL("诊断与日志"), icon: ("waveform.path.ecg", .systemTeal),
             detail: { LocalDiagnosticLog.isDebugModeEnabled ? CWL("调试模式已开启") : nil }) { [unowned self] in
                 self.diagnosticsPage()
-            }.searchable(CWL("诊断与实验"), CWL("上次投屏中断记录"), CWL("调试模式"), CWL("蓝牙连接与调试"))
+            }.searchable(CWL("诊断与实验"), CWL("上次投屏中断记录"))
         return [
             SettingsSection([vehicle]),
             SettingsSection(CWL("投屏"), projection),
@@ -14556,8 +14560,8 @@ extension ReceiverViewController {
             SettingsSection(CWL("支持"), [
                 diagnostics,
                 .page(CWL("帮助与关于"), icon: ("questionmark.circle.fill", .systemGray)) { [unowned self] in self.helpSettingsPage() },
-                .page(CWL("请我喝杯咖啡"), icon: ("cup.and.saucer.fill", .systemPink)) { DeveloperSupportViewController() }
-                    .searchable(CWL("赞赏与支持"), CWL("赞助名单"))
+                .page(CWL("请我喝杯咖啡"), icon: ("cup.and.saucer.fill", .systemPink),
+                      detail: { "LuoJuly" }) { DeveloperSupportViewController() }
             ])
         ]
     }
@@ -14588,11 +14592,97 @@ extension ReceiverViewController {
     private func vehicleConnectionPage() -> SettingsPageController {
         page(CWL("车辆与连接")) { [unowned self] in
             var rows: [SettingsRow] = [
-                .control(CWL("当前输出"), icon: ("point.3.connected.trianglepath.dotted", .systemIndigo), self.headUnitOutput)
+                self.outputPickerRow()
             ]
             rows += self.vehicleSettingsRows()
             return [SettingsSection(rows), SettingsSection(self.connectionSettingsRows())]
         }
+    }
+
+    private func outputPickerRow() -> SettingsRow {
+        .page(CWL("品牌与投屏方式"), icon: ("point.3.connected.trianglepath.dotted", .systemIndigo),
+              detail: { [unowned self] in self.headUnitOutput.selectedTitle }) { [unowned self] in
+            self.outputPickerPage()
+        }.searchable(CWL("当前输出"), CWL("切换品牌"), "CarLink", "CarLife", "AirPlay", CWL("浏览器"))
+    }
+
+    private func outputPickerPage() -> SettingsPageController {
+        let picker = page(CWL("品牌与投屏方式")) { [unowned self] in self.outputPickerSections("") }
+        picker.enableSearch(placeholder: CWL("搜索品牌或型号")) { [unowned self] in self.outputPickerSections($0) }
+        return picker
+    }
+
+    private func outputPickerSections(_ query: String) -> [SettingsSection] {
+        guard !homePresetShortcutsLocked, headUnitOutput.isEnabled else {
+            return [SettingsSection([.note(CWL("停止投屏后可更改车辆、连接和画面来源。"), icon: ("lock.fill", .systemGray))])]
+        }
+        let builtIn = HeadUnitOutput.menuOrder
+        let names = builtIn.map(\.title) + vehiclePresets.map(\.preset.displayName)
+        let brands = headUnitOutput.groups
+        let niu = [HeadUnitOutput.niu.menuIndex, HeadUnitOutput.niuBLE.menuIndex]
+        let grouped = Set(brands.flatMap(\.indices))
+        let general = builtIn.indices.filter { !grouped.contains($0) }
+        let external = builtIn.indices.filter { grouped.contains($0) && !niu.contains($0) }
+        func searchKey(_ text: String) -> String {
+            text.folding(options: [.caseInsensitive, .widthInsensitive, .diacriticInsensitive], locale: .current)
+                .components(separatedBy: CharacterSet.alphanumerics.inverted).joined()
+        }
+        let needle = searchKey(query)
+        var sections: [SettingsSection] = []
+        func add(_ heading: String, _ indices: [Int], icon: String) {
+            var rows: [SettingsRow] = []
+            for index in indices {
+                let brand = (brands + headUnitOutput.leadingGroups).first { $0.indices.contains(index) }?.title ?? ""
+                let title = names[index]
+                let importedID = index < builtIn.count ? nil : vehiclePresets[index - builtIn.count].id
+                guard needle.isEmpty || searchKey([heading, brand, title].joined()).contains(needle) else { continue }
+                var row = SettingsRow.action(title, icon: (icon, .systemBlue)) { [weak self] in
+                    guard let self else { return }
+                    if let importedID {
+                        self.selectImportedVehicle(importedID)
+                    } else {
+                        self.selectOutput(index)
+                    }
+                }
+                row.checked = { [weak self] in self?.headUnitOutput.selectedSegmentIndex == index }
+                if !brand.isEmpty, !title.localizedCaseInsensitiveContains(brand) { row.subtitle = { brand } }
+                rows.append(row)
+            }
+            if !rows.isEmpty { sections.append(SettingsSection(heading, rows)) }
+        }
+        add(CWL("小牛"), niu, icon: "scooter")
+        if !needle.isEmpty {
+            // Reuse the preset page and its confirmation flow. A search must never select a vehicle.
+            func addModels(_ title: String, _ names: [String]) {
+                let rows = names.filter { searchKey($0).contains(needle) }.map { name in
+                    SettingsRow.page(name, icon: ("scooter", .systemBlue)) { [unowned self] in
+                        self.niuModelPresetsPage().focusing(name)
+                    }
+                }
+                if !rows.isEmpty { sections.append(SettingsSection(title, rows)) }
+            }
+            addModels(CWL("小牛 Wi-Fi 投屏"), NiuPreset.byModelYear.map { $0.modelName ?? $0.title })
+            addModels(CWL("小牛蓝牙投屏"), NiuPhotoModel.byModelYear.map(\.title))
+        }
+        add(CWL("其他品牌"), external, icon: "car.fill")
+        add(CWL("浏览器与通用投屏"), general, icon: "display")
+        add(CWL("已导入车型"), Array(builtIn.count..<names.count), icon: "shippingbox.fill")
+        return sections.isEmpty ? [SettingsSection([.note(CWL("没有找到匹配的品牌或车型。"))])] : sections
+    }
+
+    private func selectImportedVehicle(_ id: String) {
+        guard let index = vehiclePresets.firstIndex(where: { $0.id == id }) else { return }
+        selectOutput(HeadUnitOutput.menuOrder.count + index)
+    }
+
+    private func selectOutput(_ index: Int) {
+        guard !homePresetShortcutsLocked, headUnitOutput.isEnabled,
+              (0..<headUnitOutput.numberOfSegments).contains(index) else { return }
+        if index != headUnitOutput.selectedSegmentIndex {
+            headUnitOutput.selectedSegmentIndex = index
+            headUnitOutputChanged()
+        }
+        settingsNavigation?.popViewController(animated: true)
     }
 
     private func vehicleSettingsRows() -> [SettingsRow] {
@@ -14624,21 +14714,26 @@ extension ReceiverViewController {
             }) { [unowned self] in self.presetsPage() })
         }
         if isNiuProjection {
-            rows.append(.page(CWL("蓝牙预设"), icon: ("antenna.radiowaves.left.and.right", .systemBlue),
-                detail: { [unowned self] in
+            var preset = SettingsRow.page(CWL("蓝牙预设"), icon: ("antenna.radiowaves.left.and.right", .systemBlue)) { [unowned self] in
+                self.niuBluetoothPresetsPage()
+            }.searchable(CWL("仪表协议"), CWL("车型默认参数"), "20", "21")
+            preset.subtitle = { [unowned self] in
                     let device = NiuBLEPreset.selected?.name ?? CWL("未选择")
+                    let prefix = CWL("选择仪表与协议") + " · "
                     if self.outputMode == .niu {
-                        guard let version = self.niuWiFiBLEVersion() else { return device }
-                        return CWL("蓝牙 {1} · {2}", [String(version), device])
+                        guard let version = self.niuWiFiBLEVersion() else { return prefix + device }
+                        return prefix + CWL("蓝牙 {1} · {2}", [String(version), device])
                     }
                     let version = self.niuBLEDisplayedProtocolVersion(for: NiuPhotoModel.current)
-                    return CWL("蓝牙 {1} · {2}", [String(describing: version), device])
-                }) { [unowned self] in self.niuBluetoothPresetsPage() }
-                    .searchable(CWL("仪表协议"), CWL("车型默认参数"), "20", "21"))
+                    return prefix + CWL("蓝牙 {1} · {2}", [String(describing: version), device])
+            }
+            rows.append(preset)
             if outputMode == .niu {
-                rows.append(.page(CWL("蓝牙辅助"), icon: ("dot.radiowaves.left.and.right", .systemTeal)) { [unowned self] in
+                rows.append(.page(CWL("蓝牙辅助"), icon: ("dot.radiowaves.left.and.right", .systemTeal), detail: { [unowned self] in
+                    self.niuNavigationActionsAvailable ? CWL("导航联动") : CWL("查看连接状态")
+                }) { [unowned self] in
                     self.page(CWL("蓝牙辅助")) { [unowned self] in self.niuWiFiBLESections() }
-                }.searchable(CWL("蓝牙输出设置"), CWL("自动进入图片导航"), CWL("自动退出图片导航"), CWL("自动结束普通导航")))
+                }.searchable(CWL("蓝牙输出设置")))
             }
         }
         if requiresLocalCarPlayChecks && !projectionStyle.standalone {
@@ -14666,7 +14761,7 @@ extension ReceiverViewController {
         }
         if isNiuProjection {
             rows.append(.page(CWL("蓝牙管理"), icon: ("antenna.radiowaves.left.and.right", .systemBlue),
-                detail: { NiuBLEPreset.selected?.name ?? CWL("未选择") }) { [unowned self] in
+                detail: { CWL("扫描、添加或移除") }) { [unowned self] in
                 self.makeNiuBluetoothController(.bluetoothManagement)
             })
         }
@@ -14763,7 +14858,7 @@ extension ReceiverViewController {
             var background: [SettingsRow] = [
                 .control(CWL("锁屏与后台继续运行"), icon: ("lock.fill", .systemPurple), keepAliveSwitch)
             ]
-            if !isNiuProjection && UIDevice.current.userInterfaceIdiom == .phone {
+            if isNiuProjection || UIDevice.current.userInterfaceIdiom == .phone {
                 background.append(.page(CWL("随车自动化"), icon: ("powerplug", .systemOrange), detail: { [unowned self] in
                     var values: [String] = []
                     if self.followPower.isOn {
@@ -14776,7 +14871,8 @@ extension ReceiverViewController {
                     return values.isEmpty ? CWL("供电与锁屏") : values.joined(separator: " · ")
                 }) { [unowned self] in self.automationPage() })
             }
-            background += [
+            background.append(.control(CWL("画中画开启时机"), icon: ("pip.fill", .systemIndigo), pictureInPictureTiming))
+            let location: [SettingsRow] = [
                 .control(CWL("后台定位保活"), icon: ("location.fill", .systemGreen), globalLocationKeepAliveSwitch),
                 .action(CWL("定位权限"), icon: ("location.circle", .systemGray), detail: { [unowned self] in
                     Self.niuLocationAuthorizationSummary(self.niuLocationKeepAlive.authorizationStatus)
@@ -14784,17 +14880,20 @@ extension ReceiverViewController {
                     if let url = URL(string: UIApplication.openSettingsURLString) {
                         UIApplication.shared.open(url)
                     }
-                },
-                .control(CWL("画中画开启时机"), icon: ("pip.fill", .systemIndigo), pictureInPictureTiming)
+                }
             ]
             var sections: [SettingsSection] = []
             if !projectionStyle.standalone { sections.append(SettingsSection([self.autoStartDisclosureRow()])) }
             sections.append(
                 SettingsSection(CWL("后台与自动化"),
-                    footer: projectionStyle.standalone || usesLocalIndependentNiuSource ? nil : CWL("锁屏投屏需允许锁定时使用 CarPlay。定位保活需“始终”权限，会增加耗电，不保存或上传坐标。"),
-                    details: projectionStyle.standalone || usesLocalIndependentNiuSource ? nil : CWL("锁屏前，请在 iPhone「设置 › 通用 › CarPlay › CarWithin」中打开「锁定时允许 CarPlay」。后台运行会增加耗电。画中画仅显示实时画面。离开 App 时自动开启需打开 iPhone「设置 › 通用 › 画中画」中的自动选项。\n所有车型默认开启后台定位保活，启动 App 时分步申请“始终”权限。仅在投屏运行且已获“始终”定位权限时生效。停止/关闭/失权立即释放。开启后，Ultra 投屏还会在后台持续获取 GPS 车速，可能增加耗电。测速不保存或上传坐标，不改变后台音频、画中画或地图定位。iOS 可能回收后台定位或挂起 App，开启不保证一定不断连。"),
+                    footer: projectionStyle.standalone || usesLocalIndependentNiuSource ? nil : CWL("锁屏前，请在 iPhone「设置 › 通用 › CarPlay › CarWithin」中打开「锁定时允许 CarPlay」。"),
+                    details: CWL("后台运行会增加耗电。画中画仅显示实时画面。离开 App 时自动开启需打开 iPhone「设置 › 通用 › 画中画」中的自动选项。"),
                     background)
             )
+            sections.append(SettingsSection(CWL("后台定位"),
+                footer: CWL("定位保活需“始终”权限，会增加耗电。此功能不保存或上传坐标。"),
+                details: CWL("仅在投屏运行且已获“始终”定位权限时生效。停止投屏、关闭开关或失去权限后停止定位保活。Ultra 投屏还会使用后台 GPS 车速。系统可能挂起应用，开启后仍可能断连。"),
+                location))
             return sections
         }
     }
@@ -14807,7 +14906,7 @@ extension ReceiverViewController {
             },
             .page(CWL("关于"), icon: ("info.circle.fill", .systemGray), detail: {
                 Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String
-            }) { [unowned self] in self.aboutPage() }.searchable(CWL("版本"), CWL("许可"), CWL("致谢"))
+            }) { [unowned self] in self.aboutPage() }.searchable(CWL("版本"), CWL("许可"))
         ]
     }
 
@@ -14826,30 +14925,101 @@ extension ReceiverViewController {
                 .components(separatedBy: CharacterSet.alphanumerics.inverted).joined()
         }
         let query = normalized(term)
-        var entries = settingsIndex().flatMap { $0.rows }
-        entries += vehicleSettingsRows() + connectionSettingsRows() + deviceManagementRows()
-        entries += layoutSettingsRows()
-        if !projectionStyle.standalone { entries += soundSettingsRows() }
-        entries += helpRows() + diagnosticToolRows()
-        entries.append(.page(CWL("日志"), icon: ("doc.text.fill", .systemGray)) { [unowned self] in
+        var matches: [SettingsRow] = []
+        var exact: [SettingsRow] = []
+        func add(_ rows: [SettingsRow], _ path: [String], scope: String? = nil) {
+            guard !query.isEmpty else { return }
+            for var row in rows {
+                let title = normalized(row.title)
+                guard title.contains(query) || row.searchAliases.contains(where: { normalized($0).contains(query) }) else { continue }
+                let location = ([CWL("设置")] + path).joined(separator: " › ") + (scope.map { " · " + $0 } ?? "")
+                row.subtitle = { location }
+                if title == query { exact.append(row) } else { matches.append(row) }
+            }
+        }
+        func targets(_ labels: [String], path: [String], icon: String, scope: String? = nil,
+                     make: @escaping () -> SettingsPageController) {
+            add(labels.map { title in
+                SettingsRow.page(title, icon: (icon, .systemBlue)) { make().focusing(title) }
+            }, path, scope: scope)
+        }
+        let vehicles = CWL("车辆与连接")
+        let help = CWL("帮助与关于")
+        let diagnostics = CWL("诊断与日志")
+        let background = CWL("自动启停与后台")
+        let advanced = CWL("高级传输")
+        add(settingsIndex().flatMap { $0.rows }, [])
+        add([outputPickerRow()] + vehicleSettingsRows() + connectionSettingsRows(), [vehicles])
+        add(deviceManagementRows(), [vehicles, CWL("设备与网络")])
+        add(layoutSettingsRows(), [CWL("画面与布局")])
+        if !projectionStyle.standalone {
+            add(soundSettingsRows(), [CWL("声音与按键")])
+            add([autoStartDisclosureRow().searchable(CWL("自动启动"), CWL("快捷指令"))], [background])
+        }
+        var backgroundTargets = [CWL("锁屏与后台继续运行"), CWL("定位权限"), CWL("后台定位保活"), CWL("画中画开启时机")]
+        if UIDevice.current.userInterfaceIdiom == .phone || isNiuProjection { backgroundTargets.append(CWL("随车自动化")) }
+        targets(backgroundTargets, path: [background], icon: "clock.arrow.circlepath") { [unowned self] in self.backgroundSettingsPage() }
+        add(helpRows(), [help])
+        let about = [help, CWL("关于")]
+        add([.page(CWL("开发与测试贡献"), icon: ("hands.sparkles.fill", .systemOrange)) {
+            ContributionsViewController()
+        }.searchable(CWL("赞赏与支持"), CWL("致谢"))], about)
+        let directory = about + [CWL("赞赏与支持")]
+        add([.page(CWL("小牛版赞赏名单"), icon: ("heart.fill", .systemPink)) {
+            ContributionsViewController(focus: .niuSupporters)
+        }.searchable(CWL("赞助名单"), CWL("小牛版赞助名单")),
+             .page(CWL("CarWithin 原作者 赞赏名单"), icon: ("heart.fill", .systemOrange)) {
+            ContributionsViewController(focus: .supporters)
+        }.searchable(CWL("赞助名单"), CWL("原作者赞助名单"))], directory)
+        add(diagnosticToolRows(), [diagnostics])
+        add([.page(CWL("日志"), icon: ("doc.text.fill", .systemGray)) { [unowned self] in
             self.logPage()
-        }.searchable(CWL("日志管理"), CWL("导出完整日志"), CWL("存储摘要")))
+        }.searchable(CWL("日志管理"), CWL("存储摘要"))], [diagnostics])
+        targets([CWL("调试模式"), CWL("导出普通日志"), CWL("导出完整日志"), CWL("查看日志")],
+                path: [diagnostics, CWL("日志")], icon: "doc.text.fill") { [unowned self] in self.logPage() }
         if isNiuProjection {
-            entries.append(niuBackupLink().searchable(CWL("实测参数"), CWL("恢复默认设置")))
-            entries.append(.page(CWL("高级传输"), icon: ("slider.horizontal.3", .systemIndigo)) { [unowned self] in
+            add([niuBackupLink().searchable(CWL("实测参数"), CWL("恢复默认设置")),
+                 .page(advanced, icon: ("slider.horizontal.3", .systemIndigo)) { [unowned self] in
                 self.niuAdvancedTransmissionPage()
             }.searchable(CWL("分片"), CWL("自动重连"), CWL("延迟"),
                          outputMode == .niu ? CWL("心跳") : CWL("回执与超时"),
-                         outputMode == .niu ? CWL("编码参数") : CWL("时序与保活")))
+                         outputMode == .niu ? CWL("编码参数") : CWL("时序与保活"))], [outputSettingsTitle])
         }
         if outputMode == .niuBLE {
-            entries.append(.page(CWL("投屏策略"), icon: ("arrow.triangle.branch", .systemIndigo)) { [unowned self] in
+            add([.page(CWL("投屏策略"), icon: ("arrow.triangle.branch", .systemIndigo)) { [unowned self] in
                 self.niuImageStrategyPage()
-            }.searchable(CWL("投屏方式"), CWL("静止画面保活")))
+            }.searchable(CWL("投屏方式"), CWL("静止画面保活"))], [outputSettingsTitle])
+            targets([CWL("高清图片"), CWL("自适应传输")] + (NiuPhotoField.hdNavigation ? [CWL("图片编码器")] : []),
+                    path: [outputSettingsTitle], icon: "photo") { [unowned self] in self.headUnitPage() }
+            targets([CWL("有限自动重连")], path: [outputSettingsTitle, advanced], icon: "arrow.clockwise") { [unowned self] in
+                self.niuAdvancedTransmissionPage()
+            }
         }
-        let matches = entries.filter { row in
-            !query.isEmpty && ([row.title] + row.searchAliases).contains { normalized($0).contains(query) }
+        if outputMode == .niu {
+            let link = NiuWifiLinkSettings.load()
+            let ap = link.mode == .instrumentWiFi && NiuDashboardAP.selected()
+            let scope = ap ? NiuDashboardAP.title : link.mode.shortTitle
+            if niuNavigationActionsAvailable {
+                targets([CWL("自动进入图片导航"), CWL("自动结束普通导航"), CWL("自动退出图片导航")],
+                        path: [vehicles, CWL("蓝牙辅助")], icon: "location.fill", scope: CWL("蓝牙 21 导航")) { [unowned self] in
+                    self.page(CWL("蓝牙辅助")) { [unowned self] in self.niuWiFiBLESections() }
+                }
+            }
+            func wifi(_ panel: WiFiPanel, title: String, labels: [String], icon: String) {
+                let path = panel == .refresh || panel == .resolution ? [outputSettingsTitle] : [outputSettingsTitle, advanced]
+                add([niuWiFiLink(panel, title, icon, .systemBlue)], path, scope: scope)
+                targets(labels, path: path + [title], icon: icon, scope: scope) { [unowned self] in self.wifiPanelPage(panel, title: title) }
+            }
+            wifi(.protection, title: CWL("大帧保护"), labels: [CWL("大帧动态压缩")], icon: "shield")
+            wifi(.heartbeat, title: CWL("心跳与自动重连"), labels: [CWL("整帧写入超时保护"), CWL("链路卡顿自动重连")]
+                 + (ap ? [CWL("断线后同车重新授权"), CWL("连接保活")] : []), icon: "heart.fill")
+            wifi(.fragments, title: CWL("分片与延迟"), labels: [CWL("主动延迟")], icon: "clock")
+            wifi(.refresh, title: CWL("画面刷新"), labels: [CWL("自动刷新画面"), CWL("静止刷新间隔"), CWL("大变化后刷新画面")], icon: "arrow.clockwise")
+            wifi(.resolution, title: CWL("分辨率与帧率"), labels: [CWL("发送帧率"), CWL("仪表与分辨率")]
+                 + (usesLocalIndependentNiuSource ? [] : [CWL("CarPlay 源帧率")]), icon: "display")
+            add([stallRecoveryLink()], [outputSettingsTitle], scope: scope)
         }
+        matches = exact + matches
         if matches.isEmpty { return [SettingsSection(footer: CWL("没有匹配的设置，请尝试其他关键词。"), [])] }
         return [SettingsSection(matches)]
     }
@@ -15038,7 +15208,7 @@ extension ReceiverViewController {
             let dashboard = self.activeCluster?.ultra
             let scope = dashboard == nil ? self.ultraDockScope : dashboard?.dockCalibration?.scope
             let controller = UIHostingController(rootView: CarPlayModePicker(supportsUltra: self.supportsUltra,
-                bluetoothProjection: self.outputMode == .niuBLE, output: self.instrumentOutputSize(nil),
+                bluetoothProjection: self.outputMode == .niuBLE, niuProjection: self.isNiuProjection, output: self.instrumentOutputSize(nil),
                 dockScope: scope, transientDockReport: dashboard?.transientDockReport ?? "", onContentChange: { [weak self] in
                 self?.sameDevice.startGuidanceIfNeeded()
             }, sourceLocked: self.isNiuProjection && !self.niuSourceSelectionEditable, onSourceChange: { [weak self] source in
@@ -15324,9 +15494,8 @@ extension ReceiverViewController {
             func refresh() {
                 let rect = self.loadViewArea(output: output).rect(width: plan.width, height: plan.height)
                 preview.update(width: plan.width, height: plan.height, area: rect)
-                summary.text = CWL("输出画面 {1}×{2}；CarPlay 区域 {3}×{4}，起点 ({5}, {6})。", [
-                    String(plan.width), String(plan.height), String(rect.width), String(rect.height),
-                    String(rect.x), String(rect.y)])
+                summary.text = CWL("可见区域 {1}×{2}，输出画面 {3}×{4}", [
+                    String(rect.width), String(rect.height), String(plan.width), String(plan.height)])
             }
             refresh()
             let current = self.loadViewArea(output: output)
@@ -15361,7 +15530,14 @@ extension ReceiverViewController {
                     margin(CWL("上"), \.top, limit: plan.height),
                     margin(CWL("下"), \.bottom, limit: plan.height)
                 ]),
-                SettingsSection([.action(CWL("恢复全屏"), icon: ("arrow.up.left.and.arrow.down.right", .systemGray)) { [unowned self] in
+                SettingsSection([.action(CWL("恢复车型默认"), icon: ("arrow.counterclockwise", .systemBlue)) { [unowned self] in
+                    guard !self.running else { return }
+                    let defaults = isNiuOutput
+                        ? DisplayViewArea.niuDefaultArea(model: NiuVideoSettings.load().model)
+                        : DisplayViewArea.defaultArea(output: output, instrument: self.viewAreaInstrumentKey)
+                    self.saveViewArea(defaults, output: output)
+                    (self.settingsNavigation?.topViewController as? SettingsPageController)?.reload()
+                }, .action(CWL("四边归零"), icon: ("arrow.up.left.and.arrow.down.right", .systemGray)) { [unowned self] in
                     guard !self.running else { return }
                     self.saveViewArea(.full, output: output)
                     (self.settingsNavigation?.topViewController as? SettingsPageController)?.reload()
@@ -16211,18 +16387,13 @@ extension ReceiverViewController {
             row.subtitle = {
                 let width = NiuPhotoField.width.read(for: model)
                 let height = NiuPhotoField.height.read(for: model)
-                let interval = NiuPhotoField.interval.read(for: model)
                 let observed = NiuBLEPreset.selected.flatMap {
                     NiuBLEPresetMetadata.lastProtocol(for: $0.digest)
                 }
                 let defaultVersion = model.defaultBLEProtocolVersion(observed: observed)
                 let protocolLabel = CWL("蓝牙 {1}", [String(describing: (defaultVersion))])
-                let associated = NiuBLEPreset.associatedPresets(with: model)
-                let linkedText = associated.isEmpty ? "" : " · " +
-                    CWL("关联设备：{1}", [associated.map(\.name).joined(separator: ", ")])
-                return protocolLabel + " · " + CWL("外部 Wi-Fi") +
-                    " · JPEG \(width)×\(height) · \(interval) ms" +
-                    (model.showsVerificationBadge ? CWL(" · 未验证") : "") + linkedText
+                return protocolLabel + " · JPEG \(width)×\(height)" +
+                    (model.showsVerificationBadge ? CWL(" · 未验证") : "")
             }
             row.checked = { [weak self] in
                 self?.outputMode == .niuBLE && NiuPhotoModel.current == model &&
@@ -16540,16 +16711,20 @@ extension ReceiverViewController {
                 }
             ]
         }
-        var refresh: [SettingsRow] = [
-            .page(CWL("自动刷新画面"), icon: ("arrow.triangle.2.circlepath", .systemIndigo), detail: { NiuVideoSettings.load().autoRefresh.title }) { [unowned self] in self.niuAutoRefreshPage() },
-            .control(CWL("大变化后刷新画面"), icon: ("waveform.path.ecg", .systemTeal), niuMotionRefreshSwitch),
-        ]
+        let delayed = settings.advanced.activeDelayEnabled
+        let paused = CWL("已开启，主动延迟期间暂停")
+        var automatic = SettingsRow.page(CWL("自动刷新画面"), icon: ("arrow.triangle.2.circlepath", .systemIndigo),
+                                          detail: { NiuVideoSettings.load().autoRefresh.title }) { [unowned self] in self.niuAutoRefreshPage() }
+        var motion = SettingsRow.control(CWL("大变化后刷新画面"), icon: ("waveform.path.ecg", .systemTeal), niuMotionRefreshSwitch)
+        if delayed && settings.autoRefresh != .off { automatic.subtitle = { settings.autoRefresh.title + " · " + paused } }
+        if delayed && settings.refreshAfterMotion { motion.subtitle = { paused } }
+        var refresh: [SettingsRow] = [automatic, motion]
         var transport: [SettingsRow] = [
             niuToggleRow(CWL("整帧写入超时保护"), icon: ("timer", .systemBlue),
                          value: settings.advanced.frameWriteTimeout, enabled: editable) { [unowned self] value in
                 self.saveNiuAdvanced { $0.frameWriteTimeout = value }
             },
-            niuToggleRow(CWL("链路卡顿重连"), icon: ("arrow.clockwise", .systemGreen),
+            niuToggleRow(CWL("链路卡顿自动重连"), icon: ("arrow.clockwise", .systemGreen),
                          value: settings.advanced.linkWatchdogReconnect, enabled: editable) { [unowned self] value in
                 self.saveNiuAdvanced { $0.linkWatchdogReconnect = value }
                 self.log("小牛投屏：链路看门狗\(value ? "已开启" : "已关闭")，下次启动生效")
@@ -16603,12 +16778,12 @@ extension ReceiverViewController {
                 NiuFrameOptions.targets.filter { $0 <= frame.trigger }, " KiB", ap: ap))
             compression.append(self.frameChoice(CWL("最大重编码次数"), \.retries, [1, 2], CWL(" 次"), ap: ap))
         }
-        refresh.append(
-            .page(CWL("静止刷新间隔"), icon: ("timer", .systemTeal), detail: {
-                NiuVideoSettings.load().advanced.staticRefreshInterval.title
-            }) { [unowned self] in self.niuStaticRefreshIntervalPage() }
-        )
         let showEffects = settings.advanced.staticRefreshInterval != .off
+        var still = SettingsRow.page(CWL("静止刷新间隔"), icon: ("timer", .systemTeal), detail: {
+            NiuVideoSettings.load().advanced.staticRefreshInterval.title
+        }) { [unowned self] in self.niuStaticRefreshIntervalPage() }
+        if delayed && showEffects { still.subtitle = { settings.advanced.staticRefreshInterval.title + " · " + paused } }
+        refresh.append(still)
         if showEffects {
             refresh.append(
                 .page(CWL("刷新方式"), icon: ("sparkles", .systemIndigo), detail: {
@@ -16652,16 +16827,18 @@ extension ReceiverViewController {
         case .fragments:
             return [SettingsSection(CWL("分片与延迟"), footer: CWL("自适应分片以逐片发送间隔为下限。主动延迟会使画面和导航提示滞后，并暂停自动刷新和静止动效。"), fragments)]
         case .refresh:
+            if delayed { refresh.append(activeDelayLink()) }
             let footer = settings.advanced.activeDelayEnabled
                 ? CWL("主动延迟已开启，自动刷新和静止动效已暂停。")
                 : CWL("静止刷新与弹跳图案可独立设置。")
-            return [SettingsSection(CWL("画面刷新"), footer: footer, refresh)]
+            return [SettingsSection(CWL("画面刷新"), footer: footer, refresh),
+                    niuStickerSection(settings.advanced.frames, editable: editable, showDelayLink: false)]
         case .heartbeat, .handshake:
             return [niuTransportSection(linkRows: transport, handshake: panel == .handshake)]
         }
     }
 
-    private func niuStickerSection(_ frame: NiuFrameOptions, editable: Bool) -> SettingsSection {
+    private func niuStickerSection(_ frame: NiuFrameOptions, editable: Bool, showDelayLink: Bool = true) -> SettingsSection {
         var stickers = [niuToggleRow(CWL("自定义弹跳图案"), icon: ("photo", .systemPurple),
             value: frame.sticker, enabled: editable) { [unowned self] value in
                 self.saveNiuAdvanced {
@@ -16669,6 +16846,10 @@ extension ReceiverViewController {
                 }
             }]
         if frame.sticker {
+            if NiuVideoSettings.load().advanced.activeDelayEnabled {
+                stickers[0].subtitle = { CWL("已开启，主动延迟期间暂停") }
+                if showDelayLink { stickers.append(activeDelayLink()) }
+            }
             stickers.append(.page(CWL("图案显示时机"), icon: ("timer", .systemTeal), detail: {
                 NiuVideoSettings.load().advanced.frames.stickerWaitSeconds == 0 ? CWL("始终显示") : CWL("静止后显示")
             }) { [unowned self] in
@@ -17596,39 +17777,37 @@ extension ReceiverViewController {
             let slider = MPVolumeView()
             slider.showsRouteButton = false
             slider.heightAnchor.constraint(greaterThanOrEqualToConstant: 36).isActive = true
-            var wheelRows: [SettingsRow] = []
-            let wheelSupportedOutput = outputMode == .niu || outputMode == .niuBLE
+            let wheelSupportedOutput = isNiuProjection
             let wheelEnabled = wheelSupportedOutput && wheel.isOn
+            var sections: [SettingsSection] = []
             if wheelSupportedOutput {
-                wheelRows = [
+                var wheelRows: [SettingsRow] = [
                     .control(CWL("小牛魔术轮"), icon: ("dial.high", .systemPurple), wheel)
                 ]
-                wheelRows.append(.control(CWL("旋钮方向反转"), icon: ("arrow.left.arrow.right", .systemPurple), wheelInvert))
-                if wheelEnabled, handlebarMapping != .custom {
+                if wheelEnabled {
+                    let mapZoom = savedSwitch(NiuWheelSettings.mapZoomKey(output: outputMode.rawValue),
+                                              defaultValue: NiuWheelSettings().mapZoomEnabled) { _ in }
+                    wheelRows.append(.control(CWL("旋钮方向反转"), icon: ("arrow.left.arrow.right", .systemPurple), wheelInvert))
+                    wheelRows.append(.control(CWL("独立地图缩放控制"), icon: ("map", .systemPurple), mapZoom))
                     wheelRows.append(.info(CWL("双击旋钮"), CWL("下一首"), icon: ("hand.tap", .systemPurple)))
                 }
+                sections.append(SettingsSection(headUnitOutput.selectedTitle,
+                    footer: wheelEnabled ? CWL("关闭独立地图缩放控制后，仍可用屏幕按钮缩放地图。双击旋钮固定为下一首，不提供映射。")
+                                         : CWL("开启小牛魔术轮后，可设置旋转方向和独立地图缩放。"),
+                    wheelRows))
             }
-            wheelRows += [
-                .control(CWL("音量键控制"), icon: ("speaker.wave.2", .systemBlue), volume),
-                .control(CWL("按键映射"), icon: ("checkmark.circle", .systemBlue), mapping),
-                .control(CWL("音量自动拨回"), icon: ("arrow.uturn.backward.circle", .systemBlue), restore)
+            var volumeKeys: [SettingsRow] = [
+                .control(CWL("音量键控制"), icon: ("speaker.wave.2", .systemBlue), volume)
             ]
-            if wheelEnabled {
-                let mapZoom = savedSwitch(NiuWheelSettings.mapZoomKey(output: outputMode.rawValue),
-                                          defaultValue: NiuWheelSettings().mapZoomEnabled) { _ in }
-                wheelRows.append(.control(CWL("独立地图缩放控制"), icon: ("map", .systemPurple), mapZoom))
+            if volume.isOn {
+                volumeKeys.append(.control(CWL("音量自动拨回"), icon: ("arrow.uturn.backward.circle", .systemBlue), restore))
             }
-            let wheelFooter: String
-            if wheelSupportedOutput {
-                if wheelEnabled {
-                    wheelFooter = CWL("关闭独立地图缩放控制后，仍可用屏幕按钮缩放地图。双击旋钮固定为下一首，不提供映射。")
-                } else {
-                    wheelFooter = CWL("开启小牛魔术轮后，可设置旋转方向和独立地图缩放。")
-                }
-            } else {
-                wheelFooter = CWL("设置按档位保存。经典模式单击上下移动，双击确认或返回。Siri＋主页模式下，单击音量＋唤出 Siri，单击音量－回主页。")
+            sections.append(SettingsSection(CWL("音量键"), volumeKeys))
+            if wheelEnabled || volume.isOn {
+                sections.append(SettingsSection(CWL("通用映射"),
+                    footer: wheelSupportedOutput ? nil : CWL("设置按档位保存。经典模式单击上下移动，双击确认或返回。Siri＋主页模式下，单击音量＋唤出 Siri，单击音量－回主页。"),
+                    [.control(CWL("按键映射"), icon: ("checkmark.circle", .systemBlue), mapping)]))
             }
-            var sections = [SettingsSection(headUnitOutput.selectedTitle, footer: wheelFooter, wheelRows)]
             if handlebarMapping == .custom && (wheelEnabled || volume.isOn) {
                 let available: [CarPlayControl?] = [nil] + CarPlayControl.allCases.map(Optional.some)
                 let volumeActions = customHandlebarActions()
@@ -17674,7 +17853,7 @@ extension ReceiverViewController {
                     sections.append(SettingsSection(CWL("自定义旋钮"),
                         footer: CWL("反向只交换旋转动作，双击固定为下一首；连续两次同方向旋转默认选择或返回。"),
                         details: CWL("旋钮方向反转只交换旋转动作，不影响固定为下一首的双击。顺时针/逆时针旋钮两次默认分别为选择和返回，可改为其他动作；仅在短时间恰好连续两次同方向旋转时触发，连续多圈、长时间停顿或正反混转不会触发。"),
-                        rotationRows + [.info(CWL("双击旋钮"), CWL("下一首"), icon: ("hand.tap", .systemPurple))]))
+                        rotationRows))
                 }
                 if volume.isOn {
                     let volumeRows = HandlebarBluetoothControl.Gesture.allCases.map { actionRow($0, rotary: false) }
@@ -17682,15 +17861,23 @@ extension ReceiverViewController {
                         footer: CWL("双击设为不映射时，对应的单击立即执行。"), volumeRows))
                 }
             }
-            sections.append(SettingsSection(CWL("系统音量"), footer: CWL("启用自动拨回时沿用当前音量。若已到 0% 或 100%，向内调约两档，按键后回到该音量。需要手动调音量时，先关闭自动拨回。"), [.view(slider)]))
-            if outputMode == .niu || outputMode == .niuBLE {
-                sections.append(SettingsSection(CWL("魔术轮抓取"),
+            if volume.isOn {
+                sections.append(SettingsSection(CWL("系统音量"), footer: CWL("启用自动拨回时沿用当前音量。若已到 0% 或 100%，向内调约两档，按键后回到该音量。需要手动调音量时，先关闭自动拨回。"), [.view(slider)]))
+            }
+            if wheelSupportedOutput { sections.append(SettingsSection(CWL("诊断与日志"), [wheelCaptureLink()])) }
+            return sections
+        }
+    }
+
+    private func wheelCaptureLink() -> SettingsRow {
+        .page(CWL("魔术轮抓取"), icon: ("waveform", .systemTeal)) { [unowned self] in
+            self.page(CWL("魔术轮抓取")) { [unowned self] in
+                wheelCaptureView.update()
+                return [SettingsSection(
                     footer: CWL("仅记录真实蓝牙通知，投屏期间可用且不会断开连接；导出包含本次全部通知。"),
                     details: CWL("仅记录真实蓝牙通知，本地测试不计入。投屏期间也可直接使用，不会断开现有连接。界面仅预览最近 200 条，手动导出包含本次会话全部通知，蓝牙通知附完整原始字节（HEX）。"),
-                    [.view(wheelCaptureView)]))
+                    [.view(wheelCaptureView)])]
             }
-            wheelCaptureView.update()
-            return sections
         }
     }
 
@@ -18670,9 +18857,28 @@ extension ReceiverViewController {
     // MARK: - 小牛独立投屏（独立地图 / 骑行仪表）
 
     private func bindIndependentPanelPreviewCallback() {
+        lastHomePreviewSecond = -1
         independentCoordinator.onPreview = { [weak self] image, status in
-            self?.independentPanel.updatePreview(image, status: status)
+            guard let self else { return }
+            self.independentPanel.updatePreview(image, status: image == nil ? status : self.homePreviewStatus())
         }
+    }
+
+    private var niuHomeInstrumentConnected: Bool {
+        outputMode == .niuBLE ? niuAutoStopSelectedBleConnected(projectionBluetooth) : niuRuntimeStatus?.tcpConnected == true
+    }
+
+    private func homePreviewStatus() -> String {
+        // Only timestamp received previews. A stale image keeps its original time while reconnecting.
+        let now = Date()
+        let second = floor(now.timeIntervalSince1970)
+        if second != lastHomePreviewSecond {
+            lastHomePreviewSecond = second
+            let state = independentCoordinator.isPreviewOnly ? CWL("仅本机预览")
+                : (niuHomeInstrumentConnected ? CWL("投屏中") : CWL("连接中"))
+            lastHomePreviewText = state + " · " + DateFormatter.localizedString(from: now, dateStyle: .none, timeStyle: .medium)
+        }
+        return lastHomePreviewText
     }
 
     private func configureIndependentPanel() {
@@ -18715,7 +18921,7 @@ extension ReceiverViewController {
         independentPanel.setMode(mode)
         independentPanel.refresh(mode: mode, running: runningIndependent,
                                  status: status ?? (previewingIndependent
-                                    ? CWL("本机预览中（未投屏）：点按「") + mode.startButtonTitle + CWL("」才会输出到仪表。")
+                                    ? CWL("仅本机预览")
                                     : (runningIndependent ? independentCoordinator.currentStatus
                                        : (mode.isIndependent ? idleIndependentStatus : nil))))
         if let controller = projectionBluetooth {
@@ -18819,6 +19025,7 @@ extension ReceiverViewController {
         let controller = NiuIndependentProjectionViewController(coordinator: independentCoordinator, mode: mode,
                                                                initialTargetSize: targetSize, isBLEOutput: outputMode == .niuBLE)
         independentDetailsController = controller
+        controller.instrumentConnected = { [weak self] in self?.niuHomeInstrumentConnected == true }
         controller.onRequestTargetSize = { [weak self] source in
             guard let self else { return targetSize }
             return self.independentTargetSize(for: self.outputMode, sourceMode: source)
@@ -18917,7 +19124,7 @@ extension ReceiverViewController {
                 guard let self, let dashboard, self.independentUltra === dashboard,
                       self.localStartupID == token, !dashboard.useSoftwareRendering,
                       source == .main, self.independentCluster?.phoneSource == .main else { return }
-                self.independentPanel.updatePreview(UIImage(ciImage: CIImage(cvPixelBuffer: frame)))
+                self.independentPanel.updatePreview(UIImage(ciImage: CIImage(cvPixelBuffer: frame)), status: self.homePreviewStatus())
             }
         }
         compositor.onFrame = { [weak self, weak dashboard] frame, view, _, _, _, _, phone in
@@ -18930,7 +19137,7 @@ extension ReceiverViewController {
                 if let phone, self.independentCluster?.phoneSource == .instrument,
                    !dashboard.useSoftwareRendering, now - self.lastUltraPreview >= 0.2 {
                     self.lastUltraPreview = now
-                    self.independentPanel.updatePreview(UIImage(ciImage: CIImage(cvPixelBuffer: phone)))
+                    self.independentPanel.updatePreview(UIImage(ciImage: CIImage(cvPixelBuffer: phone)), status: self.homePreviewStatus())
                 }
             }
         }
@@ -19046,11 +19253,11 @@ extension ReceiverViewController {
                 guard let self, self.localStartupID == token, self.outputMode == .niu else { return }
                 self.updateNiuStatus(message)
                 self.statusLabel.text = message
-                self.independentPanel.refresh(mode: mode, running: true, status: message)
+                self.independentPanel.refresh(mode: mode, running: true)
             }
             independentCoordinator.onPreview = { [weak self] image, message in
                 guard let self, self.localStartupID == token else { return }
-                if self.independentUltra == nil { self.independentPanel.updatePreview(image, status: message) }
+                if self.independentUltra == nil { self.independentPanel.updatePreview(image, status: image == nil ? message : self.homePreviewStatus()) }
             }
             running = true
             ensureNiuAutoStopTimer()
@@ -19064,7 +19271,8 @@ extension ReceiverViewController {
             startButton.isEnabled = true
             statusLabel.text = independentCoordinator.currentStatus
             updateNiuStatus(independentCoordinator.currentStatus)
-            independentPanel.refresh(mode: mode, running: true, status: independentCoordinator.currentStatus)
+            lastHomePreviewSecond = -1
+            independentPanel.refresh(mode: mode, running: true, status: CWL("连接中"))
             syncIndependentBackgroundPolicy()
             refreshNiuBLECard()
             log(CWL("小牛 Wi-Fi 独立投屏已启动：") + mode.title + " → \(target):\(NiuProtocol.port)")
@@ -19115,12 +19323,12 @@ extension ReceiverViewController {
             independentCoordinator.onStatus = { [weak self] message in
                 guard let self, self.localStartupID == token else { return }
                 self.statusLabel.text = message
-                self.independentPanel.refresh(mode: mode, running: true, status: message)
+                self.independentPanel.refresh(mode: mode, running: true)
                 self.refreshNiuBLECard()
             }
             independentCoordinator.onPreview = { [weak self] image, message in
                 guard let self, self.localStartupID == token else { return }
-                if self.independentUltra == nil { self.independentPanel.updatePreview(image, status: message) }
+                if self.independentUltra == nil { self.independentPanel.updatePreview(image, status: image == nil ? message : self.homePreviewStatus()) }
             }
             running = true
             ensureNiuAutoStopTimer()
@@ -19133,7 +19341,8 @@ extension ReceiverViewController {
             startButton.configuration?.image = UIImage(systemName: "stop.fill")
             startButton.isEnabled = true
             statusLabel.text = independentCoordinator.currentStatus
-            independentPanel.refresh(mode: mode, running: true, status: independentCoordinator.currentStatus)
+            lastHomePreviewSecond = -1
+            independentPanel.refresh(mode: mode, running: true, status: CWL("连接中"))
             syncIndependentBackgroundPolicy()
             refreshNiuBLECard()
             log(CWL("小牛蓝牙独立投屏已启动：") + mode.title + CWL("（无需 CarPlay，车辆授权仍由蓝牙页执行）"))
@@ -19380,16 +19589,23 @@ extension ReceiverViewController {
                 row.onDelete = { [weak self] in self?.deleteVehiclePreset(entry.id) }
                 return row
             }
-            var sections = [SettingsSection(actions)]
-            sections.append(contentsOf: niuPresetSections())
-            sections.append(SettingsSection(CWL("已导入车型"), rows))
+            var sections = niuPresetSections()
+            if !rows.isEmpty { sections.append(SettingsSection(CWL("已导入车型"), rows)) }
+            sections.append(SettingsSection(CWL("导入与更新"), actions))
             return sections
         }
     }
 
     private func manageVehiclePreset(_ entry: VehiclePresetStore.Entry) {
+        guard !homePresetShortcutsLocked, headUnitOutput.isEnabled else {
+            alert(CWL("车型预设"), CWL("停止投屏后可更改车辆、连接和画面来源。"))
+            return
+        }
         let prompt = UIAlertController(title: entry.preset.displayName,
                                        message: entry.source ?? CWL("本地文件"), preferredStyle: .alert)
+        prompt.addAction(UIAlertAction(title: CWL("使用此车型"), style: .default) { [weak self] _ in
+            self?.selectImportedVehicle(entry.id)
+        })
         if let source = entry.source {
             prompt.addAction(UIAlertAction(title: CWL("检查预设更新"), style: .default) { [weak self] _ in
                 self?.downloadVehiclePreset(source, updating: entry)
@@ -19696,6 +19912,10 @@ extension ReceiverViewController {
         return NiuWiFiBLESettings.current().menuVersion(observed: niuBLEObservedProtocol(), reference: reference)
     }
 
+    private var niuNavigationActionsAvailable: Bool {
+        outputMode == .niu && !needsNiuModelSelection && niuWiFiBLEVersion() == 21
+    }
+
     private func niuWiFiBLESections() -> [SettingsSection] {
         let editable = !homePresetShortcutsLocked
         let version = niuWiFiBLEVersion()
@@ -19725,7 +19945,7 @@ extension ReceiverViewController {
         rows.append(.info(CWL("仪表协议"), label, icon: ("antenna.radiowaves.left.and.right", .systemBlue)))
         let footer = version == 20 ? CWL("蓝牙 20 仅显示连接信息，蓝牙 21 可设置导航操作。") : nil
         var sections = [SettingsSection(CWL("车型与仪表"), footer: footer, rows)]
-        guard !needsNiuModelSelection, version == 21 else { return sections }
+        guard niuNavigationActionsAvailable else { return sections }
         func toggle(_ action: NiuWiFiBLESettings.Action, _ title: String, _ icon: String) -> SettingsRow {
             niuToggleRow(title, icon: (icon, .systemPurple), value: settings.enabled(action),
                          enabled: editable) { [weak self] enabled in
@@ -19916,10 +20136,26 @@ extension ReceiverViewController {
         case resolution, encoding, protection, fragments, refresh, heartbeat, handshake
     }
 
+    private func wifiPanelPage(_ panel: WiFiPanel, title: String) -> SettingsPageController {
+        page(title) { [unowned self] in self.niuWiFiVideoSections(.load(), link: .load(), panel: panel) }
+    }
+
+    private func activeDelayLink() -> SettingsRow {
+        .page(CWL("查看主动延迟"), icon: ("clock.arrow.circlepath", .systemOrange)) { [unowned self] in
+            self.wifiPanelPage(.fragments, title: CWL("分片与延迟")).focusing(CWL("主动延迟"))
+        }
+    }
+
+    private func stallRecoveryLink() -> SettingsRow {
+        .page(CWL("卡顿与断线"), icon: ("waveform.path.ecg", .systemOrange)) { [unowned self] in
+            self.wifiPanelPage(.heartbeat, title: CWL("心跳与自动重连")).focusing(CWL("链路卡顿自动重连"))
+        }.searchable(CWL("卡住了"), CWL("反复断开"), CWL("链路卡顿重连"))
+    }
+
     private func niuWiFiLink(_ panel: WiFiPanel, _ title: String, _ icon: String,
                              _ color: UIColor, _ detail: String? = nil) -> SettingsRow {
-        niuOutputLink(title, icon, color, detail) { [unowned self] in
-            self.niuWiFiVideoSections(.load(), link: .load(), panel: panel)
+        .page(title, icon: (icon, color), detail: { detail }) { [unowned self] in
+            self.wifiPanelPage(panel, title: title)
         }
     }
 
@@ -19997,6 +20233,7 @@ extension ReceiverViewController {
             niuAdvancedTransmissionLink()
         ])
         let tools = SettingsSection(CWL("工具与诊断"), [
+            stallRecoveryLink(),
             niuOutputLink(CWL("手动刷新与重连"), "bolt.fill", .systemGreen) { [unowned self] in
                 guard self.running else {
                     return [SettingsSection([.note(CWL("启动投屏后可刷新画面或重新连接。"))])]
@@ -20042,13 +20279,18 @@ extension ReceiverViewController {
                 .note(tailingStatus)
             ])]
         case .zxmoto820r:
-            return [SettingsSection(outputMode.title, footer: CWL("iPhone 加入 ZXMOTO 仪表 Wi-Fi（热点名一般是 iteAP 或 ZXMOTO-…），在仪表打开投屏导航后启动 CarPlay。820R 走 EYLink 协议：镜像走 TCP 11111（BSD socket 直连，失败会打印 errno），控制 TCP 11113；网关默认取手机 IP 网段的 .1（常见 192.168.21.1 或 192.168.43.1）。仪表 OK 实测镜像窗口 800×368 @ 30 FPS；CarPlay 画布按 1600×736 声明后精确缩小 0.5，画面铺满无黑边。500RR 请改用「张雪 500RR（25）/（26）」预设（ZxMoto 实现）。BLE 扫码握手暂未实现，若手动连接无画面请提交日志。锁屏续投需在 iOS 打开「CarPlay 锁定时允许」和「自动开启画中画」，并保持下方后台开关开启。"), [
+            return [SettingsSection(outputMode.title,
+                details: CWL("820R 的仪表网络通常以 iteAP 或 ZXMOTO 开头。EYLink 镜像使用 TCP 11111，控制使用 TCP 11113，网关通常为 192.168.21.1 或 192.168.43.1。画面从 1600×736 缩放到 800×368，30 FPS。暂不支持蓝牙扫码握手，手动连接后仍无画面请提交日志。500RR 请选对应年款预设。"), [
+                .note(CWL("连接仪表 Wi-Fi → 在仪表打开投屏导航 → 启动 CarPlay。"), icon: ("wifi", .systemBlue)),
                 .field(CWL("仪表 IP 地址"), eylinkAddressField, placeholder: "192.168.43.1"),
                 .action(CWL("重置 EYLink 连接"), icon: ("arrow.clockwise", .systemOrange)) { [unowned self] in
                     self.receiver.reconnectEylinkLink()
                     self.updateEylinkStatus(CWL("已手动重置 EYLink 链路，正在重连…"))
                 },
-                .note(eylinkStatus)
+                .note(eylinkStatus),
+                .page(CWL("自动启停与后台"), icon: ("clock.arrow.circlepath", .systemOrange), detail: { CWL("锁屏投屏") }) { [unowned self] in
+                    self.backgroundSettingsPage().focusing(CWL("锁屏与后台继续运行"))
+                }
             ])]
         case .zxmoto25, .zxmoto26:
             return [SettingsSection(outputMode.title,
@@ -20714,13 +20956,13 @@ extension ReceiverViewController {
         let controller = page(CWL("日志")) { [unowned self] in
             let footer = CWL("最近 200 条。导出普通日志包含已存储日志和本次运行保留的小牛蓝牙日志；导出完整日志另含原始蓝牙与网络收发数据（HEX，最多约 4 MB），可能包含账号、密码、令牌、热点名称等敏感信息，请仅在私密环境查看和分享。")
             let rows: [SettingsRow] = [
-                .action(CWL("复制日志"), icon: ("doc.on.doc.fill", .systemBlue)) { [unowned self] in
+                .action(CWL("复制当前预览"), icon: ("doc.on.doc.fill", .systemBlue)) { [unowned self] in
                     self.copyLog(); self.alert(CWL("已复制"), CWL("日志已复制到剪贴板。"))
                 },
-                .action(CWL("导出普通日志"), icon: ("square.and.arrow.up", .systemBlue)) { [unowned self] in
+                .action(CWL("导出普通日志"), icon: ("square.and.arrow.up", .systemBlue), detail: { CWL("日常反馈") }) { [unowned self] in
                     self.exportOrShareSessionLogs()
                 },
-                .action(CWL("导出完整日志"), icon: ("square.and.arrow.up", .systemBlue)) { [unowned self] in
+                .action(CWL("导出完整日志"), icon: ("lock.shield.fill", .systemOrange), detail: { CWL("含原始收发，谨慎分享") }) { [unowned self] in
                     self.confirmFullLogExport()
                 },
             ]
@@ -20750,8 +20992,8 @@ extension ReceiverViewController {
                         .control(CWL("调试模式"), icon: ("ant.fill", .systemOrange), self.debugModeSwitch)
                     ]
                 ),
-                SettingsSection(footer: footer, [.view(logView)]),
-                SettingsSection(rows),
+                SettingsSection(footer: footer, rows),
+                SettingsSection(CWL("当前预览"), [.view(logView)]),
                 SettingsSection(
                     CWL("日志存储"),
                     footer: CWL("清理将删除已保留在存储中的全部日志文件。"),
@@ -21007,25 +21249,26 @@ extension ReceiverViewController {
     private func feedbackPage() -> SettingsPageController {
         page(CWL("反馈和建议")) { [unowned self] in
             [
-                SettingsSection(footer: CWL("复现问题后即可导出，无需开启调试模式。日志含应用版本、设备型号、系统版本和连接记录。分享前请检查隐私信息。"), [
-                    .action(CWL("一键导出日志"), icon: ("square.and.arrow.up", .systemBlue)) { [unowned self] in
+                SettingsSection(CWL("刚刚发生 · 直接导出"),
+                    footer: CWL("请先保存普通日志，无需重新连接。分享前请检查应用版本、设备信息和连接记录。"), [
+                    .action(CWL("导出普通日志"), icon: ("square.and.arrow.up", .systemBlue)) { [unowned self] in
                         self.exportOrShareSessionLogs()
                     },
                     .action(CWL("发送日志给作者"), icon: ("envelope.fill", .systemTeal), detail: { DeveloperSupport.email }) { [unowned self] in
                         self.exportOrShareSessionLogs(email: true)
                     }
                 ]),
-                SettingsSection(CWL("无法连接、断连、黑屏或卡顿"), [
+                SettingsSection(CWL("可以复现 · 记录详细过程"), [
                 SettingsRow(title: CWL("1. 开启调试模式"), icon: ("stethoscope", .systemOrange),
-                    kind: .page({ [unowned self] in self.logPage() }),
-                    subtitle: { CWL("在「设置 → 诊断与日志 → 日志」开启调试模式。若刚发生故障，先按第 3 步保存日志。") }),
+                    kind: .page({ [unowned self] in self.logPage().focusing(CWL("调试模式")) })),
                 .guide(CWL("2. 重现问题"), icon: ("clock.fill", .systemBlue),
                        CWL("停车后重新连接并开始投屏，记下出问题的时间、操作步骤和屏幕提示。")),
                 SettingsRow(title: CWL("3. 导出普通日志"), icon: ("doc.text.fill", .systemTeal),
-                    kind: .page({ [unowned self] in self.logPage() }),
-                    subtitle: { CWL("进入「诊断与日志 → 日志」，点「导出普通日志」保存文件；蓝牙与网络原始收发可点「导出完整日志」。导出后可关闭调试模式。") })
+                    kind: .page({ [unowned self] in self.logPage().focusing(CWL("导出普通日志")) })),
+                SettingsRow(title: CWL("4. 关闭调试模式"), icon: ("checkmark.circle.fill", .systemGreen),
+                    kind: .page({ [unowned self] in self.logPage().focusing(CWL("调试模式")) }))
             ]),
-            SettingsSection(CWL("申请车型适配"), [
+            SettingsSection(CWL("进阶收集 · 申请车型适配"), [
                 .guide(CWL("提供仪表信息"), icon: ("car.fill", .systemIndigo),
                        CWL("写明车型、年款、仪表尺寸、固件版本和官方 App 能否投屏。普通故障无需抓包。")),
                 SettingsRow(title: CWL("蓝牙 HCI 抓包"), icon: ("antenna.radiowaves.left.and.right", .systemBlue),
@@ -21124,11 +21367,10 @@ extension ReceiverViewController {
                 return state
             }) { [unowned self] in self.logPage() }
         ]
-        if let summary = journal.currentSummary {
-            rows.insert(.info(CWL("本次投屏进度"), summary), at: 0)
-        }
+        let current = journal.currentSummary ?? statusLabel.text ?? CWL("准备就绪")
+        rows.insert(.info(CWL("当前连接"), headUnitOutput.selectedTitle + " · " + current, icon: ("link", .systemBlue)), at: 0)
         if let entry = journal.previous {
-            rows.insert(.info(CWL("上次投屏中断记录"), CWL("未记录正常结束，可能是手动退出或系统终止。") + "\n" + entry.summary), at: 0)
+            rows.append(.info(CWL("上次投屏中断记录"), CWL("未记录正常结束，可能是手动退出或系统终止。") + "\n" + entry.summary))
         }
         if supportsNinebotVehicle {
             rows.append(.page(CWL("九号蓝牙日志"), icon: ("antenna.radiowaves.left.and.right", .systemBlue), detail: { [unowned self] in
@@ -21136,19 +21378,16 @@ extension ReceiverViewController {
                 return "\(logs.count)"
             }) { [unowned self] in self.ninebotVehicleLogPage() })
         }
-        rows += [
-            .info(CWL("浏览器页面"), BrowserReceiverPage.version),
-            .info(CWL("设备"), "\(model) · iOS \(UIDevice.current.systemVersion)"),
-        ]
-        return SettingsSection(CWL("诊断信息"),
-                               footer: CWL("开启后最多保留 4 天的日志，每天最多 4 MB，达到上限时保留较新的记录。关闭后继续保留简短的诊断日志。"),
-                               rows)
+        if outputMode == .browser { rows.append(.info(CWL("浏览器页面"), BrowserReceiverPage.version)) }
+        rows.append(.info(CWL("设备"), "\(model) · iOS \(UIDevice.current.systemVersion)"))
+        return SettingsSection(CWL("诊断信息"), rows)
     }
 
     private func diagnosticToolRows() -> [SettingsRow] {
         var rows: [SettingsRow] = []
         if outputMode == .niuBLE { rows.append(niuTestImageRow()) }
         if isNiuProjection {
+            rows.append(wheelCaptureLink())
             rows.append(.action(CWL("蓝牙连接与调试"), icon: ("antenna.radiowaves.left.and.right", .systemBlue)) { [weak self] in
                 self?.openNiuBluetooth(.diagnostics)
             })
@@ -22258,7 +22497,7 @@ fileprivate extension ReceiverViewController {
             if locked { return CWL("正在投屏或等待入网，停止后才能修改和保存。") }
             return CWL("点确认后检查此车已有唯一有效关联；有则直接套用并完成，不重复建档。")
         }
-        rows.append(confirm)
+        rows.append(confirm.primaryAction(!locked))
         if let stale = state.staleLookupFingerprint, stale == info.fingerprint {
             rows.append(.guide(CWL("已有配置已失效或存在冲突"), icon: ("exclamationmark.triangle.fill", .systemOrange),
                                CWL("旧配置已失效，请确认当前车辆后重新完成向导。")))
@@ -22520,6 +22759,7 @@ fileprivate extension ReceiverViewController {
             state.otherMethodsExpanded.toggle()
         }
         other.subtitle = { CWL("手机热点、Wi-Fi Direct（选择后先确认）") }
+        other.expansionState = { state.otherMethodsExpanded }
         clueRows.append(other)
         if state.otherMethodsExpanded {
             let inline = [NiuQuickSetupClue.phoneHotspot, .wifiDirect].map {
@@ -22575,7 +22815,7 @@ fileprivate extension ReceiverViewController {
                     return
                 }
                 self.niuQuickSetupPush(step: 3, state: state)
-            })
+            }.primaryAction(!locked))
         } else {
             nextRows.append(.note(CWL("请先选择一种连接方式，再进入下一步。"), icon: ("info.circle", .systemGray)))
         }
@@ -22621,8 +22861,10 @@ fileprivate extension ReceiverViewController {
             statusRows.append(.note(CWL("iOS 没有原生 P2P：请先在系统 Wi-Fi 手动加入 DIRECT-NIU-XXXXXX；确认后按仪表 Wi-Fi 保存，无需蓝牙。"),
                                     icon: ("info.circle", .systemGray)))
         }
+        let guidance: String?
         switch mode {
         case .compatibleWiFi:
+            guidance = CWL("兼容 Wi-Fi 会在启动投屏时由蓝牙唤醒并开启仪表热点，再按系统提示加入。")
             statusRows.append(.info(CWL("蓝牙仪表"), device?.name ?? CWL("未选择"),
                                     icon: ("antenna.radiowaves.left.and.right", .systemBlue)))
             if device != nil {
@@ -22634,9 +22876,8 @@ fileprivate extension ReceiverViewController {
                 statusRows.append(.note(CWL("尚未保存蓝牙仪表。请打开蓝牙管理扫描并保存自己的仪表，并完成真实车辆绑定后返回本页刷新。"),
                                         icon: ("info.circle", .systemGray)))
             }
-            statusRows.append(.note(CWL("兼容 Wi-Fi 会在启动投屏时由蓝牙唤醒并开启仪表热点，再按系统提示加入。"),
-                                    icon: ("info.circle", .systemGray)))
         case .instrumentWiFi:
+            guidance = isDirectClue ? nil : CWL("普通仪表 Wi-Fi 由手机直接加入仪表热点，无需蓝牙；需要时请回首页手动启动投屏。")
             statusRows.append(.info(networkLabel, boundWiFi ?? CWL("未绑定"),
                                     icon: isDirectClue
                                         ? ("point.3.connected.trianglepath.dotted", .systemPurple)
@@ -22651,11 +22892,8 @@ fileprivate extension ReceiverViewController {
                                              CWL("车辆上电后、未投屏就能搜到仪表 Wi-Fi。请打开仪表 Wi-Fi 网络，选择或保存当前仪表热点；此方式无需先连接蓝牙。")))
                 }
             }
-            if !isDirectClue {
-                statusRows.append(.note(CWL("普通仪表 Wi-Fi 由手机直接加入仪表热点，无需蓝牙；需要时请回首页手动启动投屏。"),
-                                        icon: ("info.circle", .systemGray)))
-            }
         case .niuBLE:
+            guidance = CWL("请在蓝牙管理中连接仪表；识别只看该设备最近实测的 GATT 20/21，不用账号版本代替；识别成功后即可继续。")
             statusRows.append(.info(CWL("蓝牙仪表"), device?.name ?? CWL("未选择"),
                                     icon: ("antenna.radiowaves.left.and.right", .systemBlue)))
             if device != nil {
@@ -22678,8 +22916,7 @@ fileprivate extension ReceiverViewController {
             statusRows.append(.info(CWL("该设备最近实测 GATT"), protocolText,
                                     icon: ("waveform.path.ecg", .systemTeal)))
             if accepted == nil {
-                statusRows.append(.guide(CWL("连接并重试识别"), icon: ("arrow.clockwise.circle.fill", .systemOrange),
-                                         CWL("请在蓝牙管理中连接仪表；识别只看该设备最近实测的 GATT 20/21，不用账号版本代替；识别成功后即可继续。")))
+                statusRows.append(.note(CWL("连接并重试识别"), icon: ("arrow.clockwise.circle.fill", .systemOrange)))
             }
         }
         if !boundMatches {
@@ -22751,8 +22988,8 @@ fileprivate extension ReceiverViewController {
         if locked { next.subtitle = { CWL("正在投屏或等待入网，停止后才能继续。") } }
         return [
             SettingsSection(CWL("3. 连接仪表"), footer: footer, statusRows),
-            SettingsSection(CWL("连接入口"), connectionRows),
-            SettingsSection([next]),
+            SettingsSection(CWL("连接入口"), details: guidance, connectionRows),
+            SettingsSection([next.primaryAction(!locked)]),
         ]
     }
 
@@ -22838,7 +23075,7 @@ fileprivate extension ReceiverViewController {
         sections.append(SettingsSection([
             .action(CWL("保存并应用"), icon: ("checkmark.circle.fill", .systemGreen)) { [weak self] in
                 self?.niuQuickSetupSave(state: state)
-            },
+            }.primaryAction(self.niuQuickSetupSaveBlocker(state: state) == nil),
         ]))
         return sections
     }
@@ -23847,11 +24084,31 @@ private struct CarPlayModePicker: View {
               ambient: ambient, bottomPressure: showPressure, proportion: proportion, singlePower: singlePower)
     }
 
+    private struct DockPreview: UIViewRepresentable {
+        let width: Int
+        let height: Int
+        let frame: DisplayViewArea.Rect
+        func makeUIView(context: Context) -> ViewAreaPreview { ViewAreaPreview(frame: .zero) }
+        func updateUIView(_ view: ViewAreaPreview, context: Context) {
+            view.update(width: width, height: height, area: frame)
+        }
+    }
+
     private struct DockReport: View {
         @AppStorage private var actualCrop: String
+        let dock: UltraDockSettings
+        let zone: CGRect
+        let quality: UltraMapQuality
+        let transient: String
+        let scoped: Bool
 
-        init(scope: String) {
-            _actualCrop = AppStorage(wrappedValue: "", UltraDockCalibration.reportKey(scope))
+        init(scope: String?, transient: String, dock: UltraDockSettings, zone: CGRect, quality: UltraMapQuality) {
+            _actualCrop = AppStorage(wrappedValue: "", UltraDockCalibration.reportKey(scope ?? ""))
+            self.transient = transient
+            scoped = scope != nil
+            self.dock = dock
+            self.zone = zone
+            self.quality = quality
         }
 
         static func summary(_ actualCrop: String) -> String? {
@@ -23868,10 +24125,48 @@ private struct CarPlayModePicker: View {
         }
 
         var body: some View {
-            if let cropSummary = Self.summary(actualCrop) {
+            let report = scoped ? actualCrop : transient
+            let fields = report.components(separatedBy: "|")
+            let dimensions = fields[0].components(separatedBy: "×").compactMap { Int($0) }
+            let measured = fields.count == 3 && dimensions.count == 2 && dimensions.allSatisfy { (2...16384).contains($0) }
+            let size = measured ? CGSize(width: CGFloat(dimensions[0]), height: CGFloat(dimensions[1]))
+                : quality.request(zone: zone.size, dock: dock)
+            let edge = measured ? UltraMainDock.Edge(rawValue: fields[1]) : nil
+            let crop = dock.crop(size: size, zone: zone, detected: edge,
+                                 innerBoundary: measured ? (Int(fields[2]) ?? 0) : 0)
+            let w = Int(size.width)
+            let h = Int(size.height)
+            let cut = crop?.pixels ?? 0
+            let frame = DisplayViewArea.Rect(x: crop?.edge == .left ? cut : 0, y: 0,
+                width: crop?.edge == .bottom ? w : w - cut,
+                height: crop?.edge == .bottom ? h - cut : h)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(measured ? CWL("裁切预览 · 按最近回传尺寸") : CWL("预计裁切 · 按目标画布"))
+                    .font(.footnote).foregroundStyle(.secondary)
+                DockPreview(width: w, height: h, frame: frame).frame(height: 150)
+                Text(CWL("可见区域 {1}×{2} px", [String(frame.width), String(frame.height)]))
+                    .font(.subheadline).monospacedDigit()
+            }
+            if measured, let cropSummary = Self.summary(report) {
                 Text(verbatim: cropSummary).font(.footnote).foregroundStyle(.secondary)
             }
         }
+    }
+
+    @State private var draftPercent: Int?
+    private var previewDock: UltraDockSettings {
+        var dock = UltraDockSettings.load(calibration: UltraDockCalibration(scope: dockScope))
+        dock.layout = dockLayout
+        dock.mode = dockMode
+        dock.percent = draftPercent ?? dockPercent
+        return dock
+    }
+    private var previewZone: CGRect {
+        if let layout {
+            let zone = UltraPanel(layout, output: output, options: displayOptions).videoMap
+            if zone.width > 0, zone.height > 0 { return zone }
+        }
+        return CGRect(origin: .zero, size: UltraPanel.canvasSize(for: output))
     }
 
     @ViewBuilder private var dockControls: some View {
@@ -23883,21 +24178,36 @@ private struct CarPlayModePicker: View {
             Text(CWL("不裁切")).tag(UltraDockSettings.Mode.full)
         }
         if dockMode != .full {
-            Picker(CWL("手动裁切比例"), selection: $dockPercent) {
-                Text(CWL("自动计算")).tag(0)
-                ForEach(4...28, id: \.self) { value in
-                    Text(verbatim: "\(value)%").tag(value)
+            Picker(CWL("裁切比例"), selection: Binding(get: { dockPercent != 0 }, set: { manual in
+                draftPercent = nil
+                dockPercent = manual ? max(4, min(28, Int((previewDock.fraction * 100).rounded()))) : 0
+            })) {
+                Text(CWL("自动计算")).tag(false)
+                Text(CWL("手动")).tag(true)
+            }
+            if dockPercent != 0 {
+                VStack {
+                    Stepper(value: $dockPercent, in: 4...28) {
+                        Text(verbatim: "\(previewDock.percent)%").monospacedDigit()
+                    }
+                    Slider(value: Binding(get: { Double(previewDock.percent) }, set: { draftPercent = Int($0.rounded()) }),
+                           in: 4...28, step: 1) { editing in
+                        if !editing, let draftPercent {
+                            dockPercent = draftPercent
+                            self.draftPercent = nil
+                        }
+                    }
+                    .accessibilityLabel(CWL("裁切比例"))
+                    .accessibilityValue(Text(verbatim: "\(previewDock.percent)%"))
                 }
             }
         }
-        if let dockScope {
-            DockReport(scope: dockScope)
-        } else if let summary = DockReport.summary(transientDockReport) {
-            Text(verbatim: summary).font(.footnote).foregroundStyle(.secondary)
-        }
+        DockReport(scope: dockScope, transient: transientDockReport, dock: previewDock,
+                   zone: previewZone, quality: mapQuality)
         if dockMode != .auto || dockPercent != 0 || dockScope != nil {
             Button(CWL("恢复自动裁切")) {
                 UltraDockCalibration.reset(scope: dockScope)
+                draftPercent = nil
                 dockMode = .auto
                 dockPercent = 0
             }
@@ -23905,10 +24215,24 @@ private struct CarPlayModePicker: View {
     }
     private var mapSourceSection: some View {
         Section {
-            HStack {
+            Picker(selection: Binding(get: { mapSource }, set: { source in
+                guard !sourceLocked, source != mapSource else { return }
+                mapSource = source
+                if source == .independent { centerContent = .map }
+                if niuProjection { onSourceChange(source) }
+            })) {
+                ForEach([UltraMapSource.main, .smart, .factory, .independent], id: \.rawValue) { source in
+                    Text(verbatim: source.outputTitle).tag(source)
+                }
+            } label: {
                 Label(CWL("仪表地图来源"), systemImage: "map")
-                Spacer()
-                Text(verbatim: mapSource.outputTitle).foregroundStyle(.secondary)
+            }
+            .disabled(sourceLocked)
+            if sourceLocked {
+                Text(CWL("请先停止投屏或取消等待，再切换地图来源。")).font(.footnote).foregroundStyle(.secondary)
+            } else if niuProjection {
+                Text(mapSource == .independent ? CWL("选择其他来源后，首页将切到 CarPlay。") : CWL("选择独立地图后，首页将切到地图。"))
+                    .font(.footnote).foregroundStyle(.secondary)
             }
             if mapSource != .independent {
                 Picker(CWL("主屏状态栏"), selection: $dockLayout) {
@@ -23951,6 +24275,7 @@ private struct CarPlayModePicker: View {
     @State private var downloading: UltraTheme.Asset?
     let supportsUltra: Bool
     let bluetoothProjection: Bool
+    let niuProjection: Bool
     let output: CGSize
     let dockScope: String?
     let transientDockReport: String

@@ -14265,8 +14265,14 @@ final class NiuKqiCredentialVault: @unchecked Sendable {
                                              revision: revision)
     }
 
-    func clear() -> Bool {
+    func clear(expectedVehicleDigest: String? = nil) -> Bool {
         lock.lock()
+        if let expectedVehicleDigest {
+            guard let saved = read().0, summary(for: saved).vehicleDigest == expectedVehicleDigest else {
+                lock.unlock()
+                return false
+            }
+        }
         let result = SecItemDelete(query as CFDictionary)
         let ok = result == errSecSuccess || result == errSecItemNotFound
         if ok {

@@ -363,7 +363,9 @@ class UltraMapTest {
             assertEquals("Target 1000×720, actual 848×480",
                 NiuLoc.template("目标 {1}×{2}，实际 {3}×{4}", 1000, 720, 848, 480))
             for (s in UltraMapMode.entries.map { it.title } + UltraQuality.entries.map { it.title } +
-                UltraBarLayout.entries.map { it.title } + listOf("主屏布局", "仪表菜单栏裁切", "手动裁切比例", "自动计算")) {
+                UltraBarLayout.entries.map { it.title } + listOf("主屏布局", "仪表菜单栏裁切", "手动裁切比例", "自动计算",
+                    "裁切比例", "手动", "布局示例", "实时预览", "四边归零", "恢复车型默认", "导入 GPX", "配置在线路线",
+                    "添加照片", "更换照片", "投屏地图", "投屏仪表", "整屏", "共享手机屏幕")) {
                 assertNotEquals(s, NiuLoc.tr(s))
             }
         } finally { Locale.setDefault(old) }

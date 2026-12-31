@@ -10,6 +10,16 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NiuDashDataTest {
+    @Test fun collapsedBatterySummaryUsesBothVisibleSources() {
+        val options = NiuDashOptions(mask = 0, cloudSoc = false, cloudRange = true)
+        assertEquals(NiuLoc.tr("已隐藏"), niuBatterySourceSummary(options))
+        assertEquals(NiuLoc.template("电量 {1}", "BMS"), niuBatterySourceSummary(options.copy(mask = 1)))
+        assertEquals(NiuLoc.template("续航 {1}", NiuLoc.tr("云端")), niuBatterySourceSummary(options.copy(mask = 2)))
+        val mixed = options.copy(cloudSoc = true, cloudRange = false)
+        assertEquals(NiuLoc.template("电量 {1}", NiuLoc.tr("云端")) + " · " +
+            NiuLoc.template("续航 {1}", NiuLoc.tr("实时")), niuBatterySourceSummary(mixed))
+    }
+
     private fun stats(
         tripMeters: Double,
         elapsedMs: Long,

@@ -32,7 +32,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Switch
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import com.example.carwithin.LocalizedText as Text
 import androidx.compose.material3.Text as RawText
 import androidx.compose.material3.TextButton
@@ -67,7 +68,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** Shared capture controls: Bluetooth page, diagnostics and 车把按键 during Wi-Fi projection. */
+/** Capture stays in the diagnostic tools, separate from everyday wheel settings. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun NiuWheelCapturePanel(onLog: (String) -> Unit = {}, showTitle: Boolean = true) {
     val context = LocalContext.current
@@ -119,7 +121,7 @@ internal fun NiuWheelCapturePanel(onLog: (String) -> Unit = {}, showTitle: Boole
         RawText(NiuLoc.pick("蓝牙：", "Bluetooth: ") + snap.liveStatusDisplay.displayText(),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = { NiuWheelCapture.start() }, enabled = !snap.capturing) { Text("开始抓取") }
             OutlinedButton(onClick = { NiuWheelCapture.stop() }, enabled = snap.capturing) { Text("停止抓取") }
             OutlinedButton(onClick = {
@@ -995,7 +997,9 @@ internal fun NiuBleSection(
                 }
             }
             Group("魔术轮抓取") {
-                NiuWheelCapturePanel(onLog = onLog, showTitle = false)
+                Column(Modifier.fillMaxWidth().settingsTarget("魔术轮抓取").padding(16.dp)) {
+                    NiuWheelCapturePanel(onLog = onLog, showTitle = false)
+                }
             }
         } else {
             Column(
@@ -1366,24 +1370,10 @@ internal fun NiuBleSection(
                             Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                SettingIcon(SettingsSymbols.Account, IconBlue)
-                                Text(
-                                    "扫描保存优先使用账号车辆摘要",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Switch(
-                                    checked = settings.preferAccountSummaryOnScanSave,
-                                    onCheckedChange = { enabled ->
-                                        baseSettings = baseSettings.copy(preferAccountSummaryOnScanSave = enabled)
-                                        NiuBleSettingsStore.savePreferAccountSummaryOnScanSave(context, enabled)
-                                    },
-                                )
+                            SettingSwitch(SettingsSymbols.Account, IconBlue, "扫描保存优先使用账号车辆摘要",
+                                settings.preferAccountSummaryOnScanSave) { enabled ->
+                                baseSettings = baseSettings.copy(preferAccountSummaryOnScanSave = enabled)
+                                NiuBleSettingsStore.savePreferAccountSummaryOnScanSave(context, enabled)
                             }
                             NiuConciseNote(
                                 summary = "保存已绑定仪表时使用账号车辆摘要命名，仅影响本机显示，不改变绑定或自动连接。",

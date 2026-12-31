@@ -176,8 +176,8 @@ struct NiuSourceSmoke {
     expect(NiuProjectionSourceMode.carPlay.shortTitle == "CarPlay" &&
            NiuProjectionSourceMode.liveMap.shortTitle == "地图" &&
            NiuProjectionSourceMode.rideDashboard.shortTitle == "仪表", "其他来源短标签保持不变")
-    expect(NiuProjectionSourceMode.liveMap.startButtonTitle == "启动地图" &&
-           NiuProjectionSourceMode.rideDashboard.startButtonTitle == "启动仪表" &&
+    expect(NiuProjectionSourceMode.liveMap.startButtonTitle == "投屏地图" &&
+           NiuProjectionSourceMode.rideDashboard.startButtonTitle == "投屏仪表" &&
            NiuProjectionSourceMode.carPlay.startButtonTitle == "启动本机 CarPlay",
            "启动按钮标题必须跟随当前来源")
     for mode in NiuProjectionSourceMode.allCases {
