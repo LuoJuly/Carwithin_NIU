@@ -100,8 +100,7 @@ internal enum class LocalCarLifeHost(
             val isSamsungDevice = SamsungCarLifeHost.isSamsungDevice(Build.MANUFACTURER, Build.BRAND)
             val hasPackage: (String) -> Boolean = { name ->
                 try {
-                    activity.packageManager.getPackageInfo(name, 0)
-                    true
+                    activity.packageManager.getApplicationInfo(name, 0).enabled
                 } catch (_: PackageManager.NameNotFoundException) {
                     false
                 }

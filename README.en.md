@@ -6,11 +6,11 @@
 
 CarWithin runs CarPlay on an iPhone and receives local CarLife on Android. Use navigation or music on your phone and send the picture to a compatible head unit or dashboard. This community fork of [CarWithin](https://github.com/xmz28/CarWithin/commit/9804af09a3f9492aaf2f56a34fdd76389f7b07d7) adds NIU Wi-Fi video, Bluetooth connection checks and Bluetooth image projection. Use the phone for touch input when projecting to a NIU dashboard.
 
-iOS 1.4.1 (49) adds a GPS dashboard in compatibility mode and an experimental split view. It improves Wi-Fi startup and recovery after audio interruptions. For browser projection, try `http://c.local/` or the address shown in the app. Experimental CarLink support for factory head units requires a separate [native build](docs/carlink-direct.md).
+iOS 1.4.2 (50) adds power and auto-lock controls under Background & Automation, lets Shortcuts stop a pending connection, and falls back to another HTTP port when port 80 is busy.
 
-Android 1.4.1 (build 16) improves AMap display discovery and saves portrait settings separately for the CFMOTO 800MT-X. Diagnostics show the projection stage and audio route. You can retry failed update checks.
+Android 1.4.2 (build 17) improves preview recovery and short navigation prompts on Android 8–11. See [Android setup](android/README.en.md) for new experimental profiles and background settings.
 
-This fork incorporates general fixes and other vehicle profiles from [the upstream changes](https://github.com/xmz28/CarWithin/compare/a2a6a40...e5d6dc5). NIU uses this fork’s existing connection settings and protocols. Download links point to published builds, which may be older than the source versions above.
+This fork incorporates general fixes and other vehicle profiles from [the upstream changes](https://github.com/xmz28/CarWithin/compare/e5d6dc52...d58dee9d). NIU uses this fork’s existing connection settings and protocols. Download links point to published builds, which may be older than the source versions above.
 
 ## Projection previews
 
@@ -102,7 +102,7 @@ Choose NIU Wi-Fi under Current Output, then open Settings → 车型预设 and s
 
 The Bluetooth protocol column lists reference versions. FX Pro and FXT Ultra are listed as Bluetooth 21 pending confirmation on the dashboard. Connections use the Bluetooth services detected on the dashboard.
 
-In Bluetooth Presets, NXT Hyper 2024 defaults to Bluetooth 20. The other seven NIU Wi-Fi models default to Bluetooth 21. Wi-Fi models show the protocol detected on the selected dashboard, falling back to the model reference when unknown.
+In Bluetooth Presets, NXT Hyper 2024 defaults to Bluetooth 20. The other seven NIU Wi-Fi models default to Bluetooth 21. Selecting 21 in Bluetooth Presets shows the three navigation switches in Bluetooth Output Settings. Selecting 20 hides them and retains their values. Without a manual choice, the menu uses the detected version or the model reference. Connections still detect the protocol automatically.
 
 > For NXT Hyper and NX Hyper, use dashboard Wi-Fi on iOS and a phone hotspot on Android. U3 Pro uses dashboard Wi-Fi. NX Wind Pro 2026 uses dashboard Wi-Fi on iOS and native Wi-Fi Direct on Android.
 

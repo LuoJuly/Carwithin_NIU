@@ -28,6 +28,24 @@ The map overview shows travel times, the first route as suggested, and the faste
 
 Bluetooth output automatically corrects the aspect ratio for all Bluetooth models. The full frame remains visible, with blurred padding when needed. Horizontal and vertical trim each default to 100% and range from 50% to 150%. Turn correction off to access Stretch to fill. These settings are saved per model and included in parameter snapshots.
 
+## Android 1.4.2 (build 17)
+
+- Added experimental presets for the 2025 Wuyang Honda NWT150 Pro (compatibility mode), the 5-inch CFMOTO 800NK Standard and the 2026 Zontes 175V.
+- Added experimental profiles for the Kove 650 (ITY H.264), 450RR Man Island II (Erya JPEG) and 2024 800X Touring.
+- The Zontes 703RR has an experimental active heartbeat preset. If the original profile stays on the QR screen or disconnects, try the new preset and copy the diagnostics.
+- If no compatible CarLife host is installed, the app offers to open the app store for Baidu CarLife+.
+- Reduced projection delay after the screen turns off on affected phones. Huawei and HONOR users can open instructions for allowing background activity.
+- Fixed some short navigation prompts failing to play on Android 8–11.
+
+On Huawei or HONOR phones, if the dashboard stops refreshing with the app in the background or the screen off, open the instructions on the home screen. In App launch settings, allow background activity for CarWithin and the CarLife host.
+
+- **Wuyang Honda NWT150 Pro (2025)** — Try the original preset first. If it fails, stop casting and select the compatibility preset. Verify your own `NWT150-xxxxxx` or `DIRECT-go-NWT150-xxxxxx` device. The preset uses the NWG150 handshake, starts at 1024×600 and stores its own connection.
+- **CFMOTO 800NK Standard, 5-inch** — Open phone connectivity on the non-touch dashboard and join its CFMOTO network. Negotiation starts at 800×480. Use the phone for input. The Advanced model has a separate preset.
+- **Zontes 175V (2026)** — Open the dashboard connectivity page, stop the factory casting session and join the dashboard hotspot. Negotiation starts at 800×368. The default 32-pixel bottom margin keeps content above the tachometer. Adjust it in the display area settings. If casting stops, record the time since the first frame and whether it resumes.
+- **Kove 650 and 450RR Man Island II** — Choose ITY H.264 for the 650. On the 450RR, select Erya JPEG or the original H.264 preset according to the dashboard firmware. The 650 and JPEG presets each store their own video and control ports, defaulting to 11111 and 11113 respectively. Check the preset if the dashboard reports a different codec.
+- **Kove 800X Touring (2024)** — Open dashboard connectivity and complete any required factory activation. Scan for your own dashboard, select its Bluetooth device and join its Wi-Fi. The preset stores the Bluetooth address separately. The 600×1024 stream reserves 112 pixels at the top and 128 at the bottom for a 600×784 content area. The 2023 Touring, Hard and generic 800X presets remain separate.
+- **Zontes 703RR** — If the QR page stays visible or the connection drops after a few seconds, copy the diagnostic summary, stop casting and try the active heartbeat preset with the same network and canvas settings. Record display behavior, duration and the summary for each trial. Sent frames alone cannot confirm decoding on the display.
+
 ## Android 1.4.1 (build 16)
 
 - Connection diagnostics show the projection stage and audio route. For a blank screen, check the connection, handshake, first frame and frame submission in order. Verify the actual display while parked.
@@ -53,7 +71,7 @@ Speed, turn and arrival panels follow the map theme, with dark text on white by 
 
 ## Upstream Android 1.2.1 features
 
-This fork targets Android 1.4.1 (build 16). Stop projection and open Settings → Import and manage external vehicles. Import a file or GitHub link, scan a QR code or select an image. Check the source before saving. Select the dashboard hotspot and follow the password hint if provided. Confirm the network in Android. Open Settings → Diagnostics & Experiments → Logs to enable Debug Mode, copy recent messages or export retained logs. Review device details before sharing.
+This fork targets Android 1.4.2 (build 17). Stop projection and open Settings → Import and manage external vehicles. Import a file or GitHub link, scan a QR code or select an image. Check the source before saving. Select the dashboard hotspot and follow the password hint if provided. Confirm the network in Android. Open Settings → Diagnostics & Experiments → Logs to enable Debug Mode, copy recent messages or export retained logs. Review device details before sharing.
 
 ## Download and install
 
@@ -204,7 +222,7 @@ In Settings → Battery & BMS, scan for a device, configure the battery card, or
 
 **Output settings** · Open Bluetooth → Image settings to adjust the per-image limit (1024–9216 bytes). Timing, keepalive and receipt timeouts are under Connection and keepalive. In Wi-Fi output settings, open Video transmission for large-frame protection and fragment delay.
 
-In Bluetooth Presets, NXT Hyper 2024 defaults to Bluetooth 20. The other seven NIU Wi-Fi models default to Bluetooth 21. Wi-Fi models show the protocol detected on the selected dashboard, falling back to the model reference when unknown. Connections use the Bluetooth services detected on the dashboard.
+In Bluetooth Presets, NXT Hyper 2024 defaults to Bluetooth 20. The other seven NIU Wi-Fi models default to Bluetooth 21. Selecting 21 in Bluetooth Presets shows the three navigation switches in Bluetooth Output Settings. Selecting 20 hides them and retains their values. Without a manual choice, the menu uses the detected version or the model reference. Connections still detect the protocol automatically. Connections use the Bluetooth services detected on the dashboard.
 
 In BLE 20 Compatibility, NXT Play and both Wind Plus presets use a minimum of 450 ms for up to 6 chunks, 550 ms for 7–8 chunks and 650 ms for 9 or more. Longer user intervals and queue delays still apply.
 

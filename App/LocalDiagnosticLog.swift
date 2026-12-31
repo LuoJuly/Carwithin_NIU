@@ -179,9 +179,11 @@ enum LocalDiagnosticLog {
         let platform = hardware.hasPrefix("iPad") ? "iPadOS" : "iOS"
         return "CarWithin \(version)（构建 \(build)） · 设备型号 \(hardware) · \(platform) \(ProcessInfo.processInfo.operatingSystemVersionString)"
     }()
-    static var header: String {
+    static var environmentHeader: String {
         "===== 导出时的设备信息 =====\n" + environment + "\n" + ISO8601DateFormatter().string(from: Date()) + "\n\n"
     }
+
+    static var header: String { environmentHeader + ProjectionJournal.exportSummary() }
 
     @MainActor static func export(_ completion: @escaping (URL?) -> Void) {
         store.exportForSharing(
@@ -194,7 +196,7 @@ enum LocalDiagnosticLog {
     @MainActor static func export(only file: URL?, _ completion: @escaping (URL?) -> Void) {
         store.exportForSharing(
             only: file,
-            header: header,
+            header: file == nil ? header : environmentHeader,
             completion: completion
         )
     }

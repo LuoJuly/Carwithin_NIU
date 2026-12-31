@@ -94,9 +94,6 @@ jobs:
           short_sha="${GITHUB_SHA:0:7}"
           unsigned_src="$GITHUB_WORKSPACE/android/app/build/outputs/apk/release/app-release-unsigned.apk"
           build_tools="$ANDROID_HOME/build-tools/36.0.0"
-          unsigned_name="CarWithin-NIU-${short_sha}-release-unsigned.apk"
-          signed_name="CarWithin-NIU-${short_sha}-release-test-signed.apk"
-
           if [ ! -f "$unsigned_src" ]; then
             echo "::error::Expected Gradle output not found: $unsigned_src"
             exit 1
@@ -105,6 +102,18 @@ jobs:
             echo "::error::Android build-tools 36.0.0 are incomplete at $build_tools"
             exit 1
           fi
+
+          source_badging="$("$build_tools/aapt" dump badging "$unsigned_src")"
+          package_line="${source_badging%%$'\n'*}"
+          version_name="$(printf '%s\n' "$package_line" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p")"
+          version_code="$(printf '%s\n' "$package_line" | sed -n "s/.*versionCode='\([^']*\)'.*/\1/p")"
+
+          if [[ ! "$version_name" =~ ^[0-9]+(\.[0-9]+)*([+-][A-Za-z0-9.-]+)?$ ]]; then
+            echo "::error::Missing or invalid APK versionName"
+            exit 1
+          fi
+          unsigned_name="CarWithin-NIU-v${version_name}-${short_sha}-release-unsigned.apk"
+          signed_name="CarWithin-NIU-v${version_name}-${short_sha}-release-test-signed.apk"
 
           "$build_tools/zipalign" -P 16 -f 4 "$unsigned_src" "$out/$unsigned_name"
 
@@ -149,10 +158,6 @@ jobs:
             echo "::error::Release APK reports application-debuggable"
             exit 1
           fi
-          package_line="${badging%%$'\n'*}"
-          version_name="$(printf '%s\n' "$package_line" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p")"
-          version_code="$(printf '%s\n' "$package_line" | sed -n "s/.*versionCode='\([^']*\)'.*/\1/p")"
-
           ( cd "$out" && sha256sum "$unsigned_name" "$signed_name" > SHA256SUMS.txt )
           sha_unsigned="$(awk -v f="$unsigned_name" '$2 == f { print $1 }' "$out/SHA256SUMS.txt")"
           sha_signed="$(awk -v f="$signed_name" '$2 == f { print $1 }' "$out/SHA256SUMS.txt")"

@@ -96,6 +96,8 @@ internal object NiuLocTable064 {
         "示例预览" to "Sample preview",
         "示例预览 · 自绘回退" to "Sample · Built-in gauges",
         "示例预览 · 原厂 Luau" to "Sample · Factory Luau",
+        "蓝牙 {1} · 手动" to "Bluetooth {1} · Manual",
+        "蓝牙版本决定输出菜单，连接时自动识别。投屏协议仅保存在当前 Wi-Fi 预设中。" to "The Bluetooth version controls the output menu. Connections detect it automatically. The transfer mode is saved only in this Wi-Fi preset.",
         "蓝牙 {1} · 实测" to "Bluetooth {1} · Detected",
         "蓝牙 {1} · 参考" to "Bluetooth {1} · Reference",
         "支持 CarWithin 原作者" to "Support CarWithin’s original developer",

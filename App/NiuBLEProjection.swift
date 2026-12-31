@@ -17567,6 +17567,30 @@ struct NiuWiFiBLESettings {
         scope = "niu.wifi.ble.v1.21.\(model).\(identity)"
     }
 
+    // Menu overrides do not affect GATT discovery or Bluetooth image transfer.
+    var selectedVersion: Int? {
+        let value = defaults.integer(forKey: "\(scope).menuVersion")
+        return [20, 21].contains(value) ? value : nil
+    }
+
+    func menuVersion(observed: Int?, reference: Int?) -> Int? {
+        selectedVersion ?? observed.flatMap { [20, 21].contains($0) ? $0 : nil } ?? reference
+    }
+
+    func selectVersion(_ version: Int) {
+        guard version == 20 || version == 21 else { return }
+        defaults.set(version, forKey: "\(scope).menuVersion")
+    }
+
+    func strategy(for version: Int) -> NiuBLETransportStrategy {
+        NiuBLETransportStrategy(rawValue: defaults.string(forKey: "\(scope).mode.\(version)") ?? "") ?? .automatic
+    }
+
+    func setStrategy(_ strategy: NiuBLETransportStrategy, for version: Int) {
+        guard version == 20 || version == 21 else { return }
+        defaults.set(strategy.rawValue, forKey: "\(scope).mode.\(version)")
+    }
+
     func enabled(_ action: Action) -> Bool {
         defaults.object(forKey: "\(scope).\(action.rawValue)") as? Bool ?? true
     }

@@ -4,6 +4,13 @@
 
 For release packages, checksums, and full release assets, see [GitHub Releases](https://github.com/xmz28/CarWithin/releases).
 
+## 1.4.2 (iOS build 50, Android build 17)
+
+- On both platforms, manually selecting Bluetooth 21 in a NIU Wi-Fi preset shows the three navigation switches. Selecting 20 hides them and keeps their values. Bluetooth image settings stay separate.
+- iOS 1.4.2 (50) adds power and auto-lock controls under Background & Automation, lets Shortcuts stop a pending connection, and falls back to another HTTP port when port 80 is busy.
+- Android 1.4.2 (build 17) improves preview recovery and short navigation prompts on Android 8–11. See [Android setup](android/README.en.md) for new experimental profiles and background settings.
+- Actions includes the app version and short commit ID in APK and IPA filenames, e.g. `CarWithin-NIU-v1.4.2-abcdef0-unsigned.ipa`.
+
 ## 1.4.1 (iOS build 49, Android build 16)
 
 - Integrated [general upstream changes](https://github.com/xmz28/CarWithin/compare/a2a6a40...e5d6dc5) and support for other brands. NIU models retain this fork’s presets, protocols and update channel.

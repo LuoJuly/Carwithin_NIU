@@ -12,11 +12,12 @@ internal data class ProjectionDiagnostics(
     val submitted: Boolean = false,
     val replied: Boolean = false,
     val failure: String? = null,
+    val pxcSummary: String? = null,
     val media: String = NiuLoc.tr("未收到数据"),
     val navigation: String = NiuLoc.tr("未收到数据"),
 ) {
     fun begin(route: String, pattern: Boolean) = copy(
-        path = route, test = pattern, negotiated = false, submitted = false, replied = false, failure = null
+        path = route, test = pattern, negotiated = false, submitted = false, replied = false, failure = null, pxcSummary = null
     )
 
     fun stage(state: ProjectionState): String = when {
@@ -53,6 +54,7 @@ internal data class ProjectionDiagnostics(
                 NiuLoc.tr(if (replied) "已收到" else "未记录"),
             ))
         }
+            if (state.model.is703rr && pxcSummary != null) appendLine(pxcSummary)
         appendLine(if (test) NiuLoc.tr("来源 · 动态测试图")
         else NiuLoc.template("CarLife 首帧 · {1}", sourceSize ?: NiuLoc.tr("未收到")))
         if (!test) {

@@ -6,6 +6,30 @@ import javax.crypto.Cipher
 import javax.crypto.spec.SecretKeySpec
 
 class NiuHotspot20Test {
+    @Test fun wifiPresetControlsMenuWithoutChangingDetectionOrOtherPresets() {
+        val prefs = NiuAspectCompensationTest.MemoryPrefs()
+        val key = NiuWifiBleSettings.key(InstrumentModel.NIU_NXT_HYPER, null)
+        val other = NiuWifiBleSettings.key(InstrumentModel.NIU_NXT_HYPER, "second")
+        with(NiuWifiBleSettings) {
+            assertEquals(20, menuVersion(prefs, key, null, 20))
+            assertEquals(21, menuVersion(prefs, key, 21, 20))
+            select(prefs, key, 21)
+            select(prefs, key, 21, NiuBleTransferMode.COMPATIBLE)
+            assertEquals(21, menuVersion(prefs, key, 20, 20))
+            assertEquals(20, menuVersion(prefs, other, 20, 21))
+            val config = NiuWifiBleSettings(false, true, false)
+            config.save(prefs, key)
+            select(prefs, key, 20)
+            assertEquals(20, menuVersion(prefs, key, 21, 21))
+            assertEquals(NiuBleTransferMode.AUTO, mode(prefs, key, 20))
+            select(prefs, key, 21)
+            assertEquals(config, load(prefs, key))
+            assertEquals(NiuBleTransferMode.COMPATIBLE, mode(prefs, key, 21))
+            assertEquals(NiuBleTransferMode.AUTO, mode(prefs, other, 21))
+            assertEquals(20, niuDashboardBlePreference(InstrumentModel.NIU_NXT_HYPER, 20))
+        }
+    }
+
     @Test fun wifiSettingsAreIndependentOfPhotoModelAndOtherWifiPresets() {
         val prefs = NiuAspectCompensationTest.MemoryPrefs()
         val a = NiuWifiBleSettings.key(InstrumentModel.NIU_NX_HYPER, null)

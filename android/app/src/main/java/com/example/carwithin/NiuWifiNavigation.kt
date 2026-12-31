@@ -60,6 +60,25 @@ internal data class NiuWifiBleSettings(
             return "v1.21.${model.name}.$scope"
         }
 
+        // Menu preferences never override GATT discovery or the photo transfer profile.
+        fun selectedVersion(prefs: SharedPreferences, key: String): Int? =
+            prefs.getInt("$key.menuVersion", 0).takeIf { it in 20..21 }
+
+        fun menuVersion(prefs: SharedPreferences, key: String, observed: Int?, reference: Int?): Int? =
+            selectedVersion(prefs, key) ?: observed?.takeIf { it in 20..21 } ?: reference
+
+        fun mode(prefs: SharedPreferences, key: String, version: Int?): NiuBleTransferMode =
+            NiuBleTransferMode.entries.find { it.name == prefs.getString("$key.mode.$version", null) }
+                ?: NiuBleTransferMode.AUTO
+
+        fun select(prefs: SharedPreferences, key: String, version: Int, mode: NiuBleTransferMode? = null) {
+            if (version !in 20..21) return
+            val edit = prefs.edit()
+            if (mode == null) edit.putInt("$key.menuVersion", version)
+            else edit.putString("$key.mode.$version", mode.name)
+            edit.apply()
+        }
+
         fun load(prefs: SharedPreferences, key: String) = NiuWifiBleSettings(
             prefs.getBoolean("$key.entry", true),
             prefs.getBoolean("$key.end", true),

@@ -8,6 +8,9 @@ final class H264Surface: UIView {
         didSet { if oldValue != previewCrop { setNeedsLayout() } }
     }
     private var videoFrame: CGRect { NiuPreviewGeometry.sourceFrame(in: bounds, unitCrop: previewCrop) }
+    var permitsDisplaySleep = false {
+        didSet { display.preventsDisplaySleepDuringVideoPlayback = !permitsDisplaySleep }
+    }
     var pictureInPictureLayer: AVSampleBufferDisplayLayer { display }
     var isReadyForPictureInPicture: Bool {
         guard format != nil, !awaitingKeyframe, !rendererNeedsRecovery, window != nil, !isHidden, !bounds.isEmpty else { return false }
@@ -63,6 +66,7 @@ final class H264Surface: UIView {
     }
 
     private func installDisplay() {
+        display.preventsDisplaySleepDuringVideoPlayback = !permitsDisplaySleep
         display.videoGravity = .resizeAspect
         display.frame = videoFrame
         layer.insertSublayer(display, at: 0)

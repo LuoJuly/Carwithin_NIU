@@ -145,7 +145,12 @@ jobs:
           mkdir -p "$out"
           short_sha="${GITHUB_SHA:0:7}"
           /usr/libexec/PlistBuddy -c "Add :CarWithinGitCommit string $short_sha" "$stage/Payload/TDSCarKit.app/Info.plist"
-          ipa_name="CarWithin-NIU-${short_sha}-unsigned.ipa"
+          bundle_version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$stage/Payload/TDSCarKit.app/Info.plist")"
+          if [[ ! "$bundle_version" =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
+            echo "::error::Missing or invalid IPA version"
+            exit 1
+          fi
+          ipa_name="CarWithin-NIU-v${bundle_version}-${short_sha}-unsigned.ipa"
           ( cd "$stage" && zip -qry -X "$out/$ipa_name" Payload )
           unzip -tq "$out/$ipa_name"
 
@@ -153,7 +158,6 @@ jobs:
           sha256="$(cut -d ' ' -f 1 "$out/SHA256SUMS.txt")"
           size="$(stat -f%z "$out/$ipa_name")"
           bundle_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist" || true)"
-          bundle_version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist" || true)"
           bundle_build="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Info.plist" || true)"
           widget="Payload/TDSCarKit.app/PlugIns/ProjectionWidget.appex"
           unzip -p "$out/$ipa_name" "$widget/Info.plist" > "$RUNNER_TEMP/widget.plist"

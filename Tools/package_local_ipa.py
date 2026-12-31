@@ -7,7 +7,7 @@
 
 默认处理 Release/CarWithin-1.5.31-niu-unsigned-sanitized.ipa（并校验内置
 SHA-256）；也可用 --ipa 指定其它未签名 IPA（例如 CI 产出的
-CarWithin-NIU-<sha>-unsigned.ipa）。脚本只读取上述三个文件，不联网、
+CarWithin-NIU-v<version>-<sha>-unsigned.ipa）。脚本只读取上述三个文件，不联网、
 不签名、不修改原始 IPA。输出到 build/<输入文件名>-local-unsigned.ipa，
 并使用原子链接发布，拒绝覆盖已有输出。build/ 已被 .gitignore 忽略。
 """
@@ -337,7 +337,7 @@ def main(argv: list[str] | None = None) -> int:
             "把本地 MFi 身份三件套注入已脱敏的未签名 CarWithin IPA。\n"
             "默认处理 Release/CarWithin-1.5.31-niu-unsigned-sanitized.ipa，\n"
             "也可用 --ipa 指定其它未签名 IPA（例如 CI 产出的\n"
-            "CarWithin-NIU-<sha>-unsigned.ipa）。\n"
+            "CarWithin-NIU-v<version>-<sha>-unsigned.ipa）。\n"
             "只读取身份目录中的 certificate.p7b、leaf.cer、private.x963；\n"
             "不联网、不签名、不修改原始 IPA。输出到 build/，且拒绝覆盖已有文件。"
         ),

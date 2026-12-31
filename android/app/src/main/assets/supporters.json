@@ -1,7 +1,7 @@
 {
   "schema_version": 2,
-  "revision": 2026122703,
-  "updated_at": "2026-12-27",
+  "revision": 2026122801,
+  "updated_at": "2026-12-28",
   "supporters": [
     {
       "id": "s0001",
@@ -1677,6 +1677,61 @@
       "id": "s0407",
       "name": "🌈幸福. man",
       "color": "standard"
+    },
+    {
+      "id": "upstream-s0404",
+      "name": "**烽",
+      "color": "gold"
+    },
+    {
+      "id": "upstream-s0405",
+      "name": "*宇",
+      "color": "standard"
+    },
+    {
+      "id": "upstream-s0406",
+      "name": "**晖",
+      "color": "gold"
+    },
+    {
+      "id": "upstream-s0407",
+      "name": "*辉",
+      "color": "green"
+    },
+    {
+      "id": "s0408",
+      "name": "**涛",
+      "color": "standard"
+    },
+    {
+      "id": "s0409",
+      "name": "**涛",
+      "color": "standard"
+    },
+    {
+      "id": "s0414",
+      "name": "习惯疼爱你",
+      "color": "gold"
+    },
+    {
+      "id": "s0415",
+      "name": "loohalh",
+      "color": "gold"
+    },
+    {
+      "id": "s0416",
+      "name": "奇男子",
+      "color": "green"
+    },
+    {
+      "id": "s0417",
+      "name": "我是渔夫啊",
+      "color": "purple"
+    },
+    {
+      "id": "s0418",
+      "name": "喜欢网瘾大的阿姨",
+      "color": "blue"
     }
   ],
   "contributors": [
@@ -1705,7 +1760,7 @@
       "github": "SDDW007"
     }
   ],
-  "updated_through": "2026-12-27T21:57:00+08:00",
+  "updated_through": "2026-12-28T08:54:00+08:00",
   "ember_supporter_ids": [
     "s0173",
     "s0200",

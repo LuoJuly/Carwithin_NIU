@@ -4,6 +4,13 @@
 
 完整安装包、校验文件与各版详细发布附件请见 [GitHub Releases](https://github.com/xmz28/CarWithin/releases)。
 
+## 1.4.2（iOS 50，Android 17）
+
+- 双端小牛 Wi-Fi 车型在「蓝牙预设」手选 21 后显示三项导航开关，选 20 时隐藏并保留设置。蓝牙图片投屏继续独立保存。
+- **iOS 1.4.2（50）**　在「后台与自动化 → 随车自动化」设置断电延迟停止和出画后自动锁屏。快捷指令可取消等待中的连接，浏览器投屏在 80 端口被占用时尝试备用端口。
+- **Android 1.4.2（构建 17）**　改进预览恢复，修复 Android 8–11 部分短导航提示音不播放的问题。新增实验车型和后台设置见 [Android 说明](android/README.md)。
+- Actions 生成的 APK 和 IPA 文件名包含应用版本和提交短哈希，例如 `CarWithin-NIU-v1.4.2-abcdef0-unsigned.ipa`。
+
 ## 1.4.1（iOS 49，Android 16）
 
 - 同步 [CarWithin 通用更新](https://github.com/xmz28/CarWithin/compare/a2a6a40...e5d6dc5)和其他品牌适配。小牛车型继续使用本分支的预设、投屏协议和更新渠道。

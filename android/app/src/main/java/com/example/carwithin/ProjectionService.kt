@@ -1850,12 +1850,8 @@ class ProjectionService : Service() {
                 browserSound = settings.getBoolean("browser_sound", false),
                 showAllP2pDevices = settings.getBoolean("show_all_p2p_devices", false),
                 vehicleLabel = settings.getString("vehicle_label", "").orEmpty(),
-                thinkerRideDevice = settings.getString("thinkerride_address", null)?.let { address ->
-                    ThinkerRideBle.Device(address, settings.getString("thinkerride_name", "ThinkerRide") ?: "ThinkerRide")
-                },
-                easyConnBleDevice = settings.getString("easyconn_ble_address", null)?.let { address ->
-                    EasyConnBleLink.Device(address, settings.getString("easyconn_ble_name", "EasyConn") ?: "EasyConn")
-                },
+            thinkerRideDevice = savedThinkerRide(initialModel),
+            easyConnBleDevice = savedEasyConnBle(initialModel),
                 backgroundLocationKeepAlive = NiuBackgroundKeepAlivePrefs.enabled(this),
                 niuActiveCustomPresetId = activeCustom?.id,
                 niuActiveCustomPresetName = activeCustom?.name)
@@ -2537,7 +2533,7 @@ class ProjectionService : Service() {
             if (selectedHotspot(model)?.identity != saved) return false
         }
         val verified = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            verifyInstrument(model, current, packageName)
+            verifyInstrument(model, current, packageName, this@ProjectionService)
         }
         if (apRoute && (selectedAp == null || selectedHotspot(model) != selectedAp)) return false
         if (verified && route === current && state.value.model == model && automatic(model) &&
@@ -2668,14 +2664,15 @@ class ProjectionService : Service() {
         disconnect()
         autoBlocked = false
         if (state.value.model.usesEasyConnBle) easyConnBleScanner.stop()
-        if (state.value.model.usesThinkerRide) thinkerRideScanner.stop()
+        if (state.value.model.usesThinkerRide) thinkerRideScanner.clear()
         val mode = savedResolution(model, settings.getString(resolutionPreference(model), null))
         if (model == InstrumentModel.CFMOTO_800MTX) {
             settings.edit().putString(resolutionPreference(model), mode.name).apply()
         }
         val (canvasW, canvasH) = resolvedCanvasFor(mode, model)
         mutableState.update {
-            it.copy(model = model, imported = imported, niuActiveCustomPresetId = custom?.id, niuActiveCustomPresetName = custom?.name,
+            it.copy(model = model, imported = imported, thinkerRideDevice = savedThinkerRide(model),
+                easyConnBleDevice = savedEasyConnBle(model), niuActiveCustomPresetId = custom?.id, niuActiveCustomPresetName = custom?.name,
                 diagnostics = ProjectionDiagnostics(),
                 resolutionMode = mode, resolvedCanvasWidth = canvasW, resolvedCanvasHeight = canvasH,
                 peers = emptyList(), existingPeer = null, hotspot = null, connecting = false, connected = false,
@@ -2685,14 +2682,37 @@ class ProjectionService : Service() {
         settings.edit().putString("model", model.name).putString("selected_preset",imported?.id).apply()
     }
 
+    internal fun eryaPorts(model: InstrumentModel): EryaPorts =
+        EryaPorts.parse(settings.getString("erya_ports_" + model.name, null)) ?: EryaPorts()
+
+    internal fun saveEryaPorts(model: InstrumentModel, ports: EryaPorts) {
+        if (model == state.value.model && model.profile?.erya() == true && state.value.canChangeModel)
+            settings.edit().putString("erya_ports_" + model.name, ports.encode()).apply()
+    }
+
+    private fun savedEasyConnBle(model: InstrumentModel): EasyConnBleLink.Device? {
+        if (!model.usesEasyConnBle) return null
+        val key = model.easyConnBleKey
+        val address = settings.getString(key + "_address", null) ?: return null
+        return EasyConnBleLink.Device(address, settings.getString(key + "_name", null) ?: "EasyConn")
+    }
+
+    private fun savedThinkerRide(model: InstrumentModel): ThinkerRideBle.Device? {
+        if (!model.usesThinkerRide) return null
+        val key = model.thinkerRideKey
+        val address = settings.getString(key + "_address", null) ?: return null
+        return ThinkerRideBle.Device(address, settings.getString(key + "_name", null) ?: "ThinkerRide")
+    }
+
     internal fun scanThinkerRide() {
-        if (state.value.model.usesThinkerRide && output == null) thinkerRideScanner.start()
+        if (state.value.model.usesThinkerRide && output == null) thinkerRideScanner.start(state.value.model.profile?.kove24() == true)
     }
 
     internal fun selectThinkerRideDevice(device: ThinkerRideBle.Device) {
         if (!state.value.model.usesThinkerRide || output != null || device !in thinkerRideScanner.state.value.devices) return
         thinkerRideScanner.stop()
-        settings.edit().putString("thinkerride_address", device.address).putString("thinkerride_name", device.name).apply()
+        val key = state.value.model.thinkerRideKey
+        settings.edit().putString(key + "_address", device.address).putString(key + "_name", device.name).apply()
         mutableState.update { it.copy(thinkerRideDevice = device) }
         if (autoOutput) prepareInstrument(canReconnectVehicleWifi)
     }
@@ -2706,9 +2726,10 @@ class ProjectionService : Service() {
     internal fun connectEasyConnBle(device: EasyConnBleLink.Device) {
         if (!state.value.model.usesEasyConnBle || state.value.connecting || route != null) return
         easyConnBleScanner.stop()
+        val key = state.value.model.easyConnBleKey
         settings.edit()
-            .putString("easyconn_ble_address", device.address)
-            .putString("easyconn_ble_name", device.name)
+            .putString(key + "_address", device.address)
+            .putString(key + "_name", device.name)
             .apply()
         val phoneId = settings.getString("easyconn_ble_phone_id", null)
             ?: java.util.UUID.randomUUID().toString().also { id ->
@@ -2718,6 +2739,7 @@ class ProjectionService : Service() {
         easyConnBleLink?.close()
         lateinit var link: EasyConnBleLink
         link = EasyConnBleLink(
+            model = state.value.model,
             context = applicationContext,
             device = device,
             phoneId = phoneId,
@@ -2959,7 +2981,7 @@ class ProjectionService : Service() {
             ap != expected -> "当前网络已改变，请重新核对热点"
             model.usesNamedAp && ap.ssid == null -> "无法读取热点名，请检查精确位置权限和系统定位开关"
             model.usesNamedAp && !model.matches(ap.ssid) -> "热点名称与所选仪表不符，请核对车型和网络"
-            (model.profile?.isZeeho() == true || model.apOnly) && ap.route.target() == null -> "无法验证热点身份，请检查定位权限"
+            (model.profile?.isZeeho() == true || model.apOnly || model == InstrumentModel.WUYANG_NWT150_COMPAT || model == InstrumentModel.CFMOTO_800NK_STANDARD) && ap.route.target() == null -> "无法验证热点身份，请检查定位权限"
             !model.acceptsHotspot(ap.ssid, ap.gateway, address) -> "网关不匹配，请核对当前 Wi-Fi 和仪表地址"
             else -> null
         }
@@ -5267,6 +5289,10 @@ class ProjectionService : Service() {
         return true
     }
 
+    internal fun cancelPendingCarLifeStart() {
+        mutableState.update { it.copy(pendingCarLifeStart = false) }
+    }
+
     internal fun startCarLife(
         withInstrument: Boolean = false,
         canReconnect: Boolean = false,
@@ -5285,7 +5311,7 @@ class ProjectionService : Service() {
             mutableState.update { it.copy(output = "小牛独立源正在启动或运行，请先停止后再启动 CarLife") }
             return false
         }
-        if (source != null) return false
+        if (source != null || (withInstrument && host == null)) return false
         pendingCarLifeOutput = false
         if (state.value.testPattern) stopOutput()
         keepRunning()
@@ -5346,7 +5372,11 @@ class ProjectionService : Service() {
         if (ultraSession != null || model.usesNiu || model == InstrumentModel.IMPORTED || host != LocalCarLifeHost.BAIDU_CARLIFE || !model.isInstrument ||
             model == InstrumentModel.CFMOTO_800MTX ||
             getSharedPreferences("android_navigation", MODE_PRIVATE).getBoolean("full_amap", false)) return null
-        return "instrument_canvas_" + model.name + "_" + displayArea(model).encode()
+        val key = "instrument_canvas_" + model.name + "_" + displayArea(model).encode()
+        if (model != InstrumentModel.CFMOTO_800NK_STANDARD) return key
+        // A different 800NK panel may negotiate a different size. Never reuse an unbound canvas.
+        val peer = route?.target() ?: return null
+        return key + "_" + peer.mac()
     }
 
     private fun connectCarLifeSource(
@@ -5842,7 +5872,7 @@ class ProjectionService : Service() {
                 return
             }
             thinkerRideScanner.stop()
-            ThinkerRideBle(applicationContext, device.address, model.byteCatBLE)
+            ThinkerRideBle(applicationContext, device.address, model.byteCatBLE, preset.kove24())
         } else null
         keepRunning()
         lateinit var session: InstrumentOutput
@@ -5890,6 +5920,8 @@ class ProjectionService : Service() {
                     }
                 }
             },
+            tracePxc = model.is703rr,
+            eryaPorts = if (profile.erya()) eryaPorts(model) else null,
             onProgress = { change ->
                 main.post {
                     if (output === session) mutableState.update { it.copy(diagnostics = change(it.diagnostics)) }
@@ -5980,7 +6012,7 @@ class ProjectionService : Service() {
                         scheduleNiuRetry(captureNiuRetryContext(model, testPattern, activeSource, launchIdentity))
                         return@post
                     }
-                    val sameRouteRetry = model == InstrumentModel.VOGE_SR250GT || model.is500rr
+                    val sameRouteRetry = profile.retriesPxc() || model.is500rr
                     val recover = !testPattern && autoOutput && activeSource != null &&
                         (sameRouteRetry || model == InstrumentModel.NINEBOT_FIVE || model == InstrumentModel.NINEBOT_SEVEN) &&
                         route == target
@@ -6125,6 +6157,7 @@ class ProjectionService : Service() {
             niuBleGateNotice = if (model.usesNiu) gateNotice else it.niuBleGateNotice,
             output = when {
                 model == InstrumentModel.NINEBOT_JPEG -> "等待九号 4.3 寸仪表回应…"
+                profile.kove24() -> "正在连接凯越仪表蓝牙，等待投屏通道就绪"
                 model.usesThinkerRide -> "正在连接仪表蓝牙，请在仪表上确认配对并长按向上键（UP）"
                 model.usesNiu -> "正在连接小牛仪表 TCP 11119…"
                 testPattern -> "正在发送动态测试图"
@@ -6239,6 +6272,8 @@ class ProjectionService : Service() {
         }
         releaseForegroundIfIdle()
     }
+
+    internal fun previewProgress() = source?.previewProgress()
 
     internal fun attachPreview(surface: Surface) {
         previewSurface = surface
@@ -6700,10 +6735,13 @@ class ProjectionService : Service() {
         private var sps: ByteArray? = null
         private var pps: ByteArray? = null
         @Volatile private var initialized = false
-        private var received = 0L
+        private val previewToken = Any()
+        @Volatile private var received = 0L
+        fun previewProgress() = PreviewProgress(previewToken, received, surfaceDecoder.framesRendered)
         @Volatile private var videoAt = 0L
         private var lastReceived = 0L
         private var lastRendered = 0L
+        @Volatile
         private var lastRequested = 0L
         private var width = requestedWidth
         private var height = requestedHeight
@@ -6953,7 +6991,10 @@ class ProjectionService : Service() {
         }
 
         fun requestFrame() {
-            if (!link.isClosed) link.requestKeyframe()
+            if (!link.isClosed) {
+                lastRequested = SystemClock.elapsedRealtime()
+                link.requestKeyframe()
+            }
         }
 
         private var instrumentRequested = false
@@ -7018,7 +7059,7 @@ class ProjectionService : Service() {
             lastRendered = rendered
             android.util.Log.i("CarWithinPreview", description + " · 解码输入丢帧 " + surfaceDecoder.dropped)
             dispatch { mutableState.update { it.copy(source = description, width = actualWidth, height = actualHeight) } }
-            if (surfaceDecoder.needsKeyFrame && now - lastRequested >= 3000) {
+            if (surfaceDecoder.needsKeyFrame && now - lastRequested >= 1000) {
                 lastRequested = now
                 receiver.execute { requestFrame() }
             }
