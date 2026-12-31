@@ -120,7 +120,8 @@ internal class NiuWheelDoubleRotationRecognizer(
 internal enum class NiuWheelField(val title: String, val bytes: String) {
     ORDINARY("普通 U16 10 00 7F", "10 00 7F"),
     CAN("CAN U16 05 00 38", "05 00 38"),
-    NXT_HYPER_COMPAT("NXT Hyper v20 兼容帧", ""),
+    EXTENDED_A("BLE 20B A", ""),
+    EXTENDED_B("BLE 20B B", ""),
 }
 
 internal enum class NiuWheelConnectionDisplay { CONNECTED, DISCONNECTED, CONNECTING, UNKNOWN }
@@ -183,13 +184,22 @@ internal data class NiuWheelFrame(
 private val wheelHeader = byteArrayOf(0x5a, 0xa5.toByte(), 0, 8, 2)
 private val ordinaryPrefix = byteArrayOf(0x43, 0x33, 0xb2.toByte(), 0x33)
 private val canPrefix = byteArrayOf(0x38, 0x33, 0x6b, 0x33)
-private val nxtHyperClockwiseCompatFrame = byteArrayOf(
+private val wheelClockwiseA = byteArrayOf(
     0x01, 0x22, 0x00, 0x7C, 0xE7.toByte(), 0xA9.toByte(), 0x55, 0xAF.toByte(), 0x0F, 0xBE.toByte(),
     0x37, 0xB4.toByte(), 0x0F, 0xA3.toByte(), 0x40, 0x0D, 0x3C, 0x81.toByte(), 0xB3.toByte(), 0x5A,
 )
-private val nxtHyperCounterClockwiseCompatFrame = byteArrayOf(
+private val wheelCounterClockwiseA = byteArrayOf(
     0x01, 0x22, 0x00, 0x50, 0xC2.toByte(), 0x7C, 0x41, 0x27, 0xD3.toByte(), 0xA8.toByte(),
     0x39, 0xC0.toByte(), 0xC2.toByte(), 0x86.toByte(), 0x10, 0x7D, 0x8E.toByte(), 0x55, 0x37, 0x7C,
+)
+
+private val wheelClockwiseB = byteArrayOf(
+    0x01, 0x22, 0x00, 0xB6.toByte(), 0xFD.toByte(), 0x4C, 0x86.toByte(), 0x4F, 0x7B, 0x78,
+    0x0C, 0x8E.toByte(), 0x04, 0x06, 0x08, 0x91.toByte(), 0x55, 0x89.toByte(), 0xDD.toByte(), 0xE2.toByte(),
+)
+private val wheelCounterClockwiseB = byteArrayOf(
+    0x01, 0x22, 0x00, 0x9C.toByte(), 0x05, 0x7F, 0x7A, 0xB1.toByte(), 0x74, 0x8D.toByte(),
+    0x25, 0xEF.toByte(), 0x5B, 0xEA.toByte(), 0xFD.toByte(), 0x0E, 0x3C, 0x83.toByte(), 0x2E, 0xC0.toByte(),
 )
 
 /** Complete v2/v2.1 ATT notification for field 10 00 7F (ordinary) or 05 00 38 (CAN). */
@@ -206,35 +216,39 @@ internal fun niuWheelFrame(value: ByteArray): NiuWheelFrame? {
     return NiuWheelFrame(field, direction)
 }
 
-/**
- * Optional NXT Hyper v20 compatibility recognizer: two exact 20-byte frames only.
- * Shared headers, truncation, extra bytes and any single-byte change (even with a
- * recomputed-looking trailing byte) never match. Callers must also pass the opt-in
- * scope/session gate before consuming a match.
- */
-internal fun niuWheelCompatibilityFrame(value: ByteArray): NiuWheelFrame? {
+// Other traffic uses the same header. Only exact, complete notifications qualify.
+internal fun niuWheelExtendedFrame(value: ByteArray): NiuWheelFrame? {
     if (value.size != 20) return null
-    val direction = when {
-        value.contentEquals(nxtHyperClockwiseCompatFrame) -> NiuWheelDirection.ZOOM_IN
-        value.contentEquals(nxtHyperCounterClockwiseCompatFrame) -> NiuWheelDirection.ZOOM_OUT
-        else -> return null
+    return when {
+        value.contentEquals(wheelClockwiseA) ->
+            NiuWheelFrame(NiuWheelField.EXTENDED_A, NiuWheelDirection.ZOOM_IN)
+        value.contentEquals(wheelCounterClockwiseA) ->
+            NiuWheelFrame(NiuWheelField.EXTENDED_A, NiuWheelDirection.ZOOM_OUT)
+        value.contentEquals(wheelClockwiseB) ->
+            NiuWheelFrame(NiuWheelField.EXTENDED_B, NiuWheelDirection.ZOOM_IN)
+        value.contentEquals(wheelCounterClockwiseB) ->
+            NiuWheelFrame(NiuWheelField.EXTENDED_B, NiuWheelDirection.ZOOM_OUT)
+        else -> null
     }
-    return NiuWheelFrame(NiuWheelField.NXT_HYPER_COMPAT, direction)
 }
 
-/** Pure scope gate for the experimental compatibility recognizer. */
-internal fun niuWheelCompatibilityAllowed(
-    model: InstrumentModel,
-    settings: NiuSettings,
-    protocolVersion: Int?,
-    authorizedAuxiliary: Boolean,
-): Boolean = model == InstrumentModel.NIU_NXT_HYPER &&
-    protocolVersion == 20 &&
-    authorizedAuxiliary &&
-    ((settings.phoneHotspotCapture && settings.connectionMode == NiuConnectionMode.PHONE_HOTSPOT) ||
-        (settings.connectionMode == NiuConnectionMode.DASHBOARD_WIFI && !settings.dashboardCompatibility)) &&
-    settings.wheelZoomEnabled &&
-    settings.wheelCompatibilityEnabled
+/** One per GATT connection. Ordinary and CAN are two fields of the same standard format. */
+internal class NiuWheelSession {
+    private var selected: NiuWheelField? = null
+
+    fun reset() { selected = null }
+
+    fun match(value: ByteArray, authorized: Boolean): NiuWheelFrame? {
+        val standard = niuWheelFrame(value)
+        val frame = standard ?: niuWheelExtendedFrame(value) ?: return null
+        val format = if (standard != null) NiuWheelField.ORDINARY else frame.field
+        if (selected != null && selected != format) return null
+        // Unbound standard notifications remain visible in diagnostics, but never select a format.
+        if (!authorized) return standard
+        selected = format
+        return frame
+    }
+}
 
 /** Result of routing one already-decoded wheel rotation for NIU Bluetooth image projection. */
 internal sealed interface NiuBleWheelDispatch {
@@ -380,7 +394,7 @@ internal object NiuWheelCapture {
         protocolVersion: Int?,
         canBus: Boolean?,
         notificationState: String,
-        compatibilityEligible: Boolean = false,
+        frame: NiuWheelFrame? = niuWheelFrame(value),
         at: Long = System.currentTimeMillis(),
     ) {
         if (!capturing) return
@@ -389,9 +403,6 @@ internal object NiuWheelCapture {
         if (canBus != null) this.canBus = canBus
         val protocol = protocolVersion?.let { "v$it" } ?: "未知"
         val bus = canBus?.let { if (it) "CAN" else "普通" } ?: "未知"
-        val frame = niuWheelFrame(value) ?: if (compatibilityEligible) {
-            niuWheelCompatibilityFrame(value)
-        } else null
         if (frame != null) {
             when (frame.direction) {
                 NiuWheelDirection.ZOOM_IN -> zoomIn++

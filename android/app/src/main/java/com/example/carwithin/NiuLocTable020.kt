@@ -2,6 +2,17 @@ package com.example.carwithin
 
 internal object NiuLocTable020 {
     val entries: Map<String, String> = hashMapOf(
+        "CarWithin 原作者，提供本项目的基础框架。" to "Created CarWithin, the foundation of this edition.",
+        "HyperCar 为三星和系统 CarLife+ 连接提供参考。" to "HyperCar informed Samsung and system CarLife+ connections.",
+        "WheelPlay 为 CarLife 品牌识别和连接适配提供参考。" to "WheelPlay informed CarLife brand detection and connection handling.",
+        "Ultra 本地表盘渲染器改编自 linux-headunit。" to "The local Ultra gauge renderer adapts linux-headunit.",
+        "早期车况读取和仪表布局同步参考了 LIVI。" to "LIVI informed earlier vehicle data reads and cluster layout sync.",
+        "早期 Ultra 适配参考了 Tarmac 的 iPhone 车辆设置实测。" to "Tarmac documented iPhone vehicle settings for early Ultra work.",
+        "LEHU 为早期 Ultra 主题协商提供参考。" to "LEHU informed early Ultra theme negotiation.",
+        "iCarCast 提供了双屏尺寸和交互示例。" to "iCarCast provided dual-display sizing and interaction examples.",
+        "MHI2 AltScreen 为副屏导航和显示区域适配提供参考。" to "MHI2 AltScreen informed secondary navigation and display sizing.",
+        "提供了 CarPlay 配对和副屏适配参考。" to "Provided references for CarPlay pairing and secondary displays.",
+        "xcertplay 为仪表布局和地图窗口设计提供参考。" to "xcertplay informed cluster layout and map window design.",
         "小牛手机整屏发送" to "NIU phone whole-screen sending",
         "小牛手机热点" to "NIU phone hotspot",
         "小牛手机热点：已获取有效仪表地址（已脱敏） · 等待仪表投屏服务 TCP 11119 · " to "NIU phone hotspot: valid dashboard address obtained (redacted) · waiting for dashboard projection service TCP 11119 · ",
@@ -100,8 +111,5 @@ internal object NiuLocTable020 {
         "局域网浏览器访问" to "Local Network Browser Access",
         "屏幕共享已结束" to "Screen sharing ended",
         "兼容模式" to "Compatibility Mode",
-        "兼容模式（NXT 2024）" to "Compatibility Mode (NXT 2024)",
-        "兼容模式（NXT 2024）仅处理 NXT Hyper 仪表 Wi-Fi 辅助连接在 v20 下的两种实验性魔术轮通知，默认开启且需同时开启小牛魔术轮；未验证双击，不学习或校准。" to "Compatibility Mode (NXT 2024) only handles two experimental Magic Wheel notifications received through the NXT Hyper instrument Wi-Fi auxiliary connection on v20. It is on by default and also requires Magic Wheel enabled; double-click is not verified, and no learning or calibration is performed.",
-        "NXT Hyper v20 兼容帧" to "NXT Hyper v20 compatibility frame",
     )
 }

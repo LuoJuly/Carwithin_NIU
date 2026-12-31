@@ -90,6 +90,50 @@ internal class NiuFxHotspotPlan internal constructor(
     }
 }
 
+/** Optional, session-local work. Never infer the wire format from the account or model. */
+internal enum class NiuReadyStep { HID, CLOCK, READ_BASIC, READ_FULL }
+internal data class NiuReadyWrite(val step: NiuReadyStep, val bytes: ByteArray)
+
+internal fun niuReadyReply(bytes: ByteArray): String? {
+    val code = when {
+        bytes.size == 20 && bytes[0].toInt() == 1 -> bytes[1].toInt() and 255
+        bytes.size >= 7 && bytes[0].toInt() == 0x5a && bytes[1] == 0xa5.toByte() -> bytes[4].toInt() and 255
+        else -> return null
+    }
+    return when (code) {
+        0x85, 0xc5, 0xa2, 0xe2, 0xa1, 0xe1, 0x82, 0xc2, 0x81, 0xc1 -> code.toString(16).uppercase()
+        else -> null
+    }
+}
+
+internal object NiuReadyPlan {
+    const val BASIC_FIELDS = "40004d400109410008100000"
+    const val EXTRA_FIELDS = "10000610000710000c"
+    const val ALL_FIELDS = BASIC_FIELDS + EXTRA_FIELDS
+
+    fun make(protocol: Int?, key: String, now: Long, limit: Int = 20): List<NiuReadyWrite> {
+        if (protocol != 20 && protocol != 21 || now !in 0..0xFFFF_FFFFL - 60) return emptyList()
+        val seconds = java.nio.ByteBuffer.allocate(4).putInt(now.toInt()).array()
+        fun short(command: Int, body: ByteArray): ByteArray =
+            checkNotNull(NiuBlePlayCompat.encodeProtected(byteArrayOf(1, command.toByte(), 0), body.copyOf(16)) {
+                NiuKqiCrypto.hexToBytes(NiuKqiCrypto.aesEncryptHex(NiuKqiCrypto.bytesToHex(it), key))
+            })
+        val hid = java.nio.ByteBuffer.allocate(16).putInt(15).put(seconds).putInt(now.toInt() + 60).putInt(15).array()
+        val writes = mutableListOf(NiuReadyWrite(NiuReadyStep.HID, short(5, hid)))
+        // Write only the timestamp. Short links read four complete IDs in one packet.
+        val time = byteArrayOf(0x40, 0, 0x4f) + seconds
+        val full = protocol == 21 && limit >= ALL_FIELDS.length / 2 + 7
+        val fields = NiuKqiCrypto.hexToBytes(if (full) ALL_FIELDS else BASIC_FIELDS)
+        val readStep = if (full) NiuReadyStep.READ_FULL else NiuReadyStep.READ_BASIC
+        writes += NiuReadyWrite(NiuReadyStep.CLOCK, if (protocol == 20) short(0x22, time)
+            else NiuHotspot20.bigFrameBytes(2, time))
+        writes += NiuReadyWrite(readStep, if (protocol == 20) short(0x21, fields)
+            else NiuHotspot20.bigFrameBytes(1, fields))
+        return writes
+    }
+
+}
+
 internal object NiuFxHotspotProtocol {
     private const val CHALLENGE_TYPE = 0x25
     private const val CHALLENGE_REPLY_TYPE = 0xa5
@@ -98,6 +142,7 @@ internal object NiuFxHotspotProtocol {
         profile: NiuJoinProfile,
         sessionKey: String,
         nowSeconds: Long = System.currentTimeMillis() / 1_000L,
+        sent: Set<NiuReadyStep> = emptySet(),
     ): NiuFxHotspotPlan {
         require(profile.valid() && profile.password.isNotEmpty())
         require(nowSeconds in 0L..(0xffff_ffffL - 60L))
@@ -115,14 +160,17 @@ internal object NiuFxHotspotProtocol {
         }
         val timestamp = java.nio.ByteBuffer.allocate(7)
             .put(byteArrayOf(0x40, 0, 0x4f)).putInt(seconds).array()
-        val prep = listOf(
-            statusFrame(0x0000000f), // HID status
-            NiuHotspot20.bigFrameBytes(2, timestamp),
-            statusFrame(0x00167224), // Multimedia status
-            NiuHotspot20.bigFrameBytes(1, NiuKqiCrypto.hexToBytes("44000541001d")),
-            NiuHotspot20.bigFrameBytes(1, NiuKqiCrypto.hexToBytes("40004d40010941000810000010000610000710000c")),
-            NiuHotspot20.bigFrameBytes(1, NiuKqiCrypto.hexToBytes("40004d40010941000810000010000610000710000c")),
-        )
+        fun readFields(ids: String) = NiuHotspot20.bigFrameBytes(1, NiuKqiCrypto.hexToBytes(ids))
+        val prep = buildList {
+            if (NiuReadyStep.HID !in sent) add(statusFrame(0x0000000f))
+            if (NiuReadyStep.CLOCK !in sent) add(NiuHotspot20.bigFrameBytes(2, timestamp))
+            add(statusFrame(0x00167224)) // Multimedia is independent of HID.
+            add(readFields("44000541001d")) // Navigation state
+            if (NiuReadyStep.READ_FULL !in sent) {
+                if (NiuReadyStep.READ_BASIC in sent) add(readFields(NiuReadyPlan.EXTRA_FIELDS))
+                else repeat(2) { add(readFields(NiuReadyPlan.ALL_FIELDS)) } // Original setup when no read was sent
+            }
+        }
         return NiuFxHotspotPlan(prep, NiuHotspot20.configure(profile, 21, vehicleNetwork = false))
     }
 
@@ -433,6 +481,7 @@ internal class NiuFxPhoneHotspot(
     val hotspotV21Upgrade: Boolean = false,
     /** Live/authorized context check allowing this owner's own FX task, not other transactions. */
     private val operationAllowed: () -> Boolean = { legacy.authorized() && legacy.navigationIdle() },
+    private val readySteps: () -> Set<NiuReadyStep> = { emptySet() },
     /** Releases any attempt-scoped late-challenge responder when polling ends. */
     private val endAttempt: () -> Unit = {},
     /**
@@ -461,7 +510,7 @@ internal class NiuFxPhoneHotspot(
         if (timeoutMs <= 0 || negotiatedProtocolVersion != 21 || !profile.valid() || profile.password.isEmpty()) return rejected
         if (!current(generation) || !stillValid()) return rejected
         val key = sessionKey() ?: return rejected
-        val plan = runCatching { NiuFxHotspotProtocol.plan(profile, key) }.getOrNull() ?: return rejected
+        val plan = runCatching { NiuFxHotspotProtocol.plan(profile, key, sent = readySteps()) }.getOrNull() ?: return rejected
         val outcome = try {
             exchangeSetup(plan, timeoutMs) { stillValid() && current(generation) && sessionKey() == key }
         } catch (_: Exception) {

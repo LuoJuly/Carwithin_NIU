@@ -79,7 +79,7 @@ internal object NiuBlePlayCompat {
      * Fixed offsets from the compatibility session start. Timestamp fields use this
      * session's fresh Unix seconds, never captured fixture values.
      */
-    internal fun initializationSpecs(nowSeconds: Long): List<FrameSpec>? {
+    internal fun initializationSpecs(nowSeconds: Long, sent: Set<NiuReadyStep> = emptySet()): List<FrameSpec>? {
         if (nowSeconds < 0L || nowSeconds > 0xFFFF_FFFFL - 60L) return null
         val now = be32(nowSeconds)
         val later = be32(nowSeconds + 60L)
@@ -95,36 +95,32 @@ internal object NiuBlePlayCompat {
             }
             return out
         }
-        val repeat664 = plain(hex("40004d40010941000810000010000610"))
-        val repeat711 = plain(hex("000710000c"), zeros(11))
+        val fields = hex(NiuReadyPlan.ALL_FIELDS)
+        val repeat664 = fields.copyOfRange(0, 16)
+        val repeat711 = fields.copyOfRange(16, fields.size).copyOf(16)
         val repeat825 = plain(hex("440005"), zeros(13))
-        return listOf(
-            FrameSpec(337L, hex("012200"), plain(hex("4400040000000c"), zeros(9)), "进入图片导航"),
-            FrameSpec(
-                394L,
-                hex("010500"),
-                plain(hex("0000000f"), now, later, hex("0000000f")),
-                "状态查询",
-            ),
-            FrameSpec(
-                459L,
-                hex("012200"),
-                plain(hex("40004f"), now, zeros(9)),
-                "时间戳同步",
-            ),
-            FrameSpec(
-                509L,
-                hex("012100"),
-                plain(hex("44000541001d"), zeros(10)),
-                "导航状态读取",
-            ),
-            FrameSpec(664L, hex("012101"), repeat664, "导航初始化 1"),
-            FrameSpec(711L, hex("010100"), repeat711, "导航初始化 2"),
-            FrameSpec(825L, hex("012100"), repeat825, "导航初始化 3"),
-            FrameSpec(962L, hex("012101"), repeat664.copyOf(), "导航初始化 4"),
-            FrameSpec(1039L, hex("010100"), repeat711.copyOf(), "导航初始化 5"),
-            FrameSpec(1210L, hex("012100"), repeat825.copyOf(), "导航初始化 6"),
-        )
+        return buildList {
+            add(FrameSpec(337L, hex("012200"), plain(hex("4400040000000c")), "进入图片导航"))
+            if (NiuReadyStep.HID !in sent) add(FrameSpec(394L, hex("010500"),
+                plain(hex("0000000f"), now, later, hex("0000000f")), "状态查询"))
+            if (NiuReadyStep.CLOCK !in sent) add(FrameSpec(459L, hex("012200"),
+                plain(hex("40004f"), now), "时间戳同步"))
+            add(FrameSpec(509L, hex("012100"), plain(hex("44000541001d")), "导航状态读取"))
+            // A compact remainder fits one packet. Never leave a dangling continuation.
+            val legacy = NiuReadyStep.READ_BASIC !in sent && NiuReadyStep.READ_FULL !in sent
+            if (legacy) {
+                add(FrameSpec(664L, hex("012101"), repeat664, "导航初始化 1"))
+                add(FrameSpec(711L, hex("010100"), repeat711, "导航初始化 2"))
+            } else if (NiuReadyStep.READ_FULL !in sent) {
+                add(FrameSpec(664L, hex("012100"), plain(hex(NiuReadyPlan.EXTRA_FIELDS)), "导航初始化 1"))
+            }
+            add(FrameSpec(825L, hex("012100"), repeat825, "导航初始化 3"))
+            if (legacy) {
+                add(FrameSpec(962L, hex("012101"), repeat664.copyOf(), "导航初始化 4"))
+                add(FrameSpec(1039L, hex("010100"), repeat711.copyOf(), "导航初始化 5"))
+            }
+            add(FrameSpec(1210L, hex("012100"), repeat825.copyOf(), "导航初始化 6"))
+        }
     }
 
     internal val overlayHeaders: List<ByteArray> = listOf(

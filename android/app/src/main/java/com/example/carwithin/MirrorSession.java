@@ -418,7 +418,7 @@ public final class MirrorSession {
             NiuFrameProtection guard = niuLink == null ? null : new NiuFrameProtection(
                 niuOptions == null ? NiuStreamOptions.defaults() : niuOptions, bitrate, fps);
             if (guard != null && guard.getSummary() != null) listener.log(guard.getSummary());
-            NiuSticker sticker = niuLink != null && tuning.getSticker() && niuStaticFlashSeconds > 0 &&
+            NiuSticker sticker = niuLink != null && tuning.getSticker() &&
                 niuActiveDelayMs == 0 ? new NiuSticker(context, tuning) : null;
             NiuStaticRefresh staticRefresh=new NiuStaticRefresh();
             staticRefresh.configure(began,niuStaticFlashSeconds,niuStaticFlashStyle,niuStaticGlow,niuActiveDelayMs);
@@ -427,7 +427,7 @@ public final class MirrorSession {
             boolean delayRefreshCleared=false;
             boolean manualRefreshNoted=false;
             boolean niuStaticRefreshDetect=niuStaticFlashSeconds>0 && niuActiveDelayMs<=0;
-            NiuMotionDetector motionDetector=niuLink!=null && (niuMotionRefresh||niuDynamic||niuStaticRefreshDetect||tuning.getEfficientVideo())
+            NiuMotionDetector motionDetector=niuLink!=null && (niuMotionRefresh||niuDynamic||niuStaticRefreshDetect||sticker!=null||tuning.getEfficientVideo())
                 ? new NiuMotionDetector() : null;
             int[] motionSamples=motionDetector==null?null:new int[NiuMotionDetector.COLUMNS*NiuMotionDetector.ROWS];
             Map<Integer,Long> probes=new LinkedHashMap<>();
@@ -509,10 +509,11 @@ public final class MirrorSession {
                 boolean staticAnimationActive=niuFrame && staticRefresh.update(now,hasPicture);
                 boolean staticAnimationCadence=niuFrame && staticRefresh.suppressesPeriodicAutoRefresh();
                 boolean animationFrameDue=niuFrame && staticRefresh.animationPhaseDue(now);
+                boolean stickerDue=niuFrame && hasPicture && sticker!=null && sticker.due(now);
                 boolean staticFramePending=niuFrame && staticRefresh.hasPendingFrame();
                 // Animation respects the configured output frame cap (10 Hz when the cap allows
                 // it); dim/black single-frame flash/restore bypasses the cadence for immediate restore.
-                boolean staticFrameDue=niuFrame && ((animationFrameDue && nowNs>=niuNextFrameNs) || staticFramePending);
+                boolean staticFrameDue=niuFrame && (((animationFrameDue || stickerDue) && nowNs>=niuNextFrameNs) || staticFramePending);
                 boolean niuForce=false;
                 if(niuFrame) {
                     // Animation styles suppress the 3 s soft refresh even while waiting for the
@@ -550,7 +551,7 @@ public final class MirrorSession {
                         FramePacing.shouldSubmit(now,nextFrame,lastSubmittedAt,sourceFresh,fps);
                 }
                 if(allow) {
-                    boolean staticEffectActive=staticAnimationActive || staticFramePending;
+                    boolean staticEffectActive=staticAnimationActive || staticFramePending || stickerDue;
                     boolean animationRedraw=staticEffectActive && !sourceFresh;
                     if(animationRedraw) source.forceRedraw();
                     boolean staticKeepAlive=!sourceFresh && !staticEffectActive;
@@ -563,7 +564,10 @@ public final class MirrorSession {
                             sampleNiuMotion(bitmap,width,height,motionSamples);
                             boolean changed=motionDetector.observe(motionSamples);
                             if(niuFrame && tuning.getEfficientVideo()) guard.observe(codec,motionDetector,width,height,now);
-                            if(niuFrame && motionDetector.resetsStillTimer()) staticRefresh.noteActivity(now);
+                            if(niuFrame && motionDetector.resetsStillTimer()) {
+                                staticRefresh.noteActivity(now);
+                                if(sticker!=null) sticker.motion(now);
+                            }
                             if(niuDynamic) niuSchedule.record(changed,now);
                             if(niuMotionRefresh && changed) {
                                 motionActive=true;
@@ -593,11 +597,12 @@ public final class MirrorSession {
                                 manualRefreshNoted=false;
                             }
                         }
-                        if(staticEffect!=NiuStaticRefresh.Effect.NONE && (sticker==null || !sticker.draw(canvas,width,height,now))) {
+                        if(staticEffect!=NiuStaticRefresh.Effect.NONE) {
                             NiuStaticOverlay.draw(canvas,width,height,now,staticEffect,staticRefresh.glowEnabled());
                         }
                         long pts=(now-began)*1000;
-                        boolean uploadChanged=source.freshFrame() || staticEffect!=NiuStaticRefresh.Effect.NONE;
+                        boolean drewSticker=sticker!=null && sticker.draw(canvas,width,height,now);
+                        boolean uploadChanged=source.freshFrame() || staticEffect!=NiuStaticRefresh.Effect.NONE || drewSticker || stickerDue;
                         if(gpu!=null)gpu.submit(bitmap,pts,uploadChanged);
                         else {
                             bitmap.getPixels(rgb,0,width,0,0,width,height);

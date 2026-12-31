@@ -1072,8 +1072,8 @@ internal fun niuLocalHotspotFailureMessage(reason: Int): String = when (reason) 
 internal sealed interface NiuTempHotspotStatus {
     data object Idle : NiuTempHotspotStatus
     data object Starting : NiuTempHotspotStatus
-    data class Ready(val ssid: String, val adopted: Boolean) : NiuTempHotspotStatus
-    data class Failed(val message: String, val systemStopped: Boolean = false) : NiuTempHotspotStatus
+    data class Ready(val ssid: String, val adopted: Boolean, val radio: NiuHotspotRadio = NiuHotspotRadio()) : NiuTempHotspotStatus
+    data class Failed(val message: String, val systemStopped: Boolean = false, val radio: NiuHotspotRadio? = null) : NiuTempHotspotStatus
 }
 
 /** Explicit attribution only while a session is actually using this app's temporary hotspot. */
@@ -1164,7 +1164,7 @@ internal interface NiuLocalHotspotScheduler {
 
 internal interface NiuLocalHotspotBackend {
     interface Callback {
-        fun onStarted(reservation: Any, credentials: NiuLocalHotspotCredentials?)
+        fun onStarted(reservation: Any, credentials: NiuLocalHotspotCredentials?, radio: NiuHotspotRadio = NiuHotspotRadio())
         fun onFailed(message: String)
         fun onSystemStopped()
     }
@@ -1209,8 +1209,8 @@ internal class NiuLocalHotspotController(
         adopted = false
         setStatus(NiuTempHotspotStatus.Starting)
         val callback = object : NiuLocalHotspotBackend.Callback {
-            override fun onStarted(reservation: Any, credentials: NiuLocalHotspotCredentials?) =
-                handleStarted(token, reservation, credentials)
+            override fun onStarted(reservation: Any, credentials: NiuLocalHotspotCredentials?, radio: NiuHotspotRadio) =
+                handleStarted(token, reservation, credentials, radio)
             override fun onFailed(message: String) = handleFailed(token, message)
             override fun onSystemStopped() = handleSystemStopped(token)
         }
@@ -1251,7 +1251,7 @@ internal class NiuLocalHotspotController(
     }
 
     @Synchronized
-    private fun handleStarted(token: Long, reservation: Any, credentials: NiuLocalHotspotCredentials?) {
+    private fun handleStarted(token: Long, reservation: Any, credentials: NiuLocalHotspotCredentials?, radio: NiuHotspotRadio) {
         if (token != generation || mutableStatus.value !is NiuTempHotspotStatus.Starting) {
             backend.close(reservation)
             return
@@ -1266,14 +1266,15 @@ internal class NiuLocalHotspotController(
             activeProfile = null
             adopted = false
             setStatus(NiuTempHotspotStatus.Failed(
-                "系统返回的临时热点不是有效 WPA2 配置或缺少可用名称/密码，未采用；请手动开启个人热点。"
+                "系统返回的临时热点不是有效 WPA2 配置或缺少可用名称/密码，未采用；请手动开启个人热点。",
+                radio = radio,
             ))
             return
         }
         this.reservation = reservation
         activeProfile = profile
         adopted = false
-        setStatus(NiuTempHotspotStatus.Ready(profile.name, false))
+        setStatus(NiuTempHotspotStatus.Ready(profile.name, false, radio))
         cancelUnusedTimer?.invoke()
         val timerToken = generation
         cancelUnusedTimer = scheduler.postDelayed(unusedTimeoutMs) { handleUnusedTimeout(timerToken) }
@@ -1377,7 +1378,7 @@ internal class NiuLocalHotspotController(
     @Synchronized
     fun adoptIdentity(identity: Long?): Boolean {
         val current = mutableStatus.value
-        val active = activeProfile ?: return false
+        if (activeProfile == null) return false
         if (identity == null || identity <= 0L || identity != generation || current !is NiuTempHotspotStatus.Ready) {
             return false
         }
@@ -1385,7 +1386,7 @@ internal class NiuLocalHotspotController(
         adopted = true
         cancelUnusedTimer?.invoke()
         cancelUnusedTimer = null
-        setStatus(NiuTempHotspotStatus.Ready(active.name, true))
+        setStatus(current.copy(adopted = true))
         return true
     }
 
@@ -1398,6 +1399,7 @@ internal class NiuLocalHotspotController(
 internal class AndroidNiuLocalHotspotBackend(
     private val wifi: WifiManager?,
     private val main: Handler,
+    private val record: (String) -> Unit,
 ) : NiuLocalHotspotBackend {
     override fun start(callback: NiuLocalHotspotBackend.Callback) {
         val manager = wifi
@@ -1412,7 +1414,7 @@ internal class AndroidNiuLocalHotspotBackend(
                     return
                 }
                 val credentials = runCatching { readCredentials(reservation) }.getOrNull()
-                callback.onStarted(reservation, credentials)
+                callback.onStarted(reservation, credentials, readRadio(reservation))
             }
 
             override fun onFailed(reason: Int) {
@@ -1424,6 +1426,7 @@ internal class AndroidNiuLocalHotspotBackend(
             }
         }
         if (Build.VERSION.SDK_INT >= 36) {
+            record(NiuLoc.tr("临时热点申请 · 2.4 GHz · 信道 6 · WPA2-PSK"))
             val configured = runCatching { localOnlyHotspot24Configuration() }.getOrNull()
             if (configured != null && runCatching { manager.validateSoftApConfiguration(configured) }.getOrDefault(false)) {
                 try {
@@ -1434,9 +1437,13 @@ internal class AndroidNiuLocalHotspotBackend(
                     )
                     return
                 } catch (_: Exception) {
-                    // Fall through to the system-default local-only hotspot on this device/OEM.
+                    record(NiuLoc.tr("临时热点指定配置启动失败，回退到系统默认配置"))
                 }
+            } else {
+                record(NiuLoc.tr("临时热点指定配置不可用，回退到系统默认配置"))
             }
+        } else {
+            record(NiuLoc.tr("临时热点申请 · 系统默认配置"))
         }
         try {
             manager.startLocalOnlyHotspot(localCallback, main)
@@ -1462,6 +1469,29 @@ internal class AndroidNiuLocalHotspotBackend(
             .setPassphrase(password, SoftApConfiguration.SECURITY_TYPE_WPA2_PSK)
             .setChannels(android.util.SparseIntArray().apply { put(SoftApConfiguration.BAND_2GHZ, 6) })
             .build()
+    }
+
+    private fun readRadio(reservation: WifiManager.LocalOnlyHotspotReservation): NiuHotspotRadio {
+        // The phone's current Wi-Fi connection describes its upstream AP, not the hotspot.
+        if (Build.VERSION.SDK_INT >= 30) {
+            val soft = runCatching { reservation.softApConfiguration }.getOrNull()
+            if (soft != null) {
+                val channels = if (Build.VERSION.SDK_INT >= 36) runCatching {
+                    val reported = soft.channels
+                    List(reported.size()) { reported.keyAt(it) to reported.valueAt(it) }
+                }.getOrNull() else null
+                return NiuHotspotRadio(channels.orEmpty(), runCatching { soft.securityType }.getOrNull())
+            }
+        }
+        val security = runCatching {
+            val keys = reservation.wifiConfiguration?.allowedKeyManagement
+            when {
+                keys?.get(WifiConfiguration.KeyMgmt.WPA2_PSK) == true -> SoftApConfiguration.SECURITY_TYPE_WPA2_PSK
+                keys?.get(WifiConfiguration.KeyMgmt.NONE) == true -> SoftApConfiguration.SECURITY_TYPE_OPEN
+                else -> null
+            }
+        }.getOrNull()
+        return NiuHotspotRadio(securityType = security)
     }
 
     private fun readCredentials(reservation: WifiManager.LocalOnlyHotspotReservation): NiuLocalHotspotCredentials {
@@ -2995,6 +3025,15 @@ internal fun NiuNetworkSetupDialog(
                             else -> "提交本次请求（内容已隐藏）"
                         },
                     )
+                    if (mode == NiuConnectionMode.PHONE_HOTSPOT) {
+                        val note = if (usingTemp) {
+                            val ready = service.niuTempHotspotState.value as? NiuTempHotspotStatus.Ready
+                            (ready?.radio ?: NiuHotspotRadio()).diagnostic()
+                        } else {
+                            NiuLoc.tr("手动手机热点 · 系统未提供频段、信道和加密方式")
+                        }
+                        diag.detail(note)
+                    }
                     var resumedAp = false
                     if (dashboard && dashboardAdapter != null && joinSnapshot != null && service.shouldRecheckDashboard(model)) {
                         status = "正在复查上次的仪表热点…"

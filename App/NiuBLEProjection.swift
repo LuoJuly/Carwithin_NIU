@@ -803,6 +803,7 @@ final class NiuBLEProjectionNavigationTransport: NiuBLEProjectionTransport,
                                                  NiuBLEProjectionGroupTailTransport,
                                                  NiuBLEProjectionSelectiveRetransmitTransport,
                                                  NiuBLEProjectionWriteCapacitySource {
+    var readySteps = Set<NiuReadyStep>()
     enum State: Equatable {
         case idle
         case writing
@@ -4334,7 +4335,8 @@ public enum NiuAdaptiveNavigationJPEG {
 public enum NiuWheelProtocol: String, Equatable, Sendable {
     case dashboardV21 = "DB_APP_CMD_V21"
     case dashboardCAN = "DB_APP_CMD_CAN"
-    case nxtHyperV20Compatibility = "NXT_HYPER_V20_COMPAT"
+    case extendedA = "BLE_20B_A"
+    case extendedB = "BLE_20B_B"
     case dbPngV3 = "DB_PNG_V3"
     case dbPngV4 = "DB_PNG_V4"
 
@@ -4346,9 +4348,8 @@ public enum NiuWheelProtocol: String, Equatable, Sendable {
     }
 
     /// Session-scoped notifications that require the bound dashboard/auxiliary session.
-    /// Compatibility frames are not ordinary/CAN fields but use the same current binding.
     public var usesDashboardSessionBinding: Bool {
-        isDashboardField || self == .nxtHyperV20Compatibility
+        isDashboardField || self == .extendedA || self == .extendedB
     }
 }
 
@@ -4506,29 +4507,19 @@ public struct NiuWheelSettings: Equatable, Sendable {
         "handlebarBluetooth.\(output).wheelMapZoom"
     }
 
-    /// Experimental NXT Hyper 2024 v20 compatibility; defaults on only for the NXT Hyper scope.
-    public static func compatibilityKey(output: Int = niuOutputIdentifier) -> String {
-        "handlebarBluetooth.\(output).nxtHyperCompatibility"
-    }
-
     public var enabled: Bool
     public var invert: Bool
     public var mapZoomEnabled: Bool
-    public var nxtHyperCompatibility: Bool
 
-    public init(enabled: Bool = true, invert: Bool = false, mapZoomEnabled: Bool = true,
-                nxtHyperCompatibility: Bool = false) {
+    public init(enabled: Bool = true, invert: Bool = false, mapZoomEnabled: Bool = true) {
         self.enabled = enabled
         self.invert = invert
         self.mapZoomEnabled = mapZoomEnabled
-        self.nxtHyperCompatibility = nxtHyperCompatibility
     }
 
     public static func load(defaults: UserDefaults = .standard,
-                            output: Int = niuOutputIdentifier,
-                            nxtHyperCompatibilityDefault: Bool = false) -> NiuWheelSettings {
-        var settings = NiuWheelSettings(
-            nxtHyperCompatibility: output == niuOutputIdentifier && nxtHyperCompatibilityDefault)
+                            output: Int = niuOutputIdentifier) -> NiuWheelSettings {
+        var settings = NiuWheelSettings()
         if defaults.object(forKey: enabledKey(output: output)) != nil {
             settings.enabled = defaults.bool(forKey: enabledKey(output: output))
         }
@@ -4538,9 +4529,6 @@ public struct NiuWheelSettings: Equatable, Sendable {
         if let zoom = defaults.object(forKey: mapZoomKey(output: output)) as? Bool {
             settings.mapZoomEnabled = zoom
         }
-        if let compatibility = defaults.object(forKey: compatibilityKey(output: output)) as? Bool {
-            settings.nxtHyperCompatibility = compatibility
-        }
         return settings
     }
 
@@ -4549,7 +4537,6 @@ public struct NiuWheelSettings: Equatable, Sendable {
         defaults.set(enabled, forKey: Self.enabledKey(output: output))
         defaults.set(invert, forKey: Self.invertKey(output: output))
         defaults.set(mapZoomEnabled, forKey: Self.mapZoomKey(output: output))
-        defaults.set(nxtHyperCompatibility, forKey: Self.compatibilityKey(output: output))
     }
 
     public static func rotationTitle(clockwise: Bool, doubled: Bool = false) -> String {
@@ -4597,46 +4584,60 @@ public enum NiuWheelDecoder {
         }
     }
 
-    /// Two exact full-frame NXT Hyper v20 compatibility notifications. They share
-    /// a header with unrelated traffic, so every byte (including any checksum-like
-    /// trailing byte) must match; prefix-only or modified frames never match.
-    private static let nxtHyperClockwiseCompatibility = Data([
+    // The header also appears in unrelated traffic. Only match complete notifications.
+    private static let wheelClockwiseA = Data([
         0x01, 0x22, 0x00, 0x7C, 0xE7, 0xA9, 0x55, 0xAF, 0x0F, 0xBE,
         0x37, 0xB4, 0x0F, 0xA3, 0x40, 0x0D, 0x3C, 0x81, 0xB3, 0x5A,
     ])
-    private static let nxtHyperCounterClockwiseCompatibility = Data([
+    private static let wheelCounterClockwiseA = Data([
         0x01, 0x22, 0x00, 0x50, 0xC2, 0x7C, 0x41, 0x27, 0xD3, 0xA8,
         0x39, 0xC0, 0xC2, 0x86, 0x10, 0x7D, 0x8E, 0x55, 0x37, 0x7C,
     ])
 
-    /// Optional NXT Hyper v20 compatibility recognizer. Never a prefix or checksum
-    /// parser, and never consumed unless the caller's opt-in scope and session gates pass.
-    public static func nxtHyperCompatibilityNotification(_ value: Data) -> NiuWheelDecodedCommand? {
+    private static let wheelClockwiseB = Data([
+        0x01, 0x22, 0x00, 0xB6, 0xFD, 0x4C, 0x86, 0x4F, 0x7B, 0x78,
+        0x0C, 0x8E, 0x04, 0x06, 0x08, 0x91, 0x55, 0x89, 0xDD, 0xE2,
+    ])
+    private static let wheelCounterClockwiseB = Data([
+        0x01, 0x22, 0x00, 0x9C, 0x05, 0x7F, 0x7A, 0xB1, 0x74, 0x8D,
+        0x25, 0xEF, 0x5B, 0xEA, 0xFD, 0x0E, 0x3C, 0x83, 0x2E, 0xC0,
+    ])
+
+    public static func extendedNotification(_ value: Data) -> NiuWheelDecodedCommand? {
         guard value.count == 20 else { return nil }
-        if value == nxtHyperClockwiseCompatibility {
-            return NiuWheelDecodedCommand(source: .nxtHyperV20Compatibility,
+        if value == wheelClockwiseA {
+            return NiuWheelDecodedCommand(source: .extendedA,
                                           appCommand: zoomInCommand)
         }
-        if value == nxtHyperCounterClockwiseCompatibility {
-            return NiuWheelDecodedCommand(source: .nxtHyperV20Compatibility,
+        if value == wheelCounterClockwiseA {
+            return NiuWheelDecodedCommand(source: .extendedA,
                                           appCommand: zoomOutCommand)
+        }
+        if value == wheelClockwiseB {
+            return NiuWheelDecodedCommand(source: .extendedB, appCommand: zoomInCommand)
+        }
+        if value == wheelCounterClockwiseB {
+            return NiuWheelDecodedCommand(source: .extendedB, appCommand: zoomOutCommand)
         }
         return nil
     }
 }
 
-/// Pure gate shared by call sites and smoke tests. Callers separately require the
-/// active NXT Hyper preset/model and a bound authorized listening auxiliary session.
-public enum NiuWheelCompatibilityGate {
-    public static func allows(output: Int,
-                              protocolVersion: Int?,
-                              isWheelAuxiliaryConnection: Bool,
-                              settings: NiuWheelSettings) -> Bool {
-        output == NiuWheelSettings.niuOutputIdentifier &&
-            protocolVersion == 20 &&
-            isWheelAuxiliaryConnection &&
-            settings.enabled &&
-            settings.nxtHyperCompatibility
+/// One per GATT connection. Ordinary and CAN share the standard format.
+final class NiuWheelSession {
+    private var selected: NiuWheelProtocol?
+
+    func reset() { selected = nil }
+
+    func match(_ value: Data, authorized: (NiuWheelDecodedCommand) -> Bool) -> NiuWheelDecodedCommand? {
+        let standard = NiuWheelDecoder.dashboardNotification(value)
+        guard let command = standard ?? NiuWheelDecoder.extendedNotification(value) else { return nil }
+        let format: NiuWheelProtocol = standard != nil ? .dashboardV21 : command.source
+        guard selected == nil || selected == format else { return nil }
+        // Unbound standard notifications remain visible in diagnostics, but never select a format.
+        guard authorized(command) else { return standard }
+        selected = format
+        return command
     }
 }
 
@@ -4724,16 +4725,19 @@ public final class NiuWheelCaptureRecorder {
         postChange()
     }
 
-    public func record(value: Data, protocolVersion: Int?, canBus: Bool?, notificationState: String,
-                       compatibilityEligible: Bool = false) {
+    public func record(value: Data, protocolVersion: Int?, canBus: Bool?, notificationState: String) {
+        record(value: value, protocolVersion: protocolVersion, canBus: canBus, notificationState: notificationState,
+               command: NiuWheelDecoder.dashboardNotification(value))
+    }
+
+    func record(value: Data, protocolVersion: Int?, canBus: Bool?, notificationState: String,
+                command: NiuWheelDecodedCommand?) {
         guard isCapturing else { return }
         let timestamp = formatter.string(from: clock())
         if let protocolVersion { self.protocolVersion = protocolVersion }
         if let canBus { self.canBus = canBus }
         let protocolLabel = protocolVersion.map { "v\($0)" } ?? NiuBLECL("未知")
         let busLabel = canBus.map { $0 ? "CAN" : NiuBLECL("普通") } ?? NiuBLECL("未知")
-        let command = NiuWheelDecoder.dashboardNotification(value) ??
-            (compatibilityEligible ? NiuWheelDecoder.nxtHyperCompatibilityNotification(value) : nil)
         if let command,
            let rotation = NiuWheelDecoder.decode(command) {
             switch rotation {
@@ -4743,7 +4747,8 @@ public final class NiuWheelCaptureRecorder {
             let field: String
             switch command.source {
             case .dashboardCAN: field = "CAN U16 05 00 38"
-            case .nxtHyperV20Compatibility: field = NiuBLECL("NXT Hyper v20 兼容帧")
+            case .extendedA: field = "BLE 20B A"
+            case .extendedB: field = "BLE 20B B"
             default: field = NiuBLECL("普通 U16 10 00 7F")
             }
             append("\(timestamp) \(rotation.title) · 字段 \(field) · 值 \(command.appCommand) · 协议 GATT \(protocolLabel) · 总线 \(busLabel) · 通知 \(notificationState) · \(value.count) 字节", payload: value)
@@ -4852,8 +4857,7 @@ public final class NiuWheelRouter {
     }
 
     public func handle(_ command: NiuWheelDecodedCommand) -> NiuWheelHandling {
-        guard settings.enabled,
-              (command.source != .nxtHyperV20Compatibility || settings.nxtHyperCompatibility) else {
+        guard settings.enabled else {
             counters.rejectedWhileDisabled += 1
             return .disabled
         }
@@ -5774,6 +5778,7 @@ public final class NiuBLEAuthorizedIntegration {
             userIntervalMilliseconds: userInterval,
             persistent: persistent,
             timing: timing,
+            readySteps: navTransport.readySteps,
             overlayFramesProvider: overlayProvider
         )
         compatibilityModel = photoModel
@@ -10611,7 +10616,54 @@ enum NiuHotspotResult: Equatable {
 }
 
 /// Network setup. Both formats contain recoverable credentials. Never trace the payload.
+enum NiuReadyStep: String, Hashable {
+    case hid, clock, readBasic = "read_basic", readFull = "read_full"
+
+    static let basicFields = "40004d400109410008100000"
+    static let extraFields = "10000610000710000c"
+    static let allFields = basicFields + extraFields
+}
+
 final class NiuHotspot20 {
+    /// For an authenticated link only. Never select the format from the saved preset.
+    static func readyWrites(version: Int?, sessionKey: String, now: Int, limit: Int = 20)
+        -> [(step: NiuReadyStep, frame: Data)] {
+        guard let version, version == 20 || version == 21,
+              let hid = fxStatusFrame(.hidCurrentStatus, sessionKey: sessionKey, now: now) else { return [] }
+        let seconds = UInt32(now)
+        let clock: [UInt8] = [0x40, 0, 0x4f, UInt8(seconds >> 24), UInt8(truncatingIfNeeded: seconds >> 16),
+                              UInt8(truncatingIfNeeded: seconds >> 8), UInt8(truncatingIfNeeded: seconds)]
+        let full = version == 21 && limit >= NiuReadyStep.allFields.count / 2 + 7
+        let fields = NiuKqiCrypto.hexToBytes(full ? NiuReadyStep.allFields : NiuReadyStep.basicFields)
+        if version == 21 {
+            return [(.hid, hid), (.clock, NiuHotspot20(command: 2, payload: clock).frame),
+                    (full ? .readFull : .readBasic, NiuHotspot20(command: 1, payload: fields).frame)]
+        }
+        func short(_ command: UInt8, _ bytes: [UInt8]) -> Data? {
+            let block = Data(bytes + [UInt8](repeating: 0, count: 16 - bytes.count))
+            return try? NiuBLEPlayCompatSchedule.protectedFrame(header: [1, command, 0], plaintext: block) { data in
+                let hex = NiuKqiCrypto.bytesToHex(Array(data))
+                let encoded = try NiuKqiCrypto.aes(hex, key: sessionKey, decrypt: false)
+                return Data(NiuKqiCrypto.hexToBytes(encoded))
+            }
+        }
+        guard let sync = short(0x22, clock), let read = short(0x21, fields) else { return [] }
+        return [(.hid, hid), (.clock, sync), (.readBasic, read)]
+    }
+
+    static func readyReply(_ frame: Data) -> String? {
+        let bytes = Array(frame.prefix(5))
+        let code: UInt8
+        if frame.count == 20, bytes[0] == 1 { code = bytes[1] }
+        else if frame.count >= 7, bytes[0] == 0x5a, bytes[1] == 0xa5 { code = bytes[4] }
+        else { return nil }
+        switch code {
+        case 0x85, 0xc5, 0xa2, 0xe2, 0xa1, 0xe1, 0x82, 0xc2, 0x81, 0xc1:
+            return String(format: "%02X", code)
+        default: return nil
+        }
+    }
+
     private(set) var dashboardRestart = false
     private(set) var wifiNavigation = false
 
@@ -10722,8 +10774,8 @@ final class NiuHotspot20 {
         let frames: [(UInt8, String)] = [
             (2, "40004f6b1677c5"),
             (1, "44000541001d"),
-            (1, "40004d40010941000810000010000610000710000c"),
-            (1, "40004d40010941000810000010000610000710000c"),
+            (1, NiuReadyStep.allFields),
+            (1, NiuReadyStep.allFields),
         ]
         return frames.map { item in
             NiuHotspot20(command: item.0,
@@ -10766,7 +10818,8 @@ final class NiuHotspot20 {
     /// encrypted read-only status queries around the other unchanged legacy
     /// queries. A single fresh timestamp is used for the whole setup; failure
     /// returns nil so no credential frame is sent.
-    static func fxPro2025PreparationFrames(sessionKey: String, now: Int) -> [Data]? {
+    static func fxPro2025PreparationFrames(sessionKey: String, now: Int,
+                                           sent: Set<NiuReadyStep> = []) -> [Data]? {
         guard now >= 0, now <= Int(UInt32.max) - 60 else { return nil }
         let keyFormatValid = (sessionKey.count == 16 &&
                               sessionKey.allSatisfy { $0.isASCII }) ||
@@ -10788,9 +10841,22 @@ final class NiuHotspot20 {
               let multimedia = fxStatusFrame(.multimediaStatus, sessionKey: sessionKey, now: now) else {
             return nil
         }
-        let legacy = fxPreparationFrames()
-        guard legacy.count == 4 else { return nil }
-        return [hid, timestampFrame, multimedia, legacy[1], legacy[2], legacy[3]]
+        func readFields(_ ids: String) -> Data {
+            NiuHotspot20(command: 1, payload: NiuKqiCrypto.hexToBytes(ids), fxPhoneCompatibility: true).frame
+        }
+        var frames = [Data]()
+        if !sent.contains(.hid) { frames.append(hid) }
+        if !sent.contains(.clock) { frames.append(timestampFrame) }
+        frames.append(multimedia)
+        frames.append(readFields("44000541001d"))
+        if !sent.contains(.readFull) {
+            if sent.contains(.readBasic) {
+                frames.append(readFields(NiuReadyStep.extraFields))
+            } else {
+                frames += Array(repeating: readFields(NiuReadyStep.allFields), count: 2)
+            }
+        }
+        return frames
     }
 
     private static func writeFrame(_ body: [UInt8], protocolVersion: Int) -> NiuHotspot20? {
@@ -15500,9 +15566,9 @@ enum NiuPhotoModel: String, CaseIterable {
     static let byModelYear = allCases.sorted { $0.modelYear > $1.modelYear }
     private var modelYear: Int {
         switch self {
-        case .wind, .fxWind, .nxWindPlus, .fxWindPlus, .mtSport2026, .nstCiti2026, .u3Citi2026,
+        case .nxWindPlus, .fxWindPlus, .mtSport2026, .nstCiti2026, .u3Citi2026,
              .fsCiti2026, .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026: return 2026
-        case .nlCiti2025, .nltCiti2025, .nstSport2025, .fxtSport, .nxtSport: return 2025
+        case .wind, .fxWind, .nlCiti2025, .nltCiti2025, .nstSport2025, .fxtSport, .nxtSport: return 2025
         case .play: return 2024
         }
     }
@@ -15523,8 +15589,8 @@ enum NiuPhotoModel: String, CaseIterable {
     }
     var title: String {
         switch self {
-        case .wind: return NiuBLECL("小牛 NX 风速 2026 4.3 寸")
-        case .fxWind: return NiuBLECL("小牛 FX 风速 2026 4.3 寸")
+        case .wind: return NiuBLECL("小牛 NX 风速 2025 4.3 寸")
+        case .fxWind: return NiuBLECL("小牛 FX 风速 2025 4.3 寸")
         case .nxWindPlus: return NiuBLECL("小牛 NX 风速 Plus 2026 4.3 寸")
         case .fxWindPlus: return NiuBLECL("小牛 FX 风速 Plus 2026 4.3 寸")
         case .play: return NiuBLECL("小牛 NXT Play 2024 5 寸")
@@ -16245,32 +16311,39 @@ enum NiuBLEPlayCompatSchedule {
         return Data(bytes)
     }
 
-    static func initializationSpecs(nowUnix: UInt32) -> [(offsetMilliseconds: Int, spec: FrameSpec)]? {
+    static func initializationSpecs(nowUnix: UInt32, sent: Set<NiuReadyStep> = [])
+        -> [(offsetMilliseconds: Int, spec: FrameSpec)]? {
         guard nowUnix <= UInt32.max - 60 else { return nil }
         let now = bigEndian32(nowUnix)
         let later = bigEndian32(nowUnix + 60)
-        let repeat664 = plainHex(["40004d40010941000810000010000610"])
-        let repeat711 = plainHex(["000710000c"] + [String(repeating: "00", count: 11)])
-        let repeat825 = plainHex(["440005"] + [String(repeating: "00", count: 13)])
-        func spec(_ header: String, _ plaintext: Data, _ label: String) -> FrameSpec {
-            FrameSpec(header: hex(header), plaintext: plaintext, label: label)
+        var result: [(offsetMilliseconds: Int, spec: FrameSpec)] = []
+        func add(_ offset: Int, _ header: String, _ payload: Data, _ label: String) {
+            result.append((offset, FrameSpec(header: hex(header), plaintext: payload, label: label)))
         }
-        return [
-            (offsetMilliseconds: 337, spec: spec("012200", plainHex(["4400040000000c"] + [String(repeating: "00", count: 9)]), NiuBLECL("进入图片导航"))),
-            (offsetMilliseconds: 394, spec: FrameSpec(header: hex("010500"),
-                            plaintext: plain([hex("0000000f"), Array(now), Array(later), hex("0000000f")]),
-                            label: NiuBLECL("状态查询"))),
-            (offsetMilliseconds: 459, spec: FrameSpec(header: hex("012200"),
-                            plaintext: plain([hex("40004f"), Array(now), [UInt8](repeating: 0, count: 9)]),
-                            label: NiuBLECL("时间戳同步"))),
-            (offsetMilliseconds: 509, spec: spec("012100", plainHex(["44000541001d"] + [String(repeating: "00", count: 10)]), NiuBLECL("导航状态读取"))),
-            (offsetMilliseconds: 664, spec: spec("012101", repeat664, NiuBLECL("导航初始化 1"))),
-            (offsetMilliseconds: 711, spec: spec("010100", repeat711, NiuBLECL("导航初始化 2"))),
-            (offsetMilliseconds: 825, spec: spec("012100", repeat825, NiuBLECL("导航初始化 3"))),
-            (offsetMilliseconds: 962, spec: spec("012101", repeat664, NiuBLECL("导航初始化 4"))),
-            (offsetMilliseconds: 1039, spec: spec("010100", repeat711, NiuBLECL("导航初始化 5"))),
-            (offsetMilliseconds: 1210, spec: spec("012100", repeat825, NiuBLECL("导航初始化 6")))
-        ]
+        add(337, "012200", plainHex(["4400040000000c"]), NiuBLECL("进入图片导航"))
+        if !sent.contains(.hid) {
+            add(394, "010500", plain([hex("0000000f"), Array(now), Array(later), hex("0000000f")]), NiuBLECL("状态查询"))
+        }
+        if !sent.contains(.clock) {
+            add(459, "012200", plain([hex("40004f"), Array(now)]), NiuBLECL("时间戳同步"))
+        }
+        add(509, "012100", plainHex(["44000541001d"]), NiuBLECL("导航状态读取"))
+        let fields = hex(NiuReadyStep.allFields)
+        let legacy = !sent.contains(.readBasic) && !sent.contains(.readFull)
+        // Replace the whole segmented read, including its continuation, as one unit.
+        if legacy {
+            add(664, "012101", plain([fields]), NiuBLECL("导航初始化 1"))
+            add(711, "010100", plain([Array(fields.dropFirst(16))]), NiuBLECL("导航初始化 2"))
+        } else if !sent.contains(.readFull) {
+            add(664, "012100", plainHex([NiuReadyStep.extraFields]), NiuBLECL("导航初始化 1"))
+        }
+        add(825, "012100", plainHex(["440005"]), NiuBLECL("导航初始化 3"))
+        if legacy {
+            add(962, "012101", plain([fields]), NiuBLECL("导航初始化 4"))
+            add(1039, "010100", plain([Array(fields.dropFirst(16))]), NiuBLECL("导航初始化 5"))
+        }
+        add(1210, "012100", plainHex(["440005"]), NiuBLECL("导航初始化 6"))
+        return result
     }
 
     static let overlayHeaders: [[UInt8]] = [
@@ -16457,6 +16530,7 @@ struct NiuBLEPlayCompatPlan {
     let userIntervalMilliseconds: Int
     let persistent: Bool
     let timing: NiuBLECompatibilityTiming
+    let readySteps: Set<NiuReadyStep>
     let overlayFramesProvider: ((Int, Int) -> [Data]?)?
 
     init(byteCount: Int,
@@ -16469,6 +16543,7 @@ struct NiuBLEPlayCompatPlan {
          userIntervalMilliseconds: Int,
          persistent: Bool,
          timing: NiuBLECompatibilityTiming = .play20,
+         readySteps: Set<NiuReadyStep> = [],
          overlayFramesProvider: ((Int, Int) -> [Data]?)? = nil) {
         self.byteCount = byteCount
         self.chunkCount = chunkCount
@@ -16480,6 +16555,7 @@ struct NiuBLEPlayCompatPlan {
         self.userIntervalMilliseconds = userIntervalMilliseconds
         self.persistent = persistent
         self.timing = timing
+        self.readySteps = readySteps
         self.overlayFramesProvider = overlayFramesProvider
     }
 }
@@ -16644,7 +16720,7 @@ final class NiuBLEPlayCompatSession {
         overlayFramesProvider = plan.overlayFramesProvider
         if !timelineActive {
             if plan.timing.playInitialization {
-                guard let specs = NiuBLEPlayCompatSchedule.initializationSpecs(nowUnix: unixNow()) else {
+                guard let specs = NiuBLEPlayCompatSchedule.initializationSpecs(nowUnix: unixNow(), sent: plan.readySteps) else {
                     throw NiuBLEProjectionError.invalidTime
                 }
                 initSpecs = specs

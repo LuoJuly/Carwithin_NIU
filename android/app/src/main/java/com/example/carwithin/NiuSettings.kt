@@ -315,8 +315,6 @@ internal data class NiuSettings(
     val phoneHotspotLowBitrateAdaptive: Boolean = false,
     val wheelZoomEnabled: Boolean = true,
     val wheelInvert: Boolean = false,
-    /** Experimental NXT Hyper 2024 v20 preference; model defaults enable it only for NXT Hyper. */
-    val wheelCompatibilityEnabled: Boolean = false,
     val strictNavigation: Boolean = false,
     val fxDashboardStrict: Boolean = false,
     val heartbeatEnabled: Boolean = true,
@@ -668,8 +666,6 @@ internal data class NiuSettings(
             u3Pro2026 = model == InstrumentModel.NIU_U3_2026,
             phoneHotspotCapture = niuPhoneHotspotCaptureModel(model),
             keyframeMergeEnabled = model == InstrumentModel.NIU_FX_PRO_2025 && next.keyframeMergeEnabled,
-            wheelCompatibilityEnabled = model == InstrumentModel.NIU_NXT_HYPER &&
-                next.wheelCompatibilityEnabled,
         )
     }
 
@@ -720,8 +716,8 @@ internal data class NiuSettings(
             effectiveAutoReconnectOnStall,
             effectiveActiveDelayMillis,
             effectiveStaticFlashSeconds,
-            if (frames.sticker) 0 else effectiveStaticFlashStyle.ordinal,
-            !frames.sticker && effectiveStaticGlow,
+            effectiveStaticFlashStyle.ordinal,
+            effectiveStaticGlow,
             effectiveEncodingStrategy,
             connectionMode == NiuConnectionMode.PHONE_HOTSPOT,
             phoneHotspotLowBitrateActive,
@@ -773,7 +769,6 @@ internal data class NiuSettings(
                     dashboardHotspotCompatEnabled = false,
                     adaptiveFragmentPacing = false,
                     autoReconnectOnStall = false,
-                    wheelCompatibilityEnabled = model == InstrumentModel.NIU_NXT_HYPER,
                     nxPro2026 = false,
                     nxPro2025 = false,
                     fxPro2025 = false,
@@ -860,7 +855,6 @@ internal data class NiuSettings(
                 sourceFrameRate = NiuSourceFrameRate.FPS60,
                 aspectCompensation = NiuAspectCompensation.defaultFor(model),
                 nxStartupStrategy = NiuNxStartupStrategy.COMPATIBLE,
-                wheelCompatibilityEnabled = model == InstrumentModel.NIU_NXT_HYPER,
                 nxPro2026 = nxProReference,
                 nxPro2025 = nx25,
                 fxPro2025 = fx25,
@@ -880,8 +874,6 @@ internal data class NiuSettings(
                 configuredIpOverride = current.configuredIpOverride,
                 wheelZoomEnabled = current.wheelZoomEnabled,
                 wheelInvert = current.wheelInvert,
-                wheelCompatibilityEnabled = model == InstrumentModel.NIU_NXT_HYPER &&
-                    current.wheelCompatibilityEnabled,
             )
 
         fun standardSizeFor(model: InstrumentModel, width: Int, height: Int, current: NiuSettings): NiuSettings {
@@ -959,7 +951,6 @@ internal object NiuSettingsCodec {
         put("phoneLowBitrate", settings.phoneHotspotLowBitrateAdaptive)
         put("wheel", settings.wheelZoomEnabled)
         put("wheelInvert", settings.wheelInvert)
-        put("wheelCompatibility", settings.wheelCompatibilityEnabled)
         put("dashboardInterop", encodeInterop(settings.dashboardInterop))
         put("strict", settings.strictNavigation)
         put("fxDashboardStrict", settings.fxDashboardStrict)
@@ -1016,7 +1007,6 @@ internal object NiuSettingsCodec {
             return fresh.copy(
                 wheelZoomEnabled = json.optBoolean("wheel", fresh.wheelZoomEnabled),
                 wheelInvert = json.optBoolean("wheelInvert", fresh.wheelInvert),
-                wheelCompatibilityEnabled = json.optBoolean("wheelCompatibility", fresh.wheelCompatibilityEnabled),
                 hotspotIpOverride = json.optString("hotspotIp", fresh.hotspotIpOverride),
                 phoneHotspotLowBitrateAdaptive = json.optBoolean("phoneLowBitrate", false),
             ).sanitizedFor(model, preserveAdvanced)
@@ -1088,10 +1078,6 @@ internal object NiuSettingsCodec {
             phoneHotspotLowBitrateAdaptive = json.optBoolean("phoneLowBitrate", false),
             wheelZoomEnabled = json.optBoolean("wheel", fallback.wheelZoomEnabled),
             wheelInvert = json.optBoolean("wheelInvert", fallback.wheelInvert),
-            wheelCompatibilityEnabled = json.optBoolean(
-                "wheelCompatibility",
-                fallback.wheelCompatibilityEnabled,
-            ),
             dashboardInterop = decodeInterop(json.optJSONObject("dashboardInterop")),
             strictNavigation = json.optBoolean("strict", fallback.strictNavigation),
             fxDashboardStrict = json.optBoolean("fxDashboardStrict", false),
@@ -1114,7 +1100,7 @@ internal object NiuSettingsCodec {
             dashboardHotspotCompatEnabled = json.optBoolean("hotspotCompat", false),
             adaptiveFragmentPacing = json.optBoolean("adaptivePacing", false),
             autoReconnectOnStall = json.optBoolean("autoReconnect", false),
-            frames = NiuFrameOptions.load(json.optJSONObject("frames")),
+            frames = NiuFrameOptions.load(json.optJSONObject("frames"), json.optInt("staticFlashSeconds", 0)),
             staticFlashSeconds = json.optInt("staticFlashSeconds", 0),
             staticFlashStyle = enumValue(json.optString("staticFlashStyle"), NiuStaticFlashStyle.BREATHE),
             staticGlowEnabled = json.optBoolean("staticGlow", false),
@@ -1221,7 +1207,6 @@ internal object NiuSettingsCodec {
 internal fun NiuSettings.withWheelControls(from: NiuSettings) = copy(
     wheelZoomEnabled = from.wheelZoomEnabled,
     wheelInvert = from.wheelInvert,
-    wheelCompatibilityEnabled = from.wheelCompatibilityEnabled,
 )
 
 internal object NiuSettingsStore {

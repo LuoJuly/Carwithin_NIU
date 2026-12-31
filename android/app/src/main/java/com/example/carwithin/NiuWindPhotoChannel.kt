@@ -109,8 +109,8 @@ internal enum class NiuPhotoField(val title: String, val unit: String, val range
 }
 
 internal enum class NiuPhotoModel(val title: String) {
-    WIND("小牛 NX 风速 2026 4.3 寸"),
-    FX_WIND("小牛 FX 风速 2026 4.3 寸"),
+    WIND("小牛 NX 风速 2025 4.3 寸"),
+    FX_WIND("小牛 FX 风速 2025 4.3 寸"),
     NX_WIND_PLUS("小牛 NX 风速 Plus 2026 4.3 寸"),
     FX_WIND_PLUS("小牛 FX 风速 Plus 2026 4.3 寸"),
     MT_SPORT_2026("小牛 MT Sport 2026 4.3 寸"),
@@ -133,9 +133,9 @@ internal enum class NiuPhotoModel(val title: String) {
     }
 
     private val modelYear: Int get() = when (this) {
-        WIND, FX_WIND, NX_WIND_PLUS, FX_WIND_PLUS, MT_SPORT_2026, NST_CITI_2026, U3_CITI_2026,
+        NX_WIND_PLUS, FX_WIND_PLUS, MT_SPORT_2026, NST_CITI_2026, U3_CITI_2026,
         FS_CITI_2026, NXT2_CITI_2026, NXT2_SPORT_2026, NX_MARATHON_2026 -> 2026
-        NL_CITI_2025, NLT_CITI_2025, NST_SPORT_2025, FXT_SPORT, NXT_SPORT -> 2025
+        WIND, FX_WIND, NL_CITI_2025, NLT_CITI_2025, NST_SPORT_2025, FXT_SPORT, NXT_SPORT -> 2025
         PLAY -> 2024
     }
 

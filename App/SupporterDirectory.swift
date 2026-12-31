@@ -103,6 +103,17 @@ struct SupporterDirectory: Codable {
         Contributor(name: "BaesTheorem", contribution: CWL("小牛账号与蓝牙握手协议参考"), category: "code", github: "BaesTheorem"),
         Contributor(name: "E-scooter", contribution: CWL("小牛国内账号登录协议参考"), category: "code", github: "PixelBull612"),
         Contributor(name: "loyekozej483-design", contribution: CWL("蓝牙图片投屏协议参考"), category: "research", github: "loyekozej483-design"),
+        Contributor(name: "xmz28", contribution: CWL("CarWithin 原作者，提供本项目的基础框架。"), category: "code", github: "xmz28"),
+        Contributor(name: "fw867", contribution: CWL("HyperCar 为三星和系统 CarLife+ 连接提供参考。"), category: "research", github: "fw867"),
+        Contributor(name: "fython", contribution: CWL("WheelPlay 为 CarLife 品牌识别和连接适配提供参考。"), category: "research", github: "fython"),
+        Contributor(name: "gautch29", contribution: CWL("Ultra 本地表盘渲染器改编自 linux-headunit。"), category: "code", github: "gautch29"),
+        Contributor(name: "Lasse Heitgres & LIVI", contribution: CWL("早期车况读取和仪表布局同步参考了 LIVI。"), category: "research", github: "f-io"),
+        Contributor(name: "Altair571", contribution: CWL("早期 Ultra 适配参考了 Tarmac 的 iPhone 车辆设置实测。"), category: "research", github: "Altair571"),
+        Contributor(name: "mbt28", contribution: CWL("LEHU 为早期 Ultra 主题协商提供参考。"), category: "research", github: "mbt28"),
+        Contributor(name: "rPlayAI", contribution: CWL("iCarCast 提供了双屏尺寸和交互示例。"), category: "research", github: "rPlayAI"),
+        Contributor(name: "harman-f", contribution: CWL("MHI2 AltScreen 为副屏导航和显示区域适配提供参考。"), category: "research", github: "harman-f"),
+        Contributor(name: "DiPlay", contribution: CWL("提供了 CarPlay 配对和副屏适配参考。"), category: "research", github: "shihabal3amri"),
+        Contributor(name: "shilapi", contribution: CWL("xcertplay 为仪表布局和地图窗口设计提供参考。"), category: "research", github: "shilapi"),
     ]
 
     // Code contributions ship with the app and remain visible across supporter-list refreshes.

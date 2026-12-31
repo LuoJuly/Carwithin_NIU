@@ -11,6 +11,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.collect
 import java.util.Locale
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -151,6 +153,14 @@ internal data class UltraOptions(
     }
 }
 
+private const val ULTRA_MAP_INTERVAL_MS = 100L
+
+internal fun ultraMapDelayMs(renderMs: Long): Long =
+    (ULTRA_MAP_INTERVAL_MS - renderMs.coerceAtLeast(0L)).coerceAtLeast(1L)
+
+private fun NiuRideStats.ultraSpeed() =
+    speedKmh?.takeIf { hasRecentFix && it.isFinite() && it >= 0.0 }?.roundToInt()
+
 internal data class UltraReadings(
     val speed: Int? = null,
     val charge: Int? = null,
@@ -164,6 +174,11 @@ internal data class UltraReadings(
     val weather: NiuWeather? = null,
     val powerWatts: Double? = null,
 ) {
+    fun withSpeedFrom(stats: NiuRideStats): UltraReadings {
+        val next = stats.ultraSpeed()
+        return if (next == speed) this else copy(speed = next)
+    }
+
     fun powerText(): String = powerWatts?.takeIf { it.isFinite() }?.let {
         String.format(Locale.ROOT, "%.2f", if (kotlin.math.abs(it) < 5) 0.0 else it / 1000)
     } ?: "—"
@@ -180,7 +195,7 @@ internal data class UltraReadings(
                 if (bar == null || !bar.isFinite() || bar < 0) "—"
                 else String.format(Locale.ROOT, "%.2f", bar)
             return UltraReadings(
-                stats.speedKmh?.takeIf { stats.hasRecentFix && it.isFinite() && it >= 0 }?.roundToInt(),
+                stats.ultraSpeed(),
                 values.soc?.takeIf { it in 0..100 }, values.socIsLastKnown,
                 values.rangeKm?.takeIf { it >= 0 },
                 if (!showPressure) null else NiuLoc.template("前轮 {1}   后轮 {2} bar",
@@ -333,7 +348,11 @@ internal class UltraSceneSwitch<T> {
     fun failed(id: Long): Boolean {
         when (id) {
             pending -> pending = null
-            active -> active = null
+            active -> {
+                active = null
+                // The speed is baked into this bitmap. Only a live scene can be retained.
+                visible = requested?.let { it to null }
+            }
             else -> return false
         }
         return true
@@ -377,20 +396,30 @@ private class UltraLiveScenes(
                 UltraFactory.load(file, next).use { vm ->
                     var last: UltraReadings? = null
                     var animate = 0
+                    var nextTick = 0L
                     while (isActive) {
                         val values = readings()
+                        val now = android.os.SystemClock.elapsedRealtime()
                         if (last != values) animate = 8
-                        last = values
-                        val frame = vm.tick(values)
-                        if (isActive && frame != null && !accept(id, frame)) break
-                        delay(if (animate-- > 0 || frame == null) 85L else 500L)
+                        // Check for a new speed even while the idle scene is throttled.
+                        if (animate > 0 || now >= nextTick) {
+                            last = values
+                            val frame = vm.tick(values)
+                            if (isActive && frame != null && !accept(id, frame)) break
+                            nextTick = if (frame == null) now else now + 500L
+                            if (animate > 0) animate--
+                        }
+                        delay(85L)
                     }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Throwable) {
                 synchronized(this@UltraLiveScenes) {
-                    if (!closed && state.failed(id) && state.pending == null) {
+                    val wasActive = state.active == id
+                    if (closed || !state.failed(id)) return@synchronized
+                    if (wasActive) visible?.let { publish(it.first, null) }
+                    if (state.pending == null) {
                         status.value = if (visible?.second != null) "主题切换失败，已保留当前表盘"
                             else "原厂主题加载失败，已使用自绘表盘"
                     }
@@ -455,9 +484,10 @@ internal class NiuStandaloneUltra private constructor(
             values = UltraReadings.from(stats, NiuDashData.read(context, stats, prefs), options.pressure)
                 .copy(weather = nav.weather)
             scenes.select(options)
-            renderer.readings = values
             nextUpdate = now + 500
         }
+        values = values.withSpeedFrom(NiuRideTracker.stats.value)
+        renderer.readings = values
         val (options, frame) = scenes.visible ?: return
         renderer.options = options
         renderer.factory = frame
@@ -476,7 +506,7 @@ internal class NiuStandaloneUltra private constructor(
             previewMap(Canvas(map), map.width, map.height)
         } else if (now >= nextMap) {
             renderIndependentMap(context, Canvas(map), map.width, map.height, model)
-            nextMap = now + 100
+            nextMap = now + ULTRA_MAP_INTERVAL_MS
         }
         if (previewMap != null) renderer.draw(canvas, map, width, height, logical)
         else renderer.drawOutput(canvas, map, width, height, logical)
@@ -524,6 +554,18 @@ internal class NiuUltraSession(
         NiuNavigationStore.setDashboardProjectionWeatherActive(!initial.style.single)
         if (initial.independentMap) startLocalMap()
         poll = CoroutineScope(Dispatchers.Default).launch {
+            // GPS fixes (including zero and expiry) must not wait for cloud or tyre data.
+            val instruments = MutableStateFlow(UltraReadings())
+            launch {
+                instruments.combine(NiuRideTracker.stats) { data, stats ->
+                    data.withSpeedFrom(if (location && NiuRideTracker.hasPermission(context)) stats else NiuRideStats())
+                }.collect { next ->
+                    if (isActive) {
+                        latest = next
+                        preview.updateUltra(renderer, scenes.visible?.first ?: options, next)
+                    }
+                }
+            }
             while (isActive) {
                 val current = scenes.visible?.first ?: options
                 val stats = if (location && NiuRideTracker.hasPermission(context))
@@ -541,10 +583,7 @@ internal class NiuUltraSession(
                     UltraReadings.from(stats, data, current.pressure).copy(
                         weather = nav.dashboardWeather.takeIf { !current.style.single && nav.dashboardWeatherConsent })
                 }.getOrElse { UltraReadings.from(stats, NiuDashValues(), current.pressure) }
-                if (isActive) {
-                    latest = readings
-                    preview.updateUltra(renderer, current, readings)
-                }
+                instruments.value = readings
                 delay(500)
             }
         }
@@ -568,9 +607,26 @@ internal class NiuUltraSession(
         NiuNavigationStore.setMapProjectionWeatherActive(true)
         mapJob = CoroutineScope(Dispatchers.Default).launch {
             var spare: Bitmap? = null
+            var lastFix: NiuRideStats? = null
+            var lastNav: NiuNavigationState? = null
+            var lastOptions: UltraOptions? = null
+            var lastDraw = 0L
             while (isActive) {
                 val current = scenes.visible?.first ?: options
                 if (!current.independentMap) break
+                val started = android.os.SystemClock.elapsedRealtime()
+                val fix = NiuRideTracker.stats.value
+                val nav = NiuNavigationStore.state.value
+                // React quickly to a fix or a new basemap without repeatedly encoding
+                // identical maps. Keep the previous idle cadence for time-based UI.
+                if (fix === lastFix && nav === lastNav && current == lastOptions && started - lastDraw < 500L) {
+                    delay(ULTRA_MAP_INTERVAL_MS)
+                    continue
+                }
+                lastFix = fix
+                lastNav = nav
+                lastOptions = current
+                lastDraw = started
                 updateMapSize(current)
                 val frame = if (location && NiuRideTracker.hasPermission(context)) runCatching {
                     val (w, h) = mapSize ?: return@launch
@@ -580,7 +636,7 @@ internal class NiuUltraSession(
                     pixels
                 }.getOrNull() else null
                 if (isActive) spare = preview.publishUltraMap(renderer, current, frame)
-                delay(500)
+                delay(if (frame == null) 500L else ultraMapDelayMs(android.os.SystemClock.elapsedRealtime() - started))
             }
         }
     }

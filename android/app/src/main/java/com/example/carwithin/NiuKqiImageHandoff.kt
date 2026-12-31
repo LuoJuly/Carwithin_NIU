@@ -75,6 +75,7 @@ internal object NiuKqiImageProviderHook {
 
 /** Narrow controller boundary used by [NiuKqiImageHandoff]; all methods are main-confined. */
 internal interface NiuKqiImageHandoffHost {
+    fun readySteps(generation: Long): Set<NiuReadyStep> = emptySet()
     fun liveConnectionContext(): NiuLiveConnectionContext?
     fun liveObservedMtu(): Int?
     fun photoConfirmationRecorder(binding: NiuLiveConnectionContext): (() -> Unit)? = null
@@ -197,7 +198,7 @@ internal class NiuKqiImageHandoff(
             session = { slot.session },
             routeWake = { session -> host.requestAuthorizedNavigationWrite(session) },
         )
-        val mixed = NiuBleMixedWriteSession(wrapped)
+        val mixed = NiuBleMixedWriteSession(wrapped, readySteps = host.readySteps(context.generation))
         if (mixed.usesWindChannel && wind != null) {
             mixed.onFirstPhotoConfirmed = host.photoConfirmationRecorder(context)
         }

@@ -208,7 +208,6 @@ internal object NiuLocTable056 {
         "仅确认实车正常出图后保存本机蓝牙图片与自适应参数快照；不含设备标识或凭据。" to "Save a local Bluetooth image and adaptive snapshot only after confirming real output; no device ID or credentials.",
         "魔术轮仅复用当前蓝牙图片连接通知，不新建连接或写入车辆；双击固定下一首。" to "Magic Wheel reuses only the current Bluetooth image connection; no new connection or vehicle writes; double-click is fixed Next.",
         "双击旋钮固定为下一首，不提供映射。" to "Knob double-click is fixed to Next Track and cannot be remapped.",
-        "兼容模式（NXT 2024）仅处理 NXT Hyper 辅助连接的两种实验性魔术轮通知，未验证双击。" to "Compatibility mode (NXT 2024) handles only two experimental NXT Hyper Wi-Fi wheel notifications; double-click unverified.",
         "仅在线路线，需已勾选在线同意；连续 5 秒偏离后自动重算，失败保留原路线。" to "Online routes only with online consent; reroutes after 5 s off-route and keeps the old route on failure.",
         "请在高德开放平台选择「Web服务」创建 Key，不要选择 Android、iOS 或 Web端(JS API)。" to "Create an Amap Web Service key; do not choose Android, iOS, or Web (JS API).",
         "以下仅用于 Android SDK 配置，当前 Web 服务 Key 不需要它们。" to "The following are for Android SDK setup only and are not needed for the Web Service Key.",

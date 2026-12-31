@@ -6,6 +6,33 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NiuStaticRefreshTest {
+    @Test fun stickerTimingSurvivesMotionWithoutIdleRefresh() {
+        val clock = NiuStickerClock(0)
+        assertTrue(clock.sample(0))
+        clock.motion(25)
+        assertFalse(clock.due(50))
+        assertTrue(clock.sample(50))
+        assertTrue(clock.due(100))
+        val idle = NiuStickerClock(5)
+        assertFalse(idle.sample(0))
+        idle.motion(3000)
+        assertFalse(idle.due(7999))
+        assertTrue(idle.due(8000))
+        assertTrue(idle.sample(8000))
+        idle.motion(8050)
+        assertFalse(idle.sample(8050))
+    }
+
+    @Test fun stickerWaitIsSavedSeparatelyAndMigratesOnlyOnce() {
+        val old = org.json.JSONObject().put("sticker", true)
+        val migrated = NiuFrameOptions.load(old, 15)
+        assertEquals(15, migrated.stickerWait)
+        assertFalse(NiuFrameOptions.load(old, 0).sticker)
+        assertEquals(migrated, NiuFrameOptions.load(migrated.json(), 0))
+        val always = NiuFrameOptions(sticker = true)
+        assertEquals(always, NiuFrameOptions.load(always.json(), 30))
+    }
+
     private fun refresh(style: NiuStaticRefresh.Effect, intervalSeconds: Int = 10, glow: Boolean = false):
         NiuStaticRefresh {
         val value = NiuStaticRefresh()

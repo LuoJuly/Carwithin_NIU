@@ -201,7 +201,7 @@ internal object NiuProfileSnapshotCodec {
             autoReconnectOnStall = optionalBool(json, "autoReconnect", false) ?: return null,
             dashboardCompatModel = niuDashboardHotspotCompatModel(model),
             staticFlashSeconds = if (json.has("staticFlashSeconds")) int(json, "staticFlashSeconds") ?: return null else 0,
-            frames = NiuFrameOptions.load(json.optJSONObject("frames")),
+            frames = NiuFrameOptions.load(json.optJSONObject("frames"), json.optInt("staticFlashSeconds", 0)),
             staticFlashStyle = if (json.has("staticFlashStyle")) {
                 enumValue<NiuStaticFlashStyle>(string(json, "staticFlashStyle")) ?: return null
             } else NiuStaticFlashStyle.BREATHE,

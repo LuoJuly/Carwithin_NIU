@@ -188,7 +188,7 @@ class NiuBleModelTest {
     @Test fun bluetoothPresetVehicleNameFollowsWifiModelWhenWifiOutputSelected() {
         val wifiTitle = "小牛 NX Pro 2025 5 寸（实验）"
         val bleCustom = "小牛 NX 风速 Plus 2026 4.3 寸 自定义"
-        val bleTitle = "小牛 NX 风速 2026 4.3 寸"
+        val bleTitle = "小牛 NX 风速 2025 4.3 寸"
         assertEquals(wifiTitle, niuBlePresetVehicleName(
             usesNiuWiFi = true, needsNiuModelSelection = false,
             wifiModelTitle = wifiTitle, wifiCustomName = null,

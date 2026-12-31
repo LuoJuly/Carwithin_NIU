@@ -59328,13 +59328,13 @@
         }
       }
     },
-    "小牛 FX 风速 2026 4.3 寸": {
+    "小牛 FX 风速 2025 4.3 寸": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "NIU FX Wind Speed 2026 4.3-inch"
+            "value": "NIU FX Wind Speed 2025 4.3-inch"
           }
         }
       }
@@ -59416,13 +59416,13 @@
         }
       }
     },
-    "小牛 NX 风速 2026 4.3 寸": {
+    "小牛 NX 风速 2025 4.3 寸": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "NIU NX Wind Speed 2026 4.3-inch"
+            "value": "NIU NX Wind Speed 2025 4.3-inch"
           }
         }
       }
@@ -59526,6 +59526,127 @@
         }
       }
     },
+    "CarWithin 原作者，提供本项目的基础框架。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Created CarWithin, the foundation of this edition."
+          }
+        }
+      }
+    },
+    "HyperCar 为三星和系统 CarLife+ 连接提供参考。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "HyperCar informed Samsung and system CarLife+ connections."
+          }
+        }
+      }
+    },
+    "WheelPlay 为 CarLife 品牌识别和连接适配提供参考。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WheelPlay informed CarLife brand detection and connection handling."
+          }
+        }
+      }
+    },
+    "Ultra 本地表盘渲染器改编自 linux-headunit。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The local Ultra gauge renderer adapts linux-headunit."
+          }
+        }
+      }
+    },
+    "早期车况读取和仪表布局同步参考了 LIVI。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "LIVI informed earlier vehicle data reads and cluster layout sync."
+          }
+        }
+      }
+    },
+    "早期 Ultra 适配参考了 Tarmac 的 iPhone 车辆设置实测。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tarmac documented iPhone vehicle settings for early Ultra work."
+          }
+        }
+      }
+    },
+    "LEHU 为早期 Ultra 主题协商提供参考。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "LEHU informed early Ultra theme negotiation."
+          }
+        }
+      }
+    },
+    "iCarCast 提供了双屏尺寸和交互示例。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "iCarCast provided dual-display sizing and interaction examples."
+          }
+        }
+      }
+    },
+    "MHI2 AltScreen 为副屏导航和显示区域适配提供参考。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MHI2 AltScreen informed secondary navigation and display sizing."
+          }
+        }
+      }
+    },
+    "提供了 CarPlay 配对和副屏适配参考。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Provided references for CarPlay pairing and secondary displays."
+          }
+        }
+      }
+    },
+    "xcertplay 为仪表布局和地图窗口设计提供参考。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "xcertplay informed cluster layout and map window design."
+          }
+        }
+      }
+    },
     "小牛版开发与维护": {
       "extractionState": "manual",
       "localizations": {
@@ -59606,39 +59727,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Compatibilità"
-          }
-        }
-      }
-    },
-    "兼容模式（NXT 2024）": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Compatibility Mode (NXT 2024)"
-          }
-        }
-      }
-    },
-    "兼容模式（NXT 2024）仅处理 NXT Hyper 仪表 Wi-Fi 辅助连接在 v20 下的两种实验性魔术轮通知，默认开启且需同时开启小牛魔术轮；未验证双击，不学习或校准。": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Compatibility Mode (NXT 2024) only handles two experimental Magic Wheel notifications received through the NXT Hyper instrument Wi-Fi auxiliary connection on v20. It is on by default and also requires Magic Wheel enabled; double-click is not verified, and no learning or calibration is performed."
-          }
-        }
-      }
-    },
-    "NXT Hyper v20 兼容帧": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "NXT Hyper v20 compatibility frame"
           }
         }
       }
@@ -62810,6 +62898,83 @@
           "stringUnit": {
             "state": "translated",
             "value": "Custom CarPlay display area"
+          }
+        }
+      }
+    },
+    "图案显示时机": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show pattern"
+          }
+        }
+      }
+    },
+    "始终显示": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Always"
+          }
+        }
+      }
+    },
+    "静止后显示": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "When idle"
+          }
+        }
+      }
+    },
+    "静止等待时间": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Idle wait"
+          }
+        }
+      }
+    },
+    "静止刷新与弹跳图案可独立设置。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Idle refresh and the bouncing pattern work independently."
+          }
+        }
+      }
+    },
+    "请先导入本机素材。默认始终显示，开启主动延迟时暂停。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Import local media first. The pattern is always visible by default and pauses during active delay."
+          }
+        }
+      }
+    },
+    " 秒": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": " s"
           }
         }
       }
@@ -110571,17 +110736,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Auto follows output frame rate. 60 FPS raises phone load; restart CarPlay to apply."
-          }
-        }
-      }
-    },
-    "NXT 2024 兼容模式仅处理 NXT Hyper 的实验性魔术轮通知，需开启小牛魔术轮。": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "NXT 2024 compatibility handles experimental NXT Hyper wheel notifications only; NIU wheel must be on."
           }
         }
       }

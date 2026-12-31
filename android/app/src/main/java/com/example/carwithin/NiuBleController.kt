@@ -1017,15 +1017,13 @@ internal class NiuBleController(
     }
 
     var onWheelNotification: ((NiuLiveConnectionContext, NiuWheelDirection) -> Unit)? = null
-    /** Auxiliary-link-only opt-in check for the two experimental NXT Hyper v20 frames. */
-    var wheelCompatibilityEligible: ((Int?) -> Boolean)? = null
+    private val wheelSession = NiuWheelSession()
 
     fun release() {
         unregisterLiveController(this)
         main.post {
             onActivationRequired = null
             onWheelNotification = null
-            wheelCompatibilityEligible = null
             finishScanOnMain(null)
             closeGattOnMain()
             navigationSession = null
@@ -1174,6 +1172,7 @@ internal class NiuBleController(
             credentialIdentity = NiuKqiCredentialVault.current()?.normalizedMac,
             credentialEpoch = check.epoch,
         )
+        readySent = null
         kqiAuthRun = run
         kqiAuth = session
         kqiAuthCallback = callback
@@ -1489,6 +1488,7 @@ internal class NiuBleController(
             setStatus("无法连接该蓝牙设备，请重新扫描", NiuBleConnectionPhase.ERROR)
             return
         }
+        wheelSession.reset()
         val token = generation.next()
         connectionToken = token
         val displayName = mutableState.value.devices
@@ -1816,7 +1816,11 @@ internal class NiuBleController(
                         return@post
                     }
                     if (kqiWriteInFlight) {
-                        val kind = if (instructionPending != null) "指令" else "认证"
+                        readyBatch?.let {
+                    completeReadyWrite(it, status == BluetoothGatt.GATT_SUCCESS)
+                    return@post
+                }
+                val kind = if (instructionPending != null) "指令" else "认证"
                         if (status == BluetoothGatt.GATT_SUCCESS) diagnostics.record("TX $kind · 系统写入完成")
                         else diagnostics.writeFailed("$kind · 状态码 $status")
                         kqiWriteInFlight = false
@@ -1923,7 +1927,6 @@ internal class NiuBleController(
                     diagnostics.record("仪表通知 · 50 字节未匹配状态字段（$reason）")
                 }
             }
-            val wheelFrame = niuWheelFrame(value)
             val wheelOwner = liveConnectionContext()
             val wheelProtocol = wheelOwner?.protocolVersion
                 ?: mutableState.value.detectedProtocolVersion?.takeIf { it in setOf(10, 20, 21) }
@@ -1932,17 +1935,15 @@ internal class NiuBleController(
                 wheelOwner.protocolVersion in setOf(20, 21) &&
                 wheelGrant != null && wheelGrant.generation == wheelOwner.generation &&
                 (wheelGrant.projection || wheelGrant.wheel)
-            val compatibilityEligible = wheelOwner != null && value.size == 20 &&
-                wheelProtocol == 20 && wheelAuthorized &&
-                wheelCompatibilityEligible?.invoke(wheelProtocol) == true
-            // Capture before any authorization/business gate; explicit export retains the full manual session.
+            val wheelFrame = wheelSession.match(value, authorized = wheelAuthorized)
+            // Export all notifications, including unknown or non-selected formats.
             if (NiuWheelCapture.isCapturing) {
                 NiuWheelCapture.record(
                     value = value,
                     protocolVersion = wheelProtocol,
                     canBus = captureCanBusForCurrentConnection(),
                     notificationState = notifyTracker.state.phase.text,
-                    compatibilityEligible = compatibilityEligible,
+                    frame = wheelFrame,
                 )
             }
             if (wheelFrame != null) {
@@ -1950,14 +1951,6 @@ internal class NiuBleController(
                     onWheelNotification?.invoke(wheelOwner!!, wheelFrame.direction)
                 }
                 return@post
-            }
-            if (compatibilityEligible) {
-                // Match the full 20-byte frame only; unmatched bytes fall through untouched.
-                val compatibilityFrame = niuWheelCompatibilityFrame(value)
-                if (compatibilityFrame != null) {
-                    onWheelNotification?.invoke(wheelOwner!!, compatibilityFrame.direction)
-                    return@post
-                }
             }
             fxHotspotPending?.let { task ->
                 if (task.valid()) {
@@ -2039,6 +2032,10 @@ internal class NiuBleController(
             }
             val auth = kqiAuth
             if (auth != null) {
+                if (readyBatch != null) {
+                    niuReadyReply(value)?.let { diagnostics.record("BLE init · RX $it") }
+                    return@post
+                }
                 if (authWriteOrder.waiting) return@post
                 val run = kqiAuthRun
                 val waitingForWrite = run == null || run.awaitingPacing ||
@@ -2294,7 +2291,7 @@ internal class NiuBleController(
                 step.frameHex,
                 isSecond = kqiAuthRun?.firstFrameSentAtMs != null,
             )
-            is NiuKqiAuthStep.Done -> finishKqiAuth(step.result, NiuKqiAuthLogOutcome.ABNORMAL)
+            is NiuKqiAuthStep.Done -> beginReadyWrites(step.result)
         }
     }
 
@@ -2357,6 +2354,75 @@ internal class NiuBleController(
         diagnostics.record(niuKqiAuthDiagnostic(activeRun).localizedText())
     }
 
+    private class ReadyBatch(
+        val run: KqiAuthRun, val grant: NiuKqiAuthResult.Authorized, val writes: List<NiuReadyWrite>,
+    ) {
+        var index = 0
+        val sent = mutableSetOf<NiuReadyStep>()
+    }
+    private var readyBatch: ReadyBatch? = null
+    @Volatile private var readySent: Pair<Long, Set<NiuReadyStep>>? = null
+
+    override fun readySteps(generation: Long): Set<NiuReadyStep> =
+        readySent?.takeIf { it.first == generation }?.second.orEmpty()
+
+    private fun beginReadyWrites(result: NiuKqiAuthResult) {
+        val run = kqiAuthRun
+        if (run == null || result !is NiuKqiAuthResult.Authorized) return finishKqiAuth(result)
+        val version = mutableState.value.gattRoles?.protocolVersion
+        val writes = runCatching {
+            NiuReadyPlan.make(version, result.sessionKeyHex, System.currentTimeMillis() / 1000,
+                niuBleAcknowledgedWriteLimit(observedMtu))
+        }.getOrDefault(emptyList())
+        if (writes.isEmpty()) return finishKqiAuth(result)
+        main.removeCallbacks(kqiTimeout)
+        val batch = ReadyBatch(run, result, writes)
+        readyBatch = batch
+        sendReadyWrite(batch)
+    }
+
+    private fun sendReadyWrite(batch: ReadyBatch) {
+        if (readyBatch !== batch || !kqiAuthWriteStillValidOnMain(batch.run)) return
+        if (NiuKqiCredentialVault.credentialEpochChanged(batch.run.credentialEpoch)) {
+            finishKqiAuth(NiuKqiAuthResult.Failed("车辆凭据已变化，认证已取消"), NiuKqiAuthLogOutcome.LOCAL_FAILURE)
+            return
+        }
+        val item = batch.writes.getOrNull(batch.index)
+        val link = gatt
+        val tx = txCharacteristic
+        if (item == null || link == null || tx == null ||
+            mutableState.value.gattRoles?.protocolVersion != batch.run.measuredProtocolVersion) {
+            readySent = batch.run.connectionToken to batch.sent.toSet()
+            finishKqiAuth(batch.grant)
+            return
+        }
+        val index = batch.index
+        val limit = niuBleAcknowledgedWriteLimit(observedMtu).takeIf { it > 0 } ?: 20
+        if (item.bytes.size > limit || !writeBusinessFrame(link, tx, item.bytes)) {
+            completeReadyWrite(batch, false)
+            return
+        }
+        kqiWriteInFlight = true
+        diagnostics.record("BLE init · v${batch.run.measuredProtocolVersion} · ${item.step} · TX")
+        main.postDelayed({
+            if (readyBatch === batch && batch.index == index && kqiWriteInFlight) {
+                diagnostics.record("BLE init · ${item.step} · timeout")
+                batch.index = batch.writes.size
+                kqiWriteInFlight = false
+                sendReadyWrite(batch)
+            }
+        }, 900L)
+    }
+
+    private fun completeReadyWrite(batch: ReadyBatch, ok: Boolean) {
+        kqiWriteInFlight = false
+        val step = batch.writes[batch.index++].step
+        if (ok) batch.sent.add(step)
+        diagnostics.record("BLE init · $step · GATT=${if (ok) "OK" else "skip"}")
+        val gap = if (step == NiuReadyStep.HID && batch.run.measuredProtocolVersion == 21) 500L else 120L
+        main.postDelayed({ sendReadyWrite(batch) }, gap)
+    }
+
     private fun finishKqiAuth(
         result: NiuKqiAuthResult,
         failureOutcome: NiuKqiAuthLogOutcome = NiuKqiAuthLogOutcome.ABNORMAL,
@@ -2389,6 +2455,7 @@ internal class NiuBleController(
                 niuKqiAuthDiagnostic(run, NiuKqiAuthLogPhase.FINISHED, outcome).localizedText(),
             )
         }
+        readyBatch = null
         val callback = kqiAuthCallback
         if (kqiWriteInFlight && result is NiuKqiAuthResult.Failed) diagnostics.writeFailed("认证写入未完成")
         authWriteOrder.clear()
@@ -2649,6 +2716,7 @@ internal class NiuBleController(
         finishHotspot(null)
         if (gatt != null) diagnostics.record("关闭 GATT 连接")
         resetNotificationOnMain()
+        wheelSession.reset()
         generation.invalidate()
         connectionToken = 0L
         val cancelled = navigationSession
@@ -2690,6 +2758,7 @@ internal class NiuBleController(
             finishInstruction(NiuInstructionResult.Failed("连接已断开"))
         }
         if (kqiAuth != null) {
+            readyBatch = null
             val callback = kqiAuthCallback
             val run = kqiAuthRun
             main.removeCallbacks(kqiTimeout)

@@ -99,6 +99,8 @@ The NX Hyper / U3 Pro dashboard-hotspot switch selects compatibility for the ini
 
 #### Wi-Fi output settings and optional features (Android)
 
+Phone hotspot diagnostics distinguish the requested temporary hotspot settings, fallback and the configuration reported by Android. On Android 16 or later, the app first requests 2.4 GHz, channel 6 and WPA2-PSK. “Auto” means the operating channel is unconfirmed. Check manual hotspots and missing values in the phone’s hotspot settings. These entries omit the hotspot name and password.
+
 New dashboard and compatible Wi-Fi entries start with `NIU Link+ XXXXXX`. Replace the suffix, enter the full name or scan a Wi-Fi QR code at the top of Wi-Fi management. Tap a saved network to select, long-press to edit, or swipe left to edit or delete. Entries created in phone hotspot mode have a concentric ring icon. Android native P2P still uses device discovery. Temporary system hotspots remain in memory. Phone hotspot mode supports all NIU Wi-Fi models and retries transient TCP startup errors for up to 45 seconds. Optional adaptation caps video at 15 FPS and 1 Mbps and reduces frame rate under pressure.
 
 The dashboard displays local weekday and time. Opening the app or the ride dashboard refreshes the bound vehicle ticket when signed in. Encrypted token persistence defaults to on and can be disabled on the sign-in page. The app never saves the account password.
@@ -198,7 +200,6 @@ In Settings → Battery & BMS, scan for a device, configure the battery card, or
 | NIU NXT Ultra 2025 5-inch | Android phone hotspot verified, compatible Wi-Fi pending. |
 | NIU FXT Ultra 2025 | 800×336 / 60 FPS / 6 Mbps defaults provided; Android hardware verification pending |
 | NIU NXT Hyper 2024, NX Hyper 2024 | iOS dashboard Wi-Fi / Android phone hotspot. iOS verified / Android verified. |
-| NIU FX Wind 2026 4.3-inch | Auto (Bluetooth 21) reference, uses the measured GATT version (Bluetooth 20 remains supported); Bluetooth images at 345×255, 40% / 30% JPEG quality, 300 ms minimum interval. Unverified. |
 | NIU NX Wind Plus 2026 | Auto (Bluetooth 21) reference: Standard first at 21 (300 ms base); measured 20 uses Compatibility (450–650 ms); 345×255, 3500 bytes, 50% / 30% JPEG quality, unverified |
 | NIU FX Wind Plus 2026 | Auto (Bluetooth 21) reference: Standard first at 21 (300 ms base); measured 20 uses Compatibility (450–650 ms); 345×255, 3500 bytes, 50% / 30% JPEG quality, unverified |
 | NIU NST Citi 2026 4.3-inch | Bluetooth images at 345×255, 50% / 70% JPEG quality, 300 ms minimum interval, repeated frames enabled. Unverified. |
@@ -207,6 +208,8 @@ In Settings → Battery & BMS, scan for a device, configure the battery card, or
 | NIU NXT2 Citi 2026 5-inch | Bluetooth images at 345×255, 50% / 70% JPEG quality, 300 ms minimum interval, 494-byte chunks, repeated frames enabled; pending vehicle verification. |
 | NIU NXT2 Sport 2026 5-inch | Bluetooth images at 345×255, 50% / 70% JPEG quality, 300 ms minimum interval, 494-byte chunks, repeated frames enabled; pending vehicle verification. |
 | NIU NX Marathon 2026 5-inch | Bluetooth 21 Auto (Standard first), images at 345×255, 50% / 70% JPEG quality, 300 ms minimum interval, 494-byte chunks, repeated frames enabled. Verified on Android. |
+| NIU NX Wind 2025 4.3-inch | Auto (Bluetooth 20), standard image transfer, 345×255, 40% / 30% JPEG quality, 300 ms minimum interval. Verified on Android. |
+| NIU FX Wind 2025 4.3-inch | Auto (Bluetooth 21) reference, uses the measured GATT version (Bluetooth 20 remains supported); Bluetooth images at 345×255, 40% / 30% JPEG quality, 300 ms minimum interval. Unverified. |
 | NIU FXT Sport 2025 5-inch | Auto (Bluetooth 20) reference, detects measured 20 or 21; Bluetooth images at 345×255, 50% / 30% JPEG quality, 300 ms minimum interval, 9216-byte cap, repeated frames enabled. iOS verified (maps and ride dashboard), Android unverified. |
 | NIU NXT Sport 2025 5-inch | Bluetooth images at 345×255, Bluetooth 20 Standard with a 300 ms minimum interval. Verified on Android. |
 | NIU NLT Citi 2025 4.3-inch | BLE 20 Standard, 345×255, 50% / 70% JPEG quality, 300 ms minimum interval. Verified on Android. |
@@ -221,6 +224,8 @@ In Settings → Battery & BMS, scan for a device, configure the battery card, or
 **U3 Citi 2026 (4.3-inch display)** uses Bluetooth without Wi-Fi setup. All Bluetooth 21 models now send turn, distance, progress, remaining distance, ETA and road name in one 66-byte write, as observed in two U3 Citi captures. An MTU below 69 skips the prompt. Bluetooth 20 retains the four-write format captured on MT Sport. The U3 Citi preset enables entry (12), end (13) and exit (14) by default. The captures do not establish image transfer. The 345×255 JPEG settings are provisional.
 
 **Output settings** · Open Bluetooth → Image settings to adjust the per-image limit (1024–9216 bytes). Timing, keepalive and receipt timeouts are under Connection and keepalive. In Wi-Fi output settings, open Video transmission for large-frame protection and fragment delay.
+
+With NIU Magic Wheel enabled, Bluetooth 20 and 21 automatically recognize standard notifications (ordinary or CAN) and two known 20-byte formats on any model. The first valid rotation after authorization selects the format for that connection. Reconnecting resets detection. Unknown or mismatched notifications do not trigger rotation actions.
 
 In Bluetooth Presets, NXT Hyper 2024 defaults to Bluetooth 20. The other seven NIU Wi-Fi models default to Bluetooth 21. Selecting 21 in Bluetooth Presets shows the three navigation switches in Bluetooth Output Settings. Selecting 20 hides them and retains their values. Without a manual choice, the menu uses the detected version or the model reference. Connections still detect the protocol automatically. Connections use the Bluetooth services detected on the dashboard.
 

@@ -1483,43 +1483,41 @@ internal fun NiuVideoSettingsPage(
                                 touched()
                             }
                             if (draft.staticFlashSeconds > 0) {
-                                if (!draft.frames.sticker) {
-                                    NiuDropdownRow(
-                                        label = "静止刷新方式",
-                                        value = draft.staticFlashStyle.title,
+                                NiuDropdownRow(
+                                    label = "静止刷新方式",
+                                    value = draft.staticFlashStyle.title,
+                                    icon = SettingsSymbols.Photo,
+                                    accent = IconTeal,
+                                    options = NiuStaticFlashStyle.entries.map { it.title },
+                                    enabled = !locked,
+                                    expanded = staticStyleExpanded,
+                                    setExpanded = { staticStyleExpanded = it },
+                                ) { index ->
+                                    draft = draft.copy(staticFlashStyle = NiuStaticFlashStyle.entries[index])
+                                    staticStyleExpanded = false
+                                    touched()
+                                }
+                                if (draft.staticFlashStyle.isAnimation) {
+                                    NiuSwitchRow(
+                                        "显示呼吸光圈（白圈）",
+                                        "默认关；仅呼吸/水波光影开启时显示缓慢移动的白色光圈。",
+                                        details = "默认关；仅呼吸/水波光影开启时绘制缓慢移动的白色光圈，关闭仍有光影但无白圈。",
                                         icon = SettingsSymbols.Photo,
                                         accent = IconTeal,
-                                        options = NiuStaticFlashStyle.entries.map { it.title },
+                                        checked = draft.staticGlowEnabled,
                                         enabled = !locked,
-                                        expanded = staticStyleExpanded,
-                                        setExpanded = { staticStyleExpanded = it },
-                                    ) { index ->
-                                        draft = draft.copy(staticFlashStyle = NiuStaticFlashStyle.entries[index])
-                                        staticStyleExpanded = false
+                                    ) {
+                                        draft = draft.copy(staticGlowEnabled = it)
                                         touched()
                                     }
-                                    if (draft.staticFlashStyle.isAnimation) {
-                                        NiuSwitchRow(
-                                            "显示呼吸光圈（白圈）",
-                                            "默认关；仅呼吸/水波光影开启时显示缓慢移动的白色光圈。",
-                                            details = "默认关；仅呼吸/水波光影开启时绘制缓慢移动的白色光圈，关闭仍有光影但无白圈。",
-                                            icon = SettingsSymbols.Photo,
-                                            accent = IconTeal,
-                                            checked = draft.staticGlowEnabled,
-                                            enabled = !locked,
-                                        ) {
-                                            draft = draft.copy(staticGlowEnabled = it)
-                                            touched()
-                                        }
-                                    }
                                 }
-                                NiuStickerControls(draft.frames, !locked, ::updateFrames)
                                 NiuConciseNote(
                                     summary = "变化超过 18% 时重新计时；主动延迟开启时暂停自动刷新等，需手动刷新。",
                                     details = "画面变化超过 18% 时重新计时，局部倒计时等小变化不会中断静止刷新。呼吸/水波为静止后的轻微持续重绘；暗场/黑场只发一帧并立即还原且强制关键帧；保留 BMS 与画面比例。主动延迟开启时暂停自动刷新、大变化刷新与静止动效，需手动刷新；修改下次启动生效，运行中不可改，按车型独立保存。",
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
+                            NiuStickerControls(draft.frames, !locked, ::updateFrames)
                         }
                     }
                 }
@@ -2242,12 +2240,23 @@ private fun NiuStickerControls(value: NiuFrameOptions, editable: Boolean, change
             }
         }
     }
-    NiuSwitchRow("自定义弹跳图案", "静止刷新时优先使用本机素材，未导入时使用呼吸光影。",
-        details = "静止刷新时优先使用本机素材，未导入时使用呼吸光影。关闭静止刷新或启用主动延迟时暂停。",
+    NiuSwitchRow("自定义弹跳图案", "静止刷新与弹跳图案可独立设置。",
+        details = "请先导入本机素材。默认始终显示，开启主动延迟时暂停。",
         icon = SettingsSymbols.Photo, accent = IconPurple, checked = value.sticker, enabled = editable) {
         change(value.copy(sticker = it))
     }
     if (value.sticker) {
+        var timingExpanded by remember { mutableStateOf(false) }
+        val timing = listOf("始终显示", "静止后显示")
+        NiuDropdownRow("图案显示时机", timing[if (value.stickerWait == 0) 0 else 1],
+            SettingsSymbols.Wave, IconTeal, timing, editable, timingExpanded, { timingExpanded = it }) {
+            timingExpanded = false
+            change(value.copy(stickerWait = if (it == 0) 0 else maxOf(5, value.stickerWait)))
+        }
+        if (value.stickerWait > 0) {
+            NiuFrameChoice("静止等待时间", value.stickerWait, niuStaticFlashIntervals.filter { it > 0 },
+                " 秒", editable) { change(value.copy(stickerWait = it)) }
+        }
         TextButton(enabled = editable && !busy, onClick = { picker.launch(arrayOf("image/png", "video/*")) }) {
             Text(if (busy) "正在处理图案…" else if (present) "更换图案" else "导入 PNG 或 5 秒内绿幕视频")
         }

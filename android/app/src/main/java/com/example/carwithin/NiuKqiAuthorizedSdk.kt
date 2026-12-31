@@ -507,6 +507,7 @@ internal class NiuKqiAuthorizedSdkSession(
                 negotiatedProtocolVersion = context.protocolVersion,
                 hotspotV21Upgrade = handshakeCredentials !== credentials,
                 operationAllowed = { controller.hotspotSetupLive(context) },
+                readySteps = { controller.readySteps(context.generation) },
                 endAttempt = { controller.endFxHotspotAttempt(context) },
                 readStatusNotice = { controller.latestFxStatusNotice(context) },
             )

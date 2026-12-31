@@ -564,6 +564,7 @@ final class NiuOutput: @unchecked Sendable {
                                      target: frame.target, retries: frame.retries)
         }()
         private lazy var sticker = NiuLocalSticker.load()
+        private var stickerClock = NiuStickerClock()
         private var stickerStart = 0.0
         private var lastSticker = -Double.infinity
         private var parameters = VideoParameterSets(codec: .h264)
@@ -624,10 +625,6 @@ final class NiuOutput: @unchecked Sendable {
                 ? NiuWriteFeedback(maxFps: adaptedSettings.effectiveFrameRate, maxRate: adaptedSettings.bitrate) : nil
             var advancedOptions = adaptedSettings.advanced
             advancedOptions.frames = advancedOptions.frames.resolved(forDashboardAP: useAP)
-            if advancedOptions.frames.sticker {
-                advancedOptions.staticRefreshEffect = .breathe
-                advancedOptions.showBreathingRing = false
-            }
             self.advanced = advancedOptions
             self.adaptivePacingActive = adaptedSettings.advanced.adaptiveFragmentPacing
             self.linkWatchdogActive = adaptedSettings.advanced.linkWatchdogReconnect
@@ -1814,6 +1811,7 @@ final class NiuOutput: @unchecked Sendable {
                 scene = NiuSceneBudget()
                 _ = peak?.setSceneLimit(.max, apply: { _ in true })
                 staticRefreshState.reset()
+                stickerClock = NiuStickerClock()
                 pendingForcedRecoveryKeyframe = false
                 previousSample = nil
                 lock.withLock { skippedStatic = 0; motionActive = false }
@@ -1876,6 +1874,7 @@ final class NiuOutput: @unchecked Sendable {
                 // 与接收源图、编码共用串行队列，断线时不与下一张图竞争。
                 queue.sync {
                     staticRefreshState.reset()
+                    stickerClock = NiuStickerClock()
                     previousSample = nil
                     lock.withLock { motionActive = false }
                 }
@@ -2386,17 +2385,21 @@ final class NiuOutput: @unchecked Sendable {
                                                                        paused: !active),
                     at: now)
                 : .none
+            let stickerFrame: (visible: Bool, due: Bool) =
+                advanced.frames.sticker && !pausedByDelay && active && sticker != nil
+                ? stickerClock.sample(at: now, wait: advanced.frames.stickerWaitSeconds)
+                : (false, false)
             let effectForFrame: NiuStaticRefreshEffect? = action == .effect ? advanced.staticRefreshEffect : nil
             let forceRestore = action == .restore || pendingForcedRecoveryKeyframe
             // 同一 10 Hz 相位不重复绘制/编码；关闭静止动效时不产生任何额外工作。
-            if action == .none, !forceRestore, staticEnabled, hash == lastSentHash,
+            if action == .none, !stickerFrame.due, !forceRestore, staticEnabled, hash == lastSentHash,
                staticRefreshState.active || staticRefreshState.restoreScheduled {
                 lock.withLock { skippedStatic += 1 }
                 return nil
             }
             // 同一张画面不重复编码/发送；但拖动结束刚静止时先补一个 IDR，
             // 尽快清掉上一帧残留的块效应/马赛克，之后按关键帧间隔补一个 IDR。
-            if action == .none, !forceRestore, hash == lastSentHash, now - lastSentAt < keepAlive {
+            if action == .none, !stickerFrame.due, !forceRestore, hash == lastSentHash, now - lastSentAt < keepAlive {
                 if now - lastSentAt < 0.6 || lastSentWasKeyframe || (latency?.coalesce == true && now - lastKeyframe < 0.8) {
                     lock.withLock { skippedStatic += 1 }
                     return nil
@@ -2446,13 +2449,13 @@ final class NiuOutput: @unchecked Sendable {
                         ? TimeInterval(NiuEncodingStrategyPolicy.longAnimationGOPSeconds)
                         : keyframeInterval)
                 } else if action == .none, !forceRestore {
-                    forceKeyframe = hash == lastSentHash || now - lastKeyframe >= keyframeInterval
+                    forceKeyframe = (!stickerFrame.due && hash == lastSentHash) || now - lastKeyframe >= keyframeInterval
                 }
-                let staticPhaseTime = effectForFrame == nil ? 0 : NiuStaticAnimationTiming.phaseTime(at: now)
+                let staticPhaseTime = effectForFrame == nil && !stickerFrame.visible ? 0 : NiuStaticAnimationTiming.phaseTime(at: now)
                 let supportsGlow = effectForFrame == .breathe || effectForFrame == .water
                 let frameImage = try fittedImage(image, card: card, effect: effectForFrame,
                                                  phaseTime: staticPhaseTime,
-                                                 showRing: supportsGlow && advanced.showBreathingRing)
+                                                 showRing: supportsGlow && advanced.showBreathingRing, drawSticker: stickerFrame.visible)
                 func encodeOnce(_ codec: H264Encoder, force: Bool) throws -> H264EncodedFrame {
                     lock.withLock { encoded = nil }
                     try codec.encode(frameImage,
@@ -2516,8 +2519,9 @@ final class NiuOutput: @unchecked Sendable {
             // Decode every reference frame, but skip stale motion analysis when a newer input is queued.
             if newestOnly && lock.withLock({ queued > 1 || incomingPixelBuffer != nil }) { return }
             let checksStillness = advanced.staticRefreshInterval != .off
+            let watchesSticker = advanced.frames.sticker && advanced.frames.stickerWaitSeconds > 0
             let efficient = advanced.efficientVideo && !sceneRejected
-            guard efficient || (!advanceDelayActive && (settings.refreshAfterMotion || checksStillness)),
+            guard efficient || (!advanceDelayActive && (settings.refreshAfterMotion || checksStillness || watchesSticker)),
                   let motion = detectMotion(image) else { return }
             let now = ProcessInfo.processInfo.systemUptime
             if efficient {
@@ -2531,6 +2535,7 @@ final class NiuOutput: @unchecked Sendable {
                     lastMotionAt = now
                 }
             }
+            if watchesSticker && motion.resetsStillTimer { stickerClock.motion(at: now) }
             if checksStillness && motion.resetsStillTimer &&
                 staticRefreshState.notePicture(changed: true, at: now) {
                 pendingForcedRecoveryKeyframe = true
@@ -2578,13 +2583,13 @@ final class NiuOutput: @unchecked Sendable {
         }
 
         private func fittedImage(_ image: CVPixelBuffer, card: ClusterCardLayer?, effect: NiuStaticRefreshEffect? = nil,
-                                 phaseTime: Double = 0, showRing: Bool = false) throws -> CVPixelBuffer {
+                                 phaseTime: Double = 0, showRing: Bool = false, drawSticker: Bool = false) throws -> CVPixelBuffer {
             let width = geometry.outputWidth, height = geometry.outputHeight
             let sourceWidth = CVPixelBufferGetWidth(image)
             let sourceHeight = CVPixelBufferGetHeight(image)
             let overlay = bmsOverlay
             if independentArea.isFull, geometry.canReuseSource(actualWidth: sourceWidth, actualHeight: sourceHeight),
-               overlay == nil, effect == nil, card == nil {
+               overlay == nil, effect == nil, !drawSticker, card == nil {
                 return image
             }
             var buffer: CVPixelBuffer?
@@ -2606,20 +2611,19 @@ final class NiuOutput: @unchecked Sendable {
             // 动效只改亮度/水波光影，按原图方向与比例绘制在已适配画面上；
             // BMS 悬浮窗在动效之后合成，始终保持可见。
             if let effect {
-                if advanced.frames.sticker, let sticker {
-                    if phaseTime - lastSticker > 0.8 { stickerStart = phaseTime }
-                    lastSticker = phaseTime
-                    let inset = independentArea.rect(width: width, height: height)
-                    let region = CGRect(x: inset.x, y: height - inset.y - inset.height,
-                                        width: inset.width, height: inset.height)
-                    canvas = sticker.layer(in: region, elapsed: max(0, phaseTime - stickerStart),
-                                           options: advanced.frames).composited(over: canvas)
-                } else {
-                    canvas = Self.applyingStaticRefreshEffect(effect, to: canvas, phaseTime: phaseTime, bounds: bounds)
-                }
+                canvas = Self.applyingStaticRefreshEffect(effect, to: canvas, phaseTime: phaseTime, bounds: bounds)
                 if showRing, effect == .breathe || effect == .water {
                     canvas = Self.addingBreathingRing(to: canvas, bounds: bounds, phaseTime: phaseTime)
                 }
+            }
+            if drawSticker, let sticker {
+                if phaseTime - lastSticker > 0.8 { stickerStart = phaseTime }
+                lastSticker = phaseTime
+                let inset = independentArea.rect(width: width, height: height)
+                let region = CGRect(x: inset.x, y: height - inset.y - inset.height,
+                                    width: inset.width, height: inset.height)
+                canvas = sticker.layer(in: region, elapsed: max(0, phaseTime - stickerStart),
+                                       options: advanced.frames).composited(over: canvas)
             }
             if let card {
                 canvas = card.composite(over: canvas, in: positioned.extent.intersection(bounds))
@@ -2802,6 +2806,7 @@ final class NiuOutput: @unchecked Sendable {
                     previousSample = nil
                     lock.withLock { motionActive = false }
                     staticRefreshState.reset()
+                    stickerClock = NiuStickerClock()
                     pendingForcedRecoveryKeyframe = false
                 }
             }
@@ -2825,6 +2830,7 @@ final class NiuOutput: @unchecked Sendable {
                 lastSentHash = nil
                 lastSentWasKeyframe = false
                 staticRefreshState.reset()
+                stickerClock = NiuStickerClock()
                 previousSample = nil
                 lock.withLock { motionActive = false }
                 pendingForcedRecoveryKeyframe = false
@@ -3150,6 +3156,7 @@ struct NiuVideoSettings: Equatable {
         advanced.adaptiveFragmentPacing = payload.adaptive
         advanced.linkWatchdogReconnect = payload.watchdog
         advanced.staticRefreshInterval = NiuStaticRefreshInterval(rawValue: payload.staticSeconds) ?? .off
+        advanced.frames.migrateStickerTiming(legacyInterval: advanced.staticRefreshInterval)
         advanced.staticRefreshEffect = NiuCustomPresetModelMapping.effect(for: payload.style)
         advanced.showBreathingRing = payload.glow
         advanced.encodingStrategy1_5_44 = payload.encoding

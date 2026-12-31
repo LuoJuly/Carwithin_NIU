@@ -121,14 +121,14 @@ class NiuWifiJoinTest {
 
     @Test fun modelTitlesIncludeVerifiedScreens() {
         assertEquals("小牛 FX Pro 2025 5 寸（实验）", InstrumentModel.NIU_FX_PRO_2025.title)
-        assertEquals("小牛 NX 风速 2026 4.3 寸", NiuPhotoModel.WIND.title)
+        assertEquals("小牛 NX 风速 2025 4.3 寸", NiuPhotoModel.WIND.title)
         assertEquals("小牛 NXT Play 2024 5 寸", NiuPhotoModel.PLAY.title)
     }
 
     @Test fun fxWindSharesNxDefaultsWithIndependentSettings() {
         val fx = NiuPhotoOptions(NiuPhotoModel.FX_WIND)
         val nx = NiuPhotoOptions(NiuPhotoModel.WIND)
-        assertEquals("小牛 FX 风速 2026 4.3 寸", fx.model.title)
+        assertEquals("小牛 FX 风速 2025 4.3 寸", fx.model.title)
         assertEquals(nx.copy(model = fx.model), fx)
         for (field in NiuPhotoField.entries) assertEquals(nx[field], fx[field])
         assertEquals("20", niuPhotoModelReferenceProtocol(nx.model))

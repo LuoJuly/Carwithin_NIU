@@ -230,7 +230,7 @@ internal class NiuIndependentSession(
             val delayedQueue = delayQueue
             val protection = NiuFrameProtection(options, bitrate, fps)
             protection.summary?.let(onLog)
-            val sticker = if (options.frames().sticker && options.staticFlashSeconds() > 0 &&
+            val sticker = if (options.frames().sticker &&
                 options.activeDelayMs() == 0) NiuSticker(context, options.frames()) else null
             val staticRefresh = NiuStaticRefresh().also {
                 it.configure(began, options.staticFlashSeconds(), options.staticFlashStyle(),
@@ -240,7 +240,7 @@ internal class NiuIndependentSession(
             var lastMotionAt = -1L
             var lastMotionRefreshAt = began - 1_000L
             var nextSampleAt = began
-            val staticMotionDetector = if (staticRefresh.enabled() || refreshAfterMotion || options.frames().efficientVideo) {
+            val staticMotionDetector = if (staticRefresh.enabled() || sticker != null || refreshAfterMotion || options.frames().efficientVideo) {
                 NiuMotionDetector()
             } else null
             val staticSamples = if (staticMotionDetector != null) {
@@ -467,14 +467,18 @@ internal class NiuIndependentSession(
                                 staticRefresh.noteFirstPicture(frameNow)
                             }
                             if (changed && refreshAfterMotion) lastMotionAt = frameNow
-                            if (staticMotionDetector.resetsStillTimer()) staticRefresh.noteActivity(frameNow)
+                            if (staticMotionDetector.resetsStillTimer()) {
+                                staticRefresh.noteActivity(frameNow)
+                                sticker?.motion(frameNow)
+                            }
                         }
                         staticAnimation = staticRefresh.update(frameNow, true)
                         val staticEffect = staticRefresh.beginFrame(frameNow, staticAnimation)
-                        if (staticEffect != NiuStaticRefresh.Effect.NONE) {
+                        if (staticEffect != NiuStaticRefresh.Effect.NONE || sticker != null) {
                             area.drawInside(canvas, width, height) { w, h ->
-                                if (sticker?.draw(canvas, w, h, frameNow) != true)
+                                if (staticEffect != NiuStaticRefresh.Effect.NONE)
                                     NiuStaticOverlay.draw(canvas, w, h, frameNow, staticEffect, staticRefresh.glowEnabled())
+                                sticker?.draw(canvas, w, h, frameNow)
                             }
                         }
                         val staticKey = staticRefresh.isKeyframeRequested()

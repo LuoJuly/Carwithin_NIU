@@ -69,6 +69,39 @@ class NiuTempHotspotTest {
         }
     }
 
+    @Test fun hotspotRadioFollowsReservationAndRejectsStaleCallbacks() {
+        val backend = FakeBackend()
+        val controller = NiuLocalHotspotController(backend, FakeScheduler())
+        assertTrue(controller.start())
+        val original = backend.callback!!
+        val first = NiuHotspotRadio(listOf(1 to 6), 1)
+        original.onStarted("first", validCredentials, first)
+        assertTrue(controller.adopt(controller.profile()))
+        assertEquals(first, (controller.status.value as NiuTempHotspotStatus.Ready).radio)
+        backend.systemStopped()
+        assertTrue(controller.start())
+        original.onStarted("stale", validCredentials, first)
+        assertEquals(NiuTempHotspotStatus.Starting, controller.status.value)
+        val second = NiuHotspotRadio(listOf(2 to 149), 1)
+        backend.callback!!.onStarted("second", validCredentials, second)
+        val radio = (controller.status.value as NiuTempHotspotStatus.Ready).radio
+        assertEquals(second, radio)
+        val note = NiuBleDiagnosticLog.sanitize(radio.diagnostic())
+        assertTrue(note.contains("5 GHz") && note.contains("149") && note.contains("WPA2-PSK"))
+        assertFalse(note.contains("2.4 GHz") || note.contains(validCredentials.ssid) || note.contains(validCredentials.preSharedKey))
+    }
+
+    @Test fun rejectedCredentialsStillHaveSafeRadioDiagnostics() {
+        val backend = FakeBackend()
+        val controller = NiuLocalHotspotController(backend, FakeScheduler())
+        controller.start()
+        val radio = NiuHotspotRadio(listOf(4 to 0), 3)
+        backend.callback!!.onStarted("rejected", validCredentials.copy(wpa2Psk = false), radio)
+        assertNull(controller.profile())
+        assertEquals(radio, (controller.status.value as NiuTempHotspotStatus.Failed).radio)
+        assertEquals(listOf<Any>("rejected"), backend.closed)
+    }
+
     @Test fun permissionsAndLocationPreflightMatchAndroidVersions() {
         for (sdk in listOf(26, 29, 30, 32)) {
             assertEquals(

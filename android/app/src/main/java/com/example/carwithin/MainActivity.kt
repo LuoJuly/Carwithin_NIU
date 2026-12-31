@@ -5058,8 +5058,6 @@ class MainActivity : ComponentActivity() {
         val wheelAvailable = config != null || bleConfig != null
         val wheelEnabled = if (ble) bleConfig?.wheelZoomEnabled == true else config?.wheelZoomEnabled == true
         val wheelInvert = if (ble) bleConfig?.wheelInvert == true else config?.wheelInvert == true
-        val wheelCompatibility = !ble && model == InstrumentModel.NIU_NXT_HYPER &&
-            config?.wheelCompatibilityEnabled == true
         fun setWheelEnabled(enabled: Boolean) {
             if (ble) saveBle((bleConfig ?: NiuBleWheelSettings()).copy(wheelZoomEnabled = enabled))
             else config?.let { save(it.copy(wheelZoomEnabled = enabled)) }
@@ -5067,11 +5065,6 @@ class MainActivity : ComponentActivity() {
         fun setWheelInvert(inverted: Boolean) {
             if (ble) saveBle((bleConfig ?: NiuBleWheelSettings()).copy(wheelInvert = inverted))
             else config?.let { save(it.copy(wheelInvert = inverted)) }
-        }
-        fun setWheelCompatibility(enabled: Boolean) {
-            if (!ble && model == InstrumentModel.NIU_NXT_HYPER) {
-                config?.let { save(it.copy(wheelCompatibilityEnabled = enabled)) }
-            }
         }
         val active = wheelEnabled
         val custom = mapping == BarMapping.CUSTOM
@@ -5086,12 +5079,6 @@ class MainActivity : ComponentActivity() {
                 Setting(SettingsSymbols.Gamepad, IconPurple, "小牛魔术轮", trailing = {
                     Switch(wheelEnabled, { setWheelEnabled(it) })
                 })
-                if (!ble && model == InstrumentModel.NIU_NXT_HYPER) {
-                    Rule()
-                    Setting(SettingsSymbols.Repeat, IconPurple, "兼容模式（NXT 2024）", enabled = active, trailing = {
-                        Switch(wheelCompatibility, { setWheelCompatibility(it) }, enabled = active)
-                    })
-                }
                 Rule()
                 Setting(SettingsSymbols.DoubleArrow, IconPurple, "旋钮方向反转", enabled = active, trailing = {
                     Switch(wheelInvert, { setWheelInvert(it) }, enabled = active)
@@ -5131,12 +5118,6 @@ class MainActivity : ComponentActivity() {
                     details = "双击旋钮固定为下一首，不提供映射。关闭独立地图缩放控制后，仍可用屏幕按钮缩放。",
                 )
             }
-        }
-        if (!ble && model == InstrumentModel.NIU_NXT_HYPER && wheelAvailable) {
-            StaticHint(
-                "兼容模式（NXT 2024）仅处理 NXT Hyper 辅助连接的两种实验性魔术轮通知，未验证双击。",
-                details = "兼容模式（NXT 2024）仅处理 NXT Hyper 仪表 Wi-Fi 辅助连接在 v20 下的两种实验性魔术轮通知，默认开启且需同时开启小牛魔术轮；未验证双击，不学习或校准。",
-            )
         }
         if (wheelAvailable) {
             NiuWheelCapturePanel(onLog = service::record)

@@ -8166,6 +8166,24 @@ enum NiuStaticAnimationTiming {
     }
 }
 
+/// A sticker follows source motion, independently of the idle refresh effect.
+struct NiuStickerClock {
+    private var stillSince: TimeInterval?
+    private var lastPhase: Int?
+
+    mutating func motion(at now: TimeInterval) { stillSince = now }
+
+    mutating func sample(at now: TimeInterval, wait: Int) -> (visible: Bool, due: Bool) {
+        let since = stillSince ?? now
+        stillSince = since
+        let visible = now - since >= Double(wait)
+        let phase = visible ? NiuStaticAnimationTiming.phaseIndex(at: now) : nil
+        let due = phase != lastPhase
+        lastPhase = phase
+        return (visible, due)
+    }
+}
+
 struct NiuStaticRefreshState: Equatable, Sendable {
     private(set) var stillSince: TimeInterval? = nil
     private(set) var lastEffectAt: TimeInterval = -.infinity
@@ -8888,6 +8906,18 @@ struct NiuFrameOptions: Codable, Equatable, Sendable {
     var target = 32
     var retries = 2
     var sticker = false
+    // Missing only in profiles saved before sticker timing was independent.
+    var stickerWait: Int? = 0
+    var stickerWaitSeconds: Int {
+        get { NiuStaticRefreshInterval(rawValue: stickerWait ?? 0)?.rawValue ?? 0 }
+        set { stickerWait = NiuStaticRefreshInterval(rawValue: newValue)?.rawValue ?? 0 }
+    }
+
+    mutating func migrateStickerTiming(legacyInterval: NiuStaticRefreshInterval) {
+        guard stickerWait == nil else { return }
+        stickerWait = sticker ? legacyInterval.rawValue : 0
+        if legacyInterval == .off { sticker = false }
+    }
     var size = 30
     var speed = 80
     // Optional so existing model settings and .cwprofile snapshots still decode.
@@ -9037,6 +9067,7 @@ enum NiuAdvancedProjectionStore {
         if let data = defaults.data(forKey: framesKey),
            let frames = try? JSONDecoder().decode(NiuFrameOptions.self, from: data) {
             settings.frames = frames.bounded
+            settings.frames.migrateStickerTiming(legacyInterval: settings.staticRefreshInterval)
         }
         let revisionKey = frameDefaultsRevisionKey(model: model, preset: preset)
         if defaults.integer(forKey: revisionKey) < NiuFrameOptions.defaultsRevision {

@@ -79,6 +79,17 @@ internal val niuContributors = listOf(
     SupportContributor("BaesTheorem", "小牛账号与蓝牙握手协议参考", "BaesTheorem"),
     SupportContributor("E-scooter", "小牛国内账号登录协议参考", "PixelBull612"),
     SupportContributor("loyekozej483-design", "蓝牙图片投屏协议参考", "loyekozej483-design"),
+    SupportContributor("xmz28", "CarWithin 原作者，提供本项目的基础框架。", "xmz28"),
+    SupportContributor("fw867", "HyperCar 为三星和系统 CarLife+ 连接提供参考。", "fw867"),
+    SupportContributor("fython", "WheelPlay 为 CarLife 品牌识别和连接适配提供参考。", "fython"),
+    SupportContributor("gautch29", "Ultra 本地表盘渲染器改编自 linux-headunit。", "gautch29"),
+    SupportContributor("Lasse Heitgres & LIVI", "早期车况读取和仪表布局同步参考了 LIVI。", "f-io"),
+    SupportContributor("Altair571", "早期 Ultra 适配参考了 Tarmac 的 iPhone 车辆设置实测。", "Altair571"),
+    SupportContributor("mbt28", "LEHU 为早期 Ultra 主题协商提供参考。", "mbt28"),
+    SupportContributor("rPlayAI", "iCarCast 提供了双屏尺寸和交互示例。", "rPlayAI"),
+    SupportContributor("harman-f", "MHI2 AltScreen 为副屏导航和显示区域适配提供参考。", "harman-f"),
+    SupportContributor("DiPlay", "提供了 CarPlay 配对和副屏适配参考。", "shihabal3amri"),
+    SupportContributor("shilapi", "xcertplay 为仪表布局和地图窗口设计提供参考。", "shilapi"),
 )
 
 internal val appContributors = listOf(

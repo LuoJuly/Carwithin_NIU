@@ -16017,7 +16017,7 @@ extension ReceiverViewController {
             }) { [unowned self] in self.niuStaticRefreshIntervalPage() }
         )
         let showEffects = settings.advanced.staticRefreshInterval != .off
-        if showEffects && !frame.sticker {
+        if showEffects {
             refresh.append(
                 .page(CWL("刷新方式"), icon: ("sparkles", .systemIndigo), detail: {
                     NiuVideoSettings.load().advanced.staticRefreshEffect.title
@@ -16054,8 +16054,8 @@ extension ReceiverViewController {
         case .fragments:
             return [SettingsSection(CWL("分片与延迟"), footer: CWL("自适应分片以逐片发送间隔为下限。主动延迟会使画面和导航提示滞后，并暂停自动刷新和静止动效。"), fragments)]
         case .refresh:
-            var sections = [SettingsSection(CWL("画面刷新"), footer: CWL("开启静止刷新后可选择动效或弹跳图案。画面恢复运动时退出动效并请求关键帧。"), refresh)]
-            if showEffects { sections.append(niuStickerSection(frame, editable: editable)) }
+            var sections = [SettingsSection(CWL("画面刷新"), footer: CWL("静止刷新与弹跳图案可独立设置。"), refresh)]
+            sections.append(niuStickerSection(frame, editable: editable))
             return sections
         case .heartbeat, .handshake:
             return [niuTransportSection(linkRows: transport, handshake: panel == .handshake)]
@@ -16067,10 +16067,30 @@ extension ReceiverViewController {
             value: frame.sticker, enabled: editable) { [unowned self] value in
                 self.saveNiuAdvanced {
                     $0.frames.sticker = value
-                    if value && $0.staticRefreshInterval == .off { $0.staticRefreshInterval = .seconds5 }
                 }
             }]
         if frame.sticker {
+            stickers.append(.page(CWL("图案显示时机"), icon: ("timer", .systemTeal), detail: {
+                NiuVideoSettings.load().advanced.frames.stickerWaitSeconds == 0 ? CWL("始终显示") : CWL("静止后显示")
+            }) { [unowned self] in
+                self.page(CWL("图案显示时机")) { [unowned self] in
+                    let rows = [false, true].map { delayed -> SettingsRow in
+                        var row = SettingsRow.action(delayed ? CWL("静止后显示") : CWL("始终显示"),
+                                                     icon: ("timer", .systemTeal)) { [unowned self] in
+                            self.saveNiuAdvanced {
+                                $0.frames.stickerWaitSeconds = delayed ? max(5, $0.frames.stickerWaitSeconds) : 0
+                            }
+                        }
+                        row.checked = { (NiuVideoSettings.load().advanced.frames.stickerWaitSeconds > 0) == delayed }
+                        return row
+                    }
+                    return [SettingsSection(rows)]
+                }
+            })
+            if frame.stickerWaitSeconds > 0 {
+                stickers.append(self.frameChoice(CWL("静止等待时间"), \.stickerWaitSeconds,
+                    NiuStaticRefreshInterval.allCases.filter { $0 != .off }.map(\.rawValue), CWL(" 秒")))
+            }
             if self.processingSticker {
                 stickers.append(.info(CWL("图案"), CWL("正在处理…"), icon: ("photo", .systemGray)))
             } else if editable {
@@ -16092,7 +16112,7 @@ extension ReceiverViewController {
             stickers.append(self.frameChoice(CWL("图案大小"), \.size, NiuFrameOptions.sizes, "%"))
             stickers.append(self.frameChoice(CWL("反弹速度"), \.speed, NiuFrameOptions.speeds, CWL(" 像素/秒")))
         }
-        return SettingsSection(CWL("弹跳图案"), footer: CWL("素材在本机共用，开启时替代静止刷新方式，未导入时使用呼吸光影。关闭静止刷新或启用主动延迟时暂停。"), stickers)
+        return SettingsSection(CWL("弹跳图案"), footer: CWL("请先导入本机素材。默认始终显示，开启主动延迟时暂停。"), stickers)
     }
 
     private static func niuLocationAuthorizationSummary(_ status: CLAuthorizationStatus) -> String {
@@ -16951,24 +16971,6 @@ extension ReceiverViewController {
                 self?.wheelAuxiliaryBluetooth?.reloadWheelSettings()
                 self?.reloadVisibleSettings()
             }
-            let currentVideo = NiuVideoSettings.load()
-            let showNxtHyperCompatibility = outputMode == .niu &&
-                NiuPreset.isNxtHyperScope(model: currentVideo.model, preset: currentVideo.preset)
-            let wheelCompatibility: UISwitch?
-            if showNxtHyperCompatibility {
-                let compatibility = savedSwitch(NiuWheelSettings.compatibilityKey(output: outputMode.rawValue),
-                                                defaultValue: NiuPreset.isNxtHyperScope(
-                                                    model: currentVideo.model, preset: currentVideo.preset)) { [weak self] _ in
-                    self?.projectionBluetooth?.reloadWheelSettings()
-                    self?.wheelAuxiliaryBluetooth?.reloadWheelSettings()
-                    self?.reloadVisibleSettings()
-                }
-                compatibility.isEnabled = wheel.isOn
-                compatibility.accessibilityLabel = CWL("兼容模式（NXT 2024）")
-                wheelCompatibility = compatibility
-            } else {
-                wheelCompatibility = nil
-            }
             let restore = savedSwitch(handlebarPreference("restoreVolume"), defaultValue: true) { [weak self] _ in
                 self?.refreshHandlebarBluetooth()
             }
@@ -17002,11 +17004,6 @@ extension ReceiverViewController {
                 wheelRows = [
                     .control(CWL("小牛魔术轮"), icon: ("dial.high", .systemPurple), wheel)
                 ]
-                if let wheelCompatibility {
-                    wheelRows.append(.control(CWL("兼容模式（NXT 2024）"),
-                                              icon: ("arrow.triangle.2.circlepath", .systemPurple),
-                                              wheelCompatibility))
-                }
                 wheelRows.append(.control(CWL("旋钮方向反转"), icon: ("arrow.left.arrow.right", .systemPurple), wheelInvert))
                 if wheelEnabled, handlebarMapping != .custom {
                     wheelRows.append(.info(CWL("双击旋钮"), CWL("下一首"), icon: ("hand.tap", .systemPurple)))
@@ -17032,13 +17029,7 @@ extension ReceiverViewController {
             } else {
                 wheelFooter = CWL("设置按档位保存。经典模式单击上下移动，双击确认或返回。Siri＋主页模式下，单击音量＋唤出 Siri，单击音量－回主页。")
             }
-            let wheelFooterWithCompatibility = showNxtHyperCompatibility
-                ? wheelFooter + "\n" + CWL("NXT 2024 兼容模式仅处理 NXT Hyper 的实验性魔术轮通知，需开启小牛魔术轮。")
-                : wheelFooter
-            let wheelDetails = showNxtHyperCompatibility
-                ? CWL("兼容模式（NXT 2024）仅处理 NXT Hyper 仪表 Wi-Fi 辅助连接在 v20 下的两种实验性魔术轮通知，默认开启且需同时开启小牛魔术轮；未验证双击，不学习或校准。")
-                : nil
-            var sections = [SettingsSection(headUnitOutput.selectedTitle, footer: wheelFooterWithCompatibility, details: wheelDetails, wheelRows)]
+            var sections = [SettingsSection(headUnitOutput.selectedTitle, footer: wheelFooter, wheelRows)]
             if handlebarMapping == .custom && (wheelEnabled || volume.isOn) {
                 let available: [CarPlayControl?] = [nil] + CarPlayControl.allCases.map(Optional.some)
                 let volumeActions = customHandlebarActions()

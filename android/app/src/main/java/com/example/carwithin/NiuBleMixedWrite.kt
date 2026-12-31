@@ -79,6 +79,7 @@ internal class NiuBleMixedWriteSession(
         calendar.get(java.util.Calendar.HOUR_OF_DAY) to calendar.get(java.util.Calendar.MINUTE)
     },
     private val compatClockEnabled: Boolean = true,
+    private val readySteps: Set<NiuReadyStep> = emptySet(),
     private val entryReplyTimeoutMillis: Long = NiuPhotoEntryFrame.ENTRY_REPLY_TIMEOUT_MILLIS,
     private val exitReplyTimeoutMillis: Long = NiuPhotoEntryFrame.EXIT_REPLY_TIMEOUT_MILLIS,
 ) : NiuBleAuthorizedFileSession {
@@ -1102,7 +1103,7 @@ internal class NiuBleMixedWriteSession(
                 val playTimeline = boundVersion == 20 && model == NiuPhotoModel.PLAY
                 val specs = if (playTimeline) {
                     val seconds = unixSeconds()
-                    NiuBlePlayCompat.initializationSpecs(seconds)
+                    NiuBlePlayCompat.initializationSpecs(seconds, readySteps)
                         ?: return@synchronized "当前时间戳无效"
                 } else null
                 compatPolicy = policy

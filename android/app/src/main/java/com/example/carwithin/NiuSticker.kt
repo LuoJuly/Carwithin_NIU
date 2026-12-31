@@ -108,13 +108,31 @@ internal object NiuStickerStore {
     }
 }
 
+internal class NiuStickerClock(private val waitSeconds: Int) {
+    private var stillSince: Long? = null
+    private var lastPhase: Long? = null
+
+    fun motion(now: Long) { stillSince = now }
+    fun visible(now: Long) = now - (stillSince ?: now) >= waitSeconds * 1000L
+    fun due(now: Long) = (if (visible(now)) now / 100L else null) != lastPhase
+    fun sample(now: Long): Boolean {
+        if (stillSince == null) stillSince = now
+        val show = visible(now)
+        lastPhase = if (show) now / 100L else null
+        return show
+    }
+}
+
 class NiuSticker(context: Context, private val options: NiuFrameOptions) {
     private val frames = if (options.sticker) NiuStickerStore.load(context) else emptyList()
+    private val clock = NiuStickerClock(options.stickerWait)
+    fun motion(now: Long) = clock.motion(now)
+    fun due(now: Long) = frames.isNotEmpty() && clock.due(now)
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private var start = 0L
     private var last = -1000L
     fun draw(canvas: Canvas, w: Int, h: Int, now: Long): Boolean {
-        if (frames.isEmpty()) return false
+        if (frames.isEmpty() || !clock.sample(now)) return false
         if (now - last > 800L) start = now
         last = now
         val elapsed = now - start

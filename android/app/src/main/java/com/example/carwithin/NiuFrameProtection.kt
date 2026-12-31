@@ -46,6 +46,7 @@ data class NiuFrameOptions(
     val dashboard: NiuLatencyOptions? = null,
     val phone: NiuLatencyOptions? = null,
     val efficientVideo: Boolean = true,
+    val stickerWait: Int = 0,
 ) {
     fun latency(ap: Boolean, hotspot: Boolean): NiuLatencyOptions? {
         if (!ap && !hotspot) return null
@@ -58,7 +59,7 @@ data class NiuFrameOptions(
 
     fun json() = JSONObject().put("enabled", enabled).put("trigger", trigger)
         .put("target", target).put("retries", retries).put("sticker", sticker)
-        .put("efficientVideo", efficientVideo)
+        .put("efficientVideo", efficientVideo).put("stickerWait", stickerWait)
         .put("size", size).put("speed", speed).put("dashboard", dashboard?.json()).put("phone", phone?.json())
         .put("defaultsRevision", FRAME_DEFAULTS_REVISION)
 
@@ -67,17 +68,20 @@ data class NiuFrameOptions(
         val targets = listOf(24, 32, 40, 48, 60, 64, 80, 96, 128, 160, 192, 256)
         val sizes = listOf(10, 15, 20, 25, 30, 40, 50, 60, 70)
         val speeds = listOf(40, 60, 80, 100, 140, 180, 240, 320)
-        fun load(json: JSONObject?): NiuFrameOptions {
+        fun load(json: JSONObject?, legacySeconds: Int = 0): NiuFrameOptions {
             if (json == null) return NiuFrameOptions()
             val trigger = json.optInt("trigger").takeIf { it in triggers } ?: DEFAULT_TRIGGER_KIB
+            val legacySticker = !json.has("stickerWait") && json.optBoolean("sticker")
+            val wait = json.optInt("stickerWait", if (legacySticker) legacySeconds else 0)
+                .takeIf { it in niuStaticFlashIntervals } ?: 0
             val loaded = NiuFrameOptions(json.optBoolean("enabled", true), trigger,
                 minOf(trigger, json.optInt("target").takeIf { it in targets } ?: DEFAULT_TARGET_KIB),
-                json.optInt("retries").takeIf { it in 1..2 } ?: DEFAULT_RETRIES, json.optBoolean("sticker"),
+                json.optInt("retries").takeIf { it in 1..2 } ?: DEFAULT_RETRIES, json.optBoolean("sticker") && (!legacySticker || wait > 0),
                 json.optInt("size").takeIf { it in sizes } ?: 30,
                 json.optInt("speed").takeIf { it in speeds } ?: 80,
                 json.optJSONObject("dashboard")?.let { NiuLatencyOptions.load(it) },
                 json.optJSONObject("phone")?.let { NiuLatencyOptions.load(it) },
-                json.optBoolean("efficientVideo", true))
+                json.optBoolean("efficientVideo", true), wait)
             return if (json.optInt("defaultsRevision", 0) < FRAME_DEFAULTS_REVISION)
                 migrateLegacyFrameDefaults(loaded) else loaded
         }

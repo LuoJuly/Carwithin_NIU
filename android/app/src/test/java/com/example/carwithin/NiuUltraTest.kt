@@ -37,6 +37,49 @@ class NiuUltraTest {
         assertEquals("red", state.visible?.first?.palette)
     }
 
+    @Test fun failedActiveThemeDropsBakedSpeedAndCanReload() {
+        val state = UltraSceneSwitch<String>()
+        val options = UltraOptions(enabled = true, archive = UltraThemes.supported.first())
+        val active = state.select(options, false)!!
+        assertTrue(state.publish(active, "28 km/h"))
+        assertTrue(state.failed(active))
+        assertNull(state.active)
+        assertEquals(options to null, state.visible)
+        assertFalse(state.publish(active, "late"))
+        val retry = state.select(options, true)!!
+        assertTrue(state.publish(retry, "0 km/h"))
+        assertEquals(options to "0 km/h", state.visible)
+    }
+
+    @Test fun losingActiveThemeWhileSwitchingDoesNotCancelReplacement() {
+        val state = UltraSceneSwitch<String>()
+        val a = UltraOptions(enabled = true, archive = UltraThemes.supported.first())
+        val b = a.copy(pressure = true, scale = a.scale + 10)
+        val active = state.select(a, false)!!
+        assertTrue(state.publish(active, "moving"))
+        val pending = state.select(b, false)!!
+        assertTrue(state.failed(active))
+        assertEquals(b to null, state.visible)
+        assertEquals(pending, state.pending)
+        assertTrue(state.publish(pending, "stopped"))
+        assertFalse(state.failed(active))
+        assertEquals(b to "stopped", state.visible)
+    }
+
+    @Test fun liveSpeedSupersedesDelayedDataAndClearsOnFixLoss() {
+        val old = UltraReadings(speed = 28, charge = 75, range = 115)
+        val stopped = NiuRideStats(speedKmh = 0.0, hasRecentFix = true)
+        assertEquals(old.copy(speed = 0), old.withSpeedFrom(stopped))
+        assertEquals(old.copy(speed = null), old.withSpeedFrom(stopped.copy(hasRecentFix = false)))
+        assertSame(old, old.withSpeedFrom(stopped.copy(speedKmh = 28.1)))
+    }
+
+    @Test fun independentMapPacingIncludesDrawTimeAndYieldsOnOverrun() {
+        assertEquals(100L, ultraMapDelayMs(0))
+        assertEquals(70L, ultraMapDelayMs(30))
+        assertEquals(1L, ultraMapDelayMs(150))
+    }
+
     @Test fun localLayoutChangesNeverRenegotiateVideo() {
         val a = UltraOptions(enabled = true)
         for (style in UltraStyle.entries) for (color in style.colors) {

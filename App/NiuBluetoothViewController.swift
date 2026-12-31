@@ -2481,7 +2481,10 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private var isDisposed = false {
         didSet { if isDisposed { Self.checkTicketRefreshIdle() } }
     }
-    private var connectionEpoch = 0
+    private let wheelSession = NiuWheelSession()
+    private var connectionEpoch = 0 {
+        didSet { wheelSession.reset() }
+    }
 
     private var discoveredOrder: [UUID] = []
     private var discoveredPeripherals: [UUID: CBPeripheral] = [:]
@@ -3916,7 +3919,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         }
         let preparationFrames: [Data]
         if op.fxPhoneCompatibility && !op.isQuery {
-            guard let frames = owner.fxPreparationFrames() else {
+            guard let frames = owner.fxPreparationFrames(sent: readySteps) else {
                 op.clearFrame()
                 completion(nil)
                 return
@@ -4381,7 +4384,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             NiuBluetoothViewController.diagnosticLog.record(event, at: date)
             // Persist only public GATT summaries and photo milestones, never payloads or peer IDs.
             if case .photoStage(let text) = event,
-               ["GATT v", "蓝牙图片 · ", "进入图片导航 · ", "读取导航状态 · ", "小牛账户 · ",
+               ["BLE init · ", "GATT v", "蓝牙图片 · ", "进入图片导航 · ", "读取导航状态 · ", "小牛账户 · ",
                 "图片传输失败 · ", NiuPhotoCapability.unsupported, NiuPhotoCapability.changed,
                 NiuPhotoCapability.busy].contains(where: { text.hasPrefix($0) }) {
                 let stamp = NiuBluetoothViewController.logTimeFormatter.string(from: date)
@@ -5392,6 +5395,9 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             replyToSecondFrameMilliseconds: nil,
             isPacing: false
         )
+        readySteps.removeAll()
+        navigationTransport?.readySteps.removeAll()
+        authWriteReceipts = 0
         kqiAuthRun = run
         kqiAuth = session
         kqiAuthCompletion = completion
@@ -5668,6 +5674,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             self?.finishKqiAuth(.failed(CWL("车辆认证超时")), failureOutcome: .timeout)
         }
         let sentAt = ProcessInfo.processInfo.systemUptime
+        if plan.type == .withResponse { authWriteReceipts += 1 }
         peripheral.writeNiuPacket(frame, for: characteristic, type: plan.type)
         if var updated = kqiAuthRun, updated.token == run.token {
             if isSecond {
@@ -5689,6 +5696,89 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             updated.isPacing = false
             kqiAuthRun = updated
             appendKqiAuthDiagnostic(updated)
+        }
+    }
+
+    private final class ReadyBatch {
+        let token: UInt64
+        let grant: NiuKqiAuthResult
+        let writes: [(step: NiuReadyStep, frame: Data)]
+        var index = 0
+        var waiting = false
+        init(token: UInt64, grant: NiuKqiAuthResult, writes: [(step: NiuReadyStep, frame: Data)]) {
+            self.token = token
+            self.grant = grant
+            self.writes = writes
+        }
+    }
+    private var readyBatch: ReadyBatch?
+    private var readySteps = Set<NiuReadyStep>()
+    private var authWriteReceipts = 0
+
+    private func beginReadyWrites(_ result: NiuKqiAuthResult) {
+        guard case .authorized(let key) = result, let run = kqiAuthRun,
+              let peer = connectedPeripheral, let tx = transmitCharacteristic else {
+            finishKqiAuth(result)
+            return
+        }
+        let limit = peer.maximumWriteValueLength(for: networkWriteMode(for: tx) == .withoutResponse
+                                                    ? .withoutResponse : .withResponse)
+        let writes = NiuHotspot20.readyWrites(version: run.measuredProtocolVersion, sessionKey: key,
+                                              now: Int(Date().timeIntervalSince1970), limit: limit)
+        guard !writes.isEmpty else { finishKqiAuth(result); return }
+        let batch = ReadyBatch(token: run.token, grant: result, writes: writes)
+        readyBatch = batch
+        if authWriteReceipts == 0 {
+            sendReadyWrite(batch)
+        } else {
+            // A notify may arrive before CoreBluetooth confirms the last authentication write.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self, weak batch] in
+                guard let self, let batch, self.readyBatch === batch, self.authWriteReceipts > 0 else { return }
+                self.finishKqiAuth(batch.grant)
+            }
+        }
+    }
+
+    private func sendReadyWrite(_ batch: ReadyBatch) {
+        guard readyBatch === batch, let run = kqiAuthRun, batch.token == run.token else { return }
+        guard !isDisposed, run.connectionEpoch == connectionEpoch, connectionEpoch == notificationEpoch,
+              notificationPhase == .listening, let peer = connectedPeripheral, let tx = transmitCharacteristic,
+              niuMatch?.protocolVersion == run.measuredProtocolVersion else {
+            finishKqiAuth(.failed(CWL("连接已断开")), failureOutcome: .disconnected)
+            return
+        }
+        guard run.credentialRevision == NiuKqiCredentialVault.shared.validationRevision(),
+              run.wheelCredentialRevision.map({ wheelPairingStillCurrent($0) }) ?? true else {
+            finishKqiAuth(.failed(CWL("车辆凭据已变化，认证已取消")), failureOutcome: .localFailure)
+            return
+        }
+        guard batch.index < batch.writes.count else { finishKqiAuth(batch.grant); return }
+        let item = batch.writes[batch.index]
+        guard case .success(let plan) = networkWritePlan(for: tx, peer: peer, frameCount: item.frame.count)
+        else { completeReadyWrite(batch, sent: false); return }
+        appendDiagnosticLog(.photoStage("BLE init · v\(run.measuredProtocolVersion ?? 0) · \(item.step.rawValue.uppercased()) · TX"))
+        batch.waiting = plan.type == .withResponse
+        peer.writeNiuPacket(item.frame, for: tx, type: plan.type)
+        if !batch.waiting { completeReadyWrite(batch, sent: true); return }
+        let index = batch.index
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self, weak batch] in
+            guard let self, let batch, self.readyBatch === batch, batch.waiting, batch.index == index else { return }
+            self.appendDiagnosticLog(.photoStage("BLE init · timeout"))
+            batch.waiting = false
+            batch.index = batch.writes.count
+            self.sendReadyWrite(batch)
+        }
+    }
+
+    private func completeReadyWrite(_ batch: ReadyBatch, sent: Bool) {
+        batch.waiting = false
+        let step = batch.writes[batch.index].step
+        if sent { readySteps.insert(step) }
+        appendDiagnosticLog(.photoStage("BLE init · \(step.rawValue.uppercased()) · GATT=\(sent ? "OK" : "skip")"))
+        batch.index += 1
+        let gap = step == .hid && kqiAuthRun?.measuredProtocolVersion == 21 ? 0.5 : 0.12
+        DispatchQueue.main.asyncAfter(deadline: .now() + gap) { [weak self, weak batch] in
+            if let batch { self?.sendReadyWrite(batch) }
         }
     }
 
@@ -5720,6 +5810,10 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                 DispatchQueue.main.async { [weak self] in self?.presentActivationGuideIfNeeded() }
             }
         }
+        if case .authorized = result { navigationTransport?.readySteps = readySteps }
+        else { readySteps.removeAll() }
+        readyBatch = nil
+        authWriteReceipts = 0
         kqiAuth = nil
         kqiAuthCompletion = nil
         kqiAuthRun = nil
@@ -8183,11 +8277,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     // MARK: - Adaptive image transfer, magic wheel and navigation tests
 
     private func loadWheelSettings(output: Int) -> NiuWheelSettings {
-        let video = NiuVideoSettings.load()
-        let compatibilityDefault = output == NiuWheelSettings.niuOutputIdentifier &&
-            NiuPreset.isNxtHyperScope(model: video.model, preset: video.preset)
-        return NiuWheelSettings.load(output: output,
-                                     nxtHyperCompatibilityDefault: compatibilityDefault)
+        NiuWheelSettings.load(output: output)
     }
 
     private func reloadAuthorizedIntegrationSettings() {
@@ -8306,23 +8396,6 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         presenter.present(alert, animated: true)
     }
 
-    /// Opt-in NXT Hyper compatibility recognition is limited to the listening,
-    /// currently bound/authorized v20 Bluetooth auxiliary connection of NIU Wi-Fi.
-    private var nxtHyperWheelCompatibilityEligible: Bool {
-        guard presentationMode == .wheelAuxiliary,
-              wheelOutputIdentifier == NiuWheelSettings.niuOutputIdentifier,
-              notificationPhase == .listening,
-              let match = niuMatch else { return false }
-        let video = NiuVideoSettings.load()
-        guard NiuPreset.isNxtHyperScope(model: video.model, preset: video.preset) else { return false }
-        let wheel = loadWheelSettings(output: wheelOutputIdentifier)
-        return NiuWheelCompatibilityGate.allows(
-            output: wheelOutputIdentifier,
-            protocolVersion: match.protocolVersion,
-            isWheelAuxiliaryConnection: dashboardWheelSessionCurrent,
-            settings: wheel)
-    }
-
     private func refreshAuthorizedSessionBinding() {
         let registry = NiuAuthorizedVehicleAdapterRegistry.shared
         let registrySource = registry.projectionInfoSource
@@ -8416,7 +8489,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     /// the BLE image projection session reuses its own authorized live session
     /// for real dashboard-field notifications. Validate both without relaxing
     /// the separate provider gate.
-    func deliverDecodedWheelCommand(_ command: NiuWheelDecodedCommand) {
+    private func wheelSessionBound(for command: NiuWheelDecodedCommand) -> Bool {
         precondition(Thread.isMainThread)
         let imageSessionLive = windPhotoEnabled &&
             liveSessionController.state.isAuthorized &&
@@ -8428,7 +8501,11 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             dashboardSessionCurrent: dashboardWheelSessionCurrent,
             navigationProviderLive: navigationProviderLive,
             bluetoothImageSessionLive: imageSessionLive)
-        guard !isDisposed, notificationPhase == .listening, bound else {
+        return !isDisposed && notificationPhase == .listening && bound
+    }
+
+    private func deliverDecodedWheelCommand(_ command: NiuWheelDecodedCommand, bound: Bool) {
+        guard bound else {
             wheelStatusLabel.text = CWL("魔术轮：未绑定业务会话，已忽略本次旋转。")
             return
         }
@@ -11429,6 +11506,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         }
         navigationGeneration = generation
         navigationChannel = channel
+        transport.readySteps = readySteps
         navigationTransport = transport
     }
 
@@ -12924,30 +13002,24 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         appendDiagnosticLog(.notifications(count: 1,
                                            bytes: max(0, characteristic.value?.count ?? 0)))
         updateNotificationUI()
-        // Capture every real notification before any authorization/business gate.
-        // Guard first so capture OFF performs no vault/Keychain read per RX.
-        // V20 observations are recorded here; UI entries stay redacted while export includes raw bytes.
+        // Only exact candidates need an authorization check. Capture and dispatch share one decision.
+        let wheelValue = characteristic.value ?? Data()
+        var wheelBound = false
+        let wheelCommand = wheelSession.match(wheelValue) { command in
+            wheelBound = self.wheelSessionBound(for: command)
+            return wheelBound
+        }
         if NiuWheelCapture.shared.isCapturing {
-            let value = characteristic.value ?? Data()
             NiuWheelCapture.shared.record(
-                value: value,
+                value: wheelValue,
                 protocolVersion: match.protocolVersion,
                 canBus: captureCanBusForCurrentConnection(),
                 notificationState: CWL("监听中"),
-                compatibilityEligible: value.count == 20 && nxtHyperWheelCompatibilityEligible)
+                command: wheelCommand)
         }
-        // A wheel event is independent of any in-flight AP query or image receipt.
-        if let value = characteristic.value {
-            if let command = NiuWheelDecoder.dashboardNotification(value) {
-                deliverDecodedWheelCommand(command)
-                return
-            }
-            if value.count == 20,
-               nxtHyperWheelCompatibilityEligible,
-               let command = NiuWheelDecoder.nxtHyperCompatibilityNotification(value) {
-                deliverDecodedWheelCommand(command)
-                return
-            }
+        if let wheelCommand {
+            deliverDecodedWheelCommand(wheelCommand, bound: wheelBound)
+            return
         }
         var demuxedValue: Data?
         if let owner = liveHotspot?.link as? NiuPhoneHotspot20,
@@ -13226,6 +13298,12 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                 return
             }
         }
+        if let value = incomingValue, readyBatch != nil {
+            if let code = NiuHotspot20.readyReply(value) {
+                appendDiagnosticLog(.photoStage("BLE init · RX \(code)"))
+            }
+            return
+        }
         if let value = incomingValue, let auth = kqiAuth {
             appendDiagnosticLog(.frame(direction: .rx, bytes: value.count, hex: "—"))
             let waitingForWrite = kqiAuthRun.map {
@@ -13251,7 +13329,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                     scheduleKqiAuthWrite(frameHex, isSecond: true)
                     return
                 case .done(let result):
-                    finishKqiAuth(result, failureOutcome: .abnormal)
+                    beginReadyWrites(result)
                     return
                 }
             }
@@ -13457,6 +13535,17 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             return
         }
         if kqiAuth != nil, characteristic === transmitCharacteristic {
+            guard peripheral === connectedPeripheral, kqiAuthRun?.connectionEpoch == connectionEpoch else { return }
+            if authWriteReceipts > 0 {
+                authWriteReceipts -= 1
+                if let batch = readyBatch {
+                    if authWriteReceipts == 0 { sendReadyWrite(batch) }
+                    return
+                }
+            } else if let batch = readyBatch {
+                if batch.waiting { completeReadyWrite(batch, sent: error == nil) }
+                return
+            }
             if let error {
                 finishKqiAuth(.failed(error.localizedDescription), failureOutcome: .abnormal)
             }
@@ -14833,10 +14922,10 @@ final class NiuPhoneHotspot20: NiuHotspotBusiness, NiuDashboardHotspotBusiness {
             settings.preset == selectedPreset &&
             NiuPhoneHotspotCompatibility.applies(model: selectedModel, mode: mode)
     }
-    fileprivate func fxPreparationFrames(now: Int = Int(Date().timeIntervalSince1970)) -> [Data]? {
+    fileprivate func fxPreparationFrames(sent: Set<NiuReadyStep>, now: Int = Int(Date().timeIntervalSince1970)) -> [Data]? {
         guard phoneHotspotCompatibilityAttemptStillSelected, navigationIdle,
               let secret = freshWriteKey else { return nil }
-        return NiuHotspot20.fxPro2025PreparationFrames(sessionKey: secret, now: now)
+        return NiuHotspot20.fxPro2025PreparationFrames(sessionKey: secret, now: now, sent: sent)
     }
     var fxChallengeLimitReached: Bool { fxChallengeGate.isLimitReached }
     var fxChallengeCount: Int { fxChallengeGate.accepted.count }

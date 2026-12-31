@@ -775,26 +775,12 @@ class ProjectionService : Service() {
             record("魔术轮蓝牙：缺少权限或蓝牙未开启，跳过辅助连接；Wi-Fi 投屏继续")
             return
         }
-        val compatibilityTarget: () -> Pair<InstrumentModel, NiuSettings>? = {
-            val live = state.value
-            val model = live.model
-            val independentState = niuIndependentStateFlow.value
-            val independentActive = niuIndependent != null && independentState.running &&
-                !independentState.pending && independentState.mode == NiuWifiSourceMode.NAVIGATION
-            if (model != InstrumentModel.NIU_NXT_HYPER || live.testPattern ||
-                (!live.outputRunning && !independentActive)) {
-                null
-            } else {
-                runCatching { model to niuSettings(model) }.getOrNull()
-            }
-        }
         val link = NiuWheelAuxiliaryLink(
             applicationContext, niuBleLog, linkAddress, linkDigest,
             stillValid = {
                 niuWheelAuxiliaryStillValid(linkDigest, linkAddress, owner) &&
                     wheelAuxiliaryLink != null && wheelAuxiliaryOwner === owner
             },
-            compatibilityTarget = compatibilityTarget,
             onWheel = ::onNiuWheel,
         )
         link.onActivationRequired = { target ->
@@ -1334,6 +1320,7 @@ class ProjectionService : Service() {
             backend = AndroidNiuLocalHotspotBackend(
                 runCatching { getSystemService(WifiManager::class.java) }.getOrNull(),
                 main,
+                ::record,
             ),
             scheduler = HandlerNiuLocalHotspotScheduler(main),
         ).also { controller ->
@@ -1345,9 +1332,15 @@ class ProjectionService : Service() {
 
     private fun handleNiuTempHotspotStatus(status: NiuTempHotspotStatus) {
         when (status) {
-            is NiuTempHotspotStatus.Ready -> record("本机临时热点已就绪")
+            is NiuTempHotspotStatus.Ready -> {
+                record("本机临时热点已就绪")
+                if (!status.adopted) record(status.radio.diagnostic())
+            }
             is NiuTempHotspotStatus.Starting -> record("正在启动本机临时热点")
-            is NiuTempHotspotStatus.Failed -> record("临时热点启动失败或已停止 · 系统停止=" + status.systemStopped)
+            is NiuTempHotspotStatus.Failed -> {
+                status.radio?.let { record(it.diagnostic()) }
+                record("临时热点启动失败或已停止 · 系统停止=" + status.systemStopped)
+            }
             else -> Unit
         }
         val failed = status as? NiuTempHotspotStatus.Failed ?: return

@@ -277,6 +277,7 @@ internal class NiuRideAccumulator {
     fun offer(raw: NiuRawFix, nowElapsedMs: Long): NiuRideStats {
         if (!niuFixIsValid(raw, nowElapsedMs)) return snapshot(nowElapsedMs)
         val previous = last
+        var segmentSpeedKmh: Double? = null
         if (previous != null) {
             val dt = (raw.elapsedRealtimeMs - previous.elapsedRealtimeMs) / 1000.0
             if (dt <= 0) return snapshot(nowElapsedMs)
@@ -292,7 +293,8 @@ internal class NiuRideAccumulator {
                 val implied = d / dt
                 if (dt >= 0.05 && implied <= NIU_MAX_IMPLIED_SPEED_MPS && d.isFinite()) {
                     distanceMeters += d
-                    if (implied * 3.6 <= 120.0) derivedSpeedKmh = implied * 3.6
+                    if (dt * 1000 <= NIU_FIX_MAX_AGE_MS && implied * 3.6 <= 120.0)
+                        segmentSpeedKmh = implied * 3.6
                 }
             }
         }
@@ -300,6 +302,8 @@ internal class NiuRideAccumulator {
             started = true
             startedAtMs = raw.elapsedRealtimeMs
         }
+        // An accepted fix can only borrow speed from its own fresh, valid segment.
+        derivedSpeedKmh = segmentSpeedKmh
         last = raw
         tracked++
         return snapshot(nowElapsedMs)

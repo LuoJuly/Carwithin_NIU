@@ -22,6 +22,26 @@ class NiuLocBehaviorTest {
     }
 
     @Test
+    fun temporaryHotspotDiagnosticsShowOnlyReportedSettings() {
+        val prefix = "Temporary hotspot configuration reported by Android · "
+        assertEquals(prefix + "Band 2.4 GHz · Channel 6 · Security WPA2-PSK",
+            NiuHotspotRadio(listOf(1 to 6), 1).diagnostic())
+        assertEquals(prefix + "Band 2.4/5 GHz · Channel Auto / Band 6 GHz · Channel 37 · Security WPA2-PSK/WPA3-SAE",
+            NiuHotspotRadio(listOf(3 to 0, 4 to 37), 2).diagnostic())
+        assertEquals(prefix + "Band Unknown · Channel Unknown · Security Unknown",
+            NiuHotspotRadio().diagnostic())
+        assertEquals(prefix + "Band Unknown · Channel Unknown · Security WPA2-PSK",
+            NiuHotspotRadio(securityType = 1).diagnostic())
+        assertEquals(prefix + "Band 60 GHz · Channel 2 · Security WPA3-SAE",
+            NiuHotspotRadio(listOf(8 to 2), 3).diagnostic())
+        assertEquals(prefix + "Band Unknown · Channel Unknown · Security Unknown",
+            NiuHotspotRadio(listOf(16 to -1), 77).diagnostic())
+        Locale.setDefault(Locale.SIMPLIFIED_CHINESE)
+        assertEquals("临时热点系统返回配置 · 频段 2.4 GHz · 信道 6 · 加密方式 WPA2-PSK",
+            NiuHotspotRadio(listOf(1 to 6), 1).diagnostic())
+    }
+
+    @Test
     fun englishExactAndUnknownText() {
         assertEquals("HD images", NiuLoc.tr("高清图片"))
         assertEquals("Image encoder", NiuLoc.tr("图片编码器"))
@@ -123,7 +143,7 @@ class NiuLocBehaviorTest {
         )
         val custom = NiuBleCustomPreset(NiuPhotoModel.WIND, 20, mode20 = NiuBleTransferMode.STANDARD)
         val customName = niuBleCustomPresetDisplayName(custom)
-        assertEquals("NIU NX Wind Speed 2026 4.3-inch custom", customName)
+        assertEquals("NIU NX Wind Speed 2025 4.3-inch custom", customName)
         assertEquals(
             "Bluetooth 20 · Standard · JPEG 345×255 · 300 ms",
             NiuLoc.template(

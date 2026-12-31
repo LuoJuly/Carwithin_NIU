@@ -4938,6 +4938,36 @@ struct NiuBLEProjectionSmoke {
                   "NX/legacy keeps four-query path without FX status frames")
             let fxStatusKey = "000102030405060708090a0b0c0d0e0f"
             let fxPrepared = NiuHotspot20.fxPro2025PreparationFrames(sessionKey: fxStatusKey, now: 1700000000)
+            do {
+                let ready20 = NiuHotspot20.readyWrites(version: 20, sessionKey: fxStatusKey, now: 1700000000)
+                let ready21 = NiuHotspot20.readyWrites(version: 21, sessionKey: fxStatusKey, now: 1700000000, limit: 28)
+                check(ready20.map { $0.step } == [.hid, .clock, .readBasic] &&
+                      ready20.map { Array($0.frame.prefix(3)) } == [[1, 5, 0], [1, 0x22, 0], [1, 0x21, 0]],
+                      "v20 initialization uses short frames")
+                check(ready21.map { $0.step } == [.hid, .clock, .readFull] &&
+                      ready21.first?.frame == fxPrepared?.first &&
+                      ready21.dropFirst().first?.frame == fxPrepared?.dropFirst().first &&
+                      ready21.last?.frame == prep.last, "v21 initialization matches hotspot fields")
+                let compact = NiuHotspot20.readyWrites(version: 21, sessionKey: fxStatusKey, now: 1700000000)
+                check(compact.count == 3 && compact.allSatisfy { $0.frame.count <= 20 }, "ATT compact read")
+                check(NiuHotspot20.readyWrites(version: nil, sessionKey: fxStatusKey, now: 1).isEmpty &&
+                      NiuHotspot20.readyWrites(version: 10, sessionKey: fxStatusKey, now: 1).isEmpty,
+                      "never infer readiness from preset")
+                let fullSteps = Set(ready21.map { $0.step })
+                let compactSteps = Set(compact.map { $0.step })
+                let fullPrep = NiuHotspot20.fxPro2025PreparationFrames(sessionKey: fxStatusKey, now: 1700000000, sent: fullSteps)
+                let partial = NiuHotspot20.fxPro2025PreparationFrames(sessionKey: fxStatusKey, now: 1700000000, sent: compactSteps)
+                let extra = packet21("5aa5000c0143333943333a43333f2096")
+                check(fullPrep == fxPrepared.map { Array($0[2...3]) }, "keep multimedia and navigation")
+                check(partial == fullPrep.map { $0 + [extra] }, "request only remaining fields")
+                let retry = NiuHotspot20.fxPro2025PreparationFrames(sessionKey: fxStatusKey, now: 1700000000, sent: [.hid])
+                check(retry == fxPrepared.map { Array($0.dropFirst()) }, "unsent clock and reads survive")
+                let play = NiuBLEPlayCompatSchedule.initializationSpecs(nowUnix: 1700000000, sent: Set(ready20.map { $0.step })) ?? []
+                check(play.map { $0.offsetMilliseconds } == [337, 509, 664, 825, 1210] &&
+                      play[2].spec.header == [1, 0x21, 0] &&
+                      play[2].spec.plaintext == packet21("10000610000710000c00000000000000"),
+                      "one remaining Play read without a dangling continuation")
+            }
             check(fxPrepared == [
                 packet21("0105009e98b116ae651b655a58a6476a046f889a"),
                 packet21("5aa5000a0273338298862433a896"),
@@ -5344,16 +5374,16 @@ struct NiuBLEProjectionSmoke {
             } else { check(false, "local pacing store") }
             let mtSport = NiuPhotoModel.mtSport2026
             check(NiuPhotoModel.byModelYear == [
-                .wind, .fxWind, .nxWindPlus, .fxWindPlus, .mtSport2026, .nstCiti2026, .u3Citi2026,
+                .nxWindPlus, .fxWindPlus, .mtSport2026, .nstCiti2026, .u3Citi2026,
                 .fsCiti2026, .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026,
-                .nlCiti2025, .nltCiti2025, .nstSport2025, .fxtSport, .nxtSport, .play
+                .wind, .fxWind, .nlCiti2025, .nltCiti2025, .nstSport2025, .fxtSport, .nxtSport, .play
             ], "NIU Bluetooth presets by model year")
             check(NiuPhotoModel.allCases == [.wind, .fxWind, .nxWindPlus, .fxWindPlus, .mtSport2026, .nlCiti2025, .nltCiti2025, .nstSport2025, .nstCiti2026, .u3Citi2026, .fsCiti2026, .fxtSport, .nxtSport, .play, .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026] &&
                   NiuPhotoModel.allCases.filter { $0.needsVerification } == [.fxWind, .nxWindPlus, .fxWindPlus, .nlCiti2025, .nstCiti2026, .u3Citi2026, .fsCiti2026, .nxtSport, .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026],
                   "BLE preset order and verification")
-            check(NiuPhotoModel.wind.title == "小牛 NX 风速 2026 4.3 寸", "NX Wind preset title")
+            check(NiuPhotoModel.wind.title == "小牛 NX 风速 2025 4.3 寸", "NX Wind preset title")
             let fxWind = NiuPhotoModel.fxWind
-            check(fxWind.title == "小牛 FX 风速 2026 4.3 寸" &&
+            check(fxWind.title == "小牛 FX 风速 2025 4.3 寸" &&
                   fxWind.rawValue != NiuPhotoModel.wind.rawValue &&
                   fxWind.repeatsByDefault == NiuPhotoModel.wind.repeatsByDefault &&
                   NiuPhotoField.allCases.allSatisfy { fxWind.initial($0) == NiuPhotoModel.wind.initial($0) },
@@ -7289,52 +7319,99 @@ struct NiuBLEProjectionSmoke {
             0x01, 0x22, 0x00, 0x50, 0xC2, 0x7C, 0x41, 0x27, 0xD3, 0xA8,
             0x39, 0xC0, 0xC2, 0x86, 0x10, 0x7D, 0x8E, 0x55, 0x37, 0x7C,
         ])
+        let wheelBIn = Data([
+            0x01, 0x22, 0x00, 0xB6, 0xFD, 0x4C, 0x86, 0x4F, 0x7B, 0x78,
+            0x0C, 0x8E, 0x04, 0x06, 0x08, 0x91, 0x55, 0x89, 0xDD, 0xE2,
+        ])
+        let wheelBOut = Data([
+            0x01, 0x22, 0x00, 0x9C, 0x05, 0x7F, 0x7A, 0xB1, 0x74, 0x8D,
+            0x25, 0xEF, 0x5B, 0xEA, 0xFD, 0x0E, 0x3C, 0x83, 0x2E, 0xC0,
+        ])
+        let wheelSession = NiuWheelSession()
+        func recognizedWheel(_ data: Data) -> NiuWheelDecodedCommand? {
+            wheelSession.match(data) { _ in true }
+        }
+        check(wheelSession.match(hyperClockwise, authorized: { _ in false }) == nil,
+              "unbound input cannot select a wheel format")
+        for payload in [wheelBIn, wheelBOut] {
+            for index in payload.indices {
+                var changed = payload
+                changed[index] ^= 1
+                check(recognizedWheel(changed) == nil, "reject modified 20-byte wheel frames")
+            }
+        }
+        for version in [20, 21] {
+            let capture = NiuWheelCaptureRecorder()
+            capture.start()
+            for payload in [wheelBIn, wheelBOut] {
+                for _ in 0..<12 {
+                    let decoded = recognizedWheel(payload)
+                    check(decoded?.source == .extendedB && decoded?.appCommand == (payload == wheelBIn ? 2 : 1),
+                          "second extended format retains direction")
+                    capture.record(value: payload, protocolVersion: version, canBus: false,
+                                   notificationState: "监听中", command: decoded)
+                }
+            }
+            check(capture.zoomInCount == 12 && capture.zoomOutCount == 12 && capture.unknownCount == 0,
+                  "one event per captured rotation")
+        }
+        check(recognizedWheel(hyperClockwise) == nil && recognizedWheel(wheelIn) == nil,
+              "other formats ignored while B is selected")
+        wheelSession.reset()
+        check(recognizedWheel(hyperCounterClockwise)?.source == .extendedA &&
+              recognizedWheel(wheelBIn) == nil && recognizedWheel(canOut) == nil,
+              "reconnect can select A")
+        wheelSession.reset()
+        check(recognizedWheel(wheelIn)?.source == .dashboardV21 &&
+              recognizedWheel(canOut)?.source == .dashboardCAN &&
+              recognizedWheel(hyperClockwise) == nil && recognizedWheel(wheelBOut) == nil,
+              "reconnect can select standard ordinary and CAN frames")
         check(hyperClockwise.count == 20 && hyperCounterClockwise.count == 20,
               "NXT Hyper compatibility fixtures are complete 20-byte frames")
         check(NiuWheelDecoder.dashboardNotification(hyperClockwise) == nil &&
               NiuWheelDecoder.dashboardNotification(hyperCounterClockwise) == nil,
               "original 12-byte decoder stays unchanged and rejects compatibility frames")
-        check(NiuWheelDecoder.nxtHyperCompatibilityNotification(hyperClockwise) ==
-              NiuWheelDecodedCommand(source: .nxtHyperV20Compatibility, appCommand: 2),
+        check(NiuWheelDecoder.extendedNotification(hyperClockwise) ==
+              NiuWheelDecodedCommand(source: .extendedA, appCommand: 2),
               "clockwise compatibility frame maps to zoom in / next")
-        check(NiuWheelDecoder.nxtHyperCompatibilityNotification(hyperCounterClockwise) ==
-              NiuWheelDecodedCommand(source: .nxtHyperV20Compatibility, appCommand: 1),
+        check(NiuWheelDecoder.extendedNotification(hyperCounterClockwise) ==
+              NiuWheelDecodedCommand(source: .extendedA, appCommand: 1),
               "counterclockwise compatibility frame maps to zoom out / previous")
-        check(!NiuWheelProtocol.nxtHyperV20Compatibility.isDashboardField &&
-              NiuWheelProtocol.nxtHyperV20Compatibility.usesDashboardSessionBinding,
+        check(!NiuWheelProtocol.extendedA.isDashboardField &&
+              NiuWheelProtocol.extendedA.usesDashboardSessionBinding,
               "compatibility source stays distinct from ordinary/CAN but uses dashboard binding")
         for frame in [hyperClockwise, hyperCounterClockwise] {
             for index in frame.indices {
                 var damaged = frame
                 damaged[index] ^= 1
-                check(NiuWheelDecoder.nxtHyperCompatibilityNotification(damaged) == nil,
+                check(NiuWheelDecoder.extendedNotification(damaged) == nil,
                       "any single-byte change rejects compatibility frame")
             }
             var recomputed = frame
             recomputed[9] ^= 1
             recomputed[19] = UInt8(truncatingIfNeeded: recomputed.prefix(19).reduce(0) { $0 + Int($1) })
-            check(NiuWheelDecoder.nxtHyperCompatibilityNotification(recomputed) == nil,
+            check(NiuWheelDecoder.extendedNotification(recomputed) == nil,
                   "changed byte with recomputed-looking trailing byte still rejects")
-            check(NiuWheelDecoder.nxtHyperCompatibilityNotification(Data(hyperClockwise.prefix(19))) == nil &&
-                  NiuWheelDecoder.nxtHyperCompatibilityNotification(Data(hyperClockwise.prefix(3))) == nil,
+            check(NiuWheelDecoder.extendedNotification(Data(hyperClockwise.prefix(19))) == nil &&
+                  NiuWheelDecoder.extendedNotification(Data(hyperClockwise.prefix(3))) == nil,
                   "prefix-only compatibility frames never match")
             for length in 0..<20 {
-                check(NiuWheelDecoder.nxtHyperCompatibilityNotification(Data(frame.prefix(length))) == nil,
+                check(NiuWheelDecoder.extendedNotification(Data(frame.prefix(length))) == nil,
                       "truncated compatibility frame never matches")
             }
             var extendedHyper = frame
             extendedHyper.append(0)
-            check(NiuWheelDecoder.nxtHyperCompatibilityNotification(extendedHyper) == nil,
+            check(NiuWheelDecoder.extendedNotification(extendedHyper) == nil,
                   "extra byte compatibility frame never matches")
             var duplicatedHyper = frame
             duplicatedHyper.append(contentsOf: frame)
-            check(NiuWheelDecoder.nxtHyperCompatibilityNotification(duplicatedHyper) == nil,
+            check(NiuWheelDecoder.extendedNotification(duplicatedHyper) == nil,
                   "duplicated compatibility frame never matches")
         }
         let sharedHeaderOnly = Data([UInt8]([0x01, 0x22, 0x00]) + [UInt8](repeating: 0, count: 17))
-        check(NiuWheelDecoder.nxtHyperCompatibilityNotification(sharedHeaderOnly) == nil,
+        check(NiuWheelDecoder.extendedNotification(sharedHeaderOnly) == nil,
               "shared compatibility header alone never matches")
-        check(NiuWheelDecoder.nxtHyperCompatibilityNotification(Data([0x01, 0x22, 0x00])) == nil,
+        check(NiuWheelDecoder.extendedNotification(Data([0x01, 0x22, 0x00])) == nil,
               "short shared prefix never matches")
         let secret = Data("SECRET-TOKEN-123".utf8)
         let secretHex = hex(secret)
@@ -7466,13 +7543,13 @@ struct NiuBLEProjectionSmoke {
         let hyperCapture = NiuWheelCaptureRecorder(capacity: 8, clock: { Date(timeIntervalSince1970: 0) })
         hyperCapture.start()
         hyperCapture.record(value: hyperClockwise, protocolVersion: 20, canBus: false,
-                            notificationState: "监听中", compatibilityEligible: false)
+                            notificationState: "监听中")
         hyperCapture.record(value: hyperCounterClockwise, protocolVersion: 20, canBus: false,
-                            notificationState: "监听中", compatibilityEligible: true)
+                            notificationState: "监听中", command: NiuWheelDecoder.extendedNotification(hyperCounterClockwise))
         check(hyperCapture.zoomInCount == 0 && hyperCapture.zoomOutCount == 1 &&
               hyperCapture.unknownCount == 1,
               "compatibility capture counts only eligible compatibility frames")
-        check(hyperCapture.entries.contains { $0.contains("NXT Hyper v20 兼容帧") && $0.contains("值 1") } &&
+        check(hyperCapture.entries.contains { $0.contains("BLE 20B A") && $0.contains("值 1") } &&
               !hyperCapture.entries.joined().contains("普通 U16") &&
               !hyperCapture.entries.joined().contains("CAN U16") &&
               !hyperCapture.entries.joined().contains("HEX"),
@@ -7480,7 +7557,7 @@ struct NiuBLEProjectionSmoke {
         var damagedHyper = hyperClockwise
         damagedHyper[4] ^= 1
         hyperCapture.record(value: damagedHyper, protocolVersion: 20, canBus: false,
-                            notificationState: "监听中", compatibilityEligible: true)
+                            notificationState: "监听中", command: NiuWheelDecoder.extendedNotification(damagedHyper))
         let hyperCaptureExport = hyperCapture.exportText()
         let hyperCaptureLines = hyperCaptureExport.components(separatedBy: "\n")
         check(hyperCaptureLines.contains { $0.hasSuffix(" · HEX: " + hex(hyperClockwise)) } &&
@@ -7507,36 +7584,9 @@ struct NiuBLEProjectionSmoke {
                   "wheel enable/invert persist per output")
             check(NiuWheelSettings.load(defaults: wheelDefaults, output: 64) == NiuWheelSettings(),
                   "wheel settings are per output")
-            check(!NiuWheelSettings.load(defaults: wheelDefaults, output: 63).nxtHyperCompatibility,
-                  "explicitly saved compatibility false stays off")
-            wheelDefaults.removeObject(forKey: NiuWheelSettings.compatibilityKey(output: 63))
-            check(!NiuWheelSettings.load(defaults: wheelDefaults, output: 63).nxtHyperCompatibility,
-                  "unscoped compatibility default stays off")
-            let defaultedWheel = NiuWheelSettings.load(defaults: wheelDefaults, output: 63,
-                                                       nxtHyperCompatibilityDefault: true)
-            check(defaultedWheel.nxtHyperCompatibility &&
-                  NiuWheelCompatibilityGate.allows(output: 63, protocolVersion: 20,
-                                                   isWheelAuxiliaryConnection: true,
-                                                   settings: defaultedWheel),
-                  "missing compatibility key defaults on for NXT Hyper 2024 scope")
-            check(!NiuWheelSettings.load(defaults: wheelDefaults, output: 203,
-                                         nxtHyperCompatibilityDefault: true).nxtHyperCompatibility,
-                  "NXT Hyper compatibility default never enables the BLE image output")
-            check(NiuWheelSettings.compatibilityKey(output: 203) !=
-                  NiuWheelSettings.compatibilityKey(output: 63),
-                  "compatibility key remains per output")
-            NiuWheelSettings(enabled: true, invert: true, mapZoomEnabled: false,
-                             nxtHyperCompatibility: true).save(defaults: wheelDefaults, output: 63)
-            let compatibleWheel = NiuWheelSettings.load(defaults: wheelDefaults, output: 63)
-            check(compatibleWheel.nxtHyperCompatibility && compatibleWheel.enabled,
-                  "compatibility opt-in persists only for its output")
-            check(!NiuWheelSettings.load(defaults: wheelDefaults, output: 203,
-                                         nxtHyperCompatibilityDefault: true).nxtHyperCompatibility,
-                  "compatibility opt-in never leaks to the BLE image output")
-            wheelDefaults.set(false, forKey: NiuWheelSettings.compatibilityKey(output: 63))
-            check(!NiuWheelSettings.load(defaults: wheelDefaults, output: 63,
-                                         nxtHyperCompatibilityDefault: true).nxtHyperCompatibility,
-                  "explicitly saved compatibility false wins over the NXT Hyper default")
+            wheelDefaults.set(false, forKey: "handlebarBluetooth.63.nxtHyperCompatibility")
+            check(NiuWheelSettings.load(defaults: wheelDefaults, output: 63) == storedWheel,
+                  "old compatibility switch cannot override automatic detection")
             check(NiuWheelSettings.rotationTitle(clockwise: true) == "顺时针旋钮" &&
                   NiuWheelSettings.rotationTitle(clockwise: false) == "逆时针旋钮",
                   "wheel labels are independent of volume gestures")
@@ -7618,80 +7668,45 @@ struct NiuBLEProjectionSmoke {
         check(wheel.counters.rejectedWithoutSession >= 2, "wheel counts unbound rotations")
         check(wheel.counters.localTestDispatches == 1, "wheel counts local test dispatches separately")
 
-        // MARK: NXT Hyper v20 compatibility routing
-        let compatibilityDefaults = NiuWheelSettings()
-        check(!compatibilityDefaults.nxtHyperCompatibility,
-              "neutral wheel settings keep compatibility off")
-        check(!NiuWheelCompatibilityGate.allows(output: 63, protocolVersion: 20,
-                                                 isWheelAuxiliaryConnection: true,
-                                                 settings: compatibilityDefaults),
-              "compatibility gate rejects disabled compatibility settings")
-        let compatibilityOn = NiuWheelSettings(enabled: true, nxtHyperCompatibility: true)
-        check(NiuWheelCompatibilityGate.allows(output: 63, protocolVersion: 20,
-                                               isWheelAuxiliaryConnection: true,
-                                               settings: compatibilityOn),
-              "compatibility gate allows exact NIU Wi-Fi auxiliary v20 scope")
-        check(!NiuWheelCompatibilityGate.allows(output: 203, protocolVersion: 20,
-                                                isWheelAuxiliaryConnection: true,
-                                                settings: compatibilityOn) &&
-              !NiuWheelCompatibilityGate.allows(output: 63, protocolVersion: 21,
-                                                isWheelAuxiliaryConnection: true,
-                                                settings: compatibilityOn) &&
-              !NiuWheelCompatibilityGate.allows(output: 63, protocolVersion: nil,
-                                                isWheelAuxiliaryConnection: true,
-                                                settings: compatibilityOn) &&
-              !NiuWheelCompatibilityGate.allows(output: 63, protocolVersion: 20,
-                                                isWheelAuxiliaryConnection: false,
-                                                settings: compatibilityOn) &&
-              !NiuWheelCompatibilityGate.allows(output: 63, protocolVersion: 20,
-                                                isWheelAuxiliaryConnection: true,
-                                                settings: NiuWheelSettings(enabled: false,
-                                                                           nxtHyperCompatibility: true)),
-              "compatibility gate rejects wrong output/version/session/master switch")
-        let compatibilityRouter = NiuWheelRouter(settings: compatibilityDefaults)
-        compatibilityRouter.bindBusinessSession()
-        check(compatibilityRouter.handle(NiuWheelDecodedCommand(source: .nxtHyperV20Compatibility,
-                                                                appCommand: 2)) == .disabled,
-              "disabled compatibility mode ignores compatibility rotation")
-        compatibilityRouter.update(settings: compatibilityOn)
+        // MARK: Extended rotation routing
+        let wheelRouterDefaults = NiuWheelSettings()
+        let extendedRouter = NiuWheelRouter(settings: wheelRouterDefaults)
+        extendedRouter.bindBusinessSession()
         for _ in 0..<10 {
-            check(compatibilityRouter.handle(NiuWheelDecodedCommand(source: .nxtHyperV20Compatibility,
+            check(extendedRouter.handle(NiuWheelDecodedCommand(source: .extendedA,
                                                                     appCommand: 2)) ==
                   .rotated(direction: .next, source: .vehicle),
                   "clockwise compatibility rotation maps to next focus / zoom in")
         }
         for _ in 0..<10 {
-            check(compatibilityRouter.handle(NiuWheelDecodedCommand(source: .nxtHyperV20Compatibility,
+            check(extendedRouter.handle(NiuWheelDecodedCommand(source: .extendedA,
                                                                     appCommand: 1)) ==
                   .rotated(direction: .previous, source: .vehicle),
                   "counterclockwise compatibility rotation maps to previous focus / zoom out")
         }
-        compatibilityRouter.update(settings: NiuWheelSettings(enabled: true, invert: true,
-                                                              nxtHyperCompatibility: true))
-        check(compatibilityRouter.handle(NiuWheelDecodedCommand(source: .nxtHyperV20Compatibility,
+        extendedRouter.update(settings: NiuWheelSettings(enabled: true, invert: true))
+        check(extendedRouter.handle(NiuWheelDecodedCommand(source: .extendedA,
                                                                 appCommand: 2)) ==
               .rotated(direction: .previous, source: .vehicle) &&
-              compatibilityRouter.handle(NiuWheelDecodedCommand(source: .nxtHyperV20Compatibility,
+              extendedRouter.handle(NiuWheelDecodedCommand(source: .extendedA,
                                                                 appCommand: 1)) ==
               .rotated(direction: .next, source: .vehicle),
               "compatibility rotation reuses the existing invert exactly once")
-        compatibilityRouter.update(settings: NiuWheelSettings(enabled: false, invert: false,
-                                                              nxtHyperCompatibility: true))
-        check(compatibilityRouter.handle(NiuWheelDecodedCommand(source: .nxtHyperV20Compatibility,
+        extendedRouter.update(settings: NiuWheelSettings(enabled: false))
+        check(extendedRouter.handle(NiuWheelDecodedCommand(source: .extendedB,
                                                                 appCommand: 2)) == .disabled,
               "compatibility rotation requires the master wheel switch")
-        compatibilityRouter.update(settings: compatibilityDefaults)
-        compatibilityRouter.unbindBusinessSession()
-        let normalRouter = NiuWheelRouter(settings: compatibilityDefaults)
+        extendedRouter.update(settings: wheelRouterDefaults)
+        extendedRouter.unbindBusinessSession()
+        let normalRouter = NiuWheelRouter(settings: wheelRouterDefaults)
         normalRouter.bindBusinessSession()
         check(normalRouter.handle(NiuWheelDecodedCommand(source: .dbPngV3, appCommand: 2)) ==
               .rotated(direction: .next, source: .vehicle) &&
               normalRouter.handle(NiuWheelDecodedCommand(source: .dashboardV21, appCommand: 1)) ==
               .rotated(direction: .previous, source: .vehicle),
-              "ordinary/D-png wheel routing remains unchanged with compatibility off")
-        check(normalRouter.handle(NiuWheelDecodedCommand(source: .nxtHyperV20Compatibility,
-                                                         appCommand: 2)) == .disabled,
-              "router rejects compatibility source when compatibility is disabled")
+              "ordinary/D-png wheel routing remains unchanged")
+        check(normalRouter.handle(NiuWheelDecodedCommand(source: .extendedB, appCommand: 2)) ==
+              .rotated(direction: .next, source: .vehicle), "B uses the same rotation router")
 
         // MARK: Adaptive navigation image profile
 

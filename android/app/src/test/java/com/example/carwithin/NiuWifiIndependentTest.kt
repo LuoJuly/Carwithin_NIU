@@ -139,6 +139,20 @@ class NiuWifiIndependentTest {
         assertNull(acc.snapshot(2_001L + NIU_MAP_LAST_FIX_MAX_AGE_MS).mapPosition)
     }
 
+    @Test fun derivedSpeedDoesNotSurviveAGapOrAnUnusableSegment() {
+        for (gap in listOf(10L, NIU_FIX_MAX_AGE_MS + 1, 16_000L)) {
+            val acc = NiuRideAccumulator()
+            val start = NiuRawFix(39.9, 116.4, 5f, 1_000L, null, null, false)
+            acc.offer(start, 1_000L)
+            val moving = start.copy(latitude = 39.9001, elapsedRealtimeMs = 2_000L)
+            assertEquals(40.0, acc.offer(moving, 2_000L).speedKmh!!, 0.5)
+            val now = 2_000L + gap
+            assertNull(acc.offer(moving.copy(elapsedRealtimeMs = now), now).speedKmh)
+            assertEquals(0.0, acc.offer(moving.copy(elapsedRealtimeMs = now + 500L,
+                hasSpeed = true, speedMps = 0.0), now + 500L).speedKmh!!, 0.0)
+        }
+    }
+
     @Test fun cachedMapFixNeverFeedsLiveNavigationAndRejectsJumps() {
         val acc = NiuRideAccumulator()
         val seed = NiuRawFix(39.9, 116.4, 10f, 1_000L, 5.0, null, true)

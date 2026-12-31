@@ -2701,6 +2701,22 @@ struct NiuDisplaySmoke {
         precondition(phases == Array(152...162))
         precondition(conflictState.active)
 
+        var stickerClock = NiuStickerClock()
+        precondition(stickerClock.sample(at: 0, wait: 0).visible)
+        stickerClock.motion(at: 0.01)
+        precondition(!stickerClock.sample(at: 0.02, wait: 0).due)
+        precondition(stickerClock.sample(at: 0.11, wait: 0).due)
+        stickerClock.motion(at: 1)
+        precondition(!stickerClock.sample(at: 5.99, wait: 5).visible)
+        precondition(stickerClock.sample(at: 6, wait: 5).visible)
+        var legacyPattern = NiuFrameOptions()
+        legacyPattern.sticker = true
+        legacyPattern.stickerWait = nil
+        legacyPattern.migrateStickerTiming(legacyInterval: .seconds15)
+        precondition(legacyPattern.stickerWaitSeconds == 15)
+        legacyPattern.migrateStickerTiming(legacyInterval: .off)
+        precondition(legacyPattern.sticker && legacyPattern.stickerWaitSeconds == 15)
+
         var staticState = NiuStaticRefreshState()
         _ = staticState.notePicture(changed: false, at: 0)
         precondition(staticState.nextAction(interval: .off, transient: false, paused: false, at: 999) == .none)
