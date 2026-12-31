@@ -19315,6 +19315,9 @@ extension ReceiverViewController {
         } catch { alert(CWL("无法导入"), error.localizedDescription) }
     }
 
+    // These three NIU panels share one device profile and its validation path.
+    private enum BLEProfilePanel { case device, timing, receipt }
+
     private func niuOutputLink(_ title: String, _ icon: String, _ color: UIColor,
                                _ detail: String? = nil,
                                sections: @escaping () -> [SettingsSection]) -> SettingsRow {
