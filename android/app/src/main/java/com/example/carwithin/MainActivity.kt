@@ -168,6 +168,7 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color as UiColor
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
@@ -2734,19 +2735,11 @@ class MainActivity : ComponentActivity() {
     ) {
         val colors = MaterialTheme.colorScheme
         val independent by service.niuIndependentState.collectAsState()
-        val tempHotspot by service.niuTempHotspotState.collectAsState()
         val independentActive = independent.running || independent.pending
         val independentEligible = niuIndependentModelEligible(state.model) || state.model == InstrumentModel.NIU_BLE
         val selectedSource = niuControl.selected
         val homeNiu = if (state.model.usesNiu) service.niuSettings(state.model) else null
         val presetShortcutLocked = state.carLifeRunning || state.outputRunning || state.connecting || independentActive
-        val idleNiuStatus = homeNiu?.takeIf {
-            !state.needsNiuModelSelection && !state.connecting &&
-                !state.carLifeRunning && !state.outputRunning && !independentActive && !state.testPattern
-        }?.let { niu ->
-            val label = state.niuActiveCustomPresetName ?: niuPresetLabel(state.model)
-            "$label · ${niu.width}×${niu.height}"
-        }
         val playing = independentActive || state.carLifeRunning
         Group("当前车辆") {
             if (independentEligible) {
@@ -2766,15 +2759,19 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 } else {
-                    val currentVehicle = if (homeNiu != null) {
-                        state.niuActiveCustomPresetName ?: niuPresetSummaryLabel(niuPresetLabel(state.model))
+                    val currentVehicle: String
+                    val vehicleIcon: Int
+                    if (homeNiu != null) {
+                        currentVehicle = state.niuActiveCustomPresetName ?: niuPresetSummaryLabel(niuPresetLabel(state.model))
+                        vehicleIcon = niuPresetIcon(state.model)
                     } else {
                         val model = selectedPhotoModel(service.getSharedPreferences("niu_photo", MODE_PRIVATE))
-                        NiuBleCustomPresetStore.activeForModel(service, model)?.let(::niuBleCustomPresetDisplayName)
+                        currentVehicle = NiuBleCustomPresetStore.activeForModel(service, model)?.let(::niuBleCustomPresetDisplayName)
                             ?: niuPresetSummaryLabel(model.title)
+                        vehicleIcon = niuPhotoModelIcon(model)
                     }
-                    Setting(if (homeNiu != null) SettingsSymbols.Wifi else SettingsSymbols.Bluetooth, Blue,
-                        "当前车型", currentVehicle,
+                    Setting(ImageVector.vectorResource(vehicleIcon), NiuProjectionRed,
+                        "当前车型", currentVehicle, vehicleBadge = true,
                         subtitle = homeNiu?.connectionMode?.presetLabel ?: "蓝牙图片投屏",
                         enabled = !presetShortcutLocked && !state.connected, onClick = openModels)
                 }
@@ -2847,6 +2844,7 @@ class MainActivity : ComponentActivity() {
                         color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
                     )
                 }
+                val actionEnabled = independentActive || state.carLifeRunning || !niuControl.busyOther
                 Button(
                     onClick = {
                         when {
@@ -2859,9 +2857,12 @@ class MainActivity : ComponentActivity() {
                             else -> startLocalCarLife(service)
                         }
                     },
-                    enabled = independentActive || state.carLifeRunning || !niuControl.busyOther,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
-                    shape = RoundedCornerShape(15.dp),
+                    enabled = actionEnabled,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
+                        .shadow(if (actionEnabled) 6.dp else 0.dp, CircleShape, clip = false,
+                            ambientColor = NiuProjectionRed, spotColor = NiuProjectionRed),
+                    colors = ButtonDefaults.buttonColors(containerColor = NiuProjectionRed, contentColor = UiColor.White),
+                    shape = CircleShape,
                 ) {
                     Icon(if (independentActive || state.carLifeRunning) ImageVector.vectorResource(R.drawable.ic_stop_screen)
                         else Icons.Outlined.PlayArrow, null)
@@ -2877,6 +2878,7 @@ class MainActivity : ComponentActivity() {
                         LocalCarLifeHost.HONOR in installedHosts -> "查看车联组件设置说明"
                         else -> "安装百度 CarLife+"
                         },
+                        fontWeight = FontWeight.SemiBold,
                         textAlign = TextAlign.Center,
                     )
                 }
@@ -3027,45 +3029,16 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        if (state.model.isInstrument) Group {
+        if (state.model.isInstrument && !state.model.usesNiu) Group {
             Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (state.model.usesNiu) {
-                        Icon(painterResource(R.drawable.niu_nxt_hyper), null, Modifier.size(30.dp, 20.dp))
-                    } else {
-                        Icon(ImageVector.vectorResource(R.drawable.ic_output_screen), null, tint = colors.tertiary)
-                    }
-                    val heroTitle = if (state.model.usesNiu) {
-                        state.niuActiveCustomPresetName ?: NiuLoc.tr("小牛 Wi-Fi 投屏")
-                    } else {
-                        state.vehicleLabel.ifBlank { state.imported?.name ?: NiuLoc.tr(state.model.title) }
-                    }
-                    val heroRaw = if (state.model.usesNiu) state.niuActiveCustomPresetName != null
-                        else state.vehicleLabel.isNotBlank() || state.imported != null
+                    Icon(ImageVector.vectorResource(R.drawable.ic_output_screen), null, tint = colors.tertiary)
+                    val heroTitle = state.vehicleLabel.ifBlank { state.imported?.name ?: NiuLoc.tr(state.model.title) }
+                    val heroRaw = state.vehicleLabel.isNotBlank() || state.imported != null
                     if (heroRaw) RawText(heroTitle, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     else Text(heroTitle, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 }
-                if (state.model.usesNiu) {
-                    Text(
-                        when {
-                            state.connecting -> "连接期间请保持仪表在投屏页面。"
-                            state.connected -> state.output
-                            homeNiu?.dashboardCompatibility == true -> "兼容 Wi-Fi 将通过已授权蓝牙开启仪表热点。绑定仪表 Wi-Fi 后，开始投屏时会自动请求加入。"
-                            else -> homeNiu?.connectionMode?.summary.orEmpty()
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    if (idleNiuStatus != null) {
-                        Text(idleNiuStatus, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-                        if (state.connection.isNotBlank() && state.connection != "仪表未连接") {
-                            Text(state.connection, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-                        }
-                    } else {
-                        Text(state.connection, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-                    }
-                } else {
-                    InstrumentStatus(service, state, showPairing, onHome = true)
-                }
+                InstrumentStatus(service, state, showPairing, onHome = true)
                 FilledTonalButton(onClick = showOutput, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     colors = ButtonDefaults.filledTonalButtonColors(
                         containerColor = colors.primaryContainer, contentColor = colors.primary,
@@ -6301,6 +6274,7 @@ internal fun Setting(
     selector: Boolean = false, chevron: Boolean = true, subtitle: String? = null,
     rawLabel: Boolean = false, rawDetail: Boolean = false, rawSubtitle: Boolean = false,
     expanded: Boolean? = null,
+    vehicleBadge: Boolean = false,
     onLongClick: (() -> Unit)? = null, onClick: (() -> Unit)? = null,
 ) {
     val action = when {
@@ -6316,7 +6290,7 @@ internal fun Setting(
         val inlineDetail = !detailBelow && maxWidth >= (if (subtitle != null || label.length > 9) 360.dp else 295.dp)
         val detailWidth = if (label.length <= 4) maxWidth * 0.54f else maxWidth * 0.42f
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            SettingIcon(icon, accent, enabled)
+            if (vehicleBadge) NiuVehicleBadge(icon, enabled) else SettingIcon(icon, accent, enabled)
             Column(Modifier.weight(1f)) {
                 if (rawLabel) RawText(label, style = MaterialTheme.typography.bodyLarge,
                     color = if (enabled) colors.onSurface else colors.onSurfaceVariant)

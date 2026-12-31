@@ -749,7 +749,8 @@ internal fun NiuIndependentPage(
                         Button(
                             onClick = returnHome,
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = NiuProjectionRed, contentColor = Color.White),
+                            shape = CircleShape,
                         ) {
                             Text(if (control.selectingLocked || selected == control.selected) "返回首页" else "设为投屏来源")
                         }

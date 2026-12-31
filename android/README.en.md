@@ -13,6 +13,7 @@ On Android, choose the phone screen on Home and approve screen sharing to mirror
 | Task | Where to go in Settings |
 | --- | --- |
 | Choose a vehicle, network or cluster | Vehicle & Connection → Vehicle Presets, Wi-Fi Presets or Bluetooth Presets |
+| Refresh or reconnect during Wi-Fi projection | Vehicle & Connection → Connection & Tests → NIU Projection |
 | Set Bluetooth navigation actions for Wi-Fi projection | Vehicle & Connection → Bluetooth Assist |
 | Select the source, fit or dashboard layout | Display & Layout |
 | Adjust transmission | Wi-Fi Video or Bluetooth Images, depending on the active output |

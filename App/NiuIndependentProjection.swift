@@ -8715,7 +8715,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        title = onTabAction == nil ? CWL("小牛独立投屏") : (selectedMode == .liveMap ? CWL("地图") : CWL("仪表"))
+        title = onTabAction == nil ? CWL("小牛独立投屏") : selectedMode.shortTitle
         view.backgroundColor = .systemGroupedBackground
         navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak self] _ in
             self?.flushAmapKeyPersistence(applyToProducer: true)
@@ -8923,6 +8923,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         liveMapRunningRow.addArrangedSubview(makeSpacer())
         liveMapRunningRow.addArrangedSubview(stopProjectionButton)
         liveMapStartButton.configuration = .borderedProminent()
+        if onTabAction != nil { NiuHomeStyle.styleProjectionButton(liveMapStartButton) }
         liveMapStartButton.configuration?.buttonSize = .large
         liveMapStartButton.configuration?.image = UIImage(systemName: "play.fill")
         liveMapStartButton.configuration?.imagePadding = 8
@@ -11310,9 +11311,9 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
 
     private func refreshUI() {
         switch selectedMode {
-        case .liveMap: title = CWL("地图与导航")
-        case .rideDashboard: title = CWL("骑行仪表设置")
-        case .carPlay: title = CWL("小牛独立投屏")
+        case .liveMap: navigationItem.title = CWL("地图与导航")
+        case .rideDashboard: navigationItem.title = CWL("骑行仪表设置")
+        case .carPlay: navigationItem.title = CWL("小牛独立投屏")
         }
         detailLabel.text = selectedMode.detail
         let isIndependent = selectedMode.isIndependent

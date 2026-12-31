@@ -68,12 +68,12 @@ internal fun <T> NiuFloatingTabs(
         )
         Box(Modifier.matchParentSize()) {
             Box(Modifier.offset(x = position).width(width).fillMaxHeight()
-                .background(colors.primary.copy(alpha = if (dark) 0.23f else 0.12f), CircleShape))
+                .background(colors.onSurface.copy(alpha = if (dark) 0.14f else 0.10f), CircleShape))
         }
         Row(Modifier.fillMaxWidth().selectableGroup(), verticalAlignment = Alignment.CenterVertically) {
             tabs.forEach { (tab, label, icon) ->
                 val selected = current == tab
-                val foreground = if (selected) colors.primary else colors.onSurface
+                val foreground = if (selected) colors.onSurface else colors.onSurfaceVariant
                 Column(
                     Modifier.weight(1f).heightIn(min = 52.dp).clip(CircleShape)
                         .selectable(selected, role = Role.Tab) { select(tab) }

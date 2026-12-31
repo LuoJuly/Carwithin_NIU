@@ -906,7 +906,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private func updateTailingStatus(_ message: String) {
         tailingStatus.text = message; tailingCardStatus.text = message
     }
-    private let niuCard = UIStackView()
     private let niuBLECard = UIStackView()
     private let niuBLECardStatus = UILabel()
     private let bleRefreshButton = UIButton(type: .system)
@@ -924,9 +923,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let independentPanel = NiuIndependentPanelView()
     private var lastHomePreviewSecond: TimeInterval = -1
     private var lastHomePreviewText = ""
-    private let homeModelButton = HomeSettingsShortcut(title: CWL("当前车型"), symbol: "scooter", color: .systemBlue)
+    private let homeModelButton = HomeSettingsShortcut(title: CWL("当前车型"), symbol: "speedometer", color: NiuHomeStyle.red)
     private let homeSetupRow = UIStackView()
-    private let homeRecoveryRow = UIStackView()
     private let homeLockHint = UILabel()
     private weak var independentDetailsController: NiuIndependentProjectionViewController?
     private var independentWifiSessionID: UUID?
@@ -946,8 +944,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var niuRuntimeStatus: NiuOutputRuntimeStatus?
     private var lastNiuRuntimeUIReloadAt: TimeInterval = 0
     private var activeNiuLocalAddress: String?
-    private let niuCardStatus = UILabel()
-    private var niuCardHelp: UILabel?
     private let niuAddressField = UITextField()
     private let niuLocalAddressField = UITextField()
     private let niuNetworkValidationSwitch = UISwitch()
@@ -990,7 +986,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private static let logExportFolderNameKey = "logExportFolderName"
     private let niuStatus = StatusLabel()
     private func updateNiuStatus(_ message: String) {
-        niuStatus.text = message; niuCardStatus.text = message
+        niuStatus.text = message
     }
     private func refreshNiuIdleStatus() {
         guard !running, !waitingForNetwork else { return }
@@ -1023,15 +1019,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             settings.frameRate.summary, String(settings.bitrate / 1000),
             settings.sourceFrameRateSummary, link.mode.title, targetText
         ])
-        var homeStatus = link.mode.title + " · " + targetText
         if !autoDiscover,
            let problem = link.validation(for: link.mode, transient: transient,
                                          dashboardGateway: dashboardGateway).message {
             status += " · " + problem
-            homeStatus += "\n" + problem
         }
         updateNiuStatus(status)
-        niuCardStatus.text = homeStatus
     }
 
     private func niuIdleVehicleProfileName(_ settings: NiuVideoSettings) -> String {
@@ -3118,7 +3111,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         startButton.setTitle(CWL("启动本机 CarPlay"), for: .normal)
         startButton.addTarget(self, action: #selector(toggleReceiver), for: .touchUpInside)
-        startButton.configuration?.cornerStyle = .large
+        NiuHomeStyle.styleProjectionButton(startButton)
         startButton.configuration?.image = UIImage(systemName: "play.fill")
         startButton.configuration?.imagePadding = 8
         startButton.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 18, leading: 24, bottom: 18, trailing: 24)
@@ -3324,24 +3317,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         tailingSettings.addAction(UIAction { [weak self] _ in self?.revealSettings(output: true) }, for: .touchUpInside)
         tailingCard.addArrangedSubview(tailingSettings)
         stack.addArrangedSubview(tailingCard)
-
-        niuCardHelp = configureConnectionCard(niuCard, title: CWL("小牛 Wi-Fi 投屏"), symbol: "niu_nxt_hyper", color: .label,
-            instructions: niuConnectionInstructions(NiuWifiLinkSettings.load().mode),
-            status: niuCardStatus)
-        niuCardHelp?.isHidden = true
-        niuCard.addArrangedSubview(homeNiuSettingsRow())
-        homeRecoveryRow.distribution = .fillEqually
-        homeRecoveryRow.spacing = 8
-        homeRecoveryRow.addArrangedSubview(homeActionButton(CWL("刷新画面"), symbol: "arrow.clockwise") { [weak self] in
-            guard let self, self.running, self.outputMode == .niu else { return }
-            self.receiver.refreshNiuVideo()
-            self.log("小牛投屏：手动刷新仪表画面")
-        })
-        homeRecoveryRow.addArrangedSubview(homeActionButton(CWL("重新连接"), symbol: "bolt.horizontal.circle") { [weak self] in
-            self?.confirmHomeNiuReconnect()
-        })
-        niuCard.addArrangedSubview(homeRecoveryRow)
-        stack.addArrangedSubview(niuCard)
 
         configureConnectionCard(niuBLECard, title: HeadUnitOutput.niuBLE.title, symbol: "niu_nxt_hyper", color: .label,
             instructions: "", status: niuBLECardStatus).isHidden = true
@@ -4428,11 +4403,21 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let local = modeControl.selectedSegmentIndex == 1
         homeModelButton.isHidden = !local || !isNiuProjection || needsNiuModelSelection
         if !homeModelButton.isHidden {
-            let model = outputMode == .niuBLE ? photoModelDisplayTitle(NiuPhotoModel.current)
-                : Self.niuPresetSummary(NiuVideoSettings.load())
+            let model: String
+            let icon: String
+            if outputMode == .niuBLE {
+                let photo = NiuPhotoModel.current
+                model = photoModelDisplayTitle(photo)
+                icon = Self.niuBLEModelIcon(photo)
+            } else {
+                let settings = NiuVideoSettings.load()
+                model = Self.niuPresetSummary(settings)
+                icon = Self.niuModelIcon(settings.preset).0
+            }
             let connection = outputMode == .niuBLE ? CWL("蓝牙图片") :
                 (NiuDashboardAP.selected() ? NiuDashboardAP.title : NiuWifiLinkSettings.load().mode.shortTitle)
-            homeModelButton.display((vehiclePresetDetailTitle() ?? model) + " · " + connection)
+            homeModelButton.display((vehiclePresetDetailTitle() ?? model) + " · " + connection,
+                                    icon: SettingsIcon.image(icon, NiuHomeStyle.red))
         }
         updateHomePresetShortcutLock()
     }
@@ -4493,7 +4478,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         if !running {
             refreshNiuIdleStatus()
         }
-        niuCard.isHidden = !showsLocalOutput || outputMode != .niu
         refreshNiuBLECard()
         carLinkCard.isHidden = !showsLocalOutput || outputMode != .carLinkDirect
         carLifeCard.isHidden = !showsLocalOutput || outputMode != .carLife
@@ -4820,6 +4804,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 selectedImage: UIImage(systemName: symbols[index] + ".fill") ?? UIImage(systemName: symbols[index]))
         }
         tabs.setViewControllers(pages, animated: false)
+        tabs.tabBar.tintColor = .label
+        tabs.tabBar.unselectedItemTintColor = .secondaryLabel
         tabs.delegate = self
         phoneTabs = tabs
         addChild(tabs)
@@ -5264,7 +5250,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         startButton.isHidden = localNiu && !locked && needsNiuModelSelection
         homeModelButton.isEnabled = !locked
         homeLockHint.isHidden = !localNiu || !locked
-        homeRecoveryRow.isHidden = !running || outputMode != .niu
         bleRefreshButton.isHidden = !running
         bleStatsLabel.isHidden = !running
         independentPanel.selectionLocked = locked
@@ -5405,24 +5390,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         revealSettings(destination: controller)
     }
 
-    private func niuConnectionInstructions(_ mode: NiuWifiLinkMode) -> String {
-        switch mode {
-        case .phoneHotspot:
-            return CWL("让 iPhone 和仪表连接同一个外部 Wi-Fi。获取仪表地址后将连接 TCP 11119。")
-        case .instrumentWiFi:
-            if NiuDashboardAP.selected() {
-                return CWL("启动投屏时自动请求仪表开启热点，并连接已绑定的仪表 Wi-Fi。")
-            }
-            return CWL("请连接仪表 Wi-Fi。仪表 IP 手填优先，留空时优先使用当前 Wi-Fi 网关，其次使用 192.168.1.1。TCP 11119。")
-        case .joinedNetwork:
-            return CWL("请让 iPhone 和仪表加入同一网络，再连接仪表 TCP 11119。")
-        case .wifiDirectP2P:
-            return CWL("请先确认仪表和手机支持直连，并在连接设置中核对当前网络。")
-        }
-    }
-
     private func refreshNetworkSummary() {
-        niuCardHelp?.text = niuConnectionInstructions(NiuWifiLinkSettings.load().mode)
         refreshNiuBLECard()
         let local = modeControl.selectedSegmentIndex == 1
         let remote = modeControl.selectedSegmentIndex == 2
@@ -13220,7 +13188,6 @@ extension ReceiverViewController {
 
     private func updateNiuLinkGuidance() {
         let mode = selectedNiuLinkMode
-        niuCardHelp?.text = niuConnectionInstructions(mode)
         let settings = NiuVideoSettings.load()
         let model = settings.model
         let compatibility = NiuPhoneHotspotCompatibility.applies(model: model, mode: mode)
@@ -16257,7 +16224,7 @@ extension ReceiverViewController {
         case .nxtMaster2025: return ("niu_nxt_ultra", .label)
         case .fxtUltra2025: return ("niu_fxt_ultra", .label)
         case .u3All2026: return ("niu_u3_pro", .label)
-        default: return ("scooter", .systemGray)
+        default: return ("speedometer", .systemGray)
         }
     }
 

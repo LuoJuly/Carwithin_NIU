@@ -154,6 +154,7 @@ final class ChoiceMenu: UIControl {
 
 /// Keep the entire current selection visible when the localized title or value is long.
 final class HomeSettingsShortcut: UIControl {
+    private let image = UIImageView()
     private let name = UILabel()
     private let value = UILabel()
     private let text = UIStackView()
@@ -161,7 +162,7 @@ final class HomeSettingsShortcut: UIControl {
 
     init(title: String, symbol: String, color: UIColor) {
         super.init(frame: .zero)
-        let image = UIImageView(image: SettingsIcon.image(symbol, color))
+        image.image = SettingsIcon.image(symbol, color)
         image.contentMode = .scaleAspectFit
         image.widthAnchor.constraint(equalToConstant: 28).isActive = true
         image.heightAnchor.constraint(equalTo: image.widthAnchor).isActive = true
@@ -179,10 +180,8 @@ final class HomeSettingsShortcut: UIControl {
         value.setContentHuggingPriority(.defaultLow, for: .horizontal)
         chevron.tintColor = .tertiaryLabel
         chevron.preferredSymbolConfiguration = UIImage.SymbolConfiguration(textStyle: .footnote, scale: .small)
-        for icon in [image, chevron] {
-            icon.setContentCompressionResistancePriority(.required, for: .horizontal)
-            icon.setContentHuggingPriority(.required, for: .horizontal)
-        }
+        chevron.setContentCompressionResistancePriority(.required, for: .horizontal)
+        chevron.setContentHuggingPriority(.required, for: .horizontal)
         let row = UIStackView(arrangedSubviews: [image, text, chevron])
         row.axis = .horizontal
         row.spacing = 8
@@ -209,7 +208,8 @@ final class HomeSettingsShortcut: UIControl {
         }
     }
     override var isHighlighted: Bool { didSet { if isEnabled { alpha = isHighlighted ? 0.55 : 1 } } }
-    func display(_ detail: String?, title: String? = nil) {
+    func display(_ detail: String?, title: String? = nil, icon: UIImage? = nil) {
+        if let icon { image.image = icon }
         if let title { name.text = title; accessibilityLabel = title }
         value.text = detail
         accessibilityValue = detail
@@ -241,6 +241,26 @@ final class StatusLabel: UILabel {
     }
 }
 
+enum NiuHomeStyle {
+    static let red = UIColor(red: 223 / 255, green: 0, blue: 31 / 255, alpha: 1)
+
+    @MainActor static func styleProjectionButton(_ button: UIButton) {
+        button.tintColor = red
+        button.configuration?.baseBackgroundColor = red
+        button.configuration?.baseForegroundColor = .white
+        button.configuration?.cornerStyle = .capsule
+        button.configuration?.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var result = incoming
+            result.font = UIFont.preferredFont(forTextStyle: .headline)
+            return result
+        }
+        button.layer.shadowColor = red.cgColor
+        button.layer.shadowOpacity = 0.26
+        button.layer.shadowRadius = 7
+        button.layer.shadowOffset = CGSize(width: 0, height: 4)
+    }
+}
+
 /// Rounded, colored icon tiles in the style of the iOS Settings app.
 enum SettingsIcon {
     private static var cache: [String: UIImage] = [:]
@@ -250,9 +270,34 @@ enum SettingsIcon {
         let key = "\(symbol)|\(color.description)"
         if let cached = cache[key] { return cached }
         let size = Self.tileSize
-        let image = UIGraphicsImageRenderer(size: size).image { _ in
+        let image = UIGraphicsImageRenderer(size: size).image { renderer in
+            let tile = UIBezierPath(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: Self.tileCornerRadius)
+            if symbol.hasPrefix("niu_"), let vehicle = UIImage(named: symbol) {
+                // Use the red background and the warm white C from the app icon.
+                let context = renderer.cgContext
+                func gradient(_ top: UIColor, _ bottom: UIColor, in rect: CGRect) {
+                    guard let fill = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                                                colors: [top.cgColor, bottom.cgColor] as CFArray, locations: nil) else { return }
+                    context.drawLinearGradient(fill, start: CGPoint(x: 0, y: rect.minY),
+                                               end: CGPoint(x: 0, y: rect.maxY), options: [])
+                }
+                tile.addClip()
+                gradient(UIColor(red: 254 / 255, green: 1 / 255, blue: 51 / 255, alpha: 1),
+                         NiuHomeStyle.red, in: tile.bounds)
+                let scale = min(25 / vehicle.size.width, 21 / vehicle.size.height)
+                let width = vehicle.size.width * scale
+                let height = vehicle.size.height * scale
+                let rect = CGRect(x: (size.width - width) / 2, y: (size.height - height) / 2, width: width, height: height)
+                context.beginTransparencyLayer(auxiliaryInfo: nil)
+                vehicle.withTintColor(.white, renderingMode: .alwaysOriginal).draw(in: rect)
+                context.setBlendMode(.sourceIn)
+                gradient(UIColor(red: 1, green: 250 / 255, blue: 250 / 255, alpha: 1),
+                         UIColor(red: 249 / 255, green: 220 / 255, blue: 224 / 255, alpha: 1), in: rect)
+                context.endTransparencyLayer()
+                return
+            }
             color.setFill()
-            UIBezierPath(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: Self.tileCornerRadius).fill()
+            tile.fill()
             if symbol == "niu.phone-hotspot" {
                 UIColor.white.setStroke()
                 UIColor.white.setFill()
