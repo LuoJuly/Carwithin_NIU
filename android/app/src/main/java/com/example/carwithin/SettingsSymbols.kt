@@ -1,5 +1,6 @@
 package com.example.carwithin
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
@@ -11,18 +12,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathBuilder
 import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 
 internal val IconBlue = Color(0xFF317BE6)
@@ -52,28 +50,13 @@ internal fun SettingIcon(icon: ImageVector, accent: Color, enabled: Boolean = tr
 
 internal val NiuProjectionRed = Color(0xFFDF001F)
 
-// Match the red background and the light C in the CarWithin app icon.
 @Composable
-internal fun NiuVehicleBadge(icon: ImageVector, enabled: Boolean) {
-    val red = Brush.verticalGradient(listOf(Color(0xFFFE0133), NiuProjectionRed))
-    Box(
-        Modifier.size(29.dp).alpha(if (enabled) 1f else 0.65f)
-            .background(red, RoundedCornerShape(7.dp)),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            icon, contentDescription = null, tint = Color.White,
-            modifier = Modifier.size(25.dp, 25.dp * (icon.defaultHeight / icon.defaultWidth))
-                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                .drawWithCache {
-                    val ink = Brush.verticalGradient(listOf(Color(0xFFFFFAFA), Color(0xFFF9DCE0)))
-                    onDrawWithContent {
-                        drawContent()
-                        drawRect(ink, blendMode = BlendMode.SrcIn)
-                    }
-                },
-        )
-    }
+internal fun NiuVehicleBadge(enabled: Boolean) {
+    Image(
+        painterResource(R.drawable.carwithin_ios_icon),
+        contentDescription = null,
+        modifier = Modifier.size(29.dp).clip(RoundedCornerShape(7.dp)).alpha(if (enabled) 1f else 0.65f),
+    )
 }
 
 /** Reusable line symbols drawn on a 24dp grid with rounded 1.8px strokes. */

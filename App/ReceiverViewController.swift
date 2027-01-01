@@ -14434,9 +14434,10 @@ extension ReceiverViewController {
     }
 
     private func settingsIndex() -> [SettingsSection] {
-        var vehicle = SettingsRow.page(CWL("车辆与连接"), icon: ("scooter", .systemBlue)) { [unowned self] in
+        var vehicle = SettingsRow.page(CWL("车辆与连接"), icon: ("link", .systemBlue)) { [unowned self] in
             self.vehicleConnectionPage()
         }.searchable(CWL("连接与输出"))
+        vehicle.leadingImage = Self.vehicleSettingsIcon
         vehicle.subtitle = { [unowned self] in
             let name = self.vehiclePresetDetailTitle() ?? self.headUnitOutput.selectedTitle
             if self.outputMode == .niu {
@@ -21015,12 +21016,17 @@ extension ReceiverViewController {
         }
     }
 
-    private func aboutIdentityCard() -> UIView {
+    private static let appLogo: UIImage? = {
         let info = Bundle.main.infoDictionary ?? [:]
         let primaryIcon = (info["CFBundleIcons"] as? [String: Any])?["CFBundlePrimaryIcon"] as? [String: Any]
         let iconName = (primaryIcon?["CFBundleIconFiles"] as? [String])?.first
-        let image = iconName.flatMap { UIImage(named: $0) } ?? Self.carButtonIcon.flatMap { UIImage(data: $0) }
-        let icon = UIImageView(image: image)
+        return iconName.flatMap { UIImage(named: $0) } ?? UIImage(named: "CarWithinVehicleRed")
+    }()
+    private static let vehicleSettingsIcon = appLogo.map { SettingsIcon.preview($0) }
+
+    private func aboutIdentityCard() -> UIView {
+        let info = Bundle.main.infoDictionary ?? [:]
+        let icon = UIImageView(image: Self.appLogo)
         icon.contentMode = .scaleAspectFit
         icon.layer.cornerRadius = 17
         icon.layer.cornerCurve = .continuous

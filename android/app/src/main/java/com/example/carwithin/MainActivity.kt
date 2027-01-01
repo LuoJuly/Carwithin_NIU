@@ -2665,8 +2665,8 @@ class MainActivity : ComponentActivity() {
                 rows.forEachIndexed { index, row ->
                     if (index != 0) Rule()
                     Setting(row.icon, row.color, row.title, row.detail,
-                        subtitle = if (query.isNotBlank()) searchPath(row)
-                            else if (row.target == Page.CONNECTION) "切换小牛、其他品牌或浏览器" else null,
+                        vehicleBadge = row.target == Page.CONNECTION && row.action == null,
+                        subtitle = if (query.isNotBlank()) searchPath(row) else null,
                         rawSubtitle = query.isNotBlank(),
                         external = row.action == SettingsAction.FOLLOW,
                         enabled = service != null || row.target.support != null || row.action == SettingsAction.FOLLOW ||
@@ -6387,7 +6387,7 @@ internal fun Setting(
         val inlineDetail = !detailBelow && maxWidth >= (if (subtitle != null || label.length > 9) 360.dp else 295.dp)
         val detailWidth = if (label.length <= 4) maxWidth * 0.54f else maxWidth * 0.42f
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (vehicleBadge) NiuVehicleBadge(icon, enabled) else SettingIcon(icon, accent, enabled)
+            if (vehicleBadge) NiuVehicleBadge(enabled) else SettingIcon(icon, accent, enabled)
             Column(Modifier.weight(1f)) {
                 if (rawLabel) RawText(label, style = MaterialTheme.typography.bodyLarge,
                     color = if (enabled) colors.onSurface else colors.onSurfaceVariant)

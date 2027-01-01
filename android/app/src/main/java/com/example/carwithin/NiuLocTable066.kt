@@ -61,7 +61,6 @@ internal object NiuLocTable066 {
         "共享手机屏幕" to "Share Phone Screen",
         "其他品牌" to "Other Brands",
         "分片" to "Fragments",
-        "切换小牛、其他品牌或浏览器" to "Switch between NIU, other brands and browser",
         "刷新与动效" to "Refresh & Effects",
         "刷新策略" to "Refresh Policy",
         "单图预览" to "Image Preview",
