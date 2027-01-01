@@ -242,12 +242,13 @@ enum UltraPressureRow {
 struct UltraPanel: Sendable {
     let size: CGSize
     let map: CGRect
-    private(set) var left: CGRect
+    let left: CGRect
     let right: CGRect?
     let footer: CGRect?
     let media: Bool
     var canvas: CGRect { CGRect(origin: .zero, size: size) }
-    /// MapsMedia draws full-height video. Local turn and music cards stay above the strip.
+    /// MapsMedia draws the real video under the strip. Only the unobscured
+    /// part above it hosts local turn and music cards.
     var videoMap: CGRect { media ? canvas : map }
     var visibleMapFraction: CGFloat { media ? map.height / size.height : 1 }
     func ci(_ box: CGRect) -> CGRect { CGRect(x: box.minX, y: size.height-box.maxY, width: box.width, height: box.height) }
@@ -260,16 +261,6 @@ struct UltraPanel: Sendable {
         let w = source.width * scale, h = source.height * scale
         if abs(w - map.width) * outputScaleX <= 1 && abs(h - map.height) <= 1 { return map }
         return CGRect(x: map.midX - w / 2, y: map.midY - h / 2, width: w, height: h)
-    }
-
-    // CarPlay buttons can sit on either edge, including after the main dock is
-    // cropped. Reserve space inside the actual video, not the extended margins.
-    mutating func reserveNavigationEdges(source: CGSize, outputScaleX: CGFloat = 1) {
-        guard media else { return }
-        let fit = fittedMap(source, outputScaleX: outputScaleX)
-        let margin = (fit.minX + min(fit.width, fit.height) * 0.20).rounded(.up)
-        guard margin * 2 < size.width else { return }
-        left = CGRect(x: margin, y: left.minY, width: size.width - 2 * margin, height: left.height)
     }
 
     // The phone's initial viewport and the compositor must use the same fallback

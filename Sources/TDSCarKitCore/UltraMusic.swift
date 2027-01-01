@@ -33,12 +33,12 @@ struct UltraMapHit: Sendable {
     let decoded: CGSize
     let radius: CGFloat
     var snapToWindow = false
-    var blockedStrip: CGRect? = nil
+    var interactiveBounds: CGRect? = nil
     var blocked: CGRect? = nil
 
     func point(x: Double, y: Double, view: UltraView, browser: Bool) -> (Double, Double)? {
         guard let p = clusterPoint(x: x, y: y, canvas: canvas, view: view, browser: browser),
-              window.contains(p), blockedStrip?.contains(p) != true, blocked?.contains(p) != true,
+              window.contains(p), interactiveBounds?.contains(p) != false, blocked?.contains(p) != true,
               !source.isEmpty, decoded.width > 0, decoded.height > 0 else { return nil }
         let dx = max(0, abs(p.x-window.midX)-window.width/2+radius)
         let dy = max(0, abs(p.y-window.midY)-window.height/2+radius)
