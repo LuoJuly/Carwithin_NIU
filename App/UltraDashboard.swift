@@ -28,11 +28,12 @@ enum NiuTirePressureIcon {
             ctx.move(to: CGPoint(x: tick, y: 5))
             ctx.addLine(to: CGPoint(x: tick, y: 6))
         }
-        if !front { ctx.scaleBy(x: 1, y: -1) }
+        // Mirror the head about y = -1 so both arrows clear the tread.
+        let tipY: CGFloat = front ? -4 : 2
         ctx.move(to: CGPoint(x: 0, y: 2))
         ctx.addLine(to: CGPoint(x: 0, y: -4))
         ctx.move(to: CGPoint(x: -2.5, y: -1))
-        ctx.addLine(to: CGPoint(x: 0, y: -4))
+        ctx.addLine(to: CGPoint(x: 0, y: tipY))
         ctx.addLine(to: CGPoint(x: 2.5, y: -1))
         ctx.strokePath()
     }

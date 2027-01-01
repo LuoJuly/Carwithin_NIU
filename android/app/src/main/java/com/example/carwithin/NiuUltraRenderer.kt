@@ -20,37 +20,50 @@ import kotlin.math.min
 import kotlin.math.sin
 
 internal object NiuTirePressureIcon {
-    private val tire = Path().apply {
-        moveTo(-5.6f,-6.7f); quadTo(-9f,-1.4f,-6.4f,5.2f)
-        lineTo(6.4f,5.2f); quadTo(9f,-1.4f,5.6f,-6.7f)
-        for (x in listOf(-4.4f,0f,4.4f)) { moveTo(x,5.2f); lineTo(x,6.9f) }
-    }
-    private val arrow = Path().apply {
-        moveTo(0f,-4.5f); lineTo(4f,.5f); lineTo(1.4f,.5f); lineTo(1.4f,3.9f)
-        lineTo(-1.4f,3.9f); lineTo(-1.4f,.5f); lineTo(-4f,.5f); close()
-    }
-
-    private class Brushes(val tint: Int) {
-        val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = tint }
-        val outline = Paint(fill).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = 1.7f
-            strokeCap = Paint.Cap.ROUND
+    private fun icon(front: Boolean) = Path().apply {
+        moveTo(-5f, -6f)
+        quadTo(-8f, -1f, -6f, 5f)
+        lineTo(6f, 5f)
+        quadTo(8f, -1f, 5f, -6f)
+        for (x in listOf(-4f, 0f, 4f)) {
+            moveTo(x, 5f)
+            lineTo(x, 6f)
         }
+        // Mirror the head about y = -1 so both arrows clear the tread.
+        val tipY = if (front) -4f else 2f
+        moveTo(0f, 2f)
+        lineTo(0f, -4f)
+        moveTo(-2.5f, -1f)
+        lineTo(0f, tipY)
+        lineTo(2.5f, -1f)
     }
-    private val day = Brushes(0xff425366.toInt())
-    private val night = Brushes(0xffd5d8dd.toInt())
-    fun color(light: Boolean) = if (light) day.tint else night.tint
 
-    fun draw(c: Canvas, cx: Float, cy: Float, size: Float, front: Boolean, light: Boolean) {
-        val brush = if (light) day else night
+    private val frontIcon = icon(true)
+    private val rearIcon = icon(false)
+    private val day = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xff425366.toInt()
+        style = Paint.Style.STROKE
+        strokeWidth = 1.45f
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val night = Paint(day).apply { color = 0xffd9d9d9.toInt() }
+    // MapsMedia uses 86% opacity on both light and dark strips.
+    private val mediaDay = Paint(day).apply { alpha = 219 }
+    private val mediaNight = Paint(day).apply { color = Color.argb(219, 255, 255, 255) }
+
+    fun labelColor(light: Boolean) = if (light) day.color else 0xffd5d8dd.toInt()
+
+    fun draw(c: Canvas, cx: Float, cy: Float, size: Float, front: Boolean, light: Boolean, media: Boolean = false) {
+        val paint = if (media) {
+            if (light) mediaDay else mediaNight
+        } else {
+            if (light) day else night
+        }
         c.save()
         c.translate(cx, cy)
         c.scale(size / 16f, size / 16f)
-        c.drawPath(tire, brush.outline)
-        c.translate(0f, -1.1f)
-        if (!front) c.scale(1f, -1f)
-        c.drawPath(arrow, brush.fill)
+        c.drawPath(if (front) frontIcon else rearIcon, paint)
         c.restore()
     }
 }
@@ -402,7 +415,7 @@ internal class UltraRenderer(private val onDock: (UltraDockMeasurement, Int) -> 
         val front = readings.frontBar ?: "—"
         val rear = readings.rearBar ?: "—"
         val s = min(box.w/156f, box.h/20f)
-        val icon = NiuTirePressureIcon.color(light)
+        val unitColor = NiuTirePressureIcon.labelColor(light)
         val ink = if (light) 0xff0e263b.toInt() else Color.WHITE
         c.save()
         c.translate(box.cx,box.cy)
@@ -414,10 +427,11 @@ internal class UltraRenderer(private val onDock: (UltraDockMeasurement, Int) -> 
         }
         for (i in 0..1) {
             val center = if (i == 0) UltraPressureRow.frontCenter else UltraPressureRow.rearCenter
-            NiuTirePressureIcon.draw(c, center + UltraPressureRow.iconOffset, 0f, 16f, front = i == 0, light = light)
+            NiuTirePressureIcon.draw(c, center + UltraPressureRow.iconOffset, 0f, 16f,
+                front = i == 0, light = light, media = media)
             text(c, if (i == 0) front else rear, center + UltraPressureRow.valueOffset, 0f, 15f, 36f, ink, true)
         }
-        val unitInk = Color.argb(199, Color.red(icon), Color.green(icon), Color.blue(icon))
+        val unitInk = Color.argb(199, Color.red(unitColor), Color.green(unitColor), Color.blue(unitColor))
         text(c, "bar", UltraPressureRow.unitX, 1f, 10f, 16f, unitInk, true)
         c.restore()
     }
@@ -450,7 +464,7 @@ internal class UltraRenderer(private val onDock: (UltraDockMeasurement, Int) -> 
         val w = strip.w
         val h = strip.h
         val ink = if (nightStrip) Color.WHITE else 0xff0e263b.toInt()
-        val secondary = NiuTirePressureIcon.color(!nightStrip)
+        val secondary = NiuTirePressureIcon.labelColor(!nightStrip)
         solid(if (nightStrip) 0xb8060f1b.toInt() else 0xb3f7fbff.toInt())
         c.drawRect(strip.x, strip.y, strip.x + w, strip.y + h, paint)
         val row = strip.y+h*(if (layout.footer == null) .5f else .31f)
