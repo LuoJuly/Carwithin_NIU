@@ -262,6 +262,7 @@ class MainActivity : ComponentActivity() {
     private var widgetSurface: java.lang.ref.WeakReference<PreviewView>? = null
     private var captureNumber = 0
     private var honorAdapterNeedsHost by mutableStateOf(false)
+    private var needsHonorSetup by mutableStateOf(false)
     private var showHostSetup by mutableStateOf(false)
     private val navigationPreferences by lazy { getSharedPreferences("android_navigation", MODE_PRIVATE) }
     private var fullAmapEnabled by mutableStateOf(false)
@@ -515,9 +516,11 @@ class MainActivity : ComponentActivity() {
 
     private fun refreshCarLifeHosts() {
         installedHosts = LocalCarLifeHost.installed(this)
-        honorAdapterNeedsHost = LocalCarLifeHost.honorAdapterNeedsSeparateHost { name ->
-            runCatching { packageManager.getPackageInfo(name, 0) }.isSuccess
+        val enabled: (String) -> Boolean = { name ->
+            runCatching { packageManager.getApplicationInfo(name, 0).enabled }.getOrDefault(false)
         }
+        honorAdapterNeedsHost = LocalCarLifeHost.honorAdapterNeedsSeparateHost(enabled)
+        needsHonorSetup = LocalCarLifeHost.needsHonorSetup(enabled)
         if (selectedHost != null) showHostSetup = false
     }
 
@@ -585,6 +588,11 @@ class MainActivity : ComponentActivity() {
             if (fullAmapEnabled && !unrestricted) service.record("省电策略未设为无限制，锁屏后 CarLife 会断流")
             if (host == LocalCarLifeHost.XIAOMI && fullAmapEnabled) warmUpAmapForXiaomi()
             return true
+        }
+        if (host == LocalCarLifeHost.HONOR && needsHonorSetup && !service.state.value.carLifeRunning) {
+            service.cancelPendingCarLifeStart()
+            host.launch(this, service::record)
+            return false
         }
         amapRequest++
         amapFeedback = null
@@ -1024,6 +1032,11 @@ class MainActivity : ComponentActivity() {
                 service.setFullAmapPending(false)
             }
         }
+        LaunchedEffect(service, resumed, state.browserLaunchPending) {
+            if (service != null && resumed && state.browserLaunchPending) {
+                service.consumeBrowserLaunch()?.launch(this@MainActivity, service::record)
+            }
+        }
         LaunchedEffect(service, resumed, state.pendingCarLifeStart, state.connected) {
             if (service != null && resumed && state.pendingCarLifeStart && state.connected && !state.carLifeRunning) {
                 startLocalCarLife(service)
@@ -1103,6 +1116,8 @@ class MainActivity : ComponentActivity() {
                 settings?.connectionMode == NiuConnectionMode.PHONE_HOTSPOT
             val missing = when {
                 source == NiuWifiSourceMode.CARLIFE && selectedHost == null -> "请先安装或选择本机车联组件"
+                source == NiuWifiSourceMode.CARLIFE && selectedHost == LocalCarLifeHost.HONOR && needsHonorSetup ->
+                    "请先安装 CarLife+ 增强版"
                 needsBle && NiuBlePresets.selected(service) == null -> "请先选择蓝牙预设"
                 else -> null
             }
@@ -1119,8 +1134,9 @@ class MainActivity : ComponentActivity() {
                 niuControl.requestStartSelected()
             }
         }
-        LaunchedEffect(canAutoCheck, service, state.model, selectedHost) {
-            if (canAutoCheck && service != null && service.automatic(state.model) && selectedHost != null) {
+        LaunchedEffect(canAutoCheck, service, state.model, selectedHost, needsHonorSetup) {
+            if (canAutoCheck && service != null && service.automatic(state.model) && selectedHost != null &&
+                !(selectedHost == LocalCarLifeHost.HONOR && needsHonorSetup)) {
                 while (true) {
                     delay(2500)
                     if (service.instrumentReady(hasWifiPermission()) && resumed && page == Page.HOME) {
@@ -1458,6 +1474,7 @@ class MainActivity : ComponentActivity() {
                                             service.changeUltra(ultra)
                                         },
                                         openModels = { go(Page.NIU_PRESETS) },
+                                        openDiagnostics = { go(Page.DIAGNOSTICS) },
                                         bleConnection = bleConnection, photoSending = activePhotos.value,
                                         reconnectBle = {
                                             if (selectedPreset == null) bluetoothManager = true
@@ -1884,6 +1901,9 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
                                 Page.DISPLAY -> {
+                                    if (state.model == InstrumentModel.BROWSER && service != null) {
+                                        Group("局域网浏览器") { BrowserResolutionRow(service, state, selectedHost) }
+                                    }
                                     val source = if (niuOutput) niuControl.selected else NiuWifiSourceMode.CARLIFE
                                     Group("画面来源") {
                                         if (niuOutput) {
@@ -2275,13 +2295,21 @@ class MainActivity : ComponentActivity() {
                 title = { Text(if (hasHonor) "请选择车联组件" else "需要安装百度 CarLife+") },
                 text = {
                     Text(when {
-                        hasHonor -> "已检测到荣耀车联，请在设置的「本机车联组件」中手动选择「荣耀车联（实验）」。也可以安装百度 CarLife+。"
+                        hasHonor && needsHonorSetup -> "请先在荣耀车联安装 CarLife+ 增强版，再返回启动投屏。"
+                        hasHonor -> "将记住荣耀车联。请连接蓝牙，在系统页选择「无线 WLAN 连接」并点「开始连接」。"
                         honorAdapterNeedsHost -> "荣耀内置转换盒不能用于本机投屏。请在应用市场安装独立的百度 CarLife+，打开一次后返回重试。"
                         else -> "没有检测到可用的车联组件。请在应用市场搜索并安装百度 CarLife+，打开一次后返回重试。"
                     })
                 },
                 confirmButton = {
                     TextButton(onClick = {
+                        if (hasHonor && service != null) {
+                            showHostSetup = false
+                            preferredHost = LocalCarLifeHost.HONOR
+                            hostPreferences.edit().putString("carlife_host", LocalCarLifeHost.HONOR.name).apply()
+                            startLocalCarLife(service)
+                            return@TextButton
+                        }
                         val market = Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=com.baidu.carlife"))
                         runCatching { startActivity(market) }
                             .onSuccess { showHostSetup = false }
@@ -2289,9 +2317,15 @@ class MainActivity : ComponentActivity() {
                                 android.widget.Toast.makeText(this@MainActivity,
                                     NiuLoc.tr("无法打开应用市场，请手动搜索百度 CarLife+"), android.widget.Toast.LENGTH_LONG).show()
                             }
-                    }) { Text("打开应用市场") }
+                    }) { Text(if (hasHonor && service != null) "使用荣耀车联（实验）" else "打开应用市场") }
                 },
-                dismissButton = { TextButton(onClick = { showHostSetup = false }) { Text("关闭") } },
+                dismissButton = {
+                    if (hasHonor && service != null) TextButton(onClick = {
+                        showHostSetup = false
+                        open("market://details?id=com.baidu.carlife")
+                    }) { Text("安装百度 CarLife+") }
+                    else TextButton(onClick = { showHostSetup = false }) { Text("关闭") }
+                },
             )
         }
         result?.let { detail ->
@@ -2559,7 +2593,8 @@ class MainActivity : ComponentActivity() {
             "投屏" to listOf(
                 SettingsLink("画面与布局", Page.DISPLAY, SettingsSymbols.Monitor, Indigo,
                     if (niu) niuSourceFullLabel(source) else "CarLife",
-                    listOf("画面来源", "显示区域", "画面适配", "小牛独立投屏")),
+                    listOf("画面来源", "显示区域", "画面适配", "小牛独立投屏") +
+                        if (state.model == InstrumentModel.BROWSER) listOf("浏览器分辨率") else emptyList()),
                 transfer,
                 SettingsLink("声音与按键", Page.INPUT, SettingsSymbols.Speaker, Orange,
                     if (state.model == InstrumentModel.BROWSER && state.browserSound) "Wi-Fi 伴音" else "手机输出"),
@@ -2773,7 +2808,7 @@ class MainActivity : ComponentActivity() {
         service: ProjectionService, state: ProjectionState, showOutput: () -> Unit, showPairing: () -> Unit, fullScreen: () -> Unit, showLiveSurface: Boolean,
         previewHost: PreviewHostState, scrollState: ScrollState,
         ultra: UltraOptions, switchPhone: (Boolean) -> Unit,
-        openModels: () -> Unit, preset: NiuBlePreset?,
+        openModels: () -> Unit, preset: NiuBlePreset?, openDiagnostics: () -> Unit,
         bleConnection: Boolean, photoSending: Boolean, reconnectBle: () -> Unit,
         closeBle: () -> Unit, homePanel: @Composable () -> Unit,
         niuControl: NiuIndependentControl,
@@ -2791,21 +2826,38 @@ class MainActivity : ComponentActivity() {
         val connecting = independent.pending || (playing && state.model == InstrumentModel.NIU_BLE &&
             !photoSending && (bleConnection || state.carLifeRunning && !state.pictureReady)) ||
             (state.carLifeRunning && CarLifeWidgetStatus.from(state) == CarLifeWidgetStatus.CONNECTING)
-        val casting = if (state.model == InstrumentModel.NIU_BLE) photoSending
-            else independent.connected || CarLifeWidgetStatus.from(state) == CarLifeWidgetStatus.CASTING
+        val casting = when (state.model) {
+            InstrumentModel.NIU_BLE -> photoSending
+            InstrumentModel.BROWSER -> state.browserVideo != null
+            else -> independent.connected || CarLifeWidgetStatus.from(state) == CarLifeWidgetStatus.CASTING
+        }
         val ready = !state.needsNiuModelSelection && (!carLife || selectedHost != null)
         val status = when {
+            state.honorStalled || state.honorRetrying -> state.receiverStatus
             connecting -> "连接中"
+            state.carLifeRunning && state.model == InstrumentModel.BROWSER -> state.receiverStatus
             playing && casting -> "投屏中"
             playing -> "仅本机预览"
             state.needsNiuModelSelection -> "请选择车型"
             !ready -> "未配置 CarLife"
             else -> "准备就绪"
         }
-        NiuHomeHeader(status, ready && !playing || playing && casting, connecting)
+        var details by remember(state.model, state.carLifeRunning, state.testPattern) { mutableStateOf(false) }
+        val host = state.diagnostics.host
+        val canInspect = state.carLifeRunning || state.testPattern
+        if (details && canInspect) ConnectionDetails(state, dismiss = { details = false },
+            diagnostics = { details = false; openDiagnostics() },
+            openHost = if (host == LocalCarLifeHost.HONOR || host == LocalCarLifeHost.VIVO_JOVI) {
+                { details = false; host.launch(this@MainActivity, service::record) }
+            } else null,
+            backgroundHelp = { details = false; showBackgroundHelp = true }, photoSending = photoSending)
+        NiuHomeHeader(status, ready && !playing || playing && casting && !state.honorStalled, connecting || state.honorRetrying,
+            details = if (canInspect) ({ details = true }) else null)
         if (state.model == InstrumentModel.BROWSER) Group {
             Setting(SettingsSymbols.Monitor, Blue, "投屏方式", "局域网浏览器",
                 enabled = !presetShortcutLocked && service.canEditNiuPresets(), onClick = openModels)
+            Rule()
+            BrowserResolutionRow(service, state, selectedHost)
         }
         if (independentEligible) {
             if (state.needsNiuModelSelection) {
@@ -2860,7 +2912,7 @@ class MainActivity : ComponentActivity() {
                 if (independentActive) Text(independent.status, style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant)
                 if (!playing && carLife && selectedHost == null) Text(when {
-                    LocalCarLifeHost.HONOR in installedHosts -> "请在设置中选择荣耀车联（实验）"
+                    LocalCarLifeHost.HONOR in installedHosts -> "可选择荣耀车联（实验）或安装百度 CarLife+"
                     honorAdapterNeedsHost -> "荣耀内置转换盒不支持同机连接"
                     else -> "请先安装百度 CarLife+"
                 }, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
@@ -2880,13 +2932,23 @@ class MainActivity : ComponentActivity() {
                         color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
                     )
                 }
+                if (state.carLifeRunning && host == LocalCarLifeHost.HONOR &&
+                    (!state.pictureReady || state.honorStalled)) {
+                    Text(when {
+                        state.honorStalled -> "荣耀车联仍停在启动页，请确认蓝牙连接后停止并重新投屏。"
+                        state.honorRetrying -> "正在重新连接荣耀车联，请再次确认无线 WLAN 连接。"
+                        else -> "请在荣耀车联选择「无线 WLAN 连接」并点「开始连接」。"
+                    }, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                    TextButton(onClick = { host.launch(this@MainActivity, service::record) }) { Text("重新打开车联组件") }
+                }
                 val actionEnabled = playing || !niuControl.busyOther
                 NiuCastButton(
                     label = when {
                         independent.pending -> "取消连接"
                         playing -> "停止投屏"
+                        carLife && selectedHost == LocalCarLifeHost.HONOR && needsHonorSetup -> "安装 CarLife+ 增强版"
                         !carLife || selectedHost != null -> niuSourceStartButtonTitle(selectedSource)
-                        LocalCarLifeHost.HONOR in installedHosts -> "查看车联组件设置说明"
+                        LocalCarLifeHost.HONOR in installedHosts -> "选择车联组件"
                         else -> "安装百度 CarLife+"
                     },
                     active = playing, enabled = actionEnabled,
@@ -3021,6 +3083,12 @@ class MainActivity : ComponentActivity() {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Icon(ImageVector.vectorResource(R.drawable.ic_lan_browser), null, tint = Green)
                         Text("局域网浏览器访问", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    }
+                    browserCanvasLabel(state)?.let { message ->
+                        Text(message, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                        if (state.canApplyBrowserCanvas()) state.nextBrowserCanvas?.let { target ->
+                            TextButton(onClick = { service.applyBrowserCanvas(target) }) { Text("按浏览器窗口重连") }
+                        }
                     }
                     Text("兼容模式（HTTP）", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                     if (address != null) {

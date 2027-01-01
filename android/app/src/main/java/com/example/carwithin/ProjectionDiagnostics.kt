@@ -13,6 +13,7 @@ internal data class ProjectionDiagnostics(
     val replied: Boolean = false,
     val failure: String? = null,
     val pxcSummary: String? = null,
+    val bluetoothMedia: BluetoothMedia = BluetoothMedia.UNSEEN,
     val media: String = NiuLoc.tr("未收到数据"),
     val navigation: String = NiuLoc.tr("未收到数据"),
 ) {
@@ -21,6 +22,8 @@ internal data class ProjectionDiagnostics(
     )
 
     fun stage(state: ProjectionState): String = when {
+        state.honorStalled -> NiuLoc.tr("荣耀车联停在启动页")
+        state.honorRetrying -> NiuLoc.tr("等待荣耀车联重新确认")
         !state.model.isInstrument -> NiuLoc.tr("本机 / 浏览器")
         path == null && state.connecting -> NiuLoc.tr("正在建立仪表连接")
         path == null && !state.connected && state.peers.isNotEmpty() -> NiuLoc.tr("已发现附近设备，等待选择并连接仪表")
@@ -58,6 +61,9 @@ internal data class ProjectionDiagnostics(
         appendLine(if (test) NiuLoc.tr("来源 · 动态测试图")
         else NiuLoc.template("CarLife 首帧 · {1}", sourceSize ?: NiuLoc.tr("未收到")))
         if (!test) {
+            if (bluetoothMedia != BluetoothMedia.UNSEEN) {
+                appendLine(NiuLoc.template("蓝牙媒体通道 · {1}", NiuLoc.tr(bluetoothMedia.label)))
+            }
             appendLine(NiuLoc.template("媒体 · {1}", media))
             append(NiuLoc.template("导航 · {1}", navigation))
         }
@@ -80,4 +86,25 @@ internal fun audioDestination(type: Int): String = when (type) {
     AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
     AudioDeviceInfo.TYPE_USB_HEADSET -> NiuLoc.tr("有线耳机")
     else -> NiuLoc.template("其他设备（类型 {1}）", type)
+}
+
+// AudioManager exposes available outputs. Only AudioTrack can confirm actual playback.
+internal enum class BluetoothMedia(val label: String) {
+    UNSEEN("未检测到"), AVAILABLE("可用"), LOST("已断开"), RESTORED("已恢复");
+
+    fun observe(available: Boolean): BluetoothMedia = when {
+        available && (this == LOST || this == RESTORED) -> RESTORED
+        available -> AVAILABLE
+        this == UNSEEN -> UNSEEN
+        else -> LOST
+    }
+}
+
+// Jovi accepts a call-only connection. This is not evidence of a working music route.
+internal fun isJoviBluetoothOutput(type: Int) =
+    type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || isBluetoothMedia(type)
+
+internal fun isBluetoothMedia(type: Int) = when (type) {
+    AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_BLE_SPEAKER -> true
+    else -> false
 }

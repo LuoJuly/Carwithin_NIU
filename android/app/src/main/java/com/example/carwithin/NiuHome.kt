@@ -37,20 +37,27 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 @Composable
-internal fun NiuHomeHeader(status: String, ready: Boolean, connecting: Boolean) {
+internal fun NiuHomeHeader(status: String, ready: Boolean, connecting: Boolean, details: (() -> Unit)?) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Image(painterResource(R.drawable.carwithin_ios_icon), null, Modifier.size(30.dp).clip(RoundedCornerShape(8.dp)))
         Spacer(Modifier.width(9.dp))
         Text("CarWithin", fontWeight = FontWeight.Bold, fontSize = 23.sp, letterSpacing = (-0.7).sp)
         Spacer(Modifier.weight(1f))
-        Box(Modifier.size(8.dp).background(when {
-            connecting -> Color(0xFFFFA229)
-            ready -> Color(0xFF25BD78)
-            else -> MaterialTheme.colorScheme.outline
-        }, CircleShape))
-        Spacer(Modifier.width(7.dp))
-        Text(NiuLoc.tr(status), color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.widthIn(max = 142.dp), style = MaterialTheme.typography.bodySmall)
+        val action = if (details == null) Modifier else Modifier.clip(RoundedCornerShape(20.dp))
+            .clickable(role = Role.Button, onClickLabel = NiuLoc.tr("连接详情"), onClick = details)
+            .heightIn(min = 48.dp).padding(start = 8.dp)
+        Row(action, verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(8.dp).background(when {
+                connecting -> Color(0xFFFFA229)
+                ready -> Color(0xFF25BD78)
+                else -> MaterialTheme.colorScheme.outline
+            }, CircleShape))
+            Spacer(Modifier.width(7.dp))
+            Text(NiuLoc.tr(status), color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.widthIn(max = 142.dp), style = MaterialTheme.typography.bodySmall)
+            if (details != null) Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, NiuLoc.tr("连接详情"),
+                Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
 }
 

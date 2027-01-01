@@ -74,6 +74,9 @@ Bluetooth output automatically corrects the aspect ratio for all Bluetooth model
 
 ## Android 1.5.1 (build 18)
 
+- For LAN browser projection, choose Match browser, 480p, 720p, 1080p or experimental 2K on Home or under Settings → Display and layout. Automatic mode starts at 720p. The CarLife host determines the actual size. When supported, reconnect immediately or save for next time. This setting does not change NIU dashboard output.
+- While CarLife is running, tap the status at the top right of Home to see connection details. Phone preview, dashboard submission or browser transmission, and audio are reported separately. Check the receiving screen to confirm playback.
+- OPPO Car+ uses adaptive local media buffering to reduce stutter on ColorOS. HONOR Connect (experimental) guides first-time users through CarLife+ Enhanced setup. If the HONOR splash persists on a connected NIU Wi-Fi dashboard, the app retries once while keeping the dashboard link.
 - Bluetooth image projection now supports the same phone screen options as Wi-Fi. Choose the original screen, automatic detection or a manual selection in the Projection tab. Landscape mode and failed detection show the entire screen.
 - Wi-Fi video settings now offer Smart match (compatibility mode) alongside Follow system (default) for the H.264 level. Static animation optimization has a separate switch. Presets using the 1.5.44 strategy keep both features enabled.
 
