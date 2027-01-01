@@ -3120,7 +3120,7 @@ struct NiuVideoSettings: Equatable {
     var keyframeInterval: NiuKeyframeInterval = .second1
     /// 兼容性声明：只改写输出 SPS 的 level_idc；`auto` 保留原始 SPS。
     var spsLevel: NiuSPSLevel = .auto
-    var spsTitle: String { advanced.smartSps ? CWL("智能匹配") : spsLevel.title }
+    var spsTitle: String { advanced.smartSps ? NiuSPSLevel.smartMatchTitle : spsLevel.title }
     /// 仅小牛 FX Pro 2025：每个 H.264 IDR 以 SPS/PPS+IDR 同一访问单元发送（实验，默认关）。
     var mergeKeyframeParameterSets = false
     /// 手机热点专用低码率自适应；默认关，其他模式和其他输出不受影响。

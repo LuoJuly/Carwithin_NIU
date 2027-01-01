@@ -1325,6 +1325,8 @@ struct NiuDisplaySmoke {
         precondition(NiuFragmentChecksum.crc16.rawValue == 1, "CRC16 is the default checksum")
         precondition(NiuSPSLevel.allCases.map(\.rawValue) == [0, 22, 30, 31, 32, 40, 42])
         precondition(NiuSPSLevel.auto.levelIDC == nil)
+        precondition(NiuSPSLevel.auto.title == CWL("跟随系统（默认）"))
+        precondition(NiuSPSLevel.smartMatchTitle == CWL("智能匹配（兼容模式）"))
         precondition(NiuSPSLevel.level22.levelIDC == 22)
         precondition(NiuSPSLevel.level31.levelIDC == 31)
         precondition(NiuSPSLevel.level42.levelIDC == 42)

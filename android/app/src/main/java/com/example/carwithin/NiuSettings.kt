@@ -160,15 +160,17 @@ internal fun niuAutoRefreshLabel(milliseconds: Int): String {
 internal fun niuFragmentDelayLabel(milliseconds: Int) =
     if (milliseconds <= 0) "0 ms（最快）" else "$milliseconds ms"
 
+internal const val NIU_SPS_SMART_LABEL = "智能匹配（兼容模式）"
+
 internal fun niuSpsLevelLabel(level: Int): String = when (level) {
-    0 -> "自动（保留 SPS）"
+    0 -> "跟随系统（默认）"
     22 -> "2.2"
     30 -> "3.0"
     31 -> "3.1"
     32 -> "3.2"
     40 -> "4.0"
     42 -> "4.2"
-    else -> "自动（保留 SPS）"
+    else -> "跟随系统（默认）"
 }
 
 internal fun niuFrameRateLabel(fps: Int): String = when (fps) {

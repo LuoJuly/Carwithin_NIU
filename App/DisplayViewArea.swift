@@ -1241,9 +1241,11 @@ enum NiuSPSLevel: Int, CaseIterable, Sendable {
     case level40 = 40
     case level42 = 42
 
+    static var smartMatchTitle: String { CWL("智能匹配（兼容模式）") }
+
     var title: String {
         switch self {
-        case .auto: return CWL("自动（0，保留原始 SPS）")
+        case .auto: return CWL("跟随系统（默认）")
         case .level22: return "2.2（22）"
         case .level30: return "3.0（30）"
         case .level31: return "3.1（31）"

@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -1257,11 +1258,12 @@ internal fun NiuVideoSettingsPage(
                             }
                             NiuDropdownRow(
                                 label = "H.264 等级",
-                                value = if (draft.smartSps) "智能匹配" else niuSpsLevelLabel(draft.spsLevel),
+                                value = if (draft.smartSps) NIU_SPS_SMART_LABEL else niuSpsLevelLabel(draft.spsLevel),
                                 icon = SettingsSymbols.ShieldCheck,
                                 accent = IconIndigo,
-                                options = listOf("智能匹配") + niuSpsLevels.map { niuSpsLevelLabel(it) },
+                                options = listOf(NIU_SPS_SMART_LABEL) + niuSpsLevels.map { niuSpsLevelLabel(it) },
                                 enabled = !locked,
+                                valueModifier = Modifier.widthIn(max = 168.dp),
                                 expanded = levelExpanded,
                                 setExpanded = { levelExpanded = it },
                             ) { index ->
@@ -1271,8 +1273,8 @@ internal fun NiuVideoSettingsPage(
                                 touched()
                             }
                             NiuConciseNote(
-                                summary = "自动保留原始等级。智能匹配按分辨率和帧率选择 2.2 或 3.0。",
-                                details = "手动等级只改写输出 SPS 的 level_idc，用来兼容仪表的声明检查；不会改变编码器真实能力或码流内容。自动保留原 SPS。",
+                                summary = "跟随系统保留编码器的原始等级。智能匹配按分辨率和帧率选择 2.2 或 3.0。",
+                                details = "智能匹配和手动指定等级只修改 SPS 中的等级声明，不会改变画质、码率或仪表解码能力。等级不合适时可能花屏或无法显示。修改后下次投屏生效。",
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             if (model == InstrumentModel.NIU_FX_PRO_2025 && !draft.dashboardCompatibility) {
@@ -2202,6 +2204,7 @@ private fun NiuDropdownRow(
     expanded: Boolean,
     setExpanded: (Boolean) -> Unit,
     searchAnchor: Boolean = true,
+    valueModifier: Modifier = Modifier,
     onSelect: (Int) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -2214,6 +2217,7 @@ private fun NiuDropdownRow(
         Spacer(Modifier.width(6.dp))
         Box {
             OutlinedButton(
+                modifier = valueModifier,
                 onClick = { setExpanded(true) },
                 enabled = enabled,
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),

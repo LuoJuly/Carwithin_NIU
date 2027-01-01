@@ -93,7 +93,7 @@ class NiuDiagnosticFormatTest {
         assertTrue(summary.contains("H.264 60 FPS"))
         assertTrue(summary.contains("6000 kbps"))
         assertTrue(summary.contains("GOP 1 s"))
-        assertTrue(summary.contains("SPS 自动"))
+        assertTrue(summary.contains("SPS ${NiuLoc.tr("跟随系统（默认）")}"))
         assertTrue(summary.contains("倒计数"))
         assertTrue(summary.contains("CRC16"))
         assertTrue(summary.contains("逐片 1 ms"))

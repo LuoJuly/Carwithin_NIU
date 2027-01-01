@@ -92,7 +92,7 @@ internal object NiuLocTable026 {
         "手动启动" to "Manual start",
         "手动框选" to "Manual selection",
         "手动框选区域" to "Manually select area",
-        "手动等级只改写输出 SPS 的 level_idc，用来兼容仪表的声明检查；不会改变编码器真实能力或码流内容。自动保留原 SPS。" to "Manual level rewrites only output SPS level_idc for dashboard declaration checks; does not change encoder real capability or stream content. Auto keeps original SPS.",
+        "智能匹配和手动指定等级只修改 SPS 中的等级声明，不会改变画质、码率或仪表解码能力。等级不合适时可能花屏或无法显示。修改后下次投屏生效。" to "Smart match and manual levels only change the level declared in the SPS. Image quality, bitrate and decoder capabilities stay the same. An incompatible level can cause artifacts or a blank screen. Changes apply the next time you start projection.",
         "手动覆盖 v{1}（仅估算）" to "Manual override v{1} (estimate only)",
         "手动覆盖协议 v{1}（仅估算）" to "Manual protocol override v{1} (estimate only)",
         "手动输入" to "Manual input",

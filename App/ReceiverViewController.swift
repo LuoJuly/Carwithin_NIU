@@ -14814,7 +14814,7 @@ extension ReceiverViewController {
                 targets(labels, path: path + [title], icon: icon, scope: scope) { [unowned self] in self.wifiPanelPage(panel, title: title) }
             }
             let encodingPath = [outputSettingsTitle, advanced, CWL("编码参数")]
-            targets([CWL("智能匹配")], path: encodingPath + [CWL("H.264 等级（SPS 声明）")],
+            targets([NiuSPSLevel.auto.title, NiuSPSLevel.smartMatchTitle], path: encodingPath + [CWL("H.264 等级（SPS 声明）")],
                     icon: "checkmark.shield.fill", scope: scope) { [unowned self] in self.niuSPSLevelPage() }
             targets([CWL("静止动效优化")], path: encodingPath + [CWL("关键帧间隔")],
                     icon: "film.fill", scope: scope) { [unowned self] in self.niuKeyframePage() }
@@ -17264,7 +17264,7 @@ extension ReceiverViewController {
 
     fileprivate func niuSPSLevelPage() -> SettingsPageController {
         page(CWL("H.264 等级（SPS 声明）")) { [unowned self] in
-            var smart = SettingsRow.action(CWL("智能匹配")) { [unowned self] in
+            var smart = SettingsRow.action(NiuSPSLevel.smartMatchTitle) { [unowned self] in
                 self.saveNiuAdvanced { $0.smartSps = true }
             }
             smart.checked = { NiuVideoSettings.load().advanced.smartSps }
@@ -17285,8 +17285,8 @@ extension ReceiverViewController {
                 return row
             }
             return [SettingsSection(
-                footer: CWL("自动保留原始等级。智能匹配按分辨率和帧率选择 2.2 或 3.0。"),
-                details: CWL("只改写输出码流 SPS 的 level_idc，用于兼容性排查；不会改变编码器或仪表硬件的实际能力。声明低于实际码流可能花屏或拒解，高于仪表支持也可能被拒绝。自动（0）保留 VideoToolbox 原始 SPS。修改后下次启动 CarPlay 生效。"),
+                footer: CWL("跟随系统保留编码器的原始等级。智能匹配按分辨率和帧率选择 2.2 或 3.0。"),
+                details: CWL("智能匹配和手动指定等级只修改 SPS 中的等级声明，不会改变画质、码率或仪表解码能力。等级不合适时可能花屏或无法显示。修改后下次投屏生效。"),
                 [smart] + rows)]
         }
     }

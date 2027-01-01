@@ -22,6 +22,16 @@ class NiuLocBehaviorTest {
     }
 
     @Test
+    fun h264LevelChoicesExplainTheDefaultAndCompatibilityMode() {
+        assertEquals("Follow system (default)", NiuLoc.tr(niuSpsLevelLabel(0)))
+        assertEquals("Smart match (compatibility mode)", NiuLoc.tr(NIU_SPS_SMART_LABEL))
+        assertEquals("3.0", niuSpsLevelLabel(30))
+        Locale.setDefault(Locale.SIMPLIFIED_CHINESE)
+        assertEquals("跟随系统（默认）", NiuLoc.tr(niuSpsLevelLabel(0)))
+        assertEquals("智能匹配（兼容模式）", NiuLoc.tr(NIU_SPS_SMART_LABEL))
+    }
+
+    @Test
     fun settingsDirectoryHasDistinctLocalizedDestinations() {
         assertEquals("Vehicle & Connection", NiuLoc.tr("车辆与连接"))
         assertEquals("Bluetooth Assist", NiuLoc.tr("蓝牙辅助"))

@@ -32,7 +32,7 @@ internal object NiuLocTable041 {
         "自动重连超时" to "Auto-reconnect timed out",
         "自动预算 {1}（协议预算 {2}）" to "Auto budget {1} (protocol budget {2})",
         "自动（{1} FPS）" to "Auto ({1} FPS)",
-        "自动（保留 SPS）" to "Auto (keep SPS)",
+        "跟随系统（默认）" to "Follow system (default)",
         "自定义" to "Custom",
         "自定义 CarPlay 显示区域" to "Custom CarPlay display area",
         "自定义图片准备失败" to "Custom image preparation failed",
