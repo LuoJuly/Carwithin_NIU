@@ -42,6 +42,7 @@ final class UltraCompositor: @unchecked Sendable {
     private var previousTrack: UltraTrack?
     private var musicCard = UltraMusicCard()
     private var previousDrawing: UltraDashboard.Drawing?
+    private var previousStrip: CGRect?
     private var nightStrip = false
     private var nextLightProbe: TimeInterval = 0
     private var overlay: CIImage?
@@ -229,15 +230,16 @@ final class UltraCompositor: @unchecked Sendable {
             let cy = strip.height*(plan.footer == nil ? 0.5 : 0.69)
             // Only the speed moves up to make room for pressure. Match the
             // center slot cleared by UltraDashboard.drawInstruments.
-            func readouts(_ start: CGFloat, _ end: CGFloat, centerY: CGFloat) -> CIImage {
-                let src = CGRect(x: start, y: 98, width: end-start, height: 106)
-                let scale = strip.width / 1920
-                let dst = CGRect(x: start*scale, y: centerY-h/2, width: src.width*scale, height: h)
+            let speedWidth = min(plan.size.width * (448.0 / 1920), strip.width / 3)
+            let sideWidth = (strip.width - speedWidth) / 2
+            func readouts(_ start: CGFloat, _ width: CGFloat, x: CGFloat, centerY: CGFloat, span: CGFloat) -> CIImage {
+                let src = CGRect(x: start, y: 98, width: width, height: 106)
+                let dst = CGRect(x: x, y: centerY-h/2, width: span, height: h)
                 return place(scene, from: src, to: dst)
             }
-            let row = readouts(736, 1184, centerY: cy)
-                .composited(over: readouts(0, 736, centerY: strip.midY))
-                .composited(over: readouts(1184, 1920, centerY: strip.midY))
+            let row = readouts(736, 448, x: strip.midX-speedWidth/2, centerY: cy, span: speedWidth)
+                .composited(over: readouts(0, 736, x: strip.minX, centerY: strip.midY, span: sideWidth))
+                .composited(over: readouts(1184, 736, x: strip.maxX-sideWidth, centerY: strip.midY, span: sideWidth))
             let color = nightStrip ? CIColor(red: 1, green: 1, blue: 1)
                 : CIColor(red: 14/255.0, green: 38/255.0, blue: 59/255.0)
             let ink = CIImage(color: color).cropped(to: strip)
@@ -253,7 +255,7 @@ final class UltraCompositor: @unchecked Sendable {
             }
         }
         if var footer = plan.footer {
-            let w = min(footer.width, footer.height*8.6)
+            let w = min(plan.media ? plan.left.width : footer.width, footer.height*8.6)
             footer = CGRect(x: footer.midX-w/2, y: footer.minY, width: w, height: footer.height)
             let row = CGRect(x: 660, y: 8, width: 600, height: 74)
             var pressure = place(scene, from: row, to: plan.ci(footer))
@@ -269,19 +271,24 @@ final class UltraCompositor: @unchecked Sendable {
         return result.cropped(to: plan.canvas)
     }
 
-    fileprivate static func localMapsMediaPicture(_ map: CIImage, plan: UltraPanel, snapToWindow: Bool = false) -> CIImage {
+    fileprivate static func localMapsMediaPicture(_ map: CIImage, plan: UltraPanel, overlay: CIImage?,
+                                                  snapToWindow: Bool = false) -> CIImage {
         let area = plan.ci(plan.videoMap)
         // Snap only codec rounding errors. For a different host aspect keep
         // the entire visible map and extend the edges outside the touch area.
         let picture = snapToWindow ? place(map, from: map.extent, to: area)
                                    : localWindowMap(map, in: area, canvas: area)
-        // Blur the same pixels in place, with room to sample across the top
-        // of the strip. The tint and readings are composited afterwards.
+        // Clip blur, tint and readings together so the side controls stay sharp.
+        guard let overlay else { return picture }
         let strip = plan.ci(plan.left)
-        let sample = strip.insetBy(dx: 0, dy: -4).intersection(area)
+        let sample = strip.insetBy(dx: -4, dy: -4).intersection(area)
         let blur = picture.cropped(to: sample).clampedToExtent()
             .applyingGaussianBlur(sigma: 1).cropped(to: strip)
-        return blur.composited(over: picture).cropped(to: plan.canvas)
+        var panel = overlay.cropped(to: strip).composited(over: blur)
+        if strip.minX > 0 {
+            panel = roundedMap(panel, rect: strip, radius: strip.height * 0.20, canvas: strip, over: nil)
+        }
+        return panel.composited(over: picture).cropped(to: plan.canvas)
     }
 
     private func wantsMain(_ panel: CVPixelBuffer?, source: UltraMapSource, now: TimeInterval) -> Bool {
@@ -384,7 +391,7 @@ final class UltraCompositor: @unchecked Sendable {
         let frame = hidden ? nil : instrumentsForFrame(dashboard.snapshot, now: now)
         let drawing = frame?.drawing
         let native = frame?.image
-        let plan = drawing.map { UltraPanel($0.selection.layout, output: dashboard.output, options: $0.options) }
+        var plan = drawing.map { UltraPanel($0.selection.layout, output: dashboard.output, options: $0.options) }
         let independent = input.source == .independent
         let currentTrack = drawing == nil || independent ? nil : cluster.currentTrack()
         // The music card covers only the upper area in MapsMedia. Keep the
@@ -453,6 +460,14 @@ final class UltraCompositor: @unchecked Sendable {
         guard let view = phoneOnly ? UltraView.cluster : requested.resolved(main: center != nil, cluster: hasPanel) else { return }
         let track = currentTrack
         let clusterVideo = independent ? input.frame : (mirror ? center : panel)
+        let dockCrop = mirror ? lastDock : nil
+        if !independent, plan?.media == true, let clusterVideo {
+            let frame = CGRect(x: 0, y: 0, width: CVPixelBufferGetWidth(clusterVideo),
+                               height: CVPixelBufferGetHeight(clusterVideo))
+            let source = dockCrop?.crop(frame) ?? frame
+            plan?.reserveNavigationEdges(source: source.size, outputScaleX: mirror ? dashboard.outputScaleX : 1)
+        }
+        let strip = plan?.media == true ? plan?.left : nil
         let card = independent || drawing == nil || track != nil ? nil : cluster.layer()
         let previousNight = nightStrip
         if plan?.media == true, let clusterVideo, now >= nextLightProbe {
@@ -461,7 +476,7 @@ final class UltraCompositor: @unchecked Sendable {
                 ?? drawing?.selection.dark ?? nightStrip
         }
         let changed = previousNight != nightStrip || previousView != view || drawing != previousDrawing ||
-                      previousScene !== native
+                      previousScene !== native || previousStrip != strip
         guard force || changed || track != previousTrack || previousCard != card?.revision ||
               (view == .secondary && previousPanel !== panel) ||
               ((view == .main || view == .pair) && previousMain !== center) || (drawing != nil && previousCluster !== clusterVideo) ||
@@ -492,6 +507,7 @@ final class UltraCompositor: @unchecked Sendable {
                 overlay = Self.arranged(raw, drawing: drawing, plan: plan, nightStrip: nightStrip)
             } else { overlay = nil }
             previousScene = native
+            previousStrip = strip
         }
         var musicPanel: UltraMusicPanel?
         var mapHit: UltraMapHit?
@@ -511,7 +527,7 @@ final class UltraCompositor: @unchecked Sendable {
                                                  width: width, height: height))
                 }
             }
-            if mirror, let cut = lastDock {
+            if let cut = dockCrop {
                 map = map.cropped(to: cut.crop(map.extent))
             }
             let video = plan.ci(plan.map)
@@ -523,7 +539,7 @@ final class UltraCompositor: @unchecked Sendable {
             if mirror, let center, track == nil {
                 mapHit = UltraMapHit(canvas: full.size, window: visible, source: map.extent,
                                      decoded: CIImage(cvPixelBuffer: center).extent.size, radius: mapRadius,
-                                     snapToWindow: snap, interactiveBounds: plan.media ? plan.map : nil)
+                                     snapToWindow: snap, blockedStrip: strip)
             }
             // Local bounded windows use one rounded mask over the intact scene;
             // music that fills the window becomes that mask's opaque source.
@@ -534,7 +550,7 @@ final class UltraCompositor: @unchecked Sendable {
             let musicFillsWindow = localBounded && music?.extent == video
             var picture: CIImage
             if plan.media {
-                picture = Self.localMapsMediaPicture(map, plan: plan, snapToWindow: snap)
+                picture = Self.localMapsMediaPicture(map, plan: plan, overlay: overlay, snapToWindow: snap)
             } else if localBounded {
                 let rect = musicFillsWindow ? video : plan.ci(visible)
                 let source: CIImage
@@ -548,7 +564,7 @@ final class UltraCompositor: @unchecked Sendable {
             } else {
                 picture = Self.fit(map, in: video).composited(over: CIImage(color: .black)).cropped(to: full)
             }
-            if !localBounded, let overlay { picture = overlay.composited(over: picture) }
+            if !plan.media, !localBounded, let overlay { picture = overlay.composited(over: picture) }
             if let music, !musicFillsWindow {
                 picture = music.composited(over: picture)
             } else if let card {
@@ -900,7 +916,10 @@ actor UltraThemePreviewRenderer {
                                     frontC: 9, rearC: 10, batteryC: 34, mosC: 38, weatherC: 17, weatherCode: 2,
                                     weatherIsDay: true)
         let drawing = UltraDashboard.Drawing(selection: selection, values: values, options: options, speedScale: speedScale)
-        let plan = UltraPanel(selection.layout, output: output, options: options)
+        var plan = UltraPanel(selection.layout, output: output, options: options)
+        if UltraMapSource.load() != .independent {
+            plan.reserveNavigationEdges(source: plan.videoMap.size)
+        }
         func snapshotImage(_ frame: CIImage) -> CGImage? {
             // The sample route above is always drawn on a dark basemap.
             let dials = UltraCompositor.arranged(frame, drawing: drawing, plan: plan, nightStrip: true)
@@ -909,7 +928,7 @@ actor UltraThemePreviewRenderer {
                 return context.createCGImage(dials, from: plan.canvas)
             }
             let picture = plan.media
-                ? dials.composited(over: UltraCompositor.localMapsMediaPicture(map, plan: plan))
+                ? UltraCompositor.localMapsMediaPicture(map, plan: plan, overlay: dials)
                 : UltraCompositor.roundedMap(map, rect: rect, radius: 0.092 * min(rect.width, rect.height),
                                              canvas: plan.canvas, over: dials)
             return context.createCGImage(picture, from: plan.canvas)

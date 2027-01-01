@@ -186,7 +186,7 @@ final class UltraTests: XCTestCase {
         let layout = UltraLayout(id: "c", name: "MapsMedia", active: [:], palettes: [])
         let canvas = CGSize(width: 640, height: 260)
         let options = UltraDisplayOptions(bottomPressure: true, proportion: .golden)
-        let panel = UltraPanel(layout, output: canvas, options: options)
+        var panel = UltraPanel(layout, output: canvas, options: options)
         let first = try XCTUnwrap(UltraDockCalibration(scope: "A", defaults: prefs))
         first.record(.init(edge: .left, pixels: 63), size: CGSize(width: 1280, height: 309), defaults: prefs)
         let initial = UltraDockSettings.load(prefs, calibration: first)
@@ -201,11 +201,15 @@ final class UltraTests: XCTestCase {
         let cut = try XCTUnwrap(next.crop(size: size, zone: panel.videoMap, detected: .left, innerBoundary: 108))
         let source = cut.crop(CGRect(origin: .zero, size: size))
         XCTAssertEqual(panel.fittedMap(source.size, outputScaleX: 1.25), panel.videoMap)
+        panel.reserveNavigationEdges(source: source.size, outputScaleX: 1.25)
         var hit = UltraMapHit(canvas: canvas, window: panel.videoMap, source: source, decoded: size,
-                              radius: 0, snapToWindow: true, interactiveBounds: panel.map)
+                              radius: 0, snapToWindow: true, blockedStrip: panel.left)
         let left = try XCTUnwrap(hit.point(x: 0, y: 0.3, view: .cluster, browser: false))
         XCTAssertEqual(left.0, 108.0 / 1408, accuracy: 0.00001)
         XCTAssertEqual(left.1, 0.3, accuracy: 0.00001)
+        let button = try XCTUnwrap(hit.point(x: 0.96, y: 0.92, view: .cluster, browser: false))
+        XCTAssertEqual(button.0, (108.0 + 1300.0 * 0.96) / 1408.0, accuracy: 0.00001)
+        XCTAssertEqual(button.1, 0.92, accuracy: 0.00001)
         hit.blocked = CGRect(x: 300, y: 120, width: 40, height: 25)
         XCTAssertNil(hit.point(x: 0.5, y: 0.5, view: .cluster, browser: false))
         XCTAssertNil(hit.point(x: 0.5, y: 0.8, view: .cluster, browser: false))
@@ -268,14 +272,29 @@ final class UltraTests: XCTestCase {
         XCTAssertEqual(load("B").fraction, 0.20, accuracy: 0.00001)
     }
 
-    func testMapsMediaSafeAreaExcludesOnlyTheCoveredMapPixels() {
-        let frame = CGSize(width: 1352, height: 520)
-        let fraction: CGFloat = 199.0 / 260
-        XCTAssertEqual(UltraDockSettings().safeHeight(for: frame, visibleFraction: fraction), 398)
-        XCTAssertEqual(UltraDockSettings(mode: .full).safeHeight(for: frame, visibleFraction: fraction), 398)
-        let bottom = UltraDockSettings(mode: .bottom, percent: 20)
-        XCTAssertEqual(bottom.safeHeight(for: CGSize(width: 1280, height: 650), visibleFraction: fraction), 528)
-        XCTAssertEqual(bottom.safeHeight(for: frame, visibleFraction: 1), 520)
+    func testMapsMediaCarPlayKeepsEdgeButtonsVisibleAndTappable() throws {
+        let layout = UltraLayout(id: "c", name: "MapsMedia", active: [:], palettes: [])
+        for size in [CGSize(width: 640, height: 260), CGSize(width: 800, height: 260),
+                     CGSize(width: 345, height: 255)] {
+            for pressure in [false, true] {
+                var panel = UltraPanel(layout, output: size, options: .init(bottomPressure: pressure))
+                XCTAssertEqual(panel.left.width, size.width) // Independent map
+                let cardArea = panel.map
+                panel.reserveNavigationEdges(source: size)
+                XCTAssertEqual(panel.videoMap, panel.canvas)
+                XCTAssertEqual(panel.map, cardArea)
+                XCTAssertEqual(panel.left.midX, panel.canvas.midX)
+                XCTAssertGreaterThanOrEqual(panel.left.minX, size.height * 0.18)
+                let hit = UltraMapHit(canvas: size, window: panel.videoMap, source: panel.canvas,
+                                      decoded: size, radius: 0, blockedStrip: panel.left)
+                for x in [0.05, 0.95] {
+                    let point = try XCTUnwrap(hit.point(x: x, y: 0.95, view: .cluster, browser: false))
+                    XCTAssertEqual(point.0, x, accuracy: 0.0001)
+                    XCTAssertEqual(point.1, 0.95, accuracy: 0.0001)
+                }
+                XCTAssertNil(hit.point(x: 0.5, y: 0.95, view: .cluster, browser: false))
+            }
+        }
     }
 
     func testMapsMediaEdgeExtensionKeepsDockAndPaddingOutOfTouchArea() throws {
@@ -283,23 +302,27 @@ final class UltraTests: XCTestCase {
         let decoded = CGSize(width: 1280, height: 404)
         for width: CGFloat in [800, 640] {
             let size = CGSize(width: width, height: 260)
-            let panel = UltraPanel(layout, output: size, options: .init(bottomPressure: true, proportion: .golden))
+            var panel = UltraPanel(layout, output: size, options: .init(bottomPressure: true, proportion: .golden))
             XCTAssertEqual(panel.map.height, 199)
             let cut = try XCTUnwrap(UltraDockSettings().crop(size: decoded, zone: panel.videoMap,
                                                             detected: .left, innerBoundary: 63))
             let source = cut.crop(CGRect(origin: .zero, size: decoded))
+            panel.reserveNavigationEdges(source: source.size)
             let visible = panel.fittedMap(source.size)
+            XCTAssertGreaterThanOrEqual(panel.left.minX - visible.minX, visible.height * 0.18)
             XCTAssertEqual(visible.width / visible.height, 1217.0 / 404, accuracy: 0.0001)
             XCTAssertEqual(visible.midX, panel.videoMap.midX, accuracy: 0.001)
             XCTAssertEqual(visible.midY, panel.videoMap.midY, accuracy: 0.001)
             let hit = UltraMapHit(canvas: size, window: panel.videoMap, source: source, decoded: decoded,
-                                  radius: 0, interactiveBounds: panel.map)
+                                  radius: 0, blockedStrip: panel.left)
             let y = Double(panel.videoMap.midY / size.height)
             let center = try XCTUnwrap(hit.point(x: 0.5, y: y, view: .cluster, browser: false))
             XCTAssertEqual(center.0, Double(source.midX / decoded.width), accuracy: 0.0001)
             XCTAssertNil(hit.point(x: 0.5, y: 0.82, view: .cluster, browser: false))
             if width == 800 {
                 XCTAssertTrue((8...9).contains(visible.minX))
+                XCTAssertNotNil(hit.point(x: 0.94, y: 0.95, view: .cluster, browser: false))
+                XCTAssertNil(hit.point(x: 0.999, y: 0.95, view: .cluster, browser: false))
                 XCTAssertNil(hit.point(x: 0.001, y: y, view: .cluster, browser: false))
                 XCTAssertNil(hit.point(x: 0.999, y: y, view: .cluster, browser: false))
             } else {

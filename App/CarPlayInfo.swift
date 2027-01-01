@@ -28,20 +28,20 @@ enum CarPlayInfo {
         return ((clamped - 30) + 2) / 5 * 5 + 30
     }
 
+    // Some navigation apps stop painting the map at the safe-area boundary.
+    // Keep the negotiated viewport intact and avoid controls in the local overlay.
+    private static func viewArea(_ area: [String: Any]) -> [String: Any] {
+        var view = area
+        var safe = area
+        safe["drawUIOutsideSafeArea"] = true
+        view["safeArea"] = safe
+        return view
+    }
+
     static func build(_ config: ReceiverConfiguration) -> [String: Any] {
         let drawn = config.dashboardLayout.carPlay
         let area: [String: Any] = ["widthPixels": Int(drawn.width), "heightPixels": Int(drawn.height),
                                    "originXPixels": Int(drawn.minX), "originYPixels": Int(drawn.minY)]
-        var view = area
-        var safe = area
-        safe["drawUIOutsideSafeArea"] = true
-        // Keep a full-bleed map while asking the sender to lay out controls above the strip.
-        if let ultra = config.cluster?.ultra, ultra.mapSource.usesMainVideo,
-           ultra.initialVisibleMapFraction < 1, !drawn.isEmpty {
-            safe["heightPixels"] = ultra.dockSettings.safeHeight(for: drawn.size,
-                                                                visibleFraction: ultra.initialVisibleMapFraction)
-        }
-        view["safeArea"] = safe
         let widthPhysical = config.widthPhysicalMM
         // NWT150 Pro 2025 instrument aspect correction from issue #421.
         let ratio = config.motorcycleProfile == .nwt150Pro2025 ? 1.08 : 1.0
@@ -52,7 +52,7 @@ enum CarPlayInfo {
             "features": displayFeatureHighFidelityTouch | displayFeatureKnobs, "primaryInputDevice": 1,
             // 0 = automatic; the live day/night state follows with setNightMode.
             "uiAppearanceMode": 0, "uiAppearanceSetting": 0, "mapAppearanceMode": 0, "mapAppearanceSetting": 0,
-            "viewAreas": [view], "initialViewArea": 0]
+            "viewAreas": [viewArea(area)], "initialViewArea": 0]
         let resource: [String: Any] = ["resourceID": 1, "transferType": 1, "transferPriority": 100,
             "takeConstraint": 100, "borrowConstraint": 100, "unborrowConstraint": 100]
         var resources = [resource]
@@ -83,20 +83,11 @@ enum CarPlayInfo {
             if let size = config.cluster?.ultra?.localMapSize {
                 let width = Int(size.width), height = Int(size.height)
                 let box = ["widthPixels": width, "heightPixels": height, "originXPixels": 0, "originYPixels": 0]
-                var viewport: [String: Any] = box
-                var inset = viewport
-                inset["drawUIOutsideSafeArea"] = true
-                if let ultra = config.cluster?.ultra, ultra.mapSource.needsSecondaryVideo,
-                   ultra.initialVisibleMapFraction < 1 {
-                    inset["heightPixels"] = UltraDockSettings(mode: .full).safeHeight(
-                        for: size, visibleFraction: ultra.initialVisibleMapFraction)
-                }
-                viewport["safeArea"] = inset
                 map["widthPixels"] = width
                 map["heightPixels"] = height
                 map["widthPhysical"] = max(1, Int((Double(widthPhysical * width) / Double(config.width)).rounded()))
                 map["heightPhysical"] = max(1, Int((Double(widthPhysical * height) / Double(config.width)).rounded()))
-                map["viewAreas"] = [viewport]
+                map["viewAreas"] = [viewArea(box)]
             }
             info["displays"] = [display, map]
         }
