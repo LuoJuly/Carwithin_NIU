@@ -1,7 +1,5 @@
 package com.example.carwithin
 
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Email
 import androidx.compose.runtime.Composable
 
 internal const val niuUsageNotes = "请停车操作。按年款和屏幕尺寸选择车型，改装车以实际安装的仪表为准。"
@@ -29,7 +27,7 @@ internal fun NiuUsageGuide(
         Setting(NiuQuickSetupWand, IconBlue, "可选快速方式",
             subtitle = "在「设置 → 车辆与连接 → 一键配置」完成首次配置，不影响下方手动步骤。请停车操作：登录小牛账号并选车，多车时确认本次投屏的车辆；若找到本车唯一且有效的关联配置，可直接复用。")
         Rule()
-        Setting(SettingsSymbols.ShieldCheck, IconTeal, "按提示连接并保存",
+        Setting(SettingsSymbols.ShieldFilled, IconTeal, "按提示连接并保存",
             subtitle = "首次配置按推荐和实际网络确认方式，再按提示连接仪表，保存并应用。可点已完成步骤返回修改，保存后回首页手动开始投屏。下方为手动配置，完成一键配置后无需再做一遍。")
     }
     Group("1. 确认车型") {
@@ -45,7 +43,7 @@ internal fun NiuUsageGuide(
         when {
             firstUse -> Setting(SettingsSymbols.Wifi, IconTeal, "按车型选择连接方式",
                 subtitle = "仪表 Wi-Fi 和 Wi-Fi 直连可跳过账号和蓝牙步骤。兼容 Wi-Fi 和手机 Wi-Fi 需要蓝牙配网。选好车型后，回这里查看对应步骤。")
-            ble -> Setting(SettingsSymbols.ShieldCheck, IconTeal, "启动时自动授权",
+            ble -> Setting(SettingsSymbols.ShieldFilled, IconTeal, "启动时自动授权",
                 subtitle = "回首页开始投屏，App 会连接并授权所选仪表。蓝牙传图无需开启手机热点；魔术轮可在「设置 → 声音与按键 → 魔术轮与按键」开关、反转或抓取。")
             dashboardAP -> Setting(SettingsSymbols.Wifi, IconTeal, "设置兼容 Wi-Fi", enabled = editable,
                 subtitle = "在「Wi-Fi 预设」选择「兼容 Wi-Fi」并保存。回首页启动投屏时，应用会自动请求开启仪表热点。首次使用请按提示绑定网络。",
@@ -74,7 +72,7 @@ internal fun NiuUsageGuide(
             Setting(SettingsSymbols.Layers, IconGreen, "独立地图",
                 subtitle = "选「地图」，打开设置预览路线，再点「开始投屏」。无需启动 CarLife。")
         } else {
-            Setting(SettingsSymbols.Layers, IconGreen, "地图与仪表",
+            Setting(SettingsSymbols.Location, IconGreen, "地图与仪表",
                 subtitle = "在首页选「地图」或「仪表」，确认预览后开始投屏。这两种来源无需启动 CarLife。")
             Rule()
             Setting(SettingsSymbols.Monitor, IconPurple, "手机画面",
@@ -85,14 +83,14 @@ internal fun NiuUsageGuide(
         Group("账号与蓝牙（可选）") { NiuPairingGuide(editable, openAccount, openBle) }
     }
     Group("常见问题") {
-        Setting(SettingsSymbols.Antenna, IconOrange, "找不到仪表",
+        Setting(SettingsSymbols.Radio, IconOrange, "找不到仪表",
             subtitle = if (bluetooth || firstUse) "核对账号里的车辆和蓝牙预设，允许附近设备访问。打开「蓝牙预设 → 编辑蓝牙」扫描并选择自己的仪表，断开其他手机连接后重试。"
                 else "确认仪表已开启投屏，检查 Wi-Fi 连接和附近设备权限，再重新连接。")
         Rule()
-        Setting(SettingsSymbols.RotateCcw, IconOrange, "已连接但没有画面",
+        Setting(SettingsSymbols.Clockwise, IconOrange, "已连接但没有画面",
             subtitle = "先点「刷新画面」。若地图能显示，只有 CarLife 卡住，请重新启动本机 CarLife 并检查系统授权。")
         Rule()
-        Setting(SettingsSymbols.Document, IconGray, "导出日志",
+        Setting(SettingsSymbols.LogFile, IconGray, "导出日志",
             subtitle = "在「设置 → 诊断与日志 → 日志」开启调试模式。重现问题后点「导出普通日志」。")
     }
 }
@@ -103,7 +101,7 @@ private fun NiuPairingGuide(editable: Boolean, openAccount: () -> Unit, openBle:
         subtitle = "选择账号区域，输入账号和密码，点「登录并获取车辆」。有多辆车时，选中本次投屏的车辆。",
         onClick = openAccount)
     Rule()
-    Setting(SettingsSymbols.Antenna, IconBlue, "连接蓝牙", enabled = editable,
+    Setting(SettingsSymbols.Radio, IconBlue, "连接蓝牙", enabled = editable,
         subtitle = "打开仪表和手机蓝牙，在「蓝牙预设」点「编辑蓝牙」打开蓝牙管理，扫描、保存并选择自己的仪表。",
         onClick = openBle)
 }
@@ -131,7 +129,7 @@ internal fun FeedbackGuide(
         Setting(SettingsSymbols.Car, IconIndigo, "提供仪表信息",
             subtitle = "写明车型、年款、仪表尺寸、固件版本和官方 App 能否投屏。普通故障无需抓包。")
         Rule()
-        Setting(SettingsSymbols.Antenna, IconBlue, "蓝牙 HCI 抓包",
+        Setting(SettingsSymbols.Radio, IconBlue, "蓝牙 HCI 抓包",
             subtitle = "安卓步骤 · 蓝牙连接、配网和图片投屏", onClick = openBluetooth)
         Rule()
         Setting(SettingsSymbols.Wifi, IconGreen, "Wi-Fi 抓包",
@@ -141,15 +139,15 @@ internal fun FeedbackGuide(
         Setting(SettingsSymbols.Phone, IconBlue, "描述问题或建议",
             subtitle = "附上手机型号、系统版本、App 版本和提交号、投屏方式、预期和实际表现。功能建议可直接提交。")
         Rule()
-        Setting(SettingsSymbols.ShieldCheck, IconOrange, "公开前检查隐私",
+        Setting(SettingsSymbols.Privacy, IconOrange, "公开前检查隐私",
             subtitle = "只附脱敏日志和截图，遮住账号、车架号、SN、设备地址、位置、热点名称、密码和令牌。原始抓包和系统报告请勿公开。")
         Rule()
-        Setting(SettingsSymbols.Book, IconGray, "查看已有 Issue", external = true, onClick = openIssues)
+        Setting(SettingsSymbols.SearchText, IconGray, "查看已有 Issue", external = true, onClick = openIssues)
         Rule()
-        Setting(SettingsSymbols.ShareTriangle, IconBlue, "新建 Issue", external = true, onClick = newIssue)
+        Setting(SettingsSymbols.Send, IconBlue, "新建 Issue", external = true, onClick = newIssue)
     }
     Group("仅适配新车型/抓包文件反馈") {
-        Setting(Icons.Outlined.Email, IconBlue, "联系小牛版作者 LuoJuly", subtitle = SUPPORT_EMAIL, onClick = contactAuthor)
+        Setting(SettingsSymbols.Email, IconBlue, "联系小牛版作者 LuoJuly", subtitle = SUPPORT_EMAIL, onClick = contactAuthor)
     }
 }
 
@@ -159,7 +157,7 @@ internal fun BluetoothCaptureGuide() {
         Setting(SettingsSymbols.Phone, IconIndigo, "1. 打开开发者选项",
             subtitle = "在「设置 → 关于手机」连续点击「版本号」7 次。部分手机的版本号在「软件信息」里。")
         Rule()
-        Setting(SettingsSymbols.Antenna, IconBlue, "2. 开启蓝牙 HCI 日志",
+        Setting(SettingsSymbols.Radio, IconBlue, "2. 开启蓝牙 HCI 日志",
             subtitle = "在「开发者选项」搜索并开启「蓝牙 HCI 信息收集日志」，再关闭并重新打开蓝牙。")
         Rule()
         Setting(SettingsSymbols.Car, IconGreen, "3. 记录一次投屏",
@@ -172,7 +170,7 @@ internal fun BluetoothCaptureGuide() {
             subtitle = "关闭蓝牙 HCI 日志，重启蓝牙。解压 ZIP 搜索 btsnoop_hci.log。部分系统不提供该文件，反馈时说明即可。")
     }
     Group("提交前") {
-        Setting(SettingsSymbols.ShieldCheck, IconOrange, "原始文件仅保存在本机",
+        Setting(SettingsSymbols.Privacy, IconOrange, "原始文件仅保存在本机",
             subtitle = "在 Issue 中说明已抓包，和维护者确认安全的传递方式。请勿公开上传抓包、完整报告或分享链接。")
     }
 }
@@ -180,7 +178,7 @@ internal fun BluetoothCaptureGuide() {
 @Composable
 internal fun WifiCaptureGuide(getPcap: () -> Unit) {
     Group("安卓 · 申请车型适配") {
-        Setting(SettingsSymbols.ShareTriangle, IconBlue, "获取 PCAPdroid", external = true, onClick = getPcap)
+        Setting(SettingsSymbols.Download, IconBlue, "获取 PCAPdroid", external = true, onClick = getPcap)
         Rule()
         Setting(SettingsSymbols.Sliders, IconIndigo, "1. 仅选择投屏应用",
             subtitle = "打开 PCAPdroid，在「应用过滤器」中只选用于投屏的官方 App，导出方式选「PCAP 文件」。")
@@ -194,11 +192,11 @@ internal fun WifiCaptureGuide(getPcap: () -> Unit) {
         Setting(SettingsSymbols.Document, IconBlue, "4. 停止并保存",
             subtitle = "回到 PCAPdroid 停止抓包，在保存位置查找 .pcap 文件，通常在「下载 → PCAPdroid」。")
         Rule()
-        Setting(SettingsSymbols.Router, IconOrange, "未抓到仪表流量",
+        Setting(SettingsSymbols.WifiAlert, IconOrange, "未抓到仪表流量",
             subtitle = "本地 VPN 可能影响连接，部分局域网流量也可能绕过 VPN。停止抓包后复测，在 Issue 中说明差异。")
     }
     Group("提交前") {
-        Setting(SettingsSymbols.ShieldCheck, IconOrange, "原始文件仅保存在本机",
+        Setting(SettingsSymbols.Privacy, IconOrange, "原始文件仅保存在本机",
             subtitle = "在 Issue 中说明已抓包，和维护者确认安全的传递方式。请勿公开上传抓包、完整报告或分享链接。")
     }
 }

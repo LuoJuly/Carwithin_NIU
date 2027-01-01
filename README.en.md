@@ -18,7 +18,7 @@ This fork incorporates general fixes and other vehicle profiles from [the upstre
 
 ## Home and settings
 
-iOS has four tabs, Home, Map, Dashboard and Settings. Android adds Cast between Dash and Settings. On Home, tap the vehicle card to select a NIU dashboard. Its profile determines whether projection uses Wi-Fi or Bluetooth. You can also choose a model in Settings → Vehicle & Connection → Projection Mode. Switching tabs lets you preview a map or dashboard without changing an active projection.
+iOS has four tabs, Home, Map, Dashboard and Settings. Android adds Cast between Dash and Settings. On Home, tap the vehicle card to select a NIU dashboard. Its profile determines whether projection uses Wi-Fi or Bluetooth. You can also choose a model in Settings → Vehicle & Connection → Projection Mode. Tap a map or dashboard preview on Home, or open its settings from the menu or search, to switch directly to that tab. On Android, screen mirroring settings open the Cast tab. Switching tabs leaves an active projection unchanged.
 
 Open **Settings → Vehicle & Connection → Projection Mode → General Projection**. iOS offers LAN Browser, CarLife, CarLink (experimental) and AirPlay. Android offers LAN Browser and uses CarLife as the video source. Connect the receiver to the same network, then open the address shown on Home in its browser. For browser audio, choose **Audio & Controls → Sound** on iOS or **Audio & Controls → Audio Output** on Android, then enable Wi-Fi audio.
 

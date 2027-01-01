@@ -25,7 +25,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import com.example.carwithin.LocalizedText as Text
@@ -393,7 +392,7 @@ internal fun NiuKqiCredentialScreen(
             Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                 SettingIcon(SettingsSymbols.ShieldCheck, IconGreen, !busy)
                 Text("保持登录", modifier = Modifier.weight(1f).padding(start = 10.dp))
-                androidx.compose.material3.Switch(checked = keepLogin, enabled = !busy,
+                NiuSwitch(checked = keepLogin, enabled = !busy,
                     onCheckedChange = { enabled ->
                         keepLogin = enabled
                         if (!enabled) autoRelogin = false
@@ -409,7 +408,7 @@ internal fun NiuKqiCredentialScreen(
             Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                 SettingIcon(SettingsSymbols.Refresh, IconBlue, !busy && keepLogin)
                 Text("自动重新登录", modifier = Modifier.weight(1f).padding(start = 10.dp))
-                androidx.compose.material3.Switch(checked = autoRelogin, enabled = !busy && keepLogin,
+                NiuSwitch(checked = autoRelogin, enabled = !busy && keepLogin,
                     onCheckedChange = { enabled ->
                         autoRelogin = enabled
                         scope.launch {
@@ -433,7 +432,7 @@ internal fun NiuKqiCredentialScreen(
         }
     }
     val form: @Composable () -> Unit = {
-        Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface) {
+        Surface(shape = SettingsCardShape, color = MaterialTheme.colorScheme.surface) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (!standalone && accountMode) {
                     keepLoginRow()
@@ -453,20 +452,11 @@ internal fun NiuKqiCredentialScreen(
                         ) { RawText(vehicle.selectionLabel) }
                     }
                 } else {
-                    if (!standalone) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            enabled = !busy,
-                            selected = accountMode,
-                            onClick = { accountMode = true },
-                            label = { Text("账号登录") },
-                        )
-                        FilterChip(
-                            enabled = !busy,
-                            selected = !accountMode,
-                            onClick = { accountMode = false },
-                            label = { Text("粘贴 JSON") },
-                        )
-                    }
+                    if (!standalone) NiuSegmentedPillBar(
+                        labels = listOf("账号登录" to "账号登录", "粘贴 JSON" to "粘贴 JSON"),
+                        selectedIndex = if (accountMode) 0 else 1,
+                        enabled = !busy,
+                    ) { accountMode = it == 0 }
                     if (accountMode) {
                         Text("账号区域", style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -539,7 +529,7 @@ internal fun NiuKqiCredentialScreen(
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             if (standalone) saved?.let { vehicle ->
-                Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface) {
+                Surface(shape = SettingsCardShape, color = MaterialTheme.colorScheme.surface) {
                     Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Icon(Icons.Outlined.CheckCircle, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
@@ -582,7 +572,7 @@ internal fun NiuKqiCredentialScreen(
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface) {
+                Surface(shape = SettingsCardShape, color = MaterialTheme.colorScheme.surface) {
                     TextButton(
                         modifier = Modifier.fillMaxWidth(), enabled = !busy,
                         onClick = {
@@ -603,7 +593,7 @@ internal fun NiuKqiCredentialScreen(
                         },
                     ) { Text("刷新车辆授权") }
                 }
-                Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface) {
+                Surface(shape = SettingsCardShape, color = MaterialTheme.colorScheme.surface) {
                     TextButton(modifier = Modifier.fillMaxWidth(), onClick = { confirmRemove = true }, enabled = !busy) {
                         Text("移除本机车辆凭据", color = MaterialTheme.colorScheme.error)
                     }
@@ -649,7 +639,7 @@ private fun NiuRecommendationCard(
     var confirming by remember(vehicle) { mutableStateOf(false) }
     var result by remember(vehicle) { mutableStateOf<String?>(null) }
     val model = advice.model
-    Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.primaryContainer) {
+    Surface(shape = SettingsCardShape, color = MaterialTheme.colorScheme.primaryContainer) {
         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("推荐投屏方式", style = MaterialTheme.typography.labelMedium)
             Text(advice.title, style = MaterialTheme.typography.titleMedium)

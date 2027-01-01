@@ -26,7 +26,7 @@ import java.util.Locale
 internal data class RememberedBattery(val id: String, val name: String, val protocol: String?)
 
 private val batteryBlue = Color(0xFF317BE6)
-private val batteryGreen = Color(0xFF367E49)
+private val batteryGreen = IconGreen
 private val batteryRed = Color(0xFFBA3650)
 private val batteryIndigo = Color(0xFF584CE2)
 
@@ -44,7 +44,7 @@ internal fun BatteryOverview(service: ProjectionService, toggle: (Boolean) -> Un
         BatteryDivider()
         BatteryNote(batteryConnectionStatus(enabled, saved, connection, broadcast, frame.reading))
         BatteryDivider()
-        Setting(SettingsSymbols.Bluetooth, batteryBlue, "连接设备", saved?.name ?: "未选择", rawDetail = saved != null, onClick = device)
+        Setting(SettingsSymbols.Radio, IconBlue, "连接设备", saved?.name ?: "未选择", rawDetail = saved != null, onClick = device)
     }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Group("实时电池") { BatteryMetrics(frame.reading.takeIf { enabled }) }
@@ -52,15 +52,15 @@ internal fun BatteryOverview(service: ProjectionService, toggle: (Boolean) -> Un
     }
     Group("显示与记录") {
         val protocol = saved?.protocol?.let { key -> ReadOnlyBms.entries.firstOrNull { it.name == key }?.title }
-        Setting(Icons.Outlined.Info, batteryBlue, "板型与支持范围",
+        Setting(SettingsSymbols.Chip, IconBlue, "板型与支持范围",
             protocol ?: if (saved != null) "小哈广播电量" else "未选择", onClick = support)
         Rule()
-        Setting(Icons.Outlined.Settings, batteryBlue, "卡片显示",
+        Setting(SettingsSymbols.Panel, IconBlue, "卡片显示",
             "${if (config.automatic) "自动推荐" else "${config.fields.size} 项"} · ${listOf("小", "中", "大")[config.size]}号", onClick = card)
         Rule()
-        Setting(Icons.Outlined.DateRange, batteryGreen, "本次统计与记录", onClick = records)
+        Setting(SettingsSymbols.Chart, IconGreen, "本次统计与记录", onClick = records)
         Rule()
-        Setting(Icons.Outlined.Info, batteryIndigo, "电池详情", onClick = details)
+        Setting(SettingsSymbols.Details, IconGray, "电池详情", onClick = details)
     }
 }
 
@@ -289,7 +289,7 @@ private fun batteryConnectionStatus(enabled: Boolean, saved: RememberedBattery?,
 
 @Composable
 private fun BatterySwitch(title: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    Setting(SettingsSymbols.Battery, IconTeal, title, trailing = { Switch(checked, onChange) })
+    Setting(SettingsSymbols.Battery, IconTeal, title, trailing = { NiuSwitch(checked, onChange) })
 }
 
 @Composable

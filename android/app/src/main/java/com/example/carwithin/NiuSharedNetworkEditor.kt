@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.runtime.key
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.LocalDensity
@@ -32,7 +34,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.ui.graphics.Color
-import androidx.compose.material3.Switch
 import com.example.carwithin.LocalizedText as Text
 import androidx.compose.material3.Text as RawText
 import androidx.compose.material3.TextButton
@@ -224,9 +225,9 @@ internal fun NiuSharedNetworkEditorDialog(
             val creating = editing == null
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(18.dp)) {
                 if (creating) Group {
-                    Setting(SettingsSymbols.Qr, accent, "扫描 Wi-Fi 二维码", enabled = editable) { scanning = true }
+                    Setting(SettingsSymbols.Qr, IconBlue, "扫描 Wi-Fi 二维码", enabled = editable) { scanning = true }
                     Rule()
-                    Setting(SettingsSymbols.Wifi, accent, "打开系统设置", external = true) {
+                    Setting(Icons.Outlined.Settings, IconGray, "打开系统设置", external = true) {
                         context.startActivity(android.content.Intent(android.provider.Settings.ACTION_WIFI_SETTINGS))
                     }
                     if (hotspotNeedsWpa2 && tempProfile != null) {
@@ -257,7 +258,7 @@ internal fun NiuSharedNetworkEditorDialog(
                         } else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             SettingIcon(SettingsSymbols.Wifi, IconBlue, editable)
                             Text("开放网络", Modifier.weight(1f).padding(start = 10.dp))
-                            Switch(checked = open, enabled = editable, onCheckedChange = {
+                            NiuSwitch(checked = open, enabled = editable, onCheckedChange = {
                                 if (creating) { newOpen = it; if (it) newPassword = "" }
                                 else { editOpen = it; if (it) editPassword = "" }
                                 status = ""

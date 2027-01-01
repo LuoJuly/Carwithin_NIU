@@ -92,7 +92,7 @@ internal object NiuLocTable010 {
         "左右滑动切换品牌图、模拟导航和 RGB 三色图。请停车后操作，无需启动 CarLife。" to "Swipe between the logo, demo route and RGB bars while parked. CarLife is not required.",
         "使用 Wi-Fi 直连" to "Use Wi-Fi Direct",
         "使用与上方完全相同的路由分类函数；不读取设备、不触碰真实注册表、不连接车辆。" to "Uses exact same route classification function as above; does not read devices, touch real registry, or connect vehicle.",
-        "使用九号右下角布局" to "Use Ninebot bottom-right layout",
+        "右下角竖版" to "Bottom-right portrait",
         "使用另一部手机的热点" to "Use another phone's hotspot",
         "使用已配置网络" to "Use configured network",
         "使用开放网络" to "Use open network",

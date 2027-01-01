@@ -751,7 +751,7 @@ private fun QuickChoiceRow(
     Surface(
         onClick = onClick,
         enabled = enabled,
-        shape = RoundedCornerShape(18.dp),
+        shape = SettingsCardShape,
         color = if (selected) colors.primaryContainer.copy(alpha = 0.55f) else colors.surface,
     ) {
         Row(
@@ -1320,7 +1320,7 @@ internal fun NiuQuickSetupScreen(
         if (!editable) {
             Surface(
                 color = MaterialTheme.colorScheme.errorContainer,
-                shape = RoundedCornerShape(18.dp),
+                shape = SettingsCardShape,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(
@@ -1343,7 +1343,7 @@ internal fun NiuQuickSetupScreen(
         error?.let { message ->
             Surface(
                 color = MaterialTheme.colorScheme.errorContainer,
-                shape = RoundedCornerShape(18.dp),
+                shape = SettingsCardShape,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(
@@ -1357,7 +1357,7 @@ internal fun NiuQuickSetupScreen(
         notice?.let { message ->
             Surface(
                 color = MaterialTheme.colorScheme.secondaryContainer,
-                shape = RoundedCornerShape(18.dp),
+                shape = SettingsCardShape,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(
@@ -1912,7 +1912,7 @@ internal fun NiuQuickSetupScreen(
                     }
                     Group("配置完成") {
                         Setting(
-                            SettingsSymbols.ShieldCheck, IconGreen, "已保存并应用",
+                            SettingsSymbols.Check, IconGreen, "已保存并应用",
                             subtitle = "已保存并应用，未自动启动投屏。",
                             chevron = false,
                         )

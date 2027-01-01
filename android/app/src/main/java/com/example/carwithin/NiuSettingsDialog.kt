@@ -11,7 +11,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -22,7 +21,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.Icons
@@ -35,7 +33,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import com.example.carwithin.LocalizedText as Text
 import androidx.compose.material3.Text as RawText
 import androidx.compose.material3.TextButton
@@ -55,8 +52,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -936,7 +931,7 @@ internal fun NiuVideoSettingsPage(
         }
     }
     Group("工具与诊断") {
-        Setting(SettingsSymbols.Repeat, IconOrange, "卡顿与断线",
+        Setting(SettingsSymbols.Wave, IconOrange, "卡顿与断线",
             subtitle = "链路卡顿自动重连") { panel = WifiOutputPanel.HEARTBEAT }
         Rule()
         Setting(SettingsSymbols.Refresh, IconGreen, "手动刷新与重连") { panel = WifiOutputPanel.REPAIR }
@@ -2189,7 +2184,7 @@ private fun NiuSwitchRow(
             )
         }
         Spacer(Modifier.width(8.dp))
-        Switch(checked = checked, onCheckedChange = null, enabled = enabled)
+        NiuSwitch(checked = checked, onCheckedChange = null, enabled = enabled)
     }
 }
 
@@ -2209,19 +2204,24 @@ private fun NiuDropdownRow(
 ) {
     val colors = MaterialTheme.colorScheme
     val anchor = if (searchAnchor) Modifier.settingsTarget(label) else Modifier
-    Row(Modifier.fillMaxWidth().then(anchor).padding(horizontal = 2.dp, vertical = 2.dp),
-        verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        Modifier.fillMaxWidth().then(anchor)
+            .clickable(enabled = enabled, role = Role.Button) { setExpanded(true) }
+            .heightIn(min = 48.dp).padding(horizontal = 2.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
         NiuSettingIcon(icon, accent, enabled)
-        Spacer(Modifier.width(10.dp))
-        Text(label, Modifier.weight(1f))
-        Spacer(Modifier.width(6.dp))
-        Box {
-            OutlinedButton(
-                modifier = valueModifier,
-                onClick = { setExpanded(true) },
-                enabled = enabled,
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-            ) { Text(value) }
+        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge,
+            color = if (enabled) colors.onSurface else colors.onSurfaceVariant)
+        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(value, Modifier.weight(1f, fill = false).then(valueModifier),
+                    textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                    style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+                if (enabled) Icon(SettingsSymbols.Selector, null, Modifier.size(18.dp),
+                    tint = colors.onSurfaceVariant.copy(alpha = 0.65f))
+            }
             DropdownMenu(expanded, { setExpanded(false) }) {
                 options.forEachIndexed { index, option ->
                     DropdownMenuItem(

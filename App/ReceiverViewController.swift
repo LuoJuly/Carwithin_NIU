@@ -4896,10 +4896,16 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     private func returnToNiuHome() {
-        guard let tabs = phoneTabs, let home = tabs.viewControllers?.first else { return }
-        guard tabBarController(tabs, shouldSelect: home) else { return }
-        tabs.selectedViewController = home
-        syncIdleHomePreview()
+        selectNiuTab(at: 0)
+    }
+
+    private func selectNiuTab(at index: Int) {
+        guard let tabs = phoneTabs, let pages = tabs.viewControllers, pages.indices.contains(index) else { return }
+        let destination = pages[index]
+        // Programmatic selection skips UIKit's delegate callbacks. Use the same preview lifecycle as a tap.
+        guard tabBarController(tabs, shouldSelect: destination) else { return }
+        tabs.selectedViewController = destination
+        tabBarController(tabs, didSelect: destination)
     }
 
     private func configureNiuPreview(_ navigation: UINavigationController, mode: NiuProjectionSourceMode) {
@@ -18923,6 +18929,21 @@ extension ReceiverViewController {
             statusLabel.text = CWL("当前为 CarPlay 默认来源；选择独立来源后再打开独立控制页。")
             return
         }
+        if let tabs = phoneTabs {
+            let index = mode == .liveMap ? 1 : 2
+            if let navigation = settingsNavigation, navigation.tabBarController !== tabs {
+                // A shortcut can present settings as a sheet above the phone tabs.
+                settingsNavigation = nil
+                navigation.dismiss(animated: true) { [weak self] in
+                    self?.settingsDismissed()
+                    self?.selectNiuTab(at: index)
+                }
+            } else {
+                selectNiuTab(at: index)
+            }
+            return
+        }
+        // The tablet layout has no bottom tabs.
         let targetSize = independentTargetSize(for: outputMode, sourceMode: mode)
         let controller = NiuIndependentProjectionViewController(coordinator: independentCoordinator, mode: mode,
                                                                initialTargetSize: targetSize, isBLEOutput: outputMode == .niuBLE)

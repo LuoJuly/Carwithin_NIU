@@ -743,20 +743,12 @@ internal fun NiuBleImagePreviewDialog(
                 )
                 Spacer(Modifier.height(8.dp))
                 if (!singleTest) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = firstFrame,
-                            onClick = { firstFrame = true },
-                            enabled = !transferBusy,
-                            label = { Text("首帧 Q$firstQuality") },
-                        )
-                        FilterChip(
-                            selected = !firstFrame,
-                            onClick = { firstFrame = false },
-                            enabled = !transferBusy,
-                            label = { Text("后续 Q$subsequentQuality") },
-                        )
-                    }
+                    NiuSegmentedPillBar(
+                        labels = listOf("首帧 Q$firstQuality" to "首帧 Q$firstQuality",
+                            "后续 Q$subsequentQuality" to "后续 Q$subsequentQuality"),
+                        selectedIndex = if (firstFrame) 0 else 1,
+                        enabled = !transferBusy,
+                    ) { firstFrame = it == 0 }
                     Text(
                         NiuLoc.tr("首帧 $firstSampleBytes 字节 · 后续 $subsequentSampleBytes 字节") +
                             if (prepared != null) " · 当前使用自定义图片" else " · 当前使用示例图",

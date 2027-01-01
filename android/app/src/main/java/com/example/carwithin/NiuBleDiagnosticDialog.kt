@@ -62,10 +62,11 @@ internal fun NiuBleDiagnosticPanel(log: NiuBleDiagnosticLog) {
     val content: @Composable () -> Unit = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             RawText(snapshot.summary, style = MaterialTheme.typography.bodySmall)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(!offline, { offline = false }, { Text("实车通信") })
-                FilterChip(offline, { offline = true }, { Text("本地测试") })
-            }
+            NiuSegmentedPillBar(
+                labels = listOf("实车通信" to "实车通信", "本地测试" to "本地测试"),
+                selectedIndex = if (offline) 1 else 0,
+                enabled = true,
+            ) { offline = it == 1 }
             val entries = if (offline) snapshot.simulation else snapshot.vehicle
             key(offline) {
                 LazyColumn(if (expanded) Modifier.weight(1f).fillMaxWidth() else Modifier.fillMaxWidth().height(148.dp),

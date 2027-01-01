@@ -3954,7 +3954,7 @@ internal fun NiuNetworkSetupDialog(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        Switch(checked = startAfterSetup, enabled = !busy, onCheckedChange = { startAfterSetup = it })
+                        NiuSwitch(checked = startAfterSetup, enabled = !busy, onCheckedChange = { startAfterSetup = it })
                     }
                     if (startAfterSetup && dashboard && boundInfo.status != NiuDashboardJoinStatus.READY) {
                         Text("当前未绑定可用预设，「请求热点」不会自动启动投屏；请先扫码或手填绑定预设。",

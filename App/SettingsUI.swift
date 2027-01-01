@@ -409,7 +409,9 @@ final class NiuHomeVehicleButton: UIControl {
         var detail = parts.dropFirst().joined(separator: " · ")
         if !title.isEmpty && detail.hasPrefix(title) { detail.removeFirst(title.count) }
         let brand = CWL("小牛")
-        let shortModel = model.hasPrefix(brand + " ") ? String(model.dropFirst(brand.count + 1)) : model
+        let prefix = CWL("一键配置 · {1}", [""])
+        let displayModel = model.hasPrefix(prefix) ? String(model.dropFirst(prefix.count)) : model
+        let shortModel = displayModel.hasPrefix(brand + " ") ? String(displayModel.dropFirst(brand.count + 1)) : displayModel
         let primary = title.isEmpty ? shortModel : title
         let branded = primary.hasPrefix("小牛") || primary.uppercased().hasPrefix("NIU ")
         name.text = primary.isEmpty ? brand : (branded ? primary : "\(brand) \(primary)")

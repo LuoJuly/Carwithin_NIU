@@ -22,7 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.draw.clip
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.ui.text.style.TextAlign
@@ -121,7 +121,7 @@ internal fun NiuWheelCapturePanel(onLog: (String) -> Unit = {}, showTitle: Boole
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("抓取状态", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                 Box(Modifier.size(8.dp).clip(RoundedCornerShape(50))
-                    .background(if (snap.capturing) IconGreen else colors.onSurfaceVariant))
+                    .background(if (snap.capturing) settingTileColor(IconGreen) else colors.onSurfaceVariant))
                 Text(if (snap.capturing) "抓取中" else "已停止", color = colors.onSurfaceVariant,
                     style = MaterialTheme.typography.bodyMedium)
             }
@@ -135,7 +135,7 @@ internal fun NiuWheelCapturePanel(onLog: (String) -> Unit = {}, showTitle: Boole
             }
             HorizontalDivider()
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Icon(SettingsSymbols.Bluetooth, NiuLoc.tr("蓝牙"), tint = colors.primary)
+                Icon(SettingsSymbols.Radio, NiuLoc.tr("蓝牙"), tint = colors.primary)
                 RawText(snap.liveStatusDisplay.captureSummary(), style = MaterialTheme.typography.bodyMedium,
                     color = colors.onSurfaceVariant)
             }
@@ -150,7 +150,7 @@ internal fun NiuWheelCapturePanel(onLog: (String) -> Unit = {}, showTitle: Boole
                     contentColor = colors.onError) else ButtonDefaults.buttonColors(),
             ) {
                 if (snap.capturing) Box(Modifier.size(13.dp).clip(RoundedCornerShape(3.dp)).background(colors.onError))
-                else Icon(Icons.Outlined.PlayArrow, null)
+                else Icon(Icons.Filled.PlayArrow, null)
                 Text(if (snap.capturing) "停止抓取" else "开始抓取", Modifier.padding(start = 8.dp))
             }
             if (snap.entries.isNotEmpty()) {

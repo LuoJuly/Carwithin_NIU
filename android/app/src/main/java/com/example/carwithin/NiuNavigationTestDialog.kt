@@ -9,13 +9,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import com.example.carwithin.LocalizedText as Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -77,19 +74,15 @@ internal fun NiuNavigationTestDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Text("字段族（仅本地预览）", style = MaterialTheme.typography.titleSmall)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    NiuNavigationFamily.entries.forEach { candidate ->
-                        FilterChip(
-                            selected = family == candidate,
-                            onClick = { family = candidate },
-                            label = { Text(candidate.title) },
-                        )
-                    }
-                }
+                NiuSegmentedPillBar(
+                    labels = NiuNavigationFamily.entries.map { it.title to it.title.replace("_PNG_", " ") },
+                    selectedIndex = family.ordinal,
+                    enabled = true,
+                ) { family = NiuNavigationFamily.entries[it] }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     SettingIcon(SettingsSymbols.Sliders, IconIndigo)
                     Text("精简两字段（转向 + 剩余米）", Modifier.weight(1f))
-                    Switch(checked = compact, onCheckedChange = { compact = it })
+                    NiuSwitch(checked = compact, onCheckedChange = { compact = it })
                 }
                 val names = niuNavigationFields(family)
                 Text(names.turn, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)

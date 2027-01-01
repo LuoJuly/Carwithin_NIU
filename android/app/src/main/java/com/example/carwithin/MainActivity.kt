@@ -2,7 +2,6 @@ package com.example.carwithin
 
 import android.Manifest
 import androidx.compose.material3.OutlinedButton
-import android.app.Activity
 import android.app.ActivityManager
 import android.app.ActivityOptions
 import android.app.PictureInPictureParams
@@ -74,7 +73,6 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -100,10 +98,8 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalView
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
-import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
@@ -115,11 +111,10 @@ import androidx.compose.material.icons.outlined.DateRange
 import androidx.compose.material.icons.outlined.Email
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -154,10 +149,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -694,7 +687,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private enum class Page(val support: SupportPage? = null) { HOME, MAP_TAB, DASH_TAB, CAST_TAB, SETTINGS, CONNECTION, DISPLAY, INPUT, EXPERIMENTS, WHEEL_CAPTURE, BLE_ASSIST, CARLIFE_OPTIONS, AUTO_START, NIU_GUIDE, NIU_QUICK_SETUP, NIU_ACCOUNT, OUTPUT, NIU_NETWORK, NIU_BLE_PRESETS, NIU_VIDEO, NIU_PRESETS, VEHICLES, VEHICLE_NAME, BATTERY, BATTERY_DEVICE, BATTERY_SUPPORT, BATTERY_CARD, BATTERY_FIELDS, BATTERY_RECORDS, BATTERY_DETAILS, HANDLEBAR, SOUND, ABOUT, HISTORY, FEEDBACK, HCI_GUIDE, WIFI_GUIDE, DIAGNOSTICS, LOGS,
-        COFFEE(SupportPage.NIU), UPSTREAM_SUPPORT(SupportPage.ORIGINAL), SUPPORT_INFO, FULLSCREEN, NIU_INDEPENDENT, CARLIFE_MODE, ULTRA_THEME, ULTRA_LIBRARY }
+        COFFEE(SupportPage.NIU), UPSTREAM_SUPPORT(SupportPage.ORIGINAL), SUPPORT_INFO, FULLSCREEN, CARLIFE_MODE, ULTRA_THEME, ULTRA_LIBRARY }
 
     @Composable
     private fun Interface() {
@@ -729,6 +722,10 @@ class MainActivity : ComponentActivity() {
             if (tab == page) return
             go(tab)
             history = if (tab == Page.HOME) arrayListOf() else arrayListOf(Page.HOME.name)
+        }
+        fun openSourceSettings(source: NiuWifiSourceMode) {
+            val target = source.settingsPage()
+            if (target == Page.CARLIFE_OPTIONS) go(target) else selectTab(target)
         }
         fun showPairing() = go(Page.VEHICLES)
         fun showFeedback() = go(Page.FEEDBACK)
@@ -928,7 +925,6 @@ class MainActivity : ComponentActivity() {
         val bleReady = bleIndependent || state.pictureReady
         var wasBleIndependent by remember(service) { mutableStateOf(false) }
         LaunchedEffect(bleIndependent) {
-            if (bleIndependent && page == Page.NIU_INDEPENDENT) go(Page.HOME)
             if (wasBleIndependent && !bleIndependent) bleConnection = false
             wasBleIndependent = bleIndependent
         }
@@ -1173,7 +1169,7 @@ class MainActivity : ComponentActivity() {
             val previous = history.asReversed().map(Page::valueOf).firstOrNull {
                 when (it) {
                     Page.NIU_VIDEO, Page.NIU_NETWORK, Page.BLE_ASSIST -> model.usesNiu
-                    Page.NIU_INDEPENDENT, Page.NIU_GUIDE, Page.NIU_QUICK_SETUP -> model.isNiuProjection
+                    Page.NIU_GUIDE, Page.NIU_QUICK_SETUP -> model.isNiuProjection
                     else -> true
                 }
             }
@@ -1358,7 +1354,6 @@ class MainActivity : ComponentActivity() {
                             Page.NIU_NETWORK -> "Wi-Fi 预设"
                             Page.NIU_BLE_PRESETS -> "蓝牙预设"
                             Page.NIU_VIDEO -> "Wi-Fi 视频设置"
-                            Page.NIU_INDEPENDENT -> niuControl.selected.settingsLabel()
                             Page.NIU_PRESETS -> "投屏方式"
                             Page.VEHICLES -> "车辆配对"
                             Page.VEHICLE_NAME -> "车辆名称"
@@ -1389,7 +1384,7 @@ class MainActivity : ComponentActivity() {
                             textAlign = TextAlign.Center,
                             style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         if (!tabRoot) {
-                            NavigationButton(Icons.AutoMirrored.Outlined.ArrowBack, "返回",
+                            NavigationButton(SettingsSymbols.Back, "返回",
                                 Modifier.align(Alignment.CenterStart), enabled = !accountBusy, onClick = ::requestBack)
                         }
                         when (page) {
@@ -1398,8 +1393,6 @@ class MainActivity : ComponentActivity() {
                                 enabled = niuPageActions.canSave,
                                 onClick = { niuPageActions.save?.invoke() },
                             ) { Text("保存") }
-                            Page.NIU_INDEPENDENT -> NavigationButton(Icons.Outlined.Check, "完成",
-                                Modifier.align(Alignment.CenterEnd), primary = true, onClick = ::back)
                             Page.NIU_BLE_PRESETS -> NavigationButton(Icons.Outlined.Check, "完成",
                                 Modifier.align(Alignment.CenterEnd), primary = true, onClick = ::back)
                             Page.COFFEE, Page.UPSTREAM_SUPPORT -> NavigationButton(Icons.Outlined.Info, "名单说明",
@@ -1414,11 +1407,16 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize().padding(padding).clipToBounds()
                         .then(if (phoneGlass != null) Modifier.layerBackdrop(phoneGlass) else Modifier),
                     transitionSpec = {
-                        val direction = if (initialState.name in history) 1 else -1
-                        (slideInHorizontally(tween(250, easing = FastOutSlowInEasing)) { direction * it / 5 } +
-                            fadeIn(tween(200))) togetherWith
-                            (slideOutHorizontally(tween(220, easing = FastOutSlowInEasing)) { -direction * it / 7 } +
-                                fadeOut(tween(140)))
+                        if (tabs.any { it.first == targetState } &&
+                            (tabs.any { it.first == initialState } || targetState != Page.SETTINGS)) {
+                            fadeIn(tween(160)) togetherWith fadeOut(tween(100))
+                        } else {
+                            val direction = if (initialState.name in history) 1 else -1
+                            (slideInHorizontally(tween(250, easing = FastOutSlowInEasing)) { direction * it / 5 } +
+                                fadeIn(tween(200))) togetherWith
+                                (slideOutHorizontally(tween(220, easing = FastOutSlowInEasing)) { -direction * it / 7 } +
+                                    fadeOut(tween(140)))
+                        }
                     },
                     label = "CarWithin page transition",
                 ) { visiblePage ->
@@ -1473,7 +1471,7 @@ class MainActivity : ComponentActivity() {
                                         }, closeBle = { bleConnection = false; service?.clearNiuBlePhotoProjection() },
                                         homePanel = { if (page == Page.HOME) homePanel(bleReady) },
                                         preset = selectedPreset,
-                                        niuControl = niuControl,
+                                        niuControl = niuControl, openSourceSettings = ::openSourceSettings,
                                         onQuickSetup = ::quickSetup)
                                 }
                                 Page.OUTPUT, Page.BLE_ASSIST -> if (service != null) Output(service, state, ::showPairing,
@@ -1485,7 +1483,7 @@ class MainActivity : ComponentActivity() {
                                         go(Page.NIU_NETWORK)
                                     },
                                     openNiuVideo = { go(Page.NIU_VIDEO) },
-                                    openNiuIndependent = { go(Page.NIU_INDEPENDENT) },
+                                    openSourceSettings = ::openSourceSettings,
                                     initialPhotoPanel = photoPanel ?: BleOutputPanel.ASPECT.takeIf { history.lastOrNull() == Page.DISPLAY.name },
                                     onOpenBle = {
                                         go(Page.NIU_BLE_PRESETS)
@@ -1528,7 +1526,7 @@ class MainActivity : ComponentActivity() {
                                             supported -> "检测到仪表后自动启动"
                                             else -> "应用启动"
                                         }
-                                        SettingSwitch(Icons.Outlined.PlayArrow, Green, autoStartLabel, automatic,
+                                        SettingSwitch(Icons.Filled.PlayArrow, Green, autoStartLabel, automatic,
                                             subtitle = when {
                                                 niuLaunch -> "完全退出后打开 App，按上次选择的模式启动。整屏投屏需要系统授权。从后台返回时不会重复启动。"
                                                 state.model == InstrumentModel.LIKEMOTO -> "在首页自动连接已记住的戈壁仪表，收到应答后启动 CarLife。"
@@ -1557,7 +1555,7 @@ class MainActivity : ComponentActivity() {
                                     if (niuLaunch) {
                                         val source = niuControl.selected
                                         Group("画面来源") {
-                                            Setting(SettingsSymbols.Monitor, Green, "画面来源",
+                                            Setting(SettingsSymbols.Stack, IconIndigo, "画面来源",
                                                 detail = niuSourceFullLabel(source),
                                                 enabled = !niuControl.selectingLocked,
                                                 subtitle = if (niuControl.selectingLocked) "投屏运行或等待连接时不可切换" else "跟随首页") {
@@ -1583,7 +1581,7 @@ class MainActivity : ComponentActivity() {
                                             Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                                             verticalArrangement = Arrangement.spacedBy(6.dp),
                                         ) {
-                                            SettingSwitch(SettingsSymbols.Location, IconTeal, "后台定位保活", state.backgroundLocationKeepAlive,
+                                            SettingSwitch(SettingsSymbols.Location, IconGreen, "后台定位保活", state.backgroundLocationKeepAlive,
                                                 subtitle = if (state.backgroundLocationKeepAlive && !NiuRideTracker.hasPermission(this@MainActivity))
                                                     "定位尚未授权，保活暂未生效。可在系统设置中允许大致位置。"
                                                 else "所有车型默认开启。仅在投屏期间使用低精度定位，不保存、不上传坐标。停止投屏、关闭开关或失去权限时停止监听。",
@@ -1609,7 +1607,7 @@ class MainActivity : ComponentActivity() {
                                 Page.MAP_TAB, Page.DASH_TAB -> if (service != null && page == visiblePage) {
                                     val mode = if (visiblePage == Page.MAP_TAB) NiuWifiSourceMode.NAVIGATION
                                         else NiuWifiSourceMode.DASHBOARD
-                                    NiuIndependentPage(service, state, niuControl, previewMode = mode) {
+                                    NiuIndependentPage(service, state, niuControl, selected = mode) {
                                         selectTab(Page.HOME)
                                     }
                                 }
@@ -1624,9 +1622,6 @@ class MainActivity : ComponentActivity() {
                                         openLayout = { go(Page.DISPLAY) },
                                     )
                                 }
-                                Page.NIU_INDEPENDENT -> if (service != null) {
-                                    NiuIndependentPage(service, state, niuControl)
-                                }
                                 Page.NIU_BLE_PRESETS -> if (service != null) {
                                     NiuBlePresetPage(service, state, onOpenManagement = {
                                         bleConnection = false
@@ -1640,7 +1635,7 @@ class MainActivity : ComponentActivity() {
                                 Page.HANDLEBAR -> if (service != null && (state.model.isInstrument || state.model == InstrumentModel.NIU_BLE)) {
                                     HandlebarOptions(service, state)
                                     if (niuOutput) Group {
-                                        Setting(SettingsSymbols.Wave, IconTeal, "魔术轮抓取") {
+                                        Setting(SettingsSymbols.Waveform, IconTeal, "魔术轮抓取") {
                                             go(Page.WHEEL_CAPTURE)
                                         }
                                     }
@@ -1800,8 +1795,11 @@ class MainActivity : ComponentActivity() {
                                         SettingsAction.WIFI -> wifiManager = true
                                         SettingsAction.FOLLOW -> open("https://v.douyin.com/4rIBSVAOK9o/")
                                         SettingsAction.MODEL_GUIDE -> document = UpdateResult("使用说明", state.model.usage)
-                                        null -> if (row.target == Page.NIU_QUICK_SETUP) quickSetup()
-                                            else go(row.target, row.panel, row.title.takeIf { searching }, row.photo)
+                                        null -> when (row.target) {
+                                            Page.NIU_QUICK_SETUP -> quickSetup()
+                                            Page.MAP_TAB, Page.DASH_TAB, Page.CAST_TAB -> selectTab(row.target)
+                                            else -> go(row.target, row.panel, row.title.takeIf { searching }, row.photo)
+                                        }
                                     }
                                 }
                                 Page.CONNECTION -> {
@@ -1831,7 +1829,7 @@ class MainActivity : ComponentActivity() {
                                         if (service != null && state.model.supportsVehicleBle) {
                                             val ble by service.vehicleBle.state.collectAsState()
                                             Rule()
-                                            Setting(SettingsSymbols.Bluetooth, Blue, "车辆配对", ble.saved?.name ?: "未选车辆", rawDetail = ble.saved != null) {
+                                            Setting(SettingsSymbols.VehiclePairing, Blue, "车辆配对", ble.saved?.name ?: "未选车辆", rawDetail = ble.saved != null) {
                                                 showPairing()
                                             }
                                         }
@@ -1842,7 +1840,7 @@ class MainActivity : ComponentActivity() {
                                         Group("仪表与连接") {
                                             NiuAccountSetting { go(Page.NIU_ACCOUNT) }
                                             Rule()
-                                            Setting(SettingsSymbols.Bluetooth, Blue, "蓝牙预设",
+                                            Setting(SettingsSymbols.Radio, IconBlue, "蓝牙预设",
                                                 selectedPreset?.name ?: "未选择", subtitle = "选择仪表与协议",
                                                 enabled = service != null,
                                                 rawDetail = selectedPreset != null) {
@@ -1853,14 +1851,14 @@ class MainActivity : ComponentActivity() {
                                                 Setting(SettingsSymbols.Wifi, Blue, "Wi-Fi 预设",
                                                     detail = service?.niuSettings(state.model)?.connectionMode?.title) { go(Page.NIU_NETWORK) }
                                                 Rule()
-                                                Setting(SettingsSymbols.Antenna, Indigo, "蓝牙辅助",
+                                                Setting(SettingsSymbols.Antenna, IconTeal, "蓝牙辅助",
                                                     subtitle = if (service != null && wifiMenuVersion(service, state) == 20) "查看连接状态" else "导航联动") { go(Page.BLE_ASSIST) }
                                                 Rule()
                                                 Setting(SettingsSymbols.Antenna, Blue, "连接与测试") { go(Page.OUTPUT) }
                                             }
                                         }
                                         Group("设备管理") {
-                                            Setting(SettingsSymbols.Bluetooth, Blue, "蓝牙管理",
+                                            Setting(SettingsSymbols.Radio, IconBlue, "蓝牙管理",
                                                 selectedPreset?.name ?: "未选择",
                                                 enabled = service != null, subtitle = "扫描、添加或移除",
                                                 rawDetail = selectedPreset != null) { bluetoothManager = true }
@@ -1904,11 +1902,11 @@ class MainActivity : ComponentActivity() {
                                             Rule()
                                         }
                                         Setting(source.settingsIcon(), Blue, source.settingsLabel()) {
-                                            go(if (source == NiuWifiSourceMode.CARLIFE) Page.CARLIFE_OPTIONS else Page.NIU_INDEPENDENT)
+                                            openSourceSettings(source)
                                         }
                                         if (niuOutput && (source == NiuWifiSourceMode.CARLIFE || source == NiuWifiSourceMode.NAVIGATION)) {
                                             Rule()
-                                            Setting(SettingsSymbols.Layers, Indigo, "手机与仪表显示", ultra.title,
+                                            Setting(SettingsSymbols.Screens, IconTeal, "手机与仪表显示", ultra.title,
                                                 enabled = service != null) { go(Page.CARLIFE_MODE) }
                                         }
                                     }
@@ -1968,7 +1966,7 @@ class MainActivity : ComponentActivity() {
                                                 }
                                             }
                                         } else {
-                                            Setting(SettingsSymbols.Film, Green, "Wi-Fi 视频设置",
+                                            Setting(SettingsSymbols.Wifi, IconBlue, "Wi-Fi 视频设置",
                                                 subtitle = "CarLife 源帧率") { go(Page.NIU_VIDEO) }
                                         }
                                     }
@@ -2034,7 +2032,7 @@ class MainActivity : ComponentActivity() {
                                         }
                                         if (state.model.isInstrument || state.model == InstrumentModel.NIU_BLE) {
                                             Rule()
-                                            Setting(SettingsSymbols.Clockwise, IconPurple, if (niuOutput) "魔术轮与按键" else "车把按键") { go(Page.HANDLEBAR) }
+                                            Setting(SettingsSymbols.Dial, IconPurple, if (niuOutput) "魔术轮与按键" else "车把按键") { go(Page.HANDLEBAR) }
                                         }
                                     }
                                 }
@@ -2058,16 +2056,16 @@ class MainActivity : ComponentActivity() {
                                     }
                                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Group {
-                                            Setting(Icons.Outlined.Share, Indigo, "GitHub 项目", external = true) { open(AndroidUpdates.REPO) }
+                                            Setting(SettingsSymbols.Code, IconIndigo, "GitHub 项目", external = true) { open(AndroidUpdates.REPO) }
                                             Rule()
-                                            Setting(Icons.AutoMirrored.Outlined.Send, Blue, "反馈和建议", "GitHub Issues", onClick = ::showFeedback)
+                                            Setting(SettingsSymbols.Chat, IconBlue, "反馈和建议", "GitHub Issues", onClick = ::showFeedback)
                                             Rule()
-                                            Setting(Icons.Outlined.Email, Blue, "联系小牛版作者 LuoJuly", SUPPORT_EMAIL) { contactAuthor = true }
+                                            Setting(SettingsSymbols.Email, Blue, "联系小牛版作者 LuoJuly", SUPPORT_EMAIL) { contactAuthor = true }
                                             Rule()
-                                            Setting(Icons.Outlined.Refresh, Blue, "检查更新", if (checking) "正在检查" else null,
+                                            Setting(SettingsSymbols.Update, Blue, "检查更新", if (checking) "正在检查" else null,
                                                 enabled = !checking, chevron = false) { check(true) }
                                             Rule()
-                                            Setting(Icons.Outlined.DateRange, Purple, "版本记录") { go(Page.HISTORY) }
+                                            Setting(SettingsSymbols.History, IconPurple, "版本记录") { go(Page.HISTORY) }
                                         }
                                         Text("小牛版作者 LuoJuly", Modifier.padding(horizontal = 18.dp),
                                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -2111,10 +2109,10 @@ class MainActivity : ComponentActivity() {
                                     }
                                     Group {
                                         if (niuOutput) {
-                                            Setting(SettingsSymbols.Wave, IconTeal, "魔术轮抓取") { go(Page.WHEEL_CAPTURE) }
+                                            Setting(SettingsSymbols.Waveform, IconTeal, "魔术轮抓取") { go(Page.WHEEL_CAPTURE) }
                                             Rule()
                                         }
-                                        Setting(SettingsSymbols.Send, Blue, "反馈和建议", onClick = ::showFeedback)
+                                        Setting(SettingsSymbols.Chat, IconBlue, "反馈和建议", onClick = ::showFeedback)
                                         Rule()
                                         Setting(SettingsSymbols.Stethoscope, IconPurple, "实验工具", enabled = service != null) {
                                             go(Page.EXPERIMENTS)
@@ -2142,7 +2140,7 @@ class MainActivity : ComponentActivity() {
                                             requestFrames = current::requestNiuFrames,
                                             diagnosticsLayout = true,
                                             diagnosticsExtraExperimental = {
-                                                Setting(SettingsSymbols.Wave, IconTeal, "魔术轮抓取") { go(Page.WHEEL_CAPTURE) }
+                                                Setting(SettingsSymbols.Waveform, IconTeal, "魔术轮抓取") { go(Page.WHEEL_CAPTURE) }
                                                 Rule()
                                                 Setting(SettingsSymbols.Car, Blue,
                                                     "仅连接 CarLife", enabled = !state.carLifeRunning) {
@@ -2170,7 +2168,7 @@ class MainActivity : ComponentActivity() {
                                     }
                                     Group {
                                         var debug by remember { mutableStateOf(NiuDiagnosticArchive.debug) }
-                                        SettingSwitch(SettingsSymbols.Stethoscope, Orange, "调试模式", debug) { enabled ->
+                                        SettingSwitch(SettingsSymbols.Bug, IconOrange, "调试模式", debug) { enabled ->
                                             debug = enabled
                                             NiuDiagnosticArchive.debug = enabled
                                             getSharedPreferences("niu_diagnostic_export", Context.MODE_PRIVATE)
@@ -2494,7 +2492,7 @@ class MainActivity : ComponentActivity() {
         val browserOutput = state.model == InstrumentModel.BROWSER
         val wifi = browserOutput && state.browserSound
         Group {
-            Setting(Icons.Outlined.PlayArrow, Orange, "由手机输出",
+            Setting(Icons.Filled.PlayArrow, Orange, "由手机输出",
                 subtitle = "使用系统当前的声音设备，可通过车机蓝牙播放。",
                 enabled = !state.carLifeRunning, chevron = false,
                 trailing = { OutputSelectionMark(!wifi) }) { service.selectSound(false) }
@@ -2555,10 +2553,10 @@ class MainActivity : ComponentActivity() {
             else -> state.imported?.name ?: state.model.title
         }
         val transfer = when {
-            wifi -> SettingsLink("Wi-Fi 视频设置", Page.NIU_VIDEO, SettingsSymbols.Film, Green,
+            wifi -> SettingsLink("Wi-Fi 视频设置", Page.NIU_VIDEO, SettingsSymbols.Wifi, IconBlue,
                 service?.niuSettings(state.model)?.let { "${it.width}×${it.height}" },
                 listOf("Wi-Fi 输出设置", "视频传输"))
-            photo -> SettingsLink("蓝牙图片设置", Page.OUTPUT, SettingsSymbols.Photo, Green,
+            photo -> SettingsLink("蓝牙图片设置", Page.OUTPUT, SettingsSymbols.Sliders, IconBlue,
                 photos?.let { "${it[NiuPhotoField.WIDTH]}×${it[NiuPhotoField.HEIGHT]}" },
                 listOf("蓝牙输出设置", "JPEG", "图片发送"))
             else -> SettingsLink(state.model.settingsTitle, Page.OUTPUT, SettingsSymbols.Sliders, Green)
@@ -2569,37 +2567,44 @@ class MainActivity : ComponentActivity() {
                     listOf("连接与输出", "Wi-Fi 与网络")),
             ),
             "投屏" to listOf(
-                SettingsLink("画面与布局", Page.DISPLAY, SettingsSymbols.Monitor, Indigo,
+                SettingsLink("画面与布局", Page.DISPLAY, SettingsSymbols.Monitor, IconBlue,
                     if (niu) niuSourceFullLabel(source) else "CarLife",
                     listOf("画面来源", "显示区域", "画面适配", "小牛独立投屏") +
                         if (state.model == InstrumentModel.BROWSER) listOf("浏览器分辨率") else emptyList()),
                 transfer,
-                SettingsLink("声音与按键", Page.INPUT, SettingsSymbols.Speaker, Orange,
+                SettingsLink("声音与按键", Page.INPUT, SettingsSymbols.Speaker, IconPurple,
                     if (state.model == InstrumentModel.BROWSER && state.browserSound) "Wi-Fi 伴音" else "手机输出"),
             ),
             "运行与数据" to listOf(
-                SettingsLink("自动启停与后台", Page.AUTO_START, SettingsSymbols.Power, Green,
+                SettingsLink("自动启停与后台", Page.AUTO_START, SettingsSymbols.History, IconOrange,
                     keywords = listOf("自动启动", "断开车辆时自动停止", "锁屏继续投屏", "后台定位保活", "电池优化")),
-                SettingsLink("电池与 BMS", Page.BATTERY, SettingsSymbols.Battery, IconTeal),
+                SettingsLink("电池与 BMS", Page.BATTERY, SettingsSymbols.Battery, IconGreen),
             ),
             "支持" to listOf(
-                SettingsLink("关注作者", Page.SETTINGS, Icons.Outlined.FavoriteBorder, Red, "抖音",
+                SettingsLink("关注作者", Page.SETTINGS, SettingsSymbols.Heart, IconRed, "抖音",
                     keywords = listOf("抖音"), action = SettingsAction.FOLLOW),
-                SettingsLink("请我喝咖啡", Page.COFFEE, ImageVector.vectorResource(R.drawable.ic_support_coffee), Orange,
+                SettingsLink("请我喝咖啡", Page.COFFEE, ImageVector.vectorResource(R.drawable.ic_support_coffee), IconPink,
                     keywords = listOf("请我喝杯咖啡", "赞赏与支持", "赞助", "LuoJuly", "小牛版赞赏名单", "小牛版赞助名单",
                         "小牛版开发与测试贡献", "开发与测试贡献", "致谢", "联系作者", "联系小牛版作者 LuoJuly")),
-                SettingsLink("使用说明", Page.NIU_GUIDE, SettingsSymbols.Book, Orange,
+                SettingsLink("使用说明", Page.NIU_GUIDE, SettingsSymbols.Book, IconOrange,
                     keywords = listOf("帮助与关于"), action = if (niu) null else SettingsAction.MODEL_GUIDE),
-                SettingsLink("诊断与日志", Page.DIAGNOSTICS, SettingsSymbols.Stethoscope, IconTeal,
+                SettingsLink("诊断与日志", Page.DIAGNOSTICS, SettingsSymbols.Wave, IconTeal,
                     keywords = listOf("诊断与实验", "设备信息", "当前连接")),
-                SettingsLink("关于 CarWithin", Page.ABOUT, Icons.Outlined.Info, Blue, BuildConfig.VERSION_NAME,
+                SettingsLink("关于 CarWithin", Page.ABOUT, SettingsSymbols.Info, IconGray, BuildConfig.VERSION_NAME,
                     listOf("帮助与关于", "版本", "联系作者", "检查更新", "GitHub", "第三方许可")),
             ),
         )
         var query by rememberSaveable { mutableStateOf("") }
         androidx.compose.material3.OutlinedTextField(
             value = query, onValueChange = { query = it }, singleLine = true,
-            modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp),
+            modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(28.dp),
+            leadingIcon = { Icon(Icons.Outlined.Search, null) },
+            colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = MaterialTheme.colorScheme.primary,
+                unfocusedBorderColor = UiColor.Transparent,
+                focusedContainerColor = MaterialTheme.colorScheme.surface,
+                unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+            ),
             placeholder = { Text("搜索设置") },
             trailingIcon = if (query.isEmpty()) null else {
                 { TextButton(onClick = { query = "" }) { Text("清除") } }
@@ -2609,7 +2614,7 @@ class MainActivity : ComponentActivity() {
             val parent = when (row.target) {
                 Page.NIU_QUICK_SETUP, Page.NIU_ACCOUNT, Page.NIU_PRESETS, Page.NIU_BLE_PRESETS,
                 Page.NIU_NETWORK, Page.BLE_ASSIST, Page.VEHICLES, Page.VEHICLE_NAME -> "车辆与连接"
-                Page.CARLIFE_OPTIONS, Page.NIU_INDEPENDENT, Page.CARLIFE_MODE -> "画面与布局"
+                Page.CARLIFE_OPTIONS, Page.MAP_TAB, Page.DASH_TAB, Page.CAST_TAB, Page.CARLIFE_MODE -> "画面与布局"
                 Page.ULTRA_THEME -> "手机与仪表显示"
                 Page.HANDLEBAR, Page.SOUND -> "声音与按键"
                 Page.HISTORY -> "关于 CarWithin"
@@ -2639,13 +2644,22 @@ class MainActivity : ComponentActivity() {
 
         @Composable
         fun links(title: String, rows: List<SettingsLink>) {
-            Group(title) {
+            Group(title.takeUnless { query.isBlank() && it == "当前车辆" }) {
                 rows.forEachIndexed { index, row ->
                     if (index != 0) Rule()
-                    Setting(row.icon, row.color, row.title, row.detail,
-                        vehicleBadge = row.target == Page.CONNECTION && row.action == null,
-                        subtitle = if (query.isNotBlank()) searchPath(row) else null,
-                        rawSubtitle = query.isNotBlank(),
+                    val vehicleRow = row.target == Page.CONNECTION && row.action == null
+                    val subtitle = when {
+                        query.isNotBlank() -> searchPath(row)
+                        vehicleRow -> listOfNotNull(
+                            niuHomePresetLabel(vehicle),
+                            if (wifi) service?.niuSettings(state.model)?.connectionMode?.presetLabel?.let { NiuLoc.tr(it) }
+                            else if (photo) NiuLoc.tr("蓝牙图片") else null,
+                        ).joinToString(" · ")
+                        else -> null
+                    }
+                    Setting(row.icon, row.color, row.title, row.detail.takeUnless { vehicleRow && query.isBlank() },
+                        vehicleBadge = vehicleRow,
+                        subtitle = subtitle, rawSubtitle = true,
                         external = row.action == SettingsAction.FOLLOW,
                         enabled = service != null || row.target.support != null || row.action == SettingsAction.FOLLOW ||
                             row.target in listOf(Page.ABOUT, Page.NIU_GUIDE, Page.HISTORY, Page.DIAGNOSTICS, Page.WHEEL_CAPTURE),
@@ -2669,10 +2683,10 @@ class MainActivity : ComponentActivity() {
                 add(SettingsLink("高级传输", transfer.target, SettingsSymbols.Sliders, Indigo,
                     keywords = if (photo) listOf("连接与保活") else emptyList()))
                 add(SettingsLink("一键配置", Page.NIU_QUICK_SETUP, NiuQuickSetupWand, Blue))
-                add(SettingsLink("小牛账号", Page.NIU_ACCOUNT, SettingsSymbols.Account, Blue))
-                add(SettingsLink("蓝牙预设", Page.NIU_BLE_PRESETS, SettingsSymbols.Bluetooth, Blue,
+                add(SettingsLink("小牛账号", Page.NIU_ACCOUNT, SettingsSymbols.Account, IconIndigo))
+                add(SettingsLink("蓝牙预设", Page.NIU_BLE_PRESETS, SettingsSymbols.Radio, IconBlue,
                     keywords = listOf("仪表协议", "蓝牙 20", "蓝牙 21"), note = "选择仪表与协议"))
-                add(SettingsLink("蓝牙管理", Page.CONNECTION, SettingsSymbols.Bluetooth, Blue,
+                add(SettingsLink("蓝牙管理", Page.CONNECTION, SettingsSymbols.Radio, IconBlue,
                     action = SettingsAction.BLUETOOTH, note = "扫描、添加或移除"))
                 if (wifi) {
                     add(SettingsLink("Wi-Fi 预设", Page.NIU_NETWORK, SettingsSymbols.Wifi, Blue,
@@ -2712,11 +2726,11 @@ class MainActivity : ComponentActivity() {
                         add(SettingsLink("断线后同车重新授权", Page.NIU_VIDEO, SettingsSymbols.Refresh, Orange,
                             panel = WifiOutputPanel.HEARTBEAT, note = "手机热点"))
                     }
-                    add(SettingsLink("蓝牙辅助", Page.BLE_ASSIST, SettingsSymbols.Antenna, Indigo,
+                    add(SettingsLink("蓝牙辅助", Page.BLE_ASSIST, SettingsSymbols.Antenna, IconTeal,
                         keywords = listOf("蓝牙输出设置", "保活")))
                     if (service != null && wifiMenuVersion(service, state) == 21 && !state.needsNiuModelSelection) {
                         listOf("自动进入图片导航", "自动结束普通导航", "自动退出图片导航").forEach { label ->
-                            add(SettingsLink(label, Page.BLE_ASSIST, SettingsSymbols.Antenna, Indigo,
+                            add(SettingsLink(label, Page.BLE_ASSIST, SettingsSymbols.Antenna, IconTeal,
                                 keywords = listOf("导航提示"), note = "蓝牙 21 导航"))
                         }
                     }
@@ -2734,36 +2748,40 @@ class MainActivity : ComponentActivity() {
                             keywords = if (it == "高清图片") listOf("图片编码器") else emptyList()))
                     }
                 }
-                if (!carLife) add(SettingsLink(source.settingsLabel(), Page.NIU_INDEPENDENT, source.settingsIcon(), Blue,
-                    keywords = when (source) {
-                        NiuWifiSourceMode.NAVIGATION -> listOf("地图与导航", "独立地图", "语音播报", "目的地", "路线", "高德底图", "GPX", "天气")
-                        NiuWifiSourceMode.DASHBOARD -> listOf("骑行仪表设置", "仪表读数", "天气", "仪表背景")
-                        NiuWifiSourceMode.SCREEN -> if (wifi) listOf("智能视频裁切", "共享手机屏幕") else listOf("共享手机屏幕")
-                        else -> emptyList()
-                    }))
+                // Search can open any available tab without changing the Home source.
+                for (mode in niuSourceModes(photo)) {
+                    if (mode == NiuWifiSourceMode.CARLIFE) continue
+                    add(SettingsLink(mode.settingsLabel(), mode.settingsPage(), mode.settingsIcon(), Blue,
+                        keywords = when (mode) {
+                            NiuWifiSourceMode.NAVIGATION -> listOf("地图与导航", "独立地图", "语音播报", "目的地", "路线", "高德底图", "GPX", "天气")
+                            NiuWifiSourceMode.DASHBOARD -> listOf("骑行仪表设置", "仪表读数", "天气", "仪表背景")
+                            NiuWifiSourceMode.SCREEN -> listOf("智能视频裁切", "共享手机屏幕", "原始", "智能识别", "手动框选")
+                            else -> emptyList()
+                        }))
+                }
             }
             if (carLife) add(SettingsLink("CarLife 设置", Page.CARLIFE_OPTIONS, SettingsSymbols.Car, Blue,
                 keywords = listOf("本机车联组件", "高德完整地图", "画布分辨率", "源帧率")))
-            if (canShowUltra) add(SettingsLink("手机与仪表显示", Page.CARLIFE_MODE, SettingsSymbols.Layers, Indigo, ultra.title,
+            if (canShowUltra) add(SettingsLink("手机与仪表显示", Page.CARLIFE_MODE, SettingsSymbols.Screens, IconTeal, ultra.title,
                 listOf("CarLife 模式", "Ultra", "仪表地图来源", "手机画面", "车机输出")))
             if (canShowUltra && ultra.enabled) add(SettingsLink("Ultra 表盘", Page.ULTRA_THEME, SettingsSymbols.Speedometer, Blue,
                 keywords = listOf("主题库", "仪表布局", "量程与仪表读数", "底部显示胎压", "仪表配色")))
-            if (state.model.supportsVehicleBle) add(SettingsLink("车辆配对", Page.VEHICLES, SettingsSymbols.Bluetooth, Blue))
+            if (state.model.supportsVehicleBle) add(SettingsLink("车辆配对", Page.VEHICLES, SettingsSymbols.VehiclePairing, Blue))
             if (state.model.isInstrument || photo) add(SettingsLink(if (niu) "魔术轮与按键" else "车把按键", Page.HANDLEBAR,
-                SettingsSymbols.Clockwise, IconPurple, keywords = listOf("车把按键", "旋钮", "音量键")))
+                SettingsSymbols.Dial, IconPurple, keywords = listOf("车把按键", "旋钮", "音量键")))
             add(SettingsLink("车辆名称", Page.VEHICLE_NAME, SettingsSymbols.Car, Indigo, keywords = listOf("车辆名称与按钮")))
             add(SettingsLink("日志", Page.LOGS, SettingsSymbols.Document, Gray, keywords = listOf("日志管理", "导出日志", "连接日志", "导出普通日志", "导出完整日志")))
-            add(SettingsLink("调试模式", Page.LOGS, SettingsSymbols.Stethoscope, Orange, note = "日志"))
-            add(SettingsLink("反馈和建议", Page.FEEDBACK, SettingsSymbols.Send, Blue, keywords = listOf("抓包", "蓝牙 HCI")))
+            add(SettingsLink("调试模式", Page.LOGS, SettingsSymbols.Bug, IconOrange, note = "日志"))
+            add(SettingsLink("反馈和建议", Page.FEEDBACK, SettingsSymbols.Chat, IconBlue, keywords = listOf("抓包", "蓝牙 HCI")))
             add(SettingsLink("实验工具", Page.EXPERIMENTS, SettingsSymbols.Stethoscope, IconPurple,
                 keywords = if (niu) listOf("实验性功能", "仅连接 CarLife", "单图预览") else listOf("仅连接 CarLife")))
-            if (niu) add(SettingsLink("魔术轮抓取", Page.WHEEL_CAPTURE, SettingsSymbols.Wave, IconTeal))
-            add(SettingsLink("版本记录", Page.HISTORY, Icons.Outlined.DateRange, Purple))
+            if (niu) add(SettingsLink("魔术轮抓取", Page.WHEEL_CAPTURE, SettingsSymbols.Waveform, IconTeal))
+            add(SettingsLink("版本记录", Page.HISTORY, SettingsSymbols.History, IconPurple))
             add(originalAuthorLink)
-            add(SettingsLink("BMS 连接设备", Page.BATTERY_DEVICE, SettingsSymbols.Bluetooth, Blue))
-            add(SettingsLink("BMS 卡片显示", Page.BATTERY_CARD, SettingsSymbols.Layers, Indigo))
+            add(SettingsLink("BMS 连接设备", Page.BATTERY_DEVICE, SettingsSymbols.Radio, Blue))
+            add(SettingsLink("BMS 卡片显示", Page.BATTERY_CARD, SettingsSymbols.Panel, IconBlue))
             add(SettingsLink("字段顺序", Page.BATTERY_FIELDS, SettingsSymbols.Layers, Indigo, note = "编辑卡片字段"))
-            add(SettingsLink("本次统计与记录", Page.BATTERY_RECORDS, SettingsSymbols.Document, Green))
+            add(SettingsLink("本次统计与记录", Page.BATTERY_RECORDS, SettingsSymbols.Chart, IconGreen))
         }
         val needle = settingsSearchKey(query)
         val matches = index.filter { link ->
@@ -2771,6 +2789,13 @@ class MainActivity : ComponentActivity() {
         }
         if (matches.isNotEmpty()) links("搜索结果", matches)
         else Text("当前投屏方式下没有匹配项", color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+
+    private fun NiuWifiSourceMode.settingsPage() = when (this) {
+        NiuWifiSourceMode.CARLIFE -> Page.CARLIFE_OPTIONS
+        NiuWifiSourceMode.NAVIGATION -> Page.MAP_TAB
+        NiuWifiSourceMode.DASHBOARD -> Page.DASH_TAB
+        NiuWifiSourceMode.SCREEN -> Page.CAST_TAB
     }
 
     private fun NiuWifiSourceMode.settingsIcon() = when (this) {
@@ -2789,7 +2814,7 @@ class MainActivity : ComponentActivity() {
         openModels: () -> Unit, preset: NiuBlePreset?, openDiagnostics: () -> Unit,
         bleConnection: Boolean, photoSending: Boolean, reconnectBle: () -> Unit,
         closeBle: () -> Unit, homePanel: @Composable () -> Unit,
-        niuControl: NiuIndependentControl,
+        niuControl: NiuIndependentControl, openSourceSettings: (NiuWifiSourceMode) -> Unit,
         onQuickSetup: () -> Unit,
     ) {
         val colors = MaterialTheme.colorScheme
@@ -2901,7 +2926,11 @@ class MainActivity : ComponentActivity() {
                 val previewMode = if (independentActive) independent.mode else selectedSource
                 if (independentEligible && showLiveSurface && !state.carLifeRunning &&
                     (previewMode == NiuWifiSourceMode.NAVIGATION || previewMode == NiuWifiSourceMode.DASHBOARD)) {
-                    NiuSourcePreview(service, state, previewMode, Modifier.homePreviewEntrance())
+                    NiuSourcePreview(service, state, previewMode, Modifier.homePreviewEntrance()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(role = Role.Button, onClickLabel = NiuLoc.tr(previewMode.settingsLabel())) {
+                            openSourceSettings(previewMode)
+                        })
                 }
                 if (state.carLifeRunning && showLiveSurface) {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -3015,7 +3044,7 @@ class MainActivity : ComponentActivity() {
                         onClick = reconnectBle)
                     Rule()
                 }
-                Setting(SettingsSymbols.Photo, Blue, "蓝牙图片设置", onClick = showOutput)
+                Setting(SettingsSymbols.Sliders, IconBlue, "蓝牙图片设置", onClick = showOutput)
                 Rule()
                 Setting(SettingsSymbols.SignalBars, Indigo, "传输详情", expanded = details) { details = !details }
                 if (details) Column(Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
@@ -3715,7 +3744,7 @@ class MainActivity : ComponentActivity() {
             )
         }
         Group {
-            Setting(SettingsSymbols.Document, Blue, "从文件导入", enabled = canEdit) {
+            Setting(SettingsSymbols.Folder, IconBlue, "从文件导入", enabled = canEdit) {
                 picker.launch(arrayOf("*/*"))
             }
         }
@@ -4336,7 +4365,7 @@ class MainActivity : ComponentActivity() {
     private fun Output(
         service: ProjectionService, state: ProjectionState, showPairing: () -> Unit,
         openNiuPresets: () -> Unit = {}, openNiuNetwork: () -> Unit = {}, openNiuVideo: () -> Unit = {},
-        openNiuIndependent: () -> Unit = {},
+        openSourceSettings: (NiuWifiSourceMode) -> Unit,
         onOpenBle: () -> Unit = {}, bluetooth: Boolean = false, initialPhotoPanel: BleOutputPanel? = null,
     ) {
         if (bluetooth && state.model.usesNiu) {
@@ -4520,7 +4549,7 @@ class MainActivity : ComponentActivity() {
                     subtitle = "连接与保活", expanded = advanced) { advanced = !advanced }
                 if (advanced) {
                     Rule()
-                    SettingSwitch(SettingsSymbols.ShieldCheck, Green, "有限自动重连", options.autoReconnect) {
+                    SettingSwitch(SettingsSymbols.Clockwise, IconGreen, "有限自动重连", options.autoReconnect) {
                         options = options.copy(autoReconnect = it)
                         prefs.edit().putBoolean(prefix + "autoReconnect", it).apply()
                     }
@@ -4535,7 +4564,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
             Group("测试与管理") {
-                Setting(SettingsSymbols.Send, Blue, "发送测试图片") { if (!warnIfWifiOnly()) testing = true }
+                Setting(SettingsSymbols.PaperPlane, Blue, "发送测试图片") { if (!warnIfWifiOnly()) testing = true }
                 Rule()
                 Setting(SettingsSymbols.Layers, IconIndigo, "实测参数") { panel = BleOutputPanel.SNAPSHOT }
                 Rule()
@@ -4546,19 +4575,19 @@ class MainActivity : ComponentActivity() {
                     when (selected) {
                         BleOutputPanel.ASPECT -> Group {
                             val aspect = options.compensation
-                            SettingSwitch(SettingsSymbols.Photo, Blue, "画面比例补偿",
+                            SettingSwitch(SettingsSymbols.Aspect, IconGreen, "画面比例补偿",
                                 aspect.enabled, subtitle = "按实际视频比例自动校正，保留四角并模糊填边。微调 100% 表示保持自动校正结果，下次启动生效。") { enabled ->
                                     options = options.copy(compensation = aspect.copy(enabled = enabled))
                                     prefs.edit().putBoolean(prefix + "aspectEnabled", enabled).apply()
                             }
                             if (aspect.enabled) {
                                 Rule()
-                                Setting(SettingsSymbols.Photo, Blue, "水平微调", aspect.horizontalPercent.toString() + "%") { axis = "aspectX" }
+                                Setting(SettingsSymbols.Horizontal, IconBlue, "水平微调", aspect.horizontalPercent.toString() + "%") { axis = "aspectX" }
                                 Rule()
-                                Setting(SettingsSymbols.Photo, Blue, "垂直微调", aspect.verticalPercent.toString() + "%") { axis = "aspectY" }
+                                Setting(SettingsSymbols.Vertical, IconBlue, "垂直微调", aspect.verticalPercent.toString() + "%") { axis = "aspectY" }
                             } else {
                                 Rule()
-                                SettingSwitch(SettingsSymbols.Photo, Blue, "拉伸铺满",
+                                SettingSwitch(SettingsSymbols.Expand, IconBlue, "拉伸铺满",
                                     options.stretchVideo, subtitle = "仅在 CarLife 比例与仪表不同时生效。关闭后等比显示，边缘用模糊背景填充。") { enabled ->
                                         options = options.copy(stretchVideo = enabled)
                                         prefs.edit().putBoolean(prefix + "stretchVideo", enabled).apply()
@@ -4884,7 +4913,7 @@ class MainActivity : ComponentActivity() {
         }
         if (state.model.usesNiu && niu != null) {
             Group {
-                Setting(SettingsSymbols.Film, Green, "Wi-Fi 视频设置",
+                Setting(SettingsSymbols.Wifi, IconBlue, "Wi-Fi 视频设置",
                     niuUiShortSummary(niu, state.model),
                     enabled = !state.connecting || independentActive) {
                     openNiuVideo()
@@ -4928,13 +4957,15 @@ class MainActivity : ComponentActivity() {
                     if (independent.pending) "取消等待独立源 Wi-Fi/路由" else "停止小牛独立源",
                 ) { service.stopWifiManually { service.stopIndependentNiuSource() } }
                 Rule()
-                Setting(independent.mode.settingsIcon(), Blue, independent.mode.settingsLabel(), onClick = openNiuIndependent)
+                Setting(independent.mode.settingsIcon(), Blue, independent.mode.settingsLabel()) {
+                    openSourceSettings(independent.mode)
+                }
             } else if (state.testPattern) {
                 Setting(ImageVector.vectorResource(R.drawable.ic_stop_screen), Red, "停止测试") { service.stopTest() }
             } else if (state.outputRunning) {
                 Setting(ImageVector.vectorResource(R.drawable.ic_stop_screen), Red, "停止仪表投屏") { service.stopWifiManually { service.pauseOutput() } }
             } else if (state.carLifeRunning) {
-                Setting(Icons.Outlined.PlayArrow, Blue, "投送 CarLife", enabled = state.connected) {
+                Setting(Icons.Filled.PlayArrow, Blue, "投送 CarLife", enabled = state.connected) {
                     service.resumeOutput(hasWifiPermission())
                 }
             } else {
@@ -4947,7 +4978,7 @@ class MainActivity : ComponentActivity() {
                     "请求新关键帧，保持当前 TCP 连接",
                     enabled = state.outputRunning) { service.requestNiuRefresh() }
                 Rule()
-                Setting(SettingsSymbols.Bolt, Orange, "重连仪表（深度刷新）",
+                Setting(SettingsSymbols.Reconnect, Orange, "重连仪表（深度刷新）",
                     "重新查找当前 Wi-Fi、重新绑定 TCP，保留 CarLife 或测试图",
                     enabled = state.outputRunning) { service.reconnectNiuOutput() }
                 Rule()
@@ -5104,7 +5135,7 @@ class MainActivity : ComponentActivity() {
             } else if (state.outputRunning) {
                 Setting(ImageVector.vectorResource(R.drawable.ic_stop_screen), Red, "停止仪表投屏") { service.stopWifiManually { service.pauseOutput() } }
             } else if (state.carLifeRunning) {
-                Setting(Icons.Outlined.PlayArrow, Blue, "投送 CarLife", enabled = state.connected) {
+                Setting(Icons.Filled.PlayArrow, Blue, "投送 CarLife", enabled = state.connected) {
                     service.resumeOutput(hasWifiPermission())
                 }
             } else {
@@ -5183,13 +5214,13 @@ class MainActivity : ComponentActivity() {
             ?: state.imported?.name ?: model.title
         if (wheelAvailable) {
             Group(groupTitle, rawTitle = state.niuActiveCustomPresetName != null || bleCustom != null || state.imported != null) {
-                SettingSwitch(SettingsSymbols.Clockwise, IconPurple, "小牛魔术轮", wheelEnabled, onChange = ::setWheelEnabled)
+                SettingSwitch(SettingsSymbols.Dial, IconPurple, "小牛魔术轮", wheelEnabled, onChange = ::setWheelEnabled)
                 if (active) {
                     Rule()
                     SettingSwitch(SettingsSymbols.DoubleArrow, IconPurple, "旋钮方向反转", wheelInvert, onChange = ::setWheelInvert)
                     Rule()
                     var zoom by remember(model, state.imported) { mutableStateOf(service.wheelMapZoomEnabled) }
-                    SettingSwitch(SettingsSymbols.Compass, IconPurple, "独立地图缩放控制", zoom) {
+                    SettingSwitch(SettingsSymbols.Map, IconPurple, "独立地图缩放控制", zoom) {
                         zoom = it
                         service.wheelMapZoomEnabled = it
                     }
@@ -6065,7 +6096,7 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                     Icon(
-                        Icons.AutoMirrored.Outlined.ArrowBack,
+                        SettingsSymbols.Back,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.inverseOnSurface,
                         modifier = Modifier.size(18.dp),
@@ -6287,13 +6318,13 @@ class MainActivity : ComponentActivity() {
 }
 
 
-private val Blue = UiColor(0xFF317BE6)
-private val Indigo = UiColor(0xFF584CE2)
-private val Orange = UiColor(0xFFB9500D)
-private val Red = UiColor(0xFFBA3650)
-private val Purple = UiColor(0xFF9E33B7)
-private val Green = UiColor(0xFF357E46)
-private val Gray = UiColor(0xFF686870)
+private val Blue = IconBlue
+private val Indigo = IconIndigo
+private val Orange = IconOrange
+private val Red = IconRed
+private val Purple = IconPurple
+private val Green = IconGreen
+private val Gray = IconGray
 
 @Composable
 internal fun NavigationButton(
@@ -6324,14 +6355,14 @@ internal fun Group(
             if (rawTitle) RawText(title, style = titleStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
             else Text(title, style = titleStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Surface(shape = RoundedCornerShape(25.dp), color = MaterialTheme.colorScheme.surface) {
+        Surface(shape = SettingsCardShape, color = MaterialTheme.colorScheme.surface) {
             Column(Modifier.fillMaxWidth(), content = content)
         }
     }
 }
 
 @Composable
-internal fun Rule() = HorizontalDivider(Modifier.padding(start = 59.dp, end = 18.dp),
+internal fun Rule() = HorizontalDivider(Modifier.padding(start = 59.dp, end = 18.dp), thickness = 0.5.dp,
     color = MaterialTheme.colorScheme.outlineVariant)
 
 @Composable
@@ -6343,7 +6374,7 @@ internal fun SettingSwitch(
         value = checked, enabled = enabled, role = Role.Switch, onValueChange = onChange,
     )) {
         Setting(icon, accent, label, enabled = enabled, subtitle = subtitle,
-            trailing = { Switch(checked, onCheckedChange = null, enabled = enabled) })
+            trailing = { NiuSwitch(checked, onCheckedChange = null, enabled = enabled) })
     }
 }
 
@@ -6365,7 +6396,7 @@ internal fun Setting(
     }
     val colors = MaterialTheme.colorScheme
     val detailBelow = LocalDensity.current.fontScale >= 1.3f
-    BoxWithConstraints(Modifier.fillMaxWidth().settingsTarget(label).then(action).heightIn(min = 56.dp)
+    BoxWithConstraints(Modifier.fillMaxWidth().settingsTarget(label).then(action).heightIn(min = 52.dp)
         .padding(horizontal = 18.dp, vertical = 10.dp)) {
         // Leave room for the icon and action, especially on narrow devices and in translated menus.
         val inlineDetail = !detailBelow && maxWidth >= (if (subtitle != null || label.length > 9) 360.dp else 295.dp)
@@ -6399,10 +6430,11 @@ internal fun Setting(
                 when {
                     external -> ImageVector.vectorResource(R.drawable.ic_external_link)
                     expanded == true -> Icons.Outlined.KeyboardArrowUp
-                    expanded == false || selector -> Icons.Outlined.KeyboardArrowDown
+                    expanded == false -> Icons.Outlined.KeyboardArrowDown
+                    selector -> SettingsSymbols.Selector
                     else -> Icons.AutoMirrored.Outlined.KeyboardArrowRight
                 },
-                contentDescription = null, tint = colors.onSurfaceVariant, modifier = Modifier.size(17.dp),
+                contentDescription = null, tint = colors.onSurfaceVariant.copy(alpha = 0.65f), modifier = Modifier.size(18.dp),
             )
         }
     }
@@ -6567,6 +6599,6 @@ private fun NiuAccountSetting(open: () -> Unit) {
         refresh()
         ready = true
     }
-    Setting(SettingsSymbols.Account, Blue, "小牛账号", if (ready) null else "读取中…",
+    Setting(SettingsSymbols.Account, IconIndigo, "小牛账号", if (ready) null else "读取中…",
         enabled = ready, subtitle = selected) { open() }
 }

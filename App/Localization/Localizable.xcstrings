@@ -7628,13 +7628,13 @@
         }
       }
     },
-    "九号右下角": {
+    "右下角竖版": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ninebot bottom right"
+            "value": "Bottom-right portrait"
           }
         },
         "it": {
@@ -73465,13 +73465,13 @@
         }
       }
     },
-    "修改后自动保存并同步到投屏。九号右下角使用中号竖版，保留已选字段和顺序。仪表简条单行显示字段顺序中的前三项，不显示设备名。可在预览中拖动微调。": {
+    "修改后自动保存并同步到投屏。右下角竖版使用中号卡片，保留已选字段和顺序。仪表简条单行显示字段顺序中的前三项，不显示设备名。可在预览中拖动微调。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Changes are saved and synced to projection automatically. Ninebot bottom-right uses medium portrait, keeping selected fields and order. Dashboard compact bar shows the first three fields in a single row without the device name. Drag in the preview to fine-tune."
+            "value": "Changes are saved and synced to projection automatically. The bottom-right portrait layout uses a medium card, keeping selected fields and order. Dashboard compact bar shows the first three fields in a single row without the device name. Drag in the preview to fine-tune."
           }
         }
       }

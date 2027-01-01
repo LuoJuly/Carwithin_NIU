@@ -4,10 +4,7 @@ import com.example.carwithin.LocalizedText as Text
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -41,7 +38,7 @@ internal fun NiuSettingsScreen(
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
                 Box(Modifier.fillMaxWidth().heightIn(min = 58.dp).padding(horizontal = 16.dp)) {
-                    NavigationButton(Icons.AutoMirrored.Outlined.ArrowBack, "返回",
+                    NavigationButton(SettingsSymbols.Back, "返回",
                         Modifier.align(Alignment.CenterStart), onClick = onDismissRequest)
                     Box(Modifier.align(Alignment.Center).padding(horizontal = 56.dp)) {
                         ProvideTextStyle(MaterialTheme.typography.titleMedium.copy(
@@ -52,7 +49,7 @@ internal fun NiuSettingsScreen(
                 }
                 Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp)) {
                     if (grouped) {
-                        Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
+                        Surface(Modifier.fillMaxWidth(), shape = SettingsCardShape) {
                             Box(Modifier.fillMaxWidth().padding(16.dp)) {
                                 ProvideTextStyle(MaterialTheme.typography.bodyMedium, content = text)
                             }

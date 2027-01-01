@@ -22,7 +22,6 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Slider
 import androidx.compose.material3.TextButton
 import androidx.compose.ui.Alignment
@@ -235,7 +234,7 @@ internal fun UltraDashboardSettings(
 ) {
     Group("Ultra 仪表主题") {
         UltraPreview(service, state, options)
-        Setting(SettingsSymbols.Cube, ultraBlue, "主题库",
+        Setting(SettingsSymbols.Grid, IconBlue, "主题库",
             subtitle = options.archive?.name ?: "下载原厂主题或导入 ZIP", onClick = library)
         Rule()
         UltraPicker("仪表布局", options.available, options.style, { it.title }) {
@@ -272,7 +271,7 @@ internal fun UltraDashboardSettings(
     Group("车辆数据") {
         Setting(SettingsSymbols.Battery, ultraGreen, "电量来源", if (dash.cloudSoc) "云端" else "BMS",
             chevron = false, trailing = {
-                Switch(dash.cloudSoc, onCheckedChange = null)
+                NiuSwitch(dash.cloudSoc, onCheckedChange = null)
             }) {
             val next = dash.copy(cloudSoc = !dash.cloudSoc)
             NiuDashPrefs.update(service, next)
@@ -280,7 +279,7 @@ internal fun UltraDashboardSettings(
         }
         Rule()
         Setting(SettingsSymbols.Tire, ultraBlue, "底部显示胎压", trailing = {
-            Switch(options.pressure, { change(options.copy(pressure = it)) })
+            NiuSwitch(options.pressure, { change(options.copy(pressure = it)) })
         })
         UltraNote("车速需要位置权限。电量与续航沿用骑行仪表设置。胎压可能显示上次读数，— 表示暂无数据。")
     }
@@ -541,7 +540,7 @@ internal fun UltraLibrary(service: ProjectionService, current: UltraArchive?, se
         UltraNote("下载 547 后可离线使用全部九款表盘。下载时请停留在此页。")
     }
     Group {
-        Setting(SettingsSymbols.Document, ultraBlue, "导入原始 ZIP", enabled = !running) {
+        Setting(SettingsSymbols.Folder, IconBlue, "导入原始 ZIP", enabled = !running) {
             picker.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
         }
         UltraNote("可导入已支持的原始 ZIP，无需解压。")

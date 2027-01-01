@@ -109,7 +109,7 @@ private fun ScreenOutputPreview(ble: Boolean, running: Boolean, aspect: Float) {
         } else {
             Column(Modifier.padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(SettingsSymbols.Cast, null, tint = colors.onSurfaceVariant, modifier = Modifier.size(32.dp))
+                Icon(androidx.compose.ui.res.painterResource(R.drawable.ic_tab_cast), null, tint = colors.onSurfaceVariant, modifier = Modifier.size(32.dp))
                 Text(hint, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
             }
         }
@@ -126,7 +126,8 @@ internal fun NiuScreenTab(
     val needsModel = state.needsNiuModelSelection || !state.model.isNiuProjection
     val action = niuScreenAction(independent, control.busyOther, needsModel, needsBlePreset)
     val active = action == NiuScreenAction.STOP || action == NiuScreenAction.CANCEL
-    val settings = remember(state.model, needsModel) {
+    val revision by service.displayAreaRevision.collectAsState()
+    val settings = remember(service, state.model, needsModel, revision) {
         if (needsModel) null else service.niuIndependentPageSettings(state.model)
     }
     val colors = MaterialTheme.colorScheme
@@ -163,6 +164,12 @@ internal fun NiuScreenTab(
         }
         if (!message.isNullOrBlank()) Text(message, color = colors.onSurfaceVariant,
             style = MaterialTheme.typography.bodySmall)
+        if (independent.mode == NiuWifiSourceMode.SCREEN && action != NiuScreenAction.HOME) {
+            if (independent.detail.isNotBlank()) Text(independent.detail,
+                color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            if (!active && independent.reconnectGuidance.isNotBlank()) Text(independent.reconnectGuidance,
+                color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        }
     }
     if (state.model.isNiuProjection) Group {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -171,12 +178,13 @@ internal fun NiuScreenTab(
     }
     Group {
         if (settings != null) {
-            Setting(if (control.ble) SettingsSymbols.Photo else SettingsSymbols.Film, IconGreen,
+            Setting(if (control.ble) SettingsSymbols.Sliders else SettingsSymbols.Wifi, IconBlue,
                 if (control.ble) "蓝牙图片设置" else "Wi-Fi 视频设置",
                 settings.width.toString() + " × " + settings.height, onClick = openTransfer)
             Rule()
         }
-        Setting(SettingsSymbols.Monitor, IconIndigo, "画面与布局", onClick = openLayout)
+        Setting(SettingsSymbols.Monitor, IconBlue, "画面与布局", onClick = openLayout)
     }
+    Text("不录音、不保存画面。请在停车时设置和观看。", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
     Text(NiuWifiSourceMode.SCREEN.summary, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
 }

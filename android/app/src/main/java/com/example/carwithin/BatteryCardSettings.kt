@@ -23,7 +23,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.List
-import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -60,14 +59,14 @@ internal fun BatteryCardSettings(config: BatteryCardConfig, live: BmsReading?, p
                                  onFields: () -> Unit, update: (BatteryCardConfig) -> Unit) {
     Group("布局") {
         Setting(SettingsSymbols.Battery, IconGreen, "显示电池卡片", trailing = {
-            Switch(config.enabled, { update(config.copy(enabled = it)) })
+            NiuSwitch(config.enabled, { update(config.copy(enabled = it)) })
         })
         BatteryDivider()
         CardOption(SettingsSymbols.Layers, "卡片样式", listOf("经典两行", "大字卡片", "仪表简条", "竖版"), config.styleIndex) {
             update(config.withStyle(it))
         }
         BatteryDivider()
-        Setting(SettingsSymbols.DownRight, IconIndigo, "使用九号右下角布局", chevron = false) {
+        Setting(SettingsSymbols.BottomPanel, IconBlue, "右下角竖版", chevron = false) {
             update(config.copy(instrumentStrip = false, vertical = true, prominent = false, size = 1, position = 1, anchorX = null, anchorY = null))
         }
         BatteryDivider()
@@ -222,13 +221,13 @@ private fun CardOption(icon: ImageVector, title: String, values: List<String>, s
         verticalAlignment = Alignment.CenterVertically) {
         SettingIcon(icon, IconBlue)
         Text(title, Modifier.weight(1f).padding(start = 12.dp))
-        Box(Modifier.weight(1f, fill = false)) {
+        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 val color = MaterialTheme.colorScheme.onSurfaceVariant
                 val current = values.getOrNull(selected)
                 if (current != null && selected >= rawFrom) RawText(current, Modifier.weight(1f, fill = false), color = color)
                 else Text(current ?: empty, Modifier.weight(1f, fill = false), color = color)
-                Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = null, tint = color)
+                Icon(SettingsSymbols.Selector, contentDescription = null, tint = color, modifier = Modifier.size(18.dp))
             }
             DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
                 values.forEachIndexed { i, value ->

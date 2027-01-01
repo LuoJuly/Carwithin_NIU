@@ -62,6 +62,13 @@ internal fun NiuHomeHeader(status: String, ready: Boolean, connecting: Boolean, 
     }
 }
 
+internal fun niuHomePresetLabel(label: String): String {
+    val name = NiuLoc.tr(label)
+    val short = name.removePrefix("一键配置 · ").removePrefix("Quick Setup · ")
+        .removePrefix("小牛 ").removePrefix("NIU ")
+    return short.ifBlank { name }
+}
+
 internal fun niuHomeVehicleLabel(label: String?): Pair<String, String>? {
     val clean = label?.substringBefore(" · SN ")?.trim()?.takeIf { it.isNotEmpty() } ?: return null
     val title = clean.substringBefore(" · ").trim()
@@ -98,7 +105,7 @@ internal fun NiuVehicleBanner(preset: String, connection: String, ble: Boolean,
         else listOf(Color(0xFFE1ECF7), Color(0xFFB9CFE3))
     val background = if (dark) Color.White.copy(alpha = .11f) else Color.White.copy(alpha = .55f)
     val brand = NiuLoc.tr("小牛")
-    val presetName = NiuLoc.tr(preset).removePrefix("$brand ")
+    val presetName = niuHomePresetLabel(preset)
     val title = vehicle?.first ?: presetName.ifEmpty { brand }
     val heading = if (title == brand || title.startsWith("小牛") || title.startsWith("NIU ", ignoreCase = true)) title else "$brand $title"
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(Brush.linearGradient(gradient))
@@ -170,7 +177,20 @@ internal fun NiuCastButton(label: String, active: Boolean, enabled: Boolean, con
 internal fun NiuHomeSources(control: NiuIndependentControl, locked: Boolean) {
     val colors = MaterialTheme.colorScheme
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val showIcons = maxWidth >= 335.dp && androidx.compose.ui.platform.LocalDensity.current.fontScale <= 1.10f
+        val measurer = androidx.compose.ui.text.rememberTextMeasurer()
+        val labelStyle = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp, letterSpacing = 0.sp)
+        val labels = control.modes.associateWith { mode ->
+            if (mode == NiuWifiSourceMode.DASHBOARD) NiuLoc.pick("仪表", "Dash")
+            else NiuLoc.tr(niuSourceShortLabel(mode))
+        }
+        fun weight(mode: NiuWifiSourceMode) = if (mode == NiuWifiSourceMode.CARLIFE) 1.3f else 1f
+        val total = control.modes.fold(0f) { sum, mode -> sum + weight(mode) }
+        val available = constraints.maxWidth - with(androidx.compose.ui.platform.LocalDensity.current) { 8.dp.roundToPx() }
+        val iconSpace = with(androidx.compose.ui.platform.LocalDensity.current) { 24.dp.roundToPx() }
+        val showIcons = labels.all { (mode, label) ->
+            val width = measurer.measure(label, labelStyle.copy(fontWeight = FontWeight.Bold)).size.width
+            width + iconSpace <= available * weight(mode) / total
+        }
         Row(Modifier.fillMaxWidth().background(colors.surfaceVariant, RoundedCornerShape(16.dp)).padding(4.dp)) {
             control.modes.forEach { mode ->
                 val chosen = mode == control.selected
@@ -179,8 +199,8 @@ internal fun NiuHomeSources(control: NiuIndependentControl, locked: Boolean) {
                     locked -> colors.onSurfaceVariant.copy(alpha = .6f)
                     else -> colors.onSurfaceVariant
                 }
-                Row(Modifier.weight(if (mode == NiuWifiSourceMode.CARLIFE) 1.3f else 1f)
-                    .clip(RoundedCornerShape(12.dp)).background(if (chosen) colors.surface else Color.Transparent)
+                Row(Modifier.weight(weight(mode))
+                    .clip(RoundedCornerShape(12.dp)).background(if (chosen) selectedSegmentColor() else Color.Transparent)
                     .semantics { selected = chosen }
                     .clickable(enabled = !locked, role = Role.Tab) { control.selectMode(mode) }
                     .heightIn(min = 42.dp), verticalAlignment = Alignment.CenterVertically,
@@ -195,8 +215,8 @@ internal fun NiuHomeSources(control: NiuIndependentControl, locked: Boolean) {
                         Icon(symbol, null, Modifier.size(16.dp), tint = ink)
                         Spacer(Modifier.width(4.dp))
                     }
-                    Text(NiuLoc.tr(niuSourceShortLabel(mode)), color = ink,
-                        fontSize = 13.sp, fontWeight = if (chosen) FontWeight.Bold else FontWeight.Medium)
+                    Text(labels.getValue(mode), color = ink, style = labelStyle,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center, fontWeight = if (chosen) FontWeight.Bold else FontWeight.Medium)
                 }
             }
         }

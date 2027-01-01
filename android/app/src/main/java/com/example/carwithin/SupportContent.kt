@@ -31,7 +31,6 @@ import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -207,7 +206,7 @@ internal fun SupportContent(
                 ContributorGroup("小牛版开发与测试贡献", niuContributors) { message = it }
                 originalAuthorLink()
                 Group {
-                    Setting(SettingsSymbols.Send, IconBlue, "联系小牛版作者 LuoJuly", subtitle = SUPPORT_EMAIL, rawSubtitle = true) {
+                    Setting(SettingsSymbols.Email, IconBlue, "联系小牛版作者 LuoJuly", subtitle = SUPPORT_EMAIL, rawSubtitle = true) {
                         contact = true
                     }
                 }
@@ -534,7 +533,7 @@ private fun PaymentCode(
 ) {
     val colors = MaterialTheme.colorScheme
     val dark = isSystemInDarkTheme()
-    Surface(modifier, shape = RoundedCornerShape(25.dp), color = colors.surface) {
+    Surface(modifier, shape = SettingsCardShape, color = colors.surface) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 14.dp),
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,

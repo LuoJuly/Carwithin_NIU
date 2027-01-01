@@ -6,7 +6,7 @@ CarWithin receives the system CarLife interface on the same Android phone and pr
 
 ## Home and settings
 
-The Android tabs are Home, Map, Dash, Cast and Settings. On Home, tap the vehicle card to select a NIU dashboard. Its profile determines whether projection uses Wi-Fi or Bluetooth. You can also choose a model in Settings → Vehicle & Connection → Projection Mode. Switching tabs lets you preview a map or dashboard without changing an active projection.
+The Android tabs are Home, Map, Dash, Cast and Settings. On Home, tap the vehicle card to select a NIU dashboard. Its profile determines whether projection uses Wi-Fi or Bluetooth. You can also choose a model in Settings → Vehicle & Connection → Projection Mode. Tap a map or dashboard preview on Home, or open its settings from the menu or search, to switch directly to that tab. On Android, screen mirroring settings open the Cast tab. Switching tabs leaves an active projection unchanged.
 
 Open **Settings → Vehicle & Connection → Projection Mode → General Projection**. Android offers LAN Browser and uses CarLife as the video source. Connect the receiver to the same network, then open the address shown on Home in its browser. For browser audio, choose **Audio & Controls → Audio Output**, enable Wi-Fi audio, then turn on sound in the browser.
 
@@ -182,7 +182,7 @@ The app defaults to NIU Wi-Fi on a fresh install. NXT Hyper 2024 stays at 800×2
 
 Bluetooth models offer CarLife, Map, the ride dashboard and screen sharing. The ride dashboard uses location and ride data without CarLife. Save a Bluetooth preset, select Map, open settings and start projection. The app sends JPEG frames after authorization. Live maps and navigation use the instrument’s white dot by default. For instruments without a dot, turn off alignment below Show speed to restore the rider marker. Use NIU navigation prompts is on by default. During navigation it hides turn and arrival cards on both the Bluetooth map and the phone preview. Turn it off to restore them. Wi-Fi maps are unaffected.
 
-Use the home screen to preview a map or ride dashboard before connecting to the instrument. Android supports AMap routes with a locally encrypted Web Services key and offline GPX tracks. See [independent projection and navigation](../README.en.md#independent-projection-and-navigation) for guidance, weather and battery options.
+Open Map or Dash from the tab bar or tap the corresponding preview on Home before connecting to the instrument. Android supports AMap routes with a locally encrypted Web Services key and offline GPX tracks. See [independent projection and navigation](../README.en.md#independent-projection-and-navigation) for guidance, weather and battery options.
 
 ## Quick start
 
