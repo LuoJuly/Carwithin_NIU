@@ -147,10 +147,13 @@ internal fun niuDiagnosticSettingsSummary(
         aspect.hasEffect() -> "比例补偿 水平${aspect.horizontalPercent}%/垂直${aspect.verticalPercent}%"
         else -> "比例补偿不改变画面（${aspect.horizontalPercent}%/${aspect.verticalPercent}%）"
     }
+    val level = if (settings.smartSps) NiuLoc.template("智能匹配（{1}）", niuSpsLevelLabel(settings.effectiveSpsLevel))
+        else NiuLoc.tr(niuSpsLevelLabel(settings.spsLevel))
+    val optimization = NiuLoc.template("静止动效优化 {1}", NiuLoc.tr(if (settings.optimizeStaticAnimation) "开" else "关"))
     return "${profile.width()}×${profile.height()} · H.264 ${profile.fps()} FPS · " +
         "源 ${settings.resolvedSourceFps()} FPS · " +
         "${profile.bitrate() / 1000} kbps · GOP ${settings.gopSeconds} s · " +
-        "SPS ${niuSpsLevelLabel(settings.spsLevel)} · $format · $checksum · $fragment · " +
+        "SPS $level · $optimization · $format · $checksum · $fragment · " +
         "$session · $heartbeat · $timeout$idle · $replyLog · $aspectLabel"
 }
 

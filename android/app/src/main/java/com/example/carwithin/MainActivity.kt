@@ -2675,6 +2675,10 @@ class MainActivity : ComponentActivity() {
                         panel = WifiOutputPanel.SIZE))
                     add(SettingsLink("固定码率", Page.NIU_VIDEO, SettingsSymbols.SignalBars, Orange,
                         keywords = listOf("码率"), panel = WifiOutputPanel.ENCODING))
+                    add(SettingsLink("H.264 等级", Page.NIU_VIDEO, SettingsSymbols.ShieldCheck, Blue,
+                        keywords = listOf("智能匹配", "SPS", "1.5.44 编码策略"), panel = WifiOutputPanel.ENCODING))
+                    add(SettingsLink("关键帧间隔", Page.NIU_VIDEO, SettingsSymbols.Stopwatch, Blue,
+                        keywords = listOf("静止动效优化", "GOP"), panel = WifiOutputPanel.ENCODING))
                     val output = service?.niuSettings(state.model)
                     if (output != null && output.frames.latency(output.dashboardCompatibility,
                             output.connectionMode == NiuConnectionMode.PHONE_HOTSPOT) != null) {

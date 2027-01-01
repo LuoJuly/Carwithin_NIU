@@ -1,9 +1,6 @@
 package com.example.carwithin;
 
-/**
- * Optional 1.5.44 NIU H.264 SPS level strategy. Enabled only for the NX Hyper / U3 Pro
- * dashboard-hotspot compatibility chain; legacy models keep their original SPS handling.
- */
+/** Match the declared H.264 level to frame size and frame rate. */
 final class NiuEncodingStrategy {
     private NiuEncodingStrategy() {}
 

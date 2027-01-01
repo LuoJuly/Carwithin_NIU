@@ -331,8 +331,8 @@ public final class MirrorSession {
             boolean niuStaticAnimationConfigured = niuStaticFlashSeconds > 0 && niuOptions != null &&
                 niuOptions.activeDelayMs() <= 0 &&
                 (niuStaticFlashStyle == NiuStaticRefresh.STYLE_BREATHE || niuStaticFlashStyle == NiuStaticRefresh.STYLE_WATER);
-            boolean niuEncodingStrategy = niuLink != null && niuOptions != null && niuOptions.encodingStrategy();
-            boolean niuLongAnimationGop = niuEncodingStrategy && niuStaticAnimationConfigured;
+            boolean niuOptimizeStaticAnimation = niuLink != null && niuOptions != null && niuOptions.optimizeStaticAnimation();
+            boolean niuLongAnimationGop = niuOptimizeStaticAnimation && niuStaticAnimationConfigured;
             MediaFormat format=MediaFormat.createVideoFormat("video/avc",width,height);
             format.setInteger(MediaFormat.KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
             format.setInteger(MediaFormat.KEY_BIT_RATE,bitrate);format.setInteger(MediaFormat.KEY_FRAME_RATE,fps);
@@ -600,7 +600,7 @@ public final class MirrorSession {
                         // beginFrame may arm the flash/restore keyframe request; request it before
                         // queueing this input so the flash and restore frames themselves are IDR.
                         boolean staticKeyframe=niuFrame && staticRefresh.isKeyframeRequested();
-                        boolean periodicSyncAllowed=!(niuEncodingStrategy && staticAnimationActive);
+                        boolean periodicSyncAllowed=!(niuOptimizeStaticAnimation && staticAnimationActive);
                         if(niuFrame && (niuForce || staticKeyframe || staticKeepAlive ||
                             (periodicSyncAllowed && now>=nextSync && guard.needsAutoSync(now)))) {
                             // Consume UI and refresh requests only when this frame actually reaches the codec.

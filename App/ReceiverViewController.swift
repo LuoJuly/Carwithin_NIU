@@ -2089,7 +2089,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                         heartbeatTimeout: s.heartbeatTimeout.rawValue,
                         responseLogging: s.responseLogging,
                         idleHeartbeatCompat: s.idleHeartbeatCompat,
-                        p2pCompatibility: s.p2pCompatibility)
+                        p2pCompatibility: s.p2pCompatibility,
+                        smartSps: s.advanced.smartSps,
+                        optimizeStaticAnimation: s.advanced.optimizeStaticAnimation)
     }
 
     private func applyNiuWifiSnapshot(_ snap: NiuWifiSnapshot, to current: NiuVideoSettings) -> NiuVideoSettings? {
@@ -2133,6 +2135,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         next.refreshAfterMotion = snap.refreshAfterMotion
         next.keyframeInterval = keyframe
         next.spsLevel = sps
+        if let smart = snap.smartSps { next.advanced.smartSps = smart }
+        if let optimize = snap.optimizeStaticAnimation { next.advanced.optimizeStaticAnimation = optimize }
         let mode = NiuWifiLinkSettings.load().mode
         if mode != .instrumentWiFi { next.format = format }
         next.updateInterop(for: mode) {
@@ -14809,6 +14813,11 @@ extension ReceiverViewController {
                 add([niuWiFiLink(panel, title, icon, .systemBlue)], path, scope: scope)
                 targets(labels, path: path + [title], icon: icon, scope: scope) { [unowned self] in self.wifiPanelPage(panel, title: title) }
             }
+            let encodingPath = [outputSettingsTitle, advanced, CWL("编码参数")]
+            targets([CWL("智能匹配")], path: encodingPath + [CWL("H.264 等级（SPS 声明）")],
+                    icon: "checkmark.shield.fill", scope: scope) { [unowned self] in self.niuSPSLevelPage() }
+            targets([CWL("静止动效优化")], path: encodingPath + [CWL("关键帧间隔")],
+                    icon: "film.fill", scope: scope) { [unowned self] in self.niuKeyframePage() }
             wifi(.protection, title: CWL("大帧保护"), labels: [CWL("大帧动态压缩")], icon: "shield")
             wifi(.heartbeat, title: CWL("心跳与自动重连"), labels: [CWL("整帧写入超时保护"), CWL("链路卡顿自动重连")]
                  + (ap ? [CWL("断线后同车重新授权"), CWL("连接保活")] : []), icon: "heart.fill")
@@ -16499,12 +16508,7 @@ extension ReceiverViewController {
         var encodingDetails: [String] = []
         var encoding: [SettingsRow] = [
             .page(CWL("关键帧间隔"), icon: ("timer", .systemBlue), detail: { NiuVideoSettings.load().keyframeInterval.title }) { [unowned self] in self.niuKeyframePage() },
-            .page(CWL("H.264 等级（SPS 声明）"), icon: ("checkmark.shield.fill", .systemIndigo), detail: { NiuVideoSettings.load().spsLevel.title }) { [unowned self] in self.niuSPSLevelPage() },
-            niuToggleRow(CWL("1.5.44 编码策略"), icon: ("film.fill", .systemPurple),
-                         value: settings.advanced.encodingStrategy1_5_44, enabled: editable) { [unowned self] value in
-                self.saveNiuAdvanced { $0.encodingStrategy1_5_44 = value }
-                self.log("小牛投屏：1.5.44 编码策略\(value ? "已开启" : "已关闭")，下次启动生效")
-            }
+            .page(CWL("H.264 等级（SPS 声明）"), icon: ("checkmark.shield.fill", .systemIndigo), detail: { NiuVideoSettings.load().spsTitle }) { [unowned self] in self.niuSPSLevelPage() },
         ]
         if mode == .phoneHotspot {
             encoding += [
@@ -17233,7 +17237,7 @@ extension ReceiverViewController {
         page(CWL("关键帧间隔")) { [unowned self] in
             let rows = NiuKeyframeInterval.allCases.map { interval in
                 var row = SettingsRow.action(interval.title) { [unowned self] in
-                    guard !self.running else { return }
+                    guard !self.running, !self.waitingForNetwork, !self.homePresetShortcutsLocked else { return }
                     var settings = NiuVideoSettings.load()
                     settings.keyframeInterval = interval
                     _ = self.commitNiuManualSettings(&settings)
@@ -17246,28 +17250,44 @@ extension ReceiverViewController {
             return [SettingsSection(
                 footer: CWL("按此间隔发送关键帧和静止补帧；间隔越短越抗丢帧，越长越省码率。"),
                 details: CWL("关键帧（IDR）和静止画面补帧都按此间隔发送，可选 1/2/3/5 秒，默认仍为 1 秒（兼容车型默认 2 秒不变）。1 秒更抗丢帧，3/5 秒更省码率；与帧率、码率、校验、SPS 声明互不影响。修改后下次启动 CarPlay 生效。"),
-                rows)]
+                rows),
+                SettingsSection(
+                    footer: CWL("静止动效期间减少关键帧，画面恢复变化时立即补帧。"),
+                    details: CWL("仅在静止动效期间使用 60 秒关键帧间隔，不会自动开启静止刷新。"),
+                    [self.niuToggleRow(CWL("静止动效优化"), icon: ("film.fill", .systemPurple),
+                                       value: NiuVideoSettings.load().advanced.optimizeStaticAnimation,
+                                       enabled: !self.waitingForNetwork && !self.homePresetShortcutsLocked) { [unowned self] value in
+                        self.saveNiuAdvanced { $0.optimizeStaticAnimation = value }
+                    }])]
         }
     }
 
     fileprivate func niuSPSLevelPage() -> SettingsPageController {
         page(CWL("H.264 等级（SPS 声明）")) { [unowned self] in
+            var smart = SettingsRow.action(CWL("智能匹配")) { [unowned self] in
+                self.saveNiuAdvanced { $0.smartSps = true }
+            }
+            smart.checked = { NiuVideoSettings.load().advanced.smartSps }
             let rows = NiuSPSLevel.allCases.map { level in
                 var row = SettingsRow.action(level.title) { [unowned self] in
-                    guard !self.running else { return }
+                    guard !self.running, !self.waitingForNetwork, !self.homePresetShortcutsLocked else { return }
                     var settings = NiuVideoSettings.load()
+                    settings.advanced.smartSps = false
                     settings.spsLevel = level
                     _ = self.commitNiuManualSettings(&settings)
                     self.refreshNiuIdleStatus()
                     (self.settingsNavigation?.topViewController as? SettingsPageController)?.reload()
                 }
-                row.checked = { NiuVideoSettings.load().spsLevel == level }
+                row.checked = {
+                    let settings = NiuVideoSettings.load()
+                    return !settings.advanced.smartSps && settings.spsLevel == level
+                }
                 return row
             }
             return [SettingsSection(
-                footer: CWL("仅用于兼容性排查，不改变实际编码能力；设置不当可能花屏或被拒解。"),
+                footer: CWL("自动保留原始等级。智能匹配按分辨率和帧率选择 2.2 或 3.0。"),
                 details: CWL("只改写输出码流 SPS 的 level_idc，用于兼容性排查；不会改变编码器或仪表硬件的实际能力。声明低于实际码流可能花屏或拒解，高于仪表支持也可能被拒绝。自动（0）保留 VideoToolbox 原始 SPS。修改后下次启动 CarPlay 生效。"),
-                rows)]
+                [smart] + rows)]
         }
     }
 
@@ -19792,7 +19812,7 @@ extension ReceiverViewController {
         let summary: [SettingsRow] = [
             .info(CWL("当前预设"), Self.niuPresetSummary(niuSettings), icon: ("slider.horizontal.3", .systemIndigo)),
             .info(CWL("发送规格"), CWL("{1} · H.264 · {2} · {3} kbps · 源 {4} · {5}", [String(describing: (niuSendSummary(niuEffective))), String(describing: (niuEffective.frameRate.summary)), String(describing: (niuEffective.bitrate / 1000)), String(describing: (niuEffective.sourceFrameRateSummary)), String(describing: (niuEffective.format.title))]), icon: ("paperplane.fill", .systemGreen)),
-            .info(CWL("独立设置"), CWL("分片 {1} · 关键帧 {2} · SPS {3} · {4}{5}", [String(describing: (niuEffective.format.title)), String(describing: (niuEffective.keyframeInterval.title)), String(describing: (niuEffective.spsLevel.title)), String(describing: (niuEffective.format.checksumSummary(niuEffective.checksum))), String(describing: (niuSessionNote))]), icon: ("gearshape.fill", .systemGray)),
+            .info(CWL("独立设置"), CWL("分片 {1} · 关键帧 {2} · SPS {3} · {4}{5}", [String(describing: (niuEffective.format.title)), String(describing: (niuEffective.keyframeInterval.title)), String(describing: (niuEffective.spsTitle)), String(describing: (niuEffective.format.checksumSummary(niuEffective.checksum))), String(describing: (niuSessionNote))]), icon: ("gearshape.fill", .systemGray)),
             .info(CWL("仪表互通"), Self.niuTransportSummary(niuEffective), icon: ("antenna.radiowaves.left.and.right", .systemOrange)),
             .info(CWL("传输"), CWL("TCP 11119 · 4096 字节分片"), icon: ("wifi", .systemBlue)),
             .note(niuStatus, icon: ("info.circle.fill", .systemGray))

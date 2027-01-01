@@ -2,6 +2,15 @@ package com.example.carwithin
 
 internal object NiuLocTable066 {
     val entries = mapOf(
+        "智能匹配（{1}）" to "Smart match ({1})",
+        "静止动效优化 {1}" to "Static animation optimization {1}",
+        "{1} 秒 / {2} / 白圈 {3}" to "{1} s / {2} / Ring {3}",
+        "智能匹配" to "Smart match",
+        "静止动效优化" to "Static animation optimization",
+        "自动保留原始等级。智能匹配按分辨率和帧率选择 2.2 或 3.0。" to "Auto keeps the original level. Smart match selects 2.2 or 3.0 based on resolution and frame rate.",
+        "静止动效期间减少关键帧，画面恢复变化时立即补帧。" to "Send fewer keyframes during static animations and request one as soon as motion resumes.",
+        "仅在静止动效期间使用 60 秒关键帧间隔，不会自动开启静止刷新。" to "Uses a 60-second keyframe interval during static animations. This does not enable static refresh.",
+        "静止刷新：{1} · 智能匹配 {2} · 静止动效优化 {3} · 主动延迟 {4}" to "Static refresh: {1} · Smart match {2} · Static animation optimization {3} · Active delay {4}",
         "通用投屏" to "General projection",
         "授权后显示投屏画面" to "Preview available after screen sharing starts",
         "点按画面刷新预览" to "Tap the image to refresh",

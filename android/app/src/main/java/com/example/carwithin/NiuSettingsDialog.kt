@@ -820,7 +820,8 @@ internal fun NiuVideoSettingsPage(
             frames = draft.frames,
             staticFlashStyle = draft.staticFlashStyle,
             staticGlowEnabled = draft.staticGlowEnabled,
-            encodingStrategyEnabled = draft.encodingStrategyEnabled,
+            smartSps = draft.smartSps,
+            optimizeStaticAnimation = draft.optimizeStaticAnimation,
             activeDelayEnabled = draft.activeDelayEnabled,
             activeDelayTenths = draft.activeDelayTenths,
         )
@@ -1242,37 +1243,38 @@ internal fun NiuVideoSettingsPage(
                                 details = "关键帧间隔 1 / 2 / 3 / 5 秒会同步到设置存档、实测快照、编码器 GOP 与发送层补帧；默认值保持不变（NX Hyper / U3 Pro 默认 2 秒，其余旧模型默认 1 秒）。",
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                            NiuSwitchRow(
+                                "静止动效优化",
+                                "静止动效期间减少关键帧，画面恢复变化时立即补帧。",
+                                details = "仅在静止动效期间使用 60 秒关键帧间隔，不会自动开启静止刷新。",
+                                icon = SettingsSymbols.Film,
+                                accent = IconIndigo,
+                                checked = draft.optimizeStaticAnimation,
+                                enabled = !locked,
+                            ) {
+                                draft = draft.copy(optimizeStaticAnimation = it)
+                                touched()
+                            }
                             NiuDropdownRow(
                                 label = "H.264 等级",
-                                value = niuSpsLevelLabel(draft.spsLevel),
+                                value = if (draft.smartSps) "智能匹配" else niuSpsLevelLabel(draft.spsLevel),
                                 icon = SettingsSymbols.ShieldCheck,
                                 accent = IconIndigo,
-                                options = niuSpsLevels.map { niuSpsLevelLabel(it) },
+                                options = listOf("智能匹配") + niuSpsLevels.map { niuSpsLevelLabel(it) },
                                 enabled = !locked,
                                 expanded = levelExpanded,
                                 setExpanded = { levelExpanded = it },
                             ) { index ->
-                                draft = draft.copy(spsLevel = niuSpsLevels[index])
+                                draft = if (index == 0) draft.copy(smartSps = true)
+                                else draft.copy(smartSps = false, spsLevel = niuSpsLevels[index - 1])
                                 levelExpanded = false
                                 touched()
                             }
                             NiuConciseNote(
-                                summary = "手动等级只影响仪表声明检查，不改变编码器能力或码流；自动保留原设置。",
+                                summary = "自动保留原始等级。智能匹配按分辨率和帧率选择 2.2 或 3.0。",
                                 details = "手动等级只改写输出 SPS 的 level_idc，用来兼容仪表的声明检查；不会改变编码器真实能力或码流内容。自动保留原 SPS。",
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            NiuSwitchRow(
-                                "1.5.44 编码策略",
-                                "默认关；按分辨率与帧率匹配等级，静止时延长关键帧间隔。",
-                                details = "默认关；开启后按分辨率与帧率匹配 SPS Level 2.2/3.0，静止动画期间使用 60 秒长 GOP 抑制大 IDR，恢复运动立即请求关键帧。",
-                                icon = SettingsSymbols.Film,
-                                accent = IconIndigo,
-                                checked = draft.encodingStrategyEnabled,
-                                enabled = !locked,
-                            ) {
-                                draft = draft.copy(encodingStrategyEnabled = it)
-                                touched()
-                            }
                             if (model == InstrumentModel.NIU_FX_PRO_2025 && !draft.dashboardCompatibility) {
                                 NiuSwitchRow(
                                     "关键帧合并发送（实验）",

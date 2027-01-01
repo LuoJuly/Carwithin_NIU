@@ -43,6 +43,15 @@ internal data class NiuVideoChoice(
     val mode: NiuVideoMode = NiuVideoMode.ORIGINAL,
     val box: NiuVideoBox = NiuVideoBox(),
 ) {
+    // Both Wi-Fi and Bluetooth use the same portrait-only selection and full-screen fallback.
+    fun sourceBox(width: Int, height: Int, detect: () -> IntRange?): NiuVideoBox? {
+        if (width >= height || mode == NiuVideoMode.ORIGINAL) return null
+        if (mode == NiuVideoMode.MANUAL) return box
+        val rows = detect() ?: return null
+        val scale = width / (64f * height)
+        return NiuVideoBox(top = rows.first * scale, bottom = (rows.last + 1) * scale)
+    }
+
     fun save(context: Context) {
         with(box) {
             prefs(context).edit().putString("choice", listOf(mode.name, left, top, right, bottom).joinToString(",")).apply()
@@ -149,23 +158,16 @@ internal class NiuScreenCrop(private val context: Context) {
             detector = NiuPlayerDetector()
             choice = selected
         }
-        val box = when {
-            width >= height || choice.mode == NiuVideoMode.ORIGINAL -> null
-            choice.mode == NiuVideoMode.MANUAL -> choice.box
-            else -> {
-                val rows = (height * 64 / width).coerceAtMost(72)
-                val sourceRows = (width * rows / 64f).roundToInt()
-                Canvas(small).drawBitmap(source, Rect(0, 0, width, sourceRows), Rect(0, 0, 64, rows), paint)
-                small.getPixels(pixels, 0, 64, 0, 0, 64, rows)
-                for (i in 0 until rows * 64) {
-                    val c = pixels[i]
-                    pixels[i] = ((c shr 16 and 255) * 77 + (c shr 8 and 255) * 150 + (c and 255) * 29) shr 8
-                }
-                detector.sample(pixels, rows)?.let {
-                    val scale = width / (64f * height)
-                    NiuVideoBox(top = it.first * scale, bottom = (it.last + 1) * scale)
-                }
+        val box = choice.sourceBox(width, height) {
+            val rows = (height * 64 / width).coerceAtMost(72)
+            val sourceRows = (width * rows / 64f).roundToInt()
+            Canvas(small).drawBitmap(source, Rect(0, 0, width, sourceRows), Rect(0, 0, 64, rows), paint)
+            small.getPixels(pixels, 0, 64, 0, 0, 64, rows)
+            for (i in 0 until rows * 64) {
+                val c = pixels[i]
+                pixels[i] = ((c shr 16 and 255) * 77 + (c shr 8 and 255) * 150 + (c and 255) * 29) shr 8
             }
+            detector.sample(pixels, rows)
         }
         crop = box?.let {
             Rect((it.left * width).roundToInt(), (it.top * height).roundToInt(),

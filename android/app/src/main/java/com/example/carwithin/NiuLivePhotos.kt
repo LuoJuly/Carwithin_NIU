@@ -1,6 +1,7 @@
 package com.example.carwithin
 
 import android.app.Activity
+import android.graphics.Rect
 import android.media.projection.MediaProjectionManager
 import android.os.SystemClock
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -143,6 +144,8 @@ internal fun NiuLivePhotos(
             var loggedHdEncoder: Triple<Int, Int, Boolean>? = null
             var count = 0
             var serial: Long? = null
+            val screenCrop = if (screen != null) NiuScreenCrop(context) else null
+            var lastScreenRect: Rect? = null
             var missingSince = SystemClock.elapsedRealtime()
             val keepAliveTracker = NiuBleKeepAliveTracker { SystemClock.elapsedRealtime() }
             keepAliveTracker.reset()
@@ -300,8 +303,14 @@ internal fun NiuLivePhotos(
                         break
                     }
                     updateBleNiuNavigationPrompt(activeSession)
-                    val frame = withContext(Dispatchers.Default) {
-                        if (screen != null) screen.latest.get() else currentFrame?.invoke()
+                    // Freeze the source region for this frame, including adaptive and compatibility retries.
+                    val (frame, screenRect) = withContext(Dispatchers.Default) {
+                        val sample = if (screen != null) screen.latest.get() else currentFrame?.invoke()
+                        val region = if (sample != null && screenCrop != null) {
+                            val bitmap = sample.bitmap
+                            screenCrop.sourceRect(bitmap, start) ?: Rect(0, 0, bitmap.width, bitmap.height)
+                        } else null
+                        sample to region
                     }
                     if (frame == null) {
                         if (start - missingSince > 5000) {
@@ -334,9 +343,11 @@ internal fun NiuLivePhotos(
                         builtInPreset = builtInPhotoPreset,
                     )
                     val forceFull = force || recovering
-                    val sameSerial = !forceFull && serial == frame.serial
+                    // Changing the crop on a paused video must invalidate the encoded frame too.
+                    val sameSerial = !forceFull && serial == frame.serial && screenRect == lastScreenRect
                     var keepAliveSend = false
                     if (sameSerial) {
+                        if (screenOnly) previous?.let { NiuScreenPreview.offerBluetooth(it) }
                         if (!once && keepAliveTracker.shouldRepeat(
                                 keepAliveEnabled,
                                 previous != null,
@@ -355,6 +366,7 @@ internal fun NiuLivePhotos(
                         jpeg = previous!!
                     } else {
                         serial = frame.serial
+                        lastScreenRect = screenRect
                         adaptive.updateUpperQuality(activeSettings.subsequentQuality)
                         adaptive.updateUpperBytes(activeSettings.photoMaxBytes)
                         val adaptiveFrame = options.adaptiveTransfer && count > 0 && !forceFull && !once
@@ -380,6 +392,7 @@ internal fun NiuLivePhotos(
                                 qualityOverride = qualityOverride,
                                 previousHdQuality = previousHdQuality,
                                 fitEntireFrame = screen == null && !independent,
+                                screenRect = screenRect,
                             )
                         }
                         if (prepared !is NiuBleImagePreparation.Ready && usedAdaptiveLimit) {
@@ -393,6 +406,7 @@ internal fun NiuLivePhotos(
                                     qualityOverride = qualityOverride,
                                     previousHdQuality = previousHdQuality,
                                     fitEntireFrame = screen == null && !independent,
+                                    screenRect = screenRect,
                                 )
                             }
                         }
@@ -403,7 +417,6 @@ internal fun NiuLivePhotos(
                             break
                         }
                         jpeg = image.image.jpeg
-                        if (screen != null && screenOnly) NiuScreenPreview.offerBluetooth(jpeg)
                         if (options.hdNavigation) {
                             previousHdQuality = image.image.quality
                             val requested = NiuHdJpeg.normalizeEncoder(options.hdJpegEncoder)
@@ -415,6 +428,7 @@ internal fun NiuLivePhotos(
                             }
                         }
                         if (!forceFull && options.skipSame && jpeg.contentEquals(previous)) {
+                            if (screenOnly) NiuScreenPreview.offerBluetooth(jpeg)
                             if (!once && keepAliveTracker.shouldRepeat(
                                     keepAliveEnabled,
                                     previous != null,
@@ -442,6 +456,7 @@ internal fun NiuLivePhotos(
                         "协议 21 · 正在发送首图，请确认仪表已进入图片导航"
                     } else "正在发送首图，等待仪表确认…"
                     transferringSession = activeSession
+                    var compatibilityJpeg: ByteArray? = null
                     val attemptStartedAt = SystemClock.elapsedRealtime()
                     if (nxtSportV20) lastFrameStartAt = attemptStartedAt
                     val result = try {
@@ -456,8 +471,11 @@ internal fun NiuLivePhotos(
                                         activeSettings.withPhotoLimit(limit),
                                         subsequent = count > 0,
                                         fitEntireFrame = screen == null && !independent,
+                                        screenRect = screenRect,
                                     )
-                                    (prepared as? NiuBleImagePreparation.Ready)?.image?.jpeg
+                                    (prepared as? NiuBleImagePreparation.Ready)?.image?.jpeg?.also {
+                                        compatibilityJpeg = it
+                                    }
                                 },
                                 builtInPhotoPreset = builtInPhotoPreset)
                         }
@@ -547,6 +565,9 @@ internal fun NiuLivePhotos(
                     }
                     if (!result.compatibility || result.businessConfirmed) onConfirmed()
                     recovering = false
+                    // Cache the bytes actually transferred, including a smaller compatibility retry.
+                    if (result.compatibility) jpeg = compatibilityJpeg ?: jpeg
+                    if (screenOnly) NiuScreenPreview.offerBluetooth(jpeg)
                     previous = jpeg
                     count++
                     lastFrameChunks = result.chunks

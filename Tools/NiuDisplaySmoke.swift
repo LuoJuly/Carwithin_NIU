@@ -2473,7 +2473,7 @@ struct NiuDisplaySmoke {
         precondition(defaultsExpected.staticRefreshInterval == .off)
         precondition(defaultsExpected.staticRefreshEffect == .breathe)
         precondition(!defaultsExpected.showBreathingRing)
-        precondition(!defaultsExpected.encodingStrategy1_5_44)
+        precondition(!defaultsExpected.smartSps && !defaultsExpected.optimizeStaticAnimation)
         precondition(!defaultsExpected.activeDelayEnabled)
         precondition(defaultsExpected.activeDelayTenths == 5)
         precondition(abs(defaultsExpected.activeDelaySeconds - 0.5) < 0.0001)
@@ -2595,11 +2595,19 @@ struct NiuDisplaySmoke {
         custom.staticRefreshInterval = .seconds15
         custom.staticRefreshEffect = .water
         custom.showBreathingRing = true
-        custom.encodingStrategy1_5_44 = true
+        custom.smartSps = true
+        custom.optimizeStaticAnimation = false
         custom.activeDelayEnabled = true
         custom.activeDelayTenths = 12
         custom.backgroundLocationKeepAlive = true
         custom.autoUseCurrentWiFi = true
+        NiuAdvancedProjectionStore.save(custom, model: wind, preset: windPreset, defaults: defaults)
+        precondition(NiuAdvancedProjectionStore.load(model: wind, preset: windPreset, defaults: defaults) == custom)
+        defaults.removeObject(forKey: NiuAdvancedProjectionStore.key(model: wind, preset: windPreset, suffix: "optimizeStaticAnimation"))
+        let migrated = NiuAdvancedProjectionStore.load(model: wind, preset: windPreset, defaults: defaults)
+        precondition(migrated.smartSps && migrated.optimizeStaticAnimation)
+        custom.smartSps = false
+        custom.optimizeStaticAnimation = true
         NiuAdvancedProjectionStore.save(custom, model: wind, preset: windPreset, defaults: defaults)
         precondition(NiuAdvancedProjectionStore.load(model: wind, preset: windPreset, defaults: defaults) == custom)
         // 按车型隔离：另一车型不会继承 NX 风速 Pro 的选项。
@@ -2986,6 +2994,13 @@ struct NiuDisplaySmoke {
             precondition((object["compatibility"] as? Bool) == true)
             precondition((object["width"] as? Int) == 800)
         } else { preconditionFailure("sample must be a JSON object") }
+        for smart in [true, false] {
+            var split = decoded
+            split.encoding = smart
+            split.optimizeStaticAnimation = !smart
+            guard let data = try? NiuCustomPresetFileCodec.encode(split) else { preconditionFailure() }
+            precondition((try? NiuCustomPresetFileCodec.decode(data)) == split)
+        }
         let encodedText = String(decoding: encoded, as: UTF8.self)
         for forbidden in ["ssid", "password", "ip", "bluetooth", "vin", "token", "location", "keychain"] {
             precondition(!encodedText.lowercased().contains("\"\(forbidden)"))
@@ -3005,6 +3020,7 @@ struct NiuDisplaySmoke {
             }
             rejects(data)
         }
+        mutated { $0["optimizeStaticAnimation"] = 1 }
         rejects(Data(repeating: 0x20, count: NiuCustomPresetFileCodec.maximumBytes + 1))
         rejects(Data("not json".utf8))
         rejects(Data("[]".utf8))
@@ -7728,6 +7744,11 @@ struct NiuDisplaySmoke {
                                    spsLevel: 31, format: 2, checksum: 1, strictStart: true,
                                    periodicHeartbeat: false, heartbeatInterval: 3, heartbeatTimeout: 15,
                                    responseLogging: true, idleHeartbeatCompat: true)
+        var split = wifi
+        split.smartSps = true
+        split.optimizeStaticAnimation = false
+        guard let splitData = NiuSnapshotCodec.encodeWifi(split, model: "fx.pro-2025", mode: "3") else { preconditionFailure() }
+        precondition((try? NiuSnapshotCodec.decodeWifi(splitData, model: "fx.pro-2025", mode: "3")) == split)
         guard let wifiData = NiuSnapshotCodec.encodeWifi(wifi, model: "fx.pro-2025", mode: "3") else {
             preconditionFailure("valid wifi snapshot must encode")
         }

@@ -42,7 +42,7 @@ class NiuHotspotParityTest {
                 autoBitrate = false, fixedMbps = 1, gopSeconds = 2, spsLevel = 22,
                 packetFormat = NiuPacketFormat.TIMESTAMP_COUNTDOWN, checksum = true,
                 fragmentedWrite = true, fragmentDelayMs = 0,
-                phoneHotspotLowBitrateAdaptive = false, encodingStrategyEnabled = false,
+                phoneHotspotLowBitrateAdaptive = false, smartSps = false,
                 adaptiveFragmentPacing = false, keyframeMergeEnabled = false,
             ).sanitizedFor(model)
             assertEquals(800 to 336, fx.width to fx.height)

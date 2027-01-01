@@ -134,7 +134,7 @@ internal class NiuIndependentSession(
                 options.activeDelayMs() <= 0 &&
                 (options.staticFlashStyle() == NiuStaticRefresh.STYLE_BREATHE ||
                     options.staticFlashStyle() == NiuStaticRefresh.STYLE_WATER)
-            val longAnimationGop = options.encodingStrategy() && staticAnimationConfigured
+            val longAnimationGop = options.optimizeStaticAnimation() && staticAnimationConfigured
             val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                 setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
@@ -497,7 +497,7 @@ internal class NiuIndependentSession(
                             }
                         }
                         val staticKey = staticRefresh.isKeyframeRequested()
-                        val periodicAllowed = !(options.encodingStrategy() && staticAnimation)
+                        val periodicAllowed = !(options.optimizeStaticAnimation() && staticAnimation)
                         val settled = lastMotionAt >= 0 && FramePacing.niuMotionSettled(frameNow, lastMotionAt, lastMotionRefreshAt)
                         if (settled) {
                             lastMotionAt = -1L

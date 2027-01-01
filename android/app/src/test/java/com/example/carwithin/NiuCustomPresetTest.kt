@@ -29,14 +29,29 @@ class NiuCustomPresetTest {
         assertTrue(niuShareCompatibilityNotice(file) == null)
         val imported = niuLocalSettingsFromShare(file, model, builtin)
         assertEquals(NiuConnectionMode.PHONE_HOTSPOT, imported.connectionMode)
-        assertTrue(imported.effectiveEncodingStrategy)
+        assertTrue(imported.smartSps)
         assertEquals(500, imported.effectiveActiveDelayMillis)
         assertEquals(15, imported.effectiveStaticFlashSeconds)
         assertFalse(imported.dashboardHotspotCompatActive)
     }
 
+    @Test fun legacyAndSplitEncodingOptionsRoundTrip() {
+        val old = sample.replace("\"encoding\":false", "\"encoding\":true")
+        val legacy = decodeNiuPresetShare(old)
+        assertTrue(legacy.encoding && legacy.optimizeStaticAnimation)
+        assertEquals(old, encodeNiuPresetShare(legacy))
+        for (smart in listOf(false, true)) {
+            val file = legacy.copy(encoding = smart, optimizeStaticAnimation = !smart)
+            val local = niuLocalSettingsFromShare(decodeNiuPresetShare(encodeNiuPresetShare(file)), model, builtin)
+            assertEquals(smart, local.smartSps)
+            assertEquals(!smart, local.optimizeStaticAnimation)
+            assertEquals(file, niuPresetShareFromLocal(file.name, model, local).getOrThrow())
+        }
+    }
+
     @Test fun untrustedFilesAreRejected() {
         val invalid = listOf(
+            sample.replaceFirst("{", "{\"optimizeStaticAnimation\":1,"),
             "", sample + " junk", " ".repeat(65537),
             sample.replace("\"version\":1", "\"version\":2"),
             sample.replace("800", "true"), sample.replace("800", "0"),

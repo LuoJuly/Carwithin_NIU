@@ -44,7 +44,8 @@ internal data class NiuWifiProfileSnapshot(
     val frames: NiuFrameOptions = NiuFrameOptions(),
     val staticFlashStyle: NiuStaticFlashStyle = NiuStaticFlashStyle.BREATHE,
     val staticGlowEnabled: Boolean = false,
-    val encodingStrategyEnabled: Boolean = false,
+    val smartSps: Boolean = false,
+    val optimizeStaticAnimation: Boolean = false,
     val activeDelayEnabled: Boolean = false,
     val activeDelayTenths: Int = NIU_DEFAULT_ACTIVE_DELAY_TENTHS,
     val dashboardInterop: NiuDashboardInterop? = null,
@@ -93,7 +94,8 @@ internal object NiuProfileSnapshotCodec {
         frames = settings.frames,
         staticFlashStyle = settings.staticFlashStyle,
         staticGlowEnabled = settings.staticGlowEnabled,
-        encodingStrategyEnabled = settings.encodingStrategyEnabled,
+        smartSps = settings.smartSps,
+        optimizeStaticAnimation = settings.optimizeStaticAnimation,
         activeDelayEnabled = settings.activeDelayEnabled,
         activeDelayTenths = settings.activeDelayTenths,
     )
@@ -138,7 +140,8 @@ internal object NiuProfileSnapshotCodec {
             put("frames", snapshot.frames.json())
             put("staticFlashStyle", snapshot.staticFlashStyle.name)
             put("staticGlow", snapshot.staticGlowEnabled)
-            put("encodingStrategy", snapshot.encodingStrategyEnabled)
+            put("encodingStrategy", snapshot.smartSps)
+            put("optimizeStaticAnimation", snapshot.optimizeStaticAnimation)
             put("activeDelay", snapshot.activeDelayEnabled)
             put("activeDelayTenths", snapshot.activeDelayTenths)
         }.toString()
@@ -206,7 +209,9 @@ internal object NiuProfileSnapshotCodec {
                 enumValue<NiuStaticFlashStyle>(string(json, "staticFlashStyle")) ?: return null
             } else NiuStaticFlashStyle.BREATHE,
             staticGlowEnabled = optionalBool(json, "staticGlow", false) ?: return null,
-            encodingStrategyEnabled = optionalBool(json, "encodingStrategy", false) ?: return null,
+            smartSps = optionalBool(json, "encodingStrategy", false) ?: return null,
+            optimizeStaticAnimation = optionalBool(json, "optimizeStaticAnimation",
+                json.optBoolean("encodingStrategy", false)) ?: return null,
             activeDelayEnabled = optionalBool(json, "activeDelay", false) ?: return null,
             activeDelayTenths = if (json.has("activeDelayTenths")) int(json, "activeDelayTenths") ?: return null
                 else NIU_DEFAULT_ACTIVE_DELAY_TENTHS,
@@ -271,7 +276,8 @@ internal object NiuProfileSnapshotCodec {
             frames = if (restoreEffects) snapshot.frames else base.frames,
             staticFlashStyle = if (restoreEffects) snapshot.staticFlashStyle else base.staticFlashStyle,
             staticGlowEnabled = if (restoreEffects) snapshot.staticGlowEnabled else base.staticGlowEnabled,
-            encodingStrategyEnabled = if (base.nxHyper || base.u3Pro2026) snapshot.encodingStrategyEnabled else false,
+            smartSps = snapshot.smartSps,
+            optimizeStaticAnimation = snapshot.optimizeStaticAnimation,
             activeDelayEnabled = if (base.nxHyper || base.u3Pro2026) snapshot.activeDelayEnabled else false,
             activeDelayTenths = if (base.nxHyper || base.u3Pro2026) snapshot.activeDelayTenths else NIU_DEFAULT_ACTIVE_DELAY_TENTHS,
         )

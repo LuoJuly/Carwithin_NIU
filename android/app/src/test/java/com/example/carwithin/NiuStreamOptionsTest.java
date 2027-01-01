@@ -154,9 +154,9 @@ public class NiuStreamOptionsTest {
         assertEquals(0, legacy22.staticFlashSeconds());
         assertEquals(0, legacy22.staticFlashStyle());
         assertFalse(legacy22.staticFlashGlow());
-        assertFalse(legacy22.encodingStrategy());
+        assertFalse(legacy22.optimizeStaticAnimation());
         assertFalse(NiuStreamOptions.defaults().activeDelayMs() > 0);
-        assertFalse(NiuStreamOptions.defaults().encodingStrategy());
+        assertFalse(NiuStreamOptions.defaults().optimizeStaticAnimation());
         assertFalse(NiuStreamOptions.defaults().staticFlashGlow());
     }
 
@@ -170,7 +170,7 @@ public class NiuStreamOptionsTest {
         assertEquals(15, advanced.staticFlashSeconds());
         assertEquals(1, advanced.staticFlashStyle());
         assertTrue(advanced.staticFlashGlow());
-        assertTrue(advanced.encodingStrategy());
+        assertTrue(advanced.optimizeStaticAnimation());
         assertEquals(30, advanced.spsLevel());
 
         NiuStreamOptions clamped = new NiuStreamOptions(
@@ -190,6 +190,6 @@ public class NiuStreamOptionsTest {
         assertEquals(2000, upper.activeDelayMs());
         assertEquals(30, upper.staticFlashSeconds());
         assertEquals(3, upper.staticFlashStyle());
-        assertTrue(upper.encodingStrategy());
+        assertTrue(upper.optimizeStaticAnimation());
     }
 }

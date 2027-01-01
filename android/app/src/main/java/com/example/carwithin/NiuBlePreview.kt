@@ -301,6 +301,7 @@ internal fun niuBlePrepareNavigationImage(
     previousHdQuality: Int? = null,
     fitEntireFrame: Boolean = false,
     sourceBytes: Int = decoded.byteCount,
+    screenRect: Rect? = null,
 ): NiuBleImagePreparation {
     val targetWidth = settings.imageWidth.coerceIn(64, 1024)
     val targetHeight = settings.imageHeight.coerceIn(64, 1024)
@@ -311,6 +312,14 @@ internal fun niuBlePrepareNavigationImage(
             // Keep the full chart, including the corner marks, on custom display sizes.
             Canvas(output).drawBitmap(decoded, null, Rect(0, 0, targetWidth, targetHeight),
                 Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG))
+        } else if (screenRect != null) {
+            // Fit the selected pixels exactly once. Never fill the margins with content outside the selection.
+            val bounds = niuAspectFitRect(screenRect.width(), screenRect.height(), targetWidth, targetHeight, aspect)
+            val canvas = Canvas(output)
+            canvas.drawColor(Color.BLACK)
+            canvas.drawBitmap(decoded, screenRect,
+                android.graphics.RectF(bounds[0], bounds[1], bounds[2], bounds[3]),
+                Paint(Paint.FILTER_BITMAP_FLAG))
         } else if (fitEntireFrame && (aspect.enabled || settings.photoOptions?.stretchVideo == false) &&
             (aspect.hasEffect() || decoded.width * targetHeight != decoded.height * targetWidth)
         ) {

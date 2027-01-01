@@ -339,7 +339,8 @@ internal data class NiuSettings(
     val staticFlashSeconds: Int = 0,
     val staticFlashStyle: NiuStaticFlashStyle = NiuStaticFlashStyle.BREATHE,
     val staticGlowEnabled: Boolean = false,
-    val encodingStrategyEnabled: Boolean = false,
+    val smartSps: Boolean = false,
+    val optimizeStaticAnimation: Boolean = false,
     val activeDelayEnabled: Boolean = false,
     val activeDelayTenths: Int = NIU_DEFAULT_ACTIVE_DELAY_TENTHS,
     val dashboardInterop: NiuDashboardInterop = NiuDashboardInterop(),
@@ -408,11 +409,8 @@ internal data class NiuSettings(
         get() = effectiveStaticFlashSeconds > 0 &&
             staticFlashStyle.isAnimation && staticGlowEnabled
 
-    val effectiveEncodingStrategy: Boolean
-        get() = encodingStrategyEnabled
-
     val effectiveSpsLevel: Int
-        get() = if (effectiveEncodingStrategy) {
+        get() = if (smartSps) {
             NiuEncodingStrategy.spsLevelFor(width, height, effectiveFps())
         } else spsLevel
 
@@ -656,7 +654,8 @@ internal data class NiuSettings(
             } else 0,
             staticFlashStyle = if (advancedAllowed) next.staticFlashStyle else NiuStaticFlashStyle.BREATHE,
             staticGlowEnabled = advancedAllowed && next.staticGlowEnabled,
-            encodingStrategyEnabled = advancedAllowed && next.encodingStrategyEnabled,
+            smartSps = advancedAllowed && next.smartSps,
+            optimizeStaticAnimation = advancedAllowed && next.optimizeStaticAnimation,
             activeDelayEnabled = advancedAllowed && next.activeDelayEnabled,
             activeDelayTenths = if (advancedAllowed && next.activeDelayTenths in niuActiveDelayTenthsRange) {
                 next.activeDelayTenths
@@ -720,7 +719,7 @@ internal data class NiuSettings(
             effectiveStaticFlashSeconds,
             effectiveStaticFlashStyle.ordinal,
             effectiveStaticGlow,
-            effectiveEncodingStrategy,
+            optimizeStaticAnimation,
             connectionMode == NiuConnectionMode.PHONE_HOTSPOT,
             phoneHotspotLowBitrateActive,
             wifiDirect,
@@ -978,7 +977,8 @@ internal object NiuSettingsCodec {
         put("staticFlashSeconds", settings.staticFlashSeconds)
         put("staticFlashStyle", settings.staticFlashStyle.name)
         put("staticGlow", settings.staticGlowEnabled)
-        put("encodingStrategy", settings.encodingStrategyEnabled)
+        put("encodingStrategy", settings.smartSps)
+        put("optimizeStaticAnimation", settings.optimizeStaticAnimation)
         put("activeDelay", settings.activeDelayEnabled)
         put("activeDelayTenths", settings.activeDelayTenths)
     }.toString()
@@ -1111,7 +1111,9 @@ internal object NiuSettingsCodec {
             staticFlashSeconds = json.optInt("staticFlashSeconds", 0),
             staticFlashStyle = enumValue(json.optString("staticFlashStyle"), NiuStaticFlashStyle.BREATHE),
             staticGlowEnabled = json.optBoolean("staticGlow", false),
-            encodingStrategyEnabled = json.optBoolean("encodingStrategy", false),
+            smartSps = json.optBoolean("encodingStrategy", false),
+            // Before the split, the same switch also controlled the animation GOP.
+            optimizeStaticAnimation = json.optBoolean("optimizeStaticAnimation", json.optBoolean("encodingStrategy", false)),
             activeDelayEnabled = json.optBoolean("activeDelay", false),
             activeDelayTenths = json.optInt("activeDelayTenths", NIU_DEFAULT_ACTIVE_DELAY_TENTHS),
         )

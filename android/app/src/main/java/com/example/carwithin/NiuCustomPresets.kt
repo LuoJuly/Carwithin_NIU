@@ -55,6 +55,7 @@ internal data class NiuPresetShare(
     val encoding: Boolean,
     val delayEnabled: Boolean,
     val delayTenths: Int,
+    val optimizeStaticAnimation: Boolean = encoding,
 )
 
 internal const val NIU_SHARE_GENERIC_MODEL = "generic"
@@ -262,7 +263,10 @@ internal fun encodeNiuPresetShare(share: NiuPresetShare): String {
         share.delayEnabled.toString(),
         share.delayTenths.toString(),
     )
-    return NIU_PRESET_SHARE_KEYS.indices.joinToString(",", "{", "}") { index ->
+    // Keep the original v1 payload when the two controls agree.
+    val extra = if (share.optimizeStaticAnimation == share.encoding) ""
+        else ",\"optimizeStaticAnimation\":" + share.optimizeStaticAnimation
+    return NIU_PRESET_SHARE_KEYS.indices.joinToString(",", "{", extra + "}") { index ->
         niuJsonString(NIU_PRESET_SHARE_KEYS[index]) + ":" + values[index]
     }
 }
@@ -279,7 +283,9 @@ internal fun decodeNiuPresetShare(raw: String): NiuPresetShare {
     } catch (_: Exception) {
         throw NiuPresetFormatException("配置文件不是有效的 JSON 对象")
     }
-    if (json.length() != NIU_PRESET_SHARE_KEYS.size || NIU_PRESET_SHARE_KEYS.any { !json.has(it) }) {
+    val hasAnimation = json.has("optimizeStaticAnimation")
+    val expectedSize = NIU_PRESET_SHARE_KEYS.size + (if (hasAnimation) 1 else 0)
+    if (json.length() != expectedSize || NIU_PRESET_SHARE_KEYS.any { !json.has(it) }) {
         throw NiuPresetFormatException("配置文件包含缺失或未知字段")
     }
     fun str(key: String): String = json.opt(key) as? String
@@ -331,6 +337,7 @@ internal fun decodeNiuPresetShare(raw: String): NiuPresetShare {
         style = str("style"),
         glow = bool("glow"),
         encoding = bool("encoding"),
+        optimizeStaticAnimation = if (hasAnimation) bool("optimizeStaticAnimation") else bool("encoding"),
         delayEnabled = bool("delayEnabled"),
         delayTenths = int("delayTenths"),
     )
@@ -382,7 +389,8 @@ internal fun niuPresetShareFromLocal(
         staticSeconds = settings.staticFlashSeconds,
         style = niuShareStyleKey(settings.staticFlashStyle),
         glow = settings.staticGlowEnabled,
-        encoding = settings.encodingStrategyEnabled,
+        encoding = settings.smartSps,
+        optimizeStaticAnimation = settings.optimizeStaticAnimation,
         delayEnabled = settings.activeDelayEnabled,
         delayTenths = settings.activeDelayTenths,
     )
@@ -447,7 +455,8 @@ internal fun niuLocalSettingsFromShare(
         staticFlashSeconds = share.staticSeconds,
         staticFlashStyle = style,
         staticGlowEnabled = share.glow,
-        encodingStrategyEnabled = share.encoding,
+        smartSps = share.encoding,
+        optimizeStaticAnimation = share.optimizeStaticAnimation,
         activeDelayEnabled = share.delayEnabled,
         activeDelayTenths = share.delayTenths,
     )
@@ -475,13 +484,18 @@ internal fun niuPresetShareSummary(share: NiuPresetShare): String {
     val mode = niuShareModeForKey(share.mode)
     val quality = niuQualityForShare(share.quality)?.title ?: share.quality.toString()
     val bitrate = if (share.mbps == 0) "自动码率" else "${share.mbps} Mbps"
+    fun flag(enabled: Boolean) = NiuLoc.tr(if (enabled) "开" else "关")
+    val refresh = if (share.staticSeconds == 0) NiuLoc.tr("关闭")
+        else NiuLoc.template("{1} 秒 / {2} / 白圈 {3}", share.staticSeconds, share.style, flag(share.glow))
+    val delay = if (share.delayEnabled) NiuLoc.template("{1} 秒", share.delayTenths / 10.0) else flag(false)
     val fps = if (share.fps == 0) "动态" else "$share.fps FPS"
     return listOf(
         "车型：${model?.title ?: share.model}",
         "连接方式：${mode?.title ?: share.mode}",
         "参数：${share.width}×${share.height} · $fps · 源 ${share.sourceFps} FPS · $quality · $bitrate · GOP ${share.gop} 秒",
         "协议：分片 ${share.packet} · CRC16 ${if (share.crc16) "开" else "关"} · 严格 ${if (share.strict) "开" else "关"} · 兼容 ${if (share.compatibility) "开" else "关"}",
-        "静止刷新：${if (share.staticSeconds == 0) "关闭" else "${share.staticSeconds} 秒 / ${share.style} / 白圈 ${if (share.glow) "开" else "关"}"} · 编码策略 ${if (share.encoding) "开" else "关"} · 主动延迟 ${if (share.delayEnabled) "${share.delayTenths / 10.0} 秒" else "关"}",
+        NiuLoc.template("静止刷新：{1} · 智能匹配 {2} · 静止动效优化 {3} · 主动延迟 {4}",
+            refresh, flag(share.encoding), flag(share.optimizeStaticAnimation), delay),
     ).joinToString("\n")
 }
 

@@ -47,8 +47,8 @@ public record NiuStreamOptions(
     int staticFlashStyle,
     /** Optional moving white glow ring; only effective with breathe/water animation. */
     boolean staticFlashGlow,
-    /** Optional 1.5.44 SPS level strategy and long-GOP suppression while animating. */
-    boolean encodingStrategy,
+    /** Use a long GOP for static animation, independent of the SPS level. */
+    boolean optimizeStaticAnimation,
     /** Active phone-hotspot runtime: bounded TCP wait, strict ACK and idle heartbeat. */
     boolean phoneHotspot,
     /** Optional phone-hotspot-only low-bitrate adaptive encoding/send cadence. */
@@ -113,7 +113,7 @@ public record NiuStreamOptions(
                             boolean nxCompatibleStartup, boolean dashboardHotspotCompat,
                             boolean adaptiveFragmentPacing, boolean autoReconnectOnStall,
                             int activeDelayMs, int staticFlashSeconds, int staticFlashStyle,
-                            boolean staticFlashGlow, boolean encodingStrategy,
+                            boolean staticFlashGlow, boolean optimizeStaticAnimation,
                             boolean phoneHotspot, boolean phoneHotspotLowBitrateAdaptive, boolean wifiDirect,
                             NiuFrameOptions frames, boolean dashboardAP,
                             boolean phoneHotspotCaptureStartup, boolean phoneHotspotCaptureHandshake) {
@@ -122,7 +122,7 @@ public record NiuStreamOptions(
             heartbeatTimeoutSeconds, replyLogging, dynamicFps, sourceFps, separateParameterSets,
             sendParameterSetsOnChange, idleHeartbeatEnabled, keyframeMergeEnabled,
             nxCompatibleStartup, dashboardHotspotCompat, adaptiveFragmentPacing, autoReconnectOnStall,
-            activeDelayMs, staticFlashSeconds, staticFlashStyle, staticFlashGlow, encodingStrategy,
+            activeDelayMs, staticFlashSeconds, staticFlashStyle, staticFlashGlow, optimizeStaticAnimation,
             phoneHotspot, phoneHotspotLowBitrateAdaptive, wifiDirect, frames, dashboardAP,
             phoneHotspotCaptureStartup, phoneHotspotCaptureHandshake, true);
     }
@@ -138,7 +138,7 @@ public record NiuStreamOptions(
                             boolean nxCompatibleStartup, boolean dashboardHotspotCompat,
                             boolean adaptiveFragmentPacing, boolean autoReconnectOnStall,
                             int activeDelayMs, int staticFlashSeconds, int staticFlashStyle,
-                            boolean staticFlashGlow, boolean encodingStrategy,
+                            boolean staticFlashGlow, boolean optimizeStaticAnimation,
                             boolean phoneHotspot, boolean phoneHotspotLowBitrateAdaptive, boolean wifiDirect,
                             NiuFrameOptions frames, boolean dashboardAP,
                             boolean phoneHotspotCaptureStartup) {
@@ -147,7 +147,7 @@ public record NiuStreamOptions(
             heartbeatTimeoutSeconds, replyLogging, dynamicFps, sourceFps, separateParameterSets,
             sendParameterSetsOnChange, idleHeartbeatEnabled, keyframeMergeEnabled,
             nxCompatibleStartup, dashboardHotspotCompat, adaptiveFragmentPacing, autoReconnectOnStall,
-            activeDelayMs, staticFlashSeconds, staticFlashStyle, staticFlashGlow, encodingStrategy,
+            activeDelayMs, staticFlashSeconds, staticFlashStyle, staticFlashGlow, optimizeStaticAnimation,
             phoneHotspot, phoneHotspotLowBitrateAdaptive, wifiDirect, frames, dashboardAP,
             phoneHotspotCaptureStartup, false);
     }
@@ -163,7 +163,7 @@ public record NiuStreamOptions(
                             boolean nxCompatibleStartup, boolean dashboardHotspotCompat,
                             boolean adaptiveFragmentPacing, boolean autoReconnectOnStall,
                             int activeDelayMs, int staticFlashSeconds, int staticFlashStyle,
-                            boolean staticFlashGlow, boolean encodingStrategy,
+                            boolean staticFlashGlow, boolean optimizeStaticAnimation,
                             boolean phoneHotspot, boolean phoneHotspotLowBitrateAdaptive, boolean wifiDirect,
                             NiuFrameOptions frames, boolean dashboardAP) {
         this(checksum, fragmentedWrite, fragmentDelayMs, autoRefreshMs, refreshAfterMotion,
@@ -171,7 +171,7 @@ public record NiuStreamOptions(
             heartbeatTimeoutSeconds, replyLogging, dynamicFps, sourceFps, separateParameterSets,
             sendParameterSetsOnChange, idleHeartbeatEnabled, keyframeMergeEnabled,
             nxCompatibleStartup, dashboardHotspotCompat, adaptiveFragmentPacing, autoReconnectOnStall,
-            activeDelayMs, staticFlashSeconds, staticFlashStyle, staticFlashGlow, encodingStrategy,
+            activeDelayMs, staticFlashSeconds, staticFlashStyle, staticFlashGlow, optimizeStaticAnimation,
             phoneHotspot, phoneHotspotLowBitrateAdaptive, wifiDirect, frames, dashboardAP, false);
     }
 
@@ -185,7 +185,7 @@ public record NiuStreamOptions(
                             boolean nxCompatibleStartup, boolean dashboardHotspotCompat,
                             boolean adaptiveFragmentPacing, boolean autoReconnectOnStall,
                             int activeDelayMs, int staticFlashSeconds, int staticFlashStyle,
-                            boolean staticFlashGlow, boolean encodingStrategy,
+                            boolean staticFlashGlow, boolean optimizeStaticAnimation,
                             boolean phoneHotspot, boolean phoneHotspotLowBitrateAdaptive, boolean wifiDirect) {
         this(checksum, fragmentedWrite, fragmentDelayMs, autoRefreshMs, refreshAfterMotion,
             keyframeSeconds, spsLevel, strictNavigation, heartbeatEnabled, heartbeatIntervalSeconds,
@@ -193,7 +193,7 @@ public record NiuStreamOptions(
             sendParameterSetsOnChange, idleHeartbeatEnabled, keyframeMergeEnabled,
             nxCompatibleStartup, dashboardHotspotCompat, adaptiveFragmentPacing, autoReconnectOnStall,
             activeDelayMs, staticFlashSeconds, staticFlashStyle,
-            staticFlashGlow, encodingStrategy, phoneHotspot, phoneHotspotLowBitrateAdaptive, wifiDirect, new NiuFrameOptions(), false);
+            staticFlashGlow, optimizeStaticAnimation, phoneHotspot, phoneHotspotLowBitrateAdaptive, wifiDirect, new NiuFrameOptions(), false);
     }
 
     /** Older callers identify only the legacy NX direct path. */
@@ -207,7 +207,7 @@ public record NiuStreamOptions(
                             boolean nxCompatibleStartup, boolean dashboardHotspotCompat,
                             boolean adaptiveFragmentPacing, boolean autoReconnectOnStall,
                             int activeDelayMs, int staticFlashSeconds, int staticFlashStyle,
-                            boolean staticFlashGlow, boolean encodingStrategy,
+                            boolean staticFlashGlow, boolean optimizeStaticAnimation,
                             boolean phoneHotspot, boolean phoneHotspotLowBitrateAdaptive) {
         this(checksum, fragmentedWrite, fragmentDelayMs, autoRefreshMs, refreshAfterMotion,
             keyframeSeconds, spsLevel, strictNavigation, heartbeatEnabled, heartbeatIntervalSeconds,
@@ -215,7 +215,7 @@ public record NiuStreamOptions(
             sendParameterSetsOnChange, idleHeartbeatEnabled, keyframeMergeEnabled,
             nxCompatibleStartup, dashboardHotspotCompat, adaptiveFragmentPacing, autoReconnectOnStall,
             activeDelayMs, staticFlashSeconds, staticFlashStyle,
-            staticFlashGlow, encodingStrategy, phoneHotspot, phoneHotspotLowBitrateAdaptive, nxCompatibleStartup);
+            staticFlashGlow, optimizeStaticAnimation, phoneHotspot, phoneHotspotLowBitrateAdaptive, nxCompatibleStartup);
     }
 
     /** Previous 27-argument canonical constructor retained; phone-hotspot options default off. */
@@ -229,14 +229,14 @@ public record NiuStreamOptions(
                             boolean nxCompatibleStartup, boolean dashboardHotspotCompat,
                             boolean adaptiveFragmentPacing, boolean autoReconnectOnStall,
                             int activeDelayMs, int staticFlashSeconds, int staticFlashStyle,
-                            boolean staticFlashGlow, boolean encodingStrategy) {
+                            boolean staticFlashGlow, boolean optimizeStaticAnimation) {
         this(checksum, fragmentedWrite, fragmentDelayMs, autoRefreshMs, refreshAfterMotion,
             keyframeSeconds, spsLevel, strictNavigation, heartbeatEnabled, heartbeatIntervalSeconds,
             heartbeatTimeoutSeconds, replyLogging, dynamicFps, sourceFps, separateParameterSets,
             sendParameterSetsOnChange, idleHeartbeatEnabled, keyframeMergeEnabled,
             nxCompatibleStartup, dashboardHotspotCompat, adaptiveFragmentPacing, autoReconnectOnStall,
             activeDelayMs, staticFlashSeconds, staticFlashStyle,
-            staticFlashGlow, encodingStrategy, false, false);
+            staticFlashGlow, optimizeStaticAnimation, false, false);
     }
 
     /** Previous 22-argument canonical constructor retained; advanced options default off. */

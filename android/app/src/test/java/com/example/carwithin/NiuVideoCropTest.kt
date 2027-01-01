@@ -35,6 +35,30 @@ class NiuVideoCropTest {
         }
     }
 
+    @Test fun screenSourcesKeepWholeLandscapeAndUseTheSameManualBoxInPortrait() {
+        val box = NiuVideoBox(.1f, .2f, .9f, .45f)
+        for (mode in NiuVideoMode.entries) {
+            val choice = NiuVideoChoice(mode, box)
+            assertNull(choice.sourceBox(1920, 1080) { error("landscape must skip detection") })
+            assertNull(choice.sourceBox(720, 720) { error("square must skip detection") })
+        }
+        assertNull(NiuVideoChoice().sourceBox(1080, 2400) { error("original must skip detection") })
+        assertEquals(box, NiuVideoChoice(NiuVideoMode.MANUAL, box).sourceBox(1080, 2400) {
+            error("manual must skip detection")
+        })
+    }
+
+    @Test fun smartScreenCropUsesDetectedRowsAndFallsBackOnMiss() {
+        val choice = NiuVideoChoice(NiuVideoMode.SMART)
+        val detector = NiuPlayerDetector()
+        fun nextBox() = choice.sourceBox(640, 1280) { detector.sample(player(4), 72) }
+        assertNull(nextBox())
+        val box = requireNotNull(nextBox())
+        assertEquals(40f, box.top * 1280, .001f)
+        assertEquals(400f, box.bottom * 1280, .001f)
+        assertNull(choice.sourceBox(640, 1280) { null })
+    }
+
     @Test fun manualBoxClampsAndKeepsPositiveArea() {
         val b = NiuVideoBox()
         assertTrue(b.drag(.5f, .2f, -3f, 2f).valid())

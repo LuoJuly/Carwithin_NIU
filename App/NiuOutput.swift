@@ -2264,9 +2264,9 @@ final class NiuOutput: @unchecked Sendable {
             }
         }
 
-        /// 1.5.44 编码策略开启时按分辨率宏块数和帧率匹配 SPS level 22/30；否则保留用户设置。
+        /// 智能匹配开启时按分辨率宏块数和帧率匹配 SPS level 22/30；否则保留用户设置。
         private var effectiveSPSLevelIDC: UInt8? {
-            guard advanced.encodingStrategy1_5_44 else {
+            guard advanced.smartSps else {
                 return settings.spsLevel.levelIDC
             }
             return NiuEncodingStrategyPolicy.levelIDC(width: settings.resolution.width,
@@ -2445,7 +2445,7 @@ final class NiuOutput: @unchecked Sendable {
             let hash = Self.fingerprint(image) ^ (card?.revision ?? 0)
             let staticInterval: NiuStaticRefreshInterval = advanced.staticRefreshInterval
             let staticEnabled = staticInterval != .off
-            let strategy = advanced.encodingStrategy1_5_44
+            let optimizeAnimation = advanced.optimizeStaticAnimation
             if settings.frameRate == .automatic {
                 // 动态帧率只复用现有指纹判断画面是否变化；在编码队列上记录，避免额外拷贝和竞争。
                 let changed = lastSentHash.map { hash != $0 } ?? false
@@ -2486,7 +2486,7 @@ final class NiuOutput: @unchecked Sendable {
                     let resolution = settings.resolution
                     // 编码策略开启且配置静止动效时使用 60 秒长 GOP，由显式 forceKeyframe
                     // 决定普通关键帧；不影响其它输出或关闭策略时的请求。
-                    let encoderGOP = strategy && staticEnabled
+                    let encoderGOP = optimizeAnimation && staticEnabled
                         ? NiuEncodingStrategyPolicy.longAnimationGOPSeconds
                         : settings.keyframeInterval.rawValue
                     return try H264Encoder(width: resolution.width, height: resolution.height,
@@ -2521,7 +2521,7 @@ final class NiuOutput: @unchecked Sendable {
                 var forceKeyframe = forceRestore || now - lastKeyframe >= keyframeInterval
                 if action == .effect {
                     // 动画帧仅在长 GOP 策略开启时按 60 秒抑制大 IDR；恢复运动/恢复原图强制关键帧。
-                    forceKeyframe = now - lastKeyframe >= (strategy && staticEnabled
+                    forceKeyframe = now - lastKeyframe >= (optimizeAnimation && staticEnabled
                         ? TimeInterval(NiuEncodingStrategyPolicy.longAnimationGOPSeconds)
                         : keyframeInterval)
                 } else if action == .none, !forceRestore {
@@ -3120,6 +3120,7 @@ struct NiuVideoSettings: Equatable {
     var keyframeInterval: NiuKeyframeInterval = .second1
     /// 兼容性声明：只改写输出 SPS 的 level_idc；`auto` 保留原始 SPS。
     var spsLevel: NiuSPSLevel = .auto
+    var spsTitle: String { advanced.smartSps ? CWL("智能匹配") : spsLevel.title }
     /// 仅小牛 FX Pro 2025：每个 H.264 IDR 以 SPS/PPS+IDR 同一访问单元发送（实验，默认关）。
     var mergeKeyframeParameterSets = false
     /// 手机热点专用低码率自适应；默认关，其他模式和其他输出不受影响。
@@ -3169,9 +3170,10 @@ struct NiuVideoSettings: Equatable {
             staticSeconds: advanced.staticRefreshInterval.rawValue,
             style: NiuCustomPresetModelMapping.styleKey(for: advanced.staticRefreshEffect),
             glow: advanced.showBreathingRing,
-            encoding: advanced.encodingStrategy1_5_44,
+            encoding: advanced.smartSps,
             delayEnabled: advanced.activeDelayEnabled,
-            delayTenths: NiuActiveDelayPolicy.clampedTenths(advanced.activeDelayTenths))
+            delayTenths: NiuActiveDelayPolicy.clampedTenths(advanced.activeDelayTenths),
+            optimizeStaticAnimation: advanced.optimizeStaticAnimation == advanced.smartSps ? nil : advanced.optimizeStaticAnimation)
     }
 
     func customPresetRecord(id: String, name: String, mode: NiuWifiLinkMode) -> NiuCustomPresetRecord {
@@ -3237,7 +3239,8 @@ struct NiuVideoSettings: Equatable {
         advanced.frames.migrateStickerTiming(legacyInterval: advanced.staticRefreshInterval)
         advanced.staticRefreshEffect = NiuCustomPresetModelMapping.effect(for: payload.style)
         advanced.showBreathingRing = payload.glow
-        advanced.encodingStrategy1_5_44 = payload.encoding
+        advanced.smartSps = payload.encoding
+        advanced.optimizeStaticAnimation = payload.optimizeStaticAnimation ?? payload.encoding
         advanced.activeDelayEnabled = payload.delayEnabled
         advanced.activeDelayTenths = NiuActiveDelayPolicy.clampedTenths(payload.delayTenths)
         // `backgroundLocationKeepAlive` / `autoUseCurrentWiFi` 属于本机私有设置，不从配置文件覆盖。

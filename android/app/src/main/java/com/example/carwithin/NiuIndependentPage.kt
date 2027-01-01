@@ -929,7 +929,7 @@ internal fun NiuIndependentPage(
                         },
                     )
                 }
-                if (selected == NiuWifiSourceMode.SCREEN && !control.ble) {
+                if (selected == NiuWifiSourceMode.SCREEN) {
                     NiuCard {
                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             NiuVideoCropControls()

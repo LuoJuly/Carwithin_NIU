@@ -17,7 +17,8 @@ class NiuAdvancedSettingsTest {
         staticFlashSeconds = 15,
         staticFlashStyle = NiuStaticFlashStyle.WATER,
         staticGlowEnabled = true,
-        encodingStrategyEnabled = true,
+        smartSps = true,
+        optimizeStaticAnimation = true,
         activeDelayEnabled = true,
         activeDelayTenths = 12,
     )
@@ -28,13 +29,13 @@ class NiuAdvancedSettingsTest {
             assertEquals(0, settings.staticFlashSeconds)
             assertEquals(NiuStaticFlashStyle.BREATHE, settings.staticFlashStyle)
             assertFalse(settings.staticGlowEnabled)
-            assertFalse(settings.encodingStrategyEnabled)
+            assertFalse(settings.smartSps)
             assertFalse(settings.activeDelayEnabled)
             assertEquals(NIU_DEFAULT_ACTIVE_DELAY_TENTHS, settings.activeDelayTenths)
             assertEquals(model == u3, settings.dashboardHotspotCompatActive)
             assertEquals(0, settings.effectiveStaticFlashSeconds)
             assertFalse(settings.effectiveStaticGlow)
-            assertFalse(settings.effectiveEncodingStrategy)
+            assertFalse(settings.optimizeStaticAnimation)
             assertEquals(0, settings.effectiveActiveDelayMillis)
             assertEquals(0, settings.effectiveSpsLevel)
 
@@ -43,7 +44,7 @@ class NiuAdvancedSettingsTest {
             assertEquals(0, options.staticFlashSeconds())
             assertEquals(NiuStaticFlashStyle.BREATHE.ordinal, options.staticFlashStyle())
             assertFalse(options.staticFlashGlow())
-            assertFalse(options.encodingStrategy())
+            assertFalse(options.optimizeStaticAnimation())
         }
     }
 
@@ -52,7 +53,7 @@ class NiuAdvancedSettingsTest {
         assertEquals(15, settings.effectiveStaticFlashSeconds)
         assertEquals(NiuStaticFlashStyle.WATER, settings.effectiveStaticFlashStyle)
         assertTrue(settings.effectiveStaticGlow)
-        assertTrue(settings.effectiveEncodingStrategy)
+        assertTrue(settings.smartSps)
         // 800×480 at 60 FPS exceeds level 2.2's 27 FPS macroblock budget.
         assertEquals(30, settings.effectiveSpsLevel)
         assertEquals(1200, settings.effectiveActiveDelayMillis)
@@ -61,12 +62,12 @@ class NiuAdvancedSettingsTest {
         assertEquals(15, options.staticFlashSeconds())
         assertEquals(NiuStaticFlashStyle.WATER.ordinal, options.staticFlashStyle())
         assertTrue(options.staticFlashGlow())
-        assertTrue(options.encodingStrategy())
+        assertTrue(options.optimizeStaticAnimation())
         assertEquals(30, options.spsLevel())
 
         // U3 Pro 480×192 at 60 FPS fits level 2.2.
-        val u3Settings = NiuSettings.defaultFor(u3).copy(encodingStrategyEnabled = true)
-        assertTrue(u3Settings.effectiveEncodingStrategy)
+        val u3Settings = NiuSettings.defaultFor(u3).copy(smartSps = true)
+        assertTrue(u3Settings.smartSps)
         assertEquals(22, u3Settings.effectiveSpsLevel)
 
         // 800×480 at 20 FPS fits level 2.2; at 30 FPS it does not.
@@ -84,7 +85,7 @@ class NiuAdvancedSettingsTest {
             assertEquals(15, other.effectiveStaticFlashSeconds)
             assertEquals(NiuStaticFlashStyle.WATER, other.effectiveStaticFlashStyle)
             assertTrue(other.effectiveStaticGlow)
-            assertTrue(other.effectiveEncodingStrategy)
+            assertTrue(other.smartSps)
             assertEquals(1200, other.effectiveActiveDelayMillis)
             assertEquals(NiuStaticFlashStyle.WATER.ordinal, other.toStreamOptions(60).staticFlashStyle())
         }
@@ -97,7 +98,7 @@ class NiuAdvancedSettingsTest {
                 staticFlashSeconds = 15,
                 staticFlashStyle = NiuStaticFlashStyle.BLACK,
                 staticGlowEnabled = true,
-                encodingStrategyEnabled = true,
+                smartSps = true,
                 activeDelayEnabled = true,
                 activeDelayTenths = 20,
             )
@@ -106,7 +107,7 @@ class NiuAdvancedSettingsTest {
             assertEquals(NiuStaticFlashStyle.BLACK, clean.staticFlashStyle)
             assertTrue(clean.staticGlowEnabled)
             assertFalse(clean.effectiveStaticGlow)
-            assertTrue(clean.encodingStrategyEnabled)
+            assertTrue(clean.smartSps)
             assertTrue(clean.activeDelayEnabled)
             assertEquals(20, clean.activeDelayTenths)
             assertEquals(15, clean.effectiveStaticFlashSeconds)
@@ -119,7 +120,8 @@ class NiuAdvancedSettingsTest {
             staticFlashSeconds = 15,
             staticFlashStyle = NiuStaticFlashStyle.WATER,
             staticGlowEnabled = true,
-            encodingStrategyEnabled = true,
+            smartSps = true,
+            optimizeStaticAnimation = true,
             activeDelayEnabled = true,
             activeDelayTenths = 5,
         ).sanitizedFor(wind)
@@ -128,7 +130,7 @@ class NiuAdvancedSettingsTest {
         assertEquals(15, options.staticFlashSeconds())
         assertEquals(NiuStaticFlashStyle.WATER.ordinal, options.staticFlashStyle())
         assertTrue(options.staticFlashGlow())
-        assertTrue(options.encodingStrategy())
+        assertTrue(options.optimizeStaticAnimation())
         // Existing NX direct defaults and strict/heartbeat behavior are untouched.
         assertEquals(NiuPacketFormat.TIMESTAMP_COUNTDOWN, settings.effectivePacketFormat)
         assertEquals(1, settings.gopSeconds)
@@ -154,6 +156,26 @@ class NiuAdvancedSettingsTest {
         assertEquals("15 秒", niuStaticFlashIntervalLabel(15))
     }
 
+    @Test fun spsAndAnimationAreIndependentAcrossWifiModels() {
+        for (model in InstrumentModel.entries.filter { it.usesNiu }) {
+            val base = NiuSettings.defaultFor(model)
+            for (smart in listOf(false, true)) for (animation in listOf(false, true)) {
+                val settings = base.copy(spsLevel = 42, smartSps = smart, optimizeStaticAnimation = animation)
+                val raw = NiuSettingsCodec.encode(settings)
+                val decoded = NiuSettingsCodec.decode(raw, base, model)
+                val options = decoded.toStreamOptions()
+                assertEquals(42, decoded.spsLevel)
+                assertEquals(if (smart) NiuEncodingStrategy.spsLevelFor(decoded.width, decoded.height,
+                    decoded.effectiveFps()) else 42, options.spsLevel())
+                assertEquals(animation, options.optimizeStaticAnimation())
+                val old = JSONObject(raw).apply { remove("optimizeStaticAnimation") }
+                val migrated = NiuSettingsCodec.decode(old.toString(), base, model)
+                assertEquals(smart, migrated.smartSps)
+                assertEquals(smart, migrated.optimizeStaticAnimation)
+            }
+        }
+    }
+
     @Test fun codecRoundTripsNewFieldsAndLegacyJsonLeavesThemOff() {
         val settings = enabledCompat(nxHyper)
         val raw = NiuSettingsCodec.encode(settings)
@@ -162,7 +184,7 @@ class NiuAdvancedSettingsTest {
         assertEquals(15, decoded.staticFlashSeconds)
         assertEquals(NiuStaticFlashStyle.WATER, decoded.staticFlashStyle)
         assertTrue(decoded.staticGlowEnabled)
-        assertTrue(decoded.encodingStrategyEnabled)
+        assertTrue(decoded.smartSps)
         assertTrue(decoded.activeDelayEnabled)
         assertEquals(12, decoded.activeDelayTenths)
 
@@ -172,6 +194,7 @@ class NiuAdvancedSettingsTest {
             remove("staticFlashStyle")
             remove("staticGlow")
             remove("encodingStrategy")
+            remove("optimizeStaticAnimation")
             remove("activeDelay")
             remove("activeDelayTenths")
         }.toString()
@@ -179,7 +202,7 @@ class NiuAdvancedSettingsTest {
         assertEquals(0, loaded.staticFlashSeconds)
         assertEquals(NiuStaticFlashStyle.BREATHE, loaded.staticFlashStyle)
         assertFalse(loaded.staticGlowEnabled)
-        assertFalse(loaded.encodingStrategyEnabled)
+        assertFalse(loaded.smartSps)
         assertFalse(loaded.activeDelayEnabled)
         assertEquals(NIU_DEFAULT_ACTIVE_DELAY_TENTHS, loaded.activeDelayTenths)
     }
@@ -189,34 +212,44 @@ class NiuAdvancedSettingsTest {
         val snapshot = NiuProfileSnapshotCodec.snapshot(settings)
         val raw = NiuProfileSnapshotCodec.encodeWifi(snapshot, nxHyper, NiuConnectionMode.DASHBOARD_WIFI)
         assertNotNull(raw)
+        val old = JSONObject(raw!!).apply { remove("optimizeStaticAnimation") }.toString()
+        val migrated = NiuProfileSnapshotCodec.decodeWifi(old, nxHyper, NiuConnectionMode.DASHBOARD_WIFI)!!
+        assertTrue(migrated.smartSps && migrated.optimizeStaticAnimation)
+        val split = snapshot.copy(optimizeStaticAnimation = false)
+        val splitRaw = NiuProfileSnapshotCodec.encodeWifi(split, nxHyper, NiuConnectionMode.DASHBOARD_WIFI)
+        val splitDecoded = NiuProfileSnapshotCodec.decodeWifi(splitRaw, nxHyper, NiuConnectionMode.DASHBOARD_WIFI)!!
+        assertTrue(splitDecoded.smartSps)
+        assertFalse(splitDecoded.optimizeStaticAnimation)
         val decoded = NiuProfileSnapshotCodec.decodeWifi(raw, nxHyper, NiuConnectionMode.DASHBOARD_WIFI)
         assertEquals(15, decoded?.staticFlashSeconds)
         assertEquals(NiuStaticFlashStyle.WATER, decoded?.staticFlashStyle)
         assertEquals(true, decoded?.staticGlowEnabled)
-        assertEquals(true, decoded?.encodingStrategyEnabled)
+        assertEquals(true, decoded?.smartSps)
         assertEquals(true, decoded?.activeDelayEnabled)
         assertEquals(12, decoded?.activeDelayTenths)
         val restored = NiuProfileSnapshotCodec.applyWifi(decoded!!, NiuSettings.defaultFor(nxHyper))!!
         assertEquals(15, restored.staticFlashSeconds)
         assertEquals(NiuStaticFlashStyle.WATER, restored.staticFlashStyle)
         assertTrue(restored.staticGlowEnabled)
-        assertTrue(restored.encodingStrategyEnabled)
+        assertTrue(restored.smartSps)
         assertTrue(restored.activeDelayEnabled)
         assertEquals(12, restored.activeDelayTenths)
 
-        // A snapshot for another model must never enable these fields there.
+        // Only the model-specific controls remain restricted.
         val other = NiuProfileSnapshotCodec.applyWifi(snapshot, NiuSettings.defaultFor(wind))!!
         assertEquals(0, other.staticFlashSeconds)
         assertFalse(other.staticGlowEnabled)
-        assertFalse(other.encodingStrategyEnabled)
+        assertTrue(other.smartSps)
+        assertTrue(other.optimizeStaticAnimation)
         assertFalse(other.activeDelayEnabled)
 
         // Old snapshots without the new keys decode with defaults off.
-        val legacy = JSONObject(raw!!).apply {
+        val legacy = JSONObject(raw).apply {
             remove("staticFlashSeconds")
             remove("staticFlashStyle")
             remove("staticGlow")
             remove("encodingStrategy")
+            remove("optimizeStaticAnimation")
             remove("activeDelay")
             remove("activeDelayTenths")
         }.toString()
@@ -225,7 +258,7 @@ class NiuAdvancedSettingsTest {
         assertEquals(0, legacySnapshot!!.staticFlashSeconds)
         assertEquals(NiuStaticFlashStyle.BREATHE, legacySnapshot.staticFlashStyle)
         assertFalse(legacySnapshot.staticGlowEnabled)
-        assertFalse(legacySnapshot.encodingStrategyEnabled)
+        assertFalse(legacySnapshot.smartSps)
         assertFalse(legacySnapshot.activeDelayEnabled)
         assertEquals(NIU_DEFAULT_ACTIVE_DELAY_TENTHS, legacySnapshot.activeDelayTenths)
     }

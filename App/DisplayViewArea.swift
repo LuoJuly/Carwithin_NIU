@@ -2257,6 +2257,9 @@ struct NiuWifiSnapshot: Equatable, Sendable {
     var idleHeartbeatCompat: Bool = false
     /// P2P 兼容连接开关；旧快照缺失时不改写当前车型/连接方式的显式设置。
     var p2pCompatibility: Bool? = nil
+    // Legacy snapshots omit both controls and preserve the current selections.
+    var smartSps: Bool? = nil
+    var optimizeStaticAnimation: Bool? = nil
 }
 
 struct NiuBleSnapshot: Equatable, Sendable {
@@ -2331,6 +2334,8 @@ enum NiuSnapshotCodec {
             "responseLogging": snapshot.responseLogging,
             "idleHeartbeatCompat": snapshot.idleHeartbeatCompat
         ]
+        if let smartSps = snapshot.smartSps { payload["smartSps"] = smartSps }
+        if let optimize = snapshot.optimizeStaticAnimation { payload["optimizeStaticAnimation"] = optimize }
         if let p2pCompatibility = snapshot.p2pCompatibility {
             payload["p2pCompatibility"] = p2pCompatibility
         }
@@ -2378,6 +2383,11 @@ enum NiuSnapshotCodec {
             // 旧快照没有该字段：不覆盖当前车型/连接方式的显式选择。
             p2pCompatibility = nil
         }
+        func optionalFlag(_ key: String) throws -> Bool? {
+            guard let raw = object[key] else { return nil }
+            guard let flag = bool(raw) else { throw NiuSnapshotError.corruptData }
+            return flag
+        }
         let snapshot = NiuWifiSnapshot(
             width: width, height: height, frameRate: frameRate, quality: quality,
             bitrateLimit: bitrateLimit, sourceFrameRate: sourceFrameRate,
@@ -2388,7 +2398,9 @@ enum NiuSnapshotCodec {
             strictStart: strictStart, periodicHeartbeat: periodicHeartbeat,
             heartbeatInterval: heartbeatInterval, heartbeatTimeout: heartbeatTimeout,
             responseLogging: responseLogging, idleHeartbeatCompat: idleHeartbeatCompat,
-            p2pCompatibility: p2pCompatibility)
+            p2pCompatibility: p2pCompatibility,
+            smartSps: try optionalFlag("smartSps"),
+            optimizeStaticAnimation: try optionalFlag("optimizeStaticAnimation"))
         guard validateWifi(snapshot) else { throw NiuSnapshotError.outOfRange }
         return snapshot
     }
@@ -8102,7 +8114,7 @@ enum NiuStaticRefreshEffect: Int, CaseIterable, Sendable {
     var isTransientDark: Bool { self == .dim || self == .black }
 }
 
-/// 1.5.44 编码策略：按分辨率和实际帧率匹配 SPS level 2.2/3.0；
+/// SPS 等级匹配和静止动效优化可独立设置。
 /// 动效期间使用 60 秒长 GOP 抑制大 IDR，恢复运动时立即请求关键帧。
 enum NiuEncodingStrategyPolicy {
     static let longAnimationGOPSeconds: Int = 60
@@ -8434,6 +8446,7 @@ struct NiuCustomPresetFile: Codable, Equatable, Sendable {
     var encoding: Bool
     var delayEnabled: Bool
     var delayTenths: Int
+    var optimizeStaticAnimation: Bool? = nil
 }
 
 /// 本机自定义配置记录：共享白名单字段 + 仅本机保存的安全参数（底层内置预设原值、
@@ -8551,7 +8564,7 @@ enum NiuCustomPresetFileCodec {
 
     static func encode(_ file: NiuCustomPresetFile) throws -> Data {
         if let error = validationError(file) { throw error }
-        let parts: [String] = [
+        var parts: [String] = [
             "\"format\":\(quoted(file.format))",
             "\"version\":\(file.version)",
             "\"name\":\(quoted(file.name))",
@@ -8587,6 +8600,10 @@ enum NiuCustomPresetFileCodec {
             "\"delayEnabled\":\(file.delayEnabled)",
             "\"delayTenths\":\(file.delayTenths)"
         ]
+        // Preserve the original v1 payload whenever a single flag represents both settings.
+        if let optimize = file.optimizeStaticAnimation, optimize != file.encoding {
+            parts.append("\"optimizeStaticAnimation\":\(optimize)")
+        }
         return Data(("{" + parts.joined(separator: ",") + "}").utf8)
     }
 
@@ -8596,7 +8613,10 @@ enum NiuCustomPresetFileCodec {
         do { raw = try JSONSerialization.jsonObject(with: data, options: []) }
         catch { throw NiuCustomPresetFileError.invalidJSON }
         guard let object = raw as? [String: Any] else { throw NiuCustomPresetFileError.invalidRoot }
-        guard Set(object.keys) == requiredKeys else { throw NiuCustomPresetFileError.missingOrUnknownField }
+        let keys = Set(object.keys)
+        guard keys == requiredKeys || keys == requiredKeys.union(["optimizeStaticAnimation"]) else {
+            throw NiuCustomPresetFileError.missingOrUnknownField
+        }
         guard let format = object["format"] as? String else { throw NiuCustomPresetFileError.invalidValue("format") }
         guard format == formatName else { throw NiuCustomPresetFileError.unsupportedFormat }
         guard let versionValue = int(object["version"]) else { throw NiuCustomPresetFileError.invalidValue("version") }
@@ -8635,6 +8655,10 @@ enum NiuCustomPresetFileCodec {
         guard let encoding = bool(object["encoding"]) else { throw NiuCustomPresetFileError.invalidValue("encoding") }
         guard let delayEnabled = bool(object["delayEnabled"]) else { throw NiuCustomPresetFileError.invalidValue("delayEnabled") }
         guard let delayTenths = int(object["delayTenths"]) else { throw NiuCustomPresetFileError.invalidValue("delayTenths") }
+        let optimize = bool(object["optimizeStaticAnimation"])
+        if object["optimizeStaticAnimation"] != nil && optimize == nil {
+            throw NiuCustomPresetFileError.invalidValue("optimizeStaticAnimation")
+        }
         let file = NiuCustomPresetFile(
             format: format, version: versionValue, name: name, model: model, mode: mode,
             width: width, height: height, fps: fps, sourceFps: sourceFps, quality: quality,
@@ -8645,7 +8669,8 @@ enum NiuCustomPresetFileCodec {
             idleHeartbeat: idleHeartbeat, mergeKeyframe: mergeKeyframe,
             compatibility: compatibility, adaptive: adaptive, watchdog: watchdog,
             staticSeconds: staticSeconds, style: style, glow: glow, encoding: encoding,
-            delayEnabled: delayEnabled, delayTenths: delayTenths)
+            delayEnabled: delayEnabled, delayTenths: delayTenths,
+            optimizeStaticAnimation: optimize)
         if let error = validationError(file) { throw error }
         return file
     }
@@ -9034,7 +9059,8 @@ struct NiuAdvancedProjectionSettings: Equatable, Sendable {
     var staticRefreshEffect: NiuStaticRefreshEffect = .breathe
     var showBreathingRing = false
     var efficientVideo = true
-    var encodingStrategy1_5_44 = false
+    var smartSps = false
+    var optimizeStaticAnimation = false
     var activeDelayEnabled = false
     var activeDelayTenths = NiuActiveDelayPolicy.defaultTenths
     var backgroundLocationKeepAlive = false
@@ -9057,7 +9083,8 @@ enum NiuAdvancedProjectionStore {
     private static let staticEffectSuffix = "staticRefreshEffect"
     private static let ringSuffix = "showBreathingRing"
     private static let efficientVideoSuffix = "efficientVideo"
-    private static let encodingStrategySuffix = "encodingStrategy1_5_44"
+    private static let smartSpsSuffix = "encodingStrategy1_5_44"
+    private static let animationOptimizationSuffix = "optimizeStaticAnimation"
     private static let delayEnabledSuffix = "activeDelayEnabled"
     private static let delayTenthsSuffix = "activeDelayTenths"
     private static let locationKeepAliveSuffix = "backgroundLocationKeepAlive"
@@ -9118,7 +9145,9 @@ enum NiuAdvancedProjectionStore {
         }
         if let value = bool(ringSuffix) { settings.showBreathingRing = value }
         settings.efficientVideo = bool(efficientVideoSuffix) ?? true
-        if let value = bool(encodingStrategySuffix) { settings.encodingStrategy1_5_44 = value }
+        settings.smartSps = bool(smartSpsSuffix) ?? false
+        // The original switch controlled both behaviors.
+        settings.optimizeStaticAnimation = bool(animationOptimizationSuffix) ?? settings.smartSps
         if let value = bool(delayEnabledSuffix) { settings.activeDelayEnabled = value }
         if let raw = defaults.object(forKey: key(model: model, preset: preset, suffix: delayTenthsSuffix)) as? Int {
             settings.activeDelayTenths = NiuActiveDelayPolicy.clampedTenths(raw)
@@ -9142,7 +9171,8 @@ enum NiuAdvancedProjectionStore {
                      forKey: frameDefaultsRevisionKey(model: model, preset: preset))
         defaults.set(settings.showBreathingRing, forKey: storageKey(ringSuffix))
         defaults.set(settings.efficientVideo, forKey: storageKey(efficientVideoSuffix))
-        defaults.set(settings.encodingStrategy1_5_44, forKey: storageKey(encodingStrategySuffix))
+        defaults.set(settings.smartSps, forKey: storageKey(smartSpsSuffix))
+        defaults.set(settings.optimizeStaticAnimation, forKey: storageKey(animationOptimizationSuffix))
         defaults.set(settings.activeDelayEnabled, forKey: storageKey(delayEnabledSuffix))
         defaults.set(NiuActiveDelayPolicy.clampedTenths(settings.activeDelayTenths), forKey: storageKey(delayTenthsSuffix))
         defaults.set(settings.backgroundLocationKeepAlive, forKey: storageKey(locationKeepAliveSuffix))

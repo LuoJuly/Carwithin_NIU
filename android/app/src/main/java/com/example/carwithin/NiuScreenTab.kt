@@ -164,7 +164,7 @@ internal fun NiuScreenTab(
         if (!message.isNullOrBlank()) Text(message, color = colors.onSurfaceVariant,
             style = MaterialTheme.typography.bodySmall)
     }
-    if (state.model.usesNiu) Group {
+    if (state.model.isNiuProjection) Group {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             NiuVideoCropControls()
         }
