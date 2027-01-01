@@ -62,7 +62,7 @@ internal object NiuLocTable044 {
         "请到连接设置选择仪表 · {1}" to "Select a dashboard in connection settings · {1}",
         "请在 Wi-Fi 预设中选择系统热点网络" to "Select the system hotspot network in Wi-Fi presets",
         "请在 vivo 智能车载中手动打开无线连接" to "Manually enable wireless connection in vivo Smart Car",
-        "请在「小牛蓝牙连接」中保存并选择自己的蓝牙设备。" to "Save and select your own Bluetooth device in “NIU Bluetooth Connection”.",
+        "请在「蓝牙预设」中保存并选择自己的设备。" to "Save and select your own Bluetooth device in Bluetooth Presets.",
         "请在应用权限中允许九号车辆蓝牙访问" to "Allow Ninebot vehicle Bluetooth access in app permissions",
         "请在应用权限中允许附近 Wi-Fi 设备或精确位置，然后重新扫描。" to "Allow Nearby Wi-Fi Devices or Precise Location in app permissions, then scan again.",
         "请在当前输出中授权并连接仪表" to "Authorize and connect the dashboard in current output",

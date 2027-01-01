@@ -189,13 +189,14 @@ internal fun NiuKqiCredentialScreen(
         value: NiuKqiCredentials,
         cloudSession: NiuKqiCloudSession?,
         cloudSn: String?,
+        art: NiuWidgetArt? = null,
     ) {
         busy = true
         scope.launch {
             val stored = withContext(Dispatchers.IO) { NiuKqiCredentialVault.store(value) }
             // Bind the login only after the selected vehicle was stored.
             if (stored && cloudSession != null && cloudSn != null) {
-                withContext(Dispatchers.IO) { NiuKqiCredentialVault.bindLogin(value, cloudSession, cloudSn) }
+                withContext(Dispatchers.IO) { NiuKqiCredentialVault.bindLogin(value, cloudSession, cloudSn, art) }
             } else {
                 NiuDashCloud.invalidate()
             }
@@ -262,6 +263,7 @@ internal fun NiuKqiCredentialScreen(
                     it.copy(vehicleLabel = selected.selectionLabel),
                     cloudSession = session,
                     cloudSn = selected.sn,
+                    art = selected.artwork,
                 )
             }.onFailure {
                 busy = false

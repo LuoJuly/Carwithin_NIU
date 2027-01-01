@@ -95,7 +95,7 @@ internal object NiuLocTable023 {
         "已连接 {1} ({2})" to "Connected to {1} ({2})",
         "已连接、协议已匹配、通知监听中。" to "Connected, protocol matched, listening for notifications.",
         "已连接仪表热点 · {1} ({2})" to "Connected to dashboard hotspot · {1} ({2})",
-        "已连接仪表蓝牙，但授权不可用；请在「小牛蓝牙连接」重新完成授权后再试。" to "Dashboard Bluetooth connected, but authorization unavailable; complete authorization again in “NIU Bluetooth Connection”.",
+        "已连接仪表蓝牙，但授权不可用；请检查「蓝牙预设」并重新启动投屏。" to "Dashboard Bluetooth connected, but authorization unavailable; check Bluetooth Presets and restart projection.",
         "已连接但没有画面" to "Connected but no video",
         "已连接小牛仪表，正在发送 H.264 画面（关键帧合并=" to "Connected to NIU dashboard; sending H.264 video (keyframe merge=",
         "已连接小牛仪表，正在发送 H.264 画面（关键帧合并=关闭）" to "Connected to NIU dashboard; sending H.264 video (keyframe merge=off)",

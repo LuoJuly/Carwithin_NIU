@@ -78,9 +78,9 @@ internal fun NiuVehicleBanner(preset: String, connection: String, ble: Boolean,
             NiuKqiCredentialVault.switchingLogin()?.let { VehicleWidgetData.refresh(it.first, it.second) }
         }
     }
-    val artwork = key(generation, revision, dark) {
+    val artwork = key(generation, revision) {
         produceState<android.graphics.Bitmap?>(null) {
-            val bmp = VehicleWidgetData.homeArtwork(context, dark, generation)
+            val bmp = VehicleWidgetData.homeArtwork(context, generation)
             if (generation == NiuDashCloud.currentGeneration) value = bmp
         }.value
     }

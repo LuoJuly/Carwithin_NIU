@@ -4284,10 +4284,15 @@ struct NiuBLEProjectionSmoke {
         precondition(art.night.first?.lastPathComponent == "night.png")
         let angles = NiuVehicleArt.parse(["list_scooter_img": "https://img.niu.com/day.png",
                                            "list_scooter_img_dark": "https://img.niu.com/dark.png"])
-        precondition(angles.homeImages(dark: true).first?.lastPathComponent == "dark.png")
-        precondition(angles.homeImages(dark: false).first?.lastPathComponent == "day.png")
-        precondition(art.homeImages(dark: true).map(\.lastPathComponent) == ["list.png", "night.png", "car.png"])
-        precondition(art.homeImages(dark: false).map(\.lastPathComponent) == ["list.png", "car.png", "night.png"])
+        precondition(angles.homeImages.map(\.lastPathComponent) == ["day.png", "dark.png"])
+        precondition(art.homeImages.map(\.lastPathComponent) == ["list.png"])
+        precondition(NiuVehicleArt.parse(["index_scooter_img": "https://img.niu.com/side.png"]).homeImages.isEmpty)
+        let portraitTag = NiuVehicleArt.portraitOwner("vehicleA")
+        let portraitBytes = portraitTag + Data([7])
+        precondition(NiuVehicleArt.cachedPNG(portraitBytes, owner: portraitTag) == Data([7]))
+        precondition(NiuVehicleArt.cachedPNG(portraitBytes, owner: NiuVehicleArt.portraitOwner("vehicleB")) == nil)
+        precondition(NiuVehicleArt.cachedPNG(portraitBytes, owner: nil) == Data([7]))
+        precondition(NiuVehicleArt.cachedPNG(portraitTag, owner: nil) == nil)
         for bad in ["https://niu.com.example.org/a", "https://user@niu.com/a", "file:///a", "https://badniu.com/a", ""] {
             precondition(NiuVehicleArt.parse(["index_scooter_img": bad]) == NiuVehicleArt())
         }
@@ -7429,6 +7434,7 @@ struct NiuBLEProjectionSmoke {
         check(capture.entries.isEmpty, "capture ignores notifications before manual start")
         capture.updateLiveStatus(connected: false, notificationState: "未连接", protocolVersion: nil, canBus: nil)
         check(capture.liveStatusText.contains("未连接"), "live status distinguishes not connected")
+        check(capture.captureSummary == "蓝牙未连接", "idle capture omits unavailable fields")
         capture.start()
         check(capture.entries.count == 1 && capture.entries[0].contains("开始抓取"), "capture records start status")
         capture.record(value: wheelIn, protocolVersion: 20, canBus: false, notificationState: "监听中")
@@ -7437,6 +7443,7 @@ struct NiuBLEProjectionSmoke {
         capture.record(value: candidate47, protocolVersion: 20, canBus: false, notificationState: "监听中")
         capture.record(value: unknown50, protocolVersion: 21, canBus: true, notificationState: "监听中")
         capture.updateLiveStatus(connected: true, notificationState: "监听中", protocolVersion: 21, canBus: true)
+        check(capture.captureSummary == capture.liveStatusText, "connected capture keeps the full link status")
         check(capture.liveStatusText.contains("监听中") && capture.liveStatusText.contains("v21") &&
               capture.liveStatusText.contains("CAN"), "live status shows listening/GATT/bus")
         check(capture.zoomInCount == 1 && capture.zoomOutCount == 1 && capture.unknownCount == 3,

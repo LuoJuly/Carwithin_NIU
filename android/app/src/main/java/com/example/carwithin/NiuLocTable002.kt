@@ -48,7 +48,7 @@ internal object NiuLocTable002 {
         "15 秒内未生成可独立解码的首帧，未启动仪表投屏，请检查画面来源" to "No independently decodable first frame within 15 seconds; dashboard projection not started. Check video source.",
         "16:9 偏大字" to "16:9 large text",
         "16:9 超清" to "16:9 Ultra HD",
-        "1　先在停车时操作\n安装并打开一次百度 CarLife+ 或兼容的系统车联组件，完成授权。在首页「当前输出」选择浏览器或仪表，核对尺寸、年款和版本。" to "1  Operate while parked first\nInstall and open Baidu CarLife+ or a compatible system car-link component once and complete authorization. Select Browser or Dashboard in home “Current Output” and verify size, year, and version.",
+        "1　先在停车时操作\n安装并打开一次百度 CarLife+ 或兼容的系统车联组件，完成授权。在「设置 → 车辆与连接 → 投屏方式」选择局域网浏览器或小牛仪表。" to "1  Operate while parked first\nInstall and open Baidu CarLife+ or a compatible system car-link component once and complete authorization. Choose LAN Browser or a NIU dashboard in Settings → Vehicle & Connection → Projection Mode.",
         "2. 开启蓝牙 HCI 日志" to "2. Enable Bluetooth HCI logging",
         "2. 开始抓包" to "2. Start packet capture",
         "2. 按官方提示或系统提示重新加入仪表 Wi-Fi（也可在本应用「Wi-Fi 管理 / Wi-Fi 预设」中重新连接），确认手机已连到对应仪表网络。" to "2. Rejoin dashboard Wi-Fi per official or system prompt (or reconnect in “Wi-Fi Management / Wi-Fi Presets”), and confirm phone is connected to the matching dashboard network.",

@@ -6282,7 +6282,7 @@ struct NiuDisplaySmoke {
             .noHotspotNetwork
         ]
         let messages = problems.map(\.message)
-        precondition(messages[0].contains("未连接仪表蓝牙") && messages[0].contains("小牛蓝牙连接"))
+        precondition(messages[0].contains("未连接仪表蓝牙") && messages[0].contains("蓝牙预设"))
         precondition(messages[1].contains("已连接仪表蓝牙") && messages[1].contains("授权不可用"))
         precondition(messages[2].contains("未检测到已授权的仪表蓝牙连接"))
         precondition(messages[3].contains("车辆仪表 IP") && messages[3].contains("Wi-Fi 预设"))

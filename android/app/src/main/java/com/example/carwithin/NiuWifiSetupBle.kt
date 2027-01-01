@@ -18,7 +18,7 @@ internal sealed interface NiuSetupBleReadiness {
         override val message = "未登录车辆凭据：请先导入小牛车辆凭据并选择车辆，未发送网络信息。"
     }
     data object NeedDevice : NiuSetupBleReadiness {
-        override val message = "未选择蓝牙设备：请先在「小牛蓝牙连接」中保存并选择自己的蓝牙预设，未发送网络信息。"
+        override val message = "未选择蓝牙设备：请先在「蓝牙预设」中保存并选择自己的设备，未发送网络信息。"
     }
     data object Mismatch : NiuSetupBleReadiness {
         override val message = "已选蓝牙预设与当前登录车辆不一致：请重新选择自己的蓝牙设备，未发送网络信息。"

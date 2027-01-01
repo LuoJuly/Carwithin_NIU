@@ -69,7 +69,7 @@ internal val InstrumentModel.pairingTip: String get() =
 internal const val PAIRING_STEPS = "停车上电，退出九号出行并开启蓝牙。扫描后核对车辆，点配对，等页面提示再短按一次车上的 P 键。配对后选中车辆，关联这辆车的 P2P 仪表。若切回九号出行后认证失败，请重新配对。"
 
 internal val InstrumentModel.usage: String get() = buildString {
-    append("1　先在停车时操作\n安装并打开一次百度 CarLife+ 或兼容的系统车联组件，完成授权。在首页「当前输出」选择浏览器或仪表，核对尺寸、年款和版本。")
+    append("1　先在停车时操作\n安装并打开一次百度 CarLife+ 或兼容的系统车联组件，完成授权。在「设置 → 车辆与连接 → 投屏方式」选择局域网浏览器或小牛仪表。")
     append("\n\n2　$title · $connectionMethod\n$setup")
     if (supportsPeer && this@usage != WUYANG_NWT150_COMPAT) append("\n进入输出设置，点击「扫描 P2P 仪表」。扫描不到时，请检查附近设备权限、Wi-Fi 和系统定位开关。仅在核对设备地址后使用「显示全部 P2P 设备」。")
     if (supportsAp) append("\n使用「扫描 AP 仪表」查看附近热点。点名称进入系统 Wi-Fi，加入仪表热点后返回确认。不要选择家庭或办公网络。不同固件可用方式可能不同。")

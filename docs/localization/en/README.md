@@ -43,7 +43,8 @@
 | Wi-Fi 伴音 | Wi-Fi Audio |
 | 低延迟／兼容模式 | Low Latency / Compatibility Mode |
 | 跟随车机 | Match Head Unit |
-| 关注作者／请我喝杯咖啡 | Follow the Developer / Buy Me a Coffee |
+| 关注作者／请我喝咖啡 | Follow the Developer / Buy Me a Coffee |
+| 使用说明／关于 CarWithin | User Guide / About CarWithin |
 | 抖音／支付宝 | Douyin / Alipay |
 
 品牌、设备型号、IP、端口、协议名称保持原意。Douyin 保持其实际服务名称；不替换为 TikTok。系统设置中的英文菜单名称采用常用 iOS 英文名称，后续仍需在目标 iOS 版本核对。九号官方 App 的品牌/地区显示名称也需在实际设备确认。

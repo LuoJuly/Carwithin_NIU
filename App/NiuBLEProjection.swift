@@ -4677,6 +4677,13 @@ public final class NiuWheelCaptureRecorder {
         self.formatter = formatter
     }
 
+    /// Keep the full diagnostic status in the export, even before the link is ready.
+    public var captureSummary: String {
+        if connected == true { return liveStatusText }
+        if let connectionLabel { return connectionLabel }
+        return connected == false ? NiuBLECL("蓝牙未连接") : NiuBLECL("等待蓝牙连接")
+    }
+
     public var liveStatusText: String {
         let connection = connectionLabel ?? connected.map { $0 ? NiuBLECL("已连接") : NiuBLECL("未连接") } ?? NiuBLECL("未知")
         let protocolLabel = protocolVersion.map { "v\($0)" } ?? NiuBLECL("未知")
@@ -12859,10 +12866,20 @@ struct NiuVehicleArt: Sendable, Equatable {
     var angled: [URL] = []
     var angledNight: [URL] = []
 
-    func homeImages(dark: Bool) -> [URL] {
-        let ordered = dark ? angledNight + angled + night + day : angled + angledNight + day + night
+    // Keep the same angle across themes. The index image can be a side view.
+    var homeImages: [URL] {
         var seen = Set<URL>()
-        return ordered.filter { seen.insert($0).inserted }
+        return (angled + angledNight).filter { seen.insert($0).inserted }
+    }
+
+    static func portraitOwner(_ sn: String) -> Data {
+        Data(SHA256.hash(data: Data("niu.home.portrait.v1:\(sn)".utf8)))
+    }
+
+    static func cachedPNG(_ data: Data, owner: Data?) -> Data? {
+        guard data.count > 32 else { return nil }
+        if let owner, !data.prefix(32).elementsEqual(owner) { return nil }
+        return Data(data.dropFirst(32))
     }
 
     static func parse(_ item: [String: Any]) -> Self {

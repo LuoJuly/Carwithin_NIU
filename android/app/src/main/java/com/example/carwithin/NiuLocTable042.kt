@@ -64,7 +64,6 @@ internal object NiuLocTable042 {
         "蓝牙输出设置" to "Bluetooth output settings",
         "蓝牙连接、代次、协议或通知状态已变化；授权结果已作废。" to "Bluetooth connection, generation, protocol, or notification state changed; authorization result invalidated.",
         "蓝牙连接、代次或通知状态已变化，未启动车辆授权，未发送网络信息。" to "Bluetooth connection, generation, or notification state changed; vehicle authorization not started, no network info sent.",
-        "蓝牙连接与调试" to "Bluetooth Connection & Debugging",
         "蓝牙连接中断，准备重新授权" to "Bluetooth disconnected; preparing re-authorization",
         "蓝牙连接失败" to "Bluetooth connection failed",
         "蓝牙连接失败（{1}）" to "Bluetooth connection failed ({1})",

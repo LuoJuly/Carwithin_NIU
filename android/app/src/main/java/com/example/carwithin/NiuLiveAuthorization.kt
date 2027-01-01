@@ -122,7 +122,7 @@ internal fun NiuLiveAuthorizationState.imagePreviewNotice(available: Boolean, un
         available -> "图片通道已就绪。预览不会自动发送，请检查图片后手动发送。"
         authorized && image != NiuLiveCapabilityState.BOUND -> "仅本地预览。$reason"
         authorized -> "仅本地预览。$unavailableReason"
-        else -> "仅本地预览。${status.text}。请在「小牛蓝牙连接」内完成授权，再点「图片预览」。关闭连接页会停止会话。"
+        else -> "仅本地预览。${status.text}。请在首页启动蓝牙投屏并完成授权，再点「图片预览」。关闭连接页会停止会话。"
     }
 
 

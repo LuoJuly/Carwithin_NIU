@@ -6,24 +6,34 @@ CarWithin receives the system CarLife interface on the same Android phone and pr
 
 ## Home and settings
 
-Home, Map, Dashboard and Settings are the four main tabs. On Home, tap the vehicle card to select a NIU dashboard. Its profile determines whether projection uses Wi-Fi or Bluetooth. You can also choose a model in Settings → Vehicle & Connection → Vehicle Presets. Switching tabs lets you preview a map or dashboard without changing an active projection.
+The Android tabs are Home, Map, Dash, Cast and Settings. On Home, tap the vehicle card to select a NIU dashboard. Its profile determines whether projection uses Wi-Fi or Bluetooth. You can also choose a model in Settings → Vehicle & Connection → Projection Mode. Switching tabs lets you preview a map or dashboard without changing an active projection.
 
-The vehicle card shows your dashboard preset and connection type. It prefers an angled photo of the linked scooter. When signed out, Home uses the last locally cached scooter image or the built-in mountain road cover. The artwork never changes the preset. Home shows local map and dashboard previews without sample images. Use the sliders next to Projection Source to open the relevant settings. CarLife shows video only after connection. Choose a source and tap **Start projection**. Tap **Stop projection** before changing an active source.
+Open **Settings → Vehicle & Connection → Projection Mode → General Projection**. Android offers LAN Browser and uses CarLife as the video source. Connect the receiver to the same network, then open the address shown on Home in its browser. For browser audio, choose **Audio & Controls → Audio Output**, enable Wi-Fi audio, then turn on sound in the browser.
 
-On Android, choose the phone screen on Home and approve screen sharing to mirror it. The floating tabs use [Kyant0’s AndroidLiquidGlass](https://github.com/Kyant0/AndroidLiquidGlass) (Apache 2.0) with refraction on Android 13+ and blur on Android 12 when hardware acceleration is available. Other devices use a solid floating bar.
+The vehicle card shows your dashboard preset and connection type. Home caches one angled photo of the selected scooter for both light and dark mode. If the new scooter has no available angled photo, Home uses the built-in mountain road cover. When signed out, Home reuses the last cached photo if available. The artwork never changes the preset. Home shows local map and dashboard previews without sample images. Choose a source, then open **Settings → Display & Layout** to adjust its options. CarLife shows video only after connection. Choose a source and tap **Start projection**. Tap **Stop projection** before changing an active source.
+
+On Android, open **Cast** for the phone screen preview, start and stop button, and output settings. Opening the tab leaves the current source unchanged. Wi-Fi offers the full screen, automatic video detection and manual cropping. For Bluetooth, connect on Home and confirm screen sharing there. Each new screen sharing session requires system consent. Tap the image during sharing to refresh a single frame without requesting permission again.
+
+The floating tabs use [Kyant0’s AndroidLiquidGlass](https://github.com/Kyant0/AndroidLiquidGlass) (Apache 2.0) with refraction on Android 13+ and blur on Android 12 when hardware acceleration is available. Other devices use a solid floating bar.
 
 | Task | Where to go in Settings |
 | --- | --- |
-| Choose a vehicle, network or cluster | Vehicle & Connection → Vehicle Presets, Wi-Fi Presets or Bluetooth Presets |
+| Choose a vehicle, network or cluster | Vehicle & Connection → Projection Mode, Wi-Fi Presets or Bluetooth Presets |
 | Refresh or reconnect during Wi-Fi projection | Vehicle & Connection → Connection & Tests → NIU Projection |
 | Set Bluetooth navigation actions for Wi-Fi projection | Vehicle & Connection → Bluetooth Assist |
 | Select the source, fit or dashboard layout | Display & Layout |
 | Adjust transmission | Wi-Fi Video or Bluetooth Images, depending on the active output |
 | Configure the Magic Wheel | Audio & Controls → Magic Wheel & Buttons |
+| Check rotation counts, capture or export notifications | Diagnostics & Logs → Magic Wheel capture |
 | Set startup behavior and background permissions | Auto Start & Background |
 | Check battery data | Battery & BMS |
+| Follow the developer on Douyin | Follow the Developer |
+| Support the project or view supporters and contributors | Buy Me a Coffee |
+| Read the setup and projection instructions | User Guide |
 | Export logs or send feedback | Diagnostics & Logs |
-| Find instructions, version details or support the developer | Help & About or Buy Me a Coffee |
+| Check the version or look for updates | About CarWithin |
+
+In **Magic Wheel capture**, the same button starts and stops recording. Scroll through the latest 200 entries. Starting a new session clears previous records, so tap **Export capture text** first to keep them. The export includes raw bytes and may contain sensitive data.
 
 Use **Search settings** to jump to an option. Previous names still work. Bluetooth Output Settings leads to Bluetooth Assist for Wi-Fi projection and Bluetooth Images for image projection. Use Bluetooth Presets to select the cluster and protocol, or device management to scan, add or remove devices.
 
@@ -111,11 +121,11 @@ Open Settings → Diagnostics & Logs → Logs to enable Debug Mode, copy recent 
 
 [Download Android builds](https://github.com/LuoJuly/Carwithin_NIU/releases) for Android 8.0 or newer. The current source may include features missing from older builds.
 
-- Open Settings → Vehicle & Connection → Vehicle Presets to select a [NIU profile](../README.en.md#supported-devices). Selecting a model switches to its output mode. Review the recommendation after sign-in or choose manually.
+- Open Settings → Vehicle & Connection → Projection Mode to select a [NIU profile](../README.en.md#supported-devices). Selecting a model switches to its output mode. Review the recommendation after sign-in or choose manually.
 - Wi-Fi uses H.264 over TCP 11119. Choose the dashboard AP, phone hotspot, configured network or Wi-Fi Direct. Authorized protocols 20 and 21 offer experimental AP activation and network provisioning. See [setup and verification limits](../README.en.md#ble-provisioning-and-wi-fi-transport).
 - The single-image test opens on the CarWithin logo. Swipe the preview or tap a selector to switch between the logo, demo route and RGB bars. Switching only prepares the JPEG. Confirm while parked to send the displayed image.
 - Bluetooth projection works without joining Wi-Fi or starting a hotspot. Save a device under 蓝牙预设 and test a single JPEG under Bluetooth Images before starting continuous CarLife projection. NX Wind has a reported vehicle result. MT Sport 2026 (4.3-inch display) is verified on Android. NLT Citi 2025 (4.3-inch display) uses the same Bluetooth image parameters as MT Sport 2026 (345×255, 50% first-frame quality, 70% subsequent quality, 300 ms minimum interval, 9216-byte cap) with repeated frames enabled and separate settings; it is verified on Android. NST Sport 2025 uses these defaults and is also verified on Android. NST Citi 2026 (4.3-inch display) uses the same Bluetooth image parameters as NLT Citi 2025 with separate settings. Android requests a 512-byte ATT MTU for v21. NST Citi, NL Citi and FS Citi are unverified. NL Citi 2025 starts with MT Sport settings. FS Citi 2026 starts with NX Wind settings. Both have a 4.3-inch display and save their own settings. NXT2 Citi 2026, NXT2 Sport 2026 and NX Marathon 2026 (5-inch displays) use 345×255 images, 50% first-frame quality, 70% subsequent quality, a 300 ms minimum interval, 494-byte chunks and a 9216-byte cap with repeated frames enabled and separate settings. NX Marathon 2026 has been verified on Android. NXT2 Citi and NXT2 Sport still need vehicle testing. FXT Sport 2025 and NXT Sport 2025 (5-inch displays) use 345×255 images, 50% first-frame quality, 30% subsequent quality and a 9216-byte cap. Both default to a 300 ms minimum interval. The built-in NXT Sport preset uses Bluetooth 20 only. NXT Sport has been verified on Android. On BLE 20, NXT Play 2024 and both Wind Plus models default to Compatibility. MT Sport defaults to 345×255, 50% first-frame quality, 70% subsequent quality and a 300 ms minimum interval with repeated frames enabled. Model defaults under Bluetooth Images stores the projection strategy, automatic same-version fallback on failure, static frame keepalive, 21 automatic image-navigation entry, 21 automatic ordinary-navigation end, 21 automatic image-navigation exit, overlay cleanup, compatible JPEG limit and timing, and business receipt timeout per model and Bluetooth version; device-level advanced settings can override them separately and be cleared. All Bluetooth 21 models default all three navigation flags on (12/13/14), Bluetooth 20 ignores all three; on a normal manual stop, enabled actions run (entry enabled requires confirmed entry, otherwise at least one fully confirmed photo in this session and a known bus; end-only sends 13, exit-only sends 14, both send 14 serially only after a successful reply to 13; rejection, timeout, cancellation or invalidation suppresses later fields, and disconnect, failure or cancellation never writes).
-- The widget opens the app and shows a recent frame. Open Diagnostics & Logs to inspect Bluetooth and export combined logs.
+- The widget opens the app and shows a recent frame. Open Diagnostics & Logs to export the full log including Bluetooth connection events.
 
 The test APK uses a fresh signing key for each build. For upgrades, sign the unsigned APK with your own consistent key.
 
@@ -246,7 +256,7 @@ If the dashboard is already connected when you select a profile, the app prompts
 
 ## Support
 
-In Settings → Buy me a coffee, the payment codes support LuoJuly, the NIU maintainer. For the original developer’s codes and supporter list, select **Support CarWithin’s original developer** at the bottom of the page.
+The QR codes at the top of **Settings → Buy Me a Coffee** support LuoJuly, the NIU maintainer. Tap **Support CarWithin’s original developer** for the original developer’s codes. Each edition has its own supporter list followed by its development and testing credits.
 
 ## Build from source
 

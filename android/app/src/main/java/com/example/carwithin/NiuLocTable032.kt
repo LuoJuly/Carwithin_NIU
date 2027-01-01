@@ -72,7 +72,7 @@ internal object NiuLocTable032 {
         "未检测到可用的仪表热点，请检查系统 Wi-Fi 和仪表地址" to "No usable dashboard hotspot detected; check system Wi-Fi and dashboard address",
         "未检测到小牛服务，示例假设协议 v{1}" to "NIU service not detected; example assumes protocol v{1}",
         "未检测到已授权且可用的车辆蓝牙会话，BLE 通道占用未核验；继续使用手动已连接网络。" to "No authorized usable vehicle Bluetooth session detected; BLE channel occupancy unverified; continuing with manually connected network.",
-        "未检测到已授权的仪表蓝牙连接；请打开「小牛蓝牙连接」连接并授权仪表，或手动填写手机热点中的仪表 IPv4 后重试。" to "No authorized dashboard Bluetooth connection detected; open “NIU Bluetooth Connection” to connect and authorize dashboard, or enter dashboard IPv4 on phone hotspot and retry.",
+        "未检测到已授权的仪表蓝牙连接；请在「蓝牙预设」中选好仪表后重试，或手动填写手机热点中的仪表 IPv4 后重试。" to "No authorized dashboard Bluetooth connection detected; select the dashboard in Bluetooth Presets, or enter dashboard IPv4 on phone hotspot and retry.",
         "未检测到手机热点网络，请确认已开启个人热点且仪表已加入；也可在 Wi-Fi 预设中创建临时热点。" to "Phone hotspot network not detected; confirm personal hotspot is on and dashboard joined, or create a temporary hotspot in Wi-Fi presets.",
         "未满足启动条件，未启动投屏。" to "Start conditions not met; projection not started.",
         "未生效：主心跳关闭时不发送任何心跳，空闲策略不生效" to "Ineffective: no heartbeat is sent when main heartbeat is off; idle policy does not apply",

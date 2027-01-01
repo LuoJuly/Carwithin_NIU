@@ -6,6 +6,8 @@ import android.graphics.BitmapFactory
 import android.util.AtomicFile
 import org.json.JSONObject
 import java.io.File
+import java.io.DataInputStream
+import java.security.MessageDigest
 import java.net.URI
 import java.net.URL
 import java.util.concurrent.Executors
@@ -15,6 +17,9 @@ internal data class NiuWidgetArt(
     val day: List<String> = emptyList(), val night: List<String> = emptyList(),
     val angled: List<String> = emptyList(), val angledNight: List<String> = emptyList(),
 ) {
+    // Home keeps one perspective in both themes. Side views remain available to the widget.
+    val homeImages: List<String> get() = (angled + angledNight).distinct()
+
     fun preferred(nightMode: Boolean): List<String> =
         (if (nightMode) angledNight + angled + night + day else angled + angledNight + day + night).distinct()
 
@@ -42,8 +47,19 @@ internal data class WidgetReading(val info: NiuKqiBatteryInfo, val time: Long) {
     companion object { const val LIFETIME = 900_000L }
 }
 
-// The cache only contains the current scooter's transparent artwork. Never save account
-// identifiers, image URLs or video frames. Session generations reject late cloud responses.
+// One atomic slot. The tag and the image must always be replaced together.
+internal object NiuHomePortrait {
+    fun owner(sn: String): ByteArray = MessageDigest.getInstance("SHA-256")
+        .digest("niu.home.portrait.v1:$sn".toByteArray(Charsets.UTF_8))
+
+    fun accepts(input: DataInputStream, owner: ByteArray?): Boolean {
+        val tag = ByteArray(32)
+        input.readFully(tag)
+        return owner == null || tag.contentEquals(owner)
+    }
+}
+
+// Never save raw identifiers, image URLs or video frames. Session generations reject late responses.
 internal object VehicleWidgetData {
     private val worker = Executors.newSingleThreadExecutor()
     val artworkRevision = kotlinx.coroutines.flow.MutableStateFlow(0L)
@@ -64,20 +80,43 @@ internal object VehicleWidgetData {
         return if (dark) read(true) ?: read(false) else read(false)
     }
 
-    // Decorative home art survives logout. It must never feed the widget or select a vehicle.
-    private fun lastPortrait(context: Context) = AtomicFile(File(context.cacheDir, "niu-home-last.png"))
+    private fun portrait(context: Context) = AtomicFile(File(context.cacheDir, "niu-home-selected-v1"))
+    private fun legacy(context: Context) = File(context.cacheDir, "niu-home-last.png")
 
-    suspend fun homeArtwork(context: Context, dark: Boolean, generation: Long): Bitmap? {
+    private fun readPortrait(context: Context, owner: ByteArray?): Bitmap? = runCatching {
+        DataInputStream(portrait(context).openRead()).use { input ->
+            if (NiuHomePortrait.accepts(input, owner)) BitmapFactory.decodeStream(input) else null
+        }
+    }.getOrNull()
+
+    suspend fun homeArtwork(context: Context, generation: Long): Bitmap? {
         val result = kotlinx.coroutines.CompletableDeferred<Bitmap?>()
         worker.execute {
             val image = runCatching {
+                val owner = NiuDashCloud.portraitOwner(generation)
                 if (generation != NiuDashCloud.currentGeneration) null
-                else if (NiuDashCloud.hasVehicleSession) artwork(context, dark)
-                else lastPortrait(context).openRead().use { BitmapFactory.decodeStream(it) }
+                else readPortrait(context, owner) ?: if (owner == null) BitmapFactory.decodeFile(legacy(context).path) else null
             }.getOrNull()
             result.complete(image)
         }
         return result.await()
+    }
+
+    private fun savePortrait(context: Context, owner: ByteArray, image: Bitmap, generation: Long) {
+        val file = portrait(context)
+        runCatching {
+            val stream = file.startWrite()
+            try {
+                stream.write(owner)
+                if (image.compress(Bitmap.CompressFormat.PNG, 100, stream) && generation == NiuDashCloud.currentGeneration) {
+                    file.finishWrite(stream)
+                    legacy(context).delete()
+                } else file.failWrite(stream)
+            } catch (e: Exception) {
+                file.failWrite(stream)
+                throw e
+            }
+        }
     }
 
     fun clear() {
@@ -103,7 +142,7 @@ internal object VehicleWidgetData {
         }
     }
 
-    fun refresh(session: NiuKqiCloudSession, sn: String) {
+    fun refresh(session: NiuKqiCloudSession, sn: String, selected: NiuWidgetArt? = null) {
         val context = app ?: return
         val generation = NiuDashCloud.currentGeneration
         worker.execute {
@@ -111,54 +150,62 @@ internal object VehicleWidgetData {
             if (CarLifeWidget.installed(context) && System.currentTimeMillis() - (reading?.time ?: 0L) >= 300_000)
                 NiuDashData.requestCloudRefresh()
             if (requestedGeneration == generation) return@execute
+            val owner = NiuHomePortrait.owner(sn)
+            if (!owner.contentEquals(NiuDashCloud.portraitOwner(generation))) return@execute
             requestedGeneration = generation
-            if (file(context, false).baseFile.exists()) return@execute
-            // A slow CDN must not delay a vehicle change, logout or battery update.
+            val needHome = readPortrait(context, owner) == null
+            val needWidget = !file(context, false).baseFile.exists()
+            if (!needHome && !needWidget) return@execute
             downloader.execute download@{
                 try {
-                    if (generation != NiuDashCloud.currentGeneration || file(context, false).baseFile.exists()) return@download
-                    val links = NiuKqiCloud.widgetArt(session, sn)
+                    if (generation != NiuDashCloud.currentGeneration) return@download
+                    val links = selected?.takeIf { it.homeImages.isNotEmpty() } ?: NiuKqiCloud.widgetArt(session, sn)
                     val day = links.preferred(false)
                     val night = links.preferred(true)
-                    cache(context, generation, day, false)
-                    if (night.firstOrNull() != day.firstOrNull()) cache(context, generation, night, true)
+                    // Reuse the first successful angled download for both surfaces.
+                    val candidates = if (needWidget) day else links.homeImages
+                    val loaded = fetch(candidates, generation)
+                    if (loaded != null) {
+                        worker.execute save@{
+                            if (generation != NiuDashCloud.currentGeneration) return@save
+                            if (needHome && loaded.first in links.homeImages) savePortrait(context, owner, loaded.second, generation)
+                            if (needWidget) saveWidget(context, loaded.second, false)
+                            artworkRevision.value++
+                        }
+                    }
+                    if (needWidget && night.firstOrNull() != day.firstOrNull()) {
+                        val dark = fetch(night, generation)?.second ?: return@download
+                        worker.execute {
+                            if (generation == NiuDashCloud.currentGeneration) saveWidget(context, dark, true)
+                        }
+                    }
                 } finally {
-                    // Let a later visit retry a failed fetch without starting concurrent downloads.
                     worker.execute {
-                        if (requestedGeneration == generation && !file(context, false).baseFile.exists())
-                            requestedGeneration = null
+                        if (requestedGeneration == generation && (needHome && readPortrait(context, owner) == null ||
+                                !file(context, false).baseFile.exists())) requestedGeneration = null
                     }
                 }
             }
         }
     }
 
-    private fun cache(context: Context, generation: Long, links: List<String>, night: Boolean) {
-        if (generation != NiuDashCloud.currentGeneration) return
-        val image = links.firstNotNullOfOrNull { runCatching { download(it) }.getOrNull() } ?: return
-        worker.execute {
-            if (generation != NiuDashCloud.currentGeneration) return@execute
-            val target = file(context, night && file(context, false).baseFile.exists())
-            runCatching {
-                val stream = target.startWrite()
-                if (runCatching { image.compress(Bitmap.CompressFormat.PNG, 100, stream) }.getOrDefault(false))
-                    target.finishWrite(stream) else target.failWrite(stream)
-            }
-            if (target.baseFile.exists() && generation == NiuDashCloud.currentGeneration) {
-                runCatching {
-                    val last = lastPortrait(context)
-                    val stream = last.startWrite()
-                    try {
-                        target.openRead().use { it.copyTo(stream) }
-                        last.finishWrite(stream)
-                    } catch (e: java.io.IOException) {
-                        last.failWrite(stream)
-                    }
-                }
-            }
-            artworkRevision.value++
-            CarLifeWidget.refresh(context)
+    private fun fetch(links: List<String>, generation: Long): Pair<String, Bitmap>? {
+        for (url in links) {
+            if (generation != NiuDashCloud.currentGeneration) return null
+            val image = runCatching { download(url) }.getOrNull() ?: continue
+            return url to image
         }
+        return null
+    }
+
+    private fun saveWidget(context: Context, image: Bitmap, night: Boolean) {
+        val target = file(context, night && file(context, false).baseFile.exists())
+        runCatching {
+            val stream = target.startWrite()
+            if (runCatching { image.compress(Bitmap.CompressFormat.PNG, 100, stream) }.getOrDefault(false))
+                target.finishWrite(stream) else target.failWrite(stream)
+        }
+        CarLifeWidget.refresh(context)
     }
 
     private fun download(url: String): Bitmap? {

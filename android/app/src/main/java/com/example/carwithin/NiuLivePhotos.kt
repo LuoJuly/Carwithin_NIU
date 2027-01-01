@@ -403,6 +403,7 @@ internal fun NiuLivePhotos(
                             break
                         }
                         jpeg = image.image.jpeg
+                        if (screen != null && screenOnly) NiuScreenPreview.offerBluetooth(jpeg)
                         if (options.hdNavigation) {
                             previousHdQuality = image.image.quality
                             val requested = NiuHdJpeg.normalizeEncoder(options.hdJpegEncoder)

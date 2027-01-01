@@ -48,7 +48,7 @@ internal object NiuLocTable027 {
         "打开仪表手机互联，优先扫描 P2P，核对 qj-5G- 开头的设备和地址。" to "Open dashboard phone connectivity, scan P2P first, verify devices/addresses starting with qj-5G-.",
         "打开仪表手机互联，优先扫描 P2P，核对名称中的 VOGE- 和末尾四位。" to "Open dashboard phone connectivity, scan P2P first, verify VOGE- in name and last four digits.",
         "打开仪表热点，在系统 Wi-Fi 中加入该网络。回到「Wi-Fi 预设」选择同名网络，无需登录小牛账号或连接蓝牙。U3 Pro 默认画面为 480×192。" to "Turn on dashboard hotspot and join in system Wi-Fi. Return to “Wi-Fi Presets” and select same-name network; no NIU account sign-in or Bluetooth needed. U3 Pro default frame is 480×192.",
-        "打开小牛蓝牙连接选择设备" to "Open NIU Bluetooth Connection to select a device",
+        "打开蓝牙预设" to "Open Bluetooth Presets",
         "打开应用时自动投屏" to "Project automatically when opening the app",
         "打开应用权限设置" to "Open app permission settings",
         "打开手机 Wi-Fi，在「Wi-Fi 预设」选择 Wi-Fi 直连，允许附近设备权限，搜索并选择自己的仪表。" to "Turn on phone Wi-Fi, select Wi-Fi Direct in “Wi-Fi Presets”, allow Nearby Devices permission, search for and select your dashboard.",

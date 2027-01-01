@@ -471,8 +471,8 @@ internal fun rememberNiuIndependentControl(
 
 internal fun NiuWifiSourceMode.settingsLabel() = when (this) {
     NiuWifiSourceMode.CARLIFE -> "CarLife 设置"
-    NiuWifiSourceMode.NAVIGATION -> "地图与导航"
-    NiuWifiSourceMode.DASHBOARD -> "骑行仪表设置"
+    NiuWifiSourceMode.NAVIGATION -> "地图"
+    NiuWifiSourceMode.DASHBOARD -> "仪表"
     NiuWifiSourceMode.SCREEN -> "手机整屏设置"
 }
 
@@ -744,7 +744,7 @@ internal fun NiuIndependentPage(
                     }
                     val sameOutput = active && independent.mode == selected
                     val otherOutput = active && !sameOutput || !active && control.busyOther
-                    val goHome = previewMode != null && (otherOutput || state.needsNiuModelSelection && !active)
+                    val goHome = previewMode != null && (!state.model.isNiuProjection || otherOutput || state.needsNiuModelSelection && !active)
                     NiuCastButton(
                         label = when {
                             goHome -> "返回首页"
@@ -2453,7 +2453,7 @@ private fun NiuCompactTextField(
 }
 
 @Composable
-private fun NiuVideoCropControls() {
+internal fun NiuVideoCropControls() {
     val context = LocalContext.current
     var choice by remember { mutableStateOf(NiuVideoChoice.load(context)) }
     val colors = MaterialTheme.colorScheme

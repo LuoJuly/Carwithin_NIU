@@ -1104,11 +1104,11 @@ internal sealed interface NiuHotspotStartupProblem {
 
     val message: String get() = when (this) {
         BluetoothDisconnected ->
-            "未连接仪表蓝牙，请先打开「小牛蓝牙连接」连接仪表并完成授权，再启动手机热点投屏。"
+            "未连接仪表蓝牙，请先在「蓝牙预设」中选好仪表，再启动手机热点投屏。"
         BluetoothAuthorizationUnavailable ->
-            "已连接仪表蓝牙，但授权不可用；请在「小牛蓝牙连接」重新完成授权后再试。"
+            "已连接仪表蓝牙，但授权不可用；请检查「蓝牙预设」并重新启动投屏。"
         MissingAuthorizedBluetooth ->
-            "未检测到已授权的仪表蓝牙连接；请打开「小牛蓝牙连接」连接并授权仪表，或手动填写手机热点中的仪表 IPv4 后重试。"
+            "未检测到已授权的仪表蓝牙连接；请在「蓝牙预设」中选好仪表后重试，或手动填写手机热点中的仪表 IPv4 后重试。"
         MissingVehicleAddressOrPairing ->
             "仪表蓝牙已授权，但尚未取得车辆仪表 IP 或配网信息；请在「Wi-Fi 预设」核对手机热点后重新启动投屏，也可手动填写手机热点中的仪表 IPv4 后重试。"
         VehicleNetworkFailed ->
@@ -4030,15 +4030,15 @@ internal fun NiuNetworkSetupDialog(
                         }
                         if (readiness == NiuSetupBleReadiness.NeedDevice || readiness == NiuSetupBleReadiness.Mismatch) {
                             if (onOpenBle != null) {
-                                TextButton(enabled = !busy, onClick = { close(); onOpenBle() }) { Text("打开小牛蓝牙连接选择设备") }
+                                TextButton(enabled = !busy, onClick = { close(); onOpenBle() }) { Text("打开蓝牙预设") }
                             } else {
-                                Text("请在「小牛蓝牙连接」中保存并选择自己的蓝牙设备。",
+                                Text("请在「蓝牙预设」中保存并选择自己的设备。",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                         if (readiness == NiuSetupBleReadiness.Busy) {
-                            Text("请等待现有连接或授权结束，或在「小牛蓝牙连接」中断开后再重试；不会覆盖已有连接。",
+                            Text("请等待现有连接或授权结束后重试；不会覆盖已有连接。",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
@@ -4225,15 +4225,15 @@ internal fun NiuNetworkSetupDialog(
                         }
                         if (readiness == NiuSetupBleReadiness.NeedDevice || readiness == NiuSetupBleReadiness.Mismatch) {
                             if (onOpenBle != null) {
-                                TextButton(enabled = !busy, onClick = { close(); onOpenBle() }) { Text("打开小牛蓝牙连接选择设备") }
+                                TextButton(enabled = !busy, onClick = { close(); onOpenBle() }) { Text("打开蓝牙预设") }
                             } else {
-                                Text("请在「小牛蓝牙连接」中保存并选择自己的蓝牙设备。",
+                                Text("请在「蓝牙预设」中保存并选择自己的设备。",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                         if (readiness == NiuSetupBleReadiness.Busy) {
-                            Text("请等待现有连接或授权结束，或在「小牛蓝牙连接」中断开后再重试；不会覆盖已有连接。",
+                            Text("请等待现有连接或授权结束后重试；不会覆盖已有连接。",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
@@ -4284,7 +4284,7 @@ internal fun NiuNetworkSetupDialog(
                             }
                             if ((readiness == NiuSetupBleReadiness.NeedDevice || readiness == NiuSetupBleReadiness.Mismatch) &&
                                 onOpenBle != null) {
-                                TextButton(onClick = { close(); onOpenBle() }) { Text("打开小牛蓝牙连接选择设备") }
+                                TextButton(onClick = { close(); onOpenBle() }) { Text("打开蓝牙预设") }
                             }
                         }
                     }

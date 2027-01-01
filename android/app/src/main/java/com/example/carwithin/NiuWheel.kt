@@ -139,6 +139,13 @@ internal data class NiuWheelLiveStatusDisplay(
     val protocolVersion: Int? = null,
     val bus: NiuWheelBusDisplay = NiuWheelBusDisplay.UNKNOWN,
 ) {
+    internal fun captureSummary(): String = when (connection) {
+        NiuWheelConnectionDisplay.UNKNOWN -> NiuLoc.tr("等待蓝牙连接")
+        NiuWheelConnectionDisplay.DISCONNECTED -> NiuLoc.tr("蓝牙未连接")
+        NiuWheelConnectionDisplay.CONNECTING -> NiuLoc.tr("连接中")
+        NiuWheelConnectionDisplay.CONNECTED -> displayText()
+    }
+
     internal fun displayText(): String {
         val connectionText = NiuLoc.pick(
             when (connection) {

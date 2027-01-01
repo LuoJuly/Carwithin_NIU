@@ -31,6 +31,19 @@ class CarLifeWidgetTest {
         assertFalse(reading.fresh(900100L))
     }
 
+    @Test fun homeCachesOnlyTheSelectedAngleAcrossThemesAndRejectsOtherVehicles() {
+        val art = NiuWidgetArt(listOf("side"), listOf("side-dark"), listOf("front"), listOf("front-dark", "front"))
+        assertEquals(listOf("front", "front-dark"), art.homeImages)
+        assertTrue(NiuWidgetArt(day = listOf("side")).homeImages.isEmpty())
+        val bytes = NiuHomePortrait.owner("vehicleA") + byteArrayOf(7)
+        fun read(sn: String?) = bytes.inputStream().let { java.io.DataInputStream(it) }.use {
+            if (NiuHomePortrait.accepts(it, sn?.let(NiuHomePortrait::owner))) it.read() else null
+        }
+        assertEquals(7, read("vehicleA"))
+        assertNull(read("vehicleB"))
+        assertEquals(7, read(null))
+    }
+
     @Test fun selectOnlyPublicNiuAssets() {
         val art = NiuWidgetArt.parse(JSONObject().put("index_scooter_img", "//img.niu.com/car.png")
             .put("list_scooter_img", "http://img.niucache.com/list.png")

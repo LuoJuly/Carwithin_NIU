@@ -6,10 +6,11 @@ import org.junit.Test
 class NiuPresetDisplayOrderTest {
     private val year = Regex("""20[0-9]{2}""")
 
-    @Test fun onlyNiuOutputsCanBeRestored() {
+    @Test fun onlyNiuAndLanBrowserCanBeRestored() {
         assertEquals(null, niuRestoredModel(null))
+        assertEquals(InstrumentModel.BROWSER, niuRestoredModel(niuMigratedModel("PHONE")))
         for (model in InstrumentModel.entries) {
-            val expected = if (model.usesNiu || model == InstrumentModel.NIU_BLE) model else null
+            val expected = if (model.usesNiu || model == InstrumentModel.NIU_BLE || model == InstrumentModel.BROWSER) model else null
             assertEquals(expected, niuRestoredModel(model))
         }
         assertEquals(InstrumentModel.NIU_OS_FIVE, niuRestoredModel(niuMigratedModel("NIU_NX_2025")))

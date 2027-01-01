@@ -313,6 +313,13 @@ internal object SettingsSymbols {
         moveTo(6f, 12f); lineTo(6f, 19f); lineTo(18f, 19f); lineTo(18f, 12f)
     }
 
+    val Cast = icon("Cast") {
+        moveTo(3f, 8f); lineTo(3f, 4f); lineTo(21f, 4f); lineTo(21f, 19f); lineTo(15f, 19f)
+        moveTo(3f, 11f); arcTo(8f, 8f, 0f, false, true, 11f, 19f)
+        moveTo(3f, 15f); arcTo(4f, 4f, 0f, false, true, 7f, 19f)
+        moveTo(3f, 19f); lineTo(3.3f, 19f)
+    }
+
     val Monitor = icon("Monitor") {
         moveTo(3f, 5f); lineTo(21f, 5f); lineTo(21f, 16f); lineTo(3f, 16f); close()
         moveTo(12f, 16f); lineTo(12f, 20f)

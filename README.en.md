@@ -16,26 +16,36 @@ This fork incorporates general fixes and other vehicle profiles from [the upstre
 
 ## Home and settings
 
-Home, Map, Dashboard and Settings are the four main tabs. On Home, tap the vehicle card to select a NIU dashboard. Its profile determines whether projection uses Wi-Fi or Bluetooth. You can also choose a model in Settings → Vehicle & Connection → Vehicle Presets. Switching tabs lets you preview a map or dashboard without changing an active projection.
+iOS has four tabs, Home, Map, Dashboard and Settings. Android adds Cast between Dash and Settings. On Home, tap the vehicle card to select a NIU dashboard. Its profile determines whether projection uses Wi-Fi or Bluetooth. You can also choose a model in Settings → Vehicle & Connection → Projection Mode. Switching tabs lets you preview a map or dashboard without changing an active projection.
 
-The vehicle card shows your dashboard preset and connection type. It prefers an angled photo of the linked scooter. When signed out, Home uses the last locally cached scooter image or the built-in mountain road cover. The artwork never changes the preset. Home shows local map and dashboard previews without sample images. Use the sliders next to Projection Source to open the relevant settings. CarPlay and CarLife show video only after connection. Choose a source and tap **Start projection**. Tap **Stop projection** before changing an active source.
+Open **Settings → Vehicle & Connection → Projection Mode → General Projection**. iOS offers LAN Browser, CarLife, CarLink (experimental) and AirPlay. Android offers LAN Browser and uses CarLife as the video source. Connect the receiver to the same network, then open the address shown on Home in its browser. For browser audio, choose **Audio & Controls → Sound** on iOS or **Audio & Controls → Audio Output** on Android, then enable Wi-Fi audio.
+
+The vehicle card shows your dashboard preset and connection type. Home caches one angled photo of the selected scooter for both light and dark mode. If the new scooter has no available angled photo, Home uses the built-in mountain road cover. When signed out, Home reuses the last cached photo if available. The artwork never changes the preset. Home shows local map and dashboard previews without sample images. Choose a source, then open **Settings → Display & Layout** to adjust its options. CarPlay and CarLife show video only after connection. Choose a source and tap **Start projection**. Tap **Stop projection** before changing an active source.
 
 iPhone uses the system tab bar with Liquid Glass on iOS 26 and later. Earlier versions use the standard tab bar.
 
-On Android, choose the phone screen on Home and approve screen sharing to mirror it. The floating tabs use [Kyant0’s AndroidLiquidGlass](https://github.com/Kyant0/AndroidLiquidGlass) (Apache 2.0) with refraction on Android 13+ and blur on Android 12 when hardware acceleration is available. Other devices use a solid floating bar.
+On Android, open **Cast** for the phone screen preview, start and stop button, and output settings. Opening the tab leaves the current source unchanged. Wi-Fi offers the full screen, automatic video detection and manual cropping. For Bluetooth, connect on Home and confirm screen sharing there. Each new screen sharing session requires system consent. Tap the image during sharing to refresh a single frame without requesting permission again.
+
+The floating tabs use [Kyant0’s AndroidLiquidGlass](https://github.com/Kyant0/AndroidLiquidGlass) (Apache 2.0) with refraction on Android 13+ and blur on Android 12 when hardware acceleration is available. Other devices use a solid floating bar.
 
 | Task | Where to go in Settings |
 | --- | --- |
-| Choose a vehicle, network or cluster | Vehicle & Connection → Vehicle Presets, Wi-Fi Presets or Bluetooth Presets |
+| Choose a vehicle, network or cluster | Vehicle & Connection → Projection Mode, Wi-Fi Presets or Bluetooth Presets |
 | Refresh or reconnect during Wi-Fi projection | On iOS, open Wi-Fi Video → Manual refresh and reconnect. On Android, open Vehicle & Connection → Connection & Tests → NIU Projection. |
 | Set Bluetooth navigation actions for Wi-Fi projection | Vehicle & Connection → Bluetooth Assist |
 | Select the source, fit or dashboard layout | Display & Layout |
 | Adjust transmission | Wi-Fi Video or Bluetooth Images, depending on the active output |
 | Configure the Magic Wheel | Audio & Controls → Magic Wheel & Buttons |
+| Check rotation counts, capture or export notifications | Diagnostics & Logs → Magic Wheel capture |
 | Set startup behavior and background permissions | Auto Start & Background |
 | Check battery data | Battery & BMS |
+| Follow the developer on Douyin | Follow the Developer |
+| Support the project or view supporters and contributors | Buy Me a Coffee |
+| Read the setup and projection instructions | User Guide |
 | Export logs or send feedback | Diagnostics & Logs |
-| Find instructions, version details or support the developer | Help & About or Buy Me a Coffee |
+| Check the version or look for updates | About CarWithin |
+
+In **Magic Wheel capture**, the same button starts and stops recording. Scroll through the latest 200 entries. Starting a new session clears previous records, so tap **Export capture text** first to keep them. The export includes raw bytes and may contain sensitive data.
 
 Use **Search settings** to jump to an option. Previous names still work. Bluetooth Output Settings leads to Bluetooth Assist for Wi-Fi projection and Bluetooth Images for image projection. Use Bluetooth Presets to select the cluster and protocol, or device management to scan, add or remove devices.
 
@@ -117,7 +127,7 @@ Local CarPlay requires an iPhone running iOS 16 or later. On Android, use a phon
 
 ### NIU Wi-Fi projection
 
-Open Settings → Vehicle & Connection → Vehicle Presets and select the **dashboard installed on the vehicle**, especially after a retrofit. Wi-Fi and Bluetooth presets are each listed by model year, newest first. Test results apply only to the combinations listed.
+Open Settings → Vehicle & Connection → Projection Mode and select the **dashboard installed on the vehicle**, especially after a retrofit. Wi-Fi and Bluetooth presets are each listed by model year, newest first. Test results apply only to the combinations listed.
 
 | Dashboard profile | Connection | Bluetooth protocol | Video size | Default output | Vehicle testing |
 | --- | --- | --- | --- | --- | --- |
@@ -142,7 +152,7 @@ Wi-Fi projection requires a dashboard that accepts video on TCP port 11119. See 
 
 ### NIU Bluetooth image projection
 
-Select a Bluetooth model in Settings → Vehicle & Connection → Vehicle Presets. You can also switch Bluetooth models in Bluetooth Images. The standard NX Wind and FX Wind use Bluetooth images. The NX Wind Pro appears in the Wi-Fi table above.
+Select a Bluetooth model in Settings → Vehicle & Connection → Projection Mode. You can also switch Bluetooth models in Bluetooth Images. The standard NX Wind and FX Wind use Bluetooth images. The NX Wind Pro appears in the Wi-Fi table above.
 
 The map overview shows travel times, the first route as suggested, and the fastest and shortest options when distinct. The chosen route is green with a blue outline and white arrows. Alternatives are light blue with a blue outline. Navigation hides the traveled section while on route. Speed is visible by default. Turn off “Show speed” to move the turn card to the speed badge’s position. Use − and + below the preview to zoom and tap the middle button to reset. Weather offsets are saved per model. The NX Wind Pro 2026 weather badge starts 96 px lower to clear the gear indicator.
 
@@ -202,15 +212,15 @@ On iOS, once a continuous Bluetooth photo stream has completed its initial full 
 
 On iOS, after a Bluetooth connection is authorized and bound, repeated BLE status checks for Compatible Wi-Fi and External Wi-Fi (phone hotspot) reuse the in-memory grant for that same connection instead of reading the Keychain every time, including while locked. Changing the route, credential or binding, disconnecting, and sensitive setup or credential writes still require fresh validation on an unlocked device. Ordinary Dashboard Wi-Fi and Wi-Fi Direct flows are unchanged. Android phone-hotspot status checks already use in-memory credentials only and are unchanged.
 
-**MT Sport 2026 (4.3-inch display)** is available under 设置 → 车辆与连接 → 车型预设 → 小牛蓝牙投屏 on iOS and Android. It uses automatic protocol detection and needs no dashboard Wi-Fi setup. A capture from the official NIU app 5.14.0 showed BLE v20, up to 501 JPEG bytes per chunk and approximately 2.17 seconds between stationary frames. CarWithin uses a 300 ms minimum interval and a 9 KiB image cap. Actual refresh times depend on image size and dashboard acknowledgments.
+**MT Sport 2026 (4.3-inch display)** is available under 设置 → 车辆与连接 → 投屏方式 → 小牛蓝牙投屏 on iOS and Android. It uses automatic protocol detection and needs no dashboard Wi-Fi setup. A capture from the official NIU app 5.14.0 showed BLE v20, up to 501 JPEG bytes per chunk and approximately 2.17 seconds between stationary frames. CarWithin uses a 300 ms minimum interval and a 9 KiB image cap. Actual refresh times depend on image size and dashboard acknowledgments.
 
-**NLT Citi 2025 (4.3-inch display)** is available under 设置 → 车辆与连接 → 车型预设 → 小牛蓝牙投屏 on iOS and Android. It uses automatic protocol detection and needs no dashboard Wi-Fi setup. Its defaults match MT Sport 2026 (345×255, 50% first-frame quality, 70% subsequent quality, 300 ms minimum interval, 501-byte chunks, 9216-byte image cap and repeated frames enabled), with settings stored separately per model. Verified on Android.
+**NLT Citi 2025 (4.3-inch display)** is available under 设置 → 车辆与连接 → 投屏方式 → 小牛蓝牙投屏 on iOS and Android. It uses automatic protocol detection and needs no dashboard Wi-Fi setup. Its defaults match MT Sport 2026 (345×255, 50% first-frame quality, 70% subsequent quality, 300 ms minimum interval, 501-byte chunks, 9216-byte image cap and repeated frames enabled), with settings stored separately per model. Verified on Android.
 
 **NST Sport 2025** has a [4.3-inch TFT display](https://finance.sina.cn/tech/2025-06-19/detail-infaqrfq5117482.d.html?vt=4) and uses the NLT Citi 2025 defaults with separate settings. Verified on Android.
 
 **U3 Citi 2026 (4.3-inch display)** uses Bluetooth without Wi-Fi setup. All Bluetooth 21 models now send turn, distance, progress, remaining distance, ETA and road name in one 66-byte write, as observed in two U3 Citi captures. An MTU below 69 skips the prompt. Bluetooth 20 retains the four-write format captured on MT Sport. The U3 Citi preset enables entry (12), end (13) and exit (14) by default. The captures do not establish image transfer. The 345×255 JPEG settings are provisional.
 
-**NST Citi 2026 (4.3-inch display)** is available under 设置 → 车辆与连接 → 车型预设 → 小牛蓝牙投屏 on iOS and Android. It uses automatic protocol detection and needs no dashboard Wi-Fi setup. Its defaults match MT Sport 2026 (345×255, 50% first-frame quality, 70% subsequent quality, 300 ms minimum interval, 501-byte chunks, 9216-byte image cap and repeated frames enabled), with settings stored separately per model. Vehicle projection is unverified.
+**NST Citi 2026 (4.3-inch display)** is available under 设置 → 车辆与连接 → 投屏方式 → 小牛蓝牙投屏 on iOS and Android. It uses automatic protocol detection and needs no dashboard Wi-Fi setup. Its defaults match MT Sport 2026 (345×255, 50% first-frame quality, 70% subsequent quality, 300 ms minimum interval, 501-byte chunks, 9216-byte image cap and repeated frames enabled), with settings stored separately per model. Vehicle projection is unverified.
 
 **NL Citi 2025 (4.3-inch display)** uses MT Sport 2026 defaults. JPEG quality starts at 50% and changes to 70% for later frames. Repeated frames are allowed. Vehicle projection is unverified.
 
@@ -218,7 +228,7 @@ On iOS, after a Bluetooth connection is authorized and bound, repeated BLE statu
 
 Both profiles use 345×255 images, a 300 ms minimum interval and a 9216-byte cap. Each saves its settings separately. The dashboard negotiates the live protocol.
 
-**NXT2 Citi 2026 (5-inch display)**, **NXT2 Sport 2026 (5-inch display)** and **NX Marathon 2026 (5-inch display)** are available under 设置 → 车辆与连接 → 车型预设 → 小牛蓝牙投屏 on iOS and Android. They use automatic protocol detection and need no dashboard Wi-Fi setup. Their defaults use 345×255 images, 50% first-frame quality, 70% subsequent quality, a 300 ms minimum interval, 494-byte chunks, a 9216-byte image cap and repeated frames enabled, with settings stored separately per model. NX Marathon 2026 has been verified on Android. NXT2 Citi and NXT2 Sport still need vehicle testing.
+**NXT2 Citi 2026 (5-inch display)**, **NXT2 Sport 2026 (5-inch display)** and **NX Marathon 2026 (5-inch display)** are available under 设置 → 车辆与连接 → 投屏方式 → 小牛蓝牙投屏 on iOS and Android. They use automatic protocol detection and need no dashboard Wi-Fi setup. Their defaults use 345×255 images, 50% first-frame quality, 70% subsequent quality, a 300 ms minimum interval, 494-byte chunks, a 9216-byte image cap and repeated frames enabled, with settings stored separately per model. NX Marathon 2026 has been verified on Android. NXT2 Citi and NXT2 Sport still need vehicle testing.
 
 ## Download and install
 
@@ -245,7 +255,7 @@ In the Wi-Fi form, tap 读取当前 Wi-Fi 名称 to read the network name. 打�
 For local CarPlay on a protected network, enter the password once even when already connected. Copy it from iPhone Settings after authentication and paste it into the app. The app can reuse passwords saved in its own Keychain. If your signature only supports temporary storage, enter it again on the next launch. Choose an open network only for a hotspot without a password.
 
 1. Park the vehicle, open the dashboard's projection screen, close any app using the connection and join the dashboard Wi-Fi network.
-2. On [Android](android/README.en.md), select the dashboard in Settings → Vehicle & Connection → Vehicle Presets, then use the current Wi-Fi hotspot (AP). Leave the dashboard IP blank for gateway selection or enter the dashboard's local IPv4 address. The receiver must support TCP port 11119.
+2. On [Android](android/README.en.md), select the dashboard in Settings → Vehicle & Connection → Projection Mode, then use the current Wi-Fi hotspot (AP). Leave the dashboard IP blank for gateway selection or enter the dashboard's local IPv4 address. The receiver must support TCP port 11119.
 3. With projection stopped, choose a size and adjust the options below. Start local CarPlay or CarLife. For a target of 60 FPS set the source rate to 60 as well.
 4. If a status bar covers the image, increase the top margin in Display Area. On iOS the source canvas must retain at least 320 pixels on each side. A 480×192 stream uses a 960×384 CarPlay source canvas. Restart projection after changes.
 
@@ -545,7 +555,7 @@ Both platforms offer per-fragment writes, an adjustable delay of 0–100 ms, sch
 - The Bluetooth card reports confirmed FPS, average confirmation latency, effective KiB/s, fragment retry percentage and target size. The display refresh rate can differ. After a failed speed transition the app limits the verification retry to one, continuing at the original speed only if confirmed.
 - 有限自动重连 is off by default. After an unexpected disconnect during continuous transfer, the app can retry the bound dashboard up to three times and renew authorization. Stopping manually, changing profiles or denying authorization ends recovery. Android screen capture needs fresh user consent.
 - The single-image test opens on the CarWithin logo. Swipe the preview or tap a selector to switch between the logo, demo route and RGB bars. Each selection is encoded locally using the current settings. Switching images never sends them or requires CarPlay or CarLife. Review the preview before sending. Actual transfer requires an authorized image channel. Continuous projection converts local frames to JPEG, checks transfer replies and retransmits missing fragments.
-- Open Diagnostics & Logs → 蓝牙连接与调试 for connection and authorization details. The app recognizes protocols 10, 20 and 21. Image transfer needs a compatible business module. Protocol 21 network setup alone does not enable image transfer. Automatic speed changes require status reads, switching and verification support.
+- Export the full log from Diagnostics & Logs for Bluetooth connection, authorization and transfer details. The app recognizes protocols 10, 20 and 21. Image transfer needs a compatible business module. Protocol 21 network setup alone does not enable image transfer. Automatic speed changes require status reads, switching and verification support.
 - For stutter, reduce the byte limit or subsequent JPEG quality one at a time. If the sample fails, check authorization, image channel readiness and the first transfer acknowledgment.
 
 ## Diagnostics
@@ -603,7 +613,7 @@ This unofficial community fork is distributed under [AGPL-3.0](LICENSE). See the
 
 ### ☕ Buy me a coffee
 
-In Settings → Buy me a coffee, the payment codes support LuoJuly, the NIU maintainer. For the original developer’s codes and supporter list, select **Support CarWithin’s original developer** at the bottom of the page.
+The QR codes at the top of **Settings → Buy Me a Coffee** support LuoJuly, the NIU maintainer. Tap **Support CarWithin’s original developer** for the original developer’s codes. Each edition has its own supporter list followed by its development and testing credits.
 
 I’m [LuoJuly](https://github.com/LuoJuly), the maintainer of CarWithin for NIU. Your test reports help me track down connection and projection issues across dashboard models. If this fork has helped you, you can support testing and development with a coffee.
 

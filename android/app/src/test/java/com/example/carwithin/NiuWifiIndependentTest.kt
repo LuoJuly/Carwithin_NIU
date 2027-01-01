@@ -14,6 +14,24 @@ class NiuWifiIndependentTest {
         assertTrue(NiuNavigationState().useBleWhiteDot)
     }
 
+    @Test fun castTabProtectsOtherSourcesAndHandlesMissingSetup() {
+        val idle = NiuIndependentState()
+        val screen = idle.copy(mode = NiuWifiSourceMode.SCREEN)
+        assertEquals(NiuScreenAction.MODEL, niuScreenAction(idle, false, true, false))
+        assertEquals(NiuScreenAction.BLUETOOTH, niuScreenAction(idle, false, false, true))
+        assertEquals(NiuScreenAction.HOME, niuScreenAction(idle, true, false, false))
+        for (mode in NiuWifiSourceMode.entries) {
+            assertEquals("开始投屏", niuScreenAction(idle.copy(mode = mode), false, false, false).title)
+            if (mode == screen.mode) continue
+            assertEquals(NiuScreenAction.HOME, niuScreenAction(idle.copy(mode = mode, running = true), false, false, false))
+            assertEquals(NiuScreenAction.HOME, niuScreenAction(idle.copy(mode = mode, pending = true), false, false, false))
+        }
+        assertEquals(NiuScreenAction.CANCEL, niuScreenAction(screen.copy(pending = true), false, false, false))
+        assertEquals(NiuScreenAction.STOP, niuScreenAction(screen.copy(running = true), true, true, true))
+        assertEquals("地图", NiuWifiSourceMode.NAVIGATION.settingsLabel())
+        assertEquals("仪表", NiuWifiSourceMode.DASHBOARD.settingsLabel())
+    }
+
     @Test fun rotationSwapsCaptureDimensionsWithoutChangingAspect() {
         val portrait = niuCaptureSize(1080, 2400)
         assertEquals(576 to 1280, portrait)

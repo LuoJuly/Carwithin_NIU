@@ -1164,6 +1164,10 @@ final class NiuAccountController: UIViewController {
                 }
                 NiuKqiCloudMemorySession.set(session: session, sn: vehicle.sn,
                                              newBinding: target != nil)
+                if let account = NiuKqiCloudMemorySession.current(), account.sn == vehicle.sn {
+                    let selected = info.art
+                    Task { _ = await NiuHomeArtLoader.shared.load(account, generation: account.generation, selected: selected) }
+                }
                 self.resetSelection()
                 self.setBusy(false)
                 self.refresh()
@@ -1577,95 +1581,216 @@ struct NiuBLEPreset: Codable {
 
 final class NiuWheelCaptureControlsView: UIView {
     private let statusLabel = UILabel()
-    private let startButton = UIButton(type: .system)
-    private let stopButton = UIButton(type: .system)
+    private let statusDot = UIView()
+    private let bluetoothLabel = UILabel()
+    private let counts = [UILabel(), UILabel(), UILabel()]
+    private let toggle = UIButton(type: .system)
+    private let recent = UIStackView()
+    private let preview = UITextView()
     private let exportButton = UIButton(type: .system)
-    private let warningLabel = UILabel()
     private let exportMessageLabel = UILabel()
+    private var pendingUpdate = false
+    private var displayedState: Bool?
+    let exportView = UIStackView()
     var presentShare: ((UIViewController) -> Void)?
+
+    private func label(_ text: String, _ style: UIFont.TextStyle, color: UIColor = .label) -> UILabel {
+        let label = UILabel()
+        label.text = text
+        label.font = .preferredFont(forTextStyle: style)
+        label.adjustsFontForContentSizeCategory = true
+        label.textColor = color
+        label.numberOfLines = 0
+        return label
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        statusLabel.font = .preferredFont(forTextStyle: .footnote)
+        statusLabel.font = .preferredFont(forTextStyle: .subheadline)
+        statusLabel.adjustsFontForContentSizeCategory = true
         statusLabel.textColor = .secondaryLabel
         statusLabel.numberOfLines = 0
-        warningLabel.font = .preferredFont(forTextStyle: .footnote)
-        warningLabel.textColor = .systemOrange
-        warningLabel.numberOfLines = 0
-        warningLabel.text = CWL("注意：导出文件包含完整原始字节（HEX），可能含敏感信息，请仅在私密环境查看和分享。")
-        exportMessageLabel.font = .preferredFont(forTextStyle: .footnote)
-        exportMessageLabel.textColor = .systemRed
-        exportMessageLabel.numberOfLines = 0
-        exportMessageLabel.isHidden = true
-        for (button, title) in [(startButton, CWL("开始抓取")),
-                                (stopButton, CWL("停止抓取")),
-                                (exportButton, CWL("导出抓取文本"))] {
-            button.setTitle(title, for: .normal)
-            button.titleLabel?.font = .preferredFont(forTextStyle: .footnote)
-            button.titleLabel?.adjustsFontSizeToFitWidth = true
-            button.layer.borderColor = UIColor.systemBlue.cgColor
-            button.layer.borderWidth = 1
-            button.layer.cornerRadius = 8
-            button.heightAnchor.constraint(greaterThanOrEqualToConstant: 40).isActive = true
+        statusDot.layer.cornerRadius = 4
+        statusDot.widthAnchor.constraint(equalToConstant: 8).isActive = true
+        statusDot.heightAnchor.constraint(equalToConstant: 8).isActive = true
+        let title = label(CWL("抓取状态"), .headline)
+        title.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        statusLabel.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+        let header = UIStackView(arrangedSubviews: [title, statusDot, statusLabel])
+        header.spacing = 7
+        header.alignment = .center
+
+        let metrics = UIStackView()
+        metrics.distribution = .fillEqually
+        metrics.spacing = 6
+        for (value, name) in zip(counts, [CWL("放大"), CWL("缩小"), CWL("未知通知")]) {
+            let caption = label(name, .caption1, color: .secondaryLabel)
+            caption.textAlignment = .center
+            value.font = UIFontMetrics(forTextStyle: .title2).scaledFont(for: .monospacedDigitSystemFont(ofSize: 24, weight: .semibold))
+            value.adjustsFontForContentSizeCategory = true
+            value.adjustsFontSizeToFitWidth = true
+            value.minimumScaleFactor = 0.55
+            value.textAlignment = .center
+            let column = UIStackView(arrangedSubviews: [value, caption])
+            column.axis = .vertical
+            column.spacing = 3
+            column.isAccessibilityElement = true
+            column.accessibilityLabel = name
+            metrics.addArrangedSubview(column)
         }
-        startButton.addAction(UIAction { [weak self] _ in
-            NiuWheelCapture.shared.start()
+        let divider = UIView()
+        divider.backgroundColor = .separator
+        divider.heightAnchor.constraint(equalToConstant: 0.5).isActive = true
+        let radio = UIImageView(image: UIImage(systemName: "antenna.radiowaves.left.and.right"))
+        radio.tintColor = .systemBlue
+        radio.setContentHuggingPriority(.required, for: .horizontal)
+        radio.setContentCompressionResistancePriority(.required, for: .horizontal)
+        bluetoothLabel.font = .preferredFont(forTextStyle: .subheadline)
+        bluetoothLabel.adjustsFontForContentSizeCategory = true
+        bluetoothLabel.textColor = .secondaryLabel
+        bluetoothLabel.numberOfLines = 0
+        let bluetooth = UIStackView(arrangedSubviews: [radio, bluetoothLabel])
+        bluetooth.alignment = .center
+        bluetooth.spacing = 10
+
+        toggle.heightAnchor.constraint(greaterThanOrEqualToConstant: 48).isActive = true
+        toggle.addAction(UIAction { [weak self] _ in
+            let capture = NiuWheelCapture.shared
+            if capture.isCapturing { capture.stop() } else { capture.start() }
+            self?.exportMessageLabel.isHidden = true
             self?.update()
         }, for: .touchUpInside)
-        stopButton.addAction(UIAction { [weak self] _ in
-            NiuWheelCapture.shared.stop()
-            self?.update()
-        }, for: .touchUpInside)
-        exportButton.addAction(UIAction { [weak self] _ in
-            self?.export()
-        }, for: .touchUpInside)
-        let buttons = UIStackView(arrangedSubviews: [startButton, stopButton, exportButton])
-        buttons.axis = .horizontal
-        buttons.spacing = 8
-        buttons.distribution = .fillEqually
-        let stack = UIStackView(arrangedSubviews: [statusLabel, buttons, warningLabel, exportMessageLabel])
+
+        recent.axis = .vertical
+        recent.spacing = 6
+        recent.addArrangedSubview(label(CWL("最近记录"), .footnote, color: .secondaryLabel))
+        preview.backgroundColor = .clear
+        preview.isEditable = false
+        preview.textContainerInset = .zero
+        preview.textContainer.lineFragmentPadding = 0
+        preview.font = UIFontMetrics(forTextStyle: .caption1).scaledFont(for: .monospacedSystemFont(ofSize: 12, weight: .regular))
+        preview.adjustsFontForContentSizeCategory = true
+        let height = preview.heightAnchor.constraint(equalToConstant: 144)
+        height.priority = .defaultHigh
+        height.isActive = true
+        recent.addArrangedSubview(preview)
+        recent.isHidden = true
+
+        let stack = UIStackView(arrangedSubviews: [header, metrics, divider, bluetooth, toggle, recent])
         stack.axis = .vertical
-        stack.spacing = 8
+        stack.spacing = 14
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: topAnchor),
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: 6),
             stack.leadingAnchor.constraint(equalTo: leadingAnchor),
             stack.trailingAnchor.constraint(equalTo: trailingAnchor),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
         ])
+
+        var style = UIButton.Configuration.plain()
+        style.title = CWL("导出抓取文本")
+        style.image = SettingsIcon.image("square.and.arrow.up", .systemBlue)
+        style.imagePadding = 12
+        style.baseForegroundColor = .label
+        style.contentInsets = .zero
+        style.titleLineBreakMode = .byWordWrapping
+        exportButton.configuration = style
+        exportButton.contentHorizontalAlignment = .leading
+        exportButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        exportButton.addAction(UIAction { [weak self] _ in self?.export() }, for: .touchUpInside)
+        exportMessageLabel.font = .preferredFont(forTextStyle: .footnote)
+        exportMessageLabel.adjustsFontForContentSizeCategory = true
+        exportMessageLabel.textColor = .systemRed
+        exportMessageLabel.numberOfLines = 0
+        exportMessageLabel.isHidden = true
+        exportView.axis = .vertical
+        exportView.spacing = 6
+        exportView.addArrangedSubview(exportButton)
+        let shield = UIImageView(image: UIImage(systemName: "lock.shield.fill"))
+        shield.tintColor = .systemOrange
+        shield.setContentHuggingPriority(.required, for: .horizontal)
+        shield.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let privacy = UIStackView(arrangedSubviews: [shield,
+            label(CWL("导出文件含完整原始字节（HEX），可能涉及隐私。请仅在私密环境查看和分享。"), .footnote, color: .secondaryLabel)])
+        privacy.alignment = .top
+        privacy.spacing = 8
+        exportView.addArrangedSubview(privacy)
+        exportView.addArrangedSubview(exportMessageLabel)
+
         NotificationCenter.default.addObserver(self, selector: #selector(changed),
                                                name: NiuWheelCaptureRecorder.didChangeNotification, object: nil)
         update()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+    deinit { NotificationCenter.default.removeObserver(self) }
 
-    deinit {
-        NotificationCenter.default.removeObserver(self)
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil { update() }
     }
 
-    @objc private func changed() { update() }
+    // Coalesce bursts without dropping any records from the capture or its export.
+    @objc private func changed() {
+        guard window != nil, !pendingUpdate else { return }
+        pendingUpdate = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            self?.pendingUpdate = false
+            if self?.window != nil { self?.update() }
+        }
+    }
 
     func update() {
         let capture = NiuWheelCapture.shared
-        var text = CWL("魔术轮抓取：{1} · 放大 {2} · 缩小 {3} · 未知通知 {4}", [
-            capture.isCapturing ? CWL("抓取中") : CWL("已停止"),
-            String(capture.zoomInCount), String(capture.zoomOutCount), String(capture.unknownCount)
-        ])
-        text += "\n" + CWL("蓝牙：") + capture.liveStatusText
-        text += "\n" + CWL("界面仅预览最近 {1} 条，导出包含截至点击时本次会话的全部通知。", [String(capture.capacity)])
-        if let last = capture.entries.last {
-            text += "\n" + CWL("最近：") + last
+        let active = capture.isCapturing
+        let summary = capture.captureSummary
+        let resize = recent.isHidden != capture.entries.isEmpty || bluetoothLabel.text != summary
+        if displayedState != active {
+            displayedState = active
+            statusLabel.text = active ? CWL("抓取中") : CWL("已停止")
+            statusDot.backgroundColor = active ? .systemGreen : .secondaryLabel
+            var style = UIButton.Configuration.filled()
+            style.title = active ? CWL("停止抓取") : CWL("开始抓取")
+            style.image = UIImage(systemName: active ? "stop.fill" : "play.fill")
+            style.imagePadding = 8
+            style.cornerStyle = .capsule
+            style.baseBackgroundColor = active ? .systemRed : .systemBlue
+            style.titleLineBreakMode = .byWordWrapping
+            toggle.configuration = style
         }
-        statusLabel.text = text
-        startButton.isEnabled = !capture.isCapturing
-        stopButton.isEnabled = capture.isCapturing
-        exportButton.isEnabled = true
+        for (label, value) in zip(counts, [capture.zoomInCount, capture.zoomOutCount, capture.unknownCount]) {
+            label.text = String(value)
+            label.superview?.accessibilityValue = label.text
+        }
+        bluetoothLabel.text = summary
+        bluetoothLabel.accessibilityLabel = CWL("蓝牙：") + summary
+        if recent.isHidden != capture.entries.isEmpty { recent.isHidden = capture.entries.isEmpty }
+        if !recent.isHidden {
+            preview.text = capture.entries.reversed().joined(separator: "\n\n")
+        }
+        if resize { refreshHeight() }
+    }
+
+    private func refreshHeight() {
+        var parent = superview
+        while let view = parent {
+            if let table = view as? UITableView {
+                DispatchQueue.main.async { [weak table] in
+                    guard let table, table.window != nil else { return }
+                    table.performBatchUpdates(nil, completion: nil)
+                }
+                return
+            }
+            parent = view.superview
+        }
     }
 
     private func export() {
-        exportMessageLabel.isHidden = true
+        if !exportMessageLabel.isHidden {
+            exportMessageLabel.isHidden = true
+            refreshHeight()
+        }
         let text = NiuWheelCapture.shared.exportText()
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("CarWithin-Magic-Wheel-capture-\(UUID().uuidString).txt")
@@ -1675,6 +1800,7 @@ final class NiuWheelCaptureControlsView: UIView {
             exportMessageLabel.text = CWL("导出失败：无法生成临时文件（错误码 {1}）。",
                                           [String((error as NSError).code)])
             exportMessageLabel.isHidden = false
+            refreshHeight()
             return
         }
         let activity = UIActivityViewController(activityItems: [url], applicationActivities: nil)
@@ -1691,10 +1817,7 @@ final class NiuWheelCaptureControlsView: UIView {
 }
 
 final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelegate, CBPeripheralDelegate {
-    /// Which entry opened the page. Diagnostics keeps the scan flow first; the experiment page
-    /// leads with the offline preview and Bluetooth parameters. Neither mode auto-scans or sends.
     enum PresentationMode: Equatable {
-        case diagnostics
         case projectionExperiment
         case singleImageTest
         case presets
@@ -1702,7 +1825,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         case networkProvisioning
         case wheelAuxiliary
     }
-    var presentationMode: PresentationMode = .diagnostics
+    var presentationMode: PresentationMode = .bluetoothManagement
     /// 当前是否为「小牛蓝牙投屏」输出；Wi-Fi 投屏下不得把蓝牙机型当作“当前车型”。
     var isNiuBluetoothOutput: (() -> Bool)?
     private var isNiuBluetoothOutputActive: Bool { isNiuBluetoothOutput?() ?? false }
@@ -2460,12 +2583,6 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     private let notificationTestButton = UIButton(type: .system)
     private let sampleWriteStatusLabel = UILabel()
     private let sampleWriteButton = UIButton(type: .system)
-    private let logTextView = UITextView()
-    private let logStatusLabel = UILabel()
-    private let copyLogButton = UIButton(type: .system)
-    private let clearLogButton = UIButton(type: .system)
-    private let exportLogButton = UIButton(type: .system)
-
     private var central: CBCentralManager?
     private var scanWorkItem: DispatchWorkItem?
     private var connectWorkItem: DispatchWorkItem?
@@ -4362,7 +4479,6 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     /// written to disk, uploaded or shared without an explicit user action.
     // Retain the full app-session history across connection and diagnostic sheets.
     private static var diagnosticLog = NiuBLEDiagnosticLog(capacity: 16_384)
-    static let diagnosticLogChangedNotification = Notification.Name("NiuBLEDiagnosticLogDidChange")
     static func sessionLogForExport() -> String {
         diagnosticLog.flush(at: Date())
         return diagnosticLog.entryCount == 0 ? "" : diagnosticLogText()
@@ -4370,7 +4486,6 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     static func clearSessionLog() {
         let apply = {
             NiuBluetoothViewController.diagnosticLog.clear(at: Date())
-            NotificationCenter.default.post(name: NiuBluetoothViewController.diagnosticLogChangedNotification, object: nil)
         }
         if Thread.isMainThread {
             apply()
@@ -4378,8 +4493,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             DispatchQueue.main.async(execute: apply)
         }
     }
-    /// Shared entry point for BLE events outside this controller. Recording and observers
-    /// stay on the main thread; the visible diagnostics page alone schedules UI refresh.
+    /// Record BLE events from all controllers on the main thread for full log export.
     static func recordDiagnosticEvent(_ event: NiuBLEDiagnosticLog.Event, at date: Date = Date()) {
         let apply = {
             NiuBluetoothViewController.diagnosticLog.record(event, at: date)
@@ -4402,7 +4516,6 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                 LocalDiagnosticLog.append("\(stamp)  [蓝牙] \(NiuBluetoothViewController.diagnosticLogLine(entry))")
             default: break
             }
-            NotificationCenter.default.post(name: NiuBluetoothViewController.diagnosticLogChangedNotification, object: nil)
         }
         if Thread.isMainThread {
             apply()
@@ -4410,7 +4523,6 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             DispatchQueue.main.async(execute: apply)
         }
     }
-    private var logRefreshWorkItem: DispatchWorkItem?
     private var lastLoggedCentralState: CBManagerState?
     private static let logTimeFormatter: DateFormatter = {
         let formatter = DateFormatter()
@@ -4426,7 +4538,6 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         super.viewDidLoad()
         Self.activeControllers.add(self)
         switch presentationMode {
-        case .diagnostics: title = CWL("蓝牙连接与调试")
         case .presets: title = CWL("蓝牙预设")
         case .bluetoothManagement: title = CWL("蓝牙管理")
         case .projectionExperiment: title = CWL("连接设置")
@@ -4457,8 +4568,6 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             self?.invalidatePhotoContinuity()
             self?.invalidateHotspotContinuity()
         }
-        NotificationCenter.default.addObserver(self, selector: #selector(diagnosticLogDidChange),
-                                               name: NiuBluetoothViewController.diagnosticLogChangedNotification, object: nil)
         if presentationMode == .networkProvisioning {
             setStatus(provisioningGate?.state.message ?? NiuProvisioningHelpState.noBluetoothSelected.message)
         } else {
@@ -4466,7 +4575,6 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                 CWL("尚未开始扫描。点击“扫描附近蓝牙设备”后才会创建蓝牙管理器。"))
         }
         reloadAuthorizedIntegrationSettings()
-        refreshDiagnosticLogUI()
         if !managesBluetoothPresets {
             installLiveVehicleAdapterFactory(NiuKqiLiveAdapterFactory(controller: self))
         }
@@ -4480,7 +4588,6 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         reloadAuthorizedIntegrationSettings()
         updateWheelCaptureLiveStatus()
         if managesBluetoothPresets { refreshPresets() }
-        if presentationMode == .diagnostics { refreshDiagnosticLogUI() }
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -4501,7 +4608,6 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     }
 
     deinit {
-        NotificationCenter.default.removeObserver(self, name: NiuBluetoothViewController.diagnosticLogChangedNotification, object: nil)
         NiuBluetoothViewController.checkTicketRefreshIdle()
         if let backgroundObserver {
             NotificationCenter.default.removeObserver(backgroundObserver)
@@ -4678,41 +4784,6 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         sampleWriteButton.isHidden = true
         sampleWriteButton.addAction(UIAction { [weak self] _ in self?.sampleWriteTestTapped() }, for: .touchUpInside)
 
-        logTextView.isEditable = false
-        logTextView.isSelectable = true
-        logTextView.alwaysBounceVertical = true
-        logTextView.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
-        logTextView.textColor = .label
-        logTextView.backgroundColor = .secondarySystemBackground
-        logTextView.layer.cornerRadius = 8
-        logTextView.textContainerInset = UIEdgeInsets(top: 8, left: 8, bottom: 8, right: 8)
-        logTextView.heightAnchor.constraint(equalToConstant: 190).isActive = true
-        logTextView.text = CWL("本次蓝牙明细保留在内存，连接与授权摘要保存在本机，不会自动上传。")
-
-        logStatusLabel.font = .preferredFont(forTextStyle: .caption1)
-        logStatusLabel.textColor = .secondaryLabel
-        logStatusLabel.numberOfLines = 0
-        logStatusLabel.text = CWL("诊断日志：记录连接、角色、写入上限、通知请求与结果、TX 写入字节与完成情况、RX 计数及已确认业务 ACK。")
-
-        for (button, title) in [(copyLogButton, CWL("复制日志")),
-                                (clearLogButton, CWL("清空本次")),
-                                (exportLogButton, CWL("导出蓝牙日志"))] {
-            button.setTitle(title, for: .normal)
-            button.titleLabel?.font = .preferredFont(forTextStyle: .footnote)
-            button.titleLabel?.adjustsFontSizeToFitWidth = true
-            button.layer.borderColor = UIColor.systemBlue.cgColor
-            button.layer.borderWidth = 1
-            button.layer.cornerRadius = 8
-            button.heightAnchor.constraint(greaterThanOrEqualToConstant: 40).isActive = true
-        }
-        copyLogButton.addAction(UIAction { [weak self] _ in self?.copyDiagnosticLog() }, for: .touchUpInside)
-        clearLogButton.addAction(UIAction { [weak self] _ in self?.clearDiagnosticLog() }, for: .touchUpInside)
-        exportLogButton.addAction(UIAction { [weak self] _ in self?.exportDiagnosticLog() }, for: .touchUpInside)
-        let logButtons = UIStackView(arrangedSubviews: [copyLogButton, clearLogButton, exportLogButton])
-        logButtons.axis = .horizontal
-        logButtons.spacing = 8
-        logButtons.distribution = .fillEqually
-
         for list in [devicesStack, servicesStack, characteristicsStack, previewStack] {
             list.axis = .vertical
             list.spacing = 8
@@ -4731,13 +4802,9 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         niuSummaryLabel.numberOfLines = 0
         niuSummaryLabel.text = CWL("未识别到小牛服务。")
 
-        let previewSection = makeSection(title: CWL("蓝牙导航图片 · 仅离线预览"), views: [previewStack])
         let imageSection = imageTransferSection()
-        let magicWheelSection = wheelSection()
-        let navigationSection = navigationTestSection()
 
         stack.addArrangedSubview(noticeLabel)
-        let vehicleAuthorizationSection = vehicleAuthorizationTestSection()
         let liveSessionSection = liveVehicleSessionSection()
         if presentationMode == .bluetoothManagement {
             view.backgroundColor = .systemGroupedBackground
@@ -4858,40 +4925,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             stack.addArrangedSubview(imageSection)
             return
         }
-        view.backgroundColor = .systemGroupedBackground
-        stack.spacing = 16
-        stack.addArrangedSubview(makeSection(title: CWL("连接状态"), views: [statusLabel, scanButton, disconnectButton]))
-        stack.addArrangedSubview(makeSection(title: CWL("本地仪表"), views: [
-            localDashboardStatusLabel, localCapabilityControl, localDashboardGuidanceLabel,
-            rememberDashboardButton, forgetDashboardButton
-        ]))
-        stack.addArrangedSubview(makeSection(title: CWL("附近设备"), views: [devicesStack]))
-        stack.addArrangedSubview(makeSection(title: CWL("GATT 服务"), views: [niuSummaryLabel, servicesStack]))
-        stack.addArrangedSubview(makeSection(title: CWL("服务特征"), views: [characteristicsStack]))
-        stack.addArrangedSubview(makeSection(title: CWL("实时通知（可选）"), views: [
-            notificationStatusLabel, notificationButton
-        ]))
-        stack.addArrangedSubview(makeSection(title: CWL("仪表诊断测试（仅蓝牙连接与调试）"), views: [
-            notificationTestStatusLabel, notificationTestButton,
-            sampleWriteStatusLabel, sampleWriteButton
-        ]))
-        stack.addArrangedSubview(makeSection(title: CWL("BLE 诊断日志"), views: [
-            logTextView, logStatusLabel, logButtons
-        ]))
-        stack.addArrangedSubview(liveSessionSection)
-        stack.addArrangedSubview(imageSection)
-        stack.addArrangedSubview(magicWheelSection)
-        stack.addArrangedSubview(navigationSection)
-        stack.addArrangedSubview(vehicleAuthorizationSection)
-        stack.addArrangedSubview(makeSection(title: CWL("蓝牙参数"), views: [radioDetailsLabel]))
-        stack.addArrangedSubview(previewSection)
-
-        let footer = UILabel()
-        footer.font = .preferredFont(forTextStyle: .caption1)
-        footer.textColor = .tertiaryLabel
-        footer.numberOfLines = 0
-        footer.text = CWL("离开此页面会停止扫描、停止通知并断开连接。不保存设备、不记录设备标识、不联网、不请求定位，也不发送任何车辆指令；连接和授权摘要保存在本机，可在诊断页清空，且不会自动上传。")
-        stack.addArrangedSubview(footer)
+        // Wheel assistance runs in the background without a settings page.
     }
 
     private func preferAccountSummaryCard() -> UIStackView {
@@ -4937,13 +4971,6 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         let section = UIStackView(arrangedSubviews: [titleLabel, body])
         section.axis = .vertical
         section.spacing = 8
-        if presentationMode == .diagnostics {
-            section.backgroundColor = .secondarySystemGroupedBackground
-            section.layer.cornerRadius = 16
-            section.layer.cornerCurve = .continuous
-            section.isLayoutMarginsRelativeArrangement = true
-            section.directionalLayoutMargins = .init(top: 16, leading: 16, bottom: 16, trailing: 16)
-        }
         return section
     }
 
@@ -5086,7 +5113,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         let note = makePlaceholder(CWL("旋转动作可在「车把按键」中设置，双击旋钮固定为下一首。两个按钮是本机测试，不写入车辆，也不计入抓取。抓取仅记录真实蓝牙通知，界面仅预览最近 200 条，手动导出包含本次会话全部通知，蓝牙通知附完整原始字节（HEX）。"))
         return makeSection(title: CWL("魔术轮（实验）"),
                            views: [wheelStatusLabel, wheelPreviousButton, wheelNextButton,
-                                   wheelCaptureView, note])
+                                   wheelCaptureView, wheelCaptureView.exportView, note])
     }
 
     private func captureCanBusForCurrentConnection() -> Bool? {
@@ -11184,27 +11211,6 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         Self.recordDiagnosticEvent(event, at: date)
     }
 
-    @objc private func diagnosticLogDidChange() {
-        scheduleDiagnosticLogRefresh()
-    }
-
-    private func scheduleDiagnosticLogRefresh() {
-        guard isViewLoaded, viewIfLoaded?.window != nil,
-              presentationMode == .diagnostics, logRefreshWorkItem == nil else { return }
-        let work = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            self.logRefreshWorkItem = nil
-            self.refreshDiagnosticLogUI()
-        }
-        logRefreshWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
-    }
-
-    private func refreshDiagnosticLogUI() {
-        guard isViewLoaded else { return }
-        logTextView.text = Self.diagnosticLogText(preview: true)
-    }
-
     private static func diagnosticLogText(preview: Bool = false) -> String {
         let elapsed = Int(diagnosticLog.elapsed(at: Date()))
         var lines: [String] = [
@@ -11306,43 +11312,6 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
 
     private static func flagText(_ value: Bool) -> String {
         value ? CWL("是") : CWL("否")
-    }
-
-    private func copyDiagnosticLog() {
-        Self.diagnosticLog.flush(at: Date())
-        UIPasteboard.general.string = Self.diagnosticLogText()
-        logStatusLabel.text = CWL("已复制到剪贴板（仅本机内存内容，不含设备标识或原始字节）。")
-    }
-
-    private func clearDiagnosticLog() {
-        Self.clearSessionLog()
-        refreshDiagnosticLogUI()
-        logStatusLabel.text = CWL("本次蓝牙明细已清空。连接与通知不受影响，新的记录会继续追加。")
-    }
-
-    private func exportDiagnosticLog() {
-        Self.diagnosticLog.flush(at: Date())
-        guard let data = Self.diagnosticLogText().data(using: .utf8) else { return }
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("CarWithin-BLE-log-\(UUID().uuidString).txt")
-        do {
-            try data.write(to: url, options: [.atomic])
-        } catch {
-            logStatusLabel.text = CWL("导出失败：无法生成临时日志文件（错误码 {1}）。", [String(describing: ((error as NSError).code))])
-            return
-        }
-        let activity = UIActivityViewController(activityItems: [url], applicationActivities: nil)
-        activity.completionWithItemsHandler = { _, _, _, _ in
-            try? FileManager.default.removeItem(at: url)
-        }
-        if let popover = activity.popoverPresentationController {
-            popover.sourceView = exportLogButton
-            popover.sourceRect = exportLogButton.bounds
-            popover.permittedArrowDirections = .any
-        }
-        present(activity, animated: true) { [weak self] in
-            self?.logStatusLabel.text = CWL("已生成一次性临时日志文件，分享完成或取消后立即删除；不会自动上传。")
-        }
     }
 
     // MARK: - Internal authorized navigation injection

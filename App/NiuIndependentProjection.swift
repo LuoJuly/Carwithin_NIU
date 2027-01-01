@@ -8436,7 +8436,6 @@ final class NiuIndependentPanelView: UIView {
     private var sourceButtons: [UIButton] = []
     private let statusLabel = UILabel()
     private let previewView = NiuAspectPreviewView(collapsesWhenEmpty: true)
-    private let detailsButton = UIButton(type: .system)
     private(set) var selectedMode: NiuProjectionSourceMode = .carPlay
 
     override init(frame: CGRect) {
@@ -8446,9 +8445,6 @@ final class NiuIndependentPanelView: UIView {
         heading.font = .preferredFont(forTextStyle: .headline)
         heading.numberOfLines = 0
         heading.adjustsFontForContentSizeCategory = true
-        let header = UIStackView(arrangedSubviews: [heading, UIView(), detailsButton])
-        header.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
-        header.alignment = .center
         let picker = UIStackView()
         picker.distribution = .fillEqually
         picker.isLayoutMarginsRelativeArrangement = true
@@ -8499,13 +8495,7 @@ final class NiuIndependentPanelView: UIView {
         statusLabel.textColor = .secondaryLabel
         statusLabel.numberOfLines = 0
         statusLabel.adjustsFontForContentSizeCategory = true
-        detailsButton.configuration = .plain()
-        detailsButton.configuration?.image = UIImage(systemName: "slider.horizontal.3")
-        detailsButton.configuration?.baseForegroundColor = .secondaryLabel
-        detailsButton.configuration?.contentInsets = .init(top: 10, leading: 12, bottom: 10, trailing: 12)
-        detailsButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
-        detailsButton.addAction(UIAction { [weak self] _ in self?.onOpenDetails?() }, for: .touchUpInside)
-        let stack = UIStackView(arrangedSubviews: [header, picker, previewView, statusLabel])
+        let stack = UIStackView(arrangedSubviews: [heading, picker, previewView, statusLabel])
         stack.axis = .vertical
         stack.spacing = 14
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -8553,8 +8543,6 @@ final class NiuIndependentPanelView: UIView {
     func refresh(mode: NiuProjectionSourceMode? = nil, running: Bool = false, status: String? = nil) {
         let current = mode ?? selectedMode
         updateButtons()
-        detailsButton.isHidden = !current.isIndependent
-        detailsButton.accessibilityLabel = current == .liveMap ? CWL("地图与导航") : CWL("骑行仪表设置")
         if running || !current.isIndependent {
             statusLabel.text = running ? status : nil
             statusLabel.isHidden = statusLabel.text?.isEmpty != false
@@ -11370,8 +11358,8 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
 
     private func refreshUI() {
         switch selectedMode {
-        case .liveMap: navigationItem.title = CWL("地图与导航")
-        case .rideDashboard: navigationItem.title = CWL("骑行仪表设置")
+        case .liveMap: navigationItem.title = CWL("地图")
+        case .rideDashboard: navigationItem.title = CWL("仪表")
         case .carPlay: navigationItem.title = CWL("小牛独立投屏")
         }
         detailLabel.text = selectedMode.detail

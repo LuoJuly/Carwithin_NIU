@@ -3778,11 +3778,11 @@ enum NiuHotspotStartupProblem: Equatable, Sendable {
     var message: String {
         switch self {
         case .bluetoothDisconnected:
-            return CWL("未连接仪表蓝牙，请先打开「小牛蓝牙连接」连接仪表并完成授权，再启动外部 Wi-Fi 投屏。")
+            return CWL("未连接仪表蓝牙，请先在「蓝牙预设」中选好仪表，再启动外部 Wi-Fi 投屏。")
         case .bluetoothAuthorizationUnavailable:
-            return CWL("已连接仪表蓝牙，但授权不可用；请在「小牛蓝牙连接」重新完成授权后再试。")
+            return CWL("已连接仪表蓝牙，但授权不可用；请检查「蓝牙预设」并重新启动投屏。")
         case .missingAuthorizedBluetooth:
-            return CWL("未检测到已授权的仪表蓝牙连接。外部 Wi-Fi 配网需要蓝牙 v21，请打开「小牛蓝牙连接」连接并授权仪表。")
+            return CWL("未检测到已授权的仪表蓝牙连接。外部 Wi-Fi 配网需要蓝牙 v21，请在「蓝牙预设」中选好仪表后重试。")
         case .missingVehicleAddressOrPairing:
             return CWL("仪表蓝牙已授权，但尚未取得车辆仪表 IP 或配网信息。请在「Wi-Fi 预设」核对外部 Wi-Fi 后重新启动投屏。")
         case .vehicleNetworkFailed:

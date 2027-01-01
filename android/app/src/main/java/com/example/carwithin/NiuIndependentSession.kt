@@ -509,6 +509,7 @@ internal class NiuIndependentSession(
                         }
                         val ptsUs = (now - began) * 1000L
                         gpu!!.submit(frameBitmap, ptsUs, true)
+                        if (mode == NiuWifiSourceMode.SCREEN) NiuScreenPreview.offerWifi(frameBitmap)
                         if (submittedAt.size >= 4) submittedAt.clear()
                         submittedAt[ptsUs] = now to SystemClock.elapsedRealtime()
                         conn.current().noteSourceActivity()

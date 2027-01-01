@@ -10,7 +10,7 @@ internal object NiuLocTable045 {
         "请求频率或配额超限，请稍后再试" to "Rate limit or quota exceeded; try again later",
         "请确认仪表 IP" to "Confirm dashboard IP",
         "请稍后重试" to "Try again later",
-        "请等待现有连接或授权结束，或在「小牛蓝牙连接」中断开后再重试；不会覆盖已有连接。" to "Wait for the existing connection or authorization to finish, or disconnect in “NIU Bluetooth Connection” and retry; existing connections are never overwritten.",
+        "请等待现有连接或授权结束后重试；不会覆盖已有连接。" to "Wait for the existing connection or authorization to finish before retrying; existing connections are never overwritten.",
         "请等首帧发出后再试，操作间隔 3 秒" to "Wait until the first frame is sent; retry after 3 seconds",
         "请粘贴 bleinfo JSON" to "Paste bleinfo JSON",
         "请说明昵称、支持的作者和需要修改的内容。涉及原作者名单时，由小牛版作者协助核对。请勿发送完整订单号或未遮挡的支付截图。" to "Explain the nickname, supported author, and change needed. Original author list changes are verified by the NIU Edition author. Do not send full order numbers or unobscured payment screenshots.",

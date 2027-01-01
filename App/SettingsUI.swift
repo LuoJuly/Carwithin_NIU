@@ -261,7 +261,6 @@ final class NiuHomeVehicleButton: UIControl {
     private let link = UIButton(type: .system)
     private var request: Task<Void, Never>?
     private var generation: UInt64?
-    private var night = false
     private var fallback: UIImage?
     private var artwork: UIImage?
 
@@ -426,22 +425,16 @@ final class NiuHomeVehicleButton: UIControl {
         fade.colors = [start.cgColor, start.cgColor, start.withAlphaComponent(0).cgColor]
         let current = NiuKqiCloudMemorySession.current()
         let revision = current?.generation ?? NiuKqiCloudMemorySession.currentGeneration()
-        guard revision != generation || dark != night else {
+        guard revision != generation else {
             showArtwork()
             return
         }
         request?.cancel()
         generation = revision
-        night = dark
         artwork = nil
         showArtwork()
         request = Task { [weak self] in
-            let art: CGImage?
-            if let current, current.isUsable() {
-                art = await NiuHomeArtLoader.load(current, dark: dark)
-            } else {
-                art = await NiuHomeArtLoader.cached()
-            }
+            let art = await NiuHomeArtLoader.shared.load(current, generation: revision)
             guard !Task.isCancelled, let self, let art,
                   NiuKqiCloudMemorySession.currentGeneration() == revision else { return }
             self.artwork = UIImage(cgImage: art)
@@ -464,38 +457,61 @@ private extension UIFont {
     }
 }
 
-private enum NiuHomeArtLoader {
-    // Cache the cutout only, without account metadata, identifiers or a remote URL.
-    private static var portrait: URL {
-        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("niu-home-last.png")
+actor NiuHomeArtLoader {
+    static let shared = NiuHomeArtLoader()
+    private var pending: (generation: UInt64, task: Task<CGImage?, Never>)?
+    private let directory = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+    private var portrait: URL { directory.appendingPathComponent("niu-home-selected-v1") }
+    private var legacy: URL { directory.appendingPathComponent("niu-home-last.png") }
+
+    // Share an in-flight request between login and Home. Never use another scooter's
+    // cutout while a vehicle is selected. Signed-out Home may reuse the last one.
+    func load(_ account: NiuKqiCloudMemorySnapshot?, generation: UInt64, selected: NiuVehicleArt? = nil) async -> CGImage? {
+        guard generation == NiuKqiCloudMemorySession.currentGeneration() else { return nil }
+        if let pending, pending.generation == generation { return await pending.task.value }
+        pending?.task.cancel()
+        pending = nil
+        let owner = account.map { NiuVehicleArt.portraitOwner($0.sn) }
+        if let file = try? Data(contentsOf: portrait),
+           let png = NiuVehicleArt.cachedPNG(file, owner: owner),
+           let source = CGImageSourceCreateWithData(png as CFData, nil),
+           let image = CGImageSourceCreateImageAtIndex(source, 0, nil) { return image }
+        guard let account, let owner else {
+            guard let source = CGImageSourceCreateWithURL(legacy as CFURL, nil) else { return nil }
+            return CGImageSourceCreateImageAtIndex(source, 0, nil)
+        }
+        guard account.generation == generation, account.isUsable() else { return nil }
+        let task = Task { await self.fetch(account, selected: selected, owner: owner) }
+        pending = (generation, task)
+        let image = await task.value
+        if pending?.generation == generation { pending = nil }
+        return image
     }
 
-    static func cached() async -> CGImage? {
-        guard let source = CGImageSourceCreateWithURL(portrait as CFURL, nil) else { return nil }
-        return CGImageSourceCreateImageAtIndex(source, 0, nil)
-    }
-
-    private static func remember(_ image: CGImage, generation: UInt64) {
+    private func remember(_ image: CGImage, generation: UInt64, owner: Data) {
         let bytes = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(bytes as CFMutableData, "public.png" as CFString, 1, nil) else { return }
         CGImageDestinationAddImage(destination, image, nil)
         guard CGImageDestinationFinalize(destination), !Task.isCancelled,
               NiuKqiCloudMemorySession.currentGeneration() == generation else { return }
-        try? (bytes as Data).write(to: portrait, options: .atomic)
+        do {
+            try (owner + (bytes as Data)).write(to: portrait, options: .atomic)
+            try? FileManager.default.removeItem(at: legacy)
+        } catch { /* A cache write failure must not prevent displaying the image. */ }
     }
 
-    static func load(_ account: NiuKqiCloudMemorySnapshot, dark: Bool) async -> CGImage? {
-        let vehicle = NiuKqiBoundVehicle(sn: account.sn, name: "", model: "")
-        var art = await NiuKqiCloud.fetchFeatures(account.session, vehicle: vehicle).art
-        if !Task.isCancelled, art.angled.isEmpty && art.angledNight.isEmpty,
+    private func fetch(_ account: NiuKqiCloudMemorySnapshot, selected: NiuVehicleArt?, owner: Data) async -> CGImage? {
+        var art = selected ?? NiuVehicleArt()
+        if selected == nil {
+            let vehicle = NiuKqiBoundVehicle(sn: account.sn, name: "", model: "")
+            art = await NiuKqiCloud.fetchFeatures(account.session, vehicle: vehicle).art
+        }
+        if !Task.isCancelled, art.homeImages.isEmpty,
            let list = try? await NiuKqiCloud.fetchBoundVehicles(account.session),
            let bound = list.first(where: { $0.sn == account.sn }) {
-            art.angled = bound.art.angled
-            art.angledNight = bound.art.angledNight
-            art.day += bound.art.day
-            art.night += bound.art.night
+            art = bound.art
         }
-        for url in art.homeImages(dark: dark) {
+        for url in art.homeImages {
             guard !Task.isCancelled, NiuKqiCloudMemorySession.currentGeneration() == account.generation else { return nil }
             guard let data = try? await NiuKqiCloud.downloadArtwork(url),
                   let source = CGImageSourceCreateWithData(data as CFData, nil),
@@ -520,7 +536,7 @@ private enum NiuHomeArtLoader {
             }
             if x1 > x0 && y1 > y0,
                let cropped = thumbnail.cropping(to: CGRect(x: x0, y: y0, width: x1 - x0 + 1, height: y1 - y0 + 1)) {
-                remember(cropped, generation: account.generation)
+                remember(cropped, generation: account.generation, owner: owner)
                 return cropped
             }
         }

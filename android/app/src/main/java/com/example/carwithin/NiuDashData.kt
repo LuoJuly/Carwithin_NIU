@@ -501,6 +501,9 @@ internal object NiuDashCloud {
     internal val currentGeneration: Long get() = generation
     private var bound: Bound? = null
     internal val hasVehicleSession: Boolean get() = synchronized(lock) { bound != null }
+    internal fun portraitOwner(expected: Long): ByteArray? = synchronized(lock) {
+        if (generation == expected) bound?.sn else null
+    }?.let(NiuHomePortrait::owner)
     private var inFlight: Attempt? = null
     private var lastAttemptMs = -1L
     private var lastExplicitMs = -1L

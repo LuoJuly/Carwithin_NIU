@@ -55,7 +55,6 @@ import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -71,7 +70,16 @@ private data class QrCrop(val resource: Int, val x: Int, val y: Int, val size: I
 private val NIU_WECHAT_CROP = QrCrop(R.drawable.luojuly_weixin, 202, 256, 424)
 private val NIU_ALIPAY_CROP = QrCrop(R.drawable.luojuly_alipay, 200, 345, 452)
 
-internal enum class SupportPage { NIU, ORIGINAL, THANKS }
+internal enum class SupportPage(val title: String) {
+    NIU("请我喝咖啡"),
+    NIU_SUPPORTERS("小牛版赞赏名单"),
+    NIU_CONTRIBUTORS("小牛版开发与测试贡献"),
+    ORIGINAL("支持 CarWithin 原作者"),
+    ORIGINAL_SUPPORTERS("CarWithin 原作者 赞赏名单"),
+    ORIGINAL_CONTRIBUTORS("CarWithin 原版开发与测试贡献");
+
+    val usesDirectory get() = this == ORIGINAL_SUPPORTERS || this == ORIGINAL_CONTRIBUTORS
+}
 
 private enum class SaveTarget {
     NIU_WECHAT,
@@ -83,7 +91,7 @@ private enum class SaveTarget {
 @Composable
 internal fun SupportContent(
     page: SupportPage,
-    openOriginal: () -> Unit,
+    menu: @Composable () -> Unit,
 ) {
     val context = LocalContext.current
     val store = remember(context) { SupporterStore(context) }
@@ -149,7 +157,7 @@ internal fun SupportContent(
         }
     }
 
-    if (page != SupportPage.NIU) {
+    if (page.usesDirectory) {
         LaunchedEffect(store) {
             directory = store.local()
             loading = false
@@ -158,7 +166,7 @@ internal fun SupportContent(
     }
 
     PullToRefreshBox(isRefreshing = refreshing, onRefresh = {
-        if (page != SupportPage.NIU && !refreshing) {
+        if (page.usesDirectory && !refreshing) {
             refreshing = true
             scope.launch {
                 try { store.refresh()?.let { directory = it } }
@@ -201,31 +209,21 @@ internal fun SupportContent(
                         },
                     )
                 }
-            } else if (page == SupportPage.THANKS) {
-                Group {
-            SupportDescription("感谢每一位同行者", "一起让更多车型用上投屏。感谢大家的代码、适配测试、资料与赞赏支持。")
-                }
-                ContributorGroup("小牛版开发与测试贡献", niuContributors, maxLines = Int.MAX_VALUE) { message = it }
+                menu()
+            } else if (page == SupportPage.NIU_SUPPORTERS) {
+                SupporterGroup(niuSupporters, preserveOrder = true)
+            } else if (page == SupportPage.NIU_CONTRIBUTORS) {
+                ContributorGroup(niuContributors) { message = it }
+            } else if (page == SupportPage.ORIGINAL_CONTRIBUTORS) {
                 val originalContributors = remember(directory) {
                     (appContributors + directory?.contributors.orEmpty()).distinctBy { it.name }
                         .distinctBy { it.github?.lowercase() ?: it.name }
                 }
-            ContributorGroup("CarWithin 原版开发与测试贡献", originalContributors, maxLines = Int.MAX_VALUE) { message = it }
-            }
-
-            if (page != SupportPage.ORIGINAL) {
-                SupporterGroup("小牛版赞赏名单", niuSupporters, preserveOrder = true)
-            }
-            if (page == SupportPage.NIU) {
-                Group {
-                    Setting(SettingsSymbols.Heart, Color(0xFFB9500D), "支持 CarWithin 原作者",
-                        onClick = openOriginal)
-                }
-            }
-            if (page == SupportPage.ORIGINAL) {
+                ContributorGroup(originalContributors) { message = it }
+            } else if (page == SupportPage.ORIGINAL) {
                 Group {
                     SupportDescription("支持 CarWithin 原作者",
-                        "本页款项由 CarWithin 原作者收取。支持小牛版作者 LuoJuly 请返回上一页。")
+                        "本页款项由 CarWithin 原作者收取。如需支持小牛版作者 LuoJuly，请使用「设置 → 请我喝咖啡」顶部的收款码。")
                 }
                 Group("CarWithin 原作者", titleStyle = MaterialTheme.typography.titleMedium) {
                     PaymentCards(
@@ -248,12 +246,11 @@ internal fun SupportContent(
                         },
                     )
                 }
-            }
-            if (page != SupportPage.NIU) {
-                SupporterGroup("CarWithin 原作者 赞赏名单", directory?.people.orEmpty(), loading)
+            } else if (page == SupportPage.ORIGINAL_SUPPORTERS) {
+                SupporterGroup(directory?.people.orEmpty(), loading)
                 SupportFooter(MAINTAINER_LIST_NOTE)
             }
-            if (page == SupportPage.THANKS) {
+            if (page.usesDirectory) {
                 Group {
                     Setting(SettingsSymbols.Send, IconBlue, "联系作者", subtitle = SUPPORT_EMAIL, rawSubtitle = true) {
                         contact = true
@@ -394,12 +391,11 @@ internal fun SupportInfo() {
 
 @Composable
 private fun SupporterGroup(
-    title: String,
     people: List<Supporter>,
     loading: Boolean = false,
     preserveOrder: Boolean = false,
 ) {
-    Group(title, titleStyle = MaterialTheme.typography.titleMedium) {
+    Group {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             when {
                 loading -> Text("正在读取名单…")
@@ -440,13 +436,11 @@ private fun SupporterGroup(
 
 @Composable
 private fun ContributorGroup(
-    title: String,
     contributors: List<SupportContributor>,
-    maxLines: Int,
     onError: (String) -> Unit,
 ) {
     val uriHandler = LocalUriHandler.current
-    Group(title) {
+    Group {
         contributors.forEachIndexed { index, person ->
             if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 18.dp))
             val action = person.github?.let { login ->
@@ -471,8 +465,6 @@ private fun ContributorGroup(
                     },
                     modifier = Modifier.padding(end = if (person.github != null) 26.dp else 0.dp),
                     style = MaterialTheme.typography.bodyMedium,
-                    maxLines = maxLines,
-                    overflow = TextOverflow.Ellipsis,
                 )
                 if (person.github != null) {
                     Icon(painterResource(R.drawable.ic_external_link), "GitHub",

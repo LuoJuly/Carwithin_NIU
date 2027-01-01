@@ -66,7 +66,7 @@ internal object NiuLocTable008 {
         "仅显示近期有效数据。数据过期后显示 --。" to "Shows recent valid data only. Displays -- when stale.",
         "仅本地模拟，不会连接或授权车辆" to "Local simulation only; will not connect or authorize vehicle",
         "仅本地预览。{1}" to "Local preview only. {1}",
-        "仅本地预览。{1}。请在「小牛蓝牙连接」内完成授权，再点「图片预览」。关闭连接页会停止会话。" to "Local preview only. {1}. Complete authorization in “NIU Bluetooth Connection”, then tap “Image Preview”. Closing connection page stops session.",
+        "仅本地预览。{1}。请在首页启动蓝牙投屏并完成授权，再点「图片预览」。关闭连接页会停止会话。" to "Local preview only. {1}. Start Bluetooth projection on Home and complete authorization, then tap “Image Preview”. Closing connection page stops session.",
         "仅枚举 UUID 与属性；默认不订阅，也不会自动探测。真实 MTU：" to "Enumerates UUIDs and properties only; does not subscribe or auto-probe by default. Real MTU:",
         "仅查询车端返回的当前网络状态与 IPv4（只读）；「本机历史网络」只保存在手机，无法读取或替换仪表端已保存列表。车端忙或已入网时请先在仪表端断开，再切换网络。" to "Queries only vehicle-returned current network state and IPv4 (read-only); “Local History Networks” is saved on phone only and cannot read or replace dashboard-saved list. If vehicle busy or joined, disconnect on dashboard before switching networks.",
         "仅用于当前小牛车型和连接方式。系统可能要求确认。密码由 Android 密钥库保护，不会写入车辆。" to "Only for current NIU model and connection mode. System confirmation may be required. Password is protected by Android Keystore and never written to vehicle.",

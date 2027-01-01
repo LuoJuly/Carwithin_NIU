@@ -1,6 +1,14 @@
 {
   "sourceLanguage": "zh-Hans",
   "strings": {
+    "等待蓝牙连接": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Waiting for Bluetooth"}}}},
+    "抓取状态": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Capture status"}}}},
+    "最近记录": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Recent activity"}}}},
+    "导出文件含完整原始字节（HEX），可能涉及隐私。请仅在私密环境查看和分享。": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Exports include all raw bytes (HEX) and may contain sensitive data. View and share only in private."}}}},
+    "仅记录真实蓝牙通知，本地测试不计入。抓取不会中断投屏。界面显示最近 {1} 条摘要，导出包含本次抓取截至点击时的全部通知。再次开始抓取会清空上次记录。": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Only real Bluetooth notifications are recorded. Local tests are excluded. Capture does not interrupt projection. The preview shows the last {1} entries. Export includes every notification recorded in this session up to the time you tap Export. Starting a new capture clears the previous session."}}}},
+    "本页款项由 CarWithin 原作者收取。如需支持小牛版作者 LuoJuly，请使用「设置 → 请我喝咖啡」顶部的收款码。": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Payments on this page go to the original CarWithin developer. To support LuoJuly, use the QR codes at the top of Settings \u2192 Buy Me a Coffee."}}}},
+    "请我喝咖啡": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Buy Me a Coffee"}}}},
+    "关于 CarWithin": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "About CarWithin"}}}},
     "允许定位后可在首页预览实时画面。": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Allow location access to see a live preview on Home."}}}},
     "返回首页": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Back to Home"}}}},
     "设为投屏来源": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Use for Projection"}}}},
@@ -65,6 +73,8 @@
     "每种路线服务分别记住底图。Apple 地图默认使用 OpenFreeMap，无需 Key。高德底图需要 Key 和授权。切换底图不会重置当前路线。": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Each routing service remembers its own base map. Apple Maps uses OpenFreeMap by default and needs no key. The Amap base map requires a key and consent. Switching base maps keeps the current route."}}}},
     "每种路线服务分别记住底图。切换不影响导航。": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Each routing service remembers its own base map. Switching base maps keeps navigation active."}}}},
     "没有找到匹配的品牌或车型。": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "No matching brands or models."}}}},
+    "通用投屏": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "General Projection"}}}},
+    "局域网浏览器": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "LAN Browser"}}}},
     "浏览器与通用投屏": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Browser and General Projection"}}}},
     "添加照片": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Add photo"}}}},
     "点击「{1}」后开始投屏。": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Tap “{1}” to start projection."}}}},
@@ -50076,19 +50086,19 @@
         }
       }
     },
-    "车机连同一个 Wi-Fi。在「当前输出」选浏览器，启动 CarPlay，再用车机打开首页显示的 HTTP 地址。": {
+    "车机连同一个 Wi-Fi。在「设置 → 车辆与连接 → 投屏方式」选「局域网浏览器」，启动 CarPlay，再用车机打开首页显示的 HTTP 地址。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Connect the head unit to the same Wi-Fi network. Choose Browser under “Current Output”, start CarPlay, then open the HTTP address shown on the home screen from the head unit."
+            "value": "Connect the head unit to the same Wi-Fi network. Choose LAN Browser in Settings → Vehicle & Connection → Projection Mode, start CarPlay, then open the HTTP address shown on the home screen from the head unit."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "车机连同一个 Wi-Fi。在「当前输出」选浏览器，启动 CarPlay，再用车机打开首页显示的 HTTP 地址。"
+            "value": "车机连同一个 Wi-Fi。在「设置 → 车辆与连接 → 投屏方式」选「局域网浏览器」，启动 CarPlay，再用车机打开首页显示的 HTTP 地址。"
           }
         },
         "it": {
@@ -60102,13 +60112,13 @@
         }
       }
     },
-    "已连接仪表蓝牙，但授权不可用；请在「小牛蓝牙连接」重新完成授权后再试。": {
+    "已连接仪表蓝牙，但授权不可用；请检查「蓝牙预设」并重新启动投屏。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Dashboard Bluetooth connected, but authorization unavailable; complete authorization again in “NIU Bluetooth Connection”."
+            "value": "Dashboard Bluetooth connected, but authorization unavailable; check Bluetooth Presets and restart projection."
           }
         }
       }
@@ -63544,17 +63554,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Bluetooth output settings"
-          }
-        }
-      }
-    },
-    "蓝牙连接与调试": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Bluetooth Connection & Debugging"
           }
         }
       }
@@ -72835,17 +72834,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Dashboard device ticket is empty, invalid, failed/timed out, or does not match the current account vehicle credentials; authorization or provisioning did not continue. Reconnect and retry."
-          }
-        }
-      }
-    },
-    "仪表诊断测试（仅蓝牙连接与调试）": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Dashboard diagnostic test (Bluetooth connection and debugging only)"
           }
         }
       }
@@ -86732,13 +86720,13 @@
         }
       }
     },
-    "未检测到已授权的仪表蓝牙连接。外部 Wi-Fi 配网需要蓝牙 v21，请打开「小牛蓝牙连接」连接并授权仪表。": {
+    "未检测到已授权的仪表蓝牙连接。外部 Wi-Fi 配网需要蓝牙 v21，请在「蓝牙预设」中选好仪表后重试。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "No authorized dashboard Bluetooth connection detected. External Wi-Fi provisioning requires Bluetooth v21; open NIU Bluetooth Connection to connect and authorize the dashboard."
+            "value": "No authorized dashboard Bluetooth connection detected. External Wi-Fi provisioning requires Bluetooth v21; select the dashboard in Bluetooth Presets and try again."
           }
         }
       }
@@ -87095,13 +87083,13 @@
         }
       }
     },
-    "未连接仪表蓝牙，请先打开「小牛蓝牙连接」连接仪表并完成授权，再启动外部 Wi-Fi 投屏。": {
+    "未连接仪表蓝牙，请先在「蓝牙预设」中选好仪表，再启动外部 Wi-Fi 投屏。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Dashboard Bluetooth not connected. Open NIU Bluetooth Connection to connect and authorize the dashboard before starting External Wi-Fi projection."
+            "value": "Dashboard Bluetooth not connected. Select the dashboard in Bluetooth Presets before starting External Wi-Fi projection."
           }
         }
       }

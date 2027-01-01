@@ -979,7 +979,7 @@ class NiuWifiJoinTest {
             NiuHotspotStartupProblem.TempHotspotFailed("无法创建").message,
             NiuHotspotStartupProblem.TempHotspotLost("热点已关闭").message,
         )
-        assertTrue(messages[0].contains("未连接仪表蓝牙") && messages[0].contains("小牛蓝牙连接"))
+        assertTrue(messages[0].contains("未连接仪表蓝牙") && messages[0].contains("蓝牙预设"))
         assertTrue(messages[1].contains("已连接仪表蓝牙") && messages[1].contains("授权不可用"))
         assertTrue(messages[2].contains("未检测到已授权的仪表蓝牙连接"))
         assertTrue(messages[3].contains("车辆仪表 IP") && messages[3].contains("Wi-Fi 预设"))

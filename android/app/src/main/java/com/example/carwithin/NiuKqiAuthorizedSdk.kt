@@ -144,12 +144,12 @@ internal object NiuKqiCredentialVault {
         NiuDashCloud.invalidate()
         VehicleWidgetData.clear()
     }
-    fun bindLogin(value: NiuKqiCredentials, session: NiuKqiCloudSession, sn: String): Boolean = synchronized(lock) {
+    fun bindLogin(value: NiuKqiCredentials, session: NiuKqiCloudSession, sn: String, art: NiuWidgetArt? = null): Boolean = synchronized(lock) {
         if (credentials !== value || sn.isBlank()) return@synchronized false
         revision++
         account = session to sn
         NiuDashCloud.bind(session, sn, value.vehicleLabel)
-        VehicleWidgetData.refresh(session, sn)
+        VehicleWidgetData.refresh(session, sn, art)
         runCatching { storage?.saveLogin(session, sn, value.normalizedMac) == true }.getOrDefault(false)
     }
 
@@ -182,7 +182,7 @@ internal object NiuKqiCredentialVault {
         expected.first.clearPasswordFallback()
         // A new binding gets a fresh cloud-session identity so old async work cannot touch it.
         val nextSession = expected.first.copyForNewBinding()
-        bindLogin(value, nextSession, selected.sn)
+        bindLogin(value, nextSession, selected.sn, selected.artwork)
         true
     }
 

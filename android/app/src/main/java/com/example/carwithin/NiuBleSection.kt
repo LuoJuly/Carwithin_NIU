@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
@@ -20,6 +22,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.draw.clip
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material3.Button
@@ -69,7 +75,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** Capture stays in the diagnostic tools, separate from everyday wheel settings. */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun NiuWheelCapturePanel(onLog: (String) -> Unit = {}, showTitle: Boolean = true) {
     val context = LocalContext.current
@@ -109,50 +114,87 @@ internal fun NiuWheelCapturePanel(onLog: (String) -> Unit = {}, showTitle: Boole
         }
     }
     val snap = remember(version) { NiuWheelCapture.snapshot() }
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (showTitle) {
-            Text("魔术轮抓取", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-        }
-        Text(NiuLoc.template("仅记录真实蓝牙通知，本地测试不计入。界面仅预览最近 {1} 条，手动导出包含截至点击时本次会话的全部通知，蓝牙通知附完整原始字节（HEX）。", snap.capacity),
-            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(NiuLoc.tr("状态：") + (if (snap.capturing) NiuLoc.tr("抓取中") else NiuLoc.tr("已停止")) +
-            NiuLoc.template(" · 放大 {1} · 缩小 {2} · 未知通知 {3}", snap.zoomIn, snap.zoomOut, snap.unknown),
-            style = MaterialTheme.typography.bodySmall)
-        RawText(NiuLoc.pick("蓝牙：", "Bluetooth: ") + snap.liveStatusDisplay.displayText(),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { NiuWheelCapture.start() }, enabled = !snap.capturing) { Text("开始抓取") }
-            OutlinedButton(onClick = { NiuWheelCapture.stop() }, enabled = snap.capturing) { Text("停止抓取") }
-            OutlinedButton(onClick = {
-                exportSnapshot = NiuWheelCapture.exportText()
-                exportNote = ""
-                onLog("魔术轮抓取正在准备导出通知")
-                runCatching {
-                    exportLauncher.launch("CarWithin-Magic-Wheel-capture-" + System.currentTimeMillis() + ".txt")
-                }.onFailure {
-                    exportSnapshot = null
-                    exportNote = NiuLoc.tr("无法打开文件选择器")
-                }
-            }) { Text("导出文本") }
-        }
-        Text("注意：导出文件包含完整原始字节（HEX），可能含敏感信息，请仅在私密环境查看和分享。",
-            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-        if (exportNote.isNotBlank()) {
-            RawText(exportNote, style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        if (snap.entries.isNotEmpty()) {
-            Column(Modifier.fillMaxWidth().heightIn(max = 180.dp).verticalScroll(rememberScrollState())) {
-                snap.entries.takeLast(60).forEach { line ->
-                    RawText(line, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+    val colors = MaterialTheme.colorScheme
+    var details by remember { mutableStateOf(false) }
+    Group(if (showTitle) "魔术轮抓取" else null) {
+        Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("抓取状态", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                Box(Modifier.size(8.dp).clip(RoundedCornerShape(50))
+                    .background(if (snap.capturing) IconGreen else colors.onSurfaceVariant))
+                Text(if (snap.capturing) "抓取中" else "已停止", color = colors.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyMedium)
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for ((name, count) in listOf("放大" to snap.zoomIn, "缩小" to snap.zoomOut, "未知通知" to snap.unknown)) {
+                    Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                        RawText(count.toString(), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+                        Text(name, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
+                    }
                 }
             }
-        } else {
-            Text("计数为零，尚未抓取真实通知。", style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            HorizontalDivider()
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Icon(SettingsSymbols.Bluetooth, NiuLoc.tr("蓝牙"), tint = colors.primary)
+                RawText(snap.liveStatusDisplay.captureSummary(), style = MaterialTheme.typography.bodyMedium,
+                    color = colors.onSurfaceVariant)
+            }
+            Button(
+                onClick = {
+                    if (snap.capturing) NiuWheelCapture.stop() else if (!NiuWheelCapture.isCapturing) NiuWheelCapture.start()
+                    version = NiuWheelCapture.version
+                    exportNote = ""
+                },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                colors = if (snap.capturing) ButtonDefaults.buttonColors(containerColor = colors.error,
+                    contentColor = colors.onError) else ButtonDefaults.buttonColors(),
+            ) {
+                if (snap.capturing) Box(Modifier.size(13.dp).clip(RoundedCornerShape(3.dp)).background(colors.onError))
+                else Icon(Icons.Outlined.PlayArrow, null)
+                Text(if (snap.capturing) "停止抓取" else "开始抓取", Modifier.padding(start = 8.dp))
+            }
+            if (snap.entries.isNotEmpty()) {
+                Text("最近记录", style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant)
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 144.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(snap.entries.size) { index ->
+                        RawText(snap.entries[snap.entries.lastIndex - index], style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace)
+                    }
+                }
+            }
         }
     }
+    Group {
+        Setting(SettingsSymbols.ShareTriangle, IconBlue, "导出抓取文本", chevron = false) {
+            exportSnapshot = NiuWheelCapture.exportText()
+            exportNote = ""
+            onLog("魔术轮抓取正在准备导出通知")
+            runCatching {
+                exportLauncher.launch("CarWithin-Magic-Wheel-capture-" + System.currentTimeMillis() + ".txt")
+            }.onFailure {
+                exportSnapshot = null
+                exportNote = NiuLoc.tr("无法打开文件选择器")
+            }
+        }
+        Row(Modifier.padding(start = 18.dp, end = 18.dp, bottom = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Icon(SettingsSymbols.ShieldCheck, null, Modifier.size(18.dp), tint = IconOrange)
+            Text("导出文件含完整原始字节（HEX），可能涉及隐私。请仅在私密环境查看和分享。",
+                style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+        }
+        if (exportNote.isNotBlank()) {
+            RawText(exportNote, Modifier.padding(horizontal = 18.dp, vertical = 6.dp),
+                style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+        }
+        Rule()
+        Setting(Icons.Outlined.Info, IconGray, "详细说明") { details = true }
+    }
+    if (details) AlertDialog(
+        onDismissRequest = { details = false },
+        title = { Text("魔术轮抓取") },
+        text = { RawText(NiuLoc.template("仅记录真实蓝牙通知，本地测试不计入。抓取不会中断投屏。界面显示最近 {1} 条摘要，导出包含本次抓取截至点击时的全部通知。再次开始抓取会清空上次记录。", snap.capacity)) },
+        confirmButton = { TextButton(onClick = { details = false }) { Text("确定") } },
+    )
 }
 
 private const val NIU_BLE_WARNING =
@@ -591,7 +633,6 @@ internal fun NiuBleSection(
     onLog: (String) -> Unit = {},
     currentPreviewFrame: (() -> NiuBleFrame?)? = null,
     photoOptions: NiuPhotoOptions? = null,
-    showConnection: Boolean = false,
     homeDismiss: (() -> Unit)? = null,
     pictureReady: Boolean = false,
     singleTest: Boolean = false,
@@ -776,10 +817,7 @@ internal fun NiuBleSection(
         if (wantsFrames) requestFrames(true)
         onDispose { if (wantsFrames) requestFrames(false) }
     }
-    var localProfile by remember { mutableStateOf(NiuBleLocalProfileStore.load(context)) }
-    var capabilityDraft by remember(localProfile) {
-        mutableStateOf(localProfile?.capability ?: NiuBleLocalCapability.UNKNOWN)
-    }
+    val localProfile = remember { NiuBleLocalProfileStore.load(context) }
     var pendingPermission by remember { mutableStateOf<NiuBlePermissionRequest?>(null) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -962,15 +1000,9 @@ internal fun NiuBleSection(
                     niuBleDeviceDigest(it.peer) == connectedDigest
             }?.protocolVersion
     } else null
-    val rememberDigest = state.connectedAddress
-        ?.takeIf { candidateMatch != null }
-        ?.let(::niuBleDeviceDigest)
 
     if (homeDismiss == null) {
         if (diagnosticsLayout) {
-            Group {
-                Setting(SettingsSymbols.Antenna, IconBlue, "蓝牙连接与调试") { open = true }
-            }
             Group("本地测试") {
                 Setting(SettingsSymbols.Photo, IconOrange, "单图预览（仅本机）") {
                     previewOpen = true
@@ -996,11 +1028,6 @@ internal fun NiuBleSection(
                     extra()
                 }
             }
-            Group("魔术轮抓取") {
-                Column(Modifier.fillMaxWidth().settingsTarget("魔术轮抓取").padding(16.dp)) {
-                    NiuWheelCapturePanel(onLog = onLog, showTitle = false)
-                }
-            }
         } else {
             Column(
                 modifier = Modifier
@@ -1008,12 +1035,6 @@ internal fun NiuBleSection(
                     .padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (showConnection) FilledTonalButton(
-                    onClick = { open = true },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("蓝牙连接与调试")
-                }
                 OutlinedButton(
                     onClick = { previewOpen = true },
                     modifier = Modifier.fillMaxWidth(),
@@ -1741,532 +1762,6 @@ internal fun NiuBleSection(
             )
         }
     }
-    if (open && homeDismiss == null) {
-        val keepNetwork = wifiOwner != null && liveAuthState.authorized &&
-            liveAuthState.projection == NiuLiveCapabilityState.BOUND
-        val closeDialog = {
-            open = false
-            pendingPermission = null
-            if (!keepNetwork) {
-                liveHost.stop()
-                controller.onScreenExit()
-            }
-            Unit
-        }
-        NiuSettingsScreen(
-            onDismissRequest = closeDialog,
-            title = { Text("蓝牙连接与调试") },
-            grouped = false,
-            text = {
-                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    Text(NIU_BLE_WARNING, style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    NiuDiagnosticCard("连接状态") {
-                        Text(state.status, style = MaterialTheme.typography.bodyMedium)
-                        if (state.connectedAddress != null) {
-                            RawText(
-                                NiuLoc.template("已连接蓝牙设备：{1}（{2}）",
-                                    state.connectedName ?: NiuLoc.tr("蓝牙设备"),
-                                    niuBleShortId(state.connectedAddress!!)),
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                        Button(onClick = { if (state.scanning) controller.stopScan() else requestScan() },
-                            modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium) {
-                            Text(if (state.scanning) "停止扫描" else "扫描附近蓝牙设备")
-                        }
-                        if (state.connected || state.connectingAddress != null) {
-                            OutlinedButton(onClick = {
-                                liveHost.stop()
-                                controller.disconnect()
-                            }, modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium) {
-                                Text("断开连接", color = MaterialTheme.colorScheme.error)
-                            }
-                        }
-                    }
-                    NiuDiagnosticCard("本地仪表") {
-                        Text(
-                            "只在本机保存 GATT 连接摘要和协议推断；不保存授权或就绪状态，也不代表业务会话或投屏可用。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        if (localProfile == null) {
-                            Text(
-                                "未保存本地仪表。连接并识别小牛服务、配套特征齐全后可显式记住当前设备。",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        } else {
-                            val profile = localProfile!!
-                            Text(
-                                "已记住 GATT 设备（未授权） · 摘要 ${profile.maskedDigest}",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Text(
-                                "协议 v${profile.protocolVersion}（按服务推断） · 能力：${profile.capability.title}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            val warning = when {
-                                state.connectedAddress == null -> null
-                                connectedDigest != profile.digest ->
-                                    "当前连接的设备不是本地档案；本次不会复用档案版本或能力。"
-                                state.services.isEmpty() -> "正在重新校验当前设备的服务与特征…"
-                                else -> {
-                                    val savedMatch = state.protocolMatches.firstOrNull {
-                                        it.protocolVersion == profile.protocolVersion
-                                    }
-                                    when {
-                                        state.detectedProtocolVersion != null &&
-                                            state.detectedProtocolVersion != profile.protocolVersion ->
-                                            "当前优先协议版本 v${state.detectedProtocolVersion} 与档案 v${profile.protocolVersion} 不一致；请重新保存或忘记。"
-                                        savedMatch == null ->
-                                            "当前设备未发现档案中的协议版本 ${profile.protocolVersion}；档案已过期，请重新保存或忘记。"
-                                        savedMatch.hasBothCharacteristics != true ->
-                                            "当前设备的配套特征不完整；本地档案不视为可用，请重新保存或忘记。"
-                                        else ->
-                                            "当前设备与本地档案匹配；仍需每次重新发现服务，且不代表授权、业务就绪或投屏可用。"
-                                    }
-                                }
-                            }
-                            warning?.let {
-                                Text(
-                                    it,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.error,
-                                )
-                            }
-                            Spacer(Modifier.height(4.dp))
-                            val canEditSavedProfile = niuBleCanEditLocalCapability(
-                                profile,
-                                connectedDigest,
-                                connectingDigest,
-                            )
-                            if (canEditSavedProfile) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    FilterChip(
-                                        selected = capabilityDraft == NiuBleLocalCapability.UNKNOWN,
-                                        onClick = { capabilityDraft = NiuBleLocalCapability.UNKNOWN },
-                                        label = { Text(NiuBleLocalCapability.UNKNOWN.title) },
-                                    )
-                                    FilterChip(
-                                        selected = capabilityDraft == NiuBleLocalCapability.WIFI_MIRROR,
-                                        onClick = { capabilityDraft = NiuBleLocalCapability.WIFI_MIRROR },
-                                        label = { Text(NiuBleLocalCapability.WIFI_MIRROR.title) },
-                                    )
-                                }
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    FilterChip(
-                                        selected = capabilityDraft == NiuBleLocalCapability.BLE_IMAGE,
-                                        onClick = { capabilityDraft = NiuBleLocalCapability.BLE_IMAGE },
-                                        label = { Text(NiuBleLocalCapability.BLE_IMAGE.title) },
-                                    )
-                                    FilterChip(
-                                        selected = capabilityDraft == NiuBleLocalCapability.BLE_DIRECTION,
-                                        onClick = { capabilityDraft = NiuBleLocalCapability.BLE_DIRECTION },
-                                        label = { Text(NiuBleLocalCapability.BLE_DIRECTION.title) },
-                                    )
-                                }
-                                Text(
-                                    capabilityDraft.guidance,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                TextButton(
-                                    enabled = capabilityDraft != profile.capability,
-                                    onClick = {
-                                        val updated = profile.copy(capability = capabilityDraft)
-                                        NiuBleLocalProfileStore.save(context, updated)
-                                        localProfile = NiuBleLocalProfileStore.load(context)
-                                    },
-                                ) {
-                                    Text("保存本地能力")
-                                }
-                            } else {
-                                Text(
-                                    "当前连接或正在连接的是另一台设备；先记住或替换当前仪表后才能修改本地能力。仍可忘记已保存档案。",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.error,
-                                )
-                            }
-                        }
-                        if (state.connectedAddress != null) {
-                            val completeMatch = candidateMatch
-                            val candidateDigest = rememberDigest
-                            if (completeMatch != null && candidateDigest != null) {
-                                val matchVersion = completeMatch.protocolVersion
-                                val rememberLabel = when {
-                                    localProfile == null -> "记住当前仪表"
-                                    localProfile?.digest == candidateDigest -> "更新当前仪表"
-                                    else -> "替换并记住当前仪表"
-                                }
-                                OutlinedButton(onClick = {
-                                    val capability = localProfile
-                                        ?.takeIf { it.digest == candidateDigest }
-                                        ?.capability ?: NiuBleLocalCapability.UNKNOWN
-                                    NiuBleLocalProfileStore.save(
-                                        context,
-                                        NiuBleLocalProfile(candidateDigest, matchVersion, capability),
-                                    )
-                                    localProfile = NiuBleLocalProfileStore.load(context)
-                                }) {
-                                    Text(rememberLabel)
-                                }
-                            } else {
-                                Text(
-                                    "当前连接尚未完成主协议的小牛服务与配套特征校验，暂不能记住。",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                        if (localProfile != null) {
-                            TextButton(onClick = {
-                                NiuBleLocalProfileStore.clear(context)
-                                localProfile = null
-                                capabilityDraft = NiuBleLocalCapability.UNKNOWN
-                            }) {
-                                Text("忘记仪表")
-                            }
-                        }
-                        Text(
-                            "重新扫描后点按标有“已记住 · 点按重连”的同一设备；同名设备不会匹配，也不会自动连接。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    NiuDiagnosticCard("附近设备") {
-                        if (state.devices.isNotEmpty()) {
-                            state.devices
-                                .sortedBy { device ->
-                                    if (localProfile?.digest == niuBleDeviceDigest(device.address)) 0 else 1
-                                }
-                                .forEach { device ->
-                                    val connected = state.connectedAddress.equals(device.address, ignoreCase = true)
-                                    val connecting = state.connectingAddress.equals(device.address, ignoreCase = true)
-                                    val remembered = localProfile?.digest == niuBleDeviceDigest(device.address)
-                                    Row(
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .clickable(enabled = !connected && !connecting) {
-                                                requestConnect(device.address)
-                                            }
-                                            .padding(vertical = 5.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        SettingIcon(SettingsSymbols.Bluetooth, IconBlue, !connecting)
-                                        Column(Modifier.weight(1f).padding(start = 10.dp)) {
-                                            RawText(
-                                                device.displayName,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                            Text(
-                                                "${device.shortId} · ${device.rssi} dBm",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                fontFamily = FontFamily.Monospace,
-                                            )
-                                            if (remembered) {
-                                                Text(
-                                                    "已记住 · 点按重连",
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.primary,
-                                                )
-                                            }
-                                        }
-                                        TextButton(
-                                            onClick = { requestConnect(device.address) },
-                                            enabled = !connected && !connecting,
-                                        ) {
-                                            Text(
-                                                when {
-                                                    connected -> "已连接"
-                                                    connecting -> "连接中…"
-                                                    else -> "连接"
-                                                },
-                                            )
-                                        }
-                                    }
-                                }
-                        } else if (!state.scanning) {
-                            Spacer(Modifier.height(8.dp))
-                            Text(
-                                "未发现设备。扫描不按名称过滤，请选择自己的蓝牙设备。",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        } else Text("正在扫描附近设备…", style = MaterialTheme.typography.bodySmall)
-                    }
-                    val services = state.services.takeIf { state.connectedAddress != null }.orEmpty()
-                    var selectedService by remember(state.connectedAddress, services) { mutableStateOf<Int?>(null) }
-                    NiuDiagnosticCard("GATT 服务") {
-                        if (state.connectedAddress == null) {
-                            Text("连接设备后显示 GATT 服务。")
-                        } else if (services.isEmpty()) {
-                            Text("正在发现服务…")
-                        } else {
-                            if (state.protocolMatches.isEmpty()) {
-                                Text(
-                                    "未识别到小牛服务",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            } else {
-                                state.protocolMatches.forEach { match ->
-                                    Text(
-                                        "协议版本 ${match.protocolVersion}（按服务推断）",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
-                                    RawText(
-                                        match.serviceUuid,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        fontFamily = FontFamily.Monospace,
-                                    )
-                                    Text(
-                                        niuBleMatchStatus(match),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            }
-                            services.forEachIndexed { index, service ->
-                                val selected = selectedService == index
-                                Surface(onClick = { selectedService = index }, modifier = Modifier.fillMaxWidth(),
-                                    shape = MaterialTheme.shapes.small,
-                                    color = if (selected) MaterialTheme.colorScheme.primaryContainer
-                                        else MaterialTheme.colorScheme.surfaceContainerHigh) {
-                                    RawText(service.uuid, Modifier.padding(12.dp),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                                        fontFamily = FontFamily.Monospace)
-                                }
-                            }
-                        }
-                    }
-                    NiuDiagnosticCard("服务特征") {
-                        val service = selectedService?.let { services.getOrNull(it) }
-                        when {
-                            service == null -> Text("点选服务后显示特征 UUID 与属性。")
-                            !service.characteristicsChecked -> Text("正在发现特征…")
-                            service.characteristics.isEmpty() -> Text("该服务没有可发现的特征。")
-                            else -> service.characteristics.forEach { characteristic ->
-                                RawText(characteristic.uuid, style = MaterialTheme.typography.bodySmall,
-                                    fontFamily = FontFamily.Monospace)
-                                Text("属性：${niuBlePropertyLabels(characteristic.properties).joinToString(" / ")}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-                    }
-                    NiuDiagnosticCard("实时通知（可选）") {
-                        if (services.isEmpty()) {
-                            Text("连接设备并识别服务后，可手动开启通知。")
-                        } else {
-                            val roles = state.gattRoles
-                            if (roles == null) {
-                                Text(
-                                    "主协议配套特征不完整或重复：${state.gattRoleFailure?.text ?: "未识别"}。通知保持关闭，也不会自动订阅。",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            } else {
-                                Text(
-                                    "接收特征（通知）：${roles.notifyUuid}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontFamily = FontFamily.Monospace,
-                                )
-                                Text(
-                                    "发送特征（TX）：${roles.txUuid} · ${niuBleTxSupportText(roles)}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontFamily = FontFamily.Monospace,
-                                )
-                                val notify = state.notify
-                                Text(
-                                    "链路状态：${notify.phase.text} · 已接收 ${notify.packets} 包 / ${notify.bytes} 字节",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                Text(
-                                    state.observedMtu?.let { "MTU：已观测 $it（GATT 回调，真实值）" }
-                                        ?: "MTU：未观测（未知）；不把离线估算当作真实值。",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    if (notify.phase == NiuBleNotifyPhase.LISTENING ||
-                                        notify.phase == NiuBleNotifyPhase.ENABLING ||
-                                        notify.phase == NiuBleNotifyPhase.STOPPING
-                                    ) {
-                                        OutlinedButton(
-                                            onClick = {
-                                                liveHost.stop()
-                                                controller.stopNotifications()
-                                            },
-                                            enabled = notify.phase != NiuBleNotifyPhase.STOPPING,
-                                        ) { Text("停止通知") }
-                                    } else {
-                                        OutlinedButton(onClick = requestNotifications) {
-                                            Text("开启通知")
-                                        }
-                                    }
-                                }
-                                NiuConciseNote(
-                                    summary = "仅接收通知并统计包数与字节数，不保存内容、不显示原始报文。",
-                                    details = if (state.liveAuthorization?.navigation == true) {
-                                        "仅接收通知并统计包数与字节数，不保存内容、不显示原始报文。车辆授权会话已绑定导航字段能力；写入仍只由现有授权测试显式触发。"
-                                    } else {
-                                        "仅接收通知并统计包数与字节数，不保存内容、不显示原始报文。TX 未注入授权导航会话，保持禁用；本页没有发送入口。"
-                                    },
-                                    maxLines = 2,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            val liveBinding = state.liveAuthorization
-                            if (liveBinding != null) {
-                                Text(
-                                    NiuLoc.tr("车辆授权会话：已建立（连接代次 ${liveBinding.generation}）· ") +
-                                        NiuLoc.tr("投影 ${if (liveBinding.projection) "已绑定" else "未提供"} · ") +
-                                        NiuLoc.tr("图片 ${if (liveBinding.image) "已绑定" else "未提供"} · ") +
-                                        NiuLoc.tr("导航 ${if (liveBinding.navigation) "已绑定" else "未提供"}。") +
-                                        NiuLoc.tr("仍不代表仪表已显示、投屏成功或图片已发送。"),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                                if (liveAuthState.context?.protocolVersion == 21) {
-                                    NiuConciseNote(
-                                        summary = "协议 v2.1 图片按投屏策略发送并使用严格回执；自动进出图片导航仅在仪表确认后生效。",
-                                        details = "协议 v2.1 图片：按投屏策略使用无旧版 AES 的图片帧与严格回执；标准模式组内普通片优先无响应，开始/信息/组尾/补发保持有响应。蓝牙 21 车型默认开启自动进入图片导航、自动结束普通导航和自动退出图片导航三项（蓝牙 20 忽略）：未知总线或入场 1500 ms 未确认回执会回退手动提示，仪表拒绝则停止；自动进入开启时需本次已确认进入，否则需本会话至少一张照片获完整确认回执且总线已知；仅开启结束发送 13，仅开启退出发送 14，同时开启则 13 获成功回执后才串行发送 14，任一步被拒、超时、取消或失效均停止，断开、失败或取消不写入。",
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            } else {
-                                Text(
-                                    "业务会话：不可用（无车辆授权，也没有已验证的发送命令）。即使通知已开启，也只代表 GATT 链路可收包，不代表授权、业务就绪或投屏可用。",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.error,
-                                )
-                            }
-                        }
-                    }
-                    NiuDiagnosticCard("BLE 诊断日志") {
-                        NiuBleDiagnosticPanel(diagnostics)
-                    }
-                    NiuDiagnosticCard("车辆授权会话") {
-                        Text(liveAuthState.status.text, style = MaterialTheme.typography.bodyMedium)
-                        OutlinedButton(onClick = { liveAuthOpen = true }, modifier = Modifier.fillMaxWidth()) {
-                            Text("查看车辆授权")
-                        }
-                    }
-                    if (photoOptions != null) {
-                        NiuDiagnosticCard("图片投屏") {
-                            if (versionGateBlocked) {
-                                Text(
-                                    versionGateMessage.orEmpty(),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                                if (versionGate != null && effectiveVersionGateDismissed) {
-                                    OutlinedButton(
-                                        onClick = {
-                                            if (lifecycleResumed) {
-                                                dismissedVersionGateKey = null
-                                                versionGateNotice = null
-                                                NiuBleSelectionVersionGateCoordinator.clearDismissed()
-                                            }
-                                        },
-                                        modifier = Modifier.fillMaxWidth(),
-                                    ) { Text("重新确认蓝牙版本") }
-                                }
-                            } else if (versionGateNotice != null) {
-                                Text(
-                                    versionGateNotice.orEmpty(),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                            }
-                            RawText(NiuLoc.template("{1} · 连接仪表、开启通知并启动车辆授权会话。保持本页打开。", NiuLoc.tr(photoOptions.model.title)))
-                            OutlinedButton(onClick = { previewOpen = true }, modifier = Modifier.fillMaxWidth()) {
-                                Text("单张图片测试")
-                            }
-                            NiuLivePhotos(settings, diagnostics, currentPreviewFrame,
-                                liveAuthState.authorized && liveAuthState.image == NiuLiveCapabilityState.BOUND,
-                                sendBlocked = versionGateBlocked,
-                                blockedMessage = versionGateMessage,
-                                capture = capture, onLog = logLive)
-                        }
-                    }
-                    NiuDiagnosticCard("蓝牙导航测试") {
-                        OutlinedButton(onClick = { navTestOpen = true }, modifier = Modifier.fillMaxWidth()) {
-                            Text("蓝牙导航测试（本地）")
-                        }
-                        OutlinedButton(onClick = { authTestOpen = true }, modifier = Modifier.fillMaxWidth()) {
-                            Text("车辆认证（离线测试）")
-                        }
-                    }
-                    NiuDiagnosticCard("蓝牙参数") {
-                        if (services.isEmpty()) {
-                            Text("连接设备后显示 MTU 与协议估算。")
-                        } else {
-                            val effectiveVersion = settings.effectiveProtocolVersion(
-                                state.detectedProtocolVersion,
-                            )
-                            val versionLabel = when {
-                                settings.protocolVersion != 0 ->
-                                    "手动覆盖协议 v${settings.protocolVersion}（仅估算）"
-                                state.detectedProtocolVersion != null ->
-                                    "检测协议 v$effectiveVersion（按服务推断）"
-                                else -> "未检测到小牛服务，示例假设协议 v$effectiveVersion"
-                            }
-                            val calculatedBudget = niuBlePayloadBudget(settings.mtu, effectiveVersion)
-                            val effectivePayload = settings.effectivePayloadBudget(
-                                state.detectedProtocolVersion,
-                            )
-                            val manualLimit = if (settings.payloadLimit > 0) {
-                                "，手动上限 ${settings.payloadLimit}"
-                            } else {
-                                ""
-                            }
-                            Text(
-                                NiuLoc.tr("仅枚举 UUID 与属性；默认不订阅，也不会自动探测。真实 MTU：") +
-                                    (state.observedMtu?.let { NiuLoc.tr("已观测 $it（回调）") } ?: NiuLoc.tr("未观测（未知）")) +
-                                    NiuLoc.tr("。离线估算仍使用保存的假设 MTU ${settings.mtu}，$versionLabel；有效 payload $effectivePayload（协议预算 $calculatedBudget$manualLimit），仅为估算，不代表真实连接。"),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                    NiuDiagnosticCard("蓝牙导航图片 · 仅离线预览") {
-                        OutlinedButton(onClick = { previewOpen = true }, modifier = Modifier.fillMaxWidth()) {
-                            Text("图片预览")
-                        }
-                        OutlinedButton(onClick = { streamOpen = true }, modifier = Modifier.fillMaxWidth()) {
-                            Text("连续导航图片（本地回环）")
-                        }
-                    }
-                    Text(
-                        "配网授权成功后可保留连接返回。诊断页退出会停止测试。主动共享屏幕时可在系统通知中停止。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = closeDialog,
-                ) {
-                    Text(if (keepNetwork) "保留连接并返回配网" else if (liveAuthState.active) "关闭并停止会话" else NiuLoc.pick("关闭", "Close"))
-                }
-            },
-        )
-    }
-
-
     if (liveAuthOpen) {
         NiuLiveAuthorizationDialog(
             controller = controller,

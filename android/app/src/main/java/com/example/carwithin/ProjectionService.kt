@@ -69,10 +69,14 @@ internal val ProjectionState.needsNiuModelSelection: Boolean
 
 /** Migration only: the removed experimental model maps to the standard 800×480 five-inch preset. */
 internal fun niuMigratedModel(savedName: String?): InstrumentModel? =
-    if (savedName == "NIU_NX_2025") InstrumentModel.NIU_OS_FIVE else null
+    when (savedName) {
+        "NIU_NX_2025" -> InstrumentModel.NIU_OS_FIVE
+        "PHONE" -> InstrumentModel.BROWSER
+        else -> null
+    }
 
 internal fun niuRestoredModel(model: InstrumentModel?): InstrumentModel? =
-    model?.takeIf { it.isNiuProjection }
+    model?.takeIf { it.isNiuProjection || it == InstrumentModel.BROWSER }
 
 internal fun defaultCarLifeResolutionMode(model: InstrumentModel): CarLifeResolutionMode =
     if (model == InstrumentModel.CFMOTO_800MTX) CarLifeResolutionMode.INSTRUMENT_SMOOTH
@@ -1879,7 +1883,7 @@ class ProjectionService : Service() {
         }
         if (migratedModel != null) {
             settings.edit().putString("model", initialModel.name).apply()
-            NiuSettingsStore.seedIfAbsent(settings, initialModel, niuMigrationSettings(initialModel))
+            if (initialModel.usesNiu) NiuSettingsStore.seedIfAbsent(settings, initialModel, niuMigrationSettings(initialModel))
         }
         // Preserve the old choice on upgrade only if the portrait bike was already selected.
         val resKey = resolutionPreference(initialModel)
@@ -2399,6 +2403,7 @@ class ProjectionService : Service() {
     }
 
     internal fun niuIndependentPageSettings(model: InstrumentModel): NiuSettings {
+        if (model == InstrumentModel.BROWSER) return NiuSettings(width = 800, height = 480)
         if (model != InstrumentModel.NIU_BLE) return niuSettings(model)
         val options = niuBlePhotoOptions()
         return NiuSettings(width = options[NiuPhotoField.WIDTH], height = options[NiuPhotoField.HEIGHT],
@@ -2667,7 +2672,7 @@ class ProjectionService : Service() {
     internal fun selectModel(model: InstrumentModel) = switchModel(model, null)
 
     private fun switchModel(model: InstrumentModel, custom: NiuCustomPreset?) {
-        if (!model.isNiuProjection) return
+        if (niuRestoredModel(model) == null) return
         if (state.value.model != model) cancelNiuBleLaunchGate()
         if (pendingIndependent != null) {
             abortPendingIndependent("车型已切换，已取消独立源启动")

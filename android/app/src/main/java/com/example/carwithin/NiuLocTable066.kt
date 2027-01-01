@@ -2,6 +2,23 @@ package com.example.carwithin
 
 internal object NiuLocTable066 {
     val entries = mapOf(
+        "通用投屏" to "General projection",
+        "授权后显示投屏画面" to "Preview available after screen sharing starts",
+        "点按画面刷新预览" to "Tap the image to refresh",
+        "等待新画面，点按重试" to "Waiting for a new frame. Tap to retry.",
+        "等待蓝牙连接" to "Waiting for Bluetooth",
+        "抓取状态" to "Capture status",
+        "最近记录" to "Recent activity",
+        "导出抓取文本" to "Export capture text",
+        "导出文件含完整原始字节（HEX），可能涉及隐私。请仅在私密环境查看和分享。" to "Exports include all raw bytes (HEX) and may contain sensitive data. View and share only in private.",
+        "仅记录真实蓝牙通知，本地测试不计入。抓取不会中断投屏。界面显示最近 {1} 条摘要，导出包含本次抓取截至点击时的全部通知。再次开始抓取会清空上次记录。" to "Only real Bluetooth notifications are recorded. Local tests are excluded. Capture does not interrupt projection. The preview shows the last {1} entries. Export includes every notification recorded in this session up to the time you tap Export. Starting a new capture clears the previous session.",
+        "蓝牙" to "Bluetooth",
+        "本页款项由 CarWithin 原作者收取。如需支持小牛版作者 LuoJuly，请使用「设置 → 请我喝咖啡」顶部的收款码。" to "Payments on this page go to the original CarWithin developer. To support LuoJuly, use the QR codes at the top of Settings → Buy Me a Coffee.",
+        "请我喝咖啡" to "Buy Me a Coffee",
+        "关于 CarWithin" to "About CarWithin",
+        "小牛版赞助名单" to "NIU Edition Supporters",
+        "原作者赞助名单" to "Original Author’s Supporters",
+        "版本" to "Version",
         "取消连接" to "Cancel connection",
         "准备就绪" to "Ready",
         "未配置 CarLife" to "Set up CarLife",

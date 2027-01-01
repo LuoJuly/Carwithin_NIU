@@ -24,6 +24,20 @@ class NiuLocWheelStatusTest {
     }
 
     @Test
+    fun captureSummaryShowsProtocolDetailsOnlyWhenConnected() {
+        Locale.setDefault(Locale.US)
+        val idle = NiuWheelLiveStatusDisplay()
+        assertEquals("Waiting for Bluetooth", idle.captureSummary())
+        assertEquals("Bluetooth not connected", idle.copy(connection = NiuWheelConnectionDisplay.DISCONNECTED).captureSummary())
+        assertEquals("Connecting", idle.copy(connection = NiuWheelConnectionDisplay.CONNECTING).captureSummary())
+        val live = idle.copy(connection = NiuWheelConnectionDisplay.CONNECTED, protocolVersion = 21)
+        assertEquals(live.displayText(), live.captureSummary())
+        Locale.setDefault(Locale.SIMPLIFIED_CHINESE)
+        assertEquals("等待蓝牙连接", idle.captureSummary())
+        assertEquals("蓝牙未连接", idle.copy(connection = NiuWheelConnectionDisplay.DISCONNECTED).captureSummary())
+    }
+
+    @Test
     fun englishWheelStatusLocalizesExportHeaderWhileEntryTextStaysStable() {
         Locale.setDefault(Locale.US)
         NiuWheelCapture.updateStatus(true, "监听中", 21, false, sourceId = 1)
