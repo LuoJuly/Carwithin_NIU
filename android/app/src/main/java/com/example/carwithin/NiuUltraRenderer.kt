@@ -467,7 +467,7 @@ internal class UltraRenderer(private val onDock: (UltraDockMeasurement, Int) -> 
         val secondary = NiuTirePressureIcon.labelColor(!nightStrip)
         solid(if (nightStrip) 0xb8060f1b.toInt() else 0xb3f7fbff.toInt())
         c.drawRect(strip.x, strip.y, strip.x + w, strip.y + h, paint)
-        val row = strip.y+h*(if (layout.footer == null) .5f else .31f)
+        val slot = UltraMediaSpeed.frame(strip, layout.footer != null)
         val original = factory
         if (original != null) {
             val zoom = if (options.proportion == UltraProportion.GOLDEN) 1f else 1.16f
@@ -480,18 +480,24 @@ internal class UltraRenderer(private val onDock: (UltraDockMeasurement, Int) -> 
             }
             segment(54,211,136); segment(226,309,268)
             segment(810,936,874)
+            if (readings.speed != null) {
+                // UltraCanvas rasterizes the 1920×720 theme at half resolution.
+                val src = UltraMediaSpeed.source
+                val speedSource = Rect((src.x / 2).toInt(), (src.y / 2).toInt(),
+                    ((src.x + src.w) / 2).toInt(), ((src.y + src.h) / 2).toInt())
+                c.drawBitmap(original, speedSource, RectF(slot.x, slot.y, slot.x + slot.w, slot.y + slot.h), tint)
+            }
         } else {
             text(c,readings.range?.let { "$it km" } ?: "— km",w*.18f,strip.cy,h*.26f,w*.27f,ink,true)
             text(c,readings.charge?.let { "$it%" } ?: "—",w*.9f,strip.cy,h*.27f,w*.14f,ink,true)
         }
-        // Anchor the digits independently of the unit, also for factory themes.
-        val speed = readings.speed?.toString() ?: "—"
-        text(c,speed,w*.5f,row,h*.40f,w*.135f,ink,true)
-        val half = paint.measureText(speed)*.5f
-        val unitSize = min(h*.17f,w*.018f)
-        paint.textSize = unitSize
-        val unitWidth = min(paint.measureText("km/h"),w*.05f)
-        text(c,"km/h",w*.5f+half+h*.08f+unitWidth*.5f,row+h*.035f,unitSize,unitWidth,secondary,true)
+        if (original == null || readings.speed == null) {
+            val speed = readings.speed?.toString() ?: "—"
+            val scale = slot.w / UltraMediaSpeed.source.w
+            text(c, speed, slot.cx, slot.cy, 90f * scale, 210f * scale, ink)
+            val half = paint.measureText(speed) / 2
+            text(c, "km/h", slot.cx + half + 50f * scale, slot.cy, 38f * scale, 100f * scale, secondary)
+        }
         weather(c,w*.745f,strip.cy,min(w*.029f,h*.28f),!nightStrip)
         layout.footer?.let { pressure(c,it,!nightStrip) }
     }

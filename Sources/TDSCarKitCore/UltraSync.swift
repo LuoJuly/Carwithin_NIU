@@ -238,6 +238,20 @@ enum UltraPressureRow {
     static let unitX: CGFloat = 60
 }
 
+/// MapsMedia's 1920×720 scene includes the unit in the center slot. The visible
+/// digits are about 64 px tall. Reserve room for both rows even when pressure is off.
+struct UltraMediaSpeed {
+    static let source = CGRect(x: 736, y: 514, width: 448, height: 106)
+    let frame: CGRect
+
+    init(strip: CGRect, pressure: Bool) {
+        let scale = min(strip.width / 1920, strip.height / 144)
+        let w = Self.source.width * scale, h = Self.source.height * scale
+        let cy = strip.minY + strip.height * (pressure ? 0.31 : 0.5)
+        frame = CGRect(x: strip.midX - w / 2, y: cy - h / 2, width: w, height: h)
+    }
+}
+
 /// Top-left coordinates in actual output pixels, shared by negotiation, preview and composition.
 struct UltraPanel: Sendable {
     let size: CGSize

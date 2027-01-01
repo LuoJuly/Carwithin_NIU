@@ -228,6 +228,20 @@ internal object UltraPressureRow {
     const val unitX = 60f
 }
 
+// Match UltraMediaSpeed on iOS. Keep the same uniform scale for both rows
+// and center the entire speed slot, including its original km/h unit.
+internal object UltraMediaSpeed {
+    val source = UltraBox(736f, 514f, 448f, 106f)
+
+    fun frame(strip: UltraBox, pressure: Boolean): UltraBox {
+        val scale = min(strip.w / 1920f, strip.h / 144f)
+        val w = source.w * scale
+        val h = source.h * scale
+        val cy = strip.y + strip.h * (if (pressure) .31f else .5f)
+        return UltraBox(strip.cx - w / 2, cy - h / 2, w, h)
+    }
+}
+
 internal data class UltraLayout(
     val left: UltraBox, val map: UltraBox, val right: UltraBox, val footer: UltraBox?,
     // The video extends under the media strip. Controls and touch stay in map.

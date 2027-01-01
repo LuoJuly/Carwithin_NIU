@@ -268,6 +268,31 @@ final class UltraTests: XCTestCase {
         XCTAssertEqual(load("B").fraction, 0.20, accuracy: 0.00001)
     }
 
+    func testMediaSpeedMovesWithoutChangingFactoryScale() throws {
+        let layout = UltraLayout(id: "c", name: "MapsMedia", active: [:], palettes: [])
+        let src = UltraMediaSpeed.source
+        for (w, h) in [(345,255), (640,260), (800,260), (800,480), (1920,720), (1280,260)] {
+            let size = CGSize(width: w, height: h)
+            for ratio in [UltraProportion.large, .golden] {
+                let off = UltraPanel(layout, output: size, options: .init(bottomPressure: false, proportion: ratio))
+                let on = UltraPanel(layout, output: size, options: .init(bottomPressure: true, proportion: ratio))
+                let single = UltraMediaSpeed(strip: off.left, pressure: off.footer != nil).frame
+                let raised = UltraMediaSpeed(strip: on.left, pressure: on.footer != nil).frame
+                let scale = raised.width / src.width
+                XCTAssertEqual(single.size, raised.size)
+                XCTAssertEqual(scale, raised.height / src.height, accuracy: 0.001)
+                if w == 1920 { XCTAssertEqual(scale, 1, accuracy: 0.001) }
+                XCTAssertEqual(raised.midX, size.width / 2, accuracy: 0.001)
+                XCTAssertEqual(single.midX, raised.midX, accuracy: 0.001)
+                XCTAssertEqual(single.midY, off.left.midY, accuracy: 0.001)
+                XCTAssertEqual(single.midY - raised.midY, on.left.height * 0.19, accuracy: 0.001)
+                let footer = try XCTUnwrap(on.footer)
+                XCTAssertGreaterThanOrEqual(raised.midY - 32 * scale, on.left.minY)
+                XCTAssertLessThanOrEqual(raised.midY + 32 * scale, footer.minY)
+            }
+        }
+    }
+
     func testMapsMediaStripSpansFullWidthOverFullHeightVideo() {
         let layout = UltraLayout(id: "c", name: "MapsMedia", active: [:], palettes: [])
         for size in [CGSize(width: 640, height: 260), CGSize(width: 800, height: 260),

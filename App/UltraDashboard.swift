@@ -611,15 +611,19 @@ final class UltraDashboard: @unchecked Sendable {
         let rows = values.displayRows
         let glass = layout.name == "MapsMedia"
         if glass {
-            // The compositor extracts y=516...622. Keep the numeric center at 960
-            // even when the factory layer groups the speed and its unit together.
-            ctx.clear(CGRect(x: 736, y: 516, width: 448, height: 106))
-            let digits = values.kmh.map { String($0) } ?? "—"
-            let font = UIFont.monospacedDigitSystemFont(ofSize: 90, weight: .bold)
-            let half = min(210, (digits as NSString).size(withAttributes: [.font: font]).width) / 2
-            label(digits, at: CGPoint(x: 960, y: 569), size: 90, color: .white, limit: 210, weight: .bold)
-            label("km/h", at: CGPoint(x: 960 + half + 62, y: 577), size: 38,
-                  color: UIColor.white.withAlphaComponent(0.86), limit: 100)
+            // Preserve the theme's numeric glyphs and km/h unit. The native
+            // scene substitutes zero for missing GPS, so draw a dash in that case.
+            if !native || values.kmh == nil {
+                let slot = UltraMediaSpeed.source
+                ctx.clear(slot)
+                let digits = values.kmh.map { String($0) } ?? "—"
+                let font = UIFont.monospacedDigitSystemFont(ofSize: 90, weight: .medium)
+                let half = min(210, (digits as NSString).size(withAttributes: [.font: font]).width) / 2
+                label(digits, at: CGPoint(x: slot.midX, y: slot.midY), size: 90,
+                      color: .white, limit: 210, weight: .medium)
+                label("km/h", at: CGPoint(x: slot.midX + half + 50, y: slot.midY), size: 38,
+                      color: UIColor.white.withAlphaComponent(0.86), limit: 100, weight: .medium)
+            }
             if !native {
                 label(values.range.map { "\($0) km" } ?? "— km", at: CGPoint(x: 320, y: 569),
                       size: 46, color: .white, limit: 260)

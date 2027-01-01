@@ -40,6 +40,31 @@ class NiuUltraTest {
         }
     }
 
+    @Test fun mediaSpeedMovesWithoutChangingFactoryScale() {
+        val src = UltraMediaSpeed.source
+        for ((w,h) in listOf(345f to 255f, 640f to 260f, 800f to 260f, 800f to 480f,
+                             1920f to 720f, 1280f to 260f)) {
+            for (ratio in UltraProportion.values()) {
+                val off = ultraLayout(w, h, false, UltraStyle.MEDIA, ratio)
+                val on = ultraLayout(w, h, true, UltraStyle.MEDIA, ratio)
+                val single = UltraMediaSpeed.frame(off.left, off.footer != null)
+                val raised = UltraMediaSpeed.frame(on.left, on.footer != null)
+                val scale = raised.w / src.w
+                assertEquals(single.w, raised.w, .001f)
+                assertEquals(single.h, raised.h, .001f)
+                assertEquals(scale, raised.h / src.h, .001f)
+                if (w == 1920f) assertEquals(1f, scale, .001f)
+                assertEquals(w / 2, raised.cx, .001f)
+                assertEquals(single.cx, raised.cx, .001f)
+                assertEquals(off.left.cy, single.cy, .001f)
+                assertEquals(on.left.h * .19f, single.cy - raised.cy, .001f)
+                // The glyphs occupy 64 px of the 106 px source slot.
+                assertTrue(raised.cy - 32f * scale >= on.left.y)
+                assertTrue(raised.cy + 32f * scale <= requireNotNull(on.footer).y)
+            }
+        }
+    }
+
     @Test fun mediaStripFollowsMapAndKeepsItsPaletteNearTwilight() {
         assertTrue(ultraMediaNight(40, false))
         assertFalse(ultraMediaNight(210, true))

@@ -225,19 +225,20 @@ final class UltraCompositor: @unchecked Sendable {
                 ? CIColor(red: 6/255.0, green: 15/255.0, blue: 27/255.0, alpha: 0.72)
                 : CIColor(red: 247/255.0, green: 251/255.0, blue: 1, alpha: 0.70))
             result = glass.cropped(to: strip).composited(over: result)
-            let h = strip.height*(plan.footer == nil ? 0.68 : 0.47)
-            let cy = strip.height*(plan.footer == nil ? 0.5 : 0.69)
-            // Only the speed moves up to make room for pressure. Match the
-            // center slot cleared by UltraDashboard.drawInstruments.
-            func readouts(_ start: CGFloat, _ end: CGFloat, centerY: CGFloat) -> CIImage {
-                let src = CGRect(x: start, y: 98, width: end-start, height: 106)
+            let speed = UltraMediaSpeed(strip: plan.left, pressure: plan.footer != nil)
+            let slot = UltraMediaSpeed.source
+            let src = CGRect(x: slot.minX, y: 720 - slot.maxY, width: slot.width, height: slot.height)
+            // The side readouts stay centered and do not resize when pressure changes.
+            func side(_ start: CGFloat, _ end: CGFloat) -> CIImage {
+                let rect = CGRect(x: start, y: src.minY, width: end-start, height: src.height)
                 let scale = strip.width / 1920
-                let dst = CGRect(x: start*scale, y: centerY-h/2, width: src.width*scale, height: h)
-                return place(scene, from: src, to: dst)
+                let h = min(rect.height * scale, strip.height * 0.68)
+                let dst = CGRect(x: start*scale, y: strip.midY-h/2, width: rect.width*scale, height: h)
+                return place(scene, from: rect, to: dst)
             }
-            let row = readouts(736, 1184, centerY: cy)
-                .composited(over: readouts(0, 736, centerY: strip.midY))
-                .composited(over: readouts(1184, 1920, centerY: strip.midY))
+            let row = place(scene, from: src, to: plan.ci(speed.frame))
+                .composited(over: side(0, slot.minX))
+                .composited(over: side(slot.maxX, 1920))
             let color = nightStrip ? CIColor(red: 1, green: 1, blue: 1)
                 : CIColor(red: 14/255.0, green: 38/255.0, blue: 59/255.0)
             let ink = CIImage(color: color).cropped(to: strip)
