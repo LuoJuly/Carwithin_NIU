@@ -8432,6 +8432,15 @@ final class NiuIndependentPanelView: UIView {
         super.didMoveToWindow()
         onVisibilityChange?()
     }
+    // The receiver places the action button between the picker and this preview.
+    let previewStack = UIStackView()
+    override var isHidden: Bool { didSet { syncPreviewVisibility() } }
+
+    private func syncPreviewVisibility() {
+        let hidden = isHidden || !selectedMode.isIndependent || (previewView.isHidden && statusLabel.isHidden)
+        if previewStack.isHidden != hidden { previewStack.isHidden = hidden }
+    }
+
     var selectionLocked = false { didSet { updateButtons() } }
     private var sourceButtons: [UIButton] = []
     private let statusLabel = UILabel()
@@ -8495,7 +8504,11 @@ final class NiuIndependentPanelView: UIView {
         statusLabel.textColor = .secondaryLabel
         statusLabel.numberOfLines = 0
         statusLabel.adjustsFontForContentSizeCategory = true
-        let stack = UIStackView(arrangedSubviews: [heading, picker, previewView, statusLabel])
+        previewStack.axis = .vertical
+        previewStack.spacing = 8
+        previewStack.addArrangedSubview(previewView)
+        previewStack.addArrangedSubview(statusLabel)
+        let stack = UIStackView(arrangedSubviews: [heading, picker])
         stack.axis = .vertical
         stack.spacing = 14
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -8518,7 +8531,8 @@ final class NiuIndependentPanelView: UIView {
     private func updateButtons() {
         for (mode, button) in zip(NiuProjectionSourceMode.allCases, sourceButtons) {
             let chosen = selectedMode == mode
-            button.isEnabled = !selectionLocked
+            button.isEnabled = !selectionLocked || chosen
+            button.isUserInteractionEnabled = !selectionLocked
             button.backgroundColor = chosen ? UIColor { traits in
                 traits.userInterfaceStyle == .dark ? .systemGray5 : .white
             } : .clear
@@ -8527,6 +8541,7 @@ final class NiuIndependentPanelView: UIView {
             button.layer.shadowOffset = CGSize(width: 0, height: 1)
             button.configuration?.baseForegroundColor = chosen ? .label : .secondaryLabel
             button.accessibilityTraits = chosen ? [.button, .selected] : .button
+            if selectionLocked { button.accessibilityTraits.insert(.notEnabled) }
         }
     }
 
@@ -8547,13 +8562,21 @@ final class NiuIndependentPanelView: UIView {
             statusLabel.text = running ? status : nil
             statusLabel.isHidden = statusLabel.text?.isEmpty != false
         }
+        syncPreviewVisibility()
     }
 
     func updatePreview(_ image: UIImage?, status: String? = nil) {
         guard selectedMode.isIndependent else { return }
+        let wasEmpty = previewView.image == nil
         previewView.updateImage(image)
-        if statusLabel.text != status { statusLabel.text = status }
-        statusLabel.isHidden = status?.isEmpty != false
+        if statusLabel.text != status {
+            statusLabel.text = status
+            statusLabel.isHidden = status?.isEmpty != false
+        }
+        syncPreviewVisibility()
+        if wasEmpty && previewView.image != nil {
+            NiuHomeStyle.revealPreview(previewView)
+        }
     }
 }
 

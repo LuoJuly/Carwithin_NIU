@@ -245,6 +245,26 @@ final class StatusLabel: UILabel {
 final class NiuHomeStatusLabel: UILabel {
     var didChange: ((String?) -> Void)?
     override var text: String? { didSet { didChange?(text) } }
+
+    // Keep the phone header at two lines. Long diagnostics remain readable below the action.
+    let overflowDetail: UILabel = {
+        let label = UILabel()
+        label.numberOfLines = 0
+        label.textColor = .secondaryLabel
+        label.font = .preferredFont(forTextStyle: .footnote)
+        label.isHidden = true
+        label.isAccessibilityElement = false
+        return label
+    }()
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard numberOfLines == 2, bounds.width > 0 else { return }
+        if overflowDetail.text != text { overflowDetail.text = text }
+        let size = overflowDetail.sizeThatFits(CGSize(width: bounds.width, height: .greatestFiniteMagnitude))
+        let hidden = size.height <= bounds.height + 1
+        if overflowDetail.isHidden != hidden { overflowDetail.isHidden = hidden }
+    }
 }
 
 /// Account vehicle and output preset can differ. Never infer the output from the artwork.
@@ -264,7 +284,8 @@ final class NiuHomeVehicleButton: UIControl {
     private var fallback: UIImage?
     private var artwork: UIImage?
 
-    override var isEnabled: Bool { didSet { chevron.isHidden = !isEnabled } }
+    // Reserve the chevron's width so long vehicle names don't rewrap on start.
+    override var isEnabled: Bool { didSet { chevron.alpha = isEnabled ? 1 : 0 } }
     override var isHighlighted: Bool { didSet { alpha = isHighlighted ? 0.85 : 1 } }
 
     override init(frame: CGRect) {
@@ -547,12 +568,21 @@ actor NiuHomeArtLoader {
 enum NiuHomeStyle {
     static let red = UIColor(red: 223 / 255, green: 0, blue: 31 / 255, alpha: 1)
 
+    @MainActor static func revealPreview(_ view: UIView) {
+        guard !UIAccessibility.isReduceMotionEnabled, view.window != nil else { return }
+        view.alpha = 0
+        UIView.animate(withDuration: 0.2, delay: 0, options: [.allowUserInteraction, .curveEaseOut]) {
+            view.alpha = 1
+        }
+    }
+
     @MainActor static func setActive(_ active: Bool, button: UIButton, waiting: Bool = false) {
         let fill: UIColor = active ? .secondarySystemFill : red
         button.tintColor = fill
         button.configuration?.baseBackgroundColor = fill
         button.configuration?.background.image = active ? nil : projectionFill
         button.configuration?.baseForegroundColor = active ? .label : .white
+        button.configuration?.showsActivityIndicator = waiting
         button.configuration?.image = active
             ? UIImage(systemName: waiting ? "xmark" : "stop.fill")?.withTintColor(red, renderingMode: .alwaysOriginal)
             : UIImage(systemName: "play.fill")

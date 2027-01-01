@@ -2892,24 +2892,76 @@ class MainActivity : ComponentActivity() {
         if (state.needsNiuModelSelection && independentEligible && !playing) return
         Column(verticalArrangement = Arrangement.spacedBy(15.dp)) {
             if (independentEligible) {
-                Text(if (playing) "投屏状态" else "投屏来源", style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold)
-                if (!playing) {
-                    NiuSourcePicker(niuControl, home = true)
-                    if (showLiveSurface) when (selectedSource) {
-                        NiuWifiSourceMode.NAVIGATION, NiuWifiSourceMode.DASHBOARD -> NiuSourcePreview(service, state, selectedSource)
-                        NiuWifiSourceMode.CARLIFE, NiuWifiSourceMode.SCREEN -> Unit
-                    }
-                }
+                Text("投屏来源", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                NiuHomeSources(niuControl, locked = presetShortcutLocked)
             }
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                val actionEnabled = playing || !niuControl.busyOther
+                NiuCastButton(
+                    label = when {
+                        connecting -> "取消连接"
+                        playing -> "停止投屏"
+                        carLife && selectedHost == LocalCarLifeHost.HONOR && needsHonorSetup -> "安装 CarLife+ 增强版"
+                        !carLife || selectedHost != null -> niuSourceStartButtonTitle(selectedSource)
+                        LocalCarLifeHost.HONOR in installedHosts -> "选择车联组件"
+                        else -> "安装百度 CarLife+"
+                    },
+                    active = playing, connecting = connecting, enabled = actionEnabled,
+                    onClick = {
+                        when {
+                            independentActive -> { closeBle(); niuControl.stopOrCancel() }
+                            state.carLifeRunning -> { closeBle(); service.stopWifiManually { service.stopCarLife() } }
+                            independentEligible && selectedSource != NiuWifiSourceMode.CARLIFE -> {
+                                closeBle()
+                                niuControl.requestStartSelected()
+                            }
+                            else -> startLocalCarLife(service)
+                        }
+                    },
+                )
+                // Keep the same AndroidView and Ultra renderer across start, pending and stop.
+                val previewMode = if (independentActive) independent.mode else selectedSource
+                if (independentEligible && showLiveSurface && !state.carLifeRunning &&
+                    (previewMode == NiuWifiSourceMode.NAVIGATION || previewMode == NiuWifiSourceMode.DASHBOARD)) {
+                    NiuSourcePreview(service, state, previewMode, Modifier.homePreviewEntrance())
+                }
+                if (state.carLifeRunning && showLiveSurface) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        if (service.hasUltra && ultra.phoneCluster) {
+                            val size = service.ultraPreviewSize()
+                            LiveUltraSurface(service, Modifier.homePreviewEntrance().fillMaxWidth().aspectRatio(size.first.toFloat()/size.second)
+                                .clip(RoundedCornerShape(14.dp)))
+                        } else Box(Modifier.fillMaxWidth().aspectRatio(state.width.toFloat() / state.height)
+                            .clip(RoundedCornerShape(14.dp)).background(UiColor(0xFF080F24))) {
+                            PreviewSlotBox(
+                                host = previewHost,
+                                kind = PreviewSlotKind.Home,
+                                active = true,
+                                radius = 14.dp,
+                                border = null,
+                                modifier = Modifier.fillMaxSize(),
+                                scrollState = scrollState,
+                            )
+                        }
+                        if (service.hasUltra) Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            for (showCluster in listOf(false,true)) {
+                                val title = if (showCluster) "仪表屏" else "主屏"
+                                if (showCluster == ultra.phoneCluster) Button(onClick = {}, modifier = Modifier.weight(1f)) { Text(title) }
+                                else FilledTonalButton(onClick = { switchPhone(showCluster) }, modifier = Modifier.weight(1f)) { Text(title) }
+                            }
+                        }
+                    }
+                }
+                if (independentEligible) niuControl.localMessage?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = colors.error)
+                }
                 if (!independentEligible && !playing) Text(when {
                     !state.model.isInstrument -> "可先启动本机预览。接收设备连接本机热点或同一 Wi-Fi 后，打开下方地址。"
                     state.model.p2pOnly -> "本机可独立预览。投到仪表需连接 P2P，无需加入普通 Wi-Fi。"
                     else -> NiuLoc.tr("可先启动并在手机预览。仪表投屏还需连接车辆，当前方式为 ") + state.model.connectionMethod + "。"
                 },
                     color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
-                if (independentActive) Text(independent.status, style = MaterialTheme.typography.bodySmall,
+                if (independentActive && independent.status.isNotBlank() && independent.status != status) Text(independent.status, style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant)
                 if (!playing && carLife && selectedHost == null) Text(when {
                     LocalCarLifeHost.HONOR in installedHosts -> "可选择荣耀车联（实验）或安装百度 CarLife+"
@@ -2941,29 +2993,6 @@ class MainActivity : ComponentActivity() {
                     }, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                     TextButton(onClick = { host.launch(this@MainActivity, service::record) }) { Text("重新打开车联组件") }
                 }
-                val actionEnabled = playing || !niuControl.busyOther
-                NiuCastButton(
-                    label = when {
-                        independent.pending -> "取消连接"
-                        playing -> "停止投屏"
-                        carLife && selectedHost == LocalCarLifeHost.HONOR && needsHonorSetup -> "安装 CarLife+ 增强版"
-                        !carLife || selectedHost != null -> niuSourceStartButtonTitle(selectedSource)
-                        LocalCarLifeHost.HONOR in installedHosts -> "选择车联组件"
-                        else -> "安装百度 CarLife+"
-                    },
-                    active = playing, enabled = actionEnabled,
-                    onClick = {
-                        when {
-                            independentActive -> { closeBle(); niuControl.stopOrCancel() }
-                            state.carLifeRunning -> { closeBle(); service.stopWifiManually { service.stopCarLife() } }
-                            independentEligible && selectedSource != NiuWifiSourceMode.CARLIFE -> {
-                                closeBle()
-                                niuControl.requestStartSelected()
-                            }
-                            else -> startLocalCarLife(service)
-                        }
-                    },
-                )
                 if (state.carLifeRunning && showLiveSurface) Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Button(onClick = fullScreen, modifier = Modifier.weight(1f)) { Text("全屏显示") }
                     if (packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
@@ -2995,37 +3024,6 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
-        }
-        if (state.carLifeRunning && showLiveSurface) {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (service.hasUltra && ultra.phoneCluster) {
-                    val size = service.ultraPreviewSize()
-                    LiveUltraSurface(service, Modifier.fillMaxWidth().aspectRatio(size.first.toFloat()/size.second)
-                        .clip(RoundedCornerShape(14.dp)))
-                } else Box(Modifier.fillMaxWidth().aspectRatio(state.width.toFloat() / state.height)
-                    .clip(RoundedCornerShape(14.dp)).background(UiColor(0xFF080F24))) {
-                    PreviewSlotBox(
-                        host = previewHost,
-                        kind = PreviewSlotKind.Home,
-                        active = true,
-                        radius = 14.dp,
-                        border = null,
-                        modifier = Modifier.fillMaxSize(),
-                        scrollState = scrollState,
-                    )
-                }
-                if (service.hasUltra) Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    for (showCluster in listOf(false,true)) {
-                        val title = if (showCluster) "仪表屏" else "主屏"
-                        if (showCluster == ultra.phoneCluster) Button(onClick = {}, modifier = Modifier.weight(1f)) { Text(title) }
-                        else FilledTonalButton(onClick = { switchPhone(showCluster) }, modifier = Modifier.weight(1f)) { Text(title) }
-                    }
-                }
-            }
-        }
-        if (independent.running && showLiveSurface && independent.mode in
-            listOf(NiuWifiSourceMode.NAVIGATION, NiuWifiSourceMode.DASHBOARD)) {
-            NiuSourcePreview(service, state, independent.mode)
         }
         if (state.model == InstrumentModel.NIU_BLE) {
             val options = remember(service, showLiveSurface, photoSelection) { currentPhotoOptions(service) }
@@ -6100,6 +6098,13 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
+    private fun Modifier.homePreviewEntrance(): Modifier {
+        val opacity = remember { Animatable(0f) }
+        LaunchedEffect(opacity) { opacity.animateTo(1f, tween(200)) }
+        return graphicsLayer { alpha = opacity.value }
+    }
+
+    @Composable
     private fun PreviewHost(host: PreviewHostState, service: ProjectionService, onTouch: () -> Unit) {
         val slot = host.slot ?: return
         val density = LocalDensity.current
@@ -6138,6 +6143,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        if (onScreen && slot.kind == PreviewSlotKind.Home) modifier = modifier.homePreviewEntrance()
         modifier = modifier.clip(radius)
         slot.border?.let { border ->
             modifier = modifier.border(1.dp, border, radius)

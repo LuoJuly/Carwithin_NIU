@@ -38,7 +38,7 @@ import kotlinx.coroutines.withContext
 
 @Composable
 internal fun NiuHomeHeader(status: String, ready: Boolean, connecting: Boolean, details: (() -> Unit)?) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
         Image(painterResource(R.drawable.carwithin_ios_icon), null, Modifier.size(30.dp).clip(RoundedCornerShape(8.dp)))
         Spacer(Modifier.width(9.dp))
         Text("CarWithin", fontWeight = FontWeight.Bold, fontSize = 23.sp, letterSpacing = (-0.7).sp)
@@ -54,7 +54,8 @@ internal fun NiuHomeHeader(status: String, ready: Boolean, connecting: Boolean, 
             }, CircleShape))
             Spacer(Modifier.width(7.dp))
             Text(NiuLoc.tr(status), color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.widthIn(max = 142.dp), style = MaterialTheme.typography.bodySmall)
+                modifier = Modifier.widthIn(max = 142.dp), style = MaterialTheme.typography.bodySmall,
+                maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
             if (details != null) Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, NiuLoc.tr("连接详情"),
                 Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
@@ -129,10 +130,11 @@ internal fun NiuVehicleBanner(preset: String, connection: String, ble: Boolean,
             if (!vehicle?.second.isNullOrBlank()) Text(vehicle!!.second, color = ink.copy(alpha = .78f),
                 style = MaterialTheme.typography.bodySmall)
             Spacer(Modifier.height(20.dp))
-            if (vehicle != null || enabled) Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(if (vehicle == null || presetName.isEmpty()) NiuLoc.tr("车型预设") else presetName,
                     color = ink, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, modifier = Modifier.weight(1f, false))
                 if (enabled) Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = ink, modifier = Modifier.size(16.dp))
+                else Spacer(Modifier.width(16.dp))
             }
             Spacer(Modifier.height(7.dp))
             if (connection.isNotEmpty()) Row(Modifier.background(background, CircleShape).padding(horizontal = 10.dp, vertical = 6.dp),
@@ -148,7 +150,7 @@ internal fun NiuVehicleBanner(preset: String, connection: String, ble: Boolean,
 }
 
 @Composable
-internal fun NiuCastButton(label: String, active: Boolean, enabled: Boolean, onClick: () -> Unit) {
+internal fun NiuCastButton(label: String, active: Boolean, enabled: Boolean, connecting: Boolean = false, onClick: () -> Unit) {
     val surface = if (active || !enabled) Modifier else Modifier
         .shadow(7.dp, CircleShape, ambientColor = NiuProjectionRed, spotColor = NiuProjectionRed)
         .background(Brush.linearGradient(listOf(Color(0xFFFB0935), Color(0xFFE00023), Color(0xFFD30020))), CircleShape)
@@ -156,7 +158,8 @@ internal fun NiuCastButton(label: String, active: Boolean, enabled: Boolean, onC
         shape = CircleShape, colors = ButtonDefaults.buttonColors(
             containerColor = if (active) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent,
             contentColor = if (active) MaterialTheme.colorScheme.onSurface else Color.White)) {
-        if (active) Box(Modifier.size(14.dp).background(NiuProjectionRed, RoundedCornerShape(3.dp)))
+        if (connecting) CircularProgressIndicator(Modifier.size(18.dp), color = LocalContentColor.current, strokeWidth = 2.dp)
+        else if (active) Box(Modifier.size(14.dp).background(NiuProjectionRed, RoundedCornerShape(3.dp)))
         else Icon(Icons.Outlined.PlayArrow, null)
         Spacer(Modifier.width(9.dp))
         Text(NiuLoc.tr(label), fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
@@ -164,18 +167,22 @@ internal fun NiuCastButton(label: String, active: Boolean, enabled: Boolean, onC
 }
 
 @Composable
-internal fun NiuHomeSources(control: NiuIndependentControl) {
+internal fun NiuHomeSources(control: NiuIndependentControl, locked: Boolean) {
     val colors = MaterialTheme.colorScheme
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val showIcons = maxWidth >= 335.dp && androidx.compose.ui.platform.LocalDensity.current.fontScale <= 1.10f
         Row(Modifier.fillMaxWidth().background(colors.surfaceVariant, RoundedCornerShape(16.dp)).padding(4.dp)) {
             control.modes.forEach { mode ->
                 val chosen = mode == control.selected
-                val ink = if (chosen) colors.onSurface else colors.onSurfaceVariant
+                val ink = when {
+                    chosen -> colors.onSurface
+                    locked -> colors.onSurfaceVariant.copy(alpha = .6f)
+                    else -> colors.onSurfaceVariant
+                }
                 Row(Modifier.weight(if (mode == NiuWifiSourceMode.CARLIFE) 1.3f else 1f)
                     .clip(RoundedCornerShape(12.dp)).background(if (chosen) colors.surface else Color.Transparent)
                     .semantics { selected = chosen }
-                    .clickable(enabled = !control.selectingLocked, role = Role.Tab) { control.selectMode(mode) }
+                    .clickable(enabled = !locked, role = Role.Tab) { control.selectMode(mode) }
                     .heightIn(min = 42.dp), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center) {
                     if (showIcons) {

@@ -118,7 +118,7 @@ internal fun NiuWheelCapturePanel(onLog: (String) -> Unit = {}, showTitle: Boole
     var details by remember { mutableStateOf(false) }
     Group(if (showTitle) "魔术轮抓取" else null) {
         Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("抓取状态", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                 Box(Modifier.size(8.dp).clip(RoundedCornerShape(50))
                     .background(if (snap.capturing) IconGreen else colors.onSurfaceVariant))

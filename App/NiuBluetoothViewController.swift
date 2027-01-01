@@ -1614,9 +1614,13 @@ final class NiuWheelCaptureControlsView: UIView {
         statusDot.widthAnchor.constraint(equalToConstant: 8).isActive = true
         statusDot.heightAnchor.constraint(equalToConstant: 8).isActive = true
         let title = label(CWL("抓取状态"), .headline)
-        title.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        statusLabel.setContentHuggingPriority(.defaultHigh, for: .horizontal)
-        let header = UIStackView(arrangedSubviews: [title, statusDot, statusLabel])
+        let spacer = UIView()
+        statusLabel.setContentHuggingPriority(.required, for: .horizontal)
+        statusLabel.setContentCompressionResistancePriority(UILayoutPriority(751), for: .horizontal)
+        let state = UIStackView(arrangedSubviews: [statusDot, statusLabel])
+        state.spacing = 7
+        state.alignment = .center
+        let header = UIStackView(arrangedSubviews: [title, spacer, state])
         header.spacing = 7
         header.alignment = .center
 

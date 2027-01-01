@@ -477,9 +477,8 @@ internal fun NiuWifiSourceMode.settingsLabel() = when (this) {
 }
 
 @Composable
-internal fun NiuSourcePicker(control: NiuIndependentControl, home: Boolean = false) {
-    if (home) NiuHomeSources(control)
-    else NiuSegmentedPillBar(
+internal fun NiuSourcePicker(control: NiuIndependentControl) {
+    NiuSegmentedPillBar(
         labels = control.modes.map { it.title to niuSourceShortLabel(it) },
         selectedIndex = control.modes.indexOf(control.selected).coerceAtLeast(0),
         enabled = !control.selectingLocked,
