@@ -77,10 +77,10 @@ enum DeveloperSupport {
         return stack
     }
 
-    static func contact(from controller: UIViewController) {
-        let sheet = UIAlertController(title: CWL("联系作者"), message: email, preferredStyle: .actionSheet)
+    static func contact(from controller: UIViewController, subject: String = CWL("CarWithin 小牛版反馈")) {
+        let sheet = UIAlertController(title: CWL("联系小牛版作者 LuoJuly"), message: email, preferredStyle: .actionSheet)
         sheet.addAction(UIAlertAction(title: CWL("发送邮件"), style: .default) { _ in
-            composeEmail(from: controller)
+            composeEmail(from: controller, subject: subject)
         })
         sheet.addAction(UIAlertAction(title: CWL("复制邮箱"), style: .default) { _ in
             UIPasteboard.general.string = email
@@ -188,168 +188,6 @@ private final class EmberSupporterLabel: UILabel {
     }
 }
 
-final class ContributionsViewController: UITableViewController {
-    enum ListKind {
-        case niuSupporters, niuContributors, originalSupporters, originalContributors
-
-        var title: String {
-            switch self {
-            case .niuSupporters: return CWL("小牛版赞赏名单")
-            case .niuContributors: return CWL("小牛版开发与测试贡献")
-            case .originalSupporters: return CWL("CarWithin 原作者 赞赏名单")
-            case .originalContributors: return CWL("CarWithin 原版开发与测试贡献")
-            }
-        }
-        var usesDirectory: Bool { self == .originalSupporters || self == .originalContributors }
-    }
-
-    private let list: ListKind
-    private lazy var store = SupporterDirectoryStore()
-    private var refreshTask: Task<Void, Never>?
-    private var groups: [(tier: Int, people: [SupporterDirectory.Supporter])] = []
-
-    init(_ list: ListKind) {
-        self.list = list
-        super.init(style: .insetGrouped)
-        title = list.title
-    }
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-    deinit { refreshTask?.cancel() }
-
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        navigationItem.largeTitleDisplayMode = .never
-        navigationItem.rightBarButtonItem = UIBarButtonItem(image: UIImage(systemName: "info.circle"), style: .plain,
-                                                           target: self, action: #selector(showInformation))
-        navigationItem.rightBarButtonItem?.accessibilityLabel = CWL("名单说明")
-        tableView.rowHeight = UITableView.automaticDimension
-        tableView.estimatedRowHeight = 56
-        tableView.cellLayoutMarginsFollowReadableWidth = true
-        guard list.usesDirectory else { return }
-        refreshControl = UIRefreshControl()
-        refreshControl?.addTarget(self, action: #selector(refreshDirectory), for: .valueChanged)
-        rebuild()
-        refreshDirectory()
-    }
-
-    private func rebuild() {
-        if list == .originalSupporters { groups = DeveloperSupport.groups(in: store.directory) }
-        tableView.reloadData()
-    }
-
-    @objc private func refreshDirectory() {
-        guard refreshTask == nil else { refreshControl?.endRefreshing(); return }
-        refreshTask = Task { [weak self] in
-            guard let self else { return }
-            if await store.refresh() { rebuild() }
-            refreshControl?.endRefreshing()
-            refreshTask = nil
-        }
-    }
-    @objc private func showInformation() { navigationController?.pushViewController(SupportInformationViewController(), animated: true) }
-
-    private var contributors: [SupporterDirectory.Contributor]? {
-        switch list {
-        case .niuContributors: return SupporterDirectory.niuContributors
-        case .originalContributors: return store.directory?.appContributors ?? []
-        default: return nil
-        }
-    }
-
-    override func numberOfSections(in tableView: UITableView) -> Int { list.usesDirectory ? 2 : 1 }
-    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        section == 0 ? max(1, contributors?.count ?? 0) : 1
-    }
-    override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
-        if section == 1 {
-            return CWL("原作者名单更新于 {1}。昵称有误、漏登或需要匿名、移除，可通过邮箱联系作者。", [store.directory?.updatedAt ?? "—"])
-        }
-        if list == .originalSupporters { return CWL("作者旗下多个项目共用这份赞赏名单，感谢大家对开发与维护的支持。") }
-        return nil
-    }
-
-    private func namesCell(_ names: UIView) -> UITableViewCell {
-        let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
-        cell.selectionStyle = .none
-        names.translatesAutoresizingMaskIntoConstraints = false
-        cell.contentView.addSubview(names)
-        let margins = cell.contentView.layoutMarginsGuide
-        NSLayoutConstraint.activate([
-            names.leadingAnchor.constraint(equalTo: margins.leadingAnchor),
-            names.trailingAnchor.constraint(equalTo: margins.trailingAnchor),
-            names.topAnchor.constraint(equalTo: margins.topAnchor, constant: 8),
-            names.bottomAnchor.constraint(equalTo: margins.bottomAnchor, constant: -8)
-        ])
-        return cell
-    }
-
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        if previousTraitCollection?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory ||
-            previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle {
-            tableView.reloadData()
-        }
-    }
-
-    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        if indexPath.section == 0 {
-            if list == .niuSupporters { return namesCell(DeveloperSupport.niuNamesView()) }
-            if list == .originalSupporters { return namesCell(DeveloperSupport.namesView(groups)) }
-        }
-        let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
-        cell.selectionStyle = .none
-        var content = cell.defaultContentConfiguration()
-        content.textProperties.numberOfLines = 0
-        content.secondaryTextProperties.numberOfLines = 0
-        if indexPath.section == 0, let people = contributors {
-            if people.isEmpty {
-                content.text = CWL("致谢名单持续整理中")
-                content.secondaryText = CWL("感谢帮助优化代码、适配车型、实车测试和提供资料的朋友。")
-                content.textProperties.color = .secondaryLabel
-            } else {
-                let person = people[indexPath.row]
-                if person.github != nil {
-                    let external = UIImageView(image: UIImage(systemName: "arrow.up.right"))
-                    external.tintColor = .secondaryLabel
-                    cell.accessoryView = external
-                    cell.selectionStyle = .default
-                }
-                let prefersLargerText = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
-                if prefersLargerText {
-                    content.text = person.name
-                    content.secondaryText = person.contribution
-                } else {
-                    let font = UIFont.preferredFont(forTextStyle: .subheadline)
-                    let line = NSMutableAttributedString(string: person.name,
-                        attributes: [.font: UIFont.systemFont(ofSize: font.pointSize, weight: .semibold), .foregroundColor: UIColor.label])
-                    line.append(NSAttributedString(string: " · " + person.contribution,
-                        attributes: [.font: font, .foregroundColor: UIColor.secondaryLabel]))
-                    content.textProperties.lineBreakMode = .byWordWrapping
-                    content.attributedText = line
-                }
-                cell.accessibilityLabel = person.name + CWL("，") + person.contribution
-                if person.github != nil { cell.accessibilityTraits.insert(.link) }
-            }
-        } else {
-            content.text = CWL("联系作者")
-            content.secondaryText = DeveloperSupport.email
-            content.image = UIImage(systemName: "envelope")
-            content.imageProperties.tintColor = .systemBlue
-            cell.accessoryType = .disclosureIndicator; cell.selectionStyle = .default
-        }
-        cell.contentConfiguration = content
-        return cell
-    }
-    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-        tableView.deselectRow(at: indexPath, animated: true)
-        if indexPath.section == 1 { DeveloperSupport.contact(from: self); return }
-        if let people = contributors,
-           people.indices.contains(indexPath.row), let login = people[indexPath.row].github,
-           login.range(of: "^[A-Za-z0-9-]+$", options: .regularExpression) != nil,
-           let url = URL(string: "https://github.com/\(login)") { UIApplication.shared.open(url) }
-    }
-}
-
 final class SupportInformationViewController: UITableViewController {
     private let rules: [(String, String, String, UIColor)] = [
         (CWL("展示昵称"), CWL("优先使用备注昵称。未备注时，微信使用赞赏昵称，支付宝使用脱敏姓名。"), "person.text.rectangle", .systemBlue),
@@ -379,7 +217,7 @@ final class SupportInformationViewController: UITableViewController {
         cell.selectionStyle = .none
         if indexPath.section == 2 {
             let note = UILabel()
-            note.text = CWL("请说明昵称、支持的作者和需要修改的内容。涉及原作者名单时，由小牛版作者协助核对。请勿发送完整订单号或未遮挡的支付截图。")
+            note.text = CWL("此邮箱属于小牛版作者 LuoJuly。核对小牛版赞赏名单时，请说明昵称和需要修改的内容。请勿发送完整订单号或未遮挡的支付截图。")
             note.font = .preferredFont(forTextStyle: .subheadline); note.textColor = .secondaryLabel
             note.numberOfLines = 0; note.adjustsFontForContentSizeCategory = true
             let address = UILabel(); address.text = DeveloperSupport.email
@@ -617,56 +455,88 @@ final class DeveloperSupportViewController: UITableViewController {
     private var savingQRCode = false
     enum SupportRole { case niuMaintainer, upstreamAuthor }
     private let role: SupportRole
-    static var menuGroups: [[SettingsRow]] {
-        func link(_ list: ContributionsViewController.ListKind, _ symbol: String, _ color: UIColor) -> SettingsRow {
-            .page(list.title, icon: (symbol, color)) { ContributionsViewController(list) }
-        }
-        return [
-            [
-                link(.niuSupporters, "heart.fill", .systemPink).searchable(CWL("赞助名单"), CWL("小牛版赞助名单")),
-                link(.niuContributors, "person.2.fill", .systemPurple).searchable(CWL("致谢"), CWL("开发与测试贡献"))
-            ],
-            [
-                .page(CWL("支持 CarWithin 原作者"), icon: ("heart.circle.fill", .systemOrange)) {
-                    DeveloperSupportViewController(role: .upstreamAuthor)
-                },
-                link(.originalSupporters, "heart.fill", .systemPink).searchable(CWL("赞助名单"), CWL("原作者赞助名单")),
-                link(.originalContributors, "person.2.fill", .systemPurple).searchable(CWL("致谢"), CWL("开发与测试贡献"))
-            ]
-        ]
+    private enum Section: Int, CaseIterable { case introduction, payment, supporters, contributors, links }
+    private lazy var store = SupporterDirectoryStore()
+    private var refreshTask: Task<Void, Never>?
+    private var groups: [(tier: Int, people: [SupporterDirectory.Supporter])] = []
+    private var contributors: [SupporterDirectory.Contributor] = []
+
+    static var originalAuthorLink: SettingsRow {
+        SettingsRow.page(CWL("支持 CarWithin 原作者"), icon: ("heart.circle.fill", .systemOrange)) {
+            DeveloperSupportViewController(role: .upstreamAuthor)
+        }.searchable(CWL("CarWithin 原作者 赞赏名单"), CWL("赞助名单"), CWL("原作者赞助名单"),
+                     CWL("CarWithin 原版开发与测试贡献"), CWL("致谢"), CWL("开发与测试贡献"))
     }
-    private let menu: [[SettingsRow]]
 
     init(role: SupportRole = .niuMaintainer) {
         self.role = role
-        menu = role == .niuMaintainer ? DeveloperSupportViewController.menuGroups : []
         super.init(style: .insetGrouped)
         title = role == .niuMaintainer ? CWL("请我喝咖啡") : CWL("支持 CarWithin 原作者")
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+    deinit { refreshTask?.cancel() }
+
     override func viewDidLoad() {
         super.viewDidLoad()
         navigationItem.largeTitleDisplayMode = .never
         tableView.rowHeight = UITableView.automaticDimension
-        tableView.estimatedRowHeight = 180
+        tableView.estimatedRowHeight = 100
+        tableView.cellLayoutMarginsFollowReadableWidth = true
         navigationItem.rightBarButtonItem = UIBarButtonItem(image: UIImage(systemName: "info.circle"), style: .plain,
             target: self, action: #selector(showInformation))
         navigationItem.rightBarButtonItem?.accessibilityLabel = CWL("名单说明")
+        if role == .niuMaintainer {
+            contributors = SupporterDirectory.niuContributors
+        } else {
+            refreshControl = UIRefreshControl()
+            refreshControl?.addTarget(self, action: #selector(refreshDirectory), for: .valueChanged)
+            reloadDirectory()
+            refreshDirectory()
+        }
     }
+
+    private func reloadDirectory() {
+        groups = DeveloperSupport.groups(in: store.directory)
+        contributors = store.directory?.appContributors ?? []
+        tableView.reloadData()
+    }
+
+    @objc private func refreshDirectory() {
+        guard refreshTask == nil else { refreshControl?.endRefreshing(); return }
+        refreshTask = Task { [weak self] in
+            guard let self else { return }
+            if await store.refresh() { reloadDirectory() }
+            refreshControl?.endRefreshing()
+            refreshTask = nil
+        }
+    }
+
     @objc private func showInformation() { navigationController?.pushViewController(SupportInformationViewController(), animated: true) }
-    override func numberOfSections(in tableView: UITableView) -> Int { 2 + menu.count }
+
+    override func numberOfSections(in tableView: UITableView) -> Int {
+        role == .niuMaintainer ? Section.allCases.count : Section.links.rawValue
+    }
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        section < 2 ? 1 : menu[section - 2].count
+        switch Section(rawValue: section) {
+        case .contributors: return max(1, contributors.count)
+        case .links: return 2
+        default: return 1
+        }
     }
     private func sectionTitle(_ section: Int) -> String? {
-        guard section == 1 else { return nil }
-        return role == .niuMaintainer ? CWL("小牛版作者 LuoJuly") : CWL("CarWithin 原作者")
+        switch Section(rawValue: section) {
+        case .payment: return role == .niuMaintainer ? CWL("小牛版作者 LuoJuly") : CWL("CarWithin 原作者")
+        case .supporters: return role == .niuMaintainer ? CWL("小牛版赞赏名单") : CWL("CarWithin 原作者 赞赏名单")
+        case .contributors: return role == .niuMaintainer ? CWL("小牛版开发与测试贡献") : CWL("CarWithin 原版开发与测试贡献")
+        default: return nil
+        }
     }
     override func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView? {
         guard let title = sectionTitle(section) else { return nil }
         let header = UITableViewHeaderFooterView(reuseIdentifier: nil)
         var content = UIListContentConfiguration.groupedHeader()
         content.text = title
+        content.textProperties.numberOfLines = 0
         header.contentConfiguration = content
         return header
     }
@@ -674,18 +544,86 @@ final class DeveloperSupportViewController: UITableViewController {
         sectionTitle(section) == nil ? .leastNormalMagnitude : UITableView.automaticDimension
     }
     override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
-        guard role == .upstreamAuthor, section == 1 else { return nil }
-        return CWL("轻点收款码可查看大图，长按可保存；保存后可在微信「扫一扫」中从相册选择。")
+        switch Section(rawValue: section) {
+        case .payment where role == .upstreamAuthor:
+            return CWL("轻点收款码可查看大图，长按可保存；保存后可在微信「扫一扫」中从相册选择。")
+        case .supporters where role == .upstreamAuthor:
+            return CWL("作者旗下多个项目共用这份赞赏名单，感谢大家对开发与维护的支持。")
+        case .contributors where role == .upstreamAuthor:
+            return CWL("原作者名单更新于 {1}。", [store.directory?.updatedAt ?? "—"])
+        case .links:
+            return CWL("如需补登、更正、匿名或移除小牛版赞赏昵称，请发邮件给 LuoJuly。")
+        default: return nil
+        }
     }
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
         if previousTraitCollection?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory ||
             previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle { tableView.reloadData() }
     }
-    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+    private func namesCell(_ names: UIView) -> UITableViewCell {
         let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
         cell.selectionStyle = .none
-        if indexPath.section == 0 {
+        names.translatesAutoresizingMaskIntoConstraints = false
+        cell.contentView.addSubview(names)
+        let margins = cell.contentView.layoutMarginsGuide
+        NSLayoutConstraint.activate([
+            names.leadingAnchor.constraint(equalTo: margins.leadingAnchor),
+            names.trailingAnchor.constraint(equalTo: margins.trailingAnchor),
+            names.topAnchor.constraint(equalTo: margins.topAnchor, constant: 8),
+            names.bottomAnchor.constraint(equalTo: margins.bottomAnchor, constant: -8)
+        ])
+        return cell
+    }
+
+    private func contributorCell(at row: Int) -> UITableViewCell {
+        let people = contributors
+        let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
+        cell.selectionStyle = .none
+        var content = cell.defaultContentConfiguration()
+        content.textProperties.numberOfLines = 0
+        content.secondaryTextProperties.numberOfLines = 0
+        if people.isEmpty {
+            content.text = CWL("致谢名单持续整理中")
+            content.secondaryText = CWL("感谢帮助优化代码、适配车型、实车测试和提供资料的朋友。")
+            content.textProperties.color = .secondaryLabel
+        } else {
+            let person = people[row]
+            if person.github != nil {
+                let external = UIImageView(image: UIImage(systemName: "arrow.up.right"))
+                external.tintColor = .secondaryLabel
+                cell.accessoryView = external
+                cell.selectionStyle = .default
+            }
+            let prefersLargerText = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+            if prefersLargerText {
+                content.text = person.name
+                content.secondaryText = person.contribution
+            } else {
+                let font = UIFont.preferredFont(forTextStyle: .subheadline)
+                let line = NSMutableAttributedString(string: person.name,
+                    attributes: [.font: UIFont.systemFont(ofSize: font.pointSize, weight: .semibold), .foregroundColor: UIColor.label])
+                line.append(NSAttributedString(string: " · " + person.contribution,
+                    attributes: [.font: font, .foregroundColor: UIColor.secondaryLabel]))
+                content.textProperties.lineBreakMode = .byWordWrapping
+                content.attributedText = line
+            }
+            cell.accessibilityLabel = person.name + CWL("，") + person.contribution
+            if person.github != nil { cell.accessibilityTraits.insert(.link) }
+        }
+        cell.contentConfiguration = content
+        return cell
+    }
+
+    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let section = Section(rawValue: indexPath.section)
+        if section == .supporters {
+            return namesCell(role == .niuMaintainer ? DeveloperSupport.niuNamesView() : DeveloperSupport.namesView(groups))
+        }
+        if section == .contributors { return contributorCell(at: indexPath.row) }
+        let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
+        cell.selectionStyle = .none
+        if section == .introduction {
             var content = cell.defaultContentConfiguration()
             content.text = role == .niuMaintainer ? CWL("支持小牛版作者 LuoJuly") : CWL("支持 CarWithin 原作者")
             content.textProperties.font = .preferredFont(forTextStyle: .headline)
@@ -697,12 +635,19 @@ final class DeveloperSupportViewController: UITableViewController {
             cell.contentConfiguration = content
             return cell
         }
-        if indexPath.section >= 2 {
-            let row = menu[indexPath.section - 2][indexPath.row]
+        if section == .links {
             var content = cell.defaultContentConfiguration()
-            content.text = row.title
             content.textProperties.numberOfLines = 0
-            if let icon = row.icon { content.image = SettingsIcon.image(icon.symbol, icon.color) }
+            if indexPath.row == 0 {
+                let row = Self.originalAuthorLink
+                content.text = row.title
+                if let icon = row.icon { content.image = SettingsIcon.image(icon.symbol, icon.color) }
+            } else {
+                content.text = CWL("联系小牛版作者 LuoJuly")
+                content.secondaryText = DeveloperSupport.email
+                content.secondaryTextProperties.numberOfLines = 0
+                content.image = SettingsIcon.image("envelope.fill", .systemBlue)
+            }
             cell.contentConfiguration = content
             cell.selectionStyle = .default
             cell.accessoryType = .disclosureIndicator
@@ -725,8 +670,19 @@ final class DeveloperSupportViewController: UITableViewController {
 
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
-        guard indexPath.section >= 2, case .page(let make) = menu[indexPath.section - 2][indexPath.row].kind else { return }
-        navigationController?.pushViewController(make(), animated: true)
+        switch Section(rawValue: indexPath.section) {
+        case .links:
+            if indexPath.row == 1 { DeveloperSupport.contact(from: self, subject: CWL("赞赏名单修改或核对")) }
+            else if case .page(let make) = Self.originalAuthorLink.kind {
+                navigationController?.pushViewController(make(), animated: true)
+            }
+        case .contributors:
+            guard contributors.indices.contains(indexPath.row), let login = contributors[indexPath.row].github,
+                  login.range(of: "^[A-Za-z0-9-]+$", options: .regularExpression) != nil,
+                  let url = URL(string: "https://github.com/\(login)") else { return }
+            UIApplication.shared.open(url)
+        default: break
+        }
     }
 
     private var maintainerCodes: [SupportQRCode] {

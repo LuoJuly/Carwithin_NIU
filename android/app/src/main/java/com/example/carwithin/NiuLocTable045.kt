@@ -13,7 +13,7 @@ internal object NiuLocTable045 {
         "请等待现有连接或授权结束后重试；不会覆盖已有连接。" to "Wait for the existing connection or authorization to finish before retrying; existing connections are never overwritten.",
         "请等首帧发出后再试，操作间隔 3 秒" to "Wait until the first frame is sent; retry after 3 seconds",
         "请粘贴 bleinfo JSON" to "Paste bleinfo JSON",
-        "请说明昵称、支持的作者和需要修改的内容。涉及原作者名单时，由小牛版作者协助核对。请勿发送完整订单号或未遮挡的支付截图。" to "Explain the nickname, supported author, and change needed. Original author list changes are verified by the NIU Edition author. Do not send full order numbers or unobscured payment screenshots.",
+        "此邮箱属于小牛版作者 LuoJuly。核对小牛版赞赏名单时，请说明昵称和需要修改的内容。请勿发送完整订单号或未遮挡的支付截图。" to "This email goes to LuoJuly, the NIU edition developer. For changes to the NIU supporter list, include your nickname and the requested change. Do not send full order numbers or unredacted payment screenshots.",
         "请输入 1–64 个字符" to "Enter 1–64 characters",
         "请输入 8–63 位 WPA2 密码" to "Enter an 8–63 character WPA2 password",
         "请输入完整设备名称和 MAC 地址" to "Enter full device name and MAC address",

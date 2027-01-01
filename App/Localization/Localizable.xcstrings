@@ -26857,18 +26857,34 @@
         }
       }
     },
-    "原作者名单更新于 {1}。昵称有误、漏登或需要匿名、移除，可通过邮箱联系作者。": {
+    "原作者名单更新于 {1}。": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Original developer’s list updated {1}. Email the developer to correct a name, report a missing entry, request anonymity or remove an entry."
+            "value": "Original developer’s list updated {1}."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "原作者名单更新于 {1}。昵称有误、漏登或需要匿名、移除，可通过邮箱联系作者。"
+            "value": "原作者名单更新于 {1}。"
+          }
+        }
+      }
+    },
+    "如需补登、更正、匿名或移除小牛版赞赏昵称，请发邮件给 LuoJuly。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Email LuoJuly to add, correct, anonymize or remove your name on the NIU supporter list."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "如需补登、更正、匿名或移除小牛版赞赏昵称，请发邮件给 LuoJuly。"
           }
         }
       }
@@ -45117,6 +45133,7 @@
         }
       }
     },
+    "联系小牛版作者 LuoJuly": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Contact LuoJuly, the NIU developer"}}}},
     "联系作者": {
       "localizations": {
         "en": {
@@ -64080,13 +64097,13 @@
         }
       }
     },
-    "请说明昵称、支持的作者和需要修改的内容。涉及原作者名单时，由小牛版作者协助核对。请勿发送完整订单号或未遮挡的支付截图。": {
+    "此邮箱属于小牛版作者 LuoJuly。核对小牛版赞赏名单时，请说明昵称和需要修改的内容。请勿发送完整订单号或未遮挡的支付截图。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Explain the nickname, supported author, and change needed. Original author list changes are verified by the NIU Edition author. Do not send full order numbers or unobscured payment screenshots."
+            "value": "This email goes to LuoJuly, the NIU edition developer. For changes to the NIU supporter list, include your nickname and the requested change. Do not send full order numbers or unredacted payment screenshots."
           }
         }
       }

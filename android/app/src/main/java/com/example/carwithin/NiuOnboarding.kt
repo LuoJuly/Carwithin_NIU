@@ -149,7 +149,7 @@ internal fun FeedbackGuide(
         Setting(SettingsSymbols.ShareTriangle, IconBlue, "新建 Issue", external = true, onClick = newIssue)
     }
     Group("仅适配新车型/抓包文件反馈") {
-        Setting(Icons.Outlined.Email, IconBlue, "联系作者", subtitle = SUPPORT_EMAIL, onClick = contactAuthor)
+        Setting(Icons.Outlined.Email, IconBlue, "联系小牛版作者 LuoJuly", subtitle = SUPPORT_EMAIL, onClick = contactAuthor)
     }
 }
 

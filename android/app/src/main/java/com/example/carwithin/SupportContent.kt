@@ -72,13 +72,7 @@ private val NIU_ALIPAY_CROP = QrCrop(R.drawable.luojuly_alipay, 200, 345, 452)
 
 internal enum class SupportPage(val title: String) {
     NIU("请我喝咖啡"),
-    NIU_SUPPORTERS("小牛版赞赏名单"),
-    NIU_CONTRIBUTORS("小牛版开发与测试贡献"),
     ORIGINAL("支持 CarWithin 原作者"),
-    ORIGINAL_SUPPORTERS("CarWithin 原作者 赞赏名单"),
-    ORIGINAL_CONTRIBUTORS("CarWithin 原版开发与测试贡献");
-
-    val usesDirectory get() = this == ORIGINAL_SUPPORTERS || this == ORIGINAL_CONTRIBUTORS
 }
 
 private enum class SaveTarget {
@@ -91,7 +85,7 @@ private enum class SaveTarget {
 @Composable
 internal fun SupportContent(
     page: SupportPage,
-    menu: @Composable () -> Unit,
+    originalAuthorLink: @Composable () -> Unit,
 ) {
     val context = LocalContext.current
     val store = remember(context) { SupporterStore(context) }
@@ -157,7 +151,7 @@ internal fun SupportContent(
         }
     }
 
-    if (page.usesDirectory) {
+    if (page == SupportPage.ORIGINAL) {
         LaunchedEffect(store) {
             directory = store.local()
             loading = false
@@ -166,7 +160,7 @@ internal fun SupportContent(
     }
 
     PullToRefreshBox(isRefreshing = refreshing, onRefresh = {
-        if (page.usesDirectory && !refreshing) {
+        if (page == SupportPage.ORIGINAL && !refreshing) {
             refreshing = true
             scope.launch {
                 try { store.refresh()?.let { directory = it } }
@@ -209,18 +203,16 @@ internal fun SupportContent(
                         },
                     )
                 }
-                menu()
-            } else if (page == SupportPage.NIU_SUPPORTERS) {
-                SupporterGroup(niuSupporters, preserveOrder = true)
-            } else if (page == SupportPage.NIU_CONTRIBUTORS) {
-                ContributorGroup(niuContributors) { message = it }
-            } else if (page == SupportPage.ORIGINAL_CONTRIBUTORS) {
-                val originalContributors = remember(directory) {
-                    (appContributors + directory?.contributors.orEmpty()).distinctBy { it.name }
-                        .distinctBy { it.github?.lowercase() ?: it.name }
+                SupporterGroup("小牛版赞赏名单", niuSupporters, preserveOrder = true)
+                ContributorGroup("小牛版开发与测试贡献", niuContributors) { message = it }
+                originalAuthorLink()
+                Group {
+                    Setting(SettingsSymbols.Send, IconBlue, "联系小牛版作者 LuoJuly", subtitle = SUPPORT_EMAIL, rawSubtitle = true) {
+                        contact = true
+                    }
                 }
-                ContributorGroup(originalContributors) { message = it }
-            } else if (page == SupportPage.ORIGINAL) {
+                SupportFooter("如需补登、更正、匿名或移除小牛版赞赏昵称，请发邮件给 LuoJuly。")
+            } else {
                 Group {
                     SupportDescription("支持 CarWithin 原作者",
                         "本页款项由 CarWithin 原作者收取。如需支持小牛版作者 LuoJuly，请使用「设置 → 请我喝咖啡」顶部的收款码。")
@@ -246,26 +238,23 @@ internal fun SupportContent(
                         },
                     )
                 }
-            } else if (page == SupportPage.ORIGINAL_SUPPORTERS) {
-                SupporterGroup(directory?.people.orEmpty(), loading)
+                SupporterGroup("CarWithin 原作者 赞赏名单", directory?.people.orEmpty(), loading)
                 SupportFooter(MAINTAINER_LIST_NOTE)
-            }
-            if (page.usesDirectory) {
-                Group {
-                    Setting(SettingsSymbols.Send, IconBlue, "联系作者", subtitle = SUPPORT_EMAIL, rawSubtitle = true) {
-                        contact = true
-                    }
+                val originalContributors = remember(directory) {
+                    (appContributors + directory?.contributors.orEmpty()).distinctBy { it.name }
+                        .distinctBy { it.github?.lowercase() ?: it.name }
                 }
-                SupportFooter("原作者名单更新于 ${directory?.updatedAt ?: "—"}。昵称有误、漏登或需要匿名、移除，可通过邮箱联系作者。")
+                ContributorGroup("CarWithin 原版开发与测试贡献", originalContributors) { message = it }
+                SupportFooter("原作者名单更新于 ${directory?.updatedAt ?: "—"}。")
             }
         }
     }
     if (contact) {
-        AlertDialog(onDismissRequest = { contact = false }, title = { Text("联系作者") },
+        AlertDialog(onDismissRequest = { contact = false }, title = { Text("联系小牛版作者 LuoJuly") },
             text = { Text(SUPPORT_EMAIL) }, confirmButton = {
                 TextButton(onClick = {
                     contact = false
-                    if (!sendSupportEmail(context)) message = "未找到邮件应用，可以复制邮箱后手动发送。"
+                    if (!sendSupportEmail(context, "赞赏名单修改或核对")) message = "未找到邮件应用，可以复制邮箱后手动发送。"
                 }) { Text("发送邮件") }
             }, dismissButton = {
                 TextButton(onClick = {
@@ -365,7 +354,7 @@ internal fun SupportInfo() {
     Group("修改、补登与核对") {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(SUPPORT_EMAIL, fontWeight = FontWeight.SemiBold)
-            Text("请说明昵称、支持的作者和需要修改的内容。涉及原作者名单时，由小牛版作者协助核对。请勿发送完整订单号或未遮挡的支付截图。",
+            Text("此邮箱属于小牛版作者 LuoJuly。核对小牛版赞赏名单时，请说明昵称和需要修改的内容。请勿发送完整订单号或未遮挡的支付截图。",
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 FilledTonalButton(onClick = {
@@ -391,11 +380,12 @@ internal fun SupportInfo() {
 
 @Composable
 private fun SupporterGroup(
+    title: String,
     people: List<Supporter>,
     loading: Boolean = false,
     preserveOrder: Boolean = false,
 ) {
-    Group {
+    Group(title) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             when {
                 loading -> Text("正在读取名单…")
@@ -436,11 +426,12 @@ private fun SupporterGroup(
 
 @Composable
 private fun ContributorGroup(
+    title: String,
     contributors: List<SupportContributor>,
     onError: (String) -> Unit,
 ) {
     val uriHandler = LocalUriHandler.current
-    Group {
+    Group(title) {
         contributors.forEachIndexed { index, person ->
             if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 18.dp))
             val action = person.github?.let { login ->
@@ -492,7 +483,7 @@ private fun SupportFooter(text: String) {
 }
 
 internal fun sendSupportEmail(context: Context, subject: String = "CarWithin 小牛版反馈"): Boolean {
-    val uri = Uri.parse("mailto:$SUPPORT_EMAIL?subject=" + Uri.encode(subject))
+    val uri = Uri.parse("mailto:$SUPPORT_EMAIL?subject=" + Uri.encode(NiuLoc.tr(subject)))
     return runCatching { context.startActivity(Intent(Intent.ACTION_SENDTO, uri)) }.isSuccess
 }
 

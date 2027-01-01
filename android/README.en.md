@@ -266,7 +266,7 @@ If the dashboard is already connected when you select a profile, the app prompts
 
 ## Support
 
-The QR codes at the top of **Settings → Buy Me a Coffee** support LuoJuly, the NIU maintainer. Tap **Support CarWithin’s original developer** for the original developer’s codes. Each edition has its own supporter list followed by its development and testing credits.
+Open **Settings → Buy Me a Coffee** to see the NIU supporter list and development and testing credits below LuoJuly’s QR codes. Tap **Support CarWithin’s original developer** for the original edition’s QR codes, supporter list and credits. To update your NIU supporter name, use **Contact LuoJuly, the NIU developer** at the bottom of the NIU page. Emails go to LuoJuly.
 
 ## Build from source
 

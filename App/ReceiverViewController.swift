@@ -14485,7 +14485,9 @@ extension ReceiverViewController {
                 }.searchable(CWL("抖音")),
                 .page(CWL("请我喝咖啡"), icon: ("cup.and.saucer.fill", .systemPink),
                       detail: { "LuoJuly" }) { DeveloperSupportViewController() }
-                    .searchable(CWL("请我喝杯咖啡"), CWL("赞赏与支持"), CWL("赞助名单"), "LuoJuly"),
+                    .searchable(CWL("请我喝杯咖啡"), CWL("赞赏与支持"), CWL("赞助名单"), "LuoJuly",
+                                CWL("小牛版赞赏名单"), CWL("小牛版赞助名单"), CWL("小牛版开发与测试贡献"),
+                                CWL("开发与测试贡献"), CWL("致谢"), CWL("联系作者"), CWL("联系小牛版作者 LuoJuly")),
                 .page(CWL("使用说明"), icon: ("book.fill", .systemOrange)) { [unowned self] in
                     self.usagePage()
                 }.searchable(CWL("帮助与关于")),
@@ -14781,7 +14783,7 @@ extension ReceiverViewController {
         var backgroundTargets = [CWL("锁屏与后台继续运行"), CWL("定位权限"), CWL("后台定位保活"), CWL("画中画开启时机")]
         if UIDevice.current.userInterfaceIdiom == .phone || isNiuProjection { backgroundTargets.append(CWL("随车自动化")) }
         targets(backgroundTargets, path: [background], icon: "clock.arrow.circlepath") { [unowned self] in self.backgroundSettingsPage() }
-        add(DeveloperSupportViewController.menuGroups.flatMap { $0 }, [CWL("请我喝咖啡")])
+        add([DeveloperSupportViewController.originalAuthorLink], [CWL("请我喝咖啡")])
         add(diagnosticToolRows(), [diagnostics])
         add([.page(CWL("日志"), icon: ("doc.text.fill", .systemGray)) { [unowned self] in
             self.logPage()
@@ -20901,7 +20903,7 @@ extension ReceiverViewController {
                 }
             ]),
             SettingsSection(CWL("仅适配新车型/抓包文件反馈"), [
-                SettingsRow(title: CWL("联系作者"), icon: ("envelope.fill", .systemBlue),
+                SettingsRow(title: CWL("联系小牛版作者 LuoJuly"), icon: ("envelope.fill", .systemBlue),
                     kind: .action({ [weak self] in
                         guard let self else { return }
                         var presenter: UIViewController = self.settingsNavigation?.topViewController ?? self

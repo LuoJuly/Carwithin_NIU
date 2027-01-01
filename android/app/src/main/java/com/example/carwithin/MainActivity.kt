@@ -695,9 +695,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private enum class Page(val support: SupportPage? = null) { HOME, MAP_TAB, DASH_TAB, CAST_TAB, SETTINGS, CONNECTION, DISPLAY, INPUT, EXPERIMENTS, WHEEL_CAPTURE, BLE_ASSIST, CARLIFE_OPTIONS, AUTO_START, NIU_GUIDE, NIU_QUICK_SETUP, NIU_ACCOUNT, OUTPUT, NIU_NETWORK, NIU_BLE_PRESETS, NIU_VIDEO, NIU_PRESETS, VEHICLES, VEHICLE_NAME, BATTERY, BATTERY_DEVICE, BATTERY_SUPPORT, BATTERY_CARD, BATTERY_FIELDS, BATTERY_RECORDS, BATTERY_DETAILS, HANDLEBAR, SOUND, ABOUT, HISTORY, FEEDBACK, HCI_GUIDE, WIFI_GUIDE, DIAGNOSTICS, LOGS,
-        COFFEE(SupportPage.NIU), NIU_SUPPORTERS(SupportPage.NIU_SUPPORTERS), NIU_CONTRIBUTORS(SupportPage.NIU_CONTRIBUTORS),
-        UPSTREAM_SUPPORT(SupportPage.ORIGINAL), ORIGINAL_SUPPORTERS(SupportPage.ORIGINAL_SUPPORTERS),
-        ORIGINAL_CONTRIBUTORS(SupportPage.ORIGINAL_CONTRIBUTORS), SUPPORT_INFO, FULLSCREEN, NIU_INDEPENDENT, CARLIFE_MODE, ULTRA_THEME, ULTRA_LIBRARY }
+        COFFEE(SupportPage.NIU), UPSTREAM_SUPPORT(SupportPage.ORIGINAL), SUPPORT_INFO, FULLSCREEN, NIU_INDEPENDENT, CARLIFE_MODE, ULTRA_THEME, ULTRA_LIBRARY }
 
     @Composable
     private fun Interface() {
@@ -1384,8 +1382,7 @@ class MainActivity : ComponentActivity() {
                             Page.HISTORY -> "版本记录"
                             Page.DIAGNOSTICS -> "诊断与日志"
                             Page.LOGS -> "日志"
-                            Page.COFFEE, Page.NIU_SUPPORTERS, Page.NIU_CONTRIBUTORS, Page.UPSTREAM_SUPPORT,
-                            Page.ORIGINAL_SUPPORTERS, Page.ORIGINAL_CONTRIBUTORS -> requireNotNull(page.support).title
+                            Page.COFFEE, Page.UPSTREAM_SUPPORT -> requireNotNull(page.support).title
                             Page.SUPPORT_INFO -> "名单说明"
                             Page.FULLSCREEN -> "CarLife"
                         }
@@ -1406,8 +1403,7 @@ class MainActivity : ComponentActivity() {
                                 Modifier.align(Alignment.CenterEnd), primary = true, onClick = ::back)
                             Page.NIU_BLE_PRESETS -> NavigationButton(Icons.Outlined.Check, "完成",
                                 Modifier.align(Alignment.CenterEnd), primary = true, onClick = ::back)
-                            Page.COFFEE, Page.NIU_SUPPORTERS, Page.NIU_CONTRIBUTORS, Page.UPSTREAM_SUPPORT,
-                            Page.ORIGINAL_SUPPORTERS, Page.ORIGINAL_CONTRIBUTORS -> NavigationButton(Icons.Outlined.Info, "名单说明",
+                            Page.COFFEE, Page.UPSTREAM_SUPPORT -> NavigationButton(Icons.Outlined.Info, "名单说明",
                                 Modifier.align(Alignment.CenterEnd)) { go(Page.SUPPORT_INFO) }
                             else -> Unit
                         }
@@ -1431,13 +1427,9 @@ class MainActivity : ComponentActivity() {
                         val supportPage = visiblePage.support
                         if (supportPage != null) {
                             SupportContent(supportPage) {
-                                supportGroups.forEach { rows ->
-                                    Group {
-                                        rows.forEachIndexed { i, row ->
-                                            if (i > 0) Rule()
-                                            Setting(row.icon, row.color, row.title) { go(row.target) }
-                                        }
-                                    }
+                                Group {
+                                    val row = originalAuthorLink
+                                    Setting(row.icon, row.color, row.title) { go(row.target) }
                                 }
                             }
                             return@SaveableStateProvider
@@ -2071,7 +2063,7 @@ class MainActivity : ComponentActivity() {
                                             Rule()
                                             Setting(Icons.AutoMirrored.Outlined.Send, Blue, "反馈和建议", "GitHub Issues", onClick = ::showFeedback)
                                             Rule()
-                                            Setting(Icons.Outlined.Email, Blue, "联系作者", SUPPORT_EMAIL) { contactAuthor = true }
+                                            Setting(Icons.Outlined.Email, Blue, "联系小牛版作者 LuoJuly", SUPPORT_EMAIL) { contactAuthor = true }
                                             Rule()
                                             Setting(Icons.Outlined.Refresh, Blue, "检查更新", if (checking) "正在检查" else null,
                                                 enabled = !checking, chevron = false) { check(true) }
@@ -2216,8 +2208,7 @@ class MainActivity : ComponentActivity() {
                                         LogActions(service, state)
                                     }
                                 }
-                                Page.COFFEE, Page.NIU_SUPPORTERS, Page.NIU_CONTRIBUTORS, Page.UPSTREAM_SUPPORT,
-                                Page.ORIGINAL_SUPPORTERS, Page.ORIGINAL_CONTRIBUTORS -> Unit
+                                Page.COFFEE, Page.UPSTREAM_SUPPORT -> Unit
                                 Page.SUPPORT_INFO -> SupportInfo()
                                 Page.FULLSCREEN -> Unit
                             }
@@ -2437,7 +2428,7 @@ class MainActivity : ComponentActivity() {
         if (contactAuthor) {
             AlertDialog(
                 onDismissRequest = { contactAuthor = false },
-                title = { Text("联系作者") },
+                title = { Text("联系小牛版作者 LuoJuly") },
                 text = { Text(SUPPORT_EMAIL) },
                 confirmButton = {
                     TextButton(onClick = {
@@ -2539,21 +2530,9 @@ class MainActivity : ComponentActivity() {
         val action: SettingsAction? = null, val note: String? = null,
     )
 
-    // The coffee page and settings search share the same destinations and order.
-    private val supportGroups by lazy {
-        fun link(page: Page, icon: ImageVector, color: UiColor, vararg aliases: String) =
-            SettingsLink(requireNotNull(page.support).title, page, icon, color, keywords = aliases.toList())
-        listOf(
-            listOf(
-                link(Page.NIU_SUPPORTERS, SettingsSymbols.Heart, IconRed, "赞助名单", "小牛版赞助名单"),
-                link(Page.NIU_CONTRIBUTORS, SettingsSymbols.Account, IconPurple, "致谢"),
-            ),
-            listOf(
-                link(Page.UPSTREAM_SUPPORT, Icons.Outlined.FavoriteBorder, IconOrange),
-                link(Page.ORIGINAL_SUPPORTERS, SettingsSymbols.Heart, IconRed, "赞助名单", "原作者赞助名单"),
-                link(Page.ORIGINAL_CONTRIBUTORS, SettingsSymbols.Account, IconPurple, "致谢"),
-            ),
-        )
+    private val originalAuthorLink by lazy {
+        SettingsLink(SupportPage.ORIGINAL.title, Page.UPSTREAM_SUPPORT, Icons.Outlined.FavoriteBorder, IconOrange,
+            keywords = listOf("CarWithin 原作者 赞赏名单", "原作者赞助名单", "赞助名单", "CarWithin 原版开发与测试贡献", "致谢"))
     }
 
     @Composable
@@ -2608,7 +2587,8 @@ class MainActivity : ComponentActivity() {
                 SettingsLink("关注作者", Page.SETTINGS, Icons.Outlined.FavoriteBorder, Red, "抖音",
                     keywords = listOf("抖音"), action = SettingsAction.FOLLOW),
                 SettingsLink("请我喝咖啡", Page.COFFEE, ImageVector.vectorResource(R.drawable.ic_support_coffee), Orange,
-                    keywords = listOf("请我喝杯咖啡", "赞赏与支持", "赞助", "LuoJuly")),
+                    keywords = listOf("请我喝杯咖啡", "赞赏与支持", "赞助", "LuoJuly", "小牛版赞赏名单", "小牛版赞助名单",
+                        "小牛版开发与测试贡献", "开发与测试贡献", "致谢", "联系作者", "联系小牛版作者 LuoJuly")),
                 SettingsLink("使用说明", Page.NIU_GUIDE, SettingsSymbols.Book, Orange,
                     keywords = listOf("帮助与关于"), action = if (niu) null else SettingsAction.MODEL_GUIDE),
                 SettingsLink("诊断与日志", Page.DIAGNOSTICS, SettingsSymbols.Stethoscope, IconTeal,
@@ -2634,8 +2614,7 @@ class MainActivity : ComponentActivity() {
                 Page.ULTRA_THEME -> "手机与仪表显示"
                 Page.HANDLEBAR, Page.SOUND -> "声音与按键"
                 Page.HISTORY -> "关于 CarWithin"
-                Page.NIU_SUPPORTERS, Page.NIU_CONTRIBUTORS, Page.UPSTREAM_SUPPORT,
-                Page.ORIGINAL_SUPPORTERS, Page.ORIGINAL_CONTRIBUTORS -> SupportPage.NIU.title
+                Page.UPSTREAM_SUPPORT -> SupportPage.NIU.title
                 Page.LOGS, Page.FEEDBACK, Page.EXPERIMENTS, Page.WHEEL_CAPTURE -> "诊断与日志"
                 Page.BATTERY_CARD, Page.BATTERY_DEVICE, Page.BATTERY_RECORDS -> "电池与 BMS"
                 Page.BATTERY_FIELDS -> "BMS 卡片显示"
@@ -2781,7 +2760,7 @@ class MainActivity : ComponentActivity() {
                 keywords = if (niu) listOf("实验性功能", "仅连接 CarLife", "单图预览") else listOf("仅连接 CarLife")))
             if (niu) add(SettingsLink("魔术轮抓取", Page.WHEEL_CAPTURE, SettingsSymbols.Wave, IconTeal))
             add(SettingsLink("版本记录", Page.HISTORY, Icons.Outlined.DateRange, Purple))
-            supportGroups.forEach { addAll(it) }
+            add(originalAuthorLink)
             add(SettingsLink("BMS 连接设备", Page.BATTERY_DEVICE, SettingsSymbols.Bluetooth, Blue))
             add(SettingsLink("BMS 卡片显示", Page.BATTERY_CARD, SettingsSymbols.Layers, Indigo))
             add(SettingsLink("字段顺序", Page.BATTERY_FIELDS, SettingsSymbols.Layers, Indigo, note = "编辑卡片字段"))
