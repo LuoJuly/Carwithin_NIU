@@ -4858,8 +4858,16 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let titles = [CWL("首页"), CWL("地图"), CWL("仪表"), CWL("设置")]
         let symbols = ["house", "map", "speedometer", "gearshape"]
         for (index, page) in pages.enumerated() {
-            page.tabBarItem = UITabBarItem(title: titles[index], image: UIImage(systemName: symbols[index]),
-                selectedImage: UIImage(systemName: symbols[index] + ".fill") ?? UIImage(systemName: symbols[index]))
+            let symbol = symbols[index]
+            if symbol == "speedometer", let outline = UIImage(named: "niu_tab_dash"),
+               let filled = UIImage(named: "niu_tab_dash_filled") {
+                // Keep identical metrics even on systems without a filled speedometer symbol.
+                page.tabBarItem = UITabBarItem(title: titles[index], image: outline, selectedImage: filled)
+            } else {
+                let image = UIImage(systemName: symbol)
+                page.tabBarItem = UITabBarItem(title: titles[index], image: image,
+                    selectedImage: UIImage(systemName: symbol + ".fill") ?? image)
+            }
         }
         tabs.setViewControllers(pages, animated: false)
         tabs.tabBar.tintColor = .label

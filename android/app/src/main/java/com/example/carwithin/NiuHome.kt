@@ -8,7 +8,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
-import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -160,7 +160,7 @@ internal fun NiuCastButton(label: String, active: Boolean, enabled: Boolean, con
             contentColor = if (active) MaterialTheme.colorScheme.onSurface else Color.White)) {
         if (connecting) CircularProgressIndicator(Modifier.size(18.dp), color = LocalContentColor.current, strokeWidth = 2.dp)
         else if (active) Box(Modifier.size(14.dp).background(NiuProjectionRed, RoundedCornerShape(3.dp)))
-        else Icon(Icons.Outlined.PlayArrow, null)
+        else Icon(Icons.Filled.PlayArrow, null)
         Spacer(Modifier.width(9.dp))
         Text(NiuLoc.tr(label), fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
     }

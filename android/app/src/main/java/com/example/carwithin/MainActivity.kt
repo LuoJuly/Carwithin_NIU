@@ -95,7 +95,6 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Home
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalView
@@ -1316,11 +1315,11 @@ class MainActivity : ComponentActivity() {
             }
         } else {
             val tabs = listOf(
-                Triple(Page.HOME, "首页", Icons.Outlined.Home),
-                Triple(Page.MAP_TAB, "地图", SettingsSymbols.Map),
-                Triple(Page.DASH_TAB, NiuLoc.pick("仪表", "Dash"), SettingsSymbols.Speedometer),
-                Triple(Page.CAST_TAB, NiuLoc.pick("投屏", "Cast"), SettingsSymbols.Cast),
-                Triple(Page.SETTINGS, "设置", Icons.Outlined.Settings),
+                Triple(Page.HOME, "首页", NiuTabIcon.Home),
+                Triple(Page.MAP_TAB, "地图", NiuTabIcon.Map),
+                Triple(Page.DASH_TAB, NiuLoc.pick("仪表", "Dash"), NiuTabIcon.Dash),
+                Triple(Page.CAST_TAB, NiuLoc.pick("投屏", "Cast"), NiuTabIcon.Cast),
+                Triple(Page.SETTINGS, "设置", NiuTabIcon.Settings),
             )
             val tabRoot = tabs.any { it.first == page }
             val phoneGlass = if (tabRoot && Build.VERSION.SDK_INT >= 31 && LocalView.current.isHardwareAccelerated) {

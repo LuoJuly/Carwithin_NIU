@@ -1,6 +1,7 @@
 package com.example.carwithin
 
 import android.os.Build
+import androidx.annotation.DrawableRes
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
@@ -18,7 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -28,10 +29,18 @@ import com.kyant.backdrop.drawBackdrop
 import com.kyant.backdrop.effects.blur
 import com.kyant.backdrop.effects.lens
 
+internal enum class NiuTabIcon(@DrawableRes val outline: Int, @DrawableRes val filled: Int) {
+    Home(R.drawable.ic_tab_home, R.drawable.ic_tab_home_filled),
+    Map(R.drawable.ic_tab_map, R.drawable.ic_tab_map_filled),
+    Dash(R.drawable.ic_tab_dash, R.drawable.ic_tab_dash_filled),
+    Cast(R.drawable.ic_tab_cast, R.drawable.ic_tab_cast_filled),
+    Settings(R.drawable.ic_tab_settings, R.drawable.ic_tab_settings_filled),
+}
+
 // Only the scrolling phone UI is sampled. The video surface and encoder stay independent.
 @Composable
 internal fun <T> NiuFloatingTabs(
-    tabs: List<Triple<T, String, ImageVector>>,
+    tabs: List<Triple<T, String, NiuTabIcon>>,
     current: T,
     backdrop: LayerBackdrop?,
     modifier: Modifier,
@@ -81,7 +90,12 @@ internal fun <T> NiuFloatingTabs(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
                 ) {
-                    Icon(icon, contentDescription = null, modifier = Modifier.size(22.dp), tint = foreground)
+                    Icon(
+                        painter = painterResource(if (selected) icon.filled else icon.outline),
+                        contentDescription = null,
+                        modifier = Modifier.size(24.dp),
+                        tint = foreground,
+                    )
                     LocalizedText(label, color = foreground, style = MaterialTheme.typography.labelSmall,
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
