@@ -72,6 +72,11 @@ The map overview shows travel times, the first route as suggested, and the faste
 
 Bluetooth output automatically corrects the aspect ratio for all Bluetooth models. The full frame remains visible, with blurred padding when needed. Horizontal and vertical trim each default to 100% and range from 50% to 150%. Turn correction off to access Stretch to fill. These settings are saved per model and included in parameter snapshots.
 
+## Android 1.5.1 (build 18)
+
+- Bluetooth image projection now supports the same phone screen options as Wi-Fi. Choose the original screen, automatic detection or a manual selection in the Projection tab. Landscape mode and failed detection show the entire screen.
+- Wi-Fi video settings now offer Smart match (compatibility mode) alongside Follow system (default) for the H.264 level. Static animation optimization has a separate switch. Presets using the 1.5.44 strategy keep both features enabled.
+
 ## Android 1.4.2 (build 17)
 
 - Added experimental presets for the 2025 Wuyang Honda NWT150 Pro (compatibility mode), the 5-inch CFMOTO 800NK Standard and the 2026 Zontes 175V.
@@ -119,7 +124,7 @@ Open Settings → Diagnostics & Logs → Logs to enable Debug Mode, copy recent 
 
 ## Download and install
 
-[Download Android builds](https://github.com/LuoJuly/Carwithin_NIU/releases) for Android 8.0 or newer. The current source may include features missing from older builds.
+[Download Android builds](https://github.com/LuoJuly/Carwithin_NIU/releases) for Android 8.0 or newer. The current NIU source version is **1.5.1 (build 18)**. Published builds may be older.
 
 - Open Settings → Vehicle & Connection → Projection Mode to select a [NIU profile](../README.en.md#supported-devices). Selecting a model switches to its output mode. Review the recommendation after sign-in or choose manually.
 - Wi-Fi uses H.264 over TCP 11119. Choose the dashboard AP, phone hotspot, configured network or Wi-Fi Direct. Authorized protocols 20 and 21 offer experimental AP activation and network provisioning. See [setup and verification limits](../README.en.md#ble-provisioning-and-wi-fi-transport).

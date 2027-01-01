@@ -4,6 +4,11 @@
 
 For release packages, checksums, and full release assets, see [GitHub Releases](https://github.com/xmz28/CarWithin/releases).
 
+## Android 1.5.1 (18)
+
+- Bluetooth image projection now supports the same phone screen options as Wi-Fi. Choose the original screen, automatic detection or a manual selection in the Projection tab. Landscape mode and failed detection show the entire screen.
+- Wi-Fi video settings now offer Smart match (compatibility mode) alongside Follow system (default) for the H.264 level. Static animation optimization has a separate switch. Presets using the 1.5.44 strategy keep both features enabled.
+
 ## iOS 1.5.1 (51)
 
 - Enable Auto Full Screen on Start in your projection settings to enter full screen on the first frame. This iPhone option is off by default. Reconnecting after you exit will not reopen full screen.

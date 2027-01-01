@@ -70,6 +70,11 @@ Wi-Fi 投屏仅复用已授权、匹配当前预设且总线已知的蓝牙 21 �
 
 蓝牙车型默认开启「画面比例补偿」。当 CarLife 或 CarPlay 返回的画面与仪表比例不同时，自动保留完整画面并模糊填边。水平、垂直微调支持 50%–150%，默认各 100%。关闭补偿后可单独选择「拉伸铺满」。设置和参数快照按车型保存。
 
+## Android 1.5.1（构建 18）
+
+- 手机屏幕通过蓝牙图片投屏时，可在「投屏」页选择原始画面、智能识别或手动框选。横屏或识别失败时显示完整画面。
+- Wi-Fi 视频设置中的 H.264 等级新增「智能匹配（兼容模式）」，默认「跟随系统」。静止动效优化可以单独开关。旧版已开启 1.5.44 编码策略的配置保留两项效果。
+
 ## Android 1.4.2（构建 17）
 
 - 新增五羊本田 NWT150 Pro 2025 兼容档、春风 800NK 标准版 5 寸和升仕 175V 2026 款实验档。
@@ -117,7 +122,7 @@ Wi-Fi 投屏仅复用已授权、匹配当前预设且总线已知的蓝牙 21 �
 
 ## 下载与安装
 
-小牛分支当前源码版本为 **1.4.2（构建 17）**，最低 Android 8.0（API 26）。[下载 Android Release](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.5-niu.5)。同机 CarLife 可使用 OPPO Car+、小米 CarWith、vivo Jovi InCar 或独立百度 CarLife+。
+小牛分支当前源码版本为 **1.5.1（构建 18）**，最低 Android 8.0（API 26）。[下载 Android Release](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.5-niu.5)。同机 CarLife 可使用 OPPO Car+、小米 CarWith、vivo Jovi InCar 或独立百度 CarLife+。
 
 试装请选择 `release-test-signed.apk`。每次构建使用新的临时签名，无法覆盖其他签名安装的同包名应用。长期升级建议下载 `release-unsigned.apk`，用自己的固定密钥签名。
 

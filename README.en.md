@@ -10,6 +10,8 @@ iOS 1.5.1 (51) adds optional full screen on the first video frame on iPhone, an 
 
 iOS 1.4.2 (50) adds power and auto-lock controls under Background & Automation, lets Shortcuts stop a pending connection, and falls back to another HTTP port when port 80 is busy.
 
+Android 1.5.1 (build 18) adds portrait screen cropping for Bluetooth image projection and separate H.264 level and static animation controls for Wi-Fi projection.
+
 Android 1.4.2 (build 17) improves preview recovery and short navigation prompts on Android 8–11. See [Android setup](android/README.en.md) for new experimental profiles and background settings.
 
 This fork incorporates general fixes and other vehicle profiles from [the upstream changes](https://github.com/xmz28/CarWithin/compare/e5d6dc52...ec059144). NIU uses this fork’s existing connection settings and protocols. Download links point to published builds, which may be older than the source versions above.
