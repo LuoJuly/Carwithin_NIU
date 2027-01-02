@@ -185,13 +185,14 @@ internal object NiuKqiCloudAuthIntegration : NiuKqiCloudAuthHooks {
 
 internal object NiuKqiCloudTokens {
     private const val MAX_TTL_SECONDS = 31_536_000.0
-    private val accessExpiryKeys = listOf("expires_in", "expiresIn", "expire_in", "token_expires_in", "tokenExpiresIn")
+    private val relativeKeys = listOf("expires_in", "expiresIn", "expire_in")
+    private val accessExpiryKeys = relativeKeys + listOf("token_expires_in", "tokenExpiresIn")
     private val refreshExpiryKeys = listOf("refresh_token_expires_in", "refreshTokenExpiresIn")
 
     private fun firstNonBlank(vararg values: String?): String? =
         values.firstOrNull { !it.isNullOrBlank() }
 
-    private fun positiveSeconds(raw: Any?): Double? {
+    private fun positiveTime(raw: Any?): Double? {
         val value = when (raw) {
             is Number -> raw.toDouble()
             is String -> raw.trim().toDoubleOrNull()
@@ -205,8 +206,17 @@ internal object NiuKqiCloudTokens {
         for (source in sources) {
             for (key in keys) {
                 if (!source.has(key) || source.isNull(key)) continue
-                val seconds = positiveSeconds(source.opt(key)) ?: continue
-                val milliseconds = (minOf(seconds, MAX_TTL_SECONDS) * 1000.0).toLong()
+                val value = positiveTime(source.opt(key)) ?: continue
+                // NIU's *_expires_in fields can be absolute Unix deadlines despite the suffix.
+                // Keep standard OAuth aliases relative and never add the wall clock twice.
+                if (key !in relativeKeys) {
+                    when {
+                        value >= 1e12 && value < 1e13 -> return value.toLong()
+                        value >= 1e9 && value < 1e10 -> return (value * 1000.0).toLong()
+                        value > MAX_TTL_SECONDS -> continue
+                    }
+                }
+                val milliseconds = (minOf(value, MAX_TTL_SECONDS) * 1000.0).toLong()
                 if (milliseconds <= 0L) continue
                 return if (now > Long.MAX_VALUE - milliseconds) Long.MAX_VALUE
                 else now + milliseconds

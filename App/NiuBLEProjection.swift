@@ -13188,24 +13188,34 @@ enum NiuKqiCloud {
             tokenExpiry(from: info, keys: keys, now: now) ??
                 tokenExpiry(from: data, keys: keys, now: now)
         }
-        let expiresAt = deadline(["expires_in", "expiresIn", "expire_in", "token_expires_in", "tokenExpiresIn"])
+        let expiresAt = deadline(relativeExpiryKeys + ["token_expires_in", "tokenExpiresIn"])
         let refreshExpiresAt = refresh == nil ? nil : deadline(["refresh_token_expires_in", "refreshTokenExpiresIn"])
         return (token, refresh, expiresAt, refreshExpiresAt)
     }
 
+    private static let relativeExpiryKeys = ["expires_in", "expiresIn", "expire_in"]
+
     private static func tokenExpiry(from tokenInfo: [String: Any], keys: [String], now: Date) -> Date? {
         for key in keys {
             guard let raw = tokenInfo[key] else { continue }
-            let seconds: Double?
+            let value: Double?
             if let number = raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() {
-                seconds = number.doubleValue
+                value = number.doubleValue
             } else if let text = raw as? String {
-                seconds = Double(text.trimmingCharacters(in: .whitespacesAndNewlines))
+                value = Double(text.trimmingCharacters(in: .whitespacesAndNewlines))
             } else {
-                seconds = nil
+                value = nil
             }
-            guard let seconds, seconds.isFinite, seconds >= 0.001 else { continue }
-            return now.addingTimeInterval(min(seconds, 31_536_000))
+            guard let value, value.isFinite, value >= 0.001 else { continue }
+            // NIU may supply Unix deadlines. Standard OAuth aliases remain relative.
+            if !relativeExpiryKeys.contains(key) {
+                switch value {
+                case 1e12..<1e13: return Date(timeIntervalSince1970: value / 1000)
+                case 1e9..<1e10: return Date(timeIntervalSince1970: value)
+                default: if value > 31_536_000 { continue }
+                }
+            }
+            return now.addingTimeInterval(min(value, 31_536_000))
         }
         return nil
     }

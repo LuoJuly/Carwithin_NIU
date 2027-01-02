@@ -651,6 +651,50 @@ struct NiuBLEProjectionSmoke {
         }
     }
 
+    static func absoluteSessionChecks() async throws {
+        let nowSeconds = 1_700_000_000
+        let start = Date(timeIntervalSince1970: Double(nowSeconds))
+        for region in [NiuKqiRegion.domestic, .overseas] {
+            func login(_ access: Any, _ refresh: Any) -> NiuKqiCloudSession {
+                let token: [String: Any] = ["access_token": "first", "refresh_token": "refresh",
+                                            "token_expires_in": access]
+                return NiuKqiCloud.parseLoginSession(
+                    data: ["token": token, "refresh_token_expires_in": refresh],
+                    region: region, appId: "test", now: start)!
+            }
+            let seconds = login(nowSeconds + 3600, String(nowSeconds + 7200))
+            let millis = login(String((nowSeconds + 3600) * 1000), (nowSeconds + 7200) * 1000)
+            for session in [seconds, millis] {
+                precondition(session.expiresAt == start.addingTimeInterval(3600))
+                precondition(session.credentials().refreshExpiresAt == start.addingTimeInterval(7200))
+                precondition(!session.isUsable(now: start.addingTimeInterval(7200)))
+            }
+            for outlier in ["1e100", 99_999_999, 99_999_999_999] as [Any] {
+                let unknown = login(outlier, outlier)
+                precondition(unknown.expiresAt == nil && unknown.credentials().refreshExpiresAt == nil)
+            }
+            precondition(!login(nowSeconds, nowSeconds - 1).isUsable(now: start))
+            let stale = login(nowSeconds - 1, nowSeconds + 7200)
+            let state = CloudAuthTestState()
+            let transport: NiuKqiCloudExecutor = { spec in
+                state.append("methods", spec.method)
+                if spec.method == "GET" { return NiuKqiCloudJSON(value: ["ok": true]) }
+                return NiuKqiCloudJSON(value: [
+                    "access_token": "next", "refresh_token": "rotated",
+                    "token_expires_in": String(nowSeconds + 1200), "refresh_token_expires_in": nowSeconds + 86400
+                ])
+            }
+            for _ in 0..<2 {
+                _ = try await NiuKqiCloud.authenticatedGET(
+                    stale, url: region.vehicleListURL, transport: transport,
+                    now: { start }, leeway: 60, hooks: cloudTestHooks(state))
+            }
+            precondition(state.list("methods") == ["POST", "GET", "GET"])
+            precondition(stale.expiresAt == start.addingTimeInterval(1200))
+            precondition(stale.credentials().refreshExpiresAt == start.addingTimeInterval(86400))
+        }
+    }
+
     static func shortSessionChecks() async throws {
         let start = Date(timeIntervalSince1970: 1_700_000_000)
         let record = NiuKqiCloudKeepLogin.StoredRecord(
@@ -702,6 +746,7 @@ struct NiuBLEProjectionSmoke {
     static func cloudAuthChecks() async throws {
         try await myDevicesChecks()
         try await niuExpiryChecks()
+        try await absoluteSessionChecks()
         try await shortSessionChecks()
         let fixedNow = Date(timeIntervalSince1970: 1_700_000_000)
         let digest = NiuKqiCloud.passwordHash("synthetic-password")
