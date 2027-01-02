@@ -100,8 +100,8 @@ internal fun NiuKqiCredentialScreen(
     var operation by remember { mutableStateOf(0L) }
     var beganAt by remember { mutableStateOf(0L) }
 
-    fun reportStage(stage: String) {
-        val elapsed = (android.os.SystemClock.elapsedRealtime() - beganAt).coerceAtLeast(0L)
+    fun reportStage(stage: String, startedAt: Long = beganAt) {
+        val elapsed = (android.os.SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(0L)
         // stage is always a local constant/enum. Never append server text or identifiers.
         NiuBleDiagnosticLog.shared().record(NiuLoc.template(
             "小牛账号 #{1} · {2} · {3} 毫秒", operation, stage, elapsed))
@@ -132,11 +132,20 @@ internal fun NiuKqiCredentialScreen(
         fleet = emptyList()
         retryList = false
         if (!standalone || saved == null || choices.isNotEmpty() || cloud != null) return@LaunchedEffect
+        val refreshStarted = android.os.SystemClock.elapsedRealtime()
         try {
             val login = withContext(Dispatchers.IO) { NiuKqiCredentialVault.switchingLogin() }
                 ?: return@LaunchedEffect
             val list = loadedList?.takeIf { it.first === login.first }?.second ?: withContext(Dispatchers.IO) {
-                NiuKqiCloud.readVehicleList { NiuKqiCloud.fetchBoundVehicles(login.first).getOrThrow() }
+                NiuKqiCloud.fetchBoundVehicles(login.first, onFallback = { reason ->
+                    reportStage("refresh/my-devices/$reason · fallback=scooter", refreshStarted)
+                }).also { vehicles ->
+                    reportStage(when {
+                        vehicles.isEmpty() -> "refresh/empty"
+                        vehicles.first().fromMyDevices -> "refresh/my-devices/ok"
+                        else -> "refresh/scooter/ok"
+                    }, refreshStarted)
+                }
             }
             if (!busy && cloud == null && NiuKqiCredentialVault.current()?.normalizedMac == saved?.normalizedMac &&
                 NiuKqiCredentialVault.switchingLogin() === login) {
@@ -146,8 +155,11 @@ internal fun NiuKqiCredentialScreen(
             }
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
-        } catch (_: Exception) {
-            if (!busy) retryList = true
+        } catch (error: Exception) {
+            if (!busy) {
+                reportStage("refresh/${NiuSignInIssue.listDiagnostic(error)}", refreshStarted)
+                retryList = true
+            }
         }
     }
 
@@ -379,9 +391,11 @@ internal fun NiuKqiCredentialScreen(
                 message = "正在获取车辆…"
                 reportStage(if (retryListOnly) "list/manual-retry" else "list/start")
                 val list = withContext(Dispatchers.IO) {
-                    NiuKqiCloud.readVehicleList(onRetry = { first ->
+                    NiuKqiCloud.fetchBoundVehicles(session, onFallback = { reason ->
+                        reportStage("list/my-devices/$reason · fallback=scooter")
+                    }, onRetry = { first ->
                         reportStage("list/1/${first.name.lowercase()} · retry=2")
-                    }) { NiuKqiCloud.fetchBoundVehicles(session).getOrThrow() }
+                    })
                 }
                 if (NiuKqiCredentialVault.selectionEpoch() != selectionEpoch) {
                     busy = false
@@ -393,15 +407,16 @@ internal fun NiuKqiCredentialScreen(
                 }
                 loadedList = session to list
                 choices = list
-                when (list.size) {
-                    0 -> {
+                if (list.isNotEmpty()) reportStage(if (list.first().fromMyDevices) "list/my-devices/ok" else "list/scooter/ok")
+                when {
+                    list.isEmpty() -> {
                         busy = false
                         failed = true
                         retrySignInList = session.isUsable()
                         reportStage("list/empty")
                         message = "此账号下未找到车辆。请在小牛电动 App 中确认车辆已绑定后重试。"
                     }
-                    1 -> selectVehicle(session, list.single())
+                    list.size == 1 && !list.first().fromMyDevices -> selectVehicle(session, list.single())
                     else -> {
                         busy = false
                         message = null
@@ -414,7 +429,7 @@ internal fun NiuKqiCredentialScreen(
                 failed = true
                 val issue = NiuSignInIssue.from(error)
                 if (cloud != null) {
-                    reportStage("list/${NiuSignInIssue.diagnostic(error)}")
+                    reportStage("list/${NiuSignInIssue.listDiagnostic(error)}")
                     retrySignInList = cloud?.isUsable() == true && !NiuKqiCloudAuth.isAuthLoss(error) &&
                         (error as? NiuKqiCloudError)?.authRequired != true
                     if (!retrySignInList) cloud = null
@@ -532,7 +547,8 @@ internal fun NiuKqiCredentialScreen(
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 if (choices.isNotEmpty()) {
                     if (standalone) Text("选择车辆", style = MaterialTheme.typography.titleMedium)
-                    Text("按车型和 SN 尾号选择，仪表预设将保留。", style = MaterialTheme.typography.bodyMedium)
+                    Text(if (choices.first().fromMyDevices) "车辆来自「我的设备」。请核对车型和 SN 尾号后选择。"
+                        else "按车型和 SN 尾号选择，仪表预设将保留。", style = MaterialTheme.typography.bodyMedium)
                     choices.forEach { vehicle ->
                         androidx.compose.material3.OutlinedButton(
                             onClick = { cloud?.let { selectVehicle(it, vehicle) } },
@@ -644,7 +660,7 @@ internal fun NiuKqiCredentialScreen(
                             }
                         } else {
                             RawText(summary, style = MaterialTheme.typography.titleMedium)
-                            if (retryList) TextButton(enabled = !busy, onClick = { listRequest++ }) {
+                            if (retryList) TextButton(enabled = !busy, onClick = { loadedList = null; listRequest++ }) {
                                 Text("车辆列表读取失败，点此重试")
                             }
                         }

@@ -20,6 +20,93 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 class NiuKqiCloudAuthTest {
+    @Test fun myDevicesOnlyRecognisesTopLevelScooters() {
+        fun read(body: String) = NiuKqiCloud.parseDeviceVehicles(JSONObject(body))
+        val mixed = """[
+            {"sn_id":"CAR123","scooter_name":"A","sku_name":"NXT",
+             "devices_array":[{"device_id":"BATTERY","sn_id":"BATTERY","scooter_name":"X","sku_name":"Y"}]},
+            {"sn_id":"CAR123","scooter_name":"A","sku_name":"NXT"},
+            {"sn_id":"CAR456","product_type":"NX","index_scooter_img":"https://img.niu.com/sample.png"},
+            {"device_id":"ACCESSORY","sn_id":"OTHER1","scooter_name":"A","sku_name":"X"},
+            {"device_type":"battery","sn_id":"OTHER2","scooter_name":"A","sku_name":"X"},
+            {"sn_id":"OTHER3","belong_sn":"CAR123","sku_name":"X","scooter_name":"X"},
+            {"sn_id":"OTHER4","is_attach_device":true,"sku_name":"X","scooter_name":"X"},
+            {"sn_id":"OTHER5","is_attach_device":1,"sku_name":"X","scooter_name":"X"},
+            {"sn_id":"../reject","scooter_name":"A","sku_name":"X"},
+            {"sn_id":123456,"sku_name":"X","scooter_name":"X"},
+            {"sn_id":"OTHER6","sku_name":"X"},
+            {"device_id":"ACCESSORY"}, null
+        ]"""
+        for (array in listOf(mixed, """{"items":$mixed}""", """{"list":$mixed}""")) {
+            val vehicles = read("""{"status":0,"data":$array}""")
+            assertEquals(listOf("CAR123", "CAR456"), vehicles.map { it.sn })
+            assertEquals("NXT", vehicles[0].model)
+            assertEquals("NX", vehicles[1].name)
+        }
+        assertTrue(read("""{"status":0,"data":[{"device_id":"A","device_type":"battery"}]}""").isEmpty())
+        assertTrue(read("""{"status":0,"data":[]}""").isEmpty())
+        assertTrue(read("""{"status":0,"data":{"devices_array":$mixed}}""").isEmpty())
+    }
+
+    @Test fun bothRegionsReadMyDevicesFirstAndNeverMixVehicleSources() = kotlinx.coroutines.runBlocking {
+        for (region in NiuKqiRegion.entries) {
+            val session = NiuKqiCloudSession("fixture", region, "test")
+            val preferred = FakeTransport {
+                assertEquals("GET", it.method)
+                assertEquals("fixture", it.token)
+                assertTrue(it.isMyDevices && it.isVehicleList && it.keepEnvelope && it.strictEnvelopeStatus)
+                assertEquals(region.apiHost + "v5/user/devices/list", it.url.substringBefore('?'))
+                assertNotNull(it.url.substringAfter("?_=").toIntOrNull())
+                JSONObject("""{"status":0,"data":[{"sn_id":"CAR123","scooter_name":"A","sku_name":"NX"}]}""")
+            }
+            val selected = NiuKqiCloud.fetchBoundVehicles(session, preferred, onFallback = { fail() }).single()
+            assertTrue(selected.fromMyDevices)
+            assertEquals("CAR123", selected.sn)
+            assertEquals(1, preferred.requests.size)
+            for (code in listOf(0, 200, 404, 405, 410, 500, 503)) {
+                val fallback = FakeTransport {
+                    if (it.isMyDevices) {
+                        if (code != 0) throw NiuKqiCloudError("private-data", code)
+                        JSONObject("""{"status":0,"data":[{"device_id":"battery"}]}""")
+                    } else {
+                        assertEquals("GET", it.method)
+                        assertEquals(region.apiHost + "v5/scooter/list", it.url)
+                        assertEquals("fixture", it.token)
+                        JSONObject("""{"status":0,"data":[{"sn_id":"ALT123"}]}""")
+                    }
+                }
+                val events = mutableListOf<String>()
+                val alt = NiuKqiCloud.fetchBoundVehicles(session, fallback, onFallback = { events.add(it) })
+                assertEquals("ALT123", alt.single().sn)
+                assertFalse(alt.single().fromMyDevices)
+                assertEquals(listOf(true, false), fallback.requests.map { it.isMyDevices })
+                assertFalse(events.single().contains("private-data"))
+            }
+            for ((http, status) in listOf(302 to null, 401 to null, 403 to null, 429 to null, 200 to 20014, 200 to 1131)) {
+                val failure = FakeTransport { throw NiuKqiCloudError("private-data", http, status) }
+                val error = runCatching { NiuKqiCloud.fetchBoundVehicles(session, failure) }.exceptionOrNull()
+                assertTrue(error is NiuKqiCloudError)
+                assertTrue(failure.requests.single().isMyDevices)
+            }
+        }
+    }
+
+    @Test fun secondaryNetworkRetryDoesNotReopenMyDevicesOrResubmitLogin() = kotlinx.coroutines.runBlocking {
+        val session = NiuKqiCloudSession("fixture", NiuKqiRegion.DOMESTIC, "test")
+        var count = 0
+        val transport = FakeTransport {
+            when (++count) {
+                1 -> throw NiuKqiCloudError("service", 500)
+                2 -> throw java.net.SocketTimeoutException()
+                else -> JSONObject("""{"status":0,"data":[{"sn_id":"ALT555"}]}""")
+            }
+        }
+        val list = NiuKqiCloud.fetchBoundVehicles(session, transport)
+        assertEquals("ALT555", list.single().sn)
+        assertEquals(listOf(true, false, false), transport.requests.map { it.isMyDevices })
+        assertTrue(transport.requests.all { it.method == "GET" && it.form == null })
+    }
+
     @Test fun manualLoginClassifiesFailuresWithoutDisplayingServerText() {
         val untrusted = "untrusted-detail"
         val cases = listOf(
@@ -60,6 +147,49 @@ class NiuKqiCloudAuthTest {
             }
             fail("expected rejection")
         } catch (_: NiuKqiCloudError) { }
+    }
+
+    @Test fun listFailuresKeepTheSessionForOneManualReadWithoutSigningInAgain() {
+        for (region in NiuKqiRegion.entries) {
+            for (code in listOf(429, 500, 503, 599)) {
+                val session = NiuKqiCloudSession(
+                    "fixture", region, "test", expiresAt = nowBase + 3_600_000L,
+                    refreshToken = "refresh", fallbackAccount = "fixture", fallbackPasswordHash = hash,
+                )
+                val read = readRequest(session)
+                assertTrue(read.isVehicleList)
+                assertFalse(read.copy(method = "POST").isVehicleList)
+                assertFalse(read.copy(form = emptyMap()).isVehicleList)
+                assertFalse(read.copy(url = region.apiHost + "v5/scooter/detail/test").isVehicleList)
+                assertFalse(read.copy(url = "https://unrelated.test/v5/scooter/list").isVehicleList)
+                val hooks = RecordingHooks()
+                var calls = 0
+                val transport = FakeTransport {
+                    assertTrue(it.isVehicleList)
+                    assertEquals("fixture", it.token)
+                    if (++calls == 1) throw NiuKqiCloudError("private-data", httpCode = code)
+                    JSONObject("""{"data":[{"sn":"TEST-1"}]}""")
+                }
+                fun get() = NiuKqiCloudAuth.authenticatedRead(
+                    session, read, transport, { nowBase }, hooks = hooks,
+                )
+                val outage = failure { get() }
+                assertEquals(1, calls)
+                assertFalse(NiuKqiCloudAuth.isAuthLoss(outage))
+                assertEquals(
+                    if (code == 429) "账户已登录，车辆列表请求过于频繁。请稍后点「重新获取车辆」。"
+                    else "账户已登录，车辆列表服务暂时不可用。请稍后点「重新获取车辆」。",
+                    NiuKqiCloud.listFailureMessage(outage),
+                )
+                assertEquals("service · HTTP=${code / 100}xx · status=unknown · code=$code",
+                    NiuSignInIssue.listDiagnostic(outage))
+                assertFalse(NiuSignInIssue.diagnostic(outage).contains("code="))
+                assertTrue(session.hasRenewalMaterial)
+                assertEquals("TEST-1", NiuKqiCloud.parseBoundVehicles(get()).single().sn)
+                assertEquals(2, calls)
+                assertTrue(hooks.manual.isEmpty() && hooks.rejected.isEmpty() && hooks.renewed.isEmpty())
+            }
+        }
     }
 
     @Test fun accountAndVehicleChangesInvalidateAnUnfinishedSelection() {

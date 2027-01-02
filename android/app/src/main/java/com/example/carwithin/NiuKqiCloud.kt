@@ -8,6 +8,8 @@ import java.net.URLEncoder
 import java.security.MessageDigest
 import java.util.Locale
 import kotlin.math.roundToInt
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 /**
  * Read-only NIU cloud calls needed to obtain a vehicle's BLE credentials.
@@ -24,7 +26,10 @@ import kotlin.math.roundToInt
  */
 internal enum class NiuKqiRegion(val accountHost: String, val apiHost: String) {
     OVERSEAS("https://account-fk.niu.com/", "https://app-api-fk.niu.com/"),
-    DOMESTIC("https://account.niu.com/", "https://app-api.niu.com/"),
+    DOMESTIC("https://account.niu.com/", "https://app-api.niu.com/");
+
+    val vehicleListUrl: String get() = apiHost + "v5/scooter/list"
+    val myDevicesUrl: String get() = apiHost + "v5/user/devices/list"
 }
 
 internal class NiuKqiCloudSession(
@@ -95,6 +100,7 @@ internal data class NiuKqiBoundVehicle(
     val name: String,
     val model: String,
     val artwork: NiuWidgetArt = NiuWidgetArt(),
+    val fromMyDevices: Boolean = false,
 ) {
     val displayName: String get() = if (model.isBlank() || name == model) name else "$name · $model"
     val selectionLabel: String get() = "$displayName · SN …" + if (sn.length > 4) sn.takeLast(4) else "****"
@@ -393,6 +399,8 @@ internal object NiuKqiCloud {
         is java.io.IOException -> "账户已登录，无法连接小牛云。请检查手机能否上网。"
         is NiuKqiCloudError -> when {
             error.authRequired -> error.message ?: vehicleListRetryMessage
+            error.httpCode == 429 -> "账户已登录，车辆列表请求过于频繁。请稍后点「重新获取车辆」。"
+            (error.httpCode ?: 0) in 500..599 -> "账户已登录，车辆列表服务暂时不可用。请稍后点「重新获取车辆」。"
             error.message in setOf("车辆列表格式无效", "车辆条目格式无效", "车辆条目缺少 SN") ->
                 "账户已登录，车辆列表格式异常。请导出日志反馈。"
             else -> vehicleListRetryMessage
@@ -401,22 +409,61 @@ internal object NiuKqiCloud {
     }
 
     private const val vehicleListRetryMessage =
-        "账户已登录，但未能读取车辆列表。请在小牛 APP 中重新登录账号然后回到 Carwithin 重新登录账号尝试，或检查网络后重试。"
+        "账户已登录，暂时无法读取车辆列表。请检查网络后点「重新获取车辆」。"
 
-    fun fetchBoundVehicles(session: NiuKqiCloudSession): Result<List<NiuKqiBoundVehicle>> {
-        return try {
-            val response = authenticatedGet(
-                session = session,
-                url = session.region.apiHost + "v5/scooter/list",
-                keepEnvelope = true,
-            )
-            Result.success(parseBoundVehicles(response))
-        } catch (error: NiuKqiCloudError) {
-            Result.failure(error)
-        } catch (error: RuntimeException) {
-            Result.failure(NiuKqiCloudError(error.message ?: "读取车辆列表失败"))
+    // Keep the selected route across the one allowed network retry. A failed
+    // secondary GET must not send another request to My Devices.
+    internal suspend fun fetchBoundVehicles(
+        session: NiuKqiCloudSession,
+        transport: NiuKqiCloudTransport = cloudTransport,
+        onFallback: (String) -> Unit = {},
+        onRetry: (NiuSignInIssue) -> Unit = {},
+    ): List<NiuKqiBoundVehicle> {
+        val context = currentCoroutineContext()
+        var useDevices = true
+        return readVehicleList(onRetry) {
+            context.ensureActive()
+            if (useDevices) {
+                val vehicles = readMyDevices(session, transport, onFallback)
+                if (vehicles.isNotEmpty()) return@readVehicleList vehicles
+                useDevices = false
+                context.ensureActive()
+            }
+            readScooterList(session, transport)
         }
     }
+
+    private fun canTryScooterList(error: NiuKqiCloudError): Boolean {
+        if (error.authRequired || (error.cloudStatus ?: 0) != 0) return false
+        return when (error.httpCode) {
+            in 200..299, 404, 405, 410, in 500..599 -> true
+            else -> false
+        }
+    }
+
+    private fun readMyDevices(
+        session: NiuKqiCloudSession,
+        transport: NiuKqiCloudTransport,
+        onFallback: (String) -> Unit = {},
+    ): List<NiuKqiBoundVehicle> {
+        val vehicles = try {
+            parseDeviceVehicles(authenticatedGet(
+                session, session.region.myDevicesUrl + "?_=" + kotlin.random.Random.nextInt(),
+                keepEnvelope = true, strictEnvelopeStatus = true, transport = transport,
+            ))
+        } catch (error: NiuKqiCloudError) {
+            if (!canTryScooterList(error)) throw error
+            onFallback(NiuSignInIssue.listDiagnostic(error))
+            return emptyList()
+        }
+        if (vehicles.isEmpty()) onFallback("no-vehicles")
+        return vehicles
+    }
+
+    private fun readScooterList(session: NiuKqiCloudSession, transport: NiuKqiCloudTransport) =
+        parseBoundVehicles(authenticatedGet(
+            session, session.region.vehicleListUrl, keepEnvelope = true, transport = transport,
+        ))
 
     /**
      * Read-only battery/range snapshot for the already selected bound vehicle in the
@@ -866,6 +913,27 @@ internal object NiuKqiCloud {
         return parseBatteryInfoData(data)
     }
 
+    internal fun parseDeviceVehicles(response: JSONObject): List<NiuKqiBoundVehicle> {
+        val data = response.opt("data")
+        val items = when (data) {
+            is org.json.JSONArray -> data
+            is JSONObject -> data.optJSONArray("items") ?: data.optJSONArray("list")
+            else -> null
+        } ?: return emptyList()
+        val serial = Regex("[A-Za-z0-9_-]{4,64}")
+        // NIU My Devices groups its accessories in devices_array. Never recurse into it.
+        return (0 until items.length()).mapNotNull { i ->
+            val item = items.optJSONObject(i) ?: return@mapNotNull null
+            if (item.has("device_id") || item.has("device_type") || item.has("belong_sn") ||
+                item.opt("is_attach_device")?.toString()?.lowercase(Locale.ROOT) in setOf("1", "true")) return@mapNotNull null
+            val sn = firstString(item, "sn_id")?.takeIf(serial::matches) ?: return@mapNotNull null
+            val model = firstString(item, "sku_name", "product_type") ?: return@mapNotNull null
+            val name = firstString(item, "scooter_name")
+            if (name == null && firstString(item, "index_scooter_img") == null) return@mapNotNull null
+            NiuKqiBoundVehicle(sn, name ?: model, model, NiuWidgetArt.parse(item), fromMyDevices = true)
+        }.distinctBy { it.sn }
+    }
+
     internal fun parseBoundVehicles(response: JSONObject): List<NiuKqiBoundVehicle> {
         val items = vehicleArray(response) ?: throw NiuKqiCloudError("车辆列表格式无效")
         return (0 until items.length()).map { index ->
@@ -887,7 +955,9 @@ internal object NiuKqiCloud {
             ))
         }.getOrDefault(NiuWidgetArt())
         if (detail.angled.isNotEmpty() || detail.angledNight.isNotEmpty()) return detail
-        val item = fetchBoundVehicles(session).getOrNull()?.firstOrNull { it.sn == sn }?.artwork ?: return detail
+        val item = runCatching {
+            readMyDevices(session, cloudTransport).ifEmpty { readScooterList(session, cloudTransport) }
+        }.getOrNull()?.firstOrNull { it.sn == sn }?.artwork ?: return detail
         return item.copy(day = detail.day + item.day, night = detail.night + item.night)
     }
 
@@ -935,6 +1005,7 @@ internal object NiuKqiCloud {
         keepEnvelope: Boolean = false,
         timeout: Int = TIMEOUT_MILLIS,
         strictEnvelopeStatus: Boolean = false,
+        transport: NiuKqiCloudTransport = cloudTransport,
     ): JSONObject = NiuKqiCloudAuth.authenticatedRead(
         session = session,
         request = NiuKqiCloudRequest(
@@ -945,7 +1016,7 @@ internal object NiuKqiCloud {
             timeout = timeout,
             strictEnvelopeStatus = strictEnvelopeStatus,
         ),
-        transport = cloudTransport,
+        transport = transport,
     )
 
     private fun request(
@@ -979,6 +1050,7 @@ internal object NiuKqiCloud {
             setRequestProperty("User-Agent", userAgentForHost(requestUrl.host))
             setRequestProperty("X-No-Encrypt", "1")
             setRequestProperty("Accept", "application/json")
+            if (request.isMyDevices) setRequestProperty("Content-Type", "application/json")
             request.token?.let { setRequestProperty("token", it) }
         }
         try {
@@ -994,6 +1066,10 @@ internal object NiuKqiCloud {
                 connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
             }
             val code = connection.responseCode
+            // A gateway error must not be interpreted as an expired login or an empty list.
+            if (request.isVehicleList && (code == 429 || code in 500..599)) {
+                throw NiuKqiCloudError("HTTP $code", httpCode = code)
+            }
             if (request.form != null && request.strictEnvelopeStatus && code !in 200..299) {
                 throw NiuKqiCloudError("HTTP $code", httpCode = code)
             }
@@ -1078,6 +1154,12 @@ internal enum class NiuSignInIssue(val text: String) {
                 else -> "unknown"
             }
             return "${issue.name.lowercase()} · HTTP=$http · status=$business"
+        }
+
+        fun listDiagnostic(error: Throwable): String {
+            val code = (error as? NiuKqiCloudError)?.httpCode ?: return diagnostic(error)
+            return if (code == 429 || code in 500..599) "${diagnostic(error)} · code=$code"
+            else diagnostic(error)
         }
 
         fun from(error: Throwable): NiuSignInIssue = when (error) {

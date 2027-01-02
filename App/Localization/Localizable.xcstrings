@@ -64185,13 +64185,46 @@
         }
       }
     },
-    "账户已登录，但未能读取车辆列表。请在小牛 APP 中重新登录账号然后回到 Carwithin 重新登录账号尝试，或检查网络后重试。": {
+    "车辆来自「我的设备」。请核对车型和 SN 尾号后选择。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Account signed in, but vehicle list could not be read. Sign in again in NIU APP, return to CarWith and sign in again, or check network and retry."
+            "value": "Vehicles from My Devices. Check the model and the last four characters of the serial number before selecting."
+          }
+        }
+      }
+    },
+    "账户已登录，车辆列表服务暂时不可用。请稍后点「重新获取车辆」。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You’re signed in. The vehicle list is temporarily unavailable. Tap “Retry vehicle list” later."
+          }
+        }
+      }
+    },
+    "账户已登录，车辆列表请求过于频繁。请稍后点「重新获取车辆」。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You’re signed in. Too many vehicle list requests. Tap “Retry vehicle list” later."
+          }
+        }
+      }
+    },
+    "账户已登录，暂时无法读取车辆列表。请检查网络后点「重新获取车辆」。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You’re signed in. Check your connection, then tap “Retry vehicle list”."
           }
         }
       }

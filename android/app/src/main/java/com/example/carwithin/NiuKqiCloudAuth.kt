@@ -14,6 +14,13 @@ internal data class NiuKqiCloudRequest(
     val timeout: Int = 15_000,
     val strictEnvelopeStatus: Boolean = false,
 ) {
+    val isMyDevices: Boolean
+        get() = method == "GET" && form == null &&
+            NiuKqiRegion.entries.any { url.substringBefore('?') == it.myDevicesUrl }
+
+    val isVehicleList: Boolean
+        get() = isMyDevices || (method == "GET" && form == null && NiuKqiRegion.entries.any { url == it.vehicleListUrl })
+
     override fun toString() = "NiuKqiCloudRequest(method=$method)"
 }
 

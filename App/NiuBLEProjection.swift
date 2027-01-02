@@ -12004,6 +12004,9 @@ enum NiuKqiRegion: Sendable, Equatable {
         case .overseas: return "https://app-api-fk.niu.com/"
         }
     }
+
+    var vehicleListURL: String { apiHost + "v5/scooter/list" }
+    var myDevicesURL: String { apiHost + "v5/user/devices/list" }
 }
 
 struct NiuKqiCloudSessionCredentials: Sendable {
@@ -12196,6 +12199,17 @@ struct NiuKqiCloudRequestSpec: Sendable {
     let keepEnvelope: Bool
     let timeout: TimeInterval
     let strictStatus: Bool
+
+    var isMyDevices: Bool {
+        guard method == "GET", form == nil else { return false }
+        let path = url.prefix { $0 != "?" }
+        return path == NiuKqiRegion.domestic.myDevicesURL || path == NiuKqiRegion.overseas.myDevicesURL
+    }
+
+    var isVehicleList: Bool {
+        isMyDevices || (method == "GET" && form == nil &&
+            (url == NiuKqiRegion.domestic.vehicleListURL || url == NiuKqiRegion.overseas.vehicleListURL))
+    }
 
     func withToken(_ token: String) -> Self {
         NiuKqiCloudRequestSpec(method: method, url: url, token: token, form: form,
@@ -12935,6 +12949,7 @@ struct NiuKqiBoundVehicle: Sendable, Equatable {
     let name: String
     let model: String
     var art = NiuVehicleArt()
+    var fromMyDevices = false
 
     var displayName: String {
         model.isEmpty || model == name ? name : "\(name) · \(model)"
@@ -12993,6 +13008,13 @@ enum NiuSignInIssue: String, Error, Sendable {
             if let status { business = status == 0 ? "ok" : "rejected" }
         }
         return "\(issue.rawValue) · HTTP=\(http) · status=\(business)"
+    }
+
+    static func listDiagnostic(_ error: Error) -> String {
+        let summary = diagnostic(error)
+        guard let cloud = error as? NiuKqiError, case .response(_, let code?, _) = cloud,
+              code == 429 || (500...599).contains(code) else { return summary }
+        return summary + " · code=\(code)"
     }
 
     static func classify(_ error: Error) -> Self {
@@ -13824,20 +13846,47 @@ enum NiuKqiCloud {
         return try parse(data, fallbackMac: mac)
     }
 
-    /// Return all vehicles bound to the signed-in account.
+    /// Prefer the signed-in user's My Devices list. Only the current read may be
+    /// retried on a connection error. Switching routes never restarts sign-in.
     static func fetchBoundVehicles(
         _ session: NiuKqiCloudSession,
+        transport: @escaping NiuKqiCloudExecutor = NiuKqiCloud.defaultExecutor,
+        onFallback: (@MainActor (String) -> Void)? = nil,
         onRetry: (@MainActor (NiuSignInIssue) -> Void)? = nil
     ) async throws -> [NiuKqiBoundVehicle] {
-        do {
-            return try await readVehicleList(session)
-        } catch let error as URLError where shouldRetryVehicleList(error) {
-            // Retry just the read, in this login task. Cancellation stops the retry.
+        var useDevices = true
+        var retried = false
+        while true {
             try Task.checkCancellation()
-            await onRetry?(.classify(error))
-            try await Task.sleep(nanoseconds: 650_000_000)
-            try Task.checkCancellation()
-            return try await readVehicleList(session)
+            do {
+                let url = useDevices
+                    ? session.region.myDevicesURL + "?_=" + String(Int32.random(in: Int32.min...Int32.max))
+                    : session.region.vehicleListURL
+                let response = try await authenticatedGET(
+                    session, url: url, keepEnvelope: true, strictStatus: useDevices, transport: transport
+                )
+                if !useDevices { return try parseBoundVehicles(response) }
+                let vehicles = parseDeviceVehicles(response)
+                if !vehicles.isEmpty { return vehicles }
+                useDevices = false
+                await onFallback?("no-vehicles")
+            } catch let error as NiuKqiError where useDevices && canTryScooterList(error) {
+                useDevices = false
+                await onFallback?(NiuSignInIssue.listDiagnostic(error))
+            } catch let error as URLError where !retried && shouldRetryVehicleList(error) {
+                retried = true
+                try Task.checkCancellation()
+                await onRetry?(.classify(error))
+                try await Task.sleep(nanoseconds: 650_000_000)
+            }
+        }
+    }
+
+    private static func canTryScooterList(_ error: NiuKqiError) -> Bool {
+        guard case .response(_, let code?, let status) = error, (status ?? 0) == 0 else { return false }
+        switch code {
+        case 200...299, 404, 405, 410, 500...599: return true
+        default: return false
         }
     }
 
@@ -13856,22 +13905,37 @@ enum NiuKqiCloud {
             switch cloud {
             case .authRequired(let message):
                 return message
+            case .response(_, 429, _):
+                return NiuBLECL("账户已登录，车辆列表请求过于频繁。请稍后点「重新获取车辆」。")
+            case .response(_, let code?, _) where (500...599).contains(code):
+                return NiuBLECL("账户已登录，车辆列表服务暂时不可用。请稍后点「重新获取车辆」。")
             case .message(NiuBLECL("车辆列表格式无效")), .message(NiuBLECL("车辆条目缺少 SN")):
                 return NiuBLECL("账户已登录，车辆列表格式异常。请导出日志反馈。")
             default:
                 break
             }
         }
-        return NiuBLECL("账户已登录，但未能读取车辆列表。请在小牛 APP 中重新登录账号然后回到 Carwithin 重新登录账号尝试，或检查网络后重试。")
+        return NiuBLECL("账户已登录，暂时无法读取车辆列表。请检查网络后点「重新获取车辆」。")
     }
 
-    private static func readVehicleList(_ session: NiuKqiCloudSession) async throws -> [NiuKqiBoundVehicle] {
-        let response = try await authenticatedGET(
-            session,
-            url: session.region.apiHost + "v5/scooter/list",
-            keepEnvelope: true
-        )
-        return try parseBoundVehicles(response)
+    static func parseDeviceVehicles(_ response: [String: Any]) -> [NiuKqiBoundVehicle] {
+        let data = response["data"] as? [String: Any]
+        guard let entries = response["data"] as? [Any] ?? data?["items"] as? [Any]
+                ?? data?["list"] as? [Any] else { return [] }
+        // Accessories use device_id and device_type. Never traverse devices_array.
+        let vehicles = entries.compactMap { entry -> NiuKqiBoundVehicle? in
+            guard let item = entry as? [String: Any],
+                  item["device_id"] == nil, item["device_type"] == nil, item["belong_sn"] == nil,
+                  !["1", "true"].contains(String(describing: item["is_attach_device"] ?? false).lowercased()),
+                  let sn = firstString(in: item, keys: ["sn_id"]),
+                  sn.range(of: "^[A-Za-z0-9_-]{4,64}$", options: .regularExpression) != nil,
+                  let model = firstString(in: item, keys: ["sku_name", "product_type"]) else { return nil }
+            let name = firstString(in: item, keys: ["scooter_name"])
+            guard name != nil || firstString(in: item, keys: ["index_scooter_img"]) != nil else { return nil }
+            return NiuKqiBoundVehicle(sn: sn, name: name ?? model, model: model,
+                                      art: NiuVehicleArt.parse(item), fromMyDevices: true)
+        }
+        return NiuKqiBoundVehicle.unique(vehicles)
     }
 
     static func parseBoundVehicles(_ response: [String: Any]) throws -> [NiuKqiBoundVehicle] {
@@ -14059,6 +14123,9 @@ enum NiuKqiCloud {
         request.setValue(Self.userAgent(forHost: target.host), forHTTPHeaderField: "User-Agent")
         request.setValue("1", forHTTPHeaderField: "X-No-Encrypt")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if spec.isMyDevices {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
         if let token = spec.token { request.setValue(token, forHTTPHeaderField: "token") }
         if let form = spec.form {
             request.setValue("application/x-www-form-urlencoded; charset=UTF-8",
@@ -14078,6 +14145,10 @@ enum NiuKqiCloud {
         let (body, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else {
             throw NiuKqiError.message(NiuBLECL("云端未返回 HTTP 响应"))
+        }
+        // Do not interpret a gateway response as an expired login or an empty list.
+        if spec.isVehicleList, http.statusCode == 429 || (500...599).contains(http.statusCode) {
+            throw NiuKqiError.response(NiuBLECL("云端请求失败"), httpStatus: http.statusCode, cloudStatus: nil)
         }
         if spec.form != nil, spec.strictStatus, !(200...299).contains(http.statusCode) {
             throw NiuKqiError.response(NiuBLECL("云端请求失败"), httpStatus: http.statusCode, cloudStatus: nil)

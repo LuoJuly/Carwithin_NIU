@@ -488,7 +488,73 @@ private func cloudTestHooks(_ state: CloudAuthTestState) -> NiuKqiCloudAuthHooks
 
 @main
 struct NiuBLEProjectionSmoke {
+    static func myDevicesChecks() async throws {
+        let car: [String: Any] = [
+            "sn_id": "CAR123", "scooter_name": "A", "sku_name": "NXT",
+            "devices_array": [["sn_id": "NESTED", "device_id": "battery", "scooter_name": "X", "sku_name": "X"]]
+        ]
+        let mixed: [Any] = [
+            car, car, ["sn_id": "CAR456", "product_type": "NX", "index_scooter_img": "https://img.niu.com/test.png"],
+            ["sn_id": "OTHER", "scooter_name": "X", "sku_name": "X", "device_id": "battery"],
+            ["sn_id": "OTHER", "scooter_name": "X", "sku_name": "X", "device_type": "battery"],
+            ["sn_id": "OTHER", "scooter_name": "X", "sku_name": "X", "belong_sn": "CAR123"],
+            ["sn_id": "OTHER", "scooter_name": "X", "sku_name": "X", "is_attach_device": true],
+            ["sn_id": "OTHER", "scooter_name": "X", "sku_name": "X", "is_attach_device": 1],
+            ["sn_id": "../reject", "scooter_name": "X", "sku_name": "X"],
+            ["sn_id": 1234, "scooter_name": "X", "sku_name": "X"],
+            ["sn_id": "OTHER", "sku_name": "X"], NSNull()
+        ]
+        let shapes: [Any] = [mixed, ["items": mixed], ["list": mixed]]
+        for shape in shapes {
+            let cars = NiuKqiCloud.parseDeviceVehicles(["status": 0, "data": shape])
+            precondition(cars.map(\.sn) == ["CAR123", "CAR456"])
+            precondition(cars.allSatisfy(\.fromMyDevices) && cars[1].name == "NX")
+        }
+        precondition(NiuKqiCloud.parseDeviceVehicles(["data": ["devices_array": mixed]]).isEmpty)
+        for region in [NiuKqiRegion.domestic, .overseas] {
+            let session = NiuKqiCloudSession(token: "fixture", region: region, appId: "test")
+            for code in [-1, 0, 200, 404, 405, 410, 500, 503, 302, 403, 429, 20014] {
+                let state = CloudAuthTestState()
+                let transport: NiuKqiCloudExecutor = { spec in
+                    precondition(spec.isVehicleList && spec.method == "GET" && spec.form == nil)
+                    precondition(spec.token == "fixture" && spec.keepEnvelope)
+                    if spec.isMyDevices {
+                        precondition(state.bump("devices") == 1 && spec.strictStatus)
+                        let prefix = region.apiHost + "v5/user/devices/list?_="
+                        precondition(spec.url.hasPrefix(prefix) && Int32(String(spec.url.dropFirst(prefix.count))) != nil)
+                        if code == -1 {
+                            return NiuKqiCloudJSON(value: ["status": 0, "data": [
+                                ["sn_id": "CAR123", "scooter_name": "A", "sku_name": "NX"]]])
+                        }
+                        if code == 0 {
+                            return NiuKqiCloudJSON(value: ["status": 0, "data": [["device_id": "battery"]]])
+                        }
+                        throw NiuKqiError.response("private-data", httpStatus: code == 20014 ? 200 : code,
+                                                   cloudStatus: code == 20014 ? 20014 : nil)
+                    }
+                    precondition(spec.url == region.apiHost + "v5/scooter/list" && !spec.strictStatus)
+                    let count = state.bump("scooter")
+                    if code == 500 && region == .domestic && count == 1 { throw URLError(.timedOut) }
+                    return NiuKqiCloudJSON(value: ["status": 0, "data": [["sn_id": "ALT123"]]])
+                }
+                let stop = [302, 403, 429, 20014].contains(code)
+                do {
+                    let result = try await NiuKqiCloud.fetchBoundVehicles(session, transport: transport)
+                    precondition(!stop && result.count == 1)
+                    precondition(result[0].sn == (code == -1 ? "CAR123" : "ALT123"))
+                    precondition(result[0].fromMyDevices == (code == -1))
+                } catch {
+                    precondition(stop && error is NiuKqiError)
+                }
+                let fallbackReads = code == 500 && region == .domestic ? 2 : 1
+                precondition(state.count("devices") == 1)
+                precondition(state.count("scooter") == (code == -1 || stop ? 0 : fallbackReads))
+            }
+        }
+    }
+
     static func cloudAuthChecks() async throws {
+        try await myDevicesChecks()
         let fixedNow = Date(timeIntervalSince1970: 1_700_000_000)
         let digest = NiuKqiCloud.passwordHash("synthetic-password")
         precondition(digest == "6ee7966bfda254813a6a475e009f6780")
@@ -540,6 +606,46 @@ struct NiuBLEProjectionSmoke {
             precondition(!NiuSignInIssue.diagnostic(failure).contains("untrusted"))
             precondition(!NiuSignInIssue.diagnostic(failure).contains("20024"))
             precondition(!expected.message.contains("untrusted-detail"))
+        }
+        for region in [NiuKqiRegion.domestic, .overseas] {
+            for code in [429, 500, 503, 599] {
+                let state = CloudAuthTestState()
+                let session = NiuKqiCloudSession(
+                    token: "fixture", region: region, appId: "test",
+                    expiresAt: fixedNow.addingTimeInterval(3600), refreshToken: "refresh")
+                let transport: NiuKqiCloudExecutor = { spec in
+                    precondition(spec.isVehicleList && spec.token == "fixture" && spec.form == nil)
+                    precondition(spec.url == region.apiHost + "v5/scooter/list")
+                    _ = state.bump("get")
+                    if state.count("get") == 1 {
+                        throw NiuKqiError.response("private-data", httpStatus: code, cloudStatus: nil)
+                    }
+                    return NiuKqiCloudJSON(value: ["data": [["sn": "TEST-1"]]])
+                }
+                do {
+                    _ = try await NiuKqiCloud.authenticatedGET(
+                        session, url: region.vehicleListURL, transport: transport,
+                        now: { fixedNow }, leeway: 60, hooks: cloudTestHooks(state))
+                    preconditionFailure("Unexpected success on first vehicle list request")
+                } catch {
+                    precondition(state.count("get") == 1)
+                    precondition(!NiuKqiCloud.isDefinitiveAuthFailure(error))
+                    precondition(NiuKqiCloud.vehicleListFailureMessage(error) ==
+                        (code == 429 ? "账户已登录，车辆列表请求过于频繁。请稍后点「重新获取车辆」。"
+                                     : "账户已登录，车辆列表服务暂时不可用。请稍后点「重新获取车辆」。"))
+                    precondition(NiuSignInIssue.listDiagnostic(error) ==
+                        "service · HTTP=\(code / 100)xx · status=unknown · code=\(code)")
+                    precondition(!NiuSignInIssue.diagnostic(error).contains("code="))
+                }
+                let again = try await NiuKqiCloud.authenticatedGET(
+                    session, url: region.vehicleListURL, transport: transport,
+                    now: { fixedNow }, leeway: 60, hooks: cloudTestHooks(state))
+                let recovered = try NiuKqiCloud.parseBoundVehicles(again)
+                precondition(recovered.count == 1 && recovered.first?.sn == "TEST-1")
+                precondition(state.count("get") == 2 && session.refreshToken == "refresh")
+                precondition(state.list("renewed").isEmpty && state.list("rejected").isEmpty &&
+                             state.list("manual").isEmpty)
+            }
         }
         let zeroExpiry = NiuKqiCloud.parseLoginSession(
             data: ["token": ["access_token": "access", "refresh_token": "refresh",
@@ -4372,7 +4478,7 @@ struct NiuBLEProjectionSmoke {
         precondition(!NiuKqiCloud.shouldRetryVehicleList(URLError(.cancelled)))
         precondition(!NiuKqiCloud.vehicleListFailureMessage(NiuKqiError.message("private-data")).contains("private-data"))
         precondition(NiuKqiCloud.vehicleListFailureMessage(NiuKqiError.message("private-data")) ==
-                     "账户已登录，但未能读取车辆列表。请在小牛 APP 中重新登录账号然后回到 Carwithin 重新登录账号尝试，或检查网络后重试。")
+                     "账户已登录，暂时无法读取车辆列表。请检查网络后点「重新获取车辆」。")
         let art = NiuVehicleArt.parse(["index_scooter_img": "//img.niu.com/car.png",
                                        "list_scooter_img": "http://img.niucache.com/list.png",
                                        "index_scooter_img_dark": "https://img.niu.net/night.png"])

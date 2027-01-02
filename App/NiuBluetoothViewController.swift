@@ -662,13 +662,23 @@ final class NiuAccountController: UIViewController {
         }
         guard let login = NiuKqiCloudMemorySession.current(), login.isUsable() else { return }
         vehicleListTask = Task { @MainActor [weak self] in
+            let refreshStarted = ProcessInfo.processInfo.systemUptime
             do {
                 let list: [NiuKqiBoundVehicle]
                 if let known { list = known }
-                else { list = try await NiuKqiCloud.fetchBoundVehicles(login.session) }
+                else {
+                    list = try await NiuKqiCloud.fetchBoundVehicles(login.session, onFallback: { [weak self] reason in
+                        guard !Task.isCancelled else { return }
+                        self?.recordLoginStage("refresh/my-devices/\(reason) · fallback=scooter", startedAt: refreshStarted)
+                    })
+                }
                 guard let self, !Task.isCancelled, !self.busy,
                       login.generation == NiuKqiCloudMemorySession.currentGeneration(),
                       target.normalizedMac == NiuKqiCredentialVault.shared.refreshTarget()?.normalizedMac else { return }
+                if known == nil {
+                    let stage = list.first.map { $0.fromMyDevices ? "refresh/my-devices/ok" : "refresh/scooter/ok" }
+                    self.recordLoginStage(stage ?? "refresh/empty", startedAt: refreshStarted)
+                }
                 let fleet = NiuKqiBoundVehicle.switchable(list, currentSN: login.sn)
                 guard !fleet.isEmpty else { return }
                 let lines = self.saved.text?.split(separator: "\n", maxSplits: 1) ?? []
@@ -693,6 +703,7 @@ final class NiuAccountController: UIViewController {
             } catch {
                 guard let self, !Task.isCancelled, !self.busy,
                       login.generation == NiuKqiCloudMemorySession.currentGeneration() else { return }
+                self.recordLoginStage("refresh/" + NiuSignInIssue.listDiagnostic(error), startedAt: refreshStarted)
                 self.retryVehicles.isHidden = false
             }
         }
@@ -852,8 +863,8 @@ final class NiuAccountController: UIViewController {
         cancelSignInSelection.isHidden = value || session == nil
     }
 
-    private func recordLoginStage(_ stage: String) {
-        let elapsed = max(0, Int((ProcessInfo.processInfo.systemUptime - loginStartedAt) * 1000))
+    private func recordLoginStage(_ stage: String, startedAt: TimeInterval? = nil) {
+        let elapsed = max(0, Int((ProcessInfo.processInfo.systemUptime - (startedAt ?? loginStartedAt)) * 1000))
         NiuBluetoothViewController.recordDiagnosticEvent(.photoStage(
             CWL("小牛账号 #{1} · {2} · {3} 毫秒", [String(loginAttempt), stage, String(elapsed)])))
     }
@@ -928,7 +939,10 @@ final class NiuAccountController: UIViewController {
                     self.recordLoginStage("login/1/ok · HTTP=2xx · status=ok")
                     self.recordLoginStage("list/start")
                 }
-                let list = try await NiuKqiCloud.fetchBoundVehicles(cloud) { [weak self] first in
+                let list = try await NiuKqiCloud.fetchBoundVehicles(cloud, onFallback: { [weak self] reason in
+                    guard let self, self.isCurrentOperation(operation) else { return }
+                    self.recordLoginStage("list/my-devices/\(reason) · fallback=scooter")
+                }) { [weak self] first in
                     guard let self, self.isCurrentOperation(operation) else { return }
                     self.recordLoginStage("list/1/\(first.rawValue) · retry=2")
                 }
@@ -942,10 +956,14 @@ final class NiuAccountController: UIViewController {
                     return
                 }
                 self.loginVehicles = list
-                if list.count == 1 { self.chooseVehicle(first); return }
+                self.recordLoginStage(first.fromMyDevices ? "list/my-devices/ok" : "list/scooter/ok")
+                if list.count == 1 && !first.fromMyDevices { self.chooseVehicle(first); return }
                 self.vehicles.isHidden = false
                 switch self.selectionMode {
-                case .signIn: self.status.text = CWL("按车型和 SN 尾号选择车辆")
+                case .signIn:
+                    self.status.text = first.fromMyDevices
+                        ? CWL("车辆来自「我的设备」。请核对车型和 SN 尾号后选择。")
+                        : CWL("按车型和 SN 尾号选择车辆")
                 case .updateTicket: self.status.text = CWL("按车型和 SN 尾号选择要更新票据的车辆")
                 }
                 for vehicle in list {
@@ -963,7 +981,7 @@ final class NiuAccountController: UIViewController {
                 self.setBusy(false)
                 let issue = NiuSignInIssue.classify(error)
                 if let cloud = self.session {
-                    self.recordLoginStage("list/" + NiuSignInIssue.diagnostic(error))
+                    self.recordLoginStage("list/" + NiuSignInIssue.listDiagnostic(error))
                     self.retrySignInList.isHidden = !cloud.isUsable() || NiuKqiCloud.isDefinitiveAuthFailure(error)
                     if self.retrySignInList.isHidden {
                         self.resetSelection()
