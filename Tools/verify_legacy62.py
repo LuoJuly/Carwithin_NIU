@@ -104,6 +104,16 @@ print('PASS: original output IDs 0–11 preserved; new motorcycle profiles appen
 assert [name.strip() for name in cases.split(',')][:27] == [
     'browser', 'carLife', 'airPlay', 'tailing', 'ninebot', 'zeeho', 'ninebotSeven', 'ninebot43', 'zeehoSEPlus', 'zeehoAE2', 'cfmoto5', 'cfmoto62', 'cfmoto700MT', 'cfmoto800MT', 'cfmoto675SRR', 'benelliTRK', 'vogeDS800X', 'zontes368E', 'zontes368G', 'zontes703RR', 'qjSRT550', 'kove625X', 'moriniXCape1200', 'kove450Rally', 'kove800X', 'shouqu', 'zeehoAE4i'
 ], 'existing profile IDs 0-26 changed'
-assert '.zeehoAE2, .zeehoAE4i, .zeehoAE6, .zeehoAE3, .cfmoto5' in settings, 'AE4i menu placement changed'
 assert 'case zeehoAE6 = 51' in settings, 'AE6 reused an assigned output ID'
-print('PASS: previous profile IDs 0-25 preserved; AE4i appended as 26 and displayed after AE2')
+assert 'case niu = 63, niuBLE = 203' in settings, 'NIU output IDs changed'
+print('PASS: legacy output IDs 0–26 and 51 and NIU output IDs 63 and 203 preserved')
+
+# Legacy values are readable for migration. Only NIU and general-purpose
+# outputs belong in the selector in this distribution.
+output = settings.split('private enum HeadUnitOutput: Int {', 1)[1].split('var menuIndex:', 1)[0]
+assert re.search(r'^\s*static let general: \[Self\] = \[\.browser, \.carLife, \.carLinkDirect, \.airPlay\]\s*$',
+                 output, re.M), 'general projection choices changed'
+assert re.search(r'^\s*static let menuOrder: \[Self\] = \[\.niu, \.niuBLE\] \+ general\s*$',
+                 output, re.M), 'NIU output menu must not expose legacy profiles'
+assert r'ChoiceMenu(items: HeadUnitOutput.menuOrder.map(\.title)' in settings, 'selector no longer uses menuOrder'
+print('PASS: selector exposes NIU Wi-Fi, NIU Bluetooth and the four general outputs only')
