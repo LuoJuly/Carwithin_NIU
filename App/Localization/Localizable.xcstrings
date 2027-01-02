@@ -111279,6 +111279,17 @@
           }
         }
       }
+    },
+    "返回登录": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Back to sign-in"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

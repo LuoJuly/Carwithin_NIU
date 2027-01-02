@@ -749,6 +749,36 @@ public class NiuConnectionTest {
         });
     }
 
+    @Test public void cancelDuringFirstPictureDoesNotReportReady() throws Exception {
+        byte[] picture = {0,0,0,1,0x67,1,0,0,0,1,0x68,2,0,0,0,1,0x65,3};
+        runPeer((socket, in, out) -> {
+            socket.setSoTimeout(3000);
+            assertFrame(in, NiuProtocol.START);
+            out.write(reply(0x06, 0x07, 0, new byte[]{0}, true));
+            out.flush();
+            for (byte[] packet : NiuProtocol.videoPackets(picture, true)) assertFrame(in, packet);
+            assertFrame(in, NiuProtocol.stop());
+        }, (route, port) -> {
+            try (NiuConnection connection = new NiuConnection(
+                    route, NiuProtocol.FORMAT_COUNTDOWN, STRICT, port, 2_000)) {
+                AtomicBoolean cancelled = new AtomicBoolean();
+                connection.setFragmentedWriteForTest(true);
+                connection.setOutputStreamWrapperForTest(raw -> new OutputStream() {
+                    @Override public void write(int value) throws IOException { raw.write(value); }
+                    @Override public void write(byte[] bytes, int offset, int length) throws IOException {
+                        raw.write(bytes, offset, length);
+                        if (videoPacket(bytes, offset, length) && cancelled.compareAndSet(false, true)) {
+                            connection.cancel();
+                        }
+                    }
+                    @Override public void flush() throws IOException { raw.flush(); }
+                });
+                assertFalse(connection.startWithFirstFrame(picture));
+                assertTrue(cancelled.get());
+            }
+        });
+    }
+
     @Test public void cancelDuringMultiFragmentFrameFinishesFrameThenWritesSingleStop() throws Exception {
         byte[] picture = new byte[12_000];
         Arrays.fill(picture, (byte) 0x11);

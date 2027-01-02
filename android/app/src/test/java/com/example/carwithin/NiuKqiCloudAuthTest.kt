@@ -62,6 +62,32 @@ class NiuKqiCloudAuthTest {
         } catch (_: NiuKqiCloudError) { }
     }
 
+    @Test fun accountAndVehicleChangesInvalidateAnUnfinishedSelection() {
+        val vault = NiuKqiCredentialVault
+        val previous = NiuKqiCredentials("00:11:22:33:44:55", "fixture")
+        val replacement = previous.copy(bleMac = "00:11:22:33:44:66")
+        val session = NiuKqiCloudSession("fixture", NiuKqiRegion.DOMESTIC, "test")
+        try {
+            assertTrue(vault.store(previous))
+            val pending = vault.selectionEpoch()
+            vault.resetLogin()
+            assertEquals(NiuKqiCredentialVault.SelectionResult.CHANGED,
+                vault.storeSelection(replacement, session, "TEST", null, pending))
+            assertTrue(vault.current() === previous)
+            val another = vault.selectionEpoch()
+            assertTrue(vault.store(previous.copy()))
+            assertEquals(NiuKqiCredentialVault.SelectionResult.CHANGED,
+                vault.storeSelection(replacement, session, "TEST", null, another))
+            assertEquals(previous, vault.current())
+            // This JVM fixture has no persistent store. Report the failure and retain A.
+            assertEquals(NiuKqiCredentialVault.SelectionResult.FAILED,
+                vault.storeSelection(replacement, session, "TEST", null, vault.selectionEpoch()))
+            assertEquals(previous, vault.current())
+        } finally {
+            vault.clear()
+        }
+    }
+
     @Test fun vehicleReadContainsIoFailureButPropagatesCancellation() {
         val offline = IOException("test")
         assertTrue(niuCloudResult<Unit> { throw offline }.exceptionOrNull() === offline)

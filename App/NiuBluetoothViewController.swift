@@ -292,6 +292,7 @@ final class NiuAccountController: UIViewController {
     private let switchStatus = UILabel()
     private let retryVehicles = UIButton(type: .system)
     private let retrySignInList = UIButton(type: .system)
+    private let cancelSignInSelection = UIButton(type: .system)
     private var selectionRevision: UInt64?
     private var selectionGeneration: UInt64?
     private var loginStartedAt: TimeInterval = 0
@@ -372,7 +373,7 @@ final class NiuAccountController: UIViewController {
         saved.font = .preferredFont(forTextStyle: .headline)
         saved.numberOfLines = 0
         region.selectedSegmentIndex = 0
-        region.addTarget(self, action: #selector(resetSelection), for: .valueChanged)
+        region.addTarget(self, action: #selector(discardPendingSelection), for: .valueChanged)
         form.addArrangedSubview(region)
         account.placeholder = CWL("小牛账号")
         account.textContentType = .username
@@ -420,7 +421,7 @@ final class NiuAccountController: UIViewController {
             ])
             field.leftView = accessory
             field.heightAnchor.constraint(greaterThanOrEqualToConstant: 50).isActive = true
-            field.addTarget(self, action: #selector(resetSelection), for: .editingChanged)
+            field.addTarget(self, action: #selector(discardPendingSelection), for: .editingChanged)
             form.addArrangedSubview(field)
         }
         let keepLabel = UILabel()
@@ -492,6 +493,13 @@ final class NiuAccountController: UIViewController {
         vehicles.spacing = 8
         form.addArrangedSubview(vehicles)
         vehicles.isHidden = true
+        cancelSignInSelection.setTitle(CWL("返回登录"), for: .normal)
+        cancelSignInSelection.titleLabel?.numberOfLines = 0
+        cancelSignInSelection.isHidden = true
+        cancelSignInSelection.addAction(UIAction { [weak self] _ in
+            self?.discardPendingSelection()
+        }, for: .touchUpInside)
+        form.addArrangedSubview(cancelSignInSelection)
         let note = UILabel()
         note.text = CWL("登录后自动读取绑定车辆。切换车辆会替换本机保存的蓝牙凭据和投屏配置。")
         note.textColor = .secondaryLabel
@@ -796,10 +804,19 @@ final class NiuAccountController: UIViewController {
         return card
     }
 
-    @objc private func resetSelection() {
+    @objc private func discardPendingSelection() {
+        guard !busy else { return }
+        let hadPendingSession = session != nil
+        resetSelection()
+        // Only the first edit after a temporary login needs to restore the saved account.
+        if hadPendingSession { loadVehicleMenu() }
+    }
+
+    private func resetSelection() {
         session = nil
         selectionRevision = nil
         selectionGeneration = nil
+        cancelSignInSelection.isHidden = true
         retrySignInList.isHidden = true
         updateHint.isHidden = true
         loginVehicles = []
@@ -832,6 +849,7 @@ final class NiuAccountController: UIViewController {
         savedRow.isUserInteractionEnabled = !value && savedRow.menu != nil
         retryVehicles.isEnabled = !value
         retrySignInList.isEnabled = !value
+        cancelSignInSelection.isHidden = value || session == nil
     }
 
     private func recordLoginStage(_ stage: String) {
@@ -947,7 +965,11 @@ final class NiuAccountController: UIViewController {
                 if let cloud = self.session {
                     self.recordLoginStage("list/" + NiuSignInIssue.diagnostic(error))
                     self.retrySignInList.isHidden = !cloud.isUsable() || NiuKqiCloud.isDefinitiveAuthFailure(error)
-                    if self.retrySignInList.isHidden { self.session = nil }
+                    if self.retrySignInList.isHidden {
+                        self.resetSelection()
+                        self.status.isHidden = false
+                        self.loadVehicleMenu()
+                    }
                     self.status.text = self.vehicleListFailure(error)
                 } else {
                     self.recordLoginStage("login/" + NiuSignInIssue.diagnostic(error))
@@ -994,7 +1016,6 @@ final class NiuAccountController: UIViewController {
         let user = account.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let pass = password.text ?? ""
         guard !user.isEmpty, !pass.isEmpty else {
-            resetSelection()
             status.isHidden = false
             status.text = CWL("登录已失效或未登录。请填写小牛账号、密码并选择区域，再点“刷新车辆授权”。")
             updateHint.text = status.text
@@ -1013,6 +1034,7 @@ final class NiuAccountController: UIViewController {
         let operation = beginOperation()
         setBusy(true)
         status.text = CWL("正在更新票据…")
+        if !fromMemory { recordLoginStage("vehicle/refresh") }
         task = Task { @MainActor [weak self] in
             do {
                 let fresh = try await NiuKqiCloud.fetchBySerial(cloud, sn: sn)
@@ -1041,6 +1063,10 @@ final class NiuAccountController: UIViewController {
                         self.loadVehicleMenu()
                     }
                 } else {
+                    self.recordLoginStage("vehicle/" + NiuSignInIssue.diagnostic(error))
+                    guard self.selectionIsCurrent, cloud.isUsable(), !NiuKqiCloud.isDefinitiveAuthFailure(error)
+                    else { self.invalidateSelection(); return }
+                    self.retrySignInList.isHidden = false
                     self.status.isHidden = false
                     self.status.text = CWL("车辆凭据获取失败，原凭据已保留。请重试。")
                 }
@@ -1126,6 +1152,7 @@ final class NiuAccountController: UIViewController {
         if resettingSelection { resetSelection() }
         setBusy(false)
         if reload { refresh() }
+        if resettingSelection { loadVehicleMenu() }
         status.isHidden = false
         status.text = message
     }

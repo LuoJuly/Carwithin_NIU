@@ -169,7 +169,9 @@ final class NiuConnection implements AutoCloseable {
             if (!isFirstPicture(frame)) return false;
             prepareNetwork();
             try {
-                boolean sent = current.startWithFirstFrame(frame);
+                NiuConnection writing = current;
+                boolean sent = writing.startWithFirstFrame(frame);
+                if (stopped || current != writing || !writing.acceptsVideoResult()) return false;
                 if (sent && waitingForIdr) {
                     waitingForIdr = false;
                     reconnects = 0;
@@ -577,11 +579,17 @@ final class NiuConnection implements AutoCloseable {
         return Avc.hasNal(frame, 5) && Avc.hasNal(frame, 7) && Avc.hasNal(frame, 8);
     }
 
+    private boolean acceptsVideoResult() {
+        return !closed && !cancelled && !startRejected && failure == null;
+    }
+
     boolean startWithFirstFrame(byte[] frame) throws IOException {
         checkHealth();
         if (!isFirstPicture(frame)) return false;
         if (!startSent) start();
         send(frame);
+        if (failure != null) throw failure;
+        if (!acceptsVideoResult()) return false;
         if (replyLogger != null && replyLogging) {
             replyLogger.accept("小牛关键阶段：首帧成功写入（" + frame.length + " 字节） · 启动确认=" + ackReceived
                 + " · 启动策略=" + startupStrategyLabel() + " · 策略="
@@ -970,6 +978,9 @@ final class NiuConnection implements AutoCloseable {
             }
             if (failure != null) throw failure;
             for (byte[] packet : packets) NiuPacketTrace.netTx(packet);
+            // Physical writes complete before STOP, but a retired link cannot
+            // promote its first frame or restart the runtime watchdog.
+            if (!acceptsVideoResult()) return;
             if (configuration != null) lastConfiguration = configuration;
             lastSuccessfulWriteNanos = System.nanoTime();
             watchdog.noteSuccessfulWrite(lastSuccessfulWriteNanos);

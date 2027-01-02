@@ -540,9 +540,6 @@ internal fun NiuKqiCredentialScreen(
                             modifier = Modifier.fillMaxWidth()
                         ) { RawText(vehicle.selectionLabel) }
                     }
-                    TextButton(onClick = { resetFormResult(); listRequest++ }, enabled = !busy) {
-                        Text("返回登录")
-                    }
                 } else {
                     if (!standalone) NiuSegmentedPillBar(
                         labels = listOf("账号登录" to "账号登录", "粘贴 JSON" to "粘贴 JSON"),
@@ -612,6 +609,9 @@ internal fun NiuKqiCredentialScreen(
                         androidx.compose.material3.OutlinedButton(onClick = { signIn(retryListOnly = true) }, enabled = !busy,
                             modifier = Modifier.fillMaxWidth()) { Text("重新获取车辆") }
                     }
+                }
+                if (!busy && cloud != null) {
+                    TextButton(onClick = { resetFormResult(); listRequest++ }) { Text("返回登录") }
                 }
             }
         }

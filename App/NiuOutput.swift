@@ -620,6 +620,7 @@ final class NiuOutput: @unchecked Sendable {
         private var framesSent = 0
         private var skippedStatic = 0
         private var bytesSent = 0
+        private var physicalVideoBytes = 0
         private var status = ""
         private lazy var compositor = CIContext(options: [.useSoftwareRenderer: true, .cacheIntermediates: false])
 
@@ -2195,6 +2196,33 @@ final class NiuOutput: @unchecked Sendable {
                                 adaptivePacing: adaptivePacingActive,
                                 frameBytes: frame.data.count)
             let writeFinished = ProcessInfo.processInfo.systemUptime
+            let wroteAt = writeFinished
+            let writtenBytes = packets.reduce(0) { $0 + $1.count }
+            physicalVideoBytes += writtenBytes
+            // A refresh can retire the socket while writeFrame is in progress. Commit
+            // counters, heartbeat and first-frame state together, or none of them.
+            let committed = try lock.withLock { () throws -> Bool in
+                guard acceptsFrameLocked(generation) else { return false }
+                if let status = startGate.refusedStatus {
+                    throw TailingError.protocolFailure(NiuDashboardRefusal.message(status: status))
+                }
+                heartbeat.recordSuccessfulWrite(at: wroteAt)
+                watchdog.successfulVideoWrite(at: wroteAt)
+                if isFirstFrame {
+                    if linkMode == .wifiDirectP2P { heartbeat.restart(at: wroteAt) }
+                    firstFrameWritten = true
+                    watchdog.arm(at: wroteAt)
+                }
+                framesSent += 1
+                bytesSent += writtenBytes
+                return true
+            }
+            guard committed else {
+                if settings.responseLogging {
+                    onLog("NIU video retiredSocketBytes=\(physicalVideoBytes - bytesSent)")
+                }
+                return false
+            }
             if dashboardAP {
                 peakWriteMilliseconds = max(peakWriteMilliseconds, Int((writeFinished - writeStarted) * 1000))
             }
@@ -2216,27 +2244,6 @@ final class NiuOutput: @unchecked Sendable {
                 adaptivePolicy.recordWrite(writeMillis: max(0, writeFinished - writeStarted) * 1000,
                                            pendingBytes: max(0, backlogBytes), now: writeFinished)
             }
-            let wroteAt = ProcessInfo.processInfo.systemUptime
-            let writtenBytes = packets.reduce(0) { $0 + $1.count }
-            // A refresh can retire the socket while writeFrame is in progress. Commit
-            // counters, heartbeat and first-frame state together, or none of them.
-            let committed = try lock.withLock { () throws -> Bool in
-                guard acceptsFrameLocked(generation) else { return false }
-                if let status = startGate.refusedStatus {
-                    throw TailingError.protocolFailure(NiuDashboardRefusal.message(status: status))
-                }
-                heartbeat.recordSuccessfulWrite(at: wroteAt)
-                watchdog.successfulVideoWrite(at: wroteAt)
-                if isFirstFrame {
-                    if linkMode == .wifiDirectP2P { heartbeat.restart(at: wroteAt) }
-                    firstFrameWritten = true
-                    watchdog.arm(at: wroteAt)
-                }
-                framesSent += 1
-                bytesSent += writtenBytes
-                return true
-            }
-            guard committed else { return false }
             if isFirstFrame {
                 if settings.responseLogging {
                     let policySummary = keyframePolicy.mergesParameterSets
