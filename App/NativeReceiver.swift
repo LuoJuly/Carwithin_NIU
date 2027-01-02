@@ -910,6 +910,12 @@ final class NativeReceiver {
         case .consecutiveTimeouts:
             self.log(CWL("本机 CarPlay 首帧前恢复：连续 408（{1} 次，停顿 {2} 秒），第 {3} 次重建（最多 2 次），保留蓝牙、Wi-Fi 和仪表 TCP",
                 [String(recovery.consecutiveTimeouts), String(Int(recovery.stalled)), String(attempt)]))
+        case .noVideoClient:
+            self.log(CWL("本机视频端口已监听 {1} 秒，客户端未接入，正在恢复画面来源，保留仪表连接。",
+                         [String(Int(recovery.stalled))]))
+        case .noPicture:
+            self.log(CWL("本机视频通道等待首帧已达 {1} 秒，正在恢复画面来源，保留仪表连接。",
+                         [String(Int(recovery.stalled))]))
         case .noResponse:
             self.log(CWL("本机 CarPlay 首帧前恢复：{1} 秒无事件回包，第 {2} 次重建（最多 2 次），保留蓝牙、Wi-Fi 和仪表 TCP",
                 [String(Int(recovery.silent)), String(attempt)]))
@@ -921,6 +927,13 @@ final class NativeReceiver {
         queue.sync { () -> Bool in
             guard self.dashboardSourceID == id,
                   let pending = self.pendingDashboardRecovery, pending.token == token else { return false }
+            if let reason = pending.preVideo?.reason, reason == .noVideoClient || reason == .noPicture {
+                guard !self.dashboardVideoSeen, let media = self.preVideoMedia,
+                      self.preVideoSession?.media === media else { return false }
+                let now = ProcessInfo.processInfo.systemUptime
+                self.preVideoRecovery.observeVideoTransport(connected: media.hasVideoConnection, at: now)
+                return self.preVideoRecovery.pendingRecovery(at: now)?.reason == reason
+            }
             return true
         }
     }
@@ -957,14 +970,18 @@ final class NativeReceiver {
                     self.preVideoSession = nil
                     self.preVideoSessionID = nil
                     self.preVideoMedia = nil
-                } else if let media = self.preVideoMedia, state.media !== media || media.hasVideoStream {
+                } else if let media = self.preVideoMedia, state.media !== media {
                     self.preVideoRecovery.disarm()
                     self.preVideoMedia = nil
                 }
             }
             let event = self.sessions.values.contains { $0.media?.hasEventChannel == true }
-            let hasVideoStream = self.sessions.values.contains { $0.media?.hasVideoStream == true } ||
-                self.dashboardSource.video != nil
+            if let media = self.preVideoMedia, media.hasVideoStream, !self.dashboardVideoSeen {
+                self.preVideoRecovery.observeVideoTransport(connected: media.hasVideoConnection, at: now)
+            }
+            let hasVideoStream = self.sessions.values.contains {
+                $0.media !== self.preVideoMedia && $0.media?.hasVideoStream == true
+            } || self.dashboardSource.video != nil
             if hasVideoStream { self.preVideoRecovery.disarm() }
             let videoAge = self.dashboardSource.video.map { Int(now - $0) } ?? -1
             let feedbackAge = self.dashboardSource.feedback.map { Int(now - $0) } ?? -1
@@ -2041,8 +2058,9 @@ final class NativeReceiver {
                           self.sessions[sessionID] === state,
                           state.media === media else { return }
                     if self.preVideoSession === state, self.preVideoSessionID == sessionID,
-                       self.preVideoMedia === media {
-                        self.preVideoRecovery.disarm()
+                       self.preVideoMedia === media, !self.dashboardVideoSeen {
+                        self.preVideoRecovery.observeVideoTransport(connected: media.hasVideoConnection,
+                                                                    at: ProcessInfo.processInfo.systemUptime)
                     }
                     self.clearDashboardRecovery()
                 }
@@ -2109,7 +2127,8 @@ final class NativeReceiver {
                         work: ProcessInfo.processInfo.systemUptime - diagnosticArrival) }
                     #endif
                     let keyframe = Self.containsRandomAccess(data, codec: codec)
-                    if self.dashboardSourceID != nil {
+                    // A stream of deltas with no opening keyframe cannot start projection.
+                    if self.dashboardSourceID != nil, self.dashboardVideoSeen || keyframe || !self.preVideoRecovery.isArmed {
                         self.dashboardSource.video = ProcessInfo.processInfo.systemUptime
                         if !self.dashboardVideoSeen {
                             self.dashboardVideoSeen = true

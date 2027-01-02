@@ -291,6 +291,11 @@ final class NiuAccountController: UIViewController {
     private let switchHint = UILabel()
     private let switchStatus = UILabel()
     private let retryVehicles = UIButton(type: .system)
+    private let retrySignInList = UIButton(type: .system)
+    private var selectionRevision: UInt64?
+    private var selectionGeneration: UInt64?
+    private var loginStartedAt: TimeInterval = 0
+    private var loginAttempt: UInt64 = 0
     private var vehicleListTask: Task<Void, Never>?
     private var loginVehicles: [NiuKqiBoundVehicle] = []
     private let summary = UIStackView()
@@ -472,6 +477,12 @@ final class NiuAccountController: UIViewController {
         login.setTitle(CWL("登录并获取车辆"), for: .normal)
         login.addAction(UIAction { [weak self] _ in self?.signIn() }, for: .touchUpInside)
         form.addArrangedSubview(login)
+        retrySignInList.setTitle(CWL("重新获取车辆"), for: .normal)
+        retrySignInList.titleLabel?.numberOfLines = 0
+        retrySignInList.titleLabel?.textAlignment = .center
+        retrySignInList.isHidden = true
+        retrySignInList.addAction(UIAction { [weak self] _ in self?.signIn(retry: true) }, for: .touchUpInside)
+        form.addArrangedSubview(retrySignInList)
         status.numberOfLines = 0
         status.font = .preferredFont(forTextStyle: .subheadline)
         status.textColor = .secondaryLabel
@@ -787,6 +798,10 @@ final class NiuAccountController: UIViewController {
 
     @objc private func resetSelection() {
         session = nil
+        selectionRevision = nil
+        selectionGeneration = nil
+        retrySignInList.isHidden = true
+        updateHint.isHidden = true
         loginVehicles = []
         selectionMode = .signIn
         vehicles.arrangedSubviews.forEach { $0.removeFromSuperview() }
@@ -816,45 +831,105 @@ final class NiuAccountController: UIViewController {
         vehicles.isUserInteractionEnabled = !value
         savedRow.isUserInteractionEnabled = !value && savedRow.menu != nil
         retryVehicles.isEnabled = !value
+        retrySignInList.isEnabled = !value
     }
 
-    private func signIn() {
+    private func recordLoginStage(_ stage: String) {
+        let elapsed = max(0, Int((ProcessInfo.processInfo.systemUptime - loginStartedAt) * 1000))
+        NiuBluetoothViewController.recordDiagnosticEvent(.photoStage(
+            CWL("小牛账号 #{1} · {2} · {3} 毫秒", [String(loginAttempt), stage, String(elapsed)])))
+    }
+
+    private var selectionIsCurrent: Bool {
+        selectionRevision == NiuKqiCredentialVault.shared.validationRevision() &&
+        selectionGeneration == NiuKqiCloudMemorySession.currentGeneration()
+    }
+
+    private func invalidateSelection() {
+        resetSelection()
+        setBusy(false)
+        status.isHidden = false
+        status.text = CWL("登录或车辆状态已变化，请重新登录。")
+        loadVehicleMenu()
+    }
+
+    private func signIn(updateTarget: NiuKqiCredentialRefreshTarget? = nil, retry: Bool = false) {
         guard !busy else { return }
         view.endEditing(true)
-        resetSelection()
-        clearVehicleMenu()
-        NiuKqiCloudMemorySession.clear()
         let user = account.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let pass = password.text ?? ""
         let selectedRegion: NiuKqiRegion = region.selectedSegmentIndex == 0 ? .domestic : .overseas
-        password.text = ""
-        password.isSecureTextEntry = true
-        updateReveal()
+        let retained = retry ? session : nil
+        if retry {
+            guard !retrySignInList.isHidden, retained?.isUsable() == true,
+                  selectionIsCurrent else { invalidateSelection(); return }
+            loginVehicles = []
+            vehicles.arrangedSubviews.forEach { $0.removeFromSuperview() }
+            vehicles.isHidden = true
+        } else {
+            guard !user.isEmpty, !pass.isEmpty else {
+                status.isHidden = false
+                updateHint.isHidden = true
+                status.text = NiuSignInIssue.input.message
+                return
+            }
+            resetSelection()
+            clearVehicleMenu()
+            selectionRevision = NiuKqiCredentialVault.shared.validationRevision()
+            let generation = NiuKqiCloudMemorySession.currentGeneration()
+            selectionGeneration = generation
+            if let updateTarget {
+                selectionMode = .updateTicket(target: updateTarget, sessionGeneration: generation)
+            }
+            password.text = ""
+            password.isSecureTextEntry = true
+            updateReveal()
+            loginAttempt &+= 1
+            loginStartedAt = ProcessInfo.processInfo.systemUptime
+        }
+        retrySignInList.isHidden = true
         setBusy(true)
-        status.text = CWL("正在获取车辆…")
+        status.text = retry ? CWL("正在获取车辆…") : CWL("正在登录…")
         let operation = beginOperation()
+        recordLoginStage(retry ? "list/manual-retry" : "login/start")
         task = Task { @MainActor [weak self] in
-            var signedIn = false
             do {
-                let cloud = try await NiuKqiCloud.login(
-                    account: user, password: pass, region: selectedRegion,
-                    passwordFallback: NiuKqiCloudKeepLogin.isAutoReloginEnabled()
-                )
-                try Task.checkCancellation()
-                signedIn = true
-                let list = try await NiuKqiCloud.fetchBoundVehicles(cloud)
+                let cloud: NiuKqiCloudSession
+                if let retained { cloud = retained }
+                else {
+                    cloud = try await NiuKqiCloud.login(
+                        account: user, password: pass, region: selectedRegion,
+                        passwordFallback: NiuKqiCloudKeepLogin.isAutoReloginEnabled()
+                    )
+                }
                 guard let self, self.isCurrentOperation(operation), !Task.isCancelled else { return }
+                guard self.selectionIsCurrent else { self.invalidateSelection(); return }
+                self.session = cloud
+                self.status.text = CWL("正在获取车辆…")
+                if !retry {
+                    self.recordLoginStage("login/1/ok · HTTP=2xx · status=ok")
+                    self.recordLoginStage("list/start")
+                }
+                let list = try await NiuKqiCloud.fetchBoundVehicles(cloud) { [weak self] first in
+                    guard let self, self.isCurrentOperation(operation) else { return }
+                    self.recordLoginStage("list/1/\(first.rawValue) · retry=2")
+                }
+                guard self.isCurrentOperation(operation), !Task.isCancelled else { return }
+                guard self.selectionIsCurrent else { self.invalidateSelection(); return }
                 self.setBusy(false)
                 guard let first = list.first else {
+                    self.recordLoginStage("list/empty")
+                    self.retrySignInList.isHidden = !cloud.isUsable()
                     self.status.text = CWL("此账号下未找到车辆。请在小牛电动 App 中确认车辆已绑定后重试。")
                     return
                 }
-                self.session = cloud
-                self.selectionMode = .signIn
                 self.loginVehicles = list
                 if list.count == 1 { self.chooseVehicle(first); return }
                 self.vehicles.isHidden = false
-                self.status.text = CWL("按车型和 SN 尾号选择车辆")
+                switch self.selectionMode {
+                case .signIn: self.status.text = CWL("按车型和 SN 尾号选择车辆")
+                case .updateTicket: self.status.text = CWL("按车型和 SN 尾号选择要更新票据的车辆")
+                }
                 for vehicle in list {
                     let button = UIButton(type: .system)
                     var config = UIButton.Configuration.tinted()
@@ -862,16 +937,23 @@ final class NiuAccountController: UIViewController {
                     config.titleLineBreakMode = .byWordWrapping
                     config.buttonSize = .large
                     button.configuration = config
-                    button.contentHorizontalAlignment = .leading
                     button.addAction(UIAction { [weak self] _ in self?.chooseVehicle(vehicle) }, for: .touchUpInside)
                     self.vehicles.addArrangedSubview(button)
                 }
             } catch {
                 guard let self, self.isCurrentOperation(operation), !Task.isCancelled else { return }
                 self.setBusy(false)
-                self.status.text = signedIn
-                    ? self.vehicleListFailure(error)
-                    : CWL("登录失败，请检查账号、密码、区域和网络。")
+                let issue = NiuSignInIssue.classify(error)
+                if let cloud = self.session {
+                    self.recordLoginStage("list/" + NiuSignInIssue.diagnostic(error))
+                    self.retrySignInList.isHidden = !cloud.isUsable() || NiuKqiCloud.isDefinitiveAuthFailure(error)
+                    if self.retrySignInList.isHidden { self.session = nil }
+                    self.status.text = self.vehicleListFailure(error)
+                } else {
+                    self.recordLoginStage("login/" + NiuSignInIssue.diagnostic(error))
+                    self.status.text = issue.message
+                    self.loadVehicleMenu()
+                }
             }
         }
     }
@@ -919,70 +1001,7 @@ final class NiuAccountController: UIViewController {
             updateHint.isHidden = false
             return
         }
-        let selectedRegion: NiuKqiRegion = region.selectedSegmentIndex == 0 ? .domestic : .overseas
-        resetSelection()
-        clearVehicleMenu()
-        NiuKqiCloudMemorySession.clear()
-        password.text = ""
-        password.isSecureTextEntry = true
-        updateReveal()
-        let sessionGeneration = NiuKqiCloudMemorySession.currentGeneration()
-        selectionMode = .updateTicket(target: target, sessionGeneration: sessionGeneration)
-        let operation = beginOperation()
-        setBusy(true)
-        status.text = CWL("正在登录并更新票据…")
-        task = Task { @MainActor [weak self] in
-            var signedIn = false
-            do {
-                let cloud = try await NiuKqiCloud.login(
-                    account: user, password: pass, region: selectedRegion,
-                    passwordFallback: NiuKqiCloudKeepLogin.isAutoReloginEnabled()
-                )
-                try Task.checkCancellation()
-                signedIn = true
-                let list = try await NiuKqiCloud.fetchBoundVehicles(cloud)
-                try Task.checkCancellation()
-                guard let self, self.isCurrentOperation(operation), !Task.isCancelled else { return }
-                guard NiuKqiCloudMemorySession.currentGeneration() == sessionGeneration else {
-                    self.setBusy(false)
-                    self.resetSelection()
-                    self.status.isHidden = false
-                    self.status.text = CWL("云端登录状态已变化，未更新票据。")
-                    return
-                }
-                self.setBusy(false)
-                guard let first = list.first else {
-                    self.resetSelection()
-                    self.status.isHidden = false
-                    self.status.text = CWL("此账号下未找到车辆。请在小牛电动 App 中确认车辆已绑定后重试。")
-                    return
-                }
-                self.session = cloud
-                self.selectionMode = .updateTicket(target: target, sessionGeneration: sessionGeneration)
-                if list.count == 1 { self.chooseVehicle(first); return }
-                self.vehicles.isHidden = false
-                self.status.text = CWL("按车型和 SN 尾号选择要更新票据的车辆")
-                for vehicle in list {
-                    let button = UIButton(type: .system)
-                    var config = UIButton.Configuration.tinted()
-                    config.title = vehicle.selectionLabel
-                    config.titleLineBreakMode = .byWordWrapping
-                    config.buttonSize = .large
-                    button.configuration = config
-                    button.contentHorizontalAlignment = .leading
-                    button.addAction(UIAction { [weak self] _ in self?.chooseVehicle(vehicle) }, for: .touchUpInside)
-                    self.vehicles.addArrangedSubview(button)
-                }
-            } catch {
-                guard let self, self.isCurrentOperation(operation), !Task.isCancelled else { return }
-                self.setBusy(false)
-                self.resetSelection()
-                self.status.isHidden = false
-                self.status.text = signedIn
-                    ? self.vehicleListFailure(error)
-                    : CWL("登录失败，请检查账号、密码、区域和网络。")
-            }
-        }
+        signIn(updateTarget: target)
     }
 
     private func beginCredentialRefresh(cloud: NiuKqiCloudSession,
@@ -1113,6 +1132,8 @@ final class NiuAccountController: UIViewController {
 
     private func chooseVehicle(_ vehicle: NiuKqiBoundVehicle) {
         guard !busy, let session else { return }
+        guard session.isUsable(), selectionIsCurrent, loginVehicles.contains(where: { $0.sn == vehicle.sn })
+        else { invalidateSelection(); return }
         switch selectionMode {
         case .updateTicket(let target, let sessionGeneration):
             beginCredentialRefresh(cloud: session, sn: vehicle.sn, target: target,
@@ -1129,8 +1150,10 @@ final class NiuAccountController: UIViewController {
                              generation: UInt64? = nil) {
         setBusy(true)
         if target != nil { switchStatus.text = CWL("正在切换车辆…") }
-        status.text = CWL("正在保存车辆凭据…")
+        status.text = CWL("正在读取车辆凭据…")
         let operation = beginOperation()
+        let expectedRevision = target == nil ? selectionRevision : nil
+        if target == nil { recordLoginStage("vehicle/start") }
         task = Task { @MainActor [weak self] in
             do {
                 var credentials = try await NiuKqiCloud.fetchBySerial(session, sn: vehicle.sn)
@@ -1150,10 +1173,20 @@ final class NiuAccountController: UIViewController {
                         return
                     }
                 }
+                if target == nil, !self.selectionIsCurrent || !session.isUsable() {
+                    self.invalidateSelection()
+                    return
+                }
+                self.status.text = CWL("正在保存车辆凭据…")
                 let oldPreset = target == nil ? nil : NiuKqiCredentialVault.shared.boundPeerDigest()
                 let oldIdentity = target == nil ? nil : NiuKqiCredentialVault.shared.savedCloudSOCIdentity()
                 self.beforeChange?()
-                guard NiuKqiCredentialVault.shared.store(credentials, switchingFrom: target) else {
+                guard NiuKqiCredentialVault.shared.store(credentials, switchingFrom: target,
+                                                          expectedRevision: expectedRevision) else {
+                    if target == nil {
+                    self.recordLoginStage("save/failed")
+                    self.retrySignInList.isHidden = !session.isUsable() || !self.selectionIsCurrent
+                }
                     if target != nil { self.switchStatus.text = CWL("切换失败，已保留原车。") }
                     self.status.text = CWL("保存失败，请检查钥匙串权限或车辆信息。")
                     self.setBusy(false)
@@ -1171,15 +1204,26 @@ final class NiuAccountController: UIViewController {
                 self.resetSelection()
                 self.setBusy(false)
                 self.refresh()
+                if target == nil {
+                    self.recordLoginStage(NiuKqiCloudKeepLogin.isMemoryOnly() ? "save/memory-only" : "save/stored")
+                }
                 self.loadVehicleMenu(known: fleet)
                 self.onChange?()
                 self.status.isHidden = false
-                self.status.text = CWL("凭据已保存，连接对应车辆后可启动授权。")
+                self.status.text = NiuKqiCloudKeepLogin.isMemoryOnly()
+                    ? CWL("车辆已保存，但登录仅本次运行有效。")
+                    : CWL("凭据已保存，连接对应车辆后可启动授权。")
             } catch {
                 guard let self, self.isCurrentOperation(operation), !Task.isCancelled else { return }
                 self.setBusy(false)
                 if target != nil {
                     self.switchStatus.text = CWL("切换失败，已保留原车。请检查网络、登录和车辆绑定状态。")
+                }
+                if target == nil {
+                    self.recordLoginStage("vehicle/" + NiuSignInIssue.diagnostic(error))
+                    guard self.selectionIsCurrent, session.isUsable(), !NiuKqiCloud.isDefinitiveAuthFailure(error)
+                    else { self.invalidateSelection(); return }
+                    self.retrySignInList.isHidden = false
                 }
                 self.status.text = CWL("车辆凭据获取失败，请确认车辆和账号绑定状态。")
             }
@@ -3514,7 +3558,10 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     var wheelPairingPresenter: (() -> UIViewController?)?
     private weak var wheelPairingAlert: UIAlertController?
     private weak var activationAlert: UIAlertController?
-    private var activationTarget: (peer: CBPeripheral, preset: String?, vehicle: String, token: UInt64)?
+    private var activationTarget: (peer: CBPeripheral, preset: String?, vehicle: String, token: UInt64, revision: UInt64)?
+    private var activationDeniedEpoch: Int?
+    private var activationPresentationWork: DispatchWorkItem?
+    private var activationPresentationAttempts = 0
     var activationPresenter: (() -> UIViewController?)?
     var onProvisioningActivation: ((Bool) -> Void)?
     var awaitingActivation: Bool { activationTarget != nil }
@@ -5838,7 +5885,8 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                run.credentialRevision == NiuKqiCredentialVault.shared.validationRevision(),
                let peer = connectedPeripheral, let vehicle = run.vaultCredentialMac,
                !dashboardRepair {
-                activationTarget = (peer, NiuBLEPreset.selected?.digest, vehicle, run.token)
+                activationDeniedEpoch = run.connectionEpoch
+                activationTarget = (peer, NiuBLEPreset.selected?.digest, vehicle, run.token, run.credentialRevision)
                 DispatchQueue.main.async { [weak self] in self?.presentActivationGuideIfNeeded() }
             }
         }
@@ -5897,6 +5945,10 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     }
 
     private func clearActivationGuide() {
+        activationPresentationWork?.cancel()
+        activationPresentationWork = nil
+        activationPresentationAttempts = 0
+        activationDeniedEpoch = nil
         activationTarget = nil
         activationAlert?.dismiss(animated: false)
         activationAlert = nil
@@ -5908,7 +5960,21 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
               UIApplication.shared.applicationState == .active else { return }
         let host: UIViewController? = viewIfLoaded?.window != nil ? self : activationPresenter?()
         guard let host, host.viewIfLoaded?.window != nil, !host.isBeingDismissed,
-              host.presentedViewController == nil else { return }
+              host.presentedViewController == nil else {
+            // A transient sheet can still be dismissing when the denial arrives.
+            guard activationPresentationWork == nil, activationPresentationAttempts < 16 else { return }
+            activationPresentationAttempts += 1
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, self.activationTarget?.token == target.token else { return }
+                self.activationPresentationWork = nil
+                self.presentActivationGuideIfNeeded()
+            }
+            activationPresentationWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
+            return
+        }
+        activationPresentationWork?.cancel()
+        activationPresentationWork = nil
         let alert = UIAlertController(title: CWL("车辆蓝牙未激活"),
                                       message: CWL("请先停车，按车辆提示连按 3 下右侧 READY 键（启动键），进入配对状态后点「重新连接」。"), preferredStyle: .alert)
         let respond: (Bool) -> Void = { [weak self] retry in
@@ -5916,6 +5982,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             self.activationAlert = nil
             self.activationTarget = nil
             let valid = retry && !self.isDisposed && self.kqiAuthRunSequence == target.token &&
+                NiuKqiCredentialVault.shared.validationRevision() == target.revision &&
                 self.connectingPeripheral == nil && !self.isScanning && self.kqiAuth == nil &&
                 (self.connectedPeripheral == nil || self.connectedPeripheral === target.peer) &&
                 self.central?.state == .poweredOn &&
@@ -11325,6 +11392,10 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
 
     func attachAuthorizedNavigationProvider(_ provider: NiuBLEAuthorizedNavigationProvider?) {
         precondition(Thread.isMainThread)
+        if let live = provider as? NiuBLEAuthorizedNavigationModuleProvider,
+           navigationProvider !== live, (20...21).contains(live.protocolVersion) {
+            appendDiagnosticLog(.photoStage(live.compactNavigation.diagnostic))
+        }
         navigationProvider = provider
         rebuildNavigationTransport()
         refreshAuthorizedSessionBinding()
@@ -11734,6 +11805,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
 
     private func connect(_ peripheral: CBPeripheral) {
         guard connectedPeripheral == nil, connectingPeripheral == nil else { return }
+        clearActivationGuide()
         resetFXProDiscoveryState()
         stopScan()
         if presentationMode == .projectionExperiment || presentationMode == .singleImageTest { clear(devicesStack) }
@@ -11869,6 +11941,22 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         }
         if phoneHotspotRecoveryCleanupInProgress { return }
         let detail = error?.localizedDescription
+        if connectedPeripheral === peripheral, activationDeniedEpoch == connectionEpoch {
+            // D4 03 is terminal for this attempt. An immediate link loss is not
+            // a transport fault and must not restart the denied session.
+            let hint = CWL("车辆蓝牙未激活，连接已断开。请停车后按车辆提示连按 3 下 READY，再重新连接。")
+            cancelLiveReconnect(cleanupConnection: false)
+            cancelPhoneHotspotPollingRecovery(hint)
+            if let gate = provisioningGate, gate.isActive, !provisioningAuthorizedNotified {
+                gate.fail(hint, reason: .notAuthorized)
+                reportProvisioningState(gate.state)
+            }
+            if connectedPeripheral === peripheral { finishConnectionState(reason: detail == nil ? 0 : 2) }
+            if livePhotoID != nil || imagePreparationID != nil { endLivePhotos(hint) }
+            setStatus(hint)
+            presentActivationGuideIfNeeded()
+            return
+        }
         if connectedPeripheral === peripheral,
            beginPhoneHotspotPollingRecoveryIfNeeded(peripheral: peripheral, error: error) {
             return

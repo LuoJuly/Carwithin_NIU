@@ -78,6 +78,22 @@ class NiuVehicleEnvelopeTest {
         assertTrue(NiuKqiCloud.projectionFeatures(org.json.JSONObject()).isEmpty())
     }
 
+    @Test fun malformedAndConflictingPanelSizesAreNotAbsence() {
+        for (raw in listOf("480*272", "480 x 272", "480 × 272", "480X272", "480×272")) {
+            assertEquals("480×272", NiuKqiCloud.screenSize(raw))
+        }
+        assertEquals(NiuKqiCloud.PanelInfo(), NiuKqiCloud.panelInfo(org.json.JSONObject()))
+        val k = key()
+        for (raw in listOf("", "4 80x192", "x1", "480x192x8", 123, "480*272")) {
+            val data = org.json.JSONObject().put("screen_resolution", raw).put("screenResolution", "480x192")
+            val flags = NiuKqiCloud.projectionFeatures(data)
+            assertTrue(NiuKqiCloud.panelInfo(data).invalid)
+            assertEquals(mapOf(NiuKqiCloud.INVALID_PANEL to true), flags)
+            val entry = value.copy(projectionFeatures = flags)
+            assertEquals(entry, NiuVehicleEnvelope.open(NiuVehicleEnvelope.seal(entry, k), k))
+        }
+    }
+
     @Test fun numericFeaturesAndPanelSize() {
         val info = org.json.JSONObject("""{"features":[{"featureType":16,"isSupport":true},
             {"feature_type":"17","is_support":1},{"featureType":52,"isSupport":false}],

@@ -2,6 +2,9 @@ package com.example.carwithin
 
 /** Supplied by the owner of this authorized connection. No keys cross this boundary. */
 internal interface NiuBleNavigationModule {
+    // Only for a confirmed EBike field table on the current authorized link.
+    // Do not infer this word from a model name, bus type or protocol version.
+    val verifiedEBikeFunctions: UInt? get() = null
     /** null when the adapter has no switch to report. Readiness and replies still apply. */
     val synchronizingBaudRate: Boolean? get() = null
     // Only a session owner with a known vehicle profile may request these operations.

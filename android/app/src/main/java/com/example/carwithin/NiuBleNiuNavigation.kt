@@ -166,3 +166,19 @@ internal fun niuBleNavigationClearFrames21(
     mtu: Int, hour: Int, minute: Int,
 ): List<ByteArray> =
     niuBleNavigationFrames21(mtu, NiuBleNiuNavigationPrompt(1, 0, 0, 0, hour, minute, ""))
+
+// The feature bit describes capability, not a verified wire layout. Keep it
+// separate from the six-field encoder until an adapter can confirm both.
+internal enum class NiuCompactNavigation(val diagnostic: String) {
+    UNKNOWN("精简导航能力未知，沿用六字段提示"),
+    SUPPORTED("车辆声明支持精简导航，字段映射待核对，沿用六字段提示"),
+    UNSUPPORTED("车辆未声明精简导航能力，沿用六字段提示");
+
+    companion object {
+        fun fromVerifiedEBike(functions: UInt?): NiuCompactNavigation = when {
+            functions == null -> UNKNOWN
+            (functions and 0x2000u) != 0u -> SUPPORTED
+            else -> UNSUPPORTED
+        }
+    }
+}

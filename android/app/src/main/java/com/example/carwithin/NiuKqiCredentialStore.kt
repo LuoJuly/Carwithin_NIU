@@ -32,7 +32,7 @@ internal object NiuVehicleEnvelope {
             }
             stream.writeInt(value.protocolVersion)
             value.vehicleLabel?.let { stream.writeUTF(it) }
-            val flags = value.projectionFeatures.filterKeys { it in NiuKqiCloud.projectionLabels || it == NiuKqiCloud.CAN_BUS }
+            val flags = value.projectionFeatures.filterKeys { it in NiuKqiCloud.projectionLabels || it == NiuKqiCloud.CAN_BUS || it == NiuKqiCloud.INVALID_PANEL }
             if (flags.isNotEmpty() || value.panelSize != null) {
                 if (value.vehicleLabel == null) stream.writeUTF("")
                 stream.writeByte(flags.size)
@@ -67,10 +67,10 @@ internal object NiuVehicleEnvelope {
                     if (stream.available() > 0) stream.readUTF().ifBlank { null } else null,
                     if (stream.available() > 0) buildMap {
                         val count = stream.readUnsignedByte()
-                        require(count in 0..(NiuKqiCloud.projectionLabels.size + 1) && (count > 0 || stream.available() > 0))
+                        require(count in 0..(NiuKqiCloud.projectionLabels.size + 2) && (count > 0 || stream.available() > 0))
                         repeat(count) {
                             val name = stream.readUTF()
-                            require((name in NiuKqiCloud.projectionLabels || name == NiuKqiCloud.CAN_BUS) && name !in this)
+                            require((name in NiuKqiCloud.projectionLabels || name == NiuKqiCloud.CAN_BUS || name == NiuKqiCloud.INVALID_PANEL) && name !in this)
                             put(name, stream.readBoolean())
                         }
                     } else emptyMap(),
@@ -247,20 +247,17 @@ internal class NiuKqiCredentialStore(context: Context) {
     }
 
     fun save(value: NiuKqiCredentials, refresh: Boolean = false) {
+        val ciphertext = NiuVehicleEnvelope.seal(value, key(true))
+        val stream = storage.startWrite()
         try {
-            val ciphertext = NiuVehicleEnvelope.seal(value, key(true))
-            val stream = storage.startWrite()
-            try {
-                stream.write(ciphertext)
-                storage.finishWrite(stream)
-            } catch (error: Exception) {
-                storage.failWrite(stream)
-                throw error
-            }
-            check(load() == value)
-        } finally {
-            if (!refresh) NiuDashCloud.invalidate()
+            stream.write(ciphertext)
+            storage.finishWrite(stream)
+        } catch (error: Exception) {
+            storage.failWrite(stream)
+            throw error
         }
+        check(load() == value)
+        if (!refresh) NiuDashCloud.invalidate()
     }
 
     fun load(): NiuKqiCredentials? {

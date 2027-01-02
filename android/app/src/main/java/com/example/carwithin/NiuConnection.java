@@ -85,14 +85,19 @@ final class NiuConnection implements AutoCloseable {
             if (reconnects == 0) recoveryDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(75);
             first.close();
             while (!stopped && ++reconnects <= 5 && System.nanoTime() < recoveryDeadline) {
-                if (first.replyLogger != null) first.replyLogger.accept("兼容 Wi-Fi · 断线复查 " + reconnects + "/5");
+                if (first.replyLogger != null) {
+                    long remaining = Math.max(0L, recoveryDeadline - System.nanoTime());
+                    long elapsed = TimeUnit.NANOSECONDS.toSeconds(TimeUnit.SECONDS.toNanos(75) - remaining);
+                    first.replyLogger.accept(NiuLoc.INSTANCE.template(
+                            "兼容 Wi-Fi · 第 {1}/5 次复查 · 已用 {2} 秒 · 剩余 {3} 秒", reconnects, elapsed, 75 - elapsed));
+                }
                 try {
                     Thread.sleep(1500);
                 } catch (InterruptedException ex) {
                     Thread.currentThread().interrupt();
                     throw new IOException("重连已取消", ex);
                 }
-                if (stopped) throw failure;
+                if (stopped || System.nanoTime() >= recoveryDeadline) throw failure;
                 policy.recordFailure(current.dashboardAckTimedOut);
                 if (!current.ackReceived) policy.requireStartupCheck();
                 P2pController.Route route = dashboardRecovery.restore(policy,
@@ -106,6 +111,10 @@ final class NiuConnection implements AutoCloseable {
                 if (stopped) { next.close(); throw failure; }
                 try {
                     next.start();
+                    if (stopped || System.nanoTime() >= recoveryDeadline) {
+                        next.close();
+                        throw failure;
+                    }
                     waitingForIdr = true;
                     return;
                 } catch (IOException ex) {

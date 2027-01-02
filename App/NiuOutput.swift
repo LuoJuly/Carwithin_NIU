@@ -540,7 +540,14 @@ final class NiuOutput: @unchecked Sendable {
         private var responseLog = NiuResponseLogTracker()
         private var didLogRuntimeHeartbeat = false
 
+        private func acceptsFrameLocked(_ generation: Int) -> Bool {
+            link?.generation == generation &&
+                NiuDashboardAP.acceptsFrame(generation, current: socketGeneration, closed: closedGeneration,
+                                            cancelled: cancelled, refreshing: refreshing)
+        }
+
         private func emitDiagnostic(_ kind: NiuOutputDiagnosticKind,
+                                    frameGeneration: Int? = nil,
                                     recheck: NiuPhoneAddressRecheck? = nil,
                                     dashboardFailure: String? = nil,
                                     recovery: NiuDashboardRecoveryRequest? = nil) {
@@ -548,6 +555,10 @@ final class NiuOutput: @unchecked Sendable {
             let phoneTarget = linkMode == .phoneHotspot ? targetAddress : ""
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.active else { return }
+                if let frameGeneration,
+                   !self.lock.withLock({ self.acceptsFrameLocked(frameGeneration) && self.firstFrameWritten }) {
+                    return
+                }
                 var info: [String: Any] = [NiuOutput.diagnosticKindKey: kind.rawValue,
                                            NiuOutput.diagnosticSessionKey: session, "phoneTarget": phoneTarget]
                 info["dashboardAP"] = self.dashboardAP
@@ -667,7 +678,7 @@ final class NiuOutput: @unchecked Sendable {
 
         private func emitRuntimeStatus(disconnected: Bool = false) {
             guard let onStatus else { return }
-            let status = lock.withLock { () -> NiuOutputRuntimeStatus in
+            let (generation, status) = lock.withLock { () -> (Int, NiuOutputRuntimeStatus) in
                 let linked = !disconnected && link != nil && !cancelled && closedGeneration != socketGeneration
                 let heartbeatSummary: String
                 if settings.periodicHeartbeat {
@@ -685,15 +696,18 @@ final class NiuOutput: @unchecked Sendable {
                     heartbeatSummary = CWL("心跳：总开关关闭（不发心跳；原超时 {1}）",
                                            [String(Int(settings.heartbeatTimeout.seconds))])
                 }
-                return NiuOutputRuntimeStatus(
+                return (socketGeneration, NiuOutputRuntimeStatus(
                     connectedAt: linked ? connectionStartedAt : nil,
                     tcpConnected: linked,
                     firstFrameWritten: linked && firstFrameWritten,
                     lastValidResponseAt: linked ? heartbeat.lastValidResponseAt : nil,
-                    heartbeatSummary: heartbeatSummary)
+                    heartbeatSummary: heartbeatSummary))
             }
             DispatchQueue.main.async { [weak self] in
-                guard let self, self.active else { return }
+                guard let self, self.lock.withLock({
+                    !self.cancelled && generation == self.socketGeneration &&
+                        (!status.tcpConnected || self.acceptsFrameLocked(generation))
+                }) else { return }
                 onStatus(status)
             }
         }
@@ -743,12 +757,15 @@ final class NiuOutput: @unchecked Sendable {
                 var dashboardFailures = 0
                 var startFailures = NiuDashboardAP.StartFailures()
                 var rejoin = false
-                var requireFreshStatus = false
+                var recoveryWindow = NiuDashboardAP.RecoveryWindow()
                 while active {
                     if dashboardFailures > 0 {
-                        waitRetryDelay(1.5)
-                        guard active, recoverDashboard(attempt: dashboardFailures, requireFreshStatus: requireFreshStatus,
-                                                       rejoin: rejoin) else { return }
+                        let now = ProcessInfo.processInfo.systemUptime
+                        recoveryWindow.noteFailure(at: now, sentVideo: false, needsCheck: false)
+                        let deadline = recoveryWindow.deadline(at: now)
+                        waitRetryDelay(min(1.5, max(0, deadline - now)))
+                        guard active, recoverDashboard(attempt: dashboardFailures, requireFreshStatus: recoveryWindow.requiresCheck,
+                                                       rejoin: rejoin, deadline: deadline) else { return }
                         rejoin = false
                     }
                     // 每次重试都按保存的连接方式取当前地址：热点接口、仪表 Wi-Fi 或已配置网络，
@@ -868,7 +885,7 @@ final class NiuOutput: @unchecked Sendable {
                         if dashboardAP, active, !isRefreshing, refused == nil {
                             let ackTimedOut = error is DashboardAckTimeout
                             rejoin = startFailures.shouldRejoin(ackTimeout: ackTimedOut, sentVideo: framesSent > previousFrames)
-                            requireFreshStatus = ackTimedOut
+                            var requireFreshStatus = ackTimedOut
                             if !navigationRequested, framesSent == 0, dashboardSSID != nil,
                                let transport = error as? TailingError {
                                 switch transport {
@@ -880,7 +897,9 @@ final class NiuOutput: @unchecked Sendable {
                                 let summary = lock.withLock { dashboardReplies.summary }
                                 onLog("兼容 Wi-Fi：启动阶段 · " + summary)
                             }
-                            if requireFreshStatus {
+                            recoveryWindow.noteFailure(at: ProcessInfo.processInfo.systemUptime,
+                                                       sentVideo: framesSent > previousFrames, needsCheck: requireFreshStatus)
+                            if recoveryWindow.requiresCheck {
                                 // The dashboard may shut down its AP on 05/08. Never send
                                 // a stop for an unconfirmed start or reuse this ACK gate.
                                 detachForFinish(graceful: false)?.link.close()
@@ -967,7 +986,13 @@ final class NiuOutput: @unchecked Sendable {
                         // A manual deep refresh only ignores the close it caused itself.
                         // The next connection attempt is treated as a fresh attempt, so a
                         // START refusal/timeout/first-frame failure there still stops retries.
-                        if isRefreshing { lock.withLock { refreshing = false } }
+                        if isRefreshing {
+                            dashboardFailures = 0
+                            rejoin = false
+                            recoveryWindow = NiuDashboardAP.RecoveryWindow()
+                            startFailures = NiuDashboardAP.StartFailures()
+                            lock.withLock { refreshing = false }
+                        }
                         if active, !isRefreshing {
                             let message = error.localizedDescription
                             if lastProblem != message {
@@ -1269,19 +1294,23 @@ final class NiuOutput: @unchecked Sendable {
 
         // Runs only on the output worker. The receiver and its local CarPlay
         // session continue to run while the main actor checks BLE and Wi-Fi.
-        private func recoverDashboard(attempt: Int, requireFreshStatus: Bool, rejoin: Bool) -> Bool {
-            if attempt <= 5 {
+        private func recoverDashboard(attempt: Int, requireFreshStatus: Bool, rejoin: Bool,
+                                      deadline: TimeInterval) -> Bool {
+            let now = ProcessInfo.processInfo.systemUptime
+            if attempt <= 5, now < deadline {
                 let request = NiuDashboardRecoveryRequest(previousTarget: targetAddress, requireFreshStatus: requireFreshStatus, rejoin: rejoin)
                 report(CWL("正在复查仪表热点并恢复投屏…"))
-                onLog("兼容 Wi-Fi：保留本机会话，复查仪表连接（\(attempt)/5）")
+                let remaining = max(0, deadline - now)
+                onLog(CWL("兼容 Wi-Fi · 第 {1}/5 次复查 · 已用 {2} 秒 · 剩余 {3} 秒",
+                          [String(attempt), String(Int(NiuDashboardAP.RecoveryWindow.limit - remaining)),
+                           String(Int(remaining.rounded(.up)))]))
                 emitDiagnostic(.dashboardRecovery, recovery: request)
-                let deadline = ProcessInfo.processInfo.systemUptime + 75
                 while active && request.result == nil && ProcessInfo.processInfo.systemUptime < deadline {
                     Thread.sleep(forTimeInterval: 0.1)
                 }
                 request.finish(.stop)
                 guard active else { return false }
-                if case .retry(let server)? = request.result {
+                if case .retry(let server)? = request.result, ProcessInfo.processInfo.systemUptime < deadline {
                     targetAddress = server
                     return true
                 }
@@ -1332,11 +1361,10 @@ final class NiuOutput: @unchecked Sendable {
 
         /// 仅当前连接的成功写入（视频/控制/心跳）可以推迟空闲兼容心跳；
         /// 旧连接或已停止会话的写入不更新时间。
-        private func recordSuccessfulWrite(generation: Int, at now: TimeInterval, videoFrame: Bool) {
+        private func recordControlWrite(generation: Int, at now: TimeInterval) {
             lock.withLock {
-                guard generation == socketGeneration, !cancelled else { return }
+                guard acceptsFrameLocked(generation) else { return }
                 heartbeat.recordSuccessfulWrite(at: now)
-                if videoFrame { watchdog.successfulVideoWrite(at: now) }
             }
         }
 
@@ -1663,13 +1691,13 @@ final class NiuOutput: @unchecked Sendable {
             }
             if repeatStart {
                 try link.writeControl(NiuProtocol.start, timeout: 2)
-                recordSuccessfulWrite(generation: generation, at: ProcessInfo.processInfo.systemUptime, videoFrame: false)
+                recordControlWrite(generation: generation, at: ProcessInfo.processInfo.systemUptime)
                 onLog("\(startupLabel)：已发送启动包 05/07（2/2），确认后预留 1.24 秒再发送画面")
                 return false
             }
             if sendBeat {
                 try link.writeControl(NiuProtocol.handshake, timeout: 2)
-                recordSuccessfulWrite(generation: generation, at: ProcessInfo.processInfo.systemUptime, videoFrame: false)
+                recordControlWrite(generation: generation, at: ProcessInfo.processInfo.systemUptime)
                 if dashboardAP {
                     onLog("兼容 Wi-Fi：周期心跳 05/09 已写入（3 秒）")
                 } else if logFirstRuntimeBeat {
@@ -2188,20 +2216,28 @@ final class NiuOutput: @unchecked Sendable {
                 adaptivePolicy.recordWrite(writeMillis: max(0, writeFinished - writeStarted) * 1000,
                                            pendingBytes: max(0, backlogBytes), now: writeFinished)
             }
-            if let status = lock.withLock({ startGate.refusedStatus }) {
-                // 拒绝在写入期间到达：不记录成功首帧、不发成功日志，交由上层停止重试。
-                throw TailingError.protocolFailure(NiuDashboardRefusal.message(status: status))
-            }
             let wroteAt = ProcessInfo.processInfo.systemUptime
-            recordSuccessfulWrite(generation: generation, at: wroteAt, videoFrame: true)
-            bytesSent += packets.reduce(0) { $0 + $1.count }
-            if isFirstFrame {
-                lock.withLock {
-                    guard generation == socketGeneration, !cancelled else { return }
+            let writtenBytes = packets.reduce(0) { $0 + $1.count }
+            // A refresh can retire the socket while writeFrame is in progress. Commit
+            // counters, heartbeat and first-frame state together, or none of them.
+            let committed = try lock.withLock { () throws -> Bool in
+                guard acceptsFrameLocked(generation) else { return false }
+                if let status = startGate.refusedStatus {
+                    throw TailingError.protocolFailure(NiuDashboardRefusal.message(status: status))
+                }
+                heartbeat.recordSuccessfulWrite(at: wroteAt)
+                watchdog.successfulVideoWrite(at: wroteAt)
+                if isFirstFrame {
                     if linkMode == .wifiDirectP2P { heartbeat.restart(at: wroteAt) }
                     firstFrameWritten = true
                     watchdog.arm(at: wroteAt)
                 }
+                framesSent += 1
+                bytesSent += writtenBytes
+                return true
+            }
+            guard committed else { return false }
+            if isFirstFrame {
                 if settings.responseLogging {
                     let policySummary = keyframePolicy.mergesParameterSets
                         ? CWL("合并 SPS/PPS+IDR 同一访问单元")
@@ -2211,7 +2247,7 @@ final class NiuOutput: @unchecked Sendable {
                     onLog("小牛首帧 · 分片 \(packets.count) · \(policySummary)")
                 }
                 onLog("小牛 TCP 首帧已写入，共 \(frame.data.count) 字节；已写入不代表仪表已显示，需实车确认")
-                emitDiagnostic(.firstFrameWritten)
+                emitDiagnostic(.firstFrameWritten, frameGeneration: generation)
                 emitRuntimeStatus()
             }
             if independentSource {
@@ -2220,7 +2256,6 @@ final class NiuOutput: @unchecked Sendable {
                 }
                 previousVideoWrite = wroteAt
             }
-            framesSent += 1
             maxFrameBytes = max(maxFrameBytes, frame.data.count)
             if largeFrameWarning.shouldLog(bytes: frame.data.count, at: wroteAt) {
                 onLog("小牛 H.264 大帧：\(frame.data.count) 字节，超过 32 KiB，可能增加仪表缓冲压力")

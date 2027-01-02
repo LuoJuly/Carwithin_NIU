@@ -50,8 +50,13 @@ internal data class NiuBleUiState(
     val connected: Boolean get() = connectedAddress != null
 }
 
-internal class NiuBleActivationTarget(val address: String, private val preset: String?) {
+internal class NiuBleActivationTarget(
+    val address: String,
+    private val preset: String?,
+    private val credentialEpoch: Long,
+) {
     fun stillSelected(context: Context): Boolean =
+        !NiuKqiCredentialVault.credentialEpochChanged(credentialEpoch) &&
         NiuBlePresets.selected(context)?.digest == preset &&
             (preset == null || niuBleDeviceDigest(address) == preset) &&
             NiuKqiCredentialVault.current()?.matchesPeer(address) == true
@@ -107,6 +112,8 @@ internal class NiuBleController(
     private var scanDeviceLimit = NiuBleMaxDevices
 
     private var connectionToken = 0L
+    // Only the current GATT may carry this denial into its disconnect callback.
+    private var activationDenial: NiuBleActivationTarget? = null
     private val notifyTracker = NiuBleNotifyTracker()
     private var notifyCharacteristic: BluetoothGattCharacteristic? = null
     private var cccdDescriptor: BluetoothGattDescriptor? = null
@@ -1173,6 +1180,7 @@ internal class NiuBleController(
             credentialEpoch = check.epoch,
         )
         readySent = null
+        activationDenial = null
         kqiAuthRun = run
         kqiAuth = session
         kqiAuthCallback = callback
@@ -1519,9 +1527,14 @@ internal class NiuBleController(
                     ) {
                         diagnostics.record("GATT 连接结束 · 状态码 $status")
                         val wasConnected = mutableState.value.connectedAddress != null
+                        val denied = activationDenial?.stillSelected(context) == true
                         closeGattOnMain()
                         setStatus(
-                            if (wasConnected) "蓝牙连接已断开（$status）" else "蓝牙连接失败（$status）",
+                            when {
+                                denied -> NiuLoc.tr("车辆蓝牙未激活，连接已断开。请停车后按车辆提示连按 3 下 READY，再重新连接。")
+                                wasConnected -> "蓝牙连接已断开（$status）"
+                                else -> "蓝牙连接失败（$status）"
+                            },
                             if (wasConnected) NiuBleConnectionPhase.DISCONNECTED
                             else NiuBleConnectionPhase.ERROR,
                         )
@@ -2441,8 +2454,11 @@ internal class NiuBleController(
                     if (rejection.needsActivation && address != null &&
                         connectionToken == run.connectionToken &&
                         !NiuKqiCredentialVault.credentialEpochChanged(run.credentialEpoch)) {
-                        val target = NiuBleActivationTarget(address, NiuBlePresets.selected(context)?.digest)
-                        if (target.stillSelected(context)) onActivationRequired?.invoke(target)
+                        val target = NiuBleActivationTarget(address, NiuBlePresets.selected(context)?.digest, run.credentialEpoch)
+                        if (target.stillSelected(context)) {
+                            activationDenial = target
+                            onActivationRequired?.invoke(target)
+                        }
                     }
                 }
             }
@@ -2706,6 +2722,7 @@ internal class NiuBleController(
     }
 
     private fun closeGattOnMain() {
+        activationDenial = null
         clearFxHotspotAttemptOnMain()
         wipeFxLateChallengeQueue()
         fxLateChallengeWriteInFlight = false

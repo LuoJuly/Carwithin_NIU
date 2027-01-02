@@ -5256,7 +5256,7 @@ public final class NiuBLEAuthorizedIntegration {
     public private(set) var lastControlStage: NiuBLEProjectionControlStage = .idle
     /// Local route state source for real NIU navigation prompt fields (protocol 20/21).
     var navigationPromptProvider: (() -> NiuBLENavigationPrompt?)?
-    private var navigationPromptWasActive = false
+    private var navigationPromptDelivery = NiuBLEPromptDelivery()
     private static let maximumTraceEvents = 256
 
     public private(set) var lastResult: NiuBLETransferResult?
@@ -5672,6 +5672,7 @@ public final class NiuBLEAuthorizedIntegration {
             session = existing
         } else {
             compatibilitySession?.endTimeline(reason: NiuBLECL("兼容会话替换"))
+            navigationPromptDelivery = NiuBLEPromptDelivery()
             let codec = NiuBLEPlayCompatCodec(
                 isReady: { [weak provider, weak navTransport, weak self] in
                     guard let provider, let navTransport else { return false }
@@ -5747,22 +5748,24 @@ public final class NiuBLEAuthorizedIntegration {
                 guard let self, let provider, provider.isReady,
                       let navTransport, navTransport.isConnected else { return nil }
                 if let prompt = self.navigationPromptProvider?() {
-                    self.navigationPromptWasActive = true
+                    let frames: [Data]?
                     if liveProtocol == 21 {
-                        return NiuBLENavigationPromptCodec.frames21(prompt, mtu: navTransport.mtu)
+                        frames = NiuBLENavigationPromptCodec.frames21(prompt, mtu: navTransport.mtu)
+                    } else {
+                        frames = try? NiuBLENavigationPromptCodec.frames20(prompt) { header, block in
+                            try provider.compatibilityProtectedFrame(header: header, plaintext: block)
+                        }
                     }
-                    return try? NiuBLENavigationPromptCodec.frames20(prompt) { header, block in
-                        try provider.compatibilityProtectedFrame(header: header, plaintext: block)
-                    }
+                    return self.navigationPromptDelivery.queue(frames, showingPrompt: true)
                 }
-                if self.navigationPromptWasActive {
-                    self.navigationPromptWasActive = false
-                    return try? NiuBLENavigationPromptCodec.cleanupFrames(
+                if self.navigationPromptDelivery.active {
+                    let frames = try? NiuBLENavigationPromptCodec.cleanupFrames(
                         protocolVersion: liveProtocol, hour: hour, minute: minute,
                         mtu: navTransport.mtu
                     ) { header, block in
                         try provider.compatibilityProtectedFrame(header: header, plaintext: block)
                     }
+                    return self.navigationPromptDelivery.queue(frames, showingPrompt: false)
                 }
                 return nil
             }
@@ -8319,7 +8322,27 @@ final class NiuPhotoStartup {
     }
 }
 
+// A verified EBike feature word describes capability only. The two-field
+// wire format must be confirmed separately for the selected adapter.
+enum NiuCompactNavigation {
+    case unknown, supported, unsupported
+
+    init(verifiedEBikeFunctions: UInt32?) {
+        guard let functions = verifiedEBikeFunctions else { self = .unknown; return }
+        self = functions & 0x2000 != 0 ? .supported : .unsupported
+    }
+
+    var diagnostic: String {
+        switch self {
+        case .unknown: return NiuBLECL("精简导航能力未知，沿用六字段提示")
+        case .supported: return NiuBLECL("车辆声明支持精简导航，字段映射待核对，沿用六字段提示")
+        case .unsupported: return NiuBLECL("车辆未声明精简导航能力，沿用六字段提示")
+        }
+    }
+}
+
 extension NiuBLEAuthorizedNavigationModule {
+    var verifiedEBikeFunctions: UInt32? { nil }
     var hidBacklink: Bool? { nil }
     var baudPreparation: NiuPhotoPreparation { .unknown }
     var navigationPreparation: NiuPhotoPreparation { .unknown }
@@ -8332,6 +8355,8 @@ extension NiuBLEAuthorizedNavigationModule {
 }
 
 protocol NiuBLEAuthorizedNavigationModule: AnyObject {
+    // Never infer this from the selected preset, CAN flag or protocol version.
+    var verifiedEBikeFunctions: UInt32? { get }
     var hidBacklink: Bool? { get }
     var baudPreparation: NiuPhotoPreparation { get }
     var navigationPreparation: NiuPhotoPreparation { get }
@@ -8474,6 +8499,9 @@ final class NiuBLEAuthorizedNavigationModuleProvider:
     private var v21PreparationPending = false
     var onPhotoEvent: ((String) -> Void)?
     var isPreparingPhoto: Bool { (startup.waiting || v21PreparationPending) && isBound }
+    var compactNavigation: NiuCompactNavigation {
+        NiuCompactNavigation(verifiedEBikeFunctions: module.verifiedEBikeFunctions)
+    }
     var photoNavigationHint: String? { (module as? NiuWindPhotoChannel)?.photoNavigationHint }
     var isV21PhotoNavigationEntryConfirmed: Bool {
         (module as? NiuWindPhotoChannel)?.isV21PhotoNavigationEntryConfirmed == true
@@ -10591,12 +10619,13 @@ enum NiuKqiCredentialUpdate {
     static func merged(existing: NiuKqiCredentials,
                        refreshed: NiuKqiCredentials) -> NiuKqiCredentials? {
         guard sameVehicle(existing, refreshed) else { return nil }
-        let features: [String: Bool]?
+        var features: [String: Bool]?
         if let refreshedFeatures = refreshed.projectionFeatures, !refreshedFeatures.isEmpty {
             features = (existing.projectionFeatures ?? [:]).merging(refreshedFeatures) { _, new in new }
         } else {
             features = existing.projectionFeatures
         }
+        if refreshed.panelSize != nil { features?.removeValue(forKey: "screen_resolution_invalid") }
         let merged = NiuKqiCredentials(
             bleMac: refreshed.bleMac,
             blePassword: refreshed.blePassword,
@@ -10606,7 +10635,7 @@ enum NiuKqiCredentialUpdate {
             protocolVersion: refreshed.protocolVersion,
             vehicleLabel: refreshed.vehicleLabel ?? existing.vehicleLabel,
             projectionFeatures: features,
-            panelSize: refreshed.panelSize ?? existing.panelSize
+            panelSize: features?["screen_resolution_invalid"] == true ? nil : (refreshed.panelSize ?? existing.panelSize)
         )
         return merged.validForStorage ? merged : nil
     }
@@ -12938,6 +12967,55 @@ struct NiuKqiBoundVehicle: Sendable, Equatable {
 
 /// Read-only cloud calls needed to obtain the caller's own vehicle credentials.
 /// The plaintext password is hashed with MD5 once and never stored.
+/// A closed set of sign-in outcomes. Never surface arbitrary server or transport text.
+enum NiuSignInIssue: String, Error, Sendable {
+    case input, timeout, network, redirect, rejected, service, response, incomplete
+
+    var message: String {
+        switch self {
+        case .input: return NiuBLECL("请输入账号和密码")
+        case .timeout: return NiuBLECL("登录请求超时，请检查网络后重试。")
+        case .network: return NiuBLECL("登录时无法连接小牛云，请检查手机能否上网。")
+        case .redirect: return NiuBLECL("登录请求发生跳转，请检查账号区域和网络。")
+        case .rejected: return NiuBLECL("登录未通过，请核对账号、密码和区域，必要时在小牛电动 App 完成验证。")
+        case .service: return NiuBLECL("登录服务暂时不可用，请稍后重试。")
+        case .response: return NiuBLECL("登录响应格式异常，请稍后重试。")
+        case .incomplete: return NiuBLECL("登录响应缺少有效会话，请重新登录。")
+        }
+    }
+
+    static func diagnostic(_ error: Error) -> String {
+        let issue = classify(error)
+        var http = issue == .incomplete ? "2xx" : "unknown"
+        var business = issue == .incomplete ? "ok" : "unknown"
+        if let cloud = error as? NiuKqiError, case .response(_, let code, let status) = cloud {
+            if let code, (100...599).contains(code) { http = "\(code / 100)xx" }
+            if let status { business = status == 0 ? "ok" : "rejected" }
+        }
+        return "\(issue.rawValue) · HTTP=\(http) · status=\(business)"
+    }
+
+    static func classify(_ error: Error) -> Self {
+        if let issue = error as? Self { return issue }
+        if let network = error as? URLError { return network.code == .timedOut ? .timeout : .network }
+        if let cloud = error as? NiuKqiError {
+            switch cloud {
+            case .authRequired: return .rejected
+            case .response(_, let http, let status):
+                switch http ?? 0 {
+                case 300...399: return .redirect
+                case 408: return .timeout
+                case 429, 500...599: return .service
+                case 400...499: return .rejected
+                default: return status == nil ? .response : .rejected
+                }
+            case .message: break
+            }
+        }
+        return .response
+    }
+}
+
 enum NiuKqiCloud {
     private final class DirectRequest: NSObject, URLSessionTaskDelegate {
         func urlSession(_ session: URLSession, task: URLSessionTask,
@@ -12948,7 +13026,7 @@ enum NiuKqiCloud {
         }
     }
 
-    private static let appIds = ["niu_8xt1afu6", "niu_ktdrr960"]
+    private static let defaultAppID = "niu_8xt1afu6"
     private static let userAgentPrefix =
         "manager/5.12.2 (ios; iPhone);lang=zh-CN;clientIdentifier="
     private static let userAgentSuffix = ";timezone=Asia/Shanghai"
@@ -12975,41 +13053,35 @@ enum NiuKqiCloud {
                       region: NiuKqiRegion,
                       appId: String? = nil,
                       passwordFallback: Bool = false) async throws -> NiuKqiCloudSession {
-        guard !account.isEmpty, !password.isEmpty else {
-            throw NiuKqiError.message(NiuBLECL("账号或密码为空"))
-        }
+        guard !account.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !password.isEmpty else { throw NiuSignInIssue.input }
+        try Task.checkCancellation()
         let hash = passwordHash(password)
         let fallbackAccount = passwordFallback
             ? account.trimmingCharacters(in: .whitespacesAndNewlines) : nil
         let fallbackHash = passwordFallback ? hash : nil
-        var lastError: Error?
-        for candidate in (appId.map { [$0] } ?? appIds) {
-            do {
-                let form = [
-                    "account": account,
-                    "password": hash,
-                    "grant_type": "password",
-                    "scope": "base",
-                    "app_id": candidate,
-                ]
-                let data = try await request(
-                    method: "POST",
-                    url: region.accountHost + "v3/api/oauth2/token",
-                    form: form,
-                    strictStatus: true
-                )
-                if let session = parseLoginSession(data: data, region: region,
-                                                   appId: candidate, now: Date(),
-                                                   fallbackAccount: fallbackAccount,
-                                                   fallbackPasswordHash: fallbackHash) {
-                    return session
-                }
-                lastError = NiuKqiError.message(NiuBLECL("登录响应缺少 token"))
-            } catch {
-                lastError = error
-            }
+        // Submit once. A user cancellation or rejection must never be replayed.
+        let candidate = appId ?? defaultAppID
+        let form = [
+            "account": account.trimmingCharacters(in: .whitespacesAndNewlines),
+            "password": hash,
+            "grant_type": "password",
+            "scope": "base",
+            "app_id": candidate,
+        ]
+        let data = try await request(
+            method: "POST",
+            url: region.accountHost + "v3/api/oauth2/token",
+            form: form,
+            strictStatus: true
+        )
+        if let session = parseLoginSession(data: data, region: region,
+                                           appId: candidate, now: Date(),
+                                           fallbackAccount: fallbackAccount,
+                                           fallbackPasswordHash: fallbackHash) {
+            return session
         }
-        throw lastError ?? NiuKqiError.message(NiuBLECL("登录失败"))
+        throw NiuSignInIssue.incomplete
     }
 
     static func parseLoginSession(data: [String: Any], region: NiuKqiRegion,
@@ -13130,6 +13202,7 @@ enum NiuKqiCloud {
         }
         for key in conflicts { flags.removeValue(forKey: key) }
         flags["can_bus"] = canBusType(data)
+        if panelInfo(data).invalid { flags["screen_resolution_invalid"] = true }
         return flags
     }
 
@@ -13140,10 +13213,25 @@ enum NiuKqiCloud {
     }
 
     static func screenSize(_ raw: String?) -> String? {
-        guard let value = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                .replacingOccurrences(of: "×", with: "x"),
-              value.range(of: "^[1-9][0-9]{1,3}x[1-9][0-9]{1,3}$", options: .regularExpression) != nil else { return nil }
-        return value.replacingOccurrences(of: "x", with: "×")
+        guard let raw else { return nil }
+        let parts = raw.components(separatedBy: CharacterSet(charactersIn: "xX×*"))
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        guard parts.count == 2,
+              parts.allSatisfy({ $0.range(of: "^[1-9][0-9]{1,3}$", options: .regularExpression) != nil })
+        else { return nil }
+        return parts.joined(separator: "×")
+    }
+
+    // An absent value may use the normal model rules. Malformed or conflicting
+    // declarations must not be treated as absence or cached as raw server text.
+    static func panelInfo(_ data: [String: Any]) -> (size: String?, invalid: Bool) {
+        var size: String?
+        for key in ["screen_resolution", "screenResolution"] {
+            guard let value = data[key], !(value is NSNull) else { continue }
+            guard let next = screenSize(value as? String), size == nil || size == next else { return (nil, true) }
+            size = next
+        }
+        return (size, false)
     }
 
     static func fetchFeatures(_ session: NiuKqiCloudSession, vehicle: NiuKqiBoundVehicle) async
@@ -13157,7 +13245,7 @@ enum NiuKqiCloud {
         art.angledNight += vehicle.art.angledNight
         art.day = art.day + vehicle.art.day.filter { !art.day.contains($0) }
         art.night = art.night + vehicle.art.night.filter { !art.night.contains($0) }
-        return (projectionFeatures(data), screenSize(firstString(in: data, keys: ["screen_resolution", "screenResolution"])), art)
+        return (projectionFeatures(data), panelInfo(data).size, art)
     }
 
     // Public CDN only. Never forward an account token or follow a redirect.
@@ -13737,11 +13825,16 @@ enum NiuKqiCloud {
     }
 
     /// Return all vehicles bound to the signed-in account.
-    static func fetchBoundVehicles(_ session: NiuKqiCloudSession) async throws -> [NiuKqiBoundVehicle] {
+    static func fetchBoundVehicles(
+        _ session: NiuKqiCloudSession,
+        onRetry: (@MainActor (NiuSignInIssue) -> Void)? = nil
+    ) async throws -> [NiuKqiBoundVehicle] {
         do {
             return try await readVehicleList(session)
         } catch let error as URLError where shouldRetryVehicleList(error) {
             // Retry just the read, in this login task. Cancellation stops the retry.
+            try Task.checkCancellation()
+            await onRetry?(.classify(error))
             try await Task.sleep(nanoseconds: 650_000_000)
             try Task.checkCancellation()
             return try await readVehicleList(session)
@@ -13970,7 +14063,7 @@ enum NiuKqiCloud {
         if let form = spec.form {
             request.setValue("application/x-www-form-urlencoded; charset=UTF-8",
                              forHTTPHeaderField: "Content-Type")
-            request.httpBody = form.map { encode($0.key) + "=" + encode($0.value) }
+            request.httpBody = form.map { formEncode($0.key) + "=" + formEncode($0.value) }
                 .joined(separator: "&")
                 .data(using: .utf8)
         }
@@ -13985,6 +14078,9 @@ enum NiuKqiCloud {
         let (body, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else {
             throw NiuKqiError.message(NiuBLECL("云端未返回 HTTP 响应"))
+        }
+        if spec.form != nil, spec.strictStatus, !(200...299).contains(http.statusCode) {
+            throw NiuKqiError.response(NiuBLECL("云端请求失败"), httpStatus: http.statusCode, cloudStatus: nil)
         }
         guard !(300...399).contains(http.statusCode) else {
             throw NiuKqiError.message(NiuBLECL("云端地址发生跳转，请检查区域或网络。"))
@@ -14015,6 +14111,13 @@ enum NiuKqiCloud {
         }
         if spec.keepEnvelope { return json }
         return json["data"] as? [String: Any] ?? [:]
+    }
+
+    /// Encode a single form component. URL query syntax permits literal '+' and '&'.
+    static func formEncode(_ value: String) -> String {
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._*")
+        return (value.addingPercentEncoding(withAllowedCharacters: allowed) ?? "")
+            .replacingOccurrences(of: "%20", with: "+")
     }
 
     private static func encode(_ value: String) -> String {
@@ -14214,8 +14317,13 @@ final class NiuKqiCredentialVault: @unchecked Sendable {
         return SecItemAdd(query.merging(attributes) { _, b in b } as CFDictionary, nil) == errSecSuccess
     }
 
-    func store(_ value: NiuKqiCredentials, switchingFrom target: NiuKqiCredentialRefreshTarget? = nil) -> Bool {
+    func store(_ value: NiuKqiCredentials, switchingFrom target: NiuKqiCredentialRefreshTarget? = nil,
+               expectedRevision: UInt64? = nil) -> Bool {
         lock.lock()
+        if let expectedRevision, expectedRevision != revision {
+            lock.unlock()
+            return false
+        }
         let previous = read().0
         if let target {
             guard revision == target.revision, previous?.credential.normalizedMac == target.normalizedMac,
@@ -16443,6 +16551,18 @@ struct NiuBLENavigationPrompt: Equatable, Sendable {
 
 /// Real NIU navigation prompt fields for Bluetooth image projection (protocol 20/21).
 /// All framing still goes through the authorized module protect / channel write path.
+// The scheduler consumes the returned batch immediately. An unsendable
+// update must not clear a prompt that is already visible on the dashboard.
+struct NiuBLEPromptDelivery {
+    private(set) var active = false
+
+    mutating func queue(_ frames: [Data]?, showingPrompt: Bool) -> [Data]? {
+        guard showingPrompt || active, let frames, !frames.isEmpty else { return nil }
+        active = showingPrompt
+        return frames
+    }
+}
+
 enum NiuBLENavigationPromptCodec {
     static let intervalSeconds: TimeInterval = 1.0
 
@@ -16595,6 +16715,38 @@ struct NiuBLEPlayCompatPlan {
     }
 }
 
+/// A final-fragment reply alone does not acknowledge earlier groups.
+struct NiuPhotoReceipts {
+    let chunks: Int
+    let groupSize: Int
+    private var tails = Set<Int>()
+    private var incomplete = Set<Int>()
+
+    init(chunks: Int, groupSize: Int) {
+        precondition(chunks > 0 && groupSize > 0)
+        self.chunks = chunks
+        self.groupSize = groupSize
+    }
+
+    var expected: Int { 1 + (chunks - 1) / groupSize }
+    var confirmed: Int { tails.count }
+    var missing: Int { incomplete.count }
+    var finalConfirmed: Bool { tails.contains(expected - 1) }
+    var complete: Bool { confirmed == expected && incomplete.isEmpty }
+
+    mutating func observe(_ index: Int, success: Bool) {
+        guard index >= 0, index < chunks else { return }
+        let group = index / groupSize
+        if !success {
+            incomplete.insert(group)
+            tails.remove(group)
+        } else if index == chunks - 1 || (index + 1) % groupSize == 0 {
+            incomplete.remove(group)
+            tails.insert(group)
+        }
+    }
+}
+
 struct NiuBLEPlayCompatOutcome {
     let completed: Bool
     let cancelled: Bool
@@ -16676,7 +16828,8 @@ final class NiuBLEPlayCompatSession {
     private var lastPhotoChunkCount = 0
     private var lastPhotoUserIntervalMilliseconds = 0
     private var writtenChunks = 0
-    private var ackGroups = 0
+    private var receipts: NiuPhotoReceipts?
+    private var ackGroups: Int { receipts?.confirmed ?? 0 }
     private var lastConfirmedThrough = -1
 
     private var inFlight: Flight?
@@ -16739,7 +16892,7 @@ final class NiuBLEPlayCompatSession {
             throw NiuBLEProjectionError.busy
         }
         guard codec.isReady() else { throw NiuBLEProjectionError.notConnected }
-        guard plan.chunkCount > 0, plan.chunkFrames.count == plan.chunkCount,
+        guard plan.chunkCount > 0, plan.ackGroupSize > 0, plan.chunkFrames.count == plan.chunkCount,
               !plan.startFrame.isEmpty, !plan.infoFrame.isEmpty,
               plan.startFrame.count <= NiuBLEImageFrame.maximumFrameBytes,
               plan.infoFrame.count <= NiuBLEImageFrame.maximumFrameBytes else {
@@ -16781,7 +16934,7 @@ final class NiuBLEPlayCompatSession {
         photoNextIndex = 0
         lastChunkCompletionAt = nil
         writtenChunks = 0
-        ackGroups = 0
+        receipts = NiuPhotoReceipts(chunks: plan.chunkCount, groupSize: plan.ackGroupSize)
         lastConfirmedThrough = -1
         scheduleWake()
         pump()
@@ -16822,14 +16975,13 @@ final class NiuBLEPlayCompatSession {
         switch acknowledgement {
         case .confirmed(through: let through):
             guard acceptedSource(through) else { return false }
-            if through > lastConfirmedThrough {
-                lastConfirmedThrough = through
-                ackGroups += 1
-            }
+            lastConfirmedThrough = max(lastConfirmedThrough, through)
+            receipts?.observe(through, success: true)
             return true
         case .missing(through: let through):
-            // Incomplete selective ACK must never count as full confirmation.
-            return acceptedSource(through)
+            guard acceptedSource(through) else { return false }
+            receipts?.observe(through, success: false)
+            return true
         case .rejected(through: let through, reason: let reason):
             guard acceptedSource(through) else { return false }
             fail(stage: NiuBLECL("业务回执"), reason: reason, kind: .explicitRejection)
@@ -16908,7 +17060,7 @@ final class NiuBLEPlayCompatSession {
 
     private func resetPhotoAccounting() {
         writtenChunks = 0
-        ackGroups = 0
+        receipts = nil
         lastConfirmedThrough = -1
     }
 
@@ -16976,6 +17128,9 @@ final class NiuBLEPlayCompatSession {
         guard timelineActive, timelineTiming.overlayCleanupEnabled,
               nextOverlayAt >= 0, now >= nextOverlayAt else { return }
         if timelineTiming.overlayOnlyWhenIdle && job != nil { return }
+        // Sample live guidance between batches instead of queuing stale turns during a photo.
+        if overlayFramesProvider != nil,
+           inFlight != nil || photoStartedAt != nil || overlayActive != nil || !overlayQueue.isEmpty { return }
         let due = nextOverlayAt
         let (hour, minute) = localHourMinute()
         let clampedHour = max(0, min(23, hour))
@@ -17219,7 +17374,12 @@ final class NiuBLEPlayCompatSession {
                                cancelled: Bool,
                                stage: String?,
                                reason: String?) {
-        let confirmed = completed && lastConfirmedThrough >= activeJob.plan.chunkCount - 1
+        let confirmed = completed && receipts?.complete == true
+        if let receipts, receipts.expected > 1 || receipts.missing > 0 {
+            log(NiuBLECL("蓝牙图片 · 本机写入 {1}/{2} · 已确认 {3}/{4} 组 · 末片 ACK {5} · 未解决 {6} 组",
+                         [String(writtenChunks), String(receipts.chunks), String(receipts.confirmed),
+                          String(receipts.expected), String(receipts.finalConfirmed), String(receipts.missing)]))
+        }
         let outcome = NiuBLEPlayCompatOutcome(
             completed: completed,
             cancelled: cancelled,

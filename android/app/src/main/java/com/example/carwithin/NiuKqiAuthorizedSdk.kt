@@ -75,6 +75,10 @@ internal object NiuKqiCredentialVault {
         )
     }
 
+    data class SelectionEpoch(val credential: Long, val login: Long)
+
+    fun selectionEpoch() = synchronized(lock) { SelectionEpoch(credentialEpoch, revision) }
+
     fun credentialEpochChanged(epoch: Long) = synchronized(lock) { epoch != credentialEpoch }
 
     private var storage: NiuKqiCredentialStore? = null
@@ -313,6 +317,24 @@ internal object NiuKqiCredentialVault {
         credentialSource = NiuKqiCredentialSource.SELECTION
         unavailable = false
         true
+    }
+
+    enum class SelectionResult { STORED, MEMORY_ONLY, CHANGED, FAILED }
+
+    /** One critical section: a previous selection must survive failed reads and failed storage. */
+    fun storeSelection(
+        value: NiuKqiCredentials, session: NiuKqiCloudSession, sn: String, art: NiuWidgetArt?,
+        expectedEpoch: SelectionEpoch?,
+    ): SelectionResult = synchronized(lock) {
+        if (expectedEpoch != selectionEpoch() || !session.isUsable() || sn.isBlank()) {
+            return@synchronized SelectionResult.CHANGED
+        }
+        val vault = storage ?: return@synchronized SelectionResult.FAILED
+        val keepLogin = runCatching { vault.keepLogin() }.getOrDefault(true)
+        if (!store(value)) return@synchronized SelectionResult.FAILED
+        val persisted = bindLogin(value, session, sn, art)
+        if (!persisted && keepLogin) SelectionResult.MEMORY_ONLY
+        else SelectionResult.STORED
     }
 
     fun clearIfCurrent(expected: NiuKqiCredentials?): Boolean = synchronized(lock) {

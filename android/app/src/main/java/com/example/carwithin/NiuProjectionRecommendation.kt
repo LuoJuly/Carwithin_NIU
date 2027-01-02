@@ -82,6 +82,7 @@ internal data class NiuProjectionRecommendation(
             val reason = when {
                 candidate == null || defaults == null -> "未匹配到车型，请保留或手动选择仪表预设。"
                 wifi != true -> "Wi-Fi 导航能力待确认，请手动选择预设。"
+                flags[NiuKqiCloud.INVALID_PANEL] == true -> "无法识别云端分辨率，请按实际仪表手动选择。"
                 !dashboard && (candidate == InstrumentModel.NIU_OS_FIVE) != direct -> "直连配置与车型预设不一致，请手动选择。"
                 else -> {
                     val acceptedPanels = when {
@@ -93,7 +94,7 @@ internal data class NiuProjectionRecommendation(
                             setOf("800×480", "800×336")
                         else -> setOf("${defaults!!.width}×${defaults.height}")
                     }
-                    if (panel != null && panel !in acceptedPanels) {
+                    if (panel != null && NiuKqiCloud.screenSize(panel) !in acceptedPanels) {
                         "云端分辨率与预设不同，请按实际仪表手动选择。"
                     } else null
                 }

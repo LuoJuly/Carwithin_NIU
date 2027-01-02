@@ -526,6 +526,21 @@ struct NiuBLEProjectionSmoke {
         precondition(!masked.contains("refresh-token") && !masked.contains(digest) &&
                      !masked.contains("owner@example.test"))
 
+        // Form fields are not URL query components. Check reserved characters and UTF-8.
+        precondition(NiuKqiCloud.formEncode("a+b c&=中") == "a%2Bb+c%26%3D%E4%B8%AD")
+        precondition(NiuSignInIssue.classify(URLError(.timedOut)) == .timeout)
+        precondition(NiuSignInIssue.classify(URLError(.notConnectedToInternet)) == .network)
+        for (http, business, expected) in [
+            (302, nil, NiuSignInIssue.redirect), (403, nil, .rejected),
+            (200, 200, .rejected), (200, 20024, .rejected),
+            (503, nil, .service), (200, nil, .response)
+        ] as [(Int, Int?, NiuSignInIssue)] {
+            let failure = NiuKqiError.response("untrusted-detail", httpStatus: http, cloudStatus: business)
+            precondition(NiuSignInIssue.classify(failure) == expected)
+            precondition(!NiuSignInIssue.diagnostic(failure).contains("untrusted"))
+            precondition(!NiuSignInIssue.diagnostic(failure).contains("20024"))
+            precondition(!expected.message.contains("untrusted-detail"))
+        }
         let zeroExpiry = NiuKqiCloud.parseLoginSession(
             data: ["token": ["access_token": "access", "refresh_token": "refresh",
                              "expires_in": 0]],
@@ -2138,6 +2153,14 @@ struct NiuBLEProjectionSmoke {
             let payload = Data(frame[5..<(frame.count - 2)].map { $0 &- 0x33 })
             return sum == frame[frame.count - 2] && payload == plaintext.prefix(59)
         }, "v21 cleanup combines the six fields in one write")
+
+        var delivery = NiuBLEPromptDelivery()
+        check(delivery.queue(frames21, showingPrompt: true) != nil && delivery.active, "show a prompt")
+        let tooSmall = NiuBLENavigationPromptCodec.clearFrames21(hour: 14, minute: 7, mtu: 68)
+        let restored = NiuBLENavigationPromptCodec.clearFrames21(hour: 14, minute: 7, mtu: 69)
+        check(delivery.queue(tooSmall, showingPrompt: false) == nil && delivery.active, "MTU 68 keeps pending clear")
+        check(delivery.queue(restored, showingPrompt: false) == frames21 && !delivery.active, "MTU 69 queues clear once")
+        check(delivery.queue(restored, showingPrompt: false) == nil, "no duplicate clear")
 
         func runTiming(_ timing: NiuBLECompatibilityTiming)
             -> (times: [(TimeInterval, Data)], outcome: NiuBLEPlayCompatOutcome?) {
@@ -4191,7 +4214,71 @@ struct NiuBLEProjectionSmoke {
               "a reliable current-vehicle Wi-Fi match wins before the Dashboard Wi-Fi hint; ambiguous matches stay unselected")
     }
 
+    private static func groupReceiptChecks() {
+        var receipts = NiuPhotoReceipts(chunks: 31, groupSize: 30)
+        for index in [-1, 31, 0] { receipts.observe(index, success: true) }
+        precondition(receipts.confirmed == 0)
+        receipts.observe(29, success: false)
+        receipts.observe(30, success: true)
+        receipts.observe(30, success: true)
+        precondition(receipts.finalConfirmed && receipts.confirmed == 1 && receipts.missing == 1 && !receipts.complete)
+        receipts.observe(29, success: true)
+        precondition(receipts.complete)
+        receipts.observe(29, success: false)
+        precondition(!receipts.complete)
+        precondition(!NiuPhotoReceipts(chunks: 31, groupSize: 30).finalConfirmed)
+
+        // A missing first group and a successful final fragment complete the local
+        // writes, but not the business acknowledgement. A new photo starts empty.
+        var now: TimeInterval = 0
+        var outcome: NiuBLEPlayCompatOutcome?
+        var injectReplies = true
+        let codec = NiuBLEPlayCompatCodec(
+            isReady: { true },
+            protectedFrame: { header, block in Data(header) + block + Data([0]) },
+            startFrame: { _, _ in nil }, infoFrame: { _, _, _ in nil }, chunkFrame: { _, _ in nil },
+            rejectionReason: { _ in nil },
+            chunkAcknowledgement: { bytes, _, _ in
+                if bytes == Data([29]) { return .missing(through: 29) }
+                if bytes == Data([30]) { return .confirmed(through: 30) }
+                return nil
+            })
+        var writer: NiuBLEPlayCompatSession!
+        writer = NiuBLEPlayCompatSession(
+            codec: codec,
+            sendFrame: { frame, completion in
+                if injectReplies, frame.first == 4, frame[1] >= 29 {
+                    precondition(writer.receiveNotification(Data([frame[1]])))
+                }
+                completion(.success(()))
+            },
+            clock: { now }, unixNow: { 1_700_000_000 }, localHourMinute: { (9, 41) },
+            schedule: { _, _ in return {} }, log: { _ in })
+        let plan = NiuBLEPlayCompatPlan(
+            byteCount: 3841, chunkCount: 31, payloadBudget: 128, ackGroupSize: 30,
+            startFrame: Data(repeating: 0x0D, count: 20), infoFrame: Data(repeating: 0x0E, count: 20),
+            chunkFrames: (0..<31).map { Data([4, UInt8($0)]) + Data(repeating: 0, count: 18) },
+            userIntervalMilliseconds: 300, persistent: true)
+        for index in 0...1 {
+            outcome = nil
+            injectReplies = index == 0
+            try! writer.submit(plan: plan) { outcome = $0 }
+            precondition(!writer.receiveNotification(Data([30])))
+            let deadline = now + 10
+            while outcome == nil && now < deadline { now += 0.005; writer.pump() }
+            precondition(outcome?.completed == true && outcome?.writtenChunks == 31)
+            precondition(outcome?.businessConfirmed == false && outcome?.ackGroups == (index == 0 ? 1 : 0))
+        }
+        writer.endTimeline()
+        writer = nil
+    }
+
     static func main() async {
+        groupReceiptChecks()
+        precondition(NiuCompactNavigation(verifiedEBikeFunctions: nil) == .unknown)
+        precondition(NiuCompactNavigation(verifiedEBikeFunctions: 0) == .unsupported)
+        precondition(NiuCompactNavigation(verifiedEBikeFunctions: 8) == .unsupported)
+        precondition(NiuCompactNavigation(verifiedEBikeFunctions: 0x2008) == .supported)
         do {
             try await cloudAuthChecks()
         } catch {
@@ -4272,6 +4359,15 @@ struct NiuBLEProjectionSmoke {
         ]) == [:], "unnamed numeric dashboard ids are never guessed")
         precondition(NiuKqiCloud.screenSize("800x480") == "800×480")
         precondition(NiuKqiCloud.screenSize("invalid") == nil)
+        for raw in ["480*272", "480 x 272", "480 × 272", "480X272", "480×272"] {
+            precondition(NiuKqiCloud.screenSize(raw) == "480×272")
+        }
+        precondition(!NiuKqiCloud.panelInfo([:]).invalid)
+        for raw: Any in ["", "4 80x192", "x1", "480x192x8", 123, "480*272"] as [Any] {
+            let data: [String: Any] = ["screen_resolution": raw, "screenResolution": "480x192"]
+            precondition(NiuKqiCloud.panelInfo(data).invalid && NiuKqiCloud.panelInfo(data).size == nil)
+            precondition(NiuKqiCloud.projectionFeatures(data)["screen_resolution_invalid"] == true)
+        }
         precondition(NiuKqiCloud.shouldRetryVehicleList(URLError(.timedOut)))
         precondition(!NiuKqiCloud.shouldRetryVehicleList(URLError(.cancelled)))
         precondition(!NiuKqiCloud.vehicleListFailureMessage(NiuKqiError.message("private-data")).contains("private-data"))

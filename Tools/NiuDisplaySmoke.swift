@@ -85,6 +85,38 @@ struct NiuDisplaySmoke {
     #endif
 
     static func preVideoRecoveryPolicy() {
+        // Same-session deep refresh, including a success already queued on the main thread.
+        for current in [7, 8] {
+            for closed in [-1, 7] {
+                for cancelled in [true, false] {
+                    for refreshing in [true, false] {
+                        let accepted = NiuDashboardAP.acceptsFrame(7, current: current,
+                            closed: closed, cancelled: cancelled, refreshing: refreshing)
+                        precondition(accepted == (current == 7 && closed != 7 && !cancelled && !refreshing))
+                    }
+                }
+            }
+        }
+        var window = NiuDashboardAP.RecoveryWindow()
+        window.noteFailure(at: 100, sentVideo: false, needsCheck: true)
+        window.noteFailure(at: 123, sentVideo: false, needsCheck: false)
+        precondition(window.requiresCheck && window.deadline(at: 123) == 175)
+        window.noteFailure(at: 155, sentVideo: true, needsCheck: false)
+        precondition(!window.requiresCheck && window.deadline(at: 155) == 230)
+
+        var silent = NiuDashboardAP.PreVideoRecovery()
+        silent.beginAttempt(at: 10)
+        silent.observeVideoTransport(connected: false, at: 15)
+        silent.recordResponse(status: 200, at: 20)
+        precondition(silent.pendingRecovery(at: 29.9) == nil)
+        precondition(silent.pendingRecovery(at: 30)?.reason == .noVideoClient)
+        silent.observeVideoTransport(connected: true, at: 30)
+        silent.observeVideoTransport(connected: true, at: 40)
+        precondition(silent.pendingRecovery(at: 44.9) == nil)
+        precondition(silent.pendingRecovery(at: 45)?.reason == .noPicture)
+        silent.disarm()
+        precondition(silent.pendingRecovery(at: 90) == nil)
+
         typealias Policy = NiuDashboardAP.PreVideoRecovery
         func waits(_ policy: Policy, at now: TimeInterval) -> Bool {
             policy.pendingRecovery(at: now) == nil
@@ -954,6 +986,11 @@ struct NiuDisplaySmoke {
                      u3.title == CWL("仪表 Wi-Fi") &&
                      u3.preview?.contains("480×192 · 60 FPS · 6 Mbps") == true)
         precondition(suggest("U3 Pro 2026", "600×320", wifi).preset == nil)
+        precondition(suggest("U3 Pro 2026", "480×272", wifi).preset == nil)
+        precondition(suggest("U3 Pro 2026", nil, wifi).preset != nil)
+        var invalidPanel = wifi
+        invalidPanel["screen_resolution_invalid"] = true
+        precondition(suggest("U3 Pro 2026", nil, invalidPanel).preset == nil)
         for flags in [direct, shared] {
             let advice = suggest("U3 Pro 2026", "480×192", flags)
             precondition(advice.preset == .u3All2026 && advice.preferredMode == .instrumentWiFi)

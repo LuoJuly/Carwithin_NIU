@@ -598,6 +598,7 @@ final class CarPlayMediaSession {
         return useMap ? mapConnection != nil : video != nil
     }
     var hasEventChannel: Bool { event != nil && eventCipher != nil }
+    var hasVideoConnection: Bool { video != nil }
     var hasVideoStream: Bool { video != nil || videoListener != nil || screen != nil || screenConnectionID != nil }
     var hasVideoSocket: Bool { video != nil }
     /// Full multitouch state: every slot is reported each time; missing slots report up.

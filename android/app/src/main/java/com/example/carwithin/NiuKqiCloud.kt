@@ -159,7 +159,7 @@ internal object NiuKqiCloud {
         "manager/5.12.2 (android; Pixel 8 14);lang=zh-CN;clientIdentifier="
     private const val USER_AGENT_SUFFIX = ";timezone=Asia/Shanghai"
     private const val TIMEOUT_MILLIS = 15_000
-    private val APP_IDS = listOf("niu_8xt1afu6", "niu_ktdrr960")
+    private const val DEFAULT_APP_ID = "niu_8xt1afu6"
 
     internal fun userAgentForHost(host: String?): String {
         val client = when (host?.lowercase(Locale.ROOT)) {
@@ -189,41 +189,35 @@ internal object NiuKqiCloud {
         passwordFallback: Boolean = false,
     ): Result<NiuKqiCloudSession> {
         if (account.isBlank() || password.isEmpty()) {
-            return Result.failure(NiuKqiCloudError("账号或密码为空"))
+            return Result.failure(NiuKqiCloudError("账号或密码为空", signInIssue = NiuSignInIssue.INPUT))
         }
         val hash = passwordHash(password)
-        var lastError: NiuKqiCloudError? = null
-        for (candidate in (appId?.let { listOf(it) } ?: APP_IDS)) {
-            try {
-                val form = linkedMapOf(
-                    "account" to account,
-                    "password" to hash,
-                    "grant_type" to "password",
-                    "scope" to "base",
-                    "app_id" to candidate,
-                )
-                val data = request(
-                    method = "POST",
-                    url = region.accountHost + "v3/api/oauth2/token",
-                    form = form,
-                )
-                val session = parseLoginSession(
-                    data = data,
-                    region = region,
-                    appId = candidate,
-                    now = System.currentTimeMillis(),
-                    fallbackAccount = account.trim().takeIf { passwordFallback && it.isNotBlank() },
-                    fallbackPasswordHash = hash.takeIf { passwordFallback },
-                )
-                if (session != null) return Result.success(session)
-                lastError = NiuKqiCloudError("登录响应缺少 token")
-            } catch (error: NiuKqiCloudError) {
-                lastError = error
-            } catch (error: RuntimeException) {
-                lastError = NiuKqiCloudError(error.message ?: "登录失败")
-            }
+        // A rejected or interrupted sign-in must not silently send a second POST.
+        val candidate = appId ?: DEFAULT_APP_ID
+        return niuCloudResult {
+            val form = linkedMapOf(
+                "account" to account.trim(),
+                "password" to hash,
+                "grant_type" to "password",
+                "scope" to "base",
+                "app_id" to candidate,
+            )
+            val data = request(
+                method = "POST",
+                url = region.accountHost + "v3/api/oauth2/token",
+                form = form,
+                strictEnvelopeStatus = true,
+            )
+            val session = parseLoginSession(
+                data = data,
+                region = region,
+                appId = candidate,
+                now = System.currentTimeMillis(),
+                fallbackAccount = account.trim().takeIf { passwordFallback && it.isNotBlank() },
+                fallbackPasswordHash = hash.takeIf { passwordFallback },
+            )
+            session ?: throw NiuKqiCloudError("登录响应缺少会话", signInIssue = NiuSignInIssue.INCOMPLETE)
         }
-        return Result.failure(lastError ?: NiuKqiCloudError("登录失败"))
     }
 
     internal fun parseLoginSession(
@@ -290,6 +284,7 @@ internal object NiuKqiCloud {
             }
         }
         busFeatures(data).forEach { (name, value) -> flags[name] = value }
+        if (panelInfo(data).invalid) flags[INVALID_PANEL] = true
         return flags - conflicts
     }
 
@@ -312,10 +307,26 @@ internal object NiuKqiCloud {
         }
     }
 
+    internal const val INVALID_PANEL = "screen_resolution_invalid"
+    private val panelPattern = Regex("""([1-9][0-9]{1,3})\s*[xX×*]\s*([1-9][0-9]{1,3})""")
+
     fun screenSize(raw: String?): String? {
-        val size = raw?.trim()?.lowercase()?.replace('×', 'x') ?: return null
-        if (!size.matches(Regex("[1-9][0-9]{1,3}x[1-9][0-9]{1,3}"))) return null
-        return size.replace('x', '×')
+        val match = panelPattern.matchEntire(raw?.trim() ?: return null) ?: return null
+        return "${match.groupValues[1]}×${match.groupValues[2]}"
+    }
+
+    // Persist only a normalized size or an invalid marker, never the cloud value.
+    internal data class PanelInfo(val size: String? = null, val invalid: Boolean = false)
+
+    internal fun panelInfo(data: JSONObject): PanelInfo {
+        var size: String? = null
+        for (key in listOf("screen_resolution", "screenResolution")) {
+            if (data.isNull(key)) continue
+            val next = screenSize(data.opt(key) as? String) ?: return PanelInfo(invalid = true)
+            if (size != null && next != size) return PanelInfo(invalid = true)
+            size = next
+        }
+        return PanelInfo(size)
     }
 
     /** Only persist recognized capabilities and the panel size, never the complete reply. */
@@ -329,22 +340,18 @@ internal object NiuKqiCloud {
                 timeout = 4500,
             )
             credentials.copy(projectionFeatures = credentials.projectionFeatures.filterKeys { it == CAN_BUS } + projectionFeatures(data),
-                panelSize = screenSize(firstString(data, "screen_resolution", "screenResolution")))
+                panelSize = panelInfo(data).size)
         } catch (_: Exception) { credentials }
     }
 
     fun fetchBySerial(session: NiuKqiCloudSession, sn: String): Result<NiuKqiCredentials> {
         if (sn.isBlank()) return Result.failure(NiuKqiCloudError("车辆 SN 为空"))
-        return try {
+        return niuCloudResult {
             val data = authenticatedGet(
                 session = session,
                 url = session.region.apiHost + "v5/ble/bleinfo?sn=" + encode(sn),
             )
-            parseCredentials(data, fallbackMac = null)
-        } catch (error: NiuKqiCloudError) {
-            Result.failure(error)
-        } catch (error: RuntimeException) {
-            Result.failure(NiuKqiCloudError(error.message ?: "读取车辆凭据失败"))
+            parseCredentials(data, fallbackMac = null).getOrThrow()
         }
     }
 
@@ -366,12 +373,16 @@ internal object NiuKqiCloud {
     /** 获取当前账号绑定的所有车辆。 */
     // Only the read-only list request may be repeated. Never retry sign-in or
     // vehicle selection, and never expose cloud descriptions or token-bearing URLs.
-    internal suspend fun readVehicleList(read: () -> List<NiuKqiBoundVehicle>): List<NiuKqiBoundVehicle> {
+    internal suspend fun readVehicleList(
+        onRetry: (NiuSignInIssue) -> Unit = {},
+        read: () -> List<NiuKqiBoundVehicle>,
+    ): List<NiuKqiBoundVehicle> {
         try {
             return read()
         } catch (error: java.io.IOException) {
             if (error !is java.net.SocketTimeoutException && error !is java.net.SocketException &&
                 error !is java.net.UnknownHostException) throw error
+            onRetry(NiuSignInIssue.from(error))
             kotlinx.coroutines.delay(650)
             return read()
         }
@@ -983,6 +994,9 @@ internal object NiuKqiCloud {
                 connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
             }
             val code = connection.responseCode
+            if (request.form != null && request.strictEnvelopeStatus && code !in 200..299) {
+                throw NiuKqiCloudError("HTTP $code", httpCode = code)
+            }
             val stream = if (code in 200..299) connection.inputStream else connection.errorStream
             val text = stream?.bufferedReader()?.use(BufferedReader::readText).orEmpty()
             val json = runCatching { JSONObject(text) }.getOrNull()
@@ -1012,8 +1026,10 @@ internal object NiuKqiCloud {
             return json.optJSONObject("data") ?: JSONObject()
         } catch (error: NiuKqiCloudError) {
             throw error
-        } catch (error: RuntimeException) {
-            throw NiuKqiCloudError(error.message ?: "网络请求失败")
+        } catch (cancelled: java.util.concurrent.CancellationException) {
+            throw cancelled
+        } catch (_: RuntimeException) {
+            throw NiuKqiCloudError("网络请求失败")
         } finally {
             connection.disconnect()
         }
@@ -1027,4 +1043,54 @@ internal class NiuKqiCloudError(
     val httpCode: Int? = null,
     val cloudStatus: Int? = null,
     val authRequired: Boolean = false,
+    val signInIssue: NiuSignInIssue? = null,
 ) : RuntimeException(message)
+
+/** Do not leak a synchronous network exception out of a Result-returning UI operation. */
+internal inline fun <T> niuCloudResult(read: () -> T): Result<T> = try {
+    Result.success(read())
+} catch (cancelled: java.util.concurrent.CancellationException) {
+    throw cancelled
+} catch (error: Exception) {
+    Result.failure(error)
+}
+
+internal enum class NiuSignInIssue(val text: String) {
+    INPUT("请输入账号和密码"),
+    TIMEOUT("登录请求超时，请检查网络后重试。"),
+    NETWORK("登录时无法连接小牛云，请检查手机能否上网。"),
+    REDIRECT("登录请求发生跳转，请检查账号区域和网络。"),
+    REJECTED("登录未通过，请核对账号、密码和区域，必要时在小牛电动 App 完成验证。"),
+    SERVICE("登录服务暂时不可用，请稍后重试。"),
+    RESPONSE("登录响应格式异常，请稍后重试。"),
+    INCOMPLETE("登录响应缺少有效会话，请重新登录。");
+
+    companion object {
+        // Coarse categories only. Neither the response nor the exact service status is logged.
+        fun diagnostic(error: Throwable): String {
+            val issue = from(error)
+            val cloud = error as? NiuKqiCloudError
+            val http = cloud?.httpCode?.takeIf { it in 100..599 }?.let { "${it / 100}xx" }
+                ?: if (issue == INCOMPLETE) "2xx" else "unknown"
+            val business = when {
+                issue == INCOMPLETE -> "ok"
+                cloud?.cloudStatus != null -> "rejected"
+                else -> "unknown"
+            }
+            return "${issue.name.lowercase()} · HTTP=$http · status=$business"
+        }
+
+        fun from(error: Throwable): NiuSignInIssue = when (error) {
+            is java.net.SocketTimeoutException -> TIMEOUT
+            is java.io.IOException -> NETWORK
+            is NiuKqiCloudError -> error.signInIssue ?: when {
+                (error.httpCode ?: 0) in 300..399 -> REDIRECT
+                error.httpCode == 408 -> TIMEOUT
+                error.httpCode == 429 || (error.httpCode ?: 0) in 500..599 -> SERVICE
+                (error.httpCode ?: 0) in 400..499 || error.cloudStatus != null || error.authRequired -> REJECTED
+                else -> RESPONSE
+            }
+            else -> RESPONSE
+        }
+    }
+}

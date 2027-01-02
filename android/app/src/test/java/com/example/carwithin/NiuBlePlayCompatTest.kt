@@ -576,6 +576,74 @@ class NiuBlePlayCompatTest {
         return result
     }
 
+    @Test fun earlierMissingGroupCannotBeHiddenByFinalOrStaleAck() {
+        val clock = AtomicLong(0L)
+        val provider = provider()
+        val session = session(provider, clock)
+        val config = settings().copy(payloadLimit = 128, ackGroupSize = 30)
+        val image = ByteArray(128 * 30 + 1)
+        val first = submit(session, image, config, persistent = true)
+        var chunks = 0
+        drive(session, clock, { session.playCompatResultReady(first) }, 10_000L) { _, record ->
+            if (record.frame[0].toInt() == 4) {
+                when (++chunks) {
+                    30 -> assertTrue(session.onNotificationForGeneration(
+                        niuBleEncodeLegacyChunkAck(29, listOf(5)), provider.connectionId))
+                    31 -> assertTrue(session.onNotificationForGeneration(
+                        niuBleEncodeLegacyChunkAck(30), provider.connectionId))
+                }
+            }
+            true
+        }
+        assertEquals(31, chunks)
+        val result = session.awaitPlayCompatResult(first) { false }!!
+        assertTrue(result.success)
+        assertEquals(1, result.ackGroups)
+        assertFalse(result.businessConfirmed)
+        session.finishPhoto(result.success, result.businessConfirmed)
+
+        val next = submit(session, image, config, persistent = true)
+        assertFalse(session.onNotificationForGeneration(niuBleEncodeLegacyChunkAck(30), provider.connectionId))
+        drive(session, clock, { session.playCompatResultReady(next) }, 20_000L)
+        val after = session.awaitPlayCompatResult(next) { false }!!
+        assertEquals(0, after.ackGroups)
+        assertFalse(after.businessConfirmed)
+        session.finishPhoto(after.success, after.businessConfirmed)
+    }
+
+    @Test fun onlyLatestDirectionIsSentAfterPhotoAndExitClearsIt() {
+        val clock = AtomicLong(0L)
+        val provider = provider()
+        val session = session(provider, clock)
+        val prompts = (1..4).map { NiuBleNiuNavigationPrompt(it, 100 * it, it, 100, 8, 0, "road-$it") }
+        val id = submit(session, ByteArray(2_500), settings(), persistent = true)
+        var changes = 0
+        val photo = drive(session, clock, { session.playCompatResultReady(id) }, 12_000L) { _, record ->
+            if (record.frame[0].toInt() == 4 && changes < prompts.size) {
+                session.updateNiuNavigationPrompt(true, prompts[changes++])
+                // Cross two prompt ticks without triggering the separate photo deadline.
+                clock.addAndGet(300)
+            }
+            true
+        }
+        assertEquals("updates during the active photo", prompts.size, changes)
+        assertEquals(4, photo.last().frame[0].toInt())
+        val result = session.awaitPlayCompatResult(id) { false }!!
+        session.finishPhoto(result.success, result.businessConfirmed)
+        val actual = drive(session, clock, { false }, clock.get() + 50L)
+        val expected = NiuBlePlayCompat.protectedFrames20(
+            niuBleNiuNavigationPayload(prompts.last()), provider.navigationModule::protect)!!
+        assertEquals(expected.size, actual.size)
+        expected.forEachIndexed { index, frame -> assertTrue(frame.contentEquals(actual[index].frame)) }
+
+        session.updateNiuNavigationPrompt(false, null)
+        val clear = drive(session, clock, { false }, clock.get() + 200L)
+        val cleared = NiuBlePlayCompat.protectedFrames20(
+            NiuBlePlayCompat.overlayPlaintext(9, 41), provider.navigationModule::protect)!!
+        assertEquals(cleared.size, clear.size)
+        cleared.forEachIndexed { index, frame -> assertTrue(frame.contentEquals(clear[index].frame)) }
+    }
+
     @Test fun businessAcknowledgementOnlyCountsSuccessAndExplicitErrorsStop() {
         val success = runAckScenario({ index -> niuBleEncodeLegacyChunkAck(index) }, true, true, null)
         assertEquals(1, success.ackGroups)

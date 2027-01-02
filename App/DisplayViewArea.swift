@@ -2973,6 +2973,9 @@ struct NiuProjectionRecommendation: Equatable {
             return Self(title: direct ? title : CWL("手动选择"),
                         guidance: CWL("直连配置与车型预设不一致，请手动选择。"), preset: nil)
         }
+        if flags["screen_resolution_invalid"] == true {
+            return Self(title: title, guidance: CWL("无法识别云端分辨率，请按实际仪表手动选择。"), preset: nil)
+        }
         if let panel {
             let compatibilityPanel: Bool
             if candidate == .nxtMaster2025 || candidate == .fxtUltra2025 {
@@ -3855,6 +3858,29 @@ enum NiuDashboardAP {
         }
     }
 
+    /// Check once when committing a frame, and again when its UI notification is delivered.
+    static func acceptsFrame(_ generation: Int, current: Int, closed: Int,
+                             cancelled: Bool, refreshing: Bool) -> Bool {
+        generation == current && generation != closed && !cancelled && !refreshing
+    }
+
+    /// A failed dial must neither renew the timeout nor erase a missing startup acknowledgement.
+    struct RecoveryWindow: Sendable {
+        static let limit = 75.0
+        private(set) var started: TimeInterval?
+        private(set) var requiresCheck = false
+
+        mutating func noteFailure(at now: TimeInterval, sentVideo: Bool, needsCheck: Bool) {
+            if sentVideo || started == nil {
+                started = now
+                requiresCheck = false
+            }
+            requiresCheck = requiresCheck || needsCheck
+        }
+
+        func deadline(at now: TimeInterval) -> TimeInterval { (started ?? now) + Self.limit }
+    }
+
     struct StartupReplies: Sendable {
         private(set) var frames = 0
         private(set) var invalid = 0
@@ -3936,12 +3962,14 @@ enum NiuDashboardAP {
     // Before the first video stream exists, a single 408 response can be transient
     // while the iPhone is preparing the session. Track only the current verified
     // control/media attempt, with injected monotonic time, and bound local endpoint
-    // rebuilds per startup. A successful reply clears the 408 streak; fresh video
-    // stream setup disarms this pre-video policy.
+    // rebuilds per startup. A successful reply clears the 408 streak.
+    // A listener, a TCP connection and a usable picture are separate milestones.
     struct PreVideoRecovery: Equatable, Sendable {
         enum Reason: Equatable, Sendable {
             case consecutiveTimeouts
             case noResponse
+            case noVideoClient
+            case noPicture
         }
 
         struct Recovery: Equatable, Sendable {
@@ -3963,6 +3991,15 @@ enum NiuDashboardAP {
         private(set) var lastResponseAt: TimeInterval?
         private(set) var consecutiveTimeouts = 0
         private(set) var rebuilds = 0
+        private(set) var waitingSince: TimeInterval?
+        private(set) var connectedAt: TimeInterval?
+
+        // SETUP creates a listener. Only a delivered picture completes startup.
+        mutating func observeVideoTransport(connected: Bool, at now: TimeInterval) {
+            guard armed, let startedAt, now >= startedAt else { return }
+            if waitingSince == nil { waitingSince = now }
+            if connected && connectedAt == nil { connectedAt = now }
+        }
 
         var isArmed: Bool { armed }
         var isExhausted: Bool { rebuilds >= Self.maximumRebuilds }
@@ -3975,15 +4012,19 @@ enum NiuDashboardAP {
         /// Also used to re-arm pre-video monitoring after a deliberate post-video local rebuild.
         mutating func beginAttempt(at now: TimeInterval) {
             armed = true
+            waitingSince = nil
+            connectedAt = nil
             startedAt = now
             lastProgressAt = now
             lastResponseAt = now
             consecutiveTimeouts = 0
         }
 
-        /// Stop pre-video recovery once a video stream starts or the media is torn down.
+        /// Stop monitoring when a usable picture arrives or the media is torn down.
         mutating func disarm() {
             armed = false
+            waitingSince = nil
+            connectedAt = nil
             consecutiveTimeouts = 0
         }
 
@@ -4013,6 +4054,14 @@ enum NiuDashboardAP {
             let stalled = stalled(at: now)
             let silent = now - (lastResponseAt ?? startedAt)
             let reason: Reason
+            if let waiting = connectedAt ?? waitingSince {
+                // A live event channel is not evidence that the video socket carries frames.
+                let wait = now - waiting
+                guard wait >= Self.minimumSilenceWithoutResponse else { return nil }
+                let phase: Reason = connectedAt == nil ? .noVideoClient : .noPicture
+                return Recovery(reason: phase, stalled: wait, silent: silent,
+                                consecutiveTimeouts: consecutiveTimeouts, attempt: rebuilds + 1)
+            }
             if stalled >= Self.minimumStallForTimeouts,
                consecutiveTimeouts >= Self.requiredConsecutiveTimeouts {
                 reason = .consecutiveTimeouts
@@ -4031,6 +4080,8 @@ enum NiuDashboardAP {
         mutating func noteRebuildExecuted(at now: TimeInterval) -> Int {
             rebuilds = min(Self.maximumRebuilds, rebuilds + 1)
             armed = true
+            waitingSince = nil
+            connectedAt = nil
             startedAt = now
             lastProgressAt = now
             lastResponseAt = now

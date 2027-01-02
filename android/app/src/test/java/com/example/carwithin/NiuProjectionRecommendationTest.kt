@@ -10,6 +10,15 @@ class NiuProjectionRecommendationTest {
     private fun suggest(sku: String, size: String?, flags: Map<String, Boolean> = wifi) =
         NiuProjectionRecommendation.suggest("测试车 · $sku · SN …TEST", size, flags)
 
+    @Test fun u3PanelFormattingCannotHideAConflict() {
+        for (size in listOf("480×272", "480*272", "480 x 272", "unknown")) {
+            assertNull(suggest("U3 Pro 2026", size).model)
+        }
+        assertNotNull(suggest("U3 Pro 2026", null).model)
+        assertNotNull(suggest("U3 Pro 2026", "480 x 192").model)
+        assertNull(suggest("U3 Pro 2026", null, wifi + (NiuKqiCloud.INVALID_PANEL to true)).model)
+    }
+
     @Test fun u3CitiNeverSuggestsNetworkProvisioning() {
         for (flags in listOf(wifi, direct, mapOf("bluetooth_navigation" to true), emptyMap())) {
             for (sku in listOf("U3 Citi 2026", "小牛 U3 2026款 Citi", "U3-Citi")) {

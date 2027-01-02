@@ -20,6 +20,58 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 class NiuKqiCloudAuthTest {
+    @Test fun manualLoginClassifiesFailuresWithoutDisplayingServerText() {
+        val untrusted = "untrusted-detail"
+        val cases = listOf(
+            java.net.SocketTimeoutException(untrusted) to NiuSignInIssue.TIMEOUT,
+            java.net.UnknownHostException(untrusted) to NiuSignInIssue.NETWORK,
+            NiuKqiCloudError(untrusted, 302) to NiuSignInIssue.REDIRECT,
+            NiuKqiCloudError(untrusted, 403) to NiuSignInIssue.REJECTED,
+            NiuKqiCloudError(untrusted, 200, 20024) to NiuSignInIssue.REJECTED,
+            NiuKqiCloudError(untrusted, 200, 200) to NiuSignInIssue.REJECTED,
+            NiuKqiCloudError(untrusted, 503) to NiuSignInIssue.SERVICE,
+            NiuKqiCloudError(untrusted, 200) to NiuSignInIssue.RESPONSE,
+            NiuKqiCloudError(untrusted, signInIssue = NiuSignInIssue.INCOMPLETE) to NiuSignInIssue.INCOMPLETE,
+        )
+        for ((error, expected) in cases) {
+            val issue = NiuSignInIssue.from(error)
+            assertEquals(expected, issue)
+            assertFalse(issue.text.contains(untrusted))
+            assertFalse(NiuSignInIssue.diagnostic(error).contains(untrusted))
+            assertFalse(NiuSignInIssue.diagnostic(error).contains("20024"))
+        }
+        val invalid = NiuKqiCloud.login(" ", "", NiuKqiRegion.DOMESTIC)
+        assertEquals(NiuSignInIssue.INPUT, NiuSignInIssue.from(invalid.exceptionOrNull()!!))
+    }
+
+    @Test fun retryOnlyTheListOnceAndPreserveFirstFailure() = kotlinx.coroutines.runBlocking {
+        val attempts = mutableListOf<NiuSignInIssue>()
+        var calls = 0
+        val list = NiuKqiCloud.readVehicleList(onRetry = { attempts.add(it) }) {
+            if (++calls == 1) throw java.net.SocketTimeoutException()
+            emptyList()
+        }
+        assertTrue(list.isEmpty())
+        assertEquals(2, calls)
+        assertEquals(listOf(NiuSignInIssue.TIMEOUT), attempts)
+        try {
+            NiuKqiCloud.readVehicleList(onRetry = { fail("must not retry a rejection") }) {
+                throw NiuKqiCloudError("test", 403)
+            }
+            fail("expected rejection")
+        } catch (_: NiuKqiCloudError) { }
+    }
+
+    @Test fun vehicleReadContainsIoFailureButPropagatesCancellation() {
+        val offline = IOException("test")
+        assertTrue(niuCloudResult<Unit> { throw offline }.exceptionOrNull() === offline)
+        try {
+            niuCloudResult<Unit> { throw java.util.concurrent.CancellationException() }
+            fail("Cancellation was treated as a network failure")
+        } catch (_: java.util.concurrent.CancellationException) { }
+    }
+
+
     private val nowBase = 1_700_000_000_000L
     private val hash = NiuKqiCloud.passwordHash("synthetic-password")
 

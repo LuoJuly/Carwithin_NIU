@@ -9,6 +9,32 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NiuBleMixedWriteTest {
+    @Test fun compactPromptRequiresVerifiedEBikeWord() {
+        assertEquals(NiuCompactNavigation.UNKNOWN, NiuCompactNavigation.fromVerifiedEBike(null))
+        assertEquals(NiuCompactNavigation.UNSUPPORTED, NiuCompactNavigation.fromVerifiedEBike(0u))
+        assertEquals(NiuCompactNavigation.UNSUPPORTED, NiuCompactNavigation.fromVerifiedEBike(8u))
+        assertEquals(NiuCompactNavigation.SUPPORTED, NiuCompactNavigation.fromVerifiedEBike(0x2008u))
+    }
+
+    @Test fun finalAckDoesNotHideAnEarlierMissingGroup() {
+        val receipts = NiuPhotoReceipts(31, 30)
+        receipts.observe(-1, true)
+        receipts.observe(31, true)
+        receipts.observe(0, true)
+        assertEquals(0, receipts.confirmed)
+        receipts.observe(29, false)
+        repeat(2) { receipts.observe(30, true) }
+        assertTrue(receipts.finalConfirmed)
+        assertEquals(1, receipts.confirmed)
+        assertEquals(1, receipts.missing)
+        assertFalse(receipts.complete)
+        receipts.observe(29, true)
+        assertTrue(receipts.complete)
+        receipts.observe(29, false)
+        assertFalse(receipts.complete)
+        assertFalse(NiuPhotoReceipts(31, 30).finalConfirmed)
+    }
+
     private class FakeProvider(
         override val connectionId: Long = 7L,
         override val mtu: Int = 517,

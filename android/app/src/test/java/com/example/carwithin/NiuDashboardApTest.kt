@@ -39,6 +39,8 @@ class NiuDashboardApTest {
         policy.recordFailure(true)
         assertFalse(policy.rejoinRequired)
         assertFalse(NiuDashboardRecovery().rejoinRequired)
+        assertTrue(policy.requireFreshStatus)
+        assertFalse(NiuDashboardRecovery().requireFreshStatus)
     }
 
     private fun status(tcp: Int, host: Boolean) = ByteArray(40).also {

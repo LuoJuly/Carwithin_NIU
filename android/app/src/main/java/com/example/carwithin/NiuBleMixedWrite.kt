@@ -231,6 +231,7 @@ internal class NiuBleMixedWriteSession(
     private var controlAccepted = false
     private var unmatchedReply = false
     private var photoLog: NiuBleDiagnosticLog? = null
+    private var reportedCompactNavigation: NiuCompactNavigation? = null
     private var navigationPrepared = false
     private var preparation: NiuWindPhotoChannel.Preparation? = null
     private fun controlLabel(child: Int) = preparation?.label ?: if (child == 1) "开始传输" else "图片信息"
@@ -328,8 +329,8 @@ internal class NiuBleMixedWriteSession(
     private var compatLastPhotoChunkCount = 0
     private var compatLastPhotoUserIntervalMs = 0L
     private var compatSentChunks = 0
-    private var compatLastConfirmedThrough = -1
-    private var compatAckGroups = 0
+    private var compatReceipts: NiuPhotoReceipts? = null
+    private val compatAckGroups: Int get() = compatReceipts?.confirmed ?: 0
     private var compatInFlight: CompatInFlight? = null
     private var compatWriteDeadline = -1L
     private var compatFailed = false
@@ -823,8 +824,7 @@ internal class NiuBleMixedWriteSession(
         compatLastPhotoChunkCount = 0
         compatLastPhotoUserIntervalMs = 0L
         compatSentChunks = 0
-        compatLastConfirmedThrough = -1
-        compatAckGroups = 0
+        compatReceipts = null
         compatInFlight = null
         compatWriteDeadline = -1L
         compatWakeFuture?.cancel(false)
@@ -922,6 +922,8 @@ internal class NiuBleMixedWriteSession(
                 compatNextOverlayAt = now + compatOverlayIntervalMs()
                 return
             }
+            // Only pending directions are replaceable. Preserve init, clear and active batches.
+            if (prompt != null) compatOverlayQueue.removeAll { it.prompt != null }
             if (compatOverlayQueue.size < 4) {
                 compatOverlayQueue.addLast(
                     CompatOverlayBatch(hour.coerceIn(0, 23), minute.coerceIn(0, 59), due, prompt),
@@ -1125,8 +1127,7 @@ internal class NiuBleMixedWriteSession(
                 compatOverlayActive = null
                 compatOverlayFrame = 0
                 compatFailed = false
-                compatAckGroups = 0
-                compatLastConfirmedThrough = -1
+                compatReceipts = null
                 compatActive = true
                 playCompatModel = model
             } else if (compatModel != model) {
@@ -1154,8 +1155,7 @@ internal class NiuBleMixedWriteSession(
             compatPhotoFrame = 0
             compatLastChunkAt = -1L
             compatSentChunks = 0
-            compatLastConfirmedThrough = -1
-            compatAckGroups = 0
+            compatReceipts = NiuPhotoReceipts(chunks, settings.ackGroupSize)
             compatResult = null
             compatResultId = id
             photoTimedOut = false
@@ -1212,7 +1212,8 @@ internal class NiuBleMixedWriteSession(
         if (compatOverlayActive == null && compatOverlayQueue.isNotEmpty() &&
             (!initReadyNow || overlayHeadDue <= nextInitDue)
         ) {
-            compatOverlayActive = compatOverlayQueue.removeFirst()
+            val next = compatOverlayQueue.removeFirst()
+            compatOverlayActive = if (next.prompt == null) next else next.copy(prompt = niuNavigationPrompt)
             compatOverlayFrame = 0
         }
         compatOverlayActive?.let { batch ->
@@ -1357,6 +1358,11 @@ internal class NiuBleMixedWriteSession(
     private fun completeCompatPhotoLocked(success: Boolean, cancelled: Boolean, stage: String?, reason: String?) {
         val job = compatPhoto ?: return
         val previousChunks = compatSentChunks
+        compatReceipts?.takeIf { it.expected > 1 || it.missing > 0 }?.let {
+            photoLog?.record(NiuLoc.template(
+                "蓝牙图片 · 本机写入 {1}/{2} · 已确认 {3}/{4} 组 · 末片 ACK {5} · 未解决 {6} 组",
+                compatSentChunks, job.chunkCount, it.confirmed, it.expected, it.finalConfirmed, it.missing))
+        }
         val result = NiuPlayCompatResult(
             success = success,
             cancelled = cancelled,
@@ -1364,7 +1370,7 @@ internal class NiuBleMixedWriteSession(
             chunks = job.chunkCount,
             writtenChunks = compatSentChunks,
             ackGroups = compatAckGroups,
-            businessConfirmed = success && compatLastConfirmedThrough >= job.chunkCount - 1,
+            businessConfirmed = success && compatReceipts?.complete == true,
             stage = stage,
             reason = reason,
         )
@@ -1493,12 +1499,7 @@ internal class NiuBleMixedWriteSession(
                         groupEnd = echoed,
                     )) {
                         is NiuBleInnerAckResult.Accepted -> {
-                            if (decoded.status == NiuBleAckStatusSuccess &&
-                                decoded.ack.throughIndex > compatLastConfirmedThrough
-                            ) {
-                                compatLastConfirmedThrough = decoded.ack.throughIndex
-                                compatAckGroups++
-                            }
+                            compatReceipts?.observe(decoded.ack.throughIndex, decoded.status == NiuBleAckStatusSuccess)
                             return true
                         }
                         is NiuBleInnerAckResult.Rejected -> {
@@ -1566,12 +1567,7 @@ internal class NiuBleMixedWriteSession(
                     groupStart = groupStart,
                 )) {
                     is NiuBleInnerAckResult.Accepted -> {
-                        if (decoded.status == NiuBleAckStatusSuccess &&
-                            decoded.ack.throughIndex > compatLastConfirmedThrough
-                        ) {
-                            compatLastConfirmedThrough = decoded.ack.throughIndex
-                            compatAckGroups++
-                        }
+                        compatReceipts?.observe(decoded.ack.throughIndex, decoded.status == NiuBleAckStatusSuccess)
                         return true
                     }
                     is NiuBleInnerAckResult.Rejected -> {
@@ -1690,6 +1686,13 @@ internal class NiuBleMixedWriteSession(
         if (photoReserved || starting || !ready) return false
         photoReserved = true
         photoLog = log
+        if (log != null && niuNavigationPromptEnabled && boundVersion in 20..21) {
+            val capability = NiuCompactNavigation.fromVerifiedEBike(module?.verifiedEBikeFunctions)
+            if (reportedCompactNavigation != capability) {
+                reportedCompactNavigation = capability
+                log.record(NiuLoc.tr(capability.diagnostic))
+            }
+        }
         photoTimedOut = false
         true
     }
@@ -2551,6 +2554,7 @@ internal class NiuBleMixedWriteSession(
                 }
             } else {
                 if (wasActive) {
+                    compatOverlayQueue.removeAll { it.prompt != null }
                     niuNavigationPromptClearPending = true
                     if (compatActive && (compatNextOverlayAt < 0L ||
                             compatNextOverlayAt > now + 120L)

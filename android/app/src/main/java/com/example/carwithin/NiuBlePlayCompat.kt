@@ -201,3 +201,27 @@ internal sealed interface NiuPlayCompatStartResult {
     data class Started(val id: Long) : NiuPlayCompatStartResult
     data class Rejected(val reason: String) : NiuPlayCompatStartResult
 }
+
+/** Group replies in compatibility mode are evidence only. They do not gate the writer. */
+internal class NiuPhotoReceipts(private val chunks: Int, private val groupSize: Int) {
+    init { require(chunks > 0 && groupSize > 0) }
+    private val tails = mutableSetOf<Int>()
+    private val incomplete = mutableSetOf<Int>()
+    val expected: Int get() = 1 + (chunks - 1) / groupSize
+    val confirmed: Int get() = tails.size
+    val missing: Int get() = incomplete.size
+    val finalConfirmed: Boolean get() = expected - 1 in tails
+    val complete: Boolean get() = confirmed == expected && incomplete.isEmpty()
+
+    fun observe(index: Int, success: Boolean) {
+        if (index !in 0 until chunks) return
+        val group = index / groupSize
+        if (!success) {
+            incomplete.add(group)
+            tails.remove(group)
+        } else if (index == chunks - 1 || (index + 1) % groupSize == 0) {
+            incomplete.remove(group)
+            tails.add(group)
+        }
+    }
+}

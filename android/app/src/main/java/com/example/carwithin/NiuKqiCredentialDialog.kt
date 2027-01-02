@@ -41,6 +41,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -93,29 +94,51 @@ internal fun NiuKqiCredentialScreen(
     val scope = rememberCoroutineScope()
     var choices by remember { mutableStateOf<List<NiuKqiBoundVehicle>>(emptyList()) }
     var cloud by remember { mutableStateOf<NiuKqiCloudSession?>(null) }
+    var switchMessage by remember { mutableStateOf<String?>(null) }
+    var selectionEpoch by remember { mutableStateOf<NiuKqiCredentialVault.SelectionEpoch?>(null) }
+    var retrySignInList by remember { mutableStateOf(false) }
+    var operation by remember { mutableStateOf(0L) }
+    var beganAt by remember { mutableStateOf(0L) }
+
+    fun reportStage(stage: String) {
+        val elapsed = (android.os.SystemClock.elapsedRealtime() - beganAt).coerceAtLeast(0L)
+        // stage is always a local constant/enum. Never append server text or identifiers.
+        NiuBleDiagnosticLog.shared().record(NiuLoc.template(
+            "小牛账号 #{1} · {2} · {3} 毫秒", operation, stage, elapsed))
+    }
 
     var loadedList by remember { mutableStateOf<Pair<NiuKqiCloudSession, List<NiuKqiBoundVehicle>>?>(null) }
+    fun resetFormResult() {
+        if (cloud != null) loadedList = null
+        selectionEpoch = null
+        cloud = null
+        choices = emptyList()
+        retrySignInList = false
+        message = null
+        failed = false
+        switchMessage = null
+    }
+
     var switchLogin by remember { mutableStateOf<Pair<NiuKqiCloudSession, String>?>(null) }
     var fleet by remember { mutableStateOf<List<NiuKqiBoundVehicle>>(emptyList()) }
     var showFleet by remember { mutableStateOf(false) }
     var retryList by remember { mutableStateOf(false) }
-    var switchMessage by remember { mutableStateOf<String?>(null) }
     var listRequest by remember { mutableStateOf(0) }
 
     // Read-only refresh on entry or after a new selection. Never auto-select from a restored session.
-    androidx.compose.runtime.LaunchedEffect(saved, listRequest, choices.isEmpty()) {
+    androidx.compose.runtime.LaunchedEffect(saved, listRequest, choices.isEmpty(), cloud == null) {
         showFleet = false
         switchLogin = null
         fleet = emptyList()
         retryList = false
-        if (!standalone || saved == null || choices.isNotEmpty()) return@LaunchedEffect
+        if (!standalone || saved == null || choices.isNotEmpty() || cloud != null) return@LaunchedEffect
         try {
             val login = withContext(Dispatchers.IO) { NiuKqiCredentialVault.switchingLogin() }
                 ?: return@LaunchedEffect
             val list = loadedList?.takeIf { it.first === login.first }?.second ?: withContext(Dispatchers.IO) {
                 NiuKqiCloud.readVehicleList { NiuKqiCloud.fetchBoundVehicles(login.first).getOrThrow() }
             }
-            if (!busy && NiuKqiCredentialVault.current()?.normalizedMac == saved?.normalizedMac &&
+            if (!busy && cloud == null && NiuKqiCredentialVault.current()?.normalizedMac == saved?.normalizedMac &&
                 NiuKqiCredentialVault.switchingLogin() === login) {
                 loadedList = login.first to list
                 switchLogin = login
@@ -191,23 +214,35 @@ internal fun NiuKqiCredentialScreen(
         art: NiuWidgetArt? = null,
     ) {
         busy = true
+        if (cloudSession != null) message = "正在保存车辆凭据…"
         scope.launch {
-            val stored = withContext(Dispatchers.IO) { NiuKqiCredentialVault.store(value) }
-            // Bind the login only after the selected vehicle was stored.
-            if (stored && cloudSession != null && cloudSn != null) {
-                withContext(Dispatchers.IO) { NiuKqiCredentialVault.bindLogin(value, cloudSession, cloudSn, art) }
-            } else {
-                NiuDashCloud.invalidate()
+            val expected = selectionEpoch
+            val result = withContext(Dispatchers.IO) {
+                ensureActive()
+                if (cloudSession != null && cloudSn != null) {
+                    NiuKqiCredentialVault.storeSelection(value, cloudSession, cloudSn, art, expected)
+                } else if (NiuKqiCredentialVault.store(value)) NiuKqiCredentialVault.SelectionResult.STORED
+                else NiuKqiCredentialVault.SelectionResult.FAILED
             }
             busy = false
-            if (stored) {
+            if (cloudSession != null) reportStage("save/${result.name}")
+            if (result == NiuKqiCredentialVault.SelectionResult.CHANGED) {
+                resetFormResult()
+                failed = true
+                message = "登录或车辆状态已变化，请重新登录。"
+                listRequest++
+                return@launch
+            }
+            if (result != NiuKqiCredentialVault.SelectionResult.FAILED) {
+                val memoryOnly = result == NiuKqiCredentialVault.SelectionResult.MEMORY_ONLY
                 onLoaded(value)
-                if (!standalone) onDismiss() else {
+                if (!standalone && !memoryOnly) onDismiss() else {
                     saved = value
                     listRequest++
                     cloud = null
                     choices = emptyList()
-                    message = "已更新本机车辆凭据"
+                    retrySignInList = false
+                    message = if (memoryOnly) "车辆已保存，但登录仅本次运行有效。" else "已更新本机车辆凭据"
                     failed = false
                 }
             } else {
@@ -248,12 +283,24 @@ internal fun NiuKqiCredentialScreen(
     }
 
     fun selectVehicle(session: NiuKqiCloudSession, selected: NiuKqiBoundVehicle) {
+        if (cloud !== session || selected !in choices || !session.isUsable() ||
+            selectionEpoch != NiuKqiCredentialVault.selectionEpoch()) {
+            resetFormResult()
+            busy = false
+            failed = true
+            message = "登录或车辆状态已变化，请重新登录。"
+            listRequest++
+            return
+        }
         busy = true
         failed = false
         message = "正在读取车辆凭据…"
+        reportStage("vehicle/start")
         scope.launch {
             val result = withContext(Dispatchers.IO) {
-                NiuKqiCloud.fetchBySerial(session, selected.sn).map { credentials ->
+                niuCloudResult {
+                    val credentials = NiuKqiCloud.fetchBySerial(session, selected.sn).getOrThrow()
+                    ensureActive()
                     NiuKqiCloud.withFeatures(session, selected, credentials)
                 }
             }
@@ -267,26 +314,51 @@ internal fun NiuKqiCredentialScreen(
             }.onFailure {
                 busy = false
                 failed = true
+                reportStage("vehicle/${NiuSignInIssue.diagnostic(it)}")
+                if (!session.isUsable() || NiuKqiCloudAuth.isAuthLoss(it) ||
+                    (it as? NiuKqiCloudError)?.authRequired == true) {
+                    resetFormResult()
+                    failed = true
+                    message = "登录或车辆状态已变化，请重新登录。"
+                    listRequest++
+                    return@onFailure
+                }
                 message = "车辆凭据获取失败，请检查网络和绑定状态。"
             }
         }
     }
 
-    fun signIn() {
+    fun signIn(retryListOnly: Boolean = false) {
         if (busy) return
         focus.clearFocus()
         showPassword = false
-        if (account.isBlank() || password.isEmpty()) {
-            message = "请输入账号和密码"
+        val retained = if (retryListOnly) cloud else null
+        if (retryListOnly && (!retrySignInList || retained?.isUsable() != true ||
+                NiuKqiCredentialVault.selectionEpoch() != selectionEpoch)) {
+            resetFormResult()
+            failed = true
+            message = "登录或车辆状态已变化，请重新登录。"
+            listRequest++
+            return
+        }
+        if (!retryListOnly && (account.isBlank() || password.isEmpty())) {
+            message = NiuSignInIssue.INPUT.text
             failed = true
             return
         }
+        if (!retryListOnly) {
+            operation++
+            beganAt = android.os.SystemClock.elapsedRealtime()
+            selectionEpoch = NiuKqiCredentialVault.selectionEpoch()
+            cloud = null
+        }
         busy = true
-        message = "正在获取车辆…"
+        message = if (retryListOnly) "正在获取车辆…" else "正在登录…"
         failed = false
         switchLogin = null
         fleet = emptyList()
         retryList = false
+        retrySignInList = false
         switchMessage = null
         loadedList = null
         val user = account.trim()
@@ -295,33 +367,42 @@ internal fun NiuKqiCredentialScreen(
         val selectedRegion = region
         val passwordFallback = NiuKqiCredentialVault.autoRelogin(loginContext)
         scope.launch {
-            var signedIn = false
             try {
-                val session = withContext(Dispatchers.IO) {
-                    NiuKqiCloud.login(
-                        user,
-                        secret,
-                        selectedRegion,
-                        passwordFallback = passwordFallback,
-                    ).getOrThrow()
+                val session = retained ?: run {
+                    reportStage("login/start")
+                    withContext(Dispatchers.IO) {
+                        NiuKqiCloud.login(user, secret, selectedRegion, passwordFallback = passwordFallback).getOrThrow()
+                    }
                 }
-                signedIn = true
-                // A new account/session never reuses the previous bound vehicle's cached cloud data.
-                NiuKqiCredentialVault.resetLogin()
+                cloud = session
+                if (!retryListOnly) reportStage("login/1/ok · HTTP=2xx · status=ok")
+                message = "正在获取车辆…"
+                reportStage(if (retryListOnly) "list/manual-retry" else "list/start")
                 val list = withContext(Dispatchers.IO) {
-                    NiuKqiCloud.readVehicleList { NiuKqiCloud.fetchBoundVehicles(session).getOrThrow() }
+                    NiuKqiCloud.readVehicleList(onRetry = { first ->
+                        reportStage("list/1/${first.name.lowercase()} · retry=2")
+                    }) { NiuKqiCloud.fetchBoundVehicles(session).getOrThrow() }
+                }
+                if (NiuKqiCredentialVault.selectionEpoch() != selectionEpoch) {
+                    busy = false
+                    resetFormResult()
+                    failed = true
+                    message = "登录或车辆状态已变化，请重新登录。"
+                    listRequest++
+                    return@launch
                 }
                 loadedList = session to list
+                choices = list
                 when (list.size) {
                     0 -> {
                         busy = false
                         failed = true
+                        retrySignInList = session.isUsable()
+                        reportStage("list/empty")
                         message = "此账号下未找到车辆。请在小牛电动 App 中确认车辆已绑定后重试。"
                     }
                     1 -> selectVehicle(session, list.single())
                     else -> {
-                        cloud = session
-                        choices = list
                         busy = false
                         message = null
                     }
@@ -331,9 +412,18 @@ internal fun NiuKqiCredentialScreen(
             } catch (error: Exception) {
                 busy = false
                 failed = true
-                if (!signedIn) listRequest++
-                message = if (signedIn) NiuKqiCloud.listFailureMessage(error).also(onVehicleListFailure)
-                    else "登录失败，请检查账号、密码、区域和网络。"
+                val issue = NiuSignInIssue.from(error)
+                if (cloud != null) {
+                    reportStage("list/${NiuSignInIssue.diagnostic(error)}")
+                    retrySignInList = cloud?.isUsable() == true && !NiuKqiCloudAuth.isAuthLoss(error) &&
+                        (error as? NiuKqiCloudError)?.authRequired != true
+                    if (!retrySignInList) cloud = null
+                    message = NiuKqiCloud.listFailureMessage(error).also(onVehicleListFailure)
+                } else {
+                    reportStage("login/${NiuSignInIssue.diagnostic(error)}")
+                    message = issue.text
+                    listRequest++
+                }
             }
         }
     }
@@ -365,6 +455,7 @@ internal fun NiuKqiCredentialScreen(
     }
     if (confirmRemove) {
         ConfirmVehicleRemoval(onDismiss = { confirmRemove = false }) { vehicle ->
+            resetFormResult()
             confirmRemove = false
             busy = true
             scope.launch {
@@ -442,8 +533,6 @@ internal fun NiuKqiCredentialScreen(
                 if (choices.isNotEmpty()) {
                     if (standalone) Text("选择车辆", style = MaterialTheme.typography.titleMedium)
                     Text("按车型和 SN 尾号选择，仪表预设将保留。", style = MaterialTheme.typography.bodyMedium)
-                }
-                if (choices.isNotEmpty()) {
                     choices.forEach { vehicle ->
                         androidx.compose.material3.OutlinedButton(
                             onClick = { cloud?.let { selectVehicle(it, vehicle) } },
@@ -451,12 +540,15 @@ internal fun NiuKqiCredentialScreen(
                             modifier = Modifier.fillMaxWidth()
                         ) { RawText(vehicle.selectionLabel) }
                     }
+                    TextButton(onClick = { resetFormResult(); listRequest++ }, enabled = !busy) {
+                        Text("返回登录")
+                    }
                 } else {
                     if (!standalone) NiuSegmentedPillBar(
                         labels = listOf("账号登录" to "账号登录", "粘贴 JSON" to "粘贴 JSON"),
                         selectedIndex = if (accountMode) 0 else 1,
                         enabled = !busy,
-                    ) { accountMode = it == 0 }
+                    ) { resetFormResult(); accountMode = it == 0 }
                     if (accountMode) {
                         Text("账号区域", style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -466,11 +558,11 @@ internal fun NiuKqiCredentialScreen(
                             enabled = !busy,
                         ) { index ->
                             region = if (index == 0) NiuKqiRegion.DOMESTIC else NiuKqiRegion.OVERSEAS
-                            message = null
+                            resetFormResult()
                         }
                         OutlinedTextField(
                             value = account,
-                            onValueChange = { account = it },
+                            onValueChange = { resetFormResult(); account = it },
                             label = { Text("小牛账号") },
                             shape = RoundedCornerShape(14.dp),
                             leadingIcon = {
@@ -483,7 +575,7 @@ internal fun NiuKqiCredentialScreen(
                         )
                         OutlinedTextField(
                             value = password,
-                            onValueChange = { password = it },
+                            onValueChange = { resetFormResult(); password = it },
                             label = { Text("密码") },
                             singleLine = true,
                             enabled = !busy,
@@ -516,6 +608,10 @@ internal fun NiuKqiCredentialScreen(
                         modifier = Modifier.fillMaxWidth(), enabled = !busy,
                         onClick = { if (accountMode) signIn() else loadJson() },
                     ) { Text(if (busy) "获取中…" else if (accountMode) "登录并获取车辆" else "获取并保存") }
+                    if (accountMode && retrySignInList) {
+                        androidx.compose.material3.OutlinedButton(onClick = { signIn(retryListOnly = true) }, enabled = !busy,
+                            modifier = Modifier.fillMaxWidth()) { Text("重新获取车辆") }
+                    }
                 }
             }
         }
@@ -580,6 +676,7 @@ internal fun NiuKqiCredentialScreen(
                             busy = true
                             failed = false
                             switchMessage = null
+                            resetFormResult()
                             message = "正在更新票据…"
                             NiuKqiCredentialVault.refreshBoundVehicle(loginContext, vehicle) { result, success ->
                                 scope.launch {

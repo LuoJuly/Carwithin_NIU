@@ -366,8 +366,15 @@ class ProjectionService : Service() {
     private val wheelActivation = MutableStateFlow<NiuBleActivationTarget?>(null)
     internal val niuWheelActivation = wheelActivation.asStateFlow()
 
+    // Dismissing the guide does not authorize another background connection for this output.
+    private var wheelActivationDeclined = false
+
     internal fun respondToWheelActivation(target: NiuBleActivationTarget, reconnect: Boolean) {
-        if (!wheelActivation.compareAndSet(target, null) || !reconnect) return
+        if (!wheelActivation.compareAndSet(target, null)) return
+        if (!reconnect) {
+            wheelActivationDeclined = true
+            return
+        }
         val digest = wheelAuxiliaryDigest ?: return
         if (!target.stillSelected(applicationContext) ||
             !niuWheelAuxiliaryStillValid(digest, target.address, wheelAuxiliaryOwner)) return
@@ -786,7 +793,7 @@ class ProjectionService : Service() {
         }
         wheelAuxiliaryLink?.let { existing ->
             if (wheelAuxiliaryOwner === owner && wheelAuxiliaryDigest == digest &&
-                (!existing.isReleased || wheelActivation.value != null)) return
+                (!existing.isReleased || wheelActivation.value != null || wheelActivationDeclined)) return
             stopNiuWheelAuxiliaryLink("投屏会话或预设已变化")
         }
         val linkAddress = address ?: return
@@ -818,6 +825,7 @@ class ProjectionService : Service() {
     private fun stopNiuWheelAuxiliaryLink(reason: String) {
         val link = wheelAuxiliaryLink
         wheelActivation.value = null
+        wheelActivationDeclined = false
         wheelAuxiliaryLink = null
         wheelAuxiliaryOwner = null
         wheelAuxiliaryDigest = null

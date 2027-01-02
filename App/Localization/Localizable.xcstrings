@@ -111026,6 +111026,259 @@
           }
         }
       }
+    },
+    "无法识别云端分辨率，请按实际仪表手动选择。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The reported resolution is unreadable. Select the preset that matches your dashboard."
+          }
+        }
+      }
+    },
+    "本机视频通道等待首帧已达 {1} 秒，正在恢复画面来源，保留仪表连接。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No frame has arrived from the local video source in {1} seconds. Restarting the source while keeping the dashboard connected."
+          }
+        }
+      }
+    },
+    "精简导航能力未知，沿用六字段提示": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compact navigation support is unknown. Using six-field prompts."
+          }
+        }
+      }
+    },
+    "车辆声明支持精简导航，字段映射待核对，沿用六字段提示": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The vehicle reports compact navigation support. Using six-field prompts until the field mapping is verified."
+          }
+        }
+      }
+    },
+    "车辆未声明精简导航能力，沿用六字段提示": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The vehicle does not report compact navigation support. Using six-field prompts."
+          }
+        }
+      }
+    },
+    "请输入账号和密码": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter your account and password."
+          }
+        }
+      }
+    },
+    "登录请求超时，请检查网络后重试。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sign-in timed out. Check your connection and try again."
+          }
+        }
+      }
+    },
+    "登录时无法连接小牛云，请检查手机能否上网。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not reach NIU Cloud during sign-in. Check your phone’s internet connection."
+          }
+        }
+      }
+    },
+    "登录请求发生跳转，请检查账号区域和网络。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The sign-in request was redirected. Check your account region and connection."
+          }
+        }
+      }
+    },
+    "登录未通过，请核对账号、密码和区域，必要时在小牛电动 App 完成验证。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sign-in was declined. Check your account, password and region. Complete verification in the NIU app if requested."
+          }
+        }
+      }
+    },
+    "登录服务暂时不可用，请稍后重试。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sign-in is temporarily unavailable. Try again later."
+          }
+        }
+      }
+    },
+    "登录响应格式异常，请稍后重试。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unexpected sign-in response. Try again later."
+          }
+        }
+      }
+    },
+    "登录响应缺少有效会话，请重新登录。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The sign-in response did not include a valid session. Sign in again."
+          }
+        }
+      }
+    },
+    "重新获取车辆": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Retry vehicle list"
+          }
+        }
+      }
+    },
+    "登录或车辆状态已变化，请重新登录。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The session or selected vehicle has changed. Sign in again."
+          }
+        }
+      }
+    },
+    "正在登录…": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Signing in…"
+          }
+        }
+      }
+    },
+    "正在读取车辆凭据…": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Loading vehicle credentials…"
+          }
+        }
+      }
+    },
+    "车辆蓝牙未激活，连接已断开。请停车后按车辆提示连按 3 下 READY，再重新连接。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vehicle Bluetooth is not activated. The connection ended. Park safely, follow the vehicle prompts to press READY three times, then reconnect."
+          }
+        }
+      }
+    },
+    "兼容 Wi-Fi · 第 {1}/5 次复查 · 已用 {2} 秒 · 剩余 {3} 秒": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compatible Wi-Fi · Check {1}/5 · {2}s elapsed · {3}s left"
+          }
+        }
+      }
+    },
+    "车辆已保存，但登录仅本次运行有效。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vehicle saved. You’ll need to sign in again after restarting the app."
+          }
+        }
+      }
+    },
+    "小牛账号 #{1} · {2} · {3} 毫秒": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "NIU account #{1} · {2} · {3} ms"
+          }
+        }
+      }
+    },
+    "蓝牙图片 · 本机写入 {1}/{2} · 已确认 {3}/{4} 组 · 末片 ACK {5} · 未解决 {6} 组": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BLE image · {1}/{2} written · {3}/{4} groups confirmed · Final ACK {5} · {6} unresolved groups"
+          }
+        }
+      }
+    },
+    "本机视频端口已监听 {1} 秒，客户端未接入，正在恢复画面来源，保留仪表连接。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The local video port has been listening for {1} seconds with no client. Restarting the video source while keeping the dashboard connected."
+          }
+        }
+      }
     }
   },
   "version": "1.0"
