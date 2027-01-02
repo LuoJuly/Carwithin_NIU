@@ -208,7 +208,10 @@ final class UltraTests: XCTestCase {
         XCTAssertEqual(left.1, 0.3, accuracy: 0.00001)
         hit.blocked = CGRect(x: 300, y: 120, width: 40, height: 25)
         XCTAssertNil(hit.point(x: 0.5, y: 0.5, view: .cluster, browser: false))
-        XCTAssertNil(hit.point(x: 0.5, y: 0.8, view: .cluster, browser: false))
+        // At 208 px the shorter strip now exposes the map. The strip itself still blocks taps.
+        let exposed = try XCTUnwrap(hit.point(x: 0.5, y: 0.8, view: .cluster, browser: false))
+        XCTAssertEqual(exposed.1, 0.8, accuracy: 0.00001)
+        XCTAssertNil(hit.point(x: 0.5, y: Double(panel.left.midY / canvas.height), view: .cluster, browser: false))
         XCTAssertNotNil(hit.point(x: 0.5, y: 0.75, view: .cluster, browser: false))
         let nearly = CGSize(width: 1278.5, height: 520)
         XCTAssertEqual(panel.fittedMap(nearly, outputScaleX: 1.25), panel.videoMap)
