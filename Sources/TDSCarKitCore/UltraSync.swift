@@ -245,9 +245,10 @@ struct UltraMediaSpeed {
     let frame: CGRect
 
     init(strip: CGRect, pressure: Bool) {
-        let scale = min(strip.width / 1920, strip.height / 144)
+        // The visible 64 px fit in half the strip, leaving the other half for pressure.
+        let scale = min(strip.width / 1920, strip.height / 128)
         let w = Self.source.width * scale, h = Self.source.height * scale
-        let cy = strip.minY + strip.height * (pressure ? 0.31 : 0.5)
+        let cy = strip.minY + strip.height * (pressure ? 0.285 : 0.5)
         frame = CGRect(x: strip.midX - w / 2, y: cy - h / 2, width: w, height: h)
     }
 }
@@ -295,11 +296,12 @@ struct UltraPanel: Sendable {
         media = layout.name == "MapsMedia"
         let bar: CGFloat = options.bottomPressure ? max(22, min(h*0.125, w*0.056).rounded()) : 0
         if media {
-            let strip = min(h*(gold ? 0.23606798 : 204.0/720), w*(gold ? 0.104 : 0.12)).rounded()
+            // Keep the navigation marker near the lower quarter clear of the readings.
+            let strip = min(h*(gold ? 0.19 : 0.22), w*(gold ? 0.09 : 0.105)).rounded()
             map = CGRect(x: 0, y: 0, width: w, height: h-strip)
             left = CGRect(x: 0, y: h-strip, width: w, height: strip)
             right = nil
-            footer = bar > 0 ? CGRect(x: 0, y: h-strip*0.462, width: w, height: strip*0.33) : nil
+            footer = bar > 0 ? CGRect(x: 0, y: h-strip*0.43, width: w, height: strip*0.38) : nil
             return
         }
         let pad = max(3, (w*0.009).rounded())

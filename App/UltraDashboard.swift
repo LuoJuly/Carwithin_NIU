@@ -611,12 +611,11 @@ final class UltraDashboard: @unchecked Sendable {
         let rows = values.displayRows
         let glass = layout.name == "MapsMedia"
         if glass {
-            // Preserve the theme's numeric glyphs and km/h unit. The native
-            // scene substitutes zero for missing GPS, so draw a dash in that case.
+            // Keep the theme's live digits and use the same display fallback without GPS.
             if !native || values.kmh == nil {
                 let slot = UltraMediaSpeed.source
                 ctx.clear(slot)
-                let digits = values.kmh.map { String($0) } ?? "—"
+                let digits = values.mediaSpeedText
                 let font = UIFont.monospacedDigitSystemFont(ofSize: 90, weight: .medium)
                 let half = min(210, (digits as NSString).size(withAttributes: [.font: font]).width) / 2
                 label(digits, at: CGPoint(x: slot.midX, y: slot.midY), size: 90,

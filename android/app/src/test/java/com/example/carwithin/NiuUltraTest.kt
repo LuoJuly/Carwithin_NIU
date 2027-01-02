@@ -57,12 +57,39 @@ class NiuUltraTest {
                 assertEquals(w / 2, raised.cx, .001f)
                 assertEquals(single.cx, raised.cx, .001f)
                 assertEquals(off.left.cy, single.cy, .001f)
-                assertEquals(on.left.h * .19f, single.cy - raised.cy, .001f)
+                assertEquals(on.left.h * .215f, single.cy - raised.cy, .001f)
+                assertEquals(off.left, on.left)
+                if (h == 260f) {
+                    assertEquals(if (ratio == UltraProportion.GOLDEN) 49f else 57f, on.left.h, 0f)
+                    if (w == 640f) assertEquals(1f / 3, scale, .001f)
+                }
                 // The glyphs occupy 64 px of the 106 px source slot.
                 assertTrue(raised.cy - 32f * scale >= on.left.y)
                 assertTrue(raised.cy + 32f * scale <= requireNotNull(on.footer).y)
             }
         }
+    }
+
+    @Test fun mediaMissingSpeedAndPressureAreDisplayOnly() {
+        val strip = UltraBox(0f, 211f, 640f, 49f)
+        val empty = UltraReadings.from(NiuRideStats(), NiuDashValues(), true)
+        assertNull(empty.speed)
+        assertEquals("0", empty.mediaSpeedText)
+        assertFalse(empty.hasMediaPressure)
+        val centered = UltraMediaSpeed.frame(strip, empty.hasMediaPressure)
+        assertEquals(strip.cy, centered.cy, .001f)
+        val wheels = NiuDashValues(backPressureBar = 2.4)
+        val live = UltraReadings.from(NiuRideStats(speedKmh = 32.0, hasRecentFix = true), wheels, true)
+        assertEquals("32", live.mediaSpeedText)
+        assertTrue(live.hasMediaPressure)
+        val raised = UltraMediaSpeed.frame(strip, live.hasMediaPressure)
+        assertTrue(raised.cy < centered.cy)
+        assertEquals(raised.h, centered.h, .001f)
+        assertFalse(UltraReadings.from(NiuRideStats(), wheels, false).hasMediaPressure)
+        assertTrue(UltraReadings.from(NiuRideStats(), NiuDashValues(
+            frontPressureBar = 2.3, frontWheelHistorical = true), true).hasMediaPressure)
+        assertFalse(UltraReadings.from(NiuRideStats(), NiuDashValues(
+            frontPressureBar = Double.NaN, backPressureBar = -1.0), true).hasMediaPressure)
     }
 
     @Test fun mediaStripFollowsMapAndKeepsItsPaletteNearTwilight() {

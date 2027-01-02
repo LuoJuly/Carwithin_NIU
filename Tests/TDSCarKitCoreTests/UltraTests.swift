@@ -285,7 +285,12 @@ final class UltraTests: XCTestCase {
                 XCTAssertEqual(raised.midX, size.width / 2, accuracy: 0.001)
                 XCTAssertEqual(single.midX, raised.midX, accuracy: 0.001)
                 XCTAssertEqual(single.midY, off.left.midY, accuracy: 0.001)
-                XCTAssertEqual(single.midY - raised.midY, on.left.height * 0.19, accuracy: 0.001)
+                XCTAssertEqual(single.midY - raised.midY, on.left.height * 0.215, accuracy: 0.001)
+                XCTAssertEqual(off.left, on.left)
+                if h == 260 {
+                    XCTAssertEqual(on.left.height, ratio == .golden ? 49 : 57)
+                    if w == 640 { XCTAssertEqual(scale, 1.0 / 3, accuracy: 0.001) }
+                }
                 let footer = try XCTUnwrap(on.footer)
                 XCTAssertGreaterThanOrEqual(raised.midY - 32 * scale, on.left.minY)
                 XCTAssertLessThanOrEqual(raised.midY + 32 * scale, footer.minY)
@@ -315,7 +320,7 @@ final class UltraTests: XCTestCase {
         for width: CGFloat in [800, 640] {
             let size = CGSize(width: width, height: 260)
             let panel = UltraPanel(layout, output: size, options: .init(bottomPressure: true, proportion: .golden))
-            XCTAssertEqual(panel.map.height, 199)
+            XCTAssertEqual(panel.map.height, 211)
             let cut = try XCTUnwrap(UltraDockSettings().crop(size: decoded, zone: panel.videoMap,
                                                             detected: .left, innerBoundary: 63))
             let source = cut.crop(CGRect(origin: .zero, size: decoded))
@@ -328,7 +333,8 @@ final class UltraTests: XCTestCase {
             let y = Double(panel.videoMap.midY / size.height)
             let center = try XCTUnwrap(hit.point(x: 0.5, y: y, view: .cluster, browser: false))
             XCTAssertEqual(center.0, Double(source.midX / decoded.width), accuracy: 0.0001)
-            XCTAssertNil(hit.point(x: 0.5, y: 0.82, view: .cluster, browser: false))
+            XCTAssertNotNil(hit.point(x: 0.5, y: 210.0/260, view: .cluster, browser: false))
+            XCTAssertNil(hit.point(x: 0.5, y: 211.0/260, view: .cluster, browser: false))
             if width == 800 {
                 XCTAssertTrue((8...9).contains(visible.minX))
                 XCTAssertNil(hit.point(x: 0.001, y: y, view: .cluster, browser: false))
@@ -860,6 +866,25 @@ final class UltraTests: XCTestCase {
         sample.frontC = 7
         XCTAssertEqual(sample.temperature(.rear), 12)
         XCTAssertEqual(sample.outside(.front), 7)
+    }
+
+    func testMediaMissingSpeedAndPressureAreDisplayOnly() {
+        let strip = CGRect(x: 0, y: 211, width: 640, height: 49)
+        var sample = UltraReadings()
+        XCTAssertNil(sample.kmh)
+        XCTAssertEqual(sample.mediaSpeedText, "0")
+        XCTAssertFalse(sample.hasMediaPressure)
+        let centered = UltraMediaSpeed(strip: strip, pressure: sample.hasMediaPressure).frame
+        XCTAssertEqual(centered.midY, strip.midY, accuracy: 0.001)
+        sample.kmh = 32
+        sample.rear = 2.4
+        XCTAssertEqual(sample.mediaSpeedText, "32")
+        XCTAssertTrue(sample.hasMediaPressure)
+        let raised = UltraMediaSpeed(strip: strip, pressure: sample.hasMediaPressure).frame
+        XCTAssertLessThan(raised.midY, centered.midY)
+        XCTAssertEqual(raised.size, centered.size)
+        XCTAssertTrue(UltraReadings(previousFront: 2.3).hasMediaPressure)
+        XCTAssertFalse(UltraReadings(front: .nan, rear: -1).hasMediaPressure)
     }
 
     func testPreviousPressureIsDisplayOnlyAndIndependentPerWheel() {

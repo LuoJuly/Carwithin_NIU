@@ -288,6 +288,13 @@ struct UltraReadings: Equatable, Sendable {
     var hasPressure: Bool {
         [front, rear, previousFront, previousRear].contains { pressure($0) != nil }
     }
+    // Presentation only. A missing location sample must stay unavailable to ride statistics.
+    var mediaSpeedText: String { String(kmh ?? 0) }
+
+    var hasMediaPressure: Bool {
+        pressure(front ?? previousFront) != nil || pressure(rear ?? previousRear) != nil
+    }
+
     func temperature(_ source: UltraDisplayOptions.Temperature) -> Double? {
         switch source {
         case .rear: return rearC ?? previousRearC

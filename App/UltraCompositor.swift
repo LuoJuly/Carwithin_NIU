@@ -219,20 +219,21 @@ final class UltraCompositor: @unchecked Sendable {
     static func arranged(_ scene: CIImage, drawing: UltraDashboard.Drawing, plan: UltraPanel,
                          nightStrip: Bool) -> CIImage {
         var result = CIImage(color: .clear).cropped(to: plan.canvas)
+        let visibleFooter = plan.media && !drawing.values.hasMediaPressure ? nil : plan.footer
         if plan.media {
             let strip = plan.ci(plan.left)
             let glass = CIImage(color: nightStrip
-                ? CIColor(red: 6/255.0, green: 15/255.0, blue: 27/255.0, alpha: 0.72)
-                : CIColor(red: 247/255.0, green: 251/255.0, blue: 1, alpha: 0.70))
+                ? CIColor(red: 6/255.0, green: 15/255.0, blue: 27/255.0, alpha: 0.36)
+                : CIColor(red: 247/255.0, green: 251/255.0, blue: 1, alpha: 0.28))
             result = glass.cropped(to: strip).composited(over: result)
-            let speed = UltraMediaSpeed(strip: plan.left, pressure: plan.footer != nil)
+            let speed = UltraMediaSpeed(strip: plan.left, pressure: visibleFooter != nil)
             let slot = UltraMediaSpeed.source
             let src = CGRect(x: slot.minX, y: 720 - slot.maxY, width: slot.width, height: slot.height)
             // The side readouts stay centered and do not resize when pressure changes.
             func side(_ start: CGFloat, _ end: CGFloat) -> CIImage {
                 let rect = CGRect(x: start, y: src.minY, width: end-start, height: src.height)
                 let scale = strip.width / 1920
-                let h = min(rect.height * scale, strip.height * 0.68)
+                let h = min(rect.height * scale, strip.height * 0.84)
                 let dst = CGRect(x: start*scale, y: strip.midY-h/2, width: rect.width*scale, height: h)
                 return place(scene, from: rect, to: dst)
             }
@@ -253,7 +254,7 @@ final class UltraCompositor: @unchecked Sendable {
                 result = place(scene, from: source, to: plan.ci(target)).composited(over: result)
             }
         }
-        if var footer = plan.footer {
+        if var footer = visibleFooter {
             let w = min(footer.width, footer.height*8.6)
             footer = CGRect(x: footer.midX-w/2, y: footer.minY, width: w, height: footer.height)
             let row = CGRect(x: 660, y: 8, width: 600, height: 74)
@@ -276,13 +277,8 @@ final class UltraCompositor: @unchecked Sendable {
         // the entire visible map and extend the edges outside the touch area.
         let picture = snapToWindow ? place(map, from: map.extent, to: area)
                                    : localWindowMap(map, in: area, canvas: area)
-        // Blur the same pixels in place, with room to sample across the top
-        // of the strip. The tint and readings are composited afterwards.
-        let strip = plan.ci(plan.left)
-        let sample = strip.insetBy(dx: 0, dy: -4).intersection(area)
-        let blur = picture.cropped(to: sample).clampedToExtent()
-            .applyingGaussianBlur(sigma: 1).cropped(to: strip)
-        return blur.composited(over: picture).cropped(to: plan.canvas)
+        // Keep the map sharp across the entire canvas, including under the tint.
+        return picture.cropped(to: plan.canvas)
     }
 
     private func wantsMain(_ panel: CVPixelBuffer?, source: UltraMapSource, now: TimeInterval) -> Bool {
@@ -456,10 +452,18 @@ final class UltraCompositor: @unchecked Sendable {
         let clusterVideo = independent ? input.frame : (mirror ? center : panel)
         let card = independent || drawing == nil || track != nil ? nil : cluster.layer()
         let previousNight = nightStrip
-        if plan?.media == true, let clusterVideo, now >= nextLightProbe {
-            nextLightProbe = now + 0.5
-            nightStrip = Self.sample(clusterVideo)?.mediaNight(previous: nightStrip)
-                ?? drawing?.selection.dark ?? nightStrip
+        if plan?.media == true {
+            if let clusterVideo {
+                if now >= nextLightProbe {
+                    nextLightProbe = now + 0.5
+                    nightStrip = Self.sample(clusterVideo)?.mediaNight(previous: nightStrip)
+                        ?? drawing?.selection.dark ?? nightStrip
+                }
+            } else {
+                // The placeholder is black. Measure the first real frame immediately.
+                nightStrip = true
+                nextLightProbe = 0
+            }
         }
         let changed = previousNight != nightStrip || previousView != view || drawing != previousDrawing ||
                       previousScene !== native

@@ -169,6 +169,10 @@ internal data class UltraReadings(
     val weather: NiuWeather? = null,
     val powerWatts: Double? = null,
 ) {
+    // Only the Maps & Media label substitutes zero. Keep speed nullable for ride data.
+    val mediaSpeedText get() = (speed ?: 0).toString()
+    val hasMediaPressure get() = frontBar != null || rearBar != null
+
     fun withSpeedFrom(stats: NiuRideStats): UltraReadings {
         val next = stats.ultraSpeed()
         return if (next == speed) this else copy(speed = next)
@@ -186,17 +190,18 @@ internal data class UltraReadings(
 
     companion object {
         fun from(stats: NiuRideStats, values: NiuDashValues, showPressure: Boolean): UltraReadings {
-            fun tire(bar: Double?): String =
-                if (bar == null || !bar.isFinite() || bar < 0) "—"
+            fun tire(bar: Double?): String? =
+                if (!showPressure || bar == null || !bar.isFinite() || bar < 0) null
                 else String.format(Locale.ROOT, "%.2f", bar)
+            val front = tire(values.frontPressureBar)
+            val rear = tire(values.backPressureBar)
             return UltraReadings(
                 stats.ultraSpeed(),
                 values.soc?.takeIf { it in 0..100 }, values.socIsLastKnown,
                 values.rangeKm?.takeIf { it >= 0 },
                 if (!showPressure) null else NiuLoc.template("前轮 {1}   后轮 {2} bar",
-                    tire(values.frontPressureBar), tire(values.backPressureBar)),
-                if (showPressure) tire(values.frontPressureBar) else null,
-                if (showPressure) tire(values.backPressureBar) else null,
+                    front ?: "—", rear ?: "—"),
+                front, rear,
                 values.frontTemperatureC?.takeIf { it.isFinite() }?.roundToInt(),
                 values.backTemperatureC?.takeIf { it.isFinite() }?.roundToInt(),
                 powerWatts = values.powerWatts?.takeIf { values.bmsFresh && it.isFinite() },
@@ -234,10 +239,11 @@ internal object UltraMediaSpeed {
     val source = UltraBox(736f, 514f, 448f, 106f)
 
     fun frame(strip: UltraBox, pressure: Boolean): UltraBox {
-        val scale = min(strip.w / 1920f, strip.h / 144f)
+        // The visible 64 px fit in half the strip, leaving the other half for pressure.
+        val scale = min(strip.w / 1920f, strip.h / 128f)
         val w = source.w * scale
         val h = source.h * scale
-        val cy = strip.y + strip.h * (if (pressure) .31f else .5f)
+        val cy = strip.y + strip.h * (if (pressure) .285f else .5f)
         return UltraBox(strip.cx - w / 2, cy - h / 2, w, h)
     }
 }
@@ -281,10 +287,10 @@ internal fun ultraLayout(w: Float, h: Float, pressure: Boolean, style: UltraStyl
     val golden = proportion == UltraProportion.GOLDEN
     // Narrow BLE outputs also need both rows inside the same glass strip.
     if (style == UltraStyle.MEDIA) {
-        val strip = min(h * (if (golden) .23606798f else 204f/720), w * (if (golden) .104f else .12f)).roundToInt().toFloat()
+        val strip = min(h * (if (golden) .19f else .22f), w * (if (golden) .09f else .105f)).roundToInt().toFloat()
         val panel = UltraBox(0f, h-strip, w, strip)
         return UltraLayout(panel, UltraBox(0f, 0f, w, h-strip), panel,
-            if (pressure) UltraBox(0f, h-strip*.462f, w, strip*.33f) else null,
+            if (pressure) UltraBox(0f, h-strip*.43f, w, strip*.38f) else null,
             videoMap = UltraBox(0f, 0f, w, h))
     }
     if (w >= h * 1.5f && w >= 120 && h >= 60) {

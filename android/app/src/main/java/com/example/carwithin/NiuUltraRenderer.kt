@@ -48,7 +48,7 @@ internal object NiuTirePressureIcon {
         strokeJoin = Paint.Join.ROUND
     }
     private val night = Paint(day).apply { color = 0xffd9d9d9.toInt() }
-    // MapsMedia uses 86% opacity on both light and dark strips.
+    // MapsMedia tire icons use 86% opacity on both light and dark strips.
     private val mediaDay = Paint(day).apply { alpha = 219 }
     private val mediaNight = Paint(day).apply { color = Color.argb(219, 255, 255, 255) }
 
@@ -96,9 +96,6 @@ internal class UltraRenderer(private val onDock: (UltraDockMeasurement, Int) -> 
     private val crop = Rect()
     private val edgeSource = Rect()
     private val edgeTarget = RectF()
-    private var stripSample: Bitmap? = null
-    private val stripCanvas = Canvas()
-    private val stripTarget = RectF()
     private var viewport: UltraViewport? = null
     private val detector = UltraDockDetector()
     var onCrop: ((UltraCropReport) -> Unit)? = null
@@ -192,7 +189,14 @@ internal class UltraRenderer(private val onDock: (UltraDockMeasurement, Int) -> 
     }
 
     // Sample the actual map, including mirrored CarPlay and the offline route.
-    private fun updateStrip(picture: Bitmap) {
+    private fun updateStrip(picture: Bitmap?) {
+        if (picture == null) {
+            // White readings on the black placeholder until the first real map frame.
+            if (!nightStrip) cachedOptions = null
+            nightStrip = true
+            nextLightProbe = 0L
+            return
+        }
         val now = SystemClock.elapsedRealtime()
         if (now < nextLightProbe) return
         nextLightProbe = now + 500
@@ -210,7 +214,7 @@ internal class UltraRenderer(private val onDock: (UltraDockMeasurement, Int) -> 
 
     fun draw(canvas: Canvas, mainPicture: Bitmap, width: Int, height: Int, logicalW: Float = width.toFloat()) {
         val picture = if (options.independentMap) localMap else mainPicture
-        if (options.style == UltraStyle.MEDIA && picture != null) updateStrip(picture)
+        if (options.style == UltraStyle.MEDIA) updateStrip(picture)
         val cached = background
         val layer = if (cached != null && cached.width == width && cached.height == height) cached
         else Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also {
@@ -264,7 +268,7 @@ internal class UltraRenderer(private val onDock: (UltraDockMeasurement, Int) -> 
         }
         canvas.save()
         canvas.scale(width / logicalW, 1f)
-        if (!options.music || media) drawMap(canvas, picture, width)
+        if (!options.music || media) drawMap(canvas, picture)
         if (options.music) {
             val b = layout.map
             val r = min(b.h,b.w)*.09f
@@ -291,7 +295,7 @@ internal class UltraRenderer(private val onDock: (UltraDockMeasurement, Int) -> 
         if (media) canvas.drawBitmap(layer, null, target, video)
     }
 
-    private fun drawMap(canvas: Canvas, picture: Bitmap, width: Int) {
+    private fun drawMap(canvas: Canvas, picture: Bitmap) {
         // Downsample in filtered steps so a 3× or 4× source contributes more than four texels.
         var input: Bitmap = picture
         var region: Rect? = crop
@@ -326,39 +330,13 @@ internal class UltraRenderer(private val onDock: (UltraDockMeasurement, Int) -> 
         }
         checkNotNull(mapPaint.shader).setLocalMatrix(mapMatrix)
         if (options.style == UltraStyle.MEDIA) {
-            drawMediaMap(canvas, picture, width)
+            // Use the same full-resolution map under the translucent strip.
+            extendMapEdges(canvas, picture)
+            canvas.drawRect(mapWindow, mapPaint)
             return
         }
         val radius = view.cornerRadius
         canvas.drawRoundRect(mapWindow, radius, radius, mapPaint)
-    }
-
-    // Both clips use the same full-height map transform. Only pixels under the
-    // strip pass through a reusable half-size buffer for a light bilinear blur.
-    private fun drawMediaMap(canvas: Canvas, picture: Bitmap, width: Int) {
-        val strip = layout.left
-        canvas.save()
-        canvas.clipRect(0f, 0f, strip.w, strip.y)
-        extendMapEdges(canvas, picture)
-        canvas.drawRect(mapWindow, mapPaint)
-        canvas.restore()
-        if (strip.h <= 0f) return
-
-        val w = (width + 1) / 2
-        val h = (strip.h.toInt() + 1) / 2
-        val sample = stripSample?.takeIf { it.width == w && it.height == h }
-            ?: Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also {
-                stripSample = it
-                stripCanvas.setBitmap(it)
-            }
-        stripCanvas.save()
-        stripCanvas.scale(w / strip.w, h / strip.h)
-        stripCanvas.translate(0f, -strip.y)
-        extendMapEdges(stripCanvas, picture)
-        stripCanvas.drawRect(mapWindow, mapPaint)
-        stripCanvas.restore()
-        stripTarget.set(0f, strip.y, strip.w, strip.y + strip.h)
-        canvas.drawBitmap(sample, null, stripTarget, video)
     }
 
     // Clamp to the cropped map, not the whole bitmap (which can still contain
@@ -465,13 +443,14 @@ internal class UltraRenderer(private val onDock: (UltraDockMeasurement, Int) -> 
         val h = strip.h
         val ink = if (nightStrip) Color.WHITE else 0xff0e263b.toInt()
         val secondary = NiuTirePressureIcon.labelColor(!nightStrip)
-        solid(if (nightStrip) 0xb8060f1b.toInt() else 0xb3f7fbff.toInt())
+        solid(if (nightStrip) 0x5c060f1b else 0x47f7fbff)
         c.drawRect(strip.x, strip.y, strip.x + w, strip.y + h, paint)
-        val slot = UltraMediaSpeed.frame(strip, layout.footer != null)
+        val visibleFooter = layout.footer?.takeIf { readings.hasMediaPressure }
+        val slot = UltraMediaSpeed.frame(strip, visibleFooter != null)
         val original = factory
         if (original != null) {
             val zoom = if (options.proportion == UltraProportion.GOLDEN) 1f else 1.16f
-            val sy = min(w/960f,h/102f)*zoom
+            val sy = min(w/960f,h/82f)*zoom
             val tint = Paint(video).apply { colorFilter = PorterDuffColorFilter(ink, PorterDuff.Mode.SRC_IN) }
             fun segment(x: Int, end: Int, center: Int) {
                 fun dest(v: Int) = (center+(v-center)*zoom)*w/960f
@@ -488,18 +467,18 @@ internal class UltraRenderer(private val onDock: (UltraDockMeasurement, Int) -> 
                 c.drawBitmap(original, speedSource, RectF(slot.x, slot.y, slot.x + slot.w, slot.y + slot.h), tint)
             }
         } else {
-            text(c,readings.range?.let { "$it km" } ?: "— km",w*.18f,strip.cy,h*.26f,w*.27f,ink,true)
-            text(c,readings.charge?.let { "$it%" } ?: "—",w*.9f,strip.cy,h*.27f,w*.14f,ink,true)
+            text(c,readings.range?.let { "$it km" } ?: "— km",w*.18f,strip.cy,h*.32f,w*.27f,ink,true)
+            text(c,readings.charge?.let { "$it%" } ?: "—",w*.9f,strip.cy,h*.33f,w*.14f,ink,true)
         }
         if (original == null || readings.speed == null) {
-            val speed = readings.speed?.toString() ?: "—"
+            val speed = readings.mediaSpeedText
             val scale = slot.w / UltraMediaSpeed.source.w
             text(c, speed, slot.cx, slot.cy, 90f * scale, 210f * scale, ink)
             val half = paint.measureText(speed) / 2
             text(c, "km/h", slot.cx + half + 50f * scale, slot.cy, 38f * scale, 100f * scale, secondary)
         }
-        weather(c,w*.745f,strip.cy,min(w*.029f,h*.28f),!nightStrip)
-        layout.footer?.let { pressure(c,it,!nightStrip) }
+        weather(c,w*.745f,strip.cy,min(w*.029f,h*.35f),!nightStrip)
+        visibleFooter?.let { pressure(c,it,!nightStrip) }
     }
 
     private fun gauge(c: Canvas, box: UltraBox, speed: Boolean) {

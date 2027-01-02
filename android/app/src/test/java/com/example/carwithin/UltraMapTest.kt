@@ -15,7 +15,7 @@ class UltraMapTest {
             val box = layout.videoMap
             val view = ultraViewport(box, 1280, 400, options, UltraMapMode.LEFT, 63, touchBottom = layout.map.h)
             assertEquals(260f, box.h, 0f)
-            assertEquals(199f, layout.map.h, 0f)
+            assertEquals(211f, layout.map.h, 0f)
             assertEquals(UltraBox(63f, 0f, 1217f, 400f), view.source)
             val window = view.window
             assertEquals(1217f / 400f, window.w / window.h, .0001f)
@@ -39,14 +39,14 @@ class UltraMapTest {
         val independent = options.withMapSource(true)
         val frame = ultraIndependentFrame(640f, 260f, independent, full = false)
         assertEquals(1280 to 520, frame.size)
-        assertEquals(398f, frame.mapFraction * 520, .001f)
+        assertEquals(422f, frame.mapFraction * 520, .001f)
         assertEquals(1f, ultraIndependentFrame(640f, 260f, independent, full = true).mapFraction, 0f)
         val view = ultraViewport(layout.videoMap, 1352, 520, options, UltraMapMode.LEFT, 72,
             outputScaleX = 1.25f, touchBottom = layout.map.h)
         val hit = UltraHit(UltraBox(0f, 0f, 1f, 1f), null, 640f, 260f, view, null)
         assertEquals(72f / 1352f, hit.touch(0f, .5f)!!.first, .0001f)
-        assertEquals(198f / 260f, hit.touch(.5f, 198f / 260f)!!.second, .0001f)
-        assertNull(hit.touch(.5f, 199f / 260f))
+        assertEquals(210f / 260f, hit.touch(.5f, 210f / 260f)!!.second, .0001f)
+        assertNull(hit.touch(.5f, 211f / 260f))
         assertNull(hit.touch(.5f, .99f))
         val music = hit.copy(music = layout.map)
         assertNull(music.touch(.5f, .5f))
