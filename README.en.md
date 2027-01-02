@@ -30,6 +30,8 @@ On Android, open **Cast** for the phone screen preview, start and stop button, a
 
 The floating tabs use [Kyant0’s AndroidLiquidGlass](https://github.com/Kyant0/AndroidLiquidGlass) (Apache 2.0) with refraction on Android 13+ and blur on Android 12 when hardware acceleration is available. Other devices use a solid floating bar.
 
+For Bluetooth projection, choose a preset under **Settings → Vehicle & Connection** and adjust the image in **Settings → Display & Layout** or **Bluetooth Images**. Home shows connection controls and transfer details only during a session.
+
 | Task | Where to go in Settings |
 | --- | --- |
 | Choose a vehicle, network or cluster | Vehicle & Connection → Projection Mode, Wi-Fi Presets or Bluetooth Presets |

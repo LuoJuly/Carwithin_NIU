@@ -3032,20 +3032,18 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        if (state.model == InstrumentModel.NIU_BLE) {
+        if (state.model == InstrumentModel.NIU_BLE && (playing || bleConnection)) {
             val options = remember(service, showLiveSurface, photoSelection) { currentPhotoOptions(service) }
             var details by rememberSaveable { mutableStateOf(false) }
-            Group {
+            Column(Modifier.fillMaxWidth()) {
                 if (bleConnection) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { homePanel() }
                     Rule()
-                } else if (playing && (independent.running || state.pictureReady)) {
+                } else if (independent.running || state.pictureReady) {
                     Setting(SettingsSymbols.Bluetooth, Blue, if (preset == null) "蓝牙管理" else "重新连接",
                         onClick = reconnectBle)
                     Rule()
                 }
-                Setting(SettingsSymbols.Sliders, IconBlue, "蓝牙图片设置", onClick = showOutput)
-                Rule()
                 Setting(SettingsSymbols.SignalBars, Indigo, "传输详情", expanded = details) { details = !details }
                 if (details) Column(Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
